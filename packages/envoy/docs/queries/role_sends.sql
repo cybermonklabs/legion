@@ -9,16 +9,11 @@
 -- path:
 --   publish: requests to publish to a role, whatever their answer. A client that repeats a request
 --   adds a line, and no key joins the two.
---   send: sends marked with a role that their target does not hold. A marked send to the role's
---   holder is an ordinary send and has no line.
---   core_lane: messages on the role lane of core NATS. The listeners share one queue group there.
---   Where NATS refuses that group, a listener uses its machine's own, and one send can then have a
---   line for each machine.
 --   outbox: role routes of Dispatch's events, not messages sent. Dispatch's outbox writes the line
 --   of a role route on each pass that settles it, so each pair of event id and role route counts
 --   once, whatever passes wrote it, at its first line.
--- For the caller classes `shared_token`, `core_unverified` and `other`, nothing proves the caller:
--- it is the source session that the message names.
+-- For the caller classes `shared_token` and `other`, nothing proves the caller: it is the source
+-- session that the message names.
 
 SET TimeZone = 'UTC';
 

@@ -445,17 +445,14 @@ Session delivery, listener and NATS
 
   step: The step name, with the mark (commit rows not read) as in the first table. [name;
       config.step, events.commits_error]
-  sessions on consumer / without one: The sessions whose last registration answered consumer, then
-      those whose answer named no consumer or that got none. "-" when the step wrote no delivery
-      summary. [count; sessions.delivery]
-  delivery ms from publish p50 / p99: Delivery latency from publish, over the issue-topic receipts
-      of primary events that carry the store time. "-" when the commit rows were not read. [ms;
-      events.delivery_ms_from_publish]
+  sessions registered: The sessions whose list of topics and presence the step stored. [count;
+      sessions.registered]
   delivery ms from arrival p50 / p99: As in the first table. [ms; events.delivery_ms_from_arrival]
   issue-topic receipts lost: Expected minus got. "-" when the commit rows were not read. [count;
       events.missing]
-  relay frames / duplicates / redelivered: The relay frames, those of a sequence already received,
-      and those with Envoy-Delivered above 1. [count; sessions.delivery]
+  events received twice: The events that a session of -sessions received again, which count as one
+      receipt: Dispatch publishes an event again when it got no answer for it. [count;
+      sessions.duplicates]
   listener cores first / last third: The listener's cores over the first and the last third of the
       window's samples. "-" when the window has fewer than six samples. [cores;
       resources.trends.listener]
@@ -466,15 +463,9 @@ Session delivery, listener and NATS
       resources.trends.nats]
   NATS RSS MiB first / last third (max): The same as the listener's, for nats-server. [MiB;
       resources.trends.nats, resources.rss_mib_max.nats]
-  ENVOY_NOTIFICATIONS consumers start / end (sessions registered): That stream's own consumer_count
-      before the sessions register and after the load, then the sessions the step registered. "?" is
-      a count the read did not get. A step whose end count stands more than twice those sessions
-      above its start count fails. [count; sessions.stream_consumers, sessions.registered]
   JetStream consumers max (server-wide): The most JetStream consumers in a sample (/jsz): every
       consumer the server holds, the key-value buckets' watchers included. [count;
       resources.js_consumers_max]
-  pull requests/s all / session: The pull requests on the stream's consumers, then those on session
-      consumers. [per second; resources.pull_requests_per_s, resources.session_pull_requests_per_s]
   JetStream API requests/s: The JetStream API requests (/jsz api.total). [per second;
       resources.js_api_per_s]
 

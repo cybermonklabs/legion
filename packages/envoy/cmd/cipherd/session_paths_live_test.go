@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testpool"
 )
 
 const (
@@ -54,6 +56,8 @@ type pathStand struct {
 	key                      *oidctest.Key
 	brokers                  []*brokerProcess
 	contexts, presented      sync.Map
+	paths                    func() sessionpath.Store
+	fromPathLasts            string
 }
 
 func pathBuild(fromPathLasts string) cmdtest.Command { return timedBuild("5s", "2s", fromPathLasts) }
@@ -71,6 +75,28 @@ func timedBuild(login, reserve, fromPathLasts string) cmdtest.Command {
 
 func deployedTimesBuild() cmdtest.Command {
 	return cmdtest.Command{Name: "cipherd-test-time-unit", Flags: []string{"-tags", "cipher_test_time_unit"}}
+}
+
+func fromPathLastsOf(build cmdtest.Command) string {
+	_, set, _ := strings.Cut(strings.Join(build.Flags, " "), "sessionpath.fromPathLastsBuild=")
+	lasts, _, _ := strings.Cut(set, " ")
+	return lasts
+}
+
+func pathsOf(t *testing.T, databaseURL string) func() sessionpath.Store {
+	t.Helper()
+	return sync.OnceValue(func() sessionpath.Store {
+		pool, err := testpool.NewPool(context.Background(), databaseURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		var schema string
+		if err := pool.QueryRow(t.Context(), `select current_schema()`).Scan(&schema); err != nil {
+			t.Fatal(err)
+		}
+		return sessionpath.Store{Pool: pool, Schema: schema}
+	})
 }
 
 func newPathStand(t *testing.T) *pathStand {
@@ -99,7 +125,7 @@ func newPathStandAt(t *testing.T, databaseURL string, build cmdtest.Command, key
 	github.PublishKey(t, "github-key")
 	s := &pathStand{
 		hub: hub, databaseURL: databaseURL, keys: keys, cluster: cluster, key: key,
-		binary: cmdtest.BuildCommand(t, build),
+		binary: cmdtest.BuildCommand(t, build), paths: pathsOf(t, databaseURL), fromPathLasts: fromPathLastsOf(build),
 	}
 	s.env = append(append(exchangeEnv(t, s.databaseURL, cluster, github, longAccessSeconds), calloutSeedEnv(t, keys)...),
 		giveUpLine(t), "BROKER_NATS_URLS="+s.hub, "BROKER_NATS_K8S_AUDIENCE="+pathHubAudience,
@@ -160,7 +186,6 @@ func (s *pathStand) askOf(t *testing.T, broker *brokerProcess, session string, a
 
 func (s *pathStand) askAs(t *testing.T, broker *brokerProcess, bearer, session string, asked pathAsked) (int, map[string]any) {
 	t.Helper()
-	asked = s.asRead(t, broker, session, asked)
 	body, err := json.Marshal(asked)
 	if err != nil {
 		t.Fatal(err)
@@ -168,38 +193,69 @@ func (s *pathStand) askAs(t *testing.T, broker *brokerProcess, bearer, session s
 	return newPlainBroker(broker.Addr).callAs(t, http.MethodPut, "/v1/nats/sessions/"+session+"/path", bearer, "application/json", string(body))
 }
 
-func placeOf(answer map[string]any) int {
-	change, _ := answer["change"].(map[string]any)
-	place, _ := change["place"].(float64)
-	return int(place)
+const pathAskEvery = 250 * time.Millisecond
+
+// tryChange makes a change in the store of the stand's brokers, since their route takes none but a restore's.
+// The path before it then lasts as long as those brokers let it last, and not for this process's own time.
+func (s *pathStand) tryChange(t *testing.T, session string, asked pathAsked) (sessionpath.Changed, *sessionpath.ChangeRefused) {
+	t.Helper()
+	ctx, store, rules := testwait.Context(t), s.paths(), sessionpath.Rules{Offer: sessionpath.Offered}
+	if asked.From == sessionpath.FromAny && asked.After == "" {
+		rules.Offer = sessionpath.Restoring
+	}
+	if asked.After == "" && (asked.From == "legacy" || asked.From == "native") {
+		state, err := store.Read(ctx, session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if asked.After = state.Link; asked.After == "" {
+			asked.After = strings.Repeat("0", 64)
+		}
+	}
+	changed, refused, err := store.Change(ctx, rules, sessionpath.ChangeRequest{
+		Session: session, Transfer: asked.Transfer, From: asked.From, To: asked.To, After: asked.After, Place: int64(asked.Place),
+		By: pathOperator, Operator: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refused == nil && changed.Change != nil && rules.Offer != sessionpath.Restoring && s.fromPathLasts != "" {
+		if err := store.Pool.QueryRow(ctx, `update session_path_changes set from_path_ends = at + $3::text::interval
+			where session = $1 and place = $2 returning from_path_ends`, session, changed.Change.Place, s.fromPathLasts).Scan(&changed.Change.FromPathEnds); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return changed, refused
 }
 
-const pathAskEvery = 250 * time.Millisecond
+func (s *pathStand) change(t *testing.T, session string, asked pathAsked) sessionpath.Changed {
+	t.Helper()
+	changed, refused := s.tryChange(t, session, asked)
+	if refused != nil || changed.Path != asked.To {
+		t.Fatalf("the change of %s to %s = %+v, refused as %+v, want that path", session, asked.To, changed, refused)
+	}
+	return changed
+}
 
 func (s *pathStand) moved(t *testing.T, session string, asked pathAsked) {
 	t.Helper()
-	asked = s.asRead(t, s.brokers[0], session, asked)
-	testwait.UntilPolling(t, pathAskEvery, "the end of the path before the change", func() (map[string]any, bool) {
-		status, answer := s.ask(t, session, asked)
-		if status != http.StatusOK || answer["path"] != asked.To {
-			t.Fatalf("the change of %s to %s = %d %v, want 200 with that path", session, asked.To, status, answer)
-		}
-		return answer, answer["from_path_ended"] != false
+	testwait.UntilPolling(t, pathAskEvery, "the end of the path before the change", func() (sessionpath.Changed, bool) {
+		changed := s.change(t, session, asked)
+		return changed, changed.Change == nil || changed.FromPathEnded
 	})
 }
 
 func (s *pathStand) move(t *testing.T, session string, asked pathAsked) {
 	t.Helper()
-	asked = s.asRead(t, s.brokers[0], session, asked)
-	testwait.UntilPolling(t, pathAskEvery, "the change of "+session+" to "+asked.To, func() (map[string]any, bool) {
-		status, answer := s.ask(t, session, asked)
-		if status == http.StatusConflict && answer["error"] == "change_open" {
-			return answer, false
+	testwait.UntilPolling(t, pathAskEvery, "the change of "+session+" to "+asked.To, func() (*sessionpath.ChangeRefused, bool) {
+		changed, refused := s.tryChange(t, session, asked)
+		if refused != nil && refused.Code == sessionpath.RefusedChangeOpen {
+			return refused, false
 		}
-		if status != http.StatusOK || answer["path"] != asked.To {
-			t.Fatalf("the change of %s to %s = %d %v, want 200 with that path", session, asked.To, status, answer)
+		if refused != nil || changed.Path != asked.To {
+			t.Fatalf("the change of %s to %s = %+v, refused as %+v, want that path", session, asked.To, changed, refused)
 		}
-		return answer, true
+		return nil, true
 	})
 }
 
@@ -765,48 +821,42 @@ func TestAfterARestoreNoSessionIsInBeforeTheOperatorSetItsPath(t *testing.T) {
 	back := func(move int) pathAsked { return pathAsked{Transfer: moveID(move), From: "native", To: "legacy"} }
 	givenUp := func(t *testing.T, p pathSession, move int) {
 		t.Helper()
-		if status, answer := s.ask(t, p.name, there(move)); status != http.StatusConflict || answer["error"] != "other_path" {
-			t.Errorf("%s: the move that is given up = %d %v, want 409 other_path", p.name, status, answer)
+		if changed, refused := s.tryChange(t, p.name, there(move)); refused == nil || refused.Code != sessionpath.RefusedOtherPath {
+			t.Errorf("%s: the move that is given up = %+v, refused as %+v, want the refusal other_path", p.name, changed, refused)
 		}
 	}
 	rows := []struct {
 		name          string
 		before, after func(*testing.T, pathSession)
-		request       pathAsked
-		told, want    string
+		told          string
 		session       pathSession
 	}{
 		{name: "moved", before: func(t *testing.T, p pathSession) { begin(t, p, 1) },
-			after:   func(t *testing.T, p pathSession) { s.move(t, p.name, there(1)) },
-			request: pathAsked{Transfer: moveID(1), From: "any", To: "native", Place: 1}, told: "legacy", want: "native"},
+			after: func(t *testing.T, p pathSession) { s.move(t, p.name, there(1)) }, told: "legacy"},
 		{name: "began-and-moved", after: func(t *testing.T, p pathSession) {
 			begin(t, p, 1)
 			s.move(t, p.name, there(3))
-		}, request: pathAsked{Transfer: moveID(3), From: "any", To: "native", Place: 1}, told: "legacy", want: "native"},
-		{name: "began-on-native", after: func(t *testing.T, p pathSession) { begin(t, p, 0) },
-			request: pathAsked{From: "any", To: "native"}, told: "native", want: "native"},
-		{name: "successor-of-a-moved-one", after: func(t *testing.T, p pathSession) { begin(t, p, 1, "ses_moved") },
-			request: pathAsked{From: "any", To: "native"}, told: "native", want: "native"},
+		}, told: "legacy"},
+		{name: "began-on-native", after: func(t *testing.T, p pathSession) { begin(t, p, 0) }, told: "native"},
+		{name: "successor-of-a-moved-one", after: func(t *testing.T, p pathSession) { begin(t, p, 1, "ses_moved") }, told: "native"},
 		{name: "moved-and-a-later-move-given-up", before: func(t *testing.T, p pathSession) { begin(t, p, 1) },
 			after: func(t *testing.T, p pathSession) {
 				s.move(t, p.name, there(5))
 				givenUp(t, p, 6)
-			}, request: pathAsked{Transfer: moveID(5), From: "any", To: "native", Place: 1}, told: "legacy", want: "native"},
+			}, told: "legacy"},
 		{name: "began-on-native-and-a-move-given-up", after: func(t *testing.T, p pathSession) {
 			begin(t, p, 0)
 			givenUp(t, p, 7)
-		}, request: pathAsked{From: "any", To: "native"}, told: "native", want: "native"},
+		}, told: "native"},
 		{name: "moved-again-and-ended-its-list-itself", before: func(t *testing.T, p pathSession) {
 			begin(t, p, 0)
 			s.move(t, p.name, back(8))
-		}, after: func(t *testing.T, p pathSession) { s.move(t, p.name, there(9)) },
-			request: pathAsked{Transfer: moveID(10), From: "any", To: "native", Place: 2}, told: "native", want: "native"},
+		}, after: func(t *testing.T, p pathSession) { s.move(t, p.name, there(9)) }, told: "native"},
 		{name: "moved-there-and-back", before: func(t *testing.T, p pathSession) {
 			begin(t, p, 1)
 			s.move(t, p.name, there(4))
-		}, after: func(t *testing.T, p pathSession) { s.move(t, p.name, back(2)) },
-			request: pathAsked{Transfer: moveID(2), From: "any", To: "legacy", Place: 2}, told: "legacy", want: "legacy"},
-		{name: "asleep-since-before-the-operators-step", request: pathAsked{From: "none", To: "legacy"}, want: "legacy"},
+		}, after: func(t *testing.T, p pathSession) { s.move(t, p.name, back(2)) }, told: "legacy"},
+		{name: "asleep-since-before-the-backup"},
 	}
 	for i := range rows {
 		rows[i].session = s.session(t, "ses_"+rows[i].name)
@@ -866,9 +916,8 @@ func TestAfterARestoreNoSessionIsInBeforeTheOperatorSetItsPath(t *testing.T) {
 	requireStoredForTheListener("before the operator's request", unknown)
 	s.requireOperatorWritesAndReads(t)
 	for _, row := range rows {
-		status, answer := s.ask(t, row.session.name, row.request)
-		if status != http.StatusOK || answer["path"] != row.want || placeOf(answer) != row.request.Place {
-			t.Errorf("%s: the operator's request = %d %v, want 200 with the path %s and the place %d", row.name, status, answer, row.want, row.request.Place)
+		if status, answer := s.ask(t, row.session.name, pathAsked{From: "any", To: "native"}); status != http.StatusOK || answer["path"] != "native" {
+			t.Errorf("%s: the operator's request = %d %v, want 200 with the path native", row.name, status, answer)
 		}
 	}
 	requireNobodyIn("after the operator's request")
@@ -880,12 +929,12 @@ func TestAfterARestoreNoSessionIsInBeforeTheOperatorSetItsPath(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			switch early := fromBefore[row.session.name]; {
 			case early.token == "":
-			case early.told == row.want:
-				row.session.admitted(t, early.token, row.want).Close()
+			case early.told == "native":
+				row.session.admitted(t, early.token, "native").Close()
 			default:
 				row.session.refused(t, early.token, "with its token from before its move")
 			}
-			row.session.requireAdmittedOn(t, row.want)
+			row.session.requireAdmittedOn(t, "native")
 		})
 	}
 }

@@ -14,8 +14,8 @@ work=$(mktemp -d "${TEST_TMPDIR:-${TMPDIR:-/tmp}}/newest-public-release-test.XXX
 work=$(cd -- "$work" && pwd -P)
 trap 'rm -rf -- "$work"' EXIT
 
-unset "${!GIT_@}" "${!GH_@}" "${!GITHUB_@}" "${!LEGION_@}" "${!LIVE_STOP_@}"
-mkdir -p "$work/bin" "$work/live-bin" "$work/home" "$work/tmp" "$work/airlock"
+unset "${!GIT_@}" "${!GH_@}" "${!GITHUB_@}" "${!LEGION_@}"
+mkdir -p "$work/bin" "$work/home" "$work/tmp" "$work/airlock"
 export HOME="$work/home" TMPDIR="$work/tmp" PATH="$work/bin:$PATH"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file
 export GIT_AUTHOR_NAME=Release GIT_AUTHOR_EMAIL=release@example.invalid
@@ -163,17 +163,6 @@ printf 'entry\n' >"$4/web/assets/index.js"
 printf '%s\n' "$2" >"$4/web/assets/lazy.js"
 SH
 chmod +x "$work/bin/gh" "$work/bin/go" "$work/bin/builder"
-for tool in bun bunx python3; do ln -s "$(type -P true)" "$work/live-bin/$tool"; done
-
-cat >"$work/observe-setup" <<'SH'
-mkdir() {
-  if [[ -n ${LEGION_E2E_RUN:-} && $HOME = "$LEGION_E2E_RUN/home" ]]; then
-    printf '%s token=%s\n' "${claude_release-}" "${GH_TOKEN-unset}"
-    exit 0
-  fi
-  command mkdir "$@"
-}
-SH
 
 repo="$work/repo"
 git init -q -b main "$repo"
@@ -181,15 +170,13 @@ git init -q --bare "$work/origin.git"
 cd "$repo"
 git remote add origin "$work/origin.git"
 mkdir -p packages/envoy/{cmd/cipherd/testdata/released-scalar-client,scripts/lib} \
-  packages/dispatch/e2e/tools scripts/e2e/lib
+  packages/dispatch/e2e/tools
 cp "$root/packages/envoy/scripts/"{build-dispatch-build,build-released-scalar-client,newest-public-release,proxy-chain-check}.sh \
   packages/envoy/scripts/
 cp "$root/packages/envoy/scripts/lib/"{await,check-stack,exec-env,rig-banner}.sh \
   packages/envoy/scripts/lib/
 cp "$root/packages/dispatch/e2e/"{harness-processes,two-builds-pair}.ts packages/dispatch/e2e/
 cp "$root/packages/dispatch/e2e/tools/retention-pair.ts" packages/dispatch/e2e/tools/
-cp "$root/scripts/e2e/dispatch-live-stop.sh" scripts/e2e/
-cp "$root/scripts/e2e/lib/"{host-tools,omp-home}.sh scripts/e2e/lib/
 printf 'package main\n' >packages/envoy/cmd/cipherd/testdata/released-scalar-client/main.go
 printf '{"secrets":[]}\n' >"$AIRLOCK_FIXTURE/secrets.json"
 cat >packages/envoy/scripts/dev-airlock.sh <<'SH'
@@ -219,18 +206,13 @@ git tag legion-envoy-v91.0.0
 commit published
 git tag -a -m 'published release' legion-envoy-v92.0.0
 git tag legion-envoy-v92.0.1
-git tag -a -m 'published release' claude-envoy-v1.0.0
 published=$(git rev-parse HEAD)
 commit prerelease
 git tag legion-envoy-v93.0.0
-git tag claude-envoy-v1.1.0
 commit draft
 git tag legion-envoy-v94.0.0
-git tag claude-envoy-v1.2.0
 commit reserved
 git tag legion-envoy-v95.0.0
-git tag claude-envoy-v1.3.0
-git tag claude-envoy-v2.0.0-rc.1
 reserved=$(git rev-parse HEAD)
 git push -q origin main --tags
 git checkout -q -b unmerged legion-envoy-v91.0.0
@@ -265,10 +247,6 @@ retention() {
   (cd "$repo/packages/dispatch" && bun e2e/tools/retention-pair.ts \
     --a "$work/a/web" --b "$work/b/web" --out "$work/retention" --builder "$work/bin/builder")
 }
-live_stop() {
-  GH_TOKEN=fixture GITHUB_REPOSITORY=example/fork LIVE_STOP_ONLY=$1 BASH_ENV="$work/observe-setup" \
-    PATH="$work/live-bin:$PATH" bash "$repo/scripts/e2e/dispatch-live-stop.sh"
-}
 
 failed=0
 expect() {
@@ -293,10 +271,6 @@ legion-envoy-v92.0.0 public
 legion-envoy-v93.0.0 prerelease
 legion-envoy-v94.0.0 draft
 legion-envoy-v96.0.0 public
-claude-envoy-v1.0.0 public
-claude-envoy-v1.1.0 prerelease
-claude-envoy-v1.2.0 draft
-claude-envoy-v2.0.0-rc.1 public
 envoy-infra-aws-v1.2.3-infra8591.1 public
 EOF
 run envoy_script build-dispatch-build.sh --previous-release --resolve
@@ -313,8 +287,6 @@ run retention
 expect 'retention pair: finds a release' "$status" 0
 expect 'retention pair: builds only the first public release' "$(cat "$BUILDER_CALLS")" legion-envoy-v92.0.0
 expect 'retention pair: names the build it chose' "$(readlink "$work/retention/retention")" "$published"
-run live_stop claude-released-plugin
-expect 'live stop: the newest public stable release and its peeled commit' "$status $out" "0 claude-envoy-v1.0.0 $published token=unset"
 run bash -c 'printf "%s\n" envoy-infra-aws-v1.2.3-infra8591.1 | bash "$1"' _ "$repo/packages/envoy/scripts/newest-public-release.sh"
 expect 'provider tag: accepted as a valid full release version tag' "$status $out" '0 envoy-infra-aws-v1.2.3-infra8591.1'
 
@@ -338,7 +310,6 @@ refuses 'retention pair with no public release' retention
 expect 'retention pair with no public release: builds none' "$(cat "$BUILDER_CALLS")" ''
 refuses 'proxy chain with no public release' envoy_script proxy-chain-check.sh compat
 expect 'proxy chain with no public release: builds none' "$(cat "$GO_CALLS")" ''
-refuses 'live stop with no public release' live_stop claude-released-plugin
 
 every_reader_refuses() {
   refuses "previous build, $1" envoy_script build-dispatch-build.sh --previous-release --resolve
@@ -346,7 +317,6 @@ every_reader_refuses() {
   refuses "previous scalar client, $1" envoy_script build-released-scalar-client.sh --previous-release --out "$TMPDIR/scalar"
   refuses "retention pair, $1" retention
   refuses "proxy chain, $1" envoy_script proxy-chain-check.sh compat
-  refuses "live stop, $1" live_stop claude-released-plugin
   expect "$1: no older release is built" "$(cat "$GO_CALLS" "$BUILDER_CALLS")" ''
 }
 releases <<'EOF'
@@ -354,8 +324,6 @@ legion-envoy-v92.0.0 public
 legion-envoy-v95.0.0 unreadable
 legion-envoy-v96.0.0 unreadable
 legion-envoy-v94.0.0 unreadable
-claude-envoy-v1.0.0 public
-claude-envoy-v1.3.0 unreadable
 EOF
 every_reader_refuses 'unreadable read'
 
@@ -505,7 +473,5 @@ expect 'explicit scalar commit: takes its tag' "$status $(cat "$TMPDIR/scalar/RE
 : >"$GO_CALLS"
 run envoy_script proxy-chain-check.sh compat --old-client-ref legion-envoy-v95.0.0
 expect 'explicit old client ref: builds that ref' "$(cat "$GO_CALLS")" './cmd/cipher reserved'
-run live_stop claude-bridge-live
-expect 'live stop without the released plugin check: selects none' "$status $out" '0  token=unset'
 expect 'explicit refs: no release is looked up' "$(cat "$GH_CALLS")" ''
 exit "$failed"

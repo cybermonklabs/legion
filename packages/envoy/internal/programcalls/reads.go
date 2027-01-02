@@ -13,8 +13,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sync/errgroup"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -26,7 +24,6 @@ import (
 
 const (
 	registrationView = "registration"
-	listReadsAtOnce  = 16
 )
 
 var (
@@ -229,41 +226,44 @@ func (f *Front) serveSessions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *call) sessions(ctx context.Context, query listenerwire.SessionsQuery) ([]listenerwire.SessionInfo, error) {
-	held, err := c.readPresences(ctx)
+	held, err := c.hearSessions(ctx, query.IDs)
 	if err != nil {
 		c.logger.Warn("listener could not read the presence of the sessions", slog.String("error", err.Error()))
 		return nil, errSessionsUnread
 	}
-	lists, err := c.followers.List(ctx)
+	now := c.clock.Now()
+	absenceKnown := held.service.AbsenceKnown(now)
+	if query.IDs == nil && !absenceKnown {
+		return nil, errAbsenceUnknown
+	}
+	lists, err := c.followers.Lists(ctx)
 	switch {
 	case errors.Is(err, store.ErrListsBehind):
 		return nil, listsRefilling()
 	case err != nil:
 		return nil, err
 	}
-	topicsOf := make(map[string][]string, len(lists))
-	for _, list := range lists {
-		topicsOf[list.SessionID] = list.Topics
-	}
 	rolesOf, err := c.rolesShown(ctx)
 	if err != nil {
 		return nil, err
 	}
-	now := c.clock.Now()
-	rows := make([]listenerwire.SessionInfo, 0, len(held))
-	for _, session := range held {
-		info := sessionInfo(session, now)
-		if info.State == listenerwire.SessionLive || query.IncludeUnresponsive && info.State == listenerwire.SessionUnresponsive {
-			rows = append(rows, info)
-		}
+	rows := make([]listenerwire.SessionInfo, 0, len(held.sessions))
+	for _, session := range held.sessions {
+		rows = append(rows, sessionInfo(session, now))
 	}
-	rows = slices.DeleteFunc(rows, func(info listenerwire.SessionInfo) bool { return !selected(query, info) })
-	if rows, err = c.withoutHidden(ctx, rows); err != nil {
+	if rows, err = c.withoutHidden(rows, lists); err != nil {
 		return nil, err
 	}
+	away := func(info listenerwire.SessionInfo) bool {
+		return info.State != listenerwire.SessionLive && (!query.IncludeUnresponsive || info.State != listenerwire.SessionUnresponsive)
+	}
+	if !absenceKnown && slices.ContainsFunc(rows, away) {
+		return nil, errAbsenceUnknown
+	}
+	rows = slices.DeleteFunc(rows, func(info listenerwire.SessionInfo) bool { return away(info) || !selected(query, info) })
 	for i := range rows {
 		id := rows[i].SessionID
-		if rows[i].Topics, err = c.hold.shownTopics(topicsOf[id]); err != nil {
+		if rows[i].Topics, err = c.hold.shownTopics(lists[id].Topics); err != nil {
 			return nil, err
 		}
 		if rows[i].Roles, err = c.hold.shownRoles(rolesOf[id]); err != nil {
@@ -284,8 +284,7 @@ func listsRefilling() *refused {
 
 func selected(query listenerwire.SessionsQuery, info listenerwire.SessionInfo) bool {
 	switch {
-	case query.IDs != nil && !slices.Contains(query.IDs, info.SessionID),
-		!strings.Contains(info.Dir, query.Dir),
+	case !strings.Contains(info.Dir, query.Dir),
 		!strings.Contains(info.Title, query.Title),
 		query.Machine != "" && info.Host != query.Machine && info.MachineID != query.Machine,
 		query.OmitSubagents && subagentTitle.MatchString(info.Title),
@@ -297,28 +296,20 @@ func selected(query listenerwire.SessionsQuery, info listenerwire.SessionInfo) b
 
 // withoutHidden leaves out each session that the caller may not see. One whose list cannot be understood is
 // left out too, so that one bad list does not end each answer.
-func (c *call) withoutHidden(ctx context.Context, rows []listenerwire.SessionInfo) ([]listenerwire.SessionInfo, error) {
-	if !c.hold.mayHide() {
-		return rows, nil
-	}
-	hidden := make(map[string]bool, len(rows))
-	answers := make([]bool, len(rows))
-	group, ctx := errgroup.WithContext(ctx)
-	group.SetLimit(listReadsAtOnce)
-	for i, row := range rows {
-		group.Go(func() (err error) {
-			answers[i], err = c.hides(ctx, row.SessionID)
-			if errors.Is(err, errMalformedList) {
-				answers[i], err = true, nil
-			}
-			return err
-		})
-	}
-	if err := group.Wait(); err != nil {
-		return nil, err
-	}
-	for i, row := range rows {
-		hidden[row.SessionID] = answers[i]
-	}
-	return slices.DeleteFunc(rows, func(info listenerwire.SessionInfo) bool { return hidden[info.SessionID] }), nil
+func (c *call) withoutHidden(rows []listenerwire.SessionInfo, lists map[string]store.SessionList) ([]listenerwire.SessionInfo, error) {
+	var failed error
+	shown := slices.DeleteFunc(rows, func(info listenerwire.SessionInfo) bool {
+		judge := c.hold.over(info.SessionID)
+		if !judge.mayHide() {
+			return false
+		}
+		list, listed := lists[info.SessionID]
+		if listed && !list.Decoded {
+			return true
+		}
+		hidden, err := judge.hides(rights{projects: list.Projects, known: listed})
+		failed = errors.Join(failed, err)
+		return hidden
+	})
+	return shown, failed
 }

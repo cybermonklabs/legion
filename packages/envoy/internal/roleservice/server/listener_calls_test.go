@@ -35,10 +35,6 @@ const (
 	soft, hard   = native.RoleClaimModeSoft, native.RoleClaimModeHard
 )
 
-var listenerCalls = []string{
-	native.RoleSendVerb, native.RoleCallVerbClaim, native.RoleCallVerbRelease, native.RoleCallVerbRead, native.RoleHoldersVerb,
-}
-
 func served(names ...string) roles.Group { return roles.Group{Side: roles.GroupService, Roles: names} }
 
 func acme(name string) rolelease.Role { return rolelease.Role{Project: "ACME", Name: name} }
@@ -51,7 +47,7 @@ func startGranted(t *testing.T, small, rest roles.Group) *service {
 	t.Helper()
 	hub := startCallout(t, map[string]string{
 		"role-service/-/*": "service", "role-storage/-/*": "service", "listener/" + hubListener + "/*": hubListener,
-		"edge-listener/" + edgeListener + "/ACME": edgeListener, "dispatch/dispatch-a/*": "dispatch-a", "daemon/-/-": "acme",
+		"dispatch/dispatch-a/*": "dispatch-a", "daemon/-/-": "acme",
 	}, testnatscallout.DaemonProjects("system:serviceaccount:example-ns:acme", "ACME"))
 	cluster := &testnats.Cluster{Servers: []*testnats.Server{testnats.ServerAt(hub.URL())}}
 	trusted := TrustedScopes{{native.RoleCallerDaemon, "acme"}: behind("daemon:acme", named("ACME"))}
@@ -103,12 +99,22 @@ func (s *service) signedIn(t *testing.T, kind, identity string, scope native.Can
 
 func (s *service) listener(t *testing.T, id string, projects ...string) speaker {
 	t.Helper()
+	// The hub gives a listener no claim and no release. The listeners of earlier releases make both.
+	return s.listenerOn(t, id, projects, func(inbox nats.Option) *nats.Conn { return s.connect(t, inbox) })
+}
+
+func (s *service) signedInListener(t *testing.T) speaker {
+	t.Helper()
+	return s.listenerOn(t, hubListener, nil, func(inbox nats.Option) *nats.Conn { return s.signIn(t, hubListener, inbox) })
+}
+
+func (s *service) listenerOn(t *testing.T, id string, projects []string, connect func(inbox nats.Option) *nats.Conn) speaker {
+	t.Helper()
 	ceiling, err := natsgrant.RoleListenerScope(id, len(projects) == 0, projects)
 	require.NoError(t, err)
 	contextID, err := native.ListenerContextID(id, ceiling)
 	require.NoError(t, err)
-	return s.speaker(t, native.RoleCallerListener, id, contextID, native.RoleRequestAuthority{Ceiling: &ceiling},
-		func(inbox nats.Option) *nats.Conn { return s.signIn(t, id, inbox) })
+	return s.speaker(t, native.RoleCallerListener, id, contextID, native.RoleRequestAuthority{Ceiling: &ceiling}, connect)
 }
 
 func (p speaker) naming(caller native.VerifiedDelegatedCaller) speaker {
@@ -233,16 +239,6 @@ func TestAnEdgeListenerReachesTheRolesOfItsOwnProjectAlone(t *testing.T) {
 	s.session(t, "ses_acme", named("ACME")).takes(t, acme("reviewer"))
 	edge := s.listener(t, edgeListener, "ACME")
 
-	t.Run("the hub refuses a call that states every project", func(t *testing.T) {
-		everywhere := s.listener(t, edgeListener)
-		for _, verb := range listenerCalls {
-			subject, err := native.RoleServiceSubject(verb, everywhere.kind, everywhere.identity, everywhere.contextID)
-			require.NoError(t, err)
-			require.NoError(t, edge.conn.Publish(subject, nil))
-			require.NoError(t, edge.conn.FlushWithContext(testnats.Context(t)))
-			require.ErrorContains(t, edge.conn.LastError(), fmt.Sprintf("Permissions Violation for Publish to %q", subject))
-		}
-	})
 	for _, kind := range []string{native.RoleScopePublic, native.RoleScopePerson} {
 		t.Run("a caller who sees every public project, as "+kind, func(t *testing.T) {
 			scope := public(person)
@@ -329,7 +325,7 @@ func TestASessionIsServedThroughAListenerAsWhenItCallsItself(t *testing.T) {
 			held["PRIV/"+secret.Name], held["_/"+nowhere.Name] = "ses_d", "ses_a"
 		})
 	}
-	require.Equal(t, held, holdersOf(hub.holders(t)), "a listener of every project reads every holder")
+	require.Equal(t, held, holdersOf(s.signedInListener(t).holders(t)), "a listener of every project reads every holder")
 }
 
 func TestAListenerNamesTheSessionThatHoldsARole(t *testing.T) {
@@ -530,7 +526,7 @@ func TestADaemonBehindAListenerReadsWhoHoldsARoleOfItsProject(t *testing.T) {
 	s.session(t, "ses_core", named("CORE")).takes(t, elsewhere)
 	daemon := native.VerifiedDelegatedCaller{Kind: native.RoleCallerDaemon, Identity: "priv", Scope: behind("daemon:priv", named("PRIV"))}
 
-	through := s.listener(t, hubListener).naming(daemon)
+	through := s.signedInListener(t).naming(daemon)
 	read := through.read(t, own)
 	require.Equal(t, native.LeaseResultLease, read.Result, "a daemon that hears of no holder starts another agent")
 	require.Equal(t, epoch, read.HolderEpoch)
@@ -676,7 +672,7 @@ func TestTwoCallersWhomNobodyVerifiedAreNotOnePerson(t *testing.T) {
 func TestAnUnnamedSendIsStoredOnceAndReadByTheHolder(t *testing.T) {
 	t.Parallel()
 	s := startGranted(t, served(), served())
-	job := s.listener(t, hubListener).naming(native.VerifiedDelegatedCaller{Kind: native.RoleCallerUnnamed, Identity: native.RoleUnnamedIdentity, Scope: public(native.RoleUnverified)})
+	job := s.signedInListener(t).naming(native.VerifiedDelegatedCaller{Kind: native.RoleCallerUnnamed, Identity: native.RoleUnnamedIdentity, Scope: public(native.RoleUnverified)})
 	role, holder := acme("reviewer"), s.session(t, "ses_a", named("ACME"))
 	require.Equal(t, native.RoleSendRefusalNoSourceSession, job.sends(t, "publish.early", role, nil).Reason, "nobody would hear that it ended unread")
 	s.seen(t, "ses_a", "p1")
@@ -755,7 +751,7 @@ func leaseText(t *testing.T) (native.RoleLeaseRead, []byte) {
 func TestACallThatAListenerPassedOnGoesToNoListener(t *testing.T) {
 	t.Parallel()
 	s := startGranted(t, roles.Group{Side: roles.GroupListener, Roles: []string{"ACME.reviewer"}}, served())
-	taking := s.signIn(t, hubListener)
+	taking := s.connect(t)
 	passed := standInOn(t, taking, accepted())
 	_, lease := leaseText(t)
 	asked := answersQuestions(t, taking, func(*nats.Msg) []byte { return lease })
@@ -807,7 +803,7 @@ func TestAListenerSaysWhoHoldsARoleThatItServes(t *testing.T) {
 
 	lease, text := leaseText(t)
 	answers := make(chan func(*nats.Msg) []byte, 1)
-	asked := answersQuestions(t, s.signIn(t, hubListener), func(question *nats.Msg) []byte { return (<-answers)(question) })
+	asked := answersQuestions(t, s.connect(t), func(question *nats.Msg) []byte { return (<-answers)(question) })
 	for _, reader := range readers {
 		answers <- func(*nats.Msg) []byte { return text }
 		require.Equal(t, lease, reader.read(t, role), reader.kind)

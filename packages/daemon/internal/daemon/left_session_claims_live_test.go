@@ -3,7 +3,6 @@
 package daemon
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -41,11 +43,13 @@ type leftSessionClaimsLive struct {
 	*personHandoverRig
 	checkout, cliHome string
 	listener          string
+	bus               *nats.Conn
+	sessions          map[string]*rigSession
 	client            *http.Client
 	failedAt          string
 }
 
-//nolint:paralleltest // a live proof whose daemon, scratch Dispatch and listener run on the one NATS server LEGION_E2E_NATS_URL names, and which writes the file LEGION_E2E_DAEMON_LOG names and the dispatch.log and listener.log beside it, which a proof beside it would share.
+//nolint:paralleltest // a live proof whose daemon, scratch Dispatch and listener run on the one NATS server LEGION_E2E_NATS_URL names, and which writes the file LEGION_E2E_DAEMON_LOG names and the dispatch.log beside it, which a proof beside it would share.
 func TestLeftSessionClaimsLive(t *testing.T) {
 	r := newLeftSessionClaimsLive(t)
 	r.step("a-fresh-session-releases-the-left-session", r.freshSessionReleasesTheLeftSession)
@@ -60,15 +64,11 @@ func newLeftSessionClaimsLive(t *testing.T) *leftSessionClaimsLive {
 		t.Skipf("%s is unset, so there is no broker for Dispatch's events, the listener and the daemon's intake; scripts/e2e/left-session-claims.sh starts a nats-server and sets it", liveNATSURLEnv)
 	}
 	checkout := liveCLICheckout(t)
-	logs := t.TempDir()
 	daemonLog := os.Getenv(liveDaemonLogEnv)
-	if daemonLog != "" {
-		logs = filepath.Dir(daemonLog)
-	}
-	listener := startSessionsListener(t, logs, natsURL)
+	listener := startIdleRigListener(t, natsURL, "left-session-claims").url
 	board := scratchDispatchOptions{natsURL: natsURL, root: checkout, env: []string{"ENVOY_URL=" + listener}}
 	if daemonLog != "" {
-		board.log = evidenceFile(t, filepath.Join(logs, "dispatch.log"))
+		board.log = evidenceFile(t, filepath.Join(filepath.Dir(daemonLog), "dispatch.log"))
 	}
 	rig := newPersonHandoverRigOn(t, board, 3)
 	rig.cfg.Gates.Design = config.DesignGateOff.Steps()
@@ -76,7 +76,7 @@ func newLeftSessionClaimsLive(t *testing.T) *leftSessionClaimsLive {
 		rig.daemonLog = evidenceFile(t, daemonLog)
 	}
 	r := &leftSessionClaimsLive{personHandoverRig: rig, checkout: checkout, cliHome: t.TempDir(), listener: listener,
-		client: &http.Client{Timeout: 10 * time.Second}}
+		bus: testnats.Connect(t, natsURL), sessions: map[string]*rigSession{}, client: &http.Client{Timeout: 10 * time.Second}}
 	r.boot()
 	r.note("Dispatch %s (database of its own, events on %s, ENVOY_URL %s), project %s; the Envoy listener on the same broker; daemon %s, design gate off",
 		r.baseURL, natsURL, listener, r.cfg.Project, r.d.base)
@@ -279,27 +279,24 @@ func (r *leftSessionClaimsLive) bringUp(launch runtime.SpawnSpec, session string
 	if err := json.Unmarshal(body, &registered); err != nil {
 		t.Fatalf("decode the registration of %s from %s: %v", launch.Claim, body, err)
 	}
-	r.onTheListener(session, string(launch.Claim))
+	r.onTheListener(session)
 	return registered.Secret
 }
 
-func (r *leftSessionClaimsLive) onTheListener(session, title string) {
+func (r *leftSessionClaimsLive) onTheListener(id string) {
 	t := r.t
 	t.Helper()
-	status, answer := r.listenerCall(http.MethodPost, "/v1/interests/subscribe", map[string]any{
-		"session_id": session, "title": title, "topics": []string{}, "capabilities": []string{}, "self_subscribed": true,
-		"delivery": map[string]any{"consumer": true, "epoch": session + "-epoch"},
-	})
-	var registered struct {
-		Delivery *struct {
-			Mode string `json:"mode"`
-		} `json:"delivery"`
+	session := newRigSession(r.bus, id, nil)
+	t.Cleanup(func() { _ = session.end() })
+	if err := session.open(false); err != nil {
+		t.Fatal(err)
 	}
-	if status != http.StatusOK || json.Unmarshal(answer, &registered) != nil || registered.Delivery == nil || registered.Delivery.Mode != "consumer" {
-		t.Fatalf("the listener's registration of %s = %d %s, want 200 with its own consumer's delivery", session, status, answer)
+	if err := session.beat(); err != nil {
+		t.Fatal(err)
 	}
-	r.within("", "the listener to read "+session+" live", func() (string, bool) {
-		status, answer := r.registryRead(session)
+	r.sessions[id] = session
+	r.within("", "the listener to read "+id+" live", func() (string, bool) {
+		status, answer := r.registryRead(id)
 		var info struct {
 			State string `json:"state"`
 		}
@@ -307,53 +304,33 @@ func (r *leftSessionClaimsLive) onTheListener(session, title string) {
 	})
 }
 
-func (r *leftSessionClaimsLive) endSession(session string) {
+func (r *leftSessionClaimsLive) endSession(id string) {
 	t := r.t
 	t.Helper()
-	if status, answer := r.listenerCall(http.MethodDelete, "/v1/sessions/"+url.PathEscape(session), nil); status != http.StatusOK {
-		t.Fatalf("the listener's DELETE of %s's registration = %d %s, want 200", session, status, answer)
+	if err := r.sessions[id].leave(); err != nil {
+		t.Fatal(err)
 	}
 	var last string
-	r.within("", "the listener to read "+session+" gone", func() (string, bool) {
-		status, answer := r.registryRead(session)
+	r.within("", "the listener to read "+id+" gone", func() (string, bool) {
+		status, answer := r.registryRead(id)
 		last = fmt.Sprintf("%d %s", status, answer)
 		return last, status == http.StatusNotFound
 	})
-	r.note("%s's process ended: DELETE /v1/sessions/%s answered 200, and GET /v1/registry/%s?include=unresponsive answers %s, so Dispatch reads it gone",
-		session, session, session, last)
+	r.note("%s's process ended: it took its presence back, and GET /v1/registry/%s?include=unresponsive answers %s, so Dispatch reads it gone",
+		id, id, last)
 }
 
 func (r *leftSessionClaimsLive) registryRead(session string) (int, []byte) {
-	r.t.Helper()
-	return r.listenerCall(http.MethodGet, "/v1/registry/"+url.PathEscape(session)+"?include=unresponsive", nil)
-}
-
-func (r *leftSessionClaimsLive) listenerCall(method, path string, body any) (int, []byte) {
 	t := r.t
 	t.Helper()
-	var reader io.Reader
-	if body != nil {
-		encoded, err := json.Marshal(body)
-		if err != nil {
-			t.Fatalf("encode %s %s: %v", method, path, err)
-		}
-		reader = bytes.NewReader(encoded)
-	}
-	request, err := http.NewRequest(method, r.listener+path, reader)
+	response, err := r.client.Get(r.listener + "/v1/registry/" + url.PathEscape(session) + "?include=unresponsive")
 	if err != nil {
-		t.Fatalf("build %s %s: %v", method, path, err)
-	}
-	if body != nil {
-		request.Header.Set("Content-Type", "application/json")
-	}
-	response, err := r.client.Do(request)
-	if err != nil {
-		t.Fatalf("the listener's %s %s: %v", method, path, err)
+		t.Fatalf("read the registry entry of %s: %v", session, err)
 	}
 	defer response.Body.Close()
 	answer, err := io.ReadAll(response.Body)
 	if err != nil {
-		t.Fatalf("read the listener's answer to %s %s: %v", method, path, err)
+		t.Fatalf("read the listener's answer about %s: %v", session, err)
 	}
 	return response.StatusCode, answer
 }

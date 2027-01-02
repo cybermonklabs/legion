@@ -92,7 +92,7 @@ func TestSettledCloseRefusalReachesTheArchitectSession(t *testing.T) {
 	}
 
 	token := mustClaimToken(t, issue, claim.RoleArchitect)
-	live := newRealServiceRigFor(t, project, nil, string(token))
+	live := newRealServiceRigFor(t, project)
 	session, epoch := live.claims(t, string(token))
 	conn := live.daemon(t, tokenAccount, true)
 	service, err := notify.NewRoleService(project, func() *nats.Conn { return conn })
@@ -280,7 +280,7 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	}
 	setMergeVisible(false, 44, 45)
 	token := mustClaimToken(t, issue, claim.RoleArchitect)
-	mail := newRealServiceRigFor(t, project, nil, string(token))
+	mail := newRealServiceRigFor(t, project)
 	session, epoch := mail.claims(t, string(token))
 	conn := mail.daemon(t, tokenAccount, true)
 	service, err := notify.NewRoleService(project, func() *nats.Conn { return conn })

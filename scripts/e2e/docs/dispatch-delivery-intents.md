@@ -7,7 +7,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 ```
 
 Bazel runs it sealed, one `small` test per case: `//scripts:dispatch_delivery_intents_<case>_test`, with the case's `-` as `_`, generated from `DELIVERY_INTENTS_CASES` in `scripts/BUILD.bazel`, and `bazel test //scripts:dispatch_delivery_intents_test` runs them all.
-Each target sets `DELIVERY_INTENTS_E2E_CASE` to its case and hands the run the seven programs of `//packages/envoy:delivery_intents_binaries` in `DELIVERY_INTENTS_E2E_BINARIES`, the driver's bundle (`//scripts:delivery_intents_driver_bundle`, the driver with the `nats` client built in) in `DELIVERY_INTENTS_E2E_DRIVER`, a PostgreSQL server of its own (the `postgres` service, which sets `LEGION_TEST_PG_DSN`) and Bun.
+Each target sets `DELIVERY_INTENTS_E2E_CASE` to its case and hands the run the programs of `//packages/envoy:delivery_intents_binaries` in `DELIVERY_INTENTS_E2E_BINARIES`, the driver's bundle (`//scripts:delivery_intents_driver_bundle`, the driver with the `nats` client and Envoy's contracts built in) in `DELIVERY_INTENTS_E2E_DRIVER`, a PostgreSQL server of its own (the `postgres` service, which sets `LEGION_TEST_PG_DSN`) and Bun.
 So the run builds nothing and unpacks no dependency install, and each program writes its log in the test's undeclared outputs while the run goes, so a target killed at its deadline keeps the lines written until then.
 The `loopback_libpq` tool supplies the absolute path of the declared PostgreSQL client library in `LOOPBACK_LIBPQ`.
 A new case needs its own name in `DELIVERY_INTENTS_CASES`, and the case must pass alone within the 60 s deadline, the setup and the Postgres service included.
@@ -16,7 +16,9 @@ Runs on any Linux host with `bun`, `curl`, `python3` and libpq (for [`lib/held-p
 It is the live proof of Dispatch's delivery intents:
 every mention, direct message and broadcast Dispatch commits is delivered exactly once, from the delivery intent its own write committed, however the server dies around it.
 Nothing here is a stand-in for Envoy:
-the listener is the real one, built from the checkout (`packages/envoy/cmd/listener`), and the two sessions hold the consumers it relays to.
+the listener and the role service are the real ones, built from the checkout (`packages/envoy/cmd/listener`, `packages/envoy/cmd/role-service`).
+The two sessions are the run's own, and no agent runs:
+what the cases prove ends where a session reads its mail, in Envoy's log and in the mailbox of its role.
 
 Each item below names an input and its default, then what it means.
 
@@ -37,7 +39,7 @@ Each item below names an input and its default, then what it means.
 
 - `DELIVERY_INTENTS_E2E_BINARIES` — unset, which builds every program from this checkout
 
-  a directory holding `listener`, `natsd`, `fixturebuckets`, `dispatch`, `dev-oidc-issuer`, `broker` and `role-service`, the names `//packages/envoy:delivery_intents_binaries` gives them:
+  a directory holding `listener`, `natsd`, `fixturebuckets`, `fixturesessions`, `dispatch`, `dev-oidc-issuer`, `broker` and `role-service`, the names `//packages/envoy:delivery_intents_binaries` gives them:
   the run takes those and builds nothing, and refuses `--build-from` beside it.
   A relative path is read under `TEST_SRCDIR`, as a Bazel target's `$(rlocationpath)` names it
 
@@ -73,24 +75,24 @@ each of the nine or so starts the driver makes serves on a copy of that one list
 The script drops every inherited `BROKER_*`, `DISPATCH_*`, `ENVOY_*` and `NATS_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
 Bun runs with `--no-env-file`, for both the checkout driver and its bundle, so a working-directory `.env` cannot restore those connection-routing variables.
 The rig starts its own JetStream server using `internal/testnats/cmd/natsd` and reads the server's chosen loopback address and port from its log.
-It runs `internal/testnats/cmd/fixturebuckets` to provision the operator-managed buckets before starting the listener.
+It runs `internal/testnats/cmd/fixturebuckets` to provision the operator-managed stores before starting the listener, those of the sessions' native path (`-native-stores`) and of the role service (`-role-stores`) among them.
 The listener reports `/healthz` 503 `waiting` while a required bucket is missing.
-The rig starts `cmd/dev-oidc-issuer` through `lib/dispatch-identity.sh` to give Dispatch an identity accepted for role-marked sends.
+The rig starts `cmd/dev-oidc-issuer` through `lib/dispatch-identity.sh` to give Dispatch its identity at the listener.
 It starts the real listener with that issuer's audience and principal.
-The NATS server stands behind the auth callout that the secrets broker (`cmd/cipherd`) answers: a listener takes a send that the role service passes on only there.
+The NATS server stands behind the auth callout that the secrets broker (`cmd/cipherd`) answers.
 The issuer writes a token of an account of its own for each of the listener, Dispatch and the role service, and the broker gives each the rights that a deployment has.
-`fixturebuckets` and the driver, which are none of those programs, share one static user that natsd admits by itself (`-callout-static-seed`).
-`fixturebuckets` also makes the role service's stores (`-role-stores`), with a record that leaves every role to the listeners, so the role service passes each send on to the listener.
-The role service (`cmd/role-service`) is the driver's, as the server is, and only the cases at `DISPATCH_ROLE_DELIVERY=service` start it.
+`fixturebuckets`, `fixturesessions` and the driver, which are none of those programs, share one static user that natsd admits by itself (`-callout-static-seed`).
+The role service (`cmd/role-service`) is the driver's, as the server is: the cases about a role stop it and start it again.
 The server itself is the driver's: `dispatch-delivery-intents.ts` starts it with the environment the script wrote for it and nothing else, `SIGKILL`s it where a case asks for that, and starts it again on the keeper's socket, which is the same port every time.
 That environment sets `DISPATCH_NATIVE_REMOVAL_STEP=off`, as every launcher of the server in this repository does: a build that reads it refuses to start in server mode without it, and an older one accepts it and reads none of it.
 
-The two sessions, `dintents-a` and `dintents-b`, register through `POST /v1/interests/subscribe` asking for their own consumers, and the driver stands in for both:
-it answers each relay frame on `notifications.envoy.deliver.<session>` `received` and then `done`, as a plugin does, answers the send route's connection probe, and counts the copies each consumer was handed.
-`dintents-a` claims the role `dintents-role` through `POST /v1/roles/set`.
+`internal/testnats/cmd/fixturesessions` keeps the presence of the two sessions, `dintents-a` and `dintents-b`, and the driver reads for both:
+it counts each stored message of Envoy's log on a subject that names the session, and each copy that the role service hands the session from the mailbox of a role that it holds.
+`dintents-a` claims the role `dintents-role` at the role service.
+Dispatch runs with `DISPATCH_ROLE_DELIVERY=service`, so it sends to a role through the role service alone; the timing run leaves that setting out.
 The person every write names is `delivery-intents`, through the trusted header (`DISPATCH_IDENTITY=header:X-Dispatch-User`), and the issue is `DIN-1`.
 
-Each item below names a case and how it is driven, then what each session's consumer must have been handed for the case to pass.
+Each item below names a case and how it is driven, then which copies each session must have for the case to pass.
 
 - `mention-session` — the person comments on `DIN-1` mentioning `session:dintents-a`
 
@@ -100,18 +102,6 @@ Each item below names a case and how it is driven, then what each session's cons
 
   one copy for `dintents-a`, none for `dintents-b`:
   the intent its write committed is relayed by the process that follows it, exactly once
-
-- `mention-role` — the person comments mentioning `role:dintents-role`, which `dintents-a` holds
-
-  one copy for `dintents-a`, none for `dintents-b`
-
-- `mention-role-moved` — the same, with the run holding the outbox's publisher hold `dispatch-outbox` from before the write until after the move, the server `SIGKILL`ed on its answer, the claim moved to `dintents-b` while it is down, and the server started again
-
-  one copy for `dintents-b`, none for `dintents-a`:
-  the role's holder at delivery is handed the comment, and the holder at the write is handed nothing.
-  The hold is what makes that certain rather than likely:
-  the write wakes the first process's outbox at its commit, and that outbox would resolve the role and send while the write's answer was still in flight.
-  The case takes the hold through the SQL helper and waits for the server to report `outbox_publisher` false (`/healthz`) before it writes, so the only relay of the intent is the restarted server's, after the claim has moved
 
 - `message-direct` — the person sends a direct message to `dintents-a` (`POST /api/v1/agents/{session_id}/messages`)
 
@@ -139,12 +129,12 @@ Each item below names a case and how it is driven, then what each session's cons
 
 - `order-burst` — the person sends 10 direct messages to `dintents-a`, each once the one before it has answered
 
-  each message stored once in `dintents-a`'s stream, in the order they were written:
-  each one's `Envoy-Stream-Seq` is higher than the one before it
+  each message stored once in the log, in the order they were written:
+  each one's sequence there is higher than the one before it
 
 - `order-burst-killed` — 10 direct messages to `dintents-a` with the run holding the outbox's publisher hold while the person writes, each sent once the one before it has committed its delivery intent (read in `delivery_intents`) rather than once it has answered, and the server `SIGKILL`ed on the last answer and started again
 
-  every create answers `pending`, and, as in `order-burst`, the stream holds each message once, in the order they were written:
+  every create answers `pending`, and, as in `order-burst`, the log holds each message once, in the order they were written:
   the next process relays the whole burst, its intent pass and its event batches side by side
 
 - `rolled-back` — the server is restarted with `DISPATCH_TEST_HOOKS=1 DISPATCH_TEST_DELIVERY_COMMIT=rollback`, which fails every delivery write inside its own transaction, and the person's comment is written there; the server is then restarted with no hook
@@ -158,36 +148,43 @@ Each item below names a case and how it is driven, then what each session's cons
   a kill between a write's delivery intents and its commit leaves nothing at all.
   The rows are read because the copies alone would not see a comment and an attempt that did commit without their intents: nothing of this build sends such an attempt until the relay's adoption takes it, a claim lease after the write
 
-Every case above runs with `DISPATCH_ROLE_DELIVERY=listener`, the default.
-The five below run with `DISPATCH_ROLE_DELIVERY=service`, where Dispatch sends to a role through the role service.
+The five cases below are about a role.
 Dispatch's NATS user may itself publish to a session and to a role, so no copy says who sent it.
-So each of the five also reads the role service's own count, `envoy_role_service_sends_total` for `caller_kind="dispatch"`: it must equal the number of Dispatch's messages to a role that the stream stored since the case began, and a send that went around the service makes the two differ.
+So each of the five also reads the role service's own count, `envoy_role_service_sends_total` for `caller_kind="dispatch"`: it must equal the number of Dispatch's messages to a role that the log and the role mailboxes stored since the case began, and a send that went around the service makes the two differ.
 
-- `mention-role-service` and `mention-role-moved-service` — as `mention-role` and `mention-role-moved`
+- `mention-role-service` — the person comments mentioning `role:dintents-role`, which `dintents-a` holds
 
-  the same copies
+  one copy for `dintents-a`, none for `dintents-b`
+
+- `mention-role-moved-service` — the same, with the run holding the outbox's publisher hold `dispatch-outbox` from before the write until after the move, the server `SIGKILL`ed on its answer, the claim moved to `dintents-b` while it is down, and the server started again
+
+  one copy for `dintents-b`, none for `dintents-a`:
+  the role's holder at delivery gets the comment, and the holder at the write gets nothing.
+  The hold is what makes that certain rather than likely:
+  the write wakes the first process's outbox at its commit, and that outbox would send while the write's answer was still in flight.
+  The case takes the hold through the SQL helper and waits for the server to report `outbox_publisher` false (`/healthz`) before it writes, so the only relay of the intent is the restarted server's, after the claim has moved
 
 - `role-held` — `dintents-a` holds the role and the role service is stopped; the person comments mentioning the role, sends a message to it, and comments on an issue that is routed to it; after 10 seconds the driver starts the role service
 
-  no copy in those 10 seconds, for either session or in the stream, though the waiting event's `attempt_count` shows that the outbox tried it; then one copy of each for `dintents-a`, as Dispatch's, one of each in the stream, and Dispatch takes the reply of `dintents-a` to the comment
+  no copy in those 10 seconds, for either session or in any store, though the waiting event's `attempt_count` shows that the outbox tried it; then one copy of each for `dintents-a`, as Dispatch's, one of each in the stores, and Dispatch takes the reply of `dintents-a` to the comment
 
 - `role-unheld` — the person comments mentioning `role:dintents-unheld`, which nobody holds, and comments twice on an issue that is routed to it; then `dintents-a` claims it
 
-  the stream keeps each on the role's lane, `notifications.envoy.kept.role.dintents-unheld`; after the claim, one copy of each for `dintents-a`, the two events in their order
+  the role's mailbox keeps one copy of each; after the claim, one copy of each for `dintents-a`, the two events in their order
 
-- `controller-feed` — the driver writes an event of the controller feed of the project into the database, since nothing writes one yet, while nobody holds `legion-din-controller`; it moves the event's next try an hour away, and `dintents-a` claims the role
+- `controller-feed` — the driver writes an event of the controller feed of the project into the database, since nothing writes one yet, while nobody holds `legion-din-controller`; then `dintents-a` claims the role
 
-  nothing in the stream before the claim; after it, one copy for `dintents-a` within 30 seconds
+  nothing stored before the claim; after it, one copy for `dintents-a` from the outbox's ordinary tries: no claim wakes the event, and the first try to end after the claim can have asked for the holder before it, so the case waits for the second
 
 A case that expects a copy waits up to 60 s for it and 4 s more, in which a second copy of the same write would show;
 one that expects none waits until the restarted server reports that it holds the outbox's publisher hold (`/healthz`'s `outbox_publisher`), whose first intent pass runs at once, and listens 4 s more.
 
 Every case runs, or the one `DELIVERY_INTENTS_E2E_CASE` names, and prints `== <case>`, what it read, and `ok <case>` or `FAIL <case>: <why>`;
 a summary follows, and any FAIL exits 1.
-The work directory, under `TMPDIR`, holds the binaries and, with no evidence directory, the logs of natsd, fixturebuckets, the issuer, the broker, the listener, the role service and every server the driver started.
+The work directory, under `TMPDIR`, holds the binaries and, with no evidence directory, the logs of natsd, fixturebuckets, fixturesessions, the issuer, the broker, the listener, the role service and every server the driver started.
 It is removed when the run passes and named when it fails.
 Failed runs retain diagnostic logs, but cleanup removes the binaries, NATS data, `dispatch-env.json`, the keys of the callout and the identity tokens that the run made.
-Shell tracing stops before the listener token, agent token and signing key are generated.
+Shell tracing stops before the agent token and signing key are generated.
 Cleanup stops every process the run started, including the server and the role service that the driver owns, and attempts to drop the run's databases.
 If a database cannot be dropped, cleanup warns; that warning alone does not change the run's exit status.
 

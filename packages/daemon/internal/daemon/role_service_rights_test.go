@@ -52,6 +52,7 @@ func newSignInRig(t *testing.T, project string, services ...string) *signInRig {
 	if err != nil {
 		t.Fatalf("give the hub the buckets that a listener copies: %v", err)
 	}
+	hub.ProvisionRoleStores(t, r.admin)
 	if r.stream, err = jetstream.New(r.admin); err != nil {
 		t.Fatal(err)
 	}

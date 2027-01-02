@@ -28,7 +28,7 @@ var updateStepGoldens = flag.Bool("update-step-goldens", false, "rewrite the ste
 func stepRenderInput(t *testing.T, step natslayout.Step) core.Authorization {
 	t.Helper()
 	a := defaultRenderInput(t)
-	a.Layout, a.EdgeMachines = step, []string{stepEdgeMachine}
+	a.Layout = step
 	for i := range a.Users {
 		a.Users[i].Publish = core.WithPublishDeny(a.Users[i].Publish, fanoutDenies)
 	}
@@ -124,79 +124,28 @@ func requireRenderRefusal(t *testing.T, err error, rule verify.Rule, subject str
 		"no %s refusal of %s among %v", rule, subject, refusals)
 }
 
-var transferReads = []string{"$JS.API.STREAM.INFO.KV_envoy_transfers", "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
-
-func accountReplies(machineID string) []string {
-	var replies []string
-	for _, word := range natslayout.StoreAccountWords() {
-		replies = append(replies, natsgrant.ListenerAccountReplyPrefix(machineID, word)+".>")
-	}
-	return replies
-}
-
-func TestTheDefaultRenderIsMainsButTheBarrierDenyAndTheLeaderReads(t *testing.T) {
+func TestTheDefaultRenderIsItsGoldenAndTheBarrierDenies(t *testing.T) {
 	t.Parallel()
 	a := defaultRenderInput(t)
 	require.Equal(t, natslayout.StepNone, a.Layout)
 	text, err := a.Render(hubHeader)
 	require.NoError(t, err)
-	main := golden(t, defaultRenderGolden)
-	require.NotEqual(t, main, text, "the head renders main's text: the barrier deny is missing")
 
 	barriers := []string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}
 	withoutBarriers := text
-	for _, entry := range slices.Concat(barriers, []string{natsgrant.FanoutAsk, natsgrant.FanoutDispatchAnswers + ".>"}) {
+	for _, entry := range barriers {
 		withoutBarriers = strings.ReplaceAll(withoutBarriers, `, "`+entry+`"`, "")
 	}
-	lines := strings.Split(withoutBarriers, "\n")
-	for i := 1; i < len(lines); i++ {
-		switch strings.TrimSpace(lines[i-1]) {
-		case "# example-listener", "# example-listener-host", "# example-edge":
-			lines[i] = strings.Replace(lines[i], `, "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"`, "", 1)
-		case "# example-webhook":
-			lines[i] = strings.Replace(lines[i],
-				`"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES", "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"`,
-				`"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES"`, 1)
-			lines[i] = strings.Replace(lines[i],
-				`"envoy.ci.receipts.>", "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"`,
-				`"envoy.ci.receipts.>", "$JS.API.STREAM.INFO.ENVOY_CI_COPIES", "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"`, 1)
-		}
-	}
-	withoutCopyInfo := strings.Join(lines, "\n")
-	recordReaders := []string{"example-listener", "example-listener-host", "example-webhook", "example-dispatch", "example-edge"}
-	records := `, "` + strings.Join(transferReads, `", "`) + `"`
-	require.Equal(t, len(recordReaders), strings.Count(withoutCopyInfo, records), "the render's lists that hold the reads of the records of moves")
-	recordReplies := `, "` + bus.TransferReplyPrefix + `>"`
-	require.Equal(t, len(recordReaders)-1, strings.Count(withoutCopyInfo, recordReplies), "the render's subscribes of the replies about the records of moves")
-	withoutCopyInfo = strings.NewReplacer(records, "", recordReplies, "").Replace(withoutCopyInfo)
-	replies := `, "` + natsgrant.DispatchReplyPrefix("example-dispatch") + `.>"`
-	require.Equal(t, 1, strings.Count(withoutCopyInfo, replies), "the render's subscribes of Dispatch's reply prefix")
-	listeners := []string{"example-listener", "example-listener-host", "example-webhook", "example-dispatch"}
-	for _, listener := range listeners {
-		own := `, "` + strings.Join(accountReplies(listener), `", "`) + `"`
-		require.Equal(t, 1, strings.Count(withoutCopyInfo, own), "the render's subscribes of %s's account replies", listener)
-		withoutCopyInfo = strings.Replace(withoutCopyInfo, own, "", 1)
-	}
-	defaultText := strings.Replace(strings.Replace(withoutCopyInfo, replies, "", 1), "  timeout: 2\n", "", 1)
+	require.NotEqual(t, withoutBarriers, text, "the render denies no barrier")
 	if *updateStepGoldens {
-		require.NoError(t, os.WriteFile(filepath.Join("testdata", defaultRenderGolden), []byte(defaultText), 0o644))
-		main = defaultText
+		require.NoError(t, os.WriteFile(filepath.Join("testdata", defaultRenderGolden), []byte(withoutBarriers), 0o644))
 	}
-	requireSameText(t, main, defaultText)
+	requireSameText(t, golden(t, defaultRenderGolden), withoutBarriers)
 	users, err := core.ConfUsers([]byte(text))
 	require.NoError(t, err)
 	for _, u := range users {
 		require.Empty(t, core.AdmittedSubjects(u.Publish, barriers), "%s may publish a barrier", u.Name)
 		require.Empty(t, core.AdmittedSubjects(u.Publish, []string{native.SessionListPrefix + "ses_a"}), "%s may publish a list", u.Name)
-		for _, read := range transferReads {
-			holds := u.Publish != nil && slices.Contains(u.Publish.Allow, read)
-			require.Equal(t, slices.Contains(recordReaders, u.Name), holds, "%s's publish allow holds %s", u.Name, read)
-		}
-		hears := u.Subscribe != nil && slices.Contains(u.Subscribe.Allow, bus.TransferReplyPrefix+">")
-		require.Equal(t, u.Name != "example-edge" && slices.Contains(recordReaders, u.Name), hears, "%s subscribes to the replies about the records of moves", u.Name)
-		reply := natsgrant.DispatchReplyPrefix("example-dispatch") + ".>"
-		holds := u.Subscribe != nil && slices.Contains(u.Subscribe.Allow, reply)
-		require.Equal(t, u.Name == "example-dispatch", holds, "%s's subscribe allow holds %s", u.Name, reply)
 	}
 
 	require.NotContains(t, text, "accounts {")
@@ -247,7 +196,7 @@ func TestTheRenderIsTheUnverifiedRender(t *testing.T) {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
 			a := stepRenderInput(t, step)
-			l := declaredStep(t, step, productionInputs(t, a.EdgeMachines))
+			l := declaredStep(t, step, productionInputs(t))
 			requireSameText(t, unverifiedRender(t, a, l), renderedStep(t, a))
 		})
 	}
@@ -307,7 +256,7 @@ func TestEveryRenderedServiceImportKeepsItsName(t *testing.T) {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
 			a := stepRenderInput(t, step)
-			requireImportsAreDeclared(t, declaredStep(t, step, productionInputs(t, a.EdgeMachines)), renderedStep(t, a))
+			requireImportsAreDeclared(t, declaredStep(t, step, productionInputs(t)), renderedStep(t, a))
 		})
 	}
 }
@@ -330,7 +279,7 @@ func TestNoMessageReachesTwoServiceImports(t *testing.T) {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
 			a := stepRenderInput(t, step)
-			l := declaredStep(t, step, productionInputs(t, a.EdgeMachines))
+			l := declaredStep(t, step, productionInputs(t))
 			require.NoError(t, core.DeliveryRefusal(renderedStep(t, a), deliveryInputsOf(l)))
 		})
 	}
@@ -352,7 +301,6 @@ var staticUserKinds = map[string]string{
 	"example-dispatch":      natsgrant.KindDispatch,
 	"example-host":          natsgrant.KindListener,
 	"example-daemon":        natsgrant.KindDaemon,
-	"example-edge":          natsgrant.KindEdgeListener,
 	"example-sessions":      natslayout.KindSession,
 }
 
@@ -444,14 +392,14 @@ func TestTheRenderRefusesWhatTheVerifierRefuses(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
 		a := stepRenderInput(t, step)
-		_, err := core.RenderLayout(a, declaredStep(t, step, edgeInputs()))
+		_, err := core.RenderLayout(a, declaredStep(t, step, natslayout.Inputs{}))
 		require.NoError(t, err, "the unmutated %s declaration", step)
 	}
 	for _, row := range mutatedLayoutRows() {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			a := stepRenderInput(t, row.step)
-			l := declaredStep(t, row.step, edgeInputs())
+			l := declaredStep(t, row.step, natslayout.Inputs{})
 			row.mutate(t, &l)
 			text, err := core.RenderLayout(a, l)
 			require.Empty(t, text, "a refused layout rendered text")
@@ -461,9 +409,8 @@ func TestTheRenderRefusesWhatTheVerifierRefuses(t *testing.T) {
 }
 
 // A layout step places every client the callout admits, so a step on an authorization with no
-// callout is refused naming accountLayout, and the edge machines a step's exports name are refused
-// without a step, naming accountLayoutEdgeMachines. Validate, which a VM hub and the ECS service
-// share, refuses neither.
+// callout is refused naming accountLayout. Validate, which a VM hub and the ECS service share, does
+// not refuse it.
 func TestALayoutNeedsACallout(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
@@ -476,21 +423,13 @@ func TestALayoutNeedsACallout(t *testing.T) {
 			requireInputError(t, err, "accountLayout", "needs authCallout")
 		})
 	}
-	t.Run("edge-machines-without-a-step", func(t *testing.T) {
-		t.Parallel()
-		a := defaultRenderInput(t)
-		a.EdgeMachines = []string{stepEdgeMachine}
-		require.NoError(t, a.Validate())
-		_, err := a.Render(hubHeader)
-		requireInputError(t, err, "accountLayoutEdgeMachines", "accountLayout")
-	})
 }
 
 // A layout step has no placement for a static clickHouse user: in the callout's account CLIENTS its
 // subscription of every reply inbox would receive every other client's replies, and the event
 // store's reader is a callout kind, which Cipher places. So at each step a hub with a keyed
-// clickHouse user after defaultRenderInput's nine users renders nothing, refused as an InputError
-// naming accountLayout, the step and the user by its input path, users[9], and never by its name.
+// clickHouse user after defaultRenderInput's eight users renders nothing, refused as an InputError
+// naming accountLayout, the step and the user by its input path, users[8], and never by its name.
 // Rows <step>-input: the same reader marked by the clickHouse input alone (core.User.ClickHouse),
 // with no rules and no kind of its own, is refused the same at each step.
 // default: with no step the same hub renders, the user's key among the rendered users.
@@ -509,7 +448,7 @@ func TestALayoutRefusesAStaticClickHouseUser(t *testing.T) {
 				require.NoError(t, a.Validate())
 				text, err := a.Render(hubHeader)
 				require.Empty(t, text, "a refused render wrote a text")
-				requireInputError(t, err, "accountLayout", "users[9]")
+				requireInputError(t, err, "accountLayout", "users[8]")
 				require.ErrorContains(t, err, `"`+string(step)+`"`)
 				require.NotContains(t, err.Error(), name)
 			})
@@ -535,11 +474,9 @@ func TestALayoutRefusesAStaticClickHouseUser(t *testing.T) {
 // privateProjects, and the held render's refusal of a user whose kind it does not know, come
 // before the step is read, so a step refuses what the single-account render refuses.
 // clickhouse-nkey, clickhouse-publish, clickhouse-subscribe: Validate's refusals of a user the
-// clickHouse input marks (core.User.ClickHouse), added as users[9] with no nkey, or with publish or
-// subscribe beside clickHouse, name that field of users[9]; a keyed clickHouse user is refused at
-// each step on its own, and the refusal of its field comes first. An edge machine id that holds a
-// wildcard, that the edge listener refuses for its escape character, or that is named twice is
-// named by its index, for a repeat its second mention's. unknown-step: a
+// clickHouse input marks (core.User.ClickHouse), added as users[8] with no nkey, or with publish or
+// subscribe beside clickHouse, name that field of users[8]; a keyed clickHouse user is refused at
+// each step on its own, and the refusal of its field comes first. unknown-step: a
 // step natslayout does not declare names accountLayout. declaration/containment: a declaration
 // input the layout refuses fails the containment cut's render naming accountLayout, on the
 // declaration's own refusal and not the verifier's, which refuses the same import there.
@@ -596,16 +533,9 @@ func TestEachRenderRefusalNamesItsInput(t *testing.T) {
 		{"private-service-user-wide", private, func(a *core.Authorization) { a.Users[0].Publish = &core.Rules{Allow: []string{">"}} }, "privateProjects"},
 		{"private-client-user", private, func(a *core.Authorization) { a.Users = append(a.Users, hubShaped().Users[1]) }, "privateProjects"},
 		{"held-unknown-kind", stepRenderInput, func(a *core.Authorization) { a.Held = true }, "heldRender"},
-		{"clickhouse-nkey", stepRenderInput, clickHouse(func(u *core.User) { u.NKey = "" }), "users[9].nkey"},
-		{"clickhouse-publish", stepRenderInput, clickHouse(func(u *core.User) { u.Publish = &core.Rules{Allow: []string{">"}} }), "users[9].publish"},
-		{"clickhouse-subscribe", stepRenderInput, clickHouse(func(u *core.User) { u.Subscribe = &core.Rules{Allow: []string{"_INBOX.>"}} }), "users[9].subscribe"},
-		{"edge-wildcard", stepRenderInput, func(a *core.Authorization) { a.EdgeMachines = []string{"*", stepEdgeMachine} }, "accountLayoutEdgeMachines[0]"},
-		{"edge-listener-refused", stepRenderInput, func(a *core.Authorization) {
-			a.EdgeMachines = []string{stepEdgeMachine, "host%2Eexample"}
-		}, "accountLayoutEdgeMachines[1]"},
-		{"edge-named-twice", stepRenderInput, func(a *core.Authorization) {
-			a.EdgeMachines = []string{stepEdgeMachine, "example-other-edge", stepEdgeMachine}
-		}, "accountLayoutEdgeMachines[2]"},
+		{"clickhouse-nkey", stepRenderInput, clickHouse(func(u *core.User) { u.NKey = "" }), "users[8].nkey"},
+		{"clickhouse-publish", stepRenderInput, clickHouse(func(u *core.User) { u.Publish = &core.Rules{Allow: []string{">"}} }), "users[8].publish"},
+		{"clickhouse-subscribe", stepRenderInput, clickHouse(func(u *core.User) { u.Subscribe = &core.Rules{Allow: []string{"_INBOX.>"}} }), "users[8].subscribe"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -632,7 +562,7 @@ func TestEachRenderRefusalNamesItsInput(t *testing.T) {
 	t.Run("topology-rows", func(t *testing.T) {
 		t.Parallel()
 		fault := errors.New("natslayout: fan-out's reader of example.stream names no durable")
-		faulty := func([]string) (natslayout.Inputs, error) { return natslayout.Inputs{}, fault }
+		faulty := func() (natslayout.Inputs, error) { return natslayout.Inputs{}, fault }
 		for _, step := range layoutSteps {
 			t.Run(string(step), func(t *testing.T) {
 				t.Parallel()
@@ -656,7 +586,7 @@ func TestEachRenderRefusalNamesItsInput(t *testing.T) {
 		t.Run(string(natslayout.StepContainment), func(t *testing.T) {
 			t.Parallel()
 			a := stepRenderInput(t, natslayout.StepContainment)
-			in := productionInputs(t, a.EdgeMachines)
+			in := productionInputs(t)
 			_, err := core.RenderStep(a, in)
 			require.NoError(t, err, "the base's inputs must render for the row's refusal to mean anything")
 			in.CatchupStorageCalls = append(slices.Clone(in.CatchupStorageCalls), natslayout.CatchupStorageCall{Call: outcomesInfo, Target: outcomesStream, Response: natslayout.ResponseSingleton})
@@ -707,7 +637,7 @@ func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
 			a := stepRenderInput(t, step)
-			in := productionInputs(t, a.EdgeMachines)
+			in := productionInputs(t)
 			in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{
 				Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: natslayout.ResponseStream,
 			})
@@ -750,7 +680,7 @@ func TestTheCatchupStorageInputAddsImportsToTheCatchupStoreAlone(t *testing.T) {
 		t.Parallel()
 		const roleDeadLetters = "notifications.envoy.deadletter.r.*.*"
 		a := stepRenderInput(t, natslayout.StepFirstHold)
-		in := productionInputs(t, a.EdgeMachines)
+		in := productionInputs(t)
 		in.CatchupStreamSubjects[bus.Stream] = append(in.CatchupStreamSubjects[bus.Stream], roleDeadLetters)
 		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{Call: roleDeadLetters, Target: bus.Stream, Response: natslayout.ResponseSingleton})
 		_, err := core.RenderStep(a, in)

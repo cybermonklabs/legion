@@ -226,19 +226,6 @@
       "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
     ],
-    "GET /v1/project-repositories": [
-      "400 PROJECT_REQUIRED",
-      "401 ACCOUNT_TOKENS_OFF",
-      "401 ACCOUNT_TOKEN_EXPIRED",
-      "401 ACCOUNT_TOKEN_INVALID",
-      "401 ACCOUNT_TOKEN_TOO_LONG_LIVED",
-      "403 NOT_AN_EDGE_LISTENER",
-      "403 PROJECT_NOT_LISTED",
-      "429 RATE_LIMITED",
-      "503 ISSUER_UNAVAILABLE",
-      "503 REPOSITORIES_BUSY",
-      "503 REPOSITORIES_UNKNOWN"
-    ],
     "GET /v1/requests/{id}": [
       "400 REQUEST_ID_INPUT",
       "400 REQUEST_WAIT_INPUT",
@@ -948,12 +935,7 @@
       "400 invalid",
       "403 not_operator",
       "403 service_ended",
-      "404 no_path",
-      "409 change_open",
-      "409 not_offered",
-      "409 other_path",
-      "409 program_too_old",
-      "409 transfer_used",
+      "409 old_path_ended",
       "429 RATE_LIMITED",
       "500 INTERNAL",
       "503 issuer_unavailable",
@@ -1037,14 +1019,6 @@
       "message",
       "restore_gen"
     ],
-    "change_open": [
-      "change",
-      "error",
-      "from_path_ended",
-      "from_path_ends",
-      "message",
-      "path"
-    ],
     "clock_skew": [
       "current",
       "error",
@@ -1095,14 +1069,6 @@
       "message",
       "restore_gen"
     ],
-    "no_path": [
-      "change",
-      "error",
-      "from_path_ended",
-      "from_path_ends",
-      "message",
-      "path"
-    ],
     "no_row": [
       "answer_id",
       "current",
@@ -1111,14 +1077,6 @@
       "hold_read",
       "message",
       "restore_gen"
-    ],
-    "not_offered": [
-      "change",
-      "error",
-      "from_path_ended",
-      "from_path_ends",
-      "message",
-      "path"
     ],
     "not_operator": [
       "change",
@@ -1131,15 +1089,7 @@
       "path",
       "restore_gen"
     ],
-    "other_path": [
-      "change",
-      "error",
-      "from_path_ended",
-      "from_path_ends",
-      "message",
-      "path"
-    ],
-    "program_too_old": [
+    "old_path_ended": [
       "change",
       "error",
       "from_path_ended",
@@ -1171,14 +1121,6 @@
       "hold_id",
       "message",
       "restore_gen"
-    ],
-    "transfer_used": [
-      "change",
-      "error",
-      "from_path_ended",
-      "from_path_ends",
-      "message",
-      "path"
     ],
     "try_again": [
       "change",

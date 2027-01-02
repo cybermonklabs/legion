@@ -56,7 +56,6 @@ var callOutcomes = map[string][]string{
 	verbReport:    {calls.StatusReport, calls.StatusNotKnownHere, outcomeNoReplyAddress},
 	verbGiveAgain: {"marked", "nothing", "replaced", "old_path", "not_replaced", calls.StatusNotKnownHere, outcomeNoReplyAddress},
 	verbSetPlace:  {"set", "right", "not_there", calls.StatusNotKnownHere, outcomeNoReplyAddress},
-	verbMoveEnd:   {native.MoveEndStatusEnded, native.MoveEndStatusCounted, native.MoveEndStatusChanged, native.MoveEndStatusLaterStay, outcomeNoReplyAddress},
 }
 
 const (

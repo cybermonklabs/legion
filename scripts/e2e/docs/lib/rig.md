@@ -54,7 +54,7 @@ Each item below names a function, then what it does.
 - `read_exec_env`
 
   sources `exec-env.sh` once.
-  The starts above call it; a script that starts one of its own through `exec_with_env`, as `envoy-session-states.sh` does for its `dispatch` command and for Claude Code, calls it first
+  The starts above call it; a script that starts one of its own through `exec_with_env` calls it first
 
 - `read_entry_fields`
 

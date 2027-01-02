@@ -21,7 +21,6 @@ const apiBodyLimit = 4 << 20
 var apiBodyTooLarge = bodybudget.BodyTooLarge(apiBodyLimit)
 
 const (
-	streamFullPrefix              = "envoy: the message bus refused the message because its stream is full"
 	storedCopyUnreadablePrefix    = "envoy: the stream already knows this message's id, and no stored copy of it was read"
 	earlierAttemptInProcessPrefix = "envoy: an earlier attempt of this message is still being stored"
 )
@@ -87,7 +86,7 @@ func writeFailure(w http.ResponseWriter, err error) int {
 // sender can hear that nothing was stored.
 func writeBusFailure(w http.ResponseWriter, err error, unsent bool) int {
 	inProcess := errors.Is(err, errEarlierAttemptInProcess)
-	stored, full := mayHaveStored(err) && !unsent, errors.Is(err, bus.ErrStreamFull)
+	stored := mayHaveStored(err) && !unsent
 	if errors.Is(err, errStoredCopyUnread) {
 		code := listenerwire.CodeStoredCopyUnread
 		if stored || inProcess {
@@ -95,7 +94,7 @@ func writeBusFailure(w http.ResponseWriter, err error, unsent bool) int {
 		}
 		return writeOutage(w, code, storedCopyUnreadablePrefix+": try the same request again", "1")
 	}
-	if !stored && !inProcess && !full {
+	if !stored && !inProcess {
 		status := 0
 		message := err.Error()
 		switch {
@@ -113,8 +112,6 @@ func writeBusFailure(w http.ResponseWriter, err error, unsent bool) int {
 	}
 	prefix, code := contracts.BusUnansweredPrefix, listenerwire.CodeBusUnanswered
 	switch {
-	case full:
-		prefix, code = streamFullPrefix, listenerwire.CodeStreamFull
 	case inProcess:
 		prefix = earlierAttemptInProcessPrefix
 	case unsent:
@@ -131,14 +128,14 @@ func writeBusFailure(w http.ResponseWriter, err error, unsent bool) int {
 
 func mayHaveStored(err error) bool { return errors.Is(err, bus.ErrUnacknowledged) }
 
-// neverLeft says that a failed publish sent nothing. A stream that gave no answer is not such a failure, and
-// neither is a message that went out and was not confirmed.
+// neverLeft says that a failed publish stored nothing, since the message did not reach the stream or found it
+// full. A stream that gave no answer is no such failure.
 func neverLeft(err error) bool {
 	switch {
-	case mayHaveStored(err), errors.Is(err, bus.ErrDuplicateInProcess), errors.Is(err, bus.ErrPublishUnconfirmed), errors.Is(err, nats.ErrNoStreamResponse):
+	case mayHaveStored(err), errors.Is(err, bus.ErrDuplicateInProcess), errors.Is(err, nats.ErrNoStreamResponse):
 		return false
 	}
-	return errors.Is(err, bus.ErrSubjectNotDeployed) || bus.PublishUnanswered(err)
+	return errors.Is(err, bus.ErrSubjectNotDeployed) || bus.IsStreamFull(err) || bus.PublishUnanswered(err)
 }
 
 func readBody(w http.ResponseWriter, r *http.Request, into any) error {

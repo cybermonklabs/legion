@@ -98,9 +98,6 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := core.CheckConsumerNames(path+".consumerNames", l.ConsumerNames); err != nil {
-		return nil, nil, err
-	}
 	credential, err := clusteredHubListenerCredentialFor(args, l, path)
 	if err != nil {
 		return nil, nil, err
@@ -157,7 +154,6 @@ func newClusteredHubListenerSettings(args *ClusteredNatsHubArgs, l *ClusteredHub
 		SenderMessagesPerMinute: rate,
 		SenderMessageBurst:      burst,
 		StreamsOperatorMade:     args.StreamsOperatorMade != nil && *args.StreamsOperatorMade,
-		ConsumerNames:           l.ConsumerNames,
 		SourceCheck:             l.SourceCheck,
 	}).Env([]string{s.serviceURL}); err != nil {
 		return nil, nil, err

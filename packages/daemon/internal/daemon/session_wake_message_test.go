@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/roleholder"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -17,18 +15,8 @@ import (
 
 const idleRigExitedArchitect = "exited-architect"
 
-const (
-	idleRigRoleLapsed    = roleholder.HolderLapsed
-	idleRigRoleUnclaimed = roleholder.Unclaimed
-)
-
 type idleRigRoleAnswer struct {
-	Kept        bool   `json:"kept"`
-	KeptReason  string `json:"kept_reason"`
-	KeptUntil   int64  `json:"kept_until"`
-	Reason      string `json:"reason"`
-	Holder      string `json:"holder"`
-	HolderState string `json:"holder_state"`
+	Kept bool `json:"kept"`
 }
 
 func idleRigRoleAnswerOf(t *testing.T, body string) idleRigRoleAnswer {
@@ -146,10 +134,8 @@ func TestAMessageToARootArchitectWhoseOwnExitEndedItsSessionWakesItAndReachesIt(
 		"topic": notify.RoleTopicPrefix + string(token), "message": message,
 		"source": "agent", "source_session": idleRigSender, "idempotency_key": "exited-architect-1",
 	})
-	if answer := idleRigRoleAnswerOf(t, published); status != http.StatusAccepted || !answer.Kept ||
-		(answer.KeptReason != idleRigRoleLapsed && answer.KeptReason != idleRigRoleUnclaimed) {
-		t.Fatalf("the message's publish answered %d %s, want 202 kept for %q or %q: no live session holds the role",
-			status, published, idleRigRoleLapsed, idleRigRoleUnclaimed)
+	if answer := idleRigRoleAnswerOf(t, published); status != http.StatusAccepted || !answer.Kept {
+		t.Fatalf("the message's publish answered %d %s, want 202 kept: no live session holds the role", status, published)
 	}
 	rig.awaitResumed(architect, 2)
 	if got := rig.api.claim(token).Session; got != held.Session {

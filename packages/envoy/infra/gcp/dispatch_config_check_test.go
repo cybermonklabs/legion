@@ -72,7 +72,6 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.ProxyCpu, a.ProxyMemory, a.ProxyEphemeralStorage = pulumi.StringRef("1"), pulumi.StringRef("2Gi"), pulumi.StringRef("1Gi")
 			a.TerminationGracePeriodSeconds = pulumi.IntRef(60)
 			a.AppPdbMinAvailable = pulumi.IntRef(1)
-			a.ConsumerNames = "fresh"
 			a.NativeNatsUrls = []string{"nats://one.example:4222", "nats://two.example:4222"}
 			a.MergeBotRunnerGoogleServiceAccount = dispatchMergeBotRunnerGoogleAccount
 		}), nil},

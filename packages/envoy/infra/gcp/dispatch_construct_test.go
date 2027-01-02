@@ -30,6 +30,7 @@ func dispatchConstructInputs() map[string]property.Value {
 		"frontDoorToolsImage": property.New(dispatchToolsImage),
 		"signInClientId":      property.New("example-client-id"),
 		"signInDomain":        property.New("example.com"),
+		"natsAudience":        property.New(dispatchNatsAudience),
 		"natsInCluster":       property.New(true),
 		"natsReplicas":        property.New(float64(dispatchNatsReplicas)),
 		"streamMaxBytes":      property.New(float64(dispatchStreamMaxBytes)),
@@ -851,16 +852,15 @@ func TestConstructOutputsTheClusterOnlyState(t *testing.T) {
 			_, response, err := constructDispatchClusterOnly(t, row.dryRun)
 			require.NoError(t, err)
 			for output, want := range map[string]string{
-				"clusterName":               "example-dispatch",
-				"serviceAccountIssuer":      azureIssuer,
-				"kubeconfig":                gcp.DispatchKubeconfig("example-endpoint", "ZXhhbXBsZS1jYQ==", "example-dispatch"),
-				"url":                       "",
-				"databaseInstance":          "",
-				"principal":                 "",
-				"agentToken":                "",
-				"serviceAccountSubject":     "",
-				"serviceAccountUid":         "",
-				"listenerServiceAccountUid": "",
+				"clusterName":           "example-dispatch",
+				"serviceAccountIssuer":  azureIssuer,
+				"kubeconfig":            gcp.DispatchKubeconfig("example-endpoint", "ZXhhbXBsZS1jYQ==", "example-dispatch"),
+				"url":                   "",
+				"databaseInstance":      "",
+				"principal":             "",
+				"agentToken":            "",
+				"serviceAccountSubject": "",
+				"serviceAccountUid":     "",
 			} {
 				value, ok := response.State.GetOk(output)
 				require.True(t, ok, "%s is in the state", output)
@@ -908,7 +908,7 @@ func TestConstructTakesAnExistingCluster(t *testing.T) {
 				require.True(t, value.IsString(), "%s is a known string, not %s", output, value)
 				require.Equal(t, want, value.AsString(), output)
 			}
-			for _, output := range []string{"url", "databaseInstance", "principal", "agentToken", "serviceAccountSubject", "serviceAccountUid", "listenerServiceAccountUid"} {
+			for _, output := range []string{"url", "databaseInstance", "principal", "agentToken", "serviceAccountSubject", "serviceAccountUid"} {
 				_, ok := response.State.GetOk(output)
 				require.True(t, ok, "%s is in the state", output)
 			}

@@ -278,7 +278,7 @@ func startTodayRig(t *testing.T, step natslayout.Step, clients []todayClient) *t
 	}
 	streams := slices.Sorted(maps.Keys(needed))
 	sides, added := storeSides(t, natsLayout(t, step), streams...)
-	in := productionInputs(t, []string{rigEdge})
+	in := productionInputs(t)
 	r := startStepRig(t, step, &in, "released", append(added, users...)...)
 	d.hub, d.s = r.hub, r.s
 	d.watcher = static(t, r.s.url, watcher.name, watcher.seed)
@@ -510,7 +510,7 @@ func (d *todayRig) accountReplies(t *testing.T, conn *rigClient, name, machine s
 		require.NoError(t, conn.Flush())
 		require.True(t, conn.LastError() == before, "the server refused %s: %v", subject, conn.LastError())
 	}
-	accounts := declaredStep(t, natslayout.StepContainment, productionInputs(t, nil)).StoreAccounts()
+	accounts := declaredStep(t, natslayout.StepContainment, productionInputs(t)).StoreAccounts()
 	t.Run("own-machine", func(t *testing.T) {
 		for _, a := range accounts {
 			subscribe(t, listenerPrefix(machine, a.Name), name != rigHost)

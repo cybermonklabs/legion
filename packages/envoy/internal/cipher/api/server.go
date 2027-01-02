@@ -519,11 +519,10 @@ func (s *server) authenticate(w http.ResponseWriter, r *http.Request, route apiR
 // authenticate let through on route (answer.Recorder.NoteCaller), read off the caller's one
 // normalized Principal (caller.principal, Principal.record): the launcher credential, the
 // enrollment, the listed account, the service and the account it presented, the writer hold's
-// operator, as the service operator@<its account>, the edge listener's account, or the signed-in
-// person. A route that takes no credential is public, and a route of the approval page reached
-// with no live sign-in unauthenticated; a handler that authenticates its own caller notes its
-// principal over this one once its proof holds (tokenLogin, and rereadSecret for a session's
-// proof).
+// operator, as the service operator@<its account>, or the signed-in person. A route that takes no
+// credential is public, and a route of the approval page reached with no live sign-in
+// unauthenticated; a handler that authenticates its own caller notes its principal over this one
+// once its proof holds (tokenLogin, and rereadSecret for a session's proof).
 func (c caller) answerCaller(route routeHandler) (class, id string) {
 	return c.principal(route.auth).record()
 }

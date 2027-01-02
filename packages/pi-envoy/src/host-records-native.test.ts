@@ -1129,6 +1129,65 @@ describe("a role of the session", () => {
     })
   );
 
+  test.each([
+    { how: "a fork", reason: "fork", givenBack: [] },
+    {
+      how: "a move to a session whose records name the role",
+      reason: "resume",
+      givenBack: ["deployer"],
+    },
+  ] as const)(
+    "$how takes the role from the session before it, and a message that waits for the role shows once",
+    async ({ reason, givenBack }) =>
+      await inRow(async () => {
+        const giveWaiting = ({ library }: StandInEnvoy): Promise<HostWord> => {
+          const answer = Promise.withResolvers<HostWord>();
+          const body = sessionMail("waiting", { topic: "notifications.role.deployer" });
+          void library.options.host.give({
+            kind: "copy",
+            role: { role: "deployer" },
+            envelope: JSON.parse(body),
+            mail: {
+              copy: "a".repeat(64),
+              seq: 1n,
+              first_at: Date.now(),
+              repeat: false,
+              publication_digest: "b".repeat(64),
+              origin_subject: "envoy.roles.v1.send.session",
+              origin_project: "project-a",
+              body,
+            },
+            answer: answer.resolve,
+          });
+          return answer.promise;
+        };
+        const { host, envoy } = await start(`role-${reason}`);
+        await host.takeRole("deployer");
+        const { library: left } = envoy;
+        await host.startTurn();
+        void giveWaiting(envoy);
+        await until(
+          "Oh My Pi to queue the role's message",
+          rowProbe(() => host.queuedCards() > 0)
+        );
+        const copied = host.journal().reopened("all").rows;
+        await host.switchTo(new ConfirmedJournal(copied, NEXT_SESSION), reason);
+        await until(
+          "the next session to claim the role",
+          rowProbe(
+            () =>
+              envoy.libraries.length === 2 &&
+              envoy.library.wanted.length + envoy.library.taken.length > 0
+          )
+        );
+        expect(envoy.library.wanted).toEqual([{ role: "deployer", previous: RECORDED_SESSION }]);
+        expect(envoy.library.taken).toEqual([]);
+        expect(left.released).toEqual([...givenBack]);
+        expect(await giveWaiting(envoy)).toBe("handled");
+        expect(host.shown("words waiting")).toHaveLength(1);
+      })()
+  );
+
   test(
     "a session that a resume leaves gives its role back",
     inRow(async () => {

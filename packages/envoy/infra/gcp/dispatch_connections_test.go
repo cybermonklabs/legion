@@ -147,6 +147,7 @@ func TestTheMigrateJobsConnectionsCountInTheBudget(t *testing.T) {
 				NatsInCluster:      new(true),
 				NatsUrl:            pulumi.String("nats://example-hub.envoy.svc.cluster.local:4222"),
 				NatsSeedSecret:     pulumi.String("projects/example-project/secrets/example-nats-seed"),
+				NatsAudience:       "example-nats-audience",
 				AllowedNamespaces:  []string{"envoy"},
 				MigrateStep:        row.step,
 			})

@@ -7,8 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"math"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -20,24 +18,41 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fixturesession"
+	listenersession "github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerclient"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsconn"
-	"github.com/sjawhar/envoy/relaywire"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
+const sessionWriteTimeout = 10 * time.Second
+
+// natsSessions are the connections that the simulated sessions share. Each session subscribes to its topics and
+// to its own mail on the NATS server itself, so a receipt times what Dispatch does and no service behind it.
 type natsSessions struct {
-	conns     []*nats.Conn
-	subs      int
-	receipts  *collector[receipt]
-	envelopes envelopeSamples
-	relay     *relaySessions
-	pulls     *pullSpy
+	conns       []*nats.Conn
+	subs        int
+	receipts    *collector[receipt]
+	envelopes   envelopeSamples
+	undecodable atomic.Int64
+	duplicates  atomic.Int64
+	mu          sync.Mutex
+	seen        map[sessionEvent]struct{}
+}
+
+type sessionEvent struct {
+	session int
+	event   int64
+	mail    bool
+}
+
+func newNATSSessions() *natsSessions {
+	return &natsSessions{receipts: newCollector[receipt](1 << 16), seen: map[sessionEvent]struct{}{},
+		envelopes: envelopeSamples{data: map[string][]byte{}, marked: map[string]bool{}}}
 }
 
 func (st *step) subscribeSessions() (*natsSessions, error) {
-	ns := &natsSessions{receipts: newCollector[receipt](1 << 16), envelopes: envelopeSamples{data: map[string][]byte{}, marked: map[string]bool{}}}
+	ns := newNATSSessions()
 	for i := range st.cfg.natsConns {
 		nc, err := nats.Connect(st.cfg.ep.nats, nats.Name(fmt.Sprintf("loadgen-%d", i)), nats.MaxReconnects(-1))
 		if err != nil {
@@ -45,24 +60,75 @@ func (st *step) subscribeSessions() (*natsSessions, error) {
 		}
 		ns.conns = append(ns.conns, nc)
 	}
-	if spy, err := startPullSpy(st.cfg.ep.nats); err != nil {
-		st.lg.Printf("pull spy: %v; the pull-request rate stays empty", err)
-	} else {
-		ns.pulls = spy
-	}
-	ns.relay = newRelaySessions(len(st.ids), len(ns.conns), os.Getenv("LOADTEST_NO_RESUME") == "1")
-	for i, id := range st.ids {
-		nc := ns.conns[i%len(ns.conns)]
-		if _, err := nc.Subscribe(relaywire.DeliverSubject(id), ns.relay.handler(ns, i, contracts.LegacyAgentSubject(id), st.nonce)); err != nil {
+	for i := range st.ids {
+		subs, err := subscribeTo(ns.conn(i), st.sessionOf(i), func(mail bool) nats.MsgHandler { return ns.receive(i, mail, st.nonce) })
+		if err != nil {
 			return ns, err
 		}
-		ns.subs++
+		ns.subs += len(subs)
 	}
 	for _, nc := range ns.conns {
-		_ = nc.Flush()
+		if err := nc.Flush(); err != nil {
+			return ns, fmt.Errorf("nats flush: %w", err)
+		}
 	}
 	st.lg.Printf("nats: %d subscriptions on %d connections", ns.subs, len(ns.conns))
 	return ns, nil
+}
+
+func (ns *natsSessions) conn(i int) *nats.Conn { return ns.conns[i%len(ns.conns)] }
+
+func mailSubjects(id string) []string {
+	return []string{contracts.LegacyAgentSubject(id), contracts.AgentSubject("*", id), native.DispatchAgentPrefix + "*." + id}
+}
+
+func subscribeTo(nc *nats.Conn, s fixturesession.Session, receive func(mail bool) nats.MsgHandler) ([]*nats.Subscription, error) {
+	var subs []*nats.Subscription
+	for _, of := range []struct {
+		subjects []string
+		handle   nats.MsgHandler
+	}{{s.Topics, receive(false)}, {mailSubjects(s.SessionID), receive(true)}} {
+		for _, subject := range of.subjects {
+			sub, err := nc.Subscribe(subject, of.handle)
+			if err != nil {
+				return subs, fmt.Errorf("subscribe %s to %s: %w", s.SessionID, subject, err)
+			}
+			subs = append(subs, sub)
+		}
+	}
+	return subs, nil
+}
+
+// receive counts an event once for each session: Dispatch publishes one again when it got no answer for it.
+func (ns *natsSessions) receive(i int, mail bool, nonce int64) nats.MsgHandler {
+	return func(m *nats.Msg) {
+		now := time.Now().UnixNano()
+		id, typ, ok := envelopeEvent(m.Data)
+		if !ok {
+			ns.undecodable.Add(1)
+			return
+		}
+		if id == 0 {
+			return
+		}
+		key := sessionEvent{session: i, event: id, mail: mail}
+		ns.mu.Lock()
+		_, seen := ns.seen[key]
+		ns.seen[key] = struct{}{}
+		ns.mu.Unlock()
+		if seen {
+			ns.duplicates.Add(1)
+			return
+		}
+		if typ == "" {
+			typ = "send"
+		}
+		if mail {
+			typ = "agent." + typ
+		}
+		ns.envelopes.offer(typ, m.Data, nonce)
+		ns.receipts.add(receipt{EventID: id, Recv: now, Agent: mail})
+	}
 }
 
 func envelopeEvent(data []byte) (id int64, typ string, ok bool) {
@@ -83,9 +149,6 @@ func envelopeEvent(data []byte) (id int64, typ string, ok bool) {
 func (ns *natsSessions) close() {
 	for _, nc := range ns.conns {
 		nc.Close()
-	}
-	if ns.pulls != nil {
-		ns.pulls.close()
 	}
 }
 
@@ -134,28 +197,22 @@ func newListenerClient(url, token string, sender listenerclient.Doer) *listenerc
 	return &listenerclient.Client{URL: url, Token: token, HTTP: sender, AnswerLimit: listenerAnswerLimit}
 }
 
+// registrar holds the sessions that the listener and Dispatch see: each has its list of topics in the log and a
+// presence, and no agent runs it.
 type registrar struct {
-	listener      *listenerclient.Client
-	bodies        []listenerwire.SubscribeRequest
+	sessions      []fixturesession.Session
 	registered    []bool
 	ok, errs      atomic.Int64
 	heartbeatErrs atomic.Int64
-	relay         *relaySessions
 }
 
-func (r *registrar) register(ctx context.Context, i int) error {
-	body := r.bodies[i]
-	body.Delivery = r.relay.delivery(i)
-	ans, err := r.listener.Subscribe(ctx, body)
-	if err != nil {
+func standSession(ctx context.Context, nc *nats.Conn, s fixturesession.Session) error {
+	ctx, cancel := context.WithTimeout(ctx, sessionWriteTimeout)
+	defer cancel()
+	if err := s.List(ctx, nc); err != nil {
 		return err
 	}
-	mode, streamID := "", ""
-	if ans.Delivery != nil {
-		mode, streamID = ans.Delivery.Mode, ans.Delivery.StreamID
-	}
-	r.relay.answered(i, mode, streamID)
-	return nil
+	return s.Beat(ctx, nc)
 }
 
 func projectIssueTopicOf(is seedIssue) string {
@@ -177,12 +234,11 @@ func (st *step) routeSeed() *routeSeedIDs {
 	return new(routeSeedIDs)
 }
 
-func (st *step) registrationFields(i int) listenerwire.SubscribeRequest {
+func (st *step) sessionOf(i int) fixturesession.Session {
+	var topics []string
 	if p := st.cfg.listenerPopulation; p != nil {
 		n, docs := len(st.ids), st.routeSeed().DocTopics
-		start, end := i*p.extraTopics/n, (i+1)*p.extraTopics/n
-		topics := make([]string, 0, end-start)
-		for j := start; j < end; j++ {
+		for j := i * p.topics / n; j < (i+1)*p.topics/n; j++ {
 			at := j % (len(docs) + len(st.sf.Issues))
 			if at < len(docs) {
 				topics = append(topics, docs[at])
@@ -190,44 +246,28 @@ func (st *step) registrationFields(i int) listenerwire.SubscribeRequest {
 				topics = append(topics, projectIssueTopicOf(st.sf.Issues[at-len(docs)]))
 			}
 		}
-		return registrationFieldsOf(st.ids[i], topics, false)
+	} else {
+		for _, p := range st.pops {
+			topics = append(topics, p.topics(p.sessions[i])...)
+		}
 	}
-	topics := []string{}
-	for _, p := range st.pops {
-		topics = append(topics, p.topics(p.sessions[i])...)
-	}
-	return registrationFieldsOf(st.ids[i], topics, st.cfg.mentionFrac > 0)
+	return fixturesession.New(st.ids[i], topics...)
 }
 
-func registrationFieldsOf(id string, topics []string, mentions bool) listenerwire.SubscribeRequest {
-	capabilities := []string{}
-	if mentions {
-		capabilities = []string{mentionDelivery}
-	}
-	return listenerwire.SubscribeRequest{SessionID: id, Dir: "/work/" + id, Title: "load " + id,
-		Topics: topics, SelfSubscribed: true, Capabilities: capabilities}
-}
-
-func registrationBody(id string, topics []string, mentions bool) []byte {
-	b, _ := json.Marshal(registrationFieldsOf(id, topics, mentions))
-	return b
-}
-
-func (st *step) registerSessions(ctx context.Context, ns *natsSessions) *registrar {
-	reg := &registrar{listener: newListenerClient(st.cfg.ep.listener, st.cfg.ep.listenerToken, &http.Client{Timeout: 10 * time.Second}),
-		bodies: make([]listenerwire.SubscribeRequest, len(st.ids)), registered: make([]bool, len(st.ids)), relay: ns.relay}
+func (st *step) registerSessions(stand func(i int, s fixturesession.Session) error) *registrar {
+	reg := &registrar{sessions: make([]fixturesession.Session, len(st.ids)), registered: make([]bool, len(st.ids))}
 	for i := range st.ids {
-		reg.bodies[i] = st.registrationFields(i)
+		reg.sessions[i] = st.sessionOf(i)
 	}
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 16)
-	for i, id := range st.ids {
+	for i, s := range reg.sessions {
 		sem <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-sem }()
-			if err := reg.register(ctx, i); err != nil {
+			if err := stand(i, s); err != nil {
 				if reg.errs.Add(1) <= 5 {
-					st.lg.Printf("register %s: %v", id, err)
+					st.lg.Printf("register %s: %v", s.SessionID, err)
 				}
 				return
 			}
@@ -237,9 +277,6 @@ func (st *step) registerSessions(ctx context.Context, ns *natsSessions) *registr
 	}
 	wg.Wait()
 	st.lg.Printf("registered %d sessions (%d errors)", reg.ok.Load(), reg.errs.Load())
-	d := ns.relay.summary()
-	st.lg.Printf("session delivery: %d sessions on consumer delivery, %d with no consumer, %d unanswered",
-		d.ConsumerSessions, d.NoConsumerSessions, d.Unanswered)
 	return reg
 }
 
@@ -256,13 +293,13 @@ func issueOfTopic(topic string) (key string, ok bool) {
 }
 
 func (r *registrar) follower(ofTopic func(topic string) (id string, ok bool)) (id, session string) {
-	for i, body := range r.bodies {
+	for i, s := range r.sessions {
 		if !r.registered[i] {
 			continue
 		}
-		for _, topic := range body.Topics {
+		for _, topic := range s.Topics {
 			if id, ok := ofTopic(topic); ok {
-				return id, body.SessionID
+				return id, s.SessionID
 			}
 		}
 	}
@@ -307,34 +344,48 @@ func (st *step) checkSubscribers(ctx context.Context, a *api, reg *registrar) er
 	return nil
 }
 
-func (st *step) startHeartbeat(ctx context.Context, reg *registrar) {
+// startHeartbeat repeats each session's presence, and the record of a read service, since none runs beside this
+// load: without the record the listener cannot say that a session is gone.
+func (st *step) startHeartbeat(ctx context.Context, ns *natsSessions, reg *registrar) {
+	write := func(what string, one func(context.Context) error) {
+		wctx, cancel := context.WithTimeout(ctx, sessionWriteTimeout)
+		defer cancel()
+		if err := one(wctx); err != nil && ctx.Err() == nil {
+			if reg.heartbeatErrs.Add(1) <= 5 {
+				st.lg.Printf("heartbeat of %s: %v", what, err)
+			}
+		}
+	}
+	hear := func() {
+		write("the read service", func(ctx context.Context) error { return fixturesession.Hear(ctx, ns.conns[0]) })
+	}
+	hear()
 	go func() {
-		t := time.NewTicker(contracts.SessionHeartbeat / time.Duration(len(st.ids)))
-		defer t.Stop()
-		for i := 0; ; i++ {
+		beat := time.NewTicker(contracts.SessionHeartbeat / time.Duration(len(reg.sessions)))
+		defer beat.Stop()
+		service := time.NewTicker(fixturesession.BeatEvery)
+		defer service.Stop()
+		for i := 0; ; {
 			select {
 			case <-ctx.Done():
 				return
-			case <-t.C:
-				go func(i int) {
-					if err := reg.register(ctx, i); err != nil && ctx.Err() == nil {
-						if reg.heartbeatErrs.Add(1) <= 5 {
-							st.lg.Printf("heartbeat %s: %v", st.ids[i], err)
-						}
-					}
-				}(i % len(st.ids))
+			case <-service.C:
+				go hear()
+			case <-beat.C:
+				at := i % len(reg.sessions)
+				s := reg.sessions[at]
+				go write(s.SessionID, func(ctx context.Context) error { return s.Beat(ctx, ns.conn(at)) })
+				i++
 			}
 		}
 	}()
 }
 
-const listenerChurnWarmup = 22 * time.Minute
-
+// listenerPopulation is how many sessions past the live window stand beside the step's own ones, and how many
+// topics those follow together, so that the listener holds what a census counted.
 type listenerPopulation struct {
-	ranges                                          listenerCountRanges
-	live, churn, unresponsive, stopped, extraTopics int
-	endEvery                                        time.Duration
-	endsPerMinute                                   float64
+	ranges               listenerCountRanges
+	unresponsive, topics int
 }
 
 func listenerMidpoint(r listenerCountRange) int { return r.Min + (r.Max-r.Min)/2 }
@@ -345,37 +396,17 @@ func readListenerPopulation(path string, live int, duration time.Duration) (*lis
 		return nil, err
 	}
 	r := census.Ranges
-	for _, bounds := range []listenerCountRange{r.LiveSessions, r.UnresponsiveSessions, r.ListedRows, r.EndedRows, r.StoppedRows, r.Topics} {
+	for _, bounds := range []listenerCountRange{r.LiveSessions, r.UnresponsiveSessions, r.Topics} {
 		if bounds.Min < 0 || bounds.Max < bounds.Min {
 			return nil, fmt.Errorf("%s: invalid count range %+v", path, bounds)
 		}
 	}
-	p := &listenerPopulation{ranges: r, live: live, unresponsive: listenerMidpoint(r.UnresponsiveSessions),
-		stopped: listenerMidpoint(r.StoppedRows), endsPerMinute: census.EndsPerMinute}
-	listed := live + p.unresponsive
-	if live < max(r.LiveSessions.Min, 1) || live > r.LiveSessions.Max || listed < r.ListedRows.Min || listed > r.ListedRows.Max {
-		return nil, fmt.Errorf("%s: -sessions %d plus %d unresponsive sessions does not fit the live/listed ranges", path, live, p.unresponsive)
+	p := &listenerPopulation{ranges: r, unresponsive: listenerMidpoint(r.UnresponsiveSessions), topics: listenerMidpoint(r.Topics)}
+	if live < max(r.LiveSessions.Min, 1) || live > r.LiveSessions.Max {
+		return nil, fmt.Errorf("%s: -sessions %d does not fit the range of the live sessions", path, live)
 	}
-	if p.unresponsive > 0 && duration+contracts.SessionLiveWindow+time.Minute >= roleresolution.GoneHorizon {
+	if p.unresponsive > 0 && duration+contracts.SessionLiveWindow+time.Minute >= listenersession.GoneHorizon {
 		return nil, fmt.Errorf("%s: the unresponsive sessions would be gone by the end of this window", path)
-	}
-	if !finite(census.EndsPerMinute) || census.EndsPerMinute < 0 || (census.EndsPerMinute == 0 && r.EndedRows.Min > 0) {
-		return nil, fmt.Errorf("%s: invalid ends_per_minute %g for ended rows %+v", path, census.EndsPerMinute, r.EndedRows)
-	}
-	if census.EndsPerMinute > 0 {
-		churn := math.Ceil(census.EndsPerMinute * (2 * contracts.SessionHeartbeat).Minutes())
-		if churn >= float64(live) {
-			return nil, fmt.Errorf("%s: %g ends/minute needs %g rotating slots, but there are only %d live sessions", path, census.EndsPerMinute, churn, live)
-		}
-		p.churn = int(churn)
-		p.endEvery = time.Duration(float64(time.Minute) / census.EndsPerMinute)
-		if p.endEvery <= 0 {
-			return nil, fmt.Errorf("%s: ends_per_minute %g cannot be used as a timer interval", path, p.endsPerMinute)
-		}
-	}
-	p.extraTopics = listenerMidpoint(r.Topics) - listed - listenerMidpoint(r.EndedRows) - p.stopped
-	if p.extraTopics < 0 {
-		return nil, fmt.Errorf("%s: the topic range does not accommodate the session rows", path)
 	}
 	return p, nil
 }
@@ -388,9 +419,6 @@ func (p *listenerPopulation) checkCounts(c listenerCounts) error {
 	}{
 		{"live_sessions", c.LiveSessions, p.ranges.LiveSessions},
 		{"unresponsive_sessions", c.UnresponsiveSessions, p.ranges.UnresponsiveSessions},
-		{"listed_rows", c.ListedRows, p.ranges.ListedRows},
-		{"ended_rows", c.EndedRows, p.ranges.EndedRows},
-		{"stopped_rows", c.StoppedRows, p.ranges.StoppedRows},
 		{"topics", c.Topics, p.ranges.Topics},
 	} {
 		if field.got < field.want.Min || field.got > field.want.Max {
@@ -400,119 +428,30 @@ func (p *listenerPopulation) checkCounts(c listenerCounts) error {
 	return nil
 }
 
-type censusRegistrar struct {
-	plan     *listenerPopulation
-	listener *listenerclient.Client
-	log      *log.Logger
-	mu       sync.Mutex
-	err      error
-}
-
-func (r *censusRegistrar) register(ctx context.Context, id string, topics []string) error {
-	body := registrationFieldsOf(id, topics, false)
-	body.Delivery = &listenerwire.SubscribeDelivery{Consumer: true, Epoch: id}
-	ans, err := r.listener.Subscribe(ctx, body)
-	if err != nil {
-		return fmt.Errorf("register census session %s: %w", id, err)
-	}
-	if ans.Delivery == nil || ans.Delivery.Mode != "consumer" {
-		return fmt.Errorf("register census session %s: no consumer in the listener's answer", id)
-	}
-	return nil
-}
-
-func (r *censusRegistrar) start(ctx context.Context, stopped seedIssue) error {
-	p := r.plan
-	for i := range p.stopped {
-		if err := r.register(ctx, fmt.Sprintf("ses-lg-stopped-%d", i), []string{projectIssueTopicOf(stopped)}); err != nil {
-			return err
-		}
-	}
-	slots := make([]string, p.churn)
-	for i := range slots {
-		slots[i] = fmt.Sprintf("ses-lg-rotate-%d", i)
-		if err := r.register(ctx, slots[i], nil); err != nil {
-			return err
-		}
-	}
-	warmup := time.Duration(0)
-	if len(slots) != 0 {
-		warmup = listenerChurnWarmup
-		go r.rotate(ctx, slots)
-	}
-	if p.stopped != 0 {
-		warmup = max(warmup, roleresolution.GoneHorizon+6*time.Minute)
-	}
-	stall := time.Duration(0)
-	if p.unresponsive != 0 {
-		stall = contracts.SessionLiveWindow + time.Second
-		warmup = max(warmup, stall)
-	}
-	r.log.Printf("listener census: %d stable live, %d rotating, %d unresponsive, %d stopped; %.3f ends/minute; setup %s",
-		p.live-p.churn, p.churn, p.unresponsive, p.stopped, p.endsPerMinute, warmup)
-	if !sleepUntil(ctx, time.Now().Add(warmup-stall)) {
-		return ctx.Err()
+// standUnresponsive gives each unresponsive session one presence and waits until it is past the live window.
+func (p *listenerPopulation) standUnresponsive(ctx context.Context, stand func(i int, s fixturesession.Session) error) error {
+	if p.unresponsive == 0 {
+		return nil
 	}
 	for i := range p.unresponsive {
-		if err := r.register(ctx, fmt.Sprintf("ses-lg-unresponsive-%d", i), nil); err != nil {
-			return err
+		s := fixturesession.New(fmt.Sprintf("ses-lg-unresponsive-%d", i))
+		if err := stand(i, s); err != nil {
+			return fmt.Errorf("register census session %s: %w", s.SessionID, err)
 		}
 	}
-	if !sleepUntil(ctx, time.Now().Add(stall)) {
+	if !sleepUntil(ctx, time.Now().Add(contracts.SessionLiveWindow+time.Second)) {
 		return ctx.Err()
 	}
 	return nil
 }
 
-func (r *censusRegistrar) rotate(ctx context.Context, slots []string) {
-	ends := time.NewTicker(r.plan.endEvery)
-	defer ends.Stop()
-	beats := time.NewTicker(contracts.SessionHeartbeat / time.Duration(len(slots)))
-	defer beats.Stop()
-	for ended, beat := 0, 0; ; {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ends.C:
-			r.mu.Lock()
-			i := ended % len(slots)
-			err := r.listener.EndSession(ctx, slots[i])
-			if err == nil {
-				slots[i] = fmt.Sprintf("ses-lg-rotate-%d", ended+len(slots))
-				err = r.register(ctx, slots[i], nil)
-			}
-			if err != nil {
-				r.err = fmt.Errorf("rotate listener session: %w", err)
-			}
-			r.mu.Unlock()
-			if err != nil {
-				return
-			}
-			ended++
-		case <-beats.C:
-			if err := r.register(ctx, slots[beat%len(slots)], nil); err != nil {
-				r.mu.Lock()
-				r.err = err
-				r.mu.Unlock()
-				return
-			}
-			beat++
-		}
-	}
-}
-
-func (r *censusRegistrar) readBack(ctx context.Context, when string) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.err != nil {
-		return r.err
-	}
-	sample, err := readListenerCensus(ctx, r.listener)
+func (p *listenerPopulation) readBack(ctx context.Context, listener *listenerclient.Client, when string, lg *log.Logger) error {
+	counts, err := readListenerCensus(ctx, listener)
 	if err != nil {
 		return fmt.Errorf("listener census at window %s: %w", when, err)
 	}
-	r.log.Printf("listener census at window %s: %+v", when, sample.counts)
-	if err := r.plan.checkCounts(sample.counts); err != nil {
+	lg.Printf("listener census at window %s: %+v", when, counts)
+	if err := p.checkCounts(counts); err != nil {
 		return fmt.Errorf("listener census at window %s: %w", when, err)
 	}
 	return nil

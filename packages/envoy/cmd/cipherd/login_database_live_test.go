@@ -74,6 +74,7 @@ func TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames(t *testing.
 	holdKey, holdPublic := holdKeyText(t)
 	settings := []string{offersNative, startsOnNative, config.NATSLoginDatabaseVariable + "=" + loginURL,
 		"BROKER_NATS_HOLD_READ=true", "BROKER_NATS_HOLD_SIGNING_KEYS=" + holdPublic}
+	s.paths = pathsOf(t, loginURL)
 	s.start(t, settings)
 	s.holdWriters(t, holdKey)
 	s.requireOperatorWritesAndReads(t)
@@ -81,8 +82,8 @@ func TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames(t *testing.
 	login, broker := connectTo(t, loginURL), connectTo(t, s.databaseURL)
 	p.holdListForAnHour(t, login)
 	s.moved(t, p.name, pathAsked{Transfer: moveID(1), From: "native", To: "legacy"})
-	if status, answer := s.ask(t, p.name, pathAsked{Transfer: moveID(2), From: "native", To: "legacy"}); status != http.StatusConflict {
-		t.Fatalf("a move from a path that the session left = %d %v, want 409", status, answer)
+	if changed, refused := s.tryChange(t, p.name, pathAsked{Transfer: moveID(2), From: "native", To: "legacy"}); refused == nil {
+		t.Fatalf("a move from a path that the session left = %+v, want a refusal", changed)
 	}
 
 	for table, want := range map[string]int{
@@ -525,14 +526,13 @@ func TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells(t *testin
 	t.Parallel()
 	loginURL := storetest.DatabaseURL(t)
 	s := newPathStandOn(t, storetest.DatabaseURL(t), pathBuild("7s"))
+	s.paths = pathsOf(t, loginURL)
 	ownTables := config.NATSLoginDatabaseVariable + "=" + loginURL
 	namesTheHub := "BROKER_EXCHANGE_INTROSPECTORS=" + listedAccount + "=" + listenerAccount + "," + config.NATSAuthReaderWord
 	s.start(t, []string{offersNative, startsOnNative, ownTables, namesTheHub})
 	alone := s.startWithoutAHub(t, offersNative, startsOnNative, namesPrograms, ownTables, namesTheHub)
 	fresh, stored, moved := s.session(t, "ses_new"), s.session(t, "ses_with_a_stored_path"), s.session(t, "ses_moved")
-	if status, answer := s.ask(t, stored.name, pathAsked{From: "none", To: "legacy"}); status != http.StatusOK {
-		t.Fatalf("the operator's step = %d %v, want 200", status, answer)
-	}
+	s.change(t, stored.name, pathAsked{From: "none", To: "legacy"})
 	moved.requireAdmittedOn(t, "native")
 	s.move(t, moved.name, pathAsked{Transfer: moveID(1), From: "native", To: "legacy"})
 
@@ -602,24 +602,28 @@ func TestACopyWithoutAHubTellsEachSessionThePathThatACopyAtTheHubTells(t *testin
 func TestDuringARestoreACopyWithoutAHubAnswersAsACopyAtTheHub(t *testing.T) {
 	t.Parallel()
 	s := newPathStandOn(t, storetest.DatabaseURL(t), pathBuild("7s"))
-	settings := []string{restores, config.NATSLoginDatabaseVariable + "=" + storetest.DatabaseURL(t)}
+	loginURL := storetest.DatabaseURL(t)
+	s.paths = pathsOf(t, loginURL)
+	settings := []string{restores, config.NATSLoginDatabaseVariable + "=" + loginURL}
 	s.start(t, settings)
 	copies := []*brokerProcess{s.startWithoutAHub(t, settings...), s.brokers[0]}
 	for _, row := range []struct {
-		name  string
-		asked pathAsked
+		name string
+		sets func(t *testing.T, session string)
 	}{
-		{name: "new"},
-		{"with-a-stored-path", pathAsked{From: "any", To: "native"}},
-		{"moved", pathAsked{Transfer: moveID(1), From: "any", To: "native", Place: 1}},
+		{"new", func(*testing.T, string) {}},
+		{"with-a-stored-path", func(t *testing.T, session string) {
+			if status, answer := s.ask(t, session, pathAsked{From: "any", To: "native"}); status != http.StatusOK || answer["path"] != "native" {
+				t.Fatalf("the path that the operator sets = %d %v, want 200 with native", status, answer)
+			}
+		}},
+		{"moved", func(t *testing.T, session string) {
+			s.change(t, session, pathAsked{Transfer: moveID(1), From: "any", To: "native", Place: 1})
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			p := s.session(t, "ses_"+row.name)
-			if row.asked.From != "" {
-				if status, answer := s.ask(t, p.name, row.asked); status != http.StatusOK || answer["path"] != row.asked.To {
-					t.Fatalf("the path that the operator sets = %d %v, want 200 with %s", status, answer, row.asked.To)
-				}
-			}
+			row.sets(t, p.name)
 			tokens := p.requireToldAlike(t, "", "try_again", copies...)
 			for i, broker := range copies {
 				if got, want := s.storedPathOf(t, broker, tokens[i]), (storedPathAnswer{path: "unknown", problem: "try_again"}); got != want {
@@ -836,7 +840,7 @@ func TestACopyWithoutItsHubTakesTheOperatorsRequests(t *testing.T) {
 				t.Error("the operator still has the right to write at the hub after the other copy ended the stop")
 			}
 			p.requireAdmittedOn(t, "legacy")
-			if status, answer := s.askOf(t, alone, p.name, pathAsked{Transfer: moveID(1), From: "any", To: "native", Place: 13}); status != http.StatusOK {
+			if status, answer := s.askOf(t, alone, p.name, pathAsked{From: "any", To: "native"}); status != http.StatusOK {
 				t.Fatalf("the path that the operator sets = %d %v, want 200", status, answer)
 			}
 			p.requireAdmittedOn(t, "native")

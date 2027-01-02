@@ -28,10 +28,8 @@ func (r seedReader) String() string { return r.deployment + "/" + r.container }
 
 var (
 	clusteredSeedReaders = []seedReader{{clusteredListenerName, "listener", listenerImage}}
-	dispatchSeedReaders  = []seedReader{
-		{"example-dispatch", "envoy-dispatch", dispatchEnvoyImage},
-		{"example-dispatch-listener", "envoy-listener", dispatchEnvoyImage},
-	}
+	dispatchSeedReaders  = []seedReader{{"example-dispatch", "envoy-dispatch", dispatchEnvoyImage}}
+	dispatchTokenReaders = append(slices.Clone(dispatchSeedReaders), seedReader{"example-dispatch-listener", "envoy-listener", dispatchEnvoyImage})
 )
 
 type seedComponent struct {
@@ -83,8 +81,8 @@ func tokenComponents(t *testing.T) []seedComponent {
 		out = append(out, seedComponent{placement.name, runClusteredHub(t, tokenClusteredHub(placement.edit)), clusteredSeedReaders, false})
 	}
 	return append(out,
-		seedComponent{"gcp:Dispatch", renderDispatch(t, dispatchServiceIdentityArgs()), dispatchSeedReaders, false},
-		seedComponent{dispatchBesideCSISecrets, renderDispatch(t, withUnrelatedCSISecrets(dispatchServiceIdentityArgs())), dispatchSeedReaders, false},
+		seedComponent{"gcp:Dispatch", renderDispatch(t, dispatchServiceIdentityArgs()), dispatchTokenReaders, false},
+		seedComponent{dispatchBesideCSISecrets, renderDispatch(t, withUnrelatedCSISecrets(dispatchServiceIdentityArgs())), dispatchTokenReaders, false},
 	)
 }
 

@@ -18,9 +18,9 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A row whose verdict is what a call answers, a refusal or a replaced file, waits for it with `Receive`.
 
 - A nats.go handle whose calls carry no context of their own takes the wait that package measures once for the test, `testnats.MaxWait(t)` for a legacy JetStream context and `testnats.RequestTimeout(t)` for a `jetstream.New`: those are spans nats.go arms per call, not the test's own deadline, so a call made long after the handle can outlast the give-up by that much and the binary's `-timeout` ends it.
-  A nats.go flush, the bus's `Rooms.Request` and confirmed publish (`StartRequestStoredWithin`), and the listener's `forwardWindow` take `testnats.Context(t)`, which shows the deadline those calls require even under `go test -timeout 0`.
+  A nats.go flush and the bus's `Rooms.Request` and confirmed publish (`StartRequestStoredWithin`) take `testnats.Context(t)`, which shows the deadline those calls require even under `go test -timeout 0`.
   A nats.go JetStream call takes `testnats.Context(t)` too.
-  A request on the session consumers' client that sent nothing because the client read its connection down (`ErrRequestLostWithConnection`, unsent: the client reads the connection within `ConnLockWait`, and a loaded runner can read a live one down) is made again once the connection is back (`internal/bus`'s `madeAgainOnceBack`), as the listener makes it, unless the row exists to see that loss.
+  A request on the session consumers' client that sent nothing because the client read its connection down (`ErrRequestLostWithConnection`, unsent: the client reads the connection within `ConnLockWait`, and a loaded runner can read a live one down) is made again once the connection is back (`internal/bus`'s `madeAgainOnceBack`), unless the row exists to see that loss.
 
 - `StandInDeadline` is the daemon module's context for a test clock that stands in for a production limit, budget or deadline (a `context.WithTimeout` or `WithTimeoutCause`) and passes at a fact of the run under test, such as the moment a probe's stand-in writes that it hangs, rather than at a time a loaded machine can reach before that run has started.
   A clock whose code under test reads its end by `context.Cause`, its parent's end or `Deadline` uses it, because it ends as the real one does by each of those and by `Err`, and only its `Deadline` differs, on purpose;
@@ -162,9 +162,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 - A test that starts the Envoy listener as a process takes `packages/envoy/internal/listenertest`: `Binary` builds it through `cmdtest.BuildCommand` with the tags and `-X` assignments the test gives, and `Start` starts it on a port the test holds (`cmdtest.HoldPort`, `ENVOY_LISTEN_FD`), with its log, signal and wait.
   `Start` provisions the operator-managed buckets with `Provision`, as `envoy-infra buckets` does before a deployment's first listener.
   `Options.Unprovisioned` starts the listener on the server as the test left it.
-  `StartStandIn` is a session in consumer delivery that answers each relay frame by a rule the test gives (`Done`, `Received`, `Nak`, `Nothing`, or a function of the frame) and counts the frames and the replies it sent.
-  `Control` is the client of the observation build's control server (the tag `envoy_observation_test`), which holds the listener at its named barriers, reads its ordered stream of events, holds and releases the event Log's writer and counts the entries that wait behind it (`HeldEventLog`), and closes the socket `/v1` is served on.
-  `cmd/listener`'s own `sessionStandIn` stays for that package's in-process rigs, and a listener the test runs in its own process, from the package's handlers, takes none of this.
+  A listener the test runs in its own process, from the package's handlers, takes none of this.
 
 - A peer that is not there is the module's `internal/testport`: `Refused(t)` is a loopback address whose port the test holds bound, never listening, until it ends, so every dial to it is refused and no other program can bind the port, with or without `SO_REUSEADDR` or `SO_REUSEPORT`.
   It replaces the address of a server or listener the test closed: a freed port is any program's to take, so another process can bind it and accept a dial the test expects refused, and can answer a dial meant for the closed server, HTTP included.

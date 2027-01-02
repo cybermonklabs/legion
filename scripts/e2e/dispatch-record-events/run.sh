@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-
-
-
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -32,7 +29,6 @@ label=${2:-}
 builds=("$@")
 database_url=${DATABASE_URL:-}
 evidence=${DISPATCH_RECORD_EVENTS_EVIDENCE_DIR:-}
-listener_bin=${DISPATCH_RECORD_EVENTS_LISTENER:-}
 browser_expect=${DISPATCH_RECORD_EVENTS_BROWSER_EXPECT:-records-dark}
 
 mapfile -t inherited < <(compgen -e)
@@ -62,7 +58,6 @@ cleanup() {
   trap - EXIT INT TERM
   set +e
   for name in "${!dispatch_pids[@]}"; do stop_server "$name"; done
-  stop_pid "${scope_pid:-}"
   stop_pid "$recorder_pid"
   stop_pid "$fake_github_pid"
   stop_pid "$fake_envoy_pid"
@@ -84,9 +79,9 @@ trap 'cleanup 143' TERM
 
 begin prerequisites
 case "$mode" in
-  core | txn | scope) want=1 ;;
+  core | txn) want=1 ;;
   browser) want=2 ;;
-  *) fail "mode must be core, txn, scope or browser, not '$mode'" ;;
+  *) fail "mode must be core, txn or browser, not '$mode'" ;;
 esac
 [[ "$label" =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail "label '$label' must be lowercase letters, digits and hyphens"
 [ "${#builds[@]}" -eq "$want" ] || fail "mode $mode takes $want build directories, not ${#builds[@]}"
@@ -173,28 +168,6 @@ case "$mode" in
     begin "$mode"
     start_server new "$new" keep_a "$port_a"
     drive "$mode" "http://127.0.0.1:$port_a" || fail "acc.ts $mode failed"
-    pass
-    ;;
-  scope)
-    begin scope
-    start_server new "$new" keep_a "$port_a"
-    listener_dir=${listener_bin:-$work/listener}
-    if [ -z "$listener_bin" ]; then
-      bash "$here/build-listener.sh" "$new" "$listener_dir" || fail "build-listener.sh could not build the listener of $new"
-    fi
-    [ -x "$listener_dir/listener" ] && [ -x "$listener_dir/fixturebuckets" ] ||
-      fail "$listener_dir holds no listener and fixturebuckets"
-    start_process scope bun "$here/scope.ts" --nats "$nats_url" --listener "$listener_dir/listener" \
-      --fixturebuckets "$listener_dir/fixturebuckets" --project PA --control-project PA,PB \
-      --topic 'notifications.dispatch.record.>' --topic 'notifications.dispatch.record.PA.>' \
-      --topic 'notifications.dispatch.record.PB.>' --out "$evidence/scope.jsonl" --seconds 45 \
-      --ready "$work/scope.ready"
-    await_start scope "$scope_pid" 60 "scope.ts's sessions to hold their topics" test -e "$work/scope.ready"
-    drive scope-write "http://127.0.0.1:$port_a" --project PA,PB || fail "acc.ts scope-write failed"
-    scope_status=0
-    wait "$scope_pid" || scope_status=$?
-    [ "$scope_status" = 0 ] || fail "scope.ts exited $scope_status (3 is a probe that never came: the count is unknown); see $evidence/logs/scope.log"
-    drive scope-judge "http://127.0.0.1:$port_a" --scope-out "$evidence/scope.jsonl" || fail "acc.ts scope-judge failed"
     pass
     ;;
   browser)

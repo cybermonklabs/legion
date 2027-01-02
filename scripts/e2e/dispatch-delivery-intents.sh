@@ -2,28 +2,25 @@
 # The live proof that every mention, direct message and broadcast Dispatch commits is delivered
 # exactly once, from the delivery intent its own write committed, however the server dies around
 # it. It runs the real stack in the pod: a NATS server of the run's own
-# (packages/envoy/internal/testnats/cmd/natsd), provisioned with the operator-managed buckets
-# (internal/testnats/cmd/fixturebuckets), the real Envoy listener built from this checkout
-# (packages/envoy/cmd/listener) rather than the harness's fake one, the dev OIDC issuer that gives
-# Dispatch the identity a listener takes a role-marked send from (lib/dispatch-identity.sh), and
-# envoy-dispatch on a database of its own in the loopback PostgreSQL LEGION_TEST_PG_DSN names.
+# (packages/envoy/internal/testnats/cmd/natsd), provisioned with the operator-managed stores
+# (internal/testnats/cmd/fixturebuckets), the real Envoy listener and role service built from this
+# checkout (packages/envoy/cmd/listener, packages/envoy/cmd/role-service), the dev OIDC issuer that
+# gives Dispatch its identity at the listener (lib/dispatch-identity.sh), and envoy-dispatch on a
+# database of its own in the loopback PostgreSQL LEGION_TEST_PG_DSN names.
 #
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/dispatch-delivery-intents.sh [--timing [--build-from <commit>]]
 #   # → "dispatch delivery intents e2e: PASS in <n>s", exit 0
 #
-# Two sessions register at the listener through POST /v1/interests/subscribe, each asking for its
-# own consumer, and the driver beside this script (dispatch-delivery-intents.ts) stands in for
-# both: it answers every relay frame on `notifications.envoy.deliver.<session>` as a plugin does
-# and counts the copies each session's consumer was handed. One of them holds a role, claimed
-# through POST /v1/roles/set. The driver also owns the envoy-dispatch process, since every case
-# kills it at a moment only the driver knows, and each case counts the copies of its own write:
+# No agent runs: internal/testnats/cmd/fixturesessions keeps the presence of two sessions, and the
+# driver beside this script (dispatch-delivery-intents.ts) counts the copies of each write that each
+# session can read, in the log and in the mailbox of the role that one of them claims at the role
+# service. Dispatch sends to a role through that service alone (DISPATCH_ROLE_DELIVERY=service). The
+# driver also owns the envoy-dispatch process, since every case kills it at a moment only the driver
+# knows, and the role service. Each case counts the copies of its own write:
 #
 #   mention-session            a comment mentioning the first session: one copy for it
 #   mention-session-killed     the same with the server SIGKILLed on its answer and started again
-#   mention-role               a comment mentioning the role: one copy for its holder
-#   mention-role-moved         the same, the claim moved to the other session while the server is
-#                              down: the holder at delivery gets it, the holder at the write none
 #   message-direct             a direct message to a running session, whose create answers the
 #                              attempt sent: one copy
 #   message-direct-during-registration
@@ -36,7 +33,7 @@
 #   broadcast                  a broadcast to both sessions: one copy each
 #   broadcast-killed           the same with the server SIGKILLed on its answer
 #   order-burst                10 direct messages, each sent once the one before answered: each
-#                              once in the session's stream, in the order they were written
+#                              once in the log, in the order they were written
 #   order-burst-killed         the same with the run holding the outbox's publisher hold while the
 #                              person writes and the server SIGKILLed on the last answer
 #   rolled-back                a write under DISPATCH_TEST_DELIVERY_COMMIT=rollback: no copy, and
@@ -44,18 +41,15 @@
 #   killed-before-the-commit   a write held inside its transaction
 #                              (DISPATCH_TEST_DELIVERY_COMMIT=hold) with the server SIGKILLed once
 #                              it logs the hold: no copy, and no delivery intent
-#
-# Those run at DISPATCH_ROLE_DELIVERY=listener. The next five run at service, where Dispatch sends to
-# a role through Envoy's role service (packages/envoy/cmd/role-service), which the driver owns too:
-#
-#   mention-role-service       as mention-role
-#   mention-role-moved-service as mention-role-moved
+#   mention-role-service       a comment mentioning the role: one copy for its holder
+#   mention-role-moved-service the same, the claim moved to the other session while the server is
+#                              down: the holder at delivery gets it, the holder at the write none
 #   role-held                  a comment, a message and an event for a held role while the role
 #                              service is stopped: no copy until it runs, then one of each
 #   role-unheld                a comment and two events for a role that nobody holds: one copy of each
 #                              for the session that claims it, the events in their order
-#   controller-feed            an event of the controller feed while no controller runs: nothing in
-#                              the stream until a session claims the role, then one copy
+#   controller-feed            an event of the controller feed while no controller runs: nothing is
+#                              stored until a session claims the role, then one copy
 #
 # --timing runs no case: it sends 200 direct messages to a running session and prints p50, p95 and
 # p99 of the server's own time of each create, read from the server's own access lines
@@ -84,8 +78,9 @@
 #   DELIVERY_INTENTS_E2E_BASE_REPO     this checkout, the repository --build-from takes its
 #                                      worktree from
 #   DELIVERY_INTENTS_E2E_BINARIES      unset, which builds every program from this checkout: a
-#                                      directory holding listener, natsd, fixturebuckets, dispatch,
-#                                      dev-oidc-issuer, broker and role-service
+#                                      directory holding listener, natsd, fixturebuckets,
+#                                      fixturesessions, dispatch, dev-oidc-issuer, broker and
+#                                      role-service
 #                                      (//packages/envoy:delivery_intents_binaries), which the run
 #                                      takes and builds nothing; a relative path is read under
 #                                      TEST_SRCDIR, as a Bazel target's $(rlocationpath) names it
@@ -196,6 +191,7 @@ base_tree=''
 nats_pid=''
 broker_pid=''
 listener_pid=''
+sessions_pid=''
 dispatch_keeper_pid=''
 envoy_port=''
 dispatch_port=''
@@ -210,6 +206,7 @@ cleanup() {
     done
   fi
   stop_pid "$listener_pid"
+  stop_pid "$sessions_pid"
   stop_pid "$broker_pid"
   stop_pid "$dispatch_keeper_pid"
   stop_pid "$dispatch_identity_issuer_pid"
@@ -271,7 +268,7 @@ else
   mkdir "$work/logs"
 fi
 if [ -n "$binaries" ]; then
-  for program in listener:envoy-listener natsd:natsd fixturebuckets:fixturebuckets \
+  for program in listener:envoy-listener natsd:natsd fixturebuckets:fixturebuckets fixturesessions:fixturesessions \
     dispatch:envoy-dispatch dev-oidc-issuer:dev-oidc-issuer broker:broker role-service:role-service; do
     [ -x "$binaries/${program%%:*}" ] || fail "DELIVERY_INTENTS_E2E_BINARIES ($binaries) holds no program ${program%%:*}"
     ln -s "$binaries/${program%%:*}" "$work/bin/${program#*:}"
@@ -286,6 +283,8 @@ else
     fail "./internal/testnats/cmd/natsd did not build"
   go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
     fail "./internal/testnats/cmd/fixturebuckets did not build"
+  go -C "$root/packages/envoy" build -o "$work/bin/fixturesessions" ./internal/testnats/cmd/fixturesessions ||
+    fail "./internal/testnats/cmd/fixturesessions did not build"
   go -C "$root/packages/envoy" build -o "$work/bin/broker" ./cmd/cipherd ||
     fail "./cmd/cipherd did not build"
   go -C "$root/packages/envoy" build -o "$work/bin/role-service" ./cmd/role-service ||
@@ -306,7 +305,7 @@ else
     go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch ||
       fail "./cmd/dispatch did not build"
   fi
-  note "envoy-listener, natsd, fixturebuckets, broker and role-service built from $root/packages/envoy, $(basename "$dispatch_bin") from $dispatch_source"
+  note "envoy-listener, natsd, fixturebuckets, fixturesessions, broker and role-service built from $root/packages/envoy, $(basename "$dispatch_bin") from $dispatch_source"
 fi
 pass
 
@@ -329,15 +328,18 @@ await_start nats "$nats_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$
 nats_address=$(report_address "$work/logs/nats.log" 'Listening for client connections on ') ||
   fail "natsd logged no client address; see $work/logs/nats.log"
 nats_url=nats://$nats_address
-# Provision the operator-managed buckets so the listener can start serving, and the role service's stores.
 FIXTUREBUCKETS_NKEY_SEED_FILE=$nats_static_seed \
-  provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log" -role-stores
-note "JetStream on $nats_url, holding the operator-managed buckets and the role service's stores"
+  provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$work/logs/fixturebuckets.log" \
+  -native-stores -role-stores
+FIXTURESESSIONS_NKEY_SEED_FILE=$nats_static_seed \
+  start_process sessions "$work/bin/fixturesessions" -url "$nats_url" -hear \
+  -session dintents-a -session dintents-b
+await_start sessions "$sessions_pid" 30 "the two sessions to stand" \
+  grep -q '2 sessions stand' "$work/logs/sessions.log"
+note "JetStream on $nats_url, holding the operator-managed stores and two sessions"
 pass
 
 begin identity
-# Dispatch's own identity at the listener, which is what makes the listener take the role-marked
-# send of a mention of a role (lib/dispatch-identity.sh).
 nats_audience=envoy-nats
 listener_account=system:serviceaccount:e2e:listener
 role_service_account=system:serviceaccount:e2e:role-service
@@ -378,17 +380,13 @@ note "NATS admits the listener, Dispatch and the role service through the broker
 pass
 
 begin listener
-# A listener that verifies Dispatch's identity asks every caller for a credential, so the two
-# sessions present this run's own shared token (lib/dispatch-identity.sh says the two stand
-# together). It serves on a port the kernel chose, held from that choice until it serves on it
-# (lib/rig.sh's start_held). Settings pass through its environment, not process arguments; the
-# helper names descriptor 3 itself.
-set +x
-listener_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
+# It serves on a port the kernel chose, held from that choice until it serves on it (lib/rig.sh's
+# start_held). Settings pass through its environment, not process arguments; the helper names
+# descriptor 3 itself.
 listener_settings=(PATH="$PATH" HOME=/nonexistent TMPDIR="$work"
   XDG_CACHE_HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent
   ENVOY_LISTEN_HOST=127.0.0.1 ENVOY_MACHINE_ID="$listener_machine_id"
-  ENVOY_API_TOKEN="$listener_token" NATS_URLS="$nats_url"
+  NATS_URLS="$nats_url"
   NATS_SERVICE_TOKEN_FILE="$work/listener-nats-token"
   "${dispatch_identity_listener_env[@]}")
 setting_flags "${listener_settings[@]}"
@@ -410,6 +408,7 @@ keep_port dispatch_keeper dispatch_port
 # The server's whole environment, which the driver starts it with and nothing else: no envoy.json,
 # data directory or AWS profile of the caller's is read, and the person every write names is the
 # trusted header's (DISPATCH_IDENTITY=header:X-Dispatch-User).
+set +x
 agent_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 signing_key=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 dispatch_url=http://127.0.0.1:$dispatch_port
@@ -474,7 +473,6 @@ status=0
     DELIVERY_INTENTS_E2E_DISPATCH_PID_FILE=$work/dispatch.pid \
     DELIVERY_INTENTS_E2E_DISPATCH_SOCKET=${rig_keeper_socket[dispatch_keeper]} \
     DELIVERY_INTENTS_E2E_HELD_PORT=$root/scripts/e2e/lib/held-port.py \
-    DELIVERY_INTENTS_E2E_LISTENER_TOKEN=$listener_token \
     DELIVERY_INTENTS_E2E_MODE=$([ -n "$timing" ] && echo timing || echo cases) \
     DELIVERY_INTENTS_E2E_NATS_SEED_FILE=$nats_static_seed \
     DELIVERY_INTENTS_E2E_PYTHON=$(command -v python3) \
@@ -484,9 +482,10 @@ status=0
     DELIVERY_INTENTS_E2E_ROLE_SERVICE_PID_FILE=$work/role-service.pid \
     DELIVERY_INTENTS_E2E_ROLE_SERVICE_TOKEN_FILE=$work/role-service-nats-token \
     DELIVERY_INTENTS_E2E_TIMING_BOUNDS=$([ -n "$timing" ] && [ -z "$build_from" ] && echo 1 || echo 0) \
-    bun --no-env-file "$driver" "$dispatch_url" "$nats_url" "$listener_url"
+    bun --no-env-file "$driver" "$dispatch_url" "$nats_url"
 ) || status=$?
 kill -0 "$listener_pid" 2>/dev/null || fail "the Envoy listener exited during the run; see $work/logs/listener.log"
+kill -0 "$sessions_pid" 2>/dev/null || fail "fixturesessions exited during the run; see $work/logs/sessions.log"
 kill -0 "$broker_pid" 2>/dev/null || fail "the broker exited during the run; see $work/logs/broker.log"
 kill -0 "$nats_pid" 2>/dev/null || fail "natsd exited during the run; see $work/logs/nats.log"
 case "$status" in

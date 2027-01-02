@@ -344,7 +344,7 @@ A list ends 72 hours after its last write, so put the settings right before that
 
 The log names one session a minute for each replica, and in `left_out` how many findings had no line since the last one.
 Its record of the move between the old mail path and this one says `unknown`, or it is gone although the session's list or its sign-in names a move.
-That session hears `unavailable` until somebody writes the record.
+That session hears `unavailable` at each call, and nothing writes the record, so [give the agent a new session](../deploy/session-mail.md#give-an-agent-a-new-session).
 
 ### envoy_catchup_handover_old
 

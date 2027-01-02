@@ -7,38 +7,27 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
+func TestADottedMachineIDIsOneTokenOfItsListenersCallsToTheRoleService(t *testing.T) {
 	t.Parallel()
-	const machineID = "host.example.internal"
+	const machineID, token = "host.example.internal", "host_example_internal"
 	require.NoError(t, core.CheckMachineID("machineId", machineID))
 	require.NoError(t, core.ListenerConfig{MachineID: machineID, Port: core.DefaultListenerPort}.Check())
 
-	durable, queue := bus.ListenerDurable(machineID), bus.ListenerQueue(machineID)
-	require.False(t, strings.ContainsAny(durable, " \t\r\n\f.*>\\/"), "the listener's durable %q is no name NATS takes", durable)
-	require.False(t, strings.ContainsAny(queue, " \t\r\n\f.*>"), "the listener's queue group %q is not one token", queue)
-
-	for _, row := range []struct {
-		name  string
-		grant core.Permissions
-	}{
-		{"ListenerPermissions", core.ListenerPermissions(machineID)},
-		{"ListenerHostPermissions", core.ListenerHostPermissions(machineID)},
-		{"HostPermissions", core.HostPermissions(machineID)},
-		{"DispatchPermissions", core.DispatchPermissions(machineID)},
+	scope, err := natsgrant.RoleListenerScope(machineID, true, nil)
+	require.NoError(t, err)
+	rights, err := natsgrant.RoleListener(machineID, scope)
+	require.NoError(t, err)
+	require.NotEmpty(t, rights.Publish)
+	for _, entry := range append(rights.Publish, rights.Subscribe...) {
+		require.Contains(t, strings.Split(entry, "."), token, entry)
+	}
+	for name, grant := range map[string]core.Permissions{
+		"listener": core.ListenerPermissions(machineID), "webhook listener": core.WebhookListenerPermissions(machineID),
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			for _, entry := range []string{
-				"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS." + durable,
-				"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + durable,
-				"$JS.ACK.ENVOY_NOTIFICATIONS." + durable + ".>",
-			} {
-				require.Contains(t, row.grant.Publish.Allow, entry)
-			}
-			require.Contains(t, row.grant.Subscribe.Allow, "notifications.role.> "+queue)
-		})
+		require.Subset(t, grant.Publish.Allow, rights.Publish, name)
+		require.Subset(t, grant.Subscribe.Allow, rights.Subscribe, name)
 	}
 }

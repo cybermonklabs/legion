@@ -19,14 +19,12 @@ import (
 var (
 	dispatchSeedUIDGrants = []dispatchResourceName{
 		{accessorType, "example-dispatch-nats-seed-uid-accessor"},
-		{accessorType, "example-dispatch-listener-nats-seed-uid-accessor"},
 	}
 	dispatchAdmissionChildren = slices.Concat([]dispatchResourceName{
 		{routerType, "example-dispatch"},
 		{routerNatType, "example-dispatch"},
 		{connectionType, "example-dispatch-services"},
 		{accessorType, "example-dispatch-nats-seed-accessor"},
-		{accessorType, "example-dispatch-listener-nats-seed-accessor"},
 	}, dispatchSeedUIDGrants)
 )
 
@@ -125,18 +123,17 @@ func requireStaleDependenciesCaught(t *testing.T, base *pulumitest.Mocks, leftOu
 var (
 	dispatchSQLInstance      = dispatchResourceName{sqlInstanceType, "example-dispatch"}
 	dispatchAppDeployment    = dispatchResourceName{deploymentType, "example-dispatch"}
-	dispatchListenerDeploy   = dispatchResourceName{deploymentType, "example-dispatch-listener"}
-	dispatchSeedDeployments  = []dispatchResourceName{dispatchAppDeployment, dispatchListenerDeploy}
-	dispatchAdmissionWaiters = []dispatchResourceName{dispatchSQLInstance, dispatchAppDeployment, dispatchListenerDeploy}
+	dispatchSeedDeployments  = []dispatchResourceName{dispatchAppDeployment}
+	dispatchAdmissionWaiters = []dispatchResourceName{dispatchSQLInstance, dispatchAppDeployment}
 )
 
 // If this test fails because it is brittle, delete it.
-func TestDispatchNatsSeedGrantsByUidFalseLeavesOutTheTwoGrantsByUID(t *testing.T) {
+func TestDispatchNatsSeedGrantsByUidFalseLeavesOutTheGrantByUID(t *testing.T) {
 	t.Parallel()
 	for _, shape := range prodRenderDispatchShapes() {
 		t.Run(shape.shape, func(t *testing.T) {
 			base := prodRenderDispatchRun(t, shape, nil)
-			require.Len(t, dispatchRegisteredOf(base, dispatchSeedUIDGrants), 2, "the default registers both grants by uid")
+			require.Len(t, dispatchRegisteredOf(base, dispatchSeedUIDGrants), 1, "the default registers the grant by uid")
 			requireStaleDependenciesCaught(t, base, dispatchSeedUIDGrants, dispatchSeedDeployments)
 			off := prodRenderDispatchRun(t, shape, map[string]property.Value{"natsSeedGrantsByUid": property.New(false)})
 			require.Empty(t, dispatchLeftOutSteps(t, base, off, dispatchSeedUIDGrants))
@@ -153,12 +150,12 @@ func TestDispatchNatsSeedGrantsByUidFalseLeavesOutTheTwoGrantsByUID(t *testing.T
 }
 
 // If this test fails because it is brittle, delete it.
-func TestDispatchCallerOwnedAdmissionLeavesOutTheSevenChildren(t *testing.T) {
+func TestDispatchCallerOwnedAdmissionLeavesOutTheFiveChildren(t *testing.T) {
 	t.Parallel()
 	for _, shape := range prodRenderDispatchShapes() {
 		t.Run(shape.shape, func(t *testing.T) {
 			base := prodRenderDispatchRun(t, shape, nil)
-			require.Len(t, dispatchRegisteredOf(base, dispatchAdmissionChildren), 7, "the default registers all seven")
+			require.Len(t, dispatchRegisteredOf(base, dispatchAdmissionChildren), 5, "the default registers all five")
 			requireStaleDependenciesCaught(t, base, dispatchAdmissionChildren, dispatchAdmissionWaiters)
 			for _, row := range []struct {
 				name   string
@@ -196,10 +193,10 @@ func TestDispatchAdmissionSwitchesInEveryMode(t *testing.T) {
 		admissionChildren, uidGrants int
 		admissionWaiters             []dispatchResourceName
 	}{
-		{"the default", dispatchArgs, 7, 2, dispatchAdmissionWaiters},
-		{"existingCluster", existingClusterArgs, 7, 2, dispatchAdmissionWaiters},
-		{"existingCluster with regionalNetwork false", regionalOff, 5, 2, dispatchAdmissionWaiters},
-		{"existingDatabaseInstance", existingDatabaseInstanceArgs, 7, 2, dispatchSeedDeployments},
+		{"the default", dispatchArgs, 5, 1, dispatchAdmissionWaiters},
+		{"existingCluster", existingClusterArgs, 5, 1, dispatchAdmissionWaiters},
+		{"existingCluster with regionalNetwork false", regionalOff, 3, 1, dispatchAdmissionWaiters},
+		{"existingDatabaseInstance", existingDatabaseInstanceArgs, 5, 1, dispatchSeedDeployments},
 		{"natsAudience", dispatchServiceIdentityArgs, 3, 0, []dispatchResourceName{dispatchSQLInstance}},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
@@ -237,34 +234,27 @@ func TestDispatchAdmissionSwitchesInEveryMode(t *testing.T) {
 	}
 }
 
-func TestConstructOutputsBothServiceAccountUids(t *testing.T) {
+func TestConstructOutputsTheServiceAccountUidInEveryMode(t *testing.T) {
 	t.Parallel()
 	owned := dispatchConstructBaseInputs()
 	owned["callerOwnsNetworkAdmissionAndSeedIam"] = property.New(true)
 	token := dispatchConstructBaseInputs()
 	delete(token, "natsSeedSecret")
-	token["natsAudience"] = property.New(dispatchNatsAudience)
 	for _, row := range []struct {
-		name     string
-		inputs   map[string]property.Value
-		listener string
+		name   string
+		inputs map[string]property.Value
 	}{
-		{"the default", dispatchConstructBaseInputs(), mockServiceAccountUID("example-dispatch-listener")},
-		{"callerOwnsNetworkAdmissionAndSeedIam", owned, mockServiceAccountUID("example-dispatch-listener")},
-		{"natsAudience", token, ""},
+		{"the default", dispatchConstructBaseInputs()},
+		{"callerOwnsNetworkAdmissionAndSeedIam", owned},
+		{"natsAudience alone", token},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, response, err := constructDispatch(t, row.inputs, false)
 			require.NoError(t, err)
-			for output, want := range map[string]string{
-				"serviceAccountUid":         mockServiceAccountUID("example-dispatch"),
-				"listenerServiceAccountUid": row.listener,
-			} {
-				value, ok := response.State.GetOk(output)
-				require.True(t, ok, "%s is in the state", output)
-				require.False(t, value.Secret(), output)
-				require.Equal(t, want, value.AsString(), output)
-			}
+			uid, ok := response.State.GetOk("serviceAccountUid")
+			require.True(t, ok, "serviceAccountUid is in the state")
+			require.False(t, uid.Secret())
+			require.Equal(t, mockServiceAccountUID("example-dispatch"), uid.AsString())
 		})
 	}
 }

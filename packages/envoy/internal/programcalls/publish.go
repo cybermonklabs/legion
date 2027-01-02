@@ -20,10 +20,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const (
-	publishDeliveryWindow = 4 * time.Second
-	dispatchPostField     = "dispatch_post"
-)
+const dispatchPostField = "dispatch_post"
 
 var publisherLanes = []string{listenerLanePrefix, bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, native.ProgramTopicPrefix}
 
@@ -47,6 +44,8 @@ type publication struct {
 func (f *Front) servePublish(w http.ResponseWriter, r *http.Request) {
 	c := f.newCall(r)
 	p := &publication{call: c, rec: f.newRecord(w, r, c.caller, publishRoute), arrived: f.clock.Now()}
+	ctx, cancel := clock.WithShownTimeout(f.clock, r.Context(), messageBudget)
+	defer cancel()
 	if r.Method != http.MethodPost {
 		p.rec.fail(refusal(http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed"))
 		return
@@ -65,8 +64,6 @@ func (f *Front) servePublish(w http.ResponseWriter, r *http.Request) {
 		p.rec.fail(err)
 		return
 	}
-	ctx, cancel := p.until(r.Context(), requestBudget)
-	defer cancel()
 	if err := p.itemRefusal(ctx); err != nil {
 		p.rec.fail(err)
 		return
@@ -79,8 +76,6 @@ func (f *Front) servePublish(w http.ResponseWriter, r *http.Request) {
 	p.rec.charge = charge
 	defer charge.settle()
 	if p.toRole {
-		ctx, cancel := p.until(r.Context(), publishDeliveryWindow)
-		defer cancel()
 		p.toRoleService(ctx)
 		return
 	}
@@ -90,12 +85,6 @@ func (f *Front) servePublish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.rec.accept(http.StatusOK, answer)
-}
-
-func (p *publication) until(ctx context.Context, window time.Duration) (context.Context, context.CancelFunc) {
-	bounded, cancel := p.clock.WithDeadline(ctx, p.arrived.Add(window))
-	shown, _ := clock.WithShownDeadline(bounded)
-	return shown, cancel
 }
 
 func (p *publication) check(r *http.Request) error {
@@ -307,9 +296,12 @@ func (p *publication) recipients(ctx context.Context) (all, connected *int) {
 	}
 	live := 0
 	for _, row := range followers {
-		if running[row.SessionID] {
+		if running.live[row.SessionID] {
 			live++
 		}
+	}
+	if live < counted && !running.absenceKnown {
+		return &counted, nil
 	}
 	return &counted, &live
 }

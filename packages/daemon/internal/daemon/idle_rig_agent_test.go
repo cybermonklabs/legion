@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -25,8 +24,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/sessiontiming"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -74,18 +71,16 @@ type idleRigMessage struct {
 }
 
 type idleRigPlan struct {
-	HoldsTurn                   bool     `json:"holdsTurn"`
-	TakeTurn                    bool     `json:"takeTurn"`
-	Topics                      []string `json:"topics"`
-	Background                  []string `json:"background"`
-	HoldsStop                   bool     `json:"holdsStop"`
-	ExitsAsReleasedInProduction bool     `json:"exitsAsReleasedInProduction"`
-	HoldTurn                    bool     `json:"holdTurn"`
-	WorkspaceChanged            bool     `json:"workspaceChanged"`
-	ExitBeforeReady             bool     `json:"exitBeforeReady"`
-	StayInTurn                  bool     `json:"stayInTurn,omitempty"`
-	WithholdRole                bool     `json:"withholdRole,omitempty"`
-	ImageContract               int      `json:"imageContract,omitempty"`
+	HoldsTurn        bool     `json:"holdsTurn"`
+	TakeTurn         bool     `json:"takeTurn"`
+	Background       []string `json:"background"`
+	HoldsStop        bool     `json:"holdsStop"`
+	HoldTurn         bool     `json:"holdTurn"`
+	WorkspaceChanged bool     `json:"workspaceChanged"`
+	ExitBeforeReady  bool     `json:"exitBeforeReady"`
+	StayInTurn       bool     `json:"stayInTurn,omitempty"`
+	WithholdRole     bool     `json:"withholdRole,omitempty"`
+	ImageContract    int      `json:"imageContract,omitempty"`
 }
 
 type idleRigWorkspaceAnswer struct {
@@ -443,38 +438,12 @@ func TestIdleRigRoleProcess(t *testing.T) {
 	os.Exit(0)
 }
 
-const (
-	idleRigDeliverSubjectPrefix = "notifications.envoy.deliver."
-	idleRigAgentSubjectPrefix   = "notifications.agent."
-	idleRigStreamSeqHeader      = "Envoy-Stream-Seq"
-	idleRigProbeHeader          = "Envoy-Probe"
-	idleRigRelayReceived        = "received"
-	idleRigRelayDone            = "done"
-	idleRigDeliveryConsumer     = "consumer"
-)
-
-const idleRigRegistrationRefresh = 5 * time.Second
-
-type idleRigEnvelope struct {
-	EventID        string `json:"event_id"`
-	PayloadSummary string `json:"payload_summary"`
-	Payload        string `json:"payload"`
-}
-
-func (e idleRigEnvelope) text() string {
-	if e.Payload != "" {
-		return e.Payload
-	}
-	return e.PayloadSummary
-}
-
 type idleRigRoleProcess struct {
 	rig            string
 	pod            string
 	role           string
 	generation     uint64
 	daemon         string
-	envoy          string
 	natsURLs       string
 	connect        string
 	tokenFile      string
@@ -499,30 +468,22 @@ type idleRigRoleProcess struct {
 	turnDeliveryMu sync.Mutex
 	turnDelivery   string
 
-	claimToken     claim.Token
-	secret         string
-	session        string
-	sessionFile    string
-	epoch          string
-	bus            *nats.Conn
-	client         *http.Client
-	unregisterOnce sync.Once
-
-	recordedMu sync.Mutex
-	recorded   map[uint64]bool
+	claimToken  claim.Token
+	secret      string
+	session     string
+	sessionFile string
+	mail        *rigSession
+	client      *http.Client
 
 	reportMu       sync.Mutex
 	reported       []string
 	taken          bool
 	turnReportsDue int
 	roleHeld       bool
-
-	refreshMu sync.Mutex
-	stopped   bool
 }
 
 func newIdleRigRoleProcess(rig string, argv []string) (*idleRigRoleProcess, error) {
-	p := &idleRigRoleProcess{rig: rig, client: &http.Client{}, recorded: map[uint64]bool{}}
+	p := &idleRigRoleProcess{rig: rig, client: &http.Client{}}
 	p.connChanged = sync.NewCond(&p.connMu)
 	p.writer = shimwire.NewWriter(idleRigStream{p})
 	p.pod = os.Getenv("LEGION_SANDBOX")
@@ -534,7 +495,6 @@ func newIdleRigRoleProcess(rig string, argv []string) (*idleRigRoleProcess, erro
 	}
 	p.role = os.Getenv("LEGION_ROLE")
 	p.daemon = os.Getenv("LEGION_DAEMON_URL")
-	p.envoy = os.Getenv("ENVOY_URL")
 	p.natsURLs = os.Getenv("ENVOY_NATS_URL")
 	generation, err := strconv.ParseUint(os.Getenv("LEGION_GENERATION"), 10, 64)
 	if err != nil {
@@ -571,10 +531,8 @@ func newIdleRigRoleProcess(rig string, argv []string) (*idleRigRoleProcess, erro
 		return nil, fmt.Errorf("no pod (%q) or role (%q) in the environment", p.pod, p.role)
 	case p.connect == "":
 		return nil, fmt.Errorf("no --connect in %v", argv)
-	case p.daemon == "" || p.envoy == "":
-		return nil, fmt.Errorf("no daemon (%q) or Envoy (%q) URL in the environment", p.daemon, p.envoy)
-	case p.natsURLs == "":
-		return nil, fmt.Errorf("no ENVOY_NATS_URL in the environment: the session's messages come from its own consumer, over NATS")
+	case p.daemon == "" || p.natsURLs == "":
+		return nil, fmt.Errorf("no daemon (%q) or NATS (%q) URL in the environment", p.daemon, p.natsURLs)
 	}
 	if p.resume != "" {
 		p.sessionFile = p.resume
@@ -583,7 +541,6 @@ func newIdleRigRoleProcess(rig string, argv []string) (*idleRigRoleProcess, erro
 		p.session = fmt.Sprintf("ses-%s-%s-%d", p.pod, p.role, time.Now().UnixNano())
 		p.sessionFile = idleRigSessionFile(p.session)
 	}
-	p.epoch = fmt.Sprintf("idle-rig-%d-%d", os.Getpid(), time.Now().UnixNano())
 	return p, nil
 }
 
@@ -609,6 +566,12 @@ func (p *idleRigRoleProcess) run() error {
 	if err := p.dial(context.Background()); err != nil {
 		return err
 	}
+	bus, err := nats.Connect(p.natsURLs, nats.Name("idle-rig-"+p.session), nats.MaxReconnects(-1))
+	if err != nil {
+		return fmt.Errorf("connect %s: %w", p.natsURLs, err)
+	}
+	defer bus.Close()
+	p.mail = newRigSession(bus, p.session, p.given)
 	reading, stopReading := context.WithCancel(context.Background())
 	var readDone chan struct{}
 	var end func()
@@ -625,10 +588,6 @@ func (p *idleRigRoleProcess) run() error {
 			end()
 		}
 	}()
-	if err := p.openDelivery(); err != nil {
-		return err
-	}
-	defer p.bus.Close()
 	if err := p.register(bootToken); err != nil {
 		return err
 	}
@@ -636,11 +595,14 @@ func (p *idleRigRoleProcess) run() error {
 	if err != nil {
 		return err
 	}
-	if err := p.subscribe(plan.Topics); err != nil {
+	if err := p.mail.open(true); err != nil {
+		return err
+	}
+	if err := p.mail.beat(); err != nil {
 		return err
 	}
 	if !plan.WithholdRole {
-		if err := p.claimRole(); err != nil {
+		if err := p.mail.claim(string(p.claimToken)); err != nil {
 			return err
 		}
 		p.roleHeld = true
@@ -658,11 +620,7 @@ func (p *idleRigRoleProcess) run() error {
 		return err
 	}
 	go p.watchActivity()
-	end = p.unregister
-	if plan.ExitsAsReleasedInProduction {
-		go p.refreshRegistration(plan.Topics)
-		end = p.stopRefreshing
-	}
+	end = p.sayGoodbye
 	close(serving)
 	select {
 	case err := <-served:
@@ -678,9 +636,8 @@ func (p *idleRigRoleProcess) run() error {
 }
 
 func (p *idleRigRoleProcess) holdStop() {
-	if err := p.delete(p.envoy + "/v1/sessions/" + p.session); err != nil {
-		fmt.Fprintf(os.Stderr, "idle rig role process: delete the session record of %s: %v\n", p.session, err)
-	} else if err := p.post(p.rig+"/agent/stopping", map[string]any{"pod": p.pod, "role": p.role}, nil); err != nil {
+	p.sayGoodbye()
+	if err := p.post(p.rig+"/agent/stopping", map[string]any{"pod": p.pod, "role": p.role}, nil); err != nil {
 		fmt.Fprintf(os.Stderr, "idle rig role process: tell the rig that %s is stopping: %v\n", p.session, err)
 	}
 }
@@ -691,40 +648,10 @@ func (p *idleRigRoleProcess) write(frame shimwire.Frame) error {
 	return p.writer.WriteFrame(frame)
 }
 
-func (p *idleRigRoleProcess) refreshRegistration(topics []string) {
-	ticker := time.NewTicker(idleRigRegistrationRefresh)
-	defer ticker.Stop()
-	for range ticker.C {
-		p.refreshMu.Lock()
-		if p.stopped {
-			p.refreshMu.Unlock()
-			return
-		}
-		if err := p.subscribe(topics); err != nil {
-			fmt.Fprintf(os.Stderr, "idle rig role process: refresh the registration of %s: %v\n", p.session, err)
-		}
-		p.refreshMu.Unlock()
+func (p *idleRigRoleProcess) sayGoodbye() {
+	if err := p.mail.end(); err != nil {
+		fmt.Fprintf(os.Stderr, "idle rig role process: say that %s ended: %v\n", p.session, err)
 	}
-}
-
-func (p *idleRigRoleProcess) stopRefreshing() {
-	p.refreshMu.Lock()
-	defer p.refreshMu.Unlock()
-	p.stopped = true
-}
-
-func (p *idleRigRoleProcess) unregister() {
-	p.unregisterOnce.Do(func() {
-		_ = p.delete(p.envoy + "/v1/sessions/" + p.session)
-	})
-}
-
-func (p *idleRigRoleProcess) delete(url string) error {
-	request, err := http.NewRequestWithContext(context.Background(), http.MethodDelete, url, nil)
-	if err != nil {
-		return err
-	}
-	return p.do(request, nil)
 }
 
 func (p *idleRigRoleProcess) bootToken() (string, error) {
@@ -836,54 +763,10 @@ func (s idleRigStream) Write(b []byte) (int, error) {
 	}
 }
 
-func (p *idleRigRoleProcess) openDelivery() error {
-	bus, err := nats.Connect(p.natsURLs, nats.Name("idle-rig-"+p.session), nats.MaxReconnects(-1))
-	if err != nil {
-		return fmt.Errorf("connect %s: %w", p.natsURLs, err)
-	}
-	p.bus = bus
-	if _, err := bus.Subscribe(idleRigDeliverSubjectPrefix+p.session, p.relayed); err != nil {
-		return fmt.Errorf("subscribe to the relay subject of %s: %w", p.session, err)
-	}
-	if err := bus.Flush(); err != nil {
-		return fmt.Errorf("flush the subscriptions of %s: %w", p.session, err)
-	}
-	return nil
-}
-
-func (p *idleRigRoleProcess) relayed(msg *nats.Msg) {
-	if msg.Header.Get(idleRigProbeHeader) == "1" {
-		if msg.Reply != "" {
-			p.reply(msg, idleRigRelayDone)
-		}
-		return
-	}
-	var item idleRigEnvelope
-	if err := json.Unmarshal(msg.Data, &item); err != nil {
-		fmt.Fprintf(os.Stderr, "idle rig role process: decode a frame for %s: %v\n", p.session, err)
-		return
-	}
-	sequence, err := strconv.ParseUint(msg.Header.Get(idleRigStreamSeqHeader), 10, 64)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "idle rig role process: a frame for %s carries stream sequence %q: %v\n",
-			p.session, msg.Header.Get(idleRigStreamSeqHeader), err)
-		return
-	}
-	if msg.Reply == "" {
-		fmt.Fprintf(os.Stderr, "idle rig role process: a frame for %s carries no reply subject\n", p.session)
-		return
-	}
-	p.reply(msg, idleRigRelayReceived)
-	if p.firstSighting(sequence) {
-		if err := p.post(p.rig+"/agent/record", map[string]any{
-			"pod": p.pod, "role": p.role, "kind": "message", "id": item.EventID, "text": item.text(),
-		}, nil); err != nil {
-			p.forget(sequence)
-			fmt.Fprintf(os.Stderr, "idle rig role process: record a message for %s: %v\n", p.session, err)
-			return
-		}
-	}
-	p.reply(msg, idleRigRelayDone)
+func (p *idleRigRoleProcess) given(item idleRigEnvelope) error {
+	return p.post(p.rig+"/agent/record", map[string]any{
+		"pod": p.pod, "role": p.role, "kind": "message", "id": item.EventID, "text": item.text(),
+	}, nil)
 }
 
 func (p *idleRigRoleProcess) workspace() (idleRigWorkspaceAnswer, bool, error) {
@@ -915,32 +798,6 @@ func (p *idleRigRoleProcess) workspace() (idleRigWorkspaceAnswer, bool, error) {
 		}
 	}
 	return answer, true, nil
-}
-
-func (p *idleRigRoleProcess) firstSighting(sequence uint64) bool {
-	p.recordedMu.Lock()
-	defer p.recordedMu.Unlock()
-	if p.recorded[sequence] {
-		return false
-	}
-	p.recorded[sequence] = true
-	return true
-}
-
-func (p *idleRigRoleProcess) forget(sequence uint64) {
-	p.recordedMu.Lock()
-	defer p.recordedMu.Unlock()
-	delete(p.recorded, sequence)
-}
-
-func (p *idleRigRoleProcess) reply(msg *nats.Msg, word string) {
-	if err := p.bus.Publish(msg.Reply, []byte(word)); err != nil {
-		fmt.Fprintf(os.Stderr, "idle rig role process: reply %s to a frame for %s: %v\n", word, p.session, err)
-		return
-	}
-	if err := p.bus.Flush(); err != nil {
-		fmt.Fprintf(os.Stderr, "idle rig role process: flush the reply %s for %s: %v\n", word, p.session, err)
-	}
 }
 
 func (p *idleRigRoleProcess) register(bootToken string) error {
@@ -996,41 +853,6 @@ func (p *idleRigRoleProcess) plan() (idleRigPlan, error) {
 	return plan, err
 }
 
-func (p *idleRigRoleProcess) subscribe(topics []string) error {
-	if topics == nil {
-		topics = []string{}
-	}
-	var answer struct {
-		Delivery *struct {
-			Mode    string `json:"mode"`
-			Subject string `json:"subject"`
-			Reason  string `json:"reason"`
-		} `json:"delivery"`
-	}
-	if err := p.postListener(p.envoy+"/v1/interests/subscribe", map[string]any{
-		"session_id": p.session, "dir": "/legion/workspaces/" + p.pod, "topics": topics,
-		"host": "127.0.0.1", "title": p.role, "self_subscribed": true,
-		"capabilities": []string{"prompt_async"}, "plugin": "idle-rig", "plugin_version": "0",
-		"delivery": map[string]any{"consumer": true, "epoch": p.epoch},
-	}, &answer); err != nil {
-		return err
-	}
-	switch {
-	case answer.Delivery == nil || answer.Delivery.Mode != idleRigDeliveryConsumer:
-		return fmt.Errorf("the listener registered %s on delivery %+v, want its own consumer's", p.session, answer.Delivery)
-	case answer.Delivery.Subject != idleRigDeliverSubjectPrefix+p.session:
-		return fmt.Errorf("the listener relays %s on %q, not the %q this process reads",
-			p.session, answer.Delivery.Subject, idleRigDeliverSubjectPrefix+p.session)
-	}
-	return nil
-}
-
-func (p *idleRigRoleProcess) claimRole() error {
-	return p.postListener(p.envoy+"/v1/roles/set", map[string]any{
-		"role": string(p.claimToken), "session_id": p.session,
-	}, nil)
-}
-
 func (p *idleRigRoleProcess) ready() error {
 	return p.postDaemon(p.daemon+"/legion/v1/claims/ready", claim.ReadyRequest{
 		ClaimToken: p.claimToken, SessionID: p.session, Secret: p.secret, Generation: p.generation,
@@ -1069,7 +891,7 @@ func (p *idleRigRoleProcess) watchActivity() {
 			}
 		}
 		if planErr == nil && !plan.WithholdRole && !p.roleHeld {
-			if err := p.claimRole(); err != nil {
+			if err := p.mail.claim(string(p.claimToken)); err != nil {
 				fmt.Fprintf(os.Stderr, "idle rig role process: take the role topic of %s: %v\n", p.session, err)
 			} else {
 				p.roleHeld = true
@@ -1317,57 +1139,12 @@ func (p *idleRigRoleProcess) next() (shimwire.Frame, error) {
 	return shimwire.Decode(line)
 }
 
-func (p *idleRigRoleProcess) postListener(url string, body, answer any) error {
-	end := p.giveUpAt()
-	ctx, cancel := context.WithDeadline(context.Background(), end)
-	defer cancel()
-	for {
-		err := p.postUnder(ctx, url, body, answer)
-		var refused *idleRigStatusError
-		switch {
-		case err == nil:
-			return nil
-		case errors.As(err, &refused) && refused.status >= http.StatusInternalServerError:
-		case errors.As(err, new(idleRigUnanswered)):
-		default:
-			return err
-		}
-		wait := sessiontiming.CallRetryDelay
-		if refused != nil && refused.retryAfter > 0 {
-			wait = refused.retryAfter
-		}
-		fmt.Fprintf(os.Stderr, "idle rig role process: %v; calling again in %s\n", err, wait)
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("the listener had not taken the call by %s: %w", end.Format(time.RFC3339Nano), err)
-		case <-time.After(wait):
-		}
-	}
-}
-
 func (p *idleRigRoleProcess) giveUpAt() time.Time {
 	if p.daemonDeadline.IsZero() {
 		return time.Now().Add(testwait.DefaultSpan + replySpare())
 	}
 	return p.daemonDeadline
 }
-
-type idleRigStatusError struct {
-	method, path string
-	status       int
-	body         []byte
-	retryAfter   time.Duration
-}
-
-func (e *idleRigStatusError) Error() string {
-	return fmt.Sprintf("%s %s = %d %s", e.method, e.path, e.status, e.body)
-}
-
-type idleRigUnanswered struct{ err error }
-
-func (e idleRigUnanswered) Error() string { return e.err.Error() }
-
-func (e idleRigUnanswered) Unwrap() error { return e.err }
 
 func (p *idleRigRoleProcess) post(url string, body, answer any) error {
 	return p.postUnder(context.Background(), url, body, answer)
@@ -1407,19 +1184,15 @@ func (p *idleRigRoleProcess) get(url string, answer any) error {
 func (p *idleRigRoleProcess) do(request *http.Request, answer any) error {
 	response, err := p.client.Do(request)
 	if err != nil {
-		return idleRigUnanswered{err}
+		return err
 	}
 	defer response.Body.Close()
 	read, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	if err != nil {
-		return idleRigUnanswered{err}
+		return err
 	}
 	if response.StatusCode >= 300 {
-		refused := &idleRigStatusError{method: request.Method, path: request.URL.Path, status: response.StatusCode, body: read}
-		if seconds, err := strconv.Atoi(response.Header.Get("Retry-After")); err == nil && seconds > 0 {
-			refused.retryAfter = time.Duration(seconds) * time.Second
-		}
-		return refused
+		return fmt.Errorf("%s %s = %d %s", request.Method, request.URL.Path, response.StatusCode, read)
 	}
 	if answer == nil || len(bytes.TrimSpace(read)) == 0 {
 		return nil

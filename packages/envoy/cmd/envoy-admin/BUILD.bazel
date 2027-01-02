@@ -2,21 +2,14 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "envoy-admin_lib",
-    srcs = [
-        "main.go",
-        "move.go",
-    ],
+    srcs = ["main.go"],
     importpath = "github.com/sjawhar/envoy/cmd/envoy-admin",
     visibility = ["//visibility:private"],
     deps = [
-        "//packages/envoy/clock",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/sessionmail",
-        "//packages/envoy/internal/sessionmove",
-        "//packages/envoy/internal/sessionmove/live",
         "//packages/envoy/internal/shellword",
         "//packages/envoy/listenerwire/native",
-        "//packages/envoy/natscred",
         "//packages/envoy/natsurl",
     ],
 )
@@ -30,31 +23,11 @@ go_binary(
 go_test(
     name = "envoy-admin_test",
     size = "small",
-    srcs = [
-        "main_test.go",
-        "move_test.go",
-    ],
-    data = [":envoy-admin"],  # keep
+    srcs = ["main_test.go"],
     embed = [":envoy-admin_lib"],
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "command": "envoy-admin",
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath :envoy-admin)",
-        }],
-    })},  # keep
     deps = [
-        "//packages/envoy/consumernames",
-        "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/bus/bustest",
-        "//packages/envoy/internal/cmdtest",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/sessionmail",
-        "//packages/envoy/internal/sessionmove",
-        "//packages/envoy/internal/sessionmove/live/livetest",
-        "//packages/envoy/internal/sessionmove/sessionmovetest",
-        "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",

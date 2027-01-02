@@ -1,23 +1,17 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -28,17 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-var idleRigControllerListenerEnv = []string{
-	"ENVOY_SESSION_LIVE_WINDOW=10s",
-	"ENVOY_SESSION_GONE_HORIZON=12s",
-	"ENVOY_ROLE_CLAIM_REAP_INTERVAL=1s",
-	"ENVOY_SESSION_REAP_INTERVAL=1s",
-}
-
-const (
-	idleRigControllerHeartbeat  = 2 * time.Second
-	idleRigControllerNoticeWait = 3 * time.Minute
-)
+const idleRigControllerNoticeWait = 3 * time.Minute
 
 const idleRigHeld = "issue escalated to the controller"
 
@@ -52,12 +36,12 @@ func TestIdleRigAControllerAwayUntilItsClaimIsFreedIsGivenTheHoldOnceItClaimsIts
 	controller.registerWithDaemon()
 	controller.holdRole()
 
-	controller.silence()
+	controller.leave()
 	rig.awaitControllerRoleFree()
 	rig.escalateIssue(issue)
 	rig.awaitControllerNoticeTried(issue)
 
-	controller.beat(nil)
+	controller.beat()
 	after := "sent to the controller after the escalation"
 	status, body := rig.listener.send(map[string]any{
 		"target_session": controller.session, "message": after,
@@ -90,7 +74,6 @@ func TestIdleRigAControllerThatReadsNoFrameAndEndsIsGivenTheHoldOnceWhenItComesB
 	rig.awaitControllerRoleFree()
 
 	controller = rig.startController(controller.session, true)
-	controller.beat(nil)
 	controller.holdRole()
 
 	controller.awaitGivenOnce(issue)
@@ -104,7 +87,7 @@ func TestIdleRigANewControllerSessionIsGivenTheHoldItsPredecessorWasAwayFor(t *t
 	old.registerWithDaemon()
 	old.holdRole()
 
-	old.silence()
+	old.leave()
 	rig.awaitControllerRoleFree()
 	rig.escalateIssue(issue)
 	rig.awaitControllerNoticeTried(issue)
@@ -112,7 +95,6 @@ func TestIdleRigANewControllerSessionIsGivenTheHoldItsPredecessorWasAwayFor(t *t
 
 	successor := rig.startController("ses-idle-rig-controller-c-new", true)
 	successor.registerWithDaemon()
-	successor.beat(nil)
 	successor.holdRole()
 
 	successor.awaitGivenOnce(issue)
@@ -123,20 +105,16 @@ func TestIdleRigANewControllerSessionIsGivenTheHoldItsPredecessorWasAwayFor(t *t
 
 func newIdleRigControllerRig(t *testing.T) *idleWakeRig {
 	t.Helper()
-	return newIdleWakeRigWith(t, idleRigOptions{ListenerEnv: idleRigControllerListenerEnv, Clock: supervise.RealClock{}}, map[string]idleRigPlan{
-		idleRigHeld: {TakeTurn: true, ExitsAsReleasedInProduction: true},
+	return newIdleWakeRigWith(t, idleRigOptions{Clock: supervise.RealClock{}}, map[string]idleRigPlan{
+		idleRigHeld: {TakeTurn: true},
 	}, idleRigHeld)
 }
 
 func (r *idleWakeRig) controllerRole() string { return string(claim.ControllerToken(r.project)) }
 
-func (r *idleWakeRig) controllerNoticeTopic() string {
-	return "notifications.legion." + r.project + ".controller"
-}
-
 func (r *idleWakeRig) escalateIssue(issue idleRigIssue) {
 	r.t.Helper()
-	r.agents.setPlan(issue.key, string(claim.RoleArchitect), idleRigPlan{ExitsAsReleasedInProduction: true})
+	r.agents.setPlan(issue.key, string(claim.RoleArchitect), idleRigPlan{})
 	architect := r.startArchitect(issue)
 	seen := r.agents.role(architect.key, string(architect.role))
 	status, body := r.api.request(http.MethodPost, "/legion/v1/grants",
@@ -205,34 +183,32 @@ type idleRigController struct {
 	t       *testing.T
 	rig     *idleWakeRig
 	session string
-	client  *http.Client
-	bus     *nats.Conn
-	epoch   string
 	reads   bool
+	bus     *nats.Conn
+	mail    *rigSession
 
-	mu       sync.Mutex
-	recorded map[uint64]bool
-	frames   []idleRigEnvelope
-	stop     chan struct{}
-	beating  sync.WaitGroup
+	mu     sync.Mutex
+	frames []idleRigEnvelope
 }
 
 func (r *idleWakeRig) startController(session string, reads bool) *idleRigController {
 	r.t.Helper()
-	c := &idleRigController{t: r.t, rig: r, session: session, reads: reads, recorded: map[uint64]bool{},
-		client: &http.Client{Timeout: 10 * time.Second}, epoch: fmt.Sprintf("idle-rig-controller-%s-%d", session, time.Now().UnixNano())}
+	c := &idleRigController{t: r.t, rig: r, session: session, reads: reads}
 	bus, err := nats.Connect(r.natsURL, nats.Name("idle-rig-controller-"+session), nats.MaxReconnects(-1))
 	if err != nil {
 		r.t.Fatalf("connect the controller %s to NATS: %v", session, err)
 	}
 	c.bus = bus
-	if _, err := bus.Subscribe(idleRigDeliverSubjectPrefix+session, c.relayed); err != nil {
-		r.t.Fatalf("subscribe the controller %s to its relay subject: %v", session, err)
-	}
-	if err := bus.Flush(); err != nil {
-		r.t.Fatalf("flush the controller %s's subscription: %v", session, err)
-	}
+	c.mail = newRigSession(bus, session, func(frame idleRigEnvelope) error {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.frames = append(c.frames, frame)
+		return nil
+	})
 	r.t.Cleanup(c.end)
+	if err := c.mail.open(reads); err != nil {
+		r.t.Fatalf("open the mail of the controller %s: %v", session, err)
+	}
 	return c
 }
 
@@ -277,161 +253,54 @@ func (c *idleRigController) registerWithDaemon() string {
 
 func (c *idleRigController) holdRole() {
 	c.t.Helper()
-	if !c.isBeating() {
-		c.beat(nil)
-	}
-	if err := c.post("/v1/roles/set", map[string]any{"role": c.rig.controllerRole(), "session_id": c.session}); err != nil {
-		c.t.Fatalf("claim the controller role for %s: %v", c.session, err)
-	}
-	c.beat([]string{c.rig.controllerNoticeTopic()})
+	c.beat()
+	c.hold(c.rig.controllerRole())
 }
 
-func (c *idleRigController) beat(topics []string) {
+func (c *idleRigController) hold(role string) {
 	c.t.Helper()
-	c.silence()
-	if err := c.register(topics); err != nil {
-		c.t.Fatalf("register %s with the listener: %v", c.session, err)
+	if err := c.mail.claim(role); err != nil {
+		c.t.Fatal(err)
 	}
-	c.mu.Lock()
-	c.stop = make(chan struct{})
-	stop := c.stop
-	c.mu.Unlock()
-	c.beating.Add(1)
-	go func() {
-		defer c.beating.Done()
-		ticker := time.NewTicker(idleRigControllerHeartbeat)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stop:
-				return
-			case <-ticker.C:
-				if err := c.register(topics); err != nil {
-					fmt.Fprintf(os.Stderr, "idle rig controller %s: heartbeat: %v\n", c.session, err)
-				}
-			}
-		}
-	}()
 }
 
-func (c *idleRigController) isBeating() bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.stop != nil
+func (c *idleRigController) beat() {
+	c.t.Helper()
+	if err := c.mail.beat(); err != nil {
+		c.t.Fatal(err)
+	}
 }
 
-func (c *idleRigController) silence() {
-	c.mu.Lock()
-	stop := c.stop
-	c.stop = nil
-	c.mu.Unlock()
-	if stop != nil {
-		close(stop)
+func (c *idleRigController) catchUp() {
+	c.t.Helper()
+	if !c.reads {
+		return
 	}
-	c.beating.Wait()
+	idleRigEventually(c.t, "the controller "+c.session+" reading the mail of its roles", func() bool {
+		return c.mail.readHeld() == nil
+	})
+}
+
+func (c *idleRigController) release() {
+	c.t.Helper()
+	c.catchUp()
+	if err := c.mail.release(); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func (c *idleRigController) leave() {
+	c.t.Helper()
+	if err := c.mail.leave(); err != nil {
+		c.t.Fatal(err)
+	}
 }
 
 func (c *idleRigController) end() {
-	c.silence()
-	c.mu.Lock()
-	bus := c.bus
-	c.bus = nil
-	c.mu.Unlock()
-	if bus != nil {
-		bus.Close()
+	if err := c.mail.end(); err != nil {
+		c.t.Logf("end the controller %s: %v", c.session, err)
 	}
-}
-
-func (c *idleRigController) register(topics []string) error {
-	if topics == nil {
-		topics = []string{}
-	}
-	var answer struct {
-		Delivery *struct {
-			Mode string `json:"mode"`
-		} `json:"delivery"`
-	}
-	if err := c.postAnswer("/v1/interests/subscribe", map[string]any{
-		"session_id": c.session, "dir": "/legion/controller", "topics": topics,
-		"host": "127.0.0.1", "title": "controller", "self_subscribed": true,
-		"capabilities": []string{"prompt_async"}, "plugin": "idle-rig", "plugin_version": "0",
-		"delivery": map[string]any{"consumer": true, "epoch": c.epoch},
-	}, &answer); err != nil {
-		return err
-	}
-	if answer.Delivery == nil || answer.Delivery.Mode != idleRigDeliveryConsumer {
-		return fmt.Errorf("the listener registered %s on delivery %+v, want its own consumer's", c.session, answer.Delivery)
-	}
-	return nil
-}
-
-func (c *idleRigController) post(path string, body any) error {
-	return c.postAnswer(path, body, nil)
-}
-
-func (c *idleRigController) postAnswer(path string, body, answer any) error {
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		return err
-	}
-	response, err := c.client.Post(c.rig.listener.url+path, "application/json", bytes.NewReader(encoded))
-	if err != nil {
-		return err
-	}
-	defer response.Body.Close()
-	read, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	if err != nil {
-		return err
-	}
-	if response.StatusCode/100 != 2 {
-		return fmt.Errorf("POST %s = %d %s", path, response.StatusCode, read)
-	}
-	if answer == nil {
-		return nil
-	}
-	return json.Unmarshal(read, answer)
-}
-
-func (c *idleRigController) relayed(msg *nats.Msg) {
-	if msg.Header.Get(idleRigProbeHeader) == "1" {
-		if msg.Reply != "" {
-			c.reply(msg, idleRigRelayDone)
-		}
-		return
-	}
-	if !c.reads || msg.Reply == "" {
-		return
-	}
-	var item idleRigEnvelope
-	if err := json.Unmarshal(msg.Data, &item); err != nil {
-		fmt.Fprintf(os.Stderr, "idle rig controller %s: decode a frame: %v\n", c.session, err)
-		return
-	}
-	sequence, err := strconv.ParseUint(msg.Header.Get(idleRigStreamSeqHeader), 10, 64)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "idle rig controller %s: a frame carries stream sequence %q: %v\n", c.session, msg.Header.Get(idleRigStreamSeqHeader), err)
-		return
-	}
-	c.reply(msg, idleRigRelayReceived)
-	c.mu.Lock()
-	if !c.recorded[sequence] {
-		c.recorded[sequence] = true
-		c.frames = append(c.frames, item)
-	}
-	c.mu.Unlock()
-	c.reply(msg, idleRigRelayDone)
-}
-
-func (c *idleRigController) reply(msg *nats.Msg, word string) {
-	c.mu.Lock()
-	bus := c.bus
-	c.mu.Unlock()
-	if bus == nil {
-		return
-	}
-	if err := bus.Publish(msg.Reply, []byte(word)); err == nil {
-		_ = bus.Flush()
-	}
+	c.bus.Close()
 }
 
 func (c *idleRigController) given(summary string) int {
@@ -472,10 +341,6 @@ func (c *idleRigController) awaitGivenOnce(issue idleRigIssue) {
 	c.t.Helper()
 	summary := "architect-escalation on " + issue.key
 	defer func() {
-		roleTopic := notify.RoleTopicPrefix + c.rig.controllerRole()
-		for _, line := range c.rig.listener.publishesTo(roleTopic, c.rig.controllerNoticeTopic()) {
-			c.t.Logf("listener controller publish: %s", line)
-		}
 		if c.t.Failed() {
 			c.t.Logf("the controller %s was given: %s", c.session, c.summaries())
 		}
@@ -483,40 +348,10 @@ func (c *idleRigController) awaitGivenOnce(issue idleRigIssue) {
 	if !testwait.Holds(idleRigControllerNoticeWait, idleRigPoll, func() bool { return c.given(summary) != 0 }) {
 		c.t.Fatalf("the controller %s was given %q 0 times in %s, want exactly once", c.session, summary, idleRigControllerNoticeWait)
 	}
-	ctx := testwait.Context(c.t)
-	stream, err := c.rig.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	role := c.rig.controllerRole()
-	const kept = "notifications.envoy.kept."
-	idleRigEventually(c.t, "the escalation's outbox row and kept copies to finish", func() bool {
-		if outboxRowsOfKind(c.t, c.rig.pool, issue.key, record.OutboxKindControllerNotice) != 0 {
-			return false
-		}
-		last, err := stream.GetLastMsgForSubject(ctx, kept+"role."+role)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
-			return true
-		}
-		if err != nil {
-			c.t.Fatal(err)
-		}
-		cursor, err := stream.GetLastMsgForSubject(ctx, kept+"cursor."+role)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
-			return false
-		}
-		if err != nil {
-			c.t.Fatal(err)
-		}
-		var position struct {
-			Kept uint64 `json:"kept"`
-		}
-		if err := json.Unmarshal(cursor.Data, &position); err != nil {
-			c.t.Fatal(err)
-		}
-		return position.Kept >= last.Sequence
+	idleRigEventually(c.t, "the escalation's outbox row to finish", func() bool {
+		return outboxRowsOfKind(c.t, c.rig.pool, issue.key, record.OutboxKindControllerNotice) == 0
 	})
-	const fence = "sent after the escalation's outbox and kept lane finished"
+	const fence = "sent after the escalation's outbox row finished"
 	status, body := c.rig.listener.send(map[string]any{
 		"target_session": c.session, "message": fence,
 		"source": "agent", "source_session": idleRigSender, "idempotency_key": "controller-hold-fence",
@@ -527,8 +362,9 @@ func (c *idleRigController) awaitGivenOnce(issue idleRigIssue) {
 	idleRigEventually(c.t, "the controller to consume through the fence after the escalation", func() bool {
 		return c.given(fence) == 1
 	})
+	c.catchUp()
 	if n := c.given(summary); n != 1 {
 		c.t.Fatalf("the controller %s was given %q %d times, want exactly once", c.session, summary, n)
 	}
-	c.t.Logf("the controller %s was given %q once, in %d relay frames", c.session, summary, c.framesOf(summary))
+	c.t.Logf("the controller %s was given %q once, in %d frames", c.session, summary, c.framesOf(summary))
 }

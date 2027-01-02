@@ -250,27 +250,6 @@ bun_test(
     script = None,
 )
 
-bun_test(
-    name = "bun_test_dispatch_access_consumers",
-    size = "small",
-    srcs = ["dispatch-access-consumers.test.ts"],
-    bun_args = ["scripts/e2e/lib/dispatch-access-consumers.test.ts"],
-    data = glob(["live-conversation*.ts"]) + [
-        "delivery-mode.ts",
-        "dispatch-log-line.ts",
-        "dispatch-request-line.ts",
-        "live-socket.ts",
-        "tsconfig.json",
-        "//:.claude-code-pin",
-        "//packages/contracts:srcs",
-        "//packages/dispatch:reads_scripts_e2e_lib",
-        "//packages/pi-shared:srcs",
-    ],
-    directory = "",
-    overlay = API_GENERATED,
-    script = None,
-)
-
 harness_test(
     name = "dispatch_access_log_test",
     size = "small",
@@ -482,19 +461,6 @@ bun_test(
     script = None,
 )
 
-bun_test(
-    name = "bun_test_session_model_proxy",
-    size = "small",
-    srcs = ["session-model-proxy.test.ts"],
-    bun_args = ["scripts/e2e/lib/session-model-proxy.test.ts"],
-    data = [
-        "session-model-proxy.ts",
-        "//packages/test-fixtures:srcs",
-    ],
-    directory = "",
-    script = None,
-)
-
 _SOURCE_SCAN_DATA = glob(
     ["**"],
     exclude = ["**/*.test.ts"],
@@ -671,12 +637,7 @@ harness_test(
     name = "go_caches_test",
     size = "small",
     src = "go-caches.test.sh",
-    data = [
-        "dispatch-driver.sh",
-        "host-tools.sh",
-        "omp-home.sh",
-        "//scripts:e2e/dispatch-live-stop.sh",
-    ],
+    data = ["dispatch-driver.sh"],
 )
 
 harness_test(
@@ -1040,12 +1001,3 @@ exports_files(
     visibility = ["//packages/pi-legion:__pkg__"],
 )
 
-filegroup(
-    name = "release_readers",
-    testonly = True,
-    srcs = [
-        "host-tools.sh",
-        "omp-home.sh",
-    ],
-    visibility = ["//packages/envoy/scripts:__pkg__"],
-)

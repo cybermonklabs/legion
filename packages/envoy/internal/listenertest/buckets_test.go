@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-func TestEachOpenerMakesItsBucketAsTheListenerDoes(t *testing.T) {
+func TestEachOpenerMakesItsBucket(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	conn := bustest.Connect(t, url)

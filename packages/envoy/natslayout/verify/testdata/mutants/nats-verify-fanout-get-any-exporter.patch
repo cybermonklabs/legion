@@ -3,12 +3,12 @@
 # must fail: TestTheVerifierRefuses/fanout-call-from-another-exporter
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1047,7 +1047,7 @@
+@@ -1038,7 +1038,7 @@
  				continue
  			}
  			switch {
 -			case a.Name == natslayout.FanoutAccount && i.From == holder && slices.Contains(natsgrant.Fanout().Publish, i.Subject):
 +			case a.Name == natslayout.FanoutAccount && slices.Contains(natsgrant.Fanout().Publish, i.Subject):
- 			case (a.Name == natslayout.CatchupStoreAccount || a.Name == natslayout.MoveToolAccount) && i.From == holder && slices.Contains(natsgrant.KVRead(native.FanoutBucket), i.Subject):
+ 			case a.Name == natslayout.CatchupStoreAccount && i.From == holder && slices.Contains(natsgrant.KVRead(native.FanoutBucket), i.Subject):
  			case readers[a.Name] == i.From && slices.Contains(reads, i.Subject):
  			case a.Name == notificationsReader && readers[a.Name] == i.From && slices.Contains(stepDowns, i.Subject):

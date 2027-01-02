@@ -34,8 +34,6 @@ func declared(t *testing.T, step natslayout.Step, in natslayout.Inputs) natslayo
 func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 	t.Helper()
 	writers := reviewed.WriterGrants()
-	edge, err := natsgrant.Edge(testMachine, []string{"P1"})
-	require.NoError(t, err)
 	proof, err := natsgrant.ProofFrontier([]string{"P1"})
 	require.NoError(t, err)
 	atNative := nativeGrants(t)
@@ -71,8 +69,6 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.OSSVFindConsumers()
 		case natsgrant.KindTopology:
 			grant = natsgrant.Topology()
-		case natsgrant.KindEdgeListener:
-			grant = edge
 		case natsgrant.KindAuditRead:
 			grant = natsgrant.AuditRead()
 		case natsgrant.KindAuditDrill:
@@ -99,8 +95,6 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.RoleService()
 		case natsgrant.KindRoleStorage:
 			grant = natsgrant.RoleStorage()
-		case natsgrant.KindSessionMove:
-			grant = natsgrant.SessionMove()
 		case natsgrant.KindClickHouse:
 			grant = natsgrant.ClickHouse()
 		case natsgrant.KindFanout:
@@ -142,7 +136,7 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 
 func productionInput(t *testing.T, step natslayout.Step) Input {
 	t.Helper()
-	in, err := natslayout.TopologyInputs(nil)
+	in, err := natslayout.TopologyInputs()
 	require.NoError(t, err)
 	l := declared(t, step, in)
 	return InputFor(l, kindGrants(t, l))
@@ -163,12 +157,6 @@ func TestTheDeclaredStepsPass(t *testing.T) {
 				require.Equal(t, CutWriters(step), in.CutWriters)
 			}
 			require.Empty(t, Check(in))
-			t.Run("edge-machines", func(t *testing.T) {
-				edged, err := natslayout.TopologyInputs([]string{testMachine, "host.example"})
-				require.NoError(t, err)
-				l := declared(t, step, edged)
-				require.Empty(t, Check(InputFor(l, kindGrants(t, l))))
-			})
 		})
 	}
 }
@@ -196,7 +184,7 @@ func TestTheContainmentStepRefusesTodaysListenerGrant(t *testing.T) {
 	for _, want := range []struct{ creator, stream, subject string }{
 		{"listener/service", "ENVOY_NOTIFICATIONS", "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS"},
 		{"listener/service", "ENVOY_NOTIFICATIONS", "$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS"},
-		{"listener/service", "KV_envoy_consumer_repairs", "$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs"},
+		{"listener/service", "KV_legion_agents", "$JS.API.STREAM.UPDATE.KV_legion_agents"},
 		{"webhook-listener/service", "ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS"},
 		{"webhook-listener/service", "ENVOY_CI_EVENTS", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>"},
 	} {
@@ -212,7 +200,7 @@ func TestTheCoverageGuardRefusesAnUnknownDeclaredSubject(t *testing.T) {
 
 	unknown := []string{"notifications.envoy.zz.x", "notifications.envoy.zz.>", "notifications.envoy.deadletter.>", "notifications.>"}
 	require.Equal(t, unknown, UncoveredCaptures(append(slices.Clone(captures), unknown...)))
-	require.Empty(t, UncoveredCaptures([]string{"notifications.envoy.deadletter.*.*", "notifications.envoy.deadletter.r.*.*", "notifications.envoy.mailbox.>", "$KV.envoy_interests.>"}))
+	require.Empty(t, UncoveredCaptures([]string{"notifications.envoy.deadletter.*.*", "notifications.envoy.deadletter.r.*.*", "notifications.envoy.mailbox.>", "$KV.envoy_sessions.>"}))
 
 	for _, c := range []struct{ subject, row string }{
 		{"notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.hold.barrier"},
@@ -934,9 +922,9 @@ func verifierRows() []verifierRow {
 		{"listener-bucket-update-kept", containment, func(t *testing.T, in *Input) {
 			listener := natslayout.Occupant{Kind: natsgrant.KindListener, User: "service"}
 			grant := in.CutWriters[listener]
-			grant.Publish = append(grant.Publish, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs")
+			grant.Publish = append(grant.Publish, "$JS.API.STREAM.UPDATE.KV_legion_agents")
 			in.CutWriters[listener] = grant
-		}, RuleStreamConfigCut, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs", false},
+		}, RuleStreamConfigCut, "$JS.API.STREAM.UPDATE.KV_legion_agents", false},
 		{"static-users-written-into-another-callout-account", firstHold, func(_ *testing.T, in *Input) {
 			in.Layout.CalloutAccount = natslayout.FanoutAccount
 			in.Grants[wideStatic] = wideGrant(bus.CatchupSessionSubjects)
@@ -957,12 +945,6 @@ func verifierRows() []verifierRow {
 			grant.Publish = append(slices.Clone(grant.Publish), "envoy.catchup.v1.*.operator")
 			in.Grants[session] = grant
 		}, RuleCatchupOperatorPublish, "session/", false},
-		{"session-ends-a-list-as-the-move-tool", containment, func(_ *testing.T, in *Input) {
-			session := natslayout.Occupant{Kind: natslayout.KindSession}
-			grant := in.Grants[session]
-			grant.Publish = append(slices.Clone(grant.Publish), "envoy.catchup.v1.move_end.tool.ses_b")
-			in.Grants[session] = grant
-		}, RuleCatchupMoveEndPublish, "session/", false},
 		{"planned-static-user-names-no-consumer", containment, func(_ *testing.T, in *Input) {
 			in.Grants[plannedStatic] = natsgrant.Permissions{Publish: []string{notificationsCreate}}
 		}, RuleFiveTokenCreate, notificationsCreate, false},
@@ -973,11 +955,11 @@ func verifierRows() []verifierRow {
 			in.Grants[wideStatic] = wideGrant(notificationsCreate)
 		}, RuleFiveTokenCreate, ">", false},
 		{"static-user-updates-a-bucket", containment, func(_ *testing.T, in *Input) {
-			in.Grants[plannedStatic] = natsgrant.Permissions{Publish: []string{"$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs"}}
+			in.Grants[plannedStatic] = natsgrant.Permissions{Publish: []string{"$JS.API.STREAM.UPDATE.KV_legion_agents"}}
 		}, RuleStreamConfigCut, "", true},
 		{"bucket-update-imported", containment, func(t *testing.T, in *Input) {
-			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs")
-		}, RuleStreamConfigCut, "$JS.API.STREAM.UPDATE.KV_envoy_consumer_repairs", false},
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.LegacyAccount, "$JS.API.STREAM.UPDATE.KV_legion_agents")
+		}, RuleStreamConfigCut, "$JS.API.STREAM.UPDATE.KV_legion_agents", false},
 		{"any-stream-create-imported", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.JetStreamAccount, "$JS.API.STREAM.CREATE.*")
 		}, RuleStreamConfigCut, "$JS.API.STREAM.CREATE.*", false},
@@ -998,15 +980,15 @@ func verifierRows() []verifierRow {
 		}, RuleStreamConfigCut, "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_CI_EVENTS.*", false},
 		{"creator-denied-a-capture-beside-its-stream", containment, func(_ *testing.T, in *Input) {
 			place(&in.Layout, legacyOccupant, natslayout.LegacyAccount)
-			in.Grants[legacyOccupant] = natsgrant.Permissions{Publish: []string{"$JS.API.CONSUMER.CREATE.KV_envoy_interests.*.>", "$KV.>"}, PublishDeny: []string{"$KV.envoy_sessions.>"}}
+			in.Grants[legacyOccupant] = natsgrant.Permissions{Publish: []string{"$JS.API.CONSUMER.CREATE.KV_legion_agents.*.>", "$KV.>"}, PublishDeny: []string{"$KV.envoy_sessions.>"}}
 		}, RuleContainmentAccount, "$KV.envoy_sessions.>", false},
 		{"creator-denied-one-key-beside-its-stream", containment, func(_ *testing.T, in *Input) {
 			place(&in.Layout, legacyOccupant, natslayout.LegacyAccount)
-			in.Grants[legacyOccupant] = natsgrant.Permissions{Publish: []string{"$JS.API.CONSUMER.CREATE.KV_envoy_interests.*.>", "$KV.>"}, PublishDeny: []string{"$KV.envoy_sessions.s1"}}
+			in.Grants[legacyOccupant] = natsgrant.Permissions{Publish: []string{"$JS.API.CONSUMER.CREATE.KV_legion_agents.*.>", "$KV.>"}, PublishDeny: []string{"$KV.envoy_sessions.s1"}}
 		}, RuleContainmentAccount, "$KV.envoy_sessions.>", false},
 		{"writer-denied-every-create", containment, func(_ *testing.T, in *Input) {
 			place(&in.Layout, legacyOccupant, natslayout.LegacyAccount)
-			in.Grants[legacyOccupant] = natsgrant.Permissions{Publish: []string{"$JS.API.>", "$KV.envoy_interests.>"}, PublishDeny: []string{"$JS.API.CONSUMER.>"}}
+			in.Grants[legacyOccupant] = natsgrant.Permissions{Publish: []string{"$JS.API.>", "$KV.envoy_sessions.>"}, PublishDeny: []string{"$JS.API.CONSUMER.>"}}
 		}, RuleContainmentAccount, "", true},
 		{"wide-session-export-other-threshold", firstHold, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.ServingAccount, "envoy.catchup.v1.>")
@@ -1064,19 +1046,19 @@ func verifierRows() []verifierRow {
 }
 
 var rowReaches = map[string]struct{ creator, stream, capture string }{
-	"outcomes-in-legacy":                    {natslayout.ClientsAccount, "KV_envoy_interests", "$KV.envoy_role_outcomes.>"},
-	"roles-in-legacy":                       {natslayout.ClientsAccount, "KV_envoy_interests", "$KV.envoy_roles.>"},
-	"ci-state-in-legacy":                    {natslayout.ClientsAccount, "KV_envoy_interests", "$KV.envoy_ci_state.>"},
-	"redelivery-in-legacy":                  {natslayout.ClientsAccount, "KV_envoy_interests", "$KV.envoy_webhook_redelivery.>"},
+	"outcomes-in-legacy":                    {natslayout.ClientsAccount, "KV_envoy_sessions", "$KV.envoy_role_outcomes.>"},
+	"roles-in-legacy":                       {natslayout.ClientsAccount, "KV_envoy_sessions", "$KV.envoy_roles.>"},
+	"ci-state-in-legacy":                    {natslayout.ClientsAccount, "KV_envoy_sessions", "$KV.envoy_ci_state.>"},
+	"redelivery-in-legacy":                  {natslayout.ClientsAccount, "KV_envoy_sessions", "$KV.envoy_webhook_redelivery.>"},
 	"mailboxes-in-notifications":            {natslayout.ClientsAccount, "ENVOY_NOTIFICATIONS", "notifications.envoy.mailbox.>"},
 	"presence-beside-leases":                {natslayout.RoleAccount, "KV_envoy_role_leases", "$KV.envoy_presence.>"},
 	"shared-delivery-prefix":                {natslayout.ClientsAccount, "KV_envoy_ci_state", "_INBOX_envoy.listener.*.legacy.>"},
-	"imported-deliver-over-capture":         {natslayout.ClientsAccount, "KV_envoy_interests", "notifications.team.>"},
+	"imported-deliver-over-capture":         {natslayout.ClientsAccount, "KV_envoy_sessions", "notifications.team.>"},
 	"five-token-create":                     {"listener/service", "ENVOY_NOTIFICATIONS", ""},
 	"planned-static-user-names-no-consumer": {"static/role-marker-collector", "ENVOY_NOTIFICATIONS", ""},
 	"durable-create":                        {"listener/service", "ENVOY_NOTIFICATIONS", ""},
 	"webhook-ci-creates-kept":               {"webhook-listener/service", "ENVOY_CI_EVENTS", ""},
-	"listener-bucket-update-kept":           {"listener/service", "KV_envoy_consumer_repairs", ""},
+	"listener-bucket-update-kept":           {"listener/service", "KV_legion_agents", ""},
 }
 
 func catchupSessionRows() []verifierRow {

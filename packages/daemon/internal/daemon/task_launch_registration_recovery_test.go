@@ -370,7 +370,7 @@ func TestOutsideTaskLaunchRefusalReachesOnlyTheTakingTeamsArchitect(t *testing.T
 
 	takingToken := string(mustClaimToken(t, takingIssue, claim.RoleArchitect))
 	planToken := string(mustClaimToken(t, planIssue, claim.RoleArchitect))
-	live := newRealServiceRigFor(t, w.dispatchProject, nil, takingToken, planToken)
+	live := newRealServiceRigFor(t, w.dispatchProject)
 	conn := live.daemon(t, tokenAccount, true)
 	service, err := notify.NewRoleService(w.dispatchProject, func() *nats.Conn { return conn })
 	if err != nil {

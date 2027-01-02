@@ -55,7 +55,9 @@ func (s *Store) Project(ctx context.Context, project string) (record Project, fo
 	if err := ctx.Err(); err != nil {
 		return Project{}, false, err
 	}
-	stored, err := s.bucket().Get(projectKey(project))
+	callCtx, cancel := context.WithTimeout(ctx, s.readWait)
+	defer cancel()
+	stored, err := s.bucket().GetWithin(callCtx, projectKey(project))
 	eventline.APIError("Store.Project", "DIRECT.GET", err)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return Project{}, false, nil

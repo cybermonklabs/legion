@@ -564,8 +564,8 @@ func newPaneListener(t *testing.T) string {
 
 func paneListenerDelivery(sessionID string) map[string]any {
 	return map[string]any{
-		"mode":      idleRigDeliveryConsumer,
-		"subject":   idleRigDeliverSubjectPrefix + sessionID,
+		"mode":      "consumer",
+		"subject":   "notifications.envoy.deliver." + sessionID,
 		"stream_id": "standin-stream",
 		"gap":       false,
 	}

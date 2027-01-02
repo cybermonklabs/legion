@@ -28,9 +28,9 @@
 # are routes-read-limits.txt's, sent by the logins of $LOADTEST_ROOT/seed-readers.txt, with no write and
 # no request warm-up. After the reset it verifies the seed and sends each mix line once: an answer
 # other than 200 refuses the step, but for a reported subscriber route's 503 ENVOY_UNAVAILABLE or
-# ENVOY_REFILLING. The listener then holds the sessions, interest rows and topics of
-# listener-census-2026-12-03.json for at least 20 minutes, and `stack.sh cold-restart` restarts
-# Dispatch and Postgres with an empty page cache just before the window.
+# ENVOY_REFILLING. The listener then lists the sessions and topics of listener-census-2026-12-03.json,
+# and `stack.sh cold-restart` restarts Dispatch and Postgres with an empty page cache just before the
+# window.
 #
 # It writes $LOADTEST_ROOT/read-limits-<commit>-<UTC time>/: judged/ (the step directory, with
 # preflight.log and window-requests.txt), server-latency.md, pg-statements.csv, the build's route

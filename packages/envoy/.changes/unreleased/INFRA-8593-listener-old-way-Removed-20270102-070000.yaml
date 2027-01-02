@@ -6,6 +6,7 @@ body: |-
   It also keeps the HTTP calls that publish and send a message, read a role, a session and the list of sessions, and register a Legion daemon's agents.
 
   Gone with it: the calls that register a session, follow or leave a topic, claim or release a role and delete a session; the edge listener; the tool `envoy-admin session move`; the secrets broker's wakes through the listener; and the login kinds `session-move` and `edge-listener` of the auth service.
+  `PUT /v1/nats/sessions/{session}/path` takes only the request after a restore, `{"from": "any", "to": "native"}`, and refuses each other one with 409 `old_path_ended`: an agent whose session is on the old path needs a new session.
   Four of the listener's alarms go too, because nothing writes their lines any more: `durable-refused`, `subscribe-exhausted`, `interest-row-held` and `handover-pending`.
   A hub without an auth service is refused, because a session gets its messages only through a login that the auth service gives it.
   To update such a hub, run the auth service and give the hub its issuer, its xkey and the entry of `users` that it connects as, in `authCallout` on Google or `authorization.callout` on Amazon.

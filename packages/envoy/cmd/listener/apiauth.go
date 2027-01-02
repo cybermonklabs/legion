@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/programcalls"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -682,6 +683,39 @@ func resolveListenerGoogleConfig(getenv func(string) string) (audience string, a
 		}
 	}
 	return audience, accounts, nil
+}
+
+// resolveListenerDispatchPrincipal refuses a principal of which this listener would admit no token, since each
+// call of Dispatch would then fail while the listener runs.
+func resolveListenerDispatchPrincipal(getenv func(string) string, issuer string, accounts, googleAccounts []string) (string, error) {
+	principal, err := programcalls.DispatchPrincipal(getenv)
+	if err != nil || principal == "" {
+		return "", err
+	}
+	const setting = "ENVOY_DISPATCH_PRINCIPAL"
+	if strings.HasPrefix(principal, serviceAccountSubjectPrefix) {
+		switch {
+		case issuer == "":
+			return "", fmt.Errorf("%s %q is a service-account subject, which only a projected token proves, and needs ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE", setting, principal)
+		case len(accounts) > 0 && !slices.Contains(accounts, principal):
+			return "", fmt.Errorf("%s %q is not one of the subjects ENVOY_OIDC_ACCOUNTS admits, so no token of it could be admitted", setting, principal)
+		}
+		return principal, nil
+	}
+	switch {
+	case len(googleAccounts) == 0:
+		return "", fmt.Errorf("%s %q is an address, which only a Google identity token proves, and needs ENVOY_OIDC_GOOGLE_AUDIENCE and ENVOY_OIDC_GOOGLE_ACCOUNTS", setting, principal)
+	case !slices.Contains(googleAccounts, principal):
+		return "", fmt.Errorf("%s %q is not one of the accounts ENVOY_OIDC_GOOGLE_ACCOUNTS admits, so no token of it could be admitted", setting, principal)
+	}
+	return principal, nil
+}
+
+func describeListenerDispatchPrincipal(principal string) string {
+	if principal == "" {
+		return "a send's role mark and its source dispatch are taken from no caller, since ENVOY_DISPATCH_PRINCIPAL is unset"
+	}
+	return "a send's role mark and its source dispatch are taken from " + principal + " alone"
 }
 
 func splitAccountList(setting, value string) ([]string, error) {

@@ -95,7 +95,7 @@ func TestAStopAnswersTheRequestUnderWayAndThenEndsEachPartAfterItsUsers(t *testi
 	intake, stopIntake := context.WithCancel(context.Background())
 	pushes, stopPushes := context.WithCancel(context.Background())
 	t.Cleanup(func() { stopPrograms(); stopIntake(); stopPushes() })
-	var served, loopUsedTheBus atomic.Bool
+	var served atomic.Bool
 	rig := newStopRig(t, func(r *http.Request) error {
 		served.Store(true)
 		return programs.Err()
@@ -111,8 +111,20 @@ func TestAStopAnswersTheRequestUnderWayAndThenEndsEachPartAfterItsUsers(t *testi
 	go func() {
 		defer close(loop)
 		<-pushes.Done()
-		loopUsedTheBus.Store(rig.client.Conn.FlushWithContext(testwait.Context(t)) == nil)
+		for range 200 {
+			if err := rig.client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+				t.Errorf("the background loop lost the bus before it ended: %v", err)
+				return
+			}
+		}
 	}()
+	rig.client.AddDrainHook(func(context.Context) {
+		select {
+		case <-loop:
+		default:
+			t.Error("the stop drained the bus client before the background loop ended")
+		}
+	})
 	stopped := rig.stop(listenerParts{
 		stopIntake: stopIntake, intakeDone: intakeDone,
 		stopPrograms: func() {
@@ -144,9 +156,6 @@ func TestAStopAnswersTheRequestUnderWayAndThenEndsEachPartAfterItsUsers(t *testi
 	testwait.Receive(t, "the program calls to end once the request was answered", programs.Done())
 	close(intakeRead)
 	testwait.Receive(t, "the stop to end", stopped)
-	if !loopUsedTheBus.Load() {
-		t.Fatal("the background loop found the bus closed: the stop drained the client before its users ended")
-	}
 	if !rig.client.Conn.IsClosed() {
 		t.Fatal("the bus connection outlived the stop")
 	}

@@ -13,8 +13,7 @@ import (
 )
 
 var dispatchSeedGrantsByUID = map[string]string{
-	"example-dispatch-nats-seed-uid-accessor":          "example-dispatch",
-	"example-dispatch-listener-nats-seed-uid-accessor": "example-dispatch-listener",
+	"example-dispatch-nats-seed-uid-accessor": "example-dispatch",
 }
 
 func withServiceAccountsAnsweringNoUID(m *pulumitest.Mocks, accounts ...string) *pulumitest.Mocks {

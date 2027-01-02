@@ -145,7 +145,7 @@ func (f *Front) serveSend(w http.ResponseWriter, r *http.Request) {
 		s.rec.fail(refusal(http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed"))
 		return
 	}
-	ctx, cancel := clock.WithShownTimeout(f.clock, r.Context(), requestBudget)
+	ctx, cancel := clock.WithShownTimeout(f.clock, r.Context(), messageBudget)
 	defer cancel()
 	if err := readBody(w, r, &s.request); err != nil {
 		s.rec.fail(err)

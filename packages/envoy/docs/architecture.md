@@ -244,8 +244,8 @@ and otherwise names the bus's answer as a `/v1` route names it (`webhook.failure
 | `BROKER_TOKEN_NOT_ACTIVE` | 401 | The broker says the token is not live |
 | `MEMBERSHIP_HELD` | 401 | Dispatch holds the token's person |
 | `bus_unanswered` | 503 | The message bus or a bucket did not answer; nothing says the message is stored |
-| `stream_full` | 503 | The stream refused the message because it holds its byte limit; nothing was stored |
-| `not_sent` | 503 | Nothing was sent, since the deployed stream does not capture the topic, or the lookup of a copy stored under the message's key did not answer |
+| `stream_full` | 503 | A webhook route's answer: the stream refused the delivery because it holds its byte limit; nothing was stored |
+| `not_sent` | 503 | Nothing was stored: a send or a publish failed before its message went out, or the stream was full until the request's time ended |
 | `maybe_stored` | 503 | An earlier attempt went out unanswered or is still in process, so the stream may hold the message |
 | `stored_copy_unread` | 503 | The stream already knew the message's id, and the listener could not read the copy that it holds. The sender sends again under the same key |
 | `store_conflict` | 503 | A record changed under every attempt of a write that then gave up: of the Legion registry, or one that a webhook route writes |
@@ -277,7 +277,8 @@ The listener reads the service's record first and the session's presence after i
 ## Send and publish answers
 
 `POST /v1/messages/send` finds its target by the last entry of the target's list in the log and by its presence.
-Those reads and the publish share one 3.5 s budget, taken from the caller's own request context (`requestBudget`), so a store or a bus that this listener cannot reach is answered inside the caller's attempt:
+Those reads and the publish share 4 s from the request's start (`messageBudget`), so a store or a bus that this listener cannot reach is answered inside the caller's attempt.
+The routes that only read have 3.5 s (`requestBudget`).
 
 | Outcome of the attempt | Answer |
 | --- | --- |
@@ -285,20 +286,20 @@ Those reads and the publish share one 3.5 s budget, taken from the caller's own 
 | The target does not read `live` and has a list in the log, or a presence that is not yet `gone` | `200`, `state` `stopped`, `recipient_state` `gone` and its `last_seen`; the message is stored, and the session reads it when it runs again |
 | The target has no list in the log and reads `gone`, its list says that the session moved away, or the caller may not see it | `404` with an `error` that begins `no live session <id>`, and nothing is stored |
 | The target is not `live`, and the request set `connected_only` or names a task subagent's address | `409 {"error":"the session is stopped"}`, recorded `session_stopped`, and nothing is stored |
-| Nobody can say whether the target runs (its presence cannot be read, or the read service was away), and it has no list in the log, or the row above would need to know it | `503` with code `bus_unanswered` and `Retry-After: 1` |
-| The target's list cannot be read, or cannot be decoded | `503` with `Retry-After: 1`, with code `bus_unanswered` or `malformed_record` |
+| Nobody can say whether the target runs (its presence cannot be read, or the read service was away), and it has no list in the log, or the row above would need to know it | `503` with code `not_sent` and `Retry-After: 1` |
+| The target's list cannot be read, or cannot be decoded | `503` with `Retry-After: 1`, with code `not_sent` or `malformed_record` |
 | The target's presence lists capabilities without the message's `delivery.mode`, or that mode cannot be read unambiguously | `403`, recorded `capability_refused`. A session with no known capabilities takes any mode |
 | The message is a post of Dispatch's that no login of the target may read | `403`, recorded `capability_refused` |
 | The request body is longer than 4 MiB, the `/v1` body limit | `413 {"error":"body too large: the limit is 4194304 bytes (4 MiB)"}`, recorded `too_large`, with nothing read past the limit and nothing stored (see “Request body limits”) |
 | The message is past the server's max payload, its headers included | `413`, recorded `too_large`, before the sender limit, any read and any publish (`bus.Client.FirstCopyTooLarge`); one that only the sender stamp takes past the limit is refused by the publish itself |
 | The publish is refused for its subject or key (`bus.ErrRefused`) | `400` naming the refusal, with no `Retry-After` |
-| The stream refuses the publish because it holds its byte limit (`bus.ErrStreamFull`) | `503 {"code":"stream_full","error":"envoy: the message bus refused the message because its stream is full: <reason>"}` with `Retry-After: 1`, recorded `stream_full` |
+| The stream refuses the publish because it holds its byte limit (`bus.ErrStreamFull`) | The listener publishes again every 300 ms until the stream takes the message (`onceTaken`); a request whose time ends first gets `503` with code `not_sent` and `Retry-After: 1`, recorded `stream_full` |
 | The stream already holds a message under the request's id, and the listener reads that one back | `200` as above, with `duplicate: true` and an answer read from the stored message. Only the sender of the stored message gets its text. Another caller hears at most that the key is taken |
 | The stream already holds a message under the request's id, and that one cannot be read back | `503` with code `stored_copy_unread` and `Retry-After: 1`, recorded `stored_copy_unreadable`; the code is `maybe_stored` where the message can be this request's own |
 | The server denies the publish under this listener's own grant (`bus.ErrPublishDenied`) | `403 {"error":"envoy: the message bus denied the publish under this listener's own permissions: <reason>"}` with no `Retry-After`, recorded `publish_denied` (below) |
-| NATS was reconnecting and the publish waited for the connection until the budget ended (`bus.ErrReconnecting`) before it sent anything | `503` with code `bus_unanswered` and `Retry-After: 1`, whose reason says `bus: NATS is reconnecting`; nothing was sent, and nothing is sent later |
+| NATS was reconnecting and the publish waited for the connection until the budget ended (`bus.ErrReconnecting`) before it sent anything | `503` with code `not_sent` and `Retry-After: 1`, whose reason says `bus: NATS is reconnecting`; nothing was sent, and nothing is sent later |
 | The publish was sent and no acknowledgement arrived (`bus.ErrUnacknowledged`) | `503` with code `maybe_stored` and `Retry-After: 1`. The sender sends again under the same key, which stores no second message |
-| A clustered stream refuses the publish because an earlier publish under the same message id is still in process (`bus.ErrDuplicateInProcess`) | The listener publishes again every 50 ms until the stream names the earlier message, and answers it as the duplicate rows above do (`pastInProcess`); a request whose budget ends first gets `503` with code `maybe_stored` and `Retry-After: 1`, recorded `earlier_attempt_in_process` |
+| A clustered stream refuses the publish because an earlier publish under the same message id is still in process (`bus.ErrDuplicateInProcess`) | The listener publishes again every 50 ms until the stream names the earlier message, and answers it as the duplicate rows above do (`onceTaken`); a request whose budget ends first gets `503` with code `maybe_stored` and `Retry-After: 1`, recorded `earlier_attempt_in_process` |
 | The deployed stream does not capture the subject the message is published on, as during a hub move's quiesce (`bus.ErrSubjectNotDeployed`; a read of its subjects that cannot be made refuses nothing) | `503` with code `not_sent` and `Retry-After: 1`, recorded `subject_not_deployed`; nothing was sent |
 | Any other publish failure | `503` with code `bus_unanswered` and `Retry-After: 1`, carrying the bus's own reason |
 | The sending agent session's count under the operator's sender limit holds no message (below) | `429` with `Retry-After`, recorded `sender_rate_limited`, with nothing read or stored |
@@ -328,7 +329,7 @@ The server's max-payload checks remain alongside this check (`checkSend`).
 ### A publish to a role
 
 The role service stores and delivers a message to a role, and decides what becomes of it.
-The listener gives it the message within 4 seconds of the request's arrival (`publishDeliveryWindow`) and answers what the service says:
+The listener gives it the message within the same 4 s (`messageBudget`) and answers what the service says:
 
 | What the role service says | Answer |
 | --- | --- |
@@ -384,7 +385,7 @@ A denial that follows an attempt the stream may hold is no such `403`, which wou
 was stored. It is the table's `503` with `code: "maybe_stored"` (`mayHaveStored`), on both
 routes: the grant can be taken away between the two sends of one
 publish whose connection was lost (`bus.sendStored`, whose error then says both), and while an
-earlier attempt under the same message id is still in process (`pastInProcess`).
+earlier attempt under the same message id is still in process (`onceTaken`).
 
 ### The sender limit
 
@@ -428,7 +429,7 @@ So a `503` after the listener sent the message to the stream costs one, and so d
 A refusal before the listener sent anything costs nothing, and neither does a repeat whose first message the stream already holds.
 A `duplicate` that answers a resend (`bus.StoredAck.Resent`) is no such repeat, since the first send may have stored the message it names, so it costs one: the bus's own resend after
 the connection's loss took its first send's answer, and a publish the listener makes again after an
-unanswered send was refused as still in process (`pastInProcess`).
+unanswered send was refused as still in process (`onceTaken`).
 A repeat that finds the count at 0 is refused as a new message is, because the check comes first.
 
 ### The sender's stamp
@@ -745,7 +746,7 @@ Each gap qualifies only the numbers that read its source: those of `line_gaps.sq
 
 `linequery` runs a query file as the measurement does: it writes a test's kept lines as Cloud Logging entries in the form of an entry read from the store (`linequery/testdata/copied-entry.json`, every value a placeholder), writes the reads in the schema that `docs/queries/queries.go` gives, and runs the file with DuckDB.
 The tests pin the DuckDB command-line release, 2.0.1, by version and sha256 for each CI platform in `bazel/tools/pins.yaml`, as a declared Bazel input (`//bazel/tools:duckdb`, which `DUCKDB` names), since Bazel's sandbox denies the network; a test without it fails and never skips, and the measurement fetches the same version with the same checksum.
-The `TestTheQueryFiles` tests (`linequery`) hold each file's counting and window rules over hand-made entries and reads, and the live tests of the listener and of Dispatch run the files that read their lines over the lines they kept.
+The `TestTheQueryFiles` tests (`linequery`) hold each file's counting and window rules over hand-made entries and reads, and the live tests of Dispatch run the files that read its lines over the lines they kept.
 
 `census -jsapi` (`internal/measurebounds/census`) checks that each site that handles a JetStream API answer writes its line.
 It type-checks the non-test files of every package the listener, Dispatch, the intake receiver, the role service and the daemon build, and takes as a site each call, outside a request helper's, a wrapper's or a forwarder's own body, of a JetStream method of nats.go that sends a `$JS.API.` request (publishes, pulls and a subscription's `Unsubscribe` left out, but a key-value watcher's `Stop` in, since it deletes the consumer nats.go made for the watch), of a bus request helper or wrapper method, of a function that sends a request and hands its answer back unread (`forwarders`), of one of the module's own interface methods whose implementation makes such a request, or of a request handed a `$JS.API.` subject.
@@ -769,7 +770,7 @@ To add a site, call `eventline.APIError("<function>", "<family>", err)` in the f
   A day is measured only where every read of the stream's information through the window, under the JetStream reader grant (`natsgrant.JSRead`), from the second-to-last consumer-list read before the day's start through the day's stream read, names the retention `limits`, and the day's stream read misses no sequence apart from age at the stream's front; otherwise the day is not measured.
   The full subject, which can name a private project, serves only the join of eligible recipients and the ClickHouse count: it stays inside the production project and is dropped after them.
 
-- Eligible recipients for each stored message, by family and kind: `recipients.sql`, over the stream read, the consumer-list reads and the `envoy.durable_ack` lines ("Eligible recipients", below).
+- Eligible recipients for each stored message, by family: `recipients.sql`, over the stream read, the consumer-list reads and the `envoy.durable_ack` lines ("Eligible recipients", below).
 
 - Deliveries a second on the service durables, counted on the acknowledgement: `durable_acks.sql` counts the `ack` lines of `envoy.durable_ack`, without the `give_up` lines, once for each durable and stream sequence.
   `clickhouse-notifications`' count is a query of ClickHouse ("The ClickHouse count", below).

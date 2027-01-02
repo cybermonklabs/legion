@@ -35,7 +35,7 @@ func deliveryFaultRows() []deliveryFaultRow {
 	}
 	firstHold := func(change func(*testing.T, *natslayout.Layout)) func(*testing.T, *natslayout.Layout, *core.Authorization) {
 		return func(t *testing.T, l *natslayout.Layout, a *core.Authorization) {
-			*l = declaredStep(t, natslayout.StepFirstHold, productionInputs(t, a.EdgeMachines))
+			*l = declaredStep(t, natslayout.StepFirstHold, productionInputs(t))
 			if change != nil {
 				change(t, l)
 			}
@@ -60,7 +60,7 @@ func deliveryFaultRows() []deliveryFaultRow {
 			serviceInto(outcomesFlowSecond)(t, l, a)
 		}, verify.RuleDoubleDelivery, "service-pair", jetStream, outcomesFlowSecond},
 		{name: "containment/declaration", layout: func(t *testing.T, l *natslayout.Layout, _ *core.Authorization) {
-			*l = declaredStep(t, natslayout.StepContainment, edgeInputs())
+			*l = declaredStep(t, natslayout.StepContainment, natslayout.Inputs{})
 		}},
 
 		{name: "first-hold/declaration", layout: firstHold(nil)},
@@ -106,7 +106,7 @@ func TestTheRenderCheckRefusesEachDeliveryFault(t *testing.T) {
 
 	t.Run("inputs-from-the-layout", func(t *testing.T) {
 		t.Parallel()
-		in := deliveryInputsOf(declaredStep(t, natslayout.StepContainment, edgeInputs()))
+		in := deliveryInputsOf(declaredStep(t, natslayout.StepContainment, natslayout.Inputs{}))
 		require.Equal(t, natslayout.StepContainment, in.Step)
 		require.Contains(t, in.Captures[natslayout.StoreAccount], "$KV.envoy_role_outcomes.>")
 		require.Equal(t, reviewed.Families(), in.Families)

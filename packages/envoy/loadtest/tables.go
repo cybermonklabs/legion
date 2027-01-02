@@ -559,23 +559,16 @@ func heapCell(r *resourcesSummary) (cell string, old bool) {
 
 func sessionDeliveryTable(md *markdown, steps []stepData) {
 	md.line("\n## Session delivery, listener and NATS\n")
-	md.header("step", "sessions on consumer / without one", "delivery ms from publish p50 / p99",
-		"delivery ms from arrival p50 / p99", "issue-topic receipts lost", "relay frames / duplicates / redelivered",
+	md.header("step", "sessions registered", "delivery ms from arrival p50 / p99", "issue-topic receipts lost", "events received twice",
 		"listener cores first / last third", "listener RSS MiB first / last third (max)", "NATS cores first / last third",
-		"NATS RSS MiB first / last third (max)", "ENVOY_NOTIFICATIONS consumers start / end (sessions registered)",
-		"JetStream consumers max (server-wide)", "pull requests/s all / session", "JetStream API requests/s")
+		"NATS RSS MiB first / last third (max)", "JetStream consumers max (server-wide)", "JetStream API requests/s")
 	unread := false
 	for _, s := range steps {
 		e, r := s.sum.Events, s.sum.Resources
 		unread = unread || e.commitsUnread()
-		sessions, frames := "-", "-"
-		if d := s.sum.Sessions.Delivery; d != nil {
-			sessions = fmt.Sprintf("%d / %d", d.ConsumerSessions, d.NoConsumerSessions+d.Unanswered)
-			frames = fmt.Sprintf("%d / %d / %d", d.Frames, d.Duplicates, d.Redelivered)
-		}
 		lost := s.commitCount(num(float64(e.Missing), 0))
 		trendCores, trendRSS := func(string) string { return "-" }, func(string) string { return "-" }
-		consumers, pulls, api := "-", "-", "-"
+		consumers, api := "-", "-"
 		if r != nil {
 			trendCores = func(name string) string {
 				t, ok := r.Trends[name]
@@ -594,30 +587,16 @@ func sessionDeliveryTable(md *markdown, steps []stepData) {
 			if r.JSConsumersMax != nil {
 				consumers = num(*r.JSConsumersMax, 0)
 			}
-			if r.PullRequestsPerS != nil && r.SessionPullRequestsPerS != nil {
-				pulls = num(*r.PullRequestsPerS, 1) + " / " + num(*r.SessionPullRequestsPerS, 1)
-			}
 			if r.JSAPIPerS != nil {
 				api = num(*r.JSAPIPerS, 1)
 			}
 		}
-		md.row(s.commitsLabel(), sessions, pair(e.DeliveryMsFromPublish, p50, p99, 0), pair(e.DeliveryMsFromArrival, p50, p99, 0), lost, frames,
-			trendCores("listener"), trendRSS("listener"), trendCores("nats"), trendRSS("nats"),
-			streamConsumersCell(s.sum.Sessions), consumers, pulls, api)
+		md.row(s.commitsLabel(), num(float64(s.sum.Sessions.Registered), 0), pair(e.DeliveryMsFromArrival, p50, p99, 0), lost,
+			num(float64(s.sum.Sessions.Duplicates), 0), trendCores("listener"), trendRSS("listener"), trendCores("nats"), trendRSS("nats"),
+			consumers, api)
 	}
-	md.line("\nA relay frame is a session's receipt, and the delivery latency from publish is its receipt time minus the stream's store time of the event (the frame's `Envoy-Stored-At`). Lost is the expected issue-topic receipts minus those got. A step with any session without a consumer measured a path that delivers nothing to it.")
-	md.line("\nThe two consumer columns count different things. `ENVOY_NOTIFICATIONS consumers start / end (sessions registered)` is that stream's own `consumer_count`, read before the sessions register and after the load, beside the sessions the step registered; `?` is a count the run did not get, never a measured 0. The step fails when the end count stands more than twice those sessions above the start count. `JetStream consumers max (server-wide)` is the `/jsz` count of every consumer the server holds, the key-value buckets' watchers among them.")
+	md.line("\nEach session is subscribed to its topics on the NATS server itself, so a delivery is timed up to Dispatch's publish and holds no service behind it. Lost is the expected issue-topic receipts minus those got. An event is received twice when Dispatch publishes it again. `JetStream consumers max (server-wide)` is the `/jsz` count of every consumer the server holds.")
 	commitsUnreadNote(md, unread, "the delivery latencies and the receipts lost", "show")
-}
-
-func streamConsumersCell(s sessionsSummary) string {
-	count := func(n *int) string {
-		if n == nil {
-			return "?"
-		}
-		return num(float64(*n), 0)
-	}
-	return fmt.Sprintf("%s / %s (%s)", count(s.StreamConsumers.Start), count(s.StreamConsumers.End), num(float64(s.Registered), 0))
 }
 
 func failedReadsNote(md *markdown, marked bool, what, keys string) {

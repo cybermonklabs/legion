@@ -1,4 +1,4 @@
-# nats-cut-unread-end-stops-a-move: a move tool is told of a database error, not to try again, while nobody can read whether its pod has ended.
+# nats-cut-unread-end-stops-a-move: the caller of a session's path is told of a database error, not to try again, while nobody can read whether its pod has ended.
 # package: ./internal/cipher/api/
 # must fail: TestNoOperatorRouteTakesTheTokenOfAnEndedPod
 --- a/packages/envoy/internal/cipher/api/handlers_session_path.go

@@ -22,7 +22,6 @@ var renderKinds = map[string]core.UserKind{
 	"example-dispatch":      core.KindDispatch,
 	"example-host":          core.KindHost,
 	"example-daemon":        core.KindDaemon,
-	"example-edge":          core.KindPermissions,
 	"example-sessions":      core.KindSession,
 	"example-auth":          core.KindPermissions,
 }
@@ -77,8 +76,7 @@ func renderedGrants(t *testing.T, a core.Authorization) map[string]natsgrant.Per
 // The held render gives the session user the held session grant, the daemon the held daemon grant,
 // and each explicit permissions user whose publish allow overlaps the JetStream API or the
 // acknowledgements HeldAPI of its rules: the daemon configured through explicit permissions, the
-// measuring job's and the edge listener's user, which the component cannot tell from a writer of
-// no stop path, among them. A listener's, a host's and Dispatch's users, which have a stop path,
+// measuring job's user, which the component cannot tell from a writer of no stop path, among them. A listener's, a host's and Dispatch's users, which have a stop path,
 // and the auth service's, which overlaps neither, keep the release render's grants. Row
 // wildcard-allow: the user publishing > with the four protected denies is selected by overlap and
 // gets HeldAPI. Row ack-writer: the user whose allow reaches the acknowledgements and no JetStream
@@ -109,7 +107,6 @@ func TestTheHeldRenderReplacesOnlyWritersWithNoStopPath(t *testing.T) {
 		{"daemon", "example-daemon", daemon},
 		{"explicit-daemon", "example-explicit-daemon", natsgrant.HeldAPI},
 		{"measure", "example-measure", natsgrant.HeldAPI},
-		{"edge", "example-edge", natsgrant.HeldAPI},
 		{"wildcard-allow", "example-operator", natsgrant.HeldAPI},
 		{"ack-writer", "example-acker", func(natsgrant.Permissions) natsgrant.Permissions {
 			return natsgrant.Permissions{Publish: []string{"_ENVOY_HELD.none"}, PublishDeny: []string{"$JS.API.>", "$JS.ACK.>"}, Subscribe: []string{"_INBOX.>"}}
@@ -207,8 +204,8 @@ func TestWithoutHeldTheRenderIsUnchanged(t *testing.T) {
 			t.Parallel()
 			plain, kinded := defaultRenderInput(t), kindedRenderInput(t)
 			if step != natslayout.StepNone {
-				plain.Layout, plain.EdgeMachines, plain.StaticPublishDeny = step, []string{stepEdgeMachine}, fanoutDenies
-				kinded.Layout, kinded.EdgeMachines, kinded.StaticPublishDeny = step, []string{stepEdgeMachine}, fanoutDenies
+				plain.Layout, plain.StaticPublishDeny = step, fanoutDenies
+				kinded.Layout, kinded.StaticPublishDeny = step, fanoutDenies
 			}
 			require.False(t, kinded.Held)
 			text, err := kinded.Render(hubHeader)
@@ -235,23 +232,17 @@ func TestWithoutHeldTheRenderIsUnchanged(t *testing.T) {
 // at each step, where the held grants change no deny.
 func TestTheHeldRenderRollsThePods(t *testing.T) {
 	t.Parallel()
-	markerAlone := func(t *testing.T) core.Authorization {
-		t.Helper()
-		a := kindedRenderInput(t)
-		a.Users = slices.DeleteFunc(slices.Clone(a.Users), func(u core.User) bool { return u.Name == "example-edge" })
-		return a
-	}
 	type row struct {
 		a           core.Authorization
 		denyChanges bool
 	}
-	ackWriter := markerAlone(t)
+	ackWriter := kindedRenderInput(t)
 	acker, _ := permissionsUser(t, "example-acker", ackWriterGrant())
 	ackWriter.Users = append(ackWriter.Users, acker)
-	rows := map[string]row{"default": {heldRenderInput(t), true}, "marker-alone": {markerAlone(t), false}, "ack-writer": {ackWriter, true}}
+	rows := map[string]row{"default": {heldRenderInput(t), true}, "marker-alone": {kindedRenderInput(t), false}, "ack-writer": {ackWriter, true}}
 	for _, step := range layoutSteps {
-		a := markerAlone(t)
-		a.Layout, a.EdgeMachines, a.StaticPublishDeny = step, []string{stepEdgeMachine}, fanoutDenies
+		a := kindedRenderInput(t)
+		a.Layout, a.StaticPublishDeny = step, fanoutDenies
 		rows[string(step)] = row{a, false}
 	}
 	denies := func(t *testing.T, text string) map[string][2][]string {
@@ -312,7 +303,7 @@ func TestStaticPublishDenyReachesEveryUserOfEachRender(t *testing.T) {
 				t.Parallel()
 				a := kindedRenderInput(t)
 				if step != natslayout.StepNone {
-					a.Layout, a.EdgeMachines = step, []string{stepEdgeMachine}
+					a.Layout = step
 				}
 				a.Held = held
 				a.StaticPublishDeny = append([]string{deny}, fanoutDenies...)

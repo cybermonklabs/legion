@@ -206,8 +206,8 @@ func TestAJetStreamRequestIntoAStoreAccountGetsTwoAnswers(t *testing.T) {
 
 const (
 	firstFlowControlWindow = natsserver.JsFlowControlMaxPending / 16
-	interestsValueSize     = 64 * 1024
-	interestsValues        = 3 * firstFlowControlWindow / (2 * interestsValueSize)
+	agentsValueSize     = 64 * 1024
+	agentsValues        = 3 * firstFlowControlWindow / (2 * agentsValueSize)
 )
 
 var watcherRows = []struct {
@@ -228,9 +228,9 @@ func TestAnotherBucketsWatcherKeepsItsFlowControl(t *testing.T) {
 			t.Parallel()
 			h := newRigHub(t, row.step)
 			l := h.layout(t, nil)
-			holder := holderOf(t, l, kvStream(bus.InterestBucket))
+			holder := holderOf(t, l, kvStream(bus.LegionAgentBucket))
 			store := &rigStatic{name: "layout-admin-" + strings.ToLower(holder), account: holder, grant: adminGrant}
-			observer := &rigStatic{name: "fixture-interests-flow-control-observer", account: holder,
+			observer := &rigStatic{name: "fixture-agents-flow-control-observer", account: holder,
 				grant: natsgrant.Permissions{Publish: []string{"layout.none"}, Subscribe: []string{"$JS.FC.>"}}}
 			i := slices.IndexFunc(h.auth.Users, func(u core.User) bool { return u.Name == rigListener })
 			require.GreaterOrEqual(t, i, 0)
@@ -243,20 +243,20 @@ func TestAnotherBucketsWatcherKeepsItsFlowControl(t *testing.T) {
 			}
 			s := startRigServer(t, "layout-watcher-"+strings.ReplaceAll(row.name, "/", "-"), flowControlFlag(row.on), withStatic(t, h.text(t, l), store, observer))
 			grant := h.auth.Users[i].Publish
-			require.Contains(t, grant.Allow, "$JS.FC."+kvStream(bus.InterestBucket)+".>")
+			require.Contains(t, grant.Allow, "$JS.FC."+kvStream(bus.LegionAgentBucket)+".>")
 			deniesNoContextForm := func(t *testing.T) {
 				t.Helper()
 				for _, form := range natsgrant.FlowControlDenyForms() {
-					require.NotContains(t, grant.Deny, form, "the listener grant denies %s for its interests-bucket allow", form)
+					require.NotContains(t, grant.Deny, form, "the listener grant denies %s for its allow of the agents' bucket", form)
 				}
 			}
 
-			interests, err := rigJetStream(t, static(t, s.url, store.name, store.seed).Conn).CreateKeyValue(rigContext(t),
-				jetstream.KeyValueConfig{Bucket: bus.InterestBucket, Storage: jetstream.MemoryStorage})
+			agents, err := rigJetStream(t, static(t, s.url, store.name, store.seed).Conn).CreateKeyValue(rigContext(t),
+				jetstream.KeyValueConfig{Bucket: bus.LegionAgentBucket, Storage: jetstream.MemoryStorage})
 			require.NoError(t, err)
-			value := []byte(strings.Repeat("v", interestsValueSize))
-			for i := range interestsValues {
-				_, err := interests.Put(rigContext(t), fmt.Sprintf("k%d", i), value)
+			value := []byte(strings.Repeat("v", agentsValueSize))
+			for i := range agentsValues {
+				_, err := agents.Put(rigContext(t), fmt.Sprintf("k%d", i), value)
 				require.NoError(t, err)
 			}
 			watching := static(t, s.url, observer.name, observer.seed)
@@ -265,7 +265,7 @@ func TestAnotherBucketsWatcherKeepsItsFlowControl(t *testing.T) {
 			require.NoError(t, watching.Flush())
 
 			listener := static(t, s.url, rigListener, h.seeds[rigListener], natsgo.CustomInboxPrefix(inbox))
-			kv, err := rigJetStream(t, listener.Conn).KeyValue(rigContext(t), bus.InterestBucket)
+			kv, err := rigJetStream(t, listener.Conn).KeyValue(rigContext(t), bus.LegionAgentBucket)
 			require.NoError(t, err)
 			watcher, err := kv.WatchAll(rigContext(t))
 			require.NoError(t, err)
@@ -279,7 +279,7 @@ func TestAnotherBucketsWatcherKeepsItsFlowControl(t *testing.T) {
 				}
 			}()
 			if row.on {
-				secondForm := "$JS.FC._.*." + kvStream(bus.InterestBucket) + ".>"
+				secondForm := "$JS.FC._.*." + kvStream(bus.LegionAgentBucket) + ".>"
 				refused := func() bool {
 					for _, line := range strings.Split(listener.errs.String(), "\n") {
 						if m := permissionsViolation.FindStringSubmatch(line); m != nil && m[1] == "Publish" && natsserver.SubjectMatchesFilter(m[2], secondForm) {
@@ -305,7 +305,7 @@ func TestAnotherBucketsWatcherKeepsItsFlowControl(t *testing.T) {
 			}
 			testwait.Until(t, "the watcher receives every value past the flow-control window", func() (int64, bool) {
 				n := received.Load()
-				return n, n == interestsValues
+				return n, n == agentsValues
 			})
 			_, err = answered.NextMsg(testwait.UntilGiveUp(t))
 			require.NoError(t, err, "no flow-control reply of the watcher reached %s", holder)

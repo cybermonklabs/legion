@@ -81,7 +81,6 @@ go_library(
         "ask_comparison.go",
         "ask_comparison_db.go",
         "ask_comparison_report.go",
-        "backlog.go",
         "cgroup.go",
         "cgrouptables.go",
         "cloudsqlcpu.go",
@@ -151,7 +150,6 @@ go_library(
         "recovery.go",
         "refs.go",
         "refs_census.go",
-        "relay.go",
         "replay_anchor.go",
         "replay_bundle.go",
         "replay_check.go",
@@ -170,7 +168,6 @@ go_library(
         "replay_seed_plan.go",
         "replay_served_answers.go",
         "restart.go",
-        "restartreport.go",
         "rooms.go",
         "rosterfront.go",
         "route_seed_ids.go",
@@ -218,7 +215,6 @@ go_library(
     deps = [
         "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
-        "//packages/envoy/consumernames",
         "//packages/envoy/dispatchlog",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/contracts",
@@ -244,14 +240,14 @@ go_library(
         "//packages/envoy/internal/dispatch/usecases/asking",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/versions/versionstest",
+        "//packages/envoy/internal/fixturesession",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/nettimeout",
+        "//packages/envoy/internal/session",
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsconn",
-        "//packages/envoy/relaywire",
-        "//packages/envoy/roleresolution",
-        "//packages/envoy/testnatsstream",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_pprof//profile",
         "@com_github_google_uuid//:uuid",
@@ -527,6 +523,7 @@ go_test(
         "seed_asks_test.go",
         "seed_routes_test.go",
         "seedfinish_test.go",
+        "sessions_nats_test.go",
         "stubembed_test.go",
         "stubmodel_test.go",
         "wholeread_test.go",
@@ -616,6 +613,7 @@ go_test(
         "//packages/envoy/internal/dispatch/usecases/asking",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/fixturesession",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/pglisten",
@@ -626,6 +624,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/roundtrip",
         "//packages/envoy/testexec",
         "@com_github_go_jose_go_jose_v4//:go-jose",
@@ -948,10 +947,10 @@ filegroup(
 # gazelle:exclude live_test.go
 # gazelle:exclude plandocs_test.go
 # gazelle:exclude read_target_test.go
-# gazelle:exclude relay_test.go
 # gazelle:exclude replay_record_test.go
 # gazelle:exclude routes_test.go
 # gazelle:exclude server_latency_test.go
+# gazelle:exclude sessions_test.go
 # keep
 go_test(
     name = "loadtest_run_evidence_test",
@@ -961,17 +960,16 @@ go_test(
         "live_test.go",
         "plandocs_test.go",
         "read_target_test.go",
-        "relay_test.go",
         "replay_record_test.go",
         "routes_test.go",
         "server_latency_test.go",
+        "sessions_test.go",
     ],
     data = ["routes-spec-loop-2026-11-03.txt"],  # keep
     embed = [":loadtest_lib"],
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/logtest",
-        "//packages/envoy/relaywire",
         "//packages/envoy/roundtrip",
         "@com_github_gorilla_websocket//:websocket",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -993,7 +991,6 @@ tool_harness_test(
         "polls-check.sh",
         "polls-limits.sh",
         "read-limits.sh",
-        "restart-step.sh",
         "run-series.sh",
         "run-step.sh",
         "testdata/build-record-before-migrate-step.json",
@@ -1234,14 +1231,10 @@ go_test(
 )
 
 # gazelle:exclude restart_test.go
-# gazelle:exclude restartreport_test.go
 # keep
 go_test(
     name = "loadtest_restart_test",
     size = "small",
-    srcs = [
-        "restart_test.go",
-        "restartreport_test.go",
-    ],
+    srcs = ["restart_test.go"],
     embed = [":loadtest_lib"],
 )

@@ -1,6 +1,6 @@
 # nats-cut-routes-forget-an-ended-account: the routes ask whether the caller's pod has ended, and not its account.
 # package: ./internal/cipher/api/
-# must fail: TestAMoversEndedAccountNeedsATokenMadeSince
+# must fail: TestAnOperatorsEndedAccountNeedsATokenMadeSince
 --- a/packages/envoy/internal/cipher/api/handlers_nats_ends.go
 +++ b/packages/envoy/internal/cipher/api/handlers_nats_ends.go
 @@ -58,7 +58,7 @@

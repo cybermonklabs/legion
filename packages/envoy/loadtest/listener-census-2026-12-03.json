@@ -10,22 +10,9 @@
       "min": 0,
       "max": 0
     },
-    "listed_rows": {
-      "min": 2271,
-      "max": 2330
-    },
-    "ended_rows": {
-      "min": 64,
-      "max": 123
-    },
-    "stopped_rows": {
-      "min": 0,
-      "max": 0
-    },
     "topics": {
-      "min": 7705,
-      "max": 7953
+      "min": 5252,
+      "max": 5618
     }
-  },
-  "ends_per_minute": 6.218164021106738
+  }
 }

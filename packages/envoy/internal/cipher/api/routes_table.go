@@ -1109,30 +1109,15 @@ func routes() []apiRoute {
 		// that holds the path; a wait that lasts as long as the request may, and a store that cannot be
 		// read, are 503 try_again with Retry-After.
 		{http.MethodGet, "/v1/nats/sessions/{session}/path", sessionMoveAuth((*server).readSessionPath)},
-		// Change one session's mail path for the move that the body's transfer names, from the path it
-		// expects to the one it wants. after is the link of the stored path as the move read it at its
-		// start: where the path has another link by now, the request is late, and it is 409 other_path,
-		// whose message says whether the path differs or its link. The same request again changes
-		// nothing and answers the first change with its own link and times, and the path as it is now,
-		// before any refusal is considered; so a caller without an answer sends it again until it has
-		// one, and one that waits for from_path_ended sends it until that is true. Else the first of
-		// these that fits is the answer:
-		// 400 invalid for a field that is missing, unknown or senseless, 404 no_path, 409 other_path, change_open, transfer_used, program_too_old or
-		// not_offered, each with the session's path and its newest change. not_offered refuses no
-		// change to native under the transfer that made the session's change to legacy. from none with
-		// to legacy and no transfer stores a path only where the session has none and its newest change
-		// is not to native, records no change, and answers the path the session then has. from any
-		// with an after and the present path as to gives the path a new link,
-		// which the answer brings, so that each request that is under way for the session is late, and the
-		// connections by the old link are cut where the broker cuts connections; it is 409 other_path, which is not kept, where the path or its link is
-		// another one by now. from any without an after is for the time after a restore of the database that
-		// holds the paths, and is taken only while the broker's setting says that the restore is not
-		// finished: it stores the path whatever was stored, and a transfer with a place above the
-		// session's newest one records it as that move's change. Over a stored word that this release
-		// does not know, from any and from none first store the path of the session's newest change.
-		// While that setting stands, from any without an after and from none alone are carried out: from
-		// any with an after is 400 invalid, and each other request that is not invalid is 503 try_again
-		// with Retry-After. A store that cannot be read is 503 try_again too.
+		// Set one session's mail path to native after a restore of the database that holds the paths. The
+		// body is {"from": "any", "to": "native"} and nothing else, and the request is taken only while
+		// the broker's setting BROKER_NATS_SESSION_PROFILES is restore. It stores native whatever was
+		// stored, also over a stored word that this release does not know, and records no change, so the
+		// same request again changes nothing more. Each other request is 409 old_path_ended and stores
+		// nothing: no release of the listener serves the old path, so an agent whose session is on it
+		// gets a new session, and no session moves. A body that is no such JSON object, and a session whose
+		// id native cannot name, are 400 invalid. A store that cannot be read is 503 try_again with
+		// Retry-After.
 		{http.MethodPut, "/v1/nats/sessions/{session}/path", sessionMoveAuth((*server).changeSessionPath)},
 		// List each session whose mail path changed at or after ?changed_since= (RFC 3339, by the
 		// database's clock), one page by session id, each with its path now and its newest change; one

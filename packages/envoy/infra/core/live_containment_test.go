@@ -153,7 +153,7 @@ const (
 
 const pushWhy = "a push consumer delivers, and sends its heartbeat, at once to a deliver subject with interest, so a target that receives nothing over the wait has none"
 
-var containmentSources = []string{bus.Stream, kvStream(bus.InterestBucket), kvStream(bus.RoleClaimBucket), kvStream(bus.CIStateBucket)}
+var containmentSources = []string{bus.Stream, kvStream(bus.LegionAgentBucket), kvStream(bus.RoleClaimBucket), kvStream(bus.CIStateBucket)}
 
 const prefixWatcher = "fixture-legacy-watcher"
 

@@ -1,13 +1,12 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
-PLAIN_CASES = ["TestTheBuiltProgramsPassARoleSendOn"]
+PLAIN_CASES = ["TestTheBuiltProgramsServeARole"]
 
 # keep
-SIDES_CASES = {
-    "server_sides_cases_test": "TestTheBuiltProgramsFollowWhoServesARole",
-    "server_sides_listener_stop_test": "TestTheBuiltProgramsServeARoleAfterAStopOfTheListenersServer",
-    "server_sides_service_stop_test": "TestTheBuiltProgramsServeARoleAfterAStopOfTheRoleServicesServer",
+STOP_CASES = {
+    "server_listener_stop_test": "TestTheBuiltProgramsServeARoleAfterAStopOfTheListenersServer",
+    "server_role_service_stop_test": "TestTheBuiltProgramsServeARoleAfterAStopOfTheRoleServicesServer",
 }
 
 go_library(
@@ -60,11 +59,11 @@ go_test(
         "send_test.go",
         "sender_test.go",
         "server_test.go",
-        "sides_cases_test.go",
+        "stop_cases_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(PLAIN_CASES + SIDES_CASES.values()),
+        anchored(PLAIN_CASES + STOP_CASES.values()),
     ],  # keep
     embed = [":server"],
     shards = 1,  # keep
@@ -100,7 +99,6 @@ go_test(
         "//packages/envoy/rolecaller",
         "//packages/envoy/rolelease",
         "//packages/envoy/testnatscallout",
-        "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//micro",
         "@com_github_stretchr_testify//require",
@@ -120,7 +118,6 @@ go_test_part(
     data = [
         "//packages/envoy/cmd/cipherd",
         "//packages/envoy/cmd/listener",
-        "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",
         "//packages/envoy/cmd/role-service",
     ],
     env = {"ENVOY_TEST_BINARIES": json.encode([
@@ -172,5 +169,5 @@ go_test_part(
         ])},
         services = ["postgres"],
     )
-    for name, test in SIDES_CASES.items()
+    for name, test in STOP_CASES.items()
 ]

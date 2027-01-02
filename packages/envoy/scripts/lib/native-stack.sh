@@ -7,13 +7,15 @@ declare -A native_pids=()
 native_stack_setup() {
   local audience=$1 account=system:serviceaccount:example-ns:example program
   native_token_dir=$2
+  native_operator_token=$native_token_dir/operator-nats-token
   native_issuer_args=()
-  for program in catchup fanout role-service; do
+  for program in catchup fanout operator role-service; do
     native_issuer_args+=(--token "$audience=$account-$program=$native_token_dir/$program-nats-token")
   done
   native_services="catchup-store/-/*=$account-catchup catchup-answer/-/*=$account-catchup"
   native_services+=" fanout/-/*=$account-fanout fanout-answer/-/*=$account-fanout"
   native_services+=" role-service/-/*=$account-role-service role-storage/-/*=$account-role-service"
+  native_services+=" operator/-/*=$account-operator"
   native_broker_env=(
     BROKER_NATS_SESSION_PROFILES=legacy,native
     BROKER_NATS_NEW_SESSION_PATH=native

@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -17,9 +16,8 @@ import (
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
-// ObservationTag is the build tag of the listener's observation build: a listener built with it
-// serves the control server ENVOY_OBSERVATION_ADDR names, and every other build refuses that
-// setting at its start.
+// ObservationTag is the build tag of a listener that serves the control server that
+// ENVOY_OBSERVATION_ADDR names.
 const ObservationTag = "envoy_observation_test"
 
 // Build is one build of the listener: Tags its build tags (ObservationTag for the observation
@@ -76,14 +74,13 @@ type Options struct {
 	PublicURL     bool
 	Env           []string
 	Observe       bool
-	Holds         []string
 	Unprovisioned bool
 }
 
 // Listener is a listener process a test started, serving /v1 on the loopback port Port of URL.
 // Its standard output and error are both in Output, the listener's log: Output.Lines reads the
-// lines that hold a phrase. The test signals it (Signal, Terminate) and waits for its exit
-// (WaitExit, Exited); it is killed when the test ends if it still runs.
+// lines that hold a phrase. The test ends it (Terminate) and waits for its exit (WaitExit, Exited);
+// it is killed when the test ends if it still runs.
 type Listener struct {
 	*cmdtest.Process
 	Port    int
@@ -124,9 +121,6 @@ func Start(t testing.TB, options Options) *Listener {
 	if options.Observe {
 		cmd.Env = append(cmd.Env, "ENVOY_OBSERVATION_ADDR="+testport.LoopbackIP().String()+":0")
 	}
-	if len(options.Holds) > 0 {
-		cmd.Env = append(cmd.Env, "ENVOY_OBSERVATION_HOLD="+strings.Join(options.Holds, ","))
-	}
 	cmd.Env = append(cmd.Env, options.Env...)
 	held.Pass(cmd, "ENVOY_LISTEN_FD")
 	listener := &Listener{
@@ -135,7 +129,7 @@ func Start(t testing.TB, options Options) *Listener {
 		URL:     url,
 	}
 	if options.Observe {
-		listener.Control = NewControl(t, controlAddr(t, listener.Process))
+		listener.Control = newControl(t, controlAddr(t, listener.Process))
 	}
 	return listener
 }
@@ -156,22 +150,4 @@ func controlAddr(t testing.TB, process *cmdtest.Process) string {
 	}
 	t.Fatalf("listenertest: the listener's output has no JSON line naming its control server's address:\n%s", process.Output.String())
 	return ""
-}
-
-// Signal sends the listener sig.
-func (l *Listener) Signal(t testing.TB, sig syscall.Signal) {
-	t.Helper()
-	if err := l.Cmd.Process.Signal(sig); err != nil {
-		t.Fatalf("listenertest: signal the listener %s: %v", sig, err)
-	}
-}
-
-// ExitCode is the listener's exit code, and whether it has exited.
-func (l *Listener) ExitCode() (int, bool) {
-	select {
-	case <-l.Process.Exited:
-		return l.Cmd.ProcessState.ExitCode(), true
-	default:
-		return 0, false
-	}
 }

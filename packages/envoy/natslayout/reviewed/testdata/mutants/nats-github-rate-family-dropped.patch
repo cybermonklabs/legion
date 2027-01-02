@@ -4,18 +4,18 @@
 # must fail: TestTheDeclaredStepsPass/containment
 --- a/packages/envoy/natslayout/reviewed/families.json
 +++ b/packages/envoy/natslayout/reviewed/families.json
-@@ -146,14 +146,6 @@
+@@ -187,14 +187,6 @@
+     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
+   },
    {
-     "pattern": "notifications.envoy.exceptions.notifications.team.>",
-     "writers": ["listener", "webhook-listener", "dispatch-listener"],
+-    "pattern": "notifications.envoy.github_rate.>",
+-    "writers": ["daemon", "dispatch-outbox"],
 -    "except": [],
 -    "class": "may-join",
 -    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
 -    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
 -  },
 -  {
--    "pattern": "notifications.envoy.github_rate.>",
--    "writers": ["daemon", "dispatch-outbox"],
+     "pattern": "notifications.envoy.exceptions.notifications.role.>",
+     "writers": ["dispatch-outbox"],
      "except": [],
-     "class": "may-join",
-     "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },

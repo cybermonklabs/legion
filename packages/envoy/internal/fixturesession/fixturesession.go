@@ -33,13 +33,13 @@ type Session struct {
 	Topics   []string
 }
 
-// New gives a session with each field that the presence of a running session holds.
+// New gives a session with each field that the presence of a running session holds, and every delivery mode.
 func New(sessionID string, topics ...string) Session {
 	return Session{
 		Presence: native.Presence{
 			SessionID: sessionID, ClientInstanceID: sessionID + "-1", Plugin: "fixture", PluginVersion: "0.0.0",
 			MachineID: "fixture", Host: "fixture", Dir: "/fixture/" + sessionID, Title: "Fixture session " + sessionID,
-			Capabilities: []string{},
+			Capabilities: []string{"aside", "btw", "steer"},
 		},
 		Topics: topics,
 	}

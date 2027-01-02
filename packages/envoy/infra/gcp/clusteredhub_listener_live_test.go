@@ -33,8 +33,6 @@ const (
 	clusteredHubListenerPodIP = "127.0.0.2"
 
 	clusteredHubListenerLiveMachineID = "clustered-hub-live"
-
-	clusteredHubListenerHandoverDeadline = 135 * time.Second
 )
 
 var liveListenerClient = &http.Client{
@@ -144,17 +142,27 @@ func awaitListenerStatus(t *testing.T, process *cmdtest.Process, port int, want 
 
 func liveListenerAnswer(t *testing.T, addr, path, host string) (int, string) {
 	t.Helper()
-	return liveListenerAnswerAs(t, addr, path, host, "")
-}
-
-func liveListenerAnswerAs(t *testing.T, addr, path, host, token string) (int, string) {
-	t.Helper()
 	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://"+addr+path, nil)
 	require.NoError(t, err)
 	req.Host = host
+	return liveListenerAnswerTo(t, req)
+}
+
+func publishToLiveListener(t *testing.T, addr, host, token string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "http://"+addr+"/v1/messages/publish",
+		strings.NewReader(`{"source":"agent","topic":"notifications.team.live","message":"live"}`))
+	require.NoError(t, err)
+	req.Host = host
+	req.Header.Set("Content-Type", "application/json")
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	return liveListenerAnswerTo(t, req)
+}
+
+func liveListenerAnswerTo(t *testing.T, req *http.Request) (int, string) {
+	t.Helper()
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	defer func() {
@@ -211,8 +219,8 @@ func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
 
 	waited, healthy, reads := awaitListenerStatus(t, process, port, `"status":"healthy"`)
 	answers += reads
-	require.NotZero(t, reads, "no /healthz answer was read while waiting for the listener to hold its durable")
-	t.Logf("the listener held its durable after %.1fs: %s", waited.Seconds(), strings.TrimSpace(healthy))
+	require.NotZero(t, reads, "no /healthz answer was read while waiting for the listener to be healthy")
+	t.Logf("the listener was healthy after %.1fs: %s", waited.Seconds(), strings.TrimSpace(healthy))
 
 	controlPort := reservePorts(t, 1)[0]
 	control := exec.Command(binary)
@@ -231,20 +239,20 @@ func TestClusteredNatsHubListenerServesItsPodEnvironment(t *testing.T) {
 	require.Error(t, err, "something answered /healthz on the refused listener's port %d", controlPort)
 
 	addr := net.JoinHostPort(clusteredHubListenerPodIP, strconv.Itoa(port))
-	served, body := liveListenerAnswer(t, addr, "/v1/sessions", clusteredHubListenerLiveHost)
+	served, body := publishToLiveListener(t, addr, clusteredHubListenerLiveHost, "")
 	answers++
 	require.Equal(t, http.StatusOK, served,
-		"the listener refused GET /v1/sessions at %s for the Host it was told, %s: %s\n%s",
+		"the listener refused a publish at %s for the Host it was told, %s: %s\n%s",
 		addr, clusteredHubListenerLiveHost, body, process.Output.String())
-	t.Logf("GET /v1/sessions at %s as %s: %d %s", addr, clusteredHubListenerLiveHost, served, strings.TrimSpace(body))
+	t.Logf("a publish at %s as %s: %d %s", addr, clusteredHubListenerLiveHost, served, strings.TrimSpace(body))
 
-	misdirected, body := liveListenerAnswer(t, addr, "/v1/sessions", clusteredHubListenerOtherHost)
+	misdirected, body := publishToLiveListener(t, addr, clusteredHubListenerOtherHost, "")
 	answers++
 	require.Equal(t, http.StatusMisdirectedRequest, misdirected,
 		"the listener served a Host it was never told, %s: %s\n%s", clusteredHubListenerOtherHost, body, process.Output.String())
 	require.Contains(t, body, "ENVOY_ALLOWED_HOSTS",
 		"the refusal does not name the list that would have served %s", clusteredHubListenerOtherHost)
-	t.Logf("GET /v1/sessions at %s as %s: %d %s", addr, clusteredHubListenerOtherHost, misdirected, strings.TrimSpace(body))
+	t.Logf("a publish at %s as %s: %d %s", addr, clusteredHubListenerOtherHost, misdirected, strings.TrimSpace(body))
 
 	t.Logf("%d listener process(es) run, %d HTTP answer(s) read", listeners, answers)
 }
@@ -291,8 +299,8 @@ func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.
 	awaitListenerLogLine(t, process, "oidc "+issuer.URL()+" for "+clusteredListenerAccount)
 	waited, healthy, reads := awaitListenerStatus(t, process, port, `"status":"healthy"`)
 	answers += reads
-	require.NotZero(t, reads, "no /healthz answer was read while waiting for the listener to hold its durable")
-	t.Logf("the listener held its durable after %.1fs: %s", waited.Seconds(), strings.TrimSpace(healthy))
+	require.NotZero(t, reads, "no /healthz answer was read while waiting for the listener to be healthy")
+	t.Logf("the listener was healthy after %.1fs: %s", waited.Seconds(), strings.TrimSpace(healthy))
 
 	addr := net.JoinHostPort(clusteredHubListenerPodIP, strconv.Itoa(port))
 	host := "envoy-nats-listener.envoy.svc.cluster.local"
@@ -305,10 +313,10 @@ func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.
 		{"another audience's token", issuer.Mint(t, key, issuer.Claims(clusteredListenerAccount, "dispatch")), http.StatusUnauthorized},
 		{"the listed subject's token", issuer.Mint(t, key, issuer.Claims(clusteredListenerAccount, clusteredListenerAudience)), http.StatusOK},
 	} {
-		status, body := liveListenerAnswerAs(t, addr, "/v1/sessions", host, call.token)
+		status, body := publishToLiveListener(t, addr, host, call.token)
 		answers++
-		require.Equal(t, call.want, status, "GET /v1/sessions at %s with %s answered %d: %s\n%s", addr, call.name, status, body, process.Output.String())
-		t.Logf("GET /v1/sessions at %s with %s: %d %s", addr, call.name, status, strings.TrimSpace(body))
+		require.Equal(t, call.want, status, "a publish at %s with %s answered %d: %s\n%s", addr, call.name, status, body, process.Output.String())
+		t.Logf("a publish at %s with %s: %d %s", addr, call.name, status, strings.TrimSpace(body))
 	}
 
 	controlPort := reservePorts(t, 1)[0]
@@ -324,47 +332,6 @@ func TestClusteredNatsHubListenerRefusesAnInClusterCallWithoutAToken(t *testing.
 		"the refusal does not name the flag:\n%s", refused.Output.String())
 	_, _, err := liveListenerHealthz(controlPort)
 	require.Error(t, err, "something answered /healthz on the refused listener's port %d", controlPort)
-
-	t.Logf("%d listener process(es) run, %d HTTP answer(s) read", listeners, answers)
-}
-
-func TestClusteredNatsHubListenerHandsOverItsDurable(t *testing.T) {
-	t.Parallel()
-	binary := buildLiveListener(t)
-	_, natsURL := testnats.Start(t)
-
-	listeners := 0
-	answers := 0
-	first, firstPort := startLiveListener(t, "the first listener", binary, natsURL)
-	listeners++
-	waited, healthy, reads := awaitListenerStatus(t, first, firstPort, `"status":"healthy"`, `"role":"active"`)
-	answers += reads
-	require.NotZero(t, reads, "no /healthz answer was read while waiting for the first listener")
-	t.Logf("the first listener held its durable after %.1fs: %s", waited.Seconds(), strings.TrimSpace(healthy))
-
-	second, secondPort := startLiveListener(t, "the second listener", binary, natsURL)
-	listeners++
-
-	_, body, reads := awaitListenerStatus(t, second, secondPort, `"status":"healthy"`, `"role":"standby"`,
-		`"active_instance":"listener-`+strconv.Itoa(firstPort)+`"`)
-	answers += reads
-	require.NotZero(t, reads, "no /healthz answer was read while waiting for the standby")
-	t.Logf("the second listener's /healthz while the first holds the lease: %s", strings.TrimSpace(body))
-
-	first.Terminate(t)
-	first.WaitExit(t, "SIGTERM")
-	handover, body, reads := awaitListenerStatus(t, second, secondPort, `"role":"active"`)
-	answers += reads
-	require.NotZero(t, reads, "no /healthz answer was read while waiting for the hand-over")
-	t.Logf("the hand-over took %.1fs: %s", handover.Seconds(), strings.TrimSpace(body))
-	require.Less(t, handover, clusteredHubListenerHandoverDeadline,
-		"the hand-over took %.1fs, at or past the %s this test allows it, at which a pod that took the lease and still cannot receive the durable answers /healthz 503:\n%s",
-		handover.Seconds(), clusteredHubListenerHandoverDeadline, second.Output.String())
-	select {
-	case <-second.Exited:
-		t.Fatalf("the second listener exited just after it took the hand-over:\n%s", second.Output.String())
-	default:
-	}
 
 	t.Logf("%d listener process(es) run, %d HTTP answer(s) read", listeners, answers)
 }

@@ -364,7 +364,7 @@ var fixtureReaders = []natslayout.Reader{
 func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepFirstHold)
-	in := productionInputs(t, nil)
+	in := productionInputs(t)
 	in.FanoutReaders = fixtureReaders
 	l := h.layout(t, &in)
 	sides, added := storeSides(t, l, fixtureReaders[0].Stream, fixtureReaders[1].Stream)

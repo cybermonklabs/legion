@@ -69,9 +69,9 @@ func KindGrant(kind UserKind, machineID string, githubWebhook bool) (Permissions
 		return withFamilyDenies(HostPermissions(machineID), natsgrant.FamilyGrantHost), true
 	case KindListenerHost:
 		if githubWebhook {
-			return withFamilyDenies(WebhookListenerHostPermissions(machineID), natsgrant.FamilyGrantListener), true
+			return withFamilyDenies(WebhookListenerPermissions(machineID), natsgrant.FamilyGrantListener), true
 		}
-		return withFamilyDenies(ListenerHostPermissions(machineID), natsgrant.FamilyGrantListener), true
+		return withFamilyDenies(ListenerPermissions(machineID), natsgrant.FamilyGrantListener), true
 	case KindDispatch:
 		return withFamilyDenies(DispatchPermissions(machineID), natsgrant.FamilyGrantDispatch), true
 	case KindDaemon:
@@ -104,8 +104,7 @@ type Rules struct {
 // beside a callout each static user but the auth service's renders without a stream create, update,
 // delete or restore (renderedPublish), and the auth service's is refused a grant wider than the
 // auth service needs, since it renders as given.
-// Layout declares a step of the account layout. EdgeMachines names the edge listeners whose
-// inbox prefixes that step exports. Held restricts static writers that have no stop path.
+// Layout declares a step of the account layout. Held restricts static writers that have no stop path.
 // StaticPublishDeny adds denies after the held grants, so they apply in either render.
 //
 // LoginLevel is written in the login user's subscribe queue, server metadata and auth_users.
@@ -129,7 +128,6 @@ type Authorization struct {
 	PrivateProjectsDaemon string          `json:"-"`
 	StreamsOperatorMade   bool            `json:"-"`
 	Layout                natslayout.Step `json:"-"`
-	EdgeMachines          []string        `json:"-"`
 	Held                  bool            `json:"-"`
 	StaticPublishDeny     []string        `json:"-"`
 	LoginLevel            *int            `json:"-"`
@@ -382,11 +380,11 @@ func (a Authorization) Render(header []string) (string, error) {
 	return a.renderFrom(header, natslayout.TopologyInputs)
 }
 
-func (a Authorization) renderFrom(header []string, inputs func(edgeMachines []string) (natslayout.Inputs, error)) (string, error) {
+func (a Authorization) renderFrom(header []string, inputs func() (natslayout.Inputs, error)) (string, error) {
 	return a.renderUsing(header, inputs, Authorization.render, renderStep)
 }
 
-func (a Authorization) renderUsing(header []string, inputs func([]string) (natslayout.Inputs, error), flat func(Authorization, []string) string, layout func(Authorization, natslayout.Inputs) (string, error)) (string, error) {
+func (a Authorization) renderUsing(header []string, inputs func() (natslayout.Inputs, error), flat func(Authorization, []string) string, layout func(Authorization, natslayout.Inputs) (string, error)) (string, error) {
 	granted, err := a.validated()
 	if err != nil {
 		return "", err
@@ -400,21 +398,13 @@ func (a Authorization) renderUsing(header []string, inputs func([]string) (natsl
 		return "", err
 	}
 	if granted.Layout == natslayout.StepNone {
-		if len(granted.EdgeMachines) > 0 {
-			return "", InputErrorf("accountLayoutEdgeMachines", "accountLayoutEdgeMachines names edge machines with no accountLayout: only a layout step's exports name them")
-		}
 		text := flat(granted, header)
 		if err := RenderedHubConfigRefusal(text, nil); err != nil {
 			return "", err
 		}
 		return text, nil
 	}
-	var refused *natslayout.EdgeMachineError
-	if errors.As(natslayout.CheckEdgeMachines(granted.EdgeMachines), &refused) {
-		input := fmt.Sprintf("accountLayoutEdgeMachines[%d]", refused.Index)
-		return "", InputErrorf(input, "%s: %w", input, refused)
-	}
-	in, err := inputs(granted.EdgeMachines)
+	in, err := inputs()
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrTopologyRows, err)
 	}

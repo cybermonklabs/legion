@@ -79,6 +79,9 @@ On a pull request, GitHub's `ci` job runs the small tests of each changed Bazel 
 On each of the merge bot's staging pushes it runs the affected `small` tests.
 The deployment runs the full suite, with the tests that need Docker, on `main` and on a schedule of its own: `docs/deployment.md`, "The full run of `main`".
 
+`consumernames_found_none_walk_test` walks every short order of one call of the fresh names and one other process.
+[The walk of the fresh names](docs/restart-walks.md) says how it works and lists what it leaves out.
+
 `bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the listener image and checks its notices without Docker.
 `bazel test //packages/envoy/internal/smoke:smoke_test` runs the packaged listener and infrastructure tool against a declared JetStream service on loopback without Docker.
 An amd64 Linux host checks the intake receiver's image archives for amd64 and arm64. The amd64 test also starts the packaged receiver and checks help, readiness and a signed delivery.

@@ -4,52 +4,155 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/presence"
+
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testnkeys"
+	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+const readServiceRecordPeriod = 30 * time.Second
 
 type idleRigListener struct {
 	t      *testing.T
 	url    string
 	socket *os.File
-	logs   string
 	cmd    *exec.Cmd
 	port   int
 	bearer string
 	stop   func()
 }
 
-const idleRigAgentWait = 10 * time.Second
-
 func startIdleRigListener(t *testing.T, natsURL, machine string, env ...string) *idleRigListener {
 	t.Helper()
+	conn := testnats.Connect(t, natsURL)
+	narrowNotificationStream(t, conn)
+	testbuild.ProvisionFixtureBuckets(t, natsURL, "-private-projects-synced", "-role-stores")
+	writeReadServiceRecord(t, conn)
+	startRoleService(t, natsURL, tokenFile(t, testnkeys.ServiceToken(signInRoleService, time.Now().Add(time.Hour))))
 	socket, port := heldSocket(t)
-	return startIdleRigListenerOn(t, natsURL, machine, socket, port, env...)
+	return startProvisionedListener(t, natsURL, machine, socket, port, env...)
 }
 
-func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.File, port int, env ...string) *idleRigListener {
+func narrowNotificationStream(t *testing.T, conn *nats.Conn) {
 	t.Helper()
-	var seedFile string
-	for _, entry := range env {
-		if file, ok := strings.CutPrefix(entry, "NATS_NKEY_SEED_FILE="); ok {
-			seedFile = file
-		}
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
 	}
-	testbuild.ProvisionFixtureBucketsAs(t, natsURL, seedFile)
-	return startProvisionedListener(t, natsURL, machine, socket, port, env...)
+	info, err := js.StreamInfo("ENVOY_NOTIFICATIONS")
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		return
+	}
+	if err != nil {
+		t.Fatalf("read the notification stream: %v", err)
+	}
+	info.Config.Subjects = append(envoybustest.StreamConfig().Subjects, "notifications.envoy.notice.*.*")
+	if _, err := js.UpdateStream(&info.Config); err != nil {
+		t.Fatalf("leave the role mailboxes out of the notification stream: %v", err)
+	}
+}
+
+func writeReadServiceRecord(t *testing.T, conn *nats.Conn) {
+	t.Helper()
+	ctx, stop := context.WithCancel(context.Background())
+	since := time.Now().Add(-time.Hour)
+	write := func() error {
+		last, err := presence.LastServiceRecord(ctx, conn, native.ReadServiceKey)
+		if err != nil {
+			return err
+		}
+		_, err = presence.WriteServiceRecord(ctx, conn, native.ReadServiceKey,
+			presence.ServiceRecord{Since: since, StoredAt: time.Now().Add(-time.Second), Revision: last.Revision})
+		return err
+	}
+	if err := write(); err != nil {
+		stop()
+		t.Fatalf("write the record of the read service: %v", err)
+	}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		ticker := time.NewTicker(readServiceRecordPeriod)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := write(); err != nil && ctx.Err() == nil {
+					fmt.Fprintf(os.Stderr, "idle rig: write the record of the read service: %v\n", err)
+				}
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		stop()
+		<-ended
+	})
+}
+
+func startRoleService(t *testing.T, natsURL, tokenPath string, env ...string) {
+	t.Helper()
+	binary := testbuild.EnvoyBinary(t, "./cmd/role-service")
+	free, err := testport.ListenLoopback()
+	if err != nil {
+		t.Fatalf("find a free port for the role service: %v", err)
+	}
+	address := free.Addr().String()
+	_ = free.Close()
+	service, logs := exec.Command(binary), &syncBuffer{}
+	service.Stdout, service.Stderr = logs, logs
+	service.Env = append([]string{"NATS_URLS=" + natsURL, natscred.ServiceTokenFileEnvVar + "=" + tokenPath, "ENVOY_ROLE_LISTEN_ADDR=" + address}, env...)
+	if err := service.Start(); err != nil {
+		t.Fatalf("start the role service: %v", err)
+	}
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		_ = service.Wait()
+	}()
+	t.Cleanup(func() {
+		_ = service.Process.Kill()
+		<-ended
+		if t.Failed() {
+			t.Logf("the role service logged:\n%s", logs)
+		}
+	})
+	client := &http.Client{Timeout: 5 * time.Second}
+	testwait.Eventually(t, "the role service to be ready", func() bool {
+		select {
+		case <-ended:
+			t.Fatalf("the role service ended before it was ready: %v", service.ProcessState)
+		default:
+		}
+		response, err := client.Get("http://" + address + "/readyz")
+		if err != nil {
+			return false
+		}
+		_ = response.Body.Close()
+		return response.StatusCode == http.StatusOK
+	})
 }
 
 func startProvisionedListener(t *testing.T, natsURL, machine string, socket *os.File, port int, env ...string) *idleRigListener {
@@ -83,8 +186,7 @@ func startProvisionedListener(t *testing.T, natsURL, machine string, socket *os.
 	cmd.Dir = home
 	cmd.Env = append(append(os.Environ(),
 		"HOME="+home, "PORT="+fmt.Sprint(port), "ENVOY_LISTEN_HOST=127.0.0.1", "ENVOY_LISTEN_FD=3",
-		"ENVOY_MACHINE_ID="+machine, "NATS_URLS="+natsURL,
-		"ENVOY_UNPLACEABLE_RETRY_WINDOW="+idleRigAgentWait.String()), env...)
+		"ENVOY_MACHINE_ID="+machine, "NATS_URLS="+natsURL), env...)
 	cmd.ExtraFiles = []*os.File{socket}
 	cmd.Stdout, cmd.Stderr = file, file
 	if err := cmd.Start(); err != nil {
@@ -96,7 +198,7 @@ func startProvisionedListener(t *testing.T, natsURL, machine string, socket *os.
 		defer close(done)
 		_ = cmd.Wait()
 	}()
-	l := &idleRigListener{t: t, url: "http://127.0.0.1:" + fmt.Sprint(port), socket: socket, logs: logs, cmd: cmd, port: port}
+	l := &idleRigListener{t: t, url: "http://127.0.0.1:" + fmt.Sprint(port), socket: socket, cmd: cmd, port: port}
 	var once sync.Once
 	l.stop = func() {
 		once.Do(func() {
@@ -136,28 +238,6 @@ func startProvisionedListener(t *testing.T, natsURL, machine string, socket *os.
 	return l
 }
 
-func (l *idleRigListener) publishesTo(topics ...string) []string {
-	var lines []string
-	for line := range strings.SplitSeq(l.log(), "\n") {
-		var entry struct {
-			Msg   string `json:"msg"`
-			Topic string `json:"topic"`
-		}
-		if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == "listener publish" && slices.Contains(topics, entry.Topic) {
-			lines = append(lines, line)
-		}
-	}
-	return lines
-}
-
-func (l *idleRigListener) log() string {
-	read, err := os.ReadFile(l.logs)
-	if err != nil {
-		return "(the listener's log could not be read: " + err.Error() + ")"
-	}
-	return string(read)
-}
-
 func idleRigProcessState(pid int) string {
 	status, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
 	if err != nil {
@@ -195,17 +275,6 @@ func (l *idleRigListener) stored(path string, body map[string]any) (int, string)
 		return status != http.StatusServiceUnavailable || !strings.Contains(answer, `"code":"maybe_stored"`)
 	})
 	return status, answer
-}
-
-func (l *idleRigListener) freeClaims(session string) (int, string) {
-	l.t.Helper()
-	replies, cancelReplies := replyContext(l.t)
-	defer cancelReplies()
-	request, err := http.NewRequestWithContext(replies, http.MethodDelete, l.url+"/v1/interests/"+session, nil)
-	if err != nil {
-		l.t.Fatal(err)
-	}
-	return l.answer(request)
 }
 
 func (l *idleRigListener) call(path string, body map[string]any) (int, string) {

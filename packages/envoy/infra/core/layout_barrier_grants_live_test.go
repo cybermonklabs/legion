@@ -91,7 +91,7 @@ func TestNoBuiltOrRenderedGrantStoresABarrier(t *testing.T) {
 func TestCatchupsRecordsLandInTheStreamsNamedForThem(t *testing.T) {
 	t.Parallel()
 	step := natslayout.StepFirstHold
-	in := catchupInputs(t, nil)
+	in := catchupInputs(t)
 	l := declaredStep(t, step, in)
 	sides, added := storeSides(t, l, bus.Stream)
 	writer := fixture(reviewed.IdentityCatchupStore, reviewedWriterAccount(t, string(step), reviewed.IdentityCatchupStore))

@@ -11,83 +11,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-var sessionConsumerPublish = []string{
-	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*",
-	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>",
-	"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
-	"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*",
-	"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*",
-	"$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.*",
-	"$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.*",
-	"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
-	"$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
-}
-
 var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}
-
-func init() { webhookListenerGrant = core.WebhookListenerHostPermissions }
-
-// If this test fails because it is brittle, delete it.
-func TestListenerHostPermissionsHoldTheConsumerCallsAndEveryTopic(t *testing.T) {
-	t.Parallel()
-	grant := core.ListenerHostPermissions("example-host-a")
-	require.Subset(t, grant.Publish.Allow, sessionConsumerPublish)
-	require.Contains(t, grant.Subscribe.Allow, "notifications.>")
-	host := core.HostPermissions("example-host-a")
-	require.Contains(t, host.Subscribe.Allow, "notifications.>")
-	for _, entry := range sessionConsumerPublish {
-		require.NotContains(t, host.Publish.Allow, entry, "the host set publishes %q", entry)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestListenerPermissionsNameTheDurableAndQueueOfAMachineIDWithASpace(t *testing.T) {
-	t.Parallel()
-	p := core.ListenerPermissions("example host")
-	require.Contains(t, p.Publish.Allow, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-host")
-	require.Contains(t, p.Publish.Allow, "$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-host.>")
-	require.Contains(t, p.Publish.Allow, "$KV.envoy_listener.lease.listener-example-host")
-	require.Contains(t, p.Publish.Allow, "$KV.envoy_listener.handback.listener-example-host.*")
-	require.Contains(t, p.Publish.Allow, "$KV.envoy_listener.standby.listener-example-host.*")
-	require.Contains(t, p.Publish.Allow, "$KV.envoy_listener.delivery.listener-example-host.*.*")
-	require.Contains(t, p.Publish.Allow, "$KV.envoy_listener.renewal.listener-example-host.*")
-	require.Contains(t, p.Publish.Allow, "$JS.API.DIRECT.GET.KV_envoy_listener.$KV.envoy_listener.lease.listener-example-host")
-	require.Contains(t, p.Subscribe.Allow, "notifications.role.> envoy-listener-example-host")
-}
-
-func edgePermissions(t *testing.T, machineID string, projects ...string) core.Permissions {
-	t.Helper()
-	p, err := core.EdgePermissions(machineID, projects)
-	require.NoError(t, err, "EdgePermissions(%q, %v)", machineID, projects)
-	return p
-}
-
-func TestEdgePermissionsRefuseWhatTheEdgeGrantRefuses(t *testing.T) {
-	t.Parallel()
-	p, err := core.EdgePermissions("example-host-a", []string{"*"})
-	require.Error(t, err)
-	require.Equal(t, core.Permissions{}, p)
-}
-
-func TestEdgePermissionsRefuseASubscribeToOtherClientsInboxes(t *testing.T) {
-	t.Parallel()
-	_, subscribe := renderedRules(t, edgePermissions(t, "example-host-a", "PRIV"))
-	require.Contains(t, subscribe, "_INBOX_envoy_edge_example-host-a.>")
-	for _, entry := range subscribe {
-		require.False(t, admitsInbox(entry), "the edge's subscribe entry %q admits a reply inbox", entry)
-	}
-	_, other := renderedRules(t, edgePermissions(t, "example-host-b", "PRIV"))
-	require.NotContains(t, other, "_INBOX_envoy_edge_example-host-a.>")
-	_, listener := renderedRules(t, core.ListenerPermissions("example-host-a"))
-	require.True(t, slices.ContainsFunc(listener, admitsInbox), "the listener's set subscribes to the inboxes")
-}
 
 func TestSessionPermissionsRefuseASubscribeToReplyInboxes(t *testing.T) {
 	t.Parallel()
@@ -97,7 +26,7 @@ func TestSessionPermissionsRefuseASubscribeToReplyInboxes(t *testing.T) {
 		require.False(t, admitsInbox(entry), "the session's subscribe entry %q admits a reply inbox", entry)
 	}
 	_, host := renderedRules(t, core.HostPermissions("example-host-a"))
-	require.True(t, slices.ContainsFunc(host, admitsInbox), "the host's set subscribes to the inboxes, for its listener")
+	require.True(t, slices.ContainsFunc(host, admitsInbox), "the host's set subscribes to the inboxes")
 }
 
 func renderedRules(t *testing.T, p core.Permissions) (publish, subscribe []string) {
@@ -129,7 +58,7 @@ func admitsInbox(entry string) bool {
 
 func TestOnlyAStreamOwnersSetCreatesUpdatesOrRestoresAStream(t *testing.T) {
 	t.Parallel()
-	owners := map[string]bool{"listener": true, "listener host": true, "webhook listener host": true, "dispatch": true}
+	owners := map[string]bool{"listener": true, "webhook listener": true, "dispatch": true}
 	for name, p := range permissionSets(t) {
 		publish, _ := renderedRules(t, p)
 		found := testnats.StreamConfigurations(publish, p.Publish.Deny)
@@ -154,7 +83,6 @@ func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T
 	t.Parallel()
 	require.NotContains(t, core.SessionPermissions().Subscribe.Allow, "notifications.>")
 	require.Contains(t, core.HostPermissions("example-host-a").Subscribe.Allow, "notifications.>")
-	require.Contains(t, core.ListenerHostPermissions("example-host-a").Subscribe.Allow, "notifications.>")
 }
 
 func TestDispatchMayPublishDirectSendOrigins(t *testing.T) {
@@ -165,15 +93,13 @@ func TestDispatchMayPublishDirectSendOrigins(t *testing.T) {
 func permissionSets(t *testing.T) map[string]core.Permissions {
 	t.Helper()
 	return map[string]core.Permissions{
-		"listener":              core.ListenerPermissions("example-host-a"),
-		"listener host":         core.ListenerHostPermissions("example-host-a"),
-		"webhook listener host": core.WebhookListenerHostPermissions("example-host-a"),
-		"session":               core.SessionPermissions(),
-		"host":                  core.HostPermissions("example-host-a"),
-		"daemon":                core.DaemonPermissions(),
-		"dispatch":              core.DispatchPermissions("example-host-a"),
-		"edge":                  edgePermissions(t, "example-host-a", "OTHER", "PRIV"),
-		"clickhouse":            core.ClickHousePermissions(),
+		"listener":         core.ListenerPermissions("example-host-a"),
+		"webhook listener": core.WebhookListenerPermissions("example-host-a"),
+		"session":          core.SessionPermissions(),
+		"host":             core.HostPermissions("example-host-a"),
+		"daemon":           core.DaemonPermissions(),
+		"dispatch":         core.DispatchPermissions("example-host-a"),
+		"clickhouse":       core.ClickHousePermissions(),
 	}
 }
 
@@ -235,20 +161,46 @@ func roomSetProblem(name string, p core.Permissions, dispatch bool) error {
 	return nil
 }
 
-// If this test fails because it is brittle, delete it.
-func TestOnlyTheListenersOwnSetsHoldTheSessionConsumersCalls(t *testing.T) {
+func TestTheListenersSetsReadTheSessionsListsAndNoSessionsMail(t *testing.T) {
 	t.Parallel()
-	require.Subset(t, core.ListenerPermissions("example-host-a").Publish.Allow, sessionConsumerPublish)
-	require.Subset(t, core.ListenerHostPermissions("example-host-a").Publish.Allow, sessionConsumerPublish)
-	require.Subset(t, core.WebhookListenerHostPermissions("example-host-a").Publish.Allow, sessionConsumerPublish)
-	require.Subset(t, edgePermissions(t, "example-host-a", "PRIV").Publish.Allow, sessionConsumerPublish)
-	for name, p := range map[string]core.Permissions{
-		"host":     core.HostPermissions("example-host-a"),
-		"dispatch": core.DispatchPermissions("example-host-a"),
-		"session":  core.SessionPermissions(),
+	for name, p := range permissionSets(t) {
+		listener := name == "listener" || name == "webhook listener"
+		const lists = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.reader.notifications.envoy.list.>"
+		require.Equal(t, listener || name == "daemon", publishes(p.Publish, lists), "the %s set publishes %s", name, lists)
+		if !listener {
+			continue
+		}
+		for _, call := range []string{
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-ses_a",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-ses_a.notifications.agent.ses_a",
+			"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.s-ses_a",
+			"$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.s-ses_a",
+			"$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.s-ses_a",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.s-ses_a.1.2.3.4.5",
+		} {
+			require.False(t, publishes(p.Publish, call), "the %s set publishes %s", name, call)
+		}
+	}
+}
+
+func TestAStaticListenerCallsTheRoleServiceInItsOwnNameAlone(t *testing.T) {
+	t.Parallel()
+	const own, other = "host.example.internal", "other.example.internal"
+	scope := func(machineID string) natsgrant.Permissions {
+		of, err := natsgrant.RoleListenerScope(machineID, true, nil)
+		require.NoError(t, err)
+		rights, err := natsgrant.RoleListener(machineID, of)
+		require.NoError(t, err)
+		return rights
+	}
+	for name, set := range map[string]func(string) core.Permissions{
+		"listener": core.ListenerPermissions, "webhook listener": core.WebhookListenerPermissions,
 	} {
-		for _, entry := range sessionConsumerPublish {
-			require.NotContains(t, p.Publish.Allow, entry, "the %s set publishes %q", name, entry)
+		grant := set(own)
+		require.Subset(t, grant.Publish.Allow, scope(own).Publish, name)
+		require.Subset(t, grant.Subscribe.Allow, scope(own).Subscribe, name)
+		for _, call := range scope(other).Publish {
+			require.False(t, publishes(grant.Publish, call), "the %s set of %s publishes %s", name, own, call)
 		}
 	}
 }
@@ -279,18 +231,18 @@ func TestASetIsTheCallersToChange(t *testing.T) {
 	require.Equal(t, "notifications.>", again.Publish.Allow[0])
 	require.Equal(t, []string{"notifications.envoy.resume.>"}, again.Publish.Deny)
 	require.Equal(t, "_INBOX.>", again.Subscribe.Allow[0])
-	listenerHost := core.ListenerHostPermissions("example-host-a")
-	listenerHost.Publish.Allow[0] = "edited"
-	listenerHost.Publish.Deny[0] = "edited"
-	listenerHost.Subscribe.Allow[0] = "edited"
-	own := core.ListenerHostPermissions("example-host-a")
+	listener := core.ListenerPermissions("example-host-a")
+	listener.Publish.Allow[0] = "edited"
+	listener.Publish.Deny[0] = "edited"
+	listener.Subscribe.Allow[0] = "edited"
+	own := core.ListenerPermissions("example-host-a")
 	require.Equal(t, "notifications.>", own.Publish.Allow[0])
 	require.Equal(t, listenerDeny, own.Publish.Deny)
 	require.Equal(t, "_INBOX.>", own.Subscribe.Allow[0])
-	webhook := core.WebhookListenerHostPermissions("example-host-a")
+	webhook := core.WebhookListenerPermissions("example-host-a")
 	webhook.Publish.Deny[0] = "edited"
-	require.Equal(t, []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, core.WebhookListenerHostPermissions("example-host-a").Publish.Deny)
-	require.Equal(t, listenerDeny, core.ListenerHostPermissions("example-host-a").Publish.Deny)
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, core.WebhookListenerPermissions("example-host-a").Publish.Deny)
+	require.Equal(t, listenerDeny, core.ListenerPermissions("example-host-a").Publish.Deny)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -363,48 +315,11 @@ func TestTheTaskBucketMatcherAdmitsWhatNATSAdmits(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestListenerPermissionsHoldNoTaskBucketGrant(t *testing.T) {
+func TestNoSetReachesTheTaskBucket(t *testing.T) {
 	t.Parallel()
-	for name, p := range map[string]core.Permissions{
-		"listener":              core.ListenerPermissions("example-host-a"),
-		"listener host":         core.ListenerHostPermissions("example-host-a"),
-		"webhook listener host": core.WebhookListenerHostPermissions("example-host-a"),
-	} {
+	for name, p := range permissionSets(t) {
 		t.Run(name, func(t *testing.T) {
 			requireNoTaskBucketGrant(t, p)
 		})
 	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestHostPermissionsHoldNoTaskBucketGrant(t *testing.T) {
-	t.Parallel()
-	requireNoTaskBucketGrant(t, core.HostPermissions("example-host-a"))
-}
-
-// If this test fails because it is brittle, delete it.
-func TestDispatchPermissionsHoldNoTaskBucketGrant(t *testing.T) {
-	t.Parallel()
-	requireNoTaskBucketGrant(t, core.DispatchPermissions("example-host-a"))
-}
-
-// If this test fails because it is brittle, delete it.
-func TestEdgePermissionsHoldNoTaskBucketGrant(t *testing.T) {
-	t.Parallel()
-	for _, projects := range [][]string{{"PRIV"}, {"OTHER", "PRIV"}} {
-		requireNoTaskBucketGrant(t, edgePermissions(t, "example-host-a", projects...))
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestDaemonPermissionsHoldNoTaskBucketGrant(t *testing.T) {
-	t.Parallel()
-	requireNoTaskBucketGrant(t, core.DaemonPermissions())
-}
-
-// If this test fails because it is brittle, delete it.
-func TestListenerBucketsHoldNoTaskBucket(t *testing.T) {
-	t.Parallel()
-	require.NotContains(t, bus.ListenerBuckets(), legiontasks.Bucket)
 }

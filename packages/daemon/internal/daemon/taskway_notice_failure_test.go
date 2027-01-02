@@ -2,16 +2,12 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
-	"net/http"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
-
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -141,30 +137,16 @@ func TestAnAssignmentPublishedAgainReachesItsSessionOnce(t *testing.T) {
 	bus := newSignInRig(t, "S1")
 	bus.startListener(t)
 	inbox := make(chan idleRigEnvelope, 8)
-	sub, err := bus.admin.Subscribe(idleRigDeliverSubjectPrefix+startTaskSession, func(message *nats.Msg) {
-		if message.Header.Get(idleRigProbeHeader) != "1" {
-			var envelope idleRigEnvelope
-			if err := json.Unmarshal(message.Data, &envelope); err != nil {
-				t.Errorf("read the Envoy delivery: %v", err)
-			} else {
-				inbox <- envelope
-			}
-		}
-		_ = message.Respond([]byte(idleRigRelayDone))
+	worker := newRigSession(bus.admin, startTaskSession, func(envelope idleRigEnvelope) error {
+		inbox <- envelope
+		return nil
 	})
-	if err != nil {
+	t.Cleanup(func() { _ = worker.end() })
+	if err := worker.open(true); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = sub.Unsubscribe() })
-	if err := bus.admin.Flush(); err != nil {
+	if err := worker.beat(); err != nil {
 		t.Fatal(err)
-	}
-	status, body := bus.listener.call("/v1/interests/subscribe", map[string]any{
-		"session_id": startTaskSession, "topics": []string{}, "self_subscribed": true,
-		"delivery": map[string]any{"consumer": true, "epoch": "assignment-test"},
-	})
-	if status != http.StatusOK {
-		t.Fatalf("register the worker session: %d %s", status, body)
 	}
 
 	publisher := notify.New(bus.listener.url, bus.listener.bearer)

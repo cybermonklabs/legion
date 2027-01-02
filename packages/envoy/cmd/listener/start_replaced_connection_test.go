@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -106,10 +107,15 @@ func TestEachTryOfAStartStepUsesTheClientsCurrentConnection(t *testing.T) {
 		logs := &cmdtest.LockedBuffer{}
 		logger := logging.NewWithWriter("test-machine", logs)
 		client := connectForAStart(t, uri, logger)
+		tokens := newBrokerTokens(listenerBrokerConfig{
+			BrokerURL:        ciphertokentest.NewStubBroker(t).Server.URL,
+			AccountTokenFile: "/var/run/secrets/broker/token",
+			Origin:           listenerBrokerOrigin,
+		})
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			openSpentProofBucket(t.Context(), client, logger, nil, 1, false)
+			openSpentProofBucket(t.Context(), client, logger, tokens, 1, false)
 		}()
 		testwait.Until(t, "the first try to be refused", func() (int, bool) {
 			refused := len(linesIn(logs.String(), "spent-proof bucket open failed; retrying", map[string]any{"level": "ERROR"}))

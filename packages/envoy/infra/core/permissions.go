@@ -33,23 +33,19 @@ func withFamilyDenies(p Permissions, grant natsgrant.FamilyGrant) Permissions {
 }
 
 func ListenerPermissions(machineID string) Permissions {
-	return rules(natsgrant.Listener(machineID, natslayout.StoreAccountWords()))
+	return listenerEntry(natsgrant.KindListener, machineID)
 }
 
-func ListenerHostPermissions(machineID string) Permissions {
-	return rules(natsgrant.ListenerHost(machineID, natslayout.StoreAccountWords()))
+func WebhookListenerPermissions(machineID string) Permissions {
+	return listenerEntry(natsgrant.KindWebhookListener, machineID)
 }
 
-func WebhookListenerHostPermissions(machineID string) Permissions {
-	return rules(natsgrant.WebhookListenerHost(machineID, natslayout.StoreAccountWords()))
-}
-
-func EdgePermissions(machineID string, projects []string) (Permissions, error) {
-	grant, err := natsgrant.Edge(machineID, projects)
+func listenerEntry(kind, machineID string) Permissions {
+	grant, err := natsgrant.ListenerEntry(kind, machineID, natslayout.StoreAccountWords(), true)
 	if err != nil {
-		return Permissions{}, err
+		panic("core: a listener's own kind has no grant: " + err.Error())
 	}
-	return rules(grant), nil
+	return rules(grant)
 }
 
 func DispatchDurables() []string {

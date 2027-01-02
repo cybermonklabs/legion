@@ -140,8 +140,6 @@ tool_harness_test(
         "e2e/approved-version-news.sh",
         "e2e/claude-backend-tmux.sh",
         "e2e/clean-session-stop-tmux.sh",
-        "e2e/envoy-session-delivery.sh",
-        "e2e/envoy-session-states.sh",
         "e2e/forward-count.sh",
         "e2e/multi-repo-acceptance.sh",
         "e2e/multi-task-release.sh",
@@ -531,8 +529,6 @@ test_suite(
 DELIVERY_INTENTS_CASES = [
     "mention-session",
     "mention-session-killed",
-    "mention-role",
-    "mention-role-moved",
     "message-direct",
     "message-direct-during-registration",
     "message-direct-killed",
@@ -554,6 +550,7 @@ bun_build(
     name = "delivery_intents_driver_bundle",
     srcs = [
         "e2e/dispatch-delivery-intents.ts",
+        "//packages/contracts:srcs",
         "//scripts/e2e/lib:dispatch-log-line.ts",
         "//scripts/e2e/lib:dispatch-request-line.ts",
     ],
@@ -728,39 +725,6 @@ bun_test(
     install = False,
     script = None,
 )
-
-bun_test(
-    name = "bun_test_host_records_controls",
-    size = "small",
-    srcs = ["e2e/host-records-controls.test.ts"],
-    bun_args = ["scripts/e2e/host-records-controls.test.ts"],
-    data = glob(["e2e/controls/host-records/*.patch"]) + [
-        "//packages/pi-envoy:callout_clients",
-    ],
-    directory = "",
-    script = None,
-)
-
-_HOST_RECORDS_POD_KIND_PARTS = 33
-
-[
-    tool_harness_test(
-        name = "host_records_pod_kind_test_part_%d" % part,
-        size = "small",
-        src = "host-records-pod-kind.test.sh",
-        args = ["%d/%d" % (part, _HOST_RECORDS_POD_KIND_PARTS)],
-        data = [
-            "e2e/host-records-pod-kind.sh",
-            "//bazel/sh:test-lib.sh",
-            "//scripts/e2e/lib:kind-sandbox.sh",
-        ],
-        tools = ["jq"],
-    )
-    for part in range(
-        1,
-        _HOST_RECORDS_POD_KIND_PARTS + 1,
-    )
-]
 
 _FIRST_MESSAGE_POD_KIND_PARTS = 34
 
@@ -1036,14 +1000,6 @@ filegroup(
     name = "e2e_files",
     srcs = glob(["e2e/**"]),
     visibility = ["//scripts/e2e/lib:__pkg__"],
-)
-
-exports_files(
-    ["e2e/dispatch-live-stop.sh"],
-    visibility = [
-        "//packages/envoy/scripts:__pkg__",
-        "//scripts/e2e/lib:__pkg__",
-    ],
 )
 
 filegroup(

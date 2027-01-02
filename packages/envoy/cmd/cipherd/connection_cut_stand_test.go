@@ -535,9 +535,8 @@ func (s *cutStand) nextMove() pathAsked {
 
 func (s *cutStand) changePath(t *testing.T, session string, asked pathAsked) int64 {
 	t.Helper()
-	status, answer := s.askOf(t, s.brokers[rand.IntN(len(s.brokers))], session, asked)
-	if status != http.StatusOK || answer["from_path_ended"] != false {
-		t.Fatalf("the change of %s = %d %v, want 200 with the old path not ended yet", session, status, answer)
+	if changed := s.change(t, session, asked); changed.FromPathEnded {
+		t.Fatalf("the change of %s = %+v, want the old path not ended yet", session, changed)
 	}
 	return valueOf[int64](t, s, `select coalesce(cut_number, 0) from session_path_changes where session = $1 order by place desc limit 1`, session)
 }

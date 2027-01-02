@@ -10,15 +10,11 @@ The audit reads what the servers recorded and what each process printed, and non
 | Process | Its target at a merge | Its release check |
 | --- | --- | --- |
 | The webhook listener | `storeaudit_test_webhook_listener`, `storeaudit_test_webhook_listener_start` | `TestReleaseCheckOfTheWebhookListener` |
-| The listener beside Dispatch, with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` | `storeaudit_test_dispatch_listener` | `TestReleaseCheckOfTheListenerBesideDispatch` |
-| The same listener without that setting | the same target | `TestReleaseCheckOfTheListenerBesideDispatchWithConsumerCalls` |
+| The listener beside Dispatch | `storeaudit_test_dispatch_listener` | `TestReleaseCheckOfTheListenerBesideDispatch` |
 | Dispatch with the role `worker` | `storeaudit_test_dispatch_worker`, `storeaudit_test_dispatch_worker_start` | `TestReleaseCheckOfDispatchsWorker` |
 | Dispatch with the roles `api,rooms` | `storeaudit_test_dispatch_api`, `storeaudit_test_dispatch_api_start` | `TestReleaseCheckOfDispatchsAPI` |
 
 Each process signs in under an entry of its own kind, `dispatch-listener` for the listener beside Dispatch, and holds the grant that the auth service makes for that entry (`natsgrant.ListenerEntry`).
-
-Of the two release checks of the listener beside Dispatch, a release needs the one whose setting is that of the container it runs in.
-Once every deployment sets it, delete the process `dispatch-listener-consumer-calls`, its run and its test.
 
 ## At a merge
 
@@ -28,12 +24,12 @@ The target of the listener beside Dispatch does both.
 Runs that share a hub go one after the other, since a hub answers the logins of one run at a time, so each run of the other targets has a hub of its own.
 
 - **The full hub** holds what the three makers made: `envoy-infra buckets create`, the topology table and a start of the hub's session listener.
+  The administrator adds `KV_envoy_roles` and `KV_envoy_sessions`, which Dispatch reads and no program makes.
   There the process must ask for at least its floor of stores and name none as missing.
   The webhook listener also runs with `ENVOY_CI_EVENTS` taken from that hub, where it must make nothing, and must name the stream if it stops or does not serve.
 
-- **The start hub** holds only the eight stores that may hold up a start, one of them `KV_envoy_listener`, for a listener's delivery lease.
-  There the process must serve and do its work, also with a grant that names no other store but those of the role service (`natsgrant.RoleServiceStores`).
-  A listener asks those whether the hub has a role service: it serves in full where the hub lacks them, and not where it may not ask.
+- **The start hub** holds only the six stores that may hold up a start (`startStores` in `processes_test.go`).
+  There the process must serve and do its work, also with a grant that names no other store.
 
 Run one target on the build cluster, at a pushed commit:
 

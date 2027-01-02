@@ -44,9 +44,9 @@ machine to read, and its environment is not.
 
 With --binaries, run the prebuilt broker, dev-oidc-issuer, dispatch, listener, agent-secrets,
 agent-secrets-helper, natsd, natsprobe and fixturebuckets in <dir> in place of building them, and
-dev-airlock-stands too under --project-access, and catchup, fanout and role-service under --callout;
-a directory short of any of them, or holding one that is not an executable file, is refused, naming
-each, before anything is created or started.
+dev-airlock-stands too under --project-access, and catchup, envoy-admin, fanout and role-service
+under --callout; a directory short of any of them, or holding one that is not an executable file,
+is refused, naming each, before anything is created or started.
 Build them from this revision: a natsd built before -claim-for existed refuses it, and this run
 passes it at the first start, then -a and -p at each restart.
 
@@ -237,7 +237,7 @@ STACK_ENTRIES+=(listener=./cmd/listener agent-secrets=./cmd/cipher agent-secrets
   natsd=./internal/testnats/cmd/natsd natsprobe=./cmd/natsprobe
   fixturebuckets=./internal/testnats/cmd/fixturebuckets)
 if [ "$CALLOUT" = true ]; then
-  STACK_ENTRIES+=(catchup=./cmd/catchup fanout=./cmd/fanout role-service=./cmd/role-service)
+  STACK_ENTRIES+=(catchup=./cmd/catchup envoy-admin=./cmd/envoy-admin fanout=./cmd/fanout role-service=./cmd/role-service)
 fi
 if [ "$PROJECT_ACCESS" = true ]; then
   STACK_ENTRIES+=(dev-airlock-stands=./cmd/dev-proxy-stands)

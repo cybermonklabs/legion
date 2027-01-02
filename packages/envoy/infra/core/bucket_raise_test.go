@@ -21,8 +21,8 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	withoutUpdate.Publish.Allow = slices.DeleteFunc(slices.Clone(grant.Publish.Allow), func(entry string) bool {
 		return strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.KV_")
 	})
-	require.Contains(t, grant.Publish.Allow, "$JS.API.STREAM.UPDATE.KV_"+bus.InterestBucket)
-	require.NotContains(t, withoutUpdate.Publish.Allow, "$JS.API.STREAM.UPDATE.KV_"+bus.InterestBucket)
+	require.Contains(t, grant.Publish.Allow, "$JS.API.STREAM.UPDATE.KV_"+bus.LegionAgentBucket)
+	require.NotContains(t, withoutUpdate.Publish.Allow, "$JS.API.STREAM.UPDATE.KV_"+bus.LegionAgentBucket)
 
 	listenerSeed, listenerKey := testnats.User(t)
 	refusedSeed, refusedKey := testnats.User(t)
@@ -37,10 +37,10 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	cluster := testnats.StartClusterConfig(t, 3, config)
 
 	adminJS := cluster.JetStream(t)
-	bucketStream := "KV_" + bus.InterestBucket
+	bucketStream := "KV_" + bus.LegionAgentBucket
 
 	bucket := func(replicas int) *natsgo.KeyValueConfig {
-		return &natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: replicas}
+		return &natsgo.KeyValueConfig{Bucket: bus.LegionAgentBucket, Replicas: replicas}
 	}
 	listener, listenerJS, listenerErrs := connectGrantedWith(t, cluster.URL(), listenerSeed, natsgo.MaxWait(bus.RequestTimeout))
 	cluster.CreateKeyValue(t, listener, bucket(1))
@@ -53,9 +53,9 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	require.NoError(t, err)
 	_, err = bus.EnsureKeyValue(t.Context(), refused.Conn, refusedJS, bucket(3))
 	require.ErrorIs(t, err, bus.ErrPublishDenied, "a client without the bucket's stream update raised it, or its raise did not end at the refusal")
-	refusedRaise := "raise KV_" + bus.InterestBucket + ": " + bus.ReplicasEnvVar + "=3: "
+	refusedRaise := "raise KV_" + bus.LegionAgentBucket + ": " + bus.ReplicasEnvVar + "=3: "
 	require.True(t, strings.HasPrefix(err.Error(), refusedRaise), "the refused raise's error %q does not start %q", err, refusedRaise)
-	require.Contains(t, err.Error(), `Publish to "$JS.API.STREAM.UPDATE.KV_`+bus.InterestBucket+`"`)
+	require.Contains(t, err.Error(), `Publish to "$JS.API.STREAM.UPDATE.KV_`+bus.LegionAgentBucket+`"`)
 	testnats.AwaitStreamCopies(t, adminJS, bucketStream, 1)
 
 	_, err = bus.EnsureKeyValue(t.Context(), listener, listenerJS, bucket(3))

@@ -199,9 +199,10 @@ const (
 	CodeStoreConflict = "store_conflict"
 	// CodeStreamFull: the stream is full and stored nothing.
 	CodeStreamFull = "stream_full"
-	// CodeNotSent: nothing was sent, since the deployed stream does not capture the subject of the
-	// message, or the lookup of a copy stored under the message's key did not answer; the same
-	// message may be sent again, for an uncaptured subject once the stream captures it.
+	// CodeNotSent: nothing was stored. The message did not reach the stream or the role service,
+	// since a read that comes first did not answer, the connection was down, or the deployed stream
+	// does not capture its subject; or the stream stayed full for as long as the request can wait.
+	// The same message may be sent again, for an uncaptured subject once the stream captures it.
 	CodeNotSent = "not_sent"
 	// CodeStoredCopyUnread: the stream already knew this message's id, and the listener has no copy
 	// it can answer with: it could not read one, found none at the sequence the stream named, or,

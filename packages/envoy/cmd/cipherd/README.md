@@ -109,11 +109,9 @@ The `dispatch-listener/<machine id>/*=<account>` kind admits the listener beside
 Both name one machine ID, Dispatch's.
 An older broker refuses this entry too: `packages/envoy/infra/docs/gcp-dispatch-inputs.md`, "NATS workload identity", gives the order of the change.
 
-The `session-move/-/*=<account>` kind admits the tool that moves a session from one message path to the other, which may also call `/v1/nats/sessions`.
-It takes no machine ID and only the scope `*`, and its grant (`natsgrant.SessionMove`) writes the records of moves, reads what a move is decided on and asks the read service to end the list of a session, with replies under `_INBOX_envoy._session_move`.
-What runs under this account can write the record of any session, end the list of any session and read every message of the notification stream, so let only an administrator start it, and run nothing else under it.
-The auth service sees only the account, so the deployment keeps that rule.
-A broker that gives the kind no rights admits no login of the tool, and one that does not know it refuses to start, so deploy this release before adding the entry.
+The kinds `session-move` and `edge-listener` are removed.
+An entry of either refuses the start, and the refusal names the entry: take it out of `BROKER_NATS_SERVICES`.
+The operator's entry alone may call `/v1/nats/sessions`.
 
 With `BROKER_NATS_URLS` set, the auth service also requires `BROKER_NATS_LEGION_PROJECTS` and
 `BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.
@@ -123,7 +121,7 @@ Machine ids use that form for service ids, or `json=` followed by a JSON string 
 Only the `json=` prefix selects JSON; a value beginning with `[` alone keeps the space/comma form.
 Malformed selected JSON is refused without printing its value.
 The first list includes each `proof-frontier` entry's projects; the second includes every listener,
-webhook-listener, dispatch, dispatch-listener and edge-listener entry's machine id in `BROKER_NATS_SERVICES`.
+webhook-listener, dispatch and dispatch-listener entry's machine id in `BROKER_NATS_SERVICES`.
 Two machine ids that spell one durable, or an id that spells `listener-ci-repairs`, are refused.
 The auth service refuses a missing, empty, malformed or inconsistent list before it serves.
 With the auth service off, it reads neither list.

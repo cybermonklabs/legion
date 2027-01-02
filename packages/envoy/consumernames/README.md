@@ -52,17 +52,10 @@ revision:
 
 ## The two modes
 
-The listener reads `ENVOY_CONSUMER_NAMES` (`ModeEnvVar`) once at its start, exactly (`ParseMode`).
-It selects session names alone.
-The listener's own durable always uses `listener-<machine id>`, preserves an existing consumer's cursor, and has no selection record.
-Its bind, create and update do not wait for the sessions' marker.
-With fixed session names, startup still waits to read that marker and refuses a converted store.
-
 - **`fixed`** (also when unset): the family's code before this package, with its fixed names, unchanged.
   A process changes mode only by a restart with a new value.
   A reconnect never changes it, and nothing a store holds selects it.
   A creator in the fixed mode reads its store's cutover marker and refuses to run fixed names over a store the cutover converted.
-  The listener does this on the sessions' connection (`markerGated`, `packages/envoy/cmd/listener/consumer_naming.go`).
 
 - **`fresh`**: Every call is refused (`ErrCutoverNotRun`) until the store's
   sentinel says `cutover = done` (`Admit`).

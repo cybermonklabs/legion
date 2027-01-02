@@ -5,12 +5,10 @@ declare -A codex_model_answered=()
 
 codex_build_market() {
   local market_tree=$1 marketplace=$1/.agents/plugins/marketplace.json tarballs
-  local -a dist=()
-  [ -z "${2:-}" ] || dist=(--dist "$2")
   jq -e 'any(.plugins[]?; .name == "codex-envoy")' "$marketplace" >/dev/null ||
     fail "$marketplace names no codex-envoy plugin"
   mkdir -p "$work/codex-pack" "$work/codex-market/.agents/plugins" "$work/codex-market/plugins/codex-envoy"
-  (cd "$market_tree/packages/claude-envoy" && bun scripts/build.ts --codex-out "$work/codex-envoy" "${dist[@]}") \
+  (cd "$market_tree/packages/claude-envoy" && bun scripts/build.ts --codex-out "$work/codex-envoy") \
     >"$work/logs/build-codex-envoy.log" 2>&1 || fail "codex-envoy did not build; see $work/logs/build-codex-envoy.log"
   (cd "$work/codex-envoy" && bun pm pack --destination "$work/codex-pack") >"$work/logs/pack-codex-envoy.log" 2>&1 ||
     fail "codex-envoy did not pack; see $work/logs/pack-codex-envoy.log"
@@ -52,7 +50,7 @@ codex_envoy() {
   dialled "$1"
   mkdir -p "$2/.config/legion"
   jq -n --arg url "$ENVOY_URL" --arg nats "$dial_url" --argjson named "$told_file" \
-    '{envoy: ({enabled: true, url: $url, natsUrls: [$nats]} + (if $named then {natsAuth: "broker"} else {} end)),
+    '{envoy: ({enabled: true, url: $url, natsUrls: [$nats], nativeNatsUrls: [$nats]} + (if $named then {natsAuth: "broker"} else {} end)),
       dispatch: {enabled: false}}' >"$2/.config/legion/envoy.json"
 }
 

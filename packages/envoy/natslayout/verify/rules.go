@@ -50,7 +50,6 @@ var rules = []func(*judge){
 	catchupSessionImport,
 	catchupSessionPublish,
 	catchupOperatorPublish,
-	catchupMoveEndPublish,
 	catchupLiveExport,
 	fanoutCrossing,
 	fanoutStaticUser,
@@ -901,14 +900,6 @@ func catchupOperatorPublish(j *judge) {
 	}
 }
 
-func catchupMoveEndPublish(j *judge) {
-	for _, o := range j.placed(natslayout.ClientsAccount) {
-		if publishes(o.grant, native.CatchupMoveEndPrefix+">") {
-			j.refuse(RuleCatchupMoveEndPublish, o.account, occupantName(o.Occupant), "it publishes %s>, by which only the move tool ends a session's list", native.CatchupMoveEndPrefix)
-		}
-	}
-}
-
 func catchupLiveExport(j *judge) {
 	const catchup = native.CatchupPrefix + ">"
 	sessions := placeOf(j.l, natslayout.Occupant{Kind: natslayout.KindSession})
@@ -1048,7 +1039,7 @@ func fanoutCrossing(j *judge) {
 			}
 			switch {
 			case a.Name == natslayout.FanoutAccount && i.From == holder && slices.Contains(natsgrant.Fanout().Publish, i.Subject):
-			case (a.Name == natslayout.CatchupStoreAccount || a.Name == natslayout.MoveToolAccount) && i.From == holder && slices.Contains(natsgrant.KVRead(native.FanoutBucket), i.Subject):
+			case a.Name == natslayout.CatchupStoreAccount && i.From == holder && slices.Contains(natsgrant.KVRead(native.FanoutBucket), i.Subject):
 			case readers[a.Name] == i.From && slices.Contains(reads, i.Subject):
 			case a.Name == notificationsReader && readers[a.Name] == i.From && slices.Contains(stepDowns, i.Subject):
 			case a.Name == natslayout.ClientsAccount && i.From == holder && slices.Contains(signCalls, i.Subject):

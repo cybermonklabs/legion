@@ -172,7 +172,7 @@ func TestEachAdapterNormalizesItsPrincipal(t *testing.T) {
 	if got := (caller{}).principal(authSignIn); got.Kind != answer.CallerUnauthenticated || got.Person != "" {
 		t.Errorf("a page request with no live sign-in normalizes to %#v, want unauthenticated and no person", got)
 	}
-	operator := caller{path: pathCaller{account: exampleAccount, operator: true}}.principal(authSessionMove)
+	operator := caller{operator: exampleAccount}.principal(authSessionMove)
 	if want := principalRows()["operatorAuth"].want; !reflect.DeepEqual(operator, want) {
 		t.Errorf("the operator on a session's path normalizes to %#v, want %#v, as on the hold's routes", operator, want)
 	}

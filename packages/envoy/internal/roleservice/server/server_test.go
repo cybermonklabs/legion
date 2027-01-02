@@ -241,9 +241,9 @@ func TestADaemonSendsOnlyWhereTheTrustedScopesNameIt(t *testing.T) {
 		seed, public := testnats.User(t)
 		seeds[name], users = seed, append(users, testnats.StaticUser{NKey: public, Publish: publish, Subscribe: subscribe})
 	}
-	service, passed := natsgrant.RoleService(), natsgrant.RolePassListener()
+	service := natsgrant.RoleService()
 	admit("the service", service.Publish, service.Subscribe)
-	admit("the listener", passed.Publish, passed.Subscribe)
+	admit("the listener", []string{natsgrant.RoleServiceInbox + ".>"}, []string{native.RolePassSubject + " " + native.RolePassQueue})
 	for _, project := range []string{"infra", "docs"} {
 		subject, err := native.RoleSendSubject(native.RoleCallerDaemon, project, "")
 		require.NoError(t, err)

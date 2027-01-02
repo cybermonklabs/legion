@@ -78,6 +78,13 @@ func durableUpkeep() []string {
 	return calls
 }
 
+func checkWaitCalls() []string {
+	return []string{
+		jsAPI + "CONSUMER.CREATE." + bus.Stream + ".*." + githubLane,
+		jsAPI + "CONSUMER.DELETE." + bus.Stream + ".*",
+	}
+}
+
 // Listener is the static part of envoy-listener's grant as machine machineID. ListenerEntry adds what
 // the listener asks of the role service and of the list of private projects, and everything that renders
 // a listener's user or answers its sign-in renders ListenerEntry.
@@ -88,13 +95,20 @@ func durableUpkeep() []string {
 // subjects of an older stream; a consumer on the session lists (native.SessionListPrefix) alone, from which
 // the listener knows who follows a topic, and the pulls from it; the create of ClickHouse's durable; and the
 // create of the durable that keeps the stream's messages (bus.RetentionDurable) with the delete of those of
-// earlier generations. NATS compares a consumer's name as one token, so the pull names no consumer: the auth
-// service and a hub refuse it on each protected consumer (ProtectedConsumers.Deny).
+// earlier generations. For a caller that waits for a pull request's checks (listenerwire.CheckWaitPath) it
+// makes a consumer on GitHub's topics alone, and deletes it as the wait ends. NATS compares a consumer's name
+// as one token, so the pull and the delete name no consumer: the auth service and a hub refuse them on each
+// protected consumer of another program (ProtectedConsumers.Deny).
 //
-// It then holds the calls of its own buckets (bus.ListenerBuckets, KVWrite), the merge-state bucket's purge,
+// It then holds the calls of its own buckets (bus.ListenerBuckets), the merge-state bucket's purge,
 // which retires a record's earlier generations without leaving a tombstone in that unexpiring bucket
 // (internal/mergestate), the reads of the CI copies, and the reads of the sessions' presence, of which it
 // writes none.
+//
+// It has a direct get of no store that it writes. The server answers a direct get with the stored message
+// itself, on whatever reply subject the asker names, so a login with both rights could put a message of its
+// own on a subject that it may not publish. The listener reads those stores from their leader
+// (bus.WithStreamMessageReads), whose answer is JSON.
 //
 // It subscribes every reply inbox, and the listener's own reply prefix of each store account
 // (ListenerAccountReplyPrefix), whose words are storeWords: natslayout.StoreAccountWords, which this package
@@ -107,15 +121,17 @@ func durableUpkeep() []string {
 // stores and the presence records that earlier listeners wrote.
 func Listener(machineID string, storeWords []string) Permissions {
 	grant := listenerGrant(machineID, storeWords)
-	for _, bucket := range bus.ListenerBuckets() {
-		grant.Publish = append(grant.Publish, KVWrite(bucket)...)
+	for _, bucket := range []string{bus.LegionAgentBucket, bus.CIStateBucket, bus.MergeStateBucket} {
+		grant.Publish = append(grant.Publish, kvWriteFromLeader(bucket)...)
 	}
+	grant.Publish = append(grant.Publish, spentProofCalls()...)
 	grant.Publish = append(grant.Publish,
 		jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket,
 		jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream,
 		jsAPI+"STREAM.INFO."+topology.CICopiesStream,
 	)
 	grant.Publish = append(grant.Publish, durableUpkeep()...)
+	grant.Publish = append(grant.Publish, checkWaitCalls()...)
 	return built(grant)
 }
 
@@ -156,6 +172,19 @@ func KVRead(bucket string) []string {
 		jsAPI + "STREAM.INFO." + stream,
 		jsAPI + "STREAM.MSG.GET." + stream,
 	}
+}
+
+func kvWriteFromLeader(bucket string) []string {
+	return slices.DeleteFunc(KVWrite(bucket), func(call string) bool { return strings.HasPrefix(call, jsAPI+"DIRECT.GET.") })
+}
+
+func spentProofCalls() []string {
+	const stream = kvStream + bus.DPoPProofBucket
+	return append(KVRead(bus.DPoPProofBucket),
+		jsAPI+"STREAM.CREATE."+stream,
+		jsAPI+"STREAM.UPDATE."+stream,
+		kvSubjects+bus.DPoPProofBucket+".>",
+	)
 }
 
 func kvWatch(bucket string) []string {
@@ -355,7 +384,7 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // in Dispatch cannot speak to the role service as a listener.
 func DispatchListener(machineID string, storeWords []string) Permissions {
 	grant := publishing(listenerGrant(machineID, storeWords), dispatchLane)
-	grant.Publish = append(grant.Publish, KVWrite(bus.LegionAgentBucket)...)
+	grant.Publish = append(grant.Publish, kvWriteFromLeader(bus.LegionAgentBucket)...)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.CREATE."+kvStream+bus.DPoPProofBucket)
 	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.DPoPProofBucket} {
 		grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+kvStream+bucket, jsAPI+"STREAM.UPDATE."+kvStream+bucket)

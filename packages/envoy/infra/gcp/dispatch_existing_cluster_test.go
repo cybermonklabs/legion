@@ -138,9 +138,6 @@ func TestDispatchExistingClusterChildrenTakeTheLookedUpCluster(t *testing.T) {
 	require.Equal(t, existingClusterPrincipal, member(m, "example-dispatch-nats-seed-accessor"))
 	require.Equal(t, member(defaults, "example-dispatch-nats-seed-accessor"), member(m, "example-dispatch-nats-seed-accessor"),
 		"the seed's grant names the principal the component's own cluster gives")
-	require.Equal(t, existingClusterPrincipal+"-listener", member(m, "example-dispatch-listener-nats-seed-accessor"))
-	require.Equal(t, member(defaults, "example-dispatch-listener-nats-seed-accessor"), member(m, "example-dispatch-listener-nats-seed-accessor"),
-		"the listener's seed grant names the principal the component's own cluster gives it")
 	for accessor, account := range dispatchSeedGrantsByUID {
 		require.Equal(t, dispatchPoolRoot+"/kubernetes.serviceaccount.uid/"+mockServiceAccountUID(account), member(m, accessor),
 			"%s names ServiceAccount %s by its uid, in the pool the looked-up cluster reports", accessor, account)
@@ -246,11 +243,11 @@ func TestDispatchRefusesAnExistingClusterDispatchCannotRunIn(t *testing.T) {
 			return nil
 		}, []string{refused + "has no Workload Identity pool: the pods' principal, and the NATS seed's grant to it, live in that pool"}},
 		{"no Secret Manager config", func(c resource.PropertyMap) error { c["secretManagerConfigs"] = none; return nil },
-			[]string{refused + "has the Secret Manager add-on off: every pod mounts the NATS seed through it"}},
+			[]string{refused + "has the Secret Manager add-on off: the app's pod mounts natsSeedSecret through it"}},
 		{"the Secret Manager add-on off", func(c resource.PropertyMap) error {
 			c["secretManagerConfigs"] = oneBlock(resource.PropertyMap{"enabled": resource.NewProperty(false)})
 			return nil
-		}, []string{refused + "has the Secret Manager add-on off: every pod mounts the NATS seed through it"}},
+		}, []string{refused + "has the Secret Manager add-on off: the app's pod mounts natsSeedSecret through it"}},
 		{"the legacy datapath with no network policy", func(c resource.PropertyMap) error {
 			c["datapathProvider"] = resource.NewProperty("LEGACY_DATAPATH")
 			return nil

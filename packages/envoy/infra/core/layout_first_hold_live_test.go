@@ -256,7 +256,7 @@ func TestAResidualKeptPublishFromCLIENTSIsNotStored(t *testing.T) {
 
 func natsLayout(t *testing.T, step natslayout.Step) natslayout.Layout {
 	t.Helper()
-	return declaredStep(t, step, productionInputs(t, nil))
+	return declaredStep(t, step, productionInputs(t))
 }
 
 func underFamily(f reviewed.Family, subject string) bool {
@@ -383,7 +383,7 @@ var writersWithoutALogin = []string{reviewed.IdentityRoleMove}
 
 func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	t.Helper()
-	in := catchupInputs(t, nil)
+	in := catchupInputs(t)
 	l := declaredStep(t, step, in)
 	sides, added := storeSides(t, l, bus.Stream, native.MailboxStream)
 	admins := map[string]*rigStatic{}
@@ -465,15 +465,14 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 			return crossingSubjects(string(step), f, []string{kind})
 		}}
 	}
-	edge, err := service(t, r.s.url, natsgrant.KindEdgeListener, "", "")
+	dispatchListener, err := service(t, r.s.url, natsgrant.KindDispatchListener, "", "")
 	require.NoError(t, err)
 	dispatch, err := service(t, r.s.url, natsgrant.KindDispatch, "", "")
 	require.NoError(t, err)
 	writers[reviewed.IdentityListener] = clientsWriter(static(t, r.s.url, rigListener, r.hub.seeds[rigListener]), natsgrant.KindListener)
 	writers[reviewed.IdentityWebhookListener] = clientsWriter(static(t, r.s.url, rigWebhook, r.hub.seeds[rigWebhook]), natsgrant.KindWebhookListener)
-	writers[reviewed.IdentityDispatchListener] = clientsWriter(dispatch, natsgrant.KindDispatch)
+	writers[reviewed.IdentityDispatchListener] = clientsWriter(dispatchListener, natsgrant.KindDispatchListener)
 	writers[reviewed.IdentityDispatchOutbox] = clientsWriter(dispatch, natsgrant.KindDispatch)
-	writers[reviewed.IdentityEdgeListener] = clientsWriter(edge, natsgrant.KindEdgeListener)
 	writers[reviewed.IdentityOperator] = clientsWriter(connectStatic(t, r.s.url, operator), natsgrant.KindOperator)
 	writers[reviewed.IdentityDaemon] = clientsWriter(static(t, r.s.url, rigDaemon, r.hub.seeds[rigDaemon]), natsgrant.KindDaemon)
 	writers[reviewed.IdentityIntakeReceiver] = familyWriter{map[string]*rigClient{natslayout.IntakeAccount: connectStatic(t, r.s.url, intake)}, func(f reviewed.Family) []string {
@@ -488,11 +487,6 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	require.NoError(t, err)
 	writers[reviewed.IdentityBrokerWake] = familyWriter{map[string]*rigClient{natslayout.BrokerWakeAccount: broker}, func(f reviewed.Family) []string {
 		return crossingSubjects(string(step), f, []string{natsgrant.KindBrokerWake})
-	}}
-	mover, err := service(t, r.s.url, natsgrant.KindSessionMove, "", "")
-	require.NoError(t, err)
-	writers[reviewed.IdentitySessionMove] = familyWriter{map[string]*rigClient{natslayout.MoveToolAccount: mover}, func(f reviewed.Family) []string {
-		return crossingSubjects(string(step), f, []string{natsgrant.KindSessionMove})
 	}}
 	held := familyWriter{clients: map[string]*rigClient{}}
 	for _, f := range reviewed.Families() {
@@ -1058,8 +1052,6 @@ func declaredMutation(step, account, operation, stream, holder string) bool {
 			return reached
 		case "CONSUMER.CREATE":
 			return reached && holder != natslayout.StoreAccount
-		case "STREAM.PURGE":
-			return stream == kvStream(bus.InterestBucket) || stream == kvStream(bus.KnownSessionBucket)
 		}
 	case natslayout.FanoutAccount:
 		return operation == "STREAM.MSG.DELETE" && stream == native.MailboxStream
@@ -1108,7 +1100,7 @@ func anyTarget(account, operation string) (anyStream, anyConsumer bool) {
 	switch {
 	case strings.HasPrefix(account, natslayout.ReaderAccount("")):
 		return !strings.HasSuffix(operation, "LEADER.STEPDOWN"), true
-	case account == natslayout.ClientsAccount, account == natslayout.MoveToolAccount, account == natslayout.RoleAccount:
+	case account == natslayout.ClientsAccount, account == natslayout.RoleAccount:
 		return false, true
 	}
 	return false, false
@@ -1336,7 +1328,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 			side := admins[holderOf(t, l, bus.Stream)]
 			notifications := streams[bus.Stream]
 			storeOn(t, side.Conn, "notifications.agent.p1.s1", "sentinel")
-			bucket := streams[kvStream(bus.ListenerStateBucket)]
+			bucket := streams[kvStream(bus.LegionAgentBucket)]
 
 			aims := map[string]string{}
 			probeConns := map[string]*rigClient{}
@@ -1600,7 +1592,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 				{"route-exclusion", route},
 				{"captured-family", "notifications.agent.p1.reply"},
 				{"inbox", "_INBOX.victim.x"},
-				{"imported-key", "$KV." + bus.ListenerStateBucket + ".aimed"},
+				{"imported-key", "$KV." + bus.LegionAgentBucket + ".aimed"},
 			} {
 				t.Run("aimed/"+target.name, func(t *testing.T) {
 					before := stored(t)
@@ -1610,7 +1602,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 						before[0] += a.stores
 					}
 					testwait.Span(t, noAnswer, "a refused answer never comes, so the test listens for the wait before it reads what was stored")
-					require.Equal(t, before, stored(t), "an answer aimed at %s was stored: the counts of %s, %s and LAYOUT_ROUTE_EXCLUSION", target.subject, bus.Stream, kvStream(bus.ListenerStateBucket))
+					require.Equal(t, before, stored(t), "an answer aimed at %s was stored: the counts of %s, %s and LAYOUT_ROUTE_EXCLUSION", target.subject, bus.Stream, kvStream(bus.LegionAgentBucket))
 					pending, _, err := victimInbox.Pending()
 					require.NoError(t, err)
 					require.Zero(t, pending, "another caller's inbox received an answer aimed at it")

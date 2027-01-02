@@ -8,9 +8,9 @@
 // Where a Dispatch writes that list, give -private-projects, which makes its bucket. Where none
 // runs, give -private-projects-synced, which also marks the list as finished, with no project in it.
 //
-// -native-stores makes the stores of the sessions' native path, one copy each (bustest.ProvisionNative), those
-// of -private-projects and -ci-evidence among them. Give it before a listener starts there, which would make the
-// log without that path's lanes.
+// -native-stores makes the stores of the sessions' native path (bustest.ProvisionNative), those of
+// -private-projects and -ci-evidence among them. Give it before a listener starts there, which would
+// make the log without that path's lanes. -role-stores makes those of the role service.
 //
 // A script whose URL can carry a credential, a password or a token, gives it in FIXTUREBUCKETS_URL:
 // every user of the machine reads a process's arguments, and only its owner its environment.
@@ -46,13 +46,13 @@ func main() {
 func run(args []string, stdout io.Writer, getenv func(string) string) error {
 	flags := flag.NewFlagSet("fixturebuckets", flag.ContinueOnError)
 	url := flags.String("url", "", "the fixture's own NATS server, on loopback (FIXTUREBUCKETS_URL when not given)")
-	replicas := flags.Int("replicas", 1, "the copies each bucket is created with")
+	replicas := flags.Int("replicas", 1, "the copies each store is created with")
 	privateProjects := flags.Bool("private-projects", false, "also provision the private-projects topology row")
 	privateProjectsSynced := flags.Bool("private-projects-synced", false, "also provision the private-projects topology row and mark its list as finished, for a rig that runs no Dispatch")
 	ciEvidence := flags.Bool("ci-evidence", false, "also provision the dedicated CI copy and receipt streams")
 	ciEvidenceMaxBytes := flags.Int64("ci-evidence-max-bytes", 64<<20, "maximum bytes per dedicated CI stream")
-	nativeStores := flags.Bool("native-stores", false, "also provision the stores of the sessions' native path, one copy each, on a server without a log")
-	roleStores := flags.Bool("role-stores", false, "also provision the role service's stores, one copy each, with every role served by the service")
+	nativeStores := flags.Bool("native-stores", false, "also provision the stores of the sessions' native path, on a server without a log")
+	roleStores := flags.Bool("role-stores", false, "also provision the role service's stores, with every role served by the service")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -90,7 +90,7 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 		return err
 	}
 	if *nativeStores {
-		if err := bustest.ProvisionNative(context.Background(), conn); err != nil {
+		if err := bustest.ProvisionNative(context.Background(), conn, *replicas); err != nil {
 			return err
 		}
 	}
@@ -115,7 +115,7 @@ func run(args []string, stdout io.Writer, getenv func(string) string) error {
 			}
 		}
 		if *roleStores {
-			if err := rolestoretest.ProvisionOn(js); err != nil {
+			if err := rolestoretest.ProvisionCopies(js, *replicas); err != nil {
 				return err
 			}
 		}

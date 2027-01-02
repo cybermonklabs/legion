@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -21,7 +22,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/internal/fixturesession"
 	"github.com/sjawhar/envoy/roundtrip"
 )
 
@@ -358,48 +359,27 @@ func TestReadLimitsListenerPopulationFitsTheCensus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.churn != 19 || p.stopped != 0 || p.unresponsive != 0 || p.endEvery < 9640*time.Millisecond || p.endEvery > 9660*time.Millisecond {
-		t.Errorf("unexpected population %+v", p)
+	if p.unresponsive != 0 || p.topics < 2*askSeedDocs {
+		t.Errorf("population %+v: too few topics for each issue and document of the asks seed", p)
 	}
-	got := listenerCounts{LiveSessions: 2300, ListedRows: 2300, EndedRows: 93, Topics: 2300 + 93 + p.extraTopics}
+	got := listenerCounts{LiveSessions: 2300, Topics: p.topics}
 	if err := p.checkCounts(got); err != nil {
 		t.Fatal(err)
 	}
-	got.EndedRows = 63
-	if err := p.checkCounts(got); err == nil || !strings.Contains(err.Error(), "ended_rows") {
-		t.Fatalf("expected short ended row refusal, got %v", err)
+	got.Topics = 2300
+	if err := p.checkCounts(got); err == nil || !strings.Contains(err.Error(), "topics") {
+		t.Fatalf("expected a refusal of too few topics, got %v", err)
 	}
 
 	const topic = "notifications.dispatch.issue.LGA.LGA-1.>"
 	issue := seedIssue{Key: "LGA-1", Project: "LGA"}
 	lg := log.New(io.Discard, "", 0)
 	t.Run("a live session follows the stored project key", func(t *testing.T) {
-		st := newStep(runConfig{sessions: 1, listenerPopulation: &listenerPopulation{live: 1, extraTopics: 1}},
+		st := newStep(runConfig{sessions: 1, listenerPopulation: &listenerPopulation{topics: 1}},
 			seedFile{Projects: []string{"LGA"}, Issues: []seedIssue{issue}}, lg, 1)
-		if got := st.registrationFields(0).Topics; !slices.Equal(got, []string{topic}) {
+		if got := st.sessionOf(0).Topics; !slices.Equal(got, []string{topic}) {
 			t.Errorf("topics %q, want %q", got, topic)
 		}
-	})
-	t.Run("a stopped session follows the stored project key", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			var got []string
-			client := &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
-				var body listenerwire.SubscribeRequest
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-					return nil, err
-				}
-				got = append(got, body.Topics...)
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"delivery":{"mode":"consumer"}}`))}, nil
-			})}
-			census := &censusRegistrar{plan: &listenerPopulation{live: 1, stopped: 1}, log: lg,
-				listener: newListenerClient("http://listener.example", "", client)}
-			if err := census.start(t.Context(), issue); err != nil {
-				t.Fatal(err)
-			}
-			if !slices.Equal(got, []string{topic}) {
-				t.Errorf("topics %q, want %q", got, topic)
-			}
-		})
 	})
 	t.Run("each issue and document the mix reads has a follower", func(t *testing.T) {
 		sf, ids := seedFile{Projects: []string{"LGA"}}, &routeSeedIDs{}
@@ -421,13 +401,13 @@ func TestReadLimitsListenerPopulationFitsTheCensus(t *testing.T) {
 		var registered int
 		got := make(map[string]bool)
 		for i := range st.ids {
-			for _, topic := range st.registrationFields(i).Topics {
+			for _, topic := range st.sessionOf(i).Topics {
 				registered++
 				got[topic] = true
 			}
 		}
-		if registered != p.extraTopics {
-			t.Errorf("sessions registered %d topics, want the census's %d", registered, p.extraTopics)
+		if registered != p.topics {
+			t.Errorf("sessions registered %d topics, want the census's %d", registered, p.topics)
 		}
 		if !maps.Equal(got, want) {
 			t.Errorf("sessions follow %d topics, want each of the %d issues' and documents'", len(got), len(want))
@@ -466,18 +446,18 @@ func TestASubscriberLoadStartsOnlyWhereDispatchFindsASubscriber(t *testing.T) {
 		asked        []string
 		refused      bool
 	}{
-		{name: "census issue found", mix: issueSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 2}, asked: []string{firstIssue}},
-		{name: "census issue not found", mix: issueSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 2}, blind: firstIssue, asked: []string{firstIssue}, refused: true},
+		{name: "census issue found", mix: issueSubscriberReads, population: &listenerPopulation{topics: 2}, asked: []string{firstIssue}},
+		{name: "census issue not found", mix: issueSubscriberReads, population: &listenerPopulation{topics: 2}, blind: firstIssue, asked: []string{firstIssue}, refused: true},
 		{name: "watched issue found", mix: issueSubscriberReads, asked: []string{firstIssue}},
 		{name: "watched issue not found", mix: issueSubscriberReads, blind: firstIssue, asked: []string{firstIssue}, refused: true},
-		{name: "refused registration passed over", mix: issueSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 2}, unregistered: session, asked: []string{secondIssue}},
-		{name: "no issue topic registered", mix: issueSubscriberReads, population: &listenerPopulation{live: 2}},
+		{name: "refused registration passed over", mix: issueSubscriberReads, population: &listenerPopulation{topics: 2}, unregistered: session, asked: []string{secondIssue}},
+		{name: "no issue topic registered", mix: issueSubscriberReads, population: &listenerPopulation{}},
 		{name: "no subscriber read", mix: "1 cli person GET /api/v2/me/inbox"},
-		{name: "census document found", mix: documentSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 3}, asked: []string{document}},
-		{name: "census document not found", mix: documentSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 3}, blind: document, asked: []string{document}, refused: true},
+		{name: "census document found", mix: documentSubscriberReads, population: &listenerPopulation{topics: 3}, asked: []string{document}},
+		{name: "census document not found", mix: documentSubscriberReads, population: &listenerPopulation{topics: 3}, blind: document, asked: []string{document}, refused: true},
 		{name: "no document topic registered", mix: documentSubscriberReads},
-		{name: "both kinds found", mix: issueSubscriberReads + "\n" + documentSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 3}, asked: []string{firstIssue, document}},
-		{name: "issue found, document not found", mix: issueSubscriberReads + "\n" + documentSubscriberReads, population: &listenerPopulation{live: 2, extraTopics: 3}, blind: document, asked: []string{firstIssue, document}, refused: true},
+		{name: "both kinds found", mix: issueSubscriberReads + "\n" + documentSubscriberReads, population: &listenerPopulation{topics: 3}, asked: []string{firstIssue, document}},
+		{name: "issue found, document not found", mix: issueSubscriberReads + "\n" + documentSubscriberReads, population: &listenerPopulation{topics: 3}, blind: document, asked: []string{firstIssue, document}, refused: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mix, err := parseRouteMix("test", tc.mix)
@@ -491,22 +471,6 @@ func TestASubscriberLoadStartsOnlyWhereDispatchFindsASubscriber(t *testing.T) {
 			var asked []string
 			followers := map[string][]string{}
 			mux := http.NewServeMux()
-			mux.HandleFunc("POST /v1/interests/subscribe", func(w http.ResponseWriter, r *http.Request) {
-				var body listenerwire.SubscribeRequest
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-					t.Error(err)
-				}
-				if body.SessionID == tc.unregistered {
-					w.WriteHeader(http.StatusBadRequest)
-					return
-				}
-				mu.Lock()
-				defer mu.Unlock()
-				for _, topic := range body.Topics {
-					followers[topic] = append(followers[topic], body.SessionID)
-				}
-				_, _ = io.WriteString(w, `{}`)
-			})
 			mux.HandleFunc("GET /api/v2/", func(w http.ResponseWriter, r *http.Request) {
 				mu.Lock()
 				defer mu.Unlock()
@@ -548,8 +512,18 @@ func TestASubscriberLoadStartsOnlyWhereDispatchFindsASubscriber(t *testing.T) {
 			})
 			server := httptest.NewServer(mux)
 			defer server.Close()
-			st := newStep(runConfig{sessions: 2, routes: mix, listenerPopulation: tc.population, ep: endpoints{listener: server.URL}}, sf, lg, 1)
-			reg := st.registerSessions(t.Context(), &natsSessions{relay: newRelaySessions(len(st.ids), 1, false)})
+			st := newStep(runConfig{sessions: 2, routes: mix, listenerPopulation: tc.population}, sf, lg, 1)
+			reg := st.registerSessions(func(_ int, s fixturesession.Session) error {
+				if s.SessionID == tc.unregistered {
+					return errors.New("not stored")
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				for _, topic := range s.Topics {
+					followers[topic] = append(followers[topic], s.SessionID)
+				}
+				return nil
+			})
 			a := newAPI(server.URL, "agent-token", 1)
 			defer a.client.CloseIdleConnections()
 			err = st.checkSubscribers(t.Context(), a, reg)
@@ -567,7 +541,7 @@ func TestASubscriberLoadStartsOnlyWhereDispatchFindsASubscriber(t *testing.T) {
 		})
 	}
 
-	for reads, topic := range map[string]string{issueSubscriberReads: issueTopicOf("LGA-1"), documentSubscriberReads: ids.DocTopics[0]} {
+	for reads, topic := range map[string]string{issueSubscriberReads: projectIssueTopicOf(sf.Issues[0]), documentSubscriberReads: ids.DocTopics[0]} {
 		mix, err := parseRouteMix("test", reads)
 		if err != nil {
 			t.Fatal(err)
@@ -582,7 +556,7 @@ func TestASubscriberLoadStartsOnlyWhereDispatchFindsASubscriber(t *testing.T) {
 						return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: io.NopCloser(strings.NewReader(`{"code":"` + code + `"}`))}, nil
 					})}}
 					st := &step{lg: lg, pops: []*population{{routes: mix}}}
-					reg := &registrar{bodies: []listenerwire.SubscribeRequest{registrationFieldsOf(session, []string{topic}, false)}, registered: []bool{true}}
+					reg := &registrar{sessions: []fixturesession.Session{fixturesession.New(session, topic)}, registered: []bool{true}}
 					if err := st.checkSubscribers(t.Context(), a, reg); (err != nil) != refused {
 						t.Errorf("got error %v; want a refusal: %t", err, refused)
 					}

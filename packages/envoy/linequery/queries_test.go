@@ -13,13 +13,6 @@ func TestTheQueryFilesOfRecipients(t *testing.T) {
 	})
 }
 
-func TestTheQueryFilesOfDeliveries(t *testing.T) {
-	runQueryFiles(t, []queryFile{
-		{"fanout_bytes.sql", fanoutBytesCases},
-		{"deliveries.sql", deliveriesCases},
-	})
-}
-
 func TestTheQueryFilesOfDurableAcksAndWebhooks(t *testing.T) {
 	runQueryFiles(t, []queryFile{
 		{"durable_acks.sql", durableAcksCases},
@@ -27,27 +20,8 @@ func TestTheQueryFilesOfDurableAcksAndWebhooks(t *testing.T) {
 	})
 }
 
-func TestTheQueryFilesOfSessions(t *testing.T) {
-	runQueryFiles(t, []queryFile{
-		{"registrations_accepted.sql", registrationsAcceptedCases},
-		{"topics_per_session.sql", topicsPerSessionCases},
-		{"live_sessions.sql", liveSessionsCases},
-	})
-}
-
-func TestTheQueryFilesOfSessionEnds(t *testing.T) {
-	runQueryFiles(t, []queryFile{
-		{"empty_instance.sql", emptyInstanceCases},
-		{"deregistrations.sql", deregistrationsCases},
-		{"session_starts_ends.sql", sessionStartsEndsCases},
-	})
-}
-
 func TestTheQueryFilesOfRoles(t *testing.T) {
-	runQueryFiles(t, []queryFile{
-		{"roles_held.sql", rolesHeldCases},
-		{"role_sends.sql", roleSendsCases},
-	})
+	runQueryFiles(t, []queryFile{{"role_sends.sql", roleSendsCases}})
 }
 
 func TestTheQueryFilesOfJetStreamAPIErrors(t *testing.T) {
@@ -55,11 +29,7 @@ func TestTheQueryFilesOfJetStreamAPIErrors(t *testing.T) {
 }
 
 func TestTheQueryFilesOfLines(t *testing.T) {
-	runQueryFiles(t, []queryFile{
-		{"absent_population.sql", absentPopulationCases},
-		{"line_gaps.sql", lineGapsCases},
-		{"record_gaps_tails.sql", recordGapsTailsCases},
-	})
+	runQueryFiles(t, []queryFile{{"line_gaps.sql", lineGapsCases}})
 }
 
 type queryFile struct {
@@ -108,63 +78,6 @@ func storedMessagesCases() []queryCase {
 			},
 			controls: []control{{"count each row of the read", []edit{{"SELECT DISTINCT ON (s.seq)", "SELECT"}}}},
 		},
-	}
-}
-
-func deliveriesCases() []queryCase {
-	l := listenerA
-	return []queryCase{
-		{
-			name: "a delivery counts once for each recipient and stream sequence, by its first received line or a done line with no received line before it",
-			in: window(
-				l.delivery(1, "10:01:00", 1, "issue", "session", "session-a", "sent"),
-				l.delivery(2, "10:02:00", 1, "issue", "session", "session-a", "received"),
-				l.delivery(3, "10:03:00", 1, "issue", "session", "session-a", "done"),
-				l.delivery(4, "10:01:30", 1, "issue", "session", "session-b", "sent"),
-				l.delivery(5, "10:04:00", 1, "issue", "session", "session-b", "done"),
-				l.delivery(6, "10:05:00", 2, "issue", "session", "session-a", "sent"),
-				l.delivery(7, "10:05:10", 2, "issue", "session", "session-a", "nak"),
-				l.delivery(8, "10:05:20", 2, "issue", "session", "session-a", "redelivered"),
-				l.delivery(9, "10:06:00", 2, "issue", "session", "session-a", "received"),
-				l.delivery(10, "10:07:00", 2, "issue", "session", "session-a", "received"),
-				l.delivery(11, "10:08:00", 2, "issue", "session", "session-a", "done"),
-				l.delivery(12, "10:05:30", 2, "issue", "session", "session-c", "sent"),
-				l.delivery(13, "10:10:00", 4, "issue", "session", "session-d", "done"),
-				l.delivery(14, "10:11:00", 4, "issue", "session", "session-d", "received"),
-				l.delivery(15, "10:09:00", 3, "agent", "role", "reviewer", "received"),
-				l.mark(16, "10:12:00", "roles_held", 1),
-			),
-			want: []string{
-				`{"subject_family":"agent","recipient_kind":"role","deliveries":1}`,
-				`{"subject_family":"issue","recipient_kind":"session","deliveries":4}`,
-			},
-			controls: []control{
-				{"count every received and done line", []edit{{"GROUP BY recipient_kind, recipient, stream_seq", "GROUP BY recipient_kind, recipient, stream_seq, written_at"}}},
-				topLevel,
-			},
-		},
-		{
-			name: "a delivery counts in the window that holds its first received or done line's own timestamp",
-			in: window(
-				l.delivery(1, "09:59:59", 5, "issue", "session", "session-a", "received"),
-				l.delivery(2, "10:00:30", 5, "issue", "session", "session-a", "done"),
-				l.delivery(3, "10:59:59", 6, "issue", "session", "session-a", "received"),
-				l.delivery(4, "11:00:30", 6, "issue", "session", "session-a", "done"),
-				received(l.delivery(5, "10:30:00", 7, "issue", "session", "session-b", "received"), "11:00:05"),
-				l.delivery(6, "11:00:00", 8, "issue", "session", "session-b", "received"),
-			),
-			want: []string{`{"subject_family":"issue","recipient_kind":"session","deliveries":2}`},
-			controls: []control{
-				noWindow("received_at >= window_start AND received_at < window_end"),
-				receiveTime,
-				{"apply the window before taking each delivery's first line", []edit{{
-					"FROM entries\n    WHERE payload->>'event' = 'envoy.delivery'",
-					"FROM entries, window_bounds\n    WHERE written_at >= window_start AND written_at < window_end AND payload->>'event' = 'envoy.delivery'",
-				}}},
-			},
-		},
-		rare(window(l.delivery(1, "10:30:00", 9, "issue", "session", "session-a", "received")),
-			`{"subject_family":"issue","recipient_kind":"session","deliveries":1}`),
 	}
 }
 
@@ -238,7 +151,7 @@ func webhooksCases() []queryCase {
 				l.webhook(4, "10:04:00", "github", "check_run", "completed", "1234", "duplicate", 1200, "redelivery"),
 				l.webhook(5, "10:05:00", "github", "issue_comment", "created", "1234", "refused", 300, ""),
 				l.webhook(6, "10:06:00", "slack", "message", "", "", "ignored", 50, ""),
-				l.mark(7, "10:07:00", "roles_held", 1),
+				l.mark(7, "10:07:00"),
 				receiverA.webhook(1, "10:08:00", "github", "issue_comment", "created", "1234", "stored", 300, ""),
 			),
 			want: []string{
@@ -275,303 +188,6 @@ func webhooksCases() []queryCase {
 	}
 }
 
-func registrationsAcceptedCases() []queryCase {
-	l := listenerA
-	return []queryCase{
-		{
-			name: "an accepted registration is a committed registration record with status 200",
-			in: window(
-				l.record(1, "10:00:30", "process"),
-				l.registration(2, "10:01:00", 200, "session-a", 3, false),
-				l.registration(3, "10:02:00", 403, "session-b", 1, false),
-				l.record(4, "10:03:00", "registration", "committed", false, "body", "decoded", "session_id", "session-c",
-					"plugin", "pi-envoy", "plugin_version", "1.0.0", "topics", 1, "resume", false, "client_instance_id_empty", false),
-				l.undecoded(5, "10:04:00"),
-				l.registration(6, "10:05:00", 200, "session-d", 2, true),
-				l.sessionStart(1, "10:06:00", "session-a"),
-			),
-			want:     []string{`{"accepted":2}`},
-			controls: []control{refusedCounted, topLevel},
-		},
-		{
-			name:     "a record the copy holds twice counts once, by its lifetime id and record sequence number",
-			in:       window(l.registration(2, "10:01:00", 200, "session-a", 3, false), l.registration(2, "10:01:00", 200, "session-a", 3, false)),
-			want:     []string{`{"accepted":1}`},
-			controls: []control{noRecordDedupe()},
-		},
-		{
-			name: "a registration counts in the window that holds its record's own timestamp",
-			in: window(
-				l.registration(1, "09:59:59", 200, "session-a", 3, false),
-				received(l.registration(2, "10:30:00", 200, "session-a", 3, false), "11:00:05"),
-				l.registration(3, "11:00:00", 200, "session-a", 3, false),
-			),
-			want:     []string{`{"accepted":1}`},
-			controls: []control{written, receiveTime},
-		},
-		rare(window(l.registration(1, "10:30:00", 200, "session-a", 3, false)), `{"accepted":1}`),
-	}
-}
-
-func topicsPerSessionCases() []queryCase {
-	l := listenerA
-	return []queryCase{
-		{
-			name: "a session's topics are those of its latest accepted registration",
-			in: window(
-				l.registration(1, "10:01:00", 200, "session-a", 2, false),
-				l.registration(2, "10:20:00", 200, "session-a", 5, false),
-				l.registration(3, "10:40:00", 200, "session-a", 4, false),
-				l.registration(4, "10:50:00", 403, "session-a", 9, false),
-				l.registration(5, "10:10:00", 200, "session-b", 1, false),
-				l.undecoded(6, "10:15:00"),
-			),
-			want: []string{`{"session_id":"session-a","topics":4}`, `{"session_id":"session-b","topics":1}`},
-			controls: []control{
-				refusedCounted,
-				{"take the session's first registration", []edit{{"arg_max(topics, written_at)", "arg_min(topics, written_at)"}}},
-				topLevel,
-			},
-		},
-		{
-			name: "a session's latest registration is its latest whose record's own timestamp lies in the window",
-			in: window(
-				l.registration(1, "09:59:00", 200, "session-a", 7, false),
-				received(l.registration(2, "10:30:00", 200, "session-a", 3, false), "11:00:05"),
-				l.registration(3, "11:00:00", 200, "session-a", 8, false),
-			),
-			want:     []string{`{"session_id":"session-a","topics":3}`},
-			controls: []control{written, receiveTime},
-		},
-		rare(window(l.registration(1, "10:30:00", 200, "session-a", 3, false)), `{"session_id":"session-a","topics":3}`),
-	}
-}
-
-func liveSessionsCases() []queryCase {
-	l := listenerA
-	quarter := func(entries ...linequery.Entry) linequery.Input {
-		return linequery.Input{WindowStart: at("10:00:00"), WindowEnd: at("10:15:00"), Entries: entries}
-	}
-	return []queryCase{
-		{
-			name: "live sessions are the distinct sessions of each 5-minute window's accepted registrations",
-			in: quarter(
-				l.registration(1, "10:00:10", 200, "session-a", 1, false),
-				l.registration(2, "10:01:50", 200, "session-a", 1, false),
-				l.registration(3, "10:04:59", 200, "session-b", 1, false),
-				l.registration(4, "10:05:00", 200, "session-a", 1, false),
-				l.registration(5, "10:06:00", 403, "session-c", 1, false),
-			),
-			want: []string{
-				`{"bucket_start":"2026-12-01 10:00:00+00","live_sessions":2}`,
-				`{"bucket_start":"2026-12-01 10:05:00+00","live_sessions":1}`,
-				`{"bucket_start":"2026-12-01 10:10:00+00","live_sessions":0}`,
-			},
-			controls: []control{
-				{"count registrations, not sessions", []edit{{"count(DISTINCT session_id)", "count(session_id)"}}},
-				refusedCounted,
-				topLevel,
-			},
-		},
-		{
-			name: "a registration counts in the 5-minute window that holds its record's own timestamp",
-			in: quarter(
-				l.registration(1, "09:59:59", 200, "session-a", 1, false),
-				received(l.registration(2, "10:14:59", 200, "session-b", 1, false), "10:15:05"),
-				l.registration(3, "10:15:00", 200, "session-c", 1, false),
-			),
-			want: []string{
-				`{"bucket_start":"2026-12-01 10:00:00+00","live_sessions":0}`,
-				`{"bucket_start":"2026-12-01 10:05:00+00","live_sessions":0}`,
-				`{"bucket_start":"2026-12-01 10:10:00+00","live_sessions":1}`,
-			},
-			controls: []control{written, receiveTime},
-		},
-		rare(quarter(l.registration(1, "10:07:00", 200, "session-a", 1, false)),
-			`{"bucket_start":"2026-12-01 10:00:00+00","live_sessions":0}`,
-			`{"bucket_start":"2026-12-01 10:05:00+00","live_sessions":1}`,
-			`{"bucket_start":"2026-12-01 10:10:00+00","live_sessions":0}`),
-	}
-}
-
-func emptyInstanceCases() []queryCase {
-	l := listenerA
-	return []queryCase{
-		{
-			name: "accepted registrations and their sessions, by whether the trimmed client instance id is empty",
-			in: window(
-				l.registration(1, "10:01:00", 200, "session-a", 1, true),
-				l.registration(2, "10:02:00", 200, "session-a", 1, true),
-				l.registration(3, "10:03:00", 200, "session-b", 1, true),
-				l.registration(4, "10:04:00", 200, "session-c", 1, false),
-				l.registration(5, "10:05:00", 403, "session-d", 1, true),
-				l.undecoded(6, "10:06:00"),
-			),
-			want: []string{
-				`{"client_instance_id_empty":false,"registrations":1,"sessions":1}`,
-				`{"client_instance_id_empty":true,"registrations":3,"sessions":2}`,
-			},
-			controls: []control{refusedCounted, topLevel},
-		},
-		{
-			name:     "a record the copy holds twice counts once, by its lifetime id and record sequence number",
-			in:       window(l.registration(1, "10:01:00", 200, "session-a", 1, true), l.registration(1, "10:01:00", 200, "session-a", 1, true)),
-			want:     []string{`{"client_instance_id_empty":true,"registrations":1,"sessions":1}`},
-			controls: []control{noRecordDedupe()},
-		},
-		{
-			name: "a registration counts in the window that holds its record's own timestamp",
-			in: window(
-				l.registration(1, "09:59:59", 200, "session-a", 1, true),
-				received(l.registration(2, "10:30:00", 200, "session-b", 1, true), "11:00:05"),
-				l.registration(3, "11:00:00", 200, "session-c", 1, true),
-			),
-			want:     []string{`{"client_instance_id_empty":true,"registrations":1,"sessions":1}`},
-			controls: []control{written, receiveTime},
-		},
-		rare(window(l.registration(1, "10:30:00", 200, "session-a", 1, true)),
-			`{"client_instance_id_empty":true,"registrations":1,"sessions":1}`),
-	}
-}
-
-func deregistrationsCases() []queryCase {
-	l := listenerA
-	return []queryCase{
-		{
-			name: "deregistrations by result and caller",
-			in: window(
-				l.deregistration(1, "10:01:00", "deleted", "session", false),
-				l.deregistration(2, "10:02:00", "deleted", "session", false),
-				l.deregistration(3, "10:03:00", "kept_another_instance", "session", false),
-				l.deregistration(4, "10:04:00", "deleted", "daemon_clean_stop", false),
-				l.deregistration(5, "10:05:00", "unavailable", "session", false),
-				l.mark(6, "10:06:00", "roles_held", 1),
-			),
-			want: []string{
-				`{"result":"deleted","caller":"daemon_clean_stop","deregistrations":1}`,
-				`{"result":"deleted","caller":"session","deregistrations":2}`,
-				`{"result":"kept_another_instance","caller":"session","deregistrations":1}`,
-				`{"result":"unavailable","caller":"session","deregistrations":1}`,
-			},
-			controls: []control{marksCounted("payload->>'event' = 'envoy.deregistration'"), topLevel},
-		},
-		{
-			name: "a deregistration whose caller had gone before its answer counts under the route's result and caller",
-			in: window(
-				l.deregistration(1, "10:01:00", "deleted", "session", false),
-				l.deregistration(2, "10:02:00", "deleted", "session", true),
-				l.deregistration(3, "10:03:00", "refused", "session", true),
-			),
-			want: []string{
-				`{"result":"deleted","caller":"session","deregistrations":2}`,
-				`{"result":"refused","caller":"session","deregistrations":1}`,
-			},
-			controls: []control{{"leave out the lines whose caller had gone", []edit{{
-				"WHERE payload->>'event' = 'envoy.deregistration'",
-				"WHERE payload->>'event' = 'envoy.deregistration' AND NOT (payload->>'caller_gone')::BOOLEAN",
-			}}}},
-		},
-		{
-			name:     "a deregistration line the copy holds twice counts once, by its lifetime id and line number",
-			in:       window(l.deregistration(1, "10:01:00", "deleted", "session", false), l.deregistration(1, "10:01:00", "deleted", "session", false)),
-			want:     []string{`{"result":"deleted","caller":"session","deregistrations":1}`},
-			controls: []control{noLineDedupe()},
-		},
-		{
-			name: "a deregistration counts in the window that holds its line's own timestamp",
-			in: window(
-				l.deregistration(1, "09:59:59", "deleted", "session", false),
-				received(l.deregistration(2, "10:30:00", "deleted", "session", false), "11:00:05"),
-				l.deregistration(3, "11:00:00", "deleted", "session", false),
-			),
-			want:     []string{`{"result":"deleted","caller":"session","deregistrations":1}`},
-			controls: []control{written, receiveTime},
-		},
-		rare(window(l.deregistration(1, "10:30:00", "deleted", "session", false)),
-			`{"result":"deleted","caller":"session","deregistrations":1}`),
-	}
-}
-
-func sessionStartsEndsCases() []queryCase {
-	l := listenerA
-	return []queryCase{
-		{
-			name: "session starts and ends by how each started or ended",
-			in: window(
-				l.sessionStart(1, "10:01:00", "session-a"),
-				l.sessionStart(2, "10:02:00", "session-b"),
-				l.sessionEnd(3, "10:03:00", "session-a", "clean_stop"),
-				l.sessionEnd(4, "10:04:00", "session-c", "reaped"),
-				l.mark(5, "10:05:00", "roles_held", 1),
-				listenerB.sessionEnd(1, "10:06:00", "session-d", "lapsed"),
-			),
-			want: []string{
-				`{"event":"envoy.session_end","how":"clean_stop","lines":1}`,
-				`{"event":"envoy.session_end","how":"lapsed","lines":1}`,
-				`{"event":"envoy.session_end","how":"reaped","lines":1}`,
-				`{"event":"envoy.session_start","how":"registered","lines":2}`,
-			},
-			controls: []control{marksCounted("payload->>'event' IN ('envoy.session_start', 'envoy.session_end')"), topLevel},
-		},
-		{
-			name:     "a session line the copy holds twice counts once, by its lifetime id and line number",
-			in:       window(l.sessionStart(1, "10:01:00", "session-a"), l.sessionStart(1, "10:01:00", "session-a")),
-			want:     []string{`{"event":"envoy.session_start","how":"registered","lines":1}`},
-			controls: []control{noLineDedupe()},
-		},
-		{
-			name: "a session start counts in the window that holds its line's own timestamp",
-			in: window(
-				l.sessionStart(1, "09:59:59", "session-a"),
-				received(l.sessionStart(2, "10:30:00", "session-b"), "11:00:05"),
-				l.sessionStart(3, "11:00:00", "session-c"),
-			),
-			want:     []string{`{"event":"envoy.session_start","how":"registered","lines":1}`},
-			controls: []control{written, receiveTime},
-		},
-		rare(window(l.sessionStart(1, "10:30:00", "session-a")), `{"event":"envoy.session_start","how":"registered","lines":1}`),
-	}
-}
-
-func rolesHeldCases() []queryCase {
-	return []queryCase{
-		{
-			name: "each minute's roles held are those of the latest listener mark in it, never a sum across listeners",
-			in: window(
-				listenerA.mark(1, "10:05:10", "roles_held", 4),
-				listenerB.mark(1, "10:05:40", "roles_held", 5),
-				dispatchA.mark(1, "10:05:50"),
-				listenerA.mark(2, "10:06:10", "roles_held", 4),
-			),
-			want: []string{
-				`{"minute":"2026-12-01 10:05:00+00","roles_held":5,"replica":"listener-b"}`,
-				`{"minute":"2026-12-01 10:06:00+00","roles_held":4,"replica":"listener-a"}`,
-			},
-			controls: []control{
-				{"sum each listener's latest mark of the minute", []edit{
-					{"PARTITION BY date_trunc('minute', written_at)", "PARTITION BY date_trunc('minute', written_at), replica"},
-					{"SELECT minute, roles_held, replica FROM latest ORDER BY minute;",
-						"SELECT minute, sum(roles_held)::BIGINT AS roles_held, NULL AS replica FROM latest GROUP BY minute ORDER BY minute;"},
-				}},
-				{"take the latest mark of any program", []edit{{"AND payload->>'program' = 'listener'", ""}}},
-				topLevel,
-			},
-		},
-		{
-			name: "a mark counts in the minute of the window that holds its line's own timestamp",
-			in: window(
-				listenerA.mark(1, "09:59:50", "roles_held", 3),
-				received(listenerA.mark(2, "10:59:50", "roles_held", 4), "11:00:05"),
-				listenerA.mark(3, "11:00:10", "roles_held", 5),
-			),
-			want:     []string{`{"minute":"2026-12-01 10:59:00+00","roles_held":4,"replica":"listener-a"}`},
-			controls: []control{written, receiveTime},
-		},
-		rare(window(listenerA.mark(1, "10:30:10", "roles_held", 2)),
-			`{"minute":"2026-12-01 10:30:00+00","roles_held":2,"replica":"listener-a"}`),
-	}
-}
-
 func roleSendsCases() []queryCase {
 	l := listenerA
 	return []queryCase{
@@ -581,15 +197,13 @@ func roleSendsCases() []queryCase {
 				l.roleSend(1, "10:01:00", "publish", "reviewer", "session", "session-a"),
 				l.roleSend(2, "10:02:00", "publish", "reviewer", "session", "session-a"),
 				l.roleSend(3, "10:03:00", "publish", "reviewer", "shared_token", "session-b"),
-				l.roleSend(4, "10:04:00", "core_lane", "reviewer", "core_unverified", "session-c"),
-				l.roleSend(5, "10:05:00", "send", "reviewer", "session", "session-d"),
-				l.mark(6, "10:06:00", "roles_held", 1),
+				dispatchA.outbox(1, "10:04:00", "event-1", "reviewer"),
+				l.mark(4, "10:06:00"),
 			),
 			want: []string{
-				`{"path":"core_lane","role":"reviewer","caller_class":"core_unverified","caller":"session-c","sends":1}`,
+				`{"path":"outbox","role":"reviewer","caller_class":"dispatch","caller":"dispatch","sends":1}`,
 				`{"path":"publish","role":"reviewer","caller_class":"session","caller":"session-a","sends":2}`,
 				`{"path":"publish","role":"reviewer","caller_class":"shared_token","caller":"session-b","sends":1}`,
-				`{"path":"send","role":"reviewer","caller_class":"session","caller":"session-d","sends":1}`,
 			},
 			controls: []control{marksCounted("payload->>'event' = 'envoy.role_send'"), topLevel},
 		},
@@ -649,7 +263,7 @@ func jetstreamAPIErrorsCases() []queryCase {
 				l.apiError(1, "10:01:00", "CONSUMER.INFO", 10014, "bus.consumerInfo"),
 				l.apiError(2, "10:02:00", "CONSUMER.INFO", 10014, "bus.consumerInfo"),
 				l.apiError(3, "10:03:00", "STREAM.MSG.GET", 10037, "store.read"),
-				l.mark(4, "10:04:00", "roles_held", 1),
+				l.mark(4, "10:04:00"),
 				dispatchA.apiError(1, "10:05:00", "CONSUMER.INFO", 10014, "delivery.intake"),
 			),
 			want: []string{
@@ -677,36 +291,5 @@ func jetstreamAPIErrorsCases() []queryCase {
 		},
 		rare(window(l.apiError(1, "10:30:00", "CONSUMER.INFO", 10014, "bus.consumerInfo")),
 			`{"program":"listener","family":"CONSUMER.INFO","code":10014,"caller":"bus.consumerInfo","errors":1}`),
-	}
-}
-
-func absentPopulationCases() []queryCase {
-	l := listenerA
-	in := func(entries ...linequery.Entry) linequery.Input {
-		return linequery.Input{WindowStart: at("10:00:00"), WindowEnd: at("10:02:00"), Entries: entries}
-	}
-	return []queryCase{
-		{
-			name: "only accepted registrations make a session seen",
-			in: in(
-				l.registration(1, "09:50:00", 200, "session-a", 1, false),
-				l.registration(2, "09:51:00", 200, "session-a", 1, false),
-				l.registration(3, "09:52:00", 200, "session-b", 1, false),
-				l.registration(4, "09:53:00", 403, "session-c", 1, false),
-			),
-			want:     absentRows(at("10:00:00"), absentRun{2, 2}),
-			controls: []control{refusedCounted, topLevel},
-		},
-		{
-			name: "presence uses the record's own timestamp and excludes future registrations",
-			in: in(
-				received(l.registration(1, "09:55:00", 200, "session-a", 1, false), "11:00:05"),
-				l.registration(2, "10:02:00", 200, "session-b", 1, false),
-			),
-			want:     absentRows(at("10:00:00"), absentRun{1, 0}, absentRun{1, 1}),
-			controls: []control{receiveTime},
-		},
-		rare(in(l.registration(1, "09:50:00", 200, "session-a", 1, false)),
-			absentRows(at("10:00:00"), absentRun{2, 1})...),
 	}
 }

@@ -46,7 +46,7 @@ func TestTheRosterFrontPadsTheListenersAnswerAndPassesTheRest(t *testing.T) {
 		case r.URL.Path == "/v1/sessions":
 			gotQuery, gotBearer = r.URL.RawQuery, r.Header.Get("Authorization")
 			_, _ = w.Write(rosterFrontFixture)
-		case r.URL.Path == "/v1/interests/subscribe" && r.Method == http.MethodPost:
+		case r.URL.Path == "/v1/messages/send" && r.Method == http.MethodPost:
 			b, _ := io.ReadAll(r.Body)
 			gotBody, gotBearer = string(b), r.Header.Get("Authorization")
 			w.WriteHeader(http.StatusAccepted)
@@ -94,17 +94,17 @@ func TestTheRosterFrontPadsTheListenersAnswerAndPassesTheRest(t *testing.T) {
 		}
 	}
 
-	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/interests/subscribe", strings.NewReader(`{"session_id":"ses-lg-0009"}`))
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/v1/messages/send", strings.NewReader(`{"session_id":"ses-lg-0009"}`))
 	req.Header.Set("Authorization", "Bearer listener-token")
-	sub, err := srv.Client().Do(req)
+	sent, err := srv.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	subBody, _ := io.ReadAll(sub.Body)
-	_ = sub.Body.Close()
-	if sub.StatusCode != http.StatusAccepted || string(subBody) != `{"session_id":"ses-lg-0009"}` ||
+	sentBody, _ := io.ReadAll(sent.Body)
+	_ = sent.Body.Close()
+	if sent.StatusCode != http.StatusAccepted || string(sentBody) != `{"session_id":"ses-lg-0009"}` ||
 		gotBody != `{"session_id":"ses-lg-0009"}` || gotBearer != "Bearer listener-token" {
-		t.Fatalf("a registration through the front answered %d %s, the listener got %q with %q", sub.StatusCode, subBody, gotBody, gotBearer)
+		t.Fatalf("a send through the front answered %d %s, the listener got %q with %q", sent.StatusCode, sentBody, gotBody, gotBearer)
 	}
 	if resp, _ := get("/v1/nothing"); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("an unknown route answered %d through the front, want the listener's 404", resp.StatusCode)

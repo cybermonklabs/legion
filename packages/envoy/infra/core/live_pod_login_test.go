@@ -54,9 +54,6 @@ func podLiteral(pattern string) string {
 	return strings.Join(tokens, ".")
 }
 
-var podLedger = regexp.MustCompile("^" + regexp.QuoteMeta(testnats.KVSubject(bus.ListenerStateBucket, bus.ListenerLedgerPrefix(bus.ListenerDurable(rigListener)))) +
-	`[0-9a-f]{32}\.` + regexp.QuoteMeta(bus.SessionKeyToken(podSession)) + "$")
-
 func podPatterns(t *testing.T) []string {
 	t.Helper()
 	var patterns []string

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -20,20 +21,35 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-func TestTheOperatorAloneMovesASessionThereAndBack(t *testing.T) {
+func TestNoCallerMovesASession(t *testing.T) {
 	t.Parallel()
 	s := newPathStand(t)
 	s.start(t, []string{offersNative}, []string{offersNative})
-	p := s.session(t, "ses_moved")
-	p.requireAdmittedOn(t, "legacy")
+	there, back := pathAsked{Transfer: moveID(1), From: "legacy", To: "native"}, pathAsked{Transfer: moveID(2), From: "native", To: "legacy"}
+	stays, moved := s.session(t, "ses_on_legacy"), s.session(t, "ses_moved")
+	stays.requireAdmittedOn(t, "legacy")
+	moved.requireAdmittedOn(t, "legacy")
+	s.moved(t, moved.name, there)
 
-	there := pathAsked{Transfer: moveID(1), From: "legacy", To: "native"}
-	if status, answer := s.askAs(t, s.brokers[0], s.platformToken(t, listenerAccount), p.name, there); status != http.StatusForbidden || answer["error"] != "not_operator" {
-		t.Errorf("a move by an account that no entry names = %d %v, want 403 not_operator", status, answer)
-	}
-	for _, asked := range []pathAsked{there, {Transfer: moveID(2), From: "native", To: "legacy"}} {
-		s.move(t, p.name, asked)
-		p.requireAdmittedOn(t, asked.To)
+	for _, row := range []struct {
+		session pathSession
+		asked   pathAsked
+	}{{stays, there}, {moved, back}} {
+		before := s.readPath(t, s.brokers[0], row.session.name)
+		row.asked.After, _ = before["link"].(string)
+		for _, caller := range []struct {
+			account string
+			status  int
+			refusal string
+		}{{listenerAccount, http.StatusForbidden, "not_operator"}, {pathOperator, http.StatusConflict, "old_path_ended"}} {
+			if status, answer := s.askAs(t, s.brokers[0], s.platformToken(t, caller.account), row.session.name, row.asked); status != caller.status || answer["error"] != caller.refusal {
+				t.Errorf("the change of %s to %s by %s = %d %v, want %d %s", row.session.name, row.asked.To, caller.account, status, answer, caller.status, caller.refusal)
+			}
+		}
+		if after := s.readPath(t, s.brokers[1], row.session.name); !reflect.DeepEqual(after, before) {
+			t.Errorf("after the refused changes the path of %s reads %v, want %v", row.session.name, after, before)
+		}
+		row.session.requireAdmittedOn(t, row.asked.From)
 	}
 }
 

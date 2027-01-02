@@ -582,10 +582,7 @@ func TestACIFailureReachesItsReturningCheckerOnce(t *testing.T) {
 				t.Fatalf("checker role before send = %+v (%v), want its live session %s", holder, err, checker.session)
 			}
 			if loseHolder {
-				checker.silence()
-				if status, body := sessions.listener.freeClaims(checker.session); status != http.StatusNoContent {
-					t.Fatalf("release checker role = %d %s", status, body)
-				}
+				checker.release()
 				if holder, err := lookup.RoleHolder(t.Context(), string(role)); err != nil || holder.Session != "" {
 					t.Fatalf("checker role after release = %+v (%v), want no holder", holder, err)
 				}
@@ -611,7 +608,7 @@ func TestACIFailureReachesItsReturningCheckerOnce(t *testing.T) {
 			}
 			r.restart(func() {
 				if loseHolder {
-					registerCheckFailureSession(t, sessions.listener, checker, string(role))
+					registerCheckFailureSession(t, checker, string(role))
 				}
 			})
 			testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the daemon's second boot to end", func() bool { return len(r.lines("legion daemon started", nil)) == 2 })
@@ -687,7 +684,7 @@ func testCIFailureProcessSettlement(t *testing.T, endBeforeSend, endBeforeFinish
 	first := base.Attempts[0]
 	role := ciFailureClaim(t, r, issue, claim.RoleTester)
 	a := sessions.startController("ci-sent-"+r.project, !endBeforeFinish)
-	registerCheckFailureSession(t, sessions.listener, a, string(role))
+	registerCheckFailureSession(t, a, string(role))
 	launch := recordCIFailureReceiptLaunch(t, r, issue, first.TaskKey, first.ID, role, a.session)
 	second := first
 	second.ID, second.Task, second.TaskKey = "00000000-0000-4000-8000-000000000093", "tester-2", issue+"/plan-md#tester-2@1"
@@ -700,7 +697,7 @@ func testCIFailureProcessSettlement(t *testing.T, endBeforeSend, endBeforeFinish
 		t.Fatal(err)
 	}
 	b := sessions.startController("ci-other-tester-"+r.project, true)
-	registerCheckFailureSession(t, sessions.listener, b, string(nextRole))
+	registerCheckFailureSession(t, b, string(nextRole))
 	next := recordCIFailureReceiptLaunch(t, r, issue, second.TaskKey, second.ID, nextRole, b.session)
 	second.Launches = []dispatch.WorkflowLaunch{{Number: next.Launch, Session: b.session, Agent: second.Definition.Agent}}
 	base.Plan.Tasks = append(base.Plan.Tasks, second.Definition)
@@ -802,7 +799,7 @@ func testCIFailureProcessSettlement(t *testing.T, endBeforeSend, endBeforeFinish
 		reported.Store(true)
 	}
 	if endBeforeSend {
-		releaseCIFailureClaim(t, sessions, a)
+		a.release()
 		endA()
 	}
 	resume()
@@ -908,8 +905,8 @@ func TestAReplacementBeforeNoticeSettlementLearnsOfTheCheckInItsBrief(t *testing
 	if err := r.st.RecordTaskSession(ctx, launch, next.session); err != nil {
 		t.Fatal(err)
 	}
-	releaseCIFailureClaim(t, sessions, old)
-	registerCheckFailureSession(t, sessions.listener, next, string(role))
+	old.release()
+	registerCheckFailureSession(t, next, string(role))
 	replaced.Store(true)
 	still, found, err := r.st.LatestTaskLaunch(ctx, issue, attempt.TaskKey, attempt.ID)
 	if err != nil || !found || still.BindingID != oldLaunch.BindingID || still.Session != old.session || still.ExecutionEndedAt != nil {
@@ -1057,7 +1054,7 @@ func testCIFailureWhileSending(t *testing.T, change string) {
 	case <-time.After(15 * time.Second):
 		t.Fatalf("the first send did not reach Envoy:\n%s", r.logs.String())
 	}
-	releaseCIFailureClaim(t, sessions, checker)
+	checker.release()
 	switch change {
 	case "successor", "pass":
 		recordCIFailureSuccessor(t, r, launch, replacement.session)
@@ -1075,7 +1072,7 @@ func testCIFailureWhileSending(t *testing.T, change string) {
 			t.Fatal(err)
 		}
 	}
-	registerCheckFailureSession(t, sessions.listener, replacement, string(role))
+	registerCheckFailureSession(t, replacement, string(role))
 	lookup := notify.New(sessions.listener.url, "")
 	if holder, err := lookup.RoleHolder(t.Context(), string(role)); err != nil || holder.Session != replacement.session || holder.State != notify.StateLive {
 		t.Fatalf("the replacement does not hold the live claim: %+v (%v)", holder, err)
@@ -1090,8 +1087,8 @@ func testCIFailureWhileSending(t *testing.T, change string) {
 	}
 	waitCIFailureAttempt(t, r, issue, false)
 	r.restart(func() {
-		releaseCIFailureClaim(t, sessions, replacement)
-		registerCheckFailureSession(t, sessions.listener, checker, string(role))
+		replacement.release()
+		registerCheckFailureSession(t, checker, string(role))
 	})
 	r.publish(event)
 	publishCIFailureReceipt(r, issue, reloadFailureHead)
@@ -1156,7 +1153,7 @@ func TestAnOldHeadNoticeDoesNotReachOrDelayItsReturningChecker(t *testing.T) {
 			role := ciFailureClaim(t, r, issue, claim.RoleTester)
 			setHead := serveCIFailureReceiptSnapshot(r, issue, ciFailureReceiptSnapshot(t, r, issue, ""))
 			r.boot()
-			releaseCIFailureClaim(t, sessions, checker)
+			checker.release()
 			lookup := notify.New(sessions.listener.url, "")
 			if holder, err := lookup.RoleHolder(t.Context(), string(role)); err != nil || holder.Session != "" {
 				t.Fatalf("checker role after release = %+v (%v), want no holder", holder, err)
@@ -1177,7 +1174,7 @@ func TestAnOldHeadNoticeDoesNotReachOrDelayItsReturningChecker(t *testing.T) {
 					}
 				}
 				setHead(reloadFailureOtherHead)
-				registerCheckFailureSession(t, sessions.listener, checker, string(role))
+				registerCheckFailureSession(t, checker, string(role))
 			})
 			r.publish(old)
 			publishCIFailureReceipt(r, issue, reloadFailureOtherHead)
@@ -1218,8 +1215,8 @@ func TestACIFailureFollowsTheSameAttemptsSuccessorLaunch(t *testing.T) {
 	waitCIFailureRows(t, r, issue, reloadFailureHead, 1)
 	r.restart(func() {
 		recordCIFailureSuccessor(t, r, launch, next.session)
-		releaseCIFailureClaim(t, sessions, old)
-		registerCheckFailureSession(t, sessions.listener, next, string(role))
+		old.release()
+		registerCheckFailureSession(t, next, string(role))
 	})
 	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
 	requireCIFailureReceipts(t, next, old, reloadFailureHead, "")
@@ -1267,8 +1264,8 @@ func TestACIFailureFollowsAReplacementAttemptBeforeFirstSend(t *testing.T) {
 	if err := r.st.RecordTaskSession(t.Context(), bound, next.session); err != nil {
 		t.Fatal(err)
 	}
-	releaseCIFailureClaim(t, sessions, old)
-	registerCheckFailureSession(t, sessions.listener, next, string(role))
+	old.release()
+	registerCheckFailureSession(t, next, string(role))
 	replaced.Store(true)
 	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), log: quietLogger()}
 	if err := w.tellTaskCheckFailures(t.Context(), current); err != nil {
@@ -1313,6 +1310,7 @@ func requireCIFailureReceiptCount(t *testing.T, r *busRig, sessions *idleWakeRig
 	testwait.WithinPolling(t, 8*time.Second, testwait.Poll, "the worker to receive its observation marker", func() bool {
 		return worker.framesOf(marker) == 1
 	})
+	worker.catchUp()
 	if got := worker.framesOf(ciFailureSummary(reloadFailureHead)); got != want {
 		t.Errorf("session %s received %d notices, want %d", worker.session, got, want)
 	}
@@ -1470,8 +1468,8 @@ func TestALegacyCIFailureRowSettlesBeforeRoutingAgain(t *testing.T) {
 				if !fresh {
 					setHead(reloadFailureOtherHead)
 				}
-				releaseCIFailureClaim(t, sessions, checker)
-				registerCheckFailureSession(t, sessions.listener, other, string(role))
+				checker.release()
+				registerCheckFailureSession(t, other, string(role))
 			})
 			if fresh {
 				testwait.WithinPolling(t, 12*time.Second, testwait.Poll, "the legacy row to wait for A's role", func() bool {
@@ -1479,8 +1477,8 @@ func TestALegacyCIFailureRowSettlesBeforeRoutingAgain(t *testing.T) {
 				})
 				requireCIFailureReceiptCount(t, r, sessions, checker, 0)
 				requireCIFailureReceiptCount(t, r, sessions, other, 0)
-				releaseCIFailureClaim(t, sessions, other)
-				registerCheckFailureSession(t, sessions.listener, checker, string(role))
+				other.release()
+				registerCheckFailureSession(t, checker, string(role))
 			}
 			testwait.WithinPolling(t, 15*time.Second, testwait.Poll, "the legacy row to settle", func() bool {
 				var exists bool
@@ -1493,8 +1491,8 @@ func TestALegacyCIFailureRowSettlesBeforeRoutingAgain(t *testing.T) {
 				waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
 				requireCIFailureReceipts(t, checker, other, reloadFailureHead, "")
 			} else {
-				releaseCIFailureClaim(t, sessions, other)
-				registerCheckFailureSession(t, sessions.listener, checker, string(role))
+				other.release()
+				registerCheckFailureSession(t, checker, string(role))
 				publishCIFailureReceipt(r, issue, reloadFailureOtherHead)
 				requireCIFailureReceipts(t, checker, other, reloadFailureOtherHead, reloadFailureHead)
 			}
@@ -1557,7 +1555,7 @@ func TestAnAcceptedLegacyCIFailureIsHeardOnceAfterRestart(t *testing.T) {
 			}))
 			defer proxy.Close()
 			from := dispatch.DaemonSession(r.cfg.Project)
-			publisher := notify.NewWithTransport(proxy.URL, http.DefaultTransport, from)
+			publisher := notify.New(proxy.URL, from)
 			_, err = publisher.Publish(t.Context(), notify.RoleTopicPrefix+string(role), message, message, key)
 			if (err != nil) != lost {
 				t.Fatalf("older publish returned %v, want a lost reply=%t", err, lost)
@@ -1610,8 +1608,8 @@ func TestACIFailureWithALostReplyWhenTheTaskReturnsToItsFirstAgent(t *testing.T)
 			a := sessions.startController("ci-return-a-"+r.project, true)
 			b := sessions.startController("ci-return-b-"+r.project, true)
 			generic := checkFailureSession(t, sessions, "ci-return-generic-"+r.project, issue, claim.RoleTester)
-			registerCheckFailureSession(t, sessions.listener, a, string(role))
-			b.beat(nil)
+			registerCheckFailureSession(t, a, string(role))
+			b.beat()
 			base := ciFailureReceiptSnapshot(t, r, issue, "tester")
 			base.Plan.Tasks[1].Agent, base.Attempts[0].Definition.Agent = agent, agent
 			attempt := base.Attempts[0]
@@ -1693,8 +1691,7 @@ func TestACIFailureWithALostReplyWhenTheTaskReturnsToItsFirstAgent(t *testing.T)
 			publisher := notify.New(sessions.listener.url, dispatch.DaemonSession(r.cfg.Project))
 			assertCIFailureChoiceReceipts(t, publisher, summary, readers, []int{wantA, 0, 0})
 
-			releaseCIFailureClaim(t, sessions, a)
-			a.beat(nil)
+			a.release()
 			bView := beforeFailure
 			if tc.forwarded {
 				bView = base
@@ -1706,8 +1703,8 @@ func TestACIFailureWithALostReplyWhenTheTaskReturnsToItsFirstAgent(t *testing.T)
 			if err != nil || !found || second.Launch != 2 || second.Session != b.session || second.BindingID == first.BindingID {
 				t.Fatalf("launch 2 = %+v, found %t, error %v", second, found, err)
 			}
-			registerCheckFailureSession(t, sessions.listener, b, string(role))
-			registerCheckFailureSession(t, sessions.listener, b, string(successorRole))
+			registerCheckFailureSession(t, b, string(role))
+			registerCheckFailureSession(t, b, string(successorRole))
 			if !tc.forwarded {
 				tag, err := r.st.Pool().Exec(t.Context(), `update task_agent_launches set execution_ended_at = now()
 					where binding_id = $1::uuid and ended_at is not null`, first.BindingID)
@@ -1739,14 +1736,13 @@ func TestACIFailureWithALostReplyWhenTheTaskReturnsToItsFirstAgent(t *testing.T)
 			}
 			assertCIFailureChoiceReceipts(t, publisher, summary, readers, []int{wantA, wantBEnvoy, 0})
 
-			releaseCIFailureClaim(t, sessions, b)
-			b.beat(nil)
+			b.release()
 			aReturnBrief := launchCIFailureBriefAs(t, r, base, second, role, a.session, false)
 			third, found, err := r.st.LatestTaskLaunch(t.Context(), issue, first.Task, first.Attempt)
 			if err != nil || !found || third.Launch != 3 || third.Session != a.session || third.BindingID == second.BindingID {
 				t.Fatalf("launch 3 = %+v, found %t, error %v", third, found, err)
 			}
-			registerCheckFailureSession(t, sessions.listener, a, string(role))
+			registerCheckFailureSession(t, a, string(role))
 			waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
 			w := &workflowRuntime{pool: r.st.Pool(), records: r.records, log: quietLogger()}
 			if err := w.tellTaskCheckFailures(t.Context(), base); err != nil {
@@ -2212,8 +2208,8 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 	t.Helper()
 	r, issue, sessions := newCIFailureReceiptRig(t)
 	role := ciFailureClaim(t, r, issue, claim.RoleTester)
-	checker := sessions.startController("ci-lost-reply-"+r.project, !end || tc.launchBrief)
-	registerCheckFailureSession(t, sessions.listener, checker, string(role))
+	checker := sessions.startController("ci-lost-reply-"+r.project, true)
+	registerCheckFailureSession(t, checker, string(role))
 	other := sessions.startController("ci-successor-"+r.project, true)
 	base := ciFailureReceiptSnapshot(t, r, issue, "tester")
 	attempt := base.Attempts[0]
@@ -2247,9 +2243,8 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 		t.Fatal(err)
 	}
 	type observation struct {
-		topic, target, key string
-		status             int
-		duplicate          bool
+		topic, target, key, event string
+		status                    int
 	}
 	sends := make(chan observation, 8)
 	releaseFirst := make(chan struct{})
@@ -2285,12 +2280,11 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 			forward.ServeHTTP(response, req)
 			got.status = response.Code
 			var body struct {
-				Holder    string `json:"holder"`
-				Duplicate bool   `json:"duplicate"`
+				Holder  string `json:"holder"`
+				EventID string `json:"event_id"`
 			}
 			_ = json.Unmarshal(response.Body.Bytes(), &body)
-			got.target = body.Holder
-			got.duplicate = body.Duplicate
+			got.target, got.event = body.Holder, body.EventID
 		}
 		sends <- got
 		if initial {
@@ -2329,23 +2323,21 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 	if forwarded {
 		wantStatus = http.StatusOK
 	}
-	if first.topic != notify.RoleTopicPrefix+string(role) || forwarded && first.target != checker.session || first.key == "" || first.status != wantStatus || first.duplicate {
-		t.Fatalf("first send = %+v, want A with a key, status %d, and a new copy if forwarded", first, wantStatus)
+	if first.topic != notify.RoleTopicPrefix+string(role) || forwarded && first.target != checker.session || first.key == "" || first.status != wantStatus || (first.event != "") != forwarded {
+		t.Fatalf("first send = %+v, want A with a key, status %d, and an event if forwarded", first, wantStatus)
 	}
 	if tc.launchBrief {
 		requireCIFailureReceiptCount(t, r, sessions, checker, 1)
 	} else {
 		recordCIFailureSuccessor(t, r, launch, other.session)
 	}
-	releaseCIFailureClaim(t, sessions, checker)
+	checker.release()
 	if end {
 		checker.end()
 		tag, err := r.st.Pool().Exec(t.Context(), `update task_agent_launches set execution_ended_at = now() where binding_id = $1::uuid`, launch.BindingID)
 		if err != nil || tag.RowsAffected() != 1 {
 			t.Fatalf("record A's process end: %v (%v)", tag, err)
 		}
-	} else {
-		checker.beat(nil)
 	}
 	var brief string
 	if tc.launchBrief {
@@ -2358,7 +2350,7 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 		}
 		brief = launchCIFailureBrief(t, r, view, launch, other.session, tc.briefRefused)
 	}
-	registerCheckFailureSession(t, sessions.listener, other, string(role))
+	registerCheckFailureSession(t, other, string(role))
 	if tc.nextHead != "" {
 		setHead(tc.nextHead)
 	}
@@ -2447,8 +2439,8 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 		if len(sends) != 0 {
 			t.Fatal("the pinned CI notice was published while B held A's role")
 		}
-		releaseCIFailureClaim(t, sessions, other)
-		registerCheckFailureSession(t, sessions.listener, checker, string(role))
+		other.release()
+		registerCheckFailureSession(t, checker, string(role))
 	}
 	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
 	if tc.launchBrief {
@@ -2492,21 +2484,25 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 	replay := testwait.Receive(t, "the send that settles the row", sends)
 	t.Logf("first send %+v, retry %+v", first, replay)
 	if end {
-		if replay.target != other.session || replay.key == "" || replay.key == first.key || replay.status != http.StatusOK || replay.duplicate {
+		if replay.target != other.session || replay.key == "" || replay.key == first.key || replay.status != http.StatusOK || replay.event == "" || replay.event == first.event {
 			t.Errorf("send after A ended = %+v, want B's own key and a new accepted copy for B", replay)
 		}
 		requireCIFailureReceiptCount(t, r, sessions, other, 1)
 	} else {
-		if replay.target != checker.session || replay.key != first.key || replay.status != http.StatusOK || replay.duplicate != forwarded {
-			t.Errorf("retry = %+v, want the original session and key, 200, duplicate=%t", replay, forwarded)
+		if replay.target != checker.session || replay.key != first.key || replay.status != http.StatusOK || replay.event == "" || (replay.event == first.event) != forwarded {
+			t.Errorf("retry = %+v, want the original session and key, 200, and the event of the first send: %t", replay, forwarded)
 		}
 		requireCIFailureReceiptCount(t, r, sessions, checker, 1)
 		requireCIFailureReceiptCount(t, r, sessions, other, 0)
 	}
 	a, b := checker.framesOf(ciFailureSummary(reloadFailureHead)), other.framesOf(ciFailureSummary(reloadFailureHead))
 	t.Logf("CI notice receipts A=%d B=%d, outbox rows=0", a, b)
-	if end && a != 0 {
-		t.Errorf("A received %d notices before ending, want 0", a)
+	wantA := 0
+	if forwarded {
+		wantA = 1
+	}
+	if end && a != wantA {
+		t.Errorf("A received %d notices before ending, want %d", a, wantA)
 	}
 	if len(sends) != 0 {
 		t.Errorf("the outbox issued %d extra requests", len(sends))
@@ -2685,10 +2681,10 @@ func TestAnUncertainCIFailureDoesNotHoldAnotherCheckForTheSuccessor(t *testing.T
 	if got := testwait.Receive(t, "the first request before it reaches Envoy", first); got != notify.RoleTopicPrefix+string(role) {
 		t.Fatalf("first request targeted %s, want %s", got, role)
 	}
-	releaseCIFailureClaim(t, sessions, original)
+	original.release()
 	original.end()
 	recordCIFailureSuccessor(t, r, launch, successor.session)
-	registerCheckFailureSession(t, sessions.listener, successor, string(role))
+	registerCheckFailureSession(t, successor, string(role))
 	release()
 	secondFailure.Store(true)
 	event := r.storeNext(issue, func(seq int64) busEvent {
@@ -2847,14 +2843,6 @@ func publishCIFailureReceipt(r *busRig, issue, head string) busEvent {
 	return event
 }
 
-func releaseCIFailureClaim(t *testing.T, sessions *idleWakeRig, worker *idleRigController) {
-	t.Helper()
-	worker.silence()
-	if status, body := sessions.listener.freeClaims(worker.session); status != http.StatusNoContent {
-		t.Fatalf("release %s's claims = %d %s", worker.session, status, body)
-	}
-}
-
 func ciFailureReceiptRows(t *testing.T, r *busRig, issue, condition string) int {
 	t.Helper()
 	var count int
@@ -2907,16 +2895,14 @@ func checkFailureSession(t *testing.T, rig *idleWakeRig, session, issue string, 
 		t.Fatal(err)
 	}
 	receiver := rig.startController(session, true)
-	registerCheckFailureSession(t, rig.listener, receiver, string(token))
+	registerCheckFailureSession(t, receiver, string(token))
 	return receiver
 }
 
-func registerCheckFailureSession(t *testing.T, listener *idleRigListener, receiver *idleRigController, role string) {
+func registerCheckFailureSession(t *testing.T, receiver *idleRigController, role string) {
 	t.Helper()
-	receiver.beat(nil)
-	if status, body := listener.call("/v1/roles/set", map[string]any{"session_id": receiver.session, "role": role}); status != http.StatusOK {
-		t.Fatalf("register role %s = %d %s", role, status, body)
-	}
+	receiver.beat()
+	receiver.hold(role)
 }
 
 func TestOnlyARunningMergerSilencesACIFailure(t *testing.T) {

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -66,11 +65,7 @@ func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
 			asked, moved := s.nextMove(), time.Now()
 			s.changePath(t, p.name, asked)
 			testwait.WithinPolling(t, soon, pathAskEvery, "the change to say that the old path has ended", func() bool {
-				status, answer := s.askOf(t, s.brokers[1], p.name, asked)
-				if status != http.StatusOK {
-					t.Fatalf("the same change of %s again = %d %v, want 200", p.name, status, answer)
-				}
-				return answer["from_path_ended"] == true
+				return s.change(t, p.name, asked).FromPathEnded
 			})
 			if !conn.IsClosed() {
 				t.Error("the change says that the old path has ended while a connection by it stands")
@@ -86,11 +81,10 @@ func TestTheConnectionsOfAnEndedRightAreCutWithinTenSeconds(t *testing.T) {
 			closed := make(chan time.Time, 1)
 			conn.SetClosedHandler(func(*nats.Conn) { closed <- time.Now() })
 			asked, linked := s.nextMove(), time.Now()
-			s.giveNewLink(t, s.brokers[0], p.name)
+			s.giveNewLink(t, p.name)
 			s.changePath(t, p.name, asked)
 			testwait.WithinPolling(t, soon, pathAskEvery, "the change to say that the old path has ended", func() bool {
-				_, answer := s.askOf(t, s.brokers[1], p.name, asked)
-				return answer["from_path_ended"] == true
+				return s.change(t, p.name, asked).FromPathEnded
 			})
 			if !conn.IsClosed() {
 				t.Error("the change says that the old path has ended while a connection from before the new link stands")
@@ -330,8 +324,8 @@ func requireCutOnceItGoesOn(t *testing.T, s *cutStand, still time.Duration, path
 	}
 	requireStanding()
 	for _, session := range sessions {
-		if status, answer := s.askOf(t, s.brokers[0], session.name, session.asked); status != http.StatusOK || answer["from_path_ended"] != pathEnded {
-			t.Errorf("the change of %s again = %d %v while its row is open, want 200 with from_path_ended %t", session.name, status, answer, pathEnded)
+		if changed := s.change(t, session.name, session.asked); changed.FromPathEnded != pathEnded {
+			t.Errorf("the change of %s again = %+v while its row is open, want an old path that has ended: %t", session.name, changed, pathEnded)
 		}
 	}
 	if pathEnded {

@@ -135,7 +135,7 @@ var whys = map[string]string{
 		"would skip the receiver's webhook verification, so no other identity reaches its stores.",
 	BrokerWakeAccount:     "The broker's wake publisher alone, so no other identity can publish its wake lane. It has no JetStream and imports only that lane.",
 	MailboxesAccount:      "The session and role mailbox streams alone, so no consumer creator of another store can aim a delivery at a subject they capture.",
-	LegacyAccount:         "The session, Legion agent and spent-proof buckets, on which the listeners and Dispatch make consumers, apart from each store that neither of them may write.",
+	LegacyAccount:         "The session, Legion agent and spent-proof buckets. Their consumer creators stand in CLIENTS, into which the key writes of all three cross, so no family that CLIENTS may not write lies beside them.",
 	RoleClaimsAccount:     "The role claims alone, which Dispatch reads and no login writes, so no consumer creator of another store reaches a subject they capture.",
 	CIStateAccount:        "The CI state, merge-state and private-projects buckets, apart from the session and Legion agent buckets, so a consumer created on one of those reaches no subject of them.",
 	RoleLeasesAccount:     "The role service's leases alone, which decide each role's holder and epoch, so no other store's consumer creator reaches them.",
@@ -480,7 +480,7 @@ func writerFamilies() []writerFamily {
 }
 
 func clientsKeyWrites() []string {
-	return append(bus.ListenerBuckets(), bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket)
+	return append(bus.ListenerBuckets(), bus.SessionBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket)
 }
 
 func placements(step Step, storeAccounts []string) []Placement {

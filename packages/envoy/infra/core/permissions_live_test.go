@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -16,12 +15,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
@@ -42,214 +39,65 @@ func init() {
 }
 
 const (
-	liveMachineID    = "example-host-a"
-	liveHubMachineID = "example-hub"
-	liveSession      = "s1"
-	liveRole         = "example-role"
+	liveMachineID = "example-host-a"
+	liveSession   = "s1"
+	liveTopic     = "notifications.team.deploy-squad"
+	liveMessage   = `{"topic":"` + liveTopic + `","message":"example message"}`
 )
 
 var serverViolation = regexp.MustCompile(`(Publish|Subscription) Violation - .*?Subject "([^"]*)"`)
 
-func TestHostPermissionsOnRealServers(t *testing.T) {
+func TestAListenerWorksOnItsOwnUserWithNoRefusal(t *testing.T) {
 	t.Parallel()
 	listener := buildTestListener(t)
-	t.Run("the listener reaches healthy and every session registration is refused by name", func(t *testing.T) {
-		t.Parallel()
-		seed, server, uri := startHostGrantServer(t, listener, core.HostPermissions(liveMachineID))
-		held := cmdtest.HoldPort(t)
-		port := held.Port
-		process := startListenerConfig(t, listener, uri, seed, held, core.ListenerConfig{
-			MachineID: liveMachineID, HostListener: true,
+	for _, set := range []struct {
+		name    string
+		webhook bool
+	}{{"listener", false}, {"webhook listener", true}} {
+		t.Run(set.name, func(t *testing.T) {
+			t.Parallel()
+			seed, server, uri := startGrantServer(t, rendered(t, core.KindListenerHost, liveMachineID, set.webhook))
+			process, port := startListener(t, listener, uri, seed)
+			t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, listenerHealthy))
+
+			conn, errs := connect(t, uri, seed)
+			heard, err := conn.SubscribeSync(liveTopic)
+			require.NoError(t, err)
+			require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+			postListener(t, process, port, "/v1/messages/publish", liveMessage)
+			sent, _ := nextEnvelope(t, process, heard)
+			require.Equal(t, liveTopic, sent.Topic)
+			require.Equal(t, "example message", sent.PayloadSummary)
+
+			const control = "outside.example"
+			require.NoError(t, conn.Publish(control, nil))
+			requireViolation(t, conn, errs, `Publish to "`+control+`"`)
+			for _, v := range violationsOnceLogged(t, server, control) {
+				require.Equal(t, control, v[2], "the server refused what the listener asks for: %s\n%s", v[0], process.Output.String())
+			}
 		})
-		t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, listenerHealthy))
-
-		conn, errs := connect(t, uri, seed)
-		_, err := conn.SubscribeSync(contracts.AgentStreamControlSubject(liveSession))
-		require.NoError(t, err)
-		require.NoError(t, conn.Publish(contracts.AgentStreamFramesSubject(liveSession), []byte(`[]`)))
-		require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
-
-		refusedStatus, refusal := postListenerHost(t, port, "/v1/interests/subscribe",
-			`{"session_id":"`+liveSession+`","topics":["notifications.team.deploy-squad"],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"live-epoch"}}`,
-			"127.0.0.1:"+strconv.Itoa(port))
-		require.Equal(t, http.StatusServiceUnavailable, refusedStatus,
-			"the registration's answer: %s\n%s", refusal, process.Output.String())
-		require.Contains(t, refusal, `"reason":"no_grant"`, "the registration's answer: %s", refusal)
-		entryStatus, entry := getListener(t, port, "/v1/registry/"+liveSession)
-		require.Equal(t, http.StatusNotFound, entryStatus,
-			"the refused registration left %s in the registry: %s", liveSession, entry)
-
-		adhoc, err := conn.SubscribeSync("notifications.team.>")
-		require.NoError(t, err)
-		require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
-		postListener(t, process, port, "/v1/messages/publish", `{"topic":"notifications.team.deploy-squad","message":"example ad-hoc message"}`)
-		team, _ := nextEnvelope(t, process, adhoc)
-		require.Equal(t, "notifications.team.deploy-squad", team.Topic)
-		require.NoError(t, conn.Publish("outside.example", nil))
-		requireViolation(t, conn, errs, `Publish to "outside.example"`)
-		for _, v := range violationsOnceLogged(t, server, "outside.example") {
-			require.True(t, v[2] == "outside.example" || sessionConsumerCall(v[2]),
-				"the server refused what the grant should allow: %s", v[0])
-		}
-	})
-	t.Run("without its durable's consumer create the listener never reaches healthy", func(t *testing.T) {
-		t.Parallel()
-		const removed = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-host-a"
-		grant := core.HostPermissions(liveMachineID)
-		held := len(grant.Publish.Allow)
-		grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(entry string) bool { return entry == removed })
-		require.Len(t, grant.Publish.Allow, held-1, "the grant does not hold %s", removed)
-
-		seed, server, uri := startHostGrantServer(t, listener, grant)
-		served := cmdtest.HoldPort(t)
-		process := startListenerConfig(t, listener, uri, seed, served, core.ListenerConfig{MachineID: liveMachineID, HostListener: true})
-		requireRetryingNeverHealthy(t, process, served.Port)
-		output := process.Output.String()
-		require.NotContains(t, output, "subscribe refused, shutting down")
-		logged := violationsOnceLogged(t, server, removed)
-		for _, v := range logged {
-			require.Equal(t, []string{"Publish", removed}, v[1:], "the server refused something else too: %s", v[0])
-		}
-		t.Logf("server violation (%d alike): %s", len(logged), logged[0][0])
-		require.Contains(t, output, `bus: NATS denied the publish to \"`+removed)
-	})
-}
-
-func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
-	t.Parallel()
-	listener := buildTestListener(t, "-X main.relayPauseFirstBuild=250ms", "-X main.relayReceiptWaitBuild=500ms")
-	seed, server, uri := startSplitServer(t)
-	process, port := startListener(t, listener, uri, seed)
-	t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, listenerHealthy))
-
-	conn, errs := connect(t, uri, "")
-	relayed := subscribeRelayed(t, conn, liveSession)
-	_, err := conn.SubscribeSync(contracts.AgentStreamControlSubject(liveSession))
-	require.NoError(t, err)
-	require.NoError(t, conn.Publish(contracts.AgentStreamFramesSubject(liveSession), []byte(`[]`)))
-	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
-
-	answer := postListener(t, process, port, "/v1/interests/subscribe", `{"session_id":"`+liveSession+
-		`","topics":["notifications.team.deploy-squad"],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"live-epoch"}}`)
-	require.Contains(t, answer, `"mode":"consumer"`, "the registration's answer: %s", answer)
-	require.Contains(t, answer, `"subject":"`+bus.DeliverSubject(liveSession)+`"`, "the registration's answer: %s", answer)
-
-	postListener(t, process, port, "/v1/messages/send", `{"target_session":"`+liveSession+`","message":"example message"}`)
-	sent := relayed.next(t, process)
-	require.Equal(t, contracts.LegacyAgentSubject(liveSession), sent.Topic)
-	require.Equal(t, "example message", sent.PayloadSummary)
-
-	postListener(t, process, port, "/v1/roles/set", `{"session_id":"`+liveSession+`","role":"`+liveRole+`"}`)
-	postListener(t, process, port, "/v1/messages/publish", `{"topic":"`+contracts.RoleTopicPrefix+liveRole+`","message":"example role message"}`)
-	forwarded := relayed.next(t, process)
-	require.Equal(t, contracts.RoleTopicPrefix+liveRole, forwarded.Topic)
-
-	postListener(t, process, port, "/v1/messages/publish", `{"topic":"notifications.team.deploy-squad","message":"example ad-hoc message"}`)
-	team := relayed.next(t, process)
-	require.Equal(t, "notifications.team.deploy-squad", team.Topic)
-	require.Equal(t, "example ad-hoc message", team.PayloadSummary)
-
-	const offline = "s3"
-	postListener(t, process, port, "/v1/interests/subscribe", `{"session_id":"`+offline+
-		`","topics":[],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"live-epoch"}}`)
-	postListener(t, process, port, "/v1/messages/send", `{"target_session":"`+offline+`","message":"example missed message"}`)
-	awaitRelayPause(t, process, offline)
-	missedRelay := subscribeRelayed(t, conn, offline)
-	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
-	missed := missedRelay.next(t, process)
-	require.Equal(t, contracts.LegacyAgentSubject(offline), missed.Topic)
-	require.Equal(t, "example missed message", missed.PayloadSummary)
-
-	other := contracts.LegacyAgentSubject("s2")
-	require.NoError(t, conn.Publish(other, nil))
-	requireViolation(t, conn, errs, `Publish to "`+other+`"`)
-	for _, v := range violationsOnceLogged(t, server, other) {
-		require.Equal(t, other, v[2], "the server refused what a grant should allow: %s", v[0])
 	}
 }
 
-func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T) {
-	t.Parallel()
-	seed, server, uri := startGrantServer(t, core.ListenerPermissions(liveMachineID))
-	conn, errs := connect(t, uri, seed)
-	held := bustest.HeldClient(t, uri, bus.WithEnvironment(testnats.SeedOnly(seed)))
-	js, err := held.Connection().JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
-	config := &natsgo.KeyValueConfig{
-		Bucket: bus.ListenerStateBucket, History: 1, TTL: 10 * time.Minute, Storage: natsgo.FileStorage,
-	}
-	_, err = bus.EnsureKeyValue(t.Context(), held.Connection(), js, config)
-	require.NoError(t, err, "create the %s bucket", bus.ListenerStateBucket)
-	kv, err := bus.EnsureKeyValue(t.Context(), held.Connection(), js, config)
-	require.NoError(t, err, "open the existing %s bucket", bus.ListenerStateBucket)
-
-	lease := "lease." + bus.ListenerDurable(liveMachineID)
-	readBack := func(revision uint64, what string) {
-		t.Helper()
-		entry, err := kv.Get(lease)
-		require.NoError(t, err, "read back the lease after %s", what)
-		require.Equal(t, revision, entry.Revision(), "the lease read back after %s", what)
-	}
-	taken, err := kv.Create(lease, []byte(`{"holder":"box-a","boot":"0123456789abcdef"}`))
-	require.NoError(t, err, "take the lease")
-	readBack(taken, "taking it")
-	renewed, err := kv.Update(lease, []byte(`{"holder":"box-a","boot":"0123456789abcdef"}`), taken)
-	require.NoError(t, err, "renew the lease")
-	readBack(renewed, "renewing it")
-	released, err := kv.Update(lease, []byte(`{"holder":"box-a","boot":"0123456789abcdef","released":true}`), renewed)
-	require.NoError(t, err, "release the lease")
-	readBack(released, "releasing it")
-	lastSeen, err := bus.EnsureKeyValue(t.Context(), held.Connection(), js, &natsgo.KeyValueConfig{
-		Bucket: bus.LastSeenBucket, History: 1, TTL: 4 * time.Hour, Storage: natsgo.FileStorage,
-	})
-	require.NoError(t, err, "create the %s bucket", bus.LastSeenBucket)
-	recorded, err := lastSeen.Put(bus.LastSeenPrefix+liveSession, []byte(`{"at":1}`))
-	require.NoError(t, err, "record a session's last-seen time")
-	entry, err := lastSeen.Get(bus.LastSeenPrefix + liveSession)
-	require.NoError(t, err, "read back the session's last-seen record")
-	require.Equal(t, recorded, entry.Revision(), "the last-seen record read back")
-
-	otherLease := "$KV." + bus.ListenerStateBucket + ".lease." + bus.ListenerDurable("example-host-b")
-	require.NoError(t, conn.Publish(otherLease, []byte(`{"holder":"box-a","boot":"0123456789abcdef"}`)))
-	requireViolation(t, conn, errs, `Publish to "`+otherLease+`"`)
-	for _, v := range violationsOnceLogged(t, server, otherLease) {
-		require.Equal(t, otherLease, v[2], "the server refused what the grant should allow: %s", v[0])
-	}
-}
-
-func TestListenerHostPermissionsOnRealServers(t *testing.T) {
+func TestAListenerThatCannotMakeTheLogNeverAnswersHealthy(t *testing.T) {
 	t.Parallel()
 	listener := buildTestListener(t)
-	seed, server, uri := startSplitGrantServer(t, core.ListenerHostPermissions(liveMachineID))
-	held := cmdtest.HoldPort(t)
-	port := held.Port
-	process := startListenerConfig(t, listener, uri, seed, held, core.ListenerConfig{
-		MachineID: liveMachineID,
-	})
-	t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, listenerHealthy))
-
-	conn, errs := connect(t, uri, "")
-	relayed, err := conn.SubscribeSync(bus.DeliverSubject(liveSession))
-	require.NoError(t, err)
-	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
-
-	answer := postListener(t, process, port, "/v1/interests/subscribe", `{"session_id":"`+liveSession+
-		`","topics":[],"self_subscribed":true,"delivery":{"consumer":true,"epoch":"live-epoch"}}`)
-	require.Contains(t, answer, `"mode":"consumer"`, "the registration's answer: %s", answer)
-	require.Contains(t, answer, `"subject":"`+bus.DeliverSubject(liveSession)+`"`, "the registration's answer: %s", answer)
-
-	postListener(t, process, port, "/v1/messages/send", `{"target_session":"`+liveSession+`","message":"example message"}`)
-	sent, frame := nextEnvelope(t, process, relayed)
-	require.NotEmpty(t, frame.Reply, "the relay frame carries no subject for its receipt")
-	require.NoError(t, frame.Respond(nil))
-	require.Equal(t, contracts.LegacyAgentSubject(liveSession), sent.Topic)
-	require.Equal(t, "example message", sent.PayloadSummary)
-
-	other := contracts.LegacyAgentSubject("s2")
-	require.NoError(t, conn.Publish(other, nil))
-	requireViolation(t, conn, errs, `Publish to "`+other+`"`)
-	for _, v := range violationsOnceLogged(t, server, other) {
-		require.Equal(t, other, v[2], "the server refused what the grant should allow: %s", v[0])
+	const create = "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS"
+	without := rendered(t, core.KindListenerHost, liveMachineID, false)
+	held := len(without.Publish.Allow)
+	without.Publish.Allow = slices.DeleteFunc(without.Publish.Allow, func(entry string) bool { return entry == create })
+	require.Len(t, without.Publish.Allow, held-1, "the listener's set does not hold %s", create)
+	for name, grant := range map[string]core.Permissions{
+		"its own user without that call":       without,
+		"the user that a host's sessions share": rendered(t, core.KindHost, liveMachineID, false),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			seed, server, uri := startGrantServer(t, grant)
+			process, port := startListener(t, listener, uri, seed)
+			requireRetryingNeverHealthy(t, process, port)
+			violationsOnceLogged(t, server, create)
+		})
 	}
 }
 
@@ -327,14 +175,10 @@ func TestSessionPermissionsOnRealServers(t *testing.T) {
 
 func startSplitServer(t *testing.T) (string, *releaseServer, string) {
 	t.Helper()
-	return startSplitGrantServer(t, core.ListenerPermissions(liveMachineID))
-}
-
-func startSplitGrantServer(t *testing.T, grant core.Permissions) (string, *releaseServer, string) {
-	t.Helper()
 	_, sessionKey := testnats.User(t)
 	session := core.SessionPermissions()
-	return startGrantServer(t, grant, core.User{Name: "example-sessions", NKey: sessionKey, Publish: &session.Publish, Subscribe: &session.Subscribe})
+	return startGrantServer(t, core.ListenerPermissions(liveMachineID),
+		core.User{Name: "example-sessions", NKey: sessionKey, Publish: &session.Publish, Subscribe: &session.Subscribe})
 }
 
 func buildEnvoyCommand(t *testing.T, name string, flags ...string) string {
@@ -342,10 +186,9 @@ func buildEnvoyCommand(t *testing.T, name string, flags ...string) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-" + name, Dir: filepath.Join("..", "..", "cmd", name), Flags: flags})
 }
 
-func buildTestListener(t *testing.T, flags ...string) string {
+func buildTestListener(t *testing.T) string {
 	t.Helper()
-	flags = append([]string{"-X main.storeRequestWaitBuild=2h0m0s"}, flags...)
-	return buildEnvoyCommand(t, "listener", "-ldflags", strings.Join(flags, " "))
+	return buildEnvoyCommand(t, "listener", "-ldflags", "-X main.storeRequestWaitBuild=2h0m0s")
 }
 
 func startGrantServer(t *testing.T, grant core.Permissions, extra ...core.User) (string, *releaseServer, string) {
@@ -365,19 +208,6 @@ func startGrantServer(t *testing.T, grant core.Permissions, extra ...core.User) 
 	require.NoError(t, err)
 	server, uri := startReleaseConfig(t, config, auth.NoAuthUser != "")
 	provisionAsOperator(t, uri, operatorSeed)
-	return seed, server, uri
-}
-
-func startHostGrantServer(t *testing.T, listener string, grant core.Permissions) (string, *releaseServer, string) {
-	t.Helper()
-	hubSeed, hubPublic := testnats.User(t)
-	hub := core.ListenerPermissions(liveHubMachineID)
-	seed, server, uri := startGrantServer(t, grant, core.User{Name: liveHubMachineID, NKey: hubPublic, Publish: &hub.Publish, Subscribe: &hub.Subscribe, HasSeed: true})
-	held := cmdtest.HoldPort(t)
-	owner := startListenerConfig(t, listener, uri, hubSeed, held, core.ListenerConfig{MachineID: liveHubMachineID})
-	requireHealthy(t, owner, held.Port, listenerHealthy)
-	owner.Terminate(t)
-	owner.WaitExit(t, "SIGTERM")
 	return seed, server, uri
 }
 
@@ -463,7 +293,7 @@ func requireHealthy(t *testing.T, process *cmdtest.Process, port int, healthy fu
 
 func requireRetryingNeverHealthy(t *testing.T, process *cmdtest.Process, port int) {
 	t.Helper()
-	const refusal = `"level":"ERROR","msg":"durable consumer refused by the NATS grant; retrying"`
+	const refusal = `"level":"ERROR","msg":"notification stream refused by the NATS grant; retrying"`
 	ctx := testwait.Context(t)
 	var status int
 	var body string
@@ -492,41 +322,6 @@ func postListener(t *testing.T, process *cmdtest.Process, port int, path, body s
 	return answer
 }
 
-type relayedEvents struct {
-	*natsgo.Subscription
-	repeats map[string]int
-}
-
-func subscribeRelayed(t *testing.T, conn *natsgo.Conn, session string) *relayedEvents {
-	t.Helper()
-	sub, err := conn.SubscribeSync(bus.DeliverSubject(session))
-	require.NoError(t, err)
-	return &relayedEvents{Subscription: sub, repeats: map[string]int{}}
-}
-
-func (r *relayedEvents) next(t *testing.T, process *cmdtest.Process) contracts.Envelope {
-	t.Helper()
-	for {
-		item, frame := nextEnvelopeAfter(t, process, r.Subscription, fmt.Sprintf("; repeats skipped, by the id of each event read: %v", r.repeats))
-		require.NotEmpty(t, frame.Reply, "the relay frame carries no subject for its receipt")
-		require.NoError(t, frame.Respond([]byte("done")))
-		if _, repeat := r.repeats[item.EventID]; !repeat {
-			r.repeats[item.EventID] = 0
-			return item
-		}
-		r.repeats[item.EventID]++
-	}
-}
-
-func awaitRelayPause(t *testing.T, process *cmdtest.Process, session string) {
-	t.Helper()
-	paused := regexp.MustCompile(`"session relay paused: the session answered no frame [^\n]*"session_id":"` + regexp.QuoteMeta(session) + `"`)
-	testwait.Until(t, "the listener to pause the relay of "+session+" after an unanswered frame", func() (string, bool) {
-		log := process.Output.String()
-		return log[max(0, len(log)-3072):], paused.MatchString(log)
-	})
-}
-
 func postListenerHost(t *testing.T, port int, path, body, host string) (int, string) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
@@ -545,33 +340,12 @@ func postListenerHost(t *testing.T, port int, path, body, host string) (int, str
 	return resp.StatusCode, string(answer)
 }
 
-func getListener(t *testing.T, port int, path string) (int, string) {
-	t.Helper()
-	req, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(port)+path, nil)
-	require.NoError(t, err)
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	defer func() {
-		if err := resp.Body.Close(); err != nil {
-			t.Errorf("close the listener's response: %v", err)
-		}
-	}()
-	answer, err := io.ReadAll(resp.Body)
-	require.NoError(t, err)
-	return resp.StatusCode, string(answer)
-}
-
 func nextEnvelope(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscription) (contracts.Envelope, *natsgo.Msg) {
-	t.Helper()
-	return nextEnvelopeAfter(t, process, sub, "")
-}
-
-func nextEnvelopeAfter(t *testing.T, process *cmdtest.Process, sub *natsgo.Subscription, skipped string) (contracts.Envelope, *natsgo.Msg) {
 	t.Helper()
 	ctx := testwait.Context(t)
 	for {
 		msg, err := sub.NextMsgWithContext(ctx)
-		require.NoError(t, err, "no message reached %s%s:\n%s", sub.Subject, skipped, process.Output.String())
+		require.NoError(t, err, "no message reached %s:\n%s", sub.Subject, process.Output.String())
 		if msg.Header.Get(bus.ConnectionProbeHeader) == "1" {
 			if msg.Reply != "" {
 				require.NoError(t, msg.Respond([]byte("done")))
@@ -593,121 +367,4 @@ func violationsOnceLogged(t *testing.T, server *releaseServer, subject string) [
 		return log, slices.ContainsFunc(logged, func(v []string) bool { return v[2] == subject })
 	})
 	return logged
-}
-
-func sessionConsumerCall(subject string) bool {
-	durable := bus.ListenerDurable(liveMachineID)
-	for _, call := range []string{"CREATE", "INFO", "DELETE", "MSG.NEXT"} {
-		if rest, ok := strings.CutPrefix(subject, "$JS.API.CONSUMER."+call+"."+bus.Stream+"."); ok {
-			return rest != durable && !strings.HasPrefix(rest, durable+".")
-		}
-	}
-	if subject == "$JS.API.CONSUMER.LIST."+bus.Stream {
-		return true
-	}
-	rest, ok := strings.CutPrefix(subject, "$JS.ACK."+bus.Stream+".")
-	return ok && !strings.HasPrefix(rest, durable+".")
-}
-
-func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
-	t.Parallel()
-	seed, server, uri := startSplitServer(t)
-	environment := bus.WithEnvironment(func(name string) (string, bool) {
-		switch name {
-		case "NATS_NKEY_SEED":
-			return seed, true
-		case "NATS_NKEY_SEED_FILE":
-			return "", false
-		}
-		return os.LookupEnv(name)
-	})
-	owner, err := bus.ConnectOwningStream([]string{uri}, append(bustest.Held(t, environment),
-		bus.WithPublishAcknowledgementClock(bustest.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
-	require.NoError(t, err)
-	t.Cleanup(owner.Close)
-	consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil, bustest.Answered(t, environment)...)
-	require.NoError(t, err)
-	t.Cleanup(consumers.Close)
-
-	ctx := testwait.Context(t)
-	agent := contracts.LegacyAgentSubject(liveSession)
-	filters := []string{agent, "notifications.github.example.repo.>"}
-	start, err := consumers.Ensure(ctx, liveSession, filters, 0)
-	require.NoError(t, err)
-	require.True(t, start.Created)
-	item := contracts.Envelope{
-		EventID:        "evt-session-consumer",
-		Source:         "agent",
-		SourceEventID:  "evt-session-consumer",
-		Topic:          agent,
-		DedupeKey:      "permissions-live-test.evt-session-consumer",
-		IssuedAt:       contracts.NowMillis(),
-		PayloadSummary: "example stored message",
-		TraceID:        "trace-evt-session-consumer",
-	}
-	require.NoError(t, owner.Publish(item))
-	pull, err := consumers.Pull(ctx, liveSession, start.Name, nil)
-	require.NoError(t, err)
-	msg, err := pull.Next(ctx)
-	require.NoError(t, err)
-	require.Equal(t, agent, msg.Subject)
-	require.NoError(t, msg.Ack())
-	pull.Stop()
-	testwait.Until(t, fmt.Sprintf("the ack of %d to reach the consumer", msg.StreamSeq), func() (string, bool) {
-		info, err := consumers.Info(ctx, liveSession)
-		if err != nil {
-			return fmt.Sprintf("err=%v", err), false
-		}
-		return fmt.Sprintf("ack_floor=%d", info.AckFloor.Stream), info.AckFloor.Stream == msg.StreamSeq
-	})
-	restarted, err := consumers.RestartAtFloor(ctx, liveSession, filters)
-	require.NoError(t, err)
-	require.Equal(t, msg.StreamSeq+1, restarted.StartSeq)
-	unacked := item
-	unacked.EventID = "evt-session-consumer-unacked"
-	unacked.SourceEventID = unacked.EventID
-	unacked.DedupeKey = "permissions-live-test." + unacked.EventID
-	require.NoError(t, owner.Publish(unacked))
-	pull, err = consumers.Pull(ctx, liveSession, restarted.Name, nil)
-	require.NoError(t, err)
-	held, err := pull.Next(ctx)
-	require.NoError(t, err)
-	require.Equal(t, msg.StreamSeq+1, held.StreamSeq)
-	pull.Stop()
-	requeued, err := consumers.RestartAtFloor(ctx, liveSession, filters)
-	require.NoError(t, err)
-	require.Equal(t, 1, requeued.Requeued)
-	require.False(t, requeued.Created)
-	pull, err = consumers.Pull(ctx, liveSession, requeued.Name, nil, bus.PullRequeued(requeued.Requeued+1))
-	require.NoError(t, err)
-	t.Cleanup(pull.Stop)
-	held, err = pull.Next(ctx)
-	require.NoError(t, err)
-	require.Equal(t, msg.StreamSeq+1, held.StreamSeq)
-	recreated, err := consumers.RestartAtFloor(ctx, liveSession, filters)
-	require.NoError(t, err)
-	require.True(t, recreated.Created)
-	require.Equal(t, msg.StreamSeq+1, recreated.StartSeq)
-
-	lane, queue, err := bus.ConnectRoleLane([]string{uri}, liveMachineID, func(*natsgo.Msg) {}, bustest.Answered(t, environment)...)
-	require.NoError(t, err)
-	t.Cleanup(lane.Close)
-	require.Equal(t, bus.RoleLaneQueue, queue)
-	listenerConn, listenerErrs := connect(t, uri, seed)
-	_, err = listenerConn.QueueSubscribe(contracts.RoleTopicPrefix+">", bus.ListenerQueue(liveMachineID), func(*natsgo.Msg) {})
-	require.NoError(t, err)
-	require.NoError(t, listenerConn.FlushWithContext(testnats.Context(t)))
-	select {
-	case err := <-listenerErrs:
-		t.Fatalf("the server refused the listener's user something: %v", err)
-	default:
-	}
-
-	sessionConn, sessionErrs := connect(t, uri, "")
-	const create = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-s2"
-	require.NoError(t, sessionConn.Publish(create, []byte(`{}`)))
-	requireViolation(t, sessionConn, sessionErrs, `Publish to "`+create+`"`)
-	for _, v := range violationsOnceLogged(t, server, create) {
-		require.Equal(t, []string{"Publish", create}, v[1:], "the server refused what the grant should allow: %s", v[0])
-	}
 }

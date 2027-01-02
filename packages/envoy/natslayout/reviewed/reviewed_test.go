@@ -208,7 +208,7 @@ func TestTheWakeRowsNameEachWriter(t *testing.T) {
 }
 
 func namesEachWakeWriter(family Family) error {
-	want := append(slices.Clone(listenerProcesses), IdentityFanout, IdentityRoleStorage)
+	want := []string{IdentityDispatchOutbox, IdentityFanout, IdentityRoleStorage}
 	if !sameSet(family.Writers, want) {
 		return fmt.Errorf("the row %s names the writers %q, not %q", family.Pattern, family.Writers, want)
 	}
@@ -326,8 +326,7 @@ func TestCatchupsRecordsHaveTheirRows(t *testing.T) {
 
 // The denies (natsgrant.ProtectedFamilies) and this table each hold a list of writers, written apart.
 // Each row that differs, or that one of the two lacks, is named here, but for a store's hold barrier,
-// which only the denies name. The listener beside Dispatch signs in with a grant of its own or with
-// Dispatch's, so the denies name both where this table names that listener.
+// which only the denies name.
 func TestBothTablesNameTheSameWriters(t *testing.T) {
 	wanted := map[string]string{
 		"$KV.envoy_fanout.>":                 "the deny covers the notes of a loss too, which the operator ends outside a hold",
@@ -349,13 +348,10 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 	}
 	captures := map[string]string{"notifications.envoy.fanout.>": "notifications.envoy.fanout.owner.>"}
 	identities := map[string]string{
-		"Listener": IdentityListener, "ListenerHost": IdentityListener,
-		"WebhookListener": IdentityWebhookListener, "WebhookListenerHost": IdentityWebhookListener,
-		"DispatchListener": IdentityDispatchListener,
-		"Edge":             IdentityEdgeListener, "Daemon": IdentityDaemon, "WithinProjects(Daemon)": IdentityDaemon,
+		"Listener": IdentityListener, "WebhookListener": IdentityWebhookListener, "DispatchListener": IdentityDispatchListener,
+		"Dispatch": IdentityDispatchOutbox, "Daemon": IdentityDaemon, "WithinProjects(Daemon)": IdentityDaemon,
 		"Operator(held)": IdentityHeldOperator, "OperatorHeldIn": IdentityHeldOperator, "Operator(prepare)": IdentityOperator, "Operator(released)": IdentityOperator, "Topology": IdentityTopology,
 	}
-	dispatch := map[string][]string{IdentityDispatchListener: {IdentityDispatchListener, "Dispatch"}, IdentityDispatchOutbox: {"Dispatch"}}
 	stem := func(pattern string) string { return strings.TrimSuffix(strings.TrimSuffix(pattern, ".>"), ".*") }
 	released := map[string][]string{}
 	for _, family := range natsgrant.ProtectedFamilies() {
@@ -368,7 +364,7 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 			switch {
 			case strings.HasPrefix(writer, "static:"):
 				continue
-			case service || writer == "Dispatch":
+			case service:
 				writers = append(writers, kind)
 			default:
 				identity, known := identities[writer]
@@ -383,16 +379,7 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 	}
 	var alone []string
 	for _, family := range Families() {
-		var writers []string
-		for _, writer := range family.Writers {
-			if builders, ok := dispatch[writer]; ok {
-				writers = append(writers, builders...)
-				continue
-			}
-			writers = append(writers, writer)
-		}
-		slices.Sort(writers)
-		writers = slices.Compact(writers)
+		writers := slices.Compact(slices.Sorted(slices.Values(family.Writers)))
 		capture := cmp.Or(captures[family.Pattern], family.Pattern)
 		denied, both := released[stem(capture)]
 		if !both {
@@ -415,31 +402,31 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 
 func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 	for pattern, writers := range map[string][]string{
-		"notifications.envoy.kept.role.>":                      {"listener", "webhook-listener", "dispatch-listener", "dispatch-outbox", "role-move"},
-		"notifications.envoy.kept.cursor.>":                    {"listener", "webhook-listener", "dispatch-listener", "role-move"},
-		"notifications.envoy.kept.for.>":                       {"listener", "webhook-listener", "dispatch-listener"},
-		"notifications.envoy.kept.for.*.cursor.>":              {"listener", "webhook-listener", "dispatch-listener", "role-move"},
-		"notifications.envoy.takeover.>":                       {"listener", "webhook-listener", "dispatch-listener"},
-		"notifications.envoy.resume.>":                         {"listener", "webhook-listener", "edge-listener"},
-		"notifications.envoy.exceptions.notifications.agent.>": {"listener", "webhook-listener", "dispatch-listener", "edge-listener"},
-		"notifications.envoy.exceptions.notifications.team.>":  {"listener", "webhook-listener", "dispatch-listener"},
-		"notifications.envoy.kept.expired.>":                   {"listener", "webhook-listener", "dispatch-listener", "role-storage", "role-move"},
-		"notifications.envoy.exceptions.notifications.role.>":  {"listener", "webhook-listener", "dispatch-listener", "edge-listener"},
-		"notifications.envoy.deliver.>":                        {"listener", "webhook-listener", "dispatch-listener", "edge-listener"},
-		"notifications.envoy.relayreply.>":                     {"edge-listener"},
-		"notifications.legion.wake":                            {"listener", "webhook-listener", "dispatch-listener", "fanout", "role-storage"},
-		"notifications.legion.*.wake":                          {"listener", "webhook-listener", "dispatch-listener", "fanout", "role-storage"},
+		"notifications.envoy.kept.role.>":                      {"dispatch-outbox", "role-move"},
+		"notifications.envoy.kept.cursor.>":                    {"dispatch-outbox", "role-move"},
+		"notifications.envoy.kept.for.>":                       {"dispatch-outbox"},
+		"notifications.envoy.kept.for.*.cursor.>":              {"dispatch-outbox", "role-move"},
+		"notifications.envoy.takeover.>":                       {"dispatch-outbox"},
+		"notifications.envoy.resume.>":                         {},
+		"notifications.envoy.exceptions.notifications.agent.>": {"listener", "webhook-listener", "dispatch-listener", "dispatch-outbox"},
+		"notifications.envoy.exceptions.notifications.team.>":  {"dispatch-outbox"},
+		"notifications.envoy.kept.expired.>":                   {"dispatch-outbox", "role-storage", "role-move"},
+		"notifications.envoy.exceptions.notifications.role.>":  {"dispatch-outbox"},
+		"notifications.envoy.deliver.>":                        {"dispatch-outbox"},
+		"notifications.envoy.relayreply.>":                     {},
+		"notifications.legion.wake":                            {"dispatch-outbox", "fanout", "role-storage"},
+		"notifications.legion.*.wake":                          {"dispatch-outbox", "fanout", "role-storage"},
 		"notifications.envoy.kept.session.>":                   {},
 		"notifications.envoy.kept.daemon.>":                    {"role-storage", "role-move"},
 		"notifications.envoy.kept.unseen":                      {"dispatch-outbox"},
 		"notifications.envoy.github_rate.>":                    {"daemon", "dispatch-outbox"},
-		"notifications.envoy.notice.>":                         {"listener", "webhook-listener", "dispatch-listener", "catchup-store", "role-storage", "role-move"},
+		"notifications.envoy.notice.>":                         {"dispatch-outbox", "catchup-store", "role-storage", "role-move"},
 		"notifications.envoy.list.>":                           {"catchup-store"},
 		"notifications.envoy.brokerwake.>":                     {"broker-wake"},
-		"notifications.envoy.refused_message_end.>":            {"listener", "webhook-listener", "edge-listener"},
+		"notifications.envoy.refused_message_end.>":            {},
 		"notifications.envoy.mailbox.session.>":                {"fanout"},
 		"notifications.envoy.mailbox.role.>":                   {"role-storage", "role-move"},
-		"$KV.envoy_presence.>":                                 {"listener", "webhook-listener", "edge-listener", "catchup-store", "held-operator"},
+		"$KV.envoy_presence.>":                                 {"catchup-store", "held-operator"},
 		"$KV.envoy_session_records.>":                          {"catchup-store", "held-operator"},
 		"$KV.envoy_fanout.>":                                   {"fanout", "held-operator"},
 		"$KV.envoy_fanout_liveness.>":                          {"fanout", "held-operator"},
@@ -449,7 +436,7 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"$KV.envoy_role_groups.>":                              {"role-storage", "role-move", "topology", "held-operator"},
 		"$KV.envoy_role_groups_copy.>":                         {"role-storage", "role-move", "topology", "held-operator"},
 		"$KV.envoy_role_groups.proof.pod_logins":               {"role-move", "held-operator"},
-		"$KV.envoy_transfers.>":                                {"session-move", "held-operator"},
+		"$KV.envoy_transfers.>":                                {"held-operator"},
 		"$KV.envoy_private_projects.>":                         {"dispatch-outbox", "held-operator"},
 	} {
 		family, ok := familyOf(Families(), pattern)
@@ -482,12 +469,12 @@ func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 	kinds := []string{
 		natsgrant.KindDispatch, natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
 		natsgrant.KindMeasure, natsgrant.KindJSRead, natsgrant.KindProofFrontier, natsgrant.KindStepDown,
-		natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers, natsgrant.KindTopology, natsgrant.KindEdgeListener,
+		natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers, natsgrant.KindTopology,
 		natsgrant.KindOperator, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill, natsgrant.KindWakeAdvisories,
 		natsgrant.KindCaptureRead, natsgrant.KindRoleService, natsgrant.KindRoleStorage, natsgrant.KindClickHouse, natsgrant.KindFanout, natsgrant.KindFanoutAnswer, natsgrant.KindCatchupStore,
 		natsgrant.KindCatchupAnswer, natsgrant.KindCatchupCensus, natsgrant.KindIntakeReceiver,
 		natsgrant.KindBrokerWake,
-		natsgrant.KindAuditRead, natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl, natsgrant.KindSessionMove, natsgrant.KindConnectionCut, natsgrant.KindSessionWatch,
+		natsgrant.KindAuditRead, natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl, natsgrant.KindConnectionCut, natsgrant.KindSessionWatch,
 	}
 	placeable := append(slices.Clone(kinds), "session", "static")
 	for _, step := range steps {

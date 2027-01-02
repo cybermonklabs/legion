@@ -71,6 +71,7 @@ callout_after_first_broker() {
   export NATS_AUTH=broker
   export ENVOY_NATIVE_NATS_URL=$NATS_URL
   export DEV_STACK_NATS_SERVICE_TOKEN_FILE=$(printf %q "$callout_listener_token")
+  export DEV_STACK_NATS_OPERATOR_TOKEN_FILE=$(printf %q "$native_operator_token")
   export DEV_STACK_EXCHANGE_SESSION=$EXCHANGE_SESSION
   export DEV_STACK_BROKER_PIDS=\"$BROKER_PID $BROKER2_PID\"
   export DEV_STACK_NATS_MONITOR_URL=$callout_monitor_url

@@ -191,6 +191,7 @@ func listenerConnectOptions(cfg config.Service, instance string) []bus.ConnectOp
 		bus.WithInterestRetention(cfg.InterestRetention),
 		bus.WithKeptBuckets(bus.ListenerBuckets()...),
 		bus.WithKeptSearchesInTurn(),
+		bus.WithStreamMessageReads(),
 		bus.WithCopiedBucketNoGrantBackoff(listenerCopiedBucketNoGrantBackoff),
 		bus.WithSilentCutDetection(),
 		bus.WithSourceCheck(cfg.SourceCheck),
@@ -465,6 +466,7 @@ func main() {
 	if err := parts.startIntakeReader(stopping, intake, webhookGate, webhooks, met, logger.Slog()); err != nil {
 		fatalListener(err)
 	}
+	awaitFirstReads(stopping, clock.Real(), programCalls, logger)
 	openV1Routes(v1Gate, ready, &v1Deps, logger, listeningAt)
 	deps.Store(ready)
 	logger.Info("envoy-listener ready (NATS connected)")
@@ -479,6 +481,21 @@ func main() {
 		logger.Info("received signal, shutting down", slog.String("signal", context.Cause(stopping).Error()))
 	}
 	shutdownListener(logger, parts)
+}
+
+const firstReadsWait = 30 * time.Second
+
+// awaitFirstReads holds the /v1 routes back while the listener would answer that its list of the sessions is
+// still being read. A hub that gives no list must not keep the listener from its other calls.
+func awaitFirstReads(ctx context.Context, clk clock.Clock, calls interface {
+	AwaitFirstReads(ctx context.Context) error
+}, logger *logging.Logger) {
+	ctx, cancel := clock.WithShownTimeout(clk, ctx, firstReadsWait)
+	defer cancel()
+	if err := calls.AwaitFirstReads(ctx); err != nil {
+		logger.Warn("listener opens the /v1 routes before it has read the lists and the presence of the sessions, so it refuses the list of the sessions until then",
+			slog.String("error", err.Error()))
+	}
 }
 
 func repositoryRenames(webhooks *webhook.WebhookConfig, getenv func(string) string) (ghrename.Renames, error) {
@@ -523,6 +540,10 @@ func listenerAuth(cfg config.Service, logger *logging.Logger) (listenerAPIAuth, 
 	if err != nil {
 		return none, err
 	}
+	dispatchPrincipal, err := resolveListenerDispatchPrincipal(os.Getenv, oidcIssuer, oidcAccounts, googleAccounts)
+	if err != nil {
+		return none, err
+	}
 	brokerConfig, err := resolveListenerBrokerConfig(os.Getenv)
 	if err != nil {
 		return none, err
@@ -559,6 +580,7 @@ func listenerAuth(cfg config.Service, logger *logging.Logger) (listenerAPIAuth, 
 	logger.Info("listener API auth: " + describeListenerAPIAuth(auth, oidcIssuer))
 	logger.Info("listener API hosts: " + describeListenerAPIHosts(auth))
 	logger.Info("listener API forwarding proxies: " + describeForwardingProxies(auth))
+	logger.Info("listener role marks: " + describeListenerDispatchPrincipal(dispatchPrincipal))
 	return auth, nil
 }
 

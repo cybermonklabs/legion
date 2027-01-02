@@ -209,7 +209,6 @@ func nativeHoles() []nativeHole {
 
 		{"another-login-sends-live-mail", liveMailSender, also(catchupAnswer, one("envoy.live.session.ses_a.c"), nil), RuleLiveMailSender, "catchup-answer/catchup-answer"},
 		{"another-login-asks-as-the-operator", catchupOperatorPublish, also(auditRead, one("envoy.catchup.v1.report.operator"), nil), RuleCatchupOperatorPublish, "audit-read/service"},
-		{"another-login-ends-a-sessions-list", catchupMoveEndPublish, also(auditRead, one("envoy.catchup.v1.move_end.tool.*"), nil), RuleCatchupMoveEndPublish, "audit-read/service"},
 		{"another-login-hears-a-daemons-answers", daemonAnswers, also(releasedOperator, nil, one(daemonsAnswers)), RuleDaemonAnswers, "operator/service"},
 		{"reports-that-do-not-cross", auditReports, func(t *testing.T, in *Input) {
 			dropStream(t, &in.Layout, leases, clients, natsgrant.AuditSubject)

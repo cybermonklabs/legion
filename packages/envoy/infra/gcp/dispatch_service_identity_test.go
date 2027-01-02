@@ -16,12 +16,15 @@ import (
 const (
 	dispatchNatsAudience    = "example-nats-audience"
 	secretProviderClassType = "kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass"
+
+	dispatchNatsAudienceRequired = "natsAudience is required: the listener signs in to NATS by the projected token of its own ServiceAccount, never by natsSeedSecret, " +
+		"because its rights differ from Dispatch's: it asks the role service who holds each role, which Dispatch's user may not; " +
+		"set natsAudience to the audience that the hub's NATS auth service accepts, and add the entry dispatch-listener/example-dispatch/* there for the ServiceAccount example-dispatch-listener"
 )
 
 func dispatchServiceIdentityArgs() *gcp.DispatchArgs {
 	args := dispatchArgs()
 	args.NatsSeedSecret = nil
-	args.NatsAudience = dispatchNatsAudience
 	return args
 }
 
@@ -43,19 +46,22 @@ func podVolumes(t *testing.T, template map[string]any) map[string]any {
 func TestDispatchRunsByItsServiceIdentity(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name  string
-		args  func() *gcp.DispatchArgs
-		token bool
+		name      string
+		args      func() *gcp.DispatchArgs
+		appSeeded bool
 	}{
-		{"natsSeedSecret", dispatchArgs, false},
-		{"natsAudience", dispatchServiceIdentityArgs, true},
+		{"natsSeedSecret beside natsAudience", dispatchArgs, true},
+		{"natsAudience alone", dispatchServiceIdentityArgs, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			m, err := runDispatch(t, row.args(), true)
 			require.NoError(t, err)
-			for _, pod := range []struct{ deployment, container string }{
-				{"example-dispatch", "envoy-dispatch"},
-				{"example-dispatch-listener", "envoy-listener"},
+			for _, pod := range []struct {
+				deployment, container string
+				seeded                bool
+			}{
+				{"example-dispatch", "envoy-dispatch", row.appSeeded},
+				{"example-dispatch-listener", "envoy-listener", false},
 			} {
 				template := deploymentPodTemplate(t, m, pod.deployment)
 				container := podContainer(t, template, pod.container)
@@ -65,12 +71,15 @@ func TestDispatchRunsByItsServiceIdentity(t *testing.T) {
 				for _, item := range container["volumeMounts"].([]any) {
 					mounts = append(mounts, item.(map[string]any)["name"].(string))
 				}
-				if !row.token {
-					require.Equal(t, "/var/run/secrets/envoy/nats-seed", env["NATS_NKEY_SEED_FILE"], "control: %s is handed the seed", pod.container)
-					require.Contains(t, volumes, "nats-seed", "control: %s's pod mounts the seed", pod.container)
-					require.Contains(t, mounts, "nats-seed", "control: %s mounts the seed", pod.container)
+				if pod.seeded {
+					require.Equal(t, "/var/run/secrets/envoy/nats-seed", env["NATS_NKEY_SEED_FILE"], "%s is handed the seed", pod.container)
+					require.Contains(t, volumes, "nats-seed", "%s's pod mounts the seed", pod.container)
+					require.Contains(t, mounts, "nats-seed", "%s mounts the seed", pod.container)
+					require.NotContains(t, env, "NATS_SERVICE_TOKEN_FILE", "%s connects as one identity, and its bus refuses a token beside the seed", pod.container)
+					require.NotContains(t, volumes, "nats-token", "%s's pod projects no token for natsAudience", pod.container)
 					continue
 				}
+				requireNoSeedStat(t, m, pod.deployment)
 				require.Equal(t, "/var/run/secrets/envoy/nats-token", env["NATS_SERVICE_TOKEN_FILE"], "%s presents its projected token", pod.container)
 				require.NotContains(t, env, "NATS_NKEY_SEED_FILE", "%s connects as one identity, and its bus refuses a seed beside the token", pod.container)
 				require.NotContains(t, volumes, "nats-seed", "%s's pod mounts no seed", pod.container)
@@ -87,7 +96,7 @@ func TestDispatchRunsByItsServiceIdentity(t *testing.T) {
 				seed = append(seed, struct{ typ, name string }{accessorType, grant})
 			}
 			for _, resource := range seed {
-				require.Equal(t, !row.token, registered(m, resource.typ, resource.name), "%s %s registered", resource.typ, resource.name)
+				require.Equal(t, row.appSeeded, registered(m, resource.typ, resource.name), "%s %s registered", resource.typ, resource.name)
 			}
 			var seedNames []string
 			for _, name := range registrationNames(m.Registrations()) {
@@ -95,25 +104,20 @@ func TestDispatchRunsByItsServiceIdentity(t *testing.T) {
 					seedNames = append(seedNames, name)
 				}
 			}
-			if row.token {
-				require.Empty(t, seedNames, "no registered name holds nats-seed")
+			if row.appSeeded {
+				require.Len(t, seedNames, len(seed), "the seed's resources are these three alone, and none is the listener's")
 			} else {
-				require.Len(t, seedNames, len(seed), "control: the seed's resources are these five alone")
+				require.Empty(t, seedNames, "no registered name holds nats-seed")
 			}
 
 			noUID := withServiceAccountsAnsweringNoUID(newMocks(), "example-dispatch-listener")
 			err = runDispatchOnMocks(t, noUID, "example-dispatch", row.args(), newGCPProvider, newRandomProvider, newTailscaleProvider)
-			if row.token {
-				require.NoError(t, err, "nothing reads the listener's uid in the token mode")
-			} else {
-				require.ErrorContains(t, err, "ServiceAccount example-dispatch-listener has no uid", "control: the seeded mode reads it")
-			}
+			require.NoError(t, err, "nothing reads the listener's uid")
 		})
 	}
 
 	inputs := dispatchConstructBaseInputs()
 	delete(inputs, "natsSeedSecret")
-	inputs["natsAudience"] = property.New(dispatchNatsAudience)
 	m, response, err := constructDispatch(t, inputs, false)
 	require.NoError(t, err)
 	require.False(t, registered(m, secretProviderClassType, "example-dispatch-nats-seed"), "the Construct path classes no seed either")
@@ -129,9 +133,10 @@ func TestDispatchServiceIdentityRefusals(t *testing.T) {
 		name, want string
 		edit       func(*gcp.DispatchArgs)
 	}{
-		{"beside natsSeedSecret", "natsAudience is set beside natsSeedSecret", func(a *gcp.DispatchArgs) {
-			a.NatsSeedSecret = pulumi.String("projects/example-project/secrets/example-nats-seed")
+		{"unset beside natsSeedSecret", dispatchNatsAudienceRequired, func(a *gcp.DispatchArgs) {
+			a.NatsSeedSecret, a.NatsAudience = pulumi.String("projects/example-project/secrets/example-nats-seed"), ""
 		}},
+		{"unset without natsSeedSecret", dispatchNatsAudienceRequired, func(a *gcp.DispatchArgs) { a.NatsAudience = "" }},
 		{"padded", `natsAudience " example-nats-audience" holds whitespace or a control character`, func(a *gcp.DispatchArgs) {
 			a.NatsAudience = " " + dispatchNatsAudience
 		}},
@@ -155,6 +160,12 @@ func TestDispatchServiceIdentityRefusals(t *testing.T) {
 	args.NatsUrl = nil
 	_, err := gcp.ResolveDispatch(args)
 	requireInputError(t, err, "natsUrl")
+
+	inputs := dispatchConstructBaseInputs()
+	delete(inputs, "natsAudience")
+	m, _, err := constructDispatch(t, inputs, true)
+	require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: "+dispatchNatsAudienceRequired)
+	require.Empty(t, m.Types(), "a preview registers nothing")
 }
 
 func TestDispatchRefusesAnAudienceAnotherAudienceShares(t *testing.T) {

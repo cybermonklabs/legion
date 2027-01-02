@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -12,8 +15,11 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -24,8 +30,21 @@ func (behindFollowers) Following(context.Context, ...string) ([]store.Interest, 
 	return nil, store.ErrListsBehind
 }
 
-func (behindFollowers) List(context.Context) ([]store.Interest, error) {
+func (behindFollowers) Lists(context.Context) (map[string]store.SessionList, error) {
 	return nil, store.ErrListsBehind
+}
+
+// slowFollowers says at its first two reads that the lists are still being read.
+type slowFollowers struct {
+	Followers
+	reads atomic.Int32
+}
+
+func (f *slowFollowers) Lists(ctx context.Context) (map[string]store.SessionList, error) {
+	if f.reads.Add(1) <= 2 {
+		return nil, store.ErrListsBehind
+	}
+	return f.Followers.Lists(ctx)
 }
 
 func listed(t *testing.T, got answer) []string {
@@ -153,6 +172,90 @@ func TestAnUnreadPrivateListEndsTheReadsThatItWouldDecide(t *testing.T) {
 	h.get(agent("ses_a", "CORE"), registryRoute+"ses_b").says(t, http.StatusOK)
 }
 
+func TestNobodyListsTheSessionsThatTheServiceMayNotHaveHeard(t *testing.T) {
+	for name, back := range map[string]func(h *hub){
+		"it is away":                func(*hub) {},
+		"it is back for one minute": func(h *hub) { h.heardFor(time.Minute) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHub(t)
+			back(h)
+			h.privateProjects("VAULT")
+			h.follows("ses_b", nil, widgets)
+			h.runs("ses_b", "the reader")
+			h.follows("ses_quiet", nil, "notifications.team.gadgets")
+			h.follows("ses_c", nil, "notifications.team.gadgets")
+			h.runs("ses_c", "another reader")
+			h.follows("ses_hidden", []string{"VAULT"})
+			h.open()
+
+			for _, query := range []string{"", "?include=unresponsive", "?ids=ses_b,ses_quiet"} {
+				require.Equal(t, listenerwire.CodeBusUnanswered, h.get(script, sessionsRoute+query).says(t, http.StatusServiceUnavailable).Code, query)
+			}
+			require.Equal(t, []string{"ses_b"}, listed(t, h.get(script, sessionsRoute+"?ids=ses_b")))
+			for _, hidden := range []string{"ses_hidden", "ses_nobody"} {
+				require.Empty(t, listed(t, h.get(script, sessionsRoute+"?ids="+hidden)), hidden)
+			}
+			all := h.publish(script, fields{"topic": widgets, "message": "hello"}).says(t, http.StatusOK)
+			require.Equal(t, []int{1, 1}, []int{*all.Recipients, *all.Connected})
+			some := h.publish(script, fields{"topic": "notifications.team.gadgets", "message": "hello"}).says(t, http.StatusOK)
+			require.Equal(t, 2, *some.Recipients)
+			require.Nil(t, some.Connected)
+		})
+	}
+}
+
+func TestTheSessionsListAsksOnceForAllSessionsAndOnlyForThoseThatItNames(t *testing.T) {
+	h := newHub(t)
+	h.heard()
+	h.privateProjects("VAULT")
+	for _, session := range []string{"ses_a", "ses_b", "ses_c"} {
+		h.follows(session, []string{"CORE"})
+		h.runs(session, "work")
+	}
+	h.follows("ses_hidden", []string{"VAULT"})
+	h.runs("ses_hidden", "secret work")
+	_, err := h.js.Publish(native.SessionListPrefix+"ses_garbled", []byte("no list"))
+	require.NoError(t, err)
+	h.runs("ses_garbled", "work")
+	h.open()
+	require.NoError(t, h.front.AwaitFirstReads(testwait.Context(t)))
+	logReads := h.requests("$JS.API.STREAM.MSG.GET." + bus.Stream)
+	presences := h.requests("$JS.API.*.GET.KV_" + native.PresenceBucket)
+	named := h.requests("$JS.API.STREAM.MSG.GET.KV_" + native.PresenceBucket)
+
+	require.Equal(t, []string{"ses_a", "ses_b", "ses_c"}, listed(t, h.get(script, sessionsRoute)))
+	require.NotContains(t, strings.Join(logReads(), "\n"), `"last_by_subj"`)
+	require.Len(t, presences(), 1)
+	named()
+
+	require.Equal(t, []string{"ses_b"}, listed(t, h.get(script, sessionsRoute+"?ids=ses_b,ses_hidden,ses%20none")))
+	require.Empty(t, presences())
+	asked := strings.Join(named(), "\n")
+	require.Contains(t, asked, "ses_b")
+	require.NotContains(t, asked, "ses_a")
+	require.NotContains(t, strings.Join(logReads(), "\n"), `"last_by_subj"`)
+}
+
+func TestTheFirstReadsAreAwaited(t *testing.T) {
+	h := newHub(t)
+	h.heard()
+	h.privateProjects()
+	h.follows("ses_b", nil)
+	h.runs("ses_b", "the reader")
+	slow := &slowFollowers{}
+	h.open(func(config *Config) { slow.Followers, config.Followers = config.Followers, slow })
+
+	require.NoError(t, h.front.AwaitFirstReads(testwait.Context(t)))
+	require.Greater(t, slow.reads.Load(), int32(2))
+	require.Equal(t, []string{"ses_b"}, listed(t, h.get(script, sessionsRoute)))
+
+	h.open(func(config *Config) { config.Followers = behindFollowers{} })
+	ended, end := context.WithCancel(t.Context())
+	end()
+	require.ErrorIs(t, h.front.AwaitFirstReads(ended), store.ErrListsBehind)
+}
+
 func TestASessionThatWentQuietIsShownOnlyToThoseWhoAsk(t *testing.T) {
 	h := newHub(t)
 	h.heard()
@@ -163,8 +266,10 @@ func TestASessionThatWentQuietIsShownOnlyToThoseWhoAsk(t *testing.T) {
 		config.Clock = clocktest.New(time.Now().Add(contracts.SessionLiveWindow + time.Minute))
 	})
 
-	require.Empty(t, listed(t, h.get(script, sessionsRoute)))
-	require.Equal(t, []string{"ses_b"}, listed(t, h.get(script, sessionsRoute+"?include=unresponsive")))
+	for _, query := range []string{"", "?include=unresponsive", "?ids=ses_b", "?ids=ses_b,ses_nobody&include=unresponsive"} {
+		require.Equal(t, listenerwire.CodeBusUnanswered, h.get(script, sessionsRoute+query).says(t, http.StatusServiceUnavailable).Code, query)
+	}
+	require.Equal(t, []string{"ses_b"}, listed(t, h.get(script, sessionsRoute+"?ids=ses_b&include=unresponsive")))
 	require.Equal(t, listenerwire.SessionUnresponsive, h.get(script, registryRoute+"ses_b?include=unresponsive").says(t, http.StatusOK).State)
 	require.Equal(t, listenerwire.CodeBusUnanswered, h.get(script, registryRoute+"ses_b").says(t, http.StatusServiceUnavailable).Code)
 }
@@ -234,4 +339,34 @@ func TestAFailedReadOfTheHeldRolesIsAskedAgainAtOnce(t *testing.T) {
 	require.Equal(t, listenerwire.CodeBusUnanswered, h.get(script, sessionsRoute).says(t, http.StatusServiceUnavailable).Code)
 	h.roles.garbles(false)
 	require.Equal(t, []string{"ses_b"}, listed(t, h.get(script, sessionsRoute)))
+}
+
+func TestTheGaugesSayWhatTheListenerKnowsOfPrivateProjects(t *testing.T) {
+	reads := func(met *metrics.Registry) []string {
+		var values []string
+		for _, name := range []string{"envoy_private_projects_unknown", "envoy_private_projects_absent"} {
+			for line := range strings.Lines(string(met.Text(name))) {
+				if value, ok := strings.CutPrefix(line, name+" "); ok {
+					values = append(values, strings.TrimSpace(value))
+				}
+			}
+		}
+		return values
+	}
+	for state, want := range map[visible.ListState][]string{
+		visible.ListUnread: {"1", "0"}, visible.ListPartial: {"1", "0"}, visible.ListAbsent: {"0", "1"}, visible.ListWhole: {"0", "0"},
+	} {
+		met := metrics.New()
+		gaugePrivateList(met, func() visible.PrivateList { return visible.PrivateList{State: state} })
+		require.Equal(t, want, reads(met), "state %d", state)
+	}
+
+	h := newHub(t)
+	h.open()
+	require.Equal(t, []string{"1", "0"}, reads(h.metrics))
+	h.privateProjects("VAULT")
+	testwait.Until(t, "the gauge to show that the list was read", func() ([]string, bool) {
+		values := reads(h.metrics)
+		return values, slices.Equal(values, []string{"0", "0"})
+	})
 }

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # stack.sh: the load test's local stack (README.md): owned native PostgreSQL 18 with vector,
 # btree_gin and pg_textsearch 1.5.1, the 1 ms latency proxy toward it, nats-server with JetStream,
-# the Envoy listener and Dispatch, all state kept under LOADTEST_ROOT.
+# the Envoy listener with the role service it asks, and Dispatch, all state kept under LOADTEST_ROOT.
 #
 #   stack.sh -h | --help    print this help; it reads and writes nothing of LOADTEST_ROOT.
-#   stack.sh setup          build envoy-dispatch, envoy-listener, dev-oidc-issuer, fixturebuckets,
-#                           loadgen and dispatch-seed-harness (cmd/dispatch-seed, which seed
-#                           --asks-census runs) into $LOADTEST_ROOT/bin, build nats-server (the version
+#   stack.sh setup          build envoy-dispatch, envoy-listener, envoy-role-service, dev-oidc-issuer,
+#                           fixturebuckets, loadgen and dispatch-seed-harness (cmd/dispatch-seed, which
+#                           seed --asks-census runs) into $LOADTEST_ROOT/bin, build nats-server (the version
 #                           packages/envoy/go.mod pins), select an installed PostgreSQL 18, initdb,
 #                           write stack.json. Idempotent: a rerun rebuilds incrementally.
 #                           Writes bin/envoy-dispatch.json, the build's record (below). envoy-dispatch
@@ -14,8 +14,8 @@
 #                           LOADTEST_DISPATCH_COMMIT=<rev>, from that commit of LOADTEST_SRC (a rev
 #                           that names no commit is refused before any build; the commit wins over
 #                           the checkout).
-#   stack.sh start          start Postgres, the proxy, NATS and the listener (one already running is
-#                           kept); refuses a port another process holds, naming it when this PID
+#   stack.sh start          start Postgres, the proxy, NATS, the role service and the listener (one already
+#                           running is kept); refuses a port another process holds, naming it when this PID
 #                           namespace can see it. Postgres starts with pg_textsearch preloaded, its
 #                           segment compression off, max_locks_per_transaction = 64, and
 #                           log_parameter_max_length = 0 in postgresql.conf, so that a logged
@@ -88,10 +88,10 @@
 #                           create the pg_stat_statements extension in dispatch, reset its counters,
 #                           or print its dispatch database rows as CSV. Start Postgres with
 #                           LOADTEST_PG_STAT_STATEMENTS=1 before using these commands.
-#   stack.sh stop [NAME...] stop dispatch, envoy_proxy, listener, issuer, nats, proxy and postgres (or
-#                           the named ones).
+#   stack.sh stop [NAME...] stop dispatch, envoy_proxy, listener, role_service, issuer, nats, proxy and
+#                           postgres (or the named ones).
 #   stack.sh status         the stack's ports and the stack.json that records them; each process but
-#                           issuer: pid, alive, port.
+#                           role_service and issuer: pid, alive, port.
 #   stack.sh build-info     print the Dispatch checkout's commit and whether its tree has uncommitted
 #                           changes ("<commit> <true|false>"; run-step.sh records them in meta.json).
 #   stack.sh loadgen ARGS   become $LOADTEST_ROOT/bin/loadgen under the stack's environment, from the
@@ -165,18 +165,18 @@
 # checkout holding this script); LOADTEST_DISPATCH_SRC (default LOADTEST_SRC: the checkout
 # envoy-dispatch is built from); the ports, which follow LOADTEST_ROOT (common.sh: the root's block
 # k of the path's sha256 modulo 200 gives postgres B+10k, proxy B+1+10k, nats B+2+10k,
-# nats_monitor B+3+10k, listener B+4+10k, dispatch B+5+10k, pprof B+6+10k (B+7+10k stays unused),
+# nats_monitor B+3+10k, listener B+4+10k, dispatch B+5+10k, pprof B+6+10k, role_service B+7+10k,
 # proxy_stats B+8+10k, envoy_proxy B+9+10k, where B is 10000 unless the ephemeral range,
 # ip_local_port_range, starts below 12000, and then the 2000 ports just below it, so no stack port
 # is inside that range; setup refuses when no 2000 ports fit below it above 1023), so two roots on
-# one machine hold the same 9 ports about 1 pair in 200 and otherwise none, and a collision is
+# one machine hold the same 10 ports about 1 pair in 200 and otherwise none, and a collision is
 # refused by start, not shared; setup moves a port stack.json recorded inside the machine's
 # ephemeral range to the root's default and refuses one a LOADTEST_*_PORT sets inside it
 # (common.sh: check_ephemeral_ports), which an outbound connection would take from the stack, and
 # start refuses a port inside it (check_port); LOADTEST_PG_PORT,
 # LOADTEST_PROXY_PORT, LOADTEST_PROXY_STATS_PORT (the proxy's wire counts), LOADTEST_NATS_PORT,
-# LOADTEST_NATS_MONITOR_PORT, LOADTEST_LISTENER_PORT, LOADTEST_DISPATCH_PORT, LOADTEST_PPROF_PORT
-# and LOADTEST_ENVOY_PROXY_PORT each override their own port, read by setup
+# LOADTEST_NATS_MONITOR_PORT, LOADTEST_ROLE_SERVICE_PORT, LOADTEST_LISTENER_PORT,
+# LOADTEST_DISPATCH_PORT, LOADTEST_PPROF_PORT and LOADTEST_ENVOY_PROXY_PORT each override their own port, read by setup
 # into stack.json (`stack.sh status` prints them); LOADTEST_METRICS_PORT and DISPATCH_METRICS_ADDR
 # set nothing and draw a warning
 # (warn_retired_metrics_variables); a stack.json that records ports.metrics keeps that key, unused,
@@ -270,7 +270,7 @@ SEED_META=$ROOT/seed.meta.json
 STACK_HOME=$ROOT/home
 PPROF_OVERLAY=$here/zz_loadtest_pprof.go.txt
 DISPATCH_BINARIES=("$BIN/envoy-dispatch" "$BIN/dispatch-seed" "$BIN/dispatch-seed-stock")
-PROCESSES=(dispatch envoy_proxy listener issuer nats proxy postgres)
+PROCESSES=(dispatch envoy_proxy listener role_service issuer nats proxy postgres)
 ISSUER_TOKEN_FILE=$RUN/dispatch-listener-token
 START_ORDER=(postgres proxy nats listener envoy_proxy dispatch)
 
@@ -335,7 +335,6 @@ loadgen_env() {
   [ -n "$gobin" ] && path="$(dirname -- "$gobin"):$path"
   printf '%s\n' "${base_env[@]:1}" "PATH=$path" "LOADTEST_ROOT=$ROOT" "LOADTEST_STACK_SH=$here/stack.sh"
   [ -z "${LOADTEST_LOCK_TOKEN:-}" ] || printf '%s\n' "LOADTEST_LOCK_TOKEN=$LOADTEST_LOCK_TOKEN"
-  [ -z "${LOADTEST_NO_RESUME:-}" ] || printf '%s\n' "LOADTEST_NO_RESUME=$LOADTEST_NO_RESUME"
   [ -z "${LOADTEST_LISTENER_CENSUS:-}" ] || printf '%s\n' "LOADTEST_LISTENER_CENSUS=$LOADTEST_LISTENER_CENSUS"
   [ -z "${LOADTEST_GOMAXPROCS:-}" ] || printf '%s\n' "LOADTEST_GOMAXPROCS=$LOADTEST_GOMAXPROCS"
   [ -z "${LOADTEST_SERVER_CPUS:-}" ] ||
@@ -413,7 +412,7 @@ write_stack_json() {
       jq -n --arg name "loadtest-$(random_hex 4)" --arg root "$ROOT" \
         --arg dt "$(random_hex 24)" --arg lt "$(random_hex 24)" --argjson ports "$ports" \
         '{name: $name, root: $root, dispatch_token: $dt, listener_token: $lt, ports: $ports,
-          pids: {postgres: 0, proxy: 0, nats: 0, listener: 0, envoy_proxy: 0, dispatch: 0}, pg_direct: false}' >"$STACK"
+          pids: {postgres: 0, proxy: 0, nats: 0, role_service: 0, listener: 0, envoy_proxy: 0, dispatch: 0}, pg_direct: false}' >"$STACK"
     )
     note "wrote $STACK (stack $(stack_name), ports $(jq -c .ports "$STACK"))"
     return
@@ -477,6 +476,7 @@ binary_of() {
     nats) printf '%s\n' "$BIN/nats-server" ;;
     listener) printf '%s\n' "$BIN/envoy-listener" ;;
     issuer) printf '%s\n' "$BIN/dev-oidc-issuer" ;;
+    role_service) printf '%s\n' "$BIN/envoy-role-service" ;;
     dispatch) printf '%s\n' "${DISPATCH_BINARIES[@]}" ;;
   esac
 }
@@ -775,7 +775,7 @@ start_nats() {
   wait_for "NATS /varz to name the stack" 30 nats "$log" nats_named
   set_pid nats "$(pid_of nats)"
   note "nats pid $(pid_of nats) on 127.0.0.1:$(port nats), monitor $(port nats_monitor), store $store"
-  "$BIN/fixturebuckets" -url "nats://127.0.0.1:$(port nats)" >"$LOGS/fixturebuckets.out" 2>&1 ||
+  "$BIN/fixturebuckets" -url "nats://127.0.0.1:$(port nats)" -native-stores -role-stores >"$LOGS/fixturebuckets.out" 2>&1 ||
     die "fixturebuckets could not provision NATS on 127.0.0.1:$(port nats); see $LOGS/fixturebuckets.out"
 }
 
@@ -784,12 +784,15 @@ listener_up() {
     curl -fsS --max-time 2 -H @- "http://127.0.0.1:$(port listener)/v1/sessions"
 }
 
+role_service_ready() { curl -fsS --max-time 2 "http://127.0.0.1:$(port role_service)/readyz"; }
+
 ISSUER_AUDIENCE=envoy-listener-loadtest
 ISSUER_PRINCIPAL=system:serviceaccount:loadtest:dispatch
 issuer_url() { grep -o 'issuer listening url=[^ ]*' "$LOGS/issuer.out" | tail -n1 | cut -d= -f2-; }
 start_listener() {
   running listener && return 0
   check_port listener listener
+  [ -x "$BIN/envoy-role-service" ] || die "no role service at $BIN/envoy-role-service; run stack.sh setup first"
   # shellcheck disable=SC2034
   local issuer_env=("${base_env[@]}")
   stop_one issuer
@@ -797,6 +800,16 @@ start_listener() {
     --token "$ISSUER_AUDIENCE=$ISSUER_PRINCIPAL=$ISSUER_TOKEN_FILE"
   wait_for "dev-oidc-issuer to report its URL" 30 issuer "$LOGS/issuer.out" issuer_url
   set_pid issuer "$(pid_of issuer)"
+  stop_one role_service
+  check_port role_service role_service
+  # shellcheck disable=SC2034
+  local role_service_env=("${base_env[@]}"
+    "NATS_URLS=nats://127.0.0.1:$(port nats)"
+    "NATS_SERVICE_TOKEN_FILE=$ISSUER_TOKEN_FILE"
+    "ENVOY_ROLE_LISTEN_ADDR=127.0.0.1:$(port role_service)")
+  spawn role_service "$LOGS/role-service.out" role_service_env "$BIN/envoy-role-service"
+  wait_for "the role service's /readyz" 30 role_service "$LOGS/role-service.out" role_service_ready
+  set_pid role_service "$(pid_of role_service)"
   local log=$LOGS/listener.out
   # shellcheck disable=SC2034
   local listener_env=("${base_env[@]}"
@@ -1065,9 +1078,10 @@ cmd_setup() {
     note "building envoy-dispatch from $DISPATCH_SRC/packages/envoy into $BIN"
     (cd -- "$DISPATCH_SRC/packages/envoy" && go build -o "$BIN/envoy-dispatch" ./cmd/dispatch)
   fi
-  note "building envoy-listener, dev-oidc-issuer, fixturebuckets, loadgen and dispatch-seed-harness from $ENVOY_SRC into $BIN"
+  note "building envoy-listener, envoy-role-service, dev-oidc-issuer, fixturebuckets, loadgen and dispatch-seed-harness from $ENVOY_SRC into $BIN"
   (cd -- "$ENVOY_SRC" &&
     go build -o "$BIN/envoy-listener" ./cmd/listener &&
+    go build -o "$BIN/envoy-role-service" ./cmd/role-service &&
     go build -o "$BIN/dev-oidc-issuer" ./cmd/dev-oidc-issuer &&
     go build $(scripts/nats-server-stamp.sh) -o "$BIN/fixturebuckets" ./internal/testnats/cmd/fixturebuckets &&
     go build -o "$BIN/loadgen" ./loadtest &&

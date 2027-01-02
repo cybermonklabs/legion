@@ -2,13 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"math/rand/v2"
-	"net/http"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,18 +14,14 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fixturesession"
 	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/relaywire"
 )
 
 const unitCapPerProposal = 30
 
 const unitStartStream = 3
-
-const loopHeartbeat = 90 * time.Second
-
-const loopCallTimeout = 10 * time.Second
 
 const loopLogLimit = 5
 
@@ -43,51 +37,24 @@ func unitExitTopic(nonce int64) string {
 type loopSessionFlags struct {
 	unitStarts   float64
 	unitLife     time.Duration
-	listeners    string
 	driverTopics int
 	deadline     time.Duration
 }
 
-func (f loopSessionFlags) check(loopSeed bool) ([]string, error) {
-	eps, err := parseLoopListeners(f.listeners)
-	if err != nil {
-		return nil, err
-	}
+func (f loopSessionFlags) check(loopSeed bool) error {
 	switch {
 	case f.unitStarts < 0 || !finite(f.unitStarts):
-		return nil, fmt.Errorf("-unit-starts is the rate the unit sessions start at and must be 0 or more")
-	case f.listeners != "" && !loopSeed:
-		return nil, fmt.Errorf("-loop-listeners applies only with -loop-seed: the loop's sessions follow its proposals")
+		return fmt.Errorf("-unit-starts is the rate the unit sessions start at and must be 0 or more")
 	case f.unitStarts > 0 && !loopSeed:
-		return nil, fmt.Errorf("-unit-starts applies only with -loop-seed: a unit session follows one of its proposals")
+		return fmt.Errorf("-unit-starts applies only with -loop-seed: a unit session follows one of its proposals")
 	case f.unitLife <= 0:
-		return nil, fmt.Errorf("-unit-life is how long a unit session lives and must be more than 0")
+		return fmt.Errorf("-unit-life is how long a unit session lives and must be more than 0")
 	case f.driverTopics < 1:
-		return nil, fmt.Errorf("-driver-topics is how many issue topics the driver session follows and must be at least 1")
+		return fmt.Errorf("-driver-topics is how many issue topics the driver session follows and must be at least 1")
 	case f.deadline <= 0:
-		return nil, fmt.Errorf("-receipt-deadline is the deadline a receipt is expected by and must be more than 0")
-	case f.unitStarts > 0 && len(eps) == 0:
-		return nil, fmt.Errorf("-unit-starts needs -loop-listeners: the unit sessions and the driver session register on them")
+		return fmt.Errorf("-receipt-deadline is the deadline a receipt is expected by and must be more than 0")
 	}
-	return eps, nil
-}
-
-func parseLoopListeners(v string) ([]string, error) {
-	if strings.TrimSpace(v) == "" {
-		return nil, nil
-	}
-	var out []string
-	for _, ep := range strings.Split(v, ",") {
-		ep = strings.TrimSpace(ep)
-		if !isEndpointURL("-loop-listeners", ep) {
-			return nil, fmt.Errorf("-loop-listeners %q is not a URL with a scheme and a host", ep)
-		}
-		out = append(out, strings.TrimSuffix(ep, "/"))
-	}
-	if len(out) < 2 {
-		return nil, fmt.Errorf("-loop-listeners needs at least two endpoints: the unit sessions take all but the last, and the driver session the last")
-	}
-	return out, nil
+	return nil
 }
 
 type unitEnd struct {
@@ -216,181 +183,62 @@ func driverProposals(ls *loopSeed, n int) []int {
 	return at[:min(n, len(at))]
 }
 
-type sessionBus interface {
-	subscribe(conn int, topic string, h func(busMsg)) (sessionSub, error)
-}
-
-type busMsg interface {
-	data() []byte
-	header(name string) string
-	respond(b []byte) error
-}
-
-type sessionSub interface {
-	unsubscribe() error
-}
-
-type natsBus struct{ conns []*nats.Conn }
-
-func (b natsBus) subscribe(conn int, topic string, h func(busMsg)) (sessionSub, error) {
-	nc := b.conns[conn%len(b.conns)]
-	sub, err := nc.Subscribe(topic, func(m *nats.Msg) { h(natsMsg{m: m}) })
-	if err != nil {
-		return nil, err
-	}
-	return natsSub{sub: sub}, nil
-}
-
-type natsMsg struct{ m *nats.Msg }
-
-func (m natsMsg) data() []byte              { return m.m.Data }
-func (m natsMsg) header(name string) string { return m.m.Header.Get(name) }
-
-func (m natsMsg) respond(b []byte) error {
-	if m.m.Reply == "" {
-		return fmt.Errorf("the message has no reply subject")
-	}
-	return m.m.Respond(b)
-}
-
-type natsSub struct{ sub *nats.Subscription }
-
-func (s natsSub) unsubscribe() error { return s.sub.Unsubscribe() }
-
-func newLoopListener(url, token string) *listenerclient.Client {
-	return newListenerClient(url, token, &http.Client{Timeout: loopCallTimeout})
-}
-
-type loopRelay struct {
-	epoch   string
-	mu      sync.Mutex
-	stream  string
-	written uint64
-	seen    map[uint64]struct{}
-}
-
-func newLoopRelay(id string, nonce int64) *loopRelay {
-	return &loopRelay{epoch: id + "-" + formatNonce(nonce), seen: map[uint64]struct{}{}}
-}
-
-func (r *loopRelay) delivery() *listenerwire.SubscribeDelivery {
-	d := &listenerwire.SubscribeDelivery{Consumer: true, Epoch: r.epoch}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.stream != "" && r.written > 0 {
-		d.Resume = &listenerwire.SubscribeResume{StreamID: r.stream, Seq: new(r.written)}
-	}
-	return d
-}
-
-func (r *loopRelay) answered(ans listenerwire.SubscribeResponse) {
-	if ans.Delivery == nil {
-		return
-	}
-	if ans.Delivery.Mode != sessionDeliveryConsumer || ans.Delivery.StreamID == "" {
-		return
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if ans.Delivery.StreamID != r.stream {
-		r.stream, r.written = ans.Delivery.StreamID, 0
-	}
-}
-
-func (r *loopRelay) take(seq uint64) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if _, seen := r.seen[seq]; seen {
-		return false
-	}
-	r.seen[seq] = struct{}{}
-	return true
-}
-
-func (r *loopRelay) wrote(stream string, seq uint64) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if stream != "" && stream != r.stream {
-		r.stream, r.written = stream, 0
-	}
-	r.written = max(r.written, seq)
-}
-
 type loopSession struct {
-	class    string
-	id       string
-	listener *listenerclient.Client
-	conn     int
-	issues   []string
-	topics   []string
-	relay    *loopRelay
-	ready    chan struct{}
+	class   string
+	session fixturesession.Session
+	conn    *nats.Conn
+	issues  []string
+	ready   chan struct{}
 }
 
-func (s *loopSession) fields() listenerwire.SubscribeRequest {
-	return listenerwire.SubscribeRequest{SessionID: s.id, Dir: "/work/" + s.id, Title: "load " + s.id,
-		Topics: s.topics, SelfSubscribed: true, Capabilities: []string{}, Delivery: s.relay.delivery()}
+func (lp *loopSessions) session(class, id string, conn *nats.Conn, issues []string, other ...string) *loopSession {
+	topics := make([]string, 0, len(issues)+len(other))
+	for _, key := range issues {
+		topics = append(topics, contracts.DispatchIssueSubject(lp.cfg.loop.Project, key, ">"))
+	}
+	return &loopSession{class: class, session: fixturesession.New(id, append(topics, other...)...), conn: conn,
+		issues: issues, ready: make(chan struct{})}
 }
 
 type loopSessions struct {
-	cfg       runConfig
-	lg        *log.Logger
-	nonce     int64
-	bus       sessionBus
-	receipts  *collector[receipt]
-	listeners []*listenerclient.Client
-	placer    *unitPlacer
-	exit      string
+	cfg      runConfig
+	lg       *log.Logger
+	ns       *natsSessions
+	listener *listenerclient.Client
+	placer   *unitPlacer
+	exit     string
 
-	windows                               *collector[sessionWindow]
-	startMs, subscribeMs, unsubscribeMs   *collector[float64]
-	concurrent                            *collector[float64]
-	started, stopped, startErrors         atomic.Int64
-	unsubscribeErrors, unsubscribedTopics atomic.Int64
-	heartbeatErrors                       atomic.Int64
-	exits, exitErrors                     atomic.Int64
-	driverTopics                          int
-	driverUp                              atomic.Bool
-	wg                                    sync.WaitGroup
-}
-
-func newLoopSessions(cfg runConfig, lg *log.Logger, nonce int64, b sessionBus, receipts *collector[receipt]) *loopSessions {
-	lp := &loopSessions{cfg: cfg, lg: lg, nonce: nonce, bus: b, receipts: receipts,
-		placer: newUnitPlacer(cfg.loop, unitCapPerProposal), exit: unitExitTopic(nonce),
-		windows:       newCollector[sessionWindow](1 << 12),
-		startMs:       newCollector[float64](1 << 12),
-		subscribeMs:   newCollector[float64](1 << 12),
-		unsubscribeMs: newCollector[float64](1 << 12),
-		concurrent:    newCollector[float64](1 << 10),
-	}
-	for _, ep := range cfg.loopListeners {
-		lp.listeners = append(lp.listeners, newLoopListener(ep, cfg.ep.listenerToken))
-	}
-	return lp
+	windows                       *collector[sessionWindow]
+	concurrent                    *collector[float64]
+	started, stopped, startErrors atomic.Int64
+	stopErrors, heartbeatErrors   atomic.Int64
+	exits, exitErrors             atomic.Int64
+	driverTopics                  int
+	driverUp                      atomic.Bool
+	wg                            sync.WaitGroup
 }
 
 func (st *step) startLoopSessions(ctx context.Context, ns *natsSessions) *loopSessions {
 	if st.cfg.unitStarts <= 0 {
 		return nil
 	}
-	lp := newLoopSessions(st.cfg, st.lg, st.nonce, natsBus{conns: ns.conns}, ns.receipts)
+	lp := &loopSessions{cfg: st.cfg, lg: st.lg, ns: ns,
+		listener: newListenerClient(st.cfg.ep.listener, st.cfg.ep.listenerToken, noRedirectClient(sessionWriteTimeout)),
+		placer:   newUnitPlacer(st.cfg.loop, unitCapPerProposal), exit: unitExitTopic(st.nonce),
+		windows: newCollector[sessionWindow](1 << 12), concurrent: newCollector[float64](1 << 10)}
 	lp.startDriver(ctx)
-	st.lg.Printf("loop sessions: driver on %s following %d topics, units starting at %g/s over %d listeners, each living %s (cap %d a proposal), exit topic %s",
-		lp.cfg.loopListeners[len(lp.cfg.loopListeners)-1], lp.driverTopics, lp.cfg.unitStarts,
-		len(lp.cfg.loopListeners)-1, lp.cfg.unitLife, unitCapPerProposal, lp.exit)
+	st.lg.Printf("loop sessions: driver following %d topics, units starting at %g/s, each living %s (cap %d a proposal), exit topic %s",
+		lp.driverTopics, lp.cfg.unitStarts, lp.cfg.unitLife, unitCapPerProposal, lp.exit)
 	return lp
 }
 
 func (lp *loopSessions) startDriver(ctx context.Context) {
-	s := &loopSession{class: deliveryClassDriver, id: "ses-lg-driver", listener: lp.listeners[len(lp.listeners)-1],
-		relay: newLoopRelay("ses-lg-driver", lp.nonce), ready: make(chan struct{})}
+	var issues []string
 	for _, at := range driverProposals(lp.cfg.loop, lp.cfg.driverTopics) {
-		key := lp.cfg.loop.Proposals[at].Key
-		s.issues = append(s.issues, key)
-		s.topics = append(s.topics, issueTopicOf(key))
+		issues = append(issues, lp.cfg.loop.Proposals[at].Key)
 	}
-	s.topics = append(s.topics, lp.exit)
-	lp.driverTopics = len(s.topics)
+	s := lp.session(deliveryClassDriver, "ses-lg-driver", lp.ns.conn(0), issues, lp.exit)
+	lp.driverTopics = len(s.session.Topics)
 	lp.wg.Go(func() { lp.run(ctx, s, time.Time{}) })
 	select {
 	case <-s.ready:
@@ -418,11 +266,8 @@ func (lp *loopSessions) runUnits(ctx context.Context, start, winStart, winEnd ti
 }
 
 func (lp *loopSessions) unitSession(u unitStart) *loopSession {
-	id := fmt.Sprintf("ses-lg-unit-%05d", u.N)
-	key := lp.cfg.loop.Proposals[u.Proposal].Key
-	return &loopSession{class: deliveryClassUnit, id: id, listener: lp.listeners[u.N%(len(lp.listeners)-1)],
-		conn: u.N, issues: []string{key}, topics: []string{issueTopicOf(key)},
-		relay: newLoopRelay(id, lp.nonce), ready: make(chan struct{})}
+	return lp.session(deliveryClassUnit, fmt.Sprintf("ses-lg-unit-%05d", u.N), lp.ns.conn(u.N),
+		[]string{lp.cfg.loop.Proposals[u.Proposal].Key})
 }
 
 func (lp *loopSessions) sampleConcurrent(ctx context.Context) chan struct{} {
@@ -447,30 +292,27 @@ func (lp *loopSessions) sampleConcurrent(ctx context.Context) chan struct{} {
 func (lp *loopSessions) stop() { lp.wg.Wait() }
 
 func (lp *loopSessions) run(ctx context.Context, s *loopSession, end time.Time) {
-	began := time.Now().UnixNano()
-	w := sessionWindow{Class: s.class, ID: s.id, Issues: s.issues}
+	id := s.session.SessionID
+	w := sessionWindow{Class: s.class, ID: id, Issues: s.issues}
 	defer func() { lp.windows.add(w) }()
 	ready := sync.OnceFunc(func() { close(s.ready) })
 	defer ready()
 
-	deliver := relaywire.DeliverSubject(s.id)
-	sub, err := lp.bus.subscribe(s.conn, deliver, lp.frames(s))
-	if err != nil {
-		lp.failedStart(s, fmt.Errorf("subscribe %s: %w", deliver, err))
+	if err := standSession(ctx, s.conn, s.session); err != nil {
+		lp.failed(ctx, &lp.startErrors, id, err)
 		return
 	}
-	defer func() { _ = sub.unsubscribe() }()
-
 	w.SubSent = time.Now().UnixNano()
-	answer, err := s.listener.Subscribe(ctx, s.fields())
+	subs, err := subscribeTo(s.conn, s.session, func(mail bool) nats.MsgHandler { return lp.receive(id, mail) })
+	if err == nil {
+		err = flush(ctx, s.conn)
+	}
 	if err != nil {
-		lp.failedStart(s, fmt.Errorf("subscribe: %w", err))
+		lp.failed(ctx, &lp.startErrors, id, err)
+		_ = unsubscribe(subs)
 		return
 	}
 	w.SubAck = time.Now().UnixNano()
-	s.relay.answered(answer)
-	lp.subscribeMs.add(msBetween(w.SubSent, w.SubAck))
-	lp.startMs.add(msBetween(began, w.SubAck))
 	lp.started.Add(1)
 	if s.class == deliveryClassDriver {
 		lp.driverUp.Store(true)
@@ -481,23 +323,37 @@ func (lp *loopSessions) run(ctx context.Context, s *loopSession, end time.Time) 
 		return
 	}
 	if s.class == deliveryClassUnit {
-		lp.publishExit(ctx, s)
+		lp.publishExit(ctx, id)
 	}
 	w.UnsubSent = time.Now().UnixNano()
-	removed, err := lp.unsubscribe(ctx, s)
+	err = errors.Join(unsubscribe(subs), flush(ctx, s.conn))
 	w.UnsubAck = time.Now().UnixNano()
-	lp.unsubscribeMs.add(msBetween(w.UnsubSent, w.UnsubAck))
-	if err == nil {
-		lp.unsubscribedTopics.Add(int64(len(removed)))
-	} else if n := lp.unsubscribeErrors.Add(1); n <= loopLogLimit && ctx.Err() == nil {
-		lp.lg.Printf("loop sessions: %s unsubscribe: %v", s.id, err)
+	endCtx, cancel := context.WithTimeout(ctx, sessionWriteTimeout)
+	defer cancel()
+	if err = errors.Join(err, s.session.End(endCtx, s.conn)); err != nil {
+		lp.failed(ctx, &lp.stopErrors, id, err)
 	}
 	lp.stopped.Add(1)
 }
 
-func (lp *loopSessions) failedStart(s *loopSession, err error) {
-	if n := lp.startErrors.Add(1); n <= loopLogLimit {
-		lp.lg.Printf("loop sessions: %s %v", s.id, err)
+// flush returns once the server has taken the subscriptions that the connection sent or removed.
+func flush(ctx context.Context, nc *nats.Conn) error {
+	ctx, cancel := context.WithTimeout(ctx, sessionWriteTimeout)
+	defer cancel()
+	return nc.FlushWithContext(ctx)
+}
+
+func unsubscribe(subs []*nats.Subscription) error {
+	var errs []error
+	for _, sub := range subs {
+		errs = append(errs, sub.Unsubscribe())
+	}
+	return errors.Join(errs...)
+}
+
+func (lp *loopSessions) failed(ctx context.Context, count *atomic.Int64, id string, err error) {
+	if n := count.Add(1); n <= loopLogLimit && ctx.Err() == nil {
+		lp.lg.Printf("loop sessions: %s: %v", id, err)
 	}
 }
 
@@ -508,7 +364,7 @@ func (lp *loopSessions) heartbeatUntil(ctx context.Context, s *loopSession, end 
 		defer timer.Stop()
 		stop = timer.C
 	}
-	beat := time.NewTicker(loopHeartbeat)
+	beat := time.NewTicker(contracts.SessionHeartbeat)
 	defer beat.Stop()
 	for {
 		select {
@@ -517,95 +373,63 @@ func (lp *loopSessions) heartbeatUntil(ctx context.Context, s *loopSession, end 
 		case <-stop:
 			return true
 		case <-beat.C:
-			answer, err := s.listener.Subscribe(ctx, s.fields())
-			if err == nil {
-				s.relay.answered(answer)
-				continue
-			}
-			if n := lp.heartbeatErrors.Add(1); n <= loopLogLimit && ctx.Err() == nil {
-				lp.lg.Printf("loop sessions: %s heartbeat: %v", s.id, err)
+			beatCtx, cancel := context.WithTimeout(ctx, sessionWriteTimeout)
+			err := s.session.Beat(beatCtx, s.conn)
+			cancel()
+			if err != nil {
+				lp.failed(ctx, &lp.heartbeatErrors, s.session.SessionID, err)
 			}
 		}
 	}
 }
 
-func (lp *loopSessions) publishExit(ctx context.Context, s *loopSession) {
-	exit := listenerwire.PublishRequest{
-		MessageBody: listenerwire.MessageBody{Source: "agent", SourceSession: s.id, Message: "unit session " + s.id + " is stopping"},
+func (lp *loopSessions) publishExit(ctx context.Context, id string) {
+	err := lp.listener.Publish(ctx, listenerwire.PublishRequest{
+		MessageBody: listenerwire.MessageBody{Source: "agent", SourceSession: id, Message: "unit session " + id + " is stopping"},
 		Topic:       lp.exit,
-	}
-	if err := s.listener.Publish(ctx, exit); err != nil {
-		if n := lp.exitErrors.Add(1); n <= loopLogLimit && ctx.Err() == nil {
-			lp.lg.Printf("loop sessions: %s exit message: %v", s.id, err)
-		}
+	})
+	if err != nil {
+		lp.failed(ctx, &lp.exitErrors, id, err)
 		return
 	}
 	lp.exits.Add(1)
 }
 
-func (lp *loopSessions) unsubscribe(ctx context.Context, s *loopSession) ([]string, error) {
-	return s.listener.Unsubscribe(ctx, listenerwire.UnsubscribeRequest{SessionID: s.id, Topics: s.topics})
-}
-
-func (lp *loopSessions) frames(s *loopSession) func(busMsg) {
-	agentSubject := contracts.LegacyAgentSubject(s.id)
-	return func(m busMsg) {
-		if m.header(relaywire.ConnectionProbeHeader) == "1" {
-			_ = m.respond(relayReplyDone)
-			return
-		}
+func (lp *loopSessions) receive(id string, mail bool) nats.MsgHandler {
+	return func(m *nats.Msg) {
 		now := time.Now().UnixNano()
-		_ = m.respond(relayReplyReceived)
-		seq, _ := strconv.ParseUint(m.header(relaywire.HeaderStreamSeq), 10, 64)
-		var stored int64
-		if at, err := time.Parse(time.RFC3339Nano, m.header(relaywire.HeaderStoredAt)); err == nil {
-			stored = at.UnixNano()
+		if event, _, ok := envelopeEvent(m.Data); ok {
+			lp.ns.receipts.add(receipt{EventID: event, Recv: now, Session: id, Agent: mail})
 		}
-		if id, _, ok := envelopeEvent(m.data()); ok && s.relay.take(seq) {
-			lp.receipts.add(receipt{EventID: id, Recv: now, Published: stored, Session: s.id,
-				Agent: m.header(relaywire.HeaderSubject) == agentSubject})
-		}
-		_ = m.respond(relayReplyDone)
-		s.relay.wrote(m.header(relaywire.HeaderStreamID), seq)
 	}
 }
 
-func msBetween(from, to int64) float64 { return float64(to-from) / 1e6 }
-
 type loopSessionsSummary struct {
-	UnitStartsPerS     float64 `json:"unit_starts_per_s"`
-	UnitLifeS          float64 `json:"unit_life_s"`
-	ReceiptDeadlineMs  float64 `json:"receipt_deadline_ms"`
-	Listeners          int     `json:"listeners"`
-	Started            int64   `json:"started"`
-	Stopped            int64   `json:"stopped"`
-	StartErrors        int64   `json:"start_errors"`
-	UnsubscribeErrors  int64   `json:"unsubscribe_errors"`
-	UnsubscribedTopics int64   `json:"unsubscribed_topics"`
-	HeartbeatErrors    int64   `json:"heartbeat_errors"`
-	ExitMessages       int64   `json:"exit_messages"`
-	ExitErrors         int64   `json:"exit_errors"`
-	StartMs            stat    `json:"start_ms"`
-	SubscribeMs        stat    `json:"subscribe_ms"`
-	UnsubscribeMs      stat    `json:"unsubscribe_ms"`
-	Concurrent         stat    `json:"concurrent"`
-	MostOnOneProposal  int     `json:"most_on_one_proposal"`
-	Spilled            int     `json:"spilled"`
-	DriverTopics       int     `json:"driver_topics"`
-	DriverSubscribed   bool    `json:"driver_subscribed"`
-	ExitTopic          string  `json:"exit_topic"`
+	UnitStartsPerS    float64 `json:"unit_starts_per_s"`
+	UnitLifeS         float64 `json:"unit_life_s"`
+	ReceiptDeadlineMs float64 `json:"receipt_deadline_ms"`
+	Started           int64   `json:"started"`
+	Stopped           int64   `json:"stopped"`
+	StartErrors       int64   `json:"start_errors"`
+	StopErrors        int64   `json:"stop_errors"`
+	HeartbeatErrors   int64   `json:"heartbeat_errors"`
+	ExitMessages      int64   `json:"exit_messages"`
+	ExitErrors        int64   `json:"exit_errors"`
+	Concurrent        stat    `json:"concurrent"`
+	MostOnOneProposal int     `json:"most_on_one_proposal"`
+	Spilled           int     `json:"spilled"`
+	DriverTopics      int     `json:"driver_topics"`
+	DriverSubscribed  bool    `json:"driver_subscribed"`
+	ExitTopic         string  `json:"exit_topic"`
 }
 
 func (lp *loopSessions) summary() loopSessionsSummary {
 	return loopSessionsSummary{
 		UnitStartsPerS: lp.cfg.unitStarts, UnitLifeS: lp.cfg.unitLife.Seconds(),
-		ReceiptDeadlineMs: float64(lp.cfg.receiptDeadline) / 1e6, Listeners: len(lp.listeners),
-		Started: lp.started.Load(), Stopped: lp.stopped.Load(), StartErrors: lp.startErrors.Load(),
-		UnsubscribeErrors: lp.unsubscribeErrors.Load(), UnsubscribedTopics: lp.unsubscribedTopics.Load(),
-		HeartbeatErrors: lp.heartbeatErrors.Load(),
-		ExitMessages:    lp.exits.Load(), ExitErrors: lp.exitErrors.Load(),
-		StartMs: mkStat(lp.startMs.snapshot()), SubscribeMs: mkStat(lp.subscribeMs.snapshot()),
-		UnsubscribeMs: mkStat(lp.unsubscribeMs.snapshot()), Concurrent: mkStat(lp.concurrent.snapshot()),
+		ReceiptDeadlineMs: float64(lp.cfg.receiptDeadline) / 1e6,
+		Started:           lp.started.Load(), Stopped: lp.stopped.Load(),
+		StartErrors: lp.startErrors.Load(), StopErrors: lp.stopErrors.Load(), HeartbeatErrors: lp.heartbeatErrors.Load(),
+		ExitMessages: lp.exits.Load(), ExitErrors: lp.exitErrors.Load(), Concurrent: mkStat(lp.concurrent.snapshot()),
 		MostOnOneProposal: lp.placer.mostOnOneProposal(), Spilled: lp.placer.spilled(),
 		DriverTopics: lp.driverTopics, DriverSubscribed: lp.driverUp.Load(), ExitTopic: lp.exit,
 	}

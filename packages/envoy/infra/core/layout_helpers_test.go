@@ -25,9 +25,9 @@ func declaredStep(t *testing.T, step natslayout.Step, in natslayout.Inputs) nats
 	return l
 }
 
-func productionInputs(t *testing.T, edgeMachines []string) natslayout.Inputs {
+func productionInputs(t *testing.T) natslayout.Inputs {
 	t.Helper()
-	in, err := natslayout.TopologyInputs(edgeMachines)
+	in, err := natslayout.TopologyInputs()
 	require.NoError(t, err)
 	return in
 }
@@ -189,7 +189,6 @@ func compareSnapshotStack(index int, stack snapshotStack) (refusals, reports []s
 }
 
 const (
-	stepEdgeMachine    = "example-edge"
 	outcomesStream     = "KV_envoy_role_outcomes"
 	outcomesInfo       = "$JS.API.CONSUMER.INFO.KV_envoy_role_outcomes.outcomes-1"
 	outcomesReset      = "$JS.API.CONSUMER.RESET.KV_envoy_role_outcomes.outcomes-1"
@@ -197,13 +196,9 @@ const (
 	outcomesFlowSecond = "$JS.FC.*.*.KV_envoy_role_outcomes.>"
 )
 
-func edgeInputs() natslayout.Inputs {
-	return natslayout.Inputs{EdgeMachines: []string{stepEdgeMachine}}
-}
-
-func catchupInputs(t *testing.T, edgeMachines []string) natslayout.Inputs {
+func catchupInputs(t *testing.T) natslayout.Inputs {
 	t.Helper()
-	in := productionInputs(t, edgeMachines)
+	in := productionInputs(t)
 	for _, family := range []string{"notifications.envoy.catchup.visibility", "notifications.envoy.catchup.witness"} {
 		in.CatchupStorageCalls = append(in.CatchupStorageCalls, natslayout.CatchupStorageCall{
 			Call: family, Target: bus.Stream, Response: natslayout.ResponseSingleton,
