@@ -258,6 +258,34 @@ test("a bar Comment focuses its composer from the margin's rail and from its Pin
   }
 });
 
+// SLOW(>=2s): one document seeded, its page opened and its margin folded.
+test("on the folded margin only Show margin opens it, and a press on the rest of its strip opens nothing", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", spec: initialMarkdown, title: "Folded" });
+  const alice = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/spec`);
+    await expect(documentEditor(page)).toContainText(initialMarkdown);
+    await page.getByRole("button", { name: "Hide margin" }).click();
+    const strip = page.getByTestId("margin-rail");
+    await expect(strip).toBeVisible();
+    const box = await strip.boundingBox();
+    if (box === null) throw new Error("UNKNOWN: the strip of the folded margin has no box");
+
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await nextFrames(page);
+    await expect(strip, "a press on the middle of the strip opened the margin").toBeVisible();
+
+    await strip.getByRole("button", { exact: true, name: "Show margin" }).click();
+    await expect(strip, "Show margin left the margin folded").toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
 test("an agent's quote-anchored comment and ask render as highlights in open editors", async ({
   browser,
 }) => {
