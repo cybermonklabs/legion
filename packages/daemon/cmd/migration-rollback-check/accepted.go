@@ -61,6 +61,7 @@ var acceptedMigrations = []acceptedMigration{{
 		"8cb167e785c52954d9a8638c13e8686293668d9c", "c6949d6b015932c3c6a7d9e18ba8b613a96d874f",
 		"a8446718f29aca8c88675b47cda82103f4bad78b", "92a549c0021ce526f36df2d8d13949eaa24618f4",
 		"3dcf7b911259ab95b87217c097ade9f32ad3ad36", "8fc2950b6ac6f1d1c6c47404d0f3ef057d7fedd6",
+		"598e68948cfce764f7852d772a52edd2a9b8fac9",
 	},
 	findings: []string{"DO sha256:35eb4441e476772cd0b5c42d052cb6ce09e8757cbd7bad950648b306f34856fd"},
 	reason: "The block reads issues and experiment_assignments and changes no row, object or setting. " +
