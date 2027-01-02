@@ -299,8 +299,6 @@ func (s *Server) stepWriter(w http.ResponseWriter, r *http.Request, supplied *mo
 	return actor, false, ok
 }
 
-const assigneeQuery = `select assignee from issues where key = $1`
-
 func refuseAllButTheAssignee(ctx context.Context, tx pgx.Tx, key string, actor model.Actor) error {
 	var assignee *string
 	if err := tx.QueryRow(ctx, assigneeQuery, key).Scan(&assignee); err != nil {
