@@ -666,7 +666,7 @@ func TestAReviewerRoleInitWhosePreparationFailsEndsItsProcessesBeforeItReturns(t
 		})
 	}
 	t.Run("shim cannot start", func(t *testing.T) {
-		requireRoleInitLeavesNothing(t, reviewLeftoverPlan{reviewStagePlan: base, Fetch: fetchPasses}, "role-init: start the role's shim: ")
+		requireRoleInitLeavesNothing(t, reviewLeftoverPlan{reviewStagePlan: base, Fetch: fetchPasses}, "role-init: start the role's program: ")
 	})
 }
 

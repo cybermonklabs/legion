@@ -214,7 +214,7 @@ func TestNoAgentStartsWithoutTheLeakCheckThatItsImagePins(t *testing.T) {
 func TestAnAgentIsToldTheInstalledLeakCheckUnlessItsStartNamesOne(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	c := newCheckInstall(leakCheckPin, dir, t.TempDir(), nil, false)
+	c := newCheckInstall(leakCheckPin, dir, t.TempDir(), procgroup.NoReaper, false)
 	for _, frame := range slicedLeakCheck(t, leakCheckPin, packedLeakCheck(t, leakguardtest.Passes)) {
 		if result := c.receive(context.Background(), frame, func(string, ...any) {}); !result.OK {
 			t.Fatalf("the install answered %#v", result)

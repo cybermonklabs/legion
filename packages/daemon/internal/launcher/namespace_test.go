@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -193,7 +194,8 @@ func TestPIDOneLauncherCleansDetachedDescendants(t *testing.T) {
 		t.Run(end, func(t *testing.T) {
 			g := namespaceRig(t, 2*time.Second)
 			marker := filepath.Join(t.TempDir(), "detached")
-			script := `/usr/bin/setsid /bin/sh -c 'printf "%s ready\n" "$$" > "$DETACHED_MARKER"; exec /bin/sleep 600' &
+			script := `
+/usr/bin/setsid /bin/sh -c 'printf "%s ready\n" "$$" > "$DETACHED_MARKER"; exec /bin/sleep 600' &
 while [ ! -s "$DETACHED_MARKER" ]; do /bin/sleep 0.01; done
 `
 			if end == "stop" {
@@ -227,7 +229,8 @@ func TestPIDOneLauncherReapsOrphansWhileRoleStaysResident(t *testing.T) {
 	g := namespaceRig(t, 2*time.Second)
 	marker := filepath.Join(t.TempDir(), "orphan")
 	resultFile := filepath.Join(t.TempDir(), "reaped")
-	script := `/bin/sh -c '/usr/bin/setsid /bin/sh -c '\''/bin/sleep 0.1; printf "%s ready\n" "$$" > "$ORPHAN"; exit 0'\'' &' 
+	script := `
+/bin/sh -c '/usr/bin/setsid /bin/sh -c '\''/bin/sleep 0.1; printf "%s ready\n" "$$" > "$ORPHAN"; exit 0'\'' &' 
 while [ ! -s "$ORPHAN" ]; do /bin/sleep 0.01; done
 read pid unused < "$ORPHAN"
 while kill -0 "$pid" 2>/dev/null; do /bin/sleep 0.01; done
@@ -258,12 +261,14 @@ func TestPIDOneLauncherUsesConfiguredShutdownGrace(t *testing.T) {
 			g := namespaceRig(t, tc.grace)
 			ready := filepath.Join(t.TempDir(), "ready")
 			finished := filepath.Join(t.TempDir(), "finished")
-			script := `trap '/bin/sleep 1.2; printf done > "$FINISHED"; exit 0' TERM
+			script := `trap '/bin/sleep 1.2; printf done > "$FINISHED"; exit 0' INT TERM
 printf '1 ready\n' > "$READY"
 while :; do /bin/sleep 600 & wait; done
 `
 			if result := g.start(shimwire.LauncherStart{ID: "start", Generation: 1, Argv: []string{"/bin/sh", "-c", script},
-				Env: []string{"READY=" + ready, "FINISHED=" + finished}}); !result.OK {
+				Env: []string{"READY=" + ready, "FINISHED=" + finished,
+					ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=" + filepath.Join(t.TempDir(), "dsn")},
+				Agent: &shimwire.LauncherAgentOrder{Program: shimwire.AgentProgramOhMyPi, Executable: "/bin/sh"}}); !result.OK {
 				t.Fatalf("start: %+v", result)
 			}
 			published(t, ready)

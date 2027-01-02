@@ -209,7 +209,6 @@ go_test(
         "claude_sources_test.go",
         "claude_start_test.go",
         "claude_test.go",
-        "codex_test.go",
         "credential_wait_test.go",
         "daemonend_stray_test.go",
         "daemonend_test.go",

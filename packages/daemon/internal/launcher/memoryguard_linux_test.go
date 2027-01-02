@@ -612,24 +612,32 @@ func controllerHelperPids(t *testing.T, dir string, roleInit int, log *lockedBuf
 	}) {
 		t.Fatalf("the agent never said its commands were ready; the launcher's log:\n%s", log.String())
 	}
-	childWith := func(parent int, argument string) int {
-		children, err := procchildren.Of(parent)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, pid := range children {
-			cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
-			if err == nil && slices.Contains(strings.Split(string(cmdline), "\x00"), argument) {
-				return pid
+	childWith := func(parent int, argument string, below bool) int {
+		seen := map[int][]string{}
+		for parents := []int{parent}; len(parents) > 0; parents = parents[1:] {
+			children, err := procchildren.Of(parents[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, pid := range children {
+				cmdline, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "cmdline"))
+				args := strings.Split(strings.TrimSuffix(string(cmdline), "\x00"), "\x00")
+				if err == nil && slices.Contains(args, argument) {
+					return pid
+				}
+				seen[pid] = args
+				if below {
+					parents = append(parents, pid)
+				}
 			}
 		}
-		t.Fatalf("pid %d has the children %v, want one with the argument %q", parent, children, argument)
+		t.Fatalf("pid %d has below it %q, want one with the argument %q", parent, seen, argument)
 		return 0
 	}
-	agent := childWith(roleInit, "--mode")
+	agent := childWith(roleInit, "--mode", true)
 	return map[string]int{
-		"agent": agent, "eval": childWith(agent, ompEvalKernel),
-		"python": childWith(agent, filepath.Join(dir, "kernel.py")), "shell": childWith(agent, "/bin/sh"),
+		"agent": agent, "eval": childWith(agent, ompEvalKernel, false),
+		"python": childWith(agent, filepath.Join(dir, "kernel.py"), false), "shell": childWith(agent, "/bin/sh", false),
 	}
 }
 

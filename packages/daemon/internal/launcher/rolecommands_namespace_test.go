@@ -224,7 +224,7 @@ func TestAStopProvesNoEndWhileACommandOfTheStartIsLeft(t *testing.T) {
 	for name, program := range map[string]bool{"of a start that ran no program": false, "beside the program": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r := newRoleCommandRig(t)
+			r := newRoleCommandRigFor(t, filepath.Join("roles", "a", RolePrivateDir, shimwire.GenerationDir(5), agentSocketFile))
 			run := r.m.Run
 			if program {
 				r.m.private = filepath.Join(r.cover.RolesDir, r.role, RolePrivateDir)

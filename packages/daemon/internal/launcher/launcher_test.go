@@ -1089,12 +1089,14 @@ snapshot() {
   fi
   mv "$dest.tmp" "$dest"
 }
+set -- "$F1" "$F2" "$F3" "$F4" "$F5" "$F6" "$F7" "$F8"
 snapshot /tmp/before "$@"
 while [ ! -e /tmp/refresh ]; do /bin/sleep 0.01; done
 snapshot /tmp/after "$@"
 `
-	start := shimwire.LauncherStart{ID: "start", Generation: 1, Argv: []string{
-		"/bin/sh", "-c", probe, "probe", filepath.Join(f.fixed, RoleGHDir, "hosts.yml"),
+	start := shimwire.LauncherStart{ID: "start", Generation: 1, Argv: []string{"/bin/sh", "-c", probe, "probe"}}
+	for i, path := range []string{
+		filepath.Join(f.fixed, RoleGHDir, "hosts.yml"),
 		filepath.Join(f.rolesDir, "reviewer", RoleGHDir, "hosts.yml"),
 		filepath.Join(f.rolesDir, "reviewer", RoleLauncherDir, LauncherTokenFile),
 		siblingProjection,
@@ -1102,7 +1104,9 @@ snapshot /tmp/after "$@"
 		filepath.Join(f.fixed, RoleAgentSecretsDir, "enrollment"),
 		filepath.Join(siblingKeys, "key.pem"),
 		filepath.Join(siblingKeys, "enrollment"),
-	}}
+	} {
+		start.Env = append(start.Env, fmt.Sprintf("F%d=%s", i+1, path))
+	}
 	tester.readInOrder()
 	if got := tester.start(start); !got.OK {
 		t.Fatalf("start tester: %v", got.Error)
@@ -1413,7 +1417,7 @@ func TestAStartAfterTheContainersStopIsRefused(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	got := startCommand(ctx, t, m, shimwire.LauncherStart{ID: "start-1", Generation: 1, Argv: []string{"/bin/sh", "-c", "exit 0"}}, startMark{})
-	if got.OK || !strings.Contains(got.Error, "stopping") {
+	if got.OK || !strings.Contains(got.Error, "generation 1 was stopped") {
 		t.Fatalf("start after the container's stop = %#v, want a refusal", got)
 	}
 	if m.child != nil {

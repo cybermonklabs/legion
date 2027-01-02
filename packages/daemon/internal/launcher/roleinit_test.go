@@ -1715,10 +1715,10 @@ func TestTheRoleNamespaceCheckRunsARoleGeneration(t *testing.T) {
 		}
 	}
 	if report["clean"] != "passed" {
-		t.Errorf("the check over a shim that exits 0 = %q, want passed\n%s", report["clean"], output)
+		t.Errorf("the check over a program that exits 0 = %q, want passed\n%s", report["clean"], output)
 	}
-	if got := report["failing"]; !strings.Contains(got, "did not run its shim to a clean exit") || !strings.Contains(got, "Code:1") {
-		t.Errorf("the check over a shim that exits 1 = %q, want a refusal naming exit 1\n%s", got, output)
+	if got := report["failing"]; !strings.Contains(got, "did not run its program to a clean exit") || !strings.Contains(got, "Code:1") {
+		t.Errorf("the check over a program that exits 1 = %q, want a refusal naming exit 1\n%s", got, output)
 	}
 }
 
