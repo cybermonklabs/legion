@@ -1040,8 +1040,9 @@ func TestPublicPlanEventConcealsForeignPrivateArchitect(t *testing.T) {
 	const repository = "acme/source"
 	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), repository)
 	source.SetPlan(t, apitest.GraphTask("work"))
-	const supplied = ":::plan_task{#work role=\"implementer\"}\nImplement the work.\n:::\n\n" +
-		":::plan_task{#verify role=\"tester\" needs=\"work\" attests=\"work\"}\nVerify the work.\n:::\n"
+	work := "dispatch://" + source.Issue.Key + "/artifact/plan-md#b-work"
+	supplied := ":::plan_task{#work role=\"implementer\"}\nImplement the work.\n:::\n\n" +
+		fmt.Sprintf(":::plan_task{#verify role=\"tester\" needs=%q attests=%q}\nVerify the work.\n:::\n", work, work)
 	artifact := apitest.UploadVersionsTo(t, source.Handler, source.Issue.Key, "plan.md", supplied)
 	consumer := testserver.DefaultDependencyIssue(t, tour)
 	consumer.SetPlan(t, apitest.GraphTask("waiting", "dispatch://"+source.Issue.Key))
