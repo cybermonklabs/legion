@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// answerWait is how long a server has for its answer. No answer of a store or of the list of connections says that it is the
-// last one, so each question for that list takes all of it.
 const answerWait = 2 * time.Second
 
 // Stack is where the questions go. Log are the servers of the notification log, with the two logins of the program that moves a
@@ -51,8 +49,6 @@ func Read(ctx context.Context, stack Stack) Found {
 	return found
 }
 
-// ownStores are the stores that only the role service uses. The two of the groups' records are not among them, since the
-// listeners read those.
 func ownStores() []string {
 	stores := []string{"KV_" + topology.RoleLeasesBucket, "KV_" + topology.RoleSuccessionBucket, "KV_" + topology.RoleOutcomesBucket}
 	for n := range topology.RoleMailStreams {
@@ -109,8 +105,6 @@ func AskStores(ctx context.Context, nc *nats.Conn, streams []string) []Store {
 	return stores
 }
 
-// askStore sends one question. The servers report a refused publish on the connection and answer nothing, and do so before they
-// answer the flush behind it.
 func askStore(ctx context.Context, nc *nats.Conn, stream string) (Store, *nats.Subscription) {
 	store, subject, inbox := Store{Name: stream}, infoSubject(stream), nc.NewInbox()
 	before := nc.LastError()

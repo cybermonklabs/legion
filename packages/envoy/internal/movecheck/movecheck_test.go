@@ -23,7 +23,6 @@ func connected(server, name string) natscensus.Connection {
 	return natscensus.Connection{Server: server, ClientName: name}
 }
 
-// ready is a stack on which a group may move to the role service.
 func ready() movecheck.Found {
 	found := movecheck.Found{
 		Rule: rule,

@@ -57,7 +57,6 @@ func TestALostConnectionStartsTheMoveAnew(t *testing.T) {
 	}
 }
 
-// lostInRead is a side whose connection is lost while it is read, once the groups' records have answered.
 type lostInRead struct {
 	rolemove.Side
 	reads *int

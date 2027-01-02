@@ -22,8 +22,6 @@ import (
 
 const password = "movecheck-password-not-a-secret"
 
-// start runs a server with a system account whose user may ask for connections alone, and an account of the programs. There the
-// user mover may ask for each store but KV_forbidden.
 func start(t *testing.T, name string, hasStores bool) *server.Server {
 	t.Helper()
 	jetStream, account := "", ""
