@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubsend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -514,8 +515,10 @@ func startCommitPulls(ctx context.Context, pool *store.Pool, installation int64)
 	paidAt := time.Now()
 	minute, taken, err := takeCommitPullPermit(ctx, pool, installation, false, time.Time{})
 	if err != nil {
-		slog.Warn("dispatch delivery: the commit-pulls budget was not read; the read does not start",
-			"installation", installation, "error", err)
+		if !accesslog.ClientEnded(ctx) {
+			slog.Warn("dispatch delivery: the commit-pulls budget was not read; the read does not start",
+				"installation", installation, "error", err)
+		}
 		return nil, fmt.Errorf("%w: %w", ErrCommitPullPaced, err)
 	}
 	if !taken {
@@ -542,10 +545,11 @@ func (p *commitPullPacing) permit(ctx context.Context, installation int64) error
 		err = countCommitPullRead(ctx, p.pool, installation, from)
 	}
 	switch {
-	case err != nil && !from.IsZero():
+	case err == nil || accesslog.ClientEnded(ctx):
+	case !from.IsZero():
 		slog.Warn("dispatch delivery: a commit-pulls request is sent on its read's permit, left in the minute it was taken in",
 			"installation", installation, "error", err)
-	case err != nil:
+	default:
 		slog.Warn("dispatch delivery: a commit-pulls request is sent without its permit counted",
 			"installation", installation, "error", err)
 	}

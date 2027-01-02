@@ -3435,6 +3435,34 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   For the versions between those two it compares the questions' names and the places they were copied from (`copied_from`).
   An ask that moves to another document changes no question that its comments name, so its trigger (`refs_grammar_owe_ask_scope`) owes the ask's comments and their replies.
 
+- A request waits a limited time for a connection of a pool that requests share: a short time in all until it has had one, longer for each later one, and without a limit once it has committed, once an answer other than the refusal of a wait has begun, or where it is the server's own work (`connwait`).
+  A request takes a connection for each statement and the queue is first in, first out, so with one limit for every wait an overloaded server would refuse most requests late, after it had done most of their work.
+  The state is the request's (`accesslog.Timing`), and it is read when the time is up, because another read of the request can have had a connection meanwhile.
+  The limit follows the request's context on every pool that a request can wait for, and never one pool by its name; a pool that no request shares is opened without it (`withoutWaitBounds`).
+  The refusal has an error type of its own that wraps no context error, since code that finds one takes it for a client that left or for a limit of its own, and keeps, hides or repeats what it should pass on.
+  Once a wait of a request is refused, each later wait of it is refused at once, so the request stores nothing that it did not check.
+  That holds after its refusal is written too, since each wait before the handler returns would hold the refusal back: what must still be done then, such as the release of the request's key, runs beside the request on `Server.Detached`.
+  Many reads of a request only log their failure and leave out what they could not read, which would hide a part of an answer or say that something is missing.
+  So `requestkit.AnswerRefusedWait` sends the refusal in the place of any other answer that a route begins after a refused wait.
+  It stands around all the layers of a route.
+  The keyed layer (`usecases.KeyedWrites`) puts the refusal in the place of the answer that it holds before that, since it would otherwise keep the other answer under the request's key.
+  A write that runs again after a conflict is one request here, so a refused wait in any of its runs ends it.
+  Outside the API's routes, each place that answers a client passes the refusal up.
+  `connwait.Apart` marks the exceptions: the near-copy check of a create, whose answer says that it was not made, each member of `reference-reads`, which has an answer of its own, the second connection of an Inbox read, which only makes it faster, and the read of the stored display trees, which the request builds itself where it has none.
+  `apirefusal.WaitRefusalOf` chooses the answer as it is written: `429 OVERLOADED` says that nothing ran, and `503 DATABASE_BUSY` every other case.
+  Whatever still needs a connection after a refusal, such as the release of the request's key, runs once the answer is out.
+  A request that the server sends itself for another one, such as an undo's own calls, has a state of its own, and its commit ends the limit of the outer request too, which would otherwise answer that nothing was stored.
+
+- A read that several requests share runs under no request's limit (`connwait.Shared`, `connwait.Group`).
+  Each request that waits for it has its own limit on the read's wait for a connection, so the request that began the read cannot take it from the others.
+  The read ends where each request that still waited for it was refused and it has written nothing (`connwait.WhileWanted`), because each was told that nothing is stored, and because its wait would keep a place in the pool's queue that nobody uses.
+  The renewal of a login holds to that until it asks the issuer, and the import of an architecture source until its first write.
+  The renewal of a login or of a GitHub link ends the limit once the issuer has answered, because the old token is spent by then and a store that does not happen would sign the person out.
+  For the same reason no other time limit holds on that store.
+  A write that the secrets broker has done ends it too, for every route (the client that `cipher.New` makes): a refusal would have the caller send again what the broker did.
+  The store of a GitHub link can so outlast the claim on its refresh, and another process that takes the claim is refused for the spent token and records the link as lost.
+  The store therefore matches the generations of the link and of its token and not the claim: an unlink raises the link's generation, so the store undoes none.
+
 - A task subagent has an exact private agent subject on its parent's consumer, not a separate login.
   For a direct send, the listener checks the parent's credential and the child's exact registered subject.
   A child subject confers no subscription to siblings or to a parent that did not register it.

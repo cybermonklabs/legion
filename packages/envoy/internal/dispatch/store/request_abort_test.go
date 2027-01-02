@@ -1884,6 +1884,8 @@ func pooledByName(t *testing.T, pool *Pool, name string) *pgxpool.Pool {
 	switch name {
 	case "requests":
 		opened = pool.pool
+	case "request-role":
+		opened = pool.requests[0].pool
 	case "rooms":
 		var rooms SeparatePool
 		rooms, err = pool.Rooms()

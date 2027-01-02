@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"slices"
 	"strconv"
 	"strings"
@@ -138,7 +139,7 @@ func (read *v2IssueListRead) continuedSnapshotViewer(r *http.Request, tx pgx.Tx,
 }
 
 func (s *Server) inContinuationSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
-	return pgx.BeginTxFunc(ctx, s.Deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, read)
+	return pgx.BeginTxFunc(store.AsideFromRequest(ctx), s.Deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, read)
 }
 
 type keyStatementSettings struct{ set, restore string }

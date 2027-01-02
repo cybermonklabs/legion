@@ -119,8 +119,8 @@ var ServerConfirmGoingApprovalForTest = func(s *core.Server, ctx apicontext.Cont
 	return Of(s).confirmGoingApproval(ctx, q, run, plan, login)
 }
 
-var ServerGoingRowCheckRefusalForTest = func(s *core.Server, run string, reason string, err error) *apirefusal.AgentRefusal {
-	return Of(s).goingRowCheckRefusal(run, reason, err)
+var ServerGoingRowCheckRefusalForTest = func(s *core.Server, ctx apicontext.Context, run string, reason string, err error) *apirefusal.AgentRefusal {
+	return Of(s).goingRowCheckRefusal(ctx, run, reason, err)
 }
 
 func NewPlanBackendForTest(f PlanBackendFieldsForTest) *PlanBackend {

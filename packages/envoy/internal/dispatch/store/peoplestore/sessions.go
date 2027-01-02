@@ -26,6 +26,7 @@ func (s *PgSessionStore) EnsureSession(ctx context.Context, login string) (int64
 	if s == nil || s.pool == nil {
 		return 0, errors.New("ensure session: Postgres pool required")
 	}
+	ctx = store.AsideFromRequest(ctx)
 	var generation int64
 	err := s.pool.QueryRow(ctx, `
 		insert into user_sessions (login) values ($1)

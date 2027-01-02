@@ -56,6 +56,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/connwait",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/envoy",

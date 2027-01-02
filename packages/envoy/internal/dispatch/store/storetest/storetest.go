@@ -663,7 +663,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	t.Logf("storetest: %s cloned from %s in %s", name, template, time.Since(began).Round(time.Millisecond))
 	url := testdb.WithConnectDeadline(t, databaseURL(shared.server, name))
 	opening := time.Now()
-	database, err := store.Open(context.Background(), url, store.WithDecorator(defaultDecorators...))
+	database, err := store.Open(context.Background(), url, store.WithDecorator(defaultDecorators...), store.WithConnectionWaits(connectionWaits))
 	timing.end = time.Now()
 	timing.open = timing.end.Sub(opening)
 	if err != nil {

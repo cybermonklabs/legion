@@ -735,12 +735,13 @@ account from `BROKER_SERVICE_LOGINS` and redeploy the broker), such a dismissal 
 not answer at all (a timeout, a failed connection, a `408` or a `429` whatever its body names, a
 gateway's `502`, `503` or `504`, Dispatch's own `DATABASE_UNAVAILABLE`, `DATABASE_BUSY` or
 `OIDC_ISSUER_UNAVAILABLE`, or a `500` that names no code or names `INTERNAL`, which is how Dispatch answers a read its database
-failed), only the person a grant names as its approver ends it through the broker as an approver,
-since a revoke only takes access away. Every revoke through a group or as anyone is then refused
-`503 MEMBER_KIND_UNCHECKABLE`, whatever session holds the grant. A grant on a person's session can
+failed), a person whom the broker keeps as a full member revokes as while
+Dispatch answers. Of everyone else, only the person a grant names as its approver ends it through
+the broker as an approver, since a revoke only takes access away, and their revoke through a group
+or as anyone is refused `503 MEMBER_KIND_UNCHECKABLE`, whatever session holds the grant. A grant on a person's session can
 still be ended by that person, its operator, asking Dispatch nothing; a grant on a session that acts
 for no person (a service's pod, a person's pod that acts for its person no more, or a machine's
-own session) nobody but its named approver ends through the broker until Dispatch answers. What
+own session) only those two end through the broker until Dispatch answers. What
 remains for a pod's grant meanwhile is cluster access: delete the pod. Its grants then end when its
 lease lapses unrenewed (`BROKER_LEASE_SECONDS`), except that a session that names a session id
 leaves them dormant, used by nothing, for its next enrollment until `BROKER_SESSION_CARRY_SECONDS`

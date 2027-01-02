@@ -104,6 +104,7 @@ type codeFlow struct {
 	tokenBodyClock  clock.Clock
 	revocation      revocation
 	omitRefresh     bool
+	rotateRefresh   bool
 	spoil           func(claims map[string]any)
 }
 
@@ -466,6 +467,13 @@ func (i *Issuer) OmitRefreshTokens() {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.codeFlow.omitRefresh = true
+}
+
+// RotateRefreshTokens makes each renewal answer a new refresh token and refuse the old one from then on.
+func (i *Issuer) RotateRefreshTokens() {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.codeFlow.rotateRefresh = true
 }
 
 func (i *Issuer) SpoilIDTokens(change func(claims map[string]any)) {

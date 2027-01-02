@@ -83,6 +83,7 @@ go_test(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/cipher",
+        "//packages/envoy/internal/dispatch/connwait",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",

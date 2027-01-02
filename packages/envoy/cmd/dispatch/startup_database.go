@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -42,8 +43,9 @@ func storeOpenOptions(boot bootConfig) []store.OpenOption {
 }
 
 func openConfiguredStore(ctx context.Context, boot bootConfig, extra ...store.OpenOption) (*store.Store, error) {
-	opts := make([]store.OpenOption, 0, 4+len(extra))
-	opts = append(opts, store.WithRoles(boot.Roles), store.WithPoolSizes(boot.PoolSizes))
+	opts := make([]store.OpenOption, 0, 5+len(extra))
+	opts = append(opts, store.WithRoles(boot.Roles), store.WithPoolSizes(boot.PoolSizes),
+		store.WithConnectionWaits(cmp.Or(boot.ConnectionWaits, connwait.DefaultBounds)))
 	opts = append(opts, boot.poolOptions()...)
 	return store.Open(ctx, boot.DatabaseURL, append(opts, extra...)...)
 }

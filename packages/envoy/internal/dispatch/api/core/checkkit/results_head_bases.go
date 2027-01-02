@@ -2,7 +2,6 @@ package checkkit
 
 import (
 	"context"
-	"log/slog"
 	"slices"
 	"strings"
 
@@ -62,7 +61,7 @@ func (c *ComparisonReader) headBases(ctx context.Context, check displaymodel.Che
 	issueKey := check.IssueKey
 	heads, err := c.attributedHeads(ctx, issueKey)
 	if err != nil {
-		slog.Warn("dispatch: read the pull request heads of a check's issue", append([]any{"issue", issueKey}, apirefusal.LogFields(err)...)...)
+		apirefusal.WarnUnread(ctx, err, "dispatch: read the pull request heads of a check's issue", "issue", issueKey)
 		compared := noBases(model.ReasonReadFailed)
 		compared.headReadErr = err
 		return compared

@@ -55,10 +55,11 @@ const lastRequestIsStale = `(last_request_at is null or last_request_at < now() 
 // at most. So one statement creates the row where there is none and answers whether a row that
 // stood owes a request, and only that opens a transaction and waits for the row's lock
 // (writeStaleRequest), whose write asks again, since two requests can both read an old row. Neither
-// is part of the request's own change (store.AsideFromRequest), so the limit on the request's waits
-// for its turn stays in force, and a write whose attempt resolves the person can still run again. The
-// create can wait only for another transaction that creates the same person or for a lock on the
-// table, as a migration takes. It does work of its own, so it keeps the role's default bound.
+// write is part of the request's own change (store.AsideFromRequest), so the limits on the request's
+// waits for its turn and for a connection stay in force, and a write whose attempt resolves the person
+// can still run again. The create can wait only for another transaction that creates the same person or
+// for a lock on the table, as a migration takes. It does work of its own, so it keeps the role's
+// default bound.
 func (s *PgPeopleStore) Record(ctx context.Context, email string) error {
 	ctx = store.AsideFromRequest(ctx)
 	var stale bool
@@ -93,7 +94,7 @@ func (s *PgPeopleStore) RecordRequest(ctx context.Context, email string) error {
 }
 
 func (s *PgPeopleStore) writeStaleRequest(ctx context.Context, email string) error {
-	return s.writeRow(store.AsideFromRequest(ctx), email, lockStaleRequestRow, recordRequestSQL, email)
+	return s.writeRow(ctx, email, lockStaleRequestRow, recordRequestSQL, email)
 }
 
 func lockPersonRow(ctx context.Context, tx pgx.Tx, email string) error {
@@ -210,6 +211,7 @@ func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refre
 // 20261208222018), all in that one transaction, the locks in that order: people, user_sessions,
 // browser_principals.
 func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *string, refreshToken, name string, principal *auth.Principal) (string, error) {
+	ctx = store.AsideFromRequest(ctx)
 	if err := s.retirePlainBeforeSignIn(ctx, email); err != nil {
 		return "", err
 	}

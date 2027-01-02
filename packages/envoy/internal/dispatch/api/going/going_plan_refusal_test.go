@@ -29,7 +29,7 @@ func TestAPlanCallsRefusalRepeatsOnlyThePlansOwnWords(t *testing.T) {
 		{"an agent refusal under another error", fmt.Errorf("store the plan: %w", named), apicode.AgentRowSkipped, "a required change did not land"},
 		{"a plan's refusal under another error", fmt.Errorf("https://user:planted-secret@upstream.example: %w", own), apicode.AgentCallFailed, "the server could not complete the agent request"},
 	} {
-		refused := agent.planCallRefusal("run", row.err)
+		refused := agent.planCallRefusal(t.Context(), "run", row.err)
 		if !refused.HasCode(row.code) || refused.Message != row.text {
 			t.Errorf("%s: answered %q, want %q", row.name, refused, apirefusal.AgentError(row.code, row.text, ""))
 		}

@@ -37,6 +37,17 @@ import (
 // that pgx prepares first counts once, and the prepare's time is part of that statement's time.
 // A wait for a pooled connection includes the time to open a new connection, and a wait that
 // failed still counts.
+//
+// It also holds what a wait for a pooled connection needs to know of its request (connwait):
+// whether the request has had one, how long it waited before the first, whether a wait of it was
+// refused, whether it has committed and whether it called anything outside. Three of its waits are on
+// the line of a request that has them, each the longest of its kind: db_first_wait_ms, up to the
+// request's first connection, and db_later_wait_ms, after it, are the waits that connwait bounds, the
+// wait of a shared read that the request joined included, which db_wait_ms leaves out;
+// db_wait_after_commit_ms began after the request had committed.
+//
+// A request that the server sends itself for another request, on that one's context, has a Timing of
+// its own. What it commits is the outer request's work too, so neither waits under a bound after it.
 type Timing struct {
 	database    atomic.Int64
 	statements  atomic.Int64
@@ -45,6 +56,18 @@ type Timing struct {
 	horizonWait atomic.Int64
 	githubCalls atomic.Int64
 	accessCheck atomic.Int64
+
+	connected       atomic.Bool
+	unconnectedWait atomic.Int64
+	firstWait       atomic.Int64
+	laterWait       atomic.Int64
+	commits         atomic.Int64
+	commitWait      atomic.Int64
+	outside         atomic.Bool
+	unbounded       atomic.Bool
+	refusedWait     atomic.Bool
+
+	outer *Timing
 }
 
 // TimingOf is the Timing of the request whose line ctx carries, or nil for a context that carries
@@ -73,6 +96,120 @@ func (t *Timing) AddPoolWait(waited time.Duration) {
 	if t != nil {
 		t.poolWait.Add(int64(waited))
 	}
+}
+
+// NoteConnection notes that the request has had a pooled connection.
+func (t *Timing) NoteConnection() {
+	if t != nil && !t.connected.Load() {
+		t.connected.Store(true)
+	}
+}
+
+// Connected reports whether the request, or the one it was sent for, has had a pooled connection.
+func (t *Timing) Connected() bool {
+	return t != nil && (t.connected.Load() || t.outer.Connected())
+}
+
+// AddUnconnectedWait adds one wait of a request that had had no connection until its end, which the
+// waits after it take off their bound, and keeps the longest.
+func (t *Timing) AddUnconnectedWait(waited time.Duration) {
+	if t != nil {
+		t.unconnectedWait.Add(int64(waited))
+		keepLongest(&t.firstWait, waited)
+	}
+}
+
+// AddLaterWait keeps the longest bounded wait of a request that had had a connection.
+func (t *Timing) AddLaterWait(waited time.Duration) {
+	if t != nil {
+		keepLongest(&t.laterWait, waited)
+	}
+}
+
+func keepLongest(kept *atomic.Int64, waited time.Duration) {
+	for longest := kept.Load(); int64(waited) > longest; longest = kept.Load() {
+		if kept.CompareAndSwap(longest, int64(waited)) {
+			return
+		}
+	}
+}
+
+// UnconnectedWait is how long the request has waited in all before its first connection.
+func (t *Timing) UnconnectedWait() time.Duration {
+	if t == nil {
+		return 0
+	}
+	return time.Duration(t.unconnectedWait.Load())
+}
+
+// NoteCommit notes that the request sends a commit of its own work, and that the request it was sent
+// for does. TakeBackCommit undoes it where the database proves that the commit stored nothing.
+func (t *Timing) NoteCommit() { t.addCommits(1) }
+
+// TakeBackCommit undoes one NoteCommit.
+func (t *Timing) TakeBackCommit() { t.addCommits(-1) }
+
+func (t *Timing) addCommits(sent int64) {
+	for ; t != nil; t = t.outer {
+		t.commits.Add(sent)
+	}
+}
+
+// Committed reports whether the request has committed work of its own, or is about to.
+func (t *Timing) Committed() bool { return t != nil && t.commits.Load() > 0 }
+
+// AddWaitAfterCommit keeps the longest wait for a pooled connection that began after the request
+// had committed.
+func (t *Timing) AddWaitAfterCommit(waited time.Duration) {
+	if t != nil {
+		keepLongest(&t.commitWait, waited)
+	}
+}
+
+// Unbound ends every bound on the request's waits for a pooled connection.
+func (t *Timing) Unbound() {
+	if t != nil {
+		t.unbounded.Store(true)
+	}
+}
+
+// Unbounded reports whether the request's waits for a pooled connection have no bound: it has
+// committed, its answer has begun and is no refusal of one of them, it is background work (AsBackground),
+// or it was sent for a request whose own waits have none.
+func (t *Timing) Unbounded() bool {
+	return t != nil && (t.unbounded.Load() || t.Committed() || t.outer.Unbounded())
+}
+
+// NoteRefusedWait notes that a wait of the request for a pooled connection was refused.
+func (t *Timing) NoteRefusedWait() {
+	if t != nil {
+		t.refusedWait.Store(true)
+	}
+}
+
+// RefusedWait reports whether a wait of the request for a pooled connection was refused.
+func (t *Timing) RefusedWait() bool { return t != nil && t.refusedWait.Load() }
+
+// CalledOutside reports whether the request has called another service (NoteOutsideCall), GitHub
+// among them.
+func (t *Timing) CalledOutside() bool {
+	return t != nil && (t.outside.Load() || t.githubCalls.Load() > 0)
+}
+
+// NoteOutsideCall notes that the request of ctx calls another service, so a refusal of it no longer
+// says that nothing ran. A check of the request's own credential is no such call.
+func NoteOutsideCall(ctx context.Context) {
+	if t := TimingOf(ctx); t != nil {
+		t.outside.Store(true)
+	}
+}
+
+type backgroundKey struct{}
+
+// AsBackground is ctx for work that the server does through one of its own routes and that no caller
+// waits for: a request served on it waits for a pooled connection without a bound.
+func AsBackground(ctx context.Context) context.Context {
+	return context.WithValue(ctx, backgroundKey{}, true)
 }
 
 // AddRosterWait adds one read of the listener's session list.

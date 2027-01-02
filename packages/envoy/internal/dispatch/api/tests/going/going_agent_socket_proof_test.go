@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestAgentSocketKeepsRefusalEnvelopeBytes(t *testing.T) {
@@ -134,6 +135,34 @@ func (p *agentSocketFaultPeople) Membership(ctx context.Context, login string) (
 		return auth.PersonMembership{}, false, agentSocketGrantReadError{}
 	}
 	return p.PeopleStore.Membership(ctx, login)
+}
+
+func TestAnAgentThatLeavesDuringACallWritesNoErrorLine(t *testing.T) {
+	t.Parallel()
+	logged := new(logtest.Buffer)
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Logger: slog.New(slog.NewTextHandler(logged, nil))})
+	id := apitest.StartCommandBarRun(t, handler, "alice")
+	t.Run("the call", func(t *testing.T) {
+		client, request := testserver.E4Lease(t, served, id)
+		request.Kind, request.Tool = agentwire.KindRoute, "dispatch_whoami"
+		apitest.HoldLock(t, database, "lock table going_runs in access exclusive mode")
+		agent, leave := context.WithCancel(t.Context())
+		defer leave()
+		ended := make(chan error, 1)
+		go func() {
+			_, err := client.Call(agent, request)
+			ended <- err
+		}()
+		apitest.AwaitLockWaiters(t, database, 1)
+		leave()
+		if err := testwait.Receive(t, "the call whose agent left", ended); err == nil {
+			t.Error("the call whose agent left answered")
+		}
+		testwait.Eventually(t, "the server to end the statement of the agent that left", func() bool { return apitest.LockWaiters(t, database) == 0 })
+	})
+	if lines := logged.Lines("dispatch: agent request failed"); lines != "" {
+		t.Errorf("the call whose agent left wrote: %s", lines)
+	}
 }
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault).

@@ -227,12 +227,11 @@ func (u *undecodable) Error() string { return u.answer() + ": " + u.err.Error() 
 func (u *undecodable) Unwrap() error { return u.err }
 
 // ProxyREST answers a GitHub read of the dashboard: from facts where facts holds the answer (nil
-// holds none), else from GitHub as the App's installation.
+// holds none), else from GitHub as the App's installation. A read of Dispatch's own that got no
+// database connection in time ends the request, so a busy database sends no reads to GitHub.
 //
 // Requests for one path, or for one pull request or issue in any case of its repository's name,
-// share one read of GitHub, by a flight of its own and not by singleflight: an answer that outdates
-// other paths also marks the reads of them that still run as stale, and singleflight shows neither
-// the keys that run nor a call's state.
+// share one read of GitHub.
 //
 // What reader hides (nil hides nothing) answers what GitHub answers for a number or a commit that it
 // does not have, or for a repository that it does not know, before the facts or GitHub are asked. So
@@ -274,6 +273,9 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		return
 	}
 	token, grants, err := client.RepositoryTokenGrants(r.Context(), owner, repo)
+	if apirefusal.WriteWaitRefusal(w, r, refusalform.V1, err) {
+		return
+	}
 	if limited, ok := githubapp.AsRateLimit(err); ok {
 		rateLimited(w, r, target, limited)
 		return
@@ -301,6 +303,9 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		body, ok, err := read.stored(r.Context(), facts, storedTarget{repository: name, group: group, path: path, rawQuery: r.URL.RawQuery})
 		switch {
 		case err != nil:
+			if apirefusal.WriteWaitRefusal(w, r, refusalform.V1, err) {
+				return
+			}
 			if !accesslog.ClosedByClient(w, err) {
 				slog.Warn("dispatch: GitHub proxy could not read the stored facts, so it reads GitHub",
 					append([]any{"path", target}, apirefusal.LogFields(err)...)...)
@@ -391,6 +396,9 @@ func (p proxyRead) write(w http.ResponseWriter) {
 }
 
 func answeredFailure(w http.ResponseWriter, r *http.Request, target string, answer proxyRead, err error) bool {
+	if apirefusal.WriteWaitRefusal(w, r, refusalform.V1, err) {
+		return true
+	}
 	if answer.kept() {
 		seconds := int64(answer.keptAge / time.Second)
 		const kept = "dispatch: GitHub proxy served a kept answer"

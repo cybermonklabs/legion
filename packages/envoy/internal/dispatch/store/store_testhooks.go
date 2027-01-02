@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
@@ -293,4 +294,10 @@ func afterSessionStep(ctx context.Context, state SessionTuplesState) error {
 		return observer(state)
 	}
 	return nil
+}
+
+// RequestTimerForTest is the tracer that times a request on a store and bounds its waits for a
+// connection, before tracer.
+func RequestTimerForTest(tracer pgx.QueryTracer, bounds connwait.Bounds) pgx.QueryTracer {
+	return withRequestTime(tracer, requestTimer{bounds: &bounds})
 }

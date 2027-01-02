@@ -46,9 +46,10 @@ func TestARefusalsSiteIsTheCallerOutsideTheWriters(t *testing.T) {
 	_, file, line, _ := runtime.Caller(0)
 	writeError(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), apicode.NoRoute)
 	lookalike := Error(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), apicode.NoRoute)
+	apirefusal.WarnUnread(t.Context(), http.ErrBodyNotAllowed, "a read failed")
 	logged := records.Records()
-	if len(logged) != 2 {
-		t.Fatalf("the writer logged %d records, want two", len(logged))
+	if len(logged) != 3 {
+		t.Fatalf("the writers logged %d records, want three", len(logged))
 	}
 	for i, want := range []struct {
 		line    int
@@ -56,6 +57,7 @@ func TestARefusalsSiteIsTheCallerOutsideTheWriters(t *testing.T) {
 	}{
 		{line + 1, "the call of the registered forwarder"},
 		{lookalike, "the write inside the function that only shares a forwarder's short name"},
+		{line + 3, "the read that warns of its failure"},
 	} {
 		if site, wantSite := attrsOf(logged[i])["site"].String(), fmt.Sprintf("%s:%d", file, want.line); site != wantSite {
 			t.Errorf("site of record %d = %q, want %s, %q", i, site, want.meaning, wantSite)

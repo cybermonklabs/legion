@@ -3,9 +3,14 @@ package events
 import (
 	"context"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 )
 
 type horizonFlight struct {
+	shared                            connwait.Shared
+	waiting                           int
+	stopWaiting                       context.CancelFunc
 	number                            uint64
 	generation                        uint64
 	done                              chan struct{}
@@ -30,6 +35,15 @@ func (h *Horizon) expire(flight *horizonFlight) {
 	defer h.mu.Unlock()
 	if h.inFlight == flight {
 		close(flight.overdue)
+	}
+}
+
+func (h *Horizon) leave(flight *horizonFlight) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	flight.waiting--
+	if flight.waiting == 0 {
+		flight.stopWaiting()
 	}
 }
 
@@ -85,12 +99,16 @@ func (h *Horizon) observe(ctx context.Context, after uint64, own *ownRuns) (uint
 			h.inFlight = flight
 			own.started = append(own.started, flight)
 		}
+		flight.waiting++
 		h.mu.Unlock()
+		awaited, leave := flight.shared.Join(ctx)
 		end := flight.done
 		if joined {
 			h.afterObservationParkedForTest()
 		} else {
-			go h.run(ctx, flight)
+			running, stop := context.WithCancel(flight.shared.Carry(context.WithoutCancel(ctx)))
+			flight.stopWaiting = stop
+			go h.run(running, flight)
 			if passedOver > 0 {
 				h.log().Warn("dispatch: an event horizon observation ran past its bound; live event readers stop waiting on it and observe again",
 					"observation", passedOver, "running_for", ranFor, "bound", horizonObservationBound)
@@ -103,10 +121,14 @@ func (h *Horizon) observe(ctx context.Context, after uint64, own *ownRuns) (uint
 		}
 		select {
 		case <-end:
+			leave()
 		case <-flight.overdue:
+			leave()
 			continue
-		case <-ctx.Done():
-			return 0, 0, ctx.Err()
+		case <-awaited.Done():
+			leave()
+			h.leave(flight)
+			return 0, 0, awaited.Err()
 		}
 		if flight.abandoned || flight.passedOver || flight.number <= after {
 			continue

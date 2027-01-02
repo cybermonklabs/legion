@@ -14,6 +14,8 @@ go_library(
         "clock.go",
         "clones.go",
         "commit_times.go",
+        "connection_waits.go",
+        "connection_waits_testhooks.go",
         "document_storage.go",
         "elsewhere.go",
         "event_recipients.go",
@@ -104,6 +106,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/connwait",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",

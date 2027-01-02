@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // personalTokenActor resolves a personal token, and answers the zero actor for a token neither
@@ -121,7 +122,7 @@ func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 			if token.ReadOnly {
 				recordUse = `update agent_read_tokens ` + agentTokenUse
 			}
-			if _, err := conn.Exec(ctx, recordUse, hash[:]); err != nil {
+			if _, err := conn.Exec(store.AsideFromRequest(ctx), recordUse, hash[:]); err != nil {
 				return identity.KeptToken{}, false, fmt.Errorf("record agent token use: %w", err)
 			}
 		}

@@ -98,16 +98,16 @@ func (a *AgentListener) planCall(ctx context.Context, request agentwire.CallRequ
 		return a.storePlan(ctx, request, holders)
 	}, ErrPlanClaimContended)
 	if err != nil {
-		return agentwire.CallAnswer{}, a.planCallRefusal(request.Run, err)
+		return agentwire.CallAnswer{}, a.planCallRefusal(ctx, request.Run, err)
 	}
 	return agentwire.CallAnswer{Status: http.StatusOK, Body: body, ContentType: "application/json"}, nil
 }
 
-func (a *AgentListener) planCallRefusal(run string, err error) *apirefusal.AgentRefusal {
+func (a *AgentListener) planCallRefusal(ctx context.Context, run string, err error) *apirefusal.AgentRefusal {
 	if refused, ok := errors.AsType[*apirefusal.AgentRefusal](err); ok {
 		return refused
 	}
-	words, failed := a.planWords(run, err)
+	words, failed := a.planWords(ctx, run, err)
 	if failed != nil {
 		return failed
 	}
@@ -115,11 +115,11 @@ func (a *AgentListener) planCallRefusal(run string, err error) *apirefusal.Agent
 }
 
 // planWords is err's text where a plan wrote the whole of it, else the worker error in its place.
-func (a *AgentListener) planWords(run string, err error) (string, *apirefusal.AgentRefusal) {
+func (a *AgentListener) planWords(ctx context.Context, run string, err error) (string, *apirefusal.AgentRefusal) {
 	if words, own := goingplan.RefusalText(err); own {
 		return words, nil
 	}
-	return "", Of(a.S).GoingWorkerError(agentwire.CallCall, run, err)
+	return "", Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, run, err)
 }
 
 func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallRequest, holders map[string]PlanHolder) ([]byte, error) {

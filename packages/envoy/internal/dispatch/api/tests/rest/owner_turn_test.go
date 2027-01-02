@@ -462,7 +462,7 @@ func (p *turnProcess) requireToldToTryAgain(t *testing.T, call *turnCall, names 
 	if after := call.response.Header().Get("Retry-After"); after != "1" && after != "2" && after != "3" {
 		t.Errorf("%s carries Retry-After %q, want 1 to 3 seconds", call.name, after)
 	}
-	counted := fmt.Sprintf("error=%q} 1\n", full)
+	counted := fmt.Sprintf("error=%q,wait=%q} 1\n", full, "turn")
 	if served := string(p.metrics.Text(accesslog.OverloadRefusalsMetric)); strings.Count(served, counted) != 1 {
 		t.Errorf("the count of refused answers after %s is not one %s:\n%s", call.name, full, served)
 	}

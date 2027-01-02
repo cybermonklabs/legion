@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -33,13 +34,13 @@ func (s *Server) MissingDocumentAnswer(route core.ApiRoute) http.HandlerFunc {
 	}
 }
 
-func (s *Server) RoomReadBy(w http.ResponseWriter, r *http.Request, reader model.Actor) bool {
+func (s *Server) RoomReadBy(w http.ResponseWriter, r *http.Request, reader model.Actor) (bool, error) {
 	room := r.PathValue("room")
 	reads, err := s.callerReadsRoom(r.Context(), reader, room)
-	if err != nil && !accesslog.ClosedByClient(w, err) {
+	if _, refused := apirefusal.WaitRefusalOf(r, err); err != nil && !refused && !accesslog.ClosedByClient(w, err) {
 		s.Log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
 	}
-	return reads
+	return reads, err
 }
 
 func (s *Server) callerReadsRoom(ctx context.Context, caller model.Actor, room string) (bool, error) {

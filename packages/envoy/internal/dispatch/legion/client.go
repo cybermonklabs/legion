@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 const StatePath = "/legion/v1/state"
@@ -86,6 +88,7 @@ func (c *Client) State(ctx context.Context) (State, int64, error) {
 		request.Header.Set("Authorization", "Bearer "+c.bearer)
 	}
 	request.URL.RawQuery = url.Values{"view": {stateView}}.Encode()
+	accesslog.NoteOutsideCall(ctx)
 	response, err := c.http.Do(request)
 	if err != nil {
 		return State{}, 0, fmt.Errorf("%w: GET %s: %v", ErrUnavailable, StatePath, callFailure(err))

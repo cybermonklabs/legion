@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -34,7 +35,7 @@ func bubbleTestRouter(t testing.TB) (http.Handler, *AppContext) {
 	handler, ctx := newTestRouter(t)
 	t.Cleanup(func() {
 		synctest.Wait()
-		synctest.Sleep(retainedAssetFetchTimeout)
+		synctest.Sleep(retainedAssetRoomTimeout + retainedAssetFetchTimeout)
 	})
 	return handler, ctx
 }
@@ -427,10 +428,13 @@ func TestStaticHandlerCapsRetainedBytesHeldAtOnce(t *testing.T) {
 		context.AssetStore = store
 		stallRetainedReaders(t, handler, int(maxRetainedBytesHeld/MaxRetainedAssetSize))
 
-		recorder := httptest.NewRecorder()
+		recorder, asked := httptest.NewRecorder(), time.Now()
 		testwait.Returns(t, "the request waiting for room at the cap to return", func() {
 			handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/assets/one-more.js", nil))
 		})
+		if took := time.Since(asked); took+connwait.DefaultBounds.First > 2*time.Second {
+			t.Errorf("the request waited %s for room, which leaves it no time to be refused a connection within 2 s", took)
+		}
 
 		if held := int64(store.calls.Load()) * MaxRetainedAssetSize; held > maxRetainedBytesHeld {
 			t.Errorf("the store handed out %d bytes still held, past the %d-byte cap", held, maxRetainedBytesHeld)
@@ -733,6 +737,39 @@ func (s *gatedStore) GetAsset(ctx context.Context, keys []string) (string, []byt
 	}
 }
 
+type unconnectedStore struct{}
+
+func (unconnectedStore) GetAsset(ctx context.Context, _ []string) (string, []byte, error) {
+	read := connwait.SharedOf(ctx)
+	read.Begin(connwait.DefaultBounds)
+	defer read.End(false)
+	<-ctx.Done()
+	return "", nil, ctx.Err()
+}
+
+func TestRefusedAssetReadsGiveTheirRoomToTheNextRequest(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		handler, appContext := bubbleTestRouter(t)
+		appContext.WebDistDir = t.TempDir()
+		appContext.AssetStore = unconnectedStore{}
+		refused := func(name string) {
+			recorder, asked := httptest.NewRecorder(), time.Now()
+			handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/assets/"+name+".js", nil))
+			requireCodedRefusal(t, name, recorder, apicode.Overloaded.V1Status(), apicode.Overloaded.V1Name())
+			if took := time.Since(asked); took != connwait.DefaultBounds.First {
+				t.Errorf("%s was refused after %s, want %s", name, took, connwait.DefaultBounds.First)
+			}
+		}
+		var filled sync.WaitGroup
+		for i := range int(maxRetainedBytesHeld / MaxRetainedAssetSize) {
+			filled.Go(func() { refused(fmt.Sprintf("filling-%d", i)) })
+		}
+		testwait.Returns(t, "the reads that fill the cap to be refused", filled.Wait)
+		refused("next")
+	})
+}
+
 type blockingStore struct {
 	object  []byte
 	arrived chan string
@@ -802,8 +839,8 @@ func TestStaticHandlerHoldsTheReservationOfAnAbandonedRequestUntilItsReadEnds(t 
 			}
 		}
 		abandonArrivals()
-		testwait.Idle(t, retainedAssetFetchTimeout-time.Nanosecond,
-			"a timer of the handler's own that gives a reservation back early lets another read start only before the waiting requests' fetch bound, retainedAssetFetchTimeout from their start; the span ends a nanosecond short of that bound, so every such timer has fired")
+		testwait.Idle(t, retainedAssetRoomTimeout-time.Nanosecond,
+			"a timer of the handler's own that gives a reservation back early lets another read start only before the waiting requests' bound for room, retainedAssetRoomTimeout from their start; the span ends a nanosecond short of that bound, so every such timer has fired")
 		abandonArrivals()
 		for _, cancel := range cancels {
 			cancel()

@@ -5,7 +5,9 @@ package requests_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -13,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -20,6 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -254,5 +259,31 @@ func TestTheInvocationSweepLeavesAnInvocationThatARerunHolds(t *testing.T) {
 	}
 	if rows := apitest.CountRows(t, database, `select count(*) from request_invocations`); rows != 0 {
 		t.Fatalf("invocations left once the rerun let go: %d, want 0", rows)
+	}
+}
+
+func TestARefusalThatCannotReadItsInvocationsStepsSaysTryAgain(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewKeyedRig(t, testserver.AnswerRun)
+	steps := rig.V2Answers(func(core.ApiRouteForTest) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			apirefusal.Write(w, r, apirefusal.V2Problem, apicode.InvalidQuery, "an unknown query key")
+		}
+	})
+	for nth := 1; ; nth++ {
+		var refused *connwait.RefusedWait
+		served := accesslog.HandlerOn("/steps", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx, wait := connwait.RefuseWait(r.Context(), nth)
+			refused = wait
+			steps.ServeHTTP(w, r.WithContext(ctx))
+		}), nil, slog.New(slog.DiscardHandler), nil)
+		response := apitest.InvocationRequest(t, served, http.MethodPost, "/api/v2/test/thing/writes", nil, "alice", "refused-steps", strings.Repeat("a", 64), "step")
+		if !refused.Reached() {
+			if response.Code != http.StatusBadRequest || nth == 1 {
+				t.Fatalf("%d waits, then status %d body %s; want a wait for the steps, and the refusal of the query without one", nth-1, response.Code, response.Body)
+			}
+			return
+		}
+		apitest.RequireTryAgain(t, fmt.Sprintf("wait %d refused", nth), response.Result(), apitest.TryAgainCode(nth))
 	}
 }

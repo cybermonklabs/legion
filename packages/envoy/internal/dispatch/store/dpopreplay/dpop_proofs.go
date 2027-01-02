@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -50,9 +52,12 @@ func (d *DPoPProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _,
 	ctx, cancel := d.arm(ctx, proofSpendTimeout)
 	defer cancel()
 	var recorded bool
-	err := d.pool.QueryRow(ctx, SpendStatement, jti, htu, exp.Add(jtiRetentionMargin), d.judgeAt).Scan(&recorded)
+	err := d.pool.QueryRow(store.AsideFromRequest(ctx), SpendStatement, jti, htu, exp.Add(jtiRetentionMargin), d.judgeAt).Scan(&recorded)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return true, nil
+	}
+	if errors.Is(err, context.DeadlineExceeded) && !pgconn.Timeout(err) {
+		err = connwait.Refuse(ctx, false)
 	}
 	if err != nil {
 		return false, fmt.Errorf("record DPoP proof: %w", err)

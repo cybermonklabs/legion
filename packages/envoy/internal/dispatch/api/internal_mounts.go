@@ -46,6 +46,7 @@ var RUMForward = InternalMount{
 		apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
 		apicode.RUMDisabled, apicode.InvalidQuery, apicode.RequestTooLarge, apicode.RequestBodyUnreadable,
 		apicode.RUMIntakeRefused, apicode.RUMIntakeUnavailable,
+		apicode.Overloaded, apicode.DatabaseBusy,
 	},
 }
 

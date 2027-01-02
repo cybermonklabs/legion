@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 )
 
 // AbortedStatementBound is how long the server waits, once a client has ended its request or its
@@ -63,6 +64,11 @@ import (
 // closed, reads as that close (accesslog.ClosedByClient). How it closes depends on whether its
 // statement still runs as the statement's watch ends (HandleUnwatchAfterCancel).
 //
+// A statement that the server itself ends keeps its connection by the same rule, where the statement's
+// context says why it ended: a read beside it was refused a connection (connwait.RefusedError), so its
+// answer is of no use, or the server stopped it (ErrStopped). Neither marks the request's line, and
+// StatementCancels does not count them.
+//
 // Where the statement still runs, a read or a write of it met its deadline, which is the bound or,
 // where the cancel is refused, the refusal, and the connection is left to pgx with that deadline in
 // the past. pgx closes it on that error (pgconn's asyncClose): it cancels once more, on a deadline
@@ -101,6 +107,11 @@ import (
 // pools that close their connection on an ended context keep the cleanup within the statement's own
 // context, so that it cannot extend a health probe's bound.
 const AbortedStatementBound = 3 * time.Second
+
+// ErrStopped is the cause of a context that the server cancels to stop a statement whose answer it no
+// longer waits for (context.WithCancelCause), so that the statement keeps its connection by the rule of
+// AbortedStatementBound.
+var ErrStopped = errors.New("the server stopped waiting for the statement")
 
 const requestAbortKey = "dispatch.request_abort"
 
@@ -149,6 +160,7 @@ type requestAbort struct {
 
 type sentCancel struct {
 	answered  chan struct{}
+	byClient  bool
 	sent      bool
 	refused   bool
 	delivered bool
@@ -156,9 +168,16 @@ type sentCancel struct {
 
 type cancelDeliveryKey struct{}
 
+func endedByServer(ctx context.Context) bool {
+	cause := context.Cause(ctx)
+	_, refused := connwait.Refused(cause)
+	return refused || errors.Is(cause, ErrStopped)
+}
+
 func (a *requestAbort) HandleCancel(ctx context.Context) {
 	conn := a.pgConn.Conn()
-	if !accesslog.ClientEnded(ctx) {
+	byClient := accesslog.ClientEnded(ctx)
+	if !byClient && !endedByServer(ctx) {
 		_ = conn.SetDeadline(time.Now())
 		return
 	}
@@ -166,7 +185,7 @@ func (a *requestAbort) HandleCancel(ctx context.Context) {
 	a.socket.metDeadline.Store(false)
 	deadline := time.Now().Add(AbortedStatementBound)
 	_ = conn.SetDeadline(deadline)
-	cancel := &sentCancel{answered: make(chan struct{})}
+	cancel := &sentCancel{answered: make(chan struct{}), byClient: byClient}
 	a.mu.Lock()
 	a.cancel = cancel
 	a.mu.Unlock()
@@ -200,7 +219,9 @@ func (a *requestAbort) HandleUnwatchAfterCancel() {
 	a.cancel = nil
 	a.mu.Unlock()
 	outcome := a.outcomeOf(cancel)
-	a.counts.dropped[outcome].Add(1)
+	if cancel.byClient {
+		a.counts.dropped[outcome].Add(1)
+	}
 	switch {
 	case outcome == droppedKept:
 		a.keep()

@@ -17,6 +17,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -192,7 +193,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	issue, err := s.readIssue(r.Context(), s.queryFrom(r.Context()), room)
 	if err != nil {
-		documentNotFound(w)
+		refuseFailedRead(w, r, err, "document not found", http.StatusNotFound)
 		return
 	}
 	connection.issue = issue
@@ -226,7 +227,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !fits {
 		s.releaseConnection()
 		if err != nil {
-			http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+			refuseFailedRead(w, r, err, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 			return
 		}
 		s.refuseBusy(w, r, room, charge)
@@ -256,7 +257,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+		refuseFailedRead(w, r, err, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return
 	}
 	defer withdraw()
@@ -281,9 +282,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}()
 	defer connection.page.leave()
 	r = r.WithContext(ctx)
-	config, admitted := s.authorize(r)
-	if !admitted {
-		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+	config, err := s.authorize(r)
+	if err != nil {
+		refuseFailedRead(w, r, err, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
 		return
 	}
 	connection.config = config
@@ -293,13 +294,19 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Service) refuseRetired(w http.ResponseWriter, r *http.Request, room string) bool {
 	retired, err := documentRetired(r.Context(), s.queryFrom(r.Context()), room)
 	if err != nil {
-		documentNotFound(w)
+		refuseFailedRead(w, r, err, "document not found", http.StatusNotFound)
 		return true
 	}
 	if retired {
 		http.Error(w, "DOCUMENT_RETIRED: the document was retired; it takes no new text, and its versions stay readable", http.StatusConflict)
 	}
 	return retired
+}
+
+func refuseFailedRead(w http.ResponseWriter, r *http.Request, err error, message string, status int) {
+	if !apirefusal.WriteWaitRefusal(w, r, refusalform.V1, err) {
+		http.Error(w, message, status)
+	}
 }
 
 func documentNotFound(w http.ResponseWriter) {
@@ -316,6 +323,9 @@ func (s *Service) RefuseHiddenDocument(w http.ResponseWriter) {
 }
 
 func refuseSignIn(w http.ResponseWriter, r *http.Request, err error) {
+	if apirefusal.WriteWaitRefusal(w, r, refusalform.V1, err) {
+		return
+	}
 	if errors.Is(err, identity.ErrSignInUnavailable) {
 		identity.WriteError(w, r, refusalform.V1, err)
 		return
@@ -545,16 +555,16 @@ func admittedConfig(r *http.Request) (websocket.ConnectionConfig, bool) {
 	return connection.config, true
 }
 
-func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) {
+func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, error) {
 	connection, _ := r.Context().Value(connectionContextKey{}).(*connectionState)
 	if connection == nil {
-		return websocket.ConnectionConfig{}, false
+		return websocket.ConnectionConfig{}, ErrServiceUnavailable
 	}
 	room := socketRoom(r)
 	fleet, err := readSchemaFleet(r.Context(), s.queryFrom(r.Context()))
 	if err != nil {
 		s.log().Warn("dispatch: refuse a document socket: read the live server processes", "room", room, "error", err)
-		return websocket.ConnectionConfig{}, false
+		return websocket.ConnectionConfig{}, err
 	}
 	query := r.URL.Query()
 	key := schemaAdmissionKey{room: room, token: query.Get("schema_version")}
@@ -564,7 +574,7 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 		state = s.lockState(room)
 		if state.failed != nil {
 			s.unlockState(room, state)
-			return websocket.ConnectionConfig{}, false
+			return websocket.ConnectionConfig{}, ErrServiceUnavailable
 		}
 		if state == connection.held {
 			break
@@ -575,7 +585,7 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 		s.unlockState(room, state)
 		connection.issue, err = s.readIssue(r.Context(), s.queryFrom(r.Context()), room)
 		if err != nil {
-			return websocket.ConnectionConfig{}, false
+			return websocket.ConnectionConfig{}, err
 		}
 		s.issueSeams.beforeSocketRecord(room)
 	}
@@ -592,14 +602,14 @@ func (s *Service) authorize(r *http.Request) (websocket.ConnectionConfig, bool) 
 	s.unlockState(room, state)
 	s.schemaAdmissions.decide(admission, key, page, writable, mayWrite && !admitted)
 	if s.liveInstance(room).deliveryFailure() != nil {
-		return websocket.ConnectionConfig{}, false
+		return websocket.ConnectionConfig{}, ErrServiceUnavailable
 	}
 	if s.srv.GetDoc(room) != nil {
 		s.awarenessRelay.query(room)
 	}
 	config := websocket.ConnectionConfig{ReadOnly: true, AwarenessWhileReadOnly: sharesPresenceReadOnly(connection)}
 	connection.page.admits(config)
-	return config, true
+	return config, nil
 }
 
 func sharesPresenceReadOnly(connection *connectionState) bool {

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -173,7 +174,7 @@ func (s *Server) ReferenceRead(ctx context.Context, w http.ResponseWriter, r *ht
 		if readCtx, err := poolguard.ForConcurrentRead(sub.Context()); err != nil {
 			s.WriteHandlerError(answer, r, err)
 		} else {
-			s.ReferenceReads.ServeHTTP(answer, sub.WithContext(readCtx))
+			s.ReferenceReads.ServeHTTP(answer, sub.WithContext(connwait.Apart(readCtx)))
 			if !json.Valid(answer.body.Bytes()) {
 				answer = &readAnswer{header: http.Header{}, request: w}
 				s.WriteHandlerError(answer, r, fmt.Errorf("the single read %s answered no JSON body", route))

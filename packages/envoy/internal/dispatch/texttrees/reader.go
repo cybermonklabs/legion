@@ -12,7 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -255,7 +257,7 @@ func (r *Reader) ResolveInSnapshot(tx pgx.Tx) {
 			return err
 		})
 		if err != nil {
-			slog.Warn("dispatch: read display trees in the caller's snapshot failed", "texts", len(keys), "error", err)
+			r.warnUnread("dispatch: read display trees in the caller's snapshot failed", len(keys), err)
 			return nil
 		}
 		return stored
@@ -379,12 +381,18 @@ func (r *Reader) storedTrees(keys []Key) map[Key]json.RawMessage {
 			return ReadKeysOn(ctx, r.reads, schema, keys)
 		}
 	}
-	stored, err := read(r.ctx, r.schema, keys)
+	stored, err := read(connwait.Apart(r.ctx), r.schema, keys)
 	if err != nil {
-		slog.Warn("dispatch: read display trees failed", "texts", len(keys), "error", err)
+		r.warnUnread("dispatch: read display trees failed", len(keys), err)
 		return nil
 	}
 	return stored
+}
+
+func (r *Reader) warnUnread(message string, texts int, err error) {
+	if !accesslog.ClientEnded(r.ctx) {
+		slog.Warn(message, "texts", texts, "error", err)
+	}
 }
 
 func (r *Reader) storeOf(missing []int) {

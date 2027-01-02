@@ -37,6 +37,22 @@ Each maximum covers the calls that ended since that horizon's previous line, the
 A line comes before the write that its own observation starts, and other lines can come while that write runs: the first line after the write ends carries it.
 The maxima cover every caller of the process, so they do not prove which observation one request waited for.
 
+Three fields show the longest time that the request waited for one database connection:
+
+- `db_first_wait_ms`: before it had its first connection, or until it was refused one.
+
+- `db_later_wait_ms`: after its first connection.
+
+- `db_wait_after_commit_ms`: after it had committed.
+
+[A limit](/legion/dispatch/server/database-limits/#how-long-a-request-waits-for-a-connection) ends each wait that the first two fields count, so a value near its limit shows a pool that is almost full.
+They leave out a wait that has no limit.
+No limit ends a wait after a commit, so a high value there shows a full pool where no request is refused.
+A line without one of the fields had no such wait of a millisecond or more.
+
+A request that waits for a read which another request began counts that read's wait in the first two fields, but not in `db_wait_ms`.
+So `db_first_wait_ms` can be larger than `db_wait_ms`.
+
 A request of the web app also has these fields:
 
 - `web_build`: the build of the page, as the path of its entry chunk.

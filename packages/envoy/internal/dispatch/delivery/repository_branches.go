@@ -144,14 +144,14 @@ func recordRepositoryFromGitHub(ctx context.Context, pool *store.Pool, broker *e
 }
 
 func endRepositoryWait(ctx context.Context, pool *store.Pool, repo string) error {
-	if _, err := duty.ExecFenced(ctx, pool, `delete from repository_default_branch_read_retries where repo = lower($1)`, repo); err != nil {
+	if _, err := duty.ExecFenced(store.AsideFromRequest(ctx), pool, `delete from repository_default_branch_read_retries where repo = lower($1)`, repo); err != nil {
 		return fmt.Errorf("end the wait of %s: %w", repo, err)
 	}
 	return nil
 }
 
 func delayRepositoryRead(ctx context.Context, pool *store.Pool, repo string, retry repositoryRetry) error {
-	ctx, cancel := context.WithTimeout(ctx, repositoryBranchDelayLimit)
+	ctx, cancel := context.WithTimeout(store.AsideFromRequest(ctx), repositoryBranchDelayLimit)
 	defer cancel()
 	if _, err := duty.ExecFenced(ctx, pool, `
 		insert into repository_default_branch_read_retries (repo, retry_at, write_failed) values (lower($1), $2, $3)
@@ -166,7 +166,7 @@ func delayRepositoryRead(ctx context.Context, pool *store.Pool, repo string, ret
 // that names repo as its default repository or as an issue's own. A recorded id never changes, so
 // a rename keeps it and a repository that later reuses the name is not the project's.
 func recordProjectRepositoryIDs(ctx context.Context, pool *store.Pool, repo string, id int64) error {
-	ctx, cancel := context.WithTimeout(store.WithSystemWork(ctx), repositoryBranchWriteLimit)
+	ctx, cancel := context.WithTimeout(store.WithSystemWork(store.AsideFromRequest(ctx)), repositoryBranchWriteLimit)
 	defer cancel()
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -244,7 +244,7 @@ func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events
 	writeWindow func(context.Context, pgx.Tx) (bool, error),
 ) error {
 	// The branch decides which merges deliver, for issues that a request which learns it does not see, too.
-	ctx, cancel := context.WithTimeout(store.WithSystemWork(ctx), repositoryBranchWriteLimit)
+	ctx, cancel := context.WithTimeout(store.WithSystemWork(store.AsideFromRequest(ctx)), repositoryBranchWriteLimit)
 	defer cancel()
 	return inRepositoryBranchWrite(ctx, pool, broker, repo, func(ctx context.Context, tx pgx.Tx, most int) ([]model.Event, error) {
 		var changed, windowChanged bool

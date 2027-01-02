@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -149,6 +150,9 @@ func (s *Server) BrokerTokenRefusal(r *http.Request, err error) (*apicode.Refuse
 }
 
 func (s *Server) VerifyRefusal(r *http.Request, err error) error {
+	if _, refused := connwait.Refused(err); refused {
+		return err
+	}
 	if refusal, refused := s.BrokerTokenRefusal(r, err); refused {
 		return refusal
 	}

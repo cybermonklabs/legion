@@ -306,15 +306,15 @@ func routeCounts(counts map[string]int) string {
 }
 
 // NoteOverloadRefusal records that the request's answer refuses work to stay within a limit, under
-// the refusal's error code, which OverloadRefusalsMetric counts once for the answer. A later call
-// replaces the earlier.
-func NoteOverloadRefusal(ctx context.Context, code string) {
+// the refusal's error code and the wait that it ended, which OverloadRefusalsMetric counts once for
+// the answer. A later call replaces the earlier.
+func NoteOverloadRefusal(ctx context.Context, code string, wait RefusedWait) {
 	rec, _ := ctx.Value(callerKey{}).(*recorder)
 	if rec == nil {
 		return
 	}
 	rec.mu.Lock()
-	rec.overloadRefusal = code
+	rec.overloadRefusal = overloadRefusal{code: code, wait: wait}
 	rec.mu.Unlock()
 }
 

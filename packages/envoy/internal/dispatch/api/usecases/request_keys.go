@@ -20,6 +20,7 @@ import (
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	apiplatform "github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"log/slog"
 	"sync/atomic"
@@ -167,7 +168,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			return
 		}
 		if replayDurable && route.ReplayBeforeClaim(w, r, login, claim.Key, prepared.Digest) {
-			requestkit.Of(s.Server).ReleaseRequestKey(r.Context(), claim)
+			requestkit.Of(s.Server).ReleaseRequestKeyLater(r.Context(), claim)
 			return
 		}
 		detached, stop := s.Clock().WithTimeout(context.WithoutCancel(r.Context()), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
@@ -199,7 +200,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			},
 			Refuse: func(w http.ResponseWriter, r *http.Request, err error) {
 				recovery, readErr := s.claimRecovery(r.Context(), route, claim)
-				if readErr != nil {
+				if _, refused := connwait.Refused(readErr); readErr != nil && !refused {
 					slog.Error("dispatch: read the recovery point of a conflicting write", "error", readErr)
 				}
 				s.RefuseKeyed(w, r, route, err, recovery)
@@ -212,18 +213,21 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		}
 		stopRenewing()
 		running.Store(false)
-		refusal, named := s.invocationRefusal(r, answer)
-		keepsSteps := len(refusal) <= core.KeyedAnswerKept
-		if named && keepsSteps {
-			answer.ReplaceBody(refusal)
-		}
-		requestkit.Of(s.Server).SettleRequestKey(detached, r, claim, answer, core.KeySettlement{
-			KeepsAnswer:             keepsAnswer && !dropsAnswer.Load() && (!releasesRefusals || answer.FinalStatus()/100 != 4),
-			AnsweredBeforeReadCheck: route.ReadsRow != nil && !readChecked.Load() || hidesPathTarget(r),
-			OutsideMayStand:         outsideMayStand.Load(),
-		})
-		if named && !keepsSteps {
-			answer.ReplaceBody(refusal)
+		refusedWait := requestkit.HoldsWaitRefusal(answer, r.WithContext(runs))
+		if !refusedWait {
+			refusal, named := s.invocationRefusal(r, answer)
+			keepsSteps := len(refusal) <= core.KeyedAnswerKept
+			if named && keepsSteps {
+				answer.ReplaceBody(refusal)
+			}
+			refusedWait = !requestkit.Of(s.Server).SettleRequestKey(detached, r, claim, answer, core.KeySettlement{
+				KeepsAnswer:             keepsAnswer && !dropsAnswer.Load() && (!releasesRefusals || answer.FinalStatus()/100 != 4),
+				AnsweredBeforeReadCheck: route.ReadsRow != nil && !readChecked.Load() || hidesPathTarget(r),
+				OutsideMayStand:         outsideMayStand.Load(),
+			})
+			if named && !keepsSteps {
+				answer.ReplaceBody(refusal)
+			}
 		}
 		if dropsAnswer.Load() {
 			w.Header().Del(contracts.IdempotencyKeyHeader)
@@ -231,6 +235,9 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		}
 		settled = true
 		answer.Deliver()
+		if refusedWait {
+			requestkit.Of(s.Server).ReleaseRequestKeyLater(detached, claim)
+		}
 	}
 }
 

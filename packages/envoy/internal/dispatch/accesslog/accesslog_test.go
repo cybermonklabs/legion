@@ -2259,6 +2259,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		{"commit", text},
 	}
 	aborted := append(slices.Clip(every),
+		member{"db_first_wait_ms", number}, member{"db_later_wait_ms", number}, member{"db_wait_after_commit_ms", number},
 		member{"access_check_ms", number}, member{"access_check_ns", number},
 		member{"read_shape", text}, member{"member_routes", text}, member{"credential", text}, member{"message_id", text}, member{"envoy_envelope_id", text},
 		member{"envoy_stored_at", text}, member{"plugin_receipt_to_accept_ms", number},
@@ -2357,6 +2358,9 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 				NoteCut(r.Context(), CutFromAsOf)
 				TimingOf(r.Context()).AddDatabase(3*time.Millisecond, 2)
 				NoteRefusal(w, "NOT_FOUND")
+				TimingOf(r.Context()).AddUnconnectedWait(time.Millisecond)
+				TimingOf(r.Context()).AddLaterWait(2 * time.Millisecond)
+				TimingOf(r.Context()).AddWaitAfterCommit(3 * time.Millisecond)
 				TimingOf(r.Context()).AddAccessCheck(4 * time.Millisecond)
 				_, _ = w.Write([]byte("partial"))
 				panic(http.ErrAbortHandler)

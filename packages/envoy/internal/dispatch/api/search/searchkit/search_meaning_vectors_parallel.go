@@ -115,7 +115,7 @@ type meaningQueue struct {
 	clock        clock.Clock
 	identity     string
 
-	cancels []context.CancelFunc
+	cancels []context.CancelCauseFunc
 	wait    duty.Work
 
 	helpersHeld atomic.Int64
@@ -179,7 +179,7 @@ func (s *Server) newMeaningQueue(parameters SearchParameters, arms []*meaningVec
 
 func (q *meaningQueue) stop() {
 	for _, cancel := range q.cancels {
-		cancel()
+		cancel(store.ErrStopped)
 	}
 	q.mu.Lock()
 	q.fatal = cmp.Or(q.fatal, errMeaningQueueStopped)

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch writes no warning and no error for a read that ended only because its client left.
+  This covers a results read and the GitHub reads behind it, a list of issues by priority, a live view's socket and a call of the command bar's agent.
+time: 2027-01-01T08:30:00Z
+custom:
+  Issue: INFRA-7287

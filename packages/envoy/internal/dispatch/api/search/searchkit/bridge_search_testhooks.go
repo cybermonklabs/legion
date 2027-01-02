@@ -716,7 +716,7 @@ func MeaningQueueArmsFieldForTest(v *meaningQueue) []*meaningVectorArmKind { ret
 
 var MeaningQueueBuildForTest = (*meaningQueue).build
 
-func MeaningQueueCancelsForTest(v *meaningQueue) *[]context.CancelFunc { return &v.cancels }
+func MeaningQueueCancelsForTest(v *meaningQueue) *[]context.CancelCauseFunc { return &v.cancels }
 
 func MeaningQueueChangedForTest(v *meaningQueue) **sync.Cond { return &v.changed }
 

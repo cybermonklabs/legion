@@ -1,10 +1,8 @@
 package routes
 
 import (
-	"log/slog"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
@@ -21,10 +19,8 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	if database := r.ctx.apiDeps.Store; database != nil {
 		reader, err := api.ReadGitHubReader(req.Context(), database, login)
 		if err != nil {
-			if !accesslog.ClosedByClient(w, err) {
-				slog.Error("dispatch: the GitHub proxy could not read what its caller sees", apirefusal.LogFields(err)...)
-			}
-			apirefusal.Write(w, req, routing.FormOfPath(req), apicode.InternalError, "the GitHub proxy could not read what kind of member its caller is")
+			refuseFailure(w, req, refuseWait, err, apicode.InternalError, "the GitHub proxy could not read what kind of member its caller is",
+				"dispatch: the GitHub proxy could not read what its caller sees")
 			return
 		}
 		if reader.Restricted() {

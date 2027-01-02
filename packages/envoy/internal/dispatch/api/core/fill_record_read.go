@@ -6,9 +6,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"golang.org/x/sync/singleflight"
-
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 )
 
 const fillRecordReread = time.Second
@@ -26,21 +25,24 @@ const (
 type fillRecordRead struct {
 	last     atomic.Int32
 	rereadAt atomic.Int64
-	reads    singleflight.Group
+	reads    connwait.Group
 }
 
 func (r *fillRecordRead) State(ctx context.Context, c clock.Clock, read func(context.Context) (bool, error), warning string) FillState {
 	if last, held := r.held(c); held {
 		return last
 	}
-	answer := r.reads.DoChan("", func() (any, error) {
+	answer, joined, leave := r.reads.DoChan(ctx, "", func(shared context.Context) (any, error) {
 		if last, held := r.held(c); held {
 			return last, nil
 		}
 		reread := c.Now().Add(fillRecordReread).UnixNano()
-		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), FillRecordReadBound)
+		readCtx, cancel := context.WithTimeout(shared, FillRecordReadBound)
 		defer cancel()
 		done, err := read(readCtx)
+		if refused := connwait.EndedOnRefusal(readCtx); err != nil && refused != nil {
+			return FillUnread, refused
+		}
 		state := FillNotDone
 		switch {
 		case err != nil:
@@ -55,10 +57,11 @@ func (r *fillRecordRead) State(ctx context.Context, c clock.Clock, read func(con
 		r.rereadAt.Store(reread)
 		return state, nil
 	})
+	defer leave()
 	select {
 	case result := <-answer:
 		return result.Val.(FillState)
-	case <-ctx.Done():
+	case <-joined.Done():
 		return FillUnread
 	}
 }

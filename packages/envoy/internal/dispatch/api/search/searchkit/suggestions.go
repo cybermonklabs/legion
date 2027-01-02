@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -70,8 +71,12 @@ func (s *Server) relatedAllowance() time.Duration {
 
 func (s *Server) RelatedBounds(ctx context.Context) (context.Context, context.CancelFunc, time.Duration) {
 	allowance := s.relatedAllowance()
+	ctx, stop := context.WithCancelCause(ctx)
 	bounded, cancel := s.Clock().WithTimeoutCause(ctx, allowance, errRelatedAllowanceEnded)
-	return bounded, cancel, allowance
+	return bounded, func() {
+		stop(store.ErrStopped)
+		cancel()
+	}, allowance
 }
 
 func (s *Server) RelatedCheckNotRun(ctx context.Context, input RelatedInput, reason, text string) *displaymodel.Suggestions {
@@ -300,7 +305,11 @@ func (s *Server) RunRelatedCheck(
 	case s.Deps.Embedder == nil:
 		reason = RelatedReasonNoEmbedder
 	default:
-		meaningCtx, endMeaning = clk.WithDeadline(bounded, started.Add(meaningAllowance))
+		stoppable, stop := context.WithCancelCause(bounded)
+		endMeaning = func() { stop(store.ErrStopped) }
+		var endAllowance context.CancelFunc
+		meaningCtx, endAllowance = clk.WithDeadline(stoppable, started.Add(meaningAllowance))
+		defer endAllowance()
 		defer endMeaning()
 		meaningWait = meaningCtx
 		if !input.MeaningBy.IsZero() {

@@ -1,0 +1,3 @@
+v1 v2 DATABASE_BUSY 503, v1 DATABASE_BUSY 503	503	application/json	{}	{"code":"DATABASE_BUSY","error":"m"}
+v2 problem v2 DATABASE_BUSY 503, v1 DATABASE_BUSY 503	503	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#database_busy","title":"Service Unavailable","status":503,"detail":"m","code":"DATABASE_BUSY","error":"m"}
+v2 v2 DATABASE_BUSY 503, v1 DATABASE_BUSY 503	503	application/json	{}	{"code":"DATABASE_BUSY","error":"m"}

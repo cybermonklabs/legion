@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -276,6 +277,7 @@ func (s *storedTime) UnmarshalJSON(data []byte) error {
 
 // query runs statement as the reader's login in JSONEachRow and decodes each row as T.
 func query[T any](ctx context.Context, r *Reader, view, statement string) ([]T, error) {
+	accesslog.NoteOutsideCall(ctx)
 	answer, err := r.client.Query(ctx, statement+"\nFORMAT JSONEachRow")
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", view, err)

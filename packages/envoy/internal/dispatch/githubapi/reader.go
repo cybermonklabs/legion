@@ -79,6 +79,9 @@ func answeredSightOfNumber(ctx context.Context, reader Reader, repository string
 
 func answeredUnseen(w http.ResponseWriter, r *http.Request, read kind, repository string, match []string, sight Sight, err error) bool {
 	if err != nil {
+		if apirefusal.WriteWaitRefusal(w, r, refusalform.V1, err) {
+			return true
+		}
 		if !accesslog.ClosedByClient(w, err) {
 			slog.Error("dispatch: the GitHub proxy could not read whether its caller sees what a path names",
 				append([]any{"path", "/" + match[0]}, apirefusal.LogFields(err)...)...)

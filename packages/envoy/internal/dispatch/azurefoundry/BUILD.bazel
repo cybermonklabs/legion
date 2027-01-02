@@ -11,6 +11,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/azurefoundry",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/redirects",
     ],

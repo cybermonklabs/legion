@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "githubapi",
     srcs = [
@@ -16,6 +18,7 @@ go_library(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/connwait",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/platform/refusalform",
@@ -38,6 +41,7 @@ go_test(
         "proxy_refusals_test.go",
         "proxy_test.go",
         "proxy_upstream_test.go",
+        "refused_waits_test.go",
         "sha256_commits_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/githubapi/githubapi_test.tsv",
@@ -54,6 +58,7 @@ go_test(
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/connwait",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",

@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/ctxlock"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
@@ -99,7 +100,7 @@ func (a *AgentListener) pendingGoingRows(ctx context.Context, caller core.Resolv
 func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.CallRequest, admitted core.ResolvedCaller, final bool) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	leave, err := a.rows.enter(ctx, request.Run)
 	if err != nil {
-		return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+		return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 	}
 	defer leave()
 	ctx = store.WithTurnClock(ctx)
@@ -109,13 +110,13 @@ func (a *AgentListener) callApprovedRow(ctx context.Context, request agentwire.C
 			return a.tryApprovedRow(ctx, request, admitted, final, holders, &busy)
 		}, ErrPlanClaimContended)
 		if err != nil {
-			return agentwire.CallAnswer{}, a.planCallRefusal(request.Run, err)
+			return agentwire.CallAnswer{}, a.planCallRefusal(ctx, request.Run, err)
 		}
 		if busy == 0 {
 			return answer, nil
 		}
 		if err := a.S.Clock().Sleep(ctx, busy); err != nil {
-			return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+			return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 		}
 	}
 }
@@ -165,7 +166,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		return none, GoingAgentRefusal(apicode.AgentWriteNotApproved, "%s", reason)
 	}
 	unless := func(err error, reason string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
-		return none, Of(a.S).goingRowCheckRefusal(request.Run, reason, err)
+		return none, Of(a.S).goingRowCheckRefusal(ctx, request.Run, reason, err)
 	}
 	if request.Row == nil || request.Step < 1 || request.Call < 1 {
 		return denied("a write needs an approved row and a positive call key")
@@ -183,7 +184,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	defer store.ReportDeadline(ctx, a.S.Log(), GoingCallTime, "the write of a command run's approved row")
 	guard, err := Of(a.S).serializeGoingWrites(ctx, request.Run)
 	if err != nil {
-		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+		return none, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 	}
 	defer guard.Rollback(ctx)
 	caller, refused := a.authorizeCallOn(ctx, guard, request, false)
@@ -192,7 +193,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	}
 	plan, err := goingplan.PlanOf(ctx, guard, request.Run, model.CanonicalLogin(caller.Actor.ID))
 	if err != nil {
-		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+		return none, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 	}
 	if plan == nil || plan.Number != request.Row.Plan || request.Row.Row < 0 || request.Row.Row >= len(plan.Rows) {
 		return denied("the call does not name a row of the run's current plan")
@@ -203,14 +204,14 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	}
 	backend, err := Of(a.S).GoingPlanBackend(ctx, guard, caller.Actor)
 	if err != nil {
-		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+		return none, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 	}
 	if err := goingplan.CheckVisibility(ctx, backend.Lookups, row); err != nil {
 		return unless(err, "the row's target is no longer available")
 	}
 	landings, err := goingplan.Landings(ctx, guard, request.Run)
 	if err != nil {
-		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+		return none, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 	}
 	created := make(map[int]string)
 	for _, l := range landings {
@@ -249,7 +250,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	skip := func(why string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 		landing.Answer = agentwire.CallAnswer{Status: http.StatusFailedDependency, Body: apirefusal.AgentBody(apicode.AgentRowSkipped, why)}
 		if err := a.finishGoingCall(ctx, request, landing, "skipped"); err != nil {
-			return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+			return none, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 		}
 		return none, GoingAgentRefusal(apicode.AgentRowSkipped, "%s", why)
 	}
@@ -264,7 +265,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	}
 	resolved, err := goingplan.ResolveCreates(row, created)
 	if err != nil {
-		words, failed := a.planWords(request.Run, err)
+		words, failed := a.planWords(ctx, request.Run, err)
 		if failed != nil {
 			return none, failed
 		}
@@ -276,7 +277,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		if row.Class == goingtools.DocumentEdit && errors.As(err, &refused) {
 			return denied(refused.Error())
 		}
-		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+		return none, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 	}
 	if !goingplan.SameSinceShown(row, before, *plan, landings) {
 		return none, a.refreshGoingRow(ctx, request, backend.viewer, *plan, row.Number, before)
@@ -299,13 +300,13 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	if row.Class == goingtools.Link {
 		var shown struct{ Following bool }
 		if err := json.Unmarshal(before.Before, &shown); err != nil {
-			return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+			return none, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 		}
 		mutation.Following = &shown.Following
 	} else if row.Class == goingtools.DocumentEdit {
 		var base core.GoingDocumentBase
 		if err := json.Unmarshal(row.Before, &base); err != nil {
-			return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+			return none, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 		}
 		if base.Token == "" || base.Version <= 0 {
 			return denied("the approved row has no guarded document version")
@@ -350,7 +351,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		}
 		return goingplan.KeepLanding(ctx, tx, request.Run, landed, "done")
 	}
-	routed := issuekit.WithHeldJudgement(core.WithoutAuthTime(ctx), holders[row.Item].judged)
+	routed := issuekit.WithHeldJudgement(accesslog.AsBackground(core.WithoutAuthTime(ctx)), holders[row.Item].judged)
 	answer, code, wait := Of(a.S).ServeGoingWrite(routed, caller, calls[0], mutation)
 	if wait > 0 {
 		if !a.triesRowOnce {
@@ -360,7 +361,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	}
 	landings, err = goingplan.Landings(ctx, guard, request.Run)
 	if err != nil {
-		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+		return none, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 	}
 	for _, l := range landings {
 		if l.Plan == landing.Plan && l.Row == landing.Row {
@@ -372,7 +373,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	if answer.Status == http.StatusConflict && (code == apicode.IssueChanged || documentConflict) {
 		reader, err := Of(a.S).GoingPlanReader(ctx, guard, caller.Actor)
 		if err != nil {
-			return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+			return none, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 		}
 		fresh, err := reader.Observe(ctx, row.Change())
 		var refused goingplan.Refusal
@@ -380,7 +381,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 		case err == nil && (!documentConflict || !goingplan.SameBefore(row.Observation, fresh)):
 			return none, a.refreshGoingRow(ctx, request, reader.viewer, *plan, row.Number, fresh)
 		case err != nil && (!documentConflict || !errors.As(err, &refused)):
-			return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+			return none, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 		}
 	}
 	if answer.Status < 400 {
@@ -400,7 +401,7 @@ func (a *AgentListener) tryApprovedRow(ctx context.Context, request agentwire.Ca
 	}
 	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: apirefusal.AgentBody(code, GoingAnswerMessage(code, answer)), ContentType: "application/json"}
 	if err := a.finishGoingCall(ctx, request, landing, "failed"); err != nil {
-		return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
+		return none, Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, request.Run, err)
 	}
 	return landing.Answer, nil
 }
@@ -468,11 +469,11 @@ func (a *AgentListener) finishGoingCall(ctx context.Context, req agentwire.CallR
 func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallRequest, seen model.Viewer, plan goingplan.Plan, index int, before goingplan.Observation) *apirefusal.AgentRefusal {
 	tx, err := a.S.Begin(ctx)
 	if err != nil {
-		return Of(a.S).GoingWorkerError(agentwire.CallCall, req.Run, err)
+		return Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, req.Run, err)
 	}
 	defer tx.Rollback(ctx)
 	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); err != nil {
-		return Of(a.S).GoingWorkerError(agentwire.CallCall, req.Run, err)
+		return Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, req.Run, err)
 	}
 	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
 		return refusal
@@ -504,7 +505,7 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 		err = tx.Commit(ctx)
 	}
 	if err != nil {
-		return Of(a.S).GoingWorkerError(agentwire.CallCall, req.Run, err)
+		return Of(a.S).GoingWorkerError(ctx, agentwire.CallCall, req.Run, err)
 	}
 	return GoingAgentRefusal(apicode.AgentRowWaits, "the target changed after approval; review the updated plan")
 }
@@ -521,7 +522,7 @@ func (s *Server) confirmGoingApproval(ctx context.Context, q core.Queryer, run s
 	return err
 }
 
-func (s *Server) goingRowCheckRefusal(run, reason string, err error) *apirefusal.AgentRefusal {
+func (s *Server) goingRowCheckRefusal(ctx context.Context, run, reason string, err error) *apirefusal.AgentRefusal {
 	var typed *apicode.Refused
 	switch {
 	case errors.Is(err, identity.ErrSignInUnavailable):
@@ -529,7 +530,7 @@ func (s *Server) goingRowCheckRefusal(run, reason string, err error) *apirefusal
 	case goingApprovalDenied(err), errors.As(err, &typed) && typed.Code.Status() < http.StatusInternalServerError:
 		return GoingAgentRefusal(apicode.AgentWriteNotApproved, "%s", reason)
 	default:
-		return s.GoingWorkerError(agentwire.CallCall, run, err)
+		return s.GoingWorkerError(ctx, agentwire.CallCall, run, err)
 	}
 }
 

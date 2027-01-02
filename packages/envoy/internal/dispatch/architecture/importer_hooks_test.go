@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync"
@@ -16,9 +18,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -160,8 +165,9 @@ func TestACallTakesAFlightThatLookedAfterItsStampThoughThatFlightsStarterHungUp(
 	rig.syncOf(archRepo, later)
 	receiveBeforeTheDeadline(t, "the later call to stamp its call", laterStamped)
 	installation.releaseHeld(t)
-	receiveBeforeTheDeadline(t, "the starter's flight to end",
-		rig.process.syncs.DoChan(syncKey("CORE", archRepo), func() (any, error) { return nil, nil }))
+	ended, _, leave := rig.process.syncs.DoChan(t.Context(), syncKey("CORE", archRepo), func(context.Context) (any, error) { return nil, nil })
+	defer leave()
+	receiveBeforeTheDeadline(t, "the starter's flight to end", ended)
 	releaseLater()
 	answer := receiveBeforeTheDeadline(t, "the later call's answer", later)
 
@@ -812,5 +818,86 @@ func TestAPushWhoseReadFailsOnTheDatabaseKeepsItsMarkAndLeavesItsClaimToItsLease
 			}
 			requireNothingOwed(t, database, "the first claim after the failed read's lease")
 		})
+	}
+}
+
+func TestAPersonsSyncIsRefusedWhileTheBackgroundReadItJoinsWaitsForAConnection(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	first, database := newImporterFixture(t, &fakeSource{t: t, files: validFiles()})
+	if _, err := first.Sync(ctx, "CORE", archRepo); err != nil {
+		t.Fatalf("import the source: %v", err)
+	}
+	waitForPushWorkers(t, first)
+	bounded := storetest.WithConnectionWaits(t, database, connwait.Bounds{First: 50 * time.Millisecond, Later: 50 * time.Millisecond})
+	importer := NewImporter(bounded, first.github, first.events)
+	testcleanup.Add(t, importer.Close)
+	if err := markPush(ctx, importer, archRepo, "main"); err != nil {
+		t.Fatalf("mark the source as a push does: %v", err)
+	}
+	claim, err := importer.claimOwed(ctx)
+	if err != nil || claim == nil {
+		t.Fatalf("claim the source: %v, %v; want a claim", claim, err)
+	}
+	release := storetest.HoldConnections(t, bounded.Pool, 0)
+	read := make(chan struct{})
+	go func() {
+		defer close(read)
+		importer.readClaimed(claim)
+	}()
+	testwait.Eventually(t, "the background read to begin", func() bool {
+		return importer.ended.backgroundFor(syncKey("CORE", archRepo)) != nil
+	})
+	accesslog.HandlerOn("/sync", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, err = importer.Sync(r.Context(), "CORE", archRepo)
+	}), nil, slog.New(slog.DiscardHandler), nil).
+		ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodPost, "/sync", nil))
+	if _, refused := connwait.Refused(err); !refused {
+		t.Errorf("the sync beside a background read that waits for a connection ended with %v, want a refused wait", err)
+	}
+	release()
+	testwait.Receive(t, "the background read to end once a connection is free", read)
+	if !claim.stored {
+		t.Error("the background read stored nothing once a connection was free")
+	}
+}
+
+func TestASyncRefusedBeforeItsFirstWriteStoresNothingOfItsSources(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fake := &fakeSource{t: t, files: validFiles()}
+	first, database := newImporterFixture(t, fake)
+	addSource(t, database, fake, "legion/second", commitOne, validFiles())
+	bounded := storetest.WithConnectionWaits(t, database, connwait.Bounds{First: 500 * time.Millisecond, Later: 500 * time.Millisecond})
+	importer := NewImporter(bounded, first.github, first.events)
+	testcleanup.Add(t, importer.Close)
+	var release func()
+	begun := 0
+	importer.AfterCalledAtForTest(func() {
+		if begun++; begun == 1 {
+			release = storetest.HoldConnections(t, bounded.Pool, 0)
+		}
+	})
+	var err error
+	accesslog.HandlerOn("/sync", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, err = importer.SyncProject(r.Context(), "CORE")
+	}), nil, slog.New(slog.DiscardHandler), nil).
+		ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, http.MethodPost, "/sync", nil))
+	if refusal, refused := connwait.Refused(err); !refused || !refusal.Later {
+		t.Errorf("the sync whose import got no connection for its first write ended with %v, want a refused later wait", err)
+	}
+	if begun != 1 {
+		t.Errorf("the refused sync began %d imports, want 1", begun)
+	}
+	release()
+	waitForPushWorkers(t, importer)
+	var written int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from architecture_sources where read_marks > 0 or read_owed_at is not null or last_sync_at is not null
+	`).Scan(&written); err != nil {
+		t.Fatalf("read the sources: %v", err)
+	}
+	if written != 0 {
+		t.Errorf("%d sources were written once a connection was free, after their request was told that nothing is stored", written)
 	}
 }

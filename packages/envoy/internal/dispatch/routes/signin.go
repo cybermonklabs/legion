@@ -90,6 +90,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 		apirefusal.Write(w, req, apirefusal.V1, apicode.AuthStateInvalid, "invalid or expired state — start over at /auth/start")
 		return
 	}
+	accesslog.NoteOutsideCall(req.Context())
 	session, err := r.ctx.SignIn.Exchange(req.Context(), r.ctx.hosts.callbackURL(req), code, pending.Nonce)
 	clientLeft := accesslog.ClosedByClient(w, err)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
@@ -112,17 +113,15 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 		writeSignInRefusedPage(w, req.Host, email, pending.Next, err)
 		return
 	}
+	refuse := signInBusyPage(pending.Next)
 	subject := r.ctx.SignInRule.Subject(session.Claims)
 	run, err := r.writeSignIn(req.Context(), email, subject, session)
 	r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
 	if err != nil {
-		if !accesslog.ClosedByClient(w, err) {
-			slog.Error("dispatch: record sign-in failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
-		}
-		apirefusal.Write(w, req, apirefusal.V1, apicode.SigninRecordFailed, "record sign-in")
+		refuseFailure(w, req, refuse, err, apicode.SigninRecordFailed, "record sign-in", "dispatch: record sign-in failed", "email", email)
 		return
 	}
-	if !r.issueSession(w, req, email, subject, run) {
+	if !r.issueSession(w, req, refuse, email, subject, run) {
 		return
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, email)
@@ -137,16 +136,13 @@ func (r *router) writeSignIn(ctx context.Context, email, subject string, session
 	return r.ctx.SignInRule.WriteVerifiedSignIn(ctx, r.ctx.principals, email, subject, session.RefreshToken, session.Claims.Name, principal)
 }
 
-func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, subject, run string) bool {
+func (r *router) issueSession(w http.ResponseWriter, req *http.Request, refuse waitRefuser, email, subject, run string) bool {
 	generation := int64(0)
 	if r.ctx.Sessions != nil {
 		var err error
 		generation, err = r.ctx.Sessions.EnsureSession(req.Context(), email)
 		if err != nil {
-			if !accesslog.ClosedByClient(w, err) {
-				slog.Error("dispatch: ensure session generation failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
-			}
-			apirefusal.Write(w, req, apirefusal.V1, apicode.SessionFailed, "session generation")
+			refuseFailure(w, req, refuse, err, apicode.SessionFailed, "session generation", "dispatch: ensure session generation failed", "email", email)
 			return false
 		}
 	}
@@ -157,10 +153,7 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 				apirefusal.Write(w, req, apirefusal.V1, apicode.SigninSuperseded, "another Google account signed in to this address meanwhile; start over at /auth/start")
 				return false
 			}
-			if !accesslog.ClosedByClient(w, err) {
-				slog.Error("dispatch: read the account the sign-in recorded failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
-			}
-			apirefusal.Write(w, req, apirefusal.V1, apicode.SigninRecordFailed, "record sign-in")
+			refuseFailure(w, req, refuse, err, apicode.SigninRecordFailed, "record sign-in", "dispatch: read the account the sign-in recorded failed", "email", email)
 			return false
 		}
 	}
@@ -182,6 +175,9 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	if r.ctx.Sessions != nil {
 		if err := r.ctx.Sessions.RevokeSessions(req.Context(), email); err != nil {
 			r.ctx.apiDeps.IdentityCache.ForgetLogin(email)
+			if refuseWait(w, req, err) {
+				return
+			}
 			if !core.AnswersConflict(req, err) && !accesslog.ClosedByClient(w, err) {
 				slog.Warn("dispatch: revoke sessions failed", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
 			}
@@ -236,6 +232,9 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	}
 	head, err := r.eventHead(req.Context())
 	if err != nil {
+		if refuseWait(w, req, err) {
+			return
+		}
 		if !accesslog.ClosedByClient(w, err) {
 			slog.Warn("dispatch: whoami could not read the event log's head", apirefusal.LogFields(err)...)
 		}

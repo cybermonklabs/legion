@@ -25,7 +25,7 @@ func (a *AgentListener) hello(ctx context.Context, req agentwire.HelloRequest) (
 	}
 	freed, _, err := goingrun.ReleaseInstance(a.storeContext(ctx), a.S.Deps.Store.Pool, a.instance, false)
 	if err != nil {
-		return agentwire.HelloAnswer{}, Of(a.S).GoingAgentFailed(agentwire.CallHello, err)
+		return agentwire.HelloAnswer{}, Of(a.S).GoingAgentFailed(ctx, agentwire.CallHello, err)
 	}
 	a.instance = req.Instance
 	if freed != 0 {
@@ -52,11 +52,11 @@ func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (
 			continue
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
-			return answer, Of(a.S).GoingAgentFailed(agentwire.CallRenew, err)
+			return answer, Of(a.S).GoingAgentFailed(ctx, agentwire.CallRenew, err)
 		}
 		stopped, err := a.goingRunStopped(ctx, named.Run)
 		if err != nil {
-			return answer, Of(a.S).GoingAgentFailed(agentwire.CallRenew, err)
+			return answer, Of(a.S).GoingAgentFailed(ctx, agentwire.CallRenew, err)
 		}
 		if stopped {
 			answer.Stopped = append(answer.Stopped, named.Run)
@@ -76,7 +76,7 @@ func (a *AgentListener) renew(ctx context.Context, req agentwire.RenewRequest) (
 			stopped, err := a.goingRunStopped(ctx, lease.Run)
 			if err != nil {
 				done()
-				return answer, Of(a.S).GoingAgentFailed(agentwire.CallRenew, err)
+				return answer, Of(a.S).GoingAgentFailed(ctx, agentwire.CallRenew, err)
 			}
 			if stopped {
 				answer.Stopped = append(answer.Stopped, lease.Run)

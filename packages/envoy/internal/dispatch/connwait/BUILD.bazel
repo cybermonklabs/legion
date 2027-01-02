@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "connwait",
+    srcs = [
+        "connwait.go",
+        "refused_nohooks.go",
+        "refused_testhooks.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/connwait",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/accesslog",
+        "@org_golang_x_sync//singleflight",
+    ],
+)
+
+go_test(
+    name = "connwait_test",
+    size = "small",
+    srcs = ["connwait_test.go"],
+    deps = [
+        ":connwait",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "@org_golang_x_sync//singleflight",
+    ],
+)

@@ -382,7 +382,7 @@ func TestALargeBodyThatIsRefusedIsLogged(t *testing.T) {
 			if refused.Code != http.StatusServiceUnavailable {
 				t.Fatalf("answered %d %s, want 503", refused.Code, refused.Body.String())
 			}
-			if counted := string(registry.Text(accesslog.OverloadRefusalsMetric)); strings.Count(counted, `error="REQUEST_BODIES_BUSY"} 1`+"\n") != 1 {
+			if counted := string(registry.Text(accesslog.OverloadRefusalsMetric)); strings.Count(counted, `error="REQUEST_BODIES_BUSY",wait="body"} 1`+"\n") != 1 {
 				t.Errorf("the count of refused answers is not one REQUEST_BODIES_BUSY:\n%s", counted)
 			}
 			settleWrites(t, served)

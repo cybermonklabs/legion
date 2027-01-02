@@ -2061,6 +2061,8 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		"DISPATCH_PORT":                    strconv.Itoa(port),
 		"DISPATCH_WEB_DIST":                webDist,
 		"DISPATCH_TEST_HOOKS":              "1",
+		firstConnectionWaitSetting:         testwait.PastTheRun.String(),
+		laterConnectionWaitSetting:         testwait.PastTheRun.String(),
 	})
 	maps.Copy(environment, defaultHookSettings)
 	if options.NATSURL == "" {

@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -80,20 +81,18 @@ func (s *Server) RenewRequestKeyLease(run context.Context, claim core.RequestKey
 	if s.RequestKeyRenewal > 0 {
 		every = s.RequestKeyRenewal
 	}
-	stopped := make(chan struct{})
-	var renewing duty.Work
-	renewing.Go(func() {
+	renewing, stopRenewing := context.WithCancelCause(run)
+	var renewals duty.Work
+	renewals.Go(func() {
 		ticker := clock.NewTicker(s.Clock(), every, false)
 		defer ticker.Stop()
 		for {
 			select {
-			case <-stopped:
-				return
-			case <-run.Done():
+			case <-renewing.Done():
 				return
 			case <-ticker.C():
 				ticker.Took()
-				if !s.RenewRequestKey(claim) {
+				if !s.RenewRequestKey(renewing, claim) {
 					return
 				}
 				ticker.Next()
@@ -101,14 +100,16 @@ func (s *Server) RenewRequestKeyLease(run context.Context, claim core.RequestKey
 		}
 	})
 	return sync.OnceFunc(func() {
-		close(stopped)
-		renewing.Wait()
+		stopRenewing(store.ErrStopped)
+		renewals.Wait()
 	})
 }
 
-func (s *Server) RenewRequestKey(claim core.RequestKeyClaim) bool {
+func (s *Server) RenewRequestKey(renewing context.Context, claim core.RequestKeyClaim) bool {
 	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(context.Background()), core.KeyedBookkeeping)
 	defer cancel()
+	ctx, stop := context.WithCancelCause(ctx)
+	defer context.AfterFunc(renewing, func() { stop(store.ErrStopped) })()
 	var renewed int64
 	err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, `
@@ -123,6 +124,9 @@ func (s *Server) RenewRequestKey(claim core.RequestKeyClaim) bool {
 		renewed = rows.CommandTag().RowsAffected()
 		return rows.Err()
 	})
+	if renewing.Err() != nil {
+		return false
+	}
 	if err != nil {
 		slog.Warn("dispatch: renew a keyed request's lease", "error", err)
 		return true
@@ -824,16 +828,18 @@ func storedAnswer(answer *core.KeyedAnswer) bool {
 	return storedStatus(status)
 }
 
+// SettleRequestKey stores the answer under the key of claim, or frees the key where it keeps none. It
+// reports false where its wait for a connection was refused: the request still holds the key, which
+// ReleaseRequestKeyLater frees.
 func (s *Server) SettleRequestKey(
 	ctx context.Context, r *http.Request, claim core.RequestKeyClaim, answer *core.KeyedAnswer, settlement core.KeySettlement,
-) {
-	if !storedAnswer(answer) || !settlement.KeepsAnswer {
-		s.ReleaseRequestKey(ctx, claim)
-		return
-	}
-	status := answer.FinalStatus()
+) (settled bool) {
 	bookkeeping, cancel := s.Clock().WithTimeout(context.WithoutCancel(ctx), core.KeyedBookkeeping)
 	defer cancel()
+	if !storedAnswer(answer) || !settlement.KeepsAnswer {
+		return s.freeRequestKey(bookkeeping, claim)
+	}
+	status := answer.FinalStatus()
 	headers := maps.Clone(answer.Header())
 	FilterKeyedHeaders(headers)
 	delete(headers, core.TokenExpiresHeader)
@@ -857,7 +863,7 @@ func (s *Server) SettleRequestKey(
 			encoded, err := json.Marshal(answer.Recipients)
 			if err != nil {
 				slog.Error("dispatch: store a keyed request's recipients", "error", err)
-				return
+				return true
 			}
 			headers[core.StoredWriteRecipients] = []string{string(encoded)}
 		}
@@ -873,7 +879,7 @@ func (s *Server) SettleRequestKey(
 			}
 		}
 	}
-	if err := store.AsOwnerIn(bookkeeping, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+	err := store.AsOwnerIn(bookkeeping, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
 		rows, err := q.Query(bookkeeping, `
 			update request_keys set status = $4, headers = $5, response = $6, leased_at = null,
 			       charged_session = nullif($7, ''), answered_before_read_check = $8,
@@ -886,16 +892,38 @@ func (s *Server) SettleRequestKey(
 		}
 		rows.Close()
 		return rows.Err()
-	}); err != nil {
+	})
+	if _, refused := connwait.Refused(err); refused {
+		return false
+	}
+	if err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
 	}
+	return true
 }
 
+// ReleaseRequestKey frees the key of claim before the request ends, so that a caller who sends it again
+// after its failure finds the key free. Where the request gets no connection for that, it frees the key
+// as ReleaseRequestKeyLater does.
 func (s *Server) ReleaseRequestKey(ctx context.Context, claim core.RequestKeyClaim) {
 	bookkeeping, cancel := s.Clock().WithTimeout(context.WithoutCancel(ctx), core.KeyedBookkeeping)
 	defer cancel()
-	if err := store.AsOwnerIn(bookkeeping, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
-		rows, err := q.Query(bookkeeping, `
+	if !s.freeRequestKey(bookkeeping, claim) {
+		s.ReleaseRequestKeyLater(ctx, claim)
+	}
+}
+
+// ReleaseRequestKeyLater frees the key of claim beside the request, whose answer does not wait for it, and
+// waits for a connection as long as that takes. The caller holds a place on s.Detached, so a server that
+// admits no more work frees the key too.
+func (s *Server) ReleaseRequestKeyLater(ctx context.Context, claim core.RequestKeyClaim) {
+	release := func() { s.freeRequestKey(accesslog.Detached(context.WithoutCancel(ctx)), claim) }
+	s.Detached.GoHeld(release)
+}
+
+func (s *Server) freeRequestKey(ctx context.Context, claim core.RequestKeyClaim) (freed bool) {
+	err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
 			with released as (
 				update request_keys set leased_at = null
 				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
@@ -910,9 +938,14 @@ func (s *Server) ReleaseRequestKey(ctx context.Context, claim core.RequestKeyCla
 		}
 		rows.Close()
 		return rows.Err()
-	}); err != nil {
+	})
+	if _, refused := connwait.Refused(err); refused {
+		return false
+	}
+	if err != nil {
 		slog.Error("dispatch: release a keyed request's key", "error", err)
 	}
+	return true
 }
 
 func MarkRequestKeyCommitted(claim core.RequestKeyClaim, running *atomic.Bool, chargedSession func() string) store.BeforeCommit {

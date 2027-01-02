@@ -85,6 +85,7 @@ func CacheKey(parts ...string) string {
 // Claim takes the turn of key. It reads which visibility is stored before it takes the turn, so that
 // Publish can tell whether another read stored one while this turn lasted.
 func Claim(ctx context.Context, pool *store.Pool, repository, key string) (ReadClaim, bool, error) {
+	ctx = store.AsideFromRequest(ctx)
 	c, won := ReadClaim{Repository: repository}, false
 	err := store.AsOwnerIn(ctx, pool, OwnerClaimsSnippetRead, func(q store.Queryer) error {
 		err := q.QueryRow(ctx, `with started as (insert into github_repository_generations (repository) values ($1) on conflict do nothing)
@@ -100,6 +101,7 @@ func Claim(ctx context.Context, pool *store.Pool, repository, key string) (ReadC
 }
 
 func Release(ctx context.Context, pool *store.Pool, c ReadClaim) error {
+	ctx = store.AsideFromRequest(ctx)
 	return store.AsOwnerIn(ctx, pool, OwnerClaimsSnippetRead, func(q store.Queryer) error {
 		return c.held.End(ctx, q)
 	})
@@ -115,6 +117,7 @@ type File struct {
 // reader: its caller holds the file back until Authority lets the reader have files of that id.
 func FileForNobody(ctx context.Context, q store.Queryer, repository, commit, path string) (File, bool, error) {
 	f := File{Commit: commit, Path: path}
+	ctx = store.AsideFromRequest(ctx)
 	err := store.AsOwnerIn(ctx, q, OwnerReadsSnippetCache, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `update github_snippet_files set used_at = clock_timestamp()
 			where cache_key = $1 and repository = $2 and commit_sha = $3 and path = $4 returning content, undrawable,
@@ -181,6 +184,7 @@ type Publication struct {
 // the read that took over, which deletes it at the end of its own Publish, so in the other order the
 // two could each wait for the other.
 func Publish(ctx context.Context, pool *store.Pool, c ReadClaim, result Publication) (bool, error) {
+	ctx = store.AsideFromRequest(ctx)
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return false, err

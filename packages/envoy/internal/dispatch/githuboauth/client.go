@@ -214,6 +214,7 @@ func (c *Client) Revoke(ctx context.Context, accessToken string) error {
 }
 
 func (c *Client) do(request *http.Request) (int, []byte, error) {
+	accesslog.NoteOutsideCall(request.Context())
 	response, err := c.http.Do(request)
 	if err != nil {
 		var failed *url.Error
