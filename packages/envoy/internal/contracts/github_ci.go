@@ -38,19 +38,20 @@ type GitHubCIReceiptRepository struct {
 
 // GitHubCIReceipt names a raw copy without retaining the signed body past that copy's expiry.
 // The broker's receipt timestamp bounds the raw store time from above.
+// RawEpoch is the broker's Created in Unix microseconds.
+// ReceiptSequence is set in a copy's reference alone. It is where the notification stream holds the copy's receipt.
 type GitHubCIReceipt struct {
-	Repository   GitHubCIReceiptRepository `json:"repository"`
-	HeadSHA      string                    `json:"head_sha"`
-	Kind         string                    `json:"kind"`
-	ObjectID     uint64                    `json:"object_id,omitempty"`
-	Context      string                    `json:"context,omitempty"`
-	Attempt      uint64                    `json:"attempt,omitempty"`
-	DeliveryGUID string                    `json:"-"`
-	RawStream    string                    `json:"raw_stream,omitempty"`
-	RawSequence  uint64                    `json:"raw_sequence"`
-	RawEpoch     int64                     `json:"raw_epoch,omitempty"` // Broker Created in Unix microseconds.
-	// ReceiptSequence is set in a copy's reference alone. It is where the notification stream holds the copy's receipt.
-	ReceiptSequence uint64 `json:"receipt_sequence,omitempty"`
+	Repository      GitHubCIReceiptRepository `json:"repository"`
+	HeadSHA         string                    `json:"head_sha"`
+	Kind            string                    `json:"kind"`
+	ObjectID        uint64                    `json:"object_id,omitempty"`
+	Context         string                    `json:"context,omitempty"`
+	Attempt         uint64                    `json:"attempt,omitempty"`
+	DeliveryGUID    string                    `json:"-"`
+	RawStream       string                    `json:"raw_stream,omitempty"`
+	RawSequence     uint64                    `json:"raw_sequence"`
+	RawEpoch        int64                     `json:"raw_epoch,omitempty"`
+	ReceiptSequence uint64                    `json:"receipt_sequence,omitempty"`
 }
 
 func GitHubCIReceiptDedupeKey(delivery string) string { return "ci-receipt." + delivery }
@@ -182,16 +183,15 @@ const (
 )
 
 // GitHubCICopyKind is a GitHub event the listener copies, and who reads its copies.
+// Actions are the actions copied, nil where every one is.
+// Recorded is set where Dispatch's CI record applies the copy. Only the sessions that follow the copy's subject
+// read the others: Dispatch takes those events from their envelopes outside the CI kind.
 type GitHubCICopyKind struct {
-	Event string
-	// Actions are the actions copied, nil where every one is.
-	Actions []string
-	// Recorded is set where Dispatch's CI record applies the copy. Only the sessions that follow the copy's subject
-	// read the others: Dispatch takes those events from their envelopes outside the CI kind.
+	Event    string
+	Actions  []string
 	Recorded bool
 }
 
-// The recorded events come in the order of DispatchCIFilterSubjects.
 var githubCICopyKinds = []GitHubCICopyKind{
 	{Event: GithubWorkflowJob, Recorded: true},
 	{Event: GithubWorkflowRun, Recorded: true},

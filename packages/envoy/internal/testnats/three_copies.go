@@ -59,7 +59,6 @@ type ThreeCopies struct {
 	mu         sync.Mutex
 	last       uint64
 	answeredIn time.Duration
-	step       time.Duration
 	laterFrom  uint64
 	laterAt    time.Time
 	reading    func()
@@ -81,14 +80,7 @@ func (c *ThreeCopies) URL() string { return c.url }
 func (c *ThreeCopies) NameEnd(last uint64, answeredIn time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.last, c.answeredIn, c.step = last, answeredIn, 0
-}
-
-// NameEndLaterEachTime names last as NameEnd does, each answer dated step later than the one before it.
-func (c *ThreeCopies) NameEndLaterEachTime(last uint64, step time.Duration) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.last, c.answeredIn, c.step = last, 0, step
+	c.last, c.answeredIn = last, answeredIn
 }
 
 // NameTrueEnd names the server's own end, in answers later than those of a NameEnd with no delay.
@@ -125,7 +117,6 @@ func (c *ThreeCopies) state(_ []byte, answer map[string]any) error {
 	text, _ := answer["ts"].(string)
 	at, err := time.Parse(time.RFC3339Nano, text)
 	answer["ts"] = at.Add(c.answeredIn).Format(time.RFC3339Nano)
-	c.answeredIn += c.step
 	return err
 }
 

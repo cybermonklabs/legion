@@ -2,6 +2,7 @@ package bus_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -285,60 +286,13 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		if n := storedOn(t, subject); n != 1 {
 			t.Fatalf("the stream holds %d takeover records on %s, want the one this call stored", n, subject)
 		}
-		records, err := client.TakeoverRecords(testwait.Context(t), role)
+		stored, err := client.JS().GetLastMsg(bus.Stream, subject)
 		if err != nil {
-			t.Fatalf("read %s's takeover records: %v", role, err)
+			t.Fatalf("read the takeover record back: %v", err)
 		}
-		if len(records) != 1 || records[0].Subject != subject || records[0].Record != record {
-			t.Fatalf("%s's takeover records read %+v, want this write's %+v on %s", role, records, record, subject)
-		}
-	})
-
-	t.Run("a handover record stored before a reconnect cut its answer is written once", func(t *testing.T) {
-		const role, previous, successor = "unacknowledged-handover", "ses_unacknowledged_replaced", "ses_unacknowledged_successor"
-		subject := bus.HandoverSubject(role, previous, successor)
-		record := bus.TakeoverRecord{Role: role, Previous: previous, ClaimedAt: time.Now().UnixMilli()}
-		proxy := testnats.StartProxy(t, uri)
-		reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), bus.WithPublishAcknowledgementClock(pastTheRunAcknowledgements{}))
-		if err != nil {
-			t.Fatalf("connect through the reply gate: %v", err)
-		}
-		t.Cleanup(func() { bustest.Close(t, reconnecting) })
-		info, err := client.JS().StreamInfo(bus.Stream)
-		if err != nil {
-			t.Fatalf("read the stream's last sequence: %v", err)
-		}
-		held := proxy.WithholdPublishAck(bus.Stream, info.State.LastSeq+1)
-		t.Cleanup(held.Release)
-		answered := make(chan error, 1)
-		ctx := testwait.Context(t)
-		go func() {
-			if err := reconnecting.WriteHandoverRecord(ctx, subject, record); err == nil || !testwait.PastGiveUp(ctx) {
-				answered <- err
-			}
-		}()
-		testwait.Until(t, "the handover record to be stored before reconnecting (the last read is how many records the stream held on the subject)",
-			func() (uint64, bool) {
-				failIfReturnedWithin(ctx, t, "the handover record write", "the stream stored it", answered)
-				stored := storedOn(t, subject)
-				return stored, stored == 1
-			})
-		if err := reconnecting.Connection().ForceReconnect(); err != nil {
-			t.Fatalf("force reconnect: %v", err)
-		}
-		got := testwait.Receive(t, "the handover record write interrupted by reconnect to return", answered)
-		if got != nil {
-			t.Fatalf("a handover record write the stream stored before the reconnect = %v, want nil: the subject holds the record", got)
-		}
-		if n := storedOn(t, subject); n != 1 {
-			t.Fatalf("the stream holds %d handover records on %s, want the one this call stored", n, subject)
-		}
-		records, err := client.TakeoverRecords(ctx, role)
-		if err != nil {
-			t.Fatalf("read %s's takeover records: %v", role, err)
-		}
-		if len(records) != 1 || records[0].Subject != subject || records[0].Record != record {
-			t.Fatalf("%s's takeover records read %+v, want this write's %+v on %s", role, records, record, subject)
+		var read bus.TakeoverRecord
+		if err := json.Unmarshal(stored.Data, &read); err != nil || read != record {
+			t.Fatalf("the takeover record reads back %q (%v), want this write's %+v", stored.Data, err, record)
 		}
 	})
 

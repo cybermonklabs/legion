@@ -104,7 +104,7 @@ func TestTheProxyRecordsAPIRequestsBeforeTheirCompletionCrosses(t *testing.T) {
 		for split := 1; split < len(operation); split++ {
 			t.Run(fmt.Sprintf("%s/split-%d", strings.Fields(operation)[0], split), func(t *testing.T) {
 				at := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
-				proxy := &Proxy{clock: clocktest.New(at), changed: make(chan struct{})}
+				proxy := &Proxy{clock: clocktest.New(at)}
 				var forwarded []byte
 				recorded := 0
 				parser := &clientOperations{requested: func(request APIRequest) {

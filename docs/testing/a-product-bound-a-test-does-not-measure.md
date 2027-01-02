@@ -2,7 +2,7 @@
 
 A remote can accept a request and never answer, so product code bounds issuer IO.
 `packages/envoy/internal/oidc` bounds each discovery attempt by `discoveryAttemptTimeout` (10 s), each code exchange, refresh request and revocation by `TokenTimeout` (10 s), and each key-set read by `Keys.FetchTimeout` (10 s by default).
-The listener bounds its identity check by `identityBudget` (4 s), so an unavailable issuer produces a 503 before the server's write deadline.
+The listener bounds its identity check by `callers.IdentityBudget` (4 s), so an unavailable issuer produces a 503 before the server's write deadline.
 `packages/envoy/internal/ciphertoken` bounds each introspection of a broker token by `introspectTimeout` (5 s), so a broker that cannot be reached produces a 503 `BROKER_UNAVAILABLE`.
 Dispatch's DPoP proof store (`packages/envoy/internal/dispatch/store/dpopreplay`) bounds each spend of a proof by `proofSpendTimeout` (2 s), so a proof store that does not answer produces a 503 `PROOF_STORE_UNAVAILABLE`.
 Dispatch's listener client (`packages/envoy/internal/dispatch/envoy`) ends each call to the Envoy listener `CallWindow` (5 s) after it starts, so a quiet listener is a receipt timeout; a test that holds a call at its stand-in listener must not mistake a slow machine for a quiet listener.
@@ -22,9 +22,9 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   The `NewIAPVerifier` constructors inherit their key source's arm from `NewKeysAt`.
 
 - A test that reads its own issuer through the listener's binary builds it with `-X main.identityGiveUpBuild=none`: `armedListenerBinary` in `packages/envoy/cmd/listener`, and the armed builds of `infra/gcp` and `loadtest`, each of which `cmd/listener/BUILD.bazel` declares for Bazel.
-  Both of the binary's verifiers then wait on the issuer with no end of their own, in place of each read's 10 s and `identityBudget`, so the test's request, made on `testwait.Context(t)`, is what gives up.
+  Both of the binary's verifiers then wait on the issuer with no end of their own, in place of each read's 10 s and `callers.IdentityBudget`, so the test's request, made on `testwait.Context(t)`, is what gives up.
   The listener's 10 s write deadline still cuts off an answer written later than that, so an issuer delay a test forces stays under it.
-  A listener that must answer an unreachable issuer's token 503 at `identityBudget` stays on an unarmed build, as does `TestTheListenerServesWhileItsIssuersCannotBeDiscovered`, whose answers the write deadline decides.
+  A listener that must answer an unreachable issuer's token 503 at `callers.IdentityBudget` stays on an unarmed build, as does `TestTheListenerServesWhileItsIssuersCannotBeDiscovered`, whose answers the write deadline decides.
 
 - The broker's approval page builds its own code flow: `approval.Config.WaitArm` carries a test's arm to it, and `ciphertest.NewApprovalPage` gives it `testwait.BoundArm(t)`.
   `cmd/cipherd`'s `checkSignInClient` takes the arm of its discovery and code request as a parameter.

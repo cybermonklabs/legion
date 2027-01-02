@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
 	"slices"
 	"sync"
@@ -20,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -448,6 +446,19 @@ func TestAFormerLeadersCountOfOneSkipsNoCopy(t *testing.T) {
 	}
 }
 
+func newestKept(t *testing.T, client *bus.Client, seq uint64) (bus.KeptPosition, bus.StreamLeader) {
+	t.Helper()
+	leader, err := client.StreamLeader(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the stream's leader: %v", err)
+	}
+	stored, err := client.NextStoredMessage(testwait.Context(t), bus.KeptTopicPrefix+">", seq)
+	if err != nil || stored.Sequence != seq {
+		t.Fatalf("read the newest kept message, at %d: the one at %d, %v", seq, stored.Sequence, err)
+	}
+	return bus.KeptPosition{Sequence: seq, Stored: stored.Time}, leader
+}
+
 func keepBody(t *testing.T, client *bus.Client, subject, body string) uint64 {
 	t.Helper()
 	ack, err := client.JS().Publish(subject, []byte(body), natsgo.Context(testwait.Context(t)))
@@ -663,12 +674,9 @@ func TestALimitedSearchFindsWhatLiesInItsReachAndNamesTheRestFar(t *testing.T) {
 	}
 	waiting := keepBody(t, client, lane, `{"copy":"waiting"}`)
 	keepBody(t, client, lane, `{"copy":"newest"}`)
-	keepBody(t, client, bus.KeptRoleSubject("another"), `{"copy":"last"}`)
+	last := keepBody(t, client, bus.KeptRoleSubject("another"), `{"copy":"last"}`)
 	ctx := testwait.Context(t)
-	end, leader, err := client.NewestKeptPosition(ctx)
-	if err != nil {
-		t.Fatalf("read the newest kept message: %v", err)
-	}
+	end, leader := newestKept(t, client, last)
 	through := func(seq uint64) bus.KeptSearch {
 		return bus.KeptSearch{After: ended, Through: seq, Witness: end, Leader: leader}
 	}
@@ -738,11 +746,7 @@ func TestALimitedSearchOfAStretchThatAnotherPassedGoesOnFromItsOwnPlace(t *testi
 		s.storeOne(t, bus.KeptRoleSubject("between"))
 	}
 	waiting := s.storeOne(t, lane)
-	s.storeOne(t, lane)
-	end, leader, err := s.client.NewestKeptPosition(ctx)
-	if err != nil {
-		t.Fatalf("read the newest kept message: %v", err)
-	}
+	end, leader := newestKept(t, s.client, s.storeOne(t, lane))
 
 	stored, searched, err := s.client.NextKeptMessageWithin(ctx, lane, ended, bus.KeptSearch{After: ended, Through: end.Sequence, Witness: end, Leader: leader}, 1, 3)
 	if !errors.Is(err, bus.ErrKeptSearchYield) || searched.Through != ended+3 || !searched.Alone {
@@ -822,11 +826,7 @@ func TestALimitThatOneLeaderLiftedHoldsUnderTheNext(t *testing.T) {
 		keepBody(t, client, bus.KeptRoleSubject("another"), fmt.Sprintf(`{"copy":%d}`, i))
 	}
 	keepBody(t, client, lane, `{"copy":"waiting"}`)
-	keepBody(t, client, lane, `{"copy":"newest"}`)
-	end, leader, err := client.NewestKeptPosition(ctx)
-	if err != nil {
-		t.Fatalf("read the newest kept message: %v", err)
-	}
+	end, leader := newestKept(t, client, keepBody(t, client, lane, `{"copy":"newest"}`))
 	next := testnats.Connect(t, url)
 	t.Cleanup(next.Close)
 	answered := "test.next-leader." + id.New()
@@ -1064,78 +1064,5 @@ func TestASearchThatComesToAnUnreadableBlockSaysWhereItStood(t *testing.T) {
 	unread = nil
 	if stored, _, err := s.client.NextKeptMessage(ctx, lane, first, bus.KeptSearch{}); !errors.Is(err, bus.ErrUnreadableSubject) || errors.As(err, &unread) {
 		t.Errorf("the search that read all but its lane's newest message answered the message at %d (%v), want bus.ErrUnreadableSubject and no UnreadKeptError", stored.Sequence, err)
-	}
-}
-
-func TestTheEndOfAnUnreadableBlockIsFoundWithFewSearchesThatCountNothing(t *testing.T) {
-	t.Parallel()
-	registry := metrics.New()
-	s := newUnreadableStream(t, bus.WithUnreadableSubjects(bus.RegisterUnreadableSubjects(registry), unreadableReadsWriter))
-	ctx := testwait.Context(t)
-	kept := make([]uint64, 40)
-	for i := range kept {
-		kept[i] = s.storeOne(t, bus.KeptRoleSubject(fmt.Sprintf("in-blocks-%d", i)))
-		s.storeOne(t, unreadableSubject())
-	}
-	end := kept[len(kept)-1]
-	for _, row := range []struct {
-		name          string
-		blocks        []bus.KeptGap
-		from, through uint64
-		unread        bool
-	}{
-		{name: "one message", blocks: []bus.KeptGap{{From: kept[3], Through: kept[3]}}, from: kept[3], through: kept[3]},
-		{name: "a block", blocks: []bus.KeptGap{{From: kept[3], Through: kept[20]}}, from: kept[2] + 1, through: kept[20]},
-		{name: "a block that ends right before the end", blocks: []bus.KeptGap{{From: kept[3], Through: end - 1}}, from: kept[3], through: end - 1},
-		{name: "the end too", blocks: []bus.KeptGap{{From: kept[3], Through: end}}, from: kept[3], unread: true},
-		{name: "a block that opened again", from: kept[3], through: kept[3] - 1},
-		{name: "a readable block close behind it", blocks: []bus.KeptGap{{From: kept[3], Through: kept[4]}, {From: kept[30], Through: kept[31]}}, from: kept[3], through: kept[4]},
-	} {
-		s.reads.Heal()
-		for _, block := range row.blocks {
-			s.reads.Block(block)
-		}
-		before := len(s.reads.Reads())
-
-		through, err := s.client.UnreadKeptThrough(ctx, row.from, end)
-
-		if through != row.through || errors.Is(err, bus.ErrUnreadableSubject) != row.unread || err != nil && !row.unread {
-			t.Errorf("%s: from %d the server answers no search through %d (%v), want through %d, unreadable to the end: %t", row.name, row.from, through, err, row.through, row.unread)
-		}
-		if sent := len(s.reads.Reads()) - before; sent > 14 {
-			t.Errorf("%s: %d reads found the end of a stretch of %d sequences, want at most 14: two for each doubling", row.name, sent, row.through-row.from+1)
-		}
-	}
-	if counted := bus.UnreadableCount(t, registry, bus.Stream, unreadableReadsWriter); counted != 0 {
-		t.Errorf("the searches for the end counted %d unreadable subjects, want none: the caller's own search counted the block", counted)
-	}
-}
-
-func TestTheStreamsCountOfTheKeptMessagesNamesEachSubjectAndItsReach(t *testing.T) {
-	t.Parallel()
-	s := newUnreadableStream(t)
-	ctx, lane := testwait.Context(t), bus.KeptRoleSubject(nextKeptRole)
-	left := s.storeOne(t, lane)
-	first := s.storeOne(t, lane)
-	s.storeOne(t, bus.KeptRoleCursorSubject(nextKeptRole))
-	inside := s.storeOne(t, lane)
-	s.storeOne(t, lane)
-	last := s.storeOne(t, unreadableSubject())
-	for _, seq := range []uint64{left, inside} {
-		if err := s.js.DeleteMsg(bus.Stream, seq); err != nil {
-			t.Fatalf("remove the message at %d: %v", seq, err)
-		}
-	}
-	s.reads.Block(bus.KeptGap{From: first, Through: last})
-	leader, err := s.client.StreamLeader(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	count, err := s.client.CountKept(ctx)
-
-	want := map[string]uint64{lane: 2, bus.KeptRoleCursorSubject(nextKeptRole): 1}
-	if err != nil || !maps.Equal(count.Subjects, want) || count.First != first || count.Last != last || count.Removed != 1 || !count.Leader.Is(leader) {
-		t.Errorf("the stream counts %+v (%v), want %v between %d and %d with one removed inside, under %+v, the messages in the block among them", count, err, want, first, last, leader)
 	}
 }

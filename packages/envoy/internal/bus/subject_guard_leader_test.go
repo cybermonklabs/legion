@@ -81,13 +81,6 @@ func TestExpectEmptyGuardRefusesALeaderlessAnswer(t *testing.T) {
 					})
 					return err
 				}},
-				{"create keeping its read", func(api JetStreamAPI, wrote *int) error {
-					_, err := CreateIfAbsentKeepingRead(testwait.Context(t), api, stream, subject, guardWriter, func(context.Context) (struct{}, error) {
-						*wrote++
-						return struct{}{}, nil
-					})
-					return err
-				}},
 				{"read", func(api JetStreamAPI, _ *int) error {
 					read, err := ReadSubject(testwait.Context(t), api, stream, subject, guardWriter)
 					if err == nil {
@@ -99,13 +92,13 @@ func TestExpectEmptyGuardRefusesALeaderlessAnswer(t *testing.T) {
 				registry := metrics.New()
 				answers := &leaderAnswers{infos: arm.infos, get: arm.get}
 				api := JetStreamAPI{Requests: answers, Unreadable: RegisterUnreadableSubjects(registry)}
-				api.RegisterUnreadableSeries(stream, guardWriter)
+				api.Unreadable.Declare(unreadableLabels(stream, guardWriter)...)
 				wrote := 0
 				err := ask.run(api, &wrote)
 				if wrote > 0 {
 					t.Errorf("%s: the guard let the write through (answer: %v)", ask.name, err)
 				}
-				if !errors.Is(err, ErrNoLeaderAnswer) || errors.Is(err, ErrUnreadableSubject) || errors.Is(err, ErrSubjectExists) || errors.Is(err, ErrChangedSinceRead) || IsCASConflict(err) {
+				if !errors.Is(err, ErrNoLeaderAnswer) || errors.Is(err, ErrUnreadableSubject) || errors.Is(err, ErrSubjectExists) || IsCASConflict(err) {
 					t.Errorf("%s answered %v, want ErrNoLeaderAnswer alone", ask.name, err)
 				}
 				if !slices.Equal(answers.sent, arm.sent) {

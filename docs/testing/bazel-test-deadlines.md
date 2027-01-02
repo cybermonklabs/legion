@@ -11,7 +11,7 @@ A stamp is decimal digits with no sign and no leading zero, and an empty one is 
 
 So where `test-path.sh` counts from the runner, a Go test binary that rules_go builds, with a TestMain or without one, cuts `-test.timeout` to what is left until the stamp each time the flag is set (item 3 below).
 Go starts go test's alarm, which prints every goroutine's stack, in `m.Run` from the flag's last value, so a cut alarm fires at the stamp plus any pause between that last set and `m.Run`.
-A Go test binary that rules_go does not build, such as those that `//packages/envoy/scripts:forced_order_v2_10_29_test` builds with `go test -c`, gets no cut: its alarm counts its own `-test.timeout` from `m.Run`.
+A Go test binary that rules_go does not build, such as those that `//packages/envoy/scripts:forced_order_dispatch_test` runs, built with `go test -c`, gets no cut: its alarm counts its own `-test.timeout` from `m.Run`.
 Without a stamp, the alarm counts `TEST_TIMEOUT` from `m.Run`, after the runner started, so Bazel's TERM can come first unless a `deadline`'s budget ends sooner.
 
 A target with a `deadline` also runs under `bazel/sh/deadline.sh`, which bounds its whole run, setup and cleanup included.
@@ -33,7 +33,7 @@ A test's bounds come in this order, so a Go test binary that rules_go builds and
 
 2. A test NATS server of Envoy's `internal/testnats` that a test's cleanup stops waits on its shutdown until 1 s before go test's alarm, the room `testwait.Eventually` keeps for its report (`testwait.BeforeDeadline`), and fails the test naming each server still running then.
    Within that same end, a stop also waits for each save of a consumer's state that nats-server's shutdown left running, because such a save still writes in the directory that the cleanup removes.
-   nats-server 2.15.4 leaves the save of a consumer that it still had running only when it has waited 100 ms for it, so the stop looks for one only after a shutdown of 100 ms or longer; 2.10.29 can leave one at once, so there every stop looks.
+   nats-server 2.15.4 leaves the save of a consumer that it still had running only when it has waited 100 ms for it, so the stop looks for one only after a shutdown of 100 ms or longer.
    The look finds a save by the name of nats-server's function in a goroutine's stack, and a wait for a function that a version no longer has finds nothing and returns at once, so a server's start fails the test on a version that `knownServers` (`consumer_saves.go`) lacks.
    A lame duck and a failed start wait in the same way: a lame duck gives up with the waits of item 1, and a failed start at the end of a cleanup's stop.
    Before each member's stop, a cluster's registered cleanup reads every running member's local JetStream inventory and waits for each hosted copy of a replicated stream to report current when that stream has a leader among the members still running.

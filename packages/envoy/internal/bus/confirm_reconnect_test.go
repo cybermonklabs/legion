@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -233,65 +232,5 @@ func TestPublishConfirmedReadsTheStateBeforeThePublish(t *testing.T) {
 	err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: subject, Data: []byte("{}")}, answered)
 	if !errors.Is(err, ErrPublishDenied) {
 		t.Fatalf("a publish the server denied while it ran returned %v, want ErrPublishDenied", err)
-	}
-}
-
-func TestAnUnconfirmedForwardTheStreamStoredIsDelivered(t *testing.T) {
-	t.Parallel()
-	conn := answeringServer(t, "notifications.other", storedAck)
-	client := &Client{Conn: conn}
-
-	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 2*time.Second, Keep{})
-	if err != nil {
-		t.Fatalf("an unconfirmed forward was refused outright: %v", err)
-	}
-	if _, err := forward.Wait(); err != nil {
-		t.Fatalf("an unconfirmed forward the stream acknowledged returned %v, want nil", err)
-	}
-}
-
-func TestAnUnconfirmedForwardWithoutTheStreamsAcknowledgementIsNotStored(t *testing.T) {
-	t.Parallel()
-	conn := answeringServer(t, "notifications.other", "")
-	client := &Client{Conn: conn}
-
-	forward, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), 300*time.Millisecond, Keep{})
-	if err != nil {
-		t.Fatalf("an unconfirmed forward was refused outright: %v", err)
-	}
-	_, err = forward.Wait()
-	if !errors.Is(err, ErrPublishUnconfirmed) || !errors.Is(err, ErrForwardNotStored) {
-		t.Fatalf("an unconfirmed forward with no acknowledgement returned %v, want the unconfirmed error wrapped by ErrForwardNotStored", err)
-	}
-}
-
-const storedAck = `{"stream":"ENVOY_NOTIFICATIONS","seq":1}`
-
-func TestAForwardsWaitReturnsTheStreamsVerdict(t *testing.T) {
-	t.Parallel()
-	const window = 30 * time.Second
-	forward := func(t *testing.T, ack string) (StoredAck, bool, error) {
-		t.Helper()
-		client := &Client{Conn: answeringServer(t, "", ack)}
-		pending, err := client.StartRequestStoredTo("notifications.agent.holder", contracts.Envelope{EventID: "e", Topic: "notifications.role.r"}, ForwardMsgID("e", "notifications.agent.holder"), window, Keep{})
-		if err != nil {
-			t.Fatalf("the forward was refused outright: %v", err)
-		}
-		got, err := pending.Wait()
-		return got, time.Now().Before(pending.deadline), err
-	}
-	if got, _, err := forward(t, `{"stream":"ENVOY_NOTIFICATIONS","seq":7,"duplicate":true}`); err != nil || got != (StoredAck{Sequence: 7, Duplicate: true}) {
-		t.Fatalf("a duplicate forward's wait = %+v (%v), want sequence 7 and Duplicate", got, err)
-	}
-	got, beforeDeadline, err := forward(t, `{"stream":"ENVOY_NOTIFICATIONS","seq":0,"duplicate":true}`)
-	if !errors.Is(err, ErrForwardNotStored) || !errors.Is(err, ErrDuplicateWithoutSequence) || got != (StoredAck{}) {
-		t.Fatalf("a duplicate with no sequence = %+v (%v), want ErrForwardNotStored wrapping ErrDuplicateWithoutSequence", got, err)
-	}
-	if !beforeDeadline {
-		t.Fatalf("the wait for a duplicate with no sequence ended at its %s window's deadline, want it to end on that answer", window)
-	}
-	got, _, err = forward(t, `{"stream":"","seq":7,"duplicate":true}`+"\n"+`{"seq":0,"duplicate":true}`+"\n"+`{"stream":"ENVOY_NOTIFICATIONS","seq":7,"duplicate":true}`)
-	if err != nil || got != (StoredAck{Sequence: 7, Duplicate: true}) {
-		t.Fatalf("a duplicate forward's wait behind a reply that names no stream = %+v (%v), want the stream's sequence 7 and Duplicate", got, err)
 	}
 }

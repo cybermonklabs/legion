@@ -19,7 +19,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -41,22 +40,18 @@ func TestAConsumerCallLostWithItsConnectionFailsAtTheDrop(t *testing.T) {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	const session = "ses_call_lost_with_connection"
-	name, ok := SessionConsumerName(session)
-	if !ok {
-		t.Fatalf("no consumer name for %s", session)
-	}
+	const name = "call-lost-with-connection"
 	relay := testnats.StartUnansweredRelayOn(t, uri, consumerAPI("INFO", name))
-	consumers, err := ConnectSessionConsumers([]string{relay.URL()}, 0, nil)
+	client, err := Connect([]string{relay.URL()})
 	if err != nil {
-		t.Fatalf("connect session consumers through the relay: %v", err)
+		t.Fatalf("connect through the relay: %v", err)
 	}
-	t.Cleanup(consumers.Close)
-	conn := consumers.client.Connection()
+	t.Cleanup(client.Close)
+	conn := client.Connection()
 
 	relay.Arm(3)
 	answers := testnats.AnswerOn(t, conn, func(ctx context.Context) error {
-		_, err := consumers.Info(ctx, session)
+		_, err := client.NotificationConsumerMissing(ctx, name)
 		return err
 	}, nil)
 	testnats.AwaitSent(t, relay, 1, "a consumer info", answers)
@@ -199,32 +194,17 @@ func streamInfoThroughRelay(t *testing.T) (*testnats.UnansweredRelay, *Client) {
 	return relay, client
 }
 
-func TestATakeoverRecordsReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
+func TestAStoredSubjectsReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
 	t.Parallel()
 	relay, client := streamInfoThroughRelay(t)
-	relay.RequireLost(t, client.Connection(), "a read of the takeover records", ErrRequestLostWithConnection, func(ctx context.Context) error {
-		_, err := client.TakeoverRecords(ctx, "")
+	relay.RequireLost(t, client.Connection(), "a read of the stored subjects", ErrRequestLostWithConnection, func(ctx context.Context) error {
+		_, _, err := client.StoredSubjects(ctx, KeptFilter())
 		return err
 	})
 
 	ctx := testwait.Context(t)
-	if _, err := client.TakeoverRecords(ctx, ""); err != nil {
-		t.Fatalf("the read of the takeover records again after the reconnect = %v, want an answer", err)
-	}
-}
-
-func TestAKeepTimeLanesReadLostWithItsConnectionFailsAtTheDropNotAtItsBound(t *testing.T) {
-	t.Parallel()
-	relay, client := streamInfoThroughRelay(t)
-	role := fmt.Sprintf("lost-keep-time-lanes-%d", time.Now().UnixNano())
-	relay.RequireLost(t, client.Connection(), "a read of a role's keep-time lanes", ErrRequestLostWithConnection, func(ctx context.Context) error {
-		_, err := client.KeptRoleForLaneSubjects(ctx, role)
-		return err
-	})
-
-	ctx := testwait.Context(t)
-	if _, err := client.KeptRoleForLaneSubjects(ctx, role); err != nil {
-		t.Fatalf("the read of the keep-time lanes again after the reconnect = %v, want an answer", err)
+	if _, _, err := client.StoredSubjects(ctx, KeptFilter()); err != nil {
+		t.Fatalf("the read of the stored subjects again after the reconnect = %v, want an answer", err)
 	}
 }
 
@@ -531,7 +511,7 @@ func interruptedFlushCases(t *testing.T, core bool) {
 			answers := make(chan answer, 1)
 			go func() {
 				if core {
-					msg, err := client.RequestCore(ctx, subject, conn.NewInbox(), nil)
+					msg, err := client.requestCore(ctx, subject, conn.NewInbox(), nil)
 					if err != nil {
 						answers <- answer{err: err}
 					} else {
@@ -627,7 +607,7 @@ func (c *pausedFlushClock) unblock() {
 
 func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *testing.T) {
 	t.Parallel()
-	forms := confirmedRequestForms("ses_flush_after_drop")
+	forms := confirmedRequestForms()
 	read := slices.IndexFunc(forms, func(form confirmedRequestForm) bool { return form.name == "stored read" })
 	if read < 0 {
 		t.Fatal(`confirmedRequestForms has no form named "stored read"`)
@@ -677,7 +657,7 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 
 func TestAConfirmedRequestWhoseAnswerIsInItsInboxAtTheDropAnswersIt(t *testing.T) {
 	t.Parallel()
-	for _, form := range confirmedRequestForms("ses_answer_in_inbox") {
+	for _, form := range confirmedRequestForms() {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
@@ -795,7 +775,7 @@ func (f confirmedRequestForm) marked(ctx context.Context) context.Context {
 	return f.mark(ctx)
 }
 
-func confirmedRequestForms(session string) []confirmedRequestForm {
+func confirmedRequestForms() []confirmedRequestForm {
 	return []confirmedRequestForm{
 		{
 			name:   "stored read",
@@ -831,37 +811,6 @@ func confirmedRequestForms(session string) []confirmedRequestForm {
 			retries: true,
 		},
 		{
-			name:   "stored forward",
-			prefix: contracts.LegacyAgentSubject(session),
-			setUp: func(_ *testing.T, owner *Client) func(*testing.T, *Client) int {
-				return func(t *testing.T, client *Client) int {
-					if client.Connection().IsConnected() {
-						if _, err := client.JS().Publish(KeptRoleSubject("forward-barrier"), []byte(`{}`), nats.Context(testwait.Context(t))); err != nil {
-							t.Fatalf("publish the client's barrier to the stream: %v", err)
-						}
-					}
-					_, err := owner.LastStoredMessage(testwait.Context(t), contracts.LegacyAgentSubject(session))
-					switch {
-					case err == nil:
-						return 1
-					case errors.Is(err, nats.ErrMsgNotFound):
-						return 0
-					}
-					t.Fatalf("read the stream's copy of the forward: %v", err)
-					return 0
-				}
-			},
-			call: func(ctx context.Context, client *Client) error {
-				item := contracts.Envelope{EventID: "evt-flush-after-drop", Topic: contracts.LegacyAgentSubject(session)}
-				forward, err := client.StartRequestStoredWithin(ctx, contracts.LegacyAgentSubject(session), item, "flush-after-drop-1", Keep{})
-				if err != nil {
-					return err
-				}
-				_, err = forward.Wait()
-				return err
-			},
-		},
-		{
 			name:   "core request",
 			prefix: "notifications.test.flush-after-drop",
 			setUp: func(t *testing.T, owner *Client) func(*testing.T, *Client) int {
@@ -884,7 +833,7 @@ func confirmedRequestForms(session string) []confirmedRequestForm {
 				}
 			},
 			call: func(ctx context.Context, client *Client) error {
-				_, err := client.RequestCore(ctx, "notifications.test.flush-after-drop", client.Connection().NewInbox(), nil)
+				_, err := client.requestCore(ctx, "notifications.test.flush-after-drop", client.Connection().NewInbox(), nil)
 				return err
 			},
 			retries: true,

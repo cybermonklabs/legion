@@ -203,7 +203,7 @@ func TestASessionThatChangesItsProcessDuringAReadIsPresent(t *testing.T) {
 		}},
 	}
 	ends := map[string]func(t *testing.T, sid, process string){
-		"stopped": r.stop,
+		"stopped": r.end,
 		"left": func(t *testing.T, sid, process string) {
 			require.NoError(t, stream.Purge(ctx, jetstream.WithPurgeSubject(processMessage(t, sid, process).Subject)))
 		},

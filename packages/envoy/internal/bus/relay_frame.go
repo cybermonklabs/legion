@@ -13,7 +13,6 @@ import (
 const (
 	RelayHeaderSubject      = "Envoy-Subject"
 	RelayHeaderScopeSubject = "Envoy-Scope-Subject"
-	RelayHeaderProjects     = "Envoy-Projects"
 	RelayHeaderStreamSeq    = "Envoy-Stream-Seq"
 	RelayHeaderStreamID     = "Envoy-Stream-Id"
 	RelayHeaderDelivered    = "Envoy-Delivered"
@@ -35,26 +34,6 @@ const (
 var relayGapReasonNames = [RelayGapReasonCount]string{RelayGapRepositoryWithheld: "repository_withheld"}
 
 func (r RelayGapReason) Name() string { return relayGapReasonNames[r] }
-
-// JoinRelayGap is the reason one frame marks for a gap of reason next where it marks one of reason
-// already (marked): the stream's retention gap over any other.
-func JoinRelayGap(marked bool, reason, next RelayGapReason) RelayGapReason {
-	if marked && reason == RelayGapRetention {
-		return reason
-	}
-	return next
-}
-
-// RelayGapOf reads the gap mark of a relay frame's header: whether it marks a gap, and its reason.
-func RelayGapOf(header nats.Header) (bool, RelayGapReason) {
-	if header.Get(RelayHeaderGap) != "true" {
-		return false, RelayGapRetention
-	}
-	if header.Get(RelayHeaderGapReason) == RelayGapRepositoryWithheld.Name() {
-		return true, RelayGapRepositoryWithheld
-	}
-	return true, RelayGapRetention
-}
 
 // MarkRelayGap marks header with a gap of reason, as RelayFrameHeader writes one.
 func MarkRelayGap(header nats.Header, reason RelayGapReason) {
@@ -124,29 +103,6 @@ func isRelayScopeSubject(subject string) bool {
 	}
 	project, _, _ := contracts.SubjectProject(subject)
 	return !strings.Contains(session, ".") && project == token
-}
-
-// RelayFrameCopy is the stored subject and the origin of a copy that RelayFrameSubjects shows under
-// shown with the scope subject scope, "" for none, and whether a relay can write that pair at all.
-// Two copies have the pair of a session's agent subject and its own per-session form: one stored on
-// the form, which RelayFrameCopy answers, and one stored on the agent subject whose trusted origin
-// is the form, as a message handed from the session to another and back is. Both name the same
-// session, projects and repository.
-func RelayFrameCopy(shown, scope string) (stored, origin string, writes bool) {
-	stored, origin = shown, scope
-	switch form, ok := contracts.PerSessionFormOf(scope); {
-	case scope == "":
-		origin = shown
-	case ok && contracts.LegacyAgentSubject(form.Session) == shown:
-		stored = scope
-	case !OriginHeaderTrusted(shown):
-		return "", "", false
-	}
-	gotShown, gotScope := RelayFrameSubjects(stored, origin)
-	if gotShown != shown || gotScope != scope {
-		return "", "", false
-	}
-	return stored, origin, true
 }
 
 var relayFrameHeaderBase, relayScopeLineBytes = largestRelayFrameHeader()

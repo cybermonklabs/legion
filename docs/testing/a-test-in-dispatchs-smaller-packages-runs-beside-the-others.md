@@ -15,7 +15,7 @@ These packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-
 - `internal/contracts`, `internal/integration`, `internal/pglisten`,
   `internal/textcheck`;
 
-- `natsversion`, `natsversion/cmd/natsfloor`.
+- `natsversion`.
 
 Those whose tests open a database (architecture, duty, events, files, github, mergebotstore, processes, redeliver, routes, sessionanswers, startup, dpopreplay, peoplestore, projectowners, textversions and pglisten) run 4 at once:
 each `TestMain` calls `storetest.SetDefaultParallel` before `storetest.Main`, `storetest.MainEager`, `storetest.Run` or `storetest.RunEager`, and `storetest.DefaultParallel` says why it is 4.

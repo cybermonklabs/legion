@@ -68,9 +68,6 @@ func TestAStoredWriteWhoseAckTheDropLostIsSentAgainOnlyWhenASecondSendAnswersAli
 			}
 			return StoredAck{}, err
 		}, false, false, 1},
-		{"PublishRetained reads the duplicate verdict", contracts.AgentSubject(contracts.NoProject, "ses_lost_retained"), func(ctx context.Context, c *Client, subject string) (StoredAck, error) {
-			return c.PublishRetained(ctx, subject, []byte(`{"copy":1}`), "lost-retained")
-		}, false, true, 1},
 		{"a publish under a message id whose caller reads no verdict", contracts.AgentSubject(contracts.NoProject, "ses_lost_stored_as"), func(ctx context.Context, c *Client, subject string) (StoredAck, error) {
 			item := contracts.Envelope{Topic: subject, Source: "test", DedupeKey: "lost-stored-as"}
 			return StoredAck{}, c.PublishStoredAs(ctx, subject, item, "lost-stored-as")

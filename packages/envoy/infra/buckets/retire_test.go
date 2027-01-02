@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -32,7 +31,7 @@ var oldSessions = []string{"s-ses_one", "s-ses_two", "session~0Aa1Bb2Cc3Dd4Ee5Ff
 
 func leaveOldPath(t *testing.T, js natsgo.JetStreamContext) {
 	t.Helper()
-	for i, bucket := range append(topology.RetiredBuckets(), bus.LegionAgentBucket, legiontasks.Bucket, unknownBucket) {
+	for i, bucket := range append(topology.RetiredBuckets(), bus.LegionAgentBucket, "legion_tasks", unknownBucket) {
 		kv, err := js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bucket})
 		if err != nil {
 			t.Fatalf("make %s: %v", bucket, err)
@@ -415,7 +414,7 @@ func TestAConsumerListThatDoesNotAddUpIsNoList(t *testing.T) {
 
 func TestRetireNamesNoStoreThatThisReleaseKeeps(t *testing.T) {
 	t.Parallel()
-	kept := append(bus.ListenerBuckets(), append(bus.CopiedBuckets(), legiontasks.Bucket)...)
+	kept := append(bus.ListenerBuckets(), append(bus.CopiedBuckets(), "legion_tasks")...)
 	for _, bucket := range topology.RetiredBuckets() {
 		if slices.Contains(kept, bucket) {
 			t.Errorf("retire deletes %s, which a program of this release keeps", bucket)

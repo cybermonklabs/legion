@@ -78,7 +78,6 @@ type censusCase struct {
 var v45Captured = []string{
 	"$KV.envoy_listener.>",
 	"envoy-measure.>",
-	"$KV.legion_tasks.>",
 	"$KV.envoy_private_projects.>",
 	"notifications.ci.>",
 	"envoy.intake.deliveries.github.>",

@@ -3,7 +3,6 @@
 package testnats
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,7 +13,6 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 )
 
 var wrongLastSequenceReplicated = &natsgo.APIError{Code: 400, ErrorCode: natsgo.JSErrCodeStreamWrongLastSequenceConstant}
@@ -338,109 +336,4 @@ func (c *Cluster) settledPast(t testing.TB, group string, i int, term uint64) {
 		g := c.raftGroup(i, group)
 		return fmt.Sprintf("%+v", g), g != nil && g.Term > term && g.Leader != "" || !time.Now().Before(end)
 	})
-}
-
-type RacedKeyValue struct {
-	natsgo.KeyValue
-	cluster *Cluster
-	t       testing.TB
-
-	mu     sync.Mutex
-	losses int
-	lost   int
-}
-
-func (c *Cluster) RaceKeyValue(t testing.TB, kv natsgo.KeyValue, losses int) *RacedKeyValue {
-	raced := &RacedKeyValue{KeyValue: kv, cluster: c, t: t, losses: losses}
-	t.Cleanup(func() {
-		raced.mu.Lock()
-		raced.losses = 0
-		raced.mu.Unlock()
-	})
-	return raced
-}
-
-func (kv *RacedKeyValue) Lost() int {
-	kv.mu.Lock()
-	defer kv.mu.Unlock()
-	return kv.lost
-}
-
-func (kv *RacedKeyValue) race(key string, write func() error) error {
-	kv.mu.Lock()
-	racing := kv.losses > 0
-	if racing {
-		kv.losses--
-	}
-	kv.mu.Unlock()
-	if !racing {
-		return write()
-	}
-	kv.t.Helper()
-	bucket := kv.Bucket()
-	release := kv.cluster.HoldReplicatingWrite(kv.t, "KV_"+bucket, "$KV."+bucket+"."+key)
-	err := write()
-	release()
-	if !replicatedWrongLastSequence(err) {
-		kv.t.Errorf("the write of %s raced against a write still being replicated was answered %v, want the replicated stream's wrong last sequence, 10164", key, err)
-	}
-	kv.mu.Lock()
-	kv.lost++
-	kv.mu.Unlock()
-	return err
-}
-
-func (kv *RacedKeyValue) Create(key string, value []byte) (uint64, error) {
-	var revision uint64
-	err := kv.race(key, func() (err error) { revision, err = kv.KeyValue.Create(key, value); return err })
-	return revision, err
-}
-
-func (kv *RacedKeyValue) Update(key string, value []byte, last uint64) (uint64, error) {
-	var revision uint64
-	err := kv.race(key, func() (err error) { revision, err = kv.KeyValue.Update(key, value, last); return err })
-	return revision, err
-}
-
-func (kv *RacedKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) error {
-	return kv.race(key, func() error { return kv.KeyValue.Delete(key, opts...) })
-}
-
-func (kv *RacedKeyValue) Purge(key string, opts ...natsgo.DeleteOpt) error {
-	return kv.race(key, func() error { return kv.KeyValue.Purge(key, opts...) })
-}
-
-func replicatedWrongLastSequence(err error) bool {
-	var api *jetstream.APIError
-	return errors.Is(err, wrongLastSequenceReplicated) ||
-		errors.As(err, &api) && api.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant
-}
-
-func (kv *RacedKeyValue) Watching(inner jetstream.KeyValue) jetstream.KeyValue {
-	return &racedJetStream{KeyValue: inner, raced: kv}
-}
-
-type racedJetStream struct {
-	jetstream.KeyValue
-	raced *RacedKeyValue
-}
-
-func (j *racedJetStream) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
-	var revision uint64
-	err := j.raced.race(key, func() (err error) { revision, err = j.KeyValue.Create(ctx, key, value, opts...); return err })
-	return revision, err
-}
-
-func (j *racedJetStream) Update(ctx context.Context, key string, value []byte, last uint64) (uint64, error) {
-	var revision uint64
-	err := j.raced.race(key, func() (err error) { revision, err = j.KeyValue.Update(ctx, key, value, last); return err })
-	return revision, err
-}
-
-func (j *racedJetStream) Delete(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
-	return j.raced.race(key, func() error { return j.KeyValue.Delete(ctx, key, opts...) })
-}
-
-func (j *racedJetStream) Purge(ctx context.Context, key string, opts ...jetstream.KVDeleteOpt) error {
-	return j.raced.race(key, func() error { return j.KeyValue.Purge(ctx, key, opts...) })
 }

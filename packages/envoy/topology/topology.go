@@ -15,7 +15,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -224,15 +223,6 @@ func Declared() []Store {
 				Replicas:  3,
 			},
 			Source: "cybermonklabs/legion#6707 at a51db471, internal/streamset/streamset.go:93-96, and measureMaxBytes at :50-51",
-		},
-		{
-			Bucket: &nats.KeyValueConfig{
-				Bucket:   legiontasks.Bucket,
-				History:  1,
-				Storage:  nats.FileStorage,
-				Replicas: 3,
-			},
-			Source: "cybermonklabs/legion#6707 at a51db471, legiontasks/legiontasks.go:47-49 (Config)",
 		},
 		{
 			Bucket: &nats.KeyValueConfig{

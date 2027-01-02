@@ -148,7 +148,6 @@ func (h *commandHub) args(word string, extra ...string) []string {
 func madeLines() []string {
 	made := []string{
 		"made stream ENVOY_MEASURE",
-		"made stream KV_legion_tasks",
 		"made stream KV_envoy_private_projects",
 		"made stream ENVOY_CI_EVENTS",
 		"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",

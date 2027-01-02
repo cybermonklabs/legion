@@ -22,7 +22,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -60,8 +59,6 @@ type connectOpts struct {
 	keepClock                   clock.Clock
 	pullClock                   clock.Clock
 	pullExpires                 time.Duration
-	subjectsRereadClock         clock.Clock
-	streamReadOverlapClock      clock.Clock
 	keptBuckets                 []string
 	copiedBucketNoGrantBackoff  time.Duration
 	publishAcknowledgementClock AcknowledgementClock
@@ -77,7 +74,6 @@ type connectOpts struct {
 	silentCutDetection          bool
 	silentCutPingInterval       time.Duration
 	promptReconnect             bool
-	consumerNames               consumernames.Mode
 	sourceCheck                 bool
 	redialWait                  func(pass int, wait time.Duration) time.Duration
 	refusedSubscriptions        bool
@@ -100,7 +96,6 @@ type connectOpts struct {
 	credentialRefused           func(error)
 	credentialAdmitted          func()
 	startClock                  startClock
-	startCheck                  func(*Client) error
 	closeSettleBound            time.Duration
 	credential                  nats.Option
 	notConnected                func(error)
@@ -250,11 +245,6 @@ func WithName(name string) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.name = name })
 }
 
-// WithConsumerNames selects how session consumers are named, including session-consumer reads on a service connection.
-func WithConsumerNames(mode consumernames.Mode) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.consumerNames = mode })
-}
-
 // WithSourceCheck keeps publisher-origin headers when the listener's source rule is enabled.
 func WithSourceCheck(enabled bool) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.sourceCheck = enabled })
@@ -354,10 +344,6 @@ func WithRequestWait(d time.Duration) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.requestWait = d })
 }
 
-func WithStartCheck(check func(*Client) error) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.startCheck = check })
-}
-
 type subscriptionTransport uint8
 
 const (
@@ -409,14 +395,7 @@ type Client struct {
 	windowClock                 clock.Clock
 	flushClock                  clock.Clock
 	ciDeliveries                sync.Map
-	consumerNames               consumernames.Mode
 	sourceCheck                 bool
-	lastStreamID                atomic.Pointer[string]
-	consumerAnswered            atomic.Bool
-	sessionReaderHandle         *SessionConsumers
-	sessionReaderOnce           sync.Once
-	sessionConsumers            atomic.Pointer[SessionConsumers]
-	deleteFinished              atomic.Pointer[func(sessionID string, owed uint64)]
 	closeSettleBound            time.Duration
 	keptSearch                  chan struct{}
 	mu                          sync.Mutex
@@ -445,9 +424,6 @@ type Client struct {
 	streamSubscription recoverableSubscription
 	coreSubscriptions  map[string]*recoverableSubscription
 	stopMode           clientStopMode
-	coreAnswers        map[*nats.Conn]error
-	coreAnswerChanged  chan struct{}
-	coreRefusalHooks   map[string][]func()
 
 	reconnectHooksMu   sync.Mutex
 	reconnectHooks     []*reconnectHook
@@ -487,10 +463,6 @@ type Client struct {
 	subjectsRereadSeq       uint64
 	subjectsRereadStarted   time.Time
 	subjectsRereadAt        time.Time
-	subjectsRereadClock     clock.Clock
-	streamReadOverlapClock  clock.Clock
-	slowConsumers           atomic.Uint64
-	marker                  atomic.Pointer[markerGate]
 	queueSubscriptions      []*QueueSubscriptions
 	streamMessageReads      bool
 	maxPayloadCap           int64
@@ -509,9 +481,6 @@ type Client struct {
 	connectedVersion        func(context.Context, *nats.Conn) (string, error)
 	batchGateVersion        func(context.Context, *nats.Conn) string
 	unreadable              unreadableSeries
-	storedReads             storedReadGate
-	finishedTakeovers       finishedTakeovers
-	subjectGuard            JetStreamAPI
 	acknowledgedSends       atomic.Pointer[func(AcknowledgedSend)]
 	batchVersionMu          sync.Mutex
 	batchVersionLife        <-chan struct{}
@@ -557,9 +526,8 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 
 // DialContext is Dial under ctx: a connect still dialling when ctx ends returns ctx's error, and a
 // connection one of its dials makes after that is closed (connectTrying), so a caller that stops
-// is not held for the connect's ten tries, and gets no connection after it stopped
-// (cmd/listener's dialLease). With WithConnectInBackground the connect returns at once, and ctx
-// bounds nothing after that.
+// is not held for the connect's ten tries, and gets no connection after it stopped. With
+// WithConnectInBackground the connect returns at once, and ctx bounds nothing after that.
 // With StreamsOperatorMadeEnvVar set in environment, no open of a bucket on the connection makes or
 // changes one, as on a Client's.
 func DialContext(ctx context.Context, name string, urls []string, environment func(string) (string, bool), options ...DialOption) (*nats.Conn, error) {
@@ -685,7 +653,7 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 
 func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, operatorMade bool) (*Client, error) {
 	if opts.credentialWait <= 0 {
-		client, _, err := checkedStart(urls, ownsStream, opts, settings, dialer, operatorMade, connectTries, connectRetryWait)
+		client, _, err := startClient(urls, ownsStream, opts, settings, dialer, operatorMade, connectTries, connectRetryWait)
 		return client, err
 	}
 	refused := func(err error, next time.Duration) {
@@ -701,19 +669,12 @@ func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings 
 		}
 	}
 	return waitOutCredentialRefusals(opts.credentialWait, refused, opts.startClock, func() (*Client, error) {
-		client, failedAt, err := checkedStart(urls, ownsStream, opts, settings, dialer, operatorMade, 1, 0)
-		if err != nil && failedAt != stepDial && !startRefusal(failedAt, err) {
+		client, failedAt, err := startClient(urls, ownsStream, opts, settings, dialer, operatorMade, 1, 0)
+		if err != nil && failedAt == stepInstall && !authorizationRefusal(err) {
 			return nil, endsStart{err}
 		}
 		return client, err
 	})
-}
-
-func startRefusal(failedAt startStep, err error) bool {
-	if failedAt == stepInstall {
-		return authorizationRefusal(err)
-	}
-	return credentialRefusal(err)
 }
 
 type startStep uint8
@@ -721,20 +682,7 @@ type startStep uint8
 const (
 	stepDial startStep = iota
 	stepInstall
-	stepCheck
 )
-
-func checkedStart(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, operatorMade bool, tries int, wait time.Duration) (*Client, startStep, error) {
-	client, failedAt, err := startClient(urls, ownsStream, opts, settings, dialer, operatorMade, tries, wait)
-	if err != nil || opts.startCheck == nil {
-		return client, failedAt, err
-	}
-	if err := opts.startCheck(client); err != nil {
-		client.closeFailedStart()
-		return nil, stepCheck, err
-	}
-	return client, stepCheck, nil
-}
 
 func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats.Option, dialer *socks5Dialer, operatorMade bool, tries int, wait time.Duration) (*Client, startStep, error) {
 	c := &Client{
@@ -748,7 +696,6 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		windowClock:                 opts.windowClock,
 		flushClock:                  opts.flushClock,
 		clientTestHooks:             opts.testHooks.ofClient(),
-		consumerNames:               opts.consumerNames,
 		sourceCheck:                 opts.sourceCheck,
 		streamMessageReads:          opts.streamMessageReads,
 		maxPayloadCap:               opts.maxPayloadCap,
@@ -764,8 +711,6 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		copiedBucketNoGrantBackoff:  opts.copiedBucketNoGrantBackoff,
 		pullClock:                   opts.pullClock,
 		pullExpires:                 opts.pullExpires,
-		subjectsRereadClock:         opts.subjectsRereadClock,
-		streamReadOverlapClock:      opts.streamReadOverlapClock,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
@@ -781,7 +726,6 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	if opts.keptSearchesInTurn {
 		c.keptSearch = make(chan struct{}, 1)
 	}
-	c.subjectGuard = JetStreamAPI{Requests: c.APIRequester(), Unreadable: opts.unreadable.counter}
 	if opts.publishRefusalsUnlogged {
 		c.connectionSettings = allOf(c.connectionSettings, unloggedPublishRefusals(c.onAsyncError))
 	}
@@ -1204,20 +1148,6 @@ func (c *Client) ownDialClock() clock.Clock {
 	return cmp.Or(c.dialClock, clock.Real())
 }
 
-func (c *Client) rereadClock() clock.Clock {
-	if c == nil {
-		return clock.Real()
-	}
-	return cmp.Or(c.subjectsRereadClock, clock.Real())
-}
-
-func (c *Client) overlapClock() clock.Clock {
-	if c == nil {
-		return clock.Real()
-	}
-	return cmp.Or(c.streamReadOverlapClock, clock.Real())
-}
-
 func (c *Client) jetStreamWait() time.Duration {
 	if c == nil {
 		return RequestTimeout
@@ -1239,13 +1169,6 @@ func (c *Client) confirmedWait() time.Duration {
 		return storedMessageWait
 	}
 	return cmp.Or(c.requestWait, storedMessageWait)
-}
-
-func (c *Client) streamReadWait() time.Duration {
-	if c == nil {
-		return sessionStreamReadWait
-	}
-	return cmp.Or(c.requestWait, sessionStreamReadWait)
 }
 
 func (c *Client) ownStartGuard() time.Duration {
@@ -1504,22 +1427,16 @@ func (c *Client) watchDrain(active *nats.Subscription, conn *nats.Conn, reconnec
 	}
 }
 
-func (c *Client) ReleaseFailed(subject string) { c.releaseFailed(jetStreamSubscription, subject) }
-
-// ReleaseFailedCore gives up the registration that a SubscribeCore which returned an error left for subject, so
-// that no recovery binds it.
-func (c *Client) ReleaseFailedCore(subject string) { c.releaseFailed(coreSubscription, subject) }
-
-func (c *Client) releaseFailed(transport subscriptionTransport, subject string) {
+func (c *Client) ReleaseFailed(subject string) {
 	c.subscriptionsMu.Lock()
-	subscription := c.slotLocked(transport, subject)
+	subscription := c.slotLocked(jetStreamSubscription, subject)
 	c.awaitBindLocked(subscription)
 	if subscription.handler == nil || subscription.subject != subject || subscription.subscribed != nil {
 		c.subscriptionsMu.Unlock()
 		return
 	}
 	rebound := subscription.active
-	*subscription = recoverableSubscription{transport: transport}
+	*subscription = recoverableSubscription{transport: jetStreamSubscription}
 	c.subscriptionsMu.Unlock()
 	if rebound != nil {
 		_ = rebound.Unsubscribe()
@@ -1592,76 +1509,6 @@ func (c *Client) endBind(subscription *recoverableSubscription, sub *nats.Subscr
 		return errStopped
 	}
 	return nil
-}
-
-func (c *Client) CoreSubOK(subject string) bool {
-	connOK := c.connOpen()
-	c.subscriptionsMu.Lock()
-	subOK := subscriptionOK(c.coreSubscriptions[subject])
-	c.subscriptionsMu.Unlock()
-	return connOK && subOK
-}
-
-// AddCoreRefusalHook runs hook each time the client handles the server's refusal of its present core
-// subscription to subject. nats.go has one value for every slow consumer, so a refusal that came
-// between two of them is one that CoreRefusal cannot see before the client has handled it: a caller
-// that acts on CoreRefusal's answer for longer than a moment asks again when hook runs. The hook runs
-// on the goroutine of the connection's callbacks, so it waits for nothing.
-func (c *Client) AddCoreRefusalHook(subject string, hook func()) {
-	c.subscriptionsMu.Lock()
-	defer c.subscriptionsMu.Unlock()
-	if c.coreRefusalHooks == nil {
-		c.coreRefusalHooks = make(map[string][]func())
-	}
-	c.coreRefusalHooks[subject] = append(c.coreRefusalHooks[subject], hook)
-}
-
-// CoreRefusal confirms subject alone on conn, within ctx, after the asynchronous refusal callbacks
-// for the connection's subscriptions have run, except a refusal that AddCoreRefusalHook tells of.
-// The caller supplies the whole confirmation's bound.
-func (c *Client) CoreRefusal(ctx context.Context, conn *nats.Conn, subject string) error {
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if conn == nil {
-		return nats.ErrConnectionClosed
-	}
-	reconnects := reconnectsOf(conn)
-	if err := conn.FlushWithContext(ctx); err != nil {
-		return err
-	}
-	for {
-		c.subscriptionsMu.Lock()
-		if c.coreAnswerChanged == nil {
-			c.coreAnswerChanged = make(chan struct{})
-		}
-		changed := c.coreAnswerChanged
-		seen, heard := c.coreAnswers[conn]
-		c.subscriptionsMu.Unlock()
-		last := conn.LastError()
-		if last == nil || heard && SameError(seen, last) {
-			break
-		}
-		select {
-		case <-changed:
-		case <-c.stopCh:
-			return errStopped
-		case <-ctx.Done():
-			return ctx.Err()
-		}
-	}
-	c.mu.Lock()
-	current := c.Conn == conn
-	c.mu.Unlock()
-	if !current || conn.Status() != nats.CONNECTED || reconnectsOf(conn) != reconnects {
-		return errSendSuperseded
-	}
-	c.subscriptionsMu.Lock()
-	defer c.subscriptionsMu.Unlock()
-	if subscriptionOK(c.coreSubscriptions[subject]) {
-		return nil
-	}
-	return fmt.Errorf("bus: core subscription to %q is not active: %w", subject, nats.ErrPermissionViolation)
 }
 
 func (c *Client) ResendRefusedCore() error {
@@ -1848,12 +1695,7 @@ func (c *Client) connOpen() bool {
 var subscriptionRefusal = regexp.MustCompile(`Subscription to ("(?:[^"\\]|\\.)*")(?: using queue ("(?:[^"\\]|\\.)*"))?(?: \(sid ("(?:[^"\\]|\\.)*")\))?`)
 
 func (c *Client) onAsyncError(nc *nats.Conn, err error) {
-	defer c.noteCoreAnswer(nc, err)
 	at := c.heard.hear(nc, err)
-	if errors.Is(err, nats.ErrSlowConsumer) {
-		c.slowConsumers.Add(1)
-		return
-	}
 	if errors.Is(err, nats.ErrPermissionViolation) && c.recordPublishDenial(nc, err, at) {
 		return
 	}
@@ -1864,16 +1706,14 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 	if c.observer != nil {
 		c.observer.refused(nc, refusal.subject, err.Error())
 	}
-	for _, hook := range c.markRefused(nc, refusal, err) {
-		hook()
-	}
+	c.markRefused(nc, refusal, err)
 }
 
-func (c *Client) markRefused(nc *nats.Conn, refusal subscriptionRefusalText, err error) (hooks []func()) {
+func (c *Client) markRefused(nc *nats.Conn, refusal subscriptionRefusalText, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if nc != c.Conn {
-		return nil
+		return
 	}
 	for _, held := range c.queueSubscriptions {
 		held.refused(refusal)
@@ -1885,30 +1725,9 @@ func (c *Client) markRefused(nc *nats.Conn, refusal subscriptionRefusalText, err
 	defer c.subscriptionsMu.Unlock()
 	core := c.coreSubscriptions[refusal.subject]
 	if core == nil || core.handler == nil || !core.refusedBy(refusal) {
-		return nil
+		return
 	}
 	core.refused = true
-	return slices.Clone(c.coreRefusalHooks[refusal.subject])
-}
-
-func (c *Client) noteCoreAnswer(conn *nats.Conn, err error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.subscriptionsMu.Lock()
-	defer c.subscriptionsMu.Unlock()
-	maps.DeleteFunc(c.coreAnswers, func(heard *nats.Conn, _ error) bool { return heard != c.Conn && heard != c.installing })
-	if c.coreAnswers == nil {
-		c.coreAnswers = make(map[*nats.Conn]error)
-	}
-	c.coreAnswers[conn] = err
-	if c.coreAnswerChanged != nil {
-		close(c.coreAnswerChanged)
-		c.coreAnswerChanged = nil
-	}
-}
-
-func (c *Client) SlowConsumers() uint64 {
-	return c.slowConsumers.Load()
 }
 
 type subscriptionRefusalText struct {
@@ -2274,13 +2093,13 @@ func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsR
 				c.subjectsRereadMu.Unlock()
 				return nil
 			}
-			if gap = streamSubjectsRereadGap - c.rereadClock().Now().Sub(c.subjectsRereadAt); gap <= 0 {
+			if gap = streamSubjectsRereadGap - clock.Real().Now().Sub(c.subjectsRereadAt); gap <= 0 {
 				reading, seq = c.startRereadLocked(conn)
 			}
 		}
 		c.subjectsRereadMu.Unlock()
 		if reading == nil {
-			wait := c.rereadClock().NewTimer(gap)
+			wait := clock.Real().NewTimer(gap)
 			select {
 			case <-wait.C():
 			case <-ctx.Done():
@@ -2306,13 +2125,13 @@ func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsR
 func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 	reading := make(chan struct{})
 	seq := c.subjectsReadSeq.Add(1)
-	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted = reading, seq, c.rereadClock().Now()
+	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted = reading, seq, clock.Real().Now()
 	go func() {
 		conn.Status()
 		c.readDeployedSubjectsAs(context.Background(), conn, c.subjectsRereadWait(), seq)
 		c.subjectsRereadMu.Lock()
 		c.subjectsRereading = nil
-		c.subjectsRereadAt = c.rereadClock().Now()
+		c.subjectsRereadAt = clock.Real().Now()
 		c.subjectsRereadMu.Unlock()
 		close(reading)
 	}()
@@ -2321,18 +2140,6 @@ func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 
 func (c *Client) subjectsRereadWait() time.Duration {
 	return cmp.Or(c.requestWait, firstStreamSubjectsRead)
-}
-
-func WithSubjectsRereadClock(c clock.Clock) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.subjectsRereadClock = c })
-}
-
-// WithStreamReadOverlapClock sets the clock of the delay after which another shared
-// stream read can start while the preceding read remains unanswered.
-// A nil clock keeps the real clock and the 250 ms overlap.
-// Read timeouts remain on the clock set by WithClock.
-func WithStreamReadOverlapClock(c clock.Clock) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.streamReadOverlapClock = c })
 }
 
 func (c *Client) ReachesNoSession(topic string) bool {
@@ -2765,21 +2572,6 @@ func expectLastSubjectSequence(expected uint64) nats.Header {
 	return nats.Header{nats.ExpectedLastSubjSeqHdr: []string{strconv.FormatUint(expected, 10)}}
 }
 
-// PublishRetained stores data on subject under the logical id msgID, which takes the same storage id
-// as an envelope's: of a hand-off and a session's copy published under one id, the stream stores the first.
-func (c *Client) PublishRetained(ctx context.Context, subject string, data []byte, msgID string) (StoredAck, error) {
-	if err := checkSubject(subject); err != nil {
-		return StoredAck{}, err
-	}
-	if !StreamCaptures(subject) {
-		return StoredAck{}, fmt.Errorf("the notification stream does not capture %q", subject)
-	}
-	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
-		return StoredAck{}, subjectNotDeployed(subject)
-	}
-	return c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID(messageStorageKind, msgID)))
-}
-
 func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []byte, header nats.Header) (StoredAck, error) {
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
@@ -2909,157 +2701,7 @@ func StoredMsgID(item contracts.Envelope) string {
 
 var ErrNoForwardMsgID error = refusal("a forward without a " + nats.MsgIdHdr)
 
-var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storing the forward")
-
-func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep Keep) (*PendingForward, error) {
-	ctx, cancel := context.WithTimeoutCause(context.Background(), timeout, nats.ErrTimeout)
-	defer cancel()
-	forward, err := c.startStoredForward(ctx, subject, item, msgID, keep)
-	if err != nil {
-		return nil, err
-	}
-	forward.deadline, _ = ctx.Deadline()
-	return forward, nil
-}
-
-func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (*PendingForward, error) {
-	forward, err := c.startStoredForward(ctx, subject, item, msgID, keep)
-	if err != nil {
-		return nil, err
-	}
-	forward.ctx = ctx
-	return forward, nil
-}
-
-func (c *Client) startStoredForward(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (*PendingForward, error) {
-	if msgID == "" {
-		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
-	}
-	if err := checkSubject(subject); err != nil {
-		return nil, err
-	}
-	data, err := json.Marshal(item)
-	if err != nil {
-		return nil, err
-	}
-	header, err := c.envelopeHeader(subject, item, msgID, keep.WriterCopy, keep.header())
-	if err != nil {
-		return nil, err
-	}
-	forward := &nats.Msg{Subject: subject, Data: data, Header: header}
-	if err := c.lineFits(forward, inboxReply); err != nil {
-		return nil, err
-	}
-	if err := c.fitForward(forward, item, keep.OriginDropped); err != nil {
-		return nil, err
-	}
-	if err := c.connForRequest(ctx); err != nil {
-		return nil, err
-	}
-	watch, err := c.watchConnectionWithin(ctx)
-	if err != nil {
-		return nil, err
-	}
-	conn := watch.conn
-	requestCtx, stopWatching := watch.bound(ctx)
-	defer stopWatching()
-	forward.Reply = conn.NewInbox()
-	replies, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.SubscribeSync(forward.Reply) })
-	if !subscribed {
-		return nil, c.endedBeforeSend(ctx, conn, subject)
-	}
-	if err != nil {
-		return nil, c.refusedAtSend(subject, err)
-	}
-	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward)
-	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
-		if queued, _, pendingErr := replies.Pending(); errors.Is(err, ErrRequestLostWithConnection) && pendingErr == nil && queued > 0 {
-			return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil
-		}
-		endReplies(replies, false)
-		return nil, err
-	}
-	return &PendingForward{replies: replies, watch: watch, unconfirmed: err}, nil
-}
-
-type PendingForward struct {
-	replies     *nats.Subscription
-	watch       connWatch
-	ctx         context.Context
-	deadline    time.Time
-	unconfirmed error
-}
-
-func (f *PendingForward) Wait() (StoredAck, error) {
-	replied := false
-	defer func() { endReplies(f.replies, replied && lifeCurrent(f.watch.life)) }()
-	deadlineCtx := f.ctx
-	if deadlineCtx == nil {
-		var cancel context.CancelFunc
-		deadlineCtx, cancel = context.WithDeadline(context.Background(), f.deadline)
-		defer cancel()
-	}
-	bounded, stop := f.watch.bound(deadlineCtx)
-	defer stop()
-	replyCtx, stopHearing := endedByRefusal(bounded, f.watch.conn, f.unconfirmed)
-	defer stopHearing()
-	for {
-		response, err := f.replies.NextMsgWithContext(replyCtx)
-		if err != nil && !errors.Is(err, nats.ErrNoResponders) {
-			if refused := refusalThatEnded(replyCtx); refused != nil {
-				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, refused)
-			}
-			if named, lost := f.watch.lossOf(deadlineCtx, bounded, err); lost {
-				if response, err = readyReply(f.replies); response == nil && err == nil {
-					return StoredAck{}, named
-				}
-			} else if deadlineCtx.Err() != nil || errors.Is(err, nats.ErrTimeout) {
-				break
-			}
-		}
-		if err != nil {
-			if errors.Is(err, nats.ErrNoResponders) {
-				replied = true
-				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, err)
-			}
-			return StoredAck{}, err
-		}
-		ack, ok := readPublishAcknowledgement(response.Data)
-		if !ok {
-			if ack.Stream != "" && ack.Duplicate {
-				replied = true
-				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, ErrDuplicateWithoutSequence)
-			}
-			continue
-		}
-		replied = true
-		if ack.Error != nil {
-			return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, duplicateInProcess(ack.Error))
-		}
-		return StoredAck{Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
-	}
-	if f.unconfirmed != nil {
-		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, f.unconfirmed)
-	}
-	return StoredAck{}, ErrForwardNotStored
-}
-
 var ErrDuplicateWithoutSequence = errors.New("the stream acknowledged a duplicate with no sequence")
-
-type publishAcknowledgement struct {
-	Stream    string         `json:"stream"`
-	Seq       uint64         `json:"seq"`
-	Duplicate bool           `json:"duplicate"`
-	Error     *nats.APIError `json:"error"`
-}
-
-func readPublishAcknowledgement(data []byte) (publishAcknowledgement, bool) {
-	var ack publishAcknowledgement
-	if json.Unmarshal(data, &ack) != nil {
-		return publishAcknowledgement{}, false
-	}
-	return ack, ack.Error != nil || (ack.Stream != "" && ack.Seq > 0)
-}
 
 // SourceCheckEnabled reports whether this client's listener checks publisher sources and topics.
 func (c *Client) SourceCheckEnabled() bool {

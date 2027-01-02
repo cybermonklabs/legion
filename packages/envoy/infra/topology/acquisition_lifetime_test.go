@@ -43,7 +43,7 @@ func startClusterInMemory(t *testing.T, config string) *testnats.Cluster {
 }
 
 func TestTopologyRefusedRequestReturnsDuringOtherServerReconnect(t *testing.T) {
-	const refusedSubject = "$JS.API.STREAM.INFO.KV_legion_tasks"
+	const refusedSubject = "$JS.API.STREAM.INFO.KV_envoy_private_projects"
 	token := rand.Text()
 	config := fmt.Sprintf(`authorization {
   users = [

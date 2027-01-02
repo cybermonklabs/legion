@@ -22,6 +22,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const (
+	capturedServerVersion = "2.15.1"
+	capturedServer        = "nats-server v" + capturedServerVersion
+)
+
 // consumerNamesFile holds the answers of nats-server v2.15.1 to the page requests of the
 // stream's consumer names that consumerNamesOn sends: TestCaptureConsumerNamesPages writes it, and
 // TestTheConsumerNamesPagesAreReadAsTheServerAnswersThem reads it as a start reads each page.
@@ -402,4 +407,19 @@ func TestAnOwningStartListsTheConsumersOnTheConnectionItIsInstalling(t *testing.
 	if info.Config.FilterSubject != "" || len(info.Config.FilterSubjects) == 0 {
 		t.Fatalf("%s filters %q and %v after the start, want its legacy filter rewritten", legacyDurable, info.Config.FilterSubject, info.Config.FilterSubjects)
 	}
+}
+
+func writeFixture(t *testing.T, conn *nats.Conn, name string, fixture any) {
+	t.Helper()
+	if version := conn.ConnectedServerVersion(); version != capturedServerVersion {
+		t.Fatalf("the server answering is nats-server %q, want %s, the version %s names", version, capturedServerVersion, name)
+	}
+	data, err := json.MarshalIndent(fixture, "", "  ")
+	if err != nil {
+		t.Fatalf("encode %s: %v", name, err)
+	}
+	if err := os.WriteFile(filepath.Join("testdata", name), append(data, '\n'), 0o644); err != nil {
+		t.Fatalf("write %s: %v", name, err)
+	}
+	t.Logf("wrote testdata/%s", name)
 }

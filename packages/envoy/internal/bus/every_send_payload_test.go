@@ -28,19 +28,9 @@ func TestEverySendHoldsItsSizeCheckUnderEachHeaderAndWindowDeadline(t *testing.T
 	receipt := Keep{For: 3 * time.Hour, Key: "every-send-key", Since: time.UnixMilli(1700000000000), Receipts: true,
 		Receipt: KeptReceipt{ID: "every-send-receipt", Key: "every-send-key", Role: "every-send-role"}}
 	const msgIDLine = "NATS/1.0\r\nNats-Msg-Id: " + everySendMsgID + "\r\n"
-	const keptLines = "Envoy-Keep-For: 3h0m0s\r\nEnvoy-Keep-Key: every-send-key\r\n"
-	const receiptLines = keptLines + "Envoy-Keep-Since: 1700000000000\r\nEnvoy-Keep-Receipts: true\r\n" +
+	const receiptLines = "Envoy-Keep-For: 3h0m0s\r\nEnvoy-Keep-Key: every-send-key\r\n" +
+		"Envoy-Keep-Since: 1700000000000\r\nEnvoy-Keep-Receipts: true\r\n" +
 		"Envoy-Receipt-Id: every-send-receipt\r\nEnvoy-Receipt-Key: every-send-key\r\nEnvoy-Receipt-Role: every-send-role\r\n"
-	forward := func(keep Keep) func(context.Context, *Client, string, contracts.Envelope) error {
-		return func(ctx context.Context, c *Client, subject string, item contracts.Envelope) error {
-			pending, err := c.StartRequestStoredWithin(ctx, subject, item, everySendMsgID, keep)
-			if err != nil {
-				return err
-			}
-			_, err = pending.Wait()
-			return err
-		}
-	}
 	for _, path := range []payloadSendPath{
 		{
 			name:   "stored-envelope-kept-with-receipt",
@@ -58,8 +48,6 @@ func TestEverySendHoldsItsSizeCheckUnderEachHeaderAndWindowDeadline(t *testing.T
 				return err
 			},
 		},
-		{name: "stored-forward-kept", header: msgIDLine + keptLines + "\r\n", send: forward(KeepFor(3*time.Hour, "every-send-key"))},
-		{name: "stored-forward-kept-with-receipt", header: msgIDLine + receiptLines + "\r\n", send: forward(receipt)},
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			t.Parallel()

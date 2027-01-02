@@ -47,11 +47,7 @@ func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 				if tc.late {
 					return
 				}
-				forward, err := client.StartRequestStoredTo(holderSubject, contracts.Envelope{EventID: "drain-late-bind"}, ForwardMsgID("drain-late-bind", holderSubject), 2*time.Second, Keep{})
-				if err == nil {
-					_, err = forward.Wait()
-				}
-				if err != nil {
+				if err := client.PublishStoredAs(testwait.Context(t), holderSubject, contracts.Envelope{EventID: "drain-late-bind"}, ForwardMsgID("drain-late-bind", holderSubject)); err != nil {
 					forwardErr.Store(err.Error())
 					return
 				}

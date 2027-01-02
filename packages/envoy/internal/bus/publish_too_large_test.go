@@ -573,15 +573,9 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 	}
 	setStreamAllowsBatches(t, rig.client.Conn, true)
 	spentWindow := rig.client.WindowUntil(func() time.Time { return time.Now().Add(-time.Second) })
-	consumers, err := ConnectSessionConsumers([]string{rig.url}, 0, nil)
-	if err != nil {
-		t.Fatalf("connect the session consumers: %v", err)
-	}
-	t.Cleanup(consumers.Close)
 	const stored, core = "notifications.team.spent-time", contracts.RoleTopicPrefix + "spent-time"
 	holder := contracts.LegacyAgentSubject("ses_spent_time")
 	storedID, forwardID := StoredMsgID(sizeEnvelope(stored, "")), ForwardMsgID("dispatch-size", holder)
-	frame := nats.Header{"Envoy-Test-Frame": []string{"1"}}
 	refusedFor := func(want error) func(error) bool {
 		return func(err error) bool { return errors.Is(err, want) && !errors.Is(err, ErrTooLarge) }
 	}
@@ -607,13 +601,6 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 			_, err := rig.client.PublishCursorAt(ended, stored+"-cursor", []byte(data), 0)
 			return err
 		}, refusedFor(context.Canceled), nil},
-		{"a role forward", "its window of no time", core, msgIDHeader(physicalMessageID(forwardID)), func(payload string) error {
-			forward, err := rig.client.StartRequestStoredTo(holder, sizeEnvelope(core, payload), forwardID, 0, Keep{})
-			if err == nil {
-				_, err = forward.Wait()
-			}
-			return err
-		}, refusedFor(ErrWindowEndedBeforePublish), nil},
 		{"a publish window's send", "its deadline live", stored, withMsgID(windowHeader(), physicalMessageID(storedID)), func(payload string) error {
 			lastWindow = freshWindow()
 			return <-lastWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID, nil)
@@ -647,9 +634,6 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 			lastWindow = freshWindow()
 			return <-lastWindow.Request(holder, sizeEnvelope(core, payload), RequestOptions{MsgID: forwardID})
 		}, sent, pinned},
-		{"a relay frame", "its connection up", "", frame, func(data string) error {
-			return consumers.Publish(ended, &nats.Msg{Subject: DeliverSubject("ses_spent_time"), Header: frame, Data: []byte(data)}, nil)
-		}, sent, nil},
 	} {
 		header := MessageBytes(&nats.Msg{Header: path.header})
 		body := func(size int) string {
@@ -729,7 +713,7 @@ func TestARefusalNatsGoMakesIsTheSameErrTooLargeHeadersIncluded(t *testing.T) {
 	if err := rig.client.refused(refusal, msg); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), says) {
 		t.Fatalf("nats.go's refusal of a forward one byte past the bound with its header = %v, want ErrTooLarge saying %q", err, says)
 	}
-	if _, err := rig.client.StartRequestStoredTo(holder, item, msgID, 5*time.Second, Keep{}); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), says) {
+	if err := rig.client.checkSend(msg); !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), says) {
 		t.Fatalf("the size check's refusal of the same forward = %v, want ErrTooLarge saying %q", err, says)
 	}
 }
@@ -811,14 +795,14 @@ func testAPublishersCopyLeavesRoomForLaterHeaders(t *testing.T, storedID func(st
 	plainID := func(id string) nats.Header { return msgIDHeader(storedID(id)) }
 	keptID := func(id string) nats.Header {
 		header := windowID(id)
-		if rig.client.UsesKeyedMessageIDs() {
+		if rig.client.messageIDKey != nil {
 			header.Set(keptIdentityHeader, "1 1 0 0")
 		}
 		return header
 	}
 	keep := func(item contracts.Envelope, id string) error {
 		var identity *KeptCopyIdentity
-		if rig.client.UsesKeyedMessageIDs() {
+		if rig.client.messageIDKey != nil {
 			identity = &KeptCopyIdentity{Key: MsgIDKey(item).String(), Role: role, Attempt: 1}
 			id = identity.LogicalID()
 		}
@@ -864,7 +848,7 @@ func testAPublishersCopyLeavesRoomForLaterHeaders(t *testing.T, storedID func(st
 			return err
 		}},
 		{"the check of a copy whose first subject goes in the room", agent, native.OriginHeaderRoomBytes, plainID, func(item contracts.Envelope, id string) error {
-			return rig.client.FirstCopyTooLarge(item, id, ForwardKeep(agent, Keep{}))
+			return rig.client.FirstCopyTooLarge(item, id, Keep{Origin: agent})
 		}},
 	} {
 		t.Run(path.name, func(t *testing.T) {

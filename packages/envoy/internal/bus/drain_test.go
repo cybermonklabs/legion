@@ -136,20 +136,14 @@ func TestDrainLetsARoleForwardInItsHandlerFinish(t *testing.T) {
 			forwards <- err
 			return
 		}
-		forward, err := client.StartRequestStoredTo(holderSubject, contracts.Envelope{
+		forwards <- client.PublishStoredAs(testwait.Context(t), holderSubject, contracts.Envelope{
 			EventID:       "evt-" + string(message.Data),
 			Source:        "agent",
 			SourceEventID: "source-" + string(message.Data),
 			Topic:         "notifications.role.drain-test",
 			DedupeKey:     "drain-" + string(message.Data),
 			IssuedAt:      contracts.NowMillis(),
-		}, bus.ForwardMsgID("drain-"+string(message.Data), holderSubject), testwait.UntilGiveUp(t), bus.Keep{})
-		if err != nil {
-			forwards <- err
-			return
-		}
-		_, err = forward.Wait()
-		forwards <- err
+		}, bus.ForwardMsgID("drain-"+string(message.Data), holderSubject))
 	}, "drain-test"); err != nil {
 		t.Fatalf("role subscribe: %v", err)
 	}

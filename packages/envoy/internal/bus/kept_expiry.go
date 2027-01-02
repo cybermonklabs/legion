@@ -98,11 +98,6 @@ func KeepFor(keepFor time.Duration, key string) Keep {
 	return Keep{For: keepFor, Key: key}
 }
 
-func ForwardKeep(origin string, keep Keep) Keep {
-	keep.Origin = origin
-	return keep
-}
-
 func KeepOf(subject string, header nats.Header) Keep {
 	if !keepHeadersTrusted(subject) {
 		return Keep{Origin: subject}
@@ -227,14 +222,6 @@ func ClassifyKeptCopy(item contracts.Envelope) KeptCopyKind {
 		return KeptCopySession
 	}
 	return KeptCopyUnanswered
-}
-
-func ClassifyKeptCopyFor(item contracts.Envelope, keepFor time.Duration) KeptCopyKind {
-	kind := ClassifyKeptCopy(item)
-	if !kind.IsDispatch() && keepFor > 0 && item.Source == "dispatch" {
-		return KeptCopyDispatchKept
-	}
-	return kind
 }
 
 func dispatchCopyKind(dedupeKey, sourceEventID string) KeptCopyKind {

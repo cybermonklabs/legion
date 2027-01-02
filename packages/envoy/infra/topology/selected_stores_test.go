@@ -32,7 +32,7 @@ func TestTopologyApplySelectedStoresPreservesExistingMessagesAndSkipsOtherStores
 		code := command.Command(ctx, []string{word, "--servers", url, "--seed-file", seedFile, "--stores", names}, io.Discard, &stderr)
 		return code, stderr.String()
 	}
-	_, err = js.StreamInfo("KV_legion_tasks")
+	_, err = js.StreamInfo("KV_envoy_private_projects")
 	require.ErrorIs(t, err, nats.ErrStreamNotFound)
 	for _, names := range []string{"", "ENVOY_MEASURE,", "ENVOY_MEASURE,ENVOY_MEASURE", "NOT_A_DECLARED_STORE"} {
 		code, output := call("apply", names)
@@ -59,7 +59,7 @@ func TestTopologyApplySelectedStoresPreservesExistingMessagesAndSkipsOtherStores
 	message, err := js.GetMsg("ENVOY_MEASURE", ack.Sequence)
 	require.NoError(t, err)
 	require.Equal(t, "still here after a second deploy", string(message.Data))
-	_, err = js.StreamInfo("KV_legion_tasks")
+	_, err = js.StreamInfo("KV_envoy_private_projects")
 	require.ErrorIs(t, err, nats.ErrStreamNotFound)
 	code, output = call("check", "ENVOY_MEASURE")
 	require.Zero(t, code, output)

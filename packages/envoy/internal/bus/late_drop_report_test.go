@@ -102,10 +102,10 @@ var lateTakes = []lateTake{
 			return lateOutcome{fmt.Sprintf("the watch reads lost %v", lost), !lost, lost}
 		}
 	}},
-	{"the context of a request on a connection no client owns (EndsWithConnection)", func(t *testing.T, client *Client, ids chan<- uint64) func() lateOutcome {
+	{"the context of a request on a connection no client owns (connWatch.bound)", func(t *testing.T, client *Client, ids chan<- uint64) func() lateOutcome {
 		taker, conn := goroutinetest.ID(), client.Connection()
 		ids <- taker
-		ctx, stop := EndsWithConnection(t.Context(), conn)
+		ctx, stop := connWatch{conn: conn, life: lifeOf(conn).settled()}.bound(t.Context())
 		t.Cleanup(stop)
 		return func() lateOutcome {
 			taken(t, lifeOf(conn))

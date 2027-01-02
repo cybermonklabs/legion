@@ -1722,9 +1722,8 @@ revision, on a nats-server of its own, which registers the folder name instead. 
 from this tree refuses a registration from a bundle that old outright. `BASE_REV` must be a
 revision that commits `dist/envoy-channel.js`. It needs `bun`, `curl`, `jq`, `go`, `git` and `jj`:
 it builds the nats-server `packages/envoy` links into its temp directory, from that module's go.mod
-and go.sum (`scripts/e2e/lib/nats-server.sh`'s `build_nats_server`), runs both NATS servers from
-that build, and stops where the listener would refuse that server (any but v2.12.5 or later in 2.12,
-or v2.14.0 and later). It needs no Claude authentication: the two hook payloads are written by the script, and
+and go.sum (`scripts/e2e/lib/nats-server.sh`'s `build_nats_server`), and runs both NATS servers from
+that build. It needs no Claude authentication: the two hook payloads are written by the script, and
 that the field arrives at all rests on Claude Code's documentation. A host without `/proc/net/tcp`
 also needs `lsof`, which reads the port the base listener bound. Claude Code is not installed in an
 issue pod's image, though it runs there from `bunx --package @anthropic-ai/claude-code@<version>

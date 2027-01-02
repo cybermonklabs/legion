@@ -166,7 +166,7 @@ func TestDialInTheBackgroundRelaysACoreSubscriptionMadeBeforeItConnects(t *testi
 
 // DialContext ends a connect that is still dialling once its context ends, with the context's
 // error, rather than after its ten tries a second apart: a caller that stops meanwhile is not held
-// for them, and gets no connection after it stopped (cmd/listener's reopen of the lease's bucket).
+// for them, and gets no connection after it stopped.
 // Here every dial is refused, as the relay of a stopped server refuses it.
 func TestDialContextEndsAConnectStillDiallingWhenItsContextEnds(t *testing.T) {
 	t.Parallel()

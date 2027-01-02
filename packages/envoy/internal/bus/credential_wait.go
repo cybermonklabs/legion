@@ -95,8 +95,8 @@ func (e lastRefusalError) Unwrap() []error { return []error{e.err, e.refusal} }
 // LastTryError is err, the error a connect ended with, without the earlier refusal it names beside
 // the error its last try failed with (withLastRefusal): that error alone, found along the
 // connect's last try's chain (FinalTryChain). A start that waited out a refusal and then failed by
-// another error is judged by that error, which says what the listener does next (cmd/listener's
-// startStep.classify), and the refusal stays in the error the listener logs, for the operator who
+// another error is judged by that error, which says what the listener does next
+// (internal/listener/startup), and the refusal stays in the error the listener logs, for the operator who
 // reads why the start waited. An error that names no earlier refusal is returned as it is.
 func LastTryError(err error) error {
 	for link := range FinalTryChain(err) {

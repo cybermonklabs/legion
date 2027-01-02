@@ -35,7 +35,7 @@ type unreportedKey struct{}
 
 // WithUnreadableUnreported makes a stored-message read under ctx that ends on ErrUnreadableSubject write
 // and count nothing, for a caller that finds out first what lies there and then reports it: with the
-// error's own Report, or with CountUnreadKept and a line of its own.
+// error's own Report.
 func WithUnreadableUnreported(ctx context.Context) context.Context {
 	return context.WithValue(ctx, unreportedKey{}, true)
 }
@@ -116,10 +116,6 @@ func (api JetStreamAPI) subject(kind, stream string) string {
 	return prefix + "." + kind + "." + stream
 }
 
-func (api JetStreamAPI) RegisterUnreadableSeries(stream, writer string) {
-	api.Unreadable.Declare(unreadableLabels(stream, writer)...)
-}
-
 func unreadableLabels(stream, writer string) [][2]string {
 	return [][2]string{{"stream", stream}, {"writer", writer}}
 }
@@ -141,22 +137,20 @@ func (s unreadableSeries) count(listenerWriter string) string {
 }
 
 // ClientUnreadableSeries names every envoy_unreadable_subject_total series of a client that
-// WithUnreadableSubjects gives writer: its stored-message reads', which are listener_session and
-// listener_role for writer "listener" and writer itself for any other, and its guarded writes',
-// each under its own writer: the handover record's (WriteHandoverRecord).
+// WithUnreadableSubjects gives writer, each of its stored-message reads': listener_session and
+// listener_role for writer "listener", and writer itself for any other.
 func ClientUnreadableSeries(writer string) []UnreadableSeries {
-	reads := []UnreadableSeries{{Stream: Stream, Writer: writer}}
 	if writer == "listener" {
-		reads = []UnreadableSeries{{Stream: Stream, Writer: listenerSessionUnreadableWriter}, {Stream: Stream, Writer: listenerRoleUnreadableWriter}}
+		return []UnreadableSeries{{Stream: Stream, Writer: listenerSessionUnreadableWriter}, {Stream: Stream, Writer: listenerRoleUnreadableWriter}}
 	}
-	return append(reads, UnreadableSeries{Stream: Stream, Writer: handoverRecordWriter})
+	return []UnreadableSeries{{Stream: Stream, Writer: writer}}
 }
 
 // WithUnreadableSubjects counts each persistent stored-message miss on counter and its gauge.
 // Writer "listener" uses bounded listener_role and listener_session values; caller-known identity
-// refines a shared read's family. Other writers retain their configured label. The client's
-// guarded writes count on counter too, each under its own writer. The client exports each series
-// of ClientUnreadableSeries at 0 from its start. A client without this option counts nothing.
+// refines a shared read's family. Other writers retain their configured label. The client exports
+// each series of ClientUnreadableSeries at 0 from its start. A client without this option counts
+// nothing.
 func WithUnreadableSubjects(counter *metrics.Counter, writer string) ConnectOption {
 	return clientOption(func(o *connectOpts) {
 		for _, series := range ClientUnreadableSeries(writer) {
@@ -309,21 +303,4 @@ func readAfterRefusal(ctx context.Context, api JetStreamAPI, stream, subject, wr
 		return valueHeld(stream, subject, read.Seq)
 	}
 	return fmt.Errorf("bus: stream %s, subject %s: %w (the stream answered %q)", stream, subject, ErrWriteUnknown, refused.Error())
-}
-
-// ErrChangedSinceRead is a guarded write's answer when its subject changed after the writer read
-// it, so the write was not sent.
-var ErrChangedSinceRead = errors.New("the subject changed since the writer read it")
-
-// CreateIfAbsentKeepingRead is CreateIfAbsent for a writer that keeps its earlier read of an empty
-// subject. A delete or purge marker is a release since that read: adopting its revision could
-// overwrite a newer claim's release.
-func CreateIfAbsentKeepingRead[A any](ctx context.Context, api JetStreamAPI, stream, subject, writer string, write func(ctx context.Context) (A, error)) (A, error) {
-	return CreateIfAbsent(ctx, api, stream, subject, writer, func(ctx context.Context, expected uint64) (A, error) {
-		if expected != 0 {
-			var none A
-			return none, fmt.Errorf("bus: stream %s, subject %s holds a marker at sequence %d: %w", stream, subject, expected, ErrChangedSinceRead)
-		}
-		return write(ctx)
-	})
 }

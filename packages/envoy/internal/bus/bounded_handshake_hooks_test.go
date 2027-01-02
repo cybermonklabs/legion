@@ -20,12 +20,11 @@ import (
 //
 //nolint:paralleltest // each answer has a wall-clock bound, heldBound and heldMargin.
 func TestARequestWaitingForItsReplyAnswersAtItsEndWhenAHandshakeIsHeldUnderIt(t *testing.T) {
-	const forwardWindow = 4 * time.Second
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
 	silent := testnats.Connect(t, testnats.URL(t))
 	subject := fmt.Sprintf("held-handshake.silent.%d", time.Now().UnixNano())
-	arrived := make(chan struct{}, 3)
+	arrived := make(chan struct{}, 2)
 	if _, err := silent.Subscribe(subject, func(*nats.Msg) { arrived <- struct{}{} }); err != nil {
 		t.Fatalf("subscribe the silent subscriber: %v", err)
 	}
@@ -39,27 +38,19 @@ func TestARequestWaitingForItsReplyAnswersAtItsEndWhenAHandshakeIsHeldUnderIt(t 
 		err  error
 		at   time.Time
 	}
-	answers := make(chan answer, 3)
+	answers := make(chan answer, 2)
 	waiting := make(chan struct{}, 2)
 	replyWait := func() { waiting <- struct{}{} }
 	client.replyWaitBegins.Store(&replyWait)
 	t.Cleanup(func() { client.replyWaitBegins.Store(nil) })
 	ctx := testwait.Context(t)
 	go func() {
-		_, err := client.RequestCore(ctx, subject, conn.NewInbox(), nats.Header{"Envoy-Probe": []string{"held-handshake"}})
-		answers <- answer{what: "RequestCore", err: err, at: time.Now()}
+		_, err := client.requestCore(ctx, subject, conn.NewInbox(), nats.Header{"Envoy-Probe": []string{"held-handshake"}})
+		answers <- answer{what: "requestCore", err: err, at: time.Now()}
 	}()
 	go func() {
 		_, err := client.requestConfirmed(ctx, subject, []byte("{}"))
 		answers <- answer{what: "requestConfirmed", err: err, at: time.Now()}
-	}()
-	forward, err := client.StartRequestStoredTo(subject, contracts.Envelope{EventID: "evt-held-handshake-forward", Topic: subject}, "held-handshake-forward", forwardWindow, Keep{})
-	if err != nil {
-		t.Fatalf("control: the forward's send answered %v, want it sent", err)
-	}
-	go func() {
-		_, err := forward.Wait()
-		answers <- answer{what: "PendingForward.Wait", err: err, at: time.Now()}
 	}()
 	beforeAnAnswer := func(what string, fact <-chan struct{}) {
 		t.Helper()
@@ -71,7 +62,7 @@ func TestARequestWaitingForItsReplyAnswersAtItsEndWhenAHandshakeIsHeldUnderIt(t 
 			t.Fatalf("control: gave up waiting for %s at the test's deadline", what)
 		}
 	}
-	for range 3 {
+	for range 2 {
 		beforeAnAnswer("a request to reach the silent subscriber", arrived)
 	}
 	for range 2 {
@@ -87,16 +78,16 @@ func TestARequestWaitingForItsReplyAnswersAtItsEndWhenAHandshakeIsHeldUnderIt(t 
 	hold.HoldReconnect(t, conn)
 	attempt := hold.Attempts()
 	dropped := testwait.Receive(t, "nats.go's report of the drop", reports.lost).at
-	ends := map[string]time.Time{"RequestCore": dropped, "requestConfirmed": dropped, "PendingForward.Wait": dropped}
+	ends := map[string]time.Time{"requestCore": dropped, "requestConfirmed": dropped}
 	guard := time.NewTimer(heldBound + heldMargin)
 	defer guard.Stop()
 	got := map[string]answer{}
-	for range 3 {
+	for range 2 {
 		select {
 		case a := <-answers:
 			got[a.what] = a
 		case <-guard.C:
-			t.Fatalf("only %d of 3 requests answered within 1 s of their ends while nats.go's lock was held: the others waited for the lock", len(got))
+			t.Fatalf("only %d of 2 requests answered within 1 s of their ends while nats.go's lock was held: the others waited for the lock", len(got))
 		}
 	}
 	if after := hold.Attempts(); after != attempt {
@@ -108,7 +99,7 @@ func TestARequestWaitingForItsReplyAnswersAtItsEndWhenAHandshakeIsHeldUnderIt(t 
 			t.Errorf("%s answered %s after its end, want within %s", what, late, heldBound+heldMargin)
 		}
 	}
-	for _, what := range []string{"RequestCore", "requestConfirmed", "PendingForward.Wait"} {
+	for _, what := range []string{"requestCore", "requestConfirmed"} {
 		if err := got[what].err; !errors.Is(err, ErrRequestLostWithConnection) {
 			t.Errorf("%s answered %v at the drop, want ErrRequestLostWithConnection", what, err)
 		}

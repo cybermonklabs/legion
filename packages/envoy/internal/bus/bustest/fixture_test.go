@@ -66,8 +66,8 @@ func TestTheFixtureMarkerFollowsEveryBucket(t *testing.T) {
 			t.Errorf("fixture marker with bucket %s unavailable: %v", bucket, err)
 		}
 	}
-	if err := RequireFixtureServer(js); err != nil {
-		t.Fatal(err)
+	if _, err := js.StreamInfo(MarkerStream); err != nil {
+		t.Fatalf("fixture marker once every bucket is open: %v", err)
 	}
 }
 

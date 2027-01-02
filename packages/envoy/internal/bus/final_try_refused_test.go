@@ -43,7 +43,7 @@ func TestFinalTryRefusedJudgesTheErrorTheConnectEndedOn(t *testing.T) {
 	}
 }
 
-// LastTryError answers the error a start's last try ended with, so cmd/listener's connectListener
+// LastTryError answers the error a start's last try ended with, so internal/listener/startup
 // judges that error alone: a start whose last tries failed otherwise names its earlier refusal
 // after that error (withLastRefusal), and the refusal, which errors.Is still finds in the whole
 // error, decides nothing there. An error that names no earlier refusal is the one it is, a wrapper

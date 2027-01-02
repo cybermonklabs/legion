@@ -1376,12 +1376,6 @@
   {
     "kind": "topology",
     "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.KV_legion_tasks",
-    "crosses": true
-  },
-  {
-    "kind": "topology",
-    "operation": "request",
     "subject": "$JS.API.STREAM.INFO.KV_envoy_private_projects",
     "crosses": true
   },
@@ -1591,13 +1585,6 @@
   {
     "kind": "topology",
     "operation": "request",
-    "subject": "$JS.API.STREAM.CREATE.KV_legion_tasks",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
-    "kind": "topology",
-    "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.OBJ_envoy_intake_bodies",
     "crosses": true,
     "steps": ["first-hold"]
@@ -1662,13 +1649,6 @@
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
-    "crosses": true,
-    "steps": ["first-hold"]
-  },
-  {
-    "kind": "topology",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.UPDATE.KV_legion_tasks",
     "crosses": true,
     "steps": ["first-hold"]
   },

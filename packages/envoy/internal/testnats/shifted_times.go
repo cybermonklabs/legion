@@ -58,23 +58,12 @@ func (s *Strides) At(real time.Time) time.Time {
 	return real
 }
 
-// AnswerAhead adds ahead to the time of each answer about a stream, and leaves the times of what is stored: the server's
-// clock has gone ahead since.
-func (r *UnansweredRelay) AnswerAhead(ahead time.Duration) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.answersAhead = ahead
-}
-
 func (r *UnansweredRelay) shifted(line string, payload []byte) (string, []byte) {
 	r.mu.Lock()
-	at, buckets, ahead := r.shift, r.shiftsBuckets, r.answersAhead
+	at, buckets := r.shift, r.shiftsBuckets
 	r.mu.Unlock()
-	if at == nil && ahead == 0 {
-		return line, payload
-	}
 	if at == nil {
-		at = func(written time.Time) time.Time { return written }
+		return line, payload
 	}
 	fields := strings.Fields(line)
 	header, sizes := 0, 1
@@ -86,15 +75,13 @@ func (r *UnansweredRelay) shifted(line string, payload []byte) (string, []byte) 
 		fields[3] = shiftDelivery(fields[3], at, buckets)
 	}
 	if data := payload[header : len(payload)-2]; isAnswer(data) && (buckets || !namesBucket(data)) {
-		data = shiftAnswer(data, at, ahead)
+		data = shiftAnswer(data, at)
 		payload = slices.Concat(payload[:header], data, []byte("\r\n"))
 		fields[len(fields)-1] = strconv.Itoa(header + len(data))
 	}
 	return strings.Join(fields, " ") + "\r\n", payload
 }
 
-// shiftDelivery shifts the time in the reply subject of a delivered message. The server reads no time from the
-// acknowledgement that comes back on it.
 func shiftDelivery(reply string, at func(time.Time) time.Time, buckets bool) string {
 	tokens := strings.Split(reply, ".")
 	if len(tokens) < 9 || tokens[0] != "$JS" || tokens[1] != "ACK" {
@@ -124,17 +111,13 @@ func namesBucket(data []byte) bool {
 
 var answeredTime = regexp.MustCompile(`"(time|first_ts|last_ts|ts)":"([^"]+)"`)
 
-func shiftAnswer(data []byte, at func(time.Time) time.Time, ahead time.Duration) []byte {
+func shiftAnswer(data []byte, at func(time.Time) time.Time) []byte {
 	return answeredTime.ReplaceAllFunc(data, func(found []byte) []byte {
 		field := answeredTime.FindSubmatch(found)
 		written, err := time.Parse(time.RFC3339Nano, string(field[2]))
 		if err != nil || written.IsZero() {
 			return found
 		}
-		written = at(written)
-		if string(field[1]) == "ts" {
-			written = written.Add(ahead)
-		}
-		return fmt.Appendf(nil, `"%s":"%s"`, field[1], written.UTC().Format(time.RFC3339Nano))
+		return fmt.Appendf(nil, `"%s":"%s"`, field[1], at(written).UTC().Format(time.RFC3339Nano))
 	})
 }

@@ -76,7 +76,7 @@
     "Function": "BoundedWriteOn",
     "Helper": "BoundedOn",
     "Calls": 1,
-    "RecoversIn": "SetRoleWithPrevious reads the claim back; abandoned admission prevents a later send, while an admitted unresolved write keeps its possible-write classification",
+    "RecoversIn": "no program calls it; an abandoned admission prevents a later send, while an admitted unresolved write keeps its possible-write classification",
     "Kind": "write",
     "OnLoss": "reads-back",
     "Holds": "none",
@@ -97,22 +97,10 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "Client.HandoverSuccessors",
-    "Helper": "RequestOnConnection",
+    "Function": "Client.requestRead",
+    "Helper": "Client.request",
     "Calls": 1,
-    "RecoversIn": "cmd/listener.sessionSuccessorsHandler; answers 503",
-    "Kind": "read",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "internal/bus.TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss",
-    "Source": "main"
-  },
-  {
-    "Package": "internal/bus",
-    "Function": "Client.LastStoredSequence",
-    "Helper": "requestConfirmed",
-    "Calls": 1,
-    "RecoversIn": "the kept-lane sweep or takeover pass; the walk ends and the next pass retries",
+    "RecoversIn": "the caller of the stored-message or stream read; the read returns the loss, and the caller's next read or pass asks again",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",
@@ -146,9 +134,9 @@
   {
     "Package": "internal/bus",
     "Function": "Client.consumerRequest",
-    "Helper": "requestGated",
+    "Helper": "requestConfirmed",
     "Calls": 1,
-    "RecoversIn": "listener.relockAfterReconnect, relay.connectionLost or sweep/list loops; releases locks before Reconnected",
+    "RecoversIn": "DeleteNotificationConsumer and NotificationConsumerMissing; listener/checkwait leaves the consumer to its inactivity threshold",
     "Kind": "write",
     "OnLoss": "sends-again",
     "Holds": "none",
@@ -160,11 +148,11 @@
     "Function": "Client.readStreamState",
     "Helper": "requestConfirmed",
     "Calls": 1,
-    "RecoversIn": "the shared streamRead's waiters; StreamID, sweep and relay retry after releasing their locks",
+    "RecoversIn": "StreamID and StreamIDAndLastSequence; the read returns the loss, and the caller's next pass reads again",
     "Kind": "read",
     "OnLoss": "sends-again",
     "Holds": "none",
-    "Test": "internal/bus.TestAStreamReadTheDropCutOffReleasesTheCallsWaitingOnIt",
+    "Test": "internal/bus.TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss",
     "Source": "#4278"
   },
   {
@@ -208,7 +196,7 @@
     "Function": "KeyValue.DeleteAt",
     "Helper": "KeyValue.DeleteWithin",
     "Calls": 2,
-    "RecoversIn": "session.DeleteIf or store.deleteInterestAt; route answers 503 or reaper tries a later pass",
+    "RecoversIn": "internal/store's release of a session's roles; the call returns the loss",
     "Kind": "write",
     "OnLoss": "answers-loss",
     "Holds": "none",
@@ -220,7 +208,7 @@
     "Function": "KeyValue.DeleteAtRead",
     "Helper": "KeyValue.DeleteWithin",
     "Calls": 1,
-    "RecoversIn": "session.Delete; returns the loss",
+    "RecoversIn": "no program calls it; the call returns the loss",
     "Kind": "write-twice-safe",
     "OnLoss": "answers-loss",
     "Holds": "none",
@@ -232,7 +220,7 @@
     "Function": "KeyValue.GetLatest",
     "Helper": "KeyValue.Get",
     "Calls": 1,
-    "RecoversIn": "session.readLatest or latestStored; returns the loss",
+    "RecoversIn": "no program calls it; the call returns the loss",
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",
@@ -260,7 +248,7 @@
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",
-    "Test": "internal/bus.TestALeaderReadLostWithItsConnectionFailsAtTheDropNotAtItsBound",
+    "Test": "internal/bus.TestLeaderReadsOnAReplacedConnectionReportAnUnsentLoss",
     "Source": "main"
   },
   {
@@ -313,7 +301,7 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "OpenKeyValue",
+    "Function": "openExisting",
     "Helper": "bus.namedRequests",
     "Calls": 1,
     "RecoversIn": "watcher reconnect hook, bucket repair or the next caller; the open returns the loss",
@@ -325,7 +313,7 @@
   },
   {
     "Package": "internal/bus",
-    "Function": "OpenKeyValue",
+    "Function": "openExisting",
     "Helper": "wrapKeyValue",
     "Calls": 1,
     "RecoversIn": "watcher reconnect hook, bucket repair or the next caller; the open returns the loss",
@@ -340,11 +328,11 @@
     "Function": "RaiseMaxAge",
     "Helper": "bus.namedRequests",
     "Calls": 1,
-    "RecoversIn": "cmd/listener.openListenerState; the open returns the loss, and openDeliveryLease opens the bucket again every startRetry, raising its age again",
+    "RecoversIn": "listener/intakerun.OpenRepeatGuard; the open returns the loss, and the guard's next use opens the bucket again, raising its age again",
     "Kind": "write-twice-safe",
     "OnLoss": "answers-loss",
     "Holds": "none",
-    "Test": "cmd/listener.TestOpeningTheListenerStateBucketRaisesAnEarlierBuildsMaxAge",
+    "Test": "internal/bus.TestAStartsBucketLookupAndCreateSentAgainIntoAnOutageWaitForTheReconnect",
     "Source": "#2404"
   },
   {
@@ -394,18 +382,6 @@
     "Holds": "none",
     "Test": "internal/bus.TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers",
     "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/bus",
-    "Function": "clientRequester.Request",
-    "Helper": "requestConfirmedMsg",
-    "Calls": 1,
-    "RecoversIn": "consumernames.Names under the fresh mode's session consumers, and the marker gate; the call answers the loss, and the next one reads the record back before it writes",
-    "Kind": "write",
-    "OnLoss": "reads-back",
-    "Holds": "none",
-    "Test": "cmd/listener.TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsBack",
-    "Source": "main"
   },
   {
     "Package": "internal/bus",
@@ -466,18 +442,6 @@
     "Holds": "none",
     "Test": "internal/bus.TestEveryStartAndKeeperCallWhoseReplyTheDropLostRecovers",
     "Source": "INFRA-8447"
-  },
-  {
-    "Package": "internal/bus",
-    "Function": "requestStoredMessage",
-    "Helper": "requestConfirmed",
-    "Calls": 1,
-    "RecoversIn": "stored-message caller; roleKeepLaneCursor.confirm reads back a possibly landed cursor",
-    "Kind": "read",
-    "OnLoss": "answers-loss",
-    "Holds": "none",
-    "Test": "cmd/listener.TestAKeptLaneCursorWriteWhoseAckTheDropLostIsReadBackAsLanded",
-    "Source": "#4278"
   },
   {
     "Package": "internal/bus",

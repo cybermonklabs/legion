@@ -1564,8 +1564,8 @@ func TestASessionsAnswerNamesThePartyOfThePostItAnswers(t *testing.T) {
 	}
 }
 
-// A queued issue message and its same-mode Retry reach the session's consumer once the session
-// registers, each attempt as an envelope of its own, in their order, and nothing else before a marker
+// A queued issue message and its same-mode Retry wait on the session's agent subject for it to
+// register, each attempt as an envelope of its own, in their order, and nothing else before a marker
 // published after them. Production change that fails it: the relay ignoring the stored queue mark
 // (the post is never queued), a Retry that does not carry the mark (its attempt fails), or a Retry
 // under the first attempt's key (the stream drops its copy).
@@ -1599,39 +1599,24 @@ func TestAQueuedIssueMessageReachesItsSessionWhenItRegisters(t *testing.T) {
 	if retried.State != model.DeliveryStateQueued || retried.Duplicate || retried.EnvelopeID == nil {
 		t.Fatalf("the Retry = %+v, want queued with a stored envelope of its own", retried)
 	}
-	consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil)
-	if err != nil {
-		t.Fatalf("connect session consumers: %v", err)
-	}
-	defer consumers.Close()
 	ctx := testwait.Context(t)
-	start, err := consumers.Ensure(ctx, "s1", []string{contracts.LegacyAgentSubject("s1")}, 0)
-	if err != nil {
-		t.Fatalf("register the session's consumer: %v", err)
-	}
-	pull, err := consumers.Pull(ctx, "s1", start.Name, nil)
-	if err != nil {
-		t.Fatalf("start the session's delivery: %v", err)
-	}
-	defer pull.Stop()
+	after := uint64(0)
 	next := func() contracts.Envelope {
 		t.Helper()
-		message, err := pull.Next(ctx)
+		stored, err := publisher.NextStoredMessage(ctx, contracts.LegacyAgentSubject("s1"), after+1)
 		if err != nil {
-			t.Fatalf("receive the session's next message: %v", err)
+			t.Fatalf("read the session's next message after %d: %v", after, err)
 		}
+		after = stored.Sequence
 		var envelope contracts.Envelope
-		if err := json.Unmarshal(message.Data, &envelope); err != nil {
+		if err := json.Unmarshal(stored.Data, &envelope); err != nil {
 			t.Fatalf("decode the session's envelope: %v", err)
-		}
-		if err := message.Ack(); err != nil {
-			t.Fatalf("acknowledge the session's envelope: %v", err)
 		}
 		return envelope
 	}
 	for _, queued := range []string{*attempt.EnvelopeID, *retried.EnvelopeID} {
 		if delivered := next(); delivered.EventID != queued || !strings.Contains(delivered.Payload, post.ID) {
-			t.Fatalf("the registration received %+v, want the queued post's envelope %s", delivered, queued)
+			t.Fatalf("the session's subject holds %+v, want the queued post's envelope %s", delivered, queued)
 		}
 	}
 	marker := contracts.AgentSendEnvelope("s1", uuid.NewString(), contracts.Message{Source: "dispatch", Text: "After the queued post."})

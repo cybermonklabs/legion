@@ -113,14 +113,6 @@ func TestSubscriptionAcceptanceAnswersAtItsBoundDuringAHeldHandshake(t *testing.
 	}
 }
 
-func untilPending(t *testing.T, sub *nats.Subscription, what string) {
-	t.Helper()
-	testwait.Until(t, what+" (the last read is how many messages the inbox held)", func() (int, bool) {
-		pending, _, _ := sub.Pending()
-		return pending, pending > 0
-	})
-}
-
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // each answer has a wall-clock bound, heldBound and heldMargin.
@@ -180,7 +172,6 @@ func TestABoundedCallAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
 func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *testing.T) {
 	client, hold := heldHandshakeClient(t, answered(t)...)
 	conn := client.Connection()
-	consumers := sessionConsumersOn(client, 0, nil)
 	subject := KeptRoleSubject(fmt.Sprintf("held-handshake-%d", time.Now().UnixNano()))
 	var published atomic.Int64
 	publish := func(msg *nats.Msg) error {
@@ -199,7 +190,7 @@ func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *te
 		if err := client.publishConfirmed(ctx, conn, &nats.Msg{Subject: "held-handshake.control", Data: []byte("{}")}, conn.PublishMsg); err != nil {
 			t.Fatalf("control: a core publish %s answered %v, want nil", when, err)
 		}
-		if _, err := consumers.streamState(ctx); err != nil {
+		if _, err := client.StreamID(ctx); err != nil {
 			t.Fatalf("control: a read of the stream's state %s answered %v, want nil", when, err)
 		}
 	}
@@ -215,8 +206,8 @@ func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *te
 		atBound("publishConfirmed", waitEnded, func(ctx context.Context) error {
 			return client.publishConfirmed(ctx, conn, &nats.Msg{Subject: "held-handshake.held", Data: []byte("{}")}, publish)
 		}),
-		atBound("SessionConsumers.streamState", "bus: "+ErrReconnecting.Error(), func(ctx context.Context) error {
-			_, err := consumers.streamState(ctx)
+		atBound("StreamID", waitEnded, func(ctx context.Context) error {
+			_, err := client.StreamID(ctx)
 			return err
 		}),
 	})

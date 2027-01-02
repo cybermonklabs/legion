@@ -258,12 +258,10 @@ func TestAResentCoreSubscriptionKeepsTheMarkOfARefusalHandledAfterItsJudgement(t
 		t.Fatalf("subscribe: %v", err)
 	}
 	testwait.Eventually(t, "the client to mark the refused core subscription", func() bool { return !client.CoreSubOK(hiddenSubject) })
+	freed, before := holdErrors(t, conn)
+	freed()
 	slowConsumer(t, conn)
-	testwait.Eventually(t, "the callback of the slow consumer's error to end", func() bool {
-		client.subscriptionsMu.Lock()
-		defer client.subscriptionsMu.Unlock()
-		return errors.Is(client.coreAnswers[conn], nats.ErrSlowConsumer)
-	})
+	testwait.Receive(t, "the callback of the slow consumer's error to end", before)
 	release, handled := holdErrors(t, conn)
 
 	ids, resent := make(chan uint64, 1), make(chan error, 1)

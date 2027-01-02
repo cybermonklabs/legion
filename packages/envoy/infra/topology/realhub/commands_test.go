@@ -25,7 +25,6 @@ import (
 func madeLines() []string {
 	made := []string{
 		"made stream ENVOY_MEASURE",
-		"made stream KV_legion_tasks",
 		"made stream KV_envoy_private_projects",
 		"made stream ENVOY_CI_EVENTS",
 		"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
@@ -251,11 +250,6 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Equal(t, nats.LimitsPolicy, got.Retention, "retention")
 			require.Equal(t, int64(1<<20), got.MaxBytes, "byte limit")
 		}},
-		{"KV_legion_tasks", func(t *testing.T, got nats.StreamConfig) {
-			require.Equal(t, []string{"$KV.legion_tasks.>"}, got.Subjects, "subjects")
-			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
-			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
-		}},
 		{"KV_envoy_private_projects", func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"$KV.envoy_private_projects.>"}, got.Subjects, "subjects")
 			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
@@ -442,13 +436,13 @@ func stepDrift(t *testing.T, h *hub) {
 	const raised = "stream ENVOY_MEASURE: max_bytes is 2097152, declared 1048576"
 	h.update(t, topology.MeasureStream, func(c *nats.StreamConfig) {
 		c.MaxBytes = 512 << 10
-		c.Sources = []*nats.StreamSource{{Name: "KV_legion_tasks"}}
+		c.Sources = []*nats.StreamSource{{Name: "KV_envoy_merge_state"}}
 	})
 	h.topology(t, "check", service("topology")).want(t, 1,
-		lowered, `stream ENVOY_MEASURE: sources is ["KV_legion_tasks"], declared none`)
+		lowered, `stream ENVOY_MEASURE: sources is ["KV_envoy_merge_state"], declared none`)
 	h.topology(t, "apply", service("topology")).want(t, 0,
 		"stream ENVOY_MEASURE: set max_bytes from 524288 to 1048576",
-		`stream ENVOY_MEASURE: set sources from ["KV_legion_tasks"] to none`, logHolds)
+		`stream ENVOY_MEASURE: set sources from ["KV_envoy_merge_state"] to none`, logHolds)
 	h.topology(t, "check", service("topology")).want(t, 0)
 	h.update(t, topology.MeasureStream, func(c *nats.StreamConfig) { c.MaxBytes = 2 << 20 })
 	refused := h.topology(t, "apply", service("topology"))

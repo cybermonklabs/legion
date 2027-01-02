@@ -22,7 +22,6 @@ const (
 // If this test fails because it is brittle, delete it.
 func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 	t.Parallel()
-	errCheck := errors.New("the start check failed")
 	for _, row := range []struct {
 		name    string
 		server  func(t *testing.T) (url string, environment func(string) (string, bool))
@@ -30,16 +29,6 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 		options func(t *testing.T, options ...ConnectOption) []ConnectOption
 		want    error
 	}{
-		{
-			name: "a start check that fails",
-			server: func(t *testing.T) (string, func(string) (string, bool)) {
-				return testnats.URL(t), testnats.SeedOnly("")
-			},
-			connect: func(urls []string, options ...ConnectOption) (*Client, error) {
-				return Connect(urls, append(options, WithStartCheck(func(*Client) error { return errCheck }))...)
-			},
-			want: errCheck,
-		},
 		{
 			name: "an ensure of the stream the grant refuses",
 			server: func(t *testing.T) (string, func(string) (string, bool)) {
@@ -129,20 +118,20 @@ func TestAFailedStartTryHasFinishedClosingWhenItReturns(t *testing.T) {
 
 func TestAFailedStartWhoseCloseOutlastsItsBoundWarnsOnItsClientsLogger(t *testing.T) {
 	t.Parallel()
-	errCheck := errors.New("the start check failed")
+	seed, public := testnats.User(t)
+	grant := testnats.StartNkeyGranted(t, public, "_INBOX.>", jsAPI("INFO"), jsAPI("STREAM.CREATE", Stream))
 	var records logtest.Recorder
 	name := "failed-start-" + t.Name()
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })
-	client, err := Connect([]string{testnats.URL(t)}, WithEnvironment(testnats.SeedOnly("")), WithName(name),
-		WithLogger(slog.New(&records)), WithClosedHook(func() { <-release }), WithCloseSettleBound(time.Millisecond),
-		WithStartCheck(func(*Client) error { return errCheck }))
+	client, err := ConnectOwningStream([]string{grant.URL}, answered(t, WithEnvironment(testnats.SeedOnly(seed)), WithName(name),
+		WithLogger(slog.New(&records)), WithClosedHook(func() { <-release }), WithCloseSettleBound(time.Millisecond))...)
 	if client != nil {
 		client.Close()
 		t.Fatalf("the failed start returned a client, with %v", err)
 	}
-	if !errors.Is(err, errCheck) {
-		t.Fatalf("the start returned %v, want an error wrapping %v", err, errCheck)
+	if !errors.Is(err, ErrPublishDenied) {
+		t.Fatalf("the start returned %v, want an error wrapping %v", err, ErrPublishDenied)
 	}
 	const warned = "envoy nats a failed start's connection close was not handled in time; the start goes on"
 	logged := map[string]bool{}

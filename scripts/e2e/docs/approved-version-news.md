@@ -177,7 +177,6 @@ The script exports no key, and it unsets the caller's `ANTHROPIC_API_KEY` before
 `key-leak` counts the key's first 8 characters in the evidence directory, or its header where the key is a JWT.
 The panes register with the pinned Envoy listener, which [`lib/pinned-listener.sh`](./lib/live-rig.md#libpinned-listenersh) builds, claim their roles at it and publish to it.
 The listener runs on a broker of the driver's own, `natsd` (`packages/envoy/internal/testnats/cmd/natsd`).
-The reason is that the listener is built and tested against the checkout's nats-server, and the lib's pinned broker is an older one.
 The lib's broker still starts, and part two leaves it idle.
 Dispatch is the real server, on that broker, with the person `smoke`.
 Each run boots the whole daemon on a database, a state directory and a Dispatch project of its own.

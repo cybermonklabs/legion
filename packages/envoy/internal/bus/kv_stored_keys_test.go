@@ -101,10 +101,6 @@ func TestNoReadTakesTheAnswerAboutAnotherStream(t *testing.T) {
 			_, err := client.readStreamState(ctx)
 			return err
 		}},
-		"ExpiryStream": {stream: Stream, read: func(ctx context.Context, client *Client) error {
-			_, err := client.ExpiryStream(ctx)
-			return err
-		}},
 		"ServedStreamConfig": {stream: Stream, read: func(ctx context.Context, client *Client) error {
 			_, err := ServedStreamConfig(ctx, client.Conn, Stream)
 			return err

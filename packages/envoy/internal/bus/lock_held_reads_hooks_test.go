@@ -345,39 +345,7 @@ func TestALockHeldRequestGivesItsReadBeforeThePublishConnLockWait(t *testing.T) 
 	}
 }
 
-func TestALockHeldGatedRequestGivesItsMarkerReadConnLockWait(t *testing.T) {
-	t.Parallel()
-	var beforeSend atomic.Pointer[func()]
-	client, hold := heldHandshakeClient(t, WithStreamSubjectsRefresh(time.Hour), withBeforeRequestSend(func() {
-		if hook := beforeSend.Swap(nil); hook != nil {
-			(*hook)()
-		}
-	}))
-	conn := client.Connection()
-	subject, responder, counted := answeringSubject(t, "gated")
-	gate := &markerGate{}
-	gate.openFor(conn, conn.Stats().Reconnects)
-	client.marker.Store(gate)
-	if err := client.MarkerUnread(); err != nil {
-		t.Fatalf("control: the marker gate is shut (%v), so the gated request would read nothing of nats.go's for it", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), heldCallWindow)
-	defer cancel()
-	release, call := heldReconnectRead(t, hold, conn, func(seam func()) { beforeSend.Store(&seam) }, func() error {
-		_, err := client.requestGated(WithLockHeld(ctx), &nats.Msg{Subject: subject, Data: []byte("{}")})
-		return err
-	})
-	err := answeredWhileHeld(t, conn, "a gated request whose marker read waits for nats.go's lock", call)
-	if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) || errors.Is(err, ErrMarkerUnread) || ctx.Err() != nil {
-		t.Errorf("the gated request answered %v (unsent: %t, ctx: %v) while nats.go's lock held its marker read, want ErrRequestLostWithConnection, unsent, while ctx runs", err, RequestUnsent(err), ctx.Err())
-	}
-	release()
-	if reached := requestsReached(t, conn, responder, counted); reached != 0 {
-		t.Errorf("the gated request answered unsent and %d request(s) reached the responder's subject", reached)
-	}
-}
-
-func TestACreateWhosePublishMayStillGoOutStaysOpen(t *testing.T) {
+func TestARequestWhosePublishMayStillGoOutSaysSo(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name  string
@@ -391,7 +359,7 @@ func TestACreateWhosePublishMayStillGoOutStaysOpen(t *testing.T) {
 			t.Parallel()
 			client, hold := heldHandshakeClient(t)
 			conn := client.Connection()
-			subject, _, counted := answeringSubject(t, "left-create")
+			subject, _, counted := answeringSubject(t, "left-request")
 			type ownRequest struct{}
 			freezes := func(requestCtx context.Context) {
 				if requestCtx.Value(ownRequest{}) != nil {
@@ -410,18 +378,15 @@ func TestACreateWhosePublishMayStillGoOutStaysOpen(t *testing.T) {
 				}
 				request.Data = make([]byte, conn.MaxPayload())
 			}
-			create := &SentCreate{}
-			create.Sends()
 			call := startHeldCall(func() error {
-				_, err := client.request(ctx, request, false, 0)
-				create.Answers(nil, err)
+				_, err := client.request(ctx, request, 0)
 				return err
 			})
 			awaitLeftIn(t, call, row.at...)
 			cancel()
-			err := testwait.Receive(t, "the create to answer once its caller cancels it", call.answer)
-			if !errors.Is(err, context.Canceled) || neverServed(err) || !create.Open() {
-				t.Errorf("the create answered %v, never served: %t, open: %t, want its caller's cancel, false and true: its publish can still go out", err, neverServed(err), create.Open())
+			err := testwait.Receive(t, "the request to answer once its caller cancels it", call.answer)
+			if !errors.Is(err, context.Canceled) || !mayHaveGoneOut(err) {
+				t.Errorf("the request answered %v, want its caller's cancel, and that its publish may have gone out", err)
 			}
 			hold.Restore()
 			if _, err := counted.NextMsgWithContext(testnats.Context(t)); err != nil {

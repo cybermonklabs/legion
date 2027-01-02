@@ -301,7 +301,7 @@ func TestAnOversizedStoredPublishIsRefusedWhileTheConnectedFlagLags(t *testing.T
 	}
 }
 
-func TestARetainedPublishRefusalNamesItsMessageIDHeader(t *testing.T) {
+func TestARawStoredPublishRefusalNamesItsMessageIDHeader(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1))...)
 	if err != nil {
@@ -318,10 +318,10 @@ func TestARetainedPublishRefusalNamesItsMessageIDHeader(t *testing.T) {
 	if headerBytes <= 0 || int64(len(data)) > limit {
 		t.Fatalf("header-only overflow has data %d and headers %d against %d", len(data), headerBytes, limit)
 	}
-	ack, err := client.PublishRetained(testwait.Context(t), subject, data, msgID)
+	ack, err := client.publishStoredRaw(testwait.Context(t), subject, data, msgIDHeader(msgID))
 	want := fmt.Sprintf("a message of %d bytes, its headers included, against the server's max payload of %d bytes", len(data)+headerBytes, limit)
 	if !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), want) || ack != (StoredAck{}) {
-		t.Fatalf("PublishRetained of %d bytes under a %d-byte Nats-Msg-Id header = %+v, %v; want ErrTooLarge naming %q, the data with its header",
+		t.Fatalf("publishStoredRaw of %d bytes under a %d-byte Nats-Msg-Id header = %+v, %v; want ErrTooLarge naming %q, the data with its header",
 			len(data), headerBytes, ack, err, want)
 	}
 }

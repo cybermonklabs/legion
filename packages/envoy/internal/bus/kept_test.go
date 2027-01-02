@@ -30,12 +30,8 @@ func TestKeepTimeRoleSubjects(t *testing.T) {
 		{"_.lead-reviewer", "90", 90 * time.Minute},
 	} {
 		lane := prefix + "for." + row.minutes + ".role." + row.role
-		cursor := prefix + "for." + row.minutes + ".cursor." + row.role
 		if got := bus.KeptRoleForSubject(row.keepFor, row.role); got != lane {
 			t.Errorf("keep-time lane = %q, want %q", got, lane)
-		}
-		if got := bus.KeptRoleForCursorSubject(row.keepFor, row.role); got != cursor {
-			t.Errorf("keep-time cursor = %q, want %q", got, cursor)
 		}
 		if role, keepFor, ok := bus.ParseKeptRoleSubject(lane); !ok || role != row.role || keepFor != row.keepFor {
 			t.Errorf("parse %q = %q, %v, %t; want %q, %v, true", lane, role, keepFor, ok, row.role, row.keepFor)

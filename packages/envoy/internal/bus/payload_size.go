@@ -47,8 +47,6 @@ func (c *Client) payloadLimitOf(conn *nats.Conn) (limit int64, answered bool) {
 	return limit, answered
 }
 
-func (c *Client) PayloadLimit() int64 { return c.payloadLimit() }
-
 func WithMaxPayloadCap(n int64) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.maxPayloadCap = n })
 }
@@ -108,41 +106,6 @@ func (c *Client) sessionCopyTooLarge(item contracts.Envelope, msgID string, head
 		return err
 	}
 	return copyTooLargeLeaving(native.OriginHeaderRoomBytes, size, header, maxPayload)
-}
-
-func (c *Client) RelayFrameTooLarge(subject string, item contracts.Envelope, msgID string, keep Keep) error {
-	size, maxPayload, measured := c.measured(item)
-	if !measured {
-		return nil
-	}
-	header, err := c.envelopeHeader(subject, item, msgID, keep.WriterCopy, keep.header())
-	if err != nil {
-		return err
-	}
-	if _, _, err := fitHeader(size, header, item, maxPayload, c.SourceCheckEnabled()); err != nil {
-		return err
-	}
-	return relayFrameTooLarge(size, subject, maxPayload)
-}
-
-// KeyedKeptCopyTooLarge checks a supplied admission copy without changing keyless acceptance.
-func (c *Client) KeyedKeptCopyTooLarge(subject string, item contracts.Envelope, msgID string, keep Keep) error {
-	if c.messageIDKey == nil {
-		return nil
-	}
-	size, maxPayload, measured := c.measured(item)
-	if !measured {
-		return nil
-	}
-	if _, _, kept := ParseKeptRoleSubject(subject); !kept {
-		return ErrInvalidKeptIdentity
-	}
-	header, err := c.envelopeHeader(subject, item, msgID, keep.WriterCopy, keep.header())
-	if err != nil {
-		return err
-	}
-	_, _, err = fitHeader(size, header, item, maxPayload, c.SourceCheckEnabled())
-	return err
 }
 
 func (c *Client) measured(item contracts.Envelope) (size, maxPayload int64, ok bool) {

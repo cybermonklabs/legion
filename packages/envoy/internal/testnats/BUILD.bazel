@@ -11,7 +11,6 @@ go_library(
         "buckets.go",
         "callout.go",
         "callout_image.go",
-        "campaign.go",
         "cluster.go",
         "cluster_reload.go",
         "connections.go",
@@ -53,7 +52,6 @@ go_library(
         "replicating_write.go",
         "reply_hold.go",
         "responsetimer.go",
-        "routed_subscription.go",
         "serverwrite.go",
         "shifted_times.go",
         "snapshot.go",
@@ -184,18 +182,6 @@ go_library(
         ],
         "//conditions:default": [],
     }),
-)
-
-# keep
-filegroup(
-    name = "forced_order_v2_10_29_hooks",
-    testonly = True,
-    srcs = [
-        "testdata/hooked/v2.10.29/server.patch",
-        "testdata/hooked/v2.10.29/zz_measure_write.go",
-        "testdata/hooked/zz_measure.go",
-    ],
-    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 go_test(

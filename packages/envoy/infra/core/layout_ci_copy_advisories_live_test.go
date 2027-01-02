@@ -145,7 +145,7 @@ func TestTheWebhookListenerHostSeesTheCICopyStreamsAdvisories(t *testing.T) {
 	}
 }
 
-func TestSessionServingListenersProveCICopyAbsenceThroughAccountImports(t *testing.T) {
+func TestSessionServingListenersReadCICopiesThroughAccountImports(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
 		t.Run(string(step), func(t *testing.T) {
@@ -187,21 +187,15 @@ func TestSessionServingListenersProveCICopyAbsenceThroughAccountImports(t *testi
 					require.NoError(t, err)
 					t.Cleanup(client.Close)
 					require.Equal(t, natslayout.ClientsAccount, r.s.account(t, client.Conn))
-					targets := []bus.SequenceTarget{{Sequence: deleted}, {Sequence: retained}, {Sequence: retained + 1}}
-					results := client.ReadSequencePresence(ctx, topology.CICopiesStream, bus.SequenceBinding{Epoch: epoch}, targets)
-					require.Len(t, results, 3)
-					require.Equal(t, bus.SequenceAbsent, results[0].Presence, "%+v", results[0])
-					require.NoError(t, results[0].Err)
-					require.Equal(t, bus.SequencePresent, results[1].Presence, "%+v", results[1])
-					require.NoError(t, results[1].Err)
-					require.Equal(t, bus.SequenceUnknown, results[2].Presence, "%+v", results[2])
-					require.Error(t, results[2].Err)
-					wrongEpoch := client.ReadSequencePresence(ctx, topology.CICopiesStream, bus.SequenceBinding{Epoch: epoch + 1}, targets[:1])
-					require.Equal(t, bus.SequenceUnknown, wrongEpoch[0].Presence, "%+v", wrongEpoch[0])
-					require.Error(t, wrongEpoch[0].Err)
-					body, err := client.JS().GetMsg(topology.CICopiesStream, retained, natsgo.Context(ctx))
+					api := bus.JetStreamAPI{Requests: client.APIRequester()}
+					held, err := bus.ReadExactValue(ctx, api, topology.CICopiesStream, retained)
 					require.NoError(t, err)
-					require.Equal(t, []byte("retained"), body.Data)
+					require.Equal(t, []byte("retained"), held.Value.Data)
+					_, err = bus.ReadExactValue(ctx, api, topology.CICopiesStream, deleted)
+					require.ErrorIs(t, err, bus.ErrNoMessage)
+					read, _, err := bus.StreamEpochFromLeader(ctx, client.Conn, topology.CICopiesStream)
+					require.NoError(t, err)
+					require.Equal(t, epoch, read)
 				})
 			}
 			info, err := stream.Info(ctx)

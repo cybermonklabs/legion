@@ -24,9 +24,7 @@ var requestHelpers = []helper{
 	{pkg: busPackage, recv: "Client", name: "requestConfirmed", label: "requestConfirmed"},
 	{pkg: busPackage, recv: "Client", name: "requestConfirmedOn", label: "requestConfirmedOn"},
 	{pkg: busPackage, recv: "Client", name: "requestConfirmedMsg", label: "requestConfirmedMsg"},
-	{pkg: busPackage, recv: "Client", name: "requestGated", label: "requestGated"},
 	{pkg: busPackage, recv: "Client", name: "request", label: "Client.request"},
-	{pkg: busPackage, recv: "Client", name: "RequestCore", label: "RequestCore"},
 	{pkg: busPackage, name: "BoundedOn", label: "BoundedOn"},
 	{pkg: busPackage, name: "BoundedOnConnection", label: "BoundedOnConnection"},
 	{pkg: busPackage, name: "RequestOnConnection", label: "RequestOnConnection"},
@@ -52,9 +50,6 @@ var requestHelpers = []helper{
 	{pkg: busPackage, recv: "KeyValue", name: "DeleteWithin", label: "KeyValue.DeleteWithin", place: true},
 	{pkg: busPackage, recv: "KeyValue", name: "tooLarge", label: "KeyValue.tooLarge", place: true},
 	{pkg: busPackage, recv: "KeyWatcher", name: "Stop", label: "KeyWatcher.Stop", place: true, stands: keyOf(natsModule+"/jetstream", "KeyWatcher", "Stop")},
-	{pkg: busPackage, recv: "Client", name: "StartRequestStoredTo", label: "Client.StartRequestStoredTo", place: true},
-	{pkg: busPackage, recv: "Client", name: "StartRequestStoredWithin", label: "Client.StartRequestStoredWithin", place: true},
-	{pkg: busPackage, recv: "PendingForward", name: "Wait", label: "PendingForward.Wait", place: true},
 	{pkg: busPackage, name: "wrapKeyValue", label: "wrapKeyValue", place: true},
 }
 
@@ -74,15 +69,11 @@ var leftAlone = []struct{ pkg, function, reason string }{
 	{"internal/bus", "migrateLegacyConsumerFilters", streamEnsure},
 	{"internal/bus", "ensureStreamWithConfig", streamEnsure},
 	{"internal/bus", "contextRequests.*", "the stream ensure's requests at a reconnect (requestsUnder), R3's own: they end at the run's context and at the hang guard"},
-	{"internal/bus", "Client.HandoverSuccessors", ownRead},
 	{"loadtest/...", "*", "a load test, which builds its JetStream contexts outside JetStreamOn: no listener's or relay's request"},
 	{"testnatsstream", "*", "a test fixture, which provisions the stream for a test and closes its client before it returns: no listener's or relay's request"},
 }
 
-const (
-	streamEnsure = "the stream ensure at the start and at a reconnect, R3's own: its requests end at its caller's context and at the hang guard, and its JetStream context carries the marker"
-	ownRead      = "RequestOnConnection's own read, which RequestOnConnection bounds: its context carries the marker the places leave alone"
-)
+const streamEnsure = "the stream ensure at the start and at a reconnect, R3's own: its requests end at its caller's context and at the hang guard, and its JetStream context carries the marker"
 
 func leftAloneReason(dir, function string) (string, bool) {
 	recv, _, isMethod := strings.Cut(function, ".")

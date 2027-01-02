@@ -11,7 +11,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -262,63 +261,4 @@ func TestDaemonPermissions(t *testing.T) {
 			"_INBOX.>",
 		}},
 	}, core.DaemonPermissions())
-}
-
-var taskBucketCalls = []string{
-	"$JS.API.STREAM.INFO.KV_legion_tasks",
-	"$JS.API.STREAM.CREATE.KV_legion_tasks",
-	"$JS.API.STREAM.UPDATE.KV_legion_tasks",
-	"$JS.API.STREAM.PURGE.KV_legion_tasks",
-	"$JS.API.DIRECT.GET.KV_legion_tasks.$KV.legion_tasks.legion-example-infra-1-implementer",
-	"$JS.API.STREAM.MSG.GET.KV_legion_tasks",
-	"$KV.legion_tasks.legion-example-infra-1-implementer",
-	"$JS.API.CONSUMER.CREATE.KV_legion_tasks.example.$KV.legion_tasks.>",
-	"$JS.API.CONSUMER.DELETE.KV_legion_tasks.example",
-	"$JS.FC.KV_legion_tasks.example.1.2",
-}
-
-func subjectAdmits(pattern, subject string) bool {
-	return routing.Match(strings.Fields(pattern)[0], subject)
-}
-
-func requireNoTaskBucketGrant(t *testing.T, p core.Permissions) {
-	t.Helper()
-	for _, entry := range slices.Concat(p.Publish.Allow, p.Subscribe.Allow) {
-		require.NotContains(t, entry, "legion_tasks", "the entry %q names the task bucket", entry)
-	}
-	for _, entry := range p.Publish.Allow {
-		for _, call := range taskBucketCalls {
-			require.False(t, subjectAdmits(entry, call), "the publish entry %q admits %q", entry, call)
-		}
-	}
-}
-
-func TestTheTaskBucketMatcherAdmitsWhatNATSAdmits(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		pattern, subject string
-		want             bool
-	}{
-		{"$KV.legion_tasks.>", "$KV.legion_tasks.legion-example-infra-1-implementer", true},
-		{"$KV.>", "$KV.legion_tasks.legion-example-infra-1-implementer", true},
-		{">", "$KV.legion_tasks.legion-example-infra-1-implementer", true},
-		{"$KV.*.*", "$KV.legion_tasks.legion-example-infra-1-implementer", true},
-		{"$JS.API.STREAM.INFO.KV_legion_tasks", "$JS.API.STREAM.INFO.KV_legion_tasks", true},
-		{"$JS.API.STREAM.INFO.* envoy-roles", "$JS.API.STREAM.INFO.KV_legion_tasks", true},
-		{"$JS.API.STREAM.INFO.KV_legion_tasks.>", "$JS.API.STREAM.INFO.KV_legion_tasks", false},
-		{"$KV.envoy_roles.>", "$KV.legion_tasks.legion-example-infra-1-implementer", false},
-		{"$KV.*", "$KV.legion_tasks.legion-example-infra-1-implementer", false},
-		{"$JS.API.STREAM.INFO.KV_legion_tasks.x", "$JS.API.STREAM.INFO.KV_legion_tasks", false},
-	} {
-		require.Equal(t, c.want, subjectAdmits(c.pattern, c.subject), "%q admits %q", c.pattern, c.subject)
-	}
-}
-
-func TestNoSetReachesTheTaskBucket(t *testing.T) {
-	t.Parallel()
-	for name, p := range permissionSets(t) {
-		t.Run(name, func(t *testing.T) {
-			requireNoTaskBucketGrant(t, p)
-		})
-	}
 }

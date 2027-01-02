@@ -188,10 +188,3 @@ func ProvisionURL(t testing.TB, uri string, replicas int, options ...bus.Connect
 		t.Fatalf("provision %s with the operator-managed buckets: %v", uri, err)
 	}
 }
-
-func RequireFixtureServer(js natsgo.JetStreamContext) error {
-	if _, err := js.StreamInfo(MarkerStream); err != nil {
-		return fmt.Errorf("the server holds no %s stream, so no fixture provisioned it (bustest.Provision, the fixturebuckets command): refusing to create or recreate an operator-managed bucket on it: %w", MarkerStream, err)
-	}
-	return nil
-}

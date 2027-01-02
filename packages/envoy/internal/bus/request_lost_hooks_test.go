@@ -207,7 +207,7 @@ func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnder
 		down bool
 	}
 	var cases []lossCase
-	for _, form := range confirmedRequestForms("ses_lost_before_publish") {
+	for _, form := range confirmedRequestForms() {
 		cases = append(cases, lossCase{form: form})
 		if form.retries {
 			back, down := form, form

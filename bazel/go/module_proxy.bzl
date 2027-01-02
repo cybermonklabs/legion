@@ -220,8 +220,6 @@ go_import_skeleton = rule(
 _PROXY_SRCS = {
     "workspace": [
         "@@//:go_work",
-        "@@//bazel/tools:nats-server-modules/v2.10.29/go.mod",
-        "@@//bazel/tools:nats-server-modules/v2.10.29/go.sum",
         "@@//bazel/tools:nats-server-modules/v2.15.4/go.mod",
         "@@//bazel/tools:nats-server-modules/v2.15.4/go.sum",
     ],

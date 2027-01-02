@@ -18,9 +18,9 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   A row whose verdict is what a call answers, a refusal or a replaced file, waits for it with `Receive`.
 
 - A nats.go handle whose calls carry no context of their own takes the wait that package measures once for the test, `testnats.MaxWait(t)` for a legacy JetStream context and `testnats.RequestTimeout(t)` for a `jetstream.New`: those are spans nats.go arms per call, not the test's own deadline, so a call made long after the handle can outlast the give-up by that much and the binary's `-timeout` ends it.
-  A nats.go flush and the bus's `Rooms.Request` and confirmed publish (`StartRequestStoredWithin`) take `testnats.Context(t)`, which shows the deadline those calls require even under `go test -timeout 0`.
+  A nats.go flush and the bus's `Rooms.Request` take `testnats.Context(t)`, which shows the deadline those calls require even under `go test -timeout 0`.
   A nats.go JetStream call takes `testnats.Context(t)` too.
-  A request on the session consumers' client that sent nothing because the client read its connection down (`ErrRequestLostWithConnection`, unsent: the client reads the connection within `ConnLockWait`, and a loaded runner can read a live one down) is made again once the connection is back (`internal/bus`'s `madeAgainOnceBack`), unless the row exists to see that loss.
+  A request on the bus's client that sent nothing because the client read its connection down (`ErrRequestLostWithConnection`, unsent: the client reads the connection within `ConnLockWait`, and a loaded runner can read a live one down) is made again once the connection is back (`internal/bus`'s `madeAgainOnceBack`), unless the row exists to see that loss.
 
 - `StandInDeadline` is the daemon module's context for a test clock that stands in for a production limit, budget or deadline (a `context.WithTimeout` or `WithTimeoutCause`) and passes at a fact of the run under test, such as the moment a probe's stand-in writes that it hangs, rather than at a time a loaded machine can reach before that run has started.
   A clock whose code under test reads its end by `context.Cause`, its parent's end or `Deadline` uses it, because it ends as the real one does by each of those and by `Err`, and only its `Deadline` differs, on purpose;

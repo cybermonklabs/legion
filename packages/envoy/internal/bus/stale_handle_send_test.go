@@ -84,3 +84,7 @@ func TestAStoredWriteOnAReplacedConnectionsContextIsMadeOnTheReplacement(t *test
 		})
 	}
 }
+
+func withBeforeStoredSend(before func(resend bool)) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.beforeStoredSend = before })
+}

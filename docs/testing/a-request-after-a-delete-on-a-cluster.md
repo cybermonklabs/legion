@@ -23,14 +23,3 @@ On this path, read the consumer until `ConsumerInfo` answers `ErrConsumerNotFoun
 Then `AwaitMetaApplied` can include the removal and wait for every running member before recreating the consumer.
 Calling `AwaitMetaApplied` on the delete retry's not-found answer alone is insufficient: its snapshot may precede the removal's commit.
 Do not retry or mask `ErrConsumerNameAlreadyInUse` as a substitute for confirming removal.
-
-Two real three-member-hub proofs cover these orders in `packages/envoy/internal/topology/`:
-
-- `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers` in `remake_forced_order_test.go` holds the meta leader after another member acknowledges deletion, with every copy that does not lead the consumer in observer mode so that none loses its leader, leaving `AddConsumer`'s pre-read unanswered.
-
-- `TestForcedOrderTheRemakeConfirmsAnUnansweredDelete` in `remake_delete_forced_order_test.go` holds every member before an earlier assignment, observes the unanswered delete and its retry's real not-found answer while the old consumer is still readable, and releases the holds when the remake reads that old consumer to confirm removal.
-
-A hooked R1-cluster proof covers a request the code under test sends.
-It forces the order through `forcedorder.Servers.HoldTheMetaLeaderBeforeTheRemoval`, and passes only because the removal waits for the meta leader to apply it (`forcedorder.Servers.RemoveFromOutside`):
-
-- `TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMetaLeaderAppliedTheRemoval` in `packages/envoy/internal/bus/forced_order_test.go`: the registration's read of its removed current, which it sends once.

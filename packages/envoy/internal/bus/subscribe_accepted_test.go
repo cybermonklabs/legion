@@ -63,17 +63,3 @@ func TestASubscriptionIsAcceptedOnlyOnceTheServerHasTakenIt(t *testing.T) {
 		t.Fatalf("a subscription whose caller has ended = %v, want the caller's context.Canceled and no proof", err)
 	}
 }
-
-func TestSubscribeRepliesNamesTheServersRefusal(t *testing.T) {
-	t.Parallel()
-	seed, public := testnats.User(t)
-	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, "_INBOX.>"), []string{"-js"}, false)
-	consumers, err := bus.ConnectSessionConsumers([]string{uri}, 0, nil, bus.WithEnvironment(testnats.SeedOnly(seed)))
-	if err != nil {
-		t.Fatalf("connect the session consumers: %v", err)
-	}
-	t.Cleanup(consumers.Close)
-	if err := consumers.SubscribeReplies("replies.outside.the.grant.>", func(*natsgo.Msg) {}); !errors.Is(err, bus.ErrSubscriptionRefused) {
-		t.Fatalf("SubscribeReplies outside the grant = %v, want ErrSubscriptionRefused", err)
-	}
-}

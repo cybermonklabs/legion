@@ -25,13 +25,6 @@ func (c *Client) copiedBucketBackoff() time.Duration {
 	return CopiedBucketNoGrantBackoff
 }
 
-func CopiedBucketNoGrantBackoffOf(conn *nats.Conn) time.Duration {
-	if owner := clientOwning(conn); owner != nil {
-		return owner.copiedBucketBackoff()
-	}
-	return CopiedBucketNoGrantBackoff
-}
-
 var ErrCopiedBucketGrantBackoff = errors.New("bus: copied bucket grant backoff")
 
 const (

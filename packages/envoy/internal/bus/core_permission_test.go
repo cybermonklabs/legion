@@ -1,7 +1,6 @@
 package bus_test
 
 import (
-	"context"
 	"errors"
 	"os"
 	"strings"
@@ -125,19 +124,6 @@ func TestPublishReportsAJetStreamPublishNATSDenies(t *testing.T) {
 }
 
 //nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in grantedClient).
-func TestStartRequestStoredToReportsAForwardNATSDenies(t *testing.T) {
-	client, _ := grantedClient(t)
-	started := time.Now()
-	_, err := client.StartRequestStoredTo(deniedRole, roleEnvelope(deniedRole), bus.ForwardMsgID("denied-forward", deniedRole), 2*time.Second, bus.Keep{})
-	if !errors.Is(err, bus.ErrPublishDenied) {
-		t.Fatalf("denied forward returned %v, want ErrPublishDenied", err)
-	}
-	if elapsed := time.Since(started); elapsed >= 2*time.Second {
-		t.Fatalf("denied forward waited %s, the whole forward window", elapsed)
-	}
-}
-
-//nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in grantedClient).
 func TestAWindowRequestReportsAForwardNATSDenies(t *testing.T) {
 	client, _ := grantedClient(t)
 	started := time.Now()
@@ -147,21 +133,6 @@ func TestAWindowRequestReportsAForwardNATSDenies(t *testing.T) {
 	}
 	if elapsed := time.Since(started); elapsed >= 2*time.Second {
 		t.Fatalf("denied Request waited %s, the whole timeout", elapsed)
-	}
-}
-
-//nolint:paralleltest // it calls t.Setenv (NATS_NKEY_SEED, in grantedClient).
-func TestARequestCoreNATSDeniesAnswersTheDenialAtOnce(t *testing.T) {
-	client, _ := grantedClient(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-	started := time.Now()
-	_, err := client.RequestCore(ctx, deniedRole, natsgo.NewInbox(), natsgo.Header{"Envoy-Probe": []string{"1"}})
-	if !errors.Is(err, bus.ErrPublishDenied) {
-		t.Fatalf("denied request answered %v, want ErrPublishDenied", err)
-	}
-	if elapsed := time.Since(started); elapsed >= 2*time.Second {
-		t.Fatalf("denied request waited %s, the whole deadline", elapsed)
 	}
 }
 

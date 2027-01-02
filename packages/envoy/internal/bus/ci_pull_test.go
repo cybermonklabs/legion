@@ -574,3 +574,10 @@ func replyInboxPrefix(c *Client) string {
 	}
 	return nats.InboxPrefix
 }
+
+func rowWait(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t, testwait.Margin()))
+	t.Cleanup(cancel)
+	return ctx
+}

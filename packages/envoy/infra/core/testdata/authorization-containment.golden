@@ -357,15 +357,6 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.ENVOY_MEASURE"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.ENVOY_MEASURE"}
       {"accounts": ["CLIENTS"], "service": "$JS.ACK.ENVOY_MEASURE.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.KV_legion_tasks"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.KV_legion_tasks"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.KV_legion_tasks.>"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.INFO.KV_legion_tasks.*"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.DELETE.KV_legion_tasks.*"}
-      {"accounts": ["CLIENTS"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.KV_legion_tasks.*"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.LIST.KV_legion_tasks"}
-      {"accounts": ["CLIENTS"], "service": "$JS.API.CONSUMER.NAMES.KV_legion_tasks"}
-      {"accounts": ["CLIENTS"], "service": "$JS.ACK.KV_legion_tasks.>"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS"}
       {"accounts": ["CLIENTS"], "service": "$JS.API.DIRECT.GET.ENVOY_CI_EVENTS.>"}
@@ -648,15 +639,6 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LIST.ENVOY_MEASURE"}}
       {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.NAMES.ENVOY_MEASURE"}}
       {"service": {"account": "STORE", "subject": "$JS.ACK.ENVOY_MEASURE.>"}}
-      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_legion_tasks"}}
-      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_legion_tasks"}}
-      {"service": {"account": "STORE", "subject": "$JS.API.DIRECT.GET.KV_legion_tasks.>"}}
-      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.INFO.KV_legion_tasks.*"}}
-      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.DELETE.KV_legion_tasks.*"}}
-      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.MSG.NEXT.KV_legion_tasks.*"}}
-      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.LIST.KV_legion_tasks"}}
-      {"service": {"account": "STORE", "subject": "$JS.API.CONSUMER.NAMES.KV_legion_tasks"}}
-      {"service": {"account": "STORE", "subject": "$JS.ACK.KV_legion_tasks.>"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.ENVOY_CI_EVENTS"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CI_EVENTS"}}
       {"service": {"account": "STORE", "subject": "$JS.API.DIRECT.GET.ENVOY_CI_EVENTS.>"}}

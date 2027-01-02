@@ -7,13 +7,11 @@ go_library(
     srcs = [
         "bustest.go",
         "client.go",
-        "exact_absence.go",
         "fixture.go",
         "fixture_nohooks.go",
         "fixture_testhooks.go",
         "legacy.go",
         "message_id.go",
-        "narrow.go",
         "native.go",
         "no_batches.go",
         "provision.go",

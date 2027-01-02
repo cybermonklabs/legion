@@ -928,7 +928,7 @@ func readIsCutOff(t *testing.T, r *rig) {
 		t.Run("of a later release, in "+bucket, func(t *testing.T) {
 			s, _ := scene(t, bucket, laterRelease)
 			s.reads("then", roleservice.SideListener, roleservice.SideMissing, true)
-			s.logged(bucket, key, "stop=newer")
+			s.logged(bucket, key, "stop=later_release")
 		})
 	}
 }

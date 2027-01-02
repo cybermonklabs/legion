@@ -36,7 +36,7 @@ const windowBenchPayload = `{"id":4711,"type":"comment.created","issue_key":"INF
 // publishersBeside other windows of the same client publish without pause. Its rows split that
 // work: the whole send (window.send), the send's own steps without its size check against the
 // limit the window keeps (window.sendMessage, then window.writeMessage), and the read of the
-// connection's max payload a window makes once (Client.PayloadLimit).
+// connection's max payload a window makes once.
 //
 // A row's ns/op is the time spent inside the timed call alone, read around each call: the
 // envelope's making, the wait for room among the unanswered sends and the hand-off of the answer
@@ -77,7 +77,7 @@ func BenchmarkAWindowSendBesideConcurrentPublishes(b *testing.B) {
 		var spent time.Duration
 		for b.Loop() {
 			began := time.Now()
-			limit := client.PayloadLimit()
+			limit := client.payloadLimit()
 			spent += time.Since(began)
 			if limit <= 0 {
 				b.Fatalf("the max-payload read = %d, want the server's max payload", limit)

@@ -309,8 +309,6 @@ It refuses:
   starts. A daemon user that should delete that consumer takes `permissions` instead: the set's
   entries, that delete for its project, and a copy of the publish denies that the hub renders for
   `daemon: true`, since the hub adds no protected-consumer deny to a `permissions` user (below).
-
-  The set holds nothing of the task bucket `legion_tasks`.
 - `clickHouse: true`: the user of the event store's NATS reader, Redpanda Connect, granted
   `ClickHousePermissions()`: the info, pull
   and acknowledgements of ClickHouse's durables, `clickhouse-notifications` on
@@ -381,10 +379,6 @@ The two listener sets alone hold the read of a page of
 the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`
 (`bus.StreamConsumerNamesSubject`), the one stream's alone. With it the start of a listener that owns
 the stream finds a consumer that still reads subjects of an older stream.
-
-The listener, webhook-listener, host, Dispatch, dispatch-listener and session
-grants hold no subject of the task bucket `legion_tasks`.
-The topology service keeps its declared store's provisioning calls.
 
 `nkey` is the public key `envoy-infra seed generate` prints, and the seed stays in the secret
 store it wrote: a listener on another machine reads it from there
@@ -1843,6 +1837,13 @@ older one loses the rights with which it gives the sessions their mail.
 `ListenerHostPermissions`, `WebhookListenerHostPermissions` and `EdgePermissions`, which the
 paragraphs above name, go with it: a `listenerMachineId` user gets `ListenerPermissions`, or with
 `githubWebhook` `WebhookListenerPermissions`, and no kind of user is an edge listener's.
+
+`envoy-infra topology` of that release no longer declares the bucket `legion_tasks`, and refuses a name that it does not declare.
+So take `KV_legion_tasks` out of each `--stores` and `topology.stores` list before it runs.
+The stream and its messages stay on a hub that holds them: no `apply` changes or deletes them.
+Take the grants and that command together.
+An `apply` or a `check` from before it reads the stream's info, which `natsgrant.Topology()` no longer grants, and stops there, before the stores after it, such as `ENVOY_CI_EVENTS`.
+On the way back, take the earlier grants first and the earlier command after them.
 
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once

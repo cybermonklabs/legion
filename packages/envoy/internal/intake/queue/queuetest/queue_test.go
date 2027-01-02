@@ -881,8 +881,6 @@ func assertMessage(t *testing.T, got, want delivery.Message) {
 func visibilityFixture(t *testing.T, c transportCase, now func() time.Time) *Fixture {
 	t.Helper()
 	if c.name == "SQS" {
-		// An empty answer shows that the server looked. A poll that reaches its
-		// deadline may never have arrived.
 		return newSQS(t, now, nil, false)
 	}
 	return c.start(t, now, nil)

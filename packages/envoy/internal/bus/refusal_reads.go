@@ -23,14 +23,6 @@ func jsAPI(kind string, names ...string) string {
 	return subject
 }
 
-func JetStreamReadingRefusals(conn *nats.Conn, opts ...nats.JSOpt) (nats.JetStreamContext, error) {
-	js, err := jetStreamOn(conn, 0, opts...)
-	if err != nil {
-		return nil, err
-	}
-	return readsRefusals(conn, js), nil
-}
-
 func readsRefusals(conn *nats.Conn, js servedJetStream) servedJetStream {
 	if _, ok := js.(refusalReads); ok {
 		return js

@@ -3,9 +3,7 @@
 package bus
 
 import (
-	"cmp"
 	"context"
-	"errors"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -13,7 +11,6 @@ import (
 	"weak"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsversion"
@@ -77,22 +74,21 @@ func beforeHeldStateRead(conn *nats.Conn) {
 }
 
 type testHooks struct {
-	lifeEndGate           func()
-	afterInstall          func(*nats.Conn)
-	reconnectWaitTick     func()
-	jetStreamWatchTaken   func()
-	watchRead             func(read func() connWatch) connWatch
-	beforeStoredSend      func(resend bool)
-	beforeRequestSend     func()
-	beforeRequestFlush    func()
-	beforeRequestWait     func(loss <-chan struct{})
-	requestExpiry         func(deadline time.Time) (expired <-chan struct{}, flushSettled func())
-	beforeCoreSendFlush   func()
-	afterCoreSendFlush    func()
-	signalledRecordRead   func(found error)
-	closedHook            func()
-	afterPublishTransport func(topic string, jetStream bool)
-	replyPath             ReplyPathHooks
+	lifeEndGate         func()
+	afterInstall        func(*nats.Conn)
+	reconnectWaitTick   func()
+	jetStreamWatchTaken func()
+	watchRead           func(read func() connWatch) connWatch
+	beforeStoredSend    func(resend bool)
+	beforeRequestSend   func()
+	beforeRequestFlush  func()
+	beforeRequestWait   func(loss <-chan struct{})
+	requestExpiry       func(deadline time.Time) (expired <-chan struct{}, flushSettled func())
+	beforeCoreSendFlush func()
+	afterCoreSendFlush  func()
+	signalledRecordRead func(found error)
+	closedHook          func()
+	replyPath           ReplyPathHooks
 }
 
 func (h testHooks) ofClient() clientTestHooks {
@@ -106,11 +102,6 @@ type clientTestHooks struct {
 	beforeConfirmedPublish atomic.Pointer[func(requestCtx context.Context)]
 	beforeCoreSubscription atomic.Pointer[func()]
 	afterCoreSubscription  atomic.Pointer[func(*nats.Subscription)]
-}
-
-// WithAfterPublishTransport calls after with each topic's transport once a publish has chosen it.
-func WithAfterPublishTransport(after func(topic string, jetStream bool)) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.afterPublishTransport = after })
 }
 
 func calledForTest(hook func()) {
@@ -250,12 +241,6 @@ func (h *clientTestHooks) signalledRecordReadForTest(found error) {
 func (h *clientTestHooks) closedHookForTest() { calledForTest(h.closedHook) }
 
 func (h *clientTestHooks) beforeSubjectsKeptForTest() { calledForTest(h.beforeSubjectsKept) }
-
-func (c *Client) afterPublishTransportForTest(topic string, jetStream bool) {
-	if c != nil && c.afterPublishTransport != nil {
-		c.afterPublishTransport(topic, jetStream)
-	}
-}
 
 func (c *Client) replyWaitBeginsForTest() {
 	if c == nil {
@@ -454,173 +439,6 @@ func (rp *ReplyPath) releaseRefusals(held <-chan struct{}) {
 	rp.wakeFor(work)
 }
 
-type sessionTestHooks struct {
-	requeueHooks      requeueHooks
-	createFault       func(consumer string) error
-	updateFault       func(consumer string) error
-	deleteAnswerFault func(consumer string) error
-	deleteSendFault   func(consumer string) error
-	infoFault         func(consumer string) error
-	recordFault       func(sessionID string) error
-	flushEnded        func(SessionPullFlushEnd)
-	drainBegun        func()
-	readWaiting       func()
-	beforeNextPull    func(sessionID string)
-	trailUntil        time.Time
-	trailBy           uint64
-}
-
-func setForTest[T any](s *SessionConsumers, hook *T, to T) {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	*hook = to
-}
-
-func readForTest[T any](s *SessionConsumers, hook *T) T {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	return *hook
-}
-
-func (s *SessionConsumers) faultForTest(fault *func(string) error, name string) error {
-	if set := readForTest(s, fault); set != nil {
-		return set(name)
-	}
-	return nil
-}
-
-func (s *SessionConsumers) unlessFaultedForTest(fault *func(string) error, name string, call func() (*jetstream.ConsumerInfo, error)) func() (*jetstream.ConsumerInfo, error) {
-	return func() (*jetstream.ConsumerInfo, error) {
-		if err := s.faultForTest(fault, name); err != nil {
-			return nil, err
-		}
-		return call()
-	}
-}
-
-func (s *SessionConsumers) ForceReconnect() error { return s.client.Conn.ForceReconnect() }
-
-func (s *SessionConsumers) CloseConnection() { s.client.Connection().Close() }
-
-func (s *SessionConsumers) SetCreateFault(fault func(consumer string) error) {
-	setForTest(s, &s.createFault, fault)
-}
-
-func (s *SessionConsumers) SetUpdateFault(fault func(consumer string) error) {
-	setForTest(s, &s.updateFault, fault)
-}
-
-func (s *SessionConsumers) SetDeleteAnswerFault(fault func(consumer string) error) {
-	setForTest(s, &s.deleteAnswerFault, fault)
-}
-
-func (s *SessionConsumers) SetDeleteSendFault(fault func(consumer string) error) {
-	setForTest(s, &s.deleteSendFault, fault)
-}
-
-func (s *SessionConsumers) SetInfoFault(fault func(consumer string) error) {
-	setForTest(s, &s.infoFault, fault)
-}
-
-func (s *SessionConsumers) SetFlushObserver(observe func(SessionPullFlushEnd)) {
-	setForTest(s, &s.flushEnded, observe)
-}
-
-func (s *SessionConsumers) SetDrainObserver(observe func()) { setForTest(s, &s.drainBegun, observe) }
-
-// SetReadObserver lets tests release a held reply handler after ReadDelivered queues its barrier.
-func (s *SessionConsumers) SetReadObserver(observe func()) { setForTest(s, &s.readWaiting, observe) }
-
-func (s *SessionConsumers) SetBeforeNextPull(hold func(sessionID string)) {
-	setForTest(s, &s.beforeNextPull, hold)
-}
-
-func (s *SessionConsumers) SetRequeueHold(hold func(ctx context.Context) error) {
-	setForTest(s, &s.requeueHooks.hold, hold)
-}
-
-func (s *SessionConsumers) SetRequeueFault(fault func() bool) {
-	setForTest(s, &s.requeueHooks.fault, fault)
-}
-
-func (s *SessionConsumers) aroundCreateForTest(name string, send func() (*jetstream.ConsumerInfo, error)) func() (*jetstream.ConsumerInfo, error) {
-	return s.unlessFaultedForTest(&s.createFault, name, send)
-}
-
-func (s *SessionConsumers) aroundUpdateForTest(name string, send func() (*jetstream.ConsumerInfo, error)) func() (*jetstream.ConsumerInfo, error) {
-	return s.unlessFaultedForTest(&s.updateFault, name, send)
-}
-
-func (s *SessionConsumers) aroundInfoForTest(name string, read func() (*jetstream.ConsumerInfo, error)) func() (*jetstream.ConsumerInfo, error) {
-	return s.unlessFaultedForTest(&s.infoFault, name, read)
-}
-
-func (s *SessionConsumers) aroundDeleteForTest(name string, send func() error) func() error {
-	return func() error {
-		if err := s.faultForTest(&s.deleteSendFault, name); err != nil {
-			return err
-		}
-		if err := send(); err != nil {
-			return err
-		}
-		return s.faultForTest(&s.deleteAnswerFault, name)
-	}
-}
-
-func (s *SessionConsumers) aroundResumeRecordForTest(sessionID string, publish func() (StoredAck, error)) func() (StoredAck, error) {
-	return func() (StoredAck, error) {
-		if err := s.faultForTest(&s.recordFault, sessionID); err != nil {
-			return StoredAck{}, err
-		}
-		return publish()
-	}
-}
-
-func (s *SessionConsumers) afterBarrierQueuedForTest() { calledForTest(readForTest(s, &s.readWaiting)) }
-
-func (s *SessionConsumers) afterStreamReadForTest(state sessionStreamState) sessionStreamState {
-	s.streamMu.Lock()
-	until, by := s.trailUntil, s.trailBy
-	s.streamMu.Unlock()
-	if until.IsZero() || !s.client.ownClock().Now().Before(until) {
-		return state
-	}
-	state.lastSeq -= min(by, state.lastSeq)
-	return state
-}
-
-type requeueHooks struct {
-	fault func() bool
-	hold  func(ctx context.Context) error
-}
-
-func (s *SessionConsumers) SetRecordFault(fault func(sessionID string) error) {
-	setForTest(s, &s.recordFault, fault)
-}
-
-func (s *SessionConsumers) requeueHooksNow() requeueHooks { return readForTest(s, &s.requeueHooks) }
-
-func (h requeueHooks) afterShortAckWait(short, own time.Duration) time.Duration {
-	if h.fault != nil && h.fault() {
-		return own
-	}
-	return short
-}
-
-func (h requeueHooks) afterShortUpdate(ctx context.Context, err error) error {
-	if h.hold == nil || !errors.Is(err, jetstream.ErrConsumerDoesNotExist) {
-		return err
-	}
-	return cmp.Or(h.hold(ctx), err)
-}
-
-func (h requeueHooks) aroundWait(ctx context.Context, wait func() error) func() error {
-	if h.hold == nil {
-		return wait
-	}
-	return func() error { return h.hold(ctx) }
-}
-
 // BeforeCoreSubscriptionForTest holds a core subscription before registration replaces its predecessor.
 func (c *Client) BeforeCoreSubscriptionForTest(before func()) (restore func()) {
 	previous := c.beforeCoreSubscription.Swap(&before)
@@ -631,65 +449,6 @@ func (c *Client) BeforeCoreSubscriptionForTest(before func()) (restore func()) {
 func (c *Client) AfterCoreSubscriptionForTest(after func(*nats.Subscription)) (restore func()) {
 	previous := c.afterCoreSubscription.Swap(&after)
 	return func() { c.afterCoreSubscription.Store(previous) }
-}
-
-type SessionPullFlushEnd int
-
-const (
-	SessionPullFlushAnswered SessionPullFlushEnd = iota + 1
-	SessionPullFlushEndedByCaller
-	SessionPullFlushEndedOtherwise
-)
-
-func (e SessionPullFlushEnd) String() string {
-	switch e {
-	case SessionPullFlushAnswered:
-		return "answered"
-	case SessionPullFlushEndedByCaller:
-		return "ended by the caller's context"
-	case SessionPullFlushEndedOtherwise:
-		return "ended otherwise"
-	}
-	return "unknown"
-}
-
-func flushEndOf(caller context.Context, err error) SessionPullFlushEnd {
-	switch {
-	case err == nil:
-		return SessionPullFlushAnswered
-	case caller.Err() != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)):
-		return SessionPullFlushEndedByCaller
-	}
-	return SessionPullFlushEndedOtherwise
-}
-
-type pullTestHooks struct {
-	beforeWait     func()
-	flushEnded     func(SessionPullFlushEnd)
-	drainBegun     func()
-	beforeNextPull func(sessionID string)
-}
-
-func (s *SessionConsumers) pullHooksForTest() pullTestHooks {
-	s.pendingMu.Lock()
-	defer s.pendingMu.Unlock()
-	return pullTestHooks{flushEnded: s.flushEnded, drainBegun: s.drainBegun, beforeNextPull: s.beforeNextPull}
-}
-
-func (h *pullTestHooks) beforeWaitForTest() { calledForTest(h.beforeWait) }
-
-func (h *pullTestHooks) afterFlushForTest(caller context.Context, err error) {
-	if h.flushEnded != nil {
-		h.flushEnded(flushEndOf(caller, err))
-	}
-}
-
-func (h *pullTestHooks) afterDrainBegunForTest() { calledForTest(h.drainBegun) }
-
-func (h *pullTestHooks) beforeNextPullForTest(sessionID string) {
-	if h.beforeNextPull != nil {
-		h.beforeNextPull(sessionID)
-	}
 }
 
 var fixtureConns sync.Map

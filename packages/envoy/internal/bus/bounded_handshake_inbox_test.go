@@ -10,7 +10,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -34,7 +33,6 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	if err := responder.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the responder: %v", err)
 	}
-	stored := contracts.LegacyAgentSubject(fmt.Sprintf("ses_held_handshake_client_answer_%d", time.Now().UnixNano()))
 	before := conn.NumSubscriptions()
 
 	waiting := make(chan struct{}, 2)
@@ -54,20 +52,16 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 		reply *nats.Msg
 		err   error
 	}
-	answers := make(chan answer, 3)
+	answers := make(chan answer, 2)
 	ctx := testwait.Context(t)
 	go func() {
-		reply, err := client.RequestCore(ctx, subject, conn.NewInbox(), nats.Header{"Envoy-Probe": []string{"held-handshake"}})
-		answers <- answer{what: "RequestCore", reply: reply, err: err}
+		reply, err := client.requestCore(ctx, subject, conn.NewInbox(), nats.Header{"Envoy-Probe": []string{"held-handshake"}})
+		answers <- answer{what: "requestCore", reply: reply, err: err}
 	}()
 	go func() {
 		reply, err := client.requestConfirmed(ctx, subject, []byte("{}"))
 		answers <- answer{what: "requestConfirmed", reply: reply, err: err}
 	}()
-	forward, err := client.StartRequestStoredWithin(testnats.Context(t), stored, contracts.Envelope{EventID: "evt-held-handshake-client-answer", Topic: stored}, "held-handshake-client-answer", Keep{})
-	if err != nil {
-		t.Fatalf("control: the forward's send answered %v, want it sent", err)
-	}
 	beforeAnAnswer := func(what string, fact <-chan struct{}) {
 		t.Helper()
 		select {
@@ -90,28 +84,23 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("control: flush the client's connection: %v", err)
 	}
-	untilPending(t, forward.replies, "the stream's acknowledgement to reach the forward's inbox")
-	if subscribed := conn.NumSubscriptions() - before; subscribed < 3 {
-		t.Fatalf("control: the requests hold %d subscriptions on the connection, want their three inboxes", subscribed)
+	if subscribed := conn.NumSubscriptions() - before; subscribed < 2 {
+		t.Fatalf("control: the requests hold %d subscriptions on the connection, want their two inboxes", subscribed)
 	}
 
 	hold.HoldReconnect(t, conn)
 	attempt := hold.Attempts()
 	letGo()
-	go func() {
-		_, err := forward.Wait()
-		answers <- answer{what: "PendingForward.Wait", err: err}
-	}()
 	guard := time.NewTimer(heldBound + heldMargin)
 	defer guard.Stop()
 	got := map[string]answer{}
-	for len(got) < 3 {
+	for len(got) < 2 {
 		select {
 		case a := <-answers:
 			got[a.what] = a
 		case <-guard.C:
 			var late []string
-			for _, what := range []string{"RequestCore", "requestConfirmed", "PendingForward.Wait"} {
+			for _, what := range []string{"requestCore", "requestConfirmed"} {
 				if _, ok := got[what]; !ok {
 					late = append(late, what)
 				}
@@ -123,15 +112,11 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 		t.Fatalf("the requests answered only after %d more handshake attempt(s) had reached the hold: they waited out the attempt held when they went on", after-attempt)
 	}
 	testnats.RequireLockHeld(t, conn)
-	for _, what := range []string{"RequestCore", "requestConfirmed"} {
+	for _, what := range []string{"requestCore", "requestConfirmed"} {
 		if a := got[what]; a.err != nil || a.reply == nil || string(a.reply.Data) != "answer" {
 			t.Errorf("%s whose answer was in its inbox answered %v (reply %v), want the responder's answer", what, a.err, a.reply)
 		}
 	}
-	if err := got["PendingForward.Wait"].err; err != nil {
-		t.Errorf("PendingForward.Wait whose acknowledgement was in its inbox answered %v, want nil", err)
-	}
-
 	releaseUntilConnected(t, hold, conn)
 	untilSubscriptions(t, conn, before, "every request's inbox to be gone once the hold was released")
 }

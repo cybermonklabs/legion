@@ -67,30 +67,26 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 	}
 	first := lastSequence(takeover)
 	stored("A1 takeover create", takeover, bodyOf(record), first)
-	record.Next = 7
-	sequence, err := client.WriteTakeoverRecordAt(ctx, StoredTakeoverRecord{Subject: takeover, Sequence: first}, record)
-	if err != nil {
-		t.Fatalf("A1 takeover update was not acknowledged: %v", err)
-	}
-	stored("A1 takeover update", takeover, bodyOf(record), sequence)
 
 	handover := HandoverSubject(role, previous, successor)
-	if err := client.WriteHandoverRecord(ctx, handover, record); err != nil {
+	if err := client.WriteTakeoverRecord(ctx, handover, record); err != nil {
 		t.Fatalf("A2 handover record was not acknowledged: %v", err)
 	}
 	handed := record
 	handed.Role, handed.Previous = "", ""
-	stored("A2 handover create", handover, bodyOf(handed), lastSequence(handover))
+	second := lastSequence(handover)
+	stored("A2 handover create", handover, bodyOf(handed), second)
 
-	for _, subject := range []string{KeptRoleCursorSubject(role), KeptRoleForCursorSubject(time.Minute, role)} {
-		cursor := KeptRoleCursor{Kept: first, Claiming: sequence}
+	{
+		subject := KeptRoleCursorSubject(role)
+		cursor := KeptRoleCursor{Kept: first, Claiming: second}
 		body := bodyOf(cursor)
 		created, err := client.PublishCursorAt(ctx, subject, body, 0)
 		if err != nil {
 			t.Fatalf("A3 kept-role cursor create on %s was not acknowledged: %v", subject, err)
 		}
 		stored("A3 kept-role cursor create", subject, body, created)
-		cursor.Kept, cursor.Claiming = sequence, 0
+		cursor.Kept, cursor.Claiming = second, 0
 		body = bodyOf(cursor)
 		updated, err := client.PublishCursorAt(ctx, subject, body, created)
 		if err != nil {
@@ -134,7 +130,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		}
 		checked++
 	}
-	if len(want) != 0 || checked != 7 {
-		t.Fatalf("inspected %d stored messages, with %d acknowledged writer copies absent; want all seven writer copies", checked, len(want))
+	if len(want) != 0 || checked != 4 {
+		t.Fatalf("inspected %d stored messages, with %d acknowledged writer copies absent; want all four writer copies", checked, len(want))
 	}
 }

@@ -189,15 +189,6 @@ func (kv KeyValue) ReadFromLeader(ctx context.Context, key string) (LeaderEntry,
 	return leaderReadOf(kv.NewestFromLeader(ctx, key))
 }
 
-// ReadRevisionFromLeader reads key's message at revision from the stream's leader
-// (GetRevisionFromLeader) and classifies it as ReadFromLeader classifies the newest: a message the
-// server wrote is LeaderServerWritten, never a value. A revision the leader answers for no record
-// of key, a marker among them, is LeaderAbsent, since GetRevisionFromLeader answers those as the
-// key being absent.
-func (kv KeyValue) ReadRevisionFromLeader(ctx context.Context, key string, revision uint64) (LeaderEntry, error) {
-	return leaderReadOf(kv.GetRevisionFromLeader(ctx, key, revision))
-}
-
 func leaderReadOf(entry nats.KeyValueEntry, err error) (LeaderEntry, error) {
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):

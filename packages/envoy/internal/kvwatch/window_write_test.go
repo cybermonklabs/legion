@@ -208,9 +208,8 @@ func TestARecreatedReadKeepsAWriteThroughAHandleCapturedBeforeIt(t *testing.T) {
 	}
 }
 
-// A delete a store made in the deleted bucket can reach the copy late, as the session reaper's
-// does: it deletes in the bucket, then takes the cache's lock and evicts
-// (SessionRegistry.deleteGone). Reached after a write of the same key in the new bucket, which
+// A delete a store made in the deleted bucket can reach the copy late, where the store deletes in the
+// bucket first and then takes the cache's lock and evicts. Reached after a write of the same key in the new bucket, which
 // landed after the new read's consumer was made, it removes that write's row, and no scan delivers
 // the write. The read sets the key to what the bucket holds before it completes.
 func TestARecreatedReadRestoresARowADelayedDeleteOfTheOldBucketRemoved(t *testing.T) {

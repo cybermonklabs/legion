@@ -103,7 +103,7 @@ func (c *Client) fitForward(msg *nats.Msg, item contracts.Envelope, originDroppe
 //   - is the daemon's input to one session, which no topic shows, since any sender can write one, or
 //   - is on the merge-state form, whose repository the edge rule reads from the payload.
 //
-// The readers are the rule of internal/visible and the edge rule of cmd/listener. An item's role counts only
+// The readers are the rule of internal/visible and the edge rule of a listener. An item's role counts only
 // by its claim, and its agent topic not at all, since the first of them reads no more than that in a copy on
 // an agent subject.
 func OriginNamesMore(origin string, item contracts.Envelope) bool {

@@ -302,19 +302,14 @@ func authorizationRefusal(err error) bool {
 
 // AuthorizationRefused reports whether err holds the server's refusal of the connection's
 // credential anywhere in its chain (authorizationRefusal), an earlier refusal that a start's last
-// error names beside the error its last try failed with (withLastRefusal) included. cmd/listener's
-// start records it as a refusal the start met before the main client's connect ends the start, so
-// the start's last line names the credential (connectListener, startFailureLine). Whether the
-// connect's last try was refused, which decides whether a later connect ends the start, is
-// FinalTryRefused's question.
+// error names beside the error its last try failed with (withLastRefusal) included. Whether the
+// connect's last try was refused is FinalTryRefused's question.
 func AuthorizationRefused(err error) bool { return authorizationRefusal(err) }
 
 // FinalTryRefused reports whether err, the error a connect ended with, is the server refusing the
 // connection's credential at the connect's last try: whether err or an error it wraps is one of
 // authorizationRefusals, read along the connect's last try's chain (FinalTryChain). A start that
 // ended at its bound on a refusal (credentialWaitEnded) wraps that refusal alone, so it counts.
-// cmd/listener's later connects end the start on it and try every other error again by the start
-// rule (openStartConnection).
 func FinalTryRefused(err error) bool {
 	for err := range FinalTryChain(err) {
 		if refusalItself(err) {
@@ -329,8 +324,7 @@ func FinalTryRefused(err error) bool {
 // error takes when it names an earlier refusal beside the error its last try failed with
 // (withLastRefusal), that first error is the last try's, so the earlier refusal is not in the
 // chain. It is the one reading of "the connect's last try" the bus makes: FinalTryRefused reads it
-// for a refusal of the credential, LastTryError for the last try's error, and cmd/listener's
-// startCredentialRefused for an edge listener's read of the stream that failed at the last try.
+// for a refusal of the credential, and LastTryError for the last try's error.
 func FinalTryChain(err error) iter.Seq[error] {
 	return func(yield func(error) bool) {
 		for err != nil {
@@ -479,7 +473,7 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		logError := true
 		if errors.Is(err, nats.ErrPermissionViolation) {
 			if subject, ok := RefusedPublishSubject(err); ok {
-				if subject == sessionConsumerListSubject || pullIntakeGrantCheck(subject) {
+				if pullIntakeGrantCheck(subject) {
 					level = slog.LevelDebug
 				} else if presenceCall(subject) {
 					level = slog.LevelWarn

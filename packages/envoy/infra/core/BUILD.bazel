@@ -169,7 +169,6 @@ go_test(
         "snapshot_comparison_test.go",
         "source_check_test.go",
         "stream_users_test.go",
-        "task_bucket_grants_test.go",
     ],
     data = glob(["testdata/**"]) + [
         ":core",  # keep
@@ -192,12 +191,10 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fanout/service",
         "//packages/envoy/internal/githubtest",
-        "//packages/envoy/internal/routing",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/legiontasks",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",

@@ -4,14 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -110,19 +107,7 @@ func TestARequestWhoseReplyTheDropLostFailsAtTheDrop(t *testing.T) {
 		}},
 		{"core request on a channel inbox", "envoy.lostreply.probe", withFlush, func(_ *testing.T, c *Client) func(context.Context) error {
 			return func(ctx context.Context) error {
-				_, err := c.RequestCore(ctx, "envoy.lostreply.probe", nats.NewInbox(), nats.Header{ConnectionProbeHeader: []string{"1"}})
-				return err
-			}
-		}},
-		{"forward", contracts.AgentSubject(contracts.NoProject, "ses_lost_forward"), withFlush, func(_ *testing.T, c *Client) func(context.Context) error {
-			item := contracts.Envelope{Topic: contracts.AgentSubject(contracts.NoProject, "ses_lost_forward"), Source: "test", DedupeKey: "lost-reply"}
-			return func(ctx context.Context) error {
-				deadline, _ := ctx.Deadline()
-				forward, err := c.StartRequestStoredTo(item.Topic, item, "lost-reply", time.Until(deadline), Keep{})
-				if err != nil {
-					return err
-				}
-				_, err = forward.Wait()
+				_, err := c.requestCore(ctx, "envoy.lostreply.probe", nats.NewInbox(), nats.Header{ConnectionProbeHeader: []string{"1"}})
 				return err
 			}
 		}},
@@ -165,132 +150,6 @@ func lostReplyBucket(t *testing.T, c *Client) KeyValue {
 		t.Fatalf("open the bucket: %v", err)
 	}
 	return kv
-}
-
-func TestAStreamReadTheDropCutOffReleasesTheCallsWaitingOnIt(t *testing.T) {
-	t.Parallel()
-	hold := testnats.StartReplyHold(t, testnats.URL(t))
-	owner, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect the stream's owner: %v", err)
-	}
-	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil)
-	if err != nil {
-		t.Fatalf("connect the session consumers: %v", err)
-	}
-	t.Cleanup(consumers.Close)
-	requireLostAtTheDrop(t, hold, consumers.client, "$JS.API.STREAM.INFO."+Stream, withFlush, func(ctx context.Context) error {
-		_, err := consumers.StreamID(ctx)
-		return err
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
-	defer cancel()
-	testwait.Until(t, "the session consumers' connection to be back (the last read is whether nats.go read it connected)", func() (bool, bool) {
-		connected := natsReadsConnected(consumers.client)
-		return connected, connected
-	})
-	var id string
-	err = madeAgainOnceBack(ctx, func() (err error) {
-		id, err = consumers.StreamID(ctx)
-		return err
-	})
-	if err != nil || id == "" {
-		t.Fatalf("the stream read made once the connection was back answered %q, %v; want the stream's id", id, err)
-	}
-}
-
-func TestAPullWhoseConnectionDropsEndsAtTheDrop(t *testing.T) {
-	t.Parallel()
-	hold := testnats.StartReplyHold(t, testnats.URL(t))
-	owner, err := ConnectOwningStream([]string{hold.URL()}, WithReplicas(1))
-	if err != nil {
-		t.Fatalf("connect the stream's owner: %v", err)
-	}
-	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{hold.URL()}, 0, nil)
-	if err != nil {
-		t.Fatalf("connect the session consumers: %v", err)
-	}
-	t.Cleanup(consumers.Close)
-	waits := newNextWaits()
-	consumers.pullClock = waits
-	const sessionID = "ses_lost_pull"
-	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
-	defer cancel()
-	start, err := consumers.Ensure(ctx, sessionID, []string{contracts.AgentSubject(contracts.NoProject, sessionID)}, 0)
-	if err != nil {
-		t.Fatalf("create the session's consumer: %v", err)
-	}
-	pull, err := consumers.Pull(ctx, sessionID, start.Name, nil)
-	if err != nil {
-		t.Fatalf("pull the session's consumer: %v", err)
-	}
-	t.Cleanup(pull.Stop)
-	report := watchDropReport(t, consumers.client.Connection())
-	answered := make(chan error, 1)
-	go func() {
-		_, err := pull.Next(context.Background())
-		answered <- err
-	}()
-	server, err := testnats.Connect(t, testnats.URL(t)).JetStream()
-	if err != nil {
-		t.Fatalf("open JetStream on the server: %v", err)
-	}
-	testwait.Until(t, "the server to hold the pull request and Next to wait for it", func() (string, bool) {
-		select {
-		case err := <-answered:
-			t.Fatalf("the pull of an empty consumer answered %v before the drop", err)
-		default:
-		}
-		info, err := server.ConsumerInfo(Stream, pull.name)
-		if err != nil {
-			return fmt.Sprintf("the consumer's info: %v", err), false
-		}
-		select {
-		case <-waits.waiting:
-			return fmt.Sprintf("the server holds %d pull requests and Next waits", info.NumWaiting), info.NumWaiting > 0
-		default:
-			return fmt.Sprintf("the server holds %d pull requests and Next does not wait yet", info.NumWaiting), false
-		}
-	})
-	dropped := time.Now()
-	hold.Cut()
-	defer hold.Restore()
-	err = testwait.Receive(t, "the end of the pull whose connection dropped (want it ended at the drop)", answered)
-	answeredAt := time.Now()
-	took := answeredAt.Sub(dropped)
-	if !errors.Is(err, ErrSessionPullReconnected) {
-		t.Fatalf("the pull whose connection dropped ended %s after the drop with %v, want ErrSessionPullReconnected before it stalled", took, err)
-	}
-	if natsReadsConnected(consumers.client) {
-		t.Fatalf("the pull whose connection dropped ended %s after the drop only once the client was connected again, want it ended while the client was disconnected", took)
-	}
-	t.Logf("the pull whose connection dropped ended %s after the drop and %s after nats.go reported the drop, the client still disconnected: %v", took, report.since(t, answeredAt), err)
-}
-
-type nextWaits struct {
-	clock.Clock
-	waiting chan struct{}
-	once    *sync.Once
-}
-
-func newNextWaits() nextWaits {
-	return nextWaits{Clock: clock.Real(), waiting: make(chan struct{}), once: new(sync.Once)}
-}
-
-func (c nextWaits) NewTimer(d time.Duration) clock.Timer {
-	return readReported{Timer: c.Clock.NewTimer(d), read: func() { c.once.Do(func() { close(c.waiting) }) }}
-}
-
-type readReported struct {
-	clock.Timer
-	read func()
-}
-
-func (r readReported) C() <-chan time.Time {
-	r.read()
-	return r.Timer.C()
 }
 
 type dropReport struct {

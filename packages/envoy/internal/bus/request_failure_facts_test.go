@@ -49,7 +49,7 @@ func TestCoreProbeKeepsConnectionLossAfterItsDeadline(t *testing.T) {
 			}
 			client.replyWaitBegins.Store(&wait)
 			call := runCall(func() (*nats.Msg, error) {
-				return client.RequestCore(ctx, DeliverSubject(target), SessionReplySubject(nats.NewInbox(), target), probeHeader)
+				return client.requestCore(ctx, DeliverSubject(target), SessionReplySubject(nats.NewInbox(), target), probeHeader)
 			})
 			t.Cleanup(func() {
 				release()
@@ -109,7 +109,7 @@ func TestCoreProbeReturnsAQueuedReplyAfterItsDeadline(t *testing.T) {
 	}
 	client.replyWaitBegins.Store(&wait)
 	call := runCall(func() (*nats.Msg, error) {
-		return client.RequestCore(ctx, DeliverSubject(target), SessionReplySubject(nats.NewInbox(), target), probeHeader)
+		return client.requestCore(ctx, DeliverSubject(target), SessionReplySubject(nats.NewInbox(), target), probeHeader)
 	})
 	defer func() {
 		release()

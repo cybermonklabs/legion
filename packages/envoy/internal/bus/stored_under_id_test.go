@@ -92,7 +92,7 @@ func TestStoredUnderIDStoresNothingAndFindsOnlyAStoredID(t *testing.T) {
 							t.Fatalf("the lookup of %q, which nothing was stored under, moved the stream from %d messages at %d to %d at %d; want nothing stored", row.msgID, before.Msgs, before.LastSeq, after.Msgs, after.LastSeq)
 						}
 
-						stored, err := client.PublishRetained(ctx, row.storedOn, []byte(`{"stored":true}`), row.msgID)
+						stored, err := client.publishStoredRaw(ctx, row.storedOn, []byte(`{"stored":true}`), msgIDHeader(client.storageID(messageStorageKind, row.msgID)))
 						if err != nil || stored.Duplicate {
 							t.Fatalf("store a message under %q on %s after its lookup found nothing: %+v, %v; want it stored, the lookup leaving no id behind", row.msgID, row.storedOn, stored, err)
 						}
@@ -145,9 +145,7 @@ func TestTheStreamRemembersAMessageIDForExactlyAsLongAsItKeepsTheMessage(t *test
 	}
 }
 
-// The listener reads back what a keyed message id names at its sequence on whatever subject holds
-// it (cmd/listener's lookUpKeyedRepeat), with NextStoredMessage over every subject (">"): it
-// answers the message at that sequence with its own subject, a copy on a session's agent subject
+// NextStoredMessage over every subject (">") answers the message at that sequence with its own subject, a copy on a session's agent subject
 // and a hand-off on its hand-off subject alike, and at a sequence the stream no longer holds the
 // next message, which the caller tells apart by its sequence.
 func TestNextStoredMessageOverEverySubjectReadsTheMessageAtASequence(t *testing.T) {
@@ -160,7 +158,7 @@ func TestNextStoredMessageOverEverySubjectReadsTheMessageAtASequence(t *testing.
 	ctx := testwait.Context(t)
 	publish := func(subject, body string) uint64 {
 		t.Helper()
-		ack, err := client.PublishRetained(ctx, subject, []byte(body), "")
+		ack, err := client.publishStoredRaw(ctx, subject, []byte(body), nil)
 		if err != nil {
 			t.Fatalf("publish on %s: %v", subject, err)
 		}

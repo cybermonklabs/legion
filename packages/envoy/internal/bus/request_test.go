@@ -38,3 +38,24 @@ func waitForReconnect(t *testing.T, conn *nats.Conn, before uint64) {
 		return fmt.Sprintf("status %v, %d reconnect(s)", status, reconnects-before), status == nats.CONNECTED && reconnects != before
 	})
 }
+
+func (c *Client) requestCore(ctx context.Context, subject, reply string, header nats.Header) (*nats.Msg, error) {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, storedMessageWait)
+		defer cancel()
+	}
+	for {
+		watch, err := c.watchForSend(ctx)
+		if err != nil {
+			return nil, err
+		}
+		answer, err := c.requestCoreOn(ctx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header},
+			func(requestCtx context.Context, request *nats.Msg) error {
+				return c.publishConfirmedOn(ctx, requestCtx, watch, request)
+			})
+		if !sentNothingWhileDown(ctx, err) {
+			return answer, err
+		}
+	}
+}

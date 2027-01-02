@@ -2,33 +2,23 @@ package consumernames
 
 import "github.com/sjawhar/envoy/listenerwire"
 
-type Naming struct {
-	Prefix   func(logical string) string
-	Fixed    func(logical string) string
-	Metadata func(logical string) map[string]string
-	CheckKey func(logical string) error
-}
+const (
+	NotificationStream        = "ENVOY_NOTIFICATIONS"
+	StreamIdentityMetadataKey = "envoy_stream_id"
+)
+
+// SessionFixedPrefix and SessionFreshPrefix begin the names of the consumers that older listeners
+// made for the sessions. SessionFreshPrefix is of one that ran with ENVOY_CONSUMER_NAMES=fresh.
+const (
+	SessionFixedPrefix = "s-"
+	SessionFreshPrefix = "session~"
+)
 
 const (
-	SessionPrefix           = "session"
-	SessionFixedPrefix      = "s-"
-	SessionFreshPrefix      = "session~"
-	SessionIDMetadataKey    = "envoy.session_id"
 	DispatchDeliveryDurable = "delivery-events"
 	DispatchJobDurable      = "delivery-jobs"
 	daemonDurablePrefix     = "legion-go-"
 )
-
-func SessionNaming() Naming {
-	return Naming{
-		Prefix: func(string) string { return SessionPrefix },
-		Fixed:  func(sessionID string) string { return SessionFixedPrefix + sessionID },
-		Metadata: func(sessionID string) map[string]string {
-			return map[string]string{LogicalMetadataKey: sessionID, SessionIDMetadataKey: sessionID}
-		},
-		CheckKey: CheckKey,
-	}
-}
 
 // DaemonConsumerKind identifies a durable named for the full Dispatch project key.
 type DaemonConsumerKind uint8

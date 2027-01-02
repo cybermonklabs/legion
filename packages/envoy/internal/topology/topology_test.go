@@ -690,7 +690,7 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		durable  = topology.ClickHouseCIDurable
 		presence = "KV_" + topology.PresenceBucket
 		measure  = topology.MeasureStream
-		tasks    = "KV_legion_tasks"
+		merge    = "KV_" + topology.MergeStateBucket
 	)
 	rows := []checkRow{
 		{"subjects", updated(measure, func(c *nats.StreamConfig) { c.Subjects = []string{"envoy-measure-other.>"} }), measure, "", "subjects", true},
@@ -698,15 +698,15 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{"storage", remade(measure, func(c *nats.StreamConfig) { c.Storage = nats.MemoryStorage }), measure, "", "storage", true},
 		{"replicas", updated(measure, func(c *nats.StreamConfig) { c.Replicas = 1 }), measure, "", "num_replicas", true},
 		{"discard", updated(measure, func(c *nats.StreamConfig) { c.Discard = nats.DiscardNew }), measure, "", "discard", true},
-		{"discard new per subject", updated(tasks, func(c *nats.StreamConfig) { c.DiscardNewPerSubject = true }), tasks, "", "discard_new_per_subject", true},
+		{"discard new per subject", updated(merge, func(c *nats.StreamConfig) { c.DiscardNewPerSubject = true }), merge, "", "discard_new_per_subject", true},
 		{"max age, a bucket's TTL", updated(presence, func(c *nats.StreamConfig) { c.MaxAge = 30 * time.Minute }), presence, "", "max_age", true},
 		{"max bytes", updated(measure, func(c *nats.StreamConfig) { c.MaxBytes = 2 << 20 }), measure, "", "max_bytes", true},
 		{"max messages", updated(measure, func(c *nats.StreamConfig) { c.MaxMsgs = 1000 }), measure, "", "max_msgs", true},
-		{"max messages per subject, a bucket's history", updated(tasks, func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }), tasks, "", "max_msgs_per_subject", true},
+		{"max messages per subject, a bucket's history", updated(merge, func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }), merge, "", "max_msgs_per_subject", true},
 		{"max message size", updated(measure, func(c *nats.StreamConfig) { c.MaxMsgSize = 1024 }), measure, "", "max_msg_size", true},
 		{"duplicate window", updated(events, func(c *nats.StreamConfig) { c.Duplicates = time.Minute }), events, "", "duplicate_window", true},
-		{"allow rollup", updated(tasks, func(c *nats.StreamConfig) { c.AllowRollup = false }), tasks, "", "allow_rollup_hdrs", true},
-		{"deny delete", remade(tasks, func(c *nats.StreamConfig) { c.DenyDelete = false }), tasks, "", "deny_delete", true},
+		{"allow rollup", updated(merge, func(c *nats.StreamConfig) { c.AllowRollup = false }), merge, "", "allow_rollup_hdrs", true},
+		{"deny delete", remade(merge, func(c *nats.StreamConfig) { c.DenyDelete = false }), merge, "", "deny_delete", true},
 		{"deny purge", updated(measure, func(c *nats.StreamConfig) { c.DenyPurge = true }), measure, "", "deny_purge", true},
 		{"allow direct", updated(presence, func(c *nats.StreamConfig) { c.AllowDirect = false }), presence, "", "allow_direct", true},
 		{"mirror direct", updated(measure, func(c *nats.StreamConfig) { c.MirrorDirect = true }), measure, "", "mirror_direct", true},
@@ -718,11 +718,11 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{"consumer storage", durableRemade(func(c *nats.ConsumerConfig) { c.MemoryStorage = true }), events, durable, "mem_storage", true},
 		{"the server's own metadata", updated(events, func(c *nats.StreamConfig) { c.Metadata["_nats.envoy.test"] = "set" }), "", "", "", false},
 		{"a deleted store", func(t *testing.T, h *hub) {
-			if err := h.admin.DeleteStream(tasks); err != nil {
-				t.Fatalf("delete stream %s: %v", tasks, err)
+			if err := h.admin.DeleteStream(merge); err != nil {
+				t.Fatalf("delete stream %s: %v", merge, err)
 			}
 			h.cluster.AwaitMetaApplied(t)
-		}, tasks, "", "", true},
+		}, merge, "", "", true},
 		{"a store just made", func(*testing.T, *hub) {}, "", "", "", false},
 	}
 	var cases []declaredRow
@@ -877,7 +877,7 @@ func TestCheckNamesASourceAMirrorARepublishOrATransform(t *testing.T) {
 		plant       func(t *testing.T, h *hub)
 	}{
 		{"a source", "sources", updated(measure, func(c *nats.StreamConfig) {
-			c.Sources = []*nats.StreamSource{{Name: "KV_legion_tasks"}}
+			c.Sources = []*nats.StreamSource{{Name: "KV_envoy_merge_state"}}
 		})},
 		{"a mirror", "mirror", func(t *testing.T, h *hub) {
 			h.measureMirror(t, 3)
@@ -950,7 +950,7 @@ func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 	t.Parallel()
 	measure := func(t *testing.T) topology.Store { return rowNamed(t, topology.MeasureStream) }
 	presence := func(t *testing.T) topology.Store { return rowNamed(t, "KV_"+topology.PresenceBucket) }
-	tasks := func(t *testing.T) topology.Store { return rowNamed(t, "KV_legion_tasks") }
+	merge := func(t *testing.T) topology.Store { return rowNamed(t, "KV_"+topology.MergeStateBucket) }
 	var cases []hubRow
 	for _, row := range []struct {
 		name               string
@@ -967,7 +967,7 @@ func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 			return withStream(measure(t), func(c *nats.StreamConfig) { c.MaxMsgs = 1000 })
 		}, func(c *nats.StreamConfig) { c.MaxMsgs = 2000 }, "max_msgs", "2000", "1000", true,
 			func(c nats.StreamConfig) string { return fmt.Sprint(c.MaxMsgs) }},
-		{"per-subject message limit, a bucket's history", tasks, func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }, "max_msgs_per_subject", "2", "1", true,
+		{"per-subject message limit, a bucket's history", merge, func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }, "max_msgs_per_subject", "2", "1", true,
 			func(c nats.StreamConfig) string { return fmt.Sprint(c.MaxMsgsPerSubject) }},
 		{"age", presence, func(c *nats.StreamConfig) { c.MaxAge = 90 * time.Minute }, "max_age", "1h30m0s", "1h0m0s", true,
 			func(c nats.StreamConfig) string { return c.MaxAge.String() }},
@@ -982,7 +982,7 @@ func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 		}, func(c *nats.StreamConfig) { c.MaxMsgs = 500 }, "max_msgs", "500", "1000", false,
 			func(c nats.StreamConfig) string { return fmt.Sprint(c.MaxMsgs) }},
 		{"control: a history below", func(t *testing.T) topology.Store {
-			return withBucket(tasks(t), func(c *nats.KeyValueConfig) { c.History = 2 })
+			return withBucket(merge(t), func(c *nats.KeyValueConfig) { c.History = 2 })
 		}, func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 1 }, "max_msgs_per_subject", "1", "2", false,
 			func(c nats.StreamConfig) string { return fmt.Sprint(c.MaxMsgsPerSubject) }},
 		{"control: an age below", presence, func(c *nats.StreamConfig) { c.MaxAge = 10 * time.Minute }, "max_age", "10m0s", "1h0m0s", false,
@@ -1092,11 +1092,11 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 			return 0
 		}, []changeKey{{events, durable, ""}}},
 		{"a byte limit below and a planted source", func(t *testing.T) topology.Store { return rowNamed(t, measure) }, false, func(t *testing.T, h *hub) uint64 {
-			h.cluster.CreateStream(t, rowNamed(t, "KV_legion_tasks").Config())
+			h.cluster.CreateStream(t, rowNamed(t, "KV_envoy_merge_state").Config())
 			made := rowNamed(t, measure).Config()
 			made.MaxBytes = 512 << 10
 			made.Duplicates = 2 * time.Minute
-			made.Sources = []*nats.StreamSource{{Name: "KV_legion_tasks"}}
+			made.Sources = []*nats.StreamSource{{Name: "KV_envoy_merge_state"}}
 			h.cluster.CreateStream(t, made)
 			return 0
 		}, []changeKey{{measure, "", "max_bytes"}, {measure, "", "sources"}}},
@@ -1524,7 +1524,7 @@ func TestAConsumerUpdateDoesNotRecreateALostDurable(t *testing.T) {
 // Apply and Check must leave an existing ENVOY_CI_REVISIONS stream alone; ClearLeftover alone
 // deletes one that was never used. Apply makes the declared stores beside it. Check reports no
 // difference, and a second apply sends no writes. The old stream keeps its configuration, messages
-// and durable.
+// and durable. The bucket legion_tasks keeps its message too, and once deleted, no apply makes it.
 func TestTheTopologyCheckLeavesAStreamTheTableNoLongerDeclares(t *testing.T) {
 	t.Parallel()
 	const stored = 3
@@ -1574,6 +1574,16 @@ func TestTheTopologyCheckLeavesAStreamTheTableNoLongerDeclares(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read consumer %s on %s: %v", reader.Durable, retired.Name, err)
 	}
+	tasks := withBucket(rowNamed(t, "KV_"+topology.MergeStateBucket), func(c *nats.KeyValueConfig) { c.Bucket = "legion_tasks" }).Config()
+	h.cluster.CreateStream(t, tasks)
+	h.cluster.AwaitStream(t, tasks.Name, "$KV.legion_tasks.settled")
+	if _, err := h.admin.Publish("$KV.legion_tasks.example", []byte("a task")); err != nil {
+		t.Fatalf("publish to %s: %v", tasks.Name, err)
+	}
+	tasksBefore, err := h.onlyMessage(tasks.Name)
+	if err != nil {
+		t.Fatalf("before the apply: %v", err)
+	}
 
 	changes := h.applied(t, topology.Declared())
 	if slices.ContainsFunc(changes, func(c reconcile.Change) bool { return c.Stream == retired.Name }) {
@@ -1606,4 +1616,35 @@ func TestTheTopologyCheckLeavesAStreamTheTableNoLongerDeclares(t *testing.T) {
 	if !afterReader.Created.Equal(beforeReader.Created) || !reflect.DeepEqual(afterReader.Config, beforeReader.Config) {
 		t.Fatalf("after the applies %s holds %+v created at %s, want %+v created at %s kept", reader.Durable, afterReader.Config, afterReader.Created, beforeReader.Config, beforeReader.Created)
 	}
+
+	tasksAfter, err := h.onlyMessage(tasks.Name)
+	if err != nil || !reflect.DeepEqual(tasksAfter, tasksBefore) {
+		t.Fatalf("after the applies %s holds %+v (error %v), want %+v kept", tasks.Name, tasksAfter, err, tasksBefore)
+	}
+	h.deleteStream(t, tasks.Name)
+	h.applied(t, topology.Declared())
+	if held, err := h.onlyMessage(tasks.Name); !errors.Is(err, nats.ErrStreamNotFound) {
+		t.Fatalf("after its deletion and an apply %s holds %+v (error %v), want no such stream", tasks.Name, held, err)
+	}
+}
+
+type heldMessage struct {
+	created time.Time
+	config  nats.StreamConfig
+	message nats.RawStreamMsg
+}
+
+func (h *hub) onlyMessage(stream string) (heldMessage, error) {
+	info, err := h.admin.StreamInfo(stream)
+	if err != nil {
+		return heldMessage{}, fmt.Errorf("read stream %s: %w", stream, err)
+	}
+	if info.State.Msgs != 1 {
+		return heldMessage{}, fmt.Errorf("stream %s holds %d messages, want one", stream, info.State.Msgs)
+	}
+	message, err := h.admin.GetMsg(stream, info.State.LastSeq)
+	if err != nil {
+		return heldMessage{}, fmt.Errorf("read the message of %s: %w", stream, err)
+	}
+	return heldMessage{info.Created, info.Config, *message}, nil
 }

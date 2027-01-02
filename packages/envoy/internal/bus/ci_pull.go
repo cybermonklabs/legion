@@ -217,9 +217,6 @@ func (c *Client) CreateNotificationPull(ctx context.Context, config jetstream.Co
 	if conn == nil {
 		return nil, unsentBy(ErrRequestLostWithConnection)
 	}
-	if err := c.markerUnreadWithin(ctx, conn); err != nil {
-		return nil, unsentBy(err)
-	}
 	watch, answered := readWithin(ctx, func() connWatch { return c.watchConnectionOn(changed, conn) })
 	if !answered {
 		return nil, unsentBy(context.Cause(ctx))
@@ -298,7 +295,7 @@ func (c *Client) NotificationConsumerMissing(ctx context.Context, name string) (
 
 // UnansweredCreateSettles is how long after a consumer create that brought no answer a read that
 // finds no such consumer shows that the create was lost: a younger "not found" proves nothing, as
-// the server also answers it for a consumer it is still making (SessionConsumers.CreateUnderWay).
+// the server also answers it for a consumer it is still making.
 const UnansweredCreateSettles = unansweredCreateSettles
 
 // Stopped is closed once the client's Close or Drain begins.

@@ -7,31 +7,12 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/eventline"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
-// CapturesNow reads the stream's current subjects before a writer chooses an optional stored lane.
-// It does not use the transport cache: a removed lane must never turn a stored notice into core NATS.
-func (c *Client) CapturesNow(ctx context.Context, subject string) (bool, error) {
-	info, err := RequestOnConnection(ctx, c, func(bound context.Context) (*nats.StreamInfo, error) {
-		return c.JS().StreamInfo(Stream, nats.Context(bound))
-	})
-	eventline.APIError("Client.CapturesNow", "STREAM.INFO", err)
-	if err != nil {
-		return false, err
-	}
-	return subjectsCapture(info.Config.Subjects, subject), nil
-}
-
 func (c *Client) PublishTakesJetStream(ctx context.Context, topic string) bool {
-	jetStream := c.publishTakesJetStream(ctx, topic)
-	c.afterPublishTransportForTest(topic, jetStream)
-	return jetStream
-}
-
-func (c *Client) publishTakesJetStream(ctx context.Context, topic string) bool {
 	if !c.UsesCoreTransport(topic) {
 		return true
 	}
@@ -49,12 +30,12 @@ func (c *Client) rereadForTransport(ctx context.Context) {
 	c.subjectsRereadMu.Lock()
 	reading := c.subjectsRereading
 	switch {
-	case reading != nil && c.rereadClock().Now().Sub(c.subjectsRereadStarted) < c.subjectsRereadWait():
+	case reading != nil && clock.Real().Now().Sub(c.subjectsRereadStarted) < c.subjectsRereadWait():
 		c.subjectsRereadMu.Unlock()
 		return
 	case reading == nil:
 		conn := c.ConnectedConn()
-		if conn == nil || c.rereadClock().Now().Sub(c.subjectsRereadAt) < streamSubjectsRereadGap {
+		if conn == nil || clock.Real().Now().Sub(c.subjectsRereadAt) < streamSubjectsRereadGap {
 			c.subjectsRereadMu.Unlock()
 			return
 		}

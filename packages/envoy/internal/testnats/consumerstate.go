@@ -4,7 +4,6 @@ package testnats
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -12,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
@@ -51,59 +49,6 @@ type storedConsumer struct {
 	AckFloorConsumer, AckFloorStream   uint64
 	DeliveredConsumer, DeliveredStream uint64
 	Pending                            uint64
-}
-
-func AwaitConsumerStored(t testing.TB, conn *natsgo.Conn, stream, consumer string) {
-	t.Helper()
-	if err := ConsumerStored(t, conn, stream, consumer); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// ConsumerStored is AwaitConsumerStored for a goroutine that must not end the test.
-func ConsumerStored(t testing.TB, conn *natsgo.Conn, stream, consumer string) error {
-	path, err := consumerStatePath(conn, stream, consumer)
-	if err != nil {
-		return err
-	}
-	js, err := conn.JetStream()
-	if err != nil {
-		return fmt.Errorf("testnats: open JetStream to read consumer %s on stream %s: %w", consumer, stream, err)
-	}
-	end := boundOf(t)
-	last := "no read of the consumer answered"
-	var reading string
-	var failed error
-	if !testwait.Holds(end.left(), testwait.Poll, func() bool {
-		info, err := js.ConsumerInfo(stream, consumer, natsgo.MaxWait(end.left()))
-		if errors.Is(err, natsgo.ErrConsumerNotFound) || errors.Is(err, natsgo.ErrStreamNotFound) {
-			return true
-		}
-		if err != nil {
-			if end.bounded && !time.Now().Before(end.end) {
-				reading = fmt.Sprintf("%s; the next read of the consumer had no answer by the end of the wait: %v", last, err)
-				return false
-			}
-			failed = fmt.Errorf("testnats: read the info of consumer %s on stream %s: %w", consumer, stream, err)
-			return true
-		}
-		want := positionOf(info.AckFloor.Consumer, info.AckFloor.Stream, info.Delivered.Consumer, info.Delivered.Stream, info.NumAckPending)
-		stored, err := readStoredConsumer(path)
-		if err != nil && !errors.Is(err, errStateFileCut) {
-			failed = fmt.Errorf("testnats: the state file of consumer %s on stream %s: %w", consumer, stream, err)
-			return true
-		}
-		if err != nil {
-			last = err.Error()
-		} else {
-			last = fmt.Sprintf("the file held %+v, the server reports %+v", stored, want)
-		}
-		reading = last
-		return err == nil && stored == want
-	}) {
-		return errors.New(end.announceGiveUp(t, fmt.Sprintf("%s to hold the position the server reports for consumer %s", path, consumer), reading))
-	}
-	return failed
 }
 
 func positionOf(ackFloorConsumer, ackFloorStream, deliveredConsumer, deliveredStream uint64, pending int) storedConsumer {
@@ -164,14 +109,6 @@ func (s *Server) consumersNotStored(srv *natsserver.Server, stream string) ([]st
 		}
 	}
 	return behind, nil
-}
-
-func consumerStatePath(conn *natsgo.Conn, stream, consumer string) (string, error) {
-	server, _, account, err := serverOf(conn)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(server.store, "jetstream", account, "streams", stream, "obs", consumer, "o.dat"), nil
 }
 
 func ConnAccount(t testing.TB, conn *natsgo.Conn) string {
@@ -251,15 +188,13 @@ func serverOf(conn *natsgo.Conn) (*Server, *natsserver.Server, string, error) {
 	return server, srv, account, nil
 }
 
-var errStateFileCut = errors.New("the file is not whole yet")
-
 func readStoredConsumer(path string) (storedConsumer, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return storedConsumer{}, err
 	}
 	if len(data) < 2 && (len(data) == 0 || data[0] == 22) {
-		return storedConsumer{}, fmt.Errorf("%s holds %d of the 2 bytes of its header, magic 22 and version 2: %w", path, len(data), errStateFileCut)
+		return storedConsumer{}, fmt.Errorf("%s holds %d of the 2 bytes of its header, magic 22 and version 2: the file is not whole yet", path, len(data))
 	}
 	if len(data) < 2 || data[0] != 22 || data[1] != 2 {
 		return storedConsumer{}, fmt.Errorf("%s does not start with magic 22 and version 2: % x", path, data[:min(len(data), 2)])
@@ -269,7 +204,7 @@ func readStoredConsumer(path string) (storedConsumer, error) {
 	for i := range fields {
 		value, n := binary.Uvarint(rest)
 		if n == 0 {
-			return storedConsumer{}, fmt.Errorf("%s ends before field %d of 5 does: %w", path, i+1, errStateFileCut)
+			return storedConsumer{}, fmt.Errorf("%s ends before field %d of 5 does: the file is not whole yet", path, i+1)
 		}
 		if n < 0 {
 			return storedConsumer{}, fmt.Errorf("%s: field %d of 5 is not an unsigned varint", path, i+1)

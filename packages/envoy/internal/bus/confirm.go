@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -18,10 +17,6 @@ import (
 var ErrPublishDenied = errors.New("NATS denied the publish")
 
 var ErrPublishUnconfirmed = errors.New("publish not known to have been accepted")
-
-type notSent struct{ error }
-
-func (e notSent) Unwrap() error { return e.error }
 
 var ErrWindowEndedBeforePublish = errors.New("the window ended before the publish was made")
 
@@ -69,23 +64,12 @@ func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats
 }
 
 func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) error {
-	_, err := c.publishConfirmedNoting(ctx, requestCtx, watch, msg)
-	return err
-}
-
-func (c *Client) publishConfirmedNoting(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) (wentOut bool, err error) {
 	c.beforeConfirmedPublishForTest(requestCtx)
-	sent, watched := ctx.Value(requestSentKey{}).(*atomic.Bool)
-	err = c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, func(msg *nats.Msg) error {
-		err := publishUnder(requestCtx, watch.conn, msg)
-		wentOut = err == nil || mayHaveGoneOut(err)
-		if watched && wentOut {
-			sent.Store(true)
-		}
-		return err
+	err := c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, func(msg *nats.Msg) error {
+		return publishUnder(requestCtx, watch.conn, msg)
 	})
 	if errors.Is(err, errHeldStateUnread) {
-		return wentOut, fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(nil, true))
+		return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(nil, true))
 	}
 	var flush flushFailed
 	flushed := errors.As(err, &flush)
@@ -95,21 +79,21 @@ func (c *Client) publishConfirmedNoting(ctx, requestCtx context.Context, watch c
 	}
 	unsent := errors.Is(err, ErrWindowEndedBeforePublish) && lostWithConnection(requestCtx)
 	if err == nil || errors.Is(err, ErrPublishUnconfirmed) {
-		return wentOut, err
+		return err
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		if unsent || (flushed && errors.Is(err, nats.ErrConnectionClosed)) {
-			return wentOut, fmt.Errorf("%w: %w", ctxErr, err)
+			return fmt.Errorf("%w: %w", ctxErr, err)
 		}
-		return wentOut, err
+		return err
 	}
 	if unsent {
-		return wentOut, c.unsentAtLoss(ctx, watch.conn, msg.Subject)
+		return c.unsentAtLoss(ctx, watch.conn, msg.Subject)
 	}
 	if !lost && !watch.closedUnder(err) {
-		return wentOut, err
+		return err
 	}
-	return wentOut, fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !flushed))
+	return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !flushed))
 }
 
 func windowSpent(ctx context.Context, deadline time.Time) error {
@@ -236,7 +220,7 @@ func publishDenial(err error, subject string) error {
 // violation as a new error, so a denial never equals the error it replaced. A value that cannot be
 // compared, such as a struct with a slice in it, counts as different rather than panicking. A
 // caller that reads a connection's last error before and after a request asks it whether the
-// request drew a new one (cmd/listener's bucketRefusal among them).
+// request drew a new one (internal/listener/startup's bucketRefusal among them).
 func SameError(a, b error) bool {
 	if a == nil || b == nil {
 		return a == b

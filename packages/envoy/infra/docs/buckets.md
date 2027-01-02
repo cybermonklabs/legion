@@ -299,8 +299,8 @@ It deletes these:
   `envoy_listener`, `envoy_last_seen`, `envoy_refusals`, `envoy_consumer_repairs` and
   `envoy_session_consumers`;
 - the consumers of `ENVOY_NOTIFICATIONS` named `s-*`, `session~*` and `listener-<machine>`. It keeps
-  `listener-ci-repairs` and every other consumer. A listener that ran with
-  `ENVOY_CONSUMER_NAMES=fresh` made those named `session~*`.
+  `listener-ci-repairs` and every other consumer. Consumers named `session~*` exist only where a
+  listener ran with `ENVOY_CONSUMER_NAMES=fresh`.
 
 After `--apply`, no release that reads these stores can come back on this hub. Run it in this order:
 

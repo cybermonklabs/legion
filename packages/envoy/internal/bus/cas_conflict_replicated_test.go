@@ -174,39 +174,6 @@ func TestACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // routes frozen past the 4 s election timeout let a follower campaign.
-func TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
-	cluster := testnats.StartCluster(t, 3)
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
-	if err != nil {
-		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
-	}
-	t.Cleanup(client.Close)
-	cluster.MoveStreamLeader(t, Stream, 0)
-	ctx := testwait.Context(t)
-	subject := TakeoverSubject("replicated-takeover", "ses_previous", "attempt")
-	record := TakeoverRecord{Role: "replicated-takeover", Previous: "ses_previous", ClaimedAt: 1}
-	body, err := takeoverBody(subject, record)
-	if err != nil {
-		t.Fatalf("encode the first takeover record: %v", err)
-	}
-	first := firstWrite(t, client, "the first takeover record write", subject, body, func(ctx context.Context) (uint64, error) {
-		return client.WriteTakeoverRecordAt(ctx, StoredTakeoverRecord{Subject: subject}, record)
-	}, ErrTakeoverRecordMoved)
-
-	read := StoredTakeoverRecord{Subject: subject, Sequence: first, Record: record}
-	record.Next = 2
-	release := cluster.HoldReplicatingWrite(t, Stream, subject)
-	_, err = client.WriteTakeoverRecordAt(ctx, read, record)
-	release()
-	if !errors.Is(err, replicatedConflict) {
-		t.Fatalf("the takeover record write = %v, want the replicated stream's wrong last sequence, 10164", err)
-	}
-	if !errors.Is(err, ErrTakeoverRecordMoved) {
-		t.Fatalf("the takeover record write = %v, want an error wrapping ErrTakeoverRecordMoved", err)
-	}
-}
-
 func firstWrite(t *testing.T, client *Client, what, subject string, data []byte, write func(context.Context) (uint64, error), moved error) uint64 {
 	t.Helper()
 	var sequence uint64

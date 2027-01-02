@@ -39,7 +39,7 @@ func TestTopologyTerminalCloseClassifiesQueuedPermissionsBeforeGrantDecision(t *
 	for _, mode := range []string{"refused", "plain-close", "caller-canceled"} {
 		t.Run(mode, func(t *testing.T) {
 			const gateSubject = "topology.callback-gate"
-			const refusedSubject = "$JS.API.STREAM.INFO.KV_legion_tasks"
+			const refusedSubject = "$JS.API.STREAM.INFO.KV_envoy_private_projects"
 			token := rand.Text()
 			config := fmt.Sprintf(`authorization {
   users = [

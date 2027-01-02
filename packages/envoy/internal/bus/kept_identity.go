@@ -176,9 +176,6 @@ func keptIdentityOf(subject string, header nats.Header) (*KeptCopyIdentity, bool
 	return identity, false
 }
 
-// UsesKeyedMessageIDs reports whether this client's derived storage IDs use its configured key.
-func (c *Client) UsesKeyedMessageIDs() bool { return c.messageIDKey != nil }
-
 var natsHeaderValueReplacer = strings.NewReplacer("\r", " ", "\n", " ")
 
 func natsHeaderValue(value string) string {
@@ -279,33 +276,6 @@ func InvalidKeptIdentity(stored StoredMessage, item contracts.Envelope, role str
 	}
 	_, valid := validatedKeptIdentity(stored, item, role)
 	return !valid
-}
-
-// KeptCopyFormer reports whether a former holder may have received this copy.
-func KeptCopyFormer(stored StoredMessage, item contracts.Envelope, role string) bool {
-	identity, valid := validatedKeptIdentity(stored, item, role)
-	if valid && (identity.Frame != 0 || identity.After != 0) {
-		return true
-	}
-	if keyedKeptID(stored.MsgID) {
-		return false
-	}
-	_, _, frame := legacyMarkedKeptID(stored.MsgID, role, keptFrameSeparator)
-	_, _, after := legacyMarkedKeptID(stored.MsgID, role, KeptAfterSeparator)
-	return frame || after
-}
-
-// KeptFrameOriginal returns the original forward coordinates from a validated kept copy.
-func KeptFrameOriginal(stored StoredMessage, item contracts.Envelope, role string) (string, uint64, bool) {
-	identity, valid := validatedKeptIdentity(stored, item, role)
-	return identity.Key, identity.Frame, valid && identity.Frame > 0
-}
-
-// WithdrawnKeptFrame recognizes a withdrawal without requiring the writer's key.
-func WithdrawnKeptFrame(stored StoredMessage, item contracts.Envelope, role string) bool {
-	identity, valid := validatedKeptIdentity(stored, item, role)
-	return valid && identity.Frame > 0 && strings.HasPrefix(item.DedupeKey, WithdrawnCopyPrefix) &&
-		takenCopyKeyMatches(strings.TrimPrefix(item.DedupeKey, WithdrawnCopyPrefix), identity)
 }
 
 // ValidatedKeptAttempt returns known source coordinates, never the legacy parser's default.

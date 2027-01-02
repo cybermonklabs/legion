@@ -123,7 +123,6 @@ go_test(
         "session_watch_test.go",
         "stream_names_grant_test.go",
         "stream_owners_test.go",
-        "task_bucket_test.go",
         "transfer_reads_live_test.go",
         "wake_advisories_test.go",
         "webhook_ci_stream_test.go",

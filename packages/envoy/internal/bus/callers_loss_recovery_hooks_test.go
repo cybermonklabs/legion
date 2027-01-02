@@ -128,16 +128,6 @@ func TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss(t *testin
 				}
 			}
 		}},
-		{"Client.HandoverSuccessors", nil, func(t *testing.T, client *Client, hold *testnats.ReplyHold, _ KeyValue) {
-			read := func() error {
-				_, err := client.HandoverSuccessors(testwait.Context(t), "ses_caller_loss")
-				return err
-			}
-			lostWhileCut(t, hold, client, "a read of a session's handover successors", heldNow(hold, streamInfoSubject), noFlush, runHeld(read))
-			if err := read(); err != nil {
-				t.Fatalf("the read made again once the connection was back: %v", err)
-			}
-		}},
 		{"Client.LastStoredSequence", nil, func(t *testing.T, client *Client, hold *testnats.ReplyHold, _ KeyValue) {
 			subject := contracts.AgentSubject(contracts.NoProject, "ses_caller_loss")
 			read := func() error {
@@ -145,6 +135,16 @@ func TestEveryKeyValueAndStreamReadWhoseReplyTheDropLostAnswersTheLoss(t *testin
 				return err
 			}
 			lostWhileCut(t, hold, client, "a read of a subject's newest stored sequence", heldNow(hold, streamInfoSubject), withFlush, runHeld(read))
+			if err := read(); err != nil {
+				t.Fatalf("the read made again once the connection was back: %v", err)
+			}
+		}},
+		{"Client.StreamID", nil, func(t *testing.T, client *Client, hold *testnats.ReplyHold, _ KeyValue) {
+			read := func() error {
+				_, err := client.StreamID(testwait.Context(t))
+				return err
+			}
+			lostWhileCut(t, hold, client, "a read of the stream's identity", heldNow(hold, streamInfoSubject), withFlush, runHeld(read))
 			if err := read(); err != nil {
 				t.Fatalf("the read made again once the connection was back: %v", err)
 			}

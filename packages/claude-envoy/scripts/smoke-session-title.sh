@@ -50,10 +50,6 @@ nats_version=$(GOWORK=off go -C "${repo_root}/packages/envoy" list -m -f '{{.Ver
 readonly nats_bin="${workdir}/nats-server"
 build_nats_server "${repo_root}/packages/envoy" "$nats_version" "$nats_bin" >"${workdir}/nats-build.log" 2>&1 ||
   fail "nats-server ${nats_version}, the module packages/envoy links, did not build: $(cat "${workdir}/nats-build.log")"
-floor_verdict=$(go run -C "${repo_root}/packages/envoy" ./natsversion/cmd/natsfloor "$nats_version") ||
-  fail "could not ask natsversion whether the listener takes nats-server ${nats_version}"
-[[ "$floor_verdict" == taken$'\t'* ]] ||
-  fail "nats-server ${nats_version}, the one packages/envoy links: ${floor_verdict##*$'\t'}"
 
 host_bin=$(host_tools "${workdir}/host-bin" bun) || fail "bun has no path of its own; host_tool said why above"
 PATH="${host_bin}:${PATH}"
