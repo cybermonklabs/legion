@@ -132,7 +132,7 @@ func (r *Runtime) suspendAtRequest(ctx context.Context, owner Owner) (Outcome, e
 		return Outcome{}, err
 	}
 	suspended := Outcome{Actor: owner.Name, UID: owner.UID, State: substrate.StateSuspended.String()}
-	if sleep.Suspended {
+	if sleep.Suspended || owner.Kind == OwnerController {
 		return suspended, nil
 	}
 	begun := Sleep{Suspended: true, Transition: transitionID("suspend"), Phase: SleepSuspending}
