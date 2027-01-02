@@ -47,6 +47,14 @@ func ReadGroup(ctx context.Context, q store.Queryer, name string) (model.AccessG
 	return group, nil
 }
 
+// LockGroupName takes, for the rest of tx, the lock that orders every write of group name.
+func LockGroupName(ctx context.Context, tx pgx.Tx, name string) error {
+	if _, err := advisorystore.TakeOf(&advisorystore.AccessGroupName, advisorystore.Exclusive, advisorystore.Transaction, name).Exec(ctx, tx); err != nil {
+		return fmt.Errorf("lock group %s: %w", name, err)
+	}
+	return nil
+}
+
 // PutGroup makes group name, or writes it again: its owner, a full member, and exactly members. It
 // appends access_group.changed in tx. Who may write the group is the caller's to decide first. A
 // write that makes the group, or gives it to another owner, is refused with ErrGroupsPerOwnerFull

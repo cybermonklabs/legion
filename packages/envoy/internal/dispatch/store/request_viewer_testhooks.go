@@ -18,15 +18,6 @@ func WithTransactionViewerSource(ctx context.Context, source TransactionViewerSo
 	return context.WithValue(ctx, transactionViewerSourceKey{}, source)
 }
 
-// TransactionViewerWorkContext is the current Begin call's bounded admission context.
-// The source must derive a returned transaction context from ctx, not from this temporary bound.
-func TransactionViewerWorkContext(ctx context.Context) context.Context {
-	if work, ok := ctx.Value(transactionViewerAttemptKey{}).(context.Context); ok {
-		return work
-	}
-	return ctx
-}
-
 // WithViewerOf returns ctx under which a transaction takes the viewer that tx resolved, and resolves none. It is for a
 // transaction that imports the snapshot of tx: the access lists of that snapshot are the ones tx read, so a resolve
 // there could answer nothing else. Where tx resolved no viewer, it returns ctx as it is.

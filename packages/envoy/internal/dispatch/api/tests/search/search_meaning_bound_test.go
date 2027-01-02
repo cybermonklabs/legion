@@ -1673,6 +1673,13 @@ func meaningAndKeywordStatements() (meaning, keyword string) {
 	return searchkit.SearchStatementsMeaningEveryForTest(statements), searchkit.SearchStatementsKeywordForTest(statements)
 }
 
+func meaningStatementEndsAt(bound time.Duration) *apitest.StatementTrace {
+	trace := &apitest.StatementTrace{}
+	meaning, _ := meaningAndKeywordStatements()
+	trace.BoundStart(meaning, bound)
+	return trace
+}
+
 func requireSearchAnswered(t *testing.T, answer *httptest.ResponseRecorder, degraded, issue string) {
 	t.Helper()
 	if answer.Code != http.StatusOK {
