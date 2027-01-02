@@ -3450,7 +3450,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The renewal of a login holds to that until it asks the issuer, and the import of an architecture source until its first write.
   The renewal of a login or of a GitHub link ends the limit once the issuer has answered, because the old token is spent by then and a store that does not happen would sign the person out.
   For the same reason no other time limit holds on that store.
-  A write that the secrets broker has done ends it too, for every route (`cipher.Client`): a refusal would have the caller send again what the broker did.
+  A write that the secrets broker has done ends it too, for every route (the client that `cipher.New` makes): a refusal would have the caller send again what the broker did.
   The store of a GitHub link can so outlast the claim on its refresh, and another process that takes the claim is refused for the spent token and records the link as lost.
   The store therefore matches the generations of the link and of its token and not the claim: an unlink raises the link's generation, so the store undoes none.
 
