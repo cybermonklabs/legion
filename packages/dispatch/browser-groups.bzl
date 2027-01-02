@@ -259,6 +259,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/plain-http-origin.e2e.ts",
             "e2e/polish.e2e.ts",
             "e2e/popover-escape.e2e.ts",
+            "e2e/search-filter.e2e.ts",
             "e2e/typed-block-content-rule.e2e.ts",
             "e2e/unread-caret-remote.e2e.ts",
             "e2e/workspace.e2e.ts",
