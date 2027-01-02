@@ -724,6 +724,7 @@ go_library(
         "seed_polls_check.go",
         "seed_polls_write.go",
         "seedfinish.go",
+        "seedfinish_dump.go",
         "seedfinish_image.go",
         "seedfinish_image_trees.go",
         "seedfinish_upkeep.go",
@@ -4189,6 +4190,7 @@ go_test(
 # gazelle:exclude sample_filter_legion_test.go
 # gazelle:exclude sample_filter_test.go
 # gazelle:exclude seedfinish_bootwork_test.go
+# gazelle:exclude seedfinish_dump_test.go
 # gazelle:exclude seedfinish_test.go
 # gazelle:exclude seedfinish_image_test.go
 # gazelle:exclude seedfinish_totals_test.go
@@ -4230,6 +4232,7 @@ go_test(
         "sample_filter_legion_test.go",
         "sample_filter_test.go",
         "seedfinish_bootwork_test.go",
+        "seedfinish_dump_test.go",
         "seedfinish_test.go",
         "seedfinish_totals_test.go",
         "seedfinish_upkeep_test.go",

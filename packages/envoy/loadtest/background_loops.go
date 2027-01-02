@@ -30,17 +30,19 @@ var referenceExcerptsOwing = `select owing.from_id from (
 	) owing
 	where not ` + refs.DocumentRetired("owing.from_id::uuid")
 
-var blockIndexWindowsOwed = `(select count(*) from document_block_versions v
+var blockIndexWindowsOwed = `(select count(*) ` + documentWindowsOwed + `)
+	+ (select count(*) ` + itemWindowsOwed("comment") + `)
+	+ (select count(*) ` + itemWindowsOwed("message") + `)
+	+ (select count(*) ` + itemWindowsOwed("ask") + `)`
+
+const documentWindowsOwed = `from document_block_versions v
 		where v.windows_owed_at is not null and (v.version is not null
 			or exists (select 1 from document_blocks b where b.artifact_id = v.artifact_id)
-			or exists (select 1 from artifact_retirements r where r.artifact_id = v.artifact_id)))` +
-	itemWindowsOwed("comment_block_state", "comment_blocks", "comment_id") +
-	itemWindowsOwed("message_block_state", "message_blocks", "message_id") +
-	itemWindowsOwed("ask_block_state", "ask_blocks", "ask_id")
+			or exists (select 1 from artifact_retirements r where r.artifact_id = v.artifact_id))`
 
-func itemWindowsOwed(state, blocks, item string) string {
-	return ` + (select count(*) from ` + state + ` s where s.windows_owed_at is not null
-		and (s.body_sha256 is not null or exists (select 1 from ` + blocks + ` b where b.` + item + ` = s.` + item + ` and b.position is not null)))`
+func itemWindowsOwed(kind string) string {
+	return `from ` + kind + `_block_state s where s.windows_owed_at is not null
+		and (s.body_sha256 is not null or exists (select 1 from ` + kind + `_blocks b where b.` + kind + `_id = s.` + kind + `_id and b.position is not null))`
 }
 
 var blockIndexOwed = `(select count(*) from document_block_versions n where n.version is null and not ` + refs.DocumentRetired("n.artifact_id") + `)
