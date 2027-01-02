@@ -220,11 +220,11 @@ func TestTheOrdersOfMailThatTheLibraryKnows(t *testing.T) {
 	})
 	t.Run("a topic that is refused again is not followed", func(t *testing.T) {
 		o := startOrder(t)
-		base := o.signsIn(ownTopic, otherTopic)
+		base := o.signsIn(ownTopic, publicTopic)
 		o.goesOnBy(ownTopic)
-		stored := o.insists(native.SessionListStatusStored, follows(&base.SessionListBase, otherTopic), o.r)
+		stored := o.insists(native.SessionListStatusStored, follows(&base.SessionListBase, publicTopic), o.r)
 		require.Equal(t, []string{ownTopic}, stored.List.Topics)
-		require.Equal(t, []native.SessionTopicRefusal{{Topic: otherTopic, Reason: native.SessionTopicReasonNoRight}}, stored.Refused)
+		require.Equal(t, []native.SessionTopicRefusal{{Topic: publicTopic, Reason: native.SessionTopicReasonNoRight}}, stored.Refused)
 	})
 	t.Run("a stored origin and publisher reach the session in a page", func(t *testing.T) {
 		o := startOrder(t)

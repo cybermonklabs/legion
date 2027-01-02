@@ -145,6 +145,20 @@ func TestATopicIsCoveredAsFanOutMatchesIt(t *testing.T) {
 	}
 }
 
+func TestARightCoversATopicInBothFormsAndNoWiderOne(t *testing.T) {
+	t.Parallel()
+	const issues = "notifications.dispatch.issue."
+	for right, topics := range map[string]map[string]bool{
+		"ACME.>":        {"ACME.>": true, "ACME-7.>": true, "ACME.ACME-7.>": true, "PUB-7.>": false, "PUB.>": false, "*.ACME-7.>": false, ">": false},
+		"ACME-7.>":      {"ACME-7.>": true, "ACME.ACME-7.>": true, "ACME-70.>": false, "ACME.ACME-70.>": false, "ACME.>": false, "*.ACME-7.>": false, ">": false},
+		"ACME.ACME-7.>": {"ACME-7.>": true, "ACME.ACME-7.>": true, "ACME-70.>": false, "ACME.>": false, ">": false},
+	} {
+		for topic, covered := range topics {
+			require.Equal(t, covered, Cover([]string{issues + right}, issues+topic), "%s for %s", right, topic)
+		}
+	}
+}
+
 func TestALimitedSessionFollowsOnlyWhatIsItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
