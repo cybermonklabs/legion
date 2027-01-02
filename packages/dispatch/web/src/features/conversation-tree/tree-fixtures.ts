@@ -1,4 +1,4 @@
-import type { Actor, AskRead, IssueAskRow } from "../../api/types";
+import type { Actor, AskRead, IssueAskRow } from "@legion/contracts";
 import type { ConversationNode, ConversationPage, NodeAnswer } from "./conversation-wire";
 
 export const KEY = "CORE-1";

@@ -1,4 +1,4 @@
-import type { DeliveryCapability } from "../../api/types";
+import type { DeliveryCapability } from "@legion/contracts";
 import type { AgentText } from "../refs/AgentName";
 import type { DraftParties } from "../refs/draft-party-markdown";
 import { partyOfAddress } from "../refs/party-mention";

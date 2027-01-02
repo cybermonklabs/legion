@@ -1,7 +1,6 @@
+import type { Actor, DeliveryCapability, DisplayTree } from "@legion/contracts";
 import type { BlockQuoteRange } from "@legion/proof-editor/display";
 import type { QueryKey } from "@tanstack/react-query";
-
-import type { Actor, DeliveryCapability, DisplayTree } from "../../api/types";
 import type { RecordMarkPlacement, RetypedMark } from "../doc/editor";
 import type { DeletablePost } from "../refs/post-marks";
 

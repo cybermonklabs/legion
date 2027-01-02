@@ -1,7 +1,11 @@
-import type { MessageDeliveryMode } from "@legion/contracts";
+import type {
+  Actor,
+  DisplayTree,
+  MessageDeliveryMode,
+  ReplyBlockWithTrees,
+} from "@legion/contracts";
 import type { ReactNode } from "react";
 
-import type { Actor, DisplayTree, ReplyBlockWithTrees } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { secondaryButtonBorder, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { AgentName, type AgentPart, Avatar } from "../refs/AgentName";

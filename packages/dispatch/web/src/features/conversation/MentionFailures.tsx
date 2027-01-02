@@ -1,5 +1,5 @@
+import type { CommentDelivery } from "@legion/contracts";
 import { type ReactNode, useMemo } from "react";
-import type { CommentDelivery } from "../../api/types";
 import { useAgentText } from "../refs/AgentName";
 import { addressNames } from "../refs/agent-registry";
 import { CommentDeliveryList, type MentionedPost, useMentionRetry } from "./CommentDeliveryList";
