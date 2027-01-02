@@ -424,6 +424,7 @@ type Deps struct {
 	Secrets                 Enroller
 	Registrar               Registrar
 	Registered              func(ctx context.Context, c Claim)
+	TaskWorkerKeyReady      func(claim.Token)
 	RoleCommits             plan.RoleCommits
 	DeliveryWaits           func(c Claim, reviews bool, source string) error
 	DeliveryHoldEnds        func(c Claim, source string)
@@ -462,6 +463,7 @@ type Deps struct {
 	NoPluginInstall         func(c Claim) bool
 	RefreshHeld             func(ctx context.Context, c Claim, contract int, since time.Time) error
 	ProjectReleaseHolds     func() bool
+	PodRoundYields          func(issue string) bool
 	PaneDataDirs            func(c Claim) []string
 	TaskConfirmed           func(c Claim)
 	RecordStartFailure      func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error)
@@ -2036,6 +2038,19 @@ func (m *Machine) Published() Claim {
 	return m.view.Load().Claim
 }
 
+// TaskWorkerKey returns proof only for the exact live process and conversation the caller read.
+func (m *Machine) TaskWorkerKey(seen Claim) string {
+	v := m.view.Load()
+	c := v.Claim
+	if m.evicted.Load() || v.Stopping || c.ProcessGone || !c.ProcessEndedAt().IsZero() ||
+		c.Token != seen.Token || c.Session != seen.Session || c.Generation != seen.Generation ||
+		c.Locator == nil || seen.Locator == nil || c.Locator.Incarnation != seen.Locator.Incarnation ||
+		!v.workerKeyExpires.After(m.deps.Clock.Now()) {
+		return ""
+	}
+	return v.workerKey
+}
+
 func (m *Machine) SignOffLaunchOwed() bool {
 	p := m.view.Load()
 	c := p.Claim
@@ -2133,6 +2148,9 @@ func (m *Machine) publish() {
 		view.registration, view.watching = RegistrationWatch{Claim: m.claim.Token, Incarnation: m.claim.Locator.Incarnation,
 			Deadline: a.due, LaunchFailureLimit: m.deps.Limits.LaunchFailures}, true
 	}
+	if r := m.claimedPodRegistration(); r != nil {
+		view.workerKey, view.workerKeyExpires = r.thumbprint, r.expires
+	}
 	m.view.Store(view)
 }
 
@@ -2144,6 +2162,9 @@ func (m *Machine) pacedWake() *wake {
 }
 
 type publishedView struct {
+	workerKey        string
+	workerKeyExpires time.Time
+
 	ClaimView
 	place        *wakepace.Place
 	until        time.Time
@@ -2186,13 +2207,23 @@ func (m *Machine) unlock() {
 	m.endPodPark()
 	m.endPodLoad()
 	m.endLoggedWake()
+	var tellKeyReady func(claim.Token)
+	token := m.claim.Token
 	if m.rereadOwed == "" {
 		m.publish()
+		if r := m.claimedPodRegistration(); r != nil && r.wakeTask &&
+			(m.claim.State == StateReady || m.claim.State == StateIdle) && m.TaskWorkerKey(m.claim) != "" {
+			r.wakeTask = false
+			tellKeyReady = m.deps.TaskWorkerKeyReady
+		}
 	}
 	m.decide(nil)
 	m.section = ""
 	callback := m.quiescentLocked()
 	m.unlockAndWakePodRound()
+	if tellKeyReady != nil {
+		tellKeyReady(token)
+	}
 	if callback != nil {
 		callback(m)
 	}
@@ -3292,6 +3323,7 @@ func (m *Machine) wantPodRound() {
 
 func (m *Machine) rowWritten(state ClaimState) {
 	m.rowState = state
+	m.confirmPodRegistration()
 	if m.podRoundWakeOwed {
 		m.podRoundWakeOwed = false
 		m.podRoundWakeDue = true
@@ -3473,8 +3505,10 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 			"sessionBackend", recorded.Backend, "launchBackend", next.Backend,
 			"sessionRole", recorded.Role, "launchRole", next.Role)
 	}
-	if backend == runtime.BackendCodex && m.claim.SessionFile == "" {
-		return runtime.Locator{}, wayFile, spec.Repository, errors.New("the recorded Codex thread needs its native transcript to resume")
+	bridge := backend == runtime.BackendCodex && spec.AgentProgram == ""
+	if bridge && m.claim.SessionFile == "" {
+		return runtime.Locator{}, wayFile, spec.Repository, fmt.Errorf("only the launcher goes on with the Codex conversation %s: put the role %s back into acp_roles, or start a new one with `legion claims retry --claim %s --fresh-session`",
+			m.claim.Session, m.claim.Role, m.claim.Token)
 	}
 	if profile := spec.RoleProfile(); claude && profile != launched {
 		return m.startFresh(ctx, token, SessionLossProfileChanged, nil,
@@ -3485,7 +3519,7 @@ func (m *Machine) start(ctx context.Context, token string, prebuilt *runtime.Spa
 	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
 	loc, err := m.resumeProcess(ctx, spec)
-	if backend == runtime.BackendCodex {
+	if bridge {
 		return loc, wayFile, spec.Repository, err
 	}
 	switch {

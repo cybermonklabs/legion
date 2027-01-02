@@ -55,6 +55,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"400 INVALID_ISSUE. "+
 			issuekit.LimitedAssigneeDescription+
 			issuekit.LimitedPrioritiesDescription+
+			issuekit.LimitedRouteDescription+
 			issueFoldDescription+
 			"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links "+
 			"the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a "+

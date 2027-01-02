@@ -16,7 +16,6 @@ var rowSecurityClosed = map[string]string{
 	"ci_check_runs":                         ciWork,
 	"ci_check_suites":                       ciWork,
 	"ci_commit_statuses":                    ciWork,
-	"ci_merged_head_runs":                   "the intake of CI deliveries",
 	"ci_repair_needs":                       "the intake of CI deliveries",
 	"ci_workflow_jobs":                      ciWork,
 	"ci_workflow_runs":                      ciWork,
