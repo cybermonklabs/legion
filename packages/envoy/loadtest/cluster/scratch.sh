@@ -1859,8 +1859,15 @@ prepare_unwritten_wait() {
   restore_delete
 }
 
+# A running pod keeps the environment that it was started with, and its Deployment can hold another by now.
+dispatch_pod_joins() {
+  kube_read get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json | jq -er --arg p "$1" '.items[] | select(.metadata.name == $p)
+    | .spec.containers[] | select(.name == "envoy-dispatch") | ([.env[]? | select(.name == "DISPATCH_SEARCH_INDEX_JOINS")] | last) as $set
+    | if $set.valueFrom then error("the pod names another object that holds it") elif ($set.value // "") == "" then "writes" else $set.value end'
+}
+
 prepare_keyword_option_wait() {
-  local what="prepare: the finished copy" log=$RUN_DIR/logs/keyword-option.log expected=false sql pods pod started runs servers=0 with_job=0 indexes began waited=null reading=ready
+  local what="prepare: the finished copy" log=$RUN_DIR/logs/keyword-option.log expected=false sql pods pod started runs joins servers=0 with_job=0 in_steps=0 indexes began waited=null reading=ready
   [ -z "${OPT[expect-keyword-option]:-}" ] || expected=true
   sql=$(<"$here/readiness-keyword-option.sql")
   pods=$(call_again dispatch_pods_started) || pods=""
@@ -1871,7 +1878,12 @@ prepare_keyword_option_wait() {
     runs=$(call_again kube_read exec "$pod" -c envoy-dispatch -- "${SERVER_LOG_READ[@]}" -since-time="$started" -timestamps 2>>"$log" </dev/null |
       awk -v job="$KEYWORD_OPTION_JOB" 'index($0, " msg=\"dispatch: jobs\" ") { runs = index($0, job) ? "true" : "false" } END { print runs }') || runs=""
     [ -n "$runs" ] || prepare_keyword_option_unknown "$expected" "$what: the log of $pod holds no line 'dispatch: jobs' ($log holds what kubectl said)"
-    [ "$runs" != true ] || with_job=$((with_job + 1))
+    [ "$runs" = true ] || continue
+    with_job=$((with_job + 1))
+    # The job sets the option only in a server that joins in steps, and with the default, writes, it never will.
+    joins=$(call_again dispatch_pod_joins "$pod" 2>>"$log") ||
+      prepare_keyword_option_unknown "$expected" "$what: DISPATCH_SEARCH_INDEX_JOINS of $pod could not be read ($log holds what kubectl said)"
+    [ "$joins" != steps ] || in_steps=$((in_steps + 1))
   done <<<"$pods"
   sql_pod_up "$what"
   indexes=$(sql_pod_psql 60 dispatch -c "$KEYWORD_OPTION_COUNT_SQL" 2>>"$log") && [[ $indexes =~ ^[0-9]+$ ]] || {
@@ -1882,8 +1894,8 @@ prepare_keyword_option_wait() {
     restore_delete
     die "$what: search_items has no keyword index, so none carries the option that --expect-keyword-option expects, and nothing was frozen"
   fi
-  note "$what: $with_job of its $servers Dispatch servers name the job $KEYWORD_OPTION_JOB in their line 'dispatch: jobs'$(! "$expected" || echo ", and --expect-keyword-option holds whatever they name")"
-  if "$expected" || ((with_job > 0)); then
+  note "$what: $with_job of its $servers Dispatch servers name the job $KEYWORD_OPTION_JOB in their line 'dispatch: jobs', and $in_steps of these join in steps (DISPATCH_SEARCH_INDEX_JOINS)$(! "$expected" || echo ", and --expect-keyword-option holds whatever they name")"
+  if "$expected" || ((in_steps > 0)); then
     note "$what: prepare waits at most $KEYWORD_OPTION_SECONDS s until compaction is manual on each of the $indexes keyword indexes of search_items"
     began=$(now)
     copy_ready_wait keyword-option "$sql" "$KEYWORD_OPTION_SECONDS" "$what"
@@ -1896,8 +1908,8 @@ prepare_keyword_option_wait() {
     note "$what: prepare waits for no option of a keyword index"
   fi
   restore_delete
-  PREPARE_KEYWORD_OPTION=$(jq -cn --argjson e "$expected" --arg j "$KEYWORD_OPTION_JOB" --argjson s "$servers" --argjson w "$with_job" --argjson i "$indexes" --argjson t "$waited" --arg r "$reading" \
-    '{expected: $e, job: $j, servers: $s, servers_with_job: $w, indexes: $i, waited_s: $t, lacking: (if $r == "ready" then null else ($r | ltrimstr("pending:")) end)}') ||
+  PREPARE_KEYWORD_OPTION=$(jq -cn --argjson e "$expected" --arg j "$KEYWORD_OPTION_JOB" --argjson s "$servers" --argjson w "$with_job" --argjson p "$in_steps" --argjson i "$indexes" --argjson t "$waited" --arg r "$reading" \
+    '{expected: $e, job: $j, servers: $s, servers_with_job: $w, servers_in_steps: $p, indexes: $i, waited_s: $t, lacking: (if $r == "ready" then null else ($r | ltrimstr("pending:")) end)}') ||
     die "$what: recording the option of the keyword indexes failed"
 }
 
