@@ -1501,6 +1501,7 @@ go_test(
         "//packages/envoy/internal/testsocks5",
         "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/twobuild/contract",
         "//packages/envoy/linequery",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
@@ -2349,10 +2350,7 @@ _TWOBUILD_PREVIOUS_DEDICATED = [
         "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
         "TestTwoBuildsAnswerQuestionsAtOnceAsTheOlderAlone",
     ],
-    [
-        "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
-        "TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole",
-    ],
+    ["TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole"],
     [
         "TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll",
         "TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain",
@@ -2363,15 +2361,10 @@ _TWOBUILD_PREVIOUS_DEDICATED = [
     ],
     ["TestTwoBuildsAnswerQuestionsAfterTheNewerStopsAsTheOlderAlone"],
     [
-        "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
         "TestTheRollbackFloorAndThisReleaseAgreeOverHTTPAtOnce",
         "TestTwoBuildsAnswerEachReaderAlikeWhoeverMaySeeTheBlocks",
     ],
-    [
-        "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
-        "TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt",
-        "TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep",
-    ],
+    ["TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt"],
     [
         "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
         "TestTwoBuildsKeepEachPostThroughTheMigrations",
@@ -2384,7 +2377,6 @@ _TWOBUILD_PREVIOUS_DEDICATED = [
     [
         "TestTwoBuildsServeTheCommandBarAfterTheNewerStopsAsTheOlderAlone",
         "TestTwoBuildsRoomWritersExcludeEachOther",
-        "TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile",
     ],
 ]
 
@@ -2431,6 +2423,38 @@ _TWOBUILD_SAME_DEDICATED = [
 _TWOBUILD_DOCUMENTS = "TestTwoBuildsReadAndEditEachOthersDocuments"
 
 # keep
+_TWOBUILD_TRANSITION_SOURCES = [
+    "twobuild_step_test.go",
+    "twobuild_forward_repair_test.go",
+    "twobuild_migrations_test.go",
+]
+
+# keep
+_TWOBUILD_TRANSITION = {
+    "step_migrates": "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
+    "step_rollback": "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
+    "step_planted_migration": "TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair",
+    "step_lane_record": "TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep",
+    "repair_broker_callout": "TestForwardRepairTransitionThroughBrokerCallout",
+    "repair_listener_grant": "TestForwardRepairDeniesDispatchPublishWithListenerGrant",
+    "migrations_replaced_file": "TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile",
+    "migrations_edited_shipped": "TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration",
+    "migrations_lane_seed_census": "TestLaneSeedCensusCountsLogicalTablesAcrossPartitionRetirement",
+}
+
+# keep
+_TWOBUILD_TRANSITION_FLOOR = [
+    "step_migrates",
+    "step_rollback",
+]
+
+# keep
+_TWOBUILD_TRANSITION_UNCAPPED = [
+    "migrations_lane_seed_census",
+    "repair_listener_grant",
+]
+
+# keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
     size = "medium",
@@ -2446,6 +2470,18 @@ dispatch_build_test(
             ],
             "test": _TWOBUILD_DOCUMENTS,
         },
+    } | {
+        "dispatch_twobuild_transition_%s_test" % part: {
+            "case_caps": None if part in _TWOBUILD_TRANSITION_UNCAPPED else "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_transition_%s_test.tsv" % part,
+            "reads": ["DISPATCH_PREVIOUS_BUILD"] + (["DISPATCH_ROLLBACK_FLOOR_BUILD"] if part in _TWOBUILD_TRANSITION_FLOOR else []) + sorted(_CURRENT_DECLARE.keys()),
+            "tags": [
+                "cpu:5",
+                "release-comparison",
+                "x86_64",
+            ],
+            "test": test,
+        }
+        for part, test in _TWOBUILD_TRANSITION.items()
     },
     builds = {
         "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
@@ -2464,7 +2500,7 @@ dispatch_build_test(
     ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 23,
+    shard_count = 14,
     tag = "twobuild",
     tags = [
         "cpu:5",
@@ -2475,6 +2511,22 @@ dispatch_build_test(
         "bun",
         "postgresql",
     ],
+)
+
+test_suite(
+    name = "dispatch_twobuild_transition_test",
+    tags = ["manual"],
+    tests = [":dispatch_twobuild_transition_%s_test" % part for part in _TWOBUILD_TRANSITION],
+)
+
+harness_test(
+    name = "dispatch_twobuild_transition_parts_test",
+    size = "small",
+    timeout = "short",
+    src = "dispatch-twobuild-transition-parts.test.sh",
+    args = ["--sources"] + ["$(rootpath %s)" % source for source in _TWOBUILD_TRANSITION_SOURCES] + ["--cases"] + _TWOBUILD_TRANSITION.values(),
+    data = _TWOBUILD_TRANSITION_SOURCES,
+    deadline = 60,
 )
 
 _BASEBUILD_HEAD_STAMP = "1150115011501150115011501150115011501150"

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/twobuild/contract"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -152,6 +153,7 @@ func refusedBoot(t *testing.T, b *twoBuilds, url, binary, which, want string) {
 
 func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile(t *testing.T) {
 	t.Parallel()
+	contract.Ran(t)
 	b := newTwoBuilds(t)
 	ctx := context.Background()
 	next, files := nextRelease(t, editedMigration)
@@ -200,6 +202,7 @@ func TestTheReleaseBeforeBootsOverADatabaseTheNextReleaseBootedWithAReplacedFile
 
 func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration(t *testing.T) {
 	t.Parallel()
+	contract.Ran(t)
 	previous := openPreviousBuild(t)
 	_, commit := twoBuildCurrentSource(t)
 	var current twoBuildExecutable
@@ -290,6 +293,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 
 func TestLaneSeedCensusCountsLogicalTablesAcrossPartitionRetirement(t *testing.T) {
 	t.Parallel()
+	contract.Ran(t)
 	ctx := t.Context()
 	conn, err := pgx.Connect(ctx, storetest.Empty(t))
 	if err != nil {

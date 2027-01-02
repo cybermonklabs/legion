@@ -1008,6 +1008,37 @@ tool_harness_test(
 )
 
 tool_harness_test(
+    name = "release_pairs_bundle_test",
+    size = "small",
+    timeout = "short",
+    src = "release-pairs-bundle.test.sh",
+    data = [
+        "release-pairs-bundle.sh",
+        "release-pairs-bundle-manifest.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "jq",
+        "tar",
+    ],
+)
+
+tool_harness_test(
+    name = "release_pairs_bundle_manifest_test",
+    size = "small",
+    src = "release-pairs-bundle-manifest.test.sh",
+    data = [
+        "release-pairs-bundle-cases.tsv",
+        "release-pairs-bundle-manifest.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+    tools = ["jq"],
+)
+
+tool_harness_test(
     name = "release_source_test",
     size = "small",
     src = "release-source.test.sh",

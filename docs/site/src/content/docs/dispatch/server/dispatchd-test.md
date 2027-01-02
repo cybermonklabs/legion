@@ -37,3 +37,16 @@ The two-build test and the browser suite's cross-build run start such a build, t
 Every launcher that can start one sets it.
 `dispatchd-test` takes that setting and ignores it, and the production build refuses it as it refuses every other test setting.
 When no pin names a build that needs the setting, remove it from the launchers and remove its row from `dispatchd-test`'s settings table.
+
+## Published builds
+
+The release pairs runner, [`packages/envoy/scripts/release-pairs-bundle.sh`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/scripts/release-pairs-bundle.sh), starts both builds of a pair from published images.
+`DISPATCH_CANDIDATE_BUILD` and `DISPATCH_PREVIOUS_BUILD` then name the directories its `prepare` wrote, and the two-build test builds neither side from source.
+It starts each with none of the `DISPATCH_TEST_*` settings and no test hook, as production runs it.
+A case that sets one fails and names it, and the runner names that case for its manifest's `source-only` list.
+Each row of that manifest, `packages/envoy/scripts/release-pairs-bundle-cases.tsv`, names the directions its case tests, `forward`, `rollback` or both.
+A run of one direction starts only the cases of that direction, and it fails when it would start none or would not start a case that its caller expects.
+
+The workflow `.github/workflows/release-pairs-runner.yaml` checks the runner on a pull request that changes it, with `packages/envoy/scripts/release-pairs-fixture-control.sh`.
+That script builds two fixture images, one of the tested commit and one of a commit that adds a migration the previous release cannot read, and it records their digests as it builds them.
+The runner takes each image by digest beside a published release: the first image passes both directions, and the second fails at the older build's read.

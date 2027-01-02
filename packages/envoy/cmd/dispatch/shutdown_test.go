@@ -1920,6 +1920,7 @@ type dispatchOptions struct {
 	// whose `settings` cannot be read predates the settings table and the testhooks tag, and keeps
 	// every one.
 	ListedSettingsOnly bool
+	Published          bool
 }
 
 func namedApplication(env map[string]string, application string) map[string]string {
@@ -2042,6 +2043,10 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	home := t.TempDir()
 	binary := options.Binary
 	if binary == "" {
+		if publishedPair() {
+			t.Fatalf("this start names no executable, so it would build Dispatch from this tree's source, and %s gives the candidate as a published image. The case runs in source CI only, and the runner manifest lists it source-only.",
+				candidateBuildVariable)
+		}
 		binary = cmdtest.Build(t, "envoy-dispatch", serverTag)
 	}
 	webDist := options.WebDist
@@ -2072,9 +2077,11 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		"DISPATCH_LISTEN_HOST":             "127.0.0.1",
 		"DISPATCH_PORT":                    strconv.Itoa(port),
 		"DISPATCH_WEB_DIST":                webDist,
-		"DISPATCH_TEST_HOOKS":              "1",
 	})
-	maps.Copy(environment, defaultHookSettings)
+	if !options.Published {
+		environment["DISPATCH_TEST_HOOKS"] = "1"
+		maps.Copy(environment, defaultHookSettings)
+	}
 	if options.NATSURL == "" {
 		environment["DISPATCH_NATS_DISABLED"] = "1"
 	} else {
@@ -2091,7 +2098,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if options.SettleDelay > 0 {
 		environment["DISPATCH_TEST_SETTLE_DELAY"] = options.SettleDelay.String()
 	}
-	if budget > 0 {
+	if budget > 0 && !options.Published {
 		environment["DISPATCH_TEST_POOL_BUDGET"] = strconv.Itoa(budget)
 	}
 	_, tokenFile := options.Env["ENVOY_ACCOUNT_TOKEN_FILE"]
@@ -2112,6 +2119,17 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	}
 	for _, name := range options.Without {
 		delete(environment, name)
+	}
+	if options.Published {
+		for _, name := range slices.Sorted(maps.Keys(environment)) {
+			if !strings.HasPrefix(name, "DISPATCH_TEST_") {
+				continue
+			}
+			if listed, read := listsSetting(t, binary, name); !read || !listed {
+				t.Fatalf("%s is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it. The test asks for it on a start of the published executable %s, which does not list it, so the case runs in source CI only and the runner manifest lists it source-only.",
+					name, binary)
+			}
+		}
 	}
 	const jobOff = "DISPATCH_TEST_INDEX_BUILD_JOB_OFF"
 	if _, named := options.Env[jobOff]; storetest.WithoutOwableIndexes() && !named && !slices.Contains(options.Without, jobOff) {

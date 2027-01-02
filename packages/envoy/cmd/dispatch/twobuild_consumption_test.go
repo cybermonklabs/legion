@@ -29,6 +29,8 @@ type twoBuildInput struct {
 	DirectoryCommit string `json:"directory_commit,omitempty"`
 	CheckoutCommit  string `json:"checkout_commit,omitempty"`
 	Control         string `json:"control,omitempty"`
+	IndexDigest     string `json:"index_digest,omitempty"`
+	ManifestDigest  string `json:"manifest_digest,omitempty"`
 }
 
 type twoBuildExecutable struct {
@@ -36,16 +38,30 @@ type twoBuildExecutable struct {
 	input   twoBuildInput
 	stamp   string
 	earlier bool
+	image   *publishedImage
 }
 
 func (b previousBuild) executable() twoBuildExecutable {
-	return twoBuildExecutable{path: b.path("envoy-dispatch"), stamp: b.commit, earlier: b.earlier, input: twoBuildInput{
-		Variable: b.variable, Directory: b.dir, DirectoryCommit: b.commit,
-	}}
+	input := twoBuildInput{Variable: b.variable, Directory: b.dir, DirectoryCommit: b.commit}
+	if b.image != nil {
+		input.IndexDigest, input.ManifestDigest = b.image.index, b.image.manifest
+	}
+	return twoBuildExecutable{path: b.path("envoy-dispatch"), stamp: b.commit, earlier: b.earlier, image: b.image, input: input}
+}
+
+func (binary twoBuildExecutable) requirePublished(t *testing.T, file *twoBuildFile) {
+	t.Helper()
+	if binary.image != nil && file.sha256 != binary.image.executable {
+		t.Fatalf("%s has sha256 %s, and the published %s image %s holds an envoy-dispatch of sha256 %s (EXECUTABLE_SHA256, which release-pairs-bundle.sh prepare read from the image). A file put in its place does not stand in for the published executable.",
+			binary.path, file.sha256, binary.image.role, binary.image.index, binary.image.executable)
+	}
 }
 
 func currentTwoBuildExecutable(t *testing.T) twoBuildExecutable {
 	t.Helper()
+	if candidate, published := publishedCandidate(t); published {
+		return candidate.executable()
+	}
 	dir, commit := twoBuildCurrentSource(t)
 	path := cmdtest.BuildStamped(t, "envoy-dispatch", commit, serverTag)
 	keepTwoBuildCurrentBuild(t, "envoy-dispatch", path, twoBuildServerBuilder("cmdtest.BuildStamped"), dir, commit)
@@ -73,6 +89,10 @@ var currentCommitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func twoBuildCurrentSource(t *testing.T) (directory, commit string) {
 	t.Helper()
+	if publishedPair() {
+		t.Fatalf("this case builds Dispatch from this tree's source, and %s gives the candidate as a published image, so no build of the pair comes from source. The case runs in source CI only, and the runner manifest lists it source-only.",
+			candidateBuildVariable)
+	}
 	if declared, set := os.LookupEnv(currentCommitVariable); set {
 		if !currentCommitPattern.MatchString(declared) {
 			t.Fatalf("%s=%q is no commit of 40 lower-case hex", currentCommitVariable, declared)
@@ -89,6 +109,9 @@ func twoBuildCurrentSource(t *testing.T) (directory, commit string) {
 
 func isCurrentCommit(t *testing.T, commit string) bool {
 	t.Helper()
+	if candidate, published := publishedCandidate(t); published {
+		return commit == candidate.commit
+	}
 	_, declared := os.LookupEnv(currentCommitVariable)
 	if _, bazel := os.LookupEnv("TEST_SRCDIR"); bazel && !declared {
 		t.Logf("%s is unset and a Bazel sandbox has no checkout to read it from, so the build of %s counts as an earlier one", currentCommitVariable, commit)
@@ -205,7 +228,8 @@ func (binary twoBuildExecutable) start(t *testing.T, databaseURL string, options
 	if err != nil {
 		t.Fatalf("measure launch executable: %v", err)
 	}
-	options.Binary, options.EarlierBuild = binary.path, binary.earlier
+	binary.requirePublished(t, file)
+	options.Binary, options.EarlierBuild, options.Published = binary.path, binary.earlier, binary.image != nil
 	if _, set := options.Env["GOMAXPROCS"]; !set {
 		env := make(map[string]string, len(options.Env)+1)
 		maps.Copy(env, options.Env)
@@ -273,6 +297,7 @@ func recordTwoBuildServer(t *testing.T, process *dispatchProcess) {
 	} else {
 		launch.file.requirePath(t, binary.path)
 	}
+	binary.requirePublished(t, actual)
 	stamp := defectsServerCommit(t, process)
 	if stamp != binary.stamp || (stamp == "" && binary.input.Control == "") {
 		t.Fatalf("running executable %s reports commit %q, want %q (control %q)", binary.path, stamp, binary.stamp, binary.input.Control)
@@ -306,6 +331,7 @@ func openTwoBuildCommand(t *testing.T, binary twoBuildExecutable, command *exec.
 		t.Fatalf("measure command executable: %v", err)
 	}
 	file.requirePath(t, command.Path)
+	binary.requirePublished(t, file)
 	return file
 }
 

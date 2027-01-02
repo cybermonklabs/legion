@@ -35,6 +35,15 @@
 //packages/envoy/cmd/dispatch:dispatch_issue_list_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_memory_decode_cap_test
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_documents_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_documents_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test
+//packages/envoy/cmd/dispatch:dispatch_twobuild_transition_migrations_edited_shipped_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+//packages/envoy/cmd/dispatch:dispatch_twobuild_transition_migrations_lane_seed_census_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+//packages/envoy/cmd/dispatch:dispatch_twobuild_transition_migrations_replaced_file_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+//packages/envoy/cmd/dispatch:dispatch_twobuild_transition_repair_broker_callout_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+//packages/envoy/cmd/dispatch:dispatch_twobuild_transition_repair_listener_grant_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+//packages/envoy/cmd/dispatch:dispatch_twobuild_transition_step_lane_record_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+//packages/envoy/cmd/dispatch:dispatch_twobuild_transition_step_migrates_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+//packages/envoy/cmd/dispatch:dispatch_twobuild_transition_step_planted_migration_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+//packages/envoy/cmd/dispatch:dispatch_twobuild_transition_step_rollback_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
 //packages/envoy/cmd/dispatch:dispatch_waiting_write_stop_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_migrate_bounds_test
 //packages/envoy/cmd/listener:listener_event_lines_test	-	-	moved from //packages/envoy/cmd/listener:listener_test_shard_21
 //packages/envoy/cmd/listener:listener_expiry_runs_test	-	-	moved from //packages/envoy/cmd/listener:listener_test_shard_22

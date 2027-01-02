@@ -578,6 +578,15 @@
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	medium	moderate	120
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_documents_test	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test
 //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test	medium	moderate	120
+//packages/envoy/cmd/dispatch:dispatch_twobuild_transition_migrations_edited_shipped_test	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+//packages/envoy/cmd/dispatch:dispatch_twobuild_transition_migrations_lane_seed_census_test	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+//packages/envoy/cmd/dispatch:dispatch_twobuild_transition_migrations_replaced_file_test	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+//packages/envoy/cmd/dispatch:dispatch_twobuild_transition_repair_broker_callout_test	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+//packages/envoy/cmd/dispatch:dispatch_twobuild_transition_repair_listener_grant_test	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+//packages/envoy/cmd/dispatch:dispatch_twobuild_transition_step_lane_record_test	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+//packages/envoy/cmd/dispatch:dispatch_twobuild_transition_step_migrates_test	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+//packages/envoy/cmd/dispatch:dispatch_twobuild_transition_step_planted_migration_test	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+//packages/envoy/cmd/dispatch:dispatch_twobuild_transition_step_rollback_test	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
 //packages/envoy/cmd/dispatch:dispatch_waiting_write_stop_test	medium	moderate	120	//packages/envoy/cmd/dispatch:dispatch_migrate_bounds_test
 //packages/envoy/cmd/dispatch:issue_create_clients_test	medium	moderate	180
 //packages/envoy/cmd/dispatch:issue_create_receiver_test	medium	moderate	180

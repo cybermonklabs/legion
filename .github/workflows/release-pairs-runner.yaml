@@ -1,0 +1,91 @@
+name: Release pairs runner
+
+# The check of the released-binary runner (packages/envoy/scripts/release-pairs-bundle.sh) on a pull
+# request that changes it: release-pairs-fixture-control.sh builds two fixture images from two fixture
+# commits, records their digests, and runs the runner on each beside a published Dispatch release.
+# The good image passes both directions, and the bad image fails at the older build's read.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .github/workflows/release-pairs-runner.yaml
+      - packages/envoy/cmd/dispatch/shutdown_test.go
+      - packages/envoy/cmd/dispatch/twobuild_*_test.go
+      - packages/envoy/internal/twobuild/**
+      - packages/envoy/scripts/release-pairs-bundle*
+      - packages/envoy/scripts/release-pairs-fixture-control.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.run_attempt != '1' && format('release-pairs-runner-pr-{0}-rerun-{1}-{2}', github.event.pull_request.number, github.run_id, github.run_attempt) || format('release-pairs-runner-pr-{0}', github.event.pull_request.number) }}
+  cancel-in-progress: ${{ github.run_attempt == '1' }}
+
+jobs:
+  fixture-images:
+    name: fixture images
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      # The published legion-envoy-v102.3.0 Envoy image by its index digest, the previous role.
+      PREVIOUS_IMAGE: ghcr.io/cybermonklabs/legion/envoy@sha256:509b0cff10061f38578b8f1f424fcc17f855f810b5a6ee4def932306ff83794c
+      PREVIOUS_RELEASE: legion-envoy-v102.3.0
+      PREVIOUS_COMMIT: 42f3fd732fbc027913c1fac3ba204dd153ce5044
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Install crane and check skopeo
+        run: |
+          set -euo pipefail
+          tools=$RUNNER_TEMP/tools
+          mkdir -p "$tools"
+          source .github/scripts/ci-tools.sh
+          ci_tools_fetch crane "$RUNNER_TEMP/crane.tar.gz"
+          tar -xzf "$RUNNER_TEMP/crane.tar.gz" -C "$tools" crane
+          echo "$tools" >> "$GITHUB_PATH"
+          skopeo --version
+          if [[ ! -f /etc/containers/policy.json ]]; then
+            mkdir -p "$HOME/.config/containers"
+            printf '{"default":[{"type":"insecureAcceptAnything"}]}\n' > "$HOME/.config/containers/policy.json"
+          fi
+      - name: Start PostgreSQL
+        run: |
+          set -euo pipefail
+          image=$(awk '
+            /name = "ci_pgvector_textsearch"/ { selected = 1 }
+            selected && /digest =/ { split($0, a, "\""); digest = a[2] }
+            selected && /image =/ { split($0, a, "\""); image = a[2] }
+            selected && /^\)/ { if (digest && image) print image "@" digest; exit }
+          ' bazel/images/images.MODULE.bazel)
+          [[ $image =~ ^ghcr\.io/cybermonklabs/legion/ci@sha256:[0-9a-f]{64}$ ]]
+          container=$(docker run --detach --shm-size=1g --publish 127.0.0.1::5432 \
+            --tmpfs /var/lib/postgresql:rw,size=4g --env POSTGRES_INITDB_ARGS=--no-sync \
+            --env POSTGRES_USER=postgres --env POSTGRES_PASSWORD=ci --env POSTGRES_DB=postgres \
+            "$image" -c pg_textsearch.compress_segments=off -c max_connections=1255 -c max_prepared_transactions=10 \
+            -c fsync=off -c synchronous_commit=off -c full_page_writes=off)
+          timeout 60 bash -c 'until docker exec "$1" pg_isready --quiet --host 127.0.0.1 --username postgres; do sleep 1; done' bash "$container"
+          address=$(docker port "$container" 5432/tcp)
+          [[ $address =~ ^127\.0\.0\.1:[0-9]+$ ]]
+          echo "DISPATCH_TEST_DATABASE_URL=postgres://postgres:ci@$address/postgres?sslmode=disable" >> "$GITHUB_ENV"
+      - name: Build two fixture images and run the runner on them
+        run: >-
+          bash packages/envoy/scripts/release-pairs-fixture-control.sh . "$RUNNER_TEMP/fixture-control"
+          "$PREVIOUS_IMAGE" "$PREVIOUS_RELEASE" "$PREVIOUS_COMMIT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: release-pairs-fixture-control-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/fixture-control/fixture-images.json
+            ${{ runner.temp }}/fixture-control/records
+          if-no-files-found: warn
