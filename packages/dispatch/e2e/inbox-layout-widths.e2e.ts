@@ -428,55 +428,55 @@ async function swipeItem(page: Page, way: "left" | "right"): Promise<void> {
 // it - a swipe to the left the next, to the right the previous - as the strip's Previous and
 // Next do; one swipe is one navigation, to that item, and never the browser's own back gesture;
 // a scroll down opens no other item; and a pan inside a code block or a table scrolls that block.
-// SLOW(>=2s): eight items seeded, then three windows, each swiped, stepped, scrolled and panned.
-test("a swipe opens the next or the previous item @phone", async ({ baseURL }) => {
-  test.slow();
-  const names = ["eastern", "northern", "western", "southern", "coastal"];
-  const { asks, firstIssue } = await seedQuestions(names.length, (index) =>
-    wideQuestion(names[index] ?? "")
-  );
-  const replyIds: string[] = [];
-  const cards = new Map<string, { kind: "question" | "approval" | "thread"; card: string }>();
-  for (const ask of asks) {
-    cards.set(ask, {
-      card: `[data-ask-card="${ask}"] [data-ask-kind="question"]`,
-      kind: "question",
-    });
-  }
-  const moved = await createIssue({
-    project: "CORE",
-    spec: "# Ledger cluster move\n\nThe mirror moves first and the ledger one day later.\n",
-    title: "Ledger cluster move",
-  });
-  const approval = withOpenedAsk(
-    await requestApproval(
-      moved.primary_artifact_id,
-      { summary: "The mirror-first plan." },
-      asSession()
-    )
-  ).ask.id;
-  cards.set(approval, {
-    card: `[data-ask-card="${approval}"] [data-ask-kind="approval"]`,
-    kind: "approval",
-  });
-  for (const [index, root] of [
-    "The mirror's window moved an hour later last night, and nobody said why.",
-    "The replica waited three hours after the drain, against the two the cap allows.",
-  ].entries()) {
-    const thread = await seedCommentThread(
-      firstIssue,
-      `${root} (${index + 1})`,
-      "The window moves back tonight."
+for (const size of SWIPE_WINDOWS) {
+  const named = `${size.width}x${size.height}`;
+  // SLOW(>=2s): eight items seeded, then one window, swiped, stepped, scrolled and panned.
+  test(`a swipe opens the next or the previous item at ${named} @phone`, async ({ baseURL }) => {
+    test.slow();
+    const names = ["eastern", "northern", "western", "southern", "coastal"];
+    const { asks, firstIssue } = await seedQuestions(names.length, (index) =>
+      wideQuestion(names[index] ?? "")
     );
-    replyIds.push(replyRowId(thread));
-    cards.set(replyRowId(thread), {
-      card: `article[data-inbox-thread-card="${thread}"]`,
-      kind: "thread",
+    const replyIds: string[] = [];
+    const cards = new Map<string, { kind: "question" | "approval" | "thread"; card: string }>();
+    for (const ask of asks) {
+      cards.set(ask, {
+        card: `[data-ask-card="${ask}"] [data-ask-kind="question"]`,
+        kind: "question",
+      });
+    }
+    const moved = await createIssue({
+      project: "CORE",
+      spec: "# Ledger cluster move\n\nThe mirror moves first and the ledger one day later.\n",
+      title: "Ledger cluster move",
     });
-  }
-  const wide = asks[2] ?? "";
-  for (const size of SWIPE_WINDOWS) {
-    const named = `${size.width}x${size.height}`;
+    const approval = withOpenedAsk(
+      await requestApproval(
+        moved.primary_artifact_id,
+        { summary: "The mirror-first plan." },
+        asSession()
+      )
+    ).ask.id;
+    cards.set(approval, {
+      card: `[data-ask-card="${approval}"] [data-ask-kind="approval"]`,
+      kind: "approval",
+    });
+    for (const [index, root] of [
+      "The mirror's window moved an hour later last night, and nobody said why.",
+      "The replica waited three hours after the drain, against the two the cap allows.",
+    ].entries()) {
+      const thread = await seedCommentThread(
+        firstIssue,
+        `${root} (${index + 1})`,
+        "The window moves back tonight."
+      );
+      replyIds.push(replyRowId(thread));
+      cards.set(replyRowId(thread), {
+        card: `article[data-inbox-thread-card="${thread}"]`,
+        kind: "thread",
+      });
+    }
+    const wide = asks[2] ?? "";
     const own = await chromium.launch({ channel: "chromium" });
     const context = await own.newContext({
       baseURL,
@@ -658,8 +658,8 @@ test("a swipe opens the next or the previous item @phone", async ({ baseURL }) =
       await context.close();
       await own.close();
     }
-  }
-});
+  });
+}
 
 // SLOW(>=2s): two threads seeded, then a browser of its own that opens the Inbox twice.
 test("a swipe that lands on a thread's loading rows opens the item beside it, though the thread's read ends under the finger", async ({
