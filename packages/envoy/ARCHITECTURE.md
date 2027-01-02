@@ -2347,6 +2347,9 @@ The six share one module, which pins their dependency versions, and one image; t
   Hiding the rows shows nothing for a route that reads only through a function that runs as the tables' owner: there the test requires the role of each of its statements (`storetest.RequestRoles`).
   A route that reads nothing of its own, or reads only under owner rules, has no rows to hide: its test holds it to that with `RequireNoStatement` or `RequireOwnerRules` of the same states.
 
+- The report of a hit opened from a search runs on the request pool, and reads and locks its search record and stores the hit as the tables' owner, under an owner rule that its route declares (`search.OwnerLocksOwnSearchRecord`, `store.AsOwner`).
+  Each of those statements holds the server's rule of the record's maker and of what the caller sees now (`searchRecordOfItsMakerSeenSQL`), the reads of projects included.
+
 - Each table of content has a policy for `dispatch_app` too, rendered from its class in `RowSecurityClasses` (`store/row_security_policies.go`), and every other database login keeps its access, as on `issues`.
   A read-only login is the exception while a project is private: it then reads the rows that quote other items as the evidence of a run only if it may dump the database (`goingEvidenceConditions`).
   A table whose policy admits `dispatch_app` to no row gives that role no right either, so a request that names it fails instead of reading nothing.
