@@ -24,8 +24,8 @@ var (
 	VerificationOff = Condition{"verification off"}
 	// VerificationNumberInvalid is a verification read whose number is no positive whole number.
 	VerificationNumberInvalid = Condition{"verification number invalid"}
-	// VerificationPullRequestUnknown is a verification read of a pull request that Dispatch holds no
-	// head of, or that no issue owns (verification_pr_issue).
+	// VerificationPullRequestUnknown is a verification read with no revision of a pull request that
+	// Dispatch holds no open or merged head of, or that no issue owns (verification_pr_issue).
 	VerificationPullRequestUnknown = Condition{"verification pull request unknown"}
 	// VerificationRevisionAndLive is a verification read that asks for a stored revision and for a
 	// decision made for the read (live=true) together.
