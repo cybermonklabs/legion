@@ -83,6 +83,13 @@ const answered = (uuid: string, time: number, id: string, words: string, outcome
     type: "user",
   })
 
+const requestCopy = (id: string, words: string): Row => ({
+  hash: "190a5aca35507093be750b34bff5ba03",
+  message: { content: [{ content: words, tool_use_id: id, type: "tool_result" }], role: "user" },
+  sessionId: SESSION,
+  type: "api-request-blob",
+})
+
 function notice(status: string, tasks: readonly string[] = [TASK], toolUse: string | null = CALL) {
   return [
     "<task-notification>",
@@ -194,9 +201,30 @@ interface Source {
   readonly end: End
   readonly restartEnd?: End
   readonly restartRow?: End
+  readonly copied?: "before" | "after"
 }
 
+const COPIED: readonly Source[] = [BASH, MONITOR, SUBAGENT].flatMap((kickoff) =>
+  (["before", "after"] as const).map((copied) => ({
+    copied,
+    end: ["completed", ENDED],
+    kickoff,
+    live: [
+      told(
+        "end",
+        ENDED,
+        notice("completed", [kickoff === SUBAGENT ? AGENT : TASK]),
+        "task_notification",
+      ),
+      typed("next", ENDED + 1_000, "Go on."),
+    ],
+    name: `a notice, for ${kickoff.tool} whose result the file also holds in a request, ${copied} its own row`,
+    restartedAt: LATER,
+  })),
+)
+
 const SOURCES: readonly Source[] = [
+  ...COPIED,
   {
     end: ["completed", ENDED],
     kickoff: BASH,
@@ -432,7 +460,9 @@ async function read(source: Source, dropped: boolean, watching: boolean) {
     await settle()
     await add([
       asked("kickoff-call", START + 1_000, CALL, kickoff.tool, kickoff.input),
+      ...(source.copied === "before" ? [requestCopy(CALL, kickoff.words)] : []),
       answered("kickoff-result", START + 2_000, CALL, kickoff.words, kickoff.outcome),
+      ...(source.copied === "after" ? [requestCopy(CALL, kickoff.words)] : []),
     ])
     const fillers = dropped
       ? Array.from({ length: AGENT_STREAM_LIMITS.historyMessages }, (_, index) =>

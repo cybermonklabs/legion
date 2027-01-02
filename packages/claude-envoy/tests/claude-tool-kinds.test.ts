@@ -223,6 +223,7 @@ test("a shell command that left with a non-zero code is failed, not an exit code
     message: { content: [{ tool_use_id: "toolu_1", type: "tool_result" }], role: "user" },
     timestamp: at(30),
     toolUseResult: "Error: Exit code 137",
+    type: "user",
   }
   const record = claudeToolRecord(row)
   expect(record).toEqual({ endedAt: Date.parse(at(30)), toolCallId: "toolu_1" })
@@ -244,6 +245,7 @@ test("a call the runtime recorded as denied is incomplete, and one record never 
     message: { content: [{ tool_use_id: "toolu_2", type: "tool_result" }], role: "user" },
     toolDenialKind: "user-rejected",
     toolUseResult: "User rejected tool use",
+    type: "user",
   }
   const record = claudeToolRecord(row)
   expect(record).toEqual({ denied: true, toolCallId: "toolu_2" })
@@ -270,9 +272,18 @@ test("a row with two tool results keeps no record, and a row with none keeps non
         role: "user",
       },
       toolUseResult: { filePath: "/w/a.ts", structuredPatch: [] },
+      type: "user",
     }),
   ).toBeUndefined()
-  expect(claudeToolRecord({ message: { content: "words", role: "user" } })).toBeUndefined()
+  expect(
+    claudeToolRecord({ message: { content: "words", role: "user" }, type: "user" }),
+  ).toBeUndefined()
+})
+
+test("the copy of a tool result that a model request holds keeps no record", () => {
+  const message = { content: [{ tool_use_id: "toolu_1", type: "tool_result" }], role: "user" }
+  expect(claudeToolRecord({ message, type: "user" })).toEqual({ toolCallId: "toolu_1" })
+  expect(claudeToolRecord({ hash: "190a", message, type: "api-request-blob" })).toBeUndefined()
 })
 
 const CALL = (id: string, name: string, input: Row, uuid: string, parentUuid: string): Row => ({
@@ -665,6 +676,7 @@ test("a task edit's record holds its change to the list, and a page's row-local 
     message: { content: [{ tool_use_id: "toolu_task", type: "tool_result" }], role: "user" },
     timestamp: at(30),
     toolUseResult: { success: true, taskId: "1", updatedFields: ["status"] },
+    type: "user",
   }
   const before = [{ content: "Read the notes", status: "pending" as const }]
   const after = [{ content: "Read the notes", status: "completed" as const }]
