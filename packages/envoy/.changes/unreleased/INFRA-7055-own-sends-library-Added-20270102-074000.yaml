@@ -3,8 +3,8 @@ body: |-
   **A Go program on Envoy's new path can store the messages that it sends by itself.**
   `nativeclient.Session` has `SendToAgent`, `SendToTeam` and `SendToRole`. It keeps each message
   until the log has it, tries again after every pause and over every new connection, and tells the
-  caller how it ended. `CloseSends` gives what is kept up to 11 minutes more and returns what is
-  not stored. The session sends this way only where the answer to its token says `envoy_sends:
+  caller how it ended. `CloseSends` gives what is kept up to 11 minutes more and returns what it
+  gave up then. The session sends this way only where the answer to its token says `envoy_sends:
   own`, which `cipherclient` now reads; otherwise the caller gets `ErrNotOwnSends` and uses the
   listener.
 time: 2027-01-02T07:40:00Z

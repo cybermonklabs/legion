@@ -20,8 +20,9 @@
 // handled. The host stores what the session has to know after a restart, and gives it back in Config.Mail.
 //
 // What the host sends goes out on the session's one loop, where Rights.OwnSends allows it: to an agent or a team
-// into the log, and to a role through the role service. A message stays in memory until the log has it, is the same
-// at each try, and ends in one of three ways that its caller hears: stored, refused for good, or given up as the
+// into the log, and to a role through the role service. A message stays in memory until the log has it. It keeps its
+// text and its ID at each try, but after new rights it can name other rights of its sender, and after a lost project
+// another address. It ends in one of three ways that its caller hears: stored, refused for good, or given up as the
 // session closes. Nothing of it is on a disk, so a crash loses what was kept.
 //
 // The library shows nothing, stores nothing for its host, and does not choose between the listener's path

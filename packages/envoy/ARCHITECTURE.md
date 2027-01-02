@@ -5095,7 +5095,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A session of `nativeclient` stores its own messages in the log only where the answer to its token says so (`envoy_sends: own`), and a host that may not gets `ErrNotOwnSends` and sends through the listener (`sends.go`).
   It keeps each message in memory alone until the log has it or refuses it for good, and tries it again under the same id, which the log drops as a repeat for 72 hours.
-  So what a host may not lose it gives to `CloseSends` before its program ends, and that returns what is not stored.
+  So a host that may lose none calls `CloseSends` before its program ends, which waits for them and returns those that it gave up.
+  One that is refused meanwhile says so only through its own result.
   A message to a role goes to the role service, which alone may write there.
   A message whose project the session has lost goes on under none, but one that the log can hold already keeps its address: under another one the same message could stand in the log twice.
 

@@ -501,8 +501,6 @@ func TestOwnSend_AMessageTooLargeForTheConnectionIsRefused(t *testing.T) {
 	})
 }
 
-// The role service names the least wait before the next try, which holds over a new connection too. A failure of the
-// service is tried again, and its refusal is not.
 // A connection that does not send a message, as one of a host without roles does, leaves it kept. The log says why, and
 // says it once.
 func TestOwnSend_TheLogSaysWhyAMessageDoesNotGoOut(t *testing.T) {
@@ -523,6 +521,8 @@ func TestOwnSend_TheLogSaysWhyAMessageDoesNotGoOut(t *testing.T) {
 	})
 }
 
+// The role service names the least wait before the next try, which holds over a new connection too. A failure of the
+// service is tried again, and its refusal is not.
 func TestOwnSend_ARoleServiceThatFailsIsAskedAgainAndOneThatRefusesIsNot(t *testing.T) {
 	plays(t, func(t *testing.T) {
 		r, box := newSendRig(t, "ACME")
