@@ -603,12 +603,17 @@ func requireRestoreRefused(t *testing.T, route core.ApiRouteForTest, input keyed
 
 func (call keyedCall) sentOnce(t *testing.T, name string) (keyedChange, bool) {
 	t.Helper()
+	call.dieBeforeSettling(t)
 	before := call.stateBefore(t)
-	answer, reached := call.serve(t, call.request(t), name)
+	sent := call.request(t)
+	answer, reached := call.serve(t, sent, name)
 	if !call.succeeded(answer) {
 		t.Fatalf("%s, with no commit failed, answered %d %s, want %s", name, answer.Code, apitest.CutBody(answer.Body.String()), call.Want())
 	}
-	return before.change(t, call.withoutRewriteLog(t, before, call.State(t))), reached
+	after := call.State(t)
+	change := before.change(t, call.withoutRewriteLog(t, before, after))
+	call.repeatAfterDeath(t, name, sent, answer)
+	return change, reached
 }
 
 func (call keyedCall) serve(t *testing.T, sent *http.Request, name string) (*httptest.ResponseRecorder, bool) {
