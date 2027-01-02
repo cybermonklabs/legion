@@ -96,7 +96,7 @@ func (c call) name() string {
 
 func (r *runner) watchCalls(ctx context.Context) {
 	shortest := r.settings.Limits.shortest()
-	if shortest == 0 {
+	if shortest == 0 || r.settings.RoleType == "controller" {
 		return
 	}
 	for {
