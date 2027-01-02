@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
+import type { Message, MessageDelivery } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
-
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import type { Message, MessageDelivery } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { type SendStatusContext, sendStatusMarks, sendStatusTimes } from "./send-status";
 
