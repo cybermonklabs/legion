@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/agentsession/agentsessiontest"
 	"github.com/sjawhar/envoy/agentsocket"
 	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
+	"github.com/sjawhar/envoy/internal/writeoutcome"
 	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -88,14 +90,15 @@ func (f connFault) applies(n int) bool { return slices.Contains(f.conns, n) }
 func allConns() []int { return []int{1, 2, 3, 4, 5, 6, 7, 8} }
 
 type listenerCase struct {
-	id        string
-	answers   []listenerclienttest.Answer
-	fault     connFault
-	key       string
-	cancel    cancelAt
-	roundTrip bool
-	only2     bool
-	want      outcome
+	id         string
+	answers    []listenerclienttest.Answer
+	fault      connFault
+	key        string
+	cancel     cancelAt
+	roundTrip  bool
+	refuseFrom int
+	only2      bool
+	want       outcome
 }
 
 type transportCase struct {
@@ -133,6 +136,22 @@ func (e *erringTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		_ = r.Body.Close()
 	}
 	return nil, errors.New("the connection broke, and how much of the request went out is not known")
+}
+
+type permitTransport struct {
+	base  http.RoundTripper
+	from  int32
+	trips atomic.Int32
+}
+
+func (p *permitTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if p.trips.Add(1) >= p.from {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		return nil, fmt.Errorf("checking the write permit: %w", &writeoutcome.Refusal{Code: "turn_over", Status: http.StatusConflict, Err: errors.New("the turn is over")})
+	}
+	return p.base.RoundTrip(r)
 }
 
 func runListener(t *testing.T, tc listenerCase, tr transportCase) {
@@ -173,8 +192,12 @@ func runListener(t *testing.T, tc listenerCase, tr transportCase) {
 	transport.DisableKeepAlives = true
 	var roundTripper http.RoundTripper = transport
 	erring := &erringTransport{}
-	if tc.roundTrip {
+	permit := &permitTransport{base: transport, from: int32(tc.refuseFrom)}
+	switch {
+	case tc.roundTrip:
 		roundTripper = erring
+	case tc.refuseFrom != 0:
+		roundTripper = permit
 	}
 	caller, err := listenerclient.NewCaller(t.Context(), listenerclient.Options{BaseURL: f.URL(), Bearer: bearer, Transport: roundTripper})
 	if err != nil {
@@ -216,7 +239,7 @@ func runListener(t *testing.T, tc listenerCase, tr transportCase) {
 			requests = append(requests, r)
 		}
 	}
-	checkListener(t, tc.want, result, err, key, requests, len(f.Effects(sendRoute)), int(dials.Load()), elapsed, int(erring.trips.Load()))
+	checkListener(t, tc.want, result, err, key, requests, len(f.Effects(sendRoute)), int(dials.Load()), elapsed, int(erring.trips.Load()+permit.trips.Load()))
 	for _, r := range requests {
 		if tr.tls && r.Proto != 2 {
 			t.Errorf("a request reached the TLS listener over HTTP/%d; want HTTP/2", r.Proto)

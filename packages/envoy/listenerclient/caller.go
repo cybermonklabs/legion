@@ -67,7 +67,9 @@ func (Options) GoString() string { return "listenerclient.Options" }
 // answer's X-Request-Id header, which the listener itself does not set; a proxy in front of it may.
 // Kept is the 202 answer of a send. CANCELLED is a call whose context ended before the listener's
 // whole answer was read: it is not tried again, Unwrap gives the context's error (context.Canceled or
-// context.DeadlineExceeded), and Applied is no unless a write reached the listener (answer_lost).
+// context.DeadlineExceeded), and Applied is the outcome that the request's bytes and the answer's
+// status give, as writeoutcome.Judge says: no when nothing of a write went out or a refusal came,
+// unknown when a write went out and no status, a 408 or a 5xx came, answer_lost for a 2xx.
 type Error struct {
 	Code           string
 	Detail         string
@@ -101,24 +103,26 @@ type Result[T any] struct {
 // value. It reads no process environment (the caller passes a lookup function), prints nothing,
 // and never puts a bearer, a traded token or a DPoP proof in an error or a String.
 //
-// A call ends in one of these outcomes. Done: a 2xx answer other than 202. Kept: a 202 answer, a
-// failure for the caller (code KEPT, Applied "yes"). A definite refusal: a 4xx answer the listener
-// gives as final, with its code, expected fields and request id (Applied "no"), or a local check
-// that refuses before any request (Applied "no"). Key taken: the listener answers a keyed write
-// whose idempotency key another sender's message holds with that message scrubbed of its sender
-// and body (the client advertises Envoy-Reads: key-taken for it); that is code KEY_TAKEN, Applied
-// "conflict". The same caller reusing its own key gets its earlier message back with duplicate set,
-// which is done. Unknown: a write whose request may have reached the listener and whose answer was
-// lost, or was a 5xx or 408 after the last attempt (Applied "unknown", with the key to send again).
-// No receipt: a 2xx answer to a send or publish that is no listener receipt, because it names no
-// event_id or cannot be read, is code INVALID_ANSWER, Applied "answer_lost", with the key, and is
-// neither done nor kept.
+// A call ends in one of these outcomes, which writeoutcome.Judge gives from the request's bytes on
+// the connection, the answer's status, whether its body came whole, and its stable code. Done: a 2xx
+// answer other than 202. Kept: a 202 answer to a write, whatever its body, a failure for the caller
+// (code KEPT, Applied "yes"). A definite refusal: a 4xx answer the listener gives as final, with its
+// code, expected fields and request id, a 408 or 5xx whose stable code says that nothing was stored,
+// or a local check that refuses before any request (Applied "no"). Key taken: a 409 whose code is
+// key_taken, or the listener's answer to a keyed write whose idempotency key another sender's
+// message holds, that message scrubbed of its sender and body (the client advertises Envoy-Reads:
+// key-taken for it); that is Applied "conflict". The same caller reusing its own key gets its
+// earlier message back with duplicate set, which is done. Unknown: a write whose request may have
+// reached the listener and whose answer was lost, or was a 5xx or 408 with no such code after the
+// last attempt (Applied "unknown", with the key to send again); a second attempt that is refused, is
+// not made or sends nothing leaves a first unknown attempt unknown. No receipt: a 2xx answer other
+// than 202 to a send or publish whose body was cut, or that is no listener receipt because it names
+// no event_id or cannot be read, is code INVALID_ANSWER, Applied "answer_lost", with the key.
 //
 // Each request is a Client's: Client's code builds it with the bearer, sends it and reads its
 // answer. The Caller adds its User-Agent and, on a keyed write, the Envoy-Reads header; its own Doer
-// adds a traded credential. An answer whose body is cut short is judged by its status, as Client
-// judges it, unless the caller's context ended while the body was read: that call is CANCELLED
-// with the answer's status, whatever the status, a refusal's or a failure's as a 2xx's.
+// adds a traded credential. A write permit that refuses an attempt before any byte of it went out
+// (a writeoutcome.Refusal from the transport) ends the call with that refusal's code and status.
 //
 // The retry schedule is the TypeScript transport's (packages/envoy-client/src/transport.ts, with
 // LISTENER_CALL_ATTEMPTS, LISTENER_CALL_TIMEOUT_MS and LISTENER_CALL_RETRY_DELAY_MS of
@@ -499,7 +503,7 @@ func (c *Caller) attempt(ctx context.Context, method, path string, body []byte, 
 		case !a.Cancelled && c.traded && !trace.reached.Load():
 			verdict := writeoutcome.Judge(a)
 			e := localError("NOT_SIGNED_IN", "the broker did not trade a new listener credential for session "+c.session+" during the call")
-			e.Retryable = verdict.Retryable
+			e.Retryable = verdict.Again
 			return Result[struct{}]{}, e, verdict
 		}
 		a.Bytes = trace.bytes()
@@ -545,7 +549,7 @@ func (c *Caller) problem(ctx context.Context, key string, a writeoutcome.Attempt
 	if verdict.Outcome == writeoutcome.Done {
 		return nil
 	}
-	e := &Error{Status: a.Status, RequestID: c.redact(requestID(result.Headers)), Applied: verdict.Applied(), Retryable: verdict.Retryable}
+	e := &Error{Status: a.Status, RequestID: c.redact(requestID(result.Headers)), Applied: verdict.Applied(), Retryable: verdict.Again}
 	if verdict.Outcome != writeoutcome.Failed {
 		e.IdempotencyKey = key
 	}

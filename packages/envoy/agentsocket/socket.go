@@ -278,12 +278,7 @@ func exchange(ctx context.Context, conn *countedConn, reader *bufio.Reader, user
 	data, err := io.ReadAll(resp.Body)
 	attempt.Bytes, attempt.Status, attempt.Complete, attempt.Cancelled = writeoutcome.BytesSome, resp.StatusCode, err == nil, ctx.Err() != nil
 	if attempt.Status/100 == 2 && attempt.Complete {
-		if err := decode(path, data, output); err != nil {
-			if errors.Is(err, agentsession.ErrInvalidSocketSession) {
-				return err
-			}
-			attempt.Unreadable = true
-		}
+		attempt.Unreadable = decode(data, output) != nil
 	}
 	return outcomeOf(path, attempt, data)
 }
@@ -321,9 +316,7 @@ func outcomeOf(path string, attempt writeoutcome.Attempt, data []byte) error {
 		Code   string `json:"code"`
 		Detail string `json:"error"`
 	}
-	if attempt.Complete {
-		_ = json.Unmarshal(data, &refusal)
-	}
+	_ = json.Unmarshal(data, &refusal)
 	if refusal.Code == "" {
 		refusal.Code = "failed"
 	}
@@ -333,16 +326,9 @@ func outcomeOf(path string, attempt writeoutcome.Attempt, data []byte) error {
 	return &Error{Code: refusal.Code, Detail: refusal.Detail, Status: attempt.Status, Applied: verdict.Applied(), Retryable: refusal.Code == "not_connected"}
 }
 
-func decode(path string, data []byte, output any) error {
+func decode(data []byte, output any) error {
 	if json.Unmarshal(data, output) == nil && !bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
 		return nil
-	}
-	var members map[string]json.RawMessage
-	if path == "/session" && json.Unmarshal(data, &members) == nil {
-		var session string
-		if raw, ok := members["session"]; ok && json.Unmarshal(raw, &session) != nil {
-			return fmt.Errorf("%w: its session member is not a string", agentsession.ErrInvalidSocketSession)
-		}
 	}
 	return errUnreadable
 }

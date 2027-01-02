@@ -99,6 +99,8 @@ func listenerCases() []listenerCase {
 		{id: "A40", roundTrip: true, answers: []answer{ok200}, want: failure(unknown, 0, 0).with(func(o *outcome) { o.trips = 2 })},
 		{id: "A45", answers: []answer{{Status: 400, EchoCredentials: true}}, want: failure(no, 400, 1)},
 		{id: "A49", fault: connFault{conns: firstConn}, answers: []answer{refusal(403, refused)}, want: failure(no, 403, 1).with(func(o *outcome) { o.dials = 2 })},
+		{id: "interface/refused-first", refuseFrom: 1, answers: []answer{ok200}, want: failure(no, 409, 0).with(func(o *outcome) { o.code = "turn_over"; o.effects = 0; o.trips = 1 })},
+		{id: "interface/unknown-then-refused", refuseFrom: 2, answers: []answer{drop, ok200}, want: failure(unknown, 0, 1).with(func(o *outcome) { o.code = "TRANSPORT"; o.detail = []string{"turn_over"}; o.trips = 2 })},
 	}
 }
 

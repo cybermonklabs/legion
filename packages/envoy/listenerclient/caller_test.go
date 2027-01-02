@@ -70,7 +70,7 @@ func TestWriteOutcomes(t *testing.T) {
 	}{
 		{"kept", `{"event_id":"e-1","kept":true,"recipient":"target"}`, "KEPT", "yes", 202, 1},
 		{"refused", `{"code":"bad_source","error":"source refused","expected":["source_session"]}`, "bad_source", "no", 403, 1},
-		{"taken", `{"event_id":"held","dedupe_key":"agent-send:target:key","duplicate":true}`, "KEY_TAKEN", "conflict", 200, 1},
+		{"taken", `{"event_id":"held","topic":"notifications.agent.target","source":"","payload_summary":"","dedupe_key":"agent-send:target:key","duplicate":true}`, "KEY_TAKEN", "conflict", 200, 1},
 		{"unconfirmed", `{"code":"maybe_stored","error":"did not answer"}`, "maybe_stored", "unknown", 503, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -222,7 +222,7 @@ func TestOutcomesOfWritesThatMayHaveLanded(t *testing.T) {
 		status, calls     int
 		applied           string
 	}{
-		{"not sent", "/v1/messages/send", `{"error":"` + contracts.MessageNotSentPrefix + `: the bus refused it"}`, 503, 2, "no"},
+		{"not sent", "/v1/messages/send", `{"code":"not_sent","error":"` + contracts.MessageNotSentPrefix + `: the bus refused it"}`, 503, 2, "no"},
 		{"unkeyed write", "/v1/interests/subscribe", `{"error":"the bus did not answer"}`, 503, 1, "unknown"},
 		{"timeout", "/v1/messages/send", `{"error":"timeout"}`, 408, 2, "unknown"},
 	} {

@@ -28,8 +28,11 @@ func TestAMessageAnswerWithoutAReceiptIsAnInvalidAnswerWhoseAnswerWasLost(t *tes
 			f := listenerclienttest.New(t)
 			f.Script(http.MethodPost, tc.Route, listenerclienttest.Answer{Status: tc.Status, Header: http.Header{"X-Request-Id": {"req-9"}}, Body: tc.Body})
 			_, err := writeMessage(t.Context(), newCaller(t, listenerclient.Options{BaseURL: f.URL()}), tc.Route, "key-9")
-			e := wantError(t, err, "INVALID_ANSWER", listenerclient.AppliedAnswerLost)
-			if e.IdempotencyKey != "key-9" || e.Status != tc.Status || e.RequestID != "req-9" || e.Retryable || e.Kept != nil {
+			if tc.Status == http.StatusAccepted {
+				if e := wantError(t, err, "KEPT", listenerclient.AppliedYes); e.IdempotencyKey != "key-9" || e.Status != tc.Status || e.Retryable || e.Kept != nil {
+					t.Errorf("error %+v; want a 202 with no receipt kept, with the key key-9, status 202, no second try and no kept receipt", e)
+				}
+			} else if e := wantError(t, err, "INVALID_ANSWER", listenerclient.AppliedAnswerLost); e.IdempotencyKey != "key-9" || e.Status != tc.Status || e.RequestID != "req-9" || e.Retryable || e.Kept != nil {
 				t.Errorf("error %+v; want the key key-9, status %d, request id req-9, no second try and no kept receipt", e, tc.Status)
 			}
 			if got := len(f.Requests()); got != 1 {
