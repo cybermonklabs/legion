@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var errReceiptFault = errors.New("the bucket failed this receipt call")
@@ -149,4 +150,51 @@ func TestAStalledReceiptReadLeavesTheDeliveryItsTime(t *testing.T) {
 	if got := owedSeq(t, mem, testPR); got != 1 {
 		t.Errorf("the synchronize owes %d reads, want 1, as main owes", got)
 	}
+}
+
+// slowNoteBucket holds each read of a receipt until freed is closed, as receiptStallBucket does,
+// takes noteTime over each read of the push notes, and passes every other call to the bucket below.
+type slowNoteBucket struct {
+	Bucket
+	freed    chan struct{}
+	noteTime time.Duration
+}
+
+func (b *slowNoteBucket) Get(key string) ([]byte, uint64, error) {
+	if isPushKey(key) {
+		time.Sleep(b.noteTime)
+	}
+	return b.Bucket.Get(key)
+}
+
+func (b *slowNoteBucket) GetFromLeader(key string) ([]byte, uint64, error) {
+	if strings.HasPrefix(key, receiptPrefix) {
+		<-b.freed
+	}
+	return b.Bucket.GetFromLeader(key)
+}
+
+// fd1 Medium 4: main's Observe noted a base push at once (main listener.go:115-116), so the note
+// had all the time the webhook left it. Here a push comes with 6 s left, its receipt read stalls,
+// and its note takes 5.5 s, which fits main's time. Observe must store the note and answer no
+// error, so the webhook answers 2xx and GitHub's redelivery sweep asks for no redelivery. Fails
+// with the control that runs the receipt work before the note again
+// (controls/receipt/receipt-m4-receipt-before-note.patch): the receipt takes 1 s, the note then
+// passes the deadline, and Observe answers context.DeadlineExceeded, which the webhook answers 503.
+func TestAStalledReceiptLeavesASlowBasePushNoteMainsTime(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		l, mem, _ := newTestListener(staticSubscribers{testPR: {"s1"}})
+		freed := make(chan struct{})
+		defer close(freed)
+		l.Bucket = &slowNoteBucket{Bucket: mem, freed: freed, noteTime: 5500 * time.Millisecond}
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+		defer cancel()
+		if err := l.Observe(ctx, "guid-push", "push", basePushBody()); err != nil {
+			t.Fatalf("the push answered %v, want no error: its note fits the time main gave it", err)
+		}
+		if kept := l.noted.take(); len(kept) != 1 {
+			t.Errorf("the listener works %d notes of the push, want 1", len(kept))
+		}
+	})
 }

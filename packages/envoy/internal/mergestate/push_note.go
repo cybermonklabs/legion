@@ -81,26 +81,54 @@ func (n *notedPushes) take() []pushNote {
 	return notes
 }
 
-func (l *Listener) notePush(ctx context.Context, owner, repo, branch string) error {
+// notePush stores the note of a base push and answers the note and the notes it replaced; the
+// caller adds it to the notes that this process works (notedPush). It waits for the note at most
+// until ctx ends.
+func (l *Listener) notePush(ctx context.Context, owner, repo, branch string) (pushNote, []pushNote, error) {
 	note := pushNote{ID: id.New(), Owner: owner, Repo: repo, Branch: branch}
-	written := make(chan error, 1)
+	type noteWrite struct {
+		replaced []pushNote
+		err      error
+	}
+	written := make(chan noteWrite, 1)
 	go func() {
-		written <- l.rewritePushes(ctx, note.key(), l.Bucket.Get, func(kept []pushNote) []pushNote {
+		var replaced []pushNote
+		err := l.rewritePushes(ctx, note.key(), l.Bucket.Get, func(kept []pushNote) []pushNote {
+			replaced = slices.DeleteFunc(slices.Clone(kept), func(k pushNote) bool { return !note.replaces(k) })
 			return append(slices.DeleteFunc(kept, note.replaces), note)
 		})
+		written <- noteWrite{replaced: replaced, err: err}
 	}()
-	var err error
+	var w noteWrite
 	select {
-	case err = <-written:
+	case w = <-written:
 	case <-ctx.Done():
-		err = ctx.Err()
+		w.err = ctx.Err()
 	}
-	if err != nil {
-		return fmt.Errorf("note the push to %s of %s/%s: %w", branch, owner, repo, err)
+	if w.err != nil {
+		return note, nil, fmt.Errorf("note the push to %s of %s/%s: %w", branch, owner, repo, w.err)
 	}
+	return note, w.replaced, nil
+}
+
+// notedPush adds a stored note to the notes that this process works (WorkPushes).
+func (l *Listener) notedPush(note pushNote) {
 	l.noted.add(note)
 	l.noted.added.Wrote()
-	return nil
+}
+
+// unnotePush takes a stored note out again and puts back the notes it replaced, where no later
+// note replaced it first. Its bucket calls run within ctx (within).
+func (l *Listener) unnotePush(ctx context.Context, note pushNote, replaced []pushNote) error {
+	_, err := within(ctx, func() (struct{}, error) {
+		return struct{}{}, l.rewritePushes(ctx, note.key(), l.Bucket.GetFromLeader, func(kept []pushNote) []pushNote {
+			if !slices.Contains(kept, note) {
+				return kept
+			}
+			return append(slices.DeleteFunc(kept, func(k pushNote) bool { return k == note }), replaced...)
+		})
+	})
+	return err
 }
 
 func (l *Listener) endPushes(ctx context.Context, ended []pushNote) error {

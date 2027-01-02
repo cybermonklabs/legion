@@ -102,7 +102,16 @@ body: |-
   deliveries. A delivery's receipt reads and write, and the read of whether the bucket keeps
   receipts, take at most 2 seconds together, and end 5 seconds before the webhook's own deadline:
   past that the delivery is applied as if it had no receipt, as the build before receipts applied
-  it, so a slow bucket does not fail a delivery that build answered. A delivery of a merged pull
+  it, so a slow bucket does not fail a delivery that build answered. A base push is noted first,
+  with all the time the build before receipts gave its note, and its receipt work runs only after
+  the note is stored. So a repeat of a base push whose receipt exists stores its note and then
+  takes it out again, and puts back the earlier note of the same branch that it replaced. Named
+  limit: where a listener works that note before it is taken out, or the note cannot be taken out
+  in the receipt's time, the repeat owes one read of each open pull request on that branch, as
+  each repeat did in the build before receipts. The reads go in the merge-state reader's queries,
+  on the installation token of the App installation that covers the repository, at most one query
+  every 4 seconds for each installation (901 an hour); how many repeats an hour meet this is
+  UNKNOWN. A delivery of a merged pull
   request whose record the scan retired owes no read. A
   new merge-state bucket is created with per-message TTLs (`allow_msg_ttl`); the first start of
   this release gives an existing one them in one update of the same stream, which keeps its
