@@ -38,8 +38,9 @@ func (e *Engine) Run(ctx context.Context) {
 
 // Pass does the work of one minute for the roles that this service serves. It ends the messages that
 // are 72 hours old, tells whoever can take the others, keeps the keys of suspended roles in step with
-// the leases, and cleans up once an hour. An error at one role stops nothing at another, and is returned
-// at the end: the pass was not whole then. An engine runs one pass at a time.
+// the leases, marks the holder again where the last mark names another one and its writer has given up,
+// and cleans up once an hour. An error at one role stops nothing at another, and is returned at the end:
+// the pass was not whole then. An engine runs one pass at a time.
 func (e *Engine) Pass(ctx context.Context) error {
 	if err := e.passGroups(ctx); err != nil {
 		return err
@@ -47,7 +48,7 @@ func (e *Engine) Pass(ctx context.Context) error {
 	mailErr := e.passMail(ctx)
 	standing, marksErr := e.standingMarks(ctx)
 	held, heldErr := e.heldLeases(ctx)
-	err := errors.Join(mailErr, marksErr, heldErr, e.passSuspended(ctx, standing, held))
+	err := errors.Join(mailErr, marksErr, heldErr, e.passSuspended(ctx, standing, held), e.passHolderMarks(ctx, held))
 	if now := e.now(); now.Sub(e.tidied) >= tidyEvery {
 		e.tidied = now
 		err = errors.Join(err, e.tidy(ctx, held))
@@ -56,6 +57,13 @@ func (e *Engine) Pass(ctx context.Context) error {
 		e.signals.wholePass.Set(unixSeconds(e.now()))
 	}
 	return err
+}
+
+func (e *Engine) passHolderMarks(ctx context.Context, held []rolelease.Lease) error {
+	return e.each(ctx, len(held), func(i int) error {
+		role := held[i].Role
+		return e.serve(ctx, role, func(ctx context.Context, _ Group) error { return e.settleLastMark(ctx, role) })
+	})
 }
 
 func (e *Engine) passGroups(ctx context.Context) error {

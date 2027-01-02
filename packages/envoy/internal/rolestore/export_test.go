@@ -29,3 +29,8 @@ func Follow(ctx context.Context, leases *Bucket) (all func(context.Context) (map
 	held, err := follow(ctx, leases, "", &SeenLeases{}, slog.Default())
 	return held.All, held.end, err
 }
+
+// HolderMarkRefusal is what a refused write of a mark of a holder answers, as holderMarks.Write maps it.
+func HolderMarkRefusal(subject string, after uint64, err error) error {
+	return holderMarkRefusal(subject, after, err)
+}

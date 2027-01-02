@@ -43,6 +43,8 @@ func rights() []string {
 		"$KV." + bus.RoleOutcomesBucket + ".>",
 		"$KV." + bus.RoleGroupsBucket + ".>",
 		"$KV." + bus.RoleGroupsCopyBucket + ".>",
+		"$JS.API.STREAM.MSG.GET." + bus.Stream,
+		bus.HolderFenceSubjectPrefix + ">",
 		storetest.NoticeSubject,
 		storetest.PushSubject,
 	}

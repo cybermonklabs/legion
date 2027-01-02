@@ -55,6 +55,7 @@ go_test(
         "claim_test.go",
         "end_test.go",
         "faults_test.go",
+        "holder_marks_test.go",
         "holders_test.go",
         "links_test.go",
         "message_test.go",

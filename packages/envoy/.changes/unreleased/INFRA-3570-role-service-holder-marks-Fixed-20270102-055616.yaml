@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The role service marks each change of a role's holder on `notifications.envoy.holder.<role key>` before it writes the lease, each mark after the role's last one, so a listener's review copy fenced on that mark never reaches a session that lost the role.
+  A failed mark leaves the lease, and the call hears `unavailable`. A renewal writes no mark.
+  The service sends no lease write later than 5 seconds after its mark, whose `give_up_at` is 15 seconds after it; a lost or late write, and the minute pass once `give_up_at` has passed, mark the holder that stays.
+custom:
+  Issue: INFRA-3570

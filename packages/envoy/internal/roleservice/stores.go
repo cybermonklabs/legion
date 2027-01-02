@@ -5,6 +5,7 @@ package roleservice
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/rolemailbox"
@@ -16,7 +17,8 @@ import (
 //
 // Leases are under rolelease.Role.Key and Outcomes under the id of their copy. Links holds which session took
 // the place of which, under rolelease.Link.Key, and the keys of suspended roles, under rolelease.SuspendedKey.
-// Held is a copy of Leases that finds work and fills lists, and nothing is decided from it.
+// Held is a copy of Leases that finds work and fills lists, and nothing is decided from it. Holders marks each
+// change of a lease's holder before the lease changes.
 type Stores struct {
 	Leases    Bucket
 	Links     Bucket
@@ -29,6 +31,7 @@ type Stores struct {
 	Marks     Marks
 	Projects  Projects
 	Notices   Notices
+	Holders   HolderMarks
 }
 
 // Bucket holds one record for each key. The leader of its stream answers each read.
@@ -124,3 +127,33 @@ type Notices interface {
 	Store(ctx context.Context, subject, id string, body []byte) error
 	Push(ctx context.Context, subject string, body []byte) error
 }
+
+// HolderMarks keeps a mark of each change of a role's holder, under the role's key (rolelease.Role.Key), each after
+// the one before it. A change of the lease's holder is marked before the lease is written, and a listener that reads
+// the last mark before it asks who holds the role sends to the holder only where the mark names it.
+//
+// Last is the last mark of a role, with the sequence 0 for none. Write stores move only while after is the sequence
+// of the role's last mark, 0 for none, and answers the sequence of its own. It is ErrHolderMoved while another mark
+// is the last one, and then stores nothing. Its other errors say nothing about whether it landed.
+type HolderMarks interface {
+	Last(ctx context.Context, role string) (HolderMark, error)
+	Write(ctx context.Context, move HolderMove, after uint64) (uint64, error)
+}
+
+// HolderMark is the last mark of a role: its sequence, 0 for none, the session that it names as the holder, empty
+// for none, and the time after which its writer sends no write of the lease.
+type HolderMark struct {
+	Sequence uint64
+	Next     string
+	GiveUpAt time.Time
+}
+
+// HolderMove is one change of who holds a role: the role's key, the session that held it and the one that takes it,
+// each empty for none, when the change was decided, and the time after which its writer sends no write of the lease.
+type HolderMove struct {
+	Role, Previous, Next string
+	At, GiveUpAt         time.Time
+}
+
+// ErrHolderMoved is the answer of HolderMarks.Write where the mark that it names is no longer the role's last.
+var ErrHolderMoved = errors.New("another change of the role's holder was marked first")

@@ -7,6 +7,7 @@ go_library(
         "contract.go",
         "contract_groups.go",
         "contract_held.go",
+        "contract_holders.go",
         "contract_notices.go",
         "contract_presence.go",
         "contract_projects.go",

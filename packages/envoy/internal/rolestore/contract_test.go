@@ -117,6 +117,9 @@ func TestStoreContract(t *testing.T) {
 			return storetest.HeldRig{Leases: stores.Leases, Held: stores.Held, Lose: func() { r.lose(t, leasesStream) }}
 		})
 	})
+	t.Run("holders", func(t *testing.T) {
+		storetest.TestHolderMarks(t, func(t *testing.T) roleservice.HolderMarks { return open(t, bus.Stream).Holders })
+	})
 }
 
 func (r *rig) serve(t *testing.T, groups roleservice.Groups) {

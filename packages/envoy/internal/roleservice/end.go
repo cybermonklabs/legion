@@ -161,7 +161,7 @@ func (e *ender) NoteGap(ctx context.Context, _ rolemailbox.Copy, how rolemailbox
 		if err != nil {
 			return err
 		}
-		landed, err := e.writeLease(ctx, lease.WithGap(how.At), revision)
+		landed, err := e.writeLease(ctx, lease, lease.WithGap(how.At), revision)
 		if err != nil || landed {
 			return err
 		}

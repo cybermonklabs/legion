@@ -104,6 +104,7 @@ func open(ctx context.Context, conn *nats.Conn, seen *Seen, signals *roleservice
 		Marks:     noMarks{},
 		Projects:  &projects{list: buckets[bus.PrivateProjectsBucket], logger: logger, kept: map[string]judged{}},
 		Notices:   notices{js},
+		Holders:   holderMarks{conn: conn, js: js},
 	}, held.end, nil
 }
 
