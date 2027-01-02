@@ -23,19 +23,18 @@ func TestAWriteThatFirstReadsItsDocumentNamesADocumentServiceThatIsDown(t *testi
 	t.Parallel()
 	requireEachWriteThatFirstReadsRefused(t, func(stored docs.VersionedStore) docs.VersionedStore {
 		return apitest.FailingLoadStore{VersionedStore: stored}
-	}, http.StatusServiceUnavailable, "DOC_SERVICE_UNAVAILABLE", "DOC_SERVICE_UNAVAILABLE", func(string) string { return docs.ErrServiceUnavailable.Error() })
+	}, http.StatusServiceUnavailable, "DOC_SERVICE_UNAVAILABLE", "DOC_SERVICE_UNAVAILABLE", docs.ErrServiceUnavailable.Error())
 }
 
 // A document over the cap loads at no later time either, so each of those writes says that it is too
-// large, and not that the document service is down, which asks the caller to try again.
+// large, and not that the document service is down, which asks the caller to try again. The step of the load
+// that refused stands before those words: it differs while the room of the write before still closes.
 func TestAWriteThatFirstReadsItsDocumentRefusesOneOverTheItemCap(t *testing.T) {
 	t.Parallel()
 	requireEachWriteThatFirstReadsRefused(t, func(stored docs.VersionedStore) docs.VersionedStore {
 		return overTheItemCapStore{VersionedStore: stored}
-	}, http.StatusRequestEntityTooLarge, "CAP_EXCEEDED", "REQUEST_TOO_LARGE", func(document string) string {
-		return fmt.Sprintf("loading room %q: document too large to store: its %d items exceed the %d one document update can hold",
-			document, docs.MaxUpdateItems()+1, docs.MaxUpdateItems())
-	})
+	}, http.StatusRequestEntityTooLarge, "CAP_EXCEEDED", "REQUEST_TOO_LARGE",
+		fmt.Sprintf("document too large to store: its %d items exceed the %d one document update can hold", docs.MaxUpdateItems()+1, docs.MaxUpdateItems()))
 }
 
 type overTheItemCapStore struct{ docs.VersionedStore }
@@ -47,7 +46,7 @@ func (store overTheItemCapStore) LoadRoom(ctx context.Context, room string) (doc
 	return loaded, err
 }
 
-func requireEachWriteThatFirstReadsRefused(t *testing.T, broken func(docs.VersionedStore) docs.VersionedStore, status int, old, current string, words func(document string) string) {
+func requireEachWriteThatFirstReadsRefused(t *testing.T, broken func(docs.VersionedStore) docs.VersionedStore, status int, old, current, words string) {
 	t.Helper()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
 	issue := apitest.CreateArtifactIssue(t, handler)
@@ -73,11 +72,15 @@ func requireEachWriteThatFirstReadsRefused(t *testing.T, broken func(docs.Versio
 		{name: "the reject of a suggestion at v1", send: ask(http.MethodPost, "/api/v1/comments/"+suggestion+"/reject", nil)},
 		{name: "the reject of a suggestion at v2", send: ask(http.MethodPut, "/api/v2/comments/"+suggestion+"/state", map[string]string{"state": "rejected"})},
 	}
-	for index := range rows {
-		rows[index].status, rows[index].code, rows[index].words = status, old, words(document.ID)
-		if strings.HasSuffix(rows[index].name, "v2") {
-			rows[index].code = current
+	for _, row := range rows {
+		want := old
+		if strings.HasSuffix(row.name, "v2") {
+			want = current
+		}
+		response := row.send()
+		code, said := testserver.RefusalOf(t, response)
+		if response.Code != status || code != want || !strings.HasSuffix(said, words) {
+			t.Errorf("%s answered %d %s %q, want %d %s and words that end in %q", row.name, response.Code, code, said, status, want, words)
 		}
 	}
-	requireAnswers(t, rows)
 }
