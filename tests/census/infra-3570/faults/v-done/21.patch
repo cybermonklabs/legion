@@ -1,0 +1,19 @@
+Fault: A fail recorded after the verified close of a root queues a copy for the controller.
+Expect: the fail recorded after the close of LEGION-1 queued controller notice row [0-9]+ .*the controller is sent no copy and no alert of it
+diff --git a/packages/daemon/internal/workflow/closed_check_failed.go b/packages/daemon/internal/workflow/closed_check_failed.go
+index bbaa1f14c6a3..5a4b5c224c02 100644
+--- a/packages/daemon/internal/workflow/closed_check_failed.go
++++ b/packages/daemon/internal/workflow/closed_check_failed.go
+@@ -65,5 +65,11 @@ func (e *Engine) keepClosedCheckFailure(ctx context.Context, tx pgx.Tx, fact int
+ 	defect.ID, err = e.store.PutDefect(ctx, tx, defect)
+-	if err != nil || offer == nil {
++	if err != nil {
+ 		return err
+ 	}
++	if close == nil {
++		return e.enqueue(ctx, tx, issue.Key, record.ControllerNotice{Kind: record.ProductionCheckHeldNotice, Reason: defect.Text})
++	}
++	if offer == nil {
++		return nil
++	}
+ 	return offer(defect)

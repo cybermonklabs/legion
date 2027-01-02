@@ -1,0 +1,12 @@
+Fault: The release and its dry run record a consent ask to each running role of a pod on the pod's line, as the old path did, and still delete the pod.
+Expect: the line of .+'s pod is .*"asked":\[\{.+, want it deleted with no read of its workspace, no reason and nobody asked
+diff --git a/packages/daemon/internal/daemon/projectrelease_inventory.go b/packages/daemon/internal/daemon/projectrelease_inventory.go
+index ecd1fcbb5b50..3e02e18fde4c 100644
+--- a/packages/daemon/internal/daemon/projectrelease_inventory.go
++++ b/packages/daemon/internal/daemon/projectrelease_inventory.go
+@@ -41,2 +41,5 @@ func (r *projectReleaser) listSandboxes(run *releaseRun, sandboxes []runtime.Pro
+ 		pods = append(pods, &releasePod{line: i, sandbox: s, stop: stopByIssue[s.Issue]})
++		for _, v := range runningClaims(r.issueViews(s.Issue)) {
++			run.result.Sandboxes[i].Asked = append(run.result.Sandboxes[i].Asked, api.ReleasedAsk{Token: v.Token, Role: v.Role})
++		}
+ 	}
