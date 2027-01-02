@@ -196,6 +196,21 @@ func TestAnAddressOfAHiddenNodeReadsAsOneThatNamesNothing(t *testing.T) {
 		t.Errorf("alice reads her own node as %+v, want it live", own.Items[0])
 	}
 
+	var paged []string
+	for address := "/api/v2/nodes?" + (url.Values{"ref": asked, "limit": {"1"}}).Encode(); address != ""; {
+		one := nodeListAnswer(t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, address, nil, "bob"))
+		if len(one.Items) != 1 || one.Total != len(asked) || len(paged) == len(asked) {
+			t.Fatalf("after %v bob reads %s as %+v, want one item of %d", paged, address, one, len(asked))
+		}
+		paged, address = append(paged, one.Items[0].Ref), ""
+		if one.Next != nil {
+			address = *one.Next
+		}
+	}
+	if !slices.Equal(paged, order) {
+		t.Errorf("bob reads one address to a page as %v, want the order of the whole answer: %v", paged, order)
+	}
+
 	lensesOn := func(reader, address string) *httptest.ResponseRecorder {
 		t.Helper()
 		return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/nodes?"+url.Values{"on": {address}}.Encode(), nil, reader)
