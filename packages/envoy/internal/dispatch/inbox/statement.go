@@ -162,9 +162,7 @@ var askTypes = askrows.Judged(askrows.ID, askrows.Type)
 // rankOf is the highest-ranked priority, live now, that the issue issue names advances, its own or
 // inherited (priority_members), as a lateral of three columns: its id, its title and its rank. An
 // inherited one counts for the viewer where a parent that advances it itself is reached through parents
-// the viewer sees, as the v2 issue list counts it (api/issues/lists/issue_list_v2.go). Every issue between a
-// member and the parent it inherits from is a member too, so a priority with no member hidden from the
-// viewer counts without the climb.
+// the viewer sees, as the v2 issue list counts it (api/issues/lists/issue_list_v2.go).
 func rankOf(issue string) string {
 	seen := func(alias string) string { return access.ProjectClause(alias+".project_key", viewer) }
 	return `left join lateral (
@@ -174,9 +172,7 @@ func rankOf(issue string) string {
 			join priority_nodes pn on pn.kind = '` + prioritystore.KindPriority + `' and pn.id = pm.priority_id
 			     and pn.state = '` + prioritystore.StateLive + `'
 			where pm.issue_key = ` + issue + ` and (pm.own or case when ` + access.EveryRowSeen(viewer) + ` then true
-				else pm.priority_id not in (
-					select held.priority_id from priority_members held where (` + seen("held") + `) is not true
-				) or exists (
+				else exists (
 				with recursive ` + refs.IssueChainTermByKey("seen_chain", "issues i where i.key = "+issue, seen) + `
 				select from seen_chain c
 				join priority_members origin on origin.issue_key = c.key and origin.priority_id = pm.priority_id and origin.own
@@ -320,17 +316,17 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 		select coalesce((select a.type from ` + askTypes + ` a where u.kind = 'ask' and a.id = u.thread_id), 'thread') as type
 		` + bindFragment(inboxsql.MyRepliesUnread, login, `''`, `null`) + `
 		  and ` + inboxsql.ThreadVisible("u.project_key", viewer) + `
-	),
-	` + inboxsql.SeenConversations(bindFragment(inboxsql.MyAgentInboxRoots, login, rawID(), `null`), viewer) + `,
+	),` + bindFragment(inboxsql.MyAgentDismissedRootSet(viewer), login) + `,
+	` + inboxsql.SeenConversations(bindFragment(inboxsql.MyAgentMarks+inboxsql.MyAgentInboxRootSet, login, rawID(), `null`), viewer) + `,
 	unread_agents as materialized (
-		` + bindFragment(inboxsql.MyAgentUnreadRoots(viewer), login, rawID(), `null`) + `
+		` + bindFragment(inboxsql.MyAgentMarks+inboxsql.MyAgentUnreadRootSet(viewer), login, rawID(), `null`) + `
 		select r.root_id from roots r where ` + inboxsql.ConversationSeen("r.root_id", viewer) + `
 	)`
 		if !st.counting {
 			threadRows := inboxsql.MyRepliesInbox
-			agentRoots := inboxsql.MyAgentInboxRoots
+			agentRoots := inboxsql.MyAgentInboxRootSet
 			if sh.unread {
-				threadRows, agentRoots = inboxsql.MyRepliesUnread, inboxsql.MyAgentUnreadRoots(viewer)
+				threadRows, agentRoots = inboxsql.MyRepliesUnread, inboxsql.MyAgentUnreadRootSet(viewer)
 			}
 			if sh.checkIns {
 				ctes += `,
@@ -359,7 +355,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 			if !sh.narrowed && !sh.checkIns {
 				ctes += `,
 	agent_rows as materialized (
-		` + bindFragment(agentRoots+inboxsql.MyAgentRowsSelect(viewer), login, rawID(), `null`) + `
+		` + bindFragment(inboxsql.MyAgentMarks+agentRoots+inboxsql.MyAgentRowsSelect(viewer), login, rawID(), `null`) + `
 		where ` + inboxsql.ConversationSeen("r.root_id", viewer) + `
 	),
 	agent_entries as (

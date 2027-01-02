@@ -339,7 +339,7 @@ func TestASnoozeWhoseTimePassedWhileItWaitedIsRefused(t *testing.T) {
 	testwait.Receive(t, "the snooze to answer", snooze.done)
 	apitest.RequireRefused(t, snooze.response, http.StatusBadRequest, "SNOOZE_INPUT")
 	if stored := apitest.CountRows(t, process.seen, `
-		select (select count(*) from user_ask_snooze) + (select count(*) from user_issue_state where pinned)
+		select (select count(*) from user_threads where snoozed_until is not null) + (select count(*) from user_issue_state where pinned)
 	`); stored != 0 {
 		t.Errorf("%d marks are stored, want none", stored)
 	}

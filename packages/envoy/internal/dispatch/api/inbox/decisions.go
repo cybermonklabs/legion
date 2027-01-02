@@ -1,7 +1,6 @@
 package inbox
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
+	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -67,26 +67,11 @@ func (s *Server) putDocumentRead(w http.ResponseWriter, r *http.Request) {
 	}
 	var read model.DocumentRead
 	if err := pgx.BeginFunc(r.Context(), s.Deps.Store.Pool, func(tx pgx.Tx) (err error) {
-		read, err = writeDocumentRead(r.Context(), tx, model.CanonicalLogin(actor.ID), document.ID, *input.Version)
+		read, err = marks.ReadDocument(r.Context(), tx, model.CanonicalLogin(actor.ID), document.ID, *input.Version)
 		return err
 	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, read)
-}
-
-func writeDocumentRead(ctx context.Context, q core.Queryer, login, artifactID string, version int) (model.DocumentRead, error) {
-	read := model.DocumentRead{ArtifactID: artifactID}
-	var stored int
-	var at time.Time
-	if err := q.QueryRow(ctx, `
-		insert into user_document_reads (login, artifact_id, version) values ($1, $2::uuid, $3)
-		on conflict (login, artifact_id) do update set version = excluded.version, read_at = now()
-		returning version, read_at
-	`, login, artifactID, version).Scan(&stored, &at); err != nil {
-		return model.DocumentRead{}, err
-	}
-	read.Version, read.ReadAt = &stored, &at
-	return read, nil
 }
