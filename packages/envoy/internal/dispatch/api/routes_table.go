@@ -155,8 +155,9 @@ func (s *server) tableRoutes() []core.ApiRoute {
 func stampRoutes(routes []core.ApiRoute) []string {
 	computations := map[string]bool{}
 	note := func(route core.ApiRoute) {
-		if route.Columns && route.Version == core.ApiV2 && route.Kind == routing.KindComputation {
-			computations[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(core.ApiV2))] = true
+		if route.Columns && route.Version == core.ApiV2 {
+			name := route.Method + " " + strings.TrimPrefix(route.Pattern, core.VersionPrefix(core.ApiV2))
+			computations[name] = computations[name] || route.Kind == routing.KindComputation
 		}
 	}
 	for _, route := range routes {
@@ -166,8 +167,7 @@ func stampRoutes(routes []core.ApiRoute) []string {
 		}
 	}
 	for route := range core.AnsweringRoutes(routes) {
-		route.StoresNothing = route.Kind == routing.KindComputation ||
-			(!route.Columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
+		route.StoresNothing = route.Kind == routing.KindComputation || !route.Columns && succeededByComputation(*route, computations)
 		switch {
 		case route.FullMembersOnly:
 			route.Description += " A limited member, including one using a personal agent token, gets 403 RESTRICTED_MEMBER before a row is read, unless an earlier check refuses them."
@@ -192,6 +192,15 @@ func stampRoutes(routes []core.ApiRoute) []string {
 		return []string{"api: the route table's grants to a delegation-only token are invalid: " + strings.Join(faults, "; ")}
 	}
 	return nil
+}
+
+// succeededByComputation is whether the /api/v2 successor of route, a /api/v1 route, is a computation.
+// Package api states its own rows alone for its part of the document, and a successor that is a
+// module's operation is not among them. There, the computation read that route states says that its
+// successor is one, and StampRoutes judges that over every route that the server serves.
+func succeededByComputation(route core.ApiRoute, computations map[string]bool) bool {
+	computes, held := computations[route.Successor.Method+" "+route.Successor.Pattern]
+	return computes || !held && route.DelegationRead
 }
 
 func (s *server) registeredRows() []core.RegisteredRow {
