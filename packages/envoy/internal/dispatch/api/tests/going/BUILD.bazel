@@ -154,6 +154,7 @@ go_test(
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/searchorigin",
+        "//packages/envoy/internal/dispatch/sessionanswers",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
