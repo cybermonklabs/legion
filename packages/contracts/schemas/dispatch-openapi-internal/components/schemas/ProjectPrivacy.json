@@ -5,6 +5,7 @@
       "type": "string"
     },
     "revision": {
+      "description": "The latest switch to private, or 0 where there was none.",
       "format": "int64",
       "type": "integer"
     },

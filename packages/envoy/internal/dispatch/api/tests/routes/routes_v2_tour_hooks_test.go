@@ -140,6 +140,20 @@ func TestV2RouteTour(t *testing.T) {
 					if write {
 						before.HoldAfterRefusal(t, tour, request, sending, step.NameMethod()+" with an undeclared key")
 					}
+					if !route.HumaReads || testserver.RowAnswersAsOf(route) {
+						return
+					}
+					for _, asked := range []struct {
+						query string
+						want  apicode.Code
+					}{{"as_of=2026-01-02T03:04:05Z", apicode.QueryKeyUnknown}, {"as_of=%zz", apicode.InvalidInput}} {
+						sending := tour.Request(t, route, request, "")
+						sending.URL.RawQuery = asked.query
+						response := tour.Serve(sending)
+						if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != asked.want.Name() {
+							t.Errorf("the query %q answered %d %s, want 400 %s", asked.query, response.Code, response.Body.String(), asked.want.Name())
+						}
+					}
 				})
 			}
 		})
