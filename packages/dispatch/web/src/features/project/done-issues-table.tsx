@@ -1,7 +1,7 @@
-import { issuePriority } from "../../components/list/issue-priority";
 import { LabelsGroup } from "../../components/list/labels";
 import { PriorityControl } from "../../components/list/priority";
 import type { LayoutColumns } from "../../components/table-layout";
+import { issuePriority } from "../issue/issue-priority";
 import { FACT_COLUMNS, TwoLineAuthor, TwoLineTitle } from "./done-issues-columns";
 import { issueTableLayout, type useIssueTableColumns } from "./issues-table-columns";
 import { ALL_ROWS, PAGE_SIZES } from "./issues-table-model";

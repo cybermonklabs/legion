@@ -12,8 +12,8 @@ import {
   withTotalChanged,
 } from "../../api/board-reads";
 import { failedRead } from "../../api/query-client";
-import { issuePriority } from "../../components/list/issue-priority";
 import { issueStatuses } from "../../lib/issue-status";
+import { issuePriority } from "../issue/issue-priority";
 import { cardsInPages, withCardByRank } from "./board-lanes";
 import { laneColumnId, priorityLanes } from "./board-model";
 import type { BoardMoveView } from "./board-moves";

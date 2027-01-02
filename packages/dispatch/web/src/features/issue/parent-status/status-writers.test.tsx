@@ -33,7 +33,6 @@ import { decisionsAndReadMarkHandlers } from "../../../__tests__/proof-document"
 import { answerIssuePatches } from "../../../__tests__/send-answers";
 import { api, type WriteBounds } from "../../../api/client";
 import { KeymapProvider } from "../../../components/KeymapProvider";
-import { issuePriority } from "../../../components/list/issue-priority";
 import { appKeymap, useKeymapScope } from "../../../hooks/keymap";
 import { issueStatuses } from "../../../lib/issue-status";
 import { HeaderSlot } from "../../issue-page/slots/header";
@@ -41,6 +40,7 @@ import { IssueWritesProvider } from "../../issue-page/useIssueHeaderWrites";
 import { IssueBoard } from "../../project/IssueBoard";
 import { parseIssuePath } from "../../refs/page-routes";
 import { IssueHeader } from "../IssueHeader";
+import { issuePriority } from "../issue-priority";
 import { useIssuePriority } from "../useIssuePriority";
 import { answerStatusChanges, type StatusChangeAnswerer } from "./status-change-fixtures";
 

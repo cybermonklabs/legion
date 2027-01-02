@@ -19,12 +19,12 @@ func (s *Store) ItemText(kind, issue, id string) (string, bool) {
 	case "ask":
 		ask, found := s.Asks[id]
 		return ask.Question, found
-	case "comment":
-		comment, found := s.Comments[id]
-		return comment.Body, found
-	case "message":
+	case "comment", "message":
+		if comment, found := s.Comments[id]; found {
+			return comment.Body, kind == "comment" || comment.Issue == issue
+		}
 		message, found := s.Messages[id]
-		return message.Body, found && message.Issue == issue
+		return message.Body, found && (kind == "comment" || message.Issue == issue)
 	}
 	return "", false
 }
