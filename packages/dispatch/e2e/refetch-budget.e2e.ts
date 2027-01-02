@@ -5,15 +5,18 @@ import { DISPATCH_WEB_READ_HEADER } from "@legion/contracts/dispatch-api-limits"
 import { BACKGROUND_REFILL_MS } from "../web/src/api/background-budget";
 import { CREDENTIAL_POLL_INTERVAL_MS } from "../web/src/api/credential-pending";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import { plannerSession, setLiveSessions } from "./agents";
 import {
+  baseUrl,
   createAgentMessage,
   createAsk,
   createComment,
   createIssue,
   createMessage,
   createProject,
+  dashboardOrigin,
   patchIssue,
   putArchitectureSource,
   putIssueState,
@@ -200,6 +203,87 @@ async function createIssues(
   }
   return issues;
 }
+
+// SLOW(>=2s): twelve live member reads and a write through the event feed.
+test("milestone forecast: twelve member timelines load four at a time and only the changed timeline rereads", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "MFC", name: "Milestone forecast budget" });
+  const owner = await createIssue({ project: "MFC", title: "Deliver twelve pieces" });
+  const members = await createIssues(12, (index) => ({
+    project: "MFC",
+    title: `Forecast member ${index + 1}`,
+  }));
+  const closed = await createIssue({ project: "MFC", title: "Work in a finished milestone" });
+  const alice = await asUser(browser, "alice");
+  const release = Promise.withResolvers<void>();
+  try {
+    const seeded = await alice.request.patch(`${baseUrl}/api/v2/issues/${owner.key}`, {
+      headers: { Origin: dashboardOrigin },
+      data: {
+        milestones: {
+          deliver: {
+            name: "Deliver",
+            issues: members.map(({ key }) => key),
+            due_date: new Date().toISOString().slice(0, 10),
+          },
+          finished: { name: "Finished", done: true, issues: [closed.key] },
+        },
+      },
+    });
+    expect(seeded.status(), await seeded.text()).toBe(200);
+    const page = await alice.newPage();
+    const traffic = watchTraffic(page);
+    const keys = new Set([...members, closed].map(({ key }) => key));
+    function timelineKey(url: URL): string | undefined {
+      if (
+        url.searchParams.get("include") !== "timeline" ||
+        url.searchParams.get("exclude") !== "artifacts"
+      )
+        return undefined;
+      const key = /^\/api\/v2\/issues\/([^/]+)$/u.exec(url.pathname)?.[1];
+      return key !== undefined && keys.has(key) ? key : undefined;
+    }
+    const starts: string[] = [];
+    const inFlight = new Set<Request>();
+    let peak = 0;
+    page.on("request", (request) => {
+      const key = timelineKey(new URL(request.url()));
+      if (request.method() !== "GET" || key === undefined) return;
+      starts.push(key);
+      inFlight.add(request);
+      peak = Math.max(peak, inFlight.size);
+    });
+    page.on("requestfinished", (request) => inFlight.delete(request));
+    page.on("requestfailed", (request) => inFlight.delete(request));
+    await page.route("**/api/v2/issues/**", async (route) => {
+      if (timelineKey(new URL(route.request().url())) !== undefined) await release.promise;
+      await route.continue();
+    });
+    await page.goto(presetPath(owner.key, "plan"));
+    await expect.poll(() => [...inFlight].length).toBe(4);
+    release.resolve();
+    await expect(
+      page.getByText(`No forecast: ${members[0]?.key} has no steps yet.`, { exact: true })
+    ).toBeVisible();
+    await settled(traffic);
+    expect(starts.toSorted()).toEqual(members.map(({ key }) => key).sort());
+    expect(peak).toBe(4);
+    const changed = members[5];
+    if (changed === undefined) throw new Error("The forecast fixture has no sixth member");
+    await patchIssue(changed.key, { title: "Changed forecast member" });
+    await expect.poll(() => starts.length).toBe(13);
+    await settled(traffic);
+    expect(starts.slice(12)).toEqual([changed.key]);
+    await testInfo.attach("forecast reads", {
+      body: JSON.stringify({ initial: starts.slice(0, 12), afterEvent: starts.slice(12), peak }),
+      contentType: "application/json",
+    });
+  } finally {
+    release.resolve();
+    await alice.close();
+  }
+});
 
 // SLOW(>=2s): seeding 72 issues, rendering 50 references that each read their target, and 20
 // If this test fails because it is brittle, delete it.

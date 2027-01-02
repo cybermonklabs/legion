@@ -1,9 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 import type { IssueTimeline, MilestoneRead } from "@legion/contracts/dispatch-api-v2";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { api } from "../../../api/client";
-import { issueTimelineQuery } from "../../../api/queries";
+import { issueMilestonesQuery, issueTimelineQuery } from "../../../api/queries";
 import { refreshQueries } from "../../../api/query-refresh";
 import { HOUR, wallClock } from "../plan-filter/gantt-time";
 import {
@@ -11,7 +11,13 @@ import {
   milestoneForecastWords,
   useMilestoneForecasts,
 } from "./milestone-forecast";
-import { hoursFromNow, TIMELINE_NOW, timelineRead, timelineTask } from "./timeline-fixture";
+import {
+  childIssue,
+  hoursFromNow,
+  TIMELINE_NOW,
+  timelineRead,
+  timelineTask,
+} from "./timeline-fixture";
 
 const CORE = "CORE-1";
 const UTC = wallClock("UTC");
@@ -80,18 +86,39 @@ function work(key: string, hours: number) {
 function claimRead(measured: readonly number[]) {
   const done = measured.map((hours, index) => ({
     ended_at: hoursFromNow(-1),
+    name: `Measured step ${index + 1}`,
     started_at: hoursFromNow(-1 - hours),
     state: "done" as const,
     step: index + 1,
   }));
   const claim = {
+    started_at: hoursFromNow(-30),
     state: "under_way" as const,
     steps: [
       ...done,
-      { ended_at: hoursFromNow(-1), started_at: null, state: "done" as const, step: 6 },
-      { ended_at: null, started_at: hoursFromNow(-1), state: "running" as const, step: 7 },
-      { ended_at: null, started_at: null, state: "not started" as const, step: 8 },
+      {
+        ended_at: hoursFromNow(-1),
+        name: "Done directly",
+        started_at: null,
+        state: "done" as const,
+        step: 6,
+      },
+      {
+        ended_at: null,
+        name: "Started",
+        started_at: hoursFromNow(-1),
+        state: "running" as const,
+        step: 7,
+      },
+      {
+        ended_at: null,
+        name: "Not started",
+        started_at: null,
+        state: "not started" as const,
+        step: 8,
+      },
     ],
+    task_id: "build",
   };
   const reading = { ...timelineTask("claim/build", { estimate_minutes: null }), claim };
   return timelineRead([reading], {
@@ -214,7 +241,73 @@ test("a cycle of milestone waits has no forecast", () => {
     {},
     { "OPS-4": [forecastMilestone({ id: "rollout", waits_for: waits(`${CORE}/deliver`) })] }
   ).get("deliver");
-  expect(milestoneForecastWords(forecast)).toBe("No forecast: milestones wait for each other");
+  expect(milestoneForecastWords(forecast)).toBe("No forecast: milestones need each other");
+});
+
+test("an open prerequisite with no work has no forecast, while a completed prerequisite contributes no delay", () => {
+  const milestone = forecastMilestone({
+    tasks: ["finish"],
+    waits_for: {
+      asks: [],
+      issues: [],
+      milestones: ["OPS-4/rollout"],
+      omitted_asks: 0,
+      omitted_issues: 0,
+    },
+  });
+  const target = forecastMilestone({ id: "rollout", name: "Rollout" });
+  function forecast(rollout: MilestoneRead) {
+    return askForecast([milestone], { [CORE]: work(CORE, 2) }, { "OPS-4": [rollout] }).get(
+      "deliver"
+    );
+  }
+  expect(milestoneForecastWords(forecast(target))).toBe(
+    "No forecast: OPS-4’s milestone Rollout has no work listed"
+  );
+  expect(forecast({ ...target, done_at: hoursFromNow(-1) })).toEqual({
+    at: TIMELINE_NOW + 2 * HOUR,
+    late: false,
+  });
+});
+
+test("a removed wait in an issue that has since closed does not hold the forecast", () => {
+  const waits = {
+    asks: [],
+    issues: [],
+    milestones: ["OPS-4/rollout"],
+    omitted_asks: 0,
+    omitted_issues: 0,
+    milestone_details: [
+      {
+        ref: "OPS-4/rollout",
+        missing: true,
+        done_at: null,
+        issue_closed_at: hoursFromNow(-1),
+        issue_status: "done",
+      },
+    ],
+  };
+  const milestone = forecastMilestone({ tasks: ["finish"], waits_for: waits });
+  expect(askForecast([milestone], { [CORE]: work(CORE, 2) }).get("deliver")).toEqual({
+    at: TIMELINE_NOW + 2 * HOUR,
+    late: false,
+  });
+});
+
+test("an uncertain finish for one part does not hide a different part that will finish late", () => {
+  const milestone = forecastMilestone({
+    due_date: "2026-11-24",
+    issues: ["OPS-1"],
+    issue_details: [forecastMember("OPS-1")],
+    tasks: ["finish"],
+  });
+  const uncertain = { ...work(CORE, 2), omitted_folded_agent_spans: 1 };
+  expect(
+    askForecast([milestone], { [CORE]: uncertain, "OPS-1": work("OPS-1", 6) }).get("deliver")
+  ).toEqual({
+    at: TIMELINE_NOW + 6 * HOUR,
+    late: true,
+  });
 });
 
 test("a measured Legion estimate keeps its ratio and only a finish after the due day is late", () => {
@@ -344,5 +437,239 @@ test("a queued timeline stops being requested when its only milestone disappears
     view.unmount();
     client.clear();
     read.mockRestore();
+  }
+});
+
+test("a forecast refresh keeps Dispatch’s background read purpose through the limiter", async () => {
+  const client = new QueryClient();
+  const active = forecastMilestone({ issues: ["OPS-1"], issue_details: [forecastMember("OPS-1")] });
+  const purposes: (string | null)[] = [];
+  const fetch = spyOn(globalThis, "fetch").mockImplementation((async (_path, init) => {
+    purposes.push(new Headers(init?.headers).get("Dispatch-Web-Read"));
+    return Response.json({ timeline: work("OPS-1", 1) });
+  }) as typeof globalThis.fetch);
+  function Row() {
+    const forecast = useMilestoneForecasts(CORE, [active], TIMELINE_NOW).get("deliver");
+    return <output>{milestoneForecastWords(forecast, "UTC")}</output>;
+  }
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Row />
+    </QueryClientProvider>
+  );
+  try {
+    await waitFor(() => expect(view.getByText("At the speed so far: Tue 24 Nov")).toBeDefined());
+    expect(purposes).toHaveLength(1);
+    act(() =>
+      refreshQueries(client, [{ exact: true, queryKey: issueTimelineQuery("OPS-1").queryKey }])
+    );
+    await waitFor(() => expect(purposes).toHaveLength(2), { timeout: 2000 });
+    expect(purposes[1]).toBe("background");
+  } finally {
+    view.unmount();
+    client.clear();
+    fetch.mockRestore();
+  }
+});
+
+test("hiding a forecast aborts the actual HTTP reads so another forecast starts immediately", async () => {
+  const client = new QueryClient();
+  const members = Array.from({ length: 7 }, (_, i) => forecastMember(`OPS-${i + 1}`));
+  const active = forecastMilestone({
+    issues: members.map(({ key }) => key),
+    issue_details: members,
+  });
+  const next = forecastMilestone({
+    id: "next",
+    issues: ["OPS-8"],
+    issue_details: [forecastMember("OPS-8")],
+  });
+  const seen: { pathname: string; signal: AbortSignal | null | undefined }[] = [];
+  const held = Promise.withResolvers<void>();
+  const fetch = spyOn(globalThis, "fetch").mockImplementation((async (path, init) => {
+    const { pathname } = new URL(String(path), "https://dispatch.example.test");
+    const signal = init?.signal;
+    seen.push({ pathname, signal });
+    const aborted = Promise.withResolvers<void>();
+    const abort = () => aborted.reject(signal?.reason);
+    signal?.addEventListener("abort", abort, { once: true });
+    try {
+      await Promise.race([held.promise, aborted.promise]);
+      return Response.json({ timeline: work("OPS-8", 1) });
+    } finally {
+      signal?.removeEventListener("abort", abort);
+    }
+  }) as typeof globalThis.fetch);
+  function Row({ visible }: { readonly visible: string }) {
+    useMilestoneForecasts(CORE, [active, next], TIMELINE_NOW, new Set([visible]));
+    return null;
+  }
+  const page = (visible: string) => (
+    <QueryClientProvider client={client}>
+      <Row visible={visible} />
+    </QueryClientProvider>
+  );
+  const view = render(page("deliver"));
+  try {
+    await waitFor(() => expect(seen).toHaveLength(4));
+    view.rerender(page("next"));
+    await waitFor(
+      () =>
+        expect(seen.slice(0, 4).map(({ signal }) => signal?.aborted)).toEqual([
+          true,
+          true,
+          true,
+          true,
+        ]),
+      { timeout: 1000 }
+    );
+    await waitFor(
+      () => expect(seen.slice(4).map(({ pathname }) => pathname)).toEqual(["/api/v2/issues/OPS-8"]),
+      { timeout: 1000 }
+    );
+  } finally {
+    view.unmount();
+    await act(async () => held.resolve());
+    client.clear();
+    fetch.mockRestore();
+  }
+});
+
+test("an inactive forecast retries an unavailable timeline only if a timeline event invalidated it", async () => {
+  const client = new QueryClient();
+  const key = "OPS-1";
+  const active = forecastMilestone({ issues: [key], issue_details: [forecastMember(key)] });
+  const read = spyOn(api, "getIssueTimeline")
+    .mockRejectedValueOnce(new Error("temporarily unavailable"))
+    .mockResolvedValue(work(key, 2));
+  function Row({ show }: { readonly show: boolean }) {
+    const forecast = useMilestoneForecasts(CORE, show ? [active] : [], TIMELINE_NOW).get("deliver");
+    return <output>{milestoneForecastWords(forecast, "UTC")}</output>;
+  }
+  const page = (show: boolean) => (
+    <QueryClientProvider client={client}>
+      <Row show={show} />
+    </QueryClientProvider>
+  );
+  const view = render(page(true));
+  try {
+    await waitFor(() =>
+      expect(view.getByText("No forecast: 1 linked issue unavailable")).toBeDefined()
+    );
+    view.rerender(page(false));
+    view.rerender(page(true));
+    await act(async () => {});
+    expect(read).toHaveBeenCalledTimes(1);
+    view.rerender(page(false));
+    const queryKey = issueTimelineQuery(key).queryKey;
+    act(() => refreshQueries(client, [{ exact: true, queryKey }]));
+    expect(client.getQueryState(queryKey)?.isInvalidated).toBe(true);
+    view.rerender(page(true));
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2), { timeout: 1000 });
+    await waitFor(() => expect(view.getByText("At the speed so far: Tue 24 Nov")).toBeDefined());
+  } finally {
+    view.unmount();
+    client.clear();
+    read.mockRestore();
+  }
+});
+
+test("another timeline observer cannot bypass the shared four-read limit", async () => {
+  const members = Array.from({ length: 5 }, (_, i) => forecastMember(`OPS-${i + 1}`));
+  const active = forecastMilestone({
+    issues: members.map(({ key }) => key),
+    issue_details: members,
+  });
+  const client = new QueryClient();
+  const fifth = issueTimelineQuery("OPS-5");
+  client.setQueryData(fifth.queryKey, work("OPS-5", 2));
+  const held = Promise.withResolvers<IssueTimeline>();
+  const read = spyOn(api, "getIssueTimeline").mockReturnValue(held.promise);
+  function Forecast() {
+    useMilestoneForecasts(CORE, [active], TIMELINE_NOW);
+    return null;
+  }
+  function Timeline() {
+    useQuery({ ...fifth, enabled: false });
+    return null;
+  }
+  const page = (normal: boolean) => (
+    <QueryClientProvider client={client}>
+      <Forecast />
+      {normal && <Timeline />}
+    </QueryClientProvider>
+  );
+  const view = render(page(false));
+  try {
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(4));
+    view.rerender(page(true));
+    await act(async () => refreshQueries(client, [{ exact: true, queryKey: fifth.queryKey }]));
+    await waitFor(() => expect(client.getQueryState(fifth.queryKey)?.fetchStatus).toBe("fetching"));
+    expect(read).toHaveBeenCalledTimes(4);
+    await act(async () => held.resolve(work("OPS-5", 2)));
+    await waitFor(() =>
+      expect(read.mock.calls.map(([key]) => key)).toEqual([
+        "OPS-1",
+        "OPS-2",
+        "OPS-3",
+        "OPS-4",
+        "OPS-5",
+      ])
+    );
+  } finally {
+    view.unmount();
+    await act(async () => held.resolve(work("OPS-5", 2)));
+    client.clear();
+    read.mockRestore();
+  }
+});
+
+test("a whole member issue has no finish while its own direct child has unmeasured open work", () => {
+  const active = forecastMilestone({ issues: ["OPS-1"], issue_details: [forecastMember("OPS-1")] });
+  const timeline = {
+    ...work("OPS-1", 2),
+    child_issues: [childIssue("OPS-2", "todo", { parent: "OPS-1" })],
+  };
+  const forecast = askForecast([active], { "OPS-1": timeline }).get("deliver");
+  expect(milestoneForecastWords(forecast)).toBe("No forecast: OPS-1 has 1 open child issue");
+});
+
+test("an event that adds a new linked issue gives the discovered read a background budget", async () => {
+  const client = new QueryClient();
+  const added = forecastMilestone({ issues: ["OPS-1"], issue_details: [forecastMember("OPS-1")] });
+  let milestones = [forecastMilestone()];
+  const sent: { include: string | null; purpose: string | null }[] = [];
+  const fetch = spyOn(globalThis, "fetch").mockImplementation((async (path, init) => {
+    const url = new URL(String(path), "https://dispatch.example.test");
+    const include = url.searchParams.get("include");
+    sent.push({ include, purpose: new Headers(init?.headers).get("Dispatch-Web-Read") });
+    return include === "milestones"
+      ? Response.json({ milestones })
+      : Response.json({ timeline: work("OPS-1", 1) });
+  }) as typeof globalThis.fetch);
+  function Row() {
+    const { data } = useQuery(issueMilestonesQuery(CORE));
+    const forecast = useMilestoneForecasts(CORE, data ?? [], TIMELINE_NOW).get("deliver");
+    return <output>{milestoneForecastWords(forecast, "UTC")}</output>;
+  }
+  const view = render(
+    <QueryClientProvider client={client}>
+      <Row />
+    </QueryClientProvider>
+  );
+  try {
+    await waitFor(() => expect(view.getByText(/no work listed/u)).toBeDefined());
+    milestones = [added];
+    const target = { exact: true, queryKey: issueMilestonesQuery(CORE).queryKey };
+    act(() => refreshQueries(client, [target]));
+    await waitFor(() => expect(view.getByText("At the speed so far: Tue 24 Nov")).toBeDefined());
+    expect(sent.slice(1)).toEqual([
+      { include: "milestones", purpose: "background" },
+      { include: "timeline", purpose: "background" },
+    ]);
+  } finally {
+    view.unmount();
+    client.clear();
+    fetch.mockRestore();
   }
 });

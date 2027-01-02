@@ -1,12 +1,7 @@
 import type { IssueTimeline, MilestoneRead, TimelineTask } from "@legion/contracts/dispatch-api-v2";
-import {
-  type QueryClient,
-  type QueryFunctionContext,
-  useQueries,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { issueMilestonesQuery, issueTimelineQuery } from "../../../api/queries";
-import { dayEnd, MINUTE, wallClock, type WallClock } from "../plan-filter/gantt-time";
+import { dayEnd, MINUTE, type WallClock, wallClock } from "../plan-filter/gantt-time";
 import {
   countedRuns,
   finishOf,
@@ -32,14 +27,13 @@ interface ClaimStep {
   readonly state: "not started" | "running" | "done" | "dropped";
 }
 
-// Claim steps are optional on servers that only know Legion's execution records.
-interface ForecastTask extends TimelineTask {
+type ForecastTask = TimelineTask & {
   readonly claim?: {
-    readonly task_id?: string;
+    readonly task_id: string;
     readonly state: "not_started" | "under_way" | "done" | "dropped";
     readonly steps: readonly ClaimStep[];
   };
-}
+};
 
 interface WaitedMilestone {
   readonly ref: string;
@@ -61,7 +55,6 @@ type ForecastPart =
   | undefined;
 
 const MIN_MEASURED_STEPS = 3;
-const MAX_FORECAST_READS = 4;
 
 function measuredDuration(step: ClaimStep): number | undefined {
   if (step.state !== "done") return undefined;
@@ -115,16 +108,14 @@ function claimDone(task: ForecastTask): boolean {
 
 function latestPart(parts: readonly ForecastPart[]): ForecastPart {
   let at: number | undefined;
-  let earliest = Number.NEGATIVE_INFINITY;
-  let uncertain = false;
+  let earliest: number | undefined;
   for (const part of parts) {
     if (part === undefined) continue;
     if (part === "pending" || "missing" in part) return part;
     at = Math.max(at ?? part.at, part.at);
-    if (part.earliest === undefined) uncertain = true;
-    else earliest = Math.max(earliest, part.earliest);
+    if (part.earliest !== undefined) earliest = Math.max(earliest ?? part.earliest, part.earliest);
   }
-  return at === undefined ? undefined : { at, earliest: uncertain ? undefined : earliest };
+  return at === undefined ? undefined : { at, earliest };
 }
 
 function workOf(read: IssueTimeline, now: number, named?: readonly string[]): ForecastPart {
@@ -135,6 +126,15 @@ function workOf(read: IssueTimeline, now: number, named?: readonly string[]): Fo
     return {
       missing: `${read.issue_key} has ${read.omitted_tasks + read.omitted_child_issues} tasks or child issues left out`,
     };
+  }
+  if (named === undefined) {
+    const openChildren = read.child_issues.filter(
+      (child) => (child.parent ?? read.issue_key) === read.issue_key && child.status !== "done"
+    ).length;
+    if (openChildren > 0)
+      return {
+        missing: `${read.issue_key} has ${openChildren} open child ${openChildren === 1 ? "issue" : "issues"}`,
+      };
   }
   const targets =
     named === undefined
@@ -186,8 +186,6 @@ function milestoneWait(ref: string, issue: string): readonly [string, string] {
   return cut < 0 ? [issue, ref] : [ref.slice(0, cut), ref.slice(cut + 1)];
 }
 
-// milestoneForecasts projects visible open milestones from recorded work and their waits.
-// An absent timeline is in flight; null means it could not be read. Both prevent claiming a finish.
 export function milestoneForecasts(
   issue: string,
   milestones: readonly MilestoneRead[],
@@ -214,7 +212,7 @@ export function milestoneForecasts(
   function visit(key: string, milestone: MilestoneRead): ForecastPart {
     if (milestone.done_at !== null) return undefined;
     const address = `${key}/${milestone.id}`;
-    if (visiting.has(address)) return { missing: "milestones wait for each other" };
+    if (visiting.has(address)) return { missing: "milestones need each other" };
     if (finished.has(address)) return finished.get(address);
     visiting.add(address);
     const answer = readMilestone(key, milestone);
@@ -223,7 +221,6 @@ export function milestoneForecasts(
     return answer;
   }
   function waitedFor(key: string, ref: string, details?: WaitedMilestone): ForecastPart {
-    if (details?.missing) return { missing: "a milestone this waits for was removed" };
     if (
       details &&
       (details.done_at !== null ||
@@ -231,12 +228,13 @@ export function milestoneForecasts(
         details.issue_status === "done")
     )
       return undefined;
+    if (details?.missing) return { missing: "a milestone this needs was removed" };
     const [targetIssue, targetID] = milestoneWait(ref, key);
     const roster = targetIssue === issue ? milestones : reads.milestones(targetIssue);
     if (roster === undefined) return "pending";
     if (roster === null) return { missing: "1 linked milestone unavailable" };
     const target = roster.find((one) => one.id === targetID);
-    if (target === undefined) return { missing: "a milestone this waits for is missing" };
+    if (target === undefined) return { missing: "a milestone this needs is missing" };
     return visit(targetIssue, target);
   }
   function readMilestone(key: string, milestone: MilestoneRead): ForecastPart {
@@ -255,11 +253,18 @@ export function milestoneForecasts(
         .map((member) => member.key)
     );
     const issues = new Set([...(milestone.issues ?? []), ...(waits?.issues ?? [])]);
+    if (
+      milestone.tasks.length === 0 &&
+      issues.size === 0 &&
+      (waits?.milestones.length ?? 0) === 0
+    ) {
+      return { missing: `${key}’s milestone ${milestone.name} has no work listed` };
+    }
     const own = milestone.tasks.length === 0 ? undefined : timelineWork(key, milestone.tasks);
     const linked = [...issues]
       .filter((member) => !closed.has(member))
       .map((member) =>
-        member === key ? { missing: "an issue waits for itself" } : timelineWork(member)
+        member === key ? { missing: "an issue needs itself" } : timelineWork(member)
       );
     const needed =
       waits?.milestones.map((ref) =>
@@ -308,38 +313,6 @@ export function milestoneForecastWords(
   return `At the speed so far: ${day}`;
 }
 
-interface ForecastQueue {
-  active: number;
-  readonly waiting: (() => void)[];
-}
-
-const queues = new WeakMap<QueryClient, ForecastQueue>();
-
-async function limitedRead<T>(
-  client: QueryClient,
-  signal: AbortSignal,
-  read: () => T | Promise<T>
-): Promise<T> {
-  const queue = queues.get(client) ?? { active: 0, waiting: [] };
-  queues.set(client, queue);
-  signal.throwIfAborted();
-  const { promise, resolve } = Promise.withResolvers<void>();
-  const start = () => {
-    queue.active += 1;
-    resolve();
-  };
-  if (queue.active < MAX_FORECAST_READS) start();
-  else queue.waiting.push(start);
-  await promise;
-  try {
-    signal.throwIfAborted();
-    return await read();
-  } finally {
-    queue.active -= 1;
-    queue.waiting.shift()?.();
-  }
-}
-
 const forecastReadOptions = {
   staleTime: Number.POSITIVE_INFINITY,
   refetchOnWindowFocus: false,
@@ -352,7 +325,6 @@ const forecastReadOptions = {
 const readerZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const readerClock = wallClock(readerZone);
 
-// useMilestoneForecasts watches only the timeline and milestone queries that visible open work uses.
 export function useMilestoneForecasts(
   issue: string,
   milestones: readonly MilestoneRead[],
@@ -382,30 +354,16 @@ export function useMilestoneForecasts(
     visible
   );
   useQueries({
-    queries: [...timelineKeys].map((key) => {
-      const query = issueTimelineQuery(key);
-      const fetch = query.queryFn;
-      if (typeof fetch !== "function") return query;
-      return {
-        ...query,
-        ...forecastReadOptions,
-        queryFn: (context: QueryFunctionContext<string[]>) =>
-          limitedRead(client, context.signal, () => fetch(context)),
-      };
-    }),
+    queries: [...timelineKeys].map((key) => ({
+      ...issueTimelineQuery(key, "background"),
+      ...forecastReadOptions,
+    })),
   });
   useQueries({
-    queries: [...milestoneKeys].map((key) => {
-      const query = issueMilestonesQuery(key);
-      const fetch = query.queryFn;
-      if (typeof fetch !== "function") return query;
-      return {
-        ...query,
-        ...forecastReadOptions,
-        queryFn: (context: QueryFunctionContext<string[]>) =>
-          limitedRead(client, context.signal, () => fetch(context)),
-      };
-    }),
+    queries: [...milestoneKeys].map((key) => ({
+      ...issueMilestonesQuery(key, "background"),
+      ...forecastReadOptions,
+    })),
   });
   return read;
 }
