@@ -9,9 +9,9 @@ import {
   createIssue,
   createIssueArtifact,
   createProject,
-  getArtifact,
   getArtifactText,
   getAsk,
+  listArtifactVersions,
   listComments,
   putIssueState,
   rejectSuggestion,
@@ -452,8 +452,8 @@ test("accepting a suggestion changes the text in both browsers and names a versi
     ]);
     await expect
       .poll(() =>
-        getArtifact(artifactId).then(({ versions }) =>
-          (versions ?? []).some((version) => version.named)
+        listArtifactVersions(artifactId).then((versions) =>
+          versions.some((version) => version.named)
         )
       )
       .toBe(true);

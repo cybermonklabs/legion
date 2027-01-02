@@ -1,6 +1,6 @@
 /** @stack real each row writes the description through the page and reads back what the server
  *  stored: the first has the server's own reader render the stored text again
- *  (`POST /api/v1/markdown/round-trip`), and the second has the page draw it again from the
+ *  (`POST /api/v2/markdown-round-trips`), and the second has the page draw it again from the
  *  store after a reload
  */
 import type { DocumentJSON } from "@legion/proof-editor/document-json";

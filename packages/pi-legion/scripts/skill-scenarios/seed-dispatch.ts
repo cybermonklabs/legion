@@ -4,7 +4,7 @@ import {
   baseUrl,
   createIssue,
   e2eAgentToken,
-  getArtifact,
+  latestVersion,
   requestApproval,
   withOpenedAsk,
 } from "@legion/dispatch-e2e/api";
@@ -21,7 +21,7 @@ type SeedSession = { kind: "session"; id: string };
 export async function approveSpec(artifact: string, actor: SeedSession): Promise<number> {
   await until(
     `a settled version of the spec ${artifact}, which an approval request needs`,
-    async () => ((await getArtifact(artifact, { as: "agent" })).versions ?? []).length > 0
+    async () => (await latestVersion(artifact, { as: "agent" })) > 0
   );
   const requested = withOpenedAsk(await requestApproval(artifact, {}, { as: "agent", actor }));
   await answerAsk(

@@ -258,7 +258,7 @@ export async function seedReferencedBy(): Promise<ReferencedBySeed> {
 }
 
 async function documentStatus(id: string, login: string): Promise<number> {
-  const response = await fetch(new URL(`/api/v1/artifacts/${encodeURIComponent(id)}`, baseUrl), {
+  const response = await fetch(new URL(`/api/v2/artifacts/${encodeURIComponent(id)}`, baseUrl), {
     headers: await userHeaders(login),
   });
   await response.body?.cancel();

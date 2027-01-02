@@ -178,12 +178,14 @@ describe("the seeder's writes to a stand-in preview", () => {
     });
     const spec = createdSpec(made);
     expect(
-      await new Preview(new URL(preview.url.origin), "dsession=reader").status(`artifacts/${spec}`)
+      await new Preview(new URL(preview.url.origin), "dsession=reader").status(
+        `/api/v2/artifacts/${spec}`
+      )
     ).toBe(404);
     expect(seen.at(-1)).toMatchObject({
       cookie: "dsession=reader",
       method: "GET",
-      path: `/api/v1/artifacts/${spec}`,
+      path: `/api/v2/artifacts/${spec}`,
     });
     expect(() => createdSpec({ key: "ACMEPRIV-1" })).toThrow("the issue's answer names no spec");
   });

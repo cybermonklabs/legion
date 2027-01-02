@@ -103,6 +103,15 @@ export async function throughRateLimit(
   }
 }
 
+export function blocksAnswered(document: unknown): readonly unknown[] | undefined {
+  return typeof document === "object" &&
+    document !== null &&
+    "blocks" in document &&
+    Array.isArray(document.blocks)
+    ? document.blocks
+    : undefined;
+}
+
 export class Production {
   private constructor() {}
 
@@ -153,12 +162,10 @@ export class Production {
   async blocks(id: string): Promise<number | null> {
     const held = this.blockCounts.get(id);
     if (held !== undefined) return held;
-    const answer = await this.send(`/api/v1/artifacts/${id}/blocks`);
+    const answer = await this.send(`/api/v2/artifacts/${id}?include=blocks`);
     let count: number | null;
     if (!("refusal" in answer)) {
-      count = Array.isArray(answer.body) ? answer.body.length : 0;
-    } else if (answer.refusal.startsWith("NOT_DOCUMENT")) {
-      count = 0;
+      count = blocksAnswered(answer.body)?.length ?? 0;
     } else if (answer.refusal.startsWith("ARTIFACT_NOT_FOUND")) {
       this.unreadDocuments += 1;
       count = null;

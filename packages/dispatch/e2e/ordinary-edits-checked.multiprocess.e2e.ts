@@ -613,7 +613,7 @@ async function deletions(
         ).toEqual({ close: { code: DOCUMENT_SCHEMA_CLOSE_CODE, reason: "DOC_SCHEMA" } });
         outcome.rooms[target] = answer;
       }
-      const read = await processRequest(target, "GET", `/api/v1/artifacts/${id}/text`);
+      const read = await processRequest(target, "GET", `/api/v2/artifacts/${id}?include=text`);
       outcome.reads[target] = comparableRead(read.status, read.body);
     }
     expect(outcome.reads.a, "the API read is the same through either process").toEqual(
@@ -638,7 +638,7 @@ async function deletions(
           stored === null ? undefined : readTree(stored, { keepIds: false }).tree,
           `the store on ${target.toUpperCase()} holds the merge after the restart`
         ).toEqual(expected);
-        const reread = await processRequest(target, "GET", `/api/v1/artifacts/${id}/text`);
+        const reread = await processRequest(target, "GET", `/api/v2/artifacts/${id}?include=text`);
         expect(
           comparableRead(reread.status, reread.body),
           `Dispatch ${target.toUpperCase()}'s API read after the restart`
@@ -688,7 +688,11 @@ async function deletions(
         await expect
           .poll(
             async () => {
-              const read = await processRequest(target, "GET", `/api/v1/artifacts/${id}/text`);
+              const read = await processRequest(
+                target,
+                "GET",
+                `/api/v2/artifacts/${id}?include=text`
+              );
               return comparableRead(read.status, read.body);
             },
             {
@@ -811,7 +815,7 @@ test("a stored document outside the schema loads on the other process, and the p
       (frame) => frame.index > after && (frame.sync === "update" || frame.sync === "step2")
     );
     await injectOutsideSchemaOn("a", id);
-    const read = await processRequest("a", "GET", `/api/v1/artifacts/${id}/text`);
+    const read = await processRequest("a", "GET", `/api/v2/artifacts/${id}?include=text`);
     expect(read.status, "the API refuses the document as outside the schema").toBe(409);
     expect(read.body).toContain("DOC_SCHEMA");
     let stored: Uint8Array | null = null;
@@ -856,7 +860,8 @@ test("a stored document outside the schema loads on the other process, and the p
     for (const target of ["a", "b"] as const) {
       await expect
         .poll(
-          async () => (await processRequest(target, "GET", `/api/v1/artifacts/${id}/text`)).status,
+          async () =>
+            (await processRequest(target, "GET", `/api/v2/artifacts/${id}?include=text`)).status,
           {
             message: `the API reads the document again on ${target.toUpperCase()}`,
             timeout: 30_000,

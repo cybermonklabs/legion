@@ -4,8 +4,8 @@ import {
   createIssue,
   createProject,
   editArtifact,
-  getArtifact,
   getArtifactText,
+  listArtifactVersions,
   patchIssue,
 } from "./api";
 import { runDispatch } from "./dispatch-cli";
@@ -50,7 +50,7 @@ test("a document table sorts both ways and returns to document order @phone @web
   const issue = await createIssue({ project: "CORE", spec: source, title: "Release checks" });
   const artifactId = issue.primary_artifact_id;
   const before = (await getArtifactText(artifactId)).markdown;
-  const versions = (await getArtifact(artifactId)).versions;
+  const versions = await listArtifactVersions(artifactId);
   const url = `/issues/${issue.key}/spec`;
   await withPeer(browser, async (peer) => {
     await Promise.all([page.goto(url), peer.goto(url)]);
@@ -96,7 +96,7 @@ test("a document table sorts both ways and returns to document order @phone @web
     await expect(otherValues).toHaveText(sourceOrder);
   });
   expect((await getArtifactText(artifactId)).markdown).toBe(before);
-  expect((await getArtifact(artifactId)).versions).toEqual(versions);
+  expect(await listArtifactVersions(artifactId)).toEqual(versions);
 });
 
 function filterFixture(references: readonly string[]): string {
@@ -262,12 +262,12 @@ test("a sorted document takes no edits and shows peer changes", async ({
       .poll(async () => (await getArtifactText(artifactId)).markdown)
       .toContain("nine done");
     await expect
-      .poll(async () => (await getArtifact(artifactId)).versions?.length)
+      .poll(async () => (await listArtifactVersions(artifactId)).length)
       .toBeGreaterThan(1);
 
     const before = (await editorDocument(editor)).markdown;
     const stored = (await getArtifactText(artifactId)).markdown;
-    const versions = (await getArtifact(artifactId)).versions;
+    const versions = await listArtifactVersions(artifactId);
     const savedBefore = await runDispatch(command, cliHome);
     expect(savedBefore.code, savedBefore.stderr).toBe(0);
     expect(savedBefore.stdout).toContain("nine done");
@@ -315,7 +315,7 @@ test("a sorted document takes no edits and shows peer changes", async ({
     await expect(visible).toHaveText(["nine done"]);
     await page.waitForTimeout(10_000);
     expect((await getArtifactText(artifactId)).markdown).toBe(stored);
-    expect((await getArtifact(artifactId)).versions).toEqual(versions);
+    expect(await listArtifactVersions(artifactId)).toEqual(versions);
     const savedAfter = await runDispatch(command, cliHome);
     expect(savedAfter.code, savedAfter.stderr).toBe(0);
     expect(savedAfter.stdout).toBe(savedBefore.stdout);

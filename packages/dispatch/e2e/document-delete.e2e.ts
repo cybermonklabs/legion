@@ -14,7 +14,7 @@ import {
   listIssueArtifacts,
 } from "./api";
 import { documentEditor } from "./editor";
-import { answerOf, REMOVED_TEXT } from "./kept-edits";
+import { answerOf } from "./kept-edits";
 import { resetDatabase } from "./reset";
 import { navigateInApp } from "./sends";
 import { signIn } from "./users";
@@ -83,13 +83,12 @@ test("an untouched document of an open issue is deleted from its page, which say
   await expect(documentEditor(page)).toHaveCount(0);
 
   const origin = new URL(page.url()).origin;
-  expect(await answerOf(await page.request.get(`${origin}/api/v1/artifacts/${id}/text`))).toEqual({
-    code: "404 ARTIFACT_TEXT_NOT_FOUND",
-    said: REMOVED_TEXT,
-  });
-  expect((await answerOf(await page.request.get(`${origin}/api/v1/artifacts/${id}`))).code).toBe(
-    "404 ARTIFACT_NOT_FOUND"
-  );
+  for (const query of ["", "?include=text"]) {
+    const gone = await answerOf(await page.request.get(`${origin}/api/v2/artifacts/${id}${query}`));
+    expect(gone.code, `a read of the document with the query "${query}"`).toBe(
+      "404 ARTIFACT_NOT_FOUND"
+    );
+  }
   expect((await listIssueArtifacts(issue.key)).map((artifact) => artifact.id)).not.toContain(id);
   await page.reload();
   await expect(page.getByText(`No artifact ${slug} on ${issue.key}.`)).toBeVisible();

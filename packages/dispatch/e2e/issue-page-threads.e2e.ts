@@ -29,6 +29,7 @@ import {
   createMessage,
   createProject,
   deleteComment,
+  documentBase,
   editArtifact,
   editComment,
   getAsk,
@@ -2851,7 +2852,11 @@ test("a margin reply stays focused when its commented paragraph is deleted", asy
     await expect(field).toHaveValue(first);
     await field.evaluate((input) => input.setAttribute("data-test-kept-draft", ""));
 
-    await editArtifact(spec, { ops: [{ block: paragraph, op: "delete" }] }, OUTLINE_WRITER);
+    await editArtifact(
+      spec,
+      { ops: [{ block: paragraph, op: "delete" }], precondition: await documentBase(spec) },
+      OUTLINE_WRITER
+    );
     await expectQueriesSettled(page, traffic, async () => {
       await expect(deleted).toHaveCount(0);
       await expect(sibling).toBeVisible();
@@ -2864,7 +2869,11 @@ test("a margin reply stays focused when its commented paragraph is deleted", asy
     await expect(field).toBeFocused();
 
     const loaded = page.waitForResponse((response) => readsBlocks(new URL(response.url()), spec));
-    await editArtifact(spec, { ops: [{ block: "r1", op: "delete" }] }, OUTLINE_WRITER);
+    await editArtifact(
+      spec,
+      { ops: [{ block: "r1", op: "delete" }], precondition: await documentBase(spec) },
+      OUTLINE_WRITER
+    );
     await expectQueriesSettled(page, traffic, async () => {
       const response = await loaded;
       expect(response.status()).toBe(200);

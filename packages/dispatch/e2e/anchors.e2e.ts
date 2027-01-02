@@ -7,6 +7,7 @@ import {
   createComment,
   createIssue,
   createProject,
+  documentBase,
   editArtifact,
   getArtifactBlocks,
   getArtifactText,
@@ -336,7 +337,10 @@ test("a saved copy of commented words pasted after their paragraph is deleted br
 
     await selectEditorText(page, "beta gamma");
     await page.keyboard.press("ControlOrMeta+C");
-    await editArtifact(artifactId, { ops: [{ block: blockId, op: "delete" }] });
+    await editArtifact(artifactId, {
+      ops: [{ block: blockId, op: "delete" }],
+      precondition: await documentBase(artifactId),
+    });
     await settledMarkdown(artifactId, (markdown) => !markdown.includes("Alpha beta gamma."));
     expect((await getArtifactBlocks(artifactId)).map((block) => block.id)).not.toContain(blockId);
     await expect
