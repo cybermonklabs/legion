@@ -49,6 +49,7 @@ disk_reading() {
       lost: ($talk_before[0] | map(line) - ($talk | map(line)) | length),
       after: (agent($work_after[0]; $agents_after[0]; $pod_after[0]) + {reported: any($work_after[0].attempts[]; .id == $before.task and .report != null)}),
       prompts: [$talk[:$next // ($talk | length)][] | select(.at > $from and said) | .text],
+      early: any($talk[:$told][]; .at > $from + 10 and acts),
       goes_on: ($next != null and any($talk[$next:][]; .kind == "call"))}'
 }
 
@@ -74,6 +75,7 @@ judge_disk() {
       (if .after.conversation != .before.conversation then "the conversation of the agent was \(.before.conversation) and is \(.after.conversation)" else empty end),
       (if .lost > 0 then "the conversation has lost \(.lost) of the lines that it had before the fault" else empty end),
       (if .after.task != .before.task and (.after.reported | not) then "the task of the agent was \(.before.task) and is \(.after.task)" else empty end),
+      (if .early then "the agent worked before Legion told it anything" else empty end),
       (if .prompts == [] then "no new turn of the agent began, so it stays idle"
         elif $lost then
           (if $first | contains("Your workspace was made anew at ") | not then "the first request to the model does not say that the workspace is new" else empty end),
@@ -161,6 +163,8 @@ self_test() {
     expect "$each" "the agent ran no command after the fault" talk-after "[$before,$cut,$told,{\"at\":1110,\"kind\":\"answer\",\"text\":\"I wait.\"}]"
     expect "$each" "the conversation has lost 3 of the lines" talk-after "[$cut,$told,$goes]"
     expect "$each" "the task of the agent was T and is null" work-after '{"attempts":[{"id":"U","definition":{"role":"implementer"},"report":{"id":"r"}}]}'
+    good "$each"
+    expect "$each" "the agent worked before Legion told it anything" talk-after "$(jq -c '[.[:3][], {at: 1101, id: "9", kind: "call", text: "{}"}, .[3:][]]' "$work/talk-after.json")"
     good "$each"
     expect "$each" "" talk-after "$(jq -c '[.[:3][], {at: 1001, id: "9", kind: "call", text: "{}"}, .[3:][]]' "$work/talk-after.json")"
   done
