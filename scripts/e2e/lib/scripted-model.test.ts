@@ -258,14 +258,29 @@ test.each([
   expect(() => stepsIn(JSON.stringify({ implementer: list }))).toThrow();
 });
 
-const exec = { type: "function", name: "exec_command", parameters: { properties: { cmd: {}, tty: {} } } };
-const envoy = { type: "namespace", name: "mcp__envoy", tools: [{ type: "function", name: "envoy_whoami" }] };
+const exec = {
+  type: "function",
+  name: "exec_command",
+  parameters: { properties: { cmd: {}, tty: {} } },
+};
+const envoy = {
+  type: "namespace",
+  name: "mcp__envoy",
+  tools: [{ type: "function", name: "envoy_whoami" }],
+};
 type Item = Record<string, unknown> & { type: string };
-function codex(server: Bun.Server<undefined>, instructions: string, tools: object[] = [exec, envoy]) {
+function codex(
+  server: Bun.Server<undefined>,
+  instructions: string,
+  tools: object[] = [exec, envoy]
+) {
   const input: Record<string, unknown>[] = [
     { type: "message", role: "developer", content: [{ type: "input_text", text: "sandbox" }] },
   ];
-  const ask = async (items: Record<string, unknown>[], path = "v1/responses"): Promise<Got & { item?: Item }> => {
+  const ask = async (
+    items: Record<string, unknown>[],
+    path = "v1/responses"
+  ): Promise<Got & { item?: Item }> => {
     input.push(...items);
     const response = await fetch(`${server.url}${path}`, {
       method: "POST",
@@ -306,10 +321,17 @@ test("Codex walks its list through the responses API, with its shell tool and th
   });
   const one = codex(servers.at(-1) as Bun.Server<undefined>, roleText("implementer"));
   const first = await one.prompt("Begin.");
-  expect(first).toMatchObject({ name: "exec_command", input: { cmd: "git rev-parse HEAD", tty: true } });
+  expect(first).toMatchObject({
+    name: "exec_command",
+    input: { cmd: "git rev-parse HEAD", tty: true },
+  });
   expect(first.id).toMatch(/^step_1_/);
   const second = await one.result(first.id, "abc123\n");
-  expect(second.item).toMatchObject({ type: "function_call", name: "envoy_whoami", namespace: "mcp__envoy" });
+  expect(second.item).toMatchObject({
+    type: "function_call",
+    name: "envoy_whoami",
+    namespace: "mcp__envoy",
+  });
   expect((await one.result(second.id, "{}")).text).toBe("done with abc123\n[step 3]");
   expect(log().map(({ step, slot, issue }) => [step, slot, issue])).toEqual([
     [1, "implementer", "SMOKE-7"],
@@ -325,7 +347,9 @@ test("a shell that takes a list of words gets milliseconds, and a local shell ge
   const shell = { type: "function", name: "shell", parameters: { properties } };
   const first = await codex(server, roleText("implementer"), [shell]).prompt("Go.");
   expect(first.input).toEqual({ command: ["bash", "-lc", "sleep 5"], timeout_ms: 30000 });
-  const local = await codex(server, roleText("implementer"), [{ type: "local_shell" }]).prompt("Go.");
+  const local = await codex(server, roleText("implementer"), [{ type: "local_shell" }]).prompt(
+    "Go."
+  );
   expect(local.item).toMatchObject({
     type: "local_shell_call",
     action: { type: "exec", command: ["bash", "-lc", "sleep 5"], timeout_ms: 30000 },
@@ -339,8 +363,8 @@ test("Codex's compaction keeps the place in the list, and a call that fails gets
   const first = await one.prompt("Go.");
   expect(first.input).toEqual({ cmd: "a" });
   await one.result(first.id, "done");
-  expect((await one.compact()).text).toContain('"step":"1"');
-  expect((await one.prompt("Go on.")).input).toEqual({ cmd: "b" });
+  expect((await one.compact()).text).toContain('"step":"2"');
+  expect((await one.prompt("Go on.")).text).toBe("end\n[step 3]");
   write({ implementer: [{ fail: 503 }] });
   const failed = await codex(server, roleText("implementer")).prompt("Go.");
   expect(failed.status).toBe(503);

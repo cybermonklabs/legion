@@ -194,23 +194,34 @@ export function askedOfOpenAI(body: string): Asked {
     input?: string | Item[];
     tools?: OpenAITool[];
   };
-  const items: Item[] = typeof input === "string" ? [{ role: "user", content: input }] : (input ?? []);
+  const items: Item[] =
+    typeof input === "string" ? [{ role: "user", content: input }] : (input ?? []);
   return {
     model: model ?? "scripted",
-    system: [instructions ?? "", ...items.filter(inSystem).map(({ content }) => wordsOfItem(content))]
+    system: [
+      instructions ?? "",
+      ...items.filter(inSystem).map(({ content }) => wordsOfItem(content)),
+    ]
       .filter((each) => each !== "")
       .join("\n"),
     messages: items.flatMap((item): Message[] => {
       const { type = "message", role, content, call_id: id, output } = item;
       if (type === "message" && !inSystem(item))
         return [
-          { from: role === "assistant" ? "model" : "outside", text: wordsOfItem(content), calls: [], results: [] },
+          {
+            from: role === "assistant" ? "model" : "outside",
+            text: wordsOfItem(content),
+            calls: [],
+            results: [],
+          },
         ];
       if (!id) return [];
       if (["function_call", "custom_tool_call", "local_shell_call"].includes(type))
         return [{ from: "model", text: "", calls: [id], results: [] }];
       if (["function_call_output", "custom_tool_call_output"].includes(type))
-        return [{ from: "outside", text: "", calls: [], results: [{ id, text: outputOf(output) }] }];
+        return [
+          { from: "outside", text: "", calls: [], results: [{ id, text: outputOf(output) }] },
+        ];
       return [];
     }),
     tools: toolsOf(tools ?? []),
@@ -476,7 +487,14 @@ function restOfOpenAI(answer: Answer, mark: string, asked: Asked, id: string): E
     ...{ input_tokens: 1000, input_tokens_details: { cached_tokens: 0 } },
     ...{ output_tokens: 16, output_tokens_details: { reasoning_tokens: 0 }, total_tokens: 1016 },
   };
-  const response = { id, object: "response", model: asked.model, status: "completed", output: [item], usage };
+  const response = {
+    id,
+    object: "response",
+    model: asked.model,
+    status: "completed",
+    output: [item],
+    usage,
+  };
   return [
     ...added,
     { type: "response.output_item.done", output_index: 0, item },
