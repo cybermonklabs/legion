@@ -5603,7 +5603,7 @@ A session that may not have the copy, or that Envoy does not know, stands in `re
 A private message to a session that Envoy does not know is the exception: it is queued on the stream, and the listener judges it when it hands it over.
 
 A build before the comment noted such an event in `outbox_role_undelivered_notes` for one message per
-role, issue and hour. Nothing writes that table now. The outbox still posts the notes that such a
+role, issue and hour. Nothing adds a row to that table now. The outbox still posts the notes that such a
 build left once their hour has ended (`postUndeliveredNotes`), as a system comment on the issue
 (`api.Background.PostSystemMessage`), under an id derived from the issue, the role, the
 moment the hour began and the events it names, so a post made again writes no second comment.
