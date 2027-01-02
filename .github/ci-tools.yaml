@@ -1470,7 +1470,7 @@ no_second_source:
   # use its ARG OMP_SHA256, so move both pins together when .omp-pin changes.
   - name: omp
     url: https://github.com/${owner}/${repo}/releases/download/${tag}/omp-${tag}-linux-x64.tar.gz
-    digest: f3e8312ac6a7883b757bb94596a853af9cc50570f4007be5a29ccd4a9bf194df
+    digest: 9e0e69543971df5a1ce97f3546d88a4aca8230f72b1c1db48d298a67032def5c
     pinned_in: packages/daemon/docker/worker.Dockerfile
     pinned_as: ARG OMP_SHA256
     why: >-
