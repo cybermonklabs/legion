@@ -102,3 +102,5 @@
 20270102030627_drop_unused_pull_request_head_columns.up.sql
 20270102040756_search_write_tables_closed.up.sql
 20270102101000_attempt_send_columns.up.sql
+20270102140000_version_word_pieces.up.sql
+20270102140001_artifact_version_sections.up.sql

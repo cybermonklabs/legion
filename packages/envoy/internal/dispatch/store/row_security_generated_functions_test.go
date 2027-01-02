@@ -330,6 +330,13 @@ func generatedStatements(t *testing.T) []string {
 	for _, migration := range leaving {
 		texts = append(texts, migration.Up)
 	}
+	for _, render := range []func() (string, error){foldedWordsRowSecuritySQL, RowSecurityFoldedWordsKeysSQL} {
+		text, err := render()
+		if err != nil {
+			t.Fatal(err)
+		}
+		texts = append(texts, text)
+	}
 	var statements []string
 	for _, text := range texts {
 		statements = append(statements, statedFunctions(t, text)...)

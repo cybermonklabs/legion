@@ -207,7 +207,7 @@ func rolesBootJobs(set roles.Set) []string {
 			jobGitHubSnippetEvictions, jobGitHubReadsCopy, jobWebhookRedelivery,
 			jobCIReconcile, jobCIVerify, jobMergeStateReads, jobMergeWindowReconcile, jobMergeWindow, jobMergeBot,
 			jobMergeGroupCancel, jobDeliveryIntakes, jobLegionIntake, jobCIIntake, jobPrivateProjects, jobSearchIndexBuild,
-			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm, jobSearchPagesWarm:
+			jobEventStoreMigrations, jobPushSender, jobEmbedderKeepWarm, jobMeaningVectorPrewarm, jobSearchPagesWarm, jobVersionFold:
 			continue
 		}
 		if set&job.roles != 0 {

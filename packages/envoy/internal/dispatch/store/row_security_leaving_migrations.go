@@ -18,7 +18,8 @@ func withLeftTables(source, dropped RowSecurityList) RowSecurityList {
 	return classes
 }
 
-// leftThrough gives each table that leaves the key fill with a later migration than this one its place in it back.
+// leftThrough gives each table that leaves the key fill with a later migration than this one its place in it back, and leaves
+// out the sections of folded words where a later one begins to pass keys on to them.
 func leftThrough(source RowSecurityList, migration string) RowSecurityList {
 	classes := withLeftTables(source, droppedTables)
 	for name, table := range classes {
@@ -26,6 +27,9 @@ func leftThrough(source RowSecurityList, migration string) RowSecurityList {
 			table.Leaving = ""
 			classes[name] = table
 		}
+	}
+	if migration < foldedWordsKeysMigration {
+		return beforeFoldedWords(classes)
 	}
 	return classes
 }

@@ -351,7 +351,8 @@ func TestTheKeysOfAnAgreementFollowItsQuestion(t *testing.T) {
 		wantAgreementKeys(t, database, "before the fill", "1-6df", want...)
 		contentExec(t, database, `update agreements set agreed_at = agreed_at`)
 		wantAgreementKeys(t, database, "after an update before the fill", "1-6df", want...)
-		if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
+		classes := beforeFoldedWords(RowSecurityClasses)
+		if err := database.fillKeys(t.Context(), discardLog, classes, classes.keyFills()); err != nil {
 			t.Fatal(err)
 		}
 		want = []string{"1 SEEDA/-", "2 -/person:who agreed", "3 SEEDA/-", "4 SEEDA/-", "5 SEEDA/-", "6 -/person:who agreed", "document SEEDA/-", "file -/person:who agreed"}

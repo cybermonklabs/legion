@@ -1,0 +1,21 @@
+load("//bazel:tree_files.bzl", "tree_files")  # keep
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "gofiles",
+    srcs = ["gofiles.go"],
+    importpath = "github.com/sjawhar/envoy/checks/gofiles",
+    visibility = ["//visibility:public"],
+)
+
+# keep
+tree_files(
+    name = "envoy_go_files",
+    srcs = [
+        "//dispatch/internal:go_tree",
+        "//packages/envoy:go_tree",
+    ],
+    exclude_name_suffixes = ["_test.go"],
+    name_suffixes = [".go"],
+    visibility = ["//packages/envoy/checks:__subpackages__"],
+)

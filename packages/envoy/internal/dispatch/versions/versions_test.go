@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions/deltatest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions/versionstest"
 )
 
@@ -52,47 +53,12 @@ func readFormWithoutVersionTables(t *testing.T, db *store.Store) (versionstest.F
 
 func seedDocument(t *testing.T, db *store.Store, projectKey, issueKey string, issueNum int, slug string) string {
 	t.Helper()
-	ctx := context.Background()
-	var artifactID string
-	if _, err := db.Pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values ($1, $1, 'alice@d.example')
-		on conflict (key) do nothing
-	`, projectKey); err != nil {
-		t.Fatalf("seed project %s: %v", projectKey, err)
-	}
-	if _, err := db.Pool.Exec(ctx, `
-		insert into issues (key, project_key, number, title, created_by, rank)
-		values ($1, $2, $3, 'Doc', '{"kind":"user","id":"alice"}', 'U')
-		on conflict (key) do nothing
-	`, issueKey, projectKey, issueNum); err != nil {
-		t.Fatalf("seed issue %s: %v", issueKey, err)
-	}
-	err := db.Pool.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ($1, $2, $3, $3 || '.md', 'doc', false, '{"kind":"user","id":"alice"}')
-		returning id::text
-	`, issueKey, projectKey, slug).Scan(&artifactID)
-	if err != nil {
-		t.Fatalf("seed document %s/%s: %v", issueKey, slug, err)
-	}
-	return artifactID
+	return deltatest.SeedDocument(t, db.Pool, projectKey, issueKey, issueNum, slug)
 }
 
 func insertWholeVersion(t *testing.T, db *store.Store, artifactID string, number int, markdown string, schemaVersion int) {
 	t.Helper()
-	stmt, args, err := versions.Insert(versions.InsertParams{
-		Columns:       "artifact_id, number, authors",
-		Values:        "$1::uuid, $2, '[]'",
-		Args:          []any{artifactID, number},
-		Markdown:      markdown,
-		SchemaVersion: schemaVersion,
-	})
-	if err != nil {
-		t.Fatalf("versions.Insert: %v", err)
-	}
-	if _, err := db.Pool.Exec(context.Background(), stmt, args...); err != nil {
-		t.Fatalf("insert whole version %d: %v", number, err)
-	}
+	deltatest.InsertWhole(t, db.Pool, artifactID, number, markdown, schemaVersion)
 	storetest.MakeVersionWords(t, db)
 }
 
@@ -105,37 +71,14 @@ func storedAuthors(t *testing.T, db *store.Store, artifactID string, number int)
 	return authors
 }
 
-const plantDeltaSQL = `
-	with form as (
-	  insert into artifact_version_forms as f (version_id, text_form, delta_base, delta, text_sha256, text_length)
-	  select v.id, 2, $6, $3::jsonb, $4, $5
-	    from artifact_versions v
-	   where v.artifact_id = $1::uuid and v.number = $2 and v.markdown is not null
-	  on conflict (version_id) do update
-	     set text_form = excluded.text_form, delta_base = excluded.delta_base, delta = excluded.delta,
-	         text_sha256 = excluded.text_sha256, text_length = excluded.text_length
-	  returning f.version_id
-	)
-	update artifact_versions v
-	   set markdown = null, content = null
-	  from form
-	 where v.id = form.version_id`
-
 func plantDelta(t *testing.T, db *store.Store, artifactID string, number, deltaBase int, delta string, sum []byte, length int) {
 	t.Helper()
-	tag, err := db.Pool.Exec(context.Background(), plantDeltaSQL, artifactID, number, delta, sum, length, deltaBase)
-	if err != nil {
-		t.Fatalf("turn version %d into a delta: %v", number, err)
-	}
-	if tag.RowsAffected() != 1 {
-		t.Fatalf("turning version %d into a delta updated %d rows, want 1", number, tag.RowsAffected())
-	}
+	deltatest.PlantDelta(t, db.Pool, artifactID, number, deltaBase, delta, sum, length)
 }
 
 func convertToDelta(t *testing.T, db *store.Store, artifactID string, number int, base, text string) {
 	t.Helper()
-	sum := sha256.Sum256([]byte(text))
-	plantDelta(t, db, artifactID, number, number+1, string(versions.Encode(base, text)), sum[:], len(text))
+	deltatest.ConvertToDelta(t, db.Pool, artifactID, number, base, text)
 }
 
 type formRow struct {

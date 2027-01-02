@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch can keep the search words of old document versions in sections that hold each word once (`artifact_version_sections`), and every search finds the same versions in the same order, also at a past time. This release folds nothing by itself. `DISPATCH_VERSION_FOLD=on` starts the work in documents of a project with at least 100 old versions.
+  Set it only once every server runs this release and a rollback would not go below it. An earlier release finds the same versions, but a search at a past time takes longer there. `select artifact_version_unfold('<document id>', <first version of the section>)` gives the versions of a section their own words back.
+  `envoy-dispatch versions-repack-check` now also copies these sections, and it refuses a database that has not run the migration that makes them.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-7363

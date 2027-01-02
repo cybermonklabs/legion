@@ -32,7 +32,7 @@ func searchAsOfMeaningTexts(versions store.TextVersions, ranksFirst bool, kinds 
 	if !ranksFirst {
 		return searchAsOfVersions(versions, false, searchMeaningSeenParam, kinds)
 	}
-	return "text_versions as not materialized " + versions.SQL() + ",\n" + searchAsOfWordsHeld + searchAsOfKeptTexts + searchAsOfIssues(searchAsOfLiteral(versions), true, kinds.candidateKinds())
+	return "text_versions as not materialized " + versions.SQLForQuery(searchAsOfWordsRead) + ",\n" + searchAsOfWordsHeld + searchAsOfKeptTexts + searchAsOfIssues(searchAsOfLiteral(versions), true, kinds.candidateKinds())
 }
 
 func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
@@ -52,7 +52,7 @@ func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds 
     from status_comment_versions v, q where v.search @@ q.tsq`
 	}
 	matched := "select " + columns + searchKeywordRank("v.search") + " as r"
-	return "text_versions as not materialized " + versions.SQL() + ",\n" + projection +
+	return "text_versions as not materialized " + versions.SQLForQuery(searchAsOfWordsRead) + ",\n" + projection +
 		"text_matched as materialized (\n" +
 		"  " + matched + "\n" +
 		"    from (select " + columns + "v.search from text_versions v, q\n" +
@@ -452,6 +452,8 @@ func searchAsOfDocumentLegs(cut string) string {
 		func(author string) string { return searchRowFilters("i.status", author, "v.created_at", searchSince) })
 }
 
+var searchAsOfWordsRead = versions.Query{From: "q", Words: "q.tsq"}
+
 const searchAsOfDocumentWords = `(case when $2 = '' or querytree(q.tsq) = 'T' then q.tsq else ` + searchAsOfQueryWords + ` end)`
 
 const searchAsOfPriceOfWords = `
@@ -471,9 +473,12 @@ func searchAsOfDocumentsThen(cut, columns, issue, issueOfChanged string, filters
     from q cross join document_search d
     join public.artifacts changed on changed.id = d.artifact_id
     join projects p on p.key = changed.project_key
-    cross join lateral (select n.number, n.created_at, ` + versions.SearchOf("n") + ` as search from artifact_versions n
-                         where n.artifact_id = changed.id and ` + versions.IsDocument("n") + `
-                         order by n.number desc limit 1) v
+    cross join lateral (
+      select o.number, o.created_at, ` + versions.SearchForQuery("o", searchAsOfWordsRead) + ` as search
+        from (select n.id, n.artifact_id, n.number, n.created_at, n.search from artifact_versions n
+               where n.artifact_id = changed.id and ` + versions.IsDocument("n") + `
+               order by n.number desc limit 1) o
+      offset 0) v
     cross join lateral (select x.* from artifacts x where x.id = changed.id and v.search @@ q.tsq offset 0) a` + issueOfChanged + `
    where changed.kind = 'doc' and ` + asof.DocumentMayStand("changed", cut) + `
      and not exists (select 1 from artifact_deletions ad where ad.artifact_id = changed.id and ad.deleted_at is not null)

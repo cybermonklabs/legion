@@ -13,7 +13,7 @@ func beforeAgreements(source RowSecurityList) RowSecurityList {
 	decisions.LockOrder = 0
 	classes["answer_agreements"], classes["decision_keeps"] = answers, decisions
 	classes["agreements"] = RowSecurityTable{Class: RowSecurityOpen}
-	return classes
+	return beforeFoldedWords(classes)
 }
 
 func contentBeforeAgreements() RowSecurityList {
@@ -29,11 +29,7 @@ func RowSecurityAgreementsSQL() (stamp, asks, artifacts string, err error) {
 	if asks, err = classes.propagateSQL("asks", activePropagationTables(classes)); err != nil {
 		return
 	}
-	if artifacts, err = classes.propagateSQL("artifacts", activePropagationTables(classes)); err != nil {
-		return
-	}
-	const trigger = "create or replace trigger "
-	asks, _, _ = strings.Cut(asks, trigger)
-	artifacts, _, _ = strings.Cut(artifacts, trigger)
+	asks, _, _ = strings.Cut(asks, "create or replace trigger ")
+	artifacts, err = artifactsPropagationSQL(classes)
 	return
 }

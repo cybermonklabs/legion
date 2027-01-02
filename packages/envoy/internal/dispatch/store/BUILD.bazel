@@ -446,6 +446,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/refs:__pkg__",
         "//packages/envoy/internal/dispatch/startup:__pkg__",
         "//packages/envoy/internal/dispatch/textversions:__pkg__",
+        "//packages/envoy/internal/dispatch/textversions/foldedwords:__pkg__",
         "//packages/envoy/internal/dispatch/versions:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
         "//packages/envoy/scripts:__pkg__",
