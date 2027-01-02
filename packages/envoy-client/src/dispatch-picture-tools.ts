@@ -1,14 +1,9 @@
 import { basename, resolve as resolvePath } from "node:path";
-import type {
-  Actor,
-  Artifact,
-  AskRead,
-  CreateArtifactInput,
-  DispatchEvent,
-} from "@legion/contracts";
+import type { Actor, Artifact, CreateArtifactInput, DispatchEvent } from "@legion/contracts";
 import { SESSION_ID_PATTERN } from "@legion/contracts";
 import type { ArtifactUploadV2 } from "@legion/contracts/dispatch-api-v2";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
+import type { AskRead } from "./ask-reads";
 import { bodyWasCut, carriedItem, type WholeBody, wholeCarriedBody } from "./delivery";
 import { leftOutWords } from "./dispatch-commands/as-of";
 import {
@@ -167,7 +162,7 @@ export function datedBodies(
 }
 
 export function askTexts({ ask, replies }: AskRead): DatedText[] {
-  const question: string | undefined = ask.question;
+  const { question } = ask;
   return [
     ...(question === undefined ? [] : [{ text: question, at: ask.created_at }]),
     ...(ask.answer?.text ? [{ text: ask.answer.text, at: ask.answer.at }] : []),

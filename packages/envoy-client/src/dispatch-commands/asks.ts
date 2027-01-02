@@ -1,5 +1,4 @@
 import type {
-  AskRead,
   AskUrgency,
   AskWithTrees,
   CreateAskInput,
@@ -8,7 +7,9 @@ import type {
   Suggestions,
 } from "@legion/contracts";
 import { ASK_URGENCIES, isIdPrefix, sleep } from "@legion/contracts";
+import type { AskV2 } from "@legion/contracts/dispatch-api-v2";
 import { textHead } from "../ask-answer";
+import type { AskRead } from "../ask-reads";
 import {
   type AskOwner,
   type AsOfRead,
@@ -230,7 +231,7 @@ export async function refuseAskOffRef(
   tool: string,
   client: DispatchClient,
   reference: string,
-  ask: AskWithTrees
+  ask: AskV2
 ): Promise<void> {
   const ref = reference.startsWith("dispatch://") ? parseDispatchRef(reference) : null;
   if (ref === null) return;

@@ -12,7 +12,6 @@ import type {
   ArtifactText,
   ArtifactVersionText,
   AskMentionResponse,
-  AskRead,
   AskVerdict,
   AskWithTrees,
   CarryCheckResultInput,
@@ -141,6 +140,8 @@ import {
   type ArtifactUploadV2,
   type ArtifactV2,
   type AskFollower,
+  type AskThread,
+  type AskV2,
   type AskWriteV2,
   type CheckInReminderRecord,
   type CheckInView,
@@ -194,9 +195,17 @@ import { lazySchema } from "@legion/contracts/lazy-schema";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
 import { canonicalRepo } from "@legion/contracts/repo";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
-import { everyRow, type ListPage } from "@legion/contracts/whole-list";
+import { everyRow, type ListPage, WHOLE_LIST_PAGE } from "@legion/contracts/whole-list";
 import { z } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
+import {
+  type AskListPage,
+  type AskRead,
+  askReadOf,
+  type OpenAsks,
+  openAsksOf,
+  openAsksRead,
+} from "./ask-reads";
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
 import {
   type IssueNeedsAnswer,
@@ -2282,8 +2291,41 @@ export class DispatchClient {
     );
   }
 
-  async openAsksForProject(project: string, read: AsOfRead = {}): Promise<OpenAsksResponse> {
-    return this.#read(["api", "v1", "asks", "open"], { project }, read);
+  async openAsksForProject(project: string, read: AsOfRead = {}): Promise<OpenAsks> {
+    const { asks, asOf } = await this.#everyAsk({ project, state: "open" }, openAsksRead(read));
+    return openAsksOf(asks, asOf);
+  }
+
+  async #everyAsk(
+    query: object,
+    read: AsOfRead
+  ): Promise<{ readonly asks: readonly AskV2[]; readonly asOf: string }> {
+    const ask = (page: object) => this.#read<AskListPage>(["api", "v2", "asks"], page, read);
+    const asked = { ...query, sort: "created_at", limit: WHOLE_LIST_PAGE };
+    const first = await ask(asked);
+    if (first.next !== undefined) {
+      const asks = [...(first.items ?? [])];
+      for (let next = first.next; typeof next === "string"; ) {
+        const page = await ask(Object.fromEntries(new URL(next, this.#baseUrl).searchParams));
+        asks.push(...(page.items ?? []));
+        next = page.next ?? null;
+      }
+      return { asks, asOf: first.as_of };
+    }
+    let asOf = first.as_of;
+    let held: AskListPage | undefined = first;
+    const asks = await everyRow<AskV2>(
+      async ({ offset }) => {
+        if (offset > 0) return ask({ ...asked, offset });
+        const page = held ?? (await ask(asked));
+        held = undefined;
+        asOf = page.as_of;
+        return page;
+      },
+      (row) => row.id,
+      LIST_KEPT_CHANGING
+    );
+    return { asks, asOf };
   }
 
   async priorities(projects: readonly string[] = []): Promise<PrioritiesV2> {
@@ -3188,7 +3230,13 @@ export class DispatchClient {
   }
 
   async getAsk(id: string, read: AsOfRead = {}): Promise<AskRead> {
-    return this.#read(["api", "v1", "asks", id], undefined, read);
+    return askReadOf(
+      await this.#read<AskV2 & { readonly thread: AskThread }>(
+        ["api", "v2", "asks", id],
+        { include: "thread" },
+        read
+      )
+    );
   }
 
   async followAsk(id: string, sessionId: string, actor: Actor): Promise<AskFollower> {

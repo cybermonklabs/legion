@@ -1,4 +1,4 @@
-import type { AskWithTrees } from "@legion/contracts";
+import type { AskV2 } from "@legion/contracts/dispatch-api-v2";
 import { askAnswerText } from "../ask-answer";
 import type { IssueReadOptions } from "../dispatch-http";
 import {
@@ -580,7 +580,7 @@ async function blockAtCut(
   return { text: [...lines, ...graph].join("\n"), details };
 }
 
-function askPartText(ask: AskWithTrees, blockID: string, noun: string): string | undefined {
+function askPartText(ask: AskV2, blockID: string, noun: string): string | undefined {
   const option = (ask.options ?? []).find((candidate) => candidate.id === blockID);
   if (option !== undefined) return optionText(option);
   if (noun === "Answer") return askAnswerText(ask.answer);

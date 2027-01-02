@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { IDEMPOTENCY_KEY_HEADER, type OpenAsk } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_HEADER } from "@legion/contracts";
 import type { IssueListItemV2 } from "@legion/contracts/dispatch-api-v2";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -9,6 +9,7 @@ import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { readStandinBody } from "@legion/test-fixtures/standin-body";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import { type AskMembers, askListResponse } from "../../test/ask-answers";
 import { dispatchEntry } from "../../test/dispatch-entry";
 import { routeAnswer } from "../../test/route-answers";
 import { AT, UUID } from "./dispatch-command-surface-responses";
@@ -34,7 +35,7 @@ let home: string;
 let server: Bun.Server<undefined>;
 let requests: RecordedRequest[];
 let issues: ListedIssue[];
-let asks: OpenAsk[];
+let asks: AskMembers[];
 let failures: Map<string, { status: number; body: unknown }>;
 let answer: unknown;
 let status: number;
@@ -46,21 +47,15 @@ function listed(key: string, held: Partial<ListedIssue> = {}): ListedIssue {
   return { key, eligible: true, blocked_by: [], open_asks: 0, ...held };
 }
 
-function openAsk(key: string): OpenAsk {
+function openAsk(key: string): AskMembers {
   return {
     id: UUID,
-    ref: `dispatch://${key}/ask/${UUID}`,
+    issue_key: key,
+    issue: { key, title: "Native workspace", assignee: null },
     question: "Which release should run?",
     kind: "question",
     urgency: "med",
     created_at: AT,
-    age_seconds: 0,
-    priority: null,
-    resolved_priority: null,
-    priority_from: null,
-    owner: { issue: { key, title: "Native workspace", assignee: null } },
-    human_replied: false,
-    last_reply: null,
     waiting_on: "human",
     waiting_on_person: "person@example.com",
   };
@@ -115,8 +110,8 @@ beforeEach(() => {
         afterListPage?.();
         return Response.json(page);
       }
-      if (request.method === "GET" && target.pathname === "/api/v1/asks/open") {
-        return Response.json(routeAnswer("GET /api/v1/asks/open", { asks, count: asks.length }));
+      if (request.method === "GET" && target.pathname === "/api/v2/asks") {
+        return askListResponse(asks, target, AT);
       }
       if (request.method === "POST" && target.pathname === ROUTE) {
         return Response.json(answer, { status });
@@ -196,7 +191,10 @@ describe("dispatch next-issue through the real CLI", () => {
       openAsk("CORE-4"),
       {
         ...openAsk("CORE-1"),
-        owner: { document: { project: "CORE", slug: "runbook", name: "Runbook" } },
+        id: "11111111-1111-4111-8111-111111111111",
+        issue_key: null,
+        issue: null,
+        document: { project: "CORE", slug: "runbook", name: "Runbook" },
       },
     ];
     const order = ["CORE-5", "CORE-2", "CORE-1"];
@@ -212,7 +210,10 @@ describe("dispatch next-issue through the real CLI", () => {
         .map(({ path, query }) => ({ path, query }))
     ).toEqual([
       { path: LIST, query: { status: "todo", limit: "200", offset: "0" } },
-      { path: "/api/v1/asks/open", query: { project: "CORE" } },
+      {
+        path: "/api/v2/asks",
+        query: { project: "CORE", state: "open", sort: "created_at", limit: "200" },
+      },
     ]);
   });
 
@@ -248,7 +249,7 @@ describe("dispatch next-issue through the real CLI", () => {
     expect(json ? result.stderr : result.stdout).toContain("No todo issue in CORE");
     if (json) expect(JSON.parse(result.stdout)).toEqual({ order: [] });
     expect(rankRequests()).toEqual([]);
-    expect(requests.map((request) => request.path)).toEqual([LIST, "/api/v1/asks/open"]);
+    expect(requests.map((request) => request.path)).toEqual([LIST, "/api/v2/asks"]);
   });
 
   test("an empty todo listing exits 0 and reads the project asks once", async () => {
@@ -256,7 +257,7 @@ describe("dispatch next-issue through the real CLI", () => {
     const result = await run(["--project", "CORE"]);
     expect(result.code).toBe(0);
     expect(result.stdout).toContain("No todo issue in CORE");
-    expect(requests.map((request) => request.path)).toEqual([LIST, "/api/v1/asks/open"]);
+    expect(requests.map((request) => request.path)).toEqual([LIST, "/api/v2/asks"]);
   });
 
   test("more than 2000 candidates reach the server in one request and preserve its refusal", async () => {
@@ -273,7 +274,7 @@ describe("dispatch next-issue through the real CLI", () => {
     expectRankRequest(issues.map((issue) => issue.key));
   });
 
-  test.each(["/api/v1/asks/open", LIST])("a refusal from %s stops the read", async (path) => {
+  test.each(["/api/v2/asks", LIST])("a refusal from %s stops the read", async (path) => {
     failures.set(path, {
       status: 404,
       body: { code: "NOT_FOUND", error: "The issue is not readable." },

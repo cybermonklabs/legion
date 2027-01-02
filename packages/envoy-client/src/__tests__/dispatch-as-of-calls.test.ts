@@ -10,6 +10,7 @@ import {
 import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { askListAnswer, askReadAnswer } from "../../test/ask-answers";
 import { asksForLegion, partsAskedIn } from "../../test/issue-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
@@ -409,7 +410,7 @@ const TABLE: readonly TableRow[] = [
     calledBy: ["read: a project document's ask by an id prefix", "doc-read: a project document"],
   },
   {
-    routes: ["GET /api/v1/asks/{id}"],
+    routes: ["GET /api/v2/asks/{id}"],
     kind: "answers",
     calledBy: [
       "read: an issue's ask by its whole id",
@@ -515,8 +516,9 @@ const TABLE: readonly TableRow[] = [
   {
     routes: ["GET /api/v1/asks/open"],
     kind: "answers",
-    calledBy: ["open-asks: this session's asks", "open-asks: --project"],
+    calledBy: ["open-asks: this session's asks"],
   },
+  { routes: ["GET /api/v2/asks"], kind: "answers", calledBy: ["open-asks: --project"] },
   { routes: ["GET /api/v2/me/inbox"], kind: "answers", calledBy: ["inbox: the person's Inbox"] },
   { routes: ["GET /api/v1/whoami"], kind: "caller now" },
   { routes: ["GET /api/v1/references", "GET /api/v2/references"], kind: "no history" },
@@ -789,9 +791,11 @@ function answerFor(
       return Response.json([ISSUE_ASK]);
     case "GET /api/v1/artifacts/{id}/asks":
       return Response.json(id === RUNBOOK ? [PROJECT_ASK] : []);
-    case "GET /api/v1/asks/{id}": {
+    case "GET /api/v2/asks/{id}": {
       const found = ASKS.find((candidate) => candidate.id === id);
-      return answer(found === undefined ? undefined : { ...askReadBody(), ask: found });
+      return answer(
+        found === undefined ? undefined : askReadAnswer({ ...askReadBody(), ask: found })
+      );
     }
     case "GET /api/v1/issues/{key}/artifacts/{slug}":
       return answer(ISSUE_ARTIFACTS.find((candidate) => candidate.slug === params["slug"]));
@@ -873,6 +877,8 @@ function answerFor(
       return Response.json({ session_id: params["session_id"], since: AT, total: 0, items: [] });
     case "GET /api/v1/asks/open":
       return Response.json(OPEN_ASKS);
+    case "GET /api/v2/asks":
+      return Response.json(askListAnswer([], { searchParams: query }, AT));
     case "GET /api/v2/me/inbox":
       return Response.json({
         items: [],

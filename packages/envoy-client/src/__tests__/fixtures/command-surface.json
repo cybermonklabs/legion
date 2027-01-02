@@ -101,7 +101,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/asks/01234567-0000-4000-8000-000000000001",
+          "path": "/api/v2/asks/01234567-0000-4000-8000-000000000001?include=thread",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1571,7 +1571,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/asks/01234567-0000-4000-8000-000000000001",
+          "path": "/api/v2/asks/01234567-0000-4000-8000-000000000001?include=thread",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1745,7 +1745,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/asks/01234567-0000-4000-8000-000000000001",
+          "path": "/api/v2/asks/01234567-0000-4000-8000-000000000001?include=thread",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2369,7 +2369,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/asks/open?project=CORE",
+          "path": "/api/v2/asks?limit=200&project=CORE&sort=created_at&state=open",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

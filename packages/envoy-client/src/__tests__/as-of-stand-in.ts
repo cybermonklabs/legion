@@ -11,6 +11,7 @@ import {
 import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { askListAnswer, askReadAnswer } from "../../test/ask-answers";
 import { asksForLegion, partsAskedIn } from "../../test/issue-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
@@ -61,7 +62,7 @@ const ANSWERS_ROUTES = [
   "/api/v1/messages/{id}",
   "/api/v1/issues/{key}/asks",
   "/api/v1/artifacts/{id}/asks",
-  "/api/v1/asks/{id}",
+  "/api/v2/asks/{id}",
   "/api/v1/issues/{key}/artifacts",
   "/api/v1/issues/{key}/artifacts/{slug}",
   "/api/v1/projects/{key}/artifacts",
@@ -77,6 +78,7 @@ const ANSWERS_ROUTES = [
   "/api/v1/search/results",
   "/api/v1/agents/{session_id}/answers",
   "/api/v1/asks/open",
+  "/api/v2/asks",
   "/api/v2/me/inbox",
 ];
 
@@ -286,13 +288,15 @@ function askRead(when: When): Answered {
     ask_id: ASK,
     body: "The words of the reply before its edit.",
   };
+  const { thread, ...asked } = askReadAnswer({
+    ...askReadBody(),
+    ask: presentOnly(ask, when, ["question", "options", "multiple", "urgency"]),
+    replies: [reply],
+  });
+  const replies = thread.replies.map((given) => presentOnly(given, when, ["body"]));
   return {
-    body: {
-      ...askReadBody(),
-      ask: presentOnly(ask, when, ["question", "options", "multiple", "urgency"]),
-      replies: [presentOnly(reply, when, ["body"])],
-    },
-    absent: ["/ask/question", "/ask/options", "/ask/multiple", "/ask/urgency", "/replies/*/body"],
+    body: { ...asked, thread: { ...thread, replies } },
+    absent: ["/question", "/options", "/multiple", "/urgency", "/thread/replies/*/body"],
   };
 }
 
@@ -531,6 +535,29 @@ function openAsks(when: When): Answered {
   };
 }
 
+function openAsksOfProject(query: URLSearchParams, when: When): Answered {
+  const row = (id: string, waitingOn: string) => ({
+    id,
+    kind: "question",
+    question: `Which way, ${id}?`,
+    priority: 1,
+    resolved_priority: 1,
+    urgency: "med",
+    created_at: ASK_OPENED,
+    issue: { key: ISSUE, title: "Native workspace", assignee: null },
+    waiting_on: waitingOn,
+    waiting_on_person: OWNER,
+  });
+  const asks = [
+    row("ask-human", "human"),
+    presentOnly(row("ask-agent", "agent"), when, ["waiting_on_person"]),
+  ];
+  return {
+    body: askListAnswer(asks, { searchParams: query }, iso(when.ms)),
+    absent: ["/items/*/waiting_on_person", "/items/*/options"],
+  };
+}
+
 function inboxRow(id: string, key: string, waitingOn: string, snoozedUntil: number | null) {
   return {
     id,
@@ -653,7 +680,7 @@ function answerFor(
       return { body: [] };
     case "GET /api/v1/comments/{id}":
       return params["id"] === COMMENT ? commentRead(when) : undefined;
-    case "GET /api/v1/asks/{id}":
+    case "GET /api/v2/asks/{id}":
       return params["id"] === ASK ? askRead(when) : undefined;
     case "GET /api/v1/artifacts/{id}/text":
       return documentText(when, query.get("blocks") === "true");
@@ -666,6 +693,8 @@ function answerFor(
       return answers(when);
     case "GET /api/v1/asks/open":
       return openAsks(when);
+    case "GET /api/v2/asks":
+      return openAsksOfProject(query, when);
     case "GET /api/v2/me/inbox":
       return inbox(when);
     case "GET /api/v1/references":
@@ -857,6 +886,7 @@ export const READ_FORMS = {
   search: ["search", "--query", "astrolabe"],
   answers: ["answers"],
   openAsks: ["open-asks"],
+  openAsksOfProject: ["open-asks", "--project", "DSP"],
   inbox: ["inbox"],
   results: ["results", "--issue", ISSUE],
 } as const satisfies Record<string, readonly string[]>;
@@ -867,6 +897,8 @@ export const READ_COMMANDS = [
   READ_FORMS.search,
   READ_FORMS.answers,
   READ_FORMS.openAsks,
+  READ_FORMS.openAsksOfProject,
+  READ_FORMS.ask,
   READ_FORMS.inbox,
   READ_FORMS.results,
 ] as const;

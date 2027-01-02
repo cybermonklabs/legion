@@ -13,6 +13,7 @@ import type {
 import { SESSION_WRITES_SINCE_HUMAN_MAX } from "@legion/contracts";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
 import { until } from "@legion/test-fixtures/wait";
+import { askReadAnswer } from "../../test/ask-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
@@ -320,38 +321,40 @@ async function executeWrite(
       );
     }
     const askRead =
-      method === "GET" ? /^\/api\/v1\/asks\/([^/]+)$/.exec(target.pathname)?.[1] : undefined;
+      method === "GET" ? /^\/api\/v2\/asks\/([^/]+)$/.exec(target.pathname)?.[1] : undefined;
     if (askRead !== undefined) {
       const answer = earlierAnswers[askRead];
       if (answer === undefined) {
         return response({ code: "FORBIDDEN", message: "not this credential's project" }, 403);
       }
-      return response({
-        ask: {
-          id: askRead,
-          issue_key: "OPS-9",
-          question: "Should webhook deliveries back off?",
-          state: "answered",
-          urgency: "med",
-          kind: "ask",
-          answer,
-          multiple: false,
-          options: null,
-          revision: 1,
-          referenced_by_count: 0,
-          created_at: "2026-09-01T00:00:00Z",
-          author: { kind: "session", id: "session-1" },
-        },
-        replies: [],
-        edits: [],
-        answers: [answer],
-        followers: [],
-        claimant: null,
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      });
+      return response(
+        askReadAnswer({
+          ask: {
+            id: askRead,
+            issue_key: "OPS-9",
+            question: "Should webhook deliveries back off?",
+            state: "answered",
+            urgency: "med",
+            kind: "question",
+            answer,
+            multiple: false,
+            options: [],
+            revision: 1,
+            referenced_by_count: 0,
+            created_at: "2026-09-01T00:00:00Z",
+            author: { kind: "session", id: "session-1" },
+          },
+          replies: [],
+          edits: [],
+          answers: [answer],
+          followers: [],
+          claimant: null,
+          route: null,
+          route_status: null,
+          route_holder: null,
+          route_status_reason: null,
+        })
+      );
     }
     throw new Error(`unexpected request: ${method} ${target.pathname}`);
   };
@@ -1162,9 +1165,9 @@ describe("the related-item check", () => {
         followsLine,
       ].join("\n")
     );
-    expect(requestPaths.filter((path) => path.startsWith("/api/v1/asks/")).sort()).toEqual([
-      "/api/v1/asks/a5",
-      "/api/v1/asks/a8",
+    expect(requestPaths.filter((path) => path.startsWith("/api/v2/asks/")).sort()).toEqual([
+      "/api/v2/asks/a5",
+      "/api/v2/asks/a8",
     ]);
   });
 
@@ -1930,7 +1933,7 @@ describe("a document write that moved an open approval request", () => {
 
     expect(adviceLines(result.text)).toEqual([verificationMoved]);
     expect(requestPaths.length).toBeGreaterThan(0);
-    expect(requestPaths.filter((path) => path.startsWith("/api/v1/asks/"))).toEqual([]);
+    expect(requestPaths.filter((path) => path.startsWith("/api/v2/asks/"))).toEqual([]);
   });
 
   // If this test fails because it is brittle, delete it.

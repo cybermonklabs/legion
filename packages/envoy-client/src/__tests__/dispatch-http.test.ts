@@ -16,6 +16,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { version as envoyClientVersion } from "../../package.json" with { type: "json" };
+import { askListResponse } from "../../test/ask-answers";
 import { hang, type KeyedLayerOptions, keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { newProofEachTime, spendsEachProof } from "../../test/spent-proofs";
@@ -506,27 +507,24 @@ describe("DispatchClient", () => {
   });
 
   test("lists a project's open asks across issues and documents", async () => {
-    const body = {
-      session_id: "",
-      as_of: "2026-09-13T00:00:00Z",
-      opened_since: false,
-      count: 0,
-      waiting_on_human: 0,
-      waiting_on_agent: 0,
-      asks: [],
-    };
-    const { fetchImpl, requests } = fakeFetch([jsonResponse(body)]);
+    const { fetchImpl, requests } = fakeFetch([
+      askListResponse([], new URL("http://dispatch.test"), "2026-09-13T00:00:00Z"),
+    ]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
       fetchImpl
     );
 
-    await expect(client.openAsksForProject("CORE")).resolves.toEqual(body);
+    await expect(client.openAsksForProject("CORE")).resolves.toEqual({
+      as_of: "2026-09-13T00:00:00Z",
+      count: 0,
+      asks: [],
+    });
 
     expect(requests).toHaveLength(1);
     expect(new URL(requests[0]?.url).pathname + new URL(requests[0]?.url).search).toBe(
-      "/api/v1/asks/open?project=CORE"
+      "/api/v2/asks?project=CORE&state=open&sort=created_at&limit=200"
     );
     expect(requests[0]?.init).toMatchObject({
       method: "GET",
@@ -889,7 +887,7 @@ describe("DispatchClient", () => {
       "/api/v1/artifacts/artifact-1/text",
       "/api/v1/artifacts/artifact-1/versions/2",
       "/api/v1/artifacts/artifact-1/edits",
-      "/api/v1/asks/ask-1",
+      "/api/v2/asks/ask-1?include=thread",
       "/api/v1/issues/DSP-1/comments",
       "/api/v2/issues/DSP-1?exclude=artifacts",
       "/api/v1/issues/DSP-1/events?after=0&limit=10",
