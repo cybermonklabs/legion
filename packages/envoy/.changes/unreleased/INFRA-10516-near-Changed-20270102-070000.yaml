@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A snooze of a question stands in the person's row of `user_threads`, in the new column
+  `snoozed_until`, and the items that a person pinned on an issue stand in the new column
+  `user_issue_state.pinned_items`. Two migrations move what is stored, and triggers of the database
+  keep the table `user_ask_snooze` and the column `user_issue_state.dismissed` equal for a server of
+  the release before. Every route answers as before.
+time: 2027-01-02T07:00:00Z
+custom:
+    Issue: INFRA-10516

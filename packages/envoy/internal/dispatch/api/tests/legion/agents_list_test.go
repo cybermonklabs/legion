@@ -375,7 +375,7 @@ func TestTheAgentsListReadsNothingOfSessionsItWasNotAskedFor(t *testing.T) {
 		before, counted, read := sent.StatementCount(), false, 0.0
 		rig.list(t, "include=asks&"+query)
 		for _, statement := range sent.StatementsSince(before) {
-			if !strings.Contains(statement.SQL, "user_ask_snooze") {
+			if !strings.Contains(statement.SQL, "snoozed_until") {
 				continue
 			}
 			counted = true
@@ -899,7 +899,7 @@ func TestTheAgentsListStandsWhereItsPodsOrAsksFail(t *testing.T) {
 	t.Run("the asks fail", func(t *testing.T) {
 		t.Parallel()
 		rig := newAgentsListRig(t, testserver.TestServerOptions{PodView: &apitest.FakePodReader{BindingsField: bound}}, apitest.StatesSession(listRunning, apitest.StatesSeen))
-		apitest.SeedExec(t, rig.database, "take away what only the person's counts read", `alter table user_ask_snooze rename to user_ask_snooze_away`)
+		apitest.SeedExec(t, rig.database, "take away what only the person's counts read", `alter table user_threads rename to user_threads_away`)
 		answer := rig.list(t, "include=pod,asks&ids="+listRunning)
 		row, listed := answer.item(listRunning)
 		if !listed || row["state"] != "live" || row["pod"] == nil || row["asks"] != nil || !slices.Equal(answer.Unread, []string{"asks"}) {
@@ -916,7 +916,7 @@ func TestTheAgentsListEndsAtTheReadDeadlineWhereTheAskCountsHang(t *testing.T) {
 		t.Fatal(err)
 	}
 	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
-	if _, err := tx.Exec(context.Background(), `lock table user_ask_snooze in access exclusive mode`); err != nil {
+	if _, err := tx.Exec(context.Background(), `lock table user_threads in access exclusive mode`); err != nil {
 		t.Fatalf("lock what only the person's counts read: %v", err)
 	}
 	server, _ := apitest.AnswerSocketServer(t, rig.handler, httpanswer.Options{Bounds: httpanswer.Bounds{Read: apitest.ApiReadBound}})

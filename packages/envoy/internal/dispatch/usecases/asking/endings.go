@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
+	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -258,7 +259,7 @@ func dismissOwnReply(ledger *docs.Ledger, settled asks.Ask, who model.Actor, dis
 		return nil
 	}
 	return ledger.Queue(func(b *store.WriteBatch) error {
-		threads.DismissOwnReply(b, login, settled.ID, endedAt, func(count int) { *dismissed = Dismissal{threads: count, counted: true} })
+		marks.DismissOwnReply(b, login, settled.ID, endedAt, func(count int) { *dismissed = Dismissal{threads: count, counted: true} })
 		return nil
 	})
 }

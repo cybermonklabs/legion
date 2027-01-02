@@ -20,6 +20,7 @@ depends_on:
   dispatch-issues: build
   dispatch-legion: build
   dispatch-lib: build
+  dispatch-marks: build
   dispatch-model: build
   dispatch-platform: build
   dispatch-pmdoc: build

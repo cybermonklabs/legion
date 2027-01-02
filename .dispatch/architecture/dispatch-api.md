@@ -33,6 +33,7 @@ depends_on:
   dispatch-legion: build
   dispatch-lib: build
   dispatch-live: build
+  dispatch-marks: build
   dispatch-model: build
   dispatch-outbox: build
   dispatch-platform: build

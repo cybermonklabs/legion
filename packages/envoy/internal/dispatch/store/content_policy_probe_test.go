@@ -67,7 +67,7 @@ func requireContentPolicyRows(t *testing.T, database *Store, required map[string
 					return fmt.Errorf("authorized viewer: %w", err)
 				}
 				switch probe.table {
-				case "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state", "search_records", "search_opened_hits":
+				case "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state", "user_agents", "search_records", "search_opened_hits":
 					viewer.Sees = []string{"SEEDA", "SEEDB"}
 					if err := SetViewer(ctx, tx, viewer); err != nil {
 						return err
@@ -218,7 +218,7 @@ func contentPolicySeedWhere(name string, side int) string {
 		return "t.id and t.project_key is null and t.owner = 'deployment'"
 	case "search_records", "search_opened_hits":
 		return "t.filter_project_keys = array[" + QuoteLiteral(project) + "]::text[] and t.maker_key = " + QuoteLiteral("person:"+person)
-	case "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state":
+	case "user_agent_pin", "user_agent_read", "user_agent_reply_read", "user_agent_state", "user_agents":
 		return "t.project_key is null and t.owner = " + QuoteLiteral("person:"+person)
 	}
 	if entry.Keyed() && !entry.Unkeyed && entry.Class != RowSecurityServer {

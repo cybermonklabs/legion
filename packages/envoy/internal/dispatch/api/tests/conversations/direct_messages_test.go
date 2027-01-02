@@ -317,19 +317,12 @@ func TestAgentRepliesToADirectMessageAreUnreadForItsSenderUntilRead(t *testing.T
 	}
 }
 
-// Three things turn this red and nothing else does: the read-mark write's model.CanonicalLogin
-// (writeUserAgentStateIn), the canonical/raw split of the marks that agentStatesQuery reads, and the
-// arguments that read builds (agentStates). It never calls the conversation window, so it is not
-// window coverage; deleting it as redundant would take all three guards away with every other
-// test still green.
-//
 // It exercises GET /me/agents/state and the read-mark write; it never reads the conversation
 // window.
 //
 // A viewer is one person however their identity source spells their login: the replies to the
 // direct messages they sent count unread under any casing of it, and a read mark written under
-// one casing clears them under another. The Clear is keyed the other way and is
-// TestClearIsKeyedOnTheRawActorID's.
+// one casing clears them under another. The Clear is TestClearIsKeyedOnTheCanonicalPerson's.
 func TestAViewersRepliesCountAndClearWhateverTheCasingOfTheirLogin(t *testing.T) {
 	t.Parallel()
 	handler, _, _, reply, _ := testserver.DirectConversationFrom(t, "Alice")
@@ -352,11 +345,10 @@ func TestAViewersRepliesCountAndClearWhateverTheCasingOfTheirLogin(t *testing.T)
 	}
 }
 
-// The Clear is the other half of that state. user_agent_state (migration 0033) is keyed on the
-// actor id as written, and every identity now names a person by their lowercase email (the
-// trusted header lowercases, the sign-in pool's username is lowercased, migrate-people rewrites
-// the rows older images wrote under a login's display casing), so a viewer's Clear is one row
-// whatever casing reaches the header.
+// The Clear is the other half of that state. user_agents is keyed on the person's canonical login,
+// and every identity names a person by their lowercase email (the trusted header lowercases, the
+// sign-in pool's username is lowercased), so a viewer's Clear is one row whatever casing reaches
+// the header.
 func TestClearIsKeyedOnTheCanonicalPerson(t *testing.T) {
 	t.Parallel()
 	handler, _, _, reply, _ := testserver.DirectConversationFrom(t, "Alice")

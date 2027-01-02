@@ -608,8 +608,8 @@ func TestAnAgentMarkCountsNoReplyItsCallerCannotRead(t *testing.T) {
 }
 
 var seenMarkTables = []string{
-	"user_threads", "user_agent_comment_thread_dismissed", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_agent_state",
-	"user_agent_read", "user_agent_reply_read", "user_agent_pin",
+	"user_threads", "user_agent_comment_thread_dismissed", "user_ask_snooze", "user_document_reads", "user_issue_state", "user_agents",
+	"user_agent_reply_read",
 }
 
 func (rig seenRig) storedMarks(t *testing.T) map[string]string {

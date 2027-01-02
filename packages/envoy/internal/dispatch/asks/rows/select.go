@@ -400,7 +400,7 @@ func Sight(viewer string) string {
 
 const (
 	FollowersUnchecked = followrows.Unchecked
-	SnoozedUnchecked   = `(select login, ask_id, snoozed_until from user_ask_snooze)`
+	SnoozedUnchecked   = `(select login, thread_id as ask_id, snoozed_until from user_threads where snoozed_until is not null)`
 )
 
 // FollowersOfUnchecked selects the sessions that follow each of the asks whose ids are in the array ids, for
