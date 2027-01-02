@@ -41,7 +41,7 @@ func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue stri
 	if broadOpen == nil {
 		broadOpen = []int{}
 	}
-	rows, err := q.Query(ctx, windowClaimedHeads, repo, issue, broadOpen, requested)
+	rows, err := headsOwner{q}.Query(ctx, windowClaimedHeads, repo, issue, broadOpen, requested)
 	if err != nil {
 		return nil, err
 	}

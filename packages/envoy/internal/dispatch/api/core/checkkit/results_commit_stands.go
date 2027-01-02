@@ -67,7 +67,7 @@ func (c *ComparisonReader) prefetchBranchComparisons(ctx context.Context, checks
 	fetchSideBySide(ctx, resultsReadConcurrency, len(keys), func(fetchCtx context.Context, index int) {
 		key := keys[index]
 		reads[index] = c.server.Branches.PrefetchDefaultBranchCommit(
-			fetchCtx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(),
+			fetchCtx, c.server.StoreOf(ctx).Pool, c.server.Deps.ResultsGitHubForAPI(),
 			c.Answers, carry, key[0], key[1], key[2], Of(c.server).ResultsNow())
 	})
 	c.branchFetches = make(map[[3]string]*delivery.BranchComparison, len(keys))
@@ -273,12 +273,12 @@ func (c *ComparisonReader) onBranch(ctx context.Context, repo, branch, sha strin
 		return compared.Answer
 	}
 	var carry *delivery.BranchCarry
-	write := Of(c.server).BranchWrite()
+	write := Of(c.server).BranchWrite(ctx)
 	if c.ReadOnly {
 		carry, write = &c.Carried, nil
 	}
 	answer, stored := c.server.Branches.ObserveCommitOnBranch(
-		ctx, write, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), c.Answers,
+		ctx, write, c.server.StoreOf(ctx).Pool, c.server.Deps.ResultsGitHubForAPI(), c.Answers,
 		carry, repo, branch, sha, Of(c.server).ResultsNow(), c.branchFetches[memo])
 	delete(c.branchFetches, memo)
 	c.Commits[memo] = core.ComparedBranchCommit{Answer: answer, Stored: stored}

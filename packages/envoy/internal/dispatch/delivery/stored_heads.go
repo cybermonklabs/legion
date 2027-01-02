@@ -171,14 +171,14 @@ func storedHeadSpelling(ctx context.Context, tx pgx.Tx, repo string, number int)
 
 func unreadMarksMade(ctx context.Context, db store.Queryer) (int64, error) {
 	var made int64
-	if err := db.QueryRow(ctx, `select case when is_called then last_value else 0 end from pull_request_unread_marks`).Scan(&made); err != nil {
+	if err := (headsOwner{db}).QueryRow(ctx, `select case when is_called then last_value else 0 end from pull_request_unread_marks`).Scan(&made); err != nil {
 		return 0, fmt.Errorf("read the number of the newest unread mark: %w", err)
 	}
 	return made, nil
 }
 
 func pullRequestReadVia(ctx context.Context, db store.Queryer, repoFull string, number int) (readVia, own string, err error) {
-	err = db.QueryRow(ctx, `
+	err = headsOwner{db}.QueryRow(ctx, `
 		select coalesce(read_via, ''), coalesce(pull_request_heads_moves_to(repo, number, url, read_via), '')
 		from pull_request_heads where lower(repo) = lower($1) and number = $2 order by repo limit 1
 	`, repoFull, number).Scan(&readVia, &own)
@@ -441,7 +441,9 @@ func LockPullRequestHeadWrites(ctx context.Context, tx pgx.Tx, pulls []report.Re
 	if err := LockRepositoryHeadWrites(ctx, tx, repositories); err != nil {
 		return err
 	}
-	return lockNamedPullHeads(ctx, tx, repositories, numbers, repositoryIDs, pullIDs)
+	return store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
+		return lockNamedPullHeads(ctx, tx, repositories, numbers, repositoryIDs, pullIDs)
+	})
 }
 
 func lockNamedPullHeads(ctx context.Context, tx pgx.Tx, repositories []string, numbers []int, repositoryIDs, pullIDs []int64) error {
