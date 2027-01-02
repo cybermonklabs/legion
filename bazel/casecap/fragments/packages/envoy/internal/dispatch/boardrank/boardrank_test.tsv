@@ -2,5 +2,3 @@
 ["TestAllocateAnswersErrPlanChangedWhenTheRunChanged"]	300
 ["TestNewIssueRankGoesAfterItsProjectsLastIssue"]	300
 ["TestPlanAndAllocateAMoveBetweenEqualNeighboursOfOtherProjects"]	300
-["TestRankKeysAreTakenOnceEachInKeyOrder"]	300
-["TestWaitKeyWaitsForTheKeyAloneAndReleasesIt"]	300

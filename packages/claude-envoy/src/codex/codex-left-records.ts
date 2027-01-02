@@ -11,6 +11,7 @@ import {
 
 export interface CodexLeftRecords {
   of(sessionId: string): Promise<OpenRecord | undefined>
+  latestTurn: CodexHostRecords["latestTurn"]
   close(): Promise<void>
 }
 
@@ -22,20 +23,25 @@ export function codexLeftRecords(
   const { codexHome, stateDirectory } = options
   const steps = hostFileSteps()
   const opened = new Map<string, CodexHostRecords>()
+  const storeOf = (sessionId: string): CodexHostRecords => {
+    const store =
+      opened.get(sessionId) ??
+      createCodexHostRecords({
+        binding: { sessionId, journalId: sessionId },
+        codexHome: codexHome(),
+        stateDirectory,
+        steps,
+        isOnlyRead: true,
+      })
+    opened.set(sessionId, store)
+    return store
+  }
   return {
+    latestTurn: (sessionId) => storeOf(sessionId).latestTurn(sessionId),
     async of(sessionId) {
       if (!existsSync(codexHostRecordsFile(stateDirectory, sessionId))) return undefined
       const binding = { sessionId, journalId: sessionId }
-      const store =
-        opened.get(sessionId) ??
-        createCodexHostRecords({
-          binding,
-          codexHome: codexHome(),
-          stateDirectory,
-          steps,
-          isOnlyRead: true,
-        })
-      opened.set(sessionId, store)
+      const store = storeOf(sessionId)
       const records: OpenRecord["records"] = {
         ...store,
         async read(address) {

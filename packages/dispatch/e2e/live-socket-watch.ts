@@ -1,10 +1,8 @@
 import { randomBytes } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
-
+import type { LiveClientFrame, LiveServerFrame } from "@legion/contracts";
 import type { WebSocket as BrowserWebSocket, Page, WebSocketRoute } from "@playwright/test";
-
-import type { LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 
 export function isLiveSocketUrl(url: URL): boolean {
   return url.pathname === "/ws/live";
