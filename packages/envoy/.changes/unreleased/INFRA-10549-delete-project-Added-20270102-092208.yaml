@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  **A project can be deleted and restored.** The owner of a project, or an administrator, deletes it
+  with `DELETE /api/v2/projects/{key}`. Nothing is erased. The lists of projects, issues, asks and
+  priorities, the search and the Inbox leave it out, and a write to it answers
+  `409 PROJECT_DELETED` with who deleted it and when. An old link to one of its issues or artifacts
+  still opens. `GET /api/v2/projects/{key}/deletion` counts what a delete takes out of the lists,
+  `GET /api/v2/deleted-projects` lists the deleted projects, and
+  `POST /api/v2/projects/{key}/restores` takes a delete back. While the address of the project's
+  Legion daemon is set, the delete answers `409 PROJECT_IN_USE`. The key stays taken, and an issue
+  elsewhere closes over an open part in a deleted project.
+time: 2027-01-02T09:22:08Z
+custom:
+  Issue: INFRA-10549

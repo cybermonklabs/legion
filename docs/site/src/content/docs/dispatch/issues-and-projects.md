@@ -15,7 +15,14 @@ The sidebar lists every project with its count of open asks. You create a projec
 Every project also names a default assignee, the person its unowned work lands on: a project you
 create takes you, and an agent's `dispatch project --default-assignee <email>` names the person
 it is for.
-A key that is already taken is refused, whoever asks.
+A key that is already taken is refused, whoever asks, also where its project was deleted.
+
+The owner of a project, or an administrator, can delete it with `DELETE /api/v2/projects/{key}`,
+unless the address of the project's Legion daemon is set. Nothing is erased. The project and its
+issues, asks and artifacts leave every list, the search and the Inbox, and a write to them is
+refused and says who deleted the project and when. An old link still opens. An issue of another
+project can close while its open part is in the deleted project.
+`POST /api/v2/projects/{key}/restores` brings everything back, at any time.
 
 A limited member can work in a project they can see but cannot change its settings, even
 through a personal agent token.
