@@ -120,11 +120,11 @@ func Run(ctx context.Context, s Settings) error {
 	}
 	l := &link{
 		Settings: s, session: session, sources: conversation.Sources, put: conversation.Put, takeBack: conversation.TakeBack, forget: conversation.Forget, changed: make(chan struct{}, 1),
-		http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		reports: make(chan struct{}, 1), http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	l.begin()
 	l.mail = NewMail(MailConfig{
-		Session: session, Names: s.namesFile(session), Put: conversation.Put, Unfollowed: l.unfollowed, EveryEvent: s.EveryEvent, Log: s.Log,
+		Session: session, Names: s.namesFile(session), Put: conversation.Put, RemovalAsked: l.removalAsked, EveryEvent: s.EveryEvent, Log: s.Log,
 		EndFollows:     l.endFollows,
 		CurrentFollows: func(registered []string) followSnapshot { return l.wants().followsIn(registered) },
 		Pictures:       func(text string) []acp.ContentBlock { return l.pictures(ctx, text) },
@@ -169,6 +169,9 @@ func Run(ctx context.Context, s Settings) error {
 			}
 		})
 	}
+	l.readRemovalsAtStart(ctx)
+	l.reports <- struct{}{}
+	go l.keepReporting(ctx)
 	go l.keepRegistered(ctx)
 	agent.link = l
 	close(agent.joined)
@@ -215,10 +218,12 @@ type link struct {
 	takeBack func(message string) bool
 	forget   func(message string) bool
 	changed  chan struct{}
+	reports  chan struct{}
 
 	early atomic.Bool
 
 	changing  sync.Mutex
+	asking    sync.Mutex
 	wanting   time.Time
 	elsewhere time.Time
 	mu        sync.Mutex
@@ -324,7 +329,11 @@ func (l *link) registerNow(ctx context.Context, asking []string) (answer listene
 	}
 	l.mail.Registered(answer.Delivery, without(answer.Topics, l.wants().ending()))
 	l.served()
-	return answer, l.leave(ctx, answer.Topics)
+	pending := l.wants().Removals
+	if err := l.leave(ctx, answer.Topics); err != nil {
+		return answer, err
+	}
+	return answer, l.removalsLeft(pending)
 }
 
 func refusedText(reason string) string {
@@ -386,32 +395,40 @@ func (l *link) call(ctx context.Context, method, address string, body, into any)
 }
 
 func (l *link) fetch(ctx context.Context, method, address string, body any) ([]byte, error) {
+	status, raw, err := l.exchange(ctx, method, address, body)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, &refusal{status: status, body: string(raw)}
+	}
+	return raw, nil
+}
+
+func (l *link) exchange(ctx context.Context, method, address string, body any) (int, []byte, error) {
 	var sent io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
 		if err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 		sent = bytes.NewReader(raw)
 	}
 	request, err := http.NewRequestWithContext(ctx, method, address, sent)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
 	response, err := l.http.Do(request)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	defer func() { _ = response.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(response.Body, longestReply))
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
-	if response.StatusCode != http.StatusOK {
-		return nil, &refusal{status: response.StatusCode, body: string(raw)}
-	}
-	return raw, nil
+	return response.StatusCode, raw, nil
 }

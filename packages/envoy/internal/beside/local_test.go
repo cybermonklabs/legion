@@ -1498,7 +1498,7 @@ func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
 	})
 	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{team, issue} }))
 	i := startMail(t)
-	i.cfg.Unfollowed = l.unfollowed
+	i.cfg.RemovalAsked = l.removalAsked
 	payload, err := json.Marshal(map[string]any{
 		"id": 1, "type": "subscription.removed", "issue_key": "INFRA-1", "actor": map[string]any{"kind": "user", "id": "ana@example.com"},
 		"payload": map[string]any{"session_id": ownSession, "topics": []string{"notifications.dispatch.issue.INFRA-1", issue}},

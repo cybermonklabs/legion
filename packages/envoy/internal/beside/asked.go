@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,16 +20,18 @@ import (
 )
 
 type asked struct {
-	Topics        []string       `json:"topics,omitempty"`
-	Leaving       []string       `json:"leaving,omitempty"`
-	Role          string         `json:"role,omitempty"`
-	Refused       []TopicRefusal `json:"refused,omitempty"`
-	Session       string         `json:"session,omitempty"`
-	Conversations []string       `json:"conversations,omitempty"`
-	Lost          string         `json:"lost,omitempty"`
-	CutOff        string         `json:"cut_off,omitempty"`
-	News          []news         `json:"news,omitempty"`
-	Instance      string         `json:"instance,omitempty"`
+	Topics        []string         `json:"topics,omitempty"`
+	Leaving       []string         `json:"leaving,omitempty"`
+	Role          string           `json:"role,omitempty"`
+	Refused       []TopicRefusal   `json:"refused,omitempty"`
+	Session       string           `json:"session,omitempty"`
+	Conversations []string         `json:"conversations,omitempty"`
+	Lost          string           `json:"lost,omitempty"`
+	CutOff        string           `json:"cut_off,omitempty"`
+	News          []news           `json:"news,omitempty"`
+	Instance      string           `json:"instance,omitempty"`
+	Since         map[string]int64 `json:"since,omitempty"`
+	Removals      []removal        `json:"removals,omitempty"`
 }
 
 type TopicRefusal struct {
@@ -123,8 +126,9 @@ func (l *link) change(edit func(*asked)) error {
 	defer l.mu.Unlock()
 	next := l.asked
 	next.Topics, next.Leaving, next.Refused, next.News = slices.Clone(next.Topics), slices.Clone(next.Leaving), slices.Clone(next.Refused), slices.Clone(next.News)
-	next.Conversations = slices.Clone(next.Conversations)
+	next.Conversations, next.Removals, next.Since = slices.Clone(next.Conversations), slices.Clone(next.Removals), maps.Clone(next.Since)
 	edit(&next)
+	maps.DeleteFunc(next.Since, func(topic string, _ int64) bool { return !slices.Contains(next.Topics, topic) })
 	if err := next.save(l.askedFile()); err != nil {
 		return err
 	}
@@ -238,12 +242,6 @@ func (l *link) leave(ctx context.Context, registered []string) error {
 		return err
 	}
 	return l.change(func(a *asked) { a.Leaving = without(a.Leaving, was.Leaving) })
-}
-
-func (l *link) unfollowed(topics []string) {
-	if err := l.endFollows(topics); err != nil {
-		l.Log.Error("a removed subscription is not on the disk", "topics", topics, "error", err)
-	}
 }
 
 func (l *link) endFollows(topics []string) error {

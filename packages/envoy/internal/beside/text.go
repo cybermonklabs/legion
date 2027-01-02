@@ -16,13 +16,14 @@ import (
 const sourceDispatch = "dispatch"
 
 type dispatchEvent struct {
-	Type     string           `json:"type"`
-	IssueKey *string          `json:"issue_key"`
-	Actor    dispatchActor    `json:"actor"`
-	Notify   *bool            `json:"notify"`
-	Quiet    *bool            `json:"quiet"`
-	Delivery *json.RawMessage `json:"-"`
-	Payload  struct {
+	Type      string           `json:"type"`
+	CreatedAt string           `json:"created_at"`
+	IssueKey  *string          `json:"issue_key"`
+	Actor     dispatchActor    `json:"actor"`
+	Notify    *bool            `json:"notify"`
+	Quiet     *bool            `json:"quiet"`
+	Delivery  *json.RawMessage `json:"-"`
+	Payload   struct {
 		ID          string   `json:"id"`
 		SessionID   string   `json:"session_id"`
 		Topics      []string `json:"topics"`

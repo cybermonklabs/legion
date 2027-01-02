@@ -336,7 +336,7 @@ func TestOfAPullRequestsOwnEventsOnlyItsCloseReopeningAndDequeueAreShown(t *test
 		t.Run(fmt.Sprint("controller=", controller), func(t *testing.T) {
 			t.Parallel()
 			i := startMail(t)
-			i.cfg.EveryEvent, i.cfg.Unfollowed = controller, func([]string) {}
+			i.cfg.EveryEvent, i.cfg.RemovalAsked = controller, func(removalRequest) {}
 			i.following(pullTopic + ".>")
 			var want []string
 			for seq, action := range slices.Concat(passed, shown) {
@@ -423,7 +423,7 @@ func TestARemovalOfAPullRequestsTopicsIsCarriedOut(t *testing.T) {
 			})
 			require.NoError(t, l.change(func(a *asked) { a.Topics = []string{team, pullTopic + ".>"} }))
 			i := startMail(t)
-			i.cfg.Unfollowed = l.unfollowed
+			i.cfg.RemovalAsked = l.removalAsked
 			removal := func(session string) listenerwire.Envelope {
 				payload, err := json.Marshal(map[string]any{
 					"id": 1, "type": kind, "issue_key": "INFRA-1", "actor": map[string]any{"kind": "user", "id": "ana@example.com"},
@@ -552,7 +552,7 @@ func TestSubscribeDoesNotClaimARequiredBaseThatTheListenerLeftOut(t *testing.T) 
 func TestReportedUnsubscribeDoesNotRemoveANewerFollow(t *testing.T) {
 	t.Parallel()
 	i := startMail(t)
-	i.cfg.Unfollowed = func(topics []string) { t.Errorf("completed report removed %v", topics) }
+	i.cfg.RemovalAsked = func(r removalRequest) { t.Errorf("completed report removed %v", r.Topics) }
 	payload, err := json.Marshal(map[string]any{
 		"type":    "subscription.removed",
 		"payload": map[string]any{"session_id": ownSession, "topics": []string{checksTopic}, "reported": true},

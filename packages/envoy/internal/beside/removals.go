@@ -1,0 +1,236 @@
+package beside
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+const (
+	removalsPage         = 200
+	removalsLongestWait  = time.Hour
+	followClockAllowance = 2 * time.Second
+)
+
+var removalsWait = time.Minute
+
+var removableKinds = []string{"issue", "document", "project"}
+
+type removalRequest struct {
+	EventID string
+	Topics  []string
+	At      time.Time
+}
+
+type removal struct {
+	EventID string `json:"event_id"`
+	Left    bool   `json:"left,omitempty"`
+}
+
+type openRemovals struct {
+	Items []struct {
+		EventID     string    `json:"event_id"`
+		Topics      []string  `json:"topics"`
+		RequestedAt time.Time `json:"requested_at"`
+	} `json:"items"`
+}
+
+func removalOf(e listenerwire.Envelope, event dispatchEvent) removalRequest {
+	r := removalRequest{EventID: e.EventID, Topics: event.Payload.Topics}
+	if at, err := time.Parse(time.RFC3339Nano, event.CreatedAt); err == nil {
+		r.At = at
+	} else if e.IssuedAt > 0 {
+		r.At = time.UnixMilli(e.IssuedAt)
+	}
+	return r
+}
+
+func removable(topic string) bool {
+	topic = fullTopic(topic)
+	if !wellFormed(topic) {
+		return false
+	}
+	if _, pull := readPullRequestTopic(topic); pull {
+		return true
+	}
+	rest, dispatch := strings.CutPrefix(topic, bus.DispatchTopicPrefix)
+	kind, rest, _ := strings.Cut(rest, ".")
+	key, _, _ := strings.Cut(rest, ".")
+	return dispatch && slices.Contains(removableKinds, kind) && key != "" && key != "*" && key != ">"
+}
+
+func (a *asked) followedAfter(topic string, at time.Time) bool {
+	since, known := a.Since[topic]
+	return known && !at.IsZero() && time.UnixMilli(since).After(at.Add(followClockAllowance))
+}
+
+func (l *link) removalAsked(r removalRequest) {
+	if err := l.carryOut(r); err != nil {
+		l.Log.Error("an unsubscribe request is not on the disk", "request", r.EventID, "error", err)
+	}
+}
+
+func (l *link) carryOut(r removalRequest) error {
+	var named, foreign []string
+	for _, topic := range r.Topics {
+		if removable(topic) {
+			named = append(named, fullTopic(topic))
+		} else {
+			foreign = append(foreign, topic)
+		}
+	}
+	if len(foreign) > 0 {
+		l.Log.Warn("an unsubscribe request names topics that are neither Dispatch's nor a pull request's, and the session keeps them",
+			"request", r.EventID, "topics", foreign)
+	}
+	err := l.change(func(a *asked) {
+		if slices.ContainsFunc(a.Removals, func(each removal) bool { return each.EventID == r.EventID }) {
+			return
+		}
+		a.Topics = slices.DeleteFunc(a.Topics, func(topic string) bool { return listedAs(topic, named) && !a.followedAfter(topic, r.At) })
+		a.Leaving = append(a.Leaving, without(named, a.Leaving)...)
+		if r.EventID != "" && l.DispatchURL != "" {
+			a.Removals = append(a.Removals, removal{EventID: r.EventID})
+		}
+	})
+	if err != nil {
+		return err
+	}
+	l.again()
+	return nil
+}
+
+func (l *link) readRemovalsAtStart(ctx context.Context) {
+	if l.removalsRead(ctx) {
+		return
+	}
+	go func() {
+		for wait := removalsWait; ; wait = min(2*wait, removalsLongestWait) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			if l.removalsRead(ctx) {
+				return
+			}
+		}
+	}()
+}
+
+func (l *link) removalsRead(ctx context.Context) bool {
+	err := l.readRemovals(ctx)
+	var refused *refusal
+	switch {
+	case err == nil:
+		return true
+	case errors.As(err, &refused) && refused.status == http.StatusNotFound:
+		l.Log.Warn("Dispatch does not list the unsubscribe requests of this session", "error", err)
+		return true
+	}
+	l.Log.Warn("the unsubscribe requests of this session are not read yet, and are asked for again", "error", err)
+	return false
+}
+
+func (l *link) readRemovals(ctx context.Context) error {
+	if l.DispatchURL == "" {
+		return nil
+	}
+	l.asking.Lock()
+	defer l.asking.Unlock()
+	var open []removalRequest
+	for {
+		var page openRemovals
+		address := fmt.Sprintf("%s/api/v2/agents/%s/unsubscribe-requests?limit=%d&offset=%d", l.DispatchURL, url.PathEscape(l.session), removalsPage, len(open))
+		if err := l.call(ctx, http.MethodGet, address, nil, &page); err != nil {
+			return err
+		}
+		for _, item := range page.Items {
+			open = append(open, removalRequest{EventID: item.EventID, Topics: item.Topics, At: item.RequestedAt})
+		}
+		if len(page.Items) < removalsPage {
+			break
+		}
+	}
+	for _, r := range open {
+		if err := l.carryOut(r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (l *link) removalsLeft(pending []removal) error {
+	if !slices.ContainsFunc(pending, func(r removal) bool { return !r.Left }) {
+		return nil
+	}
+	err := l.change(func(a *asked) {
+		for at, r := range a.Removals {
+			if slices.ContainsFunc(pending, func(was removal) bool { return was.EventID == r.EventID }) {
+				a.Removals[at].Left = true
+			}
+		}
+	})
+	if err != nil {
+		return err
+	}
+	select {
+	case l.reports <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+func (l *link) keepReporting(ctx context.Context) {
+	wait := removalsWait
+	var next <-chan time.Time
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-l.reports:
+		case <-next:
+		}
+		if err := l.report(ctx); err != nil {
+			l.Log.Warn("Dispatch did not take the report of an unsubscribe request, which is sent again", "error", err, "again_after", wait)
+			next, wait = time.After(wait), min(2*wait, removalsLongestWait)
+			continue
+		}
+		next, wait = nil, removalsWait
+	}
+}
+
+func (l *link) report(ctx context.Context) error {
+	if l.DispatchURL == "" {
+		return nil
+	}
+	l.asking.Lock()
+	defer l.asking.Unlock()
+	for _, r := range l.wants().Removals {
+		if !r.Left {
+			continue
+		}
+		address := l.DispatchURL + "/api/v2/agents/" + url.PathEscape(l.session) + "/unsubscribe-requests/" + url.PathEscape(r.EventID) + "/report"
+		status, raw, err := l.exchange(ctx, http.MethodPut, address, map[string]map[string]string{"actor": {"kind": "session", "id": l.session}})
+		if err == nil && status/100 != 2 && status != http.StatusNotFound {
+			err = &refusal{status: status, body: string(raw)}
+		}
+		if err != nil {
+			return fmt.Errorf("the report of unsubscribe request %s: %w", r.EventID, err)
+		}
+		if err := l.change(func(a *asked) {
+			a.Removals = slices.DeleteFunc(a.Removals, func(each removal) bool { return each.EventID == r.EventID })
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}

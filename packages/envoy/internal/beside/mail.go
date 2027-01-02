@@ -41,7 +41,7 @@ type MailConfig struct {
 	Refused        func(e listenerwire.Envelope, reason string) bool
 	Reply          func(subject, word string)
 	Pictures       func(text string) []acp.ContentBlock
-	Unfollowed     func(topics []string)
+	RemovalAsked   func(r removalRequest)
 	EndFollows     func(topics []string) error
 	CurrentFollows func(registered []string) followSnapshot
 	EveryEvent     bool
@@ -209,8 +209,8 @@ func (m *Mail) take(d *delivery, data []byte) {
 	e := d.envelope
 	if e.Source == sourceDispatch {
 		d.event = readDispatchEvent(e.Payload)
-		if d.event.removal() && d.event.Payload.SessionID == m.cfg.Session && m.cfg.Unfollowed != nil {
-			m.cfg.Unfollowed(d.event.Payload.Topics)
+		if d.event.removal() && d.event.Payload.SessionID == m.cfg.Session && m.cfg.RemovalAsked != nil {
+			m.cfg.RemovalAsked(removalOf(e, d.event))
 		}
 		if !m.cfg.EveryEvent && d.event.notFor(m.cfg.Session, d.topic) {
 			m.close(d)

@@ -215,8 +215,12 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 	l.changing.Lock()
 	defer l.changing.Unlock()
 	added, already, had := []string{}, []string{}, []string{}
+	now := time.Now().UnixMilli()
 	err := l.change(func(a *asked) {
 		had = forms(a.Topics)
+		if a.Since == nil {
+			a.Since = map[string]int64{}
+		}
 		for _, topic := range topics {
 			if slices.Contains(had, topic) {
 				already = append(already, topic)
@@ -226,6 +230,7 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 			if !slices.Contains(a.Topics, topic) {
 				a.Topics = append(a.Topics, topic)
 			}
+			a.Since[topic] = now
 		}
 		a.Leaving = without(a.Leaving, topics)
 		a.Refused = slices.DeleteFunc(a.Refused, func(r TopicRefusal) bool { return slices.Contains(topics, r.Topic) })
