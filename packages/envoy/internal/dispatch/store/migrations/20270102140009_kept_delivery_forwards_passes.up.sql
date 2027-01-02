@@ -1,4 +1,4 @@
--- 20270102123009_kept_delivery_forwards_passes.up.sql: a comment and a message pass their keys on to their rows of
+-- 20270102140009_kept_delivery_forwards_passes.up.sql: a comment and a message pass their keys on to their rows of
 -- kept_delivery_forwards, which files that main holds leave out of their functions: 20270101125500_insert_pass out of
 -- both, and 20270101140020_direct_post_stamps, 20270102002800_comment_act_tables and
 -- 20270102034217_thread_follows_leave_the_key_fill out of the comment's. A row of the table is written after its post,

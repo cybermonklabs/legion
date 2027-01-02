@@ -6,9 +6,9 @@ import "strings"
 
 const keptDeliveryForwardsStamp = keptDeliveryForwards + "_row_security_stamp()"
 
-const keptDeliveryForwardsKeysMigration = "20270102123008_kept_delivery_forwards_keys"
+const keptDeliveryForwardsKeysMigration = "20270102140008_kept_delivery_forwards_keys"
 
-const keptDeliveryForwardsKeysHead = `-- 20270102123008_kept_delivery_forwards_keys.up.sql: a row of kept_delivery_forwards takes the keys of its post, as a row
+const keptDeliveryForwardsKeysHead = `-- 20270102140008_kept_delivery_forwards_keys.up.sql: a row of kept_delivery_forwards takes the keys of its post, as a row
 -- of kept_delivery_expiries does. The row names a comment or a message, and a reader who may not read that post reads no
 -- forward of it.
 --
@@ -16,7 +16,7 @@ const keptDeliveryForwardsKeysHead = `-- 20270102123008_kept_delivery_forwards_k
 -- write or from the key fill.
 --
 -- The stamp of the table comes first, because it locks no table. A comment and a message pass their keys on to the table
--- from 20270102123009_kept_delivery_forwards_passes, since 20270101125500_insert_pass,
+-- from 20270102140009_kept_delivery_forwards_passes, since 20270101125500_insert_pass,
 -- 20270101140020_direct_post_stamps, 20270102002800_comment_act_tables and
 -- 20270102034217_thread_follows_leave_the_key_fill, files that main holds, write their functions again without it. The
 -- rest locks kept_delivery_forwards alone, which the outbox writes when it reads a forward notice, so the outbox waits no
@@ -25,9 +25,9 @@ const keptDeliveryForwardsKeysHead = `-- 20270102123008_kept_delivery_forwards_k
 set local lock_timeout = '500ms';
 `
 
-const keptForwardsPassesMigration = "20270102123009_kept_delivery_forwards_passes"
+const keptForwardsPassesMigration = "20270102140009_kept_delivery_forwards_passes"
 
-const keptForwardsPassesHead = `-- 20270102123009_kept_delivery_forwards_passes.up.sql: a comment and a message pass their keys on to their rows of
+const keptForwardsPassesHead = `-- 20270102140009_kept_delivery_forwards_passes.up.sql: a comment and a message pass their keys on to their rows of
 -- kept_delivery_forwards, which files that main holds leave out of their functions: 20270101125500_insert_pass out of
 -- both, and 20270101140020_direct_post_stamps, 20270102002800_comment_act_tables and
 -- 20270102034217_thread_follows_leave_the_key_fill out of the comment's. A row of the table is written after its post,
