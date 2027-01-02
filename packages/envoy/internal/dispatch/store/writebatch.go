@@ -230,6 +230,7 @@ func (b *WriteBatch) send(ctx context.Context, tx pgx.Tx) error {
 	for start := 0; start < len(queued); {
 		end, nextLifted, buildErr := partEnd(queued, start, sendBound, size, lifted)
 		if end > start {
+			makeRoomForTexts(tx, queued[start:end])
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
 			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 				if len(switches) > 0 {
