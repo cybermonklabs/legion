@@ -2,6 +2,7 @@
  *  its attempts, with the page's own requests recorded */
 import { randomUUID } from "node:crypto";
 
+import { MESSAGE_WORDS } from "../web/src/features/issue-threads/message-words";
 import { KEPT_SEND_RESUME_MS, type KeptWrite } from "../web/src/features/writes/write-storage";
 import {
   agentRow,
@@ -34,23 +35,20 @@ import {
   takeDirectPost,
 } from "./api";
 import { pickFromList } from "./filters";
-import { openIssue } from "./issue-page-g";
-import { replyFromRow } from "./issue-page-l";
+import { issuePage } from "./issue-page-g";
 import { rowFacts } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import {
   CHOOSER,
-  loadThreads,
-  NEW_THREAD,
+  loadShippedThreads,
   NEW_THREAD_BOX,
-  newThreadPanel,
-  openedRecord,
   REPLY,
   REPLY_BOX,
-  recordBox,
-  recordEntry,
   SEND,
-  threadsList,
+  shippedNewThread,
+  shippedNewThreadBox,
+  shippedPane,
+  shippedTurn,
   threadsPath,
 } from "./issue-page-threads";
 import { keptWrites } from "./keyed-writes";
@@ -221,9 +219,10 @@ test("New thread in the Threads view is a comment that mentions its agent in the
     await page.setViewportSize({ height: 900, width: 1440 });
     const messageRoutes = messageRouteRequests(page);
     const commentsPath = `/api/v1/issues/${issue.key}/comments`;
-    await loadThreads(page, issue.key);
-    await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).click();
-    const panel = newThreadPanel(page);
+    await loadShippedThreads(page, issue.key);
+    await shippedNewThread(page).click();
+    const panel = shippedNewThreadBox(page);
+    await panel.getByRole("button", { exact: true, name: MESSAGE_WORDS.message }).click();
     await panel
       .getByRole("listbox", { exact: true, name: CHOOSER })
       .locator(`[data-thread-party="${AGENT_TARGET}"]`)
@@ -240,7 +239,7 @@ test("New thread in the Threads view is a comment that mentions its agent in the
       mentions: [{ target: AGENT_TARGET }],
     });
     const root = await postedId(rootResponse);
-    await expect(openedRecord(page)).toHaveAttribute("data-thread-record", root);
+    await expect(shippedTurn(page, root), "New thread opens no thread of its post").toHaveCount(1);
     expect(await attemptsOf(root)).toMatchObject([
       { attempt: 1, delivery: "aside", target: AGENT_TARGET },
     ]);
@@ -252,10 +251,11 @@ test("New thread in the Threads view is a comment that mentions its agent in the
     );
     if (!("id" in answer)) throw new Error(`the answer stored no reply: ${JSON.stringify(answer)}`);
     const answerId = answer.id;
-    const entry = recordEntry(page, answerId);
-    await expect(entry).toBeVisible();
-    await entry.getByRole("button", { exact: true, name: REPLY }).click();
-    const box = recordBox(page, answerId);
+    await expect(
+      shippedTurn(page, answerId),
+      "the agent's answer comes into its thread"
+    ).toBeVisible();
+    const box = shippedPane(page);
     await box.getByRole("textbox", { exact: true, name: REPLY_BOX }).fill("Thanks.");
     const replySent = posted(page, commentsPath);
     await box.getByRole("button", { exact: true, name: SEND }).click();
@@ -266,7 +266,7 @@ test("New thread in the Threads view is a comment that mentions its agent in the
       body: comment.body,
       mentions: (comment.mentions ?? []).map(({ target }) => target),
       replyTo: comment.reply_to,
-    }).toEqual({ answers: answerId, body: "Thanks.", mentions: [AGENT_TARGET], replyTo: root });
+    }).toEqual({ answers: root, body: "Thanks.", mentions: [AGENT_TARGET], replyTo: root });
     expect(messageRoutes, "the requests the page sent to a message route").toEqual([]);
   } finally {
     await alice.close();
@@ -317,9 +317,8 @@ test("a reply in the thread of an old message whose mention only an edit gave na
     });
 
     await withIssuePage(alice, "alice");
-    await loadThreads(page, issue.key, root.id);
-    await recordEntry(page, root.id).getByRole("button", { exact: true, name: REPLY }).click();
-    const box = recordBox(page, root.id);
+    await loadShippedThreads(page, issue.key, root.id);
+    const box = shippedPane(page);
     await sendReply(async () => {
       await box
         .getByRole("textbox", { exact: true, name: REPLY_BOX })
@@ -327,8 +326,14 @@ test("a reply in the thread of an old message whose mention only an edit gave na
       await box.getByRole("button", { exact: true, name: SEND }).click();
     });
 
-    await openIssue(page, issue.key);
-    await sendReply(() => replyFromRow(page, root.id, "From the outline."));
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const card = issuePage(page).locator(`[data-turn="comment:${root.id}"]`);
+    await expect(card, "the one page draws the moved message as no card").toHaveCount(1);
+    await card.getByRole("button", { exact: true, name: REPLY }).click();
+    await sendReply(async () => {
+      await form.getByRole("textbox", { name: "Comment" }).pressSequentially("From the outline.");
+      await form.getByRole("button", { exact: true, name: SEND }).click();
+    });
 
     expect(replies).toEqual(
       ["From the card.", "From the Threads view.", "From the outline."].map((body) => ({
@@ -434,7 +439,11 @@ test("the live view's switch to a running session is a direct post with connecte
   }
 });
 
-async function failedMention(): Promise<{ id: string; issue: string }> {
+async function failedMention({
+  placed = false,
+}: {
+  placed?: boolean;
+} = {}): Promise<{ id: string; issue: string }> {
   await setLiveSessions([AGENT]);
   await setSessionSendStatus(AGENT.session_id, 404);
   await createProject({ key: "CORE", name: "Core" });
@@ -442,6 +451,7 @@ async function failedMention(): Promise<{ id: string; issue: string }> {
   const comment = await createComment(issue.key, {
     body: "Is the rollout green?",
     mentions: [{ target: AGENT_TARGET }],
+    ...(placed ? { under: `dispatch://${issue.key}` } : {}),
   });
   await expect
     .poll(async () => (await attemptsOf(comment.id)).map(({ state }) => state), {
@@ -565,7 +575,7 @@ test("Retry from a conversation card makes a new attempt of the comment in the m
 test("Retry from the issue page's delivery facts makes a new attempt of the comment in its mode", async ({
   browser,
 }) => {
-  const { id, issue } = await failedMention();
+  const { id, issue } = await failedMention({ placed: true });
   const alice = await asUser(browser, "alice");
   try {
     await withIssuePage(alice, "alice");

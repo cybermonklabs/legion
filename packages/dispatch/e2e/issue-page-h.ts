@@ -72,14 +72,6 @@ export function marginSlot(page: Page): Locator {
   return page.getByTestId("issue-margin");
 }
 
-export function marginSection(page: Page, section: string): Locator {
-  return marginSlot(page).locator(`[data-margin-section="${section}"]`);
-}
-
-export function marginSectionDisclosure(page: Page, section: string): Locator {
-  return marginSection(page, section).getByRole("button").first();
-}
-
 export function propertyGroups(page: Page): Locator {
   return marginSlot(page).getByTestId("issue-property-groups");
 }
@@ -350,6 +342,7 @@ export async function seedDetailsIssue(): Promise<DetailsSeed> {
   await createAsk(one.key, { question: QUESTION }, asPlanner);
   const pinned = await createComment(one.key, {
     body: "**The pinned** comment's first line.\nIts second line, which Pinned does not draw.",
+    under: `dispatch://${one.key}`,
   });
   const events = await getIssueEvents(one.key);
   const event = events[0];

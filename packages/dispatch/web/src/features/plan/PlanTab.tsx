@@ -33,6 +33,7 @@ import {
 } from "../steps/StepsTab";
 import { stepVariant } from "../steps/steps-model";
 import { useBlockWords } from "./block-words";
+import { ChildPlansLine } from "./ChildPlansLine";
 import { newestRun, planRuns } from "./plan-runs";
 import { type PlanSteps, usePlanSteps } from "./plan-steps";
 import { type PlanTask, planTaskKey } from "./plan-tasks";
@@ -382,7 +383,7 @@ function Tasks({
     );
   } else if (all.length === 0) {
     cards =
-      artifact === undefined || steps.pending ? null : (
+      artifact === undefined || steps.pending || steps.childPlans.failed ? null : (
         <div data-testid="plan-no-tasks">
           <EmptyState
             elementTiming={markEmpty ? "issue-panel-empty" : undefined}
@@ -435,6 +436,7 @@ function Tasks({
     <>
       {variant === null ? null : <p className={`text-sm ${textMutedOnCanvas}`}>{variant}</p>}
       {awaitingTarget ? notice : null}
+      <ChildPlansLine read={steps.childPlans} />
       {cards}
       {other}
     </>

@@ -15,6 +15,7 @@ import {
   stoppedReviewerRow,
 } from "../../__tests__/stopped-role-picker";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { POST_MARK_WORDS } from "../refs/post-marks";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { fromEntry } from "./adapters";
@@ -208,6 +209,40 @@ test("a statement with no words is a link by the card's word for it, with Change
     expect(card.textContent).not.toContain("p3");
     expect(card.textContent).not.toContain("p4");
     expect(card.textContent).not.toContain("Block");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a tie to a comment is a link by the comment's first line, and a deleted one is the word Deleted and no link", () => {
+  const tied: CardDecision = {
+    ...WHOLE,
+    links: [
+      {
+        changed_since_tie: false,
+        created_at: "2026-11-02T00:00:00Z",
+        ref: `dispatch://${KEY}/comment/c1`,
+        stale: false,
+        text: "The ledger replays once.\nAt 03:00.",
+      },
+      {
+        changed_since_tie: false,
+        created_at: "2026-11-02T00:00:00Z",
+        deleted: true,
+        ref: `dispatch://${KEY}/comment/c2`,
+        stale: false,
+      },
+    ],
+  };
+  const { card, view } = drawCard(tied);
+  try {
+    const items = [...card.querySelectorAll("[data-decision-statements] > li")];
+    expect(items.map((item) => item.textContent)).toEqual([
+      "The ledger replays once.",
+      POST_MARK_WORDS.deleted,
+    ]);
+    expect(items[0]?.querySelector("a")?.textContent).toBe("The ledger replays once.");
+    expect(items[1]?.querySelector("a")).toBeNull();
   } finally {
     view.unmount();
   }

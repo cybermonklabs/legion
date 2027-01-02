@@ -104,7 +104,7 @@ async function nextFrame(window: Window): Promise<void> {
   await promise;
 }
 
-test("a caret label that would pass the end of its box hangs back from the caret where it fits, and is decided again when its box resizes", async () => {
+test("a caret label that would pass the end of its box or of its editor hangs back from the caret where it fits, and is decided again when its box resizes", async () => {
   const { parseMarkdown, schema } = await createHeadlessProof();
   const ydoc = new Y.Doc();
   const fragment = ydoc.getXmlFragment("prosemirror");
@@ -119,6 +119,7 @@ test("a caret label that would pass the end of its box hangs back from the caret
   carol.setLocalStateField("user", { color: "#0369a1", name: "carol" });
   const barAt: Record<string, number> = { bob: BOX_WIDTH - 20, carol: 100 };
   let boxWidth = BOX_WIDTH;
+  let editorWidth: number | undefined;
   const resizes: (() => void)[] = [];
   const KeptResizeObserver = class {
     constructor(callback: ResizeObserverCallback) {
@@ -152,6 +153,9 @@ test("a caret label that would pass the end of its box hangs back from the caret
             plugins: [ySyncPlugin(fragment), collabCursorPlugin(awareness)],
             schema,
           }),
+        });
+        Object.defineProperty(view.dom, "getBoundingClientRect", {
+          value: () => rect(0, editorWidth ?? boxWidth),
         });
         const putCarets = async (carets: [Awareness, number][]) => {
           const { mapping } = ySyncPluginKey.getState(view.state).binding;
@@ -239,6 +243,14 @@ test("a caret label that would pass the end of its box hangs back from the caret
             inward(view, "bob"),
             "bob's label still hangs back after the box widened to 700 px around his caret"
           ).toBe(false);
+
+          editorWidth = BOX_WIDTH;
+          for (const resize of resizes) resize();
+          await nextFrame(window);
+          expect(
+            inward(view, "bob"),
+            "bob's label, 20 px from the end of the 350 px editor, still hangs toward the line's end while the box around the editor runs on to 700 px"
+          ).toBe(true);
         } finally {
           await runQueued(clock);
           view.destroy();

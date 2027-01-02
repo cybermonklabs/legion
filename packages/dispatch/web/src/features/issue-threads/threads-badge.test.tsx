@@ -138,5 +138,7 @@ test("the Threads tab draws no count when nothing waits on the reader", () => {
     total: 0,
   } as unknown as MyRepliesResponse);
   drawTabs(client, "/issues/CORE-1/spec?threads=1");
-  expect(screen.getByRole("tab", { name: "Threads" }).textContent).toBe("Threads");
+  const tab = screen.getByRole("tab", { name: "Threads" });
+  expect(tab.textContent?.trim()).toBe("Threads");
+  expect(tab.querySelector("[data-count-room]")).toHaveAttribute("aria-hidden", "true");
 });

@@ -3,27 +3,23 @@ import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { heldIssueQuery, standingResultsQuery } from "../../api/queries";
-import { CopyButton } from "../../components/CopyButton";
+import { CopiedRun } from "../../components/CopiedRun";
 import { focusLost, focusOwnStop } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
+import { checkWhenWords } from "../issue-page/attribute-words";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { buildIssuePath } from "../refs/page-routes";
 import {
   Check,
   type ChecksPlace,
-  type RunProps,
   type UnreadableProps,
   VerificationTab,
+  type WhenProps,
 } from "../verification/VerificationTab";
 
-function CopiedRun({ run }: RunProps): ReactNode {
-  return (
-    <span className="flex min-w-0 items-center gap-1">
-      <span className="min-w-0">{run}</span>
-      <CopyButton label="Copy the command" value={run} what="command" />
-    </span>
-  );
+function WhenWords({ when }: WhenProps): ReactNode {
+  return checkWhenWords(when);
 }
 
 function RetryLine({ error, failure, held, retry, retrying }: UnreadableProps): ReactNode {
@@ -95,6 +91,7 @@ function ChildChecks({ active, childKey }: { active: boolean; childKey: string }
           {checks.map((check) => (
             <Check
               Run={CopiedRun}
+              When={WhenWords}
               active={active}
               check={check}
               issueKey={childKey}
@@ -122,6 +119,7 @@ export function OnePageVerification(props: RoleDocumentTabProps): ReactNode {
         {...props}
         Run={CopiedRun}
         Unreadable={RetryLine}
+        When={WhenWords}
         useLanding={useLandOnFirstCheck}
       />
       <ChildrenChecks active={props.active ?? true} issueKey={props.issueKey} />

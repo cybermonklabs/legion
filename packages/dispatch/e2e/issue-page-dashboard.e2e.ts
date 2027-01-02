@@ -1407,9 +1407,11 @@ test("on a wide touch screen the press areas of the buttons that show more rows 
     );
 
     await gotoIssue(page, threadsPath(key));
-    await expectOwnArea(threadsMore(page), "Show more in Threads");
+    const more = threadsMore(page);
+    await expect(more, "Threads draws its first rows and their Show more").toBeAttached();
     const newThread = view.getByRole("button", { exact: true, name: MESSAGE_WORDS.new_thread });
     await expectOwnArea(newThread, "New thread");
+    await expectOwnArea(more, "Show more in Threads");
   } finally {
     await alice.close();
   }

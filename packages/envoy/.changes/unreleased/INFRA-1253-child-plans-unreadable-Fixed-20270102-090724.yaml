@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  When Dispatch refuses the read of a parent issue's child plans, Plan keeps the tasks it knows and
+  says "Could not load the child plans." with Retry, which reads them again, on today's page and on
+  the new issue page. Plan says that the plan marks no tasks, or that the issue holds nothing, only
+  after a read of the child plans succeeds. Before, a refused read looked like an empty plan.
+time: 2027-01-02T09:07:24Z
+custom:
+  Issue: INFRA-1253

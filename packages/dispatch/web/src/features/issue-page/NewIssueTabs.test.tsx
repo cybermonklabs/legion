@@ -148,9 +148,9 @@ const inTheRow = () =>
   screen
     .getAllByRole("tab")
     .filter((tab) => tab.closest("[inert]") === null)
-    .map((tab) => tab.textContent);
+    .map((tab) => tab.textContent?.trim());
 const inTheMenu = async () =>
-  (await screen.findAllByRole("menuitemradio")).map((item) => item.textContent);
+  (await screen.findAllByRole("menuitemradio")).map((item) => item.textContent?.trim());
 
 const EIGHT = [
   "Dashboard",

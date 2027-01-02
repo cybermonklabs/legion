@@ -2,7 +2,6 @@ import type { Artifact, ArtifactBlock, IssueDetails } from "@legion/contracts";
 import { parseBlockFragment } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
 import { type To, useLocation } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../api/issue-cache";
@@ -12,10 +11,6 @@ import { conversationTreeQuery } from "../conversation-tree/useConversationTree"
 import { buildIssuePath, type IssueRoute, treeRowOf, treeRowPath } from "../refs/page-routes";
 import { uniquePrefixMatch } from "../refs/text-references";
 import { queriedItem } from "./useItemLanding";
-
-export type BlockLanding =
-  | { readonly kind: "waits" }
-  | { readonly kind: "goes"; readonly to: To; readonly drawn: boolean };
 
 type OwnDocument = "spec" | "verification" | "plan" | "none";
 
@@ -55,7 +50,7 @@ export function useBlockLanding(
   issue: IssueDetails | undefined,
   drawsTree: boolean | undefined,
   follows: boolean
-): BlockLanding | undefined {
+): To | undefined {
   const { hash, search } = useLocation();
   const view = follows ? VIEW_DOCUMENTS[address.kind] : undefined;
   const block = view === undefined ? undefined : namedBlock(address, search, hash);
@@ -93,16 +88,16 @@ export function useBlockLanding(
     })),
   });
 
-  const destination = (): To | "waits" | undefined => {
+  const destination = (): To | undefined => {
     if (block === undefined || stays) return undefined;
-    if (issue === undefined || ownAwaited || drawsTree === undefined) return "waits";
+    if (issue === undefined || ownAwaited || drawsTree === undefined) return undefined;
     if (drawsTree) {
-      if (row.isPending) return "waits";
+      if (row.isPending) return undefined;
       if (row.data !== undefined) return treeRowPath(issue.key, row.data);
     }
     for (const [index, document] of documents.entries()) {
       const read = reads[index];
-      if (read === undefined || read.isPending) return "waits";
+      if (read === undefined || read.isPending) return undefined;
       const held = heldAs(read.data, block);
       if (held === undefined) continue;
       const taskless = document === plan && held.type !== "plan_task";
@@ -116,10 +111,5 @@ export function useBlockLanding(
     return undefined;
   };
 
-  const to = destination();
-  const [drawn, setDrawn] = useState(false);
-  if (!drawn && issue !== undefined && to === undefined) setDrawn(true);
-  if (to === undefined) return undefined;
-  if (to === "waits") return drawn ? undefined : { kind: "waits" };
-  return { drawn, kind: "goes", to };
+  return destination();
 }

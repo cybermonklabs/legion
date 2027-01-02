@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  On the issue page's Conversation tree, the note "This thread is in the history, in Details." stays
+  at the row an address landed on when the focus leaves that row. Before, the note went away when
+  the focus moved, so every row under it moved up. A press on a link in a lower row then ended over
+  another control, and the link did not open.
+time: 2027-01-02T10:17:55Z
+custom:
+  Issue: INFRA-1253

@@ -1,4 +1,4 @@
-import { attributeLabel, CHECK_WHEN_TEXT } from "../issue-page/attribute-words";
+import { attributeLabel, checkWhenWords } from "../issue-page/attribute-words";
 import { TREE_WORDS } from "./tree-words";
 
 const DEFAULT_WHEN = "before_merge";
@@ -35,7 +35,6 @@ export function fieldLabel(name: string): string {
 }
 
 export function checkFields(attributes: Readonly<Record<string, string>>): readonly FieldLine[] {
-  const whenWords: Readonly<Record<string, string>> = CHECK_WHEN_TEXT;
   const lines: FieldLine[] = [];
   for (const name of CHECK_FIELD_ORDER) {
     const value = attributes[name]?.trim();
@@ -44,8 +43,7 @@ export function checkFields(attributes: Readonly<Record<string, string>>): reado
     lines.push({
       label: name === "negative_control" ? TREE_WORDS.fields.failsWhen : fieldLabel(name),
       name,
-      value:
-        name === "when" && Object.hasOwn(whenWords, value) ? (whenWords[value] ?? value) : value,
+      value: name === "when" ? checkWhenWords(value) : value,
     });
   }
   return lines;

@@ -6,10 +6,10 @@
     "low": "CORE-14"
   },
   "asks": {
-    "blocking": "47411122-9a53-4faf-baba-62304f761cd5",
-    "high": "3c09b6fa-4789-4fff-92c7-8b85c679cc88",
-    "med": "d25e4c70-4745-407c-bc57-8a84308fa429",
-    "low": "451feef4-8ec2-4428-b98f-fcc06a16f054"
+    "blocking": "e71535c0-68ce-4f41-8853-d29097e6e24c",
+    "high": "627387e6-cd69-4cce-905a-9fc96009beee",
+    "med": "51a6df32-0f2a-435a-9428-03b8a3f2dfef",
+    "low": "23437981-74c0-40ff-8205-481710de97ef"
   },
   "popover": {
     "issue": "POP-1",
@@ -18,8 +18,8 @@
   },
   "project": "CORE",
   "records": {
-    "blocking": "31048f9f-5c3d-424c-96f1-247e8d58098e",
-    "high": "7772043c-6e83-4392-a9cf-ab0dd32ee627"
+    "blocking": "d61198da-a52c-454d-848c-f07326cf072d",
+    "high": "5043ec46-8286-4fa3-b3ef-f4ccd08425ba"
   },
   "settled": "CORE-15",
   "source": "CORE-10",

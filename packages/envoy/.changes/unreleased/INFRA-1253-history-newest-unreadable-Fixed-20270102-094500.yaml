@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When the first read of an issue's three newest events fails, History in Details says "Could not
+  load the activity." with Retry, as the whole History does, and Retry reads the three again. It
+  uses the whole History's line for a failed read. Before, it kept saying that it loads.
+time: 2027-01-02T09:45:00Z
+custom:
+  Issue: INFRA-1253

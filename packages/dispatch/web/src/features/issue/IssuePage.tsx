@@ -40,6 +40,10 @@ import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import type { IssueDocumentAddress } from "../conversation/ConversationCards";
 import { ConversationTab } from "../conversation/ConversationTab";
 import { opensIssueDocumentQuote } from "../conversation/composer-model";
+import {
+  TreeReplacesListContext,
+  useTreeReplacesList,
+} from "../conversation-tree/tree-replaces-list";
 import { TreeReplyProvider } from "../conversation-tree/tree-reply";
 import type { TreeViewName, ViewPlan } from "../conversation-tree/views/TreeView";
 import type { EditorHandle } from "../doc/editor";
@@ -546,6 +550,9 @@ function IssueDetail({
     setActivatedTabs({ ...activatedTabs, [activeTab]: true });
   }
   const documentsDrawn = useDocumentsDrawn(conversationPage, drawn, activatedTabs);
+  const treeReplacesList = useTreeReplacesList(
+    activatedTabs.conversation === true && conversationTree === false
+  );
   const issueRead = pageIssueRead(route.key, whole, documentAddressesOf);
   const issueFailure = useReadFailure(issueRead.queryKey, issue);
   const documentAddresses = useQuery(issueRead).data;
@@ -614,8 +621,7 @@ function IssueDetail({
     issue.isPending ||
     state.isPending ||
     (queried === undefined && landing?.kind === "pending" && !bodyShown) ||
-    waitsOnThreads ||
-    blockLanding?.kind === "waits"
+    waitsOnThreads
   ) {
     if (Loading === undefined) return framed(<LoadingLine>Loading issue…</LoadingLine>);
     const contents = activeTab === "conversation" && conversationTree !== false;
@@ -641,9 +647,6 @@ function IssueDetail({
   }
   if (queried === undefined && (landing?.kind === "redirect" || landing?.kind === "rewrite")) {
     return framed(<Navigate replace to={landing.to} />);
-  }
-  if (blockLanding?.kind === "goes" && !blockLanding.drawn) {
-    return framed(<Navigate replace to={blockLanding.to} />);
   }
   const queriedGoes =
     queried !== undefined && queriedSettles && !queriedInView
@@ -817,14 +820,16 @@ function IssueDetail({
               <p className={textMutedOnCanvas}>Loading conversation…</p>
             ) : conversationTree ? (
               <React.Suspense fallback={null}>
-                <ConversationTreeTab
-                  contentsInSheet={contentsInSheet}
-                  isClosed={isClosed}
-                  issueKey={issueKey}
-                  target={treeRowOf(search)}
-                  {...(isItemRoute(route) ? { turn: route } : {})}
-                  visible={activeTab === "conversation"}
-                />
+                <TreeReplacesListContext.Provider value={treeReplacesList}>
+                  <ConversationTreeTab
+                    contentsInSheet={contentsInSheet}
+                    isClosed={isClosed}
+                    issueKey={issueKey}
+                    target={treeRowOf(search)}
+                    {...(isItemRoute(route) ? { turn: route } : {})}
+                    visible={activeTab === "conversation"}
+                  />
+                </TreeReplacesListContext.Provider>
               </React.Suspense>
             ) : (
               <ConversationTab
@@ -1049,7 +1054,7 @@ function IssueDetail({
         </KeptPanel>
       </div>
       {queriedGoes === undefined ? null : <Navigate replace to={queriedGoes} />}
-      {blockLanding?.kind === "goes" ? <Navigate replace to={blockLanding.to} /> : null}
+      {blockLanding === undefined ? null : <Navigate replace to={blockLanding} />}
       {foot}
     </>,
     head

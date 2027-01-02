@@ -33,16 +33,19 @@ import {
 import { landOnRow } from "../issue-page/plan-filter/chart-landing";
 import { useFollowingReaderActs } from "../issue-page/reader-acts";
 import { blockNodeId } from "../issue-page/statement-rules";
-import { Timeline } from "../issue-page/timeline/Timeline";
+import { Timeline, TimelineLate } from "../issue-page/timeline/Timeline";
 import { buildIssuePath } from "../refs/page-routes";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { StepReadNotice, TaskSection } from "../steps/StepsTab";
 import { useStepsCatchUp } from "../steps/steps-catch-up";
 import { type StepTaskRows, stepVariant } from "../steps/steps-model";
 import { useBlockWords } from "./block-words";
+import { ChildPlansLine } from "./ChildPlansLine";
+import { PLAN_EMPTY, usePlanLanding } from "./plan-landing";
 import { newestRun, planRuns } from "./plan-runs";
 import { usePlanSteps } from "./plan-steps";
 import { type PlanTask, planTaskKey, taskNeeds } from "./plan-tasks";
+import { usePlanlessWork } from "./plan-work";
 import { useRunsFold } from "./runs-fold";
 
 type Targets = ReadonlyMap<string, ReferenceTarget>;
@@ -395,6 +398,7 @@ export default function PlanPanel({
   const setFocusedNode = useSetFocusedNode();
   const factsShown = useRef(false);
   const [body, setBody] = useState<HTMLDivElement | null>(null);
+  usePlanLanding(body, active, acts);
   useEffect(() => {
     if (body === null || view !== "chart") return undefined;
     const watching = new AbortController();
@@ -430,7 +434,8 @@ export default function PlanPanel({
     const shown = entry.rows.filter(keptTask);
     return shown.length === 0 ? [] : [shown];
   });
-  const shownLegion = kept === undefined ? legionRows : [];
+  const shownLegion =
+    kept === undefined ? legionRows : legionRows.filter((rows) => rows.task === addressed);
 
   const blocksHeld = plan === undefined || blocks.data !== undefined;
   const waiting = !blocksHeld || steps.pending;
@@ -439,10 +444,17 @@ export default function PlanPanel({
     ...issueMilestonesQuery(issue.key),
     enabled: active && !waiting && !hasTasks,
   });
-  const hasRows = hasTasks || (milestones.data?.length ?? 0) > 0;
+  const work = usePlanlessWork(issue, active && !waiting && !hasTasks);
+  const hasRows = hasTasks || (milestones.data?.length ?? 0) > 0 || work.works;
   const milestonesAnswered = hasTasks || milestones.data !== undefined || milestones.isError;
   const runsAnswered = runs.data !== undefined || runs.isError;
-  const empty = !waiting && !hasRows && runsAnswered && milestonesAnswered;
+  const empty =
+    !waiting &&
+    !hasRows &&
+    runsAnswered &&
+    milestonesAnswered &&
+    (hasTasks || work.answered) &&
+    !steps.childPlans.failed;
   const runsAgain = runs.isFetching && runs.data !== undefined;
   const drawsViews = !waiting && hasRows;
 
@@ -483,6 +495,10 @@ export default function PlanPanel({
         }}
         only={only}
         order={order}
+        taskText={(task) => {
+          const planned = task.issue_key === undefined ? ownTasks.get(task.key) : undefined;
+          return planned === undefined ? undefined : taskHref(planned);
+        }}
       />
       {runsAgain ? (
         <LoadingLine className="mt-2 text-sm" {...pageChrome}>
@@ -559,8 +575,17 @@ export default function PlanPanel({
           />
         </div>
       ) : null}
+      <ChildPlansLine read={steps.childPlans} />
+      {!hasRows && milestonesAnswered && work.read !== undefined ? (
+        <TimelineLate read={work.read} />
+      ) : null}
       {empty ? (
-        <p className={`py-1 text-sm ${textMutedOnCanvas}`} {...pageChrome}>
+        <p
+          className={`py-1 text-sm ${textMutedOnCanvas}`}
+          tabIndex={-1}
+          {...{ [PLAN_EMPTY]: "" }}
+          {...pageChrome}
+        >
           {EMPTY_STATE_LINES.plan}
         </p>
       ) : null}

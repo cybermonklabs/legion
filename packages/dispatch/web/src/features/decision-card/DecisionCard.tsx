@@ -39,6 +39,7 @@ import {
   renderPlainHeadline,
   usePlainHeadline,
 } from "../refs/plain-text";
+import { POST_MARK_WORDS } from "../refs/post-marks";
 import { blockTextScope, EMPTY_CUT } from "../refs/task-comments";
 import { doubtedNote, SendInterruptedError } from "../writes/keyed-write";
 import type { KeptSurfaceWrite } from "../writes/useKeyedWrite";
@@ -84,9 +85,10 @@ const TONES = {
 export type CardPalette = keyof typeof TONES;
 
 export interface CardLink {
-  readonly block_id: string;
+  readonly block_id?: string;
   readonly changed_since_tie: boolean;
   readonly created_at: string;
+  readonly deleted?: true;
   readonly stale: boolean;
   readonly ref?: string;
   readonly text?: string;
@@ -191,13 +193,19 @@ function StatementLink({
   return (
     <li>
       {reads}
-      <Link
-        className={tones.link}
-        to={to}
-        {...(line === "" ? marks?.pageChrome : marks?.authorText)}
-      >
-        {line === "" ? DECISION_LINK_WORDS.statement : renderPlainHeadline(line, text)}
-      </Link>
+      {link.deleted ? (
+        <span className={tones.meta} {...marks?.pageChrome}>
+          {POST_MARK_WORDS.deleted}
+        </span>
+      ) : (
+        <Link
+          className={tones.link}
+          to={to}
+          {...(line === "" ? marks?.pageChrome : marks?.authorText)}
+        >
+          {line === "" ? DECISION_LINK_WORDS.statement : renderPlainHeadline(line, text)}
+        </Link>
+      )}
       {link.changed_since_tie ? (
         <span className={`ml-2 text-xs ${tones.meta}`} {...marks?.pageChrome}>
           {DECISION_LINK_WORDS.changed_since}
@@ -329,7 +337,7 @@ export function DecisionCard({
             {decision.links.map((link, index) => (
               <StatementLink
                 // biome-ignore lint/suspicious/noArrayIndexKey: one statement can be tied twice, so the key holds the index
-                key={`${link.block_id}:${index}`}
+                key={`${link.block_id ?? link.ref}:${index}`}
                 link={link}
                 marks={marks}
                 palette={palette}

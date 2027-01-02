@@ -232,6 +232,37 @@ test("Details open draws the three newest events and Show the history, from one 
   }
 });
 
+test("a refused first read of the three newest says what the whole history says with Retry, which reads the three again and gives the focus to the heading", async () => {
+  const answer = reads.events.getMockImplementation();
+  let refused = true;
+  reads.events.mockImplementation(async (key, options) => {
+    if (refused) throw new ApiError(500, { code: "INTERNAL", error: "The events are not there." });
+    return (answer as NonNullable<typeof answer>)(key, options);
+  });
+  const page = drawDetails(`/issues/${KEY}`);
+  try {
+    act(() => page.hold.open?.(true));
+    const newest = within(
+      await waitFor(() => document.querySelector<HTMLElement>(NEWEST) as HTMLElement)
+    );
+    expect(await newest.findByText(ANSWER_LINES.history_unreadable)).toBeDefined();
+    expect(newest.queryByText(ANSWER_LINES.loading_history)).toBeNull();
+    const before = newestReads().length;
+    refused = false;
+    await userEvent.setup().click(newest.getByRole("button", { name: CONTROL_LABELS.retry }));
+    await waitFor(() => expect(seqsIn(NEWEST)).toEqual(["5", "4", "3"]));
+    expect(newestReads()).toHaveLength(before + 1);
+    expect(newest.queryByText(ANSWER_LINES.history_unreadable)).toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        newest.getByRole("heading", { name: CONTROL_LABELS.history })
+      )
+    );
+  } finally {
+    page.restore();
+  }
+});
+
 test("the line that says what is new takes none of the three newest events' places", async () => {
   const page = drawDetails(`/issues/${KEY}`, {
     [KEY]: { dismissed: [], last_read_seq: 4, pinned: false, seq: 0 },

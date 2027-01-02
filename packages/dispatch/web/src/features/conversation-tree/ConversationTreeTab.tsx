@@ -112,6 +112,7 @@ import { roomToScroll } from "./tree-room";
 import { useTreeRowFacts } from "./tree-row-facts";
 import { keepStanding } from "./tree-standing";
 import { treeThreadMarks } from "./tree-thread-read";
+import { useToldRow } from "./tree-told";
 import { type TreeTurn, useTurnLanding } from "./tree-turn";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
@@ -123,7 +124,6 @@ import { useTreeLines } from "./useTreeLines";
 import { rowWordsOf } from "./views/tree-views";
 
 const TAP_TWICE = "(max-width: 79.99rem)";
-const TOUCH_FIRST = "(pointer: coarse)";
 
 function scrollerOf(element: HTMLElement): HTMLElement | null {
   const box = whatScrollsAt(element);
@@ -259,8 +259,7 @@ function ReadersTree({
   treeNow.current = tree;
   const threadMarks = useMemo(() => treeThreadMarks(tree), [tree]);
   const [selected, setSelected] = useState<string | null>(null);
-  const [told, setTold] = useState<string | null>(null);
-  if (told !== null && told !== selected) setTold(null);
+  const [told, tell] = useToldRow(selected);
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => new Set());
   const [answering, setAnswering] = useState<string | null>(null);
   const [zoom, setZoom] = useState<string | null>(null);
@@ -543,7 +542,7 @@ function ReadersTree({
     setOnOthersAtOpening(onOthers);
     if (tree.rows.size === 0 && lines.lines.length === 0 && mayWrite) {
       stopWatching.current();
-      if (!window.matchMedia(TOUCH_FIRST).matches) lines.open({ after: null, parent: null });
+      if (first.opensLine() && !readerMoved.current) lines.open({ after: null, parent: null });
       return;
     }
     const id =
@@ -625,8 +624,8 @@ function ReadersTree({
     if (theReaderCameBack()) return;
     const isPicked = opened.current && turnId !== openedOnTurn.current;
     if (isPicked || !(first.chose() || readerMoved.current)) showRow(turnRow);
-    if (turnNote) setTold(turnRow);
-  }, [first, showRow, turnId, turnNote, turnRow, visible]);
+    tell(turnNote ? turnRow : null);
+  }, [first, showRow, tell, turnId, turnNote, turnRow, visible]);
 
   const changesAnswer = useCallback(
     (row: TreeRow): boolean => {

@@ -23,6 +23,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stepRecord } from "../steps/step-record-fixture";
 import { PlanTab } from "./PlanTab";
 import type { PlanTreePage } from "./plan-tree";
+import { CHILD_PLANS_UNREADABLE } from "./words";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -1011,6 +1012,35 @@ test("the words of ?q= keep only the steps that hold them, and say so where none
   expect(screen.queryByTestId("plan-task")).toBeNull();
 });
 
+test("the step named by ?task= stays with its runs open where the words of ?q= are not in it, and the other steps stay kept out", async () => {
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue({
+    issue: "CORE-1",
+    tasks: [
+      {
+        ...defaultFlow,
+        document: currentDocument,
+        task: "t1",
+        steps: [
+          stepRecord({ id: "addressed-run", task: "t1", step: 1, plan_document: currentDocument }),
+        ],
+      },
+    ],
+  });
+  try {
+    renderTab(
+      publishedPlan,
+      [taskBlock("t0", [], 0), taskBlock("t1", ["t0"], 5)],
+      "/issues/CORE-1/plan?task=t1&q=absent"
+    );
+    const card = within(await screen.findByTestId("plan-task"));
+    expect(await card.findByRole("table", { name: "Steps of task t1" })).toBeDefined();
+    expect(cardKeys()).toEqual(["t1"]);
+    expect(screen.queryByTestId("plan-no-match")).toBeNull();
+  } finally {
+    listSteps.mockRestore();
+  }
+});
+
 function childTask(block: string, position: number, needs: readonly string[] = []) {
   const id = `CORE-2/plan-md#${block}`;
   return {
@@ -1103,5 +1133,37 @@ test("a parent whose plan marks no task of its own draws its child's tasks, and 
     }
     await waitFor(() => expect(cardKeys()).toEqual(["CORE-2/c1"]));
     expect(screen.queryByTestId("plan-no-tasks")).toBeNull();
+  }
+});
+
+function refusedTreeRead(): Promise<PlanTreePage> {
+  const read = Promise.withResolvers<PlanTreePage>();
+  read.promise.catch(() => undefined);
+  read.reject(new ApiError(403, { code: "FORBIDDEN", error: "The child plans are not yours." }));
+  return read.promise;
+}
+
+test("a parent whose children's plans are refused keeps the tasks it knows, says the child plans could not be loaded with Retry, and never that it marks no tasks", async () => {
+  for (const own of [[], [taskBlock("t1", [], 0)]]) {
+    restore?.();
+    const { get } = renderTab(plan(), own, "/issues/CORE-1/plan", false, {
+      issue: withChild(),
+      tree: [
+        refusedTreeRead(),
+        refusedTreeRead(),
+        refusedTreeRead(),
+        { cursor: null, nodes: [childTask("c1", 0).node], tuples: [] },
+      ],
+    });
+    expect(await screen.findByText(CHILD_PLANS_UNREADABLE)).toBeDefined();
+    expect(screen.queryByTestId("plan-no-tasks")).toBeNull();
+    expect(screen.queryAllByTestId("plan-task").map((card) => card.dataset.planTask)).toEqual(
+      own.map((block) => block.id)
+    );
+    const reads = get.mock.calls.filter(([path]) => path === TREE_PATH).length;
+    await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(cardKeys()).toEqual([...own.map((block) => block.id), "CORE-2/c1"]));
+    expect(get.mock.calls.filter(([path]) => path === TREE_PATH)).toHaveLength(reads + 1);
+    expect(screen.queryByText(CHILD_PLANS_UNREADABLE)).toBeNull();
   }
 });

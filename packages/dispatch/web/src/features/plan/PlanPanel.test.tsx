@@ -1,9 +1,11 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { IssueTimeline } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { ApiError, api } from "../../api/client";
+import { issueQuery } from "../../api/queries";
 import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "../../api/types";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { useKeymapScope } from "../../hooks/keymap";
@@ -17,6 +19,8 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stepRecord } from "../steps/step-record-fixture";
 import PlanPanel from "./PlanPanel";
 import * as planSteps from "./plan-steps";
+import type { PlanTreePage } from "./plan-tree";
+import { CHILD_PLANS_UNREADABLE } from "./words";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -117,11 +121,13 @@ function renderPanel({
   issue = withPlan(),
   path = "/issues/CORE-1/plan",
   runs = RUNS,
+  timeline: read = timelineRead([timelineTask("t0"), timelineTask("t1")]),
 }: {
   blocks?: readonly ArtifactBlock[] | ApiError;
   issue?: IssueDetails;
   path?: string;
   runs?: IssueSteps;
+  timeline?: IssueTimeline;
 } = {}) {
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks");
   if (blocks instanceof ApiError) getArtifactBlocks.mockRejectedValue(blocks);
@@ -130,9 +136,7 @@ function renderPanel({
     targets: refs.map((ref) => ({ gone: false, kind: "block", name: TASK_WORDS[ref] ?? "", ref })),
   }));
   const listSteps = spyOn(api, "listSteps").mockResolvedValue(runs);
-  const timeline = spyOn(api, "getIssueTimeline").mockResolvedValue(
-    timelineRead([timelineTask("t0"), timelineTask("t1")])
-  );
+  const timeline = spyOn(api, "getIssueTimeline").mockResolvedValue(read);
   const milestones = spyOn(api, "getIssueMilestones").mockResolvedValue([]);
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -161,7 +165,7 @@ function renderPanel({
     timeline.mockRestore();
     milestones.mockRestore();
   };
-  return { getArtifactBlocks };
+  return { client, getArtifactBlocks };
 }
 
 function pressed(name: string): string | null {
@@ -232,8 +236,7 @@ test("a focused chart row sends its plan task to Details, arrows move it without
   };
   await waitFor(() => expect(row("t1").getAttribute("data-node-id")).toBe("plan-md#b-t1"));
   const facts = screen.getByTestId("facts");
-  expect(facts.textContent).toBe("");
-  act(() => row("t0").focus());
+  await waitFor(() => expect(document.activeElement).toBe(row("t0")));
   expect(facts.textContent).toBe("plan-md#b-t0");
   expect(facts.getAttribute("data-type")).toBe("plan_task");
   expect(facts.getAttribute("data-reference")).toBe("dispatch://CORE-1/artifact/plan-md#b-t0");
@@ -307,10 +310,44 @@ test("?q= keeps the tasks that hold its words, at the places the whole plan give
   expect(stepRows().map((row) => row.getAttribute("data-plan-task"))).toEqual(["t1"]);
 });
 
+test("?task= keeps its step, or the run of a task the plan does not hold, with its runs open where ?q= keeps nothing, and the address keeps ?q=", async () => {
+  for (const name of ["t1", "old"]) {
+    restore?.();
+    const path = `/issues/CORE-1/plan?task=${name}&q=NOTHING-HOLDS-THIS`;
+    renderPanel({ path });
+    await waitFor(() => expect(pressed(PLAN_WORDS.tasks)).toBe("true"));
+    expect(await screen.findByRole("table", { name: `Steps of task ${name}` })).toBeDefined();
+    expect(
+      stepRows().map(
+        (row) => row.getAttribute("data-plan-task") ?? row.getAttribute("data-plan-run-task")
+      )
+    ).toEqual([name]);
+    expect(screen.getByTestId("address").textContent).toBe(path);
+  }
+});
+
 test("an issue with no plan task and no run says so, with no switch", async () => {
-  renderPanel({ blocks: [], issue: issueDetails(), runs: { issue: "CORE-1", tasks: [] } });
+  renderPanel({
+    blocks: [],
+    issue: issueDetails(),
+    runs: { issue: "CORE-1", tasks: [] },
+    timeline: timelineRead([]),
+  });
   expect(await screen.findByText(EMPTY_STATE_LINES.plan)).toBeDefined();
   expect(screen.queryByRole("group", { name: PRESET_NAMES.plan })).toBeNull();
+  expect(document.querySelector("[data-timeline-finish]")).toBeNull();
+});
+
+test("an open issue past its due day with no plan task and no chart says it is late", async () => {
+  renderPanel({
+    blocks: [],
+    issue: issueDetails(),
+    runs: { issue: "CORE-1", tasks: [] },
+    timeline: timelineRead([], { due_date: "2020-01-15" }),
+  });
+  expect(await screen.findByText(EMPTY_STATE_LINES.plan)).toBeDefined();
+  expect(document.querySelector("[data-timeline]")).toBeNull();
+  expect(document.querySelector("[data-timeline-finish]")?.textContent).toContain("2020");
 });
 
 test("a refused first read of the plan's blocks says so with Retry, and draws no switch", async () => {
@@ -323,4 +360,49 @@ test("a refused first read of the plan's blocks says so with Retry, and draws no
   await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
   await waitFor(() => expect(pressed(PLAN_WORDS.chart)).toBe("true"));
   expect(screen.queryByText(STATE_LINES.plan_unreadable)).toBeNull();
+});
+
+test("a refused read of the children's plans keeps the plan's own tasks, says the child plans could not be loaded with Retry, and never that the issue holds nothing", async () => {
+  for (const blocks of [[], BLOCKS]) {
+    restore?.();
+    let refusals = 3;
+    const original = api.get.bind(api);
+    const get = spyOn(api, "get").mockImplementation(((path: string, ...rest: unknown[]) => {
+      if (path !== "/api/v2/issues/{key}/tree") {
+        return (original as (...args: unknown[]) => unknown)(path, ...rest);
+      }
+      if (refusals-- > 0) {
+        return Promise.reject(new ApiError(403, { code: "FORBIDDEN", error: "Not yours." }));
+      }
+      const child: PlanTreePage = { cursor: null, nodes: [], tuples: [] };
+      return Promise.resolve(child);
+    }) as typeof api.get);
+    try {
+      const issue = {
+        ...withPlan(),
+        children: [{ key: "CORE-2" }] as unknown as IssueDetails["children"],
+      };
+      const { client } = renderPanel({
+        blocks,
+        issue,
+        runs: { issue: "CORE-1", tasks: [] },
+        ...(blocks.length === 0 ? { timeline: timelineRead([]) } : {}),
+      });
+      act(() => {
+        client.setQueryData(issueQuery("CORE-1").queryKey, issue);
+      });
+      expect(await screen.findByText(CHILD_PLANS_UNREADABLE)).toBeDefined();
+      expect(screen.queryByText(EMPTY_STATE_LINES.plan)).toBeNull();
+      if (blocks.length > 0) {
+        expect(pressed(PLAN_WORDS.chart)).toBe("true");
+      }
+      await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
+      await waitFor(() => expect(screen.queryByText(CHILD_PLANS_UNREADABLE)).toBeNull());
+      if (blocks.length === 0) {
+        expect(await screen.findByText(EMPTY_STATE_LINES.plan)).toBeDefined();
+      }
+    } finally {
+      get.mockRestore();
+    }
+  }
 });

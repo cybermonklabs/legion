@@ -3,6 +3,7 @@ import { type ReactNode, useCallback, useLayoutEffect, useState } from "react";
 import { plainHeadlineText } from "../../refs/markdown-engine";
 import { usePlainHeadline } from "../../refs/plain-text";
 import { EMPTY_CUT } from "../../refs/task-comments";
+import { LEADING_LABEL } from "../first-line";
 import { TIMELINE_WORDS } from "./timeline-words";
 
 export interface TaskName {
@@ -15,10 +16,15 @@ type NoteName = (key: string, name: TaskName | undefined) => void;
 const SENTENCE_END = /[.!?](?=\s+["'“‘(]?[\p{Lu}\d])/gu;
 const TASK_NUMBER = /^task\s+\d+[.:]?$/i;
 
+function isLabel(sentence: string): boolean {
+  const words = sentence.trim();
+  return TASK_NUMBER.test(words) || LEADING_LABEL.exec(words)?.[0] === words;
+}
+
 export function firstSentence(line: string): string {
   for (const end of line.matchAll(SENTENCE_END)) {
     const sentence = line.slice(0, end.index + 1);
-    if (!TASK_NUMBER.test(sentence.trim())) return sentence;
+    if (!isLabel(sentence)) return sentence;
   }
   return line;
 }

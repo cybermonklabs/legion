@@ -1124,10 +1124,7 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
     {
       after: async (page) => {
         if (!plansChart) return;
-        await page
-          .getByTestId("issue-tabs")
-          .getByRole("tab", { name: /^Plan\b/ })
-          .click();
+        await navigateInApp(page, `${issue}/plan`);
         await expect(page.locator("#issue-plan-panel [data-plan-body]")).toBeVisible();
       },
       loads: ["plan-chart"],

@@ -5,6 +5,7 @@ import { IssuePage as OneIssuePage } from "../issue/IssuePage";
 import { TODAYS_FRAME } from "../issue/TodaysIssueFrame";
 import { useIssuePageChoice } from "./choice";
 import { FollowingReaderActsProvider } from "./reader-acts";
+import { useTodaysReadFirst } from "./todays-read-first";
 
 let newFrame: Promise<typeof import("./NewIssueFrame")> | undefined;
 
@@ -16,6 +17,7 @@ function importNewFrame() {
 export function IssuePage(): ReactNode {
   const [choice] = useIssuePageChoice();
   const drawn = useDeferredValue(choice);
+  useTodaysReadFirst(drawn);
   const page = drawn === "outline" ? use(importNewFrame()) : undefined;
   return (
     <FollowingReaderActsProvider choice={drawn}>
