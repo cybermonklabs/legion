@@ -1,0 +1,18 @@
+# nats-wake-advisories-durable-create-allowed: the wake-advisories grant also publishes the durable create of each name of its pool, on which the request names any filter.
+# package: ./natsgrant/
+# must fail: TestTheWakeAdvisoriesGrantPublishesNoOtherJetStreamCall
+# package: ./infra/core/
+# must fail: TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders/default
+# must fail: TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders/first-hold
+# must fail: TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders/containment
+--- a/packages/envoy/natsgrant/wake_advisories.go
++++ b/packages/envoy/natsgrant/wake_advisories.go
+@@ -145,7 +145,7 @@ func WakeAdvisories(jetStreamWord string
+ 	pool := WakeAdvisoriesPool()
+ 	publish := make([]string, 0, len(pool)+1)
+ 	for _, consumer := range pool {
+-		publish = append(publish, consumer.CreateSubject())
++		publish = append(publish, consumer.CreateSubject(), jsAPI+"CONSUMER.DURABLE.CREATE."+bus.Stream+"."+consumer.Name)
+ 	}
+ 	publish = append(publish, jsFlow+bus.Stream+".>")
+ 	subscribe := []string{WakeAdvisoriesInbox(jetStreamWord) + ".>"}
