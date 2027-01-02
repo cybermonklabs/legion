@@ -1060,7 +1060,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The line is not `store.Pool.BeginInTurn`: that serves writers in the order in which they came, so a write would wait for every settlement armed before it.
   A settlement learns its issue from one short read, and these reads run one at a time in the process too.
   Where that read fails or takes too long, the document is armed again, because a settlement outside its issue's line would bring the connections back.
-  Settlements that no timer starts run outside the line: those of a close that settles what is owed first, the one before an accept or a reject of a suggestion, the one after the last browser leaves a document, and those of a shutdown.
+  Settlements that no timer starts run outside the line: those of a close that settles what is owed first, the one before an accept or a reject of a suggestion, the one of a pre-mortem's conversion, the one after the last browser leaves a document, and those of a shutdown.
   A shutdown does not open a document that still waits in the line: it refuses the write into the room that most of them need, so opening them would only use up the time of the other documents, and the next process settles them.
 
 - A settlement that gets nowhere stops and runs again, so that it cannot keep its issue's lock (`docs/settlement_limit.go`).
@@ -1078,6 +1078,12 @@ The six share one module, which pins their dependency versions, and one image; t
   It tries once, because each attempt while somebody types can save one more version.
   Where it fails, the log says so and the decision goes on, so an edit that no settlement can store blocks no decision.
   An edit stored between this settlement and the decision stands in no version of its own.
+
+- A conversion of a pre-mortem that finds typing which no version holds yet rolls back, runs that settlement (`Service.SettleDocument`) and opens its transaction one more time.
+  It looks before it settles, because a settlement holds a connection while it waits for the lock of its issue, and a conversion waits for its turn in memory.
+  The look also counts an edit that the process received and has not stored yet, because it stores an edit a moment after it comes, and a room that closes can leave one on its way.
+  It holds the lock of the document's room from that look until it commits, so no typing comes between.
+  Where the document still owes a version then, it refuses, because it retires the document and nobody would look for the typing there.
 
 - A close, a reopen and the ask repair find the documents to open by those rows and that index, so a writer that leaves neither hides its document from them.
   Of the documents that only copy a question that it withdraws, a close opens those that its transaction changed.
@@ -2604,6 +2610,9 @@ The six share one module, which pins their dependency versions, and one image; t
   The version pass of the `worker` role later turns older versions into deltas, each against a later version, and leaves some of them whole, so that no version is more than 15 steps from a whole text.
   A direct read of `artifact_versions.markdown` silently returns null for a delta, so Go readers of version text call `versions.Text` or `versions.TextOf` (`internal/dispatch/versions`), and SQL readers call `public.artifact_version_text`.
   That SQL function refuses a rebuilt text whose SHA-256 is not the stored one.
+  A place that wants a document's text as it stands now asks `docs.API`, and `TextsNow` for many documents.
+  SQL gives a saved version alone.
+  An index, a count, a stored answer and a list of a version's blocks read the version that they name, since with newer typing they would show text that they do not hold.
 
 - A table derived from other rows is kept in one of two ways.
   Row or statement triggers on the rows it derives from write it in the writing transaction.

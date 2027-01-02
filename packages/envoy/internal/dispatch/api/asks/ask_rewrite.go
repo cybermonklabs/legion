@@ -108,7 +108,7 @@ func (s *Server) runAskRewrite(ctx context.Context, run AskRewriteRun) {
 		return
 	}
 	subject.Reader, subject.Viewer = run.By.ID, run.Viewer
-	record, err := reviewer.BuildRecord(ctx, s.Deps.Store, subject)
+	record, err := reviewer.BuildRecord(ctx, s.Deps.Store, s.Deps.Docs, subject)
 	if err != nil {
 		s.failAskRewrite(ctx, run, "Dispatch could not read the record of the question")
 		s.Log().Warn("dispatch: read the record of an ask to rewrite", append([]any{"ask", run.AskID}, apirefusal.LogFields(err)...)...)
@@ -117,7 +117,9 @@ func (s *Server) runAskRewrite(ctx context.Context, run AskRewriteRun) {
 	asking := conversationkit.Of(s.Server).PostContext()
 	waiting, stopWaiting := context.WithCancel(asking)
 	defer stopWaiting()
-	answers, settled := s.AskRewriteSideQuestion(asking, waiting, run, subject, deadline)
+	asked := subject
+	asked.Text = record.Asked
+	answers, settled := s.AskRewriteSideQuestion(asking, waiting, run, asked, deadline)
 	rd := s.Deps.RewriteDefine
 	rewritten, err := reviewer.Rewrite(ctx, run.model, rd.Config.Rules, record, reviewer.Answer{}, run.Instructions, func(text reviewer.Text) {
 		drafts.put(ctx, text)
@@ -134,7 +136,7 @@ func (s *Server) runAskRewrite(ctx context.Context, run AskRewriteRun) {
 		return
 	}
 	edit := model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: run.By, Reason: run.Instructions, Kept: keepNames(rewritten.Kept)}
-	applied, reason, err := s.ApplyAskRewrite(ctx, run, subject.Text, rewritten.Text, edit)
+	applied, reason, err := s.ApplyAskRewrite(ctx, run, record.Text, rewritten.Text, edit)
 	switch {
 	case err != nil:
 		s.failAskRewrite(ctx, run, "Dispatch could not write the rewrite")
@@ -402,6 +404,7 @@ type AskRewriteWrite struct {
 	at       time.Time
 	editedAt string
 	original model.TextWording
+	left     *docs.AskBlockWords
 }
 
 type rewriteNotTaken string
@@ -409,13 +412,17 @@ type rewriteNotTaken string
 func (reason rewriteNotTaken) Error() string { return string(reason) }
 
 func (s *Server) ApplyAskRewrite(ctx context.Context, run AskRewriteRun, read, rewrite reviewer.Text, record model.AskRewriteEdit) (AskRewriteWrite, string, error) {
-	return s.writeRunRewrite(ctx, run, rewrite, record, func(ask asks.Ask, state string) error {
+	edit, inBlock := rewriteEdit(rewrite, record), read.Kind == reviewer.KindDecisionBlock
+	if inBlock {
+		edit.Read = &docs.AskBlockWords{Markdown: read.Body, Options: read.Options, Multiple: read.Multiple}
+	}
+	return s.writeRunRewrite(ctx, run, edit, func(ask asks.Ask, state string) error {
 		switch {
 		case state != model.RewriteRewriting:
 			return rewriteNotTaken("")
 		case ask.State != asks.StateOpen:
 			return rewriteNotTaken("the question was answered or closed while it was rewritten")
-		case !sameAskWording(ask, read):
+		case !inBlock && !sameAskWording(ask, read):
 			return rewriteNotTaken("the asking agent changed the question while it was rewritten")
 		}
 		return nil
@@ -423,7 +430,9 @@ func (s *Server) ApplyAskRewrite(ctx context.Context, run AskRewriteRun, read, r
 }
 
 func (s *Server) applyAskRewriteRefine(ctx context.Context, run AskRewriteRun, applied AskRewriteWrite, refined reviewer.Text, record model.AskRewriteEdit) (AskRewriteWrite, string, error) {
-	return s.writeRunRewrite(ctx, run, refined, record, func(ask asks.Ask, state string) error {
+	edit := rewriteEdit(refined, record)
+	edit.Read = applied.left
+	return s.writeRunRewrite(ctx, run, edit, func(ask asks.Ask, state string) error {
 		if reason := refineNotTaken(applied, ask, state); reason != "" {
 			return rewriteNotTaken(reason)
 		}
@@ -455,10 +464,10 @@ func (s *Server) refineTakes(ctx context.Context, run AskRewriteRun, applied Ask
 	return refineNotTaken(applied, ask, state), nil
 }
 
-func (s *Server) writeRunRewrite(ctx context.Context, run AskRewriteRun, rewrite reviewer.Text, record model.AskRewriteEdit,
+func (s *Server) writeRunRewrite(ctx context.Context, run AskRewriteRun, edit asking.Edit,
 	judge func(ask asks.Ask, state string) error, keep func(*store.WriteBatch, time.Time)) (AskRewriteWrite, string, error) {
 	rewritten, at, err := conversationkit.Of(s.Server).AskUses().RewordInRun(ctx, asking.RunEdit{
-		Run: run.Rewriting, Edit: rewriteEdit(rewrite, record), Judge: judge, Record: keep,
+		Run: run.Rewriting, Edit: edit, Judge: judge, Record: keep,
 	}, conversationkit.ReviewerActor.After(run.By))
 	var notTaken rewriteNotTaken
 	var refused *asking.EditRefused
@@ -482,7 +491,7 @@ func (s *Server) writeRunRewrite(ctx context.Context, run AskRewriteRun, rewrite
 	texts := texttrees.AskWrittenTexts(nil, rewritten.Ask.Question, rewritten.Ask.Options)
 	texts = texttrees.AskWrittenTexts(texts, previous.Question, previous.Options)
 	graphkit.Of(s.Server).StoreDisplayTrees(ctx, rewritten.Ask.ID, texttrees.AskWrittenTexts(texts, original.Body, original.Options)...)
-	return AskRewriteWrite{at: at, editedAt: *rewritten.Ask.EditedAt, original: original}, "", nil
+	return AskRewriteWrite{at: at, editedAt: *rewritten.Ask.EditedAt, original: original, left: rewritten.Left}, "", nil
 }
 
 func sameAskWording(ask asks.Ask, read reviewer.Text) bool {
@@ -519,6 +528,8 @@ func (s *Server) AskRewriteRefusal(err error) string {
 		invalid         *docs.ErrInvalidAskBlock
 	)
 	switch {
+	case errors.Is(err, docs.ErrAskBlockChanged):
+		return "the question changed while it was rewritten"
 	case errors.As(err, &unrepresentable):
 		return "the decision block cannot hold the rewrite: " + unrepresentable.Reason
 	case errors.As(err, &invalid):

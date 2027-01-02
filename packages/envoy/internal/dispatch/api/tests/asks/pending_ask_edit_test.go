@@ -168,11 +168,11 @@ func patchPendingBrowserEdits(t *testing.T, rows []pendingPatch) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				wording, err := docs.AskBlockQuestionMarkdown(apitest.RenderDocument(t, loaded.Doc), "decision")
+				words, err := docs.AskBlockWording(apitest.RenderDocument(t, loaded.Doc), "decision")
 				if err != nil {
 					t.Fatal(err)
 				}
-				return wording, loaded.Stamp.Version
+				return words.Markdown, loaded.Stamp.Version
 			}
 			initial, beforeVersion := stored()
 			if initial != original {

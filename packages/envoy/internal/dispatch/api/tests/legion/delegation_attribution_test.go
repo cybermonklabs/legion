@@ -124,7 +124,7 @@ func TestDelegationAttributionConsumers(t *testing.T) {
 					}
 				}
 				for _, writer := range []string{rig.Subject, other.Subject, "legion-daemon:ACME"} {
-					record, err := reviewer.BuildRecord(t.Context(), rig.Database, reviewer.Subject{
+					record, err := reviewer.BuildRecord(t.Context(), rig.Database, rig.Deps.Docs, reviewer.Subject{
 						Text: reviewer.Text{Kind: reviewer.KindComment, Body: "The next text."}, IssueKey: own.Issue, Writer: writer,
 					})
 					if err != nil {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"slices"
@@ -130,6 +131,12 @@ type PremortemDocumentError struct {
 func (e *PremortemDocumentError) Error() string { return e.Problem }
 
 func (e *PremortemDocumentError) Unwrap() error { return e.deleted }
+
+type premortemTypedError struct{ source premortemSource }
+
+func (e *premortemTypedError) Error() string {
+	return e.source.address + " holds typing that no version holds yet"
+}
 
 const (
 	premortemVerdictHeading = "Verdict"
@@ -481,7 +488,7 @@ func missingPremortem(key, slug string) error {
 	return &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("no issue %s holds a document %q", key, slug)}
 }
 
-func convertLockedPremortem(ctx context.Context, tx pgx.Tx, broker *events.Broker, proving, recorded, reader model.Actor, key, slug string, entries []PremortemEntry, unlocked issuekit.UnlockedDocuments, dryRun bool) (PremortemReport, []model.Event, error) {
+func convertLockedPremortem(ctx context.Context, tx pgx.Tx, documents docs.API, broker *events.Broker, proving, recorded, reader model.Actor, key, slug string, entries []PremortemEntry, unlocked issuekit.UnlockedDocuments, dryRun bool) (PremortemReport, []model.Event, error) {
 	if unlocked == nil {
 		return PremortemReport{}, nil, missingPremortem(key, slug)
 	}
@@ -516,6 +523,18 @@ func convertLockedPremortem(ctx context.Context, tx pgx.Tx, broker *events.Broke
 	if source.retired {
 		return PremortemReport{}, nil, &PremortemDocumentError{Problem: fmt.Sprintf(
 			"%s is retired, and no conversion moved its address to a lens: a retired document takes no conversion", source.address)}
+	}
+	if !dryRun {
+		if err := docs.LockDocumentRoom(ctx, tx, source.id); err != nil {
+			return PremortemReport{}, nil, err
+		}
+		owes, err := documents.OwesVersion(ctx, tx, source.id)
+		if err != nil {
+			return PremortemReport{}, nil, err
+		}
+		if owes {
+			return PremortemReport{}, nil, &premortemTypedError{source: source}
+		}
 	}
 	document, err := parsePremortem(source.markdown)
 	if err != nil {
@@ -679,6 +698,17 @@ func decodePremortemEntries(raw json.RawMessage) ([]PremortemEntry, string) {
 	return entries, ""
 }
 
+func (s *Server) premortemTypingRefusal(ctx context.Context, typed *premortemTypedError) *apicode.Refused {
+	advice := ". Where somebody is typing in it, or this server had no time to save the version, send the conversion again " +
+		"after the typing pauses. Where the document has no room for another version, close it in each page, " +
+		"wait two minutes and upload its text again."
+	_, err := s.Deps.Docs.TextWithSchemaVersion(ctx, typed.source.id)
+	if errors.Is(err, docs.ErrDocNewerContent) || errors.Is(err, docs.ErrDocOutsideSchema) || errors.Is(err, docs.ErrDocumentUnloadable) {
+		advice = ": " + core.UnreadableDocumentWords(err)
+	}
+	return &apicode.Refused{Code: apicode.StateStale, Message: typed.Error() + ", so it was not converted" + advice}
+}
+
 func (s *Server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	var input PremortemConvertInput
 	if err := core.DecodeJSON(r, &input); err != nil {
@@ -694,20 +724,47 @@ func (s *Server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.ArtifactInput, refusal)
 		return
 	}
-	ctx := r.Context()
-	key := r.PathValue("key")
-	tx, unlocked, err := issuekit.Of(s.Server).BeginCheckedWrite(ctx, caller.Reader, key, checksOf(entries))
+	s.convertPremortem(w, r, caller, entries, input.DryRun, false)
+}
+
+func (s *Server) convertPremortem(w http.ResponseWriter, request *http.Request, caller issuekit.ReasoningCaller, entries []PremortemEntry, dryRun, settled bool) {
+	ctx := request.Context()
+	key, slug := request.PathValue("key"), request.PathValue("slug")
+	marked, bound := core.WithTransactionBound(ctx)
+	tx, unlocked, err := issuekit.Of(s.Server).BeginCheckedWrite(marked, caller.Reader, key, checksOf(entries))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, request.WithContext(marked), err)
 		return
 	}
-	defer tx.Rollback(ctx)
-	report, events, err := convertLockedPremortem(ctx, tx, s.Deps.Events, caller.Proving, caller.Recorded, caller.Reader, key, r.PathValue("slug"), entries, unlocked, input.DryRun)
+	bounded, cancel := bound.Within(marked)
+	defer cancel()
+	r := request.WithContext(bounded)
+	defer tx.Rollback(bounded)
+	report, events, err := convertLockedPremortem(bounded, tx, s.Deps.Docs, s.Deps.Events, caller.Proving, caller.Recorded, caller.Reader, key, slug, entries, unlocked, dryRun)
+	var typed *premortemTypedError
 	var refusedMap *PremortemMapError
 	var refusedDocument *PremortemDocumentError
 	var deleted *core.ArtifactDeletedRefusal
 	var owed *apicode.Refused
 	switch {
+	case errors.As(err, &typed):
+		if err := tx.Rollback(bounded); err != nil {
+			s.WriteHandlerError(w, r, fmt.Errorf("roll back the conversion of %s: %w", typed.source.address, err))
+			return
+		}
+		if settled {
+			s.WriteHandlerError(w, request, s.premortemTypingRefusal(ctx, typed))
+			return
+		}
+		if err := s.Deps.Docs.SettleDocument(store.AsideFromRequest(core.OutlivingTheClient(request)), typed.source.id); err != nil {
+			slog.Warn("dispatch: convert a pre-mortem whose typing did not settle", "artifact", typed.source.id, "error", docs.LoggedError(err))
+		}
+		if err := core.FenceRefusal(ctx); err != nil {
+			s.WriteHandlerError(w, request, err)
+			return
+		}
+		s.convertPremortem(w, request, caller, entries, dryRun, true)
+		return
 	case errors.As(err, &refusedMap) && errors.Is(err, graphstore.ErrInvalidPointer):
 		core.WriteError(w, r, apicode.InvalidPointer, refusedMap.Error())
 		return
@@ -730,7 +787,7 @@ func (s *Server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := commitUnderBound(bounded, tx); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
