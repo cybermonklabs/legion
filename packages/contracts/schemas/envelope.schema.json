@@ -112,6 +112,10 @@
       "x-old-forms": [{ "form": "none", "read": false }, { "form": null }],
       "description": "What the sender wants back; an absent field says nothing about a reply. A sender writes one of the enum's values. A reader also takes each form of x-old-forms, which a stored message can hold, as the value it names, or as an absent field where it names none."
     },
+    "wake": {
+      "type": "boolean",
+      "description": "Whether the message should start its recipient's turn. Dispatch writes false on a delivery that only informs, such as an edit or an agent's own comment, and true on a person's comment, message, mention, reply or answer to an ask. An absent field means true, so a sender that writes nothing keeps waking its recipient."
+    },
     "github_event": { "$ref": "#/$defs/text" },
     "github_body": { "$ref": "#/$defs/text", "minLength": 2 },
     "github_body_omitted": {

@@ -359,7 +359,7 @@ func (c *CommentRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		target: target, route: target.Target,
 		post: c.post(),
 		body: comment.Body, idempotencyKey: c.Intent.DedupeID, urgency: c.read.Urgency,
-		wanted: wanted, frame: frame, connectedOnly: connectedOnly, directSend: directSend,
+		wanted: wanted, frame: frame, wake: new(model.DeliveryWake(event)), connectedOnly: connectedOnly, directSend: directSend,
 		project: created.Project, throughRoleService: c.throughRoleService,
 		anyPrivate: state.anyPrivate, protected: state.protected, byLimited: state.byLimited,
 	}
@@ -584,7 +584,7 @@ func (c *CommentRelay) answer(ctx context.Context, outcome SendOutcome, state re
 				}
 				if now.Before(state.deadline(c.Intent, c.createdAt(), now)) {
 					outcome, answer.cutoff = (&Server{Server: c.S}).QueueForUnknownSession(ctx, QueuedSend{
-						project: c.send.project, sessionID: session, delivery: c.target.Delivery, body: c.send.body, urgency: c.send.urgency, frame: c.send.frame,
+						project: c.send.project, sessionID: session, delivery: c.target.Delivery, body: c.send.body, urgency: c.send.urgency, wake: c.send.wake, frame: c.send.frame,
 						anyPrivate: c.send.anyPrivate, protected: c.send.protected,
 					}, c.Intent.DedupeID, c.send.wanted, outcome.failure, state.deadline(c.Intent, c.createdAt(), now))
 					answered.sessionID, answered.resolveError = &session, nil
