@@ -170,8 +170,9 @@ Each then builds the issues it lists by their keys, so the issues it does not li
 A filter of the closing time (`closed_since` and `closed_before`, or `closed_from` and `closed_to`), or `sort=closed_at` in either direction, reads one event of each closed issue.
 `ref` reads the newest state event of every issue, since the links of an issue at a cut stand in no other record.
 `advances` of `GET /api/v1/issues`, without `own=true`, reads them too, once for each level of the issue trees, for the parents of then.
-`advances` of an `/api/v2` list, without `own=true`, walks from the issues that name the priority down to their children, and reads only those (`asof.IssueChildrenThen`).
-It takes a child that nobody touched since the cut from its row, by the index of the parents, and of the others it reads the events that name this parent, so its work grows with the issues of the priority and not with all issues.
+`advances` of an `/api/v2` list, without `own=true`, walks from the issues that name the priority down to their children (`issuekit.IssueCandidateChildren`).
+For each issue it reads the state events that ever named it as a parent, and looks each issue of those events up by its key as it stood at the cut.
+So its work grows with the issues of the priority and with their state events, and not with all issues.
 At the present the `/api/v2` lists read tables that are kept up to date with each write and hold no past state, such as `issue_resolved`, `priority_members` and `issue_last_event`, so at a cut they send a statement of their own that names none of them (`issues.answerIssueListV2AtCut`).
 A page of an `/api/v2` list at a cut is found again from its `offset`, and the same `as_of` gives each page the same list, so an issue made, moved or closed after the cut, between two pages, is neither skipped nor shown twice.
 A write that begins before the cut and commits between two pages is the exception, as under "The error of a cut": the later page can then skip an issue or show one twice.

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package issuelists_test
 
 import (
@@ -122,39 +124,41 @@ func TestAPriorityAtACutListsTheIssuesThatItListedThen(t *testing.T) {
 }
 
 // TestAPriorityAtACutReadsTheIssuesOfThePriorityAlone: a list of a priority at a cut walks from the issues that
-// name it down to their children, and reads for it the rows and the states of those issues. Two thousand issues
-// beside them, which no step of the walk may build, leave the count as it is. In a table of a few pages PostgreSQL
-// reads every row sooner than it looks one up by its key, so fewer issues would show nothing of a real store.
+// name it down to their children, and reads for it the events that name one of them as a parent and the rows of
+// the issues of those events. PostgreSQL has no statistics of the parent in an event, and expects one event in
+// two hundred for each. With thirty state events an issue it then takes all of `issues` for the cheaper way,
+// wherever a step lets it choose, and reads it again for each issue of the walk. Twice as many issues stand
+// beside the priority, and nobody touches one after the cut.
 func TestAPriorityAtACutReadsTheIssuesOfThePriorityAlone(t *testing.T) {
 	t.Parallel()
 	sent := &storetest.SentStatements{}
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: storetest.SentStore(t, storetest.Open(t), sent)})
-	const project, priority, others = "APCR", "apcr-a-small-priority", 2000
+	const project, priority, below, others, states = "APCR", "apcr-a-wide-priority", 150, 300, 30
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "A walk at a cut"}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": priority, "title": "Advanced by a few"}, "alice")
-	root := apitest.CreateAtCutIssue(t, handler, project, "Root", map[string]any{"advances": []string{priority}})
-	branch := apitest.CreateAtCutIssue(t, handler, project, "Branch", map[string]any{"parent": root})
-	listed := []string{root, branch}
-	for leaf := range 6 {
-		listed = append(listed, apitest.CreateAtCutIssue(t, handler, project, fmt.Sprintf("Leaf %d", leaf), map[string]any{"parent": branch}))
-	}
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": priority, "title": "Advanced by many"}, "alice")
 	touched := apitest.CreateAtCutIssue(t, handler, project, "Advances nothing", nil)
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+touched, map[string]any{"title": "Advances nothing at all"}, "alice")
+	root := apitest.CreateAtCutIssue(t, handler, project, "Root", map[string]any{"advances": []string{priority}})
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time())
-	cutBulk{project: project, first: 1001, count: others, title: `'Another issue ' || n`, states: []cutBulkState{
-		{at: cut.Literal() + ` - interval '3 hours'`, parent: `null`, blocked: `'{}'::text[]`},
-	}}.Write(t, database, readCutBulkTemplate(t, database))
-	for _, changed := range listed[1:4] {
-		apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+changed, map[string]any{"title": "Renamed after the cut"}, "alice")
+	template := readCutBulkTemplate(t, database)
+	write := func(first, count int, title, parent string) {
+		t.Helper()
+		standing := make([]cutBulkState, states)
+		for state := range standing {
+			standing[state] = cutBulkState{at: fmt.Sprintf(`%s - interval '%d minutes'`, cut.Literal(), 180-state), parent: parent, blocked: `'{}'::text[]`}
+		}
+		cutBulk{project: project, first: first, count: count, title: title, states: standing}.Write(t, database, template)
 	}
+	write(1001, below, `'Below the root ' || n`, fmt.Sprintf(`case when n <= 1005 then '%s' else '%s-' || (1001 + (n - 1006) / 5) end`, root, project))
+	write(2001, others, `'Another issue ' || n`, `null`)
 	apitest.VacuumUntilAllVisible(t, database, "issues")
 	apitest.VacuumUntilAllVisible(t, database, "events")
 
 	before := sent.StatementCount()
 	target := testserver.WithAsOf(t, "/api/v2/issues?advances="+priority, cut)
-	if page, _ := issuestest.ReadAsAlice[issuePageAtCut](t, handler, target); page.Total != len(listed) {
-		t.Fatalf("GET %s lists %d issues, want the %d of the priority", target, page.Total, len(listed))
+	if page, _ := issuestest.ReadAsAlice[issuePageAtCut](t, handler, target); page.Total != below+1 {
+		t.Fatalf("GET %s lists %d issues, want the %d of the priority", target, page.Total, below+1)
 	}
 	walks := 0
 	for _, statement := range sent.StatementsSince(before) {
@@ -167,8 +171,10 @@ func TestAPriorityAtACutReadsTheIssuesOfThePriorityAlone(t *testing.T) {
 				continue
 			}
 			walks++
-			if read, want := node.RowsRead("issues")+node.RowsRead("events"), float64(6*len(listed)); read > want {
-				t.Errorf("the walk of a priority with %d issues reads %.0f rows of issues and events, want at most %.0f, with %d issues beside them:\n%s", len(listed), read, want, others, text)
+			for relation, want := range map[string]float64{"issues": 3 * (below + 1), "events": (states + 6) * (below + 1)} {
+				if read := node.RowsRead(relation); read == 0 || read > want {
+					t.Errorf("the walk of a priority with %d issues reads %.0f rows of %s, want 1 to %.0f, with %d issues beside them:\n%s", below+1, read, relation, want, others, text)
+				}
 			}
 		}
 	}

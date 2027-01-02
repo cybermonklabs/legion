@@ -2,9 +2,9 @@ kind: Fixed
 body: |-
   `GET /api/v2/issues` with `advances` and `as_of` no longer runs into the time limit for a large priority, and
   answers sooner for a small one. To find the issues of the priority it built every issue of the server from its
-  events, once for each level of the issue trees. Now it reads the children of an issue from their rows where
-  nothing changed since that time, and builds from events only the changed issues that ever had this parent. The
-  issues, their order and the pages are the same.
+  events, once for each level of the issue trees. Now it reads the events that ever named an issue of the priority
+  as a parent, and looks up only the issues of those events as they stood at that time. The issues, their order and
+  the pages are the same.
 time: 2027-01-02T13:55:00Z
 custom:
   Issue: INFRA-7377
