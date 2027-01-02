@@ -88,7 +88,8 @@ With `--commit-us` the script starts a PostgreSQL server of its own, in which on
   A write that takes longer waits no more.
 
 - The shortest time is not lowered where the disk itself is slower than that, since it can be fast again in the same round.
-  It is always so long that a commit takes the named time also where the disk ends its write at once.
+  With the shortest rest of a commit in the run so far it makes 30 µs more than the named time.
+  So a commit takes that time also where the disk ends its write at once, and where the rest gets a little shorter later.
 
 - The driver measures a commit before each round, and sets that shortest time until a commit takes 30 to 90 µs more than wanted.
   So the time holds where the disk gets a little faster during a round.
