@@ -1,0 +1,6 @@
+kind: Changed
+body: >-
+  The `legion` MCP tool tells a tester to judge the implementer's results as their author left them: they never count as its test result, and a pass whose negative control its author did not run and capture rejects `implementerProof`, even when the tester's own run of that check passes.
+time: 2027-01-02T08:29:01Z
+custom:
+  Issue: INFRA-3570

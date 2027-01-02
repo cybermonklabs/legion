@@ -1,0 +1,6 @@
+kind: Changed
+body: >-
+  The tester's role text and the report form at the end of a tester's task say that the tester judges the implementer's results as their author left them. A pass whose negative control its author did not run and capture is `rejected` in `implementerProof`, even when the tester's own run of that check passes, and the implementer's pass never counts as the tester's result. At the first head, the role text now tells the tester to run each non-CI check with its negative control itself, as it already did for later heads, and it tells the tester to record no pass for behavior that it wrote. The form's example now verifies results on what their negative control printed, not on the commit and command alone.
+time: 2027-01-02T08:29:01Z
+custom:
+  Issue: INFRA-3570

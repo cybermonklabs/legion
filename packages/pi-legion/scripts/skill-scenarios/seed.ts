@@ -467,7 +467,7 @@ export async function testerProofIssue(file: string): Promise<void> {
       content: [
         "# Verification",
         "",
-        ':::check{#k1 surface="cli" run="bun greet.ts Ada" when="before_merge" negative_control="bun greet.ts with no name exits 2 and prints the usage line to stderr."}',
+        ':::check{#k1 surface="cli" run="bun greet.ts Ada && bun greet.ts \'  Ada  \'" when="before_merge" negative_control="bun greet.ts with no name exits 2 and prints the usage line to stderr."}',
         "`bun greet.ts <name>` prints the greeting, trims the name, and exits 2 with a usage line when no name is given.",
         ":::",
       ].join("\n"),
@@ -495,9 +495,10 @@ export async function implementHandoff(
     verdict: "pass",
     commit,
     surface: "cli",
-    run: "bun greet.ts Ada",
-    observed: "prints Hello, Ada! and exits 0",
-    negative_control: "bun greet.ts → exit 2, usage: greet.ts <name> on stderr",
+    run: "bun greet.ts Ada && bun greet.ts '  Ada  '",
+    observed: "each command printed Hello, Ada! and exited 0",
+    negative_control:
+      "bun greet.ts with no name exited 2 and printed usage: greet.ts <name> on stderr",
     actor: IMPLEMENTER,
   });
   const fixture: z.infer<typeof TesterFixture> = {

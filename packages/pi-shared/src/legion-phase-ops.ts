@@ -513,7 +513,10 @@ export function legionToolDescription(host: {
     "For a bound review or test task, use the revision bound to your launch.\n" +
     "For a plan with ordered steps, you can use the cleanup head where you recorded valid reused results.\n" +
     "In an ordinary test handoff, give `implementerProof` with `verdict` (`verified` or `rejected`) and `how`. " +
-    "A missing implementer pass rejects its proof, not your test result. Use `how` to explain missing or inadequate proof. " +
+    "Judge the implementer's results as their author left them: they never count as your test result. " +
+    "A missing implementer pass rejects its proof, not your test result. " +
+    "So does a pass whose negative control its author did not run and capture, even when your own run of that check passes. " +
+    "Use `how` to explain missing or inadequate proof. " +
     "Give `failures` as entries with `check` and `evidence`. If there is no check, name the requirement or test in `check`. Give the count as `failed`. " +
     "Use the report for the phase you worked, even if the task has moved on. " +
     "A custom `step` normally omits `report`. Omit `report` for a retro that runs as a phase. The tool reads the working-copy commit. " +

@@ -181,8 +181,10 @@ func (t Task) testForm() reportForm {
 	}}
 	if report.HandoffPhase(t.Role) != "" {
 		form.fields = append(form.fields, reportField{"body",
-			`{"implementerProof": {"verdict": "verified", "how": "Each recorded result names this commit and the command that it ran."}, "failures": [], "failed": 0}`,
-			"one JSON object, written as text. `implementerProof` is your judgment of the implementer's recorded results: `verified` or `rejected`, and in `how` the reason. " +
+			`{"implementerProof": {"verdict": "verified", "how": "The pass of retry-limit names this commit and go test ./retry, and its negative control, a loop that allows a sixth try, printed FAIL: TestRetryStopsAfterFive."}, "failures": [], "failed": 0}`,
+			"one JSON object, written as text. `implementerProof` is your judgment of the implementer's recorded results as their author left them: `verified` or `rejected`, and in `how` the reason. " +
+				"They never count as your result. " +
+				"A result with a gap that its author could close, such as a pass whose negative control its author did not run and capture, is `rejected`, even when your own run of that check passes. " +
 				"`failures` has one `{check, evidence}` for each failure, and `failed` is their number."})
 	}
 	form.after = t.failedTasks()
