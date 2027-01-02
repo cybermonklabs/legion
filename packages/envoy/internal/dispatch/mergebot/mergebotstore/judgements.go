@@ -30,7 +30,7 @@ func (s *Store) StagingWindowInput(ctx context.Context, repo string) (string, er
 // numbers, from the last pass of either replica; a number it holds no decision of is absent.
 func (s *Store) WindowDecisions(ctx context.Context, repo string, numbers []int) (map[int]mergewindow.JournalDecision, error) {
 	rows, err := s.pool.Query(ctx, `select d.number, d.head, d.verdict, d.mergeable,
-			case when i.admission_decided_at is not distinct from i.decided_at then d.admission else '' end, d.conflict_read_pending
+			case when i.admission_decided_at is not distinct from i.decided_at then d.admission else '' end, false
 		from merge_window_decisions d left join merge_window_decision_inputs i on i.repo=d.repo
 		where d.repo=$1 and d.number=any($2::int[])`, repo, numbers)
 	if err != nil {
