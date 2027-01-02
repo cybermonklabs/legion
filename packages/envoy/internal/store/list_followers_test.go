@@ -769,7 +769,7 @@ func TestTheIndexAsksForTheNewestListOfEachSessionAtItsStart(t *testing.T) {
 	url := testnats.URL(t)
 	lists := newSessionListsOn(t, url, listsBeforeTheReadersMinute(t, url))
 	var want []Interest
-	for i := range 2*listsAtOnce + 1 {
+	for i := range 3 {
 		session := fmt.Sprintf("ses_%02d", i)
 		lists.store(t, session, listentry.List{Topics: []string{widgetsPull}})
 		lists.store(t, session, listentry.List{Topics: []string{widgetsCI}})
@@ -813,13 +813,24 @@ func TestAReadThatFailsIsAskedAgainByItself(t *testing.T) {
 	failing, fails := failsStoredReads(t, leader.URL(), "ses_b")
 	fails.Store(true)
 	lists := newSessionListsOn(t, url, listsBeforeTheReadersMinute(t, failing))
-	want := map[string]int{}
-	for session, reads := range map[string]int{"ses_a": 1, "ses_b": 2, "ses_c": 1} {
+	for _, session := range []string{"ses_a", "ses_b", "ses_c"} {
 		lists.store(t, session, listentry.List{Topics: []string{widgetsPull}})
-		want[native.SessionListPrefix+session] = reads
+	}
+	asked := func(when string, want map[string]int) {
+		t.Helper()
+		got := map[string]int{}
+		for _, read := range leader.Reads() {
+			if read.Kind == bustest.LastRead && read.Subject != everySessionList {
+				got[strings.TrimPrefix(read.Subject, native.SessionListPrefix)]++
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: the newest lists were asked for %v times, want %v", when, got, want)
+		}
 	}
 	lists.open(t)
 	lists.warned(t, "a list that is not read", time.Second, 1)
+	asked("a list that is not read", map[string]int{"ses_a": 1, "ses_b": 1})
 	lists.follows(t, "a list that is not read", true, widgetsJob)
 	first, _ := lists.reading()
 	fails.Store(false)
@@ -829,15 +840,7 @@ func TestAReadThatFailsIsAskedAgainByItself(t *testing.T) {
 	if now, _ := lists.reading(); now != first {
 		t.Fatal("the index reads all lists anew after one read failed, want it to go on")
 	}
-	got := map[string]int{}
-	for _, read := range leader.Reads() {
-		if read.Kind == bustest.LastRead && read.Subject != everySessionList {
-			got[read.Subject]++
-		}
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("the newest lists were asked for %v times, want %v", got, want)
-	}
+	asked("each list is read", map[string]int{"ses_a": 1, "ses_b": 2, "ses_c": 1})
 }
 
 func TestAListThatAServerWithAnOldStateLacksIsReadBeforeANo(t *testing.T) {
@@ -934,36 +937,6 @@ func TestAnOwedListThatTheLogDroppedNoLongerCounts(t *testing.T) {
 	})
 	lists.follows(t, "a list that the log dropped before it was read", false, widgetsJob)
 	lists.warned(t, "a list that the log dropped before it was read", time.Minute, 0)
-}
-
-func TestARoundOfReadsWithoutAnAnswerEnds(t *testing.T) {
-	t.Parallel()
-	url := testnats.URL(t)
-	silent := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+bus.Stream)
-	silent.DropCarrying("ses_lost", math.MaxInt)
-	lists := newSessionListsOn(t, url, listsBeforeTheReadersMinute(t, silent.URL()))
-	lists.store(t, "ses_a", listentry.List{Topics: []string{widgetsPull}})
-	want := []Interest{following("ses_a", widgetsPull)}
-	for i := range listsAtOnce + 1 {
-		session := fmt.Sprintf("ses_lost_%d", i)
-		lists.store(t, session, listentry.List{Topics: []string{widgetsPull}})
-		want = append(want, following(session, widgetsPull))
-	}
-	lists.open(t)
-	testwait.Until(t, "as many unanswered reads as go out at once", func() (int, bool) {
-		sent := silent.Sent()
-		return sent, sent == listsAtOnce
-	})
-	lists.clock.Advance(listRoundBound)
-	lists.warned(t, "a round without an answer", time.Second, 1)
-	if sent := silent.Sent(); sent != listsAtOnce {
-		t.Fatalf("the index asked for %d lists without an answer before the round ended, want %d", sent, listsAtOnce)
-	}
-	lists.follows(t, "a round without an answer", true, widgetsJob)
-	silent.DropCarrying("ses_lost", 0)
-	lists.clock.Advance(time.Second)
-	lists.holds(t, "the next round", want...)
-	lists.follows(t, "the next round", false, widgetsJob)
 }
 
 func TestAReadingThatFindsNoBeginningOfTheLastMinuteBeginsAnew(t *testing.T) {

@@ -3292,15 +3292,14 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   What a session follows ends with its next list, or once the log has dropped the list: each minute the index forgets the lists below the log's first number.
 
 - `store.ListFollowers` reads the newest list of every session at each start, each time its reader has to begin anew, and after the log was replaced or went back.
-  It asks the log's leader for the sessions that have a list, and then for the newest list of each one by itself, eight at a time, so that no request makes the server load the blocks of all lists in one piece under the log's lock.
+  It asks the log's leader for the sessions that have a list, and then for the newest list of one session after the other: the server applies no write to the log while it loads a list, and a write would wait for all the questions that are open.
   Its reader begins a minute before the log's last message, because a server that has lost the others can answer as the leader for about 20 seconds more: the reader brings the lists that such an answer lacks.
   The index asks the leader for the first message of that minute without a subject, and begins at its number, so the server reads only that minute for it, however old the lists are and however close together they were written.
   Where the leader gives no such message, the reading begins anew, as after any start that fails.
   An earlier list that comes after a later one of the same session does not count.
   Until each session has an answer, `Follows` says yes at once, and the other questions wait their second.
   After that, no answer is proven before the reader has come to the end of the log once: the server counts with each delivery how many lists still wait for the reader, so an old state of the leader cannot end that wait.
-  A session whose list gets no answer is asked for again by itself, a second later in the first comparison and a minute later after it, and each topic counts as followed meanwhile.
-  One round of these questions ends after 30 seconds, and the next one asks only for the sessions that are still missing.
+  The index stops at the first list that gets no answer, and goes on from there a second later in the first comparison and a minute later after it, and each topic counts as followed meanwhile.
   The index makes that comparison at the start of each reading, again each second until one has succeeded, and then each minute: it asks for the list of each session that the leader names and that it holds none of, and waits for a second at most until it has read as far as the newest list.
   Where a comparison fails, the leader names the newest list and does not return it, or the reader is behind that list at two comparisons in a row, one WARN says why, and the next one comes only after a comparison has succeeded.
   A reader that is behind and has brought no list for a minute begins anew, and each new reading has a WARN of its own.

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -32,8 +31,6 @@ const (
 	listCatchUpBound = time.Second
 	listComparePause = time.Minute
 	listReaderLead   = time.Minute
-	listsAtOnce      = 8
-	listRoundBound   = 30 * time.Second
 )
 
 // ErrListsBehind says that the index cannot show within its second that it holds the newest list of the log, so it
@@ -94,12 +91,13 @@ type logIdentity struct {
 }
 
 // OpenListFollowers reads the newest list of each session and then each new one, until ctx ends. It returns
-// at once, so Following and List can wait for that reading. It asks the log's leader for the newest list of each
-// session by itself, and its reader begins a minute before the log's last message: a server that has lost the
-// others can answer as the leader for about 20 seconds more, and the reader brings the lists that such an answer
-// lacks. It reads them all anew after a break, where its reader stands still, where the log was replaced or went
-// back, and where the log's leader returns the newest list again after it did not. It then forgets each session
-// whose list the log no longer gave it.
+// at once, so Following and List can wait for that reading. It asks the log's leader for the newest list of one
+// session after the other, because the server applies no write to the log while it loads a list, and a write would
+// wait for all the questions that are open. Its reader begins a minute before the log's last message: a server that
+// has lost the others can answer as the leader for about 20 seconds more, and the reader brings the lists that such
+// an answer lacks. It reads them all anew after a break, where its reader stands still, where the log was replaced
+// or went back, and where the log's leader returns the newest list again after it did not. It then forgets each
+// session whose list the log no longer gave it.
 func OpenListFollowers(ctx context.Context, client *bus.Client, clk clock.Clock, logger *slog.Logger) *ListFollowers {
 	f := &ListFollowers{
 		client: client, clock: clk, logger: logger,
@@ -542,14 +540,12 @@ func (f *ListFollowers) readMissing(ctx context.Context, reading *listReading, n
 			missing = append(missing, session)
 		}
 	})
-	ctx, cancel := f.clock.WithTimeout(ctx, listRoundBound)
-	defer cancel()
-	var reads errgroup.Group
-	reads.SetLimit(listsAtOnce)
 	for _, session := range missing {
-		reads.Go(func() error { return f.readNewest(ctx, reading, session) })
+		if err := f.readNewest(ctx, reading, session); err != nil {
+			return err
+		}
 	}
-	return reads.Wait()
+	return nil
 }
 
 func (f *ListFollowers) readNewest(ctx context.Context, reading *listReading, session string) error {
