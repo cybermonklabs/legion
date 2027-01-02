@@ -1,3 +1,6 @@
+Fault: The forward-delivery guidance is missing from the reviewer, tester, merger and retro texts
+Expect: CONTROL BIT: \S+ \S+ [0-9]+/[0-9]+, [1-9][0-9]* failed runs noticed
+
 diff --git a/.legion/roles/merger.md b/.legion/roles/merger.md
 index 41377e0d68c9a..0c38e7fbdef0a 100644
 --- a/.legion/roles/merger.md
