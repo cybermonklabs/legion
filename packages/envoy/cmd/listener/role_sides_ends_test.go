@@ -239,7 +239,7 @@ func (r *sidesRig) takesHandOvers(t *testing.T) *passRig {
 }
 
 func sidesScope() native.CanonicalScope {
-	return native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"INFRA"}, OnBehalfOf: "person:outside@example.com"}
+	return native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{"INFRA"}, OnBehalfOf: "person:outside@example.com", Member: native.TokenMemberFull}
 }
 
 // asksAsSession makes a call at the role service itself, as a session on the new path does.

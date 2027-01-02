@@ -782,7 +782,7 @@ func TestACallThatAListenerPassedOnGoesToNoListener(t *testing.T) {
 	require.Equal(t, before, s.written(t), "a store was written")
 	require.Contains(t, scrape(t, s.base), seriesOf("session", "unavailable", "listener_serves")+"1\n")
 
-	itself := s.session(t, "ses_a", named("ACME"))
+	itself := s.session(t, "ses_a", full(named("ACME")))
 	require.Equal(t, native.RoleSendOutcomeDelivered, itself.sends(t, "publish.b", role, map[string]any{"source_session": "ses_a"}).Outcome)
 	require.Equal(t, native.LeaseResultLease, itself.read(t, role).Result)
 	require.EqualValues(t, 1, passed.count.Load())
@@ -792,7 +792,7 @@ func TestACallThatAListenerPassedOnGoesToNoListener(t *testing.T) {
 func TestAListenerSaysWhoHoldsARoleThatItServes(t *testing.T) {
 	t.Parallel()
 	s := startGranted(t, roles.Group{Side: roles.GroupListener, Roles: []string{"ACME.reviewer"}}, served())
-	role, acmeOnly, everywhere, ofDaemon := acme("reviewer"), named("ACME"), behind("dispatch:dispatch-a", everyProject()), behind("daemon:acme", named("ACME"))
+	role, acmeOnly, everywhere, ofDaemon := acme("reviewer"), full(named("ACME")), behind("dispatch:dispatch-a", everyProject()), behind("daemon:acme", named("ACME"))
 	readers := []struct {
 		speaker
 		verified native.VerifiedDelegatedCaller
