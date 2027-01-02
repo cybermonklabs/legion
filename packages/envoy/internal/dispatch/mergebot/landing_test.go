@@ -494,8 +494,6 @@ func startLandingRig(t *testing.T, r *stagingRig, layers ...int) (*stagingRig, *
 	return passedLanding(t, r, stackLayers(t, r, layers...)...)
 }
 
-// stackLayers makes layers, members of r's group in group order, one stack on the bot branch and
-// returns it in the form wireLandingGitHub takes. Fewer than two layers make no stack.
 func stackLayers(t *testing.T, r *stagingRig, layers ...int) [][]int {
 	t.Helper()
 	if len(layers) < 2 {

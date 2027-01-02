@@ -884,7 +884,6 @@ func testerBuildStaging(t *testing.T) (*stagingRig, *landingGitHub, *testerMainF
 	return testerBuildStagingOn(t, newStagingRig(t))
 }
 
-// testerBuildStagingOn wires r, whose group may hold the stacks given, to land by the build tester.
 func testerBuildStagingOn(t *testing.T, r *stagingRig, stacks ...[]int) (*stagingRig, *landingGitHub, *testerMainFailureStore, func(mergebot.Staging, *mergebot.FailedTargetsFile)) {
 	t.Helper()
 	g := wireLandingGitHub(r, stacks...)

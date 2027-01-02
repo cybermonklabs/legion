@@ -245,7 +245,6 @@ The owner review is present.
 	t.Run("stack_middle_layer_leaves_with_the_layers_above", func(t *testing.T) {
 		r := newStagingRig(t)
 		r, g, records, finish := testerBuildStagingOn(t, r, stackLayers(t, r, 1, 2, 3)...)
-		// Once #2 and #3 leave, #1 is the top layer of what stays of the stack.
 		g.stacks[1] = []int{1}
 		staging := rejectPostRuleCheck(t, r, records, finish, 2, func(r *stagingRig) { r.builder.memberCommits = true })
 		for range 8 {
@@ -675,8 +674,6 @@ func previousPostRuleStaging(t *testing.T, r *stagingRig, staging mergebot.Stagi
 	return other
 }
 
-// rejectedPostRuleCase runs a group of four whose member number names c-exact, a check that the
-// staging run did not report, through its build and the landing steps of the three other members.
 func rejectedPostRuleCase(t *testing.T, number int, setup func(*stagingRig)) (*stagingRig, *landingGitHub, mergebot.Staging) {
 	t.Helper()
 	r, g, records, finish := testerBuildStaging(t)
@@ -685,8 +682,6 @@ func rejectedPostRuleCase(t *testing.T, number int, setup func(*stagingRig)) (*s
 	return r, g, staging
 }
 
-// rejectPostRuleCheck gives the issue of member number c-exact, a check that the staging run does
-// not report, and runs the group's build to a passed result with its target reports delivered.
 func rejectPostRuleCheck(t *testing.T, r *stagingRig, records *testerMainFailureStore, finish func(mergebot.Staging, *mergebot.FailedTargetsFile), number int, setup func(*stagingRig)) mergebot.Staging {
 	t.Helper()
 	postRuleIssue(t, r, number, mergebot.IssueResults{
@@ -705,9 +700,6 @@ func hasPostRuleSuccess(g *landingGitHub) bool {
 	return slices.ContainsFunc(g.posts(), func(post string) bool { return strings.HasSuffix(post, " success") })
 }
 
-// requirePostRuleLeftAlone requires that member number alone left staging, as check_not_proven with
-// c-exact, the check of its issue that the staging run did not prove, and that each other member
-// merged at its tested head from that same staging commit (requirePostRuleStayersMerged).
 func requirePostRuleLeftAlone(t *testing.T, r *stagingRig, g *landingGitHub, staging mergebot.Staging, number int) {
 	t.Helper()
 	got := departures(t, r, staging.ID)
@@ -725,9 +717,6 @@ func requirePostRuleLeftAlone(t *testing.T, r *stagingRig, g *landingGitHub, sta
 	requirePostRuleStayersMerged(t, r, g, staging, merges, stayed...)
 }
 
-// requirePostRuleStayersMerged requires the merges given, in order, of the members stayed, each at
-// its tested head from the same staging commit: a success post on each of their heads and on no
-// other head, one staging with its one run, no new test, and the full run on main at the last merge.
 func requirePostRuleStayersMerged(t *testing.T, r *stagingRig, g *landingGitHub, staging mergebot.Staging, merges []string, stayed ...int) {
 	t.Helper()
 	var successes []string
@@ -856,8 +845,6 @@ func TestResumedLandingBindsThePreviouslyProvedTargetChecks(t *testing.T) {
 	}
 }
 
-// notReadyFirst records each check_not_proven departure first as the member's not-ready departure,
-// as a process that wrote the two apart could leave it when it stopped before the landing failed.
 type notReadyFirst struct {
 	landingStore
 }
@@ -874,8 +861,6 @@ func (s notReadyFirst) RecordLandingDeparture(ctx context.Context, lefts ...merg
 	return s.landingStore.RecordLandingDeparture(ctx, lefts...)
 }
 
-// finishHeld refuses each finish of a landing while held, as a process that stops after the
-// landing's last merge and before its finish leaves it.
 type finishHeld struct {
 	landingStore
 	held *bool
