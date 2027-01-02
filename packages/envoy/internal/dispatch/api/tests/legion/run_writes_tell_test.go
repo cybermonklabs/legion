@@ -300,7 +300,7 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 			defer end()
 			write(t)
 			after := keptRunAnswersOf(t, rig)
-			records := apitest.RequireRunRecords(t, rig.Database, rig.Served, rig.Issue.Key)
+			records := apitest.RequireRunRecords(t, rig.Database, rig.Handler, rig.Issue.Key)
 			for answer, moved := range map[string]bool{
 				"the merge bot's revision of the issue": after.mergeBot != before.mergeBot,
 				"the revision of the issue's live view": after.live > before.live,
@@ -320,7 +320,7 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 			}
 			write(t)
 			again := keptRunAnswersOf(t, rig)
-			if got := apitest.RequireRunRecords(t, rig.Database, rig.Served, rig.Issue.Key); got != records {
+			if got := apitest.RequireRunRecords(t, rig.Database, rig.Handler, rig.Issue.Key); got != records {
 				t.Errorf("the same write again left %d step.recorded events, want the %d from before it", got, records)
 			}
 			if row.updates {

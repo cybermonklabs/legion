@@ -128,7 +128,7 @@ func TestAReturnOnAnotherBaseComparesItsBaseBranchUnderTheIssueLock(t *testing.T
 			if decision := r.Decision(t); decision != "stale" {
 				t.Fatalf("join's receipt %s is %q after the return; want stale", r.receipt, decision)
 			}
-			apitest.RequireRunRecords(t, r.f.Database, r.f.Served, r.f.Issue.Key)
+			apitest.RequireRunRecords(t, r.f.Database, r.f.Handler, r.f.Issue.Key)
 		})
 	}
 }
