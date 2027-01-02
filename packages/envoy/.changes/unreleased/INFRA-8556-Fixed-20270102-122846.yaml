@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The related-item check, on its own route and inside each issue create, ranks its items as the
+  tables' owner and reads them as the caller. The owner's step answers keys, scores and places
+  alone. The caller's role reads each ranked key before the page is cut, and the owner ranks again
+  without the keys that it does not read, until it reads every ranked key. A hidden row thus takes
+  no place from a visible one. The caller then reads the page by key in one statement with a kept
+  plan, and the total and the count of more items come only from the rows that it reads.
+time: 2027-01-02T12:28:46Z
+custom:
+    Issue: INFRA-8556

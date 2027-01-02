@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -24,7 +26,7 @@ func (s *Server) relatedKeywordSearch(
 	ctx context.Context, project, text, title string, exclusion RelatedExclusion, excluded []string, trees bool,
 	pick *RelatedPick,
 ) (displaymodel.SearchResponse, error) {
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
+	tx, err := s.StoreOf(ctx).Pool.Snapshot(ctx)
 	if err != nil {
 		pick.chose(RelatedTerms{}, err)
 		return displaymodel.SearchResponse{}, err
@@ -183,19 +185,18 @@ func (s *Server) RelatedSearch(
 	args := []any{picked.TSQuery, project, suggestionSearchDepth, snippetTerm, headlineOptions,
 		0, contracts.SearchKindDepth, searchFusionK}
 	args = append(append(args, meaning...), matches.arguments()...)
-	query := statement.plain
+	rank := statement.rank
 	if len(excluded) > 0 {
-		query, args = statement.excluding, append(args, excluded)
+		rank, args = statement.rankExcluding, append(args, excluded)
 	}
 	args = append(args, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
 	args = appendSearchOrigins(ctx, args, false)
 	args = append(args, vectors...)
-	rows, err := tx.Query(ctx, query, args...)
+	ranked, err := relatedRankSeen(ctx, tx, rank, args)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	defer rows.Close()
-	response, err := scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, trees)
+	response, err := relatedPage(ctx, tx, ranked, picked, project, snippetTerm, viewer, trees)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
@@ -207,6 +208,117 @@ func (s *Server) RelatedSearch(
 		if state, held := states[response.Results[index].ID]; held {
 			response.Results[index].Ask = &displaymodel.SearchAsk{State: state}
 		}
+	}
+	return response, nil
+}
+
+type relatedRanked struct {
+	kinds, ids []string
+	scores     []*float64
+	ownLeads   []*bool
+	places     []*int64
+	covers     [][]string
+}
+
+func (r relatedRanked) placed() (kinds, ids []string) {
+	for at, place := range r.places {
+		if place != nil {
+			kinds, ids = append(kinds, r.kinds[at]), append(ids, r.ids[at])
+		}
+	}
+	return kinds, ids
+}
+
+func relatedRankSeen(ctx context.Context, tx pgx.Tx, rank relatedRank, args []any) (relatedRanked, error) {
+	if len(args) != rank.without-1 {
+		return relatedRanked{}, fmt.Errorf("searchkit: the related rank takes %d arguments before the keys it leaves out, not %d", rank.without-1, len(args))
+	}
+	var dropped searchDropped
+	for rounds := 1; ; rounds++ {
+		var ranked relatedRanked
+		if err := store.AsOwner(ctx, tx, store.OwnerPicksSearchCandidates, func(tx pgx.Tx) error {
+			var err error
+			ranked, err = relatedRankRows(ctx, tx, rank.query, dropped.after(args))
+			return err
+		}); err != nil {
+			return relatedRanked{}, err
+		}
+		if !callerScreens(tx) {
+			return ranked, nil
+		}
+		kinds, ids := ranked.placed()
+		seen, err := callerSeesKeys(ctx, tx, kinds, ids)
+		if err != nil {
+			return relatedRanked{}, err
+		}
+		var gone searchDropped
+		for at, held := range seen {
+			if !held {
+				gone.kinds, gone.ids = append(gone.kinds, kinds[at]), append(gone.ids, ids[at])
+			}
+		}
+		if len(gone.ids) == 0 {
+			noteRelatedScreen(ctx, rounds, len(dropped.ids))
+			return ranked, nil
+		}
+		dropped.add(gone)
+	}
+}
+
+var relatedScreenNotes sync.Mutex
+
+func noteRelatedScreen(ctx context.Context, rounds, dropped int) {
+	relatedScreenNotes.Lock()
+	defer relatedScreenNotes.Unlock()
+	noteCallerScreen(ctx, "related", rounds, dropped)
+}
+
+func relatedRankRows(ctx context.Context, tx pgx.Tx, query string, args []any) (relatedRanked, error) {
+	rows, err := tx.Query(ctx, query, args...)
+	if err != nil {
+		return relatedRanked{}, err
+	}
+	defer rows.Close()
+	var ranked relatedRanked
+	for rows.Next() {
+		var (
+			kind, id string
+			score    *float64
+			ownLead  *bool
+			covers   []string
+			place    *int64
+		)
+		if err := rows.Scan(&kind, &id, &score, &ownLead, &covers, &place); err != nil {
+			return relatedRanked{}, err
+		}
+		ranked.kinds, ranked.ids = append(ranked.kinds, kind), append(ranked.ids, id)
+		ranked.scores, ranked.ownLeads, ranked.places = append(ranked.scores, score), append(ranked.ownLeads, ownLead), append(ranked.places, place)
+		ranked.covers = append(ranked.covers, covers)
+	}
+	return ranked, rows.Err()
+}
+
+func relatedPage(
+	ctx context.Context, tx pgx.Tx, ranked relatedRanked, picked RelatedTerms, project, snippetTerm string, viewer model.Viewer, trees bool,
+) (displaymodel.SearchResponse, error) {
+	covers, err := json.Marshal(ranked.covers)
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
+	args := []any{picked.TSQuery, project, suggestionSearchDepth, snippetTerm, headlineOptions, 0,
+		ranked.kinds, ranked.ids, ranked.scores, ranked.ownLeads, ranked.places, json.RawMessage(covers),
+		refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer)}
+	var response displaymodel.SearchResponse
+	batch := &pgx.Batch{}
+	restore := store.QueuePlanCacheMode(batch, "force_generic_plan")
+	batch.Queue(relatedPageQuery, args...).Query(func(rows pgx.Rows) error {
+		var err error
+		response, err = scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, trees)
+		return err
+	})
+	restore()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+		return displaymodel.SearchResponse{}, err
 	}
 	return response, nil
 }
