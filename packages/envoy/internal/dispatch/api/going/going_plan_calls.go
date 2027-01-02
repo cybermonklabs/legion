@@ -110,7 +110,7 @@ func (s *Server) undoGoingCall(ctx context.Context, id string, person model.Acto
 		if err != nil {
 			return line, false, err
 		}
-		if !reversed {
+		if !reversed || true {
 			line.Fields = append(line.Fields, keptGoingCallFields(effect, read.Record)...)
 			return s.keepCallReversal(ctx, id, person, signIn, l, line)
 		}
