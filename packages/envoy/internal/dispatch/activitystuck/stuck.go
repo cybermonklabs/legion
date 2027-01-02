@@ -23,7 +23,8 @@ const MovementIssues = "a Dispatch status change, comment, document, document re
 
 // MovementPulls says which records move a pull request, in the words the answer states.
 const MovementPulls = "a new head commit, review or check on the pull request, each at its own " +
-	"recorded time; with none of those recorded, the first saved record of the pull request"
+	"recorded time; with none of those recorded, GitHub's time of the newest saved record of the " +
+	"pull request"
 
 // Read answers the stuck list of one request. It selects nothing outside read.Scope.Issues, reads
 // the scope again with the viewer's access before it answers, and answers activity.ErrOutOfReach
