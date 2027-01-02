@@ -224,6 +224,10 @@ test("the gc loop writes its lines to the log after each pass", async () => {
     assert.ok(lines.length >= 2, `two passes wrote ${lines.length} lines`);
     assert.ok(new Set(lines.map((l) => l.split(" ")[1])).size >= 2, "from two passes");
     assert.equal(loop.lastReport?.route, "stream", JSON.stringify(loop.lastReport));
+    // The loop's CPU priority as the kernel reads it: field 19 of /proc/<pid>/stat, nice.
+    const stat = fs.readFileSync(`/proc/${loop.pid}/stat`, "utf8");
+    const nice = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[16]);
+    assert.equal(nice, 19, "the loop runs at the lowest CPU priority");
   } finally {
     // The loop ends once its store is gone.
     fs.rmSync(store, { recursive: true, force: true });
@@ -232,4 +236,15 @@ test("the gc loop writes its lines to the log after each pass", async () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
   }
   assert.ok(!processAlive(loop.pid, loop.startTicks), "the loop ended with its store");
+});
+
+test("a line shows what the walk cost, and a walk cut short at its bound says incomplete", () => {
+  const p = pod();
+  // The roots and three directories under them: the walk reads four directories.
+  for (const d of ["a/b", "c"]) fs.mkdirSync(path.join(p.roots, d), { recursive: true });
+  const whole = lineOf(pass(p), "none");
+  assert.deepEqual([whole.walk, whole["walk-dirs"]], ["complete", "4"]);
+  assert.match(whole["walk-ms"], /^[0-9]+$/);
+  const cut = lineOf(pass({ ...p, e: { ...p.e, CODEGRAPH_BASES_CENSUS_WALK_DIRS: "2" } }), "none");
+  assert.deepEqual([cut.walk, cut["walk-dirs"]], ["incomplete", "2"]);
 });

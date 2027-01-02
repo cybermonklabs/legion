@@ -458,10 +458,12 @@
 ["TestTheKindGuardReadsEveryEntryWithLstat"]	300
 ["TestTheLauncherHelloSaysItResumesBySession"]	300
 ["TestTheLauncherHelloSaysItsGuardActsAgainAfterAGiveUp"]	300
+["TestTheLauncherLogsWhyItStartsNoGcLoop"]	300
 ["TestTheLauncherReadCountsAnUnrecordedEditInATasksWorkingCopy"]	300
 ["TestTheLauncherReadsAFallbackPodsCheckoutThroughItsWorkspaceLink"]	300
 ["TestTheLauncherReadsTheWorkspaceItRunsIn"]	300
 ["TestTheLauncherServesTheTestDatabaseBeforeAnyRoleAndKeepsAsking"]	300
+["TestTheLauncherStartsThePodStoresGcLoopOnceAtItsStart"]	300
 ["TestTheLauncherTakesTheWorkspaceFromItsWorkingDirectory"]	300
 ["TestTheLaunchersFirstPassKeepsEveryLockWhileAGitItCannotReadRuns"]	300
 ["TestTheLaunchersMetadataExchangeRecordsATLSHandshakeTimeout"]	300

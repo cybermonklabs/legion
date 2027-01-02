@@ -1,17 +1,21 @@
 // gc and the gc loop of the pod store (R5, R29).
 //
 //   codegraph-base gc                 one pass over every repository in the store; prints one JSON line
-//   codegraph-base gc-loop --ensure   starts the loop when the store exists and no loop runs; returns at once
+//   codegraph-base gc-loop --ensure   starts the loop when none runs, making the store directory if it is absent;
+//                                     returns at once
 //   codegraph-base gc-loop --run      the loop itself (what --ensure starts)
 //
 // The loop is a singleton per store: flock(1) holds <root>/gc-loop.lock for as long as the loop runs, and --ensure
 // starts it as `flock -n <lock> node codegraph-base.mjs gc-loop --run` in a session and process group of its own
-// (setsid), so the memory guard killing the process group of a pod step leaves it running. It runs a pass at start
-// and every 30 minutes (CODEGRAPH_BASES_GC_INTERVAL_MS for tests), and writes <root>/gc-loop.json: its PID and start
-// time (/proc/<pid>/stat field 22), its session and group, and the time and result of its last pass. After each pass
-// it writes the pod's census lines to the container log (reportPass, lib/census.mjs).
-import { spawn } from "node:child_process";
+// (setsid), so the memory guard killing the process group of a pod step leaves it running. Every consumer pod starts
+// it: the image's codegraph launcher on each command, the pod step, and the Legion launcher at the pod's start; an
+// idle loop costs one Node process. It runs at the lowest CPU and IO priority the pod allows (nice 19, ionice idle). It
+// runs a pass at start and every 30 minutes (CODEGRAPH_BASES_GC_INTERVAL_MS for tests), and writes <root>/gc-loop.json:
+// its PID and start time (/proc/<pid>/stat field 22), its session and group, its priority, and the time and result of
+// its last pass. After each pass it writes the pod's census lines to the container log (reportPass, lib/census.mjs).
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { censusLines, formatLine, writeReport } from "./census.mjs";
@@ -181,13 +185,12 @@ export function runningLoop(root) {
   return null;
 }
 
-// Starts the loop of the store when none runs. With whenStoreExists, only when the store directory exists (the
-// launcher, which runs for every command); prepare starts it always. CODEGRAPH_BASES_GC_LOOP=off starts none: the
-// setting of c-r5-loop's control pod, and of test rows that run prepare and no loop.
-export function ensureGcLoop(env = process.env, { whenStoreExists = false } = {}) {
+// Starts the loop of the store when none runs, and makes the store directory first: every consumer pod runs a loop,
+// so each one writes its census lines (lib/census.mjs) whether or not a pod step ran in it. CODEGRAPH_BASES_GC_LOOP=off
+// starts none: the setting of c-r5-loop's control pod, and of test rows that run prepare and no loop.
+export function ensureGcLoop(env = process.env) {
   const root = storeRoot(env);
   if (env.CODEGRAPH_BASES_GC_LOOP === "off") return { state: "off" };
-  if (whenStoreExists && !fs.existsSync(root)) return { state: "idle" };
   const running = runningLoop(root);
   if (running) return { state: "running", pid: running.pid };
   fs.mkdirSync(root, { recursive: true });
@@ -209,10 +212,30 @@ export function ensureGcLoop(env = process.env, { whenStoreExists = false } = {}
   return { state: "started", pid: child.pid };
 }
 
+// Lowers this process to the lowest CPU priority (nice 19) and, where util-linux's ionice runs and the pod allows it,
+// the idle IO class, so the loop's gc and its census walk give way to the pod's work. Never throws: { nice, io }.
+function lowerPriority() {
+  let nice = null;
+  try {
+    os.setPriority(19);
+    nice = os.getPriority();
+  } catch {}
+  let io = "unavailable";
+  try {
+    const r = spawnSync("ionice", ["-c", "3", "-p", String(process.pid)], {
+      stdio: "ignore",
+      timeout: 5000,
+    });
+    if (r.status === 0) io = "idle";
+  } catch {}
+  return { nice, io };
+}
+
 async function runLoop(env) {
   const root = storeRoot(env);
   // Started through flock(1), which holds the lock: a second loop exits here.
   if (!isHeld(loopLockPath(root))) return 75;
+  const priority = lowerPriority();
   const intervalMs = Number(env.CODEGRAPH_BASES_GC_INTERVAL_MS) || INTERVAL_MS;
   const stat = procStat(process.pid);
   const state = {
@@ -222,6 +245,7 @@ async function runLoop(env) {
     pgrp: stat?.pgrp,
     startedAt: new Date().toISOString(),
     intervalMs,
+    priority,
     passes: 0,
     lastRunAt: null,
     lastRun: null,
@@ -305,7 +329,7 @@ export async function main(args, env) {
   }
   if (rest.includes("--run")) return runLoop(env);
   if (rest.includes("--ensure")) {
-    process.stdout.write(`${JSON.stringify(ensureGcLoop(env, { whenStoreExists: true }))}\n`);
+    process.stdout.write(`${JSON.stringify(ensureGcLoop(env))}\n`);
     return 0;
   }
   const running = runningLoop(storeRoot(env));

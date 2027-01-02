@@ -358,3 +358,23 @@ test("a store seeded over its limit outside the exception fails c-r19 and names 
     ok.stdout
   );
 });
+
+test("a pod whose walk stopped at its bound is UNKNOWN, walk-incomplete, and its walk's cost is shown", () => {
+  const w = podWorld();
+  const { dir, commits } = repo(HISTORY);
+  checkout(dir, commits[0], path.join(w.roots, "a", "legion"));
+  fs.mkdirSync(path.join(w.roots, "z", "y", "x"), { recursive: true });
+  // The walk reads the roots, a, z and the checkout, finds the checkout, and stops before y and x.
+  w.e = { ...w.e, CODEGRAPH_BASES_CENSUS_WALK_DIRS: "4" };
+  pass(w);
+  const c = cluster();
+  c.pods("issue-cluster", "legion", [["legion-a", "Running", w.start - 30_000, asLegionLog(w)]]);
+  c.pods("session-cluster", "agent-sessions", []);
+  const r = c.census();
+  const v = verdicts(r.stdout);
+  assert.deepEqual([v.r10.verdict, v.r10.worktreesRead, r.code], ["UNKNOWN", 1, 3], r.stdout);
+  assert.match(
+    podLine(r.stdout, "issue-cluster/legion/legion-a"),
+    /c-r10-count UNKNOWN \(repository 1146927990: walk-incomplete .*; walk incomplete \d+ ms 4 dirs$/
+  );
+});

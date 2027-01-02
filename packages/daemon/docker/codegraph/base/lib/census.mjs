@@ -3,8 +3,8 @@
 // (lib/census-collect.mjs) reads it with `kubectl logs`, with no exec into the pod:
 //
 //   codegraph-census/1 at=<pass time> pod-start=<time> repo=<repository ID> engine=<12 hex> full-builds=<n>
-//     worktrees=<n> read=<n> earlier=<n> named-unread=<n> receipts=<n> walk=complete|partial bytes=<n> limit=<n>
-//     over=0|1 exception=0|1
+//     worktrees=<n> read=<n> earlier=<n> named-unread=<n> receipts=<n> walk=complete|incomplete walk-ms=<n>
+//     walk-dirs=<n> bytes=<n> limit=<n> over=0|1 exception=0|1
 //
 // The line holds counts, times and IDs, never a path, a repository name or a file name (the log rule). A field the
 // pass could not work out is UNKNOWN. A pass that finds no repository writes one line with repo=none, so a pod that
@@ -17,8 +17,10 @@
 //   stops at a checkout's top level (a directory that holds .git). It skips node_modules, .git, the index directories,
 //   the tool caches (.cache, .npm, .bun, .cargo, .rustup: most of a pod's directories, and no agent's checkout), the
 //   store and this report's own directory, and directories that the pod's user cannot list. It adds each linked
-//   worktree that a found clone's `git worktree list` names, also outside the roots. walk=partial: the walk ran out of
-//   time or directories (CODEGRAPH_BASES_CENSUS_WALK_MS, 120 s; CODEGRAPH_BASES_CENSUS_WALK_DIRS, 1000000).
+//   worktree that a found clone's `git worktree list` names, also outside the roots. It runs once per pass, in the
+//   loop's low CPU and IO priority (lib/gc.mjs). walk=incomplete: the walk ran out of time or directories
+//   (CODEGRAPH_BASES_CENSUS_WALK_MS, 120 s, which bounds the worktree listing too; CODEGRAPH_BASES_CENSUS_WALK_DIRS,
+//   1000000). walk-ms and walk-dirs: what the walk cost, its time and the directories it read.
 // - read: those whose every index count-full-builds could read. A checkout with no index directory at all holds no
 //   full build, and reads as 0.
 // - earlier: checkouts that an earlier pass read and that are gone now. A checkout's count is the largest that any pass
@@ -62,6 +64,8 @@ export const FIELDS = [
   "named-unread",
   "receipts",
   "walk",
+  "walk-ms",
+  "walk-dirs",
   "bytes",
   "limit",
   "over",
@@ -167,7 +171,8 @@ function walkRoots(env) {
   return ["/legion", "/work", env.HOME].filter(Boolean);
 }
 
-// The checkouts under roots: { tops: [real paths], complete }. See the header for what it skips and when it stops.
+// The checkouts under roots: { tops: [real paths], complete, dirs, ms }: dirs the directories it read, ms its time.
+// See the header for what it skips and when it stops; the time bound covers the listing of linked worktrees too.
 export function walkCheckouts(
   roots,
   { skip = [], deadlineMs = WALK_MS, maxDirs = WALK_DIRS } = {}
@@ -185,13 +190,16 @@ export function walkCheckouts(
   }
   const tops = new Set();
   let complete = true;
+  let dirs = 0;
+  const late = () => Date.now() - started > deadlineMs;
   for (let i = 0; i < queue.length; i++) {
-    if (i >= maxDirs || Date.now() - started > deadlineMs) {
+    if (i >= maxDirs || late()) {
       complete = false;
       break;
     }
     const dir = queue[i];
     let names;
+    dirs++;
     try {
       names = fs.readdirSync(dir, { withFileTypes: true });
     } catch {
@@ -212,6 +220,10 @@ export function walkCheckouts(
   // The linked worktrees of each clone found, wherever they are.
   for (const top of [...tops]) {
     if (!isDir(path.join(top, ".git"))) continue;
+    if (late()) {
+      complete = false;
+      break;
+    }
     let out = "";
     try {
       out = execFileSync("git", ["-C", top, "worktree", "list", "--porcelain"], {
@@ -226,7 +238,7 @@ export function walkCheckouts(
         if (r && isDir(r)) tops.add(r);
       }
   }
-  return { tops: [...tops].sort(), complete };
+  return { tops: [...tops].sort(), complete, dirs, ms: Date.now() - started };
 }
 
 function isDir(dir) {
@@ -308,7 +320,9 @@ export function censusLines({ env, store, engineHash, sources, now = Date.now() 
     at,
     "pod-start": start === null ? "UNKNOWN" : new Date(start).toISOString(),
     engine: engineHash ? engineHash.slice(0, 12) : "UNKNOWN",
-    walk: walk.complete ? "complete" : "partial",
+    walk: walk.complete ? "complete" : "incomplete",
+    "walk-ms": walk.ms,
+    "walk-dirs": walk.dirs,
   };
   for (const [id, r] of [...repos].sort(([a], [b]) => a - b)) {
     const s = byStore.get(id);

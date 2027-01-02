@@ -167,11 +167,9 @@ test("one loop per store: starts at once find it running, and its state names it
   assert.equal(stopped.code, 3, "a dead loop reads as stopped");
 });
 
-test("with the loop turned off an unused base stays, and --ensure starts nothing where no store exists", async () => {
+test("with the loop turned off an unused base stays, and --ensure starts nothing", async () => {
   const e = env({ CODEGRAPH_BASES_GC_LOOP: "off", CODEGRAPH_BASES_GC_INTERVAL_MS: "200" });
   const store = e.CODEGRAPH_BASES_STORE;
-  const idle = run(["gc-loop", "--ensure"], { ...e, CODEGRAPH_BASES_GC_LOOP: "" });
-  assert.equal(idle.json.state, "idle", "no store, no loop");
   fakeBase(store, gen(1), 1);
   fakeBase(store, gen(2), 2);
   assert.equal(run(["gc-loop", "--ensure"], e).json.state, "off");
@@ -180,7 +178,7 @@ test("with the loop turned off an unused base stays, and --ensure starts nothing
   assert.deepEqual(loopsOf(store), []);
 });
 
-test("the image's codegraph starts the loop for any command when the store exists", async () => {
+test("the image's codegraph starts the loop for any command, and makes the store where there is none", async () => {
   const image = tmpdir("cgb-image.");
   const bin = path.join(image, "bin");
   const libexec = path.join(image, "libexec");
@@ -195,21 +193,15 @@ test("the image's codegraph starts the loop for any command when the store exist
   const e = env({ CODEGRAPH_BASES_GC_LOOP: "", CODEGRAPH_BASE_NODE: process.execPath });
   const store = e.CODEGRAPH_BASES_STORE;
   try {
-    const none = spawnSync(path.join(bin, "codegraph"), ["--version"], {
-      env: e,
-      encoding: "utf8",
-    });
-    assert.equal(none.stdout.trim(), "1.6.4");
-    await sleep(1500);
-    assert.equal(state(store), null, "CONTROL: no store, no loop");
-    fs.mkdirSync(store, { recursive: true });
+    assert.ok(!fs.existsSync(store), "CONTROL: the pod has no store yet");
     const version = spawnSync(path.join(bin, "codegraph"), ["--version"], {
       env: e,
       encoding: "utf8",
     });
     assert.equal(version.stdout.trim(), "1.6.4", "the command runs as before");
     const loop = await until(() => state(store));
-    assert.ok(loop, "the launcher started the loop");
+    assert.ok(loop, "the launcher started the loop in a pod with no store");
+    assert.ok(fs.statSync(store).isDirectory(), "and made the store");
     assert.equal(procStat(loop.pid).session, procStat(loop.pid).pgrp);
     assert.notEqual(procStat(loop.pid).session, procStat(process.pid).session);
   } finally {

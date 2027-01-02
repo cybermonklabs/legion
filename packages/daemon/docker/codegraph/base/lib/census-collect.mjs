@@ -13,7 +13,7 @@
 //
 // c-r10-count, per pod: its full builds, the sum of its lines' full-builds. The pod is UNKNOWN when its log cannot be
 // read or holds no line in the window, when its own start is more than 2 minutes after Kubernetes' start of the pod
-// (its count would miss the start of its life), when its walk was partial, when it found a worktree that it could not
+// (its count would miss the start of its life), when its walk was cut short (walk-incomplete), when it found a worktree that it could not
 // read, when the receipts or state lines name a worktree that it did not read, and when a field is UNKNOWN. The check
 // fails on any full build. Else it is UNKNOWN when a place or a pod is UNKNOWN, when it read no pod, or when it read no
 // worktree; else it passes.
@@ -119,6 +119,11 @@ export function podVerdict(pod, lines) {
   }
   const r10 = { fullBuilds: 0, worktrees: 0, read: 0, earlier: 0, namedUnread: 0, reasons: [] };
   const r19 = { stores: 0, overOutside: [], reasons: [] };
+  const walk = {
+    state: mine[0].walk,
+    ms: count(mine[0]["walk-ms"]),
+    dirs: count(mine[0]["walk-dirs"]),
+  };
   const start = Date.parse(mine[0]["pod-start"]);
   const k8sStart = Date.parse(pod.startTime);
   if (!Number.isFinite(start)) r10.reasons.push("the pod could not read its own start");
@@ -127,7 +132,8 @@ export function podVerdict(pod, lines) {
       `the pod's own start is ${Math.round((start - k8sStart) / 1000)} s after Kubernetes' start`
     );
   for (const l of mine) {
-    if (l.walk !== "complete") r10.reasons.push(`repository ${l.repo}: the walk was partial`);
+    if (l.walk !== "complete")
+      r10.reasons.push(`repository ${l.repo}: walk-incomplete (the walk stopped at its bound)`);
     if (l.repo === "none") continue;
     const n = {
       full: count(l["full-builds"]),
@@ -165,7 +171,7 @@ export function podVerdict(pod, lines) {
   }
   r10.state = r10.fullBuilds > 0 ? "FAIL" : r10.reasons.length ? "UNKNOWN" : "read";
   r19.state = r19.overOutside.length ? "FAIL" : r19.reasons.length ? "UNKNOWN" : "read";
-  return { r10, r19 };
+  return { r10, r19, walk };
 }
 
 async function pool(items, n, fn) {
@@ -329,7 +335,8 @@ function podLine(p) {
     p.r19.state === "UNKNOWN"
       ? `UNKNOWN (${p.r19.reasons.join("; ")})`
       : `${p.r19.state} stores=${p.r19.stores} over-outside-exception=${p.r19.overOutside.length}`;
-  return `pod ${p.pod} (${p.kind}): c-r10-count ${r10}; c-r19 ${r19}`;
+  const walk = p.walk ? `; walk ${p.walk.state} ${p.walk.ms} ms ${p.walk.dirs} dirs` : "";
+  return `pod ${p.pod} (${p.kind}): c-r10-count ${r10}; c-r19 ${r19}${walk}`;
 }
 
 export async function main(args, env = process.env) {

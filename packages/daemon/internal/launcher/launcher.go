@@ -121,6 +121,7 @@ type Config struct {
 	watchmanLaunch                                       func(WatchmanConfig) ([]string, []string, error)
 	watchmanRestartDelay                                 time.Duration
 	testPG                                               testPGConfig
+	codegraphBase                                        string
 }
 
 func (c Config) cover() RoleCover {
@@ -289,6 +290,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	trim := serveVolumeTrim(ctx, managers[0], pids)
 	homeLayers := serveHomeLayersClear(ctx, cfg, pids, managers[0].log.linef)
+	codegraphLoop := startCodegraphGcLoop(ctx, cfg, pids, managers[0].log.linef)
 	var running sync.WaitGroup
 	for _, m := range managers {
 		running.Add(1)
@@ -307,6 +309,7 @@ func Run(ctx context.Context, cfg Config) error {
 	<-memory
 	<-trim
 	<-homeLayers
+	<-codegraphLoop
 	<-locks
 	<-watching
 	return ctx.Err()

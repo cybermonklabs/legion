@@ -174,8 +174,8 @@ prepare() {
 	fi
 	CODEGRAPH_BASE_INTERCEPT_READ=1 python3 -I "$libexec/codegraph-build-lock.py" "$intercept" init --yes "$top"
 }
-# The pod store's gc loop (R29): codegraph-base starts it, in a session of its own, when the store exists and no loop
-# runs. It runs beside the command, which does not wait for it.
+# The pod store's gc loop (R29): codegraph-base starts it, in a session of its own, when no loop runs, and makes the
+# store directory if it is absent. It runs beside the command, which does not wait for it.
 if [ -x "$base" ]; then
 	"$base" gc-loop --ensure < /dev/null > /dev/null 2>&1 &
 fi
