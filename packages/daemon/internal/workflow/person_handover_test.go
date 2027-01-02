@@ -546,4 +546,53 @@ func TestARefusedPersonsHandoverIsWarnedAndKeptForTheTree(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a later start leaves out the parked approval taken back", func(t *testing.T) {
+		const ask, ref = "ask-spec", "dispatch://LEGION-208/spec"
+		pool := migratedPool(t)
+		root := lingeringRoot("icebox")
+		seedAt(t, pool, root, phase.Done)
+		seedGate(t, pool, record.DesignGate{Issue: root.Key, ArtifactID: "artifact-208", LatestVersion: 2})
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		applyMirrored(t, pool, engine, "park-after-approval",
+			intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 10, Type: "issue.updated",
+				Status: "icebox", Title: "root", Rank: "U", HandedOver: true})
+		approval := preparedApprovalOf(t, parkedRootView("icebox"), parkedAfterTheApproval)
+		approval.Ask, approval.Mark.At = ask, takenBackAt
+		applyMirrored(t, pool, engine, "late-approval", approval)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			task, kept, err := engine.ParkedDecisionTask(t.Context(), tx, root)
+			if err != nil {
+				return err
+			}
+			if kept == nil || len(kept.Decisions) != 1 || kept.Decisions[0].Decision != record.DecisionDesignApproved ||
+				kept.Decisions[0].Ref != ref || !strings.Contains(task, "design-approved") {
+				t.Fatalf("the start before take-back names %q with %+v, want the parked design approval on %s", task, kept, ref)
+			}
+			return nil
+		})
+
+		takeBack := func(id, request string, at time.Time, seq int64) {
+			applyFacts(t, pool, engine)(id, intake.DispatchAskOpened{Key: root.Key, Ask: request, Kind: record.AskApproval,
+				Artifact: approval.ArtifactID, Mark: record.EventMark{Seq: seq, At: takenBackAt.Add(time.Hour)}, WithdrawnAnswerAt: &at})
+		}
+		takeBack("take back a different answer", ask, takenBackAt.Add(time.Microsecond), 20)
+		if keptDecision(t, pool, ref) == nil {
+			t.Fatal("the take-back of another answer removed the parked approval")
+		}
+		takeBack("take back the parked approval", ask, takenBackAt, 21)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			task, kept, err := engine.ParkedDecisionTask(t.Context(), tx, root)
+			if err != nil {
+				return err
+			}
+			if kept != nil || strings.Contains(task, "design-approved") {
+				t.Errorf("the start after take-back names %q with %+v, want no parked approval", task, kept)
+			}
+			return nil
+		})
+		if keptDecision(t, pool, ref) != nil {
+			t.Error("the parked approval is still owed after its answer was taken back")
+		}
+	})
 }

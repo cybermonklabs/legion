@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -27,6 +29,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/wait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -254,6 +258,67 @@ func TestHashGateStartsConfirmWithDispatch(t *testing.T) {
 				t.Fatalf("the hold's log lines = %v, want one per try naming the step", lines)
 			}
 		})
+		for _, hash := range []bool{false, true} {
+			mode := "current Dispatch"
+			if hash {
+				mode = "Dispatch with a digest verdict"
+			}
+			t.Run(k.name+" after a take-back from "+mode, func(t *testing.T) {
+				t.Parallel()
+				gate := startsGate()
+				gate.EverOpened = true
+				if hash {
+					gate.Verdict = &record.GateVerdict{Version: gate.LatestVersion, Current: true, Digest: fixtureDigest, Mark: gate.ApprovedMark}
+					gate.ToldOpen = new(true)
+				}
+				r := newStartsRig(t, steps, gate)
+				client := newSeedDispatch(t)
+				client.issues[startsRoot] = dispatch.Issue{Key: startsRoot, Status: "in_progress", LastSeq: 9}
+				r.runner.dispatch = client
+				engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps},
+					quietLogger(), workflowtest.Core)
+				r.runner.handlers = []intake.Handler{engine}
+
+				approval := map[string]any{"state": "awaiting", "latest_version": gate.LatestVersion, "ask_id": "ask-spec", "waiting_on": "human"}
+				if hash {
+					approval["digest_owed"], approval["current_sha256"] = false, fixtureDigest
+				}
+				body, err := json.Marshal(map[string]any{"issue_key": startsRoot, "approval": approval})
+				if err != nil {
+					t.Fatal(err)
+				}
+				client.answer(startsDoc, body)
+				takeBack := approvalTakeBack(startsDoc, gate.ApprovedMark.At, 9)
+				takeBack.Key = startsRoot
+				applyFact(t, r.pool, "dispatch", "take-back-before-start", takeBack, engine)
+
+				read := func() record.DesignGate {
+					t.Helper()
+					snapshot, err := r.runner.readGateSnapshot(r.ctx, *readIssue(t, r.pool, startsRoot), true)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return snapshot.gates[record.DesignStepSpec]
+				}
+				before := read()
+				if !record.GateOpen(before) {
+					t.Fatalf("the gate was closed before the queued seed ran: %+v", before)
+				}
+				if err := k.run(r); !errors.Is(err, wait.ErrWaiting) || k.acted(r) {
+					t.Fatalf("a start after take-back acted = %t, error = %v; want it waiting on Dispatch", k.acted(r), err)
+				}
+				seeds := r.seeds()
+				if len(seeds) != 1 || seeds[0].ArtifactID != startsDoc {
+					t.Fatalf("the held start queued %+v, want a seed of %s", seeds, startsDoc)
+				}
+				if err := r.runner.execute(r.ctx, mustOutboxRow(t, startsRoot, seeds[0], r.clock)); err != nil {
+					t.Fatalf("run the queued seed: %v", err)
+				}
+				if after := read(); !reflect.DeepEqual(after, before) {
+					t.Errorf("the seed after take-back changed the recorded gate: before %+v, after %+v", before, after)
+				}
+			})
+		}
 		t.Run(k.name+" waits on a closed record with no read", func(t *testing.T) {
 			t.Parallel()
 			r := newStartsRig(t, steps, closedGate())
