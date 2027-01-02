@@ -171,6 +171,10 @@ func main() {
 		compareBlocks(engine, *count, *seed, *show, true, nil)
 	case "kinds":
 		compareKinds(engine, *count, *seed, *show, *only)
+	case "equal":
+		compareEqual(engine, *count, *seed, *show)
+	case "places":
+		comparePlaces(engine, *count, *seed, *show, *only)
 	default:
 		panic("no such mode " + *mode)
 	}

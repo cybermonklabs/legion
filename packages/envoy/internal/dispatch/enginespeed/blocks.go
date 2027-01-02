@@ -404,8 +404,10 @@ func askWindows(engine *mdengine.Engine, op string, finders []*finder, left []in
 				elsewhere = append(elsewhere, number)
 				continue
 			}
-			for _, part := range answered {
-				if !part.Same {
+			for index, part := range answered {
+				if !part.Same && own.windows[index].whole {
+					c.count(noStretch + "a_whole_paragraph_refused_for_" + part.Why)
+				} else if !part.Same {
 					c.count(noStretch + "refused_for_" + part.Why)
 				}
 			}
@@ -740,8 +742,10 @@ func (w *writer) misplace(at border, flat, text string) border {
 	return moved
 }
 
-// misplacedSeat moves one end of a paragraph's place by a few bytes, or both.
+// misplacedSeat moves one end of a paragraph's place by a few bytes, or both, but never to other bytes with
+// the same words: only the search can tell two such places apart, since it counts them.
 func (w *writer) misplacedSeat(at span, text string) span {
+	right := trimmed(at, text)
 	by := func() int { return w.random.IntN(13) - 6 }
 	switch w.random.IntN(3) {
 	case 0:
@@ -759,7 +763,16 @@ func (w *writer) misplacedSeat(at span, text string) span {
 	for at.to < len(text) && !utf8.RuneStart(text[at.to]) {
 		at.to++
 	}
+	if moved := trimmed(at, text); moved != right && text[moved.from:moved.to] == text[right.from:right.to] {
+		return right
+	}
 	return at
+}
+
+func trimmed(at span, text string) span {
+	words := text[at.from:at.to]
+	from := at.from + len(words) - len(strings.TrimLeft(words, " "))
+	return span{from, from + len(strings.Trim(words, " "))}
 }
 
 // misplaced moves the borders of the edges, and says whether the change of the tree or of the text
@@ -949,6 +962,8 @@ func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int, mo
 			}
 			if where, ok := strings.CutPrefix(note, tookStretch); ok {
 				sum[where] += all.notes[note]
+			} else {
+				sum[note] += all.notes[note]
 			}
 		}
 	}
