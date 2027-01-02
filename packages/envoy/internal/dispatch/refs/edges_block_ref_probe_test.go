@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/graphedges"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -174,15 +175,6 @@ func seedBlockRefProbe(t *testing.T, ctx context.Context, pool *store.Pool) stri
 
 const graphEdgesView = "create or replace view graph_edges with (security_invoker = on) as "
 
-func graphEdgesDefinition(t *testing.T, ctx context.Context, pool *store.Pool) string {
-	t.Helper()
-	var definition string
-	if err := pool.QueryRow(ctx, `select pg_get_viewdef('public.graph_edges'::regclass)`).Scan(&definition); err != nil {
-		t.Fatalf("read the definition of graph_edges: %v", err)
-	}
-	return definition
-}
-
 func replacedOnce(t *testing.T, definition, old, replacement string) string {
 	t.Helper()
 	if count := strings.Count(definition, old); count != 1 {
@@ -193,9 +185,9 @@ func replacedOnce(t *testing.T, definition, old, replacement string) string {
 
 func createViewProbingByTarget(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
-	const bySource = "(projected_1.node_kind = edge.from_kind) AND (projected_1.node_address = edge.from_id)"
-	byTarget := replacedOnce(t, graphEdgesDefinition(t, ctx, pool), bySource,
-		bySource+" AND (projected_1.kind = edge.stated) AND (projected_1.to_kind = edge.to_kind) AND (projected_1.to_id = edge.to_id)")
+	const bySource = "projected_1.node_kind = edge.from_kind AND projected_1.node_address = edge.from_id"
+	byTarget := replacedOnce(t, graphedges.Select(graphedges.Arms(t, pool)), bySource,
+		bySource+" AND projected_1.kind = edge.stated AND projected_1.to_kind = edge.to_kind AND projected_1.to_id = edge.to_id")
 	if _, err := pool.Exec(ctx, "create view "+viewByTarget+" with (security_invoker = on) as "+byTarget); err != nil {
 		t.Fatalf("create graph_edges with a probe by the target: %v", err)
 	}

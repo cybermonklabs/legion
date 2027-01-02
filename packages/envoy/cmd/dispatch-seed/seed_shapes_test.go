@@ -2,25 +2,10 @@ package main
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-func graphEdgeArms(t *testing.T, database *store.Store) []string {
-	t.Helper()
-	var definition string
-	if err := database.Pool.QueryRow(context.Background(),
-		`select pg_get_viewdef('graph_edges', true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
-	}
-	arms := strings.Split(definition, "UNION ALL")
-	for index, arm := range arms {
-		arms[index] = strings.TrimSuffix(strings.TrimSpace(arm), ";")
-	}
-	return arms
-}
 
 func armRows(t *testing.T, database *store.Store, index int, arm string) int {
 	t.Helper()
