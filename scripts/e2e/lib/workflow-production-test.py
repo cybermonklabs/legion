@@ -67,7 +67,7 @@ def fixture_receipt(ref, test_person_ref):
         if index >= 4:
             row.update(
                 move={"issue": source if index == 4 else executing, "event_type": "issue.updated", "status": "backlog",
-                      "event_id": 400 + index, "before_seq": 10, "event_seq": 12, "committed_seq": 12,
+                      "event_id": 400 + index, "head_before": 400, "before_seq": 10, "event_seq": 12, "committed_seq": 12,
                       "oidc_cookie": True, "actor": {"kind": "user", "id": PERSON, "proven": True}},
                 earlier_receipt=uid(n + 8), earlier_receipt_preserved=True, replacement_launches=0,
             )
@@ -106,7 +106,7 @@ def main(workspace):
     git("init", "-q", "--template=")
     source = checkout / "packages/dispatch/e2e/test-person"
     source.mkdir(parents=True)
-    for name in ("start-issuer.sh", "enrol-person.sh", "realm.jq"):
+    for name in ("start-issuer.sh", "enrol-person.sh", "check-event.sh", "event.jq", "realm.jq"):
         (source / name).write_text(f"synthetic {name}\n", encoding="utf-8")
     git("add", "--", ".")
 
@@ -204,7 +204,7 @@ sed "s/DRIVER_RUN_ID/$4/g" "$MOCK_RECEIPT" >"$8"
     assert value["fixtures"]["planned_handover"]["retained_after"]["task"] == "working"
     assert value["controls"] == receipt["controls"]
     assert value["fixtures"]["backlog_source"]["move"] == {
-        "issue": "SRC-4", "event_id": 404, "before_seq": 10, "event_seq": 12, "human_actor": True,
+        "issue": "SRC-4", "event_id": 404, "head_before": 400, "before_seq": 10, "event_seq": 12, "human_actor": True,
     }
     assert PERSON.encode() not in result.stdout
     run_dir = capture / ("workflow-production." + value["run_id"])
@@ -267,6 +267,7 @@ sed "s/DRIVER_RUN_ID/$4/g" "$MOCK_RECEIPT" >"$8"
         rejected(lambda doc: doc["fixtures"][name]["move"]["actor"].update(actor_change))
     rejected(lambda doc: doc["fixtures"]["backlog_source"]["move"]["actor"].update(id="smoke"))
     rejected(lambda doc: doc["fixtures"]["backlog_source"]["move"].update(event_seq=10))
+    rejected(lambda doc: doc["fixtures"]["backlog_source"]["move"].update(head_before=404))
     rejected(lambda doc: doc["fixtures"]["backlog_executing_immediate"]["move"].update(issue="SRC-5"))
     rejected(lambda doc: doc["fixtures"]["backlog_executing_delayed"]["move"]["actor"].update(proven=1))
     rejected(lambda doc: doc["fixtures"]["backlog_executing_delayed"].update(ended_binding_id=uid(921)))

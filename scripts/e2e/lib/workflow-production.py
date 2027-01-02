@@ -17,7 +17,7 @@ PATH = re.compile(r"/[a-zA-Z0-9_./-]+")
 HUMAN_LOGIN = "workflow-person@example.test"
 MAX_RECEIPT_BYTES = 64 * 1024
 TEST_PERSON_SOURCE = "packages/dispatch/e2e/test-person"
-TEST_PERSON_FILES = ("start-issuer.sh", "enrol-person.sh", "driver.ts")
+TEST_PERSON_FILES = ("start-issuer.sh", "enrol-person.sh", "driver.ts", "check-event.sh", "event.jq", "realm.jq")
 CASES = (
     "unplanned_takeover", "planned_handover", "subset",
     "backlog_source", "backlog_executing_immediate", "backlog_executing_delayed",
@@ -61,7 +61,7 @@ LAUNCH = {**GRANT, "number": positive, "binding_id": UUID}
 REPORT = {"id": UUID, "attempt": UUID, "launch": positive, "binding_id": UUID, "count": 1}
 MOVE = {
     "issue": ISSUE, "event_type": "issue.updated", "status": "backlog", "event_id": positive,
-    "before_seq": positive, "event_seq": positive, "committed_seq": positive, "oidc_cookie": True,
+    "head_before": positive, "before_seq": positive, "event_seq": positive, "committed_seq": positive, "oidc_cookie": True,
     "actor": {"kind": "user", "id": HUMAN_LOGIN, "proven": True},
 }
 COMMON = {
@@ -142,11 +142,13 @@ def validate_fixtures(fixtures):
             require(launch["number"] == 1)
             require(move["issue"] == (source if name == "backlog_source" else executing))
             require(move["event_seq"] == move["committed_seq"] and move["event_seq"] > move["before_seq"])
+            require(move["event_id"] > move["head_before"])
             require(move["event_id"] not in move_events and row["earlier_receipt"] not in reports)
             move_events.add(move["event_id"])
             reports.add(row["earlier_receipt"])
             row["move"] = {
-                "issue": move["issue"], "event_id": move["event_id"], "before_seq": move["before_seq"],
+                "issue": move["issue"], "event_id": move["event_id"], "head_before": move["head_before"],
+                "before_seq": move["before_seq"],
                 "event_seq": move["event_seq"], "human_actor": True,
             }
         if "stop_binding_id" in row:

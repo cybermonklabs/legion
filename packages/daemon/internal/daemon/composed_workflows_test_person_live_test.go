@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	composedTestPersonRef = "10c33a350d1d362627e52845ed8952d6f2a1a90d"
+	composedTestPersonRef = "4cabea2b4a92f24d977791b213b4c82eee3909b9"
 	composedTestPersonDir = "packages/dispatch/e2e/test-person"
 )
 
@@ -38,6 +38,7 @@ type composedTestPerson struct {
 type composedBrowserBacklogMove struct {
 	Step           string                   `json:"step"`
 	Issue          string                   `json:"issue"`
+	BeforeHead     int64                    `json:"head_before"`
 	BeforeSeq      int64                    `json:"seq_before"`
 	AnsweredStatus int                      `json:"answered_status"`
 	Event          composedBacklogMoveEvent `json:"event"`
@@ -48,6 +49,7 @@ type composedTestPersonMove struct {
 	EventID      int64                    `json:"event_id"`
 	EventSeq     int64                    `json:"event_seq"`
 	BeforeSeq    int64                    `json:"before_seq"`
+	BeforeHead   int64                    `json:"head_before"`
 	CommittedSeq int64                    `json:"committed_seq"`
 	EventType    string                   `json:"event_type"`
 	Status       string                   `json:"status"`
@@ -173,23 +175,50 @@ func (person *composedTestPerson) moveBacklog(board *scratchDispatch, issue stri
 	if before.Status == "backlog" || before.LastSeq <= 0 {
 		t.Fatal("the browser move requires a fresh issue outside Backlog")
 	}
+	evidence, err := os.MkdirTemp(person.private, "move-")
+	if err != nil {
+		t.Fatal("could not create private browser evidence directory")
+	}
 	var browser composedBrowserBacklogMove
 	person.command("bun", []string{filepath.Join(person.scripts, "driver.ts"), "move", issue, "status", "backlog"}, []string{
 		"TEST_PERSON_DISPATCH_URL=" + board.base, "TEST_PERSON_FILE=" + person.person,
+		"TEST_PERSON_EVIDENCE=" + evidence,
 	}, &browser)
 	moved := read()
 	if browser.Step != "move" || browser.Issue != issue || browser.AnsweredStatus != http.StatusOK ||
+		browser.BeforeHead <= 0 || browser.Event.ID <= browser.BeforeHead ||
 		browser.BeforeSeq < before.LastSeq || browser.Event.Seq <= browser.BeforeSeq ||
 		moved.Status != "backlog" || moved.LastSeq < browser.Event.Seq || !sameComposedParent(before.Parent, moved.Parent) {
 		t.Fatal("the browser did not move the original issue to Backlog at a newer sequence")
 	}
-	event := readComposedBacklogEvent(t, board.base, issue, browser.Event.Seq, credential)
-	if event.ID != browser.Event.ID || browser.Event.Type != event.Type ||
+	tokenFile := filepath.Join(evidence, "dispatch-agent-token")
+	if board.token == "" || os.WriteFile(tokenFile, []byte(board.token), 0o600) != nil {
+		t.Fatal("could not prepare the scratch Dispatch event reader")
+	}
+	defer os.Remove(tokenFile)
+	var checked struct {
+		Pass       bool   `json:"pass"`
+		EventID    int64  `json:"event_id"`
+		Issue      string `json:"issue"`
+		BeforeHead int64  `json:"head_before"`
+		Event      struct {
+			composedBacklogMoveEvent
+			Issue  string `json:"issue_key"`
+			Status string `json:"status"`
+		} `json:"event"`
+	}
+	person.command(filepath.Join(person.scripts, "check-event.sh"),
+		[]string{fmt.Sprint(browser.Event.ID), issue, fmt.Sprint(browser.BeforeHead), composedTestPersonLogin, "backlog"},
+		[]string{"TEST_PERSON_DISPATCH_URL=" + board.base, "TEST_PERSON_AGENT_TOKEN_FILE=" + tokenFile}, &checked)
+	event := checked.Event.composedBacklogMoveEvent
+	event.Payload.Status = checked.Event.Status
+	if !checked.Pass || checked.Issue != issue || checked.Event.Issue != issue || checked.BeforeHead != browser.BeforeHead ||
+		checked.EventID != browser.Event.ID || event.ID != browser.Event.ID || browser.Event.Type != event.Type ||
 		!event.provesPersonMove(composedTestPersonLogin, browser.BeforeSeq, browser.Event.Seq) {
 		t.Fatal("the committed Backlog event did not prove the signed-in test person")
 	}
 	return moved, composedTestPersonMove{
-		Issue: issue, EventID: event.ID, EventSeq: event.Seq, BeforeSeq: browser.BeforeSeq, CommittedSeq: browser.Event.Seq,
+		Issue: issue, EventID: event.ID, EventSeq: event.Seq, BeforeSeq: browser.BeforeSeq, BeforeHead: browser.BeforeHead, CommittedSeq: browser.Event.Seq,
 		EventType: event.Type, Status: moved.Status, OIDCCookie: true, Actor: event.Actor,
 	}
 }
