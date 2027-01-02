@@ -1,0 +1,13 @@
+Fault: the gate counts the carried manual results as passed at a merge of main, so the merge reads ready before any manual decision at the new head
+Expect: before any decision at the merge: the gate at .* want the acceptance carried and failing \["proof" "rerun"\]
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_results.go b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+index b93051dee69..3ea02ac7c68 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_results.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+@@ -154,5 +154,5 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo,
+ 	}
+ 	manualResults := g.S.Deps.ForwardMergeManualResults
+-	if !manualResults && known && taskResult.accepted && len(taskResult.failing) == 0 && taskResult.forwardFrom != "" {
++	if known && taskResult.accepted && len(taskResult.failing) == 0 && taskResult.forwardFrom != "" {
+ 		if err := g.carryManualChecks(ctx, issueKey, repo, base, head, taskResult.forwardFrom, atHead, applicable); err != nil {
+ 			return mergebot.IssueResults{}, err
