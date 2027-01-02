@@ -14,13 +14,15 @@
 -- (TestASlowReadOfTheNeedsStopsNothingElseInAPass). quiet_heads reads its unnest through a subquery
 -- of its own: a set-returning function in one arm of a union keeps a filter on that column out of
 -- every arm, and its ci_workflow_runs arm, which has no index on head_sha alone, would then read every
--- merge-group and default-branch run of 30 days. needs gives each need's number as a constant. When a
--- reader asks for some needs (need 12 for the gap reads, 10 and 12 for the read of all commits), the
--- planner folds the need test of each other arm to false and makes no scan plan for that arm. It still
--- expands those arms first, so they keep a part of their planning time. The CTEs stay not
+-- merge-group and default-branch run of 30 days. needs gives each need's number as a constant
+-- (select N, n.* from needN n), and no needN CTE lists it. When a reader asks for some needs (need 12
+-- for the gap reads, 10 and 12 for the read of all commits), the planner folds the need test of each
+-- other arm to false and makes no scan plan for that arm. It still expands those arms first, so they
+-- keep a part of their planning time. The form keeps the view's text about as long as that of
+-- 20261230123000, because the rules of the looks hash that text (lookRules). The CTEs stay not
 -- materialized: a materialized CTE takes no head filter, so one head's read would read every open
 -- head. quiet_heads' former-heads test names a former head through its row's head repository too.
--- Need 12 stays as 20261230123000 wrote it.
+-- Need 12 reads the rows that 20261230123000 reads.
 --
 -- Its number is above every migration of the set it was merged into: the runner applies each file a
 -- database has not recorded in version order (pgmigrate.PlanRun), so a file numbered below
@@ -89,7 +91,7 @@ held_runs as not materialized (
 -- was stored by a message published after the run's first time. Origin: the earliest such proof.
 need1 as (
     select 'check_run'::text as kind, r.check_run_id as object_id, ''::text as object_name, r.repo,
-        r.head_sha, r.check_suite_id as suite_id, 0 as attempt, 1 as need, p.origin, r.read_at,
+        r.head_sha, r.check_suite_id as suite_id, 0 as attempt, p.origin, r.read_at,
         r.read_status, r.gone, coalesce(r.app_id, 0) in (0, 15368) as can_hold, 1 as requests
     from held_runs r
     cross join lateral (
@@ -123,7 +125,7 @@ named_suites as not materialized (
 -- an attempt older than its newest, while its newest attempt's workflow run is stored completed.
 -- Origin: that workflow run's proof time.
 need2 as (
-    select 'check_suite'::text, n.suite_id, ''::text, n.repo, n.head_sha, n.suite_id, 0, 2,
+    select 'check_suite'::text, n.suite_id, ''::text, n.repo, n.head_sha, n.suite_id, 0,
         coalesce(greatest(w.last_delivery_at, w.ok_read_at), w.first_stored_at),
         s.read_at, s.read_status, coalesce(s.gone, false), true, 1
     from named_suites n
@@ -148,7 +150,7 @@ held_suites as not materialized (
 -- facts) and a failed page's (the suite's).
 need3 as (
     select 'suite_runs'::text, s.check_suite_id, ''::text, s.repo, s.head_sha, s.check_suite_id,
-        greatest(ci_suite_newest_attempt(s.check_suite_id), 1), 3,
+        greatest(ci_suite_newest_attempt(s.check_suite_id), 1),
         coalesce(greatest(s.last_delivery_at, s.ok_read_at), s.first_stored_at),
         listing.read_at, listing.read_status, s.gone, coalesce(s.app_id, 0) in (0, 15368),
         greatest(1, (s.latest_check_runs_count + 99) / 100)
@@ -169,7 +171,7 @@ need3 as (
 ),
 -- 4: an unresolved run. Origin: the message that unsettled it.
 need4 as (
-    select 'check_run'::text, r.check_run_id, ''::text, r.repo, r.head_sha, r.check_suite_id, 0, 4,
+    select 'check_run'::text, r.check_run_id, ''::text, r.repo, r.head_sha, r.check_suite_id, 0,
         r.unresolved_at, r.read_at, r.read_status, r.gone, coalesce(r.app_id, 0) in (0, 15368), 1
     from held_runs r
     where not r.stub and r.unresolved and r.unresolved_at is not null
@@ -177,19 +179,19 @@ need4 as (
 -- 5: a run, suite or status context stored from a marker and not read since. Origin: the object's
 -- newest delivery, the marker or a later one.
 need5 as (
-    select 'check_run'::text, r.check_run_id, ''::text, r.repo, r.head_sha, coalesce(r.check_suite_id, 0), 0, 5,
+    select 'check_run'::text, r.check_run_id, ''::text, r.repo, r.head_sha, coalesce(r.check_suite_id, 0), 0,
         coalesce(r.last_delivery_at, r.first_stored_at), r.read_at, r.read_status, r.gone,
         coalesce(r.app_id, 0) in (0, 15368), 1
     from held_runs r
     where not r.stub and r.body_omitted
     union all
-    select 'check_suite'::text, s.check_suite_id, ''::text, s.repo, s.head_sha, s.check_suite_id, 0, 5,
+    select 'check_suite'::text, s.check_suite_id, ''::text, s.repo, s.head_sha, s.check_suite_id, 0,
         coalesce(s.last_delivery_at, s.first_stored_at), s.read_at, s.read_status, s.gone,
         coalesce(s.app_id, 0) in (0, 15368), 1
     from held_suites s
     where s.body_omitted
     union all
-    select 'status'::text, 0::bigint, c.context, c.repo, c.head_sha, 0::bigint, 0, 5,
+    select 'status'::text, 0::bigint, c.context, c.repo, c.head_sha, 0::bigint, 0,
         coalesce(c.last_delivery_at, c.first_stored_at), c.read_at, c.read_status, false, false, 1
     from askable a
     join ci_commit_statuses c on lower(c.repo) = a.repo and c.head_sha = a.head_sha
@@ -200,7 +202,7 @@ need5 as (
 need6 as (
     select 'check_run'::text, j.job_id, ''::text, j.repo, j.head_sha,
         coalesce((select w.check_suite_id from ci_workflow_runs w
-            where w.run_id = j.run_id and w.run_attempt = j.run_attempt and not w.stub), 0), 0, 6,
+            where w.run_id = j.run_id and w.run_attempt = j.run_attempt and not w.stub), 0), 0,
         coalesce(j.last_delivery_at, j.first_stored_at), r.read_at, r.read_status, coalesce(r.gone, false), true, 1
     from askable a
     join ci_workflow_jobs j on lower(j.repo) = a.repo and j.head_sha = a.head_sha
@@ -221,7 +223,7 @@ held_attempts as not materialized (
 -- Origin: the first time of the nearest stored attempt above it.
 need7 as (
     select 'workflow_run'::text, newest.run_id, ''::text, newest.repo, newest.head_sha,
-        coalesce(above.check_suite_id, 0), k.attempt, 7, above.at, stub.read_at, stub.read_status,
+        coalesce(above.check_suite_id, 0), k.attempt, above.at, stub.read_at, stub.read_status,
         coalesce(stub.gone, false), true, 1
     from (
         select distinct on (w.repo, w.head_sha, w.run_id) w.run_id, w.repo, w.head_sha, w.run_attempt
@@ -242,7 +244,7 @@ need7 as (
 -- 8: a completed GitHub Actions suite with no workflow run: the run its held runs' html_url names.
 -- Origin: the completion's proof time. Its reads are the attempt-0 stub's.
 need8 as (
-    select 'workflow_run'::text, n.run_id, ''::text, s.repo, s.head_sha, s.check_suite_id, 0, 8,
+    select 'workflow_run'::text, n.run_id, ''::text, s.repo, s.head_sha, s.check_suite_id, 0,
         coalesce(greatest(s.last_delivery_at, s.ok_read_at), s.first_stored_at),
         stub.read_at, stub.read_status, coalesce(stub.gone, false), true, 1
     from held_suites s
@@ -262,7 +264,7 @@ need8 as (
 -- workflow-run attempt not completed, and a GitHub Actions suite the record lacks that a held run
 -- names. Origin: the object's own newest delivery, else its first time.
 need9 as (
-    select 'check_run'::text, r.check_run_id, ''::text, r.repo, r.head_sha, r.check_suite_id, 0, 9,
+    select 'check_run'::text, r.check_run_id, ''::text, r.repo, r.head_sha, r.check_suite_id, 0,
         coalesce(r.last_delivery_at, r.first_delivery_at, r.first_stored_at), r.read_at, r.read_status, r.gone,
         coalesce(r.app_id, 0) in (0, 15368), 1
     from quiet_heads q
@@ -273,13 +275,13 @@ need9 as (
                 where w.check_suite_id = r.check_suite_id and not w.stub and w.status <> 'completed')
             or exists (select 1 from ci_workflow_jobs j where j.job_id = r.check_run_id and j.status <> 'completed')))
     union all
-    select 'workflow_run'::text, w.run_id, ''::text, w.repo, w.head_sha, w.check_suite_id, w.run_attempt, 9,
+    select 'workflow_run'::text, w.run_id, ''::text, w.repo, w.head_sha, w.check_suite_id, w.run_attempt,
         coalesce(w.last_delivery_at, w.first_delivery_at, w.first_stored_at), w.read_at, w.read_status, w.gone, true, 1
     from quiet_heads q
     join ci_workflow_runs w on lower(w.repo) = q.repo and w.head_sha = q.head_sha
     where not w.stub and w.status <> 'completed'
     union all
-    select 'check_suite'::text, n.suite_id, ''::text, n.repo, n.head_sha, n.suite_id, 0, 9,
+    select 'check_suite'::text, n.suite_id, ''::text, n.repo, n.head_sha, n.suite_id, 0,
         coalesce(s.last_delivery_at, n.named_at), s.read_at, s.read_status,
         coalesce(s.gone, false), true, 1
     from (
@@ -296,7 +298,7 @@ need9 as (
 -- 10: a suite's newest attempt held not completed while the suite's current completion is that
 -- attempt's, at any head. Origin: the completion's proof time.
 need10 as (
-    select 'workflow_run'::text, w.run_id, ''::text, w.repo, w.head_sha, s.check_suite_id, w.run_attempt, 10,
+    select 'workflow_run'::text, w.run_id, ''::text, w.repo, w.head_sha, s.check_suite_id, w.run_attempt,
         coalesce(greatest(s.last_delivery_at, s.ok_read_at), s.first_stored_at),
         w.read_at, w.read_status, w.gone, coalesce(s.app_id, 0) in (0, 15368), 1
     from ci_workflow_runs w
@@ -311,7 +313,7 @@ need10 as (
 -- that an uncovered receipt names, so such a context is none of this need's. Origin: the end of the
 -- gap, or the start of the reads after it where that is later.
 need12 as (
-    select 'status'::text, 0::bigint, c.context, c.repo, c.head_sha, 0::bigint, 0, 12,
+    select 'status'::text, 0::bigint, c.context, c.repo, c.head_sha, 0::bigint, 0,
         greatest(gap.gap_to, gap.reads_started_at), c.read_at, c.read_status, false, false, 1
     from (
         select g.gap_to, g.reads_started_at from ci_event_gaps g order by g.gap_to desc, g.id desc limit 1
@@ -323,40 +325,19 @@ need12 as (
         and not exists (select 1 from ci_receipt_uncovered u
             where u.repo = lower(c.repo) and u.head_sha = c.head_sha and u.kind = 'status' and u.context = c.context)
 ),
-needs (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status,
+needs (need, kind, object_id, object_name, repo, head_sha, suite_id, attempt, origin, read_at, read_status,
     gone, can_hold, requests) as (
-    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 1, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
-    from need1 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
-    union all
-    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 2, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
-    from need2 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
-    union all
-    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 3, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
-    from need3 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
-    union all
-    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 4, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
-    from need4 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
-    union all
-    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 5, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
-    from need5 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
-    union all
-    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 6, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
-    from need6 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
-    union all
-    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 7, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
-    from need7 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
-    union all
-    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 8, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
-    from need8 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
-    union all
-    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 9, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
-    from need9 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
-    union all
-    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 10, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
-    from need10 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
-    union all
-    select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, 12, n.origin, n.read_at, n.read_status, n.gone, n.can_hold, n.requests
-    from need12 n (kind, object_id, object_name, repo, head_sha, suite_id, attempt, need, origin, read_at, read_status, gone, can_hold, requests)
+    select 1, n.* from need1 n
+    union all select 2, n.* from need2 n
+    union all select 3, n.* from need3 n
+    union all select 4, n.* from need4 n
+    union all select 5, n.* from need5 n
+    union all select 6, n.* from need6 n
+    union all select 7, n.* from need7 n
+    union all select 8, n.* from need8 n
+    union all select 9, n.* from need9 n
+    union all select 10, n.* from need10 n
+    union all select 12, n.* from need12 n
 )
 select n.kind, n.object_id, n.object_name, n.repo, n.head_sha, n.suite_id, n.attempt, n.need, n.origin,
     head.last_delivery_at as head_last_delivery_at, n.read_at, n.read_status, n.can_hold,
