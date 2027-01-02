@@ -382,6 +382,7 @@
 ["TestASecondDaemonDuringAReleaseLeavesItUnended"]	120
 ["TestASecondDaemonOfAProjectIsRefusedNamingTheLiveOne"]	120
 ["TestASecondStartOfAWaitingClaimTakesNoTokenAndStartsNoSecondLaunch"]	120
+["TestASessionDoesNotRepeatStoredApprovalAfterTakingAnotherTask"]	120
 ["TestASessionTheDaemonLeavesBehindHasItsClaimReleased"]	120
 ["TestASlowLogReadDoesNotStarveTheReconcile"]	120
 ["TestAStaleHandOverRowLeavesANewerLingersFence"]	120
@@ -436,6 +437,7 @@
 ["TestAWaitWhoseTimeHadPassedIsTakenAndIsDueAtOnce"]	120
 ["TestAWakeAboutAnArchitectReachesTheArchitectAboveIt"]	120
 ["TestAWholeIssueStopReachesTheClaimsItsRowsNameAndSparesAnExceptedOne"]	120
+["TestAWorkerApprovalUsesACatchUpKeyOnlyAfterItsRetryWindowEnds"]	120
 ["TestAWorkerLaunchCarriesTheMergedHeadsItsRecordNames"]	120
 ["TestAWorkerStartRunsOnItsLaneWithoutASweep"]	120
 ["TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns"]	120
@@ -510,6 +512,7 @@
 ["TestAnotherClaimsNewsAndTimeEndAndDeliverNothingOfAWaitTheirKeysCouldBeConfusedWith"]	120
 ["TestAnotherProjectsIssuesAreNotThisDaemonsToAdmit"]	120
 ["TestApprovalPublishesGateOpening"]	120
+["TestApprovingTheDesignOfAParkedRootDoesNotLaunchOrNotifyAWorker"]	60
 ["TestBootBudgetAHeldCatchUpReadThatDoesNotAnswerFailsTheBootAtTheRestoresBound"]	120
 ["TestBootBudgetAStopDuringAClaimStepEndsTheBootAtOnce"]	120
 ["TestBootBudgetAStopWhileTheHeldCatchUpReadWaitsEndsTheBootAtOnce"]	120

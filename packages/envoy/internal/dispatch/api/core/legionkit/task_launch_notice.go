@@ -1,0 +1,151 @@
+package legionkit
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+)
+
+const taskLaunchNoticeAuthor = "dispatch-task-launch-notice"
+
+// DesignNoticeBinding extracts the binding that an approval notice is pinned to.
+func DesignNoticeBinding(key string) (string, bool) {
+	rest, ok := strings.CutPrefix(key, "design-news:")
+	if !ok {
+		return "", false
+	}
+	binding, version, ok := strings.Cut(rest, ":")
+	id, err := uuid.Parse(binding)
+	return binding, ok && err == nil && id.String() == binding && strings.TrimSpace(version) != ""
+}
+
+// IsTaskLaunchNotice identifies a message that can only go to its original launch.
+func IsTaskLaunchNotice(message model.Message) bool {
+	return message.Author.Kind == "system" && message.Author.ID == taskLaunchNoticeAuthor
+}
+
+// TaskLaunchNoticeRetryHistory bounds every retry of the key by its original publication window.
+func TaskLaunchNoticeRetryHistory(ctx context.Context, tx pgx.Tx, id, target, key string) (time.Time, bool, error) {
+	var first, created *time.Time
+	err := tx.QueryRow(ctx, `select min(first_tried_at), min(created_at) from delivery_intents
+		where post_kind = 'message' and post_id = $1 and target = $2 and dedupe_id = $3`,
+		id, target, key).Scan(&first, &created)
+	if err != nil || created == nil {
+		return time.Time{}, false, err
+	}
+	if first == nil {
+		return created.Add(model.IntentSendWindow), false, nil
+	}
+	return first.Add(model.IntentSendWindow), true, nil
+}
+
+type launchNoticeWrite struct {
+	id        string
+	requester model.Actor
+	intents   []string
+}
+
+// AppendTaskLaunchNotice records an approval notice and the first delivery intent together.
+func AppendTaskLaunchNotice(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, notice TaskNoticeMessage,
+	id string, requester model.Actor, key string) ([]model.Event, []string, error) {
+	write := launchNoticeWrite{id: id, requester: requester}
+	notice.launch, notice.DedupeID = &write, key
+	actor := model.Actor{Kind: "system", ID: taskLaunchNoticeAuthor}.After(requester)
+	events, err := AppendTaskNotices(ctx, tx, broker, issue, actor, []TaskNoticeMessage{notice})
+	return events, write.intents, err
+}
+
+// MatchTaskLaunchAttempt finds the attempt and task that the launch request names.
+func MatchTaskLaunchAttempt(workflow *workflowstore.TaskWorkflow, run, task string) (*workflowstore.TaskAttempt, *workflowstore.TaskSlot, error) {
+	attempt := workflow.Attempt(run)
+	slot, _ := workflow.MatchTask(task)
+	if attempt == nil || slot == nil || attempt.TaskKey != slot.Key {
+		return nil, nil, ErrReportMissing
+	}
+	return attempt, slot, nil
+}
+
+// CurrentTaskLaunch reads the matched attempt's current launch and whether its inputs are ready.
+func CurrentTaskLaunch(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, slot *workflowstore.TaskSlot, number int64) (*workflowstore.AttemptLaunch, bool, error) {
+	latest := attempt.LatestLaunch()
+	retainedOutside := workflow.RetainsOutsideLaunch(attempt, number)
+	if slot.Attempt != attempt.ID || slot.Cancelled || slot.ClosedAt != nil || !attempt.Current || workflow.RevokedByFold(attempt) || attempt.Report != nil ||
+		latest == nil || latest.Number != number || latest.Retired || latest.ScopeEndedAt != nil ||
+		!workflow.Open && !workflow.HeldRetro(attempt) && !retainedOutside {
+		return nil, false, core.ErrReportStale
+	}
+	return latest, slot.LaunchReady || workflow.RetainedOutsideLaunchReady(attempt, number), nil
+}
+
+// RequireCurrentDesignNoticeLaunch checks the original launch both at admission and before relay.
+func RequireCurrentDesignNoticeLaunch(ctx context.Context, tx pgx.Tx, target core.RunReportTarget, number int64, launch workflowstore.TaskLaunchExecution) error {
+	if launch.Retired || launch.EndedAt != nil || launch.ScopeEnd != nil || launch.Session == "" {
+		return core.ErrReportStale
+	}
+	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, target.Issue)
+	if err != nil {
+		return err
+	}
+	attempt, slot, err := MatchTaskLaunchAttempt(workflow, target.Run, launch.TaskKey)
+	if err != nil {
+		return err
+	}
+	latest, _, err := CurrentTaskLaunch(workflow, attempt, slot, number)
+	if err != nil {
+		return err
+	}
+	if latest.Session != launch.Session || attempt.TeamRun != launch.TeamRun || attempt.TeamProject != launch.TeamProject {
+		return core.ErrReportStale
+	}
+	if err := RequireCurrentTaskLaunchTeam(ctx, tx, workflow, attempt); err != nil {
+		return err
+	}
+	teamIssue := attempt.TeamIssue
+	if teamIssue == "" {
+		teamIssue = target.Issue
+	}
+	return RequireUnstoppedTaskLaunch(ctx, tx, target, number, teamIssue)
+}
+
+// RequireCurrentDesignNoticeBinding confirms that a pending relay is still for the same live launch.
+func RequireCurrentDesignNoticeBinding(ctx context.Context, tx pgx.Tx, issue, key, session string) error {
+	binding, ok := DesignNoticeBinding(key)
+	if !ok || session == "" {
+		return core.ErrReportStale
+	}
+	target := core.RunReportTarget{Issue: issue}
+	var number int64
+	err := tx.QueryRow(ctx, `select run_id::text, launch from workflow_run_launches
+		where issue_key = $1 and binding_id = $2::uuid and kind = 'task' and session = $3`, issue, binding, session).Scan(&target.Run, &number)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return core.ErrReportStale
+	}
+	if err != nil {
+		return err
+	}
+	_, teamIssue, err := core.TaskRunAuthority(ctx, tx, issue, target.Run)
+	if err != nil {
+		return err
+	}
+	if err := store.LockOwnersShared(ctx, tx, TaskTakeOwners(issue, teamIssue)...); err != nil {
+		return err
+	}
+	launch, err := workflowstore.ReadTaskLaunchExecution(ctx, tx, issue, target.Run, number)
+	if err != nil {
+		return err
+	}
+	if launch.BindingID != binding || launch.Session != session {
+		return core.ErrReportStale
+	}
+	return RequireCurrentDesignNoticeLaunch(ctx, tx, target, number, launch)
+}

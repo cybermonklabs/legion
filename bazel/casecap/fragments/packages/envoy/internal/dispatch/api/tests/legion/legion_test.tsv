@@ -25,6 +25,7 @@
 ["TestAnIssuesLegionReadCountsTheRunsRevision"]	300
 ["TestAnIssuesLegionReadLogsAWaitItCannotRead"]	300
 ["TestAnUnstartedChildIsCountedOnTheNearestCardAndNeverLosesItsOwn"]	300
+["TestApprovalNoticeCatchUpKeepsTheOriginalReceipt"]	300
 ["TestBodyWritesStoreLineFeeds"]	300
 ["TestClosedIssueRefusesHandoffWritesAndKeepsItsReads"]	300
 ["TestConcurrentHandoffWritesTakeDistinctVersions"]	300
@@ -61,6 +62,7 @@
 ["TestPlainFieldWritesStoreLineFeeds"]	300
 ["TestReplyAndAnchorWritesStoreLineFeeds"]	300
 ["TestResultScreenshotsWarnOfALoneCRAndKeepTheExistingReferenceCheck"]	300
+["TestRetiringABindingBeforeApprovalNoticeRelayPreventsDelivery"]	300
 ["TestSessionAndGateIdentifierWritesWarnOfALoneCR"]	300
 ["TestTheAgentsListStillAnswersAsBefore"]	300
 ["TestTheBoardClimbsThroughAnIssueWithOnlyPhaseWork"]	300

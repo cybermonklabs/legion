@@ -37,11 +37,12 @@ type statesListener struct {
 	base       string
 	log        io.Writer
 	command    *exec.Cmd
+	env        []string
 	exited     chan error
 	deliveries atomic.Int64
 }
 
-func startStatesListener(t *testing.T, natsURL, evidence string) *statesListener {
+func startStatesListener(t *testing.T, natsURL, evidence string, env ...string) *statesListener {
 	t.Helper()
 	binary := os.Getenv(statesListenerBinEnv)
 	if binary == "" {
@@ -50,7 +51,7 @@ func startStatesListener(t *testing.T, natsURL, evidence string) *statesListener
 	testbuild.ProvisionFixtureBuckets(t, natsURL, "-ci-evidence")
 	socket, port := heldSocket(t)
 	l := &statesListener{t: t, binary: binary, natsURL: natsURL, home: t.TempDir(), socket: socket,
-		base: fmt.Sprintf("http://127.0.0.1:%d", port), log: io.Discard}
+		base: fmt.Sprintf("http://127.0.0.1:%d", port), log: io.Discard, env: env}
 	if evidence != "" {
 		l.log = evidenceFile(t, filepath.Join(evidence, "listener.log"))
 	}
@@ -71,6 +72,7 @@ func (l *statesListener) start() {
 		"ENVOY_GITHUB_CI_COPIES=on",
 		"ENVOY_MERGE_WINDOW_APP_ID=" + strconv.Itoa(statesWindowAppID),
 	}
+	command.Env = append(command.Env, l.env...)
 	command.ExtraFiles = []*os.File{l.socket}
 	command.Stdout, command.Stderr = l.log, l.log
 	if err := command.Start(); err != nil {

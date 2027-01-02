@@ -1412,7 +1412,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.UpdateAsk:
 		return r.updateAsk(ctx, row, value)
 	case record.DesignNewsReconcile:
-		return r.designChanges(ctx, row)
+		return errors.Join(r.designChanges(ctx, row), r.deliverWorkerApprovals(ctx, row))
 	case record.StateChange, record.StateAdmission, record.StateBoot:
 		return r.stateEvents(ctx, row, payload)
 	case record.WorkerEvent:

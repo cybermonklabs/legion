@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -117,6 +118,14 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		}
 		return relayAttemptState{}, err
 	}
+	var approvalRetryBy time.Time
+	var approvalTried bool
+	if intent.Attempt > 1 && legionkit.IsTaskLaunchNotice(m.Message) {
+		approvalRetryBy, approvalTried, err = legionkit.TaskLaunchNoticeRetryHistory(ctx, tx, intent.PostID, intent.Target, intent.DedupeID)
+		if err != nil {
+			return relayAttemptState{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return relayAttemptState{}, err
 	}
@@ -124,6 +133,7 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	state := relayAttemptState{
 		claim: AttemptClaim{attempt: attempt.Attempt, claimedAt: renewed}, firstTried: firstTried, lastError: lastError,
 		holderAtSend: holderAtSend, holderEpochAtSend: holderEpochAtSend,
+		approvalRetryBy: approvalRetryBy, approvalTried: approvalTried,
 		connectedOnly: connectedOnly || isSessionSwitch(m.Message, attempt.Delivery), anyPrivate: anyPrivate,
 		protected: protected, byLimited: byLimited,
 	}
@@ -136,7 +146,9 @@ func (m *MessageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 func (m *MessageRelay) resolve(ctx context.Context, protected access.ProtectedProjects) (ResolvedMention, error) {
 	target := conversationkit.MessageTarget(m.Message.Target)
 	route := target
-	if m.read.SessionID != "" {
+	if legionkit.IsTaskLaunchNotice(m.Message) {
+		route = "session:" + m.Intent.Addressee
+	} else if m.read.SessionID != "" {
 		route = "session:" + m.read.SessionID
 	}
 	s := &Server{Server: m.S}
@@ -195,14 +207,97 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		(pending.resolved.Delivery == "steer" || pending.resolved.Delivery == "aside") {
 		directSend = &listenerwire.DirectSend{MessageID: m.Message.ID, Attempt: pending.attempt}
 	}
+	approvalNotice := legionkit.IsTaskLaunchNotice(m.Message)
+	wanted := contracts.ExpectsReplyOptional
+	if approvalNotice {
+		wanted = contracts.ExpectsReplyUnset
+	}
 	return resolvedDelivery{
 		project: pending.project, target: target, route: conversationkit.MessageTarget(m.Message.Target),
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.Message.ID},
 		body: m.Message.Body, idempotencyKey: m.Intent.DedupeID, urgency: pending.urgency,
-		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: state.connectedOnly,
+		wanted: wanted, frame: pending.frame, connectedOnly: state.connectedOnly,
 		directSend: directSend, throughRoleService: m.throughRoleService,
-		anyPrivate: state.anyPrivate, protected: state.protected, byLimited: state.byLimited,
+		approvalNotice: approvalNotice,
+		anyPrivate:     state.anyPrivate, protected: state.protected, byLimited: state.byLimited,
 	}, nil, nil
+}
+
+var errStaleLaunchNotice = errors.New("the recorded approval notice launch no longer holds the task")
+
+const approvalNoticeSendWindow = 2 * dispatchenvoy.CallWindow
+
+// Publication can occupy one relay connection; the remaining connections must be able to claim and settle other messages.
+var approvalNoticeSendSlot = make(chan struct{}, 1)
+
+func (m *MessageRelay) lockLaunchNotice(ctx context.Context, target ResolvedMention) (func(), error) {
+	session := m.Intent.Addressee
+	if m.Message.IssueKey == nil || session == "" || target.redirect != nil ||
+		target.SessionID != nil && *target.SessionID != session {
+		return nil, errStaleLaunchNotice
+	}
+	select {
+	case approvalNoticeSendSlot <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	tx, err := m.S.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		return legionkit.RequireCurrentDesignNoticeBinding(m.S.Deps.WorkflowContext(ctx), tx, *m.Message.IssueKey, m.Intent.DedupeID, session)
+	})
+	if err != nil {
+		<-approvalNoticeSendSlot
+		if errors.Is(err, core.ErrReportStale) || errors.Is(err, legionkit.ErrReportMissing) || errors.Is(err, pgx.ErrNoRows) {
+			return nil, errStaleLaunchNotice
+		}
+		return nil, err
+	}
+	release := func() {
+		defer func() { <-approvalNoticeSendSlot }()
+		clear, cancel := context.WithTimeout(context.WithoutCancel(ctx), unsentTryCleanup)
+		defer cancel()
+		_ = tx.Rollback(clear)
+	}
+	if err := store.AllowIdle(ctx, tx, approvalNoticeSendWindow); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+type taskNoticeReceiptReader interface {
+	ReadTaskNoticeReceipt(context.Context, dispatchenvoy.SendInput) (string, error)
+}
+
+func (s *Server) retiredApprovalNotice(ctx context.Context, m *MessageRelay, intent model.DeliveryIntent, tried bool, sendBy time.Time) (RelaySettle, bool, error) {
+	refused := RelaySettle{
+		claim: m.pending.AttemptClaim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
+		failure: new(errStaleLaunchNotice.Error()), updateAttempt: true,
+		answered: &listenerAnswered{sessionID: &intent.Addressee},
+	}
+	if !tried {
+		return refused, false, nil
+	}
+	reader, ok := s.Deps.Envoy.(taskNoticeReceiptReader)
+	if !ok {
+		return RelaySettle{}, false, dispatchenvoy.ErrUnavailable
+	}
+	body, _ := model.EventBody(m.Message.Body)
+	envelopeID, err := reader.ReadTaskNoticeReceipt(ctx, dispatchenvoy.SendInput{
+		TargetSession: intent.Addressee, Project: m.pending.project, Message: body,
+		IdempotencyKey: intent.DedupeID,
+		LimitPassed:    func() bool { return !time.Now().Before(sendBy) },
+	})
+	if errors.Is(err, dispatchenvoy.ErrNotFound) {
+		return refused, false, nil
+	}
+	if err != nil {
+		return RelaySettle{}, false, err
+	}
+	return RelaySettle{
+		claim: m.pending.AttemptClaim, intentState: model.IntentSent, attemptState: model.DeliveryStateSent,
+		envelopeID: &envelopeID, duplicate: true, updateAttempt: true,
+		answered: &listenerAnswered{sessionID: &intent.Addressee},
+	}, true, nil
 }
 
 var errStaleFixFinding = errors.New("the recorded session no longer holds the active CI fix for this finding")
@@ -269,7 +364,7 @@ func (m *MessageRelay) answer(ctx context.Context, outcome SendOutcome, state re
 	}
 	m.title = m.pending.resolved.title
 	answer := relayAnswer{handOn: true}
-	if (&Server{Server: m.S}).mayQueueForUnknownSession(m.Message, m.pending, state.connectedOnly, outcome.failure) {
+	if !legionkit.IsTaskLaunchNotice(m.Message) && (&Server{Server: m.S}).mayQueueForUnknownSession(m.Message, m.pending, state.connectedOnly, outcome.failure) {
 		renewed, held, err := (&Server{Server: m.S}).renewMessageIntentClaim(ctx, m.Message, m.pending, m.Intent.ID)
 		if err != nil {
 			return relayAnswer{}, err

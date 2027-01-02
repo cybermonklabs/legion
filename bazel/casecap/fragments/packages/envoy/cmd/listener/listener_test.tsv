@@ -773,6 +773,7 @@
 ["TestSubscribeHandlerWarnsWhenAPullRequestSubscriptionCarriesOnlyItsLifecycle"]	270
 ["TestSubscribeHandlerWarnsWhenGitHubRepositoryIsUnwired"]	270
 ["TestSubscribeHandler_RejectsEmptySessionID"]	270
+["TestTaskApprovalReceiptReadsOnlyTheOriginalSend"]	270
 ["TestTaskSubagentDirectSend"]	270
 ["TestTaskSubagentDirectSendRejectsSpecialRoutes"]	270
 ["TestTheBucketReadsRunTogetherAndEndWithTheirContext"]	270

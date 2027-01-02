@@ -540,6 +540,7 @@ export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 export const UNKEYED_V2_ROUTES: readonly string[] = [
   "/api/v2/issues/{key}/runs/{run}/launches/{number}",
   "/api/v2/issues/{key}/runs/{run}/launches/{number}/execution",
+  "/api/v2/issues/{key}/runs/{run}/launches/{number}/notices",
   "/api/v2/issues/{key}/runs/{run}/report-applications/{receipt}",
   "/api/v2/issues/{key}/runs/{run}/report-returns/{receipt}",
   "/api/v2/projects/{key}/legion/daemon",

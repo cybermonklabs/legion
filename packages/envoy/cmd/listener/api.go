@@ -489,7 +489,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		r = authorizeMailRequest(r, d)
 		record, w := beginMessageRoute(w, r, logger, sendRoute)
 		record.finishedBodyRefused = d.finishedBodyRefused
-		if r.Method != http.MethodPost {
+		if r.Method != http.MethodPost && r.Method != http.MethodPut {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
 		}
@@ -598,6 +598,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		if err := sendRefusal(d, item, placed.subject, placed.msgID, ofCaller); err != nil {
 			record.refuseSend(w, err)
+			return
+		}
+		if r.Method == http.MethodPut {
+			answerTaskNoticeReceipt(ctx, w, d, record, request, item, placed.msgID)
 			return
 		}
 		chargeItem := item
@@ -888,6 +892,49 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			Duplicate:      duplicate,
 		})
 	}
+}
+
+func answerTaskNoticeReceipt(ctx context.Context, w http.ResponseWriter, d *listenerDeps, record *requestRecord,
+	request listenerwire.SendRequest, item contracts.Envelope, msgID string) {
+	if item.Source != "dispatch" || item.SourceSession != "" || request.Role != "" ||
+		!strings.HasPrefix(request.IdempotencyKey, "design-news:") {
+		record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "a receipt lookup must name a direct Dispatch task approval notice")
+		return
+	}
+	ended, admitted := admitReports(w, d, record)
+	if !admitted {
+		return
+	}
+	defer ended()
+	lane := bus.ExceptionTopicPrefix + item.Topic
+	if err := d.client.UndeployedRefusal(ctx, lane); err != nil {
+		record.refuseBusUnavailable(w, err)
+		return
+	}
+	repeat, err := findStoredRepeat(ctx, d, item, lane, msgID, false)
+	if err == nil && repeat != nil {
+		err = repeat.unread
+	}
+	if err != nil {
+		record.refuseBusUnavailable(w, err)
+		return
+	}
+	if repeat == nil {
+		record.refuseWith(w, http.StatusNotFound, outcomeInvalidRequest, listenerwire.APIError{
+			Code: listenerwire.CodeTaskNoticeReceiptMissing, Error: "no stored approval notice matches this receipt lookup",
+		})
+		return
+	}
+	if repeat.handoff != nil || repeat.held.Topic != item.Topic || repeat.held.Source != item.Source ||
+		repeat.held.SourceSession != "" || repeat.held.Role != "" || repeat.held.PayloadSummary != item.PayloadSummary {
+		record.refuse(w, http.StatusConflict, outcomeInvalidRequest, "the key names a different stored delivery, not an approval receipt")
+		return
+	}
+	record.held, record.item = repeat.held.EventID, nil
+	record.accept(w, listenerwire.SendResponse{
+		Envelope:  listenerwire.Envelope{EventID: repeat.held.EventID, DedupeKey: repeat.held.DedupeKey},
+		Recipient: request.TargetSession, Duplicate: true,
+	})
 }
 
 const daemonCleanStopSkew = 5 * time.Minute

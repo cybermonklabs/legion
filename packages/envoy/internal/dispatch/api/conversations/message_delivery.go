@@ -77,6 +77,10 @@ func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		core.WriteError(w, r, apicode.MessageNotFound, "message not found")
 		return
 	}
+	if legionkit.IsTaskLaunchNotice(message) {
+		core.WriteError(w, r, apicode.MessageInput, "a launch approval notice may only be delivered to its bound launch")
+		return
+	}
 	if message.DeletedAt != nil {
 		s.WriteHandlerError(w, r, core.DeletedPostError(refs.ItemMessage))
 		return
@@ -662,6 +666,19 @@ func (s *Server) recordPendingMessageDelivery(
 		s.Publish(ctx, *superseded)
 	}
 	return nil
+}
+
+// QueueTaskLaunchNoticeRetry reuses the notice's target, event and key after its latest delivery failed.
+func (s *Server) QueueTaskLaunchNoticeRetry(ctx context.Context, tx pgx.Tx, message model.Message, actor model.Actor,
+	intent conversationkit.DeliveryIntentInsert, eventID *int64, eventSeq int64) error {
+	resolved := ResolvedMention{Target: intent.Target, Delivery: intent.Delivery, attemptSessionID: intent.Addressee}
+	var pending PendingMessageDelivery
+	if err := s.insertMessageDeliveryAttempt(ctx, tx, message, actor, resolved, &pending); err != nil {
+		return err
+	}
+	intent.Attempt, intent.ConnectedOnly = pending.attempt, pending.connectedOnly
+	_, err := s.commitRetryIntent(ctx, tx, intent, eventID, eventSeq, pending.claimedAt)
+	return err
 }
 
 func finishPendingMessageDelivery(

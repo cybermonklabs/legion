@@ -52,6 +52,7 @@
 ["TestReleaseClaimDeletesTheClaimUnderTheDaemonSession"]	300
 ["TestReviewsReadsEveryReviewOfADocumentNewestFirst"]	300
 ["TestSetStatusAtSendsDaemonActorAndAnswersTheWrittenIssue"]	300
+["TestTaskLaunchNoticeClientChecksTheExactReceipt"]	300
 ["TestTheBearerReachesNoOtherHostARedirectNames"]	300
 ["TestTheClientNamesItself"]	300
 ["TestTheClientReadsKindAndCarriesVersionOfEachReview"]	300

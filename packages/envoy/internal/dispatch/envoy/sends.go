@@ -51,6 +51,7 @@ type SendInput struct {
 	Role           string
 	Project        string
 	LimitPassed    func() bool
+	ApprovalNotice bool
 }
 
 // SendResult identifies the listener envelope emitted for a successful delivery. Duplicate
@@ -165,6 +166,9 @@ func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) 
 	if err != nil {
 		return SendResult{}, fmt.Errorf("encode POST %s body: %w", sendRoute, err)
 	}
+	if input.ApprovalNotice {
+		body.Handoff = new(false)
+	}
 	if !c.presentsIdentity() {
 		err := fmt.Errorf("%w (%s)", ErrNoListenerIdentity, input.described())
 		c.logger.Error("dispatch: a send is refused: this Dispatch presents no identity to the Envoy listener",
@@ -201,10 +205,52 @@ func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) 
 	if err := json.Unmarshal(answered, &answer); err != nil {
 		return SendResult{}, fmt.Errorf("%w: decode POST %s response: %v", ErrUnavailable, sendRoute, err)
 	}
+	if input.ApprovalNotice && answer.Duplicate {
+		receiptID, err := c.ReadTaskNoticeReceipt(ctx, input)
+		if err != nil {
+			return SendResult{}, fmt.Errorf("%w: %w", ErrStoreUnconfirmed, err)
+		}
+		answer.EventID = receiptID
+	}
+	if input.ApprovalNotice && (answer.Recipient != input.TargetSession || answer.EventID == "") {
+		return SendResult{}, fmt.Errorf("%w: the listener did not send to the selected approval worker", ErrStoreUnconfirmed)
+	}
 	return SendResult{
 		EnvelopeID: answer.EventID, Recipient: answer.Recipient, Duplicate: answer.Duplicate,
 		State: answer.State,
 	}, nil
+}
+
+// ReadTaskNoticeReceipt reads an existing listener receipt without publishing or waking its target.
+func (c *Client) ReadTaskNoticeReceipt(ctx context.Context, input SendInput) (string, error) {
+	if !c.presentsIdentity() {
+		return "", ErrNoListenerIdentity
+	}
+	call := c.newCall(http.MethodPut, sendRoute)
+	call.identityAlone, call.limitPassed = true, input.LimitPassed
+	var answer listenerwire.SendResponse
+	status, refusal, err := call.ask(ctx, "", listenerwire.SendRequest{
+		MessageBody: listenerwire.MessageBody{
+			Source: sendSource, Message: input.Message, IdempotencyKey: input.IdempotencyKey,
+		},
+		TargetSession: input.TargetSession,
+		Project:       c.sessionCopyForm.SendProject(input.Project),
+	}, &answer)
+	switch {
+	case err != nil:
+		return "", err
+	case refusal != nil:
+		var body listenerwire.APIError
+		if status == http.StatusNotFound && json.Unmarshal(refusal.Body, &body) == nil &&
+			body.Code == listenerwire.CodeTaskNoticeReceiptMissing {
+			return "", ErrNotFound
+		}
+		return "", listenerResponseError(refusal)
+	case status != http.StatusOK || !answer.Duplicate || answer.EventID == "" || answer.Recipient != input.TargetSession ||
+		answer.DedupeKey != contracts.AgentSendDedupeKey(input.TargetSession, input.IdempotencyKey):
+		return "", fmt.Errorf("%w: the listener did not return the exact task approval notice receipt", ErrUnavailable)
+	}
+	return answer.EventID, nil
 }
 
 // RolePublishInput is a targeted Dispatch delivery published to a role's topic through the

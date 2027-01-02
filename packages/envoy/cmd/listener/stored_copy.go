@@ -331,6 +331,10 @@ func storedRepeat(ctx context.Context, d *listenerDeps, logger *logging.Logger, 
 		}
 		return nil, nil
 	}
+	return findStoredRepeat(ctx, d, item, lane, keyed, unseen)
+}
+
+func findStoredRepeat(ctx context.Context, d *listenerDeps, item contracts.Envelope, lane, keyed string, unseen bool) (*keyedRepeat, error) {
 	lookup := func() (bus.StoredAck, error) {
 		seq, found, err := d.client.StoredUnderID(ctx, lane, keyed)
 		return bus.StoredAck{Sequence: seq, Duplicate: found}, err

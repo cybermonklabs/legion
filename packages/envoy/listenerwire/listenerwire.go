@@ -158,6 +158,8 @@ const CodeRoleClaimNotWritten = "role_claim_not_written"
 
 const CodeRoleNotKept = "role_not_kept"
 
+const CodeTaskNoticeReceiptMissing = "task_notice_receipt_missing"
+
 // CodeHolderConditionFailed (409): POST /v1/roles/set-if-holder found the role held by another
 // session the caller may see, which the answer names.
 const CodeHolderConditionFailed = "holder_condition_failed"
@@ -296,6 +298,7 @@ var codes = map[string]struct{}{
 	CodeHandoverUnrecorded:        {},
 	CodeRoleClaimNotWritten:       {},
 	CodeRoleNotKept:               {},
+	CodeTaskNoticeReceiptMissing:  {},
 	CodeHolderConditionFailed:     {},
 	CodeMalformedRecord:           {},
 	CodeRefilling:                 {},

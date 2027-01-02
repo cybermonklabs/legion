@@ -32,6 +32,7 @@ type TaskNoticeMessage struct {
 	sourceID  int64
 	sourceSeq int64
 	DedupeID  string `json:"-" dispatch:"private"`
+	launch    *launchNoticeWrite
 }
 
 type TaskFixNoticeSource struct {
@@ -213,8 +214,14 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 	nodes := make([]graphstore.Uncaused, len(notices))
 	for i, notice := range notices {
 		target := "session:" + notice.Session
+		id := ""
+		if notice.launch != nil {
+			id = notice.launch.id
+		} else {
+			id = uuid.NewString()
+		}
 		message := model.Message{
-			ID: uuid.NewString(), IssueKey: issue, Author: actor, Target: &target,
+			ID: id, IssueKey: issue, Author: actor, Target: &target,
 			Body: notice.Body, CreatedAt: createdAt,
 		}
 		node, err := conversationkit.PlanMessageNode(ctx, tx, message.ID, message.IssueKey, nil, actor, message.Target, createdAt)
@@ -248,6 +255,17 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		if notice.sourceID != 0 {
 			delivery, session = "btw", notice.Session
 		}
+		requester := author
+		var intents []string
+		saved := &intents
+		if notice.launch != nil {
+			session = notice.Session
+			requester, err = json.Marshal(notice.launch.requester)
+			if err != nil {
+				return nil, err
+			}
+			saved = &notice.launch.intents
+		}
 		intent := conversationkit.DeliveryIntentInsert{
 			PostKind: model.IntentPostMessage, PostID: message.ID, Target: target, Attempt: 1,
 			EventOwner: conversationkit.MessageEventOwnerKey(message, target), Addressee: notice.Session,
@@ -272,11 +290,11 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 			}
 			graphstore.QueueCaused(batch, nodes[i], cause)
 			batch.Queue("claim task notice delivery", `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by)
-				values ($1, 1, $2, $3, 'pending', now(), $4)`, message.ID, delivery, session, author)
+				insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, requested_by, connected_only)
+				values ($1, 1, $2, $3, 'pending', now(), $4, $5)`,
+				message.ID, delivery, session, requester, model.ConnectedOnlyColumn(intent.ConnectedOnly))
 			if notice.sourceID == 0 {
-				var intents []string
-				conversationkit.QueueLatestEventDeliveryIntent(batch, intent, &intents)
+				conversationkit.QueueLatestEventDeliveryIntent(batch, intent, saved)
 			}
 			return nil
 		}); err != nil {

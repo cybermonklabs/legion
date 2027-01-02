@@ -4,7 +4,9 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,10 +18,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -35,14 +40,15 @@ const localStopGrace = 15 * time.Second
 const localObserveInterval = 2 * time.Second
 
 type localPane struct {
-	taskScope runtime.TaskScopeConn
-	spec      runtime.SpawnSpec
-	cmd       *exec.Cmd
-	locator   runtime.Locator
-	pid       int
-	log       string
-	standIn   bool
-	done      chan struct{}
+	taskScope   runtime.TaskScopeConn
+	spec        runtime.SpawnSpec
+	cmd         *exec.Cmd
+	locator     runtime.Locator
+	pid         int
+	log         string
+	standIn     bool
+	launcherDir string
+	done        chan struct{}
 }
 
 func (p *localPane) running() bool {
@@ -117,6 +123,112 @@ func (r *localRuntime) daemonOverrides(rt runtime.Runtime) overrides {
 	}
 }
 
+type localLauncherRuntime struct {
+	*localRuntime
+	launcherconn.Agents
+	launchers   *launcherconn.Launchers
+	adapter     string
+	toolServers func(claim.Role, string) []shimwire.LauncherToolServer
+	ready       chan struct{}
+}
+
+func newLocalLauncherRuntime(r *localRuntime, adapter string, log *slog.Logger) *localLauncherRuntime {
+	launchers := launcherconn.New(nil, nil, log)
+	return &localLauncherRuntime{localRuntime: r, Agents: launchers.Agents(), launchers: launchers,
+		adapter: adapter, ready: make(chan struct{})}
+}
+
+func (r *localLauncherRuntime) overrides() overrides {
+	o := r.daemonOverrides(r)
+	open := o.runtime
+	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
+		held func() bool) (runtime.Runtime, error) {
+		keys := api.NewBootTokens(st)
+		listener.SetLauncherResolver(func(hello shimwire.LauncherHello) (stream.LauncherHandler, shimwire.LauncherHelloAck, string) {
+			select {
+			case <-r.ready:
+			case <-ctx.Done():
+				return nil, shimwire.LauncherHelloAck{}, "the fixture daemon stopped"
+			}
+			read, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), localStopGrace)
+			defer cancel()
+			key, known, err := keys.Resolve(read, hello.Token)
+			loc := runtime.Locator{Claim: key.Claim, Tmux: &runtime.TmuxLocator{Generation: key.Generation}}
+			if err != nil || !known || key.Stale || loc.LauncherID() != hello.PodUID {
+				return nil, shimwire.LauncherHelloAck{}, "the fixture launcher does not hold this claim's current boot key"
+			}
+			issue, _ := key.Claim.Issue()
+			return r.launchers.Accept(key.Claim, issue, time.Time{}, hello), shimwire.LauncherHelloAck{AgentRuns: true}, ""
+		})
+		return open(ctx, listener, address, apps, roleApps, repository, st, cached, held)
+	}
+	o.bootAgentRuns = func(runs *taskwayRuns) {
+		r.launchers.AgentRuns = runs
+		close(r.ready)
+	}
+	return o
+}
+
+func (r *localLauncherRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	if spec.AgentProgram == "" || spec.ResumeSessionFile != "" {
+		return r.localRuntime.Spawn(ctx, spec)
+	}
+	return r.launchWith(ctx, spec, r)
+}
+
+func (r *localLauncherRuntime) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	return r.resumeWith(ctx, prev, spec, r)
+}
+
+func (r *localLauncherRuntime) FindTaskProcess(_ context.Context, token claim.Token, generation uint64) (runtime.Locator, bool, error) {
+	p := r.current(token)
+	if p == nil || p.spec.Generation != generation {
+		return runtime.Locator{}, false, nil
+	}
+	return p.locator, p.running(), nil
+}
+
+func (r *localLauncherRuntime) UnansweredReports(loc runtime.Locator) (int, bool) {
+	state, connected := r.launchers.State(loc.Claim, loc.LauncherID())
+	return state.UnansweredReports, connected && !state.UnsentReportsUnknown
+}
+
+func (r *localLauncherRuntime) startProgram(ctx context.Context, pane *localPane, prompt, dir string, env []string) error {
+	spec := pane.spec
+	state := filepath.Join(pane.launcherDir, "state")
+	launch, err := r.launchers.Await(ctx, spec.Claim, pane.locator.LauncherID())
+	if err != nil {
+		return err
+	}
+	text, err := os.ReadFile(prompt)
+	if err != nil {
+		return err
+	}
+	role := spec.ServesAs
+	if role == "" {
+		role = spec.Role
+	}
+	conversation := spec.ResumeSession
+	if conversation == "" {
+		conversation = spec.ResumeSessionID
+	}
+	configDir := filepath.Join(state, "claude")
+	var servers []shimwire.LauncherToolServer
+	if r.toolServers != nil {
+		servers = r.toolServers(spec.Role, configDir)
+	}
+	return r.launchers.Start(ctx, spec.Claim, launch, shimwire.LauncherStart{
+		ID: "start-" + strconv.FormatUint(spec.Generation, 10), Generation: spec.Generation, Claim: string(spec.Claim),
+		Argv: []string{r.adapter}, TaskScope: spec.TaskScope, Files: map[string]string{"role.md": string(text)},
+		Env: append(env, "XDG_STATE_HOME="+state, "CLAUDE_CONFIG_DIR="+configDir),
+		Agent: &shimwire.LauncherAgentOrder{Program: spec.AgentProgram, Issue: spec.Issue, Role: string(spec.Role), RoleType: string(role),
+			Directory: dir, Conversation: conversation, Executable: "/bin/true", SkillInstaller: "/bin/true", Model: spec.Model,
+			ToolServers:  servers,
+			RoleTextFile: filepath.Join(pane.launcherDir, shimwire.GenerationDir(spec.Generation), "role.md")},
+	})
+}
+
 const localHoldDetail = "a step of this proof holds the claim: the runtime is saying nothing about its process"
 
 type localHold struct {
@@ -178,7 +290,13 @@ func (r *localRuntime) killEverything() {
 	started := slices.Clone(r.started)
 	r.mu.Unlock()
 	for _, pane := range started {
-		_ = syscall.Kill(-pane.pid, syscall.SIGKILL)
+		if pane.launcherDir != "" {
+			if pane.running() {
+				_ = r.stop(context.Background(), pane.locator)
+			}
+		} else {
+			_ = syscall.Kill(-pane.pid, syscall.SIGKILL)
+		}
 	}
 	for _, pane := range started {
 		select {
@@ -240,6 +358,10 @@ func (r *localRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runti
 }
 
 func (r *localRuntime) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	return r.resumeWith(ctx, prev, spec, nil)
+}
+
+func (r *localRuntime) resumeWith(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec, acp *localLauncherRuntime) (runtime.Locator, error) {
 	if prev != nil {
 		if err := r.awaitGone(ctx, *prev); err != nil {
 			return runtime.Locator{}, err
@@ -250,10 +372,14 @@ func (r *localRuntime) Resume(ctx context.Context, prev *runtime.Locator, spec r
 			return runtime.Locator{}, fmt.Errorf("resume %s: the recorded session file is missing: %s", spec.Claim, spec.ResumeSessionFile)
 		}
 	}
-	return r.launch(ctx, spec)
+	return r.launchWith(ctx, spec, acp)
 }
 
 func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	return r.launchWith(ctx, spec, nil)
+}
+
+func (r *localRuntime) launchWith(ctx context.Context, spec runtime.SpawnSpec, acp *localLauncherRuntime) (runtime.Locator, error) {
 	if err := runtime.ValidateSpawnSpec(spec, nil); err != nil {
 		return runtime.Locator{}, err
 	}
@@ -314,9 +440,23 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 		variables = append(variables, workspace.ReviewHeadEnv+"="+spec.ReviewHead, workspace.ReviewBaseEnv+"="+spec.ReviewBase)
 	}
 
-	standIn := r.standsIn != nil && r.standsIn(spec.Claim)
+	byCommand := acp != nil && spec.AgentProgram != ""
+	standIn := !byCommand && r.standsIn != nil && r.standsIn(spec.Claim)
 	argv, pairs := slices.Clone(standInCommand), []string(nil)
-	if !standIn {
+	var launcherDir string
+	var launcherGeneration uint64
+	switch {
+	case byCommand:
+		launcherDir = filepath.Join(r.stateDir, "a"+strconv.Itoa(seq))
+		if err := os.Mkdir(launcherDir, 0o700); err != nil {
+			return runtime.Locator{}, fmt.Errorf("make the fixture launcher's directory: %w", err)
+		}
+		launcherGeneration = spec.Generation
+		loc := runtime.Locator{Claim: spec.Claim, Tmux: &runtime.TmuxLocator{Generation: launcherGeneration}}
+		argv = []string{r.legion, "worker-shim", "launcher", "--connect", r.stream, "--token-file", boot.Path,
+			"--role", string(spec.Role), "--sandbox", "fixture", "--pod-uid", loc.LauncherID(),
+			"--private-dir", launcherDir, "--reap-orphans", "--stop-grace", "2s"}
+	case !standIn:
 		if argv, pairs, err = r.agentCommand(spec, boot, promptFile); err != nil {
 			return runtime.Locator{}, err
 		}
@@ -354,12 +494,12 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 		return runtime.Locator{}, fmt.Errorf("spawn %s: read pid %d's start ticks: %w", spec.Claim, pid, err)
 	}
 	pane := &localPane{
-		spec: spec, cmd: cmd, pid: pid, log: logPath, standIn: standIn, done: make(chan struct{}),
+		spec: spec, cmd: cmd, pid: pid, log: logPath, standIn: standIn, done: make(chan struct{}), launcherDir: launcherDir,
 		locator: runtime.Locator{
 			Runtime:     runtime.RuntimeTmux,
 			Claim:       spec.Claim,
 			Incarnation: strconv.Itoa(pid) + ":" + strconv.FormatUint(ticks, 10),
-			Tmux:        &runtime.TmuxLocator{Window: window, Pane: "%" + strconv.Itoa(pid)},
+			Tmux:        &runtime.TmuxLocator{Window: window, Pane: "%" + strconv.Itoa(pid), Generation: launcherGeneration},
 		},
 	}
 	r.mu.Lock()
@@ -379,6 +519,13 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 		r.report(runtime.Observation{Locator: pane.locator, Kind: runtime.Gone, At: time.Now(),
 			Detail: "the worker's process group ended; its log is " + logPath})
 	}()
+	if byCommand {
+		start, cancel := context.WithTimeout(ctx, localStopGrace)
+		defer cancel()
+		if err := acp.startProgram(start, pane, promptFile, workDir, cmd.Env); err != nil {
+			return runtime.Locator{}, errors.Join(err, r.stop(ctx, pane.locator))
+		}
+	}
 	return pane.locator, nil
 }
 
@@ -524,18 +671,22 @@ func (r *localRuntime) stop(ctx context.Context, loc runtime.Locator) error {
 	if !ok {
 		return nil
 	}
-	if r.conns != nil {
-		if conn, has := r.conns.Conn(loc.Claim); has {
-			shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), localStopGrace)
-			_ = conn.Shutdown(shutdown)
-			cancel()
+	if pane.launcherDir == "" {
+		if r.conns != nil {
+			if conn, has := r.conns.Conn(loc.Claim); has {
+				shutdown, cancel := context.WithTimeout(context.WithoutCancel(ctx), localStopGrace)
+				_ = conn.Shutdown(shutdown)
+				cancel()
+			}
 		}
-	}
-	if pane.standIn {
-		if !pane.running() {
+		if pane.standIn {
+			if !pane.running() {
+				return nil
+			}
+		} else if waitGone(pane, localStopGrace) {
 			return nil
 		}
-	} else if waitGone(pane, localStopGrace) {
+	} else if !pane.running() {
 		return nil
 	}
 	_ = r.kill(-pane.pid, syscall.SIGTERM)

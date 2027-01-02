@@ -4650,6 +4650,55 @@ func TestSendsToAnUnresponsiveRecipientAreCountedOnlyWhenStored(t *testing.T) {
 	}
 }
 
+func TestTaskApprovalReceiptReadsOnlyTheOriginalSend(t *testing.T) {
+	t.Parallel()
+	rig := newListenerRig(t, nil)
+	worker := rig.register(t, "ses_approval_notice_receipt", "Planner")
+	listener, token := listenerForDispatch(t, rig.cold, v1Routes(t, rig.cold))
+	const key = "design-news:2a48dce8-aec5-4b9f-83b3-5e4f8c2bde33:spec@2"
+	const words = "The approved design changed"
+	call := func(method, session, credential string) *httptest.ResponseRecorder {
+		t.Helper()
+		body := fmt.Sprintf(`{"target_session":%q,"source":"dispatch","message":%q,"idempotency_key":%q}`, session, words, key)
+		request := httptest.NewRequest(method, "/v1/messages/send", strings.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer "+credential)
+		answer := httptest.NewRecorder()
+		listener.ServeHTTP(answer, request)
+		return answer
+	}
+	want := func(method, session, credential string, status int) listenerwire.SendResponse {
+		t.Helper()
+		answer := call(method, session, credential)
+		if answer.Code != status {
+			t.Fatalf("%s send for %s returned %d, want %d", method, session, answer.Code, status)
+		}
+		var receipt listenerwire.SendResponse
+		if status == http.StatusOK {
+			if err := json.Unmarshal(answer.Body.Bytes(), &receipt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return receipt
+	}
+	missing := call(http.MethodPut, worker.id, token)
+	var noReceipt listenerwire.APIError
+	if missing.Code != http.StatusNotFound || json.Unmarshal(missing.Body.Bytes(), &noReceipt) != nil ||
+		noReceipt.Code != listenerwire.CodeTaskNoticeReceiptMissing {
+		t.Fatalf("PUT send for %s returned %d, want 404 with the typed missing receipt", worker.id, missing.Code)
+	}
+	first := want(http.MethodPost, worker.id, token, http.StatusOK)
+	if first.EventID == "" || first.Duplicate {
+		t.Fatal("the missing receipt lookup published a send")
+	}
+	recovered := want(http.MethodPut, worker.id, token, http.StatusOK)
+	if !recovered.Duplicate || recovered.EventID != first.EventID || recovered.Recipient != worker.id {
+		t.Fatal("the receipt lookup did not return the original envelope for the original receiver")
+	}
+	want(http.MethodPut, "ses_other_approval_worker", token, http.StatusNotFound)
+	receivedOnce(t, worker, "", rig.heard(t, worker, []string{words}), words)
+}
+
 type noInterestRecordFixture struct {
 	AfterThisChange map[string]json.RawMessage `json:"after_this_change"`
 }

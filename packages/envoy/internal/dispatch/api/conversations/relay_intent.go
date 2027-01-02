@@ -164,7 +164,7 @@ func (s *Server) tryIntent(
 		return model.IntentOutcome{}, err
 	}
 	prepared, outcome := s.prepareDeliveryAudience(ctx, send)
-	if message, ok := attempt.(*MessageRelay); ok && outcome.failure == "" {
+	if message, ok := attempt.(*MessageRelay); ok && outcome.failure == "" && !send.approvalNotice {
 		err := message.checkFixFinding(ctx, prepared.target)
 		if errors.Is(err, errStaleFixFinding) {
 			return settle(RelaySettle{
@@ -212,6 +212,32 @@ func (s *Server) tryIntent(
 	if !now.Before(limit) {
 		return s.endUnsentTry(ctx, intent, attempt, state, *try, limit, sendBy, fence)
 	}
+	var releaseNotice func()
+	if send.approvalNotice {
+		message := attempt.(*MessageRelay)
+		var lockErr error
+		releaseNotice, lockErr = message.lockLaunchNotice(ctx, send.target)
+		if lockErr != nil {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), unsentTryCleanup)
+			defer cancel()
+			if try.changed {
+				if err := s.undoStamp(cleanup, intent, try.firstTried, fence); err != nil {
+					return model.IntentOutcome{}, errors.Join(lockErr, err)
+				}
+			}
+			if !errors.Is(lockErr, errStaleLaunchNotice) {
+				return model.IntentOutcome{}, errors.Join(lockErr, attempt.undoStopped(cleanup, fence))
+			}
+			answer, recovered, err := s.retiredApprovalNotice(ctx, message, intent, state.approvalTried || intent.FirstTriedAt != nil, sendBy)
+			if err != nil {
+				return model.IntentOutcome{}, errors.Join(err, attempt.undoStopped(cleanup, fence))
+			}
+			if recovered {
+				turn.Release(true)
+			}
+			return settle(answer)
+		}
+	}
 	if outcome.failure == "" {
 		prepared.deadline = func() time.Time {
 			if fence.Deadline != nil {
@@ -221,18 +247,31 @@ func (s *Server) tryIntent(
 			}
 			return sendBy
 		}
-		outcome = s.SendResolvedDelivery(ctx, prepared)
+		outcome = func() SendOutcome {
+			if releaseNotice == nil {
+				return s.SendResolvedDelivery(ctx, prepared)
+			}
+			defer releaseNotice()
+			bounded, cancel := context.WithTimeout(ctx, approvalNoticeSendWindow)
+			defer cancel()
+			return s.SendResolvedDelivery(bounded, prepared)
+		}()
 		*sendMade = *sendMade || outcome.sendMade
 		if outcome.notSent {
 			return s.endUnsentTry(ctx, intent, attempt, state, *try, limit, sendBy, fence)
 		}
 		outcome.observeDelivered(fence)
+	} else if releaseNotice != nil {
+		releaseNotice()
 	}
 	fence.RunAfterAnswered()
 
 	again, err := s.retries(ctx, intent, attempt, state, outcome)
 	if err != nil {
 		return model.IntentOutcome{}, err
+	}
+	if !again && send.approvalNotice && strings.HasPrefix(outcome.failure, contracts.NoLiveSession) {
+		again = !now.Add(retry.Delay(intent.AttemptCount + 1)).After(limit)
 	}
 	if again {
 		return s.recordIntentRetry(ctx, intent, attempt, outcome, fence)
@@ -363,6 +402,8 @@ type relayAttemptState struct {
 	lastError         *string
 	holderAtSend      *string
 	holderEpochAtSend *int64
+	approvalRetryBy   time.Time
+	approvalTried     bool
 	connectedOnly     bool
 	anyPrivate        bool
 	protected         access.ProtectedProjects
@@ -378,6 +419,9 @@ func (s relayAttemptState) mayHaveArrived(intent model.DeliveryIntent) bool {
 func (s relayAttemptState) deadline(intent model.DeliveryIntent, attemptCreatedAt, now time.Time) time.Time {
 	intent.FirstTriedAt = s.firstTried
 	bound := intent.RetryDeadline(attemptCreatedAt, now)
+	if !s.approvalRetryBy.IsZero() && s.approvalRetryBy.Before(bound) {
+		bound = s.approvalRetryBy
+	}
 	if day := intent.DayEnd(); s.connectedOnly && day.Before(bound) {
 		return day
 	}

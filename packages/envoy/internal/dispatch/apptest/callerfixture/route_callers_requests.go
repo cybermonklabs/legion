@@ -254,6 +254,14 @@ func callerTaskWrite(_ *testing.T, w *CallerWorld, mount CallerMount) func(*test
 	})
 }
 
+func callerTaskNotice(_ *testing.T, w *CallerWorld, mount CallerMount) func(*testing.T) CallerBuilt {
+	return w.WritesBuild(mount, func(t *testing.T) CallerSend {
+		request := testserver.TaskLaunchNoticeRequest(t, w.Tour, w.Tour.Issue(t), mount.Method == http.MethodPut)
+		return CallerSend{Method: mount.Method, Target: CallerFilled(t, "/api/v2"+testserver.TaskLaunchNoticePattern, request.Path, nil),
+			Body: request.Body, Header: request.Header}
+	})
+}
+
 func callerWorkflowImport(_ *testing.T, w *CallerWorld, mount CallerMount) func(*testing.T) CallerBuilt {
 	return w.WritesBuild(mount, func(t *testing.T) CallerSend {
 		t.Helper()

@@ -14,6 +14,7 @@ go_library(
         "qualified_need_fleet.go",
         "server_embedding.go",
         "task_dependent_notices.go",
+        "task_launch_notice.go",
         "task_pull_default.go",
         "task_take_authority.go",
         "workflow_people.go",

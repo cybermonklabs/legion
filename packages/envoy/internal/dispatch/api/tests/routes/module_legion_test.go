@@ -17,6 +17,14 @@ import (
 )
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
+	"POST /api/v2" + testserver.TaskLaunchNoticePattern: {
+		postCall: postCall{succeeds: true},
+		sendPrepared: func(t *testing.T, rig *locksteps.StoreWriterRig, fixture everyKindFixture, _, _ string) *httptest.ResponseRecorder {
+			t.Helper()
+			tour := &testserver.RouteTour{Handler: rig.Handler, Database: rig.Database, BrokerTokens: rig.Broker, Served: rig.Served}
+			return tour.CreateTaskLaunchNotice(t, apitest.TourIssue{Key: fixture.issue, Document: fixture.document})
+		},
+	},
 	"POST /api/v2/issues/{key}/parent-approvals": {
 		postCall: postCall{succeeds: true},
 		sendPrepared: func(t *testing.T, rig *locksteps.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
