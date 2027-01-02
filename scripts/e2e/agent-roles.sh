@@ -199,8 +199,10 @@ judge_model_errors() {
       (if $name != "plain" and $r.last == true and $runs.plain.last == true then
          must(($tries | length) == ($runs.plain.tries | length); "the run \($name) has \($tries | length) tries, and the plain run \($runs.plain.tries | length)")
        else empty end),
-      rule($r.told | type == "array"; $r.told | length == 1; "nobody read what the architect was told in the run \($name)";
-        "the architect was told \($r.told | length) times in the run \($name), want once"),
+      # An architect that starts the task again gets one more message, about the new launch.
+      ([$r.told[]? | [scan("attempt [0-9a-f-]+, launch [0-9]+")][0] // ""] | group_by(.) | map(length)) as $each |
+      rule($r.told | type == "array"; $each != [] and all($each[]; . == 1); "nobody read what the architect was told in the run \($name)";
+        "the architect was told \($each | max // 0) times in the run \($name), want once"),
       must(all($r.told[]?; contains($tries[-1].said // "")); "the message to the architect does not give the error in the run \($name)")),
     (("provider", "adapter") as $by | (.refused[$by] // {}) as $f |
       rule(($f.given // 0) > 0 and ($f.record | type) == "object"; $f.record.said | words; "nobody saw a refusal of the \($by)";
@@ -313,9 +315,10 @@ def aimed($with; $word; $target): [.[] | select(.done == true) | .runs[]? | sele
   def to: [splits(" +")][:4] | if any(.[]; startswith("-")) then null else .[3] end;
   any(.[]; to == $target) and all(.[]; (contains($word) | not) or to == $target);'
 
+# A compacted conversation begins with a summary, which can name the word of the subagent.
 kinds='def kinds($agent; $mark; $compacted):
   [.[] |
-    {tools, kind: (if .first // "" | contains($mark) then "subagent" elif .agent != $agent then "other" elif .at > $compacted then "compacted" else "main" end)}];'
+    {tools, kind: (if .agent == $agent and .at > $compacted then "compacted" elif .first // "" | contains($mark) then "subagent" elif .agent != $agent then "other" else "main" end)}];'
 
 said_to='def said_to($message):
   (map(.kind == "user" and .message == $message) | index(true)) as $from |
@@ -495,6 +498,8 @@ records_model_errors() {
     expect 0 '' ".runs[\"$each\"] |= (.tries[] |= . + {code: \"529\", said: \"it failed\"} | .told = [\"it failed\"])"
     expect 1 "the daemon has a try without a reason in the run $each" ".runs[\"$each\"].tries[0].said = \"\""
     expect 1 "the architect was told 2 times in the run $each, want once" ".runs[\"$each\"].told += [\"529 overloaded\"]"
+    expect 0 '' ".runs[\"$each\"].told = [1, 2 | \"529 overloaded, attempt 0a-1, launch \\(.)\"]"
+    expect 1 "the architect was told 2 times in the run $each, want once" ".runs[\"$each\"].told = [2, 2 | \"529 overloaded, attempt 0a-1, launch \\(.)\"]"
     expect 1 "the architect was told 0 times in the run $each, want once" ".runs[\"$each\"].told = []"
     expect 1 "the message to the architect does not give the error in the run $each" ".runs[\"$each\"].told = [\"it failed\"]"
     expect 2 "UNKNOWN nobody read what the architect was told in the run $each" "del(.runs[\"$each\"].told)"
@@ -1168,8 +1173,8 @@ EOF
   test_ended_outside
   test_cases
   gives 'the kinds of the requests' "kinds(\"s\"; \"MARK\"; 50) | map(.kind)" \
-    '[{"at":1,"agent":"s","tools":["a"],"first":"go"},{"at":60,"agent":"s","tools":["a"],"first":"go"},{"at":60,"agent":"s","tools":["a"],"first":"say MARK"},{"at":60,"agent":"o","tools":["a"]},{"at":1,"agent":"s"}]' \
-    '["main","compacted","subagent","other","main"]'
+    '[{"at":1,"agent":"s","tools":["a"],"first":"go"},{"at":60,"agent":"s","tools":["a"],"first":"go"},{"at":40,"agent":"s","tools":["a"],"first":"say MARK"},{"at":60,"agent":"o","tools":["a"],"first":"say MARK"},{"at":60,"agent":"s","tools":["a"],"first":"a summary with MARK"},{"at":60,"agent":"o","tools":["a"]},{"at":1,"agent":"s"}]' \
+    '["main","compacted","subagent","subagent","compacted","other","main"]'
   gives 'the results of the tests' ran_tests "$(jq -Rs . <<'EOF'
 {"Action":"run","Test":"TestRoleMail/later"}
 # a line of the compiler
@@ -1290,7 +1295,15 @@ in_container() {
 
 read_of() { talk "$1" read >"$at/read-$1.new" && mv "$at/read-$1.new" "$at/read-$1.json"; }
 of() { jq -r "${@:2}" "$at/read-$1.json"; }
-write_to() { sent=$(talk "$1" say "$2" 2>>"$at/errors") || lack "nobody can write to the $1"; }
+# An agent that has just started has no socket for a moment. Nothing was sent then, so the message goes again.
+write_to() {
+  local until=$((SECONDS + 300))
+  until sent=$(talk "$1" say "$2" 2>"$at/refused"); do
+    cat "$at/refused" >>"$at/errors"
+    grep -qE '^connect (ENOENT|ECONNREFUSED) ' "$at/refused" && ((SECONDS < until)) || lack "nobody can write to the $1" || return 1
+    sleep 2
+  done
+}
 since_sent='def since($sent): if .log == $sent.log then [.lines[] | select(.n > $sent.from)] else .lines end;'
 replied() { read_of "$1" && reply=$(of "$1" -ec --argjson sent "$sent" "$since_sent$said_to"'since($sent) | said_to($sent.message) | select(. != null)'); }
 say() { write_to "$1" "$2" && { within "$3" "the $1 answered" replied "$1" || lack "the $1 did not end its turn about a message"; }; }
