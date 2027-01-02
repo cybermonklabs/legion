@@ -227,7 +227,11 @@ function noticesOf(
   const newest = newestChanges(view);
   for (const removal of news.takenOff) {
     const { topic, reason } = removal;
-    const isOwnEnd = newest.get(topic)?.kind === "unfollow";
+    const isOwnEnd =
+      newest.get(topic)?.kind === "unfollow" &&
+      !topicForms(normalizeSubscriptionTopic(topic)).some(
+        (form) => saved?.topics.includes(form) && !staysFollowed(form)
+      );
     if (!isOwnEnd && (reason === "changed_elsewhere" || !staysFollowed(topic)))
       add(refusedWords(removal), aboutTopic(topic) + newId());
   }
