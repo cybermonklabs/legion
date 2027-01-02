@@ -123,6 +123,9 @@ func writesOnNoIssue(t *testing.T, tour *testserver.RouteTour, steps []testserve
 		}
 		for _, key := range keys {
 			tour, request := step.SetupMethod(t, tour)
+			if route.Caller.ProvenIssueDaemon {
+				request.As = testserver.TourBearer("agent-token")
+			}
 			if request.As != testserver.TourBearer("agent-token") || !route.Ref.Entry && mount.At != nil && !request.Chooses(t, tour, route, mount.At.Entry) {
 				continue
 			}

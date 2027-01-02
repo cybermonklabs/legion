@@ -215,7 +215,7 @@ func TestV2RouteTour(t *testing.T) {
 						return
 					}
 					wantStatus := http.StatusNotFound
-					if route.PrivacyStoresReach && route.Method == http.MethodPut {
+					if route.Caller.ProvenIssueDaemon || route.PrivacyStoresReach && route.Method == http.MethodPut {
 						wantStatus = missing.Code.Status()
 					}
 					if code, _ := testserver.RefusalOf(t, response); response.Code != wantStatus || code != missing.Code.Name() {

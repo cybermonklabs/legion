@@ -675,7 +675,7 @@ func checkOutsideReviewAttestation(t *testing.T, version string, named bool) {
 	}
 	issueDaemon := "legion-daemon:" + issue.Project
 	assignment := report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
-	outsideReview := func(task string) report.Receipt {
+	outsideReview := func(task string) (report.Receipt, testserver.TourCaller) {
 		t.Helper()
 		granted := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the outside review",
 			source.Call(t, http.MethodPost, "/tasks/"+task+"/take", taker.Daemon,
@@ -690,9 +690,10 @@ func checkOutsideReviewAttestation(t *testing.T, version string, named bool) {
 			}), http.StatusOK)
 		return source.ReportFor(t, granted.Attempt, binding, reviewer, report.Facts{
 			Summary: "Reviewed the input in " + task, Verdict: "pass", Commit: apitest.TaskWorkflowHead, Body: "{}", PullRequest: &assignment,
-		})
+		}), reviewer
 	}
-	receipt, other := outsideReview("review"), outsideReview("other-review")
+	receipt, reviewer := outsideReview("review")
+	other, _ := outsideReview("other-review")
 	if receipt.HandoffID == "" || other.HandoffID == "" || receipt.HandoffID == other.HandoffID || receipt.Verdict != other.Verdict {
 		t.Fatalf("the fixture needs two distinct signed reports with the same verdict: %+v and %+v", receipt, other)
 	}
@@ -806,10 +807,10 @@ func checkOutsideReviewAttestation(t *testing.T, version string, named bool) {
 			t.Fatalf("attestation fields differ from the issue daemon and recorded attempt: %+v", row)
 		}
 		if row.Report == nil || *row.Report != receipt.HandoffID {
-			t.Fatalf("attestation report reference: got %v, want the signed review handoff %s", row.Report, receipt.HandoffID)
+			t.Fatalf("attestation report reference: got %q, want the signed review handoff %q", core.Deref(row.Report), receipt.HandoffID)
 		}
 		kept := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "read the signed report behind the attestation",
-			source.Call(t, http.MethodGet, "/runs/"+receipt.Run+"/reports/"+receipt.ID, source.Daemon, nil), http.StatusOK))
+			source.Call(t, http.MethodGet, "/runs/"+receipt.Run+"/reports/"+receipt.ID, reviewer, nil), http.StatusOK))
 		if kept.ID != receipt.ID || kept.HandoffID != *row.Report || !kept.ForLaunch(issue.Key, step.ID, receipt.Launch, step.Session) ||
 			kept.Commit != row.ReadHead || kept.Verdict != row.Verdict || kept.PullRequest == nil ||
 			kept.PullRequest.Repository != assignment.Repository || kept.PullRequest.Number != assignment.Number {
