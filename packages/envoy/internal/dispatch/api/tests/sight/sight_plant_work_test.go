@@ -231,7 +231,7 @@ func (p sightPlanter) plantSuperseded() {
 	check := apitest.ResultBody("dispatch://"+seen+"/artifact/verification-md#b-k1", "pass", apitest.HeadCommit, nil)
 	later := apitest.RecordBranchResultAsPerson(p.t, handler, seen, apitest.SightControl, check).ID
 	earlier := apitest.RecordBranchResultAsPerson(p.t, handler, p.f.HiddenChild, apitest.SightControl, check).ID
-	p.exec("SEEN's result in place of HIDDEN's", hiddenSupersession, later, earlier)
+	p.exec("SEEN's result in place of HIDDEN's", apitest.InsertSupersession, later, earlier)
 	p.f.WalkMarkers = append(p.f.WalkMarkers, earlier)
 }
 

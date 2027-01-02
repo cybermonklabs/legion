@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -37,7 +37,7 @@ func TestTheReferenceSummaryAdmitsTheReadersOfTheReferencesRead(t *testing.T) {
 
 func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Clock: clocktest.New(time.Now()), GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: issues.ReferencesClosureBoundForTest}})
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Clock: clocktest.New(time.Now()), GraphTestOptions: testserver.GraphTestOptions{ReferencesBound: nodes.ReferencesClosureBoundForTest}})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	apitest.CreateReferenceAPIProject(t, handler, "OPS")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
@@ -71,11 +71,11 @@ func TestEachV2ReferencesListPagesPastItsLimit(t *testing.T) {
 	wantNames[[2]string{"artifact", citing.ID}] = "cites.md"
 
 	target := "/api/v2/issues/" + issue.Key + "/references"
-	read := func(t *testing.T, query string, trees bool) (core.PageForTest[issues.ReferenceRowV2ForTest], string) {
+	read := func(t *testing.T, query string, trees bool) (core.PageForTest[nodes.ReferenceRowV2ForTest], string) {
 		t.Helper()
 		response := testserver.ListRead(t, handler, target+query, apitest.ListReadOptions{Trees: trees})
 		tag := apitest.ListETagOf(t, response, "GET "+target+query)
-		answer := apitest.DecodeBody[core.PageForTest[issues.ReferenceRowV2ForTest]](t, response)
+		answer := apitest.DecodeBody[core.PageForTest[nodes.ReferenceRowV2ForTest]](t, response)
 		raw := apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, response)
 		for index, row := range answer.Items {
 			node := [2]string{row.Node.Kind, row.Node.ID}

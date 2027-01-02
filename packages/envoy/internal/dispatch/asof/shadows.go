@@ -31,9 +31,7 @@ var shadows = [...]shadow{
 	{Table: "asks", Definition: asksShadow},
 	{Table: "ask_followers", Definition: askFollowersShadow},
 	{Table: "comments", Definition: commentsShadow},
-	{Table: "messages", Definition: messagesShadow},
 	{Table: "comment_deliveries", Definition: commentDeliveriesShadow},
-	{Table: "message_deliveries", Definition: messageDeliveriesShadow},
 	{Table: "artifacts", Definition: artifactsShadow},
 	{Table: "artifact_retirements", Definition: artifactRetirementsShadow},
 	{Table: "artifact_deletions", Definition: artifactDeletionsShadow},
@@ -175,7 +173,7 @@ func jsonValue(expr string) string {
 	return "nullif(" + expr + ", 'null'::jsonb)"
 }
 
-// postHistoryMigration is INFRA-1523's migration 20261110224508. From the time schema_migrations
+// postHistoryMigration is migration 20261110224508. From the time schema_migrations
 // records for it, every edit and delete of a comment or a message writes a post_body_history row
 // in its own transaction.
 const postHistoryMigration = "20261110224508"
@@ -184,21 +182,8 @@ const postHistoryMigration = "20261110224508"
 // post's history rows with its edit and delete events from this time on.
 const postHistoryBegan = `(select m.applied_at from public.schema_migrations m where m.version = ` + postHistoryMigration + `)`
 
-// historyEventsCount is the number of the edit and delete events (rewrites, a SQL list) of the
-// post whose row the alias post names that began at or after post_body_history began and at or
-// before the cut cut (a timestamptz literal or parameter), read from public.events, the log as it
-// is now, by the post's id in their payload. It reads the post's state events (states, a SQL list
-// that holds rewrites) through postEvents, and tests the type and the times outside it, so only
-// the post's own index serves the read. The time post_body_history began is a subquery's value,
-// which the planner prices as a range of a fixed share of the log, so a comparison with it beside
-// the post's id can read as the cheaper scan through events_created_at, every event between the
-// history's start and the cut for each post, as a comparison with the cut can (ownEvents). The
-// transaction of each such event wrote one history row, and the rows of a post in edited_at, id
-// order are the rows of those events in their order. An edit's transaction begins before it takes
-// the post's lock, so a row's edited_at does not pair it with its event: two edits can overlap,
-// and the first then writes its row after the second began.
-func historyEventsCount(post, states, rewrites, cut string) string {
-	return `(select count(*) from (` + postEvents(post+".id", states) + `) r
+func historyEventsCount(events, rewrites, cut string) string {
+	return `(select count(*) from (` + events + `) r
 		where r.type in ` + rewrites + ` and r.created_at >= ` + postHistoryBegan + ` and r.created_at <= ` + cut + `)`
 }
 
@@ -233,7 +218,7 @@ func historyEventsCount(post, states, rewrites, cut string) string {
 // A scan of the item's own index reads each event's row for its type or its payload anyway, so the
 // tests outside the subquery read the rows a test inside it would. An order and a limit outside it
 // do not stop that scan early: PostgreSQL pushes neither into a subquery it cannot flatten. So a
-// read of the newest event at the cut or the first after it (commentsShadow, messagesShadow,
+// read of the newest event at the cut or the first after it (commentsShadow,
 // asksShadow, anchorsAroundTheCut, AsksWordingUnknownStatement, CommentBodiesNotGivenStatement)
 // fetches each of the item's state events, a few for each item, and sorts them, where with the
 // tests inside, a scan of the index in id order could stop at the first event that passes the test
@@ -254,12 +239,11 @@ func ownEvents(key, id, types string, dated bool) string {
 func postEvents(id, types string) string { return ownEvents("id", id, types, false) }
 
 // rewriteAfterCut is the select of the id and the created_at of the first edit or delete event
-// (rewrites, a SQL list) after the cut (cut, a timestamptz literal or parameter) of the post whose
-// row the alias post names; it answers no row where the post has none. It reads the post's state
-// events (states, a SQL list that holds rewrites) through postEvents, and tests the type and the
-// time, orders and limits outside it.
-func rewriteAfterCut(post, states, rewrites, cut string) string {
-	return `select r.id, r.created_at from (` + postEvents(post+".id", states) + `) r
+// (rewrites, a SQL list) after the cut (cut, a timestamptz literal or parameter) that events, the
+// read of a post's state events (postEvents, or commentStates for a comment), gives; it answers no
+// row where the post has none. It tests the type and the time, orders and limits outside that read.
+func rewriteAfterCut(events, rewrites, cut string) string {
+	return `select r.id, r.created_at from (` + events + `) r
 		where r.type in ` + rewrites + ` and r.created_at > ` + cut + `
 		order by r.id limit 1`
 }
@@ -268,8 +252,9 @@ func rewriteAfterCut(post, states, rewrites, cut string) string {
 // the events'. post is the row's alias and column post_body_history's column that names it;
 // newest is the alias of its newest state event at the cut and later the alias of its first
 // edit or delete event after the cut (rewriteAfterCut; each with no row when there is none);
-// states and rewrites are the post's state types and its edit and delete types (SQL lists). A
-// post deleted at any time reads with no body (decision 14), as the present read gives it.
+// events is the read of the post's state events and rewrites its edit and delete types (a SQL
+// list). A post deleted at any time reads with no body (decision 14), as the present read gives
+// it.
 //
 //   - No edit or delete after the cut: the row's body.
 //   - The first such event began at or after post_body_history did: the body that event
@@ -279,7 +264,7 @@ func rewriteAfterCut(post, states, rewrites, cut string) string {
 //   - An edit made before that history began (no row holds what it replaced): the body of the
 //     newest event at the cut, unless that event cut it at 32,000 UTF-16 units
 //     (body_truncated), which the answer names absent (reason T).
-func postBodyAtCut(post, column, newest, later, states, rewrites, cut string) string {
+func postBodyAtCut(post, column, newest, later, events, rewrites, cut string) string {
 	return `case
 			when ` + post + `.deleted_at is not null then ''
 			when ` + later + `.id is null then ` + post + `.body
@@ -287,7 +272,7 @@ func postBodyAtCut(post, column, newest, later, states, rewrites, cut string) st
 				select h.body from public.post_body_history h
 				where h.` + column + ` = ` + post + `.id
 				order by h.edited_at, h.id
-				offset ` + historyEventsCount(post, states, rewrites, cut) + ` limit 1), '')
+				offset ` + historyEventsCount(events, rewrites, cut) + ` limit 1), '')
 			when coalesce((` + newest + `.payload->>'body_truncated')::boolean, false) then ''
 			else coalesce(` + newest + `.payload->>'body', '')
 		end`

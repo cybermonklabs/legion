@@ -28,7 +28,10 @@ go_binary(
 go_test(
     name = "calloutd_test",
     size = "small",
-    srcs = ["main_test.go"],
+    srcs = [
+        "introspect_test.go",
+        "main_test.go",
+    ],
     data = [":calloutd"],  # keep
     embed = [":calloutd_lib"],
     env = {"ENVOY_TEST_BINARIES": json.encode({
@@ -38,7 +41,9 @@ go_test(
             "path": "$(rlocationpath :calloutd)",
         }],
     })},  # keep
-    deps = select({
+    deps = [
+        "//packages/envoy/cipherfake",
+    ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/cipher/config",
             "//packages/envoy/internal/cipher/identity/boot",

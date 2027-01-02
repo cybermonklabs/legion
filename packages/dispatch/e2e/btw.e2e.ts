@@ -119,7 +119,7 @@ test("/btw with nothing after it keeps an agent's direct composer from sending, 
     const page = await alice.newPage();
     const posts: string[] = [];
     page.on("request", (request) => {
-      if (request.method() === "POST" && request.url().includes("/api/v1/agents/")) {
+      if (request.method() === "POST" && request.url().includes("/api/v2/agents/")) {
         posts.push(request.url());
       }
     });
@@ -151,7 +151,7 @@ test("/btw with nothing after it keeps an agent's direct composer from sending, 
     await expect(reason).toHaveCount(0);
 
     const sent = page.waitForRequest(
-      (request) => request.method() === "POST" && request.url().includes("/api/v1/agents/")
+      (request) => request.method() === "POST" && request.url().includes("/api/v2/agents/")
     );
     await send.click();
     const later = await sent;

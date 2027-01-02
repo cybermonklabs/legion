@@ -23,7 +23,7 @@ import (
 // holds: at the end of its transaction, or while it waits for a holder where it builds or drops an index concurrently,
 // which no transaction may. None takes ACCESS EXCLUSIVE on a relation of the held list, the tables that long reads hold,
 // but those that testdata/lock_form_migrations.txt names. Each of these also runs behind a holder of each relation whose
-// saves or reads it holds up, and has to show one of the two lock forms (lockTrace).
+// saves or reads it holds up, and has to show one of the lock forms (lockTrace).
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -130,33 +130,62 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270102044500_graph_edges_one_reply": {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
-		"20270102110000_cancellation_answers_of_graph_nodes": {
+		"20270102051855_graph_tuples_moved_links_in": {
+			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
+		"20270102070000_cancellation_answers_of_graph_nodes": {
 			"graph_nodes":                        {"RowShareLock", "ShareRowExclusiveLock"},
 			"workflow_plan_cancellation_answers": {"ShareRowExclusiveLock"},
 		},
-		"20270102110050_milestone_facts_of_graph_tuples": {"graph_tuples": {"AccessExclusiveLock"}},
-		"20270102110100_cancellation_answers_leave_workflow_nodes": {
+		"20270102070050_milestone_facts_of_graph_tuples": {"graph_tuples": {"AccessExclusiveLock"}},
+		"20270102070100_cancellation_answers_leave_workflow_nodes": {
 			"workflow_nodes":                     {"AccessExclusiveLock"},
 			"workflow_plan_cancellation_answers": {"AccessExclusiveLock"},
 		},
-		"20270102110200_priority_nodes_view": {
+		"20270102070200_priority_nodes_view": {
 			"key_fills": {"RowExclusiveLock"}, "priority_nodes": {"AccessExclusiveLock"},
 		},
-		"20270102110300_priority_tuples_view": {
+		"20270102070300_priority_tuples_view": {
 			"key_fills": {"RowExclusiveLock"}, "priority_tuples": {"AccessExclusiveLock"},
 		},
-		"20270102110400_workflow_nodes_view": {
+		"20270102070400_workflow_nodes_view": {
 			"key_fills": {"RowExclusiveLock"}, "workflow_nodes": {"AccessExclusiveLock"},
 		},
-		"20270102110500_workflow_tuples_view": {
+		"20270102070500_workflow_tuples_view": {
 			"key_fills": {"RowExclusiveLock"}, "workflow_step_fill": {"RowExclusiveLock", "ShareRowExclusiveLock"},
 			"workflow_tuples": {"AccessExclusiveLock"},
 		},
-		"20270102120000_old_names_of_the_graph_gone": {
+		"20270102071000_old_names_of_the_graph_gone": {
 			"key_fills": {"RowExclusiveLock"}, "table_copies": {"RowExclusiveLock", "RowShareLock"}, "table_copy_open": {"RowExclusiveLock", "RowShareLock"},
 			"priority_nodes": {"AccessExclusiveLock"}, "priority_tuples": {"AccessExclusiveLock"},
 			"workflow_nodes": {"AccessExclusiveLock"}, "workflow_tuples": {"AccessExclusiveLock"},
 		},
+	}
+
+	wantAboveAccessRead["20261230200008_comments_broadcast_id_fkey"] = map[string][]string{
+		"broadcasts": {"ShareRowExclusiveLock"},
+		"comments":   {"ShareRowExclusiveLock"},
+	}
+	wantAboveAccessRead["20261230200016_comments_moved"] = map[string][]string{
+		"comments": {"AccessExclusiveLock"},
+	}
+	wantAboveAccessRead["20261230200017_comments_answer_target"] = map[string][]string{
+		"comments": {"AccessExclusiveLock"},
+	}
+	wantAboveAccessRead["20270101182000_comment_note"] = map[string][]string{
+		"comments": {"AccessExclusiveLock", "ShareUpdateExclusiveLock"},
+	}
+	wantAboveAccessRead["20261230200104_message_bridge"] = map[string][]string{
+		"ask_rewrites":                {"ShareRowExclusiveLock"},
+		"comment_deliveries":          {"ShareRowExclusiveLock"},
+		"comments":                    {"ShareRowExclusiveLock"},
+		"going_request_posts":         {"ShareRowExclusiveLock"},
+		"item_person_mentions":        {"ShareRowExclusiveLock"},
+		"message_deliveries":          {"ShareRowExclusiveLock"},
+		"message_send_request_keys":   {"ShareRowExclusiveLock"},
+		"messages":                    {"ShareRowExclusiveLock"},
+		"post_body_history":           {"ShareRowExclusiveLock"},
+		"user_agent_thread_dismissed": {"ShareRowExclusiveLock"},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
@@ -284,7 +313,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := heldRelationLockErrors(controlLocks, existingRelations, heldRelations); !slices.Equal(got, []string{"comments"}) {
+	if got := heldRelationLockErrors(controlLocks, existingRelations, nil, heldRelations); !slices.Equal(got, []string{"comments"}) {
 		t.Fatalf("a transaction that alters comments and reads messages violates the rule on %v, want [comments]; its locks: %v", got, controlLocks)
 	}
 	if err := control.Rollback(ctx); err != nil {
@@ -309,7 +338,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		for relation := range standing {
 			existing[relation] = true
 		}
-		for _, relation := range heldRelationLockErrors(locks, existing, heldRelations) {
+		dropped := droppedRelations(t, ctx, runnerConn, standing)
+		for _, relation := range heldRelationLockErrors(locks, existing, dropped, heldRelations) {
 			t.Errorf("%s took AccessExclusiveLock on held relation %s beside another existing relation", name, relation)
 		}
 		aboveRead := map[string][]string{}
