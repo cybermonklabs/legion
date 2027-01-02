@@ -36,6 +36,14 @@ func main() {
 	table := flag.String("table", "", "the file of uploads for the mode table")
 	shapes := flag.String("shapes", "", "the changes of the mode twin: bytes of the block/of the paragraph/from the first change to the last/changed/places/growth/1 if the number of blocks changed, with commas between them")
 	flag.IntVar(&near, "near", near, "how many bytes may stand between two changed places that are cut as one piece")
+	turns := flag.Int("turns", 2, "how many calls for display run at once")
+	wait := flag.Duration("wait", 150*time.Millisecond, "how long one answer waits for its turns")
+	rounds := flag.Int("rounds", 200, "how often the readers and searches of the mode display ask at once")
+	shares := flag.String("shares", "75,5,20", "the shares of comment pages, old versions and issue trees among the readers")
+	readRate := flag.Float64("reads", 0, "readers that arrive each second")
+	searchRate := flag.Float64("searches", 0, "searches that arrive each second")
+	writeRate := flag.Float64("writes", 25, "edits and uploads that arrive each second")
+	duration := flag.Duration("for", 5*time.Minute, "how long the readers arrive")
 	flag.Parse()
 	if *mode == "verdict" {
 		tellVerdicts(os.Stdin)
@@ -116,6 +124,12 @@ func main() {
 	case "heap":
 		engine.Close()
 		measureHeap()
+	case "display":
+		warmUp(engine, *instances, *warmth)
+		measureDisplay(engine, displayPlan{
+			instances: *instances, turns: *turns, rounds: *rounds, wait: *wait, duration: *duration, readers: 20, searches: 5,
+			shares: sharesOf(*shares), readRate: *readRate, searchRate: *searchRate, writeRate: *writeRate,
+		})
 	case "blocks":
 		compareBlocks(engine, *count, *seed, *show)
 	default:
