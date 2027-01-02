@@ -10,6 +10,7 @@ import {
 } from "@legion/contracts";
 import { outage } from "@legion/contracts/http-status";
 import {
+  AirlockTunnelRefusedError,
   type AskOwner,
   answeredByOlderBuild,
   type DispatchClient,
@@ -42,15 +43,15 @@ export type AskComparison =
     };
 
 // Every 4xx answer to the create's dry run is a refusal that the create would meet too, whoever
-// gave it: Dispatch, or a proxy or gateway on the way, and 401 as well. 408 and 429 say to try
-// again later, so they count, as a 5xx or no answer does, as a comparison the command did not read.
+// gave it: Dispatch, a proxy or gateway on the way, or the airlock proxy that refuses the
+// connection itself, and 401 as well. 408 and 429 say to try again later, so they count, as a 5xx
+// or no answer does, as a comparison the command did not read.
 function createDryRunRefused(error: unknown): boolean {
-  return (
-    error instanceof DispatchServiceError &&
-    error.status >= 400 &&
-    error.status < 500 &&
-    !outage(error.status)
-  );
+  const status =
+    error instanceof DispatchServiceError || error instanceof AirlockTunnelRefusedError
+      ? error.status
+      : 0;
+  return status >= 400 && status < 500 && !outage(status);
 }
 
 // The dry run of a create checks the ask, and the uploads it plans, as the create and the uploads

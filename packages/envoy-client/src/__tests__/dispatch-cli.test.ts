@@ -397,7 +397,9 @@ let roundTrip: (
 let issueArtifacts: readonly object[] = [];
 let uploadRefusal: (() => Response) | undefined;
 let settledBy: Record<string, unknown> | undefined;
-let createDryRunAnswer: (() => Response) | undefined;
+let createDryRunAnswer:
+  | ((body: { readonly comparison?: unknown }) => Response | Promise<Response>)
+  | undefined;
 
 const server = Bun.serve({
   port: 0,
@@ -444,7 +446,7 @@ const server = Bun.serve({
     if (searchParams.get("dry_run") === "true") {
       dryRuns.push({ method: request.method, path: `${pathname}${search}`, body });
       if (request.method !== "POST") return new Response(null, { status: 204 });
-      if (createDryRunAnswer !== undefined) return createDryRunAnswer();
+      if (createDryRunAnswer !== undefined) return await createDryRunAnswer(body);
       return Response.json({
         id: body.comparison,
         ...(settledBy === undefined
@@ -2861,6 +2863,13 @@ describe("the dispatch CLI", () => {
   // warning, as for any dry run that Dispatch could not answer.
   test.each([
     [
+      "a 401",
+      () =>
+        Response.json({ code: "UNAUTHORIZED", error: "the token has expired" }, { status: 401 }),
+      1,
+      "the token has expired",
+    ],
+    [
       "a 409",
       () => Response.json({ code: "ISSUE_CLOSED", error: "DSP-1 is closed" }, { status: 409 }),
       1,
@@ -2875,6 +2884,12 @@ describe("the dispatch CLI", () => {
         }),
       1,
       "answered 400",
+    ],
+    [
+      "a 408",
+      () => Response.json({ code: "REQUEST_TIMEOUT", error: "too slow" }, { status: 408 }),
+      0,
+      "could not check the ask with Dispatch",
     ],
     [
       "a 429",
@@ -2902,15 +2917,52 @@ describe("the dispatch CLI", () => {
     }
   );
 
+  test("ask --dry-run refuses the ask when the airlock proxy refuses the create's dry run with a 407", async () => {
+    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.searchParams.get("dry_run") === "true") {
+        throw Object.assign(
+          new Error("Proxy refused to open a tunnel: 407 Proxy Authentication Required"),
+          { code: "ERR_PROXY_TUNNEL" }
+        );
+      }
+      return await fetch(input, init);
+    }) as typeof fetch;
+    const dry = await run([...askOnIssue, "--question", "May I push?", "--dry-run"], omp, "", {
+      fetchImpl,
+    });
+    expect(dry.code, dry.stdout + dry.stderr).toBe(1);
+    expect(dry.stdout + dry.stderr).toContain(
+      "the airlock proxy refused the connection (407 Proxy Authentication Required)"
+    );
+    expect(postedAsks()).toEqual([]);
+  });
+
   // The comparison in the create's dry run has its own time (INFRA-10401), which the dry run's
-  // deadline holds beside the time of any other dry run.
+  // deadline holds beside the time of any other dry run. The create's dry run answers here once
+  // six seconds have passed, past DRY_RUN_DEADLINE_MS: each deadline of that length or less has
+  // then ended, and the dry run still reads the answer.
   test("ask's --dry-run waits the comparison's own time for the create's dry run", async () => {
-    const timeouts = spyOn(AbortSignal, "timeout");
+    const deadlines: { readonly ms: number; readonly end: AbortController }[] = [];
+    const timeouts = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const end = new AbortController();
+      deadlines.push({ ms, end });
+      return end.signal;
+    });
+    // A signal aborts its fetch at once, before this answer leaves.
+    createDryRunAnswer = ({ comparison }) => {
+      for (const { ms, end } of deadlines) {
+        if (ms <= 6_000) end.abort(new DOMException("The operation timed out.", "TimeoutError"));
+      }
+      return Response.json({ id: comparison, outcome: "passed" });
+    };
     try {
       const dry = await run([...askOnIssue, "--question", "May I push?", "--dry-run"], omp);
       expect(dry.code, dry.stdout + dry.stderr).toBe(0);
-      expect(timeouts.mock.calls.map(([ms]) => ms)).toContain(
-        DRY_RUN_DEADLINE_MS + ASK_COMPARISON_WAIT_MS
+      expect(dry.stderr).not.toContain("warning");
+      expect(deadlines.map(({ ms }) => ms)).toContain(DRY_RUN_DEADLINE_MS + ASK_COMPARISON_WAIT_MS);
+      expect(dryRuns).toContainEqual(
+        expect.objectContaining({ method: "POST", path: "/api/v2/issues/DSP-1/asks?dry_run=true" })
       );
     } finally {
       timeouts.mockRestore();

@@ -116,6 +116,16 @@ const lost: Answer = () => {
   throw Object.assign(new TypeError("fetch failed"), { code: "ECONNRESET" });
 };
 
+// The airlock proxy's refusal to open the connection, as Bun's fetch gives it; with no status in
+// its words, it says nothing of the write.
+const tunnelRefused =
+  (said: string): Answer =>
+  () => {
+    throw Object.assign(new Error(`Proxy refused to open a tunnel${said}`), {
+      code: "ERR_PROXY_TUNNEL",
+    });
+  };
+
 function created(comparison?: Record<string, unknown>, advice?: Record<string, unknown>): Answer {
   return ({ body }) =>
     Response.json(
@@ -782,8 +792,8 @@ describe("a picture in the question", () => {
   });
 
   // Each answer to the create's dry run of an ask with a picture (INFRA-10262). Any 4xx but 408
-  // and 429 is a refusal that the create would meet too, whoever gave it, so it ends the command
-  // before the upload.
+  // and 429 is a refusal that the create would meet too, whoever gave it, the airlock proxy that
+  // refuses the connection included, so it ends the command before the upload.
   test.each([
     ["a 401", refused(401, "UNAUTHORIZED", "the token has expired"), "the token has expired"],
     ["a 403", refused(403, "FORBIDDEN", "not a member of DSP"), "not a member of DSP"],
@@ -798,6 +808,11 @@ describe("a picture in the question", () => {
         }),
       "answered 400",
     ],
+    [
+      "the airlock proxy's 407 to the connection",
+      tunnelRefused(": 407 Proxy Authentication Required"),
+      "the airlock proxy refused the connection (407 Proxy Authentication Required)",
+    ],
   ] satisfies [string, Answer, string][])(
     "whose dry run was refused with %s ends the command before the upload",
     async (_what, compare, words) => {
@@ -809,14 +824,16 @@ describe("a picture in the question", () => {
     }
   );
 
-  // A 408, a 429, a 5xx or no answer in the comparison's time is an answer the command could not
-  // read. The ask keeps INFRA-10401's unread create, and --force too: its pictures are then
-  // checked only as they upload and as the ask is written.
+  // A 408, a 429, a 5xx, no answer in the comparison's time, or a connection the proxy closed
+  // with no status is an answer the command could not read. The ask keeps INFRA-10401's unread
+  // create, and --force too: its pictures are then checked only as they upload and as the ask is
+  // written.
   test.each([
     ["a 408", refused(408, "REQUEST_TIMEOUT"), 0],
     ["a 429", refused(429, "RATE_LIMITED"), 0],
     ["a 5xx", refused(503, "SHUTTING_DOWN"), 0],
     ["no answer", silence, ASK_COMPARISON_WAIT_MS],
+    ["a connection the airlock proxy closed with no status", tunnelRefused(""), 0],
   ] satisfies [string, Answer, number][])(
     "whose comparison ended with %s is uploaded, and the question is created unread",
     async (_what, compare, at) => {
