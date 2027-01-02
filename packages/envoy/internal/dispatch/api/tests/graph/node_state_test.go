@@ -185,7 +185,7 @@ func TestALensTakenGoneTakesItsFindingsAndRisksGone(t *testing.T) {
 
 	before := apitest.StateTupleCount(t, rig.Database)
 	shared := stateAsToken("agent-token", "ses_shared_bearer_01", lens.Address, graphstore.StateGone)
-	sharedRefusal := apitest.RequireRefused(t, shared, http.StatusForbidden, apicode.StateNotPermitted.V1Name(), lens.Address)
+	sharedRefusal := apitest.RequireRefused(t, shared, http.StatusForbidden, apicode.StateNotPermitted.Name(), lens.Address)
 	if after := apitest.StateTupleCount(t, rig.Database); after != before {
 		t.Fatalf("the shared bearer's refused gone moved the state tuples from %d to %d", before, after)
 	}
@@ -198,7 +198,7 @@ func TestALensTakenGoneTakesItsFindingsAndRisksGone(t *testing.T) {
 	}))
 	before = apitest.StateTupleCount(t, rig.Database)
 	refused := stateAsToken(bobToken, bobSession, own.Address, graphstore.StateGone)
-	bobsRefusal := apitest.RequireRefused(t, refused, http.StatusForbidden, apicode.StateNotPermitted.V1Name(), own.Address)
+	bobsRefusal := apitest.RequireRefused(t, refused, http.StatusForbidden, apicode.StateNotPermitted.Name(), own.Address)
 	if bobs, sharedBearers := strings.ReplaceAll(bobsRefusal.Error, own.Address, "<lens>"), strings.ReplaceAll(sharedRefusal.Error, lens.Address, "<lens>"); bobs != sharedBearers {
 		t.Fatalf("bob's gone on his own lens is refused %q, and the shared bearer's on alice's %q: want one body once the lens is substituted", bobs, sharedBearers)
 	}

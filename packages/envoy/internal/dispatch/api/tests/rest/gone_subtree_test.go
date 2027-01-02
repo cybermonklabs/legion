@@ -108,10 +108,10 @@ func TestANodeTakenGoneTakesItsWholePartOfSubtree(t *testing.T) {
 		"finding": ownFinding,
 	} {
 		refused := asAgent(routes.State(rig.Issue, address, graphstore.StateGone))
-		if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), apicode.StateNotPermitted.V1Name()) ||
+		if refused.Code != http.StatusForbidden || !strings.Contains(refused.Body.String(), apicode.StateNotPermitted.Name()) ||
 			!strings.Contains(refused.Body.String(), address) {
 			t.Errorf("the agent's gone on its own %s %s answers %d %s, want 403 %s naming it: a person alone takes a %s to gone",
-				name, address, refused.Code, refused.Body.String(), apicode.StateNotPermitted.V1Name(), name)
+				name, address, refused.Code, refused.Body.String(), apicode.StateNotPermitted.Name(), name)
 		}
 		if state := testserver.StoredNodeOf(t, rig.Database, address).State; state != graphstore.StateLive {
 			t.Errorf("after the agent's gone on its own %s %s, it is %s, want the live it held", name, address, state)
@@ -223,11 +223,11 @@ func TestANodeTakenGoneTakesItsWholePartOfSubtree(t *testing.T) {
 		refused := response.Code == http.StatusForbidden
 		if refused {
 			refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-			refused = refusal.Code == apicode.StateNotPermitted.V1Name() && strings.Contains(refusal.Error, address)
+			refused = refusal.Code == apicode.StateNotPermitted.Name() && strings.Contains(refusal.Error, address)
 		}
 		if !refused {
 			t.Errorf("%s answers %d %s, want 403 %s naming %s: a person alone takes a lens, a finding, a risk or a constraint to gone, its author included",
-				name, response.Code, response.Body.String(), apicode.StateNotPermitted.V1Name(), address)
+				name, response.Code, response.Body.String(), apicode.StateNotPermitted.Name(), address)
 		}
 		after := testserver.StoredStateOf(t, settle.Database, address)
 		if after.State != held.State {

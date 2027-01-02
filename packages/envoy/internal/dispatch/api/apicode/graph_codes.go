@@ -36,7 +36,7 @@ var (
 )
 
 var (
-	AskHoldsState        = both("ASK_HOLDS_STATE", http.StatusConflict, "The node is the block of a question in a document, and the ask holds the question's state; the error names the ask, or says that no ask holds the question yet, and nothing is written.")
+	AskHoldsState        = v2Only("ASK_HOLDS_STATE", http.StatusConflict, "The node is the block of a question in a document, and the ask holds the question's state; the error names the ask, or says that no ask holds the question yet, and nothing is written.")
 	ConstraintInput      = v2Only("CONSTRAINT_INPUT", http.StatusBadRequest, "A constraint is neither a standard with its reference nor a measurement with its value and where it was taken; the error names the fields.")
 	FindingInput         = v2Only("FINDING_INPUT", http.StatusBadRequest, "A finding holds no text.")
 	LensInput            = v2Only("LENS_INPUT", http.StatusBadRequest, "A lens names no node it is invoked on, or a finding of it holds no text.")
@@ -47,7 +47,7 @@ var (
 	PointerInput         = v2Only("POINTER_INPUT", http.StatusBadRequest, "A pointer names a kind or an action the route does not write, or no far end, or a from with an action other than retarget; the error names what it admits.")
 	RiskInput            = v2Only("RISK_INPUT", http.StatusBadRequest, "A risk leaves out its lens, its heading, its early warning or its prevention; the error names the field.")
 	SettleNotPermitted   = v2Only("SETTLE_NOT_PERMITTED", http.StatusForbidden, "The credential may not settle the node or take its settlement back; on a requirement, a check or a supersession of an issue both need approve.")
-	StateNotPermitted    = both("STATE_NOT_PERMITTED", http.StatusForbidden, "The credential may not move the node to the state: a person alone takes a node to gone, and any other caller moves only a node it wrote into or out of proposed or settled.")
+	StateNotPermitted    = v2Only("STATE_NOT_PERMITTED", http.StatusForbidden, "The credential may not move the node to the state: a person alone takes a node to gone, and any other caller moves only a node it wrote into or out of proposed or settled.")
 )
 
 var (

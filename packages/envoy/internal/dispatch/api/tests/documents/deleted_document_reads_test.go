@@ -437,6 +437,10 @@ var deletedSearchTargets = map[string]string{
 	"GET /api/v2/search-results": "/api/v2/search-results?q=" + apitest.DeletedSearchWord + "&project=",
 }
 
+var deletedOtherBodies = map[string][]any{
+	"PUT /api/v2/issues/{key}/nodes/{id}/state": {map[string]any{"state": graphstore.StateSettled}},
+}
+
 func (route deletedRoute) TargetOf(name string, f *deletedFixture, s deletedSubject) string {
 	if search, ok := deletedSearchTargets[name]; ok {
 		return search + f.project
@@ -590,6 +594,10 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 			switch deletedDocumentAnswers[route] {
 			case answer410:
 				apitest.RequireDeletedAnswer(t, what, response)
+				for _, body := range deletedOtherBodies[route] {
+					walk.body = fixed(body)
+					apitest.RequireDeletedAnswer(t, fmt.Sprintf("%s, sent %v", what, body), walk.Send(t, route, f, subject))
+				}
 			case answerLive:
 				was, now := before[route+" "+subject.name], deletedAnswerOf(response)
 				if now.status != was.status {

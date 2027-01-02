@@ -138,7 +138,9 @@ func probeEachRouteAcrossProjects(t *testing.T, table []core.ApiRouteForTest) {
 		if request, ours := reasoning[name]; ours {
 			delete(reasoning, name)
 			probed = append(probed, name)
-			probeAcrossProjects(t, handler, table, route, request, owned)
+			for _, probe := range append([]reasoningProbe{request}, request.also...) {
+				probeAcrossProjects(t, handler, table, route, probe, owned)
+			}
 			continue
 		}
 		waitRoute := waitProbes[name]
@@ -544,6 +546,7 @@ type reasoningProbe struct {
 	target  string
 	body    map[string]any
 	refused string
+	also    []reasoningProbe
 }
 
 func reasoningCrossProject(owned crossProject) map[string]reasoningProbe {
@@ -562,7 +565,9 @@ func reasoningCrossProject(owned crossProject) map[string]reasoningProbe {
 		"POST /api/v2/issues/{key}/nodes/{id}/findings": {target: nodeV2(owned.tradeoff, "findings"), refused: "NOT_FOUND", body: finding},
 		"POST /api/v2/issues/{key}/nodes/{id}/pointers": {target: nodeV2(owned.tradeoff, "pointers"), refused: "NOT_FOUND", body: pointer},
 		"PUT /api/v2/issues/{key}/nodes/{id}/state": {target: nodeV2(owned.tradeoff, "state"), refused: "NOT_FOUND",
-			body: map[string]any{"state": graphstore.StateSettled}},
+			body: map[string]any{"state": graphstore.StateSettled}, also: []reasoningProbe{
+				{target: nodeV2(owned.premortem, "state"), refused: "NOT_FOUND", body: map[string]any{"state": graphstore.StateOvertaken}},
+			}},
 		"POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert": {
 			target: under + "/artifacts/" + owned.slug + "/premortem-convert", refused: "ARTIFACT_NOT_FOUND",
 			body: map[string]any{"prevented_by": []any{}, "dry_run": true},

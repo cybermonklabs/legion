@@ -49,14 +49,14 @@ func TestTheStateRouteRefusesAnAskBlockAndWritesTheAsk(t *testing.T) {
 	for _, state := range []string{graphstore.StateProposed, graphstore.StateOvertaken, graphstore.StateLive} {
 		response := routes.WriteStateAs(t, handler, issue.Key, block, state, "alice")
 		t.Run(state+" on the ask block by its dispatch address", func(t *testing.T) {
-			apitest.RequireRefused(t, response, http.StatusConflict, apicode.AskHoldsState.V1Name(), block, ask)
+			apitest.RequireRefused(t, response, http.StatusConflict, apicode.AskHoldsState.Name(), block, ask)
 		})
 	}
 	apitest.RequireRefused(t, routes.WriteStateAs(t, handler, issue.Key, blockNode, graphstore.StateProposed, "alice"),
-		http.StatusConflict, apicode.AskHoldsState.V1Name(), ask)
+		http.StatusConflict, apicode.AskHoldsState.Name(), ask)
 	apitest.RequireRefused(t,
 		routes.SettleAs(t, handler, issue.Key, block, "alice"),
-		http.StatusConflict, apicode.AskHoldsState.V1Name(), block, ask)
+		http.StatusConflict, apicode.AskHoldsState.Name(), block, ask)
 	if after := testserver.StoredStateOf(t, database, block); after != blockBefore {
 		t.Fatalf("the refused writes moved the block %s from %+v to %+v", block, blockBefore, after)
 	}
@@ -160,9 +160,9 @@ func (c askBlockCopy) requireStateRefused(t *testing.T, routes apitest.NodeRoute
 	askBefore := testserver.StoredStateOf(t, c.database, c.ask)
 
 	apitest.RequireRefused(t, routes.WriteStateAs(t, c.handler, c.issue, block, graphstore.StateProposed, "alice"),
-		http.StatusConflict, apicode.AskHoldsState.V1Name(), block, c.ask)
+		http.StatusConflict, apicode.AskHoldsState.Name(), block, c.ask)
 	apitest.RequireRefused(t, routes.SettleAs(t, c.handler, c.issue, block, "alice"),
-		http.StatusConflict, apicode.AskHoldsState.V1Name(), block, c.ask)
+		http.StatusConflict, apicode.AskHoldsState.Name(), block, c.ask)
 	if after := testserver.StoredStateOf(t, c.database, block); after != blockBefore {
 		t.Fatalf("the refused write moved the copied block %s from %+v to %+v", block, blockBefore, after)
 	}

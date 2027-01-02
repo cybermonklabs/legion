@@ -244,10 +244,10 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 		refused := response.Code == http.StatusForbidden
 		if refused {
 			refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-			refused = refusal.Code == apicode.StateNotPermitted.V1Name() && strings.Contains(refusal.Error, address)
+			refused = refusal.Code == apicode.StateNotPermitted.Name() && strings.Contains(refusal.Error, address)
 		}
 		if !refused {
-			t.Errorf("%s answers %d %s, want 403 %s naming the node %s", name, response.Code, response.Body.String(), apicode.StateNotPermitted.V1Name(), address)
+			t.Errorf("%s answers %d %s, want 403 %s naming the node %s", name, response.Code, response.Body.String(), apicode.StateNotPermitted.Name(), address)
 		}
 		if state := apitest.GraphEdges(t, rig.Handler, url.Values{"to": {address}}).Node.State; state != held {
 			t.Errorf("%s left the node %s at %s, want the %s it held", name, address, state, held)
@@ -328,7 +328,7 @@ func TestSettlingAProposedNodeIsOneWriteByAPersonOrItsAuthor(t *testing.T) {
 	for _, lens := range []issues.LensInvokedForTest{ownOnly, holding} {
 		response := asFirst(routes.State(issue.Key, lens.Address, graphstore.StateGone))
 		t.Run("the first agent's gone on its own lens "+lens.Address, func(t *testing.T) {
-			apitest.RequireRefused(t, response, http.StatusForbidden, apicode.StateNotPermitted.V1Name(), lens.Address)
+			apitest.RequireRefused(t, response, http.StatusForbidden, apicode.StateNotPermitted.Name(), lens.Address)
 		})
 		answered[lens.ID] = strings.ReplaceAll(response.Body.String(), lens.ID, "<lens>")
 		if state := testserver.StoredNodeOf(t, rig.Database, lens.Address).State; state != graphstore.StateLive {
