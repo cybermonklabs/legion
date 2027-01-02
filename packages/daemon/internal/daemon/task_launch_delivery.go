@@ -51,7 +51,7 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
 	if !found {
 		return nil
 	}
-	if taskLeftPlan(snapshot, launch) {
+	if taskLeftPlan(snapshot, launch) || snapshot.Plan != nil && slices.ContainsFunc(snapshot.Plan.Tasks, func(t dispatch.WorkflowTask) bool { return t.ID == a.Definition.ID && t.Text != a.Definition.Text }) {
 		return w.endReleasedTaskLaunch(ctx, launch)
 	}
 	over := !a.Current || taskReportReceipted(a, launch)
