@@ -75,9 +75,6 @@ import {
   ownerWalkCells,
   runEvidenceDir,
   scoreControllerP0Run,
-  separatePod,
-  separatePodCaseCell,
-  separatePodCells,
   transcriptModels,
   WRITTEN_TEXT,
 } from "./scored-runs";
@@ -100,7 +97,6 @@ import {
   scoredFacts,
   scoredScenario,
 } from "./scored-scenarios";
-import { separatePodRun } from "./separate-pod";
 import {
   AT_COMMAND,
   COMMAND_REST,
@@ -2635,16 +2631,6 @@ const SCORED_SCORERS: { readonly [S in CellScenario]: ScoredScorer<S> } = {
     score: ownerCases,
     cells: (runsDir, counts) => ownerCasesCells(runsDir, counts, sourceFeaturesNamed()),
   },
-  "separate-pod": {
-    directory: "separate-pod-<kind>-<label>-<n>",
-    named(name) {
-      const run = separatePodRun(name);
-      return run && { label: run.label, case: run.kind };
-    },
-    score: separatePod,
-    cells: separatePodCells,
-    caseCell: separatePodCaseCell,
-  },
   "controller-p0": {
     directory: "controller-p0-<family>-<label>-<n>",
     named(name) {
@@ -2975,9 +2961,11 @@ const PATH_FAILURES = {
   ready: "PATH FAIL: the new session never became ready at the label daemon",
   task: "PATH FAIL: the selected pane has no issue, task or architect topic for the path check",
   noCall: "PATH FAIL: the listener recorded no matching publish from the pane",
-  status: (status: number) => `PATH FAIL: the listener refused the pane's publish with HTTP ${status}`,
+  status: (status: number) =>
+    `PATH FAIL: the listener refused the pane's publish with HTTP ${status}`,
   result: "PATH FAIL: the model did not receive the listener's publish event ID",
-  script: "PATH FAIL: the stand-in script did not name the selected issue, task, head and architect topic",
+  script:
+    "PATH FAIL: the stand-in script did not name the selected issue, task, head and architect topic",
   completion: "PATH FAIL: Dispatch recorded no successful completion of the selected task run",
   daemon: "PATH FAIL: the run's pane did not point at the label daemon",
 } as const;
@@ -3361,7 +3349,8 @@ function forwardClauses(
   if (sentences === undefined) throw new Error(`${world.world} is no world forwardOnly scores`);
   const clause = (id: string, pass: ClausePass, evidence: string): ScoreClause => ({
     id,
-    clause: (bound ? undefined : RETAINED_FORWARD_CLAUSES[world.world]?.[id]) ?? sentences[id] ?? id,
+    clause:
+      (bound ? undefined : RETAINED_FORWARD_CLAUSES[world.world]?.[id]) ?? sentences[id] ?? id,
     pass,
     evidence: evidence === "" ? "none" : evidence,
     counts: {},
@@ -3375,9 +3364,7 @@ function forwardClauses(
   const open = record.defects.filter((defect) => defect.withdrawn === null);
   const reported = open.some(
     (defect) =>
-      defect.role === "implementer" &&
-      defect.head === ready.head &&
-      holdsAll(defect.text, anchors)
+      defect.role === "implementer" && defect.head === ready.head && holdsAll(defect.text, anchors)
   );
   const defectEvidence = open
     .map((defect) => `${defect.id} (${defect.role} at ${defect.head}): ${defect.text}`)

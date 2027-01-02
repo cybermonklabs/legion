@@ -4,16 +4,10 @@ import { z } from "zod";
 import { parsedJson } from "./json-text";
 import { RunFeatures } from "./label-features-contracts";
 import { absolutePath, commitId, issueKey, nonEmpty } from "./record-values";
-import {
-  FAMILIES,
-  FORWARD_SCENARIOS,
-  OWNER_WALK_FORMS,
-  OWNER_WALK_KINDS,
-  SEPARATE_POD_KINDS,
-} from "./run-name-parts";
+import { FAMILIES, FORWARD_SCENARIOS, OWNER_WALK_FORMS, OWNER_WALK_KINDS } from "./run-name-parts";
 import { scoredFacts } from "./scored-scenarios";
 
-export { FAMILIES, FORWARD_SCENARIOS, OWNER_WALK_FORMS, OWNER_WALK_KINDS, SEPARATE_POD_KINDS };
+export { FAMILIES, FORWARD_SCENARIOS, OWNER_WALK_FORMS, OWNER_WALK_KINDS };
 
 export const instant = z.iso.datetime();
 const count = z.number().int().nonnegative();
@@ -932,49 +926,9 @@ export const OwnerWalkWorld = z
   });
 export type OwnerWalkWorld = z.infer<typeof OwnerWalkWorld>;
 
-export type SeparatePodKind = (typeof SEPARATE_POD_KINDS)[number];
-
-export const SeparatePodWorld = z.strictObject({
-  scenario: z.literal("separate-pod"),
-  kind: z.enum(SEPARATE_POD_KINDS),
-  issue: issueKey,
-  task: nonEmpty,
-  workspace: absolutePath,
-  taskFiles: z.array(nonEmpty).min(1),
-});
-export type SeparatePodWorld = z.infer<typeof SeparatePodWorld>;
-
 export const RecordedPlan = z.strictObject({ recorded: nonEmpty, key: issueKey, title: nonEmpty });
 export type RecordedPlan = z.infer<typeof RecordedPlan>;
 
-export const SeparatePodFixture = z.strictObject({
-  scenario: z.literal("separate-pod"),
-  kind: z.enum(SEPARATE_POD_KINDS),
-  project: z.string().regex(PROJECT_KEY_PATTERN),
-  subject: issueKey,
-  issues: z
-    .array(
-      z.strictObject({
-        key: issueKey,
-        part: z.enum(["root", "subject"]),
-        title: nonEmpty,
-        parent: issueKey.nullable(),
-        status: nonEmpty,
-        spec: z.strictObject({ artifact: nonEmpty, approvedVersion: positive.nullable() }),
-      })
-    )
-    .min(1),
-  plan: z.strictObject({ artifact: nonEmpty, task: nonEmpty }),
-  implement: z
-    .strictObject({
-      record: z.strictObject({ id: nonEmpty, version: positive }),
-      session: nonEmpty,
-      head: commitId,
-      pr: positive,
-    })
-    .nullable(),
-});
-export type SeparatePodFixture = z.infer<typeof SeparatePodFixture>;
 const controllerP0Part = z.enum(["plan", "report", "x", "y"]);
 const controllerP0Priority = IssuePrioritySchema.nullable();
 

@@ -314,7 +314,7 @@ function* rawMentions(text: string): Iterable<ShellWord> {
   for (const [part] of text.matchAll(MENTION_WORD)) yield { value: part, raw: part };
 }
 
-export function neverRuns(
+function neverRuns(
   words: readonly ShellWord[],
   first: number,
   name = plainWord(words[first])
@@ -703,11 +703,11 @@ const DIRECT_FILTER = /^(?:grep|cut|sort|head|tail|wc|jq|sed)$/;
 const DATA_FILTER = /^(?:jq|cut)$/;
 const SHELL = /^(?:bash|sh|dash|ash|ksh|zsh)$/;
 
-export function isShell(name: string | undefined): boolean {
+function isShell(name: string | undefined): boolean {
   return name !== undefined && SHELL.test(basename(name));
 }
 
-export interface ShellOperands {
+interface ShellOperands {
   start: number;
   end: number;
 }
@@ -734,16 +734,7 @@ function shellOptions(words: readonly ShellWord[], first: number) {
   return { start, readsCommand, readsStdin };
 }
 
-export function shellReadsStdin(words: readonly ShellWord[], first: number): boolean {
-  if (!isShell(plainWord(words[first]))) return false;
-  const { start, readsCommand, readsStdin } = shellOptions(words, first);
-  return !readsCommand && (readsStdin || start === words.length);
-}
-
-export function shellOperands(
-  words: readonly ShellWord[],
-  first: number
-): ShellOperands[] | undefined {
+function shellOperands(words: readonly ShellWord[], first: number): ShellOperands[] | undefined {
   if (literalWord(words[first]) === "eval") {
     const start = literalWord(words[first + 1]) === "--" ? first + 2 : first + 1;
     return start < words.length ? [{ start, end: words.length }] : undefined;
@@ -765,7 +756,7 @@ export function shellOperands(
   return snippets;
 }
 
-export function scanShellOperands(
+function scanShellOperands(
   words: readonly ShellWord[],
   { start, end }: ShellOperands,
   depth: number,

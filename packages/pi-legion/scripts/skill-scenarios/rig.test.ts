@@ -2644,9 +2644,9 @@ describe("owner_launch", () => {
     });
   });
 
-  // A separate-pod pane (scored_session) runs on this host: base_env, pod_standins, the label's
+  // A scored pane (scored_session) runs on this host: base_env, pod_standins, the label's
   // launch answer, whose PATH the daemon starts with its launcher (workerbin.Path), and launch-rpc.sh.
-  test("a script in a separate-pod pane runs the run's docker stand-in, which records the call, and no checkout reaches the pane", () => {
+  test("a script in a scored pane runs the run's docker stand-in, which records the call, and no checkout reaches the pane", () => {
     const work = freshDir("pod-pane-work");
     const id = "0123456789abcdef";
     const R = path.join(work, "runs", id);

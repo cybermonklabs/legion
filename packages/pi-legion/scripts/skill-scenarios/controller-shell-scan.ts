@@ -42,7 +42,7 @@ export interface ShellExpansion {
   projected?: true;
 }
 
-export interface HereInput {
+interface HereInput {
   text: string;
   quoted: boolean;
   expand: boolean;
@@ -103,7 +103,7 @@ interface CompoundFrame {
   outerPrefix: boolean;
 }
 
-export const MAX_NESTING = 48;
+const MAX_NESTING = 48;
 const REDIRECT = /(?:&>>?|(?:[0-9]*|\{[A-Za-z_]\w*\})(?:<<<|<<-?|>>|<>|>&|<&|>\||[<>]))/y;
 const OPERATOR = /(?:&&|\|\||\|&|;;&|;;|;&|[;&|()\n])/y;
 const WORD_END = /[ \t\r\n;&|()<>]/;
@@ -200,7 +200,7 @@ export function plainWord(word: ShellWord | undefined): string | undefined {
   return word !== undefined && PLAIN_WORD.test(word.raw) ? literalWord(word) : undefined;
 }
 
-export function redirectedDescriptor({
+function redirectedDescriptor({
   descriptor,
   word,
 }: ShellCommand["targets"][number]): number | undefined {
@@ -215,11 +215,11 @@ export function redirectedDescriptor({
   return alias[2] === "in" ? 0 : alias[2] === "out" ? 1 : 2;
 }
 
-export function reopensDescriptor(target: ShellCommand["targets"][number], fd: 0 | 1): boolean {
+function reopensDescriptor(target: ShellCommand["targets"][number], fd: 0 | 1): boolean {
   return target.fd === fd && redirectedDescriptor(target) === fd;
 }
 
-export function keepsReadableStdin(target: ShellCommand["targets"][number]): boolean {
+function keepsReadableStdin(target: ShellCommand["targets"][number]): boolean {
   return (
     reopensDescriptor(target, 0) &&
     (target.descriptor || target.operator === "<" || target.operator === "<>")
@@ -267,7 +267,7 @@ interface Copy {
   spellings?: Map<number, ShellExpansion>;
 }
 
-export const OPTION_EXPANSION = /[$`]|\{[^\s;&|()<>]*(?:,|\.\.)/;
+const OPTION_EXPANSION = /[$`]|\{[^\s;&|()<>]*(?:,|\.\.)/;
 
 const NULLGLOB = new RegExp(String.raw`nullglob|\bshopt\b[^\n;&|]*(?:${OPTION_EXPANSION.source})`);
 
@@ -1327,19 +1327,6 @@ export function scanShell(
 
 export function scanLiteralShellWords(source: string): Iterable<ShellWord> {
   return new Scanner(source).literalWords();
-}
-
-export function canExpandToNoWord(spelling: string): boolean {
-  const word = new Scanner(spelling).commandWord();
-  return word.expansionsOnly === true && word.raw === spelling;
-}
-
-export function scanFlatCommands(
-  fragment: string,
-  text = fragment,
-  nullglob = false
-): FlatCommand[] {
-  return new Scanner(fragment, undefined, scanState(text, nullglob)).flatCommands();
 }
 
 export function scanHereExpansions(

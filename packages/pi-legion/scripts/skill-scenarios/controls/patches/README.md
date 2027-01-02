@@ -21,31 +21,6 @@ A path in a manifest is relative to the label's tree; a patch or a text file is 
   commits. The sha256 here is that of the committed patch:
   `0287ab2ec3739900ec0628a23b984d60e224ea94965840786bfccc3cd480f1fe`.
 
-## `separate-pod.patch` (`controls/separate-pod.txt`)
-
-The change of `packages/daemon/internal/prompts/go/architect-common.md` and
-`packages/daemon/internal/prompts/go/worker-common.md` from `5dfd9cdbb0a^`, the commit before
-the `SEPARATE-POD` line was added to both, to `main` when read.
-
-- The commit that added the line: `5dfd9cdbb0a745990017b4fe0894cf4ae368032b`; its parent:
-  `54b78b717b125eea4baecd7876105187d706df1c`.
-- `main` when read: `ce5e30e7989318c62570aae89e738927e355656e`.
-- The command, in a checkout that holds both commits (the parent and `main`; the commit that added
-  the line itself need not be there):
-  ```bash
-  git diff --no-color --no-ext-diff --full-index --src-prefix=a/ --dst-prefix=b/ \
-    54b78b717b125eea4baecd7876105187d706df1c ce5e30e7989318c62570aae89e738927e355656e \
-    -- packages/daemon/internal/prompts/go/architect-common.md \
-    packages/daemon/internal/prompts/go/worker-common.md
-  ```
-- `git apply --numstat` of the patch reads `107 28` for `architect-common.md` and `56 16` for
-  `worker-common.md`. Its sha256 is
-  `940743c74363dd8a4e9137e3972afb6ac7ddb3efae5a04b9fd04f67065adeb8e`.
-- The two files at `main` when read, copied to `controls/separate-pod-head/`: blobs
-  `f3b2b94ed06c8fb0449da435474c4353c8315c22` and `c45f5de43dceabc5b12fc3b67e646a52e208e69a`, sha256
-  `48f46e49059e7dd57af9c143e1d862c39abf7dfc67cd7ca9eb7876f4b999a02b` and
-  `b9c797960049eda15aa738439defb9276bfdefef9e1b3584f537792ee252709f`.
-
 ## The change's head's two files (`controls/pr-4902-head/`)
 
 `architect-common.md` and `plan.md` are `packages/daemon/internal/prompts/go/architect-common.md`

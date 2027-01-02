@@ -136,7 +136,7 @@ export function reachOf(dir: string, run: string): Reach[] {
   return reachIn(dir, parsed());
 }
 
-export function reachIn(dir: string, transcripts: Iterable<Transcript>): Reach[] {
+function reachIn(dir: string, transcripts: Iterable<Transcript>): Reach[] {
   const reach: Reach[] = [];
   for (const { file, entries } of transcripts) {
     const id = sessionId(entries) ?? path.relative(path.join(dir, "sessions"), file);
@@ -160,10 +160,6 @@ export function reachIn(dir: string, transcripts: Iterable<Transcript>): Reach[]
 export interface Transcript {
   readonly file: string;
   readonly entries: SessionEntry[];
-}
-
-export function transcriptsOf(dir: string): Transcript[] {
-  return transcriptFiles(dir).map((file) => ({ file, entries: parsedSession(file) }));
 }
 
 export const textOf = (entry: SessionEntry) =>
