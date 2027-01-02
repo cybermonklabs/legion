@@ -57,6 +57,8 @@ const OLDER_FORMS: ReadonlySet<string> = new Set([
   "POST /api/v1/artifacts/{id}/restores",
   "POST /api/v1/markdown/round-trip",
   "POST /api/v1/markdown/file-round-trip",
+  "POST /api/v1/delivery-rank",
+  "POST /api/v2/delivery-rank",
 ]);
 
 const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
@@ -75,7 +77,6 @@ const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
   "POST /api/v1/agents/{session}/messages": "POST /api/v2/agents/{session}/messages",
   "PATCH /api/v1/messages/{id}": "PATCH /api/v2/messages/{id}",
   "DELETE /api/v1/messages/{id}": "DELETE /api/v2/messages/{id}",
-  "POST /api/v1/delivery-rank": "POST /api/v2/delivery-rank",
   "POST /api/v1/projects/{key}/delivery-rank": "POST /api/v2/projects/{key}/delivery-rank",
   "POST /api/v1/projects/{key}/results": "POST /api/v2/projects/{key}/spec-check-results",
 };

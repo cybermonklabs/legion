@@ -115,6 +115,20 @@ function answerFor(
     case "POST /api/v2/issues":
       return response({ ...issueBody("DSP-216"), created: true }, 201);
     case "GET /api/v2/issues":
+      if (query.get("sort") === "delivery_rank") {
+        const items = query.getAll("key").map((key) => ({
+          key,
+          delivery_rank: {
+            sort_key: key,
+            inherits: false,
+            rank_chain: [],
+            rank_inputs: [],
+            done_boundary: [],
+            stack_lending: [],
+          },
+        }));
+        return response({ items, total: items.length, read_at: AT });
+      }
       if (query.get("status") === "todo") {
         return response({
           items: [{ key: "CORE-1", eligible: true, blocked_by: [], open_asks: 0 }],
@@ -127,20 +141,6 @@ function answerFor(
             items: [{ ...issueBody(`${query.get("project") ?? "DSP"}-1`), open_asks: 0 }],
             total: 1,
           });
-    case "POST /api/v2/delivery-rank":
-      return response({
-        order: [
-          {
-            issue: "CORE-1",
-            inherits: false,
-            rank_chain: [],
-            rank_inputs: [],
-            done_boundary: [],
-          },
-        ],
-        stack_lending: [],
-        read_at: AT,
-      });
     case "GET /api/v2/projects":
       return page({ key: "DSP", name: "Dispatch", created_at: AT });
     case "POST /api/v2/projects":

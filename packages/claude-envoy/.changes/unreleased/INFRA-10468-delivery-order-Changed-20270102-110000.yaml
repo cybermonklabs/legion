@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `dispatch next-issue`, and `dispatch delivery-rank` without `--project`, read the delivery order from
+  `GET /api/v2/issues` with `sort=delivery_rank`, and no longer send `POST /api/v2/delivery-rank`. A
+  Dispatch that does not have this order yet answers `400 INVALID_QUERY`.
+
+  What they print stays the same, with two exceptions. More than 2,000 issues are ranked too, where
+  Dispatch refused them. If more than 5,000 issues wait on the ones that are ranked, both commands end
+  with Dispatch's refusal `CAP_EXCEEDED`, where they named `RANK_BOUND`.
+time: 2027-01-02T11:00:00Z
+custom:
+  Issue: INFRA-10468

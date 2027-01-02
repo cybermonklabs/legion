@@ -237,10 +237,11 @@ Transport failures, interrupted answers and Dispatch 5xx or 408 refusals are rea
 Its JSON body requires `returned` and `starting`, each an array of strings.
 `holding` and `waiting` are optional arrays of strings.
 Without `--project`, `dispatch delivery-rank --body-json '{"issues":["CORE-1","OPS-2"]}'`
-reads the rank of issue keys from any projects through `POST /api/v2/delivery-rank`.
+reads the rank of issue keys from any projects through `GET /api/v2/issues` with `sort=delivery_rank`, 250 keys to a list.
 This form requires `issues`, an array of strings, and forbids `returned`, `starting`, `holding` and `waiting`.
 The project form forbids `issues`.
-Dispatch checks key validity, duplicates, waiting membership and bounds.
+In the project form, Dispatch checks key validity, duplicates, waiting membership and bounds.
+In the form without a project, the command checks key validity and duplicates before it sends a request.
 The command prints the complete JSON answer, including `unread` and fields a later server adds.
 A Dispatch refusal prints its code and exits 1.
 Malformed JSON or an invalid body shape exits 2 before any request.
@@ -804,7 +805,7 @@ at that release, and names itself and its release in its `User-Agent`
 
 Named `dispatch` commands send `POST` and `PATCH` calls under a key, except the requests below.
 `dispatch artifact-delete`, `dispatch claim`, `dispatch delete-message`, and `dispatch follow` and `dispatch unfollow` with `--ask`, send their `PUT` or `DELETE` under one too.
-The `dispatch delivery-rank` and `dispatch next-issue` POSTs are unkeyed reads, not writes that can remain unsettled.
+The `dispatch delivery-rank --project` POST is an unkeyed read, not a write that can remain unsettled.
 `dispatch api` and `dispatch config` send a new key with each `PUT` or `DELETE` to `/api/v2` whose route reads one, but do not repeat the request under it after a lost answer.
 Their other requests carry no key.
 Each keyed call other than `dispatch proxy` carries an `Idempotency-Key` header of its own.
@@ -891,13 +892,13 @@ nothing, after `503 TRANSACTION_OUTCOME_UNKNOWN` it says the outcome is unknown,
 it says that sending the write again is safe.
 A refusal Dispatch decided that settles the write, such as a 4xx with its code where no attempt may have landed yet,
 prints that refusal and none of those words: the write did not take effect.
-Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, the `PUT` of `dispatch follow --comment`, the `PUT`, `PATCH` and `DELETE` of `dispatch config` settings, the `DELETE` of
+Reads, including the `dispatch delivery-rank --project` POST, the `PUT` of `dispatch follow --comment`, the `PUT`, `PATCH` and `DELETE` of `dispatch config` settings, the `DELETE` of
 `dispatch unfollow --comment` and `dispatch claim --release`, and the `DELETE` of
 `dispatch delete-comment`, are not repeated under a key.
 Each is sent again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
 passes, at most three sends within the command's deadline.
-A `GET` or a delivery-rank `POST` that gets no answer goes out once more, on a new connection: after 10 s without
+A `GET` or the `dispatch delivery-rank --project` POST that gets no answer goes out once more, on a new connection: after 10 s without
 progress, while the first request goes on, or at once when its connection breaks. The first whole answer
 counts, and a read gets this one repeat however often it is sent.
 Otherwise each goes again only where Dispatch did nothing with it: once more after Dispatch calls the token it presented dead, and on an
@@ -908,7 +909,7 @@ own 5xx other than `503 BROKER_UNAVAILABLE` or `503 PROOF_STORE_UNAVAILABLE`, an
 so and to check whether it did before retrying. Such a `DELETE` that returns
 `503 TRANSACTION_TIMEOUT` wrote nothing. `503 TRANSACTION_OUTCOME_UNKNOWN` says that the outcome
 is unknown and that sending the delete again is safe.
-The read-only delivery-rank POSTs return 5xx and 408 refusals without possible-write advice or GET's extra 503 retries.
+The `dispatch delivery-rank --project` POST returns 5xx and 408 refusals without possible-write advice or GET's extra 503 retries.
 `dispatch api`'s request, a write too, is not repeated under a key either: it is sent again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
