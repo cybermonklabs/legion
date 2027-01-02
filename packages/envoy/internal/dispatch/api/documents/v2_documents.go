@@ -334,6 +334,13 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	trees := texttrees.Wanted(r)
 	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
 	conversationkit.Of(s.Server).AnswerCommentListV2(w, r, artifactCommentsV2Route, artifact.ID, etag, basis, func() (any, error) {
+		if query.Limit > routing.MaxListLimit {
+			listed, err := conversationkit.Of(s.Server).CommentListAnswer(r.Context(), who, owner, "", artifact.ID, trees, basis)
+			if err != nil {
+				return nil, err
+			}
+			return listed.Page(query), nil
+		}
 		listed, err := conversationkit.Of(s.Server).CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
 		if err != nil {
 			return nil, err

@@ -34,5 +34,10 @@ func (s *Server) AnswerCommentListV2(w http.ResponseWriter, r *http.Request, rou
 	if kept.Gzip && slices.ContainsFunc(access.KeptReaders(r.Context()), func(reader model.Viewer) bool { return !access.SeesEveryRow(reader) }) {
 		kept.Gzip, mayKeep = false, false
 	}
+	if page, cut := list.(core.CommentListPage); cut {
+		body, gzipped := page.Encode(kept.Gzip)
+		s.WriteKeptListAnswer(w, kept, body, gzipped, mayKeep)
+		return
+	}
 	s.WriteListAnswer(w, r, kept, list, mayKeep)
 }
