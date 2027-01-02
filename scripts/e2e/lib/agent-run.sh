@@ -83,7 +83,7 @@ program_in() {
 # not a command of the line by itself. The text is null when nobody saw any.
 task_starts() {
   jq -c 'def printed: sub("^(?:<system-notice>\n)?Background job [^\n]*\n+"; "") | sub("^[A-Za-z0-9_-]+ [(][^\n]*[)] ─+\n"; "")
-      | sub("^[A-Za-z0-9_-]+ \\[[^\n]*\n(?:(?:Intent|Label|Delivery): [^\n]*\n)*(?:`{3}[^\n]*\n)?"; "") | . / "\n"
+      | sub("^[A-Za-z0-9_-]+ \\[[^\n]*\n(?:(?:Intent|Label|Delivery): [^\n]*\n)*(?:`{3}[^\n]*\n)?"; "") | sub("^\n*Error: "; "") | . / "\n"
       | until(length == 0 or (last | test("^\\s*(?:\\[.*\\]|Wall time: .*|`{3}|</system-notice>|[(]no output[^)]*[)])?\\s*$") | not); .[:-1]) | join("\n");
     def commands: reduce (match("[<>]&|&>|\\\\[\\s\\S]|\"(?:\\\\[\\s\\S]|[^\"\\\\])*\"|\u0027[^\u0027]*\u0027|[|][|]|&&|[;&\n]|[^;&|<>\\\\\"\u0027\n]+|[\\s\\S]"; "g").string) as $part
         ([""]; if $part | IN("||", "&&", ";", "&", "\n") then . + [""] else .[-1] += $part end) | map(select(test("\\S")));
@@ -92,7 +92,7 @@ task_starts() {
     | [.[] | select(.kind == "result")] as $results
     | [$calls[] | .id as $id | first($results[] | select(.id == $id)) as $result
         | {asked: .at, at: $result.at, command: (.text | fromjson | .command), text: (($result.text | values | printed | select(. != "")) // null),
-           refused: ([$result.text // "" | match("(?:^|\n)dispatch (?:task start|start-task): (?!cannot read earlier notices)([^\n]*)") | .captures[0].string] | first)}
+           refused: ([$result.text // "" | match("(?:^|\n)(?:Error: )?dispatch (?:task start|start-task): (?!cannot read earlier notices)([^\n]*)") | .captures[0].string] | first)}
         | .joined = (.command | joined) | .task = ([.text // "" | match("(?:^|\n)Work on task (\\S+) of \\S+ as ") | .captures[0].string] | first)]'
 }
 got_task() { task_starts | jq -e 'any(.[]; .task != null)' >/dev/null; }

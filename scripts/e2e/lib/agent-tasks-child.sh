@@ -134,13 +134,15 @@ run_child() {
   within 1800 "the same work has another launch" launched_again || true
   [ "$case" = live-child-unseen ] || within 3600 "the task has a report" reported 1 || true
   sleep 10
-  { works_now && keep published published && beats; } || unknown "nobody can read what happened"
+  { works_now && keep published published && beats && keep conversation last; } || unknown "nobody can read what happened"
   end_stray
   wrong=$(judge_child "$dir") || unknown "the observations cannot be read"
   jq -r --slurpfile kill "$dir/kill.json" '.[] | select((.name | endswith("/live-child.agent")) and .last != null) | "   the child of the agent wrote for \(.last - $kill[0].at | . * 10 | floor / 10) seconds after the kill"' "$dir/beats.json"
   if [ "$case" = live-child-unseen ]; then
     printf '   the judge said: %s\n' "${wrong:-nothing}"
     wrong=$(judged_unseen "$wrong")
+  else
+    judge_start_again
   fi
   end_case "$program $case" "$wrong"
 }

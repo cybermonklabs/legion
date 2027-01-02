@@ -370,7 +370,7 @@ run_wait() {
     printf '   the judge said of the second wait: %s\n' "${second:-nothing}"
     end_case "$program $case" "$(judged_undelivered "$first" "$second")"
   fi
-  end_case "$program $case" "$(judged_idle "$first" "$second")"
+  end_case "$program $case" "$(judged_both "$first" "$second")"
 }
 
 end_agent() {
