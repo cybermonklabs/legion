@@ -308,6 +308,13 @@ type Renamer interface {
 	SentAt(conversation string) (map[string]string, error)
 }
 
+// Dater is a Program that sends its conversation again and leaves out when each message, thought and tool call came.
+// Times reads that in the conversation, as the program keeps it on the disk. The runner asks once in each start, at the
+// first line that the program sends again.
+type Dater interface {
+	Times(conversation string) (Times, error)
+}
+
 // Compacter is a Program that shows a compaction only in its conversation, and sends no update of it.
 // Compacted says whether the turn of the last Ending compacted the conversation.
 type Compacter interface {

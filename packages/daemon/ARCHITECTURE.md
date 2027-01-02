@@ -243,6 +243,13 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Only where Oh My Pi sends exactly that text again do the clients see its writer, and then they get the note and the message apart.
   Where that file does not tell, the clients see no writer, and never a guessed one.
 
+- After a new start each line of the saved conversation has the time at which it was saved (`legionacp.KeyAt`), and a line whose time nobody knows has none.
+  Oh My Pi gives that time itself, in the version that names the launcher's ID of each message.
+  Claude Code and Codex leave it out, but write it into their own files of the conversation, each row with the ID under which the adapter sends the line again.
+  So at the first such line of a start the launcher reads those files once, and gives each message, thought and tool call the time of its row, and the end of a call that of its result.
+  The times of all lines then come from one place, so they have the order of the conversation: the time at which the launcher sent a message can be before that of an answer that the program wrote down first.
+  A line without an ID has no time, and neither has one of a subagent, whose rows are in other files.
+
 - A client that may write can also change the agent itself through that socket, and the runner does each of these three things for every program.
   A `!` command (`shell.go`) runs beside the program, with its directory and its environment, also during a turn, one at a time and for at most 120 seconds.
   Only a person runs one: a connection for many writers that names an agent, Legion or nobody as the writer is refused.

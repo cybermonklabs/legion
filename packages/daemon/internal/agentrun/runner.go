@@ -258,6 +258,7 @@ type runner struct {
 	played       part
 	unnamed      []acpclient.Update // one message of the saved conversation, until the next update says which one it is
 	sentAt       map[string]string  // what Renamer.SentAt gave, which only the program's updates read
+	times        Times              // what Dater.Times gave, which only the program's updates read
 	items        []*item
 	inserted     map[string]bool
 	commands     map[string]bool
