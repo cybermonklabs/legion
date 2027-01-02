@@ -430,7 +430,7 @@ func (r *Rig) serveTrade(w http.ResponseWriter, req *http.Request) {
 	case !listed:
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": brokerRefusal + "no entry lists this identity: no entry lists the Google account " + account + "."})
 		return
-	case req.PostForm.Get(oauthwire.FormSession) == "":
+	case req.PostForm.Get("session") == "":
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": brokerRefusal + "the request names no session and the entry fixes none: " + account + " is listed with no session of its own, so the request names one."})
 		return
 	}
