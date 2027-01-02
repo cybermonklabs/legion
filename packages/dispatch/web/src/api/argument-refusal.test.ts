@@ -20,7 +20,7 @@ const refusals: readonly Refusal[] = [
   },
   {
     call: (api) => api.getIssueEvents(""),
-    message: "/api/v1/issues/{key}/events has no value for {key}",
+    message: "/api/v2/issues/{key}/events has no value for {key}",
     method: "getIssueEvents",
   },
   {

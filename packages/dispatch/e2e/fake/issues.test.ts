@@ -949,35 +949,49 @@ test("the Threads tab's reads answer an issue with no events, messages or handof
     body: { code, error },
     status: 400,
   });
-  const events = "/api/v1/issues/CORE-12/events";
+  const events = "/api/v2/issues/CORE-12/events";
   const messages = "/api/v1/issues/CORE-12/messages";
 
-  for (const query of [
-    "?after=0&limit=1",
-    "?limit=1&order=desc",
-    "?limit=200&order=%20desc%20",
-    "?before=3&limit=%2B200",
-    "?after=&limit=",
-  ]) {
-    expect(await get(`${events}${query}`)).toEqual({ body: [], status: 200 });
+  for (const [query, limit] of [
+    ["?after=0&limit=1", 1],
+    ["?limit=1&sort=-seq", 1],
+    ["?after=0&before=3&sort=-seq", 200],
+    ["?before=3&limit=200", 200],
+    ["", 200],
+  ] as const) {
+    const body = { items: [], limit, offset: 0, total: 0 };
+    expect(await get(`${events}${query}`)).toEqual({ body, status: 200 });
   }
-  expect(await get(`${events}?before=%20`)).toEqual(
-    invalid("before must be an integer from 0 to 2147483647")
+  for (const name of ["after", "before"]) {
+    for (const value of ["", " ", "-1", "one", " 1"]) {
+      expect(await get(`${events}?${name}=${encodeURIComponent(value)}`)).toEqual(
+        invalid(
+          `${name} reads this log's seq, an integer of 0 or more; ${JSON.stringify(value)} is none`,
+          "POSITION_INVALID"
+        )
+      );
+    }
+  }
+  expect(await get(`${events}?before=2147483648`)).toEqual(
+    invalid(
+      "before reads this log's seq, an integer from 0 to 2147483647; 2147483648 is none",
+      "POSITION_INVALID"
+    )
   );
-  for (const after of ["2147483648", "-1", "one", "%201"]) {
-    expect(await get(`${events}?after=${after}`)).toEqual(
-      invalid("after must be an integer from 0 to 2147483647")
-    );
-  }
-  expect(await get(`${events}?order=newest`)).toEqual(invalid("order must be asc or desc"));
-  for (const limit of ["0", "201", "ten", "%EF%BB%BF", "%201"]) {
+  expect(await get(`${events}?after=1`)).toEqual(
+    invalid(
+      "after is 1, above this log's last seq, 0: no seq above it has been written",
+      "POSITION_INVALID"
+    )
+  );
+  expect(await get(`${events}?sort=newest`)).toEqual(
+    invalid("sort takes one of seq, each ascending, or descending after a -")
+  );
+  for (const limit of ["0", "201", "ten", "%EF%BB%BF", "%201", ""]) {
     expect(await get(`${events}?limit=${limit}`)).toEqual(
-      invalid("limit must be between 1 and 200")
+      invalid("limit must be one integer from 1 to 200", "INVALID_LIMIT")
     );
   }
-  expect(await get(`${events}?after=1&order=desc`)).toEqual(
-    invalid("after cannot be combined with before or order=desc")
-  );
   expect(await get(`${messages}?person=in&limit=20&order=activity`)).toEqual({
     body: { before: null, remaining: 0, threads: [] },
     status: 200,
@@ -1030,7 +1044,7 @@ test("the Threads tab's reads answer an issue with no events, messages or handof
     `${events}?ids=1`,
     `${messages}?before=x`,
     `${messages}/019a2c01`,
-    "/api/v1/issues/CORE-404/events?limit=1&order=desc",
+    "/api/v2/issues/CORE-404/events?limit=1&sort=-seq",
     "/api/v1/issues/CORE-404/messages",
   ]) {
     expect((await get(path)).status).toBe(501);
@@ -1044,12 +1058,14 @@ test("Close issue and Reopen append their events, with each withdrawn or restore
   const running = twoQuestions();
   const events = async (query = "") =>
     (
-      (await call(running, "GET", `/api/v1/issues/CORE-21/events${query}`)).body as {
-        seq: number;
-        type: string;
-        payload: { changed?: string[]; status?: string; id?: string };
-      }[]
-    ).map(({ payload, seq, type }) =>
+      (await call(running, "GET", `/api/v2/issues/CORE-21/events${query}`)).body as {
+        items: {
+          seq: number;
+          type: string;
+          payload: { changed?: string[]; status?: string; id?: string };
+        }[];
+      }
+    ).items.map(({ payload, seq, type }) =>
       [seq, type, payload.id ?? `${payload.status} ${payload.changed?.join(",")}`].join(" ")
     );
 
@@ -1067,7 +1083,7 @@ test("Close issue and Reopen append their events, with each withdrawn or restore
   ]);
   expect((await readIssue(running, "CORE-21")).last_seq).toBe(5);
   expect(await events("?after=3&limit=1")).toEqual(["4 issue.updated backlog status,closed_at"]);
-  expect(await events("?limit=2&order=desc")).toEqual([
+  expect(await events("?limit=2&sort=-seq")).toEqual([
     "5 issue.updated todo status",
     "4 issue.updated backlog status,closed_at",
   ]);
@@ -1075,9 +1091,9 @@ test("Close issue and Reopen append their events, with each withdrawn or restore
     "2 issue.closed done status,closed_at",
     "1 ask.resolved q-open",
   ]);
-  const [closed] = (await call(running, "GET", "/api/v1/issues/CORE-21/events?after=1&limit=1"))
-    .body as { actor: unknown; notify: boolean; payload: Record<string, unknown> }[];
-  expect(closed).toMatchObject({
+  const { items } = (await call(running, "GET", "/api/v2/issues/CORE-21/events?after=1&limit=1"))
+    .body as { items: { actor: unknown; notify: boolean; payload: Record<string, unknown> }[] };
+  expect(items[0]).toMatchObject({
     actor: { id: "alice", kind: "user", proven: true },
     notify: true,
     payload: {

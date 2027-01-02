@@ -777,7 +777,7 @@ test("a page load keeps live-frame ask links within the document bounds", async 
       return true;
     });
     await page.clock.resume();
-    const logPath = `/api/v1/issues/${world.a.key}/events`;
+    const logPath = `/api/v2/issues/${world.a.key}/events`;
     const getsFrom = traffic.gets.length;
     const arrivalFrom = requests.length;
     const arrivalEvents = events.length;

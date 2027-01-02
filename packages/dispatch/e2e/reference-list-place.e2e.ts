@@ -381,7 +381,7 @@ test("rows that come together with a read of the conversation bring the longer l
     const fetchHeld = async (input: RequestInfo | URL, init?: RequestInit) => {
       const answer = await plain(input, init);
       const { pathname, searchParams } = new URL(answer.url);
-      const newest = pathname.endsWith("/events") && searchParams.get("order") === "desc";
+      const newest = pathname.endsWith("/events") && searchParams.get("sort") === "-seq";
       if (together || !(newest || pathname === "/api/v1/agents")) return answer;
       const text = await answer.text();
       const { headers, status } = answer;

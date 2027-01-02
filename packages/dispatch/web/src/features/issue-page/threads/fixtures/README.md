@@ -66,8 +66,8 @@ its process id once the last answer was read, and the scratch directory deleted.
 | `comments-bare.json` | `/api/v1/issues/$KEY/comments` | The bare list an older build answers: an array of 37 comments. |
 | `messages-bare.json` | `/api/v1/issues/$KEY/messages` | The bare list: an array of 18 `MessageRead`. |
 | `asks-bare.json` | `/api/v1/issues/$KEY/asks` | The bare list: an array of 12 `IssueAskRow`. |
-| `events.json` | `/api/v1/issues/$KEY/events?order=desc&limit=200` | An array of the seeded issue's 112 events, newest first. |
-| `events-past-200.json` | `/api/v1/issues/$SECOND_KEY/events?order=desc&limit=200` | An array of 200 events of the second issue, newest first, every one past the reader's `last_read_seq` of that issue (2, in `me-state.json`): one `message.answered` in the note's thread, which the reader did not write in, and 199 `comment.created`. |
+| `events.json` | `/api/v2/issues/$KEY/events?sort=-seq&limit=200` | The `items`: the seeded issue's 112 events, newest first. |
+| `events-past-200.json` | `/api/v2/issues/$SECOND_KEY/events?sort=-seq&limit=200` | The `items`: 200 events of the second issue, newest first, every one past the reader's `last_read_seq` of that issue (2, in `me-state.json`): one `message.answered` in the note's thread, which the reader did not write in, and 199 `comment.created`. |
 | `replies-unread.json` | `/api/v1/me/replies?issue=$KEY&state=unread` | `MyRepliesResponse`: 6 rows, `total` 6. One row's `root_author` is the Legion daemon's session (`legion-daemon:<PROJECT>`), and two rows are threads of two records (the post, and the reader's message the tester quoted). |
 | `replies-limit-200.json` | `/api/v1/me/replies?issue=$KEY&limit=200` | `MyRepliesResponse`: the same 6 rows, as the read mark's read sends it. |
 | `me-state.json` | `/api/v1/me/state` | `UserState` holding both issues' state, `last_read_seq` among it. |
