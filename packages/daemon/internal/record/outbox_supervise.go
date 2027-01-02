@@ -50,6 +50,7 @@ type SuperviseRequest struct {
 	CutsTurn             bool           `json:"cutsTurn,omitempty"`
 	Release              bool           `json:"release,omitempty"`
 	FoldedClose          bool           `json:"foldedClose,omitempty"`
+	Unordered            bool           `json:"unordered,omitempty"`
 	CheckLook            int            `json:"checkLook,omitempty"`
 	CheckOpenedAt        time.Time      `json:"checkOpenedAt,omitzero"`
 	LookID               string         `json:"lookId,omitempty"`

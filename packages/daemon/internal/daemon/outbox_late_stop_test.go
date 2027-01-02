@@ -37,7 +37,7 @@ func TestALateStopOfTheTreeAnIssueLeftLeavesTheWorkerInItsNewTree(t *testing.T) 
 		stop func(t *testing.T, runner *outbox) error
 	}{
 		{"a start that stops the issue's workers elsewhere", func(t *testing.T, runner *outbox) error {
-			return runner.stopElsewhereWhile(t.Context(), record.Issue{Key: key, Tree: key}, nil)
+			return runner.stopElsewhereWhile(t.Context(), record.Issue{Key: key, Tree: key}, 0, nil)
 		}},
 		{"a stop written for the old tree", func(t *testing.T, runner *outbox) error {
 			return runner.execute(t.Context(), mustOutboxRow(t, key, record.SuperviseRequest{Op: "end_session", Tree: oldTree,
@@ -132,5 +132,152 @@ func TestAStopOfTheTreeAnIssueLeftCutsNoTurn(t *testing.T) {
 	endTurn(ctx, t, machine, token)
 	if err := runner.execute(ctx, stop); err != nil || !machine.Claim().RunsNothing() || ends() != 1 {
 		t.Fatalf("the stop after the turn = %v, with the worker %s after %d ends; want the worker ended once", err, machine.Claim().State, ends())
+	}
+}
+
+// TestAnEndLeavesAWorkerThatStartedAfterIt runs an end whose worker a later start has reached in the same tree: a start
+// for a task, which takes a number of its own, or a start row, whose own number it is. The number of
+// the end and the number of that start tell which came first. A worker that started later stays; each other one ends.
+func TestAnEndLeavesAWorkerThatStartedAfterIt(t *testing.T) {
+	t.Parallel()
+	const key, start = "LEGION-207", 20
+	startedBy := map[string]func(context.Context, *supervise.Machine) error{
+		"a start for a task": func(ctx context.Context, machine *supervise.Machine) error {
+			machine.OrderTaskStart(start)
+			return machine.KeepTaskStart(ctx)
+		},
+		"a start row": func(ctx context.Context, machine *supervise.Machine) error { return machine.StartedBy(ctx, start, nil) },
+	}
+	for _, row := range []struct {
+		op   record.SuperviseOp
+		kind string
+	}{
+		{"end_session", "a start for a task"}, {"step_stop", "a start for a task"}, {"issue_close", "a start for a task"},
+		{"end_session", "a start row"}, {"step_stop", "a start row"}, {"issue_close", "a start row"},
+	} {
+		for _, order := range []struct {
+			name      string
+			row       int64
+			unordered bool
+			stays     bool
+		}{
+			{"the end was decided before the start", start - 1, false, true},
+			{"the end was decided after the start", start + 1, false, false},
+			{"the number of the end says nothing", start - 1, true, false},
+		} {
+			t.Run(string(row.op)+"/"+row.kind+"/"+order.name, func(t *testing.T) {
+				t.Parallel()
+				pool, records := isolatedOutboxPool(t), record.NewStore()
+				putOutboxIssue(t, pool, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Repo: "acme/widgets",
+					DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Planning, Generation: 1, Status: "todo", Rank: "V"})
+				sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+				token := launchedClaim(t, sup, key, key, claim.RoleImplementer)
+				machine, _ := sup.Machine(token)
+				if err := startedBy[row.kind](t.Context(), machine); err != nil {
+					t.Fatalf("store the number of the start: %v", err)
+				}
+				runner := &outbox{pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, key),
+					project: "legion", log: quietLogger(), now: time.Now}
+				end := mustOutboxRow(t, key, record.SuperviseRequest{Op: row.op, Tree: key, Role: claim.RoleImplementer, Generation: 1,
+					Reason: "the end of the test", Unordered: order.unordered}, time.Now())
+				end.ID = order.row
+				if err := runner.execute(t.Context(), end); err != nil {
+					t.Fatalf("run the end: %v", err)
+				}
+				ends := len(rt.CallsOf("Stop")) + len(rt.CallsOf("Release"))
+				if c := machine.Claim(); order.stays != (c.State == supervise.StateReady && ends == 0) || order.stays == c.RunsNothing() {
+					t.Fatalf("the worker is %s after %d stops or releases, want it left alone: %t", c.State, ends, order.stays)
+				}
+			})
+		}
+	}
+}
+
+// TestAnEndOfAnEarlierRunEndsTheWorkerItWasWrittenFor runs an end that waited until its issue came back to its tree in
+// a later generation. The worker that the end was written for still runs there, unless a later start made it.
+func TestAnEndOfAnEarlierRunEndsTheWorkerItWasWrittenFor(t *testing.T) {
+	t.Parallel()
+	const key, start = "LEGION-207", 20
+	for _, op := range []record.SuperviseOp{"end_session", "step_stop"} {
+		for _, tc := range []struct {
+			name    string
+			started int64
+			row     int64
+			stays   bool
+		}{
+			{"the worker started before the end", start, start + 1, false},
+			{"the worker started after the end", start, start - 1, true},
+			{"the worker's start has no number", 0, start, true},
+		} {
+			t.Run(string(op)+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				pool, records := isolatedOutboxPool(t), record.NewStore()
+				putOutboxIssue(t, pool, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Repo: "acme/widgets",
+					DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Planning, Generation: 3, Status: "todo", Rank: "V"})
+				sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+				token := launchedClaim(t, sup, key, key, claim.RoleImplementer)
+				machine, _ := sup.Machine(token)
+				if tc.started > 0 {
+					machine.OrderTaskStart(tc.started)
+					if err := machine.KeepTaskStart(t.Context()); err != nil {
+						t.Fatalf("store the number of the start: %v", err)
+					}
+				}
+				runner := &outbox{pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, key),
+					project: "legion", log: quietLogger(), now: time.Now}
+				end := mustOutboxRow(t, key, record.SuperviseRequest{Op: op, Tree: key, Role: claim.RoleImplementer, Generation: 1,
+					Reason: "the issue moved to another tree"}, time.Now())
+				end.ID = tc.row
+				if err := runner.execute(t.Context(), end); err != nil {
+					t.Fatalf("run the end: %v", err)
+				}
+				ends := len(rt.CallsOf("Stop")) + len(rt.CallsOf("Release"))
+				if c := machine.Claim(); tc.stays != (c.State == supervise.StateReady && ends == 0) || tc.stays == c.RunsNothing() {
+					t.Fatalf("the worker is %s after %d stops or releases, want it left alone: %t", c.State, ends, tc.stays)
+				}
+			})
+		}
+	}
+}
+
+// TestAStartEndsNoWorkerElsewhereThatStartedAfterIt lets a start that waited find a worker of its issue in another
+// tree. A worker that started there after that start belongs to a later decision, which ends it itself.
+func TestAStartEndsNoWorkerElsewhereThatStartedAfterIt(t *testing.T) {
+	t.Parallel()
+	const otherTree, key, started = "LEGION-207", "LEGION-208", 20
+	for _, tc := range []struct {
+		name  string
+		row   int64
+		stays bool
+	}{
+		{"the worker started before it", started + 1, false},
+		{"the worker started after it", started - 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			issue := record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Repo: "acme/widgets",
+				DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Planning, Generation: 2, Status: "todo", Rank: "V"}
+			putOutboxIssue(t, pool, records, issue)
+			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+			token := launchedClaim(t, sup, otherTree, key, claim.RoleImplementer)
+			machine, _ := sup.Machine(token)
+			machine.OrderTaskStart(started)
+			if err := machine.KeepTaskStart(t.Context()); err != nil {
+				t.Fatalf("store the number of the start: %v", err)
+			}
+			runner := &outbox{pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, otherTree),
+				project: "legion", log: quietLogger(), now: time.Now}
+
+			err := runner.stopElsewhere(t.Context(), issue, tc.row)
+
+			if waits := errors.Is(err, wait.ErrWaiting); waits != tc.stays || err != nil && !waits {
+				t.Fatalf("the start = %v, want it waiting for the worker: %t", err, tc.stays)
+			}
+			ends := len(rt.CallsOf("Stop")) + len(rt.CallsOf("Release"))
+			if c := machine.Claim(); tc.stays != (c.State == supervise.StateReady && ends == 0) || tc.stays == c.RunsNothing() {
+				t.Fatalf("the worker is %s after %d stops or releases, want it left alone: %t", c.State, ends, tc.stays)
+			}
+		})
 	}
 }

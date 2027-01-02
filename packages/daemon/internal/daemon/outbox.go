@@ -4234,7 +4234,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// The word belongs to its wait, and whether that still stands is asked below (waitTimeCurrent).
 			payload.Generation, payload.Tree = current, issue.Tree
 		}
-		if payload.Generation != current {
+		if payload.Generation != current && !endsEarlierWorker(row, payload, current, machine, found) {
 			started, run, err := r.releaseStoppedInRun(ctx, token, payload, issue, "outbox supervise row serves an earlier generation; finished without acting",
 				"serves an earlier generation", "row", row.ID, "issue", issue.Key, "generation", payload.Generation, "current", current, "op", payload.Op,
 				"role", payload.Role)
@@ -4424,7 +4424,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := r.roleWaitsForItsPod(ctx, row, issue, targetSlot, payload.Role); err != nil {
 			return err
 		}
-		if err := r.stopElsewhere(ctx, issue); err != nil {
+		if err := r.stopElsewhere(ctx, issue, row.ID); err != nil {
 			return err
 		}
 		if found && machine.Claim().Tree != issue.Tree {
@@ -4700,12 +4700,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if !stoppable && held.State != supervise.StateQueued {
 			return nil
 		}
-		if last := held.LastStartRow; !workflow.StopActs(row.ID, payload, last, nil) {
+		if last := held.LastStart(); !workflow.StopActs(row.ID, payload, last, nil) {
 			r.log.Info("outbox "+string(payload.Op)+" superseded by a newer start; finished without acting",
 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)
 			return nil
 		}
-		end := supervise.RequestEnd{Claim: token, Reason: payload.Reason, PodUID: payload.PodUID, TurnStart: payload.TurnStart, CutsTurn: payload.CutsTurn, Release: payload.Release}
+		end := supervise.RequestEnd{Claim: token, Reason: payload.Reason, PodUID: payload.PodUID, TurnStart: payload.TurnStart, CutsTurn: payload.CutsTurn,
+			Release: payload.Release, StartRow: orderOf(row, payload)}
 		if err := machine.Handle(ctx, end); err != nil {
 			if errors.Is(err, supervise.ErrInTurn) {
 				return wait.Routine(fmt.Errorf("end claim %s: %w", token, err))
@@ -4718,12 +4719,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return r.stopWithoutMachine(ctx, row, token)
 		}
 		held := machine.View().Claim
-		if !workflow.StopActs(row.ID, payload, held.LastStartRow, nil) {
+		if !workflow.StopActs(row.ID, payload, held.LastStart(), nil) {
 			r.log.Info("outbox issue close superseded by a newer start; finished without acting",
-				"row", row.ID, "issue", issue.Key, "role", payload.Role, "start-row", held.LastStartRow)
+				"row", row.ID, "issue", issue.Key, "role", payload.Role, "start-row", held.LastStart())
 			return nil
 		}
-		request := supervise.RequestIssueClose{Claim: token}
+		request := supervise.RequestIssueClose{Claim: token, Row: orderOf(row, payload)}
 		if payload.FoldedClose {
 			request.ExpectedGeneration = &held.Generation
 			if err := r.waitForFoldTaskRelease(ctx, row.Issue); err != nil {
@@ -4755,7 +4756,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err != nil {
 			return err
 		}
-		if !workflow.StopActs(row.ID, payload, machine.View().Claim.LastStartRow, root) {
+		if !workflow.StopActs(row.ID, payload, machine.View().Claim.LastStart(), root) {
 			r.log.Info("outbox tree close of a linger that has ended; finished without acting", "row", row.ID, "issue", issue.Key,
 				"tree", issue.Tree, "role", payload.Role, "linger", payload.Linger)
 			return nil
@@ -4766,7 +4767,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			releasedOutside = true
 		}
-		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
+		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token, Tree: issue.Tree}); err != nil {
 			return fmt.Errorf("close the tree of claim %s: %w", token, err)
 		}
 		r.forgetIssuePods(ctx, row.Issue)
@@ -4774,6 +4775,21 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	default:
 		return fmt.Errorf("outbox row %d has unknown supervise operation %q", row.ID, payload.Op)
 	}
+}
+
+func endsEarlierWorker(row record.OutboxRow, payload record.SuperviseRequest, current uint64, machine *supervise.Machine, found bool) bool {
+	if !found || payload.Op != "end_session" && payload.Op != "step_stop" || payload.Generation > current {
+		return false
+	}
+	started := machine.View().Claim.LastStart()
+	return started > 0 && (payload.Unordered || row.ID > started)
+}
+
+func orderOf(row record.OutboxRow, payload record.SuperviseRequest) int64 {
+	if payload.Unordered {
+		return 0
+	}
+	return row.ID
 }
 
 func claimToStop(machine *supervise.Machine) (supervise.Claim, bool) {
@@ -4880,11 +4896,11 @@ func childArchitectFirstStart(issue record.Issue, payload record.SuperviseReques
 	return payload.Task == ""
 }
 
-func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue) error {
-	return r.stopElsewhereWhile(ctx, issue, nil)
+func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue, row int64) error {
+	return r.stopElsewhereWhile(ctx, issue, row, nil)
 }
 
-func (r *outbox) stopElsewhereWhile(ctx context.Context, issue record.Issue, stands func(context.Context) (bool, error)) error {
+func (r *outbox) stopElsewhereWhile(ctx context.Context, issue record.Issue, row int64, stands func(context.Context) (bool, error)) error {
 	var running []string
 	var left []string
 	for _, machine := range r.claimsOfIssue(issue.Key) {
@@ -4896,7 +4912,7 @@ func (r *outbox) stopElsewhereWhile(ctx context.Context, issue record.Issue, sta
 		if stands != nil {
 			ending = supervise.Standing(ctx, stands)
 		}
-		still, stopped, err := r.stopCarried(ending, machine, issue, supervise.RequestEnd{Tree: tree})
+		still, stopped, err := r.stopCarried(ending, machine, issue, supervise.RequestEnd{Tree: tree, StartRow: row})
 		if err != nil {
 			return err
 		}
@@ -4987,8 +5003,11 @@ func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, paylo
 	if machine.View().Claim.Tree != payload.Tree {
 		return nil
 	}
-	still, stopped, err := r.stopCarried(ctx, machine, issue, supervise.RequestEnd{Tree: payload.Tree, Reason: payload.Reason,
-		Release: payload.Release})
+	request := supervise.RequestEnd{Tree: payload.Tree, Reason: payload.Reason, Release: payload.Release}
+	if payload.Op == "end_session" || payload.Op == "step_stop" {
+		request.StartRow = orderOf(row, payload)
+	}
+	still, stopped, err := r.stopCarried(ctx, machine, issue, request)
 	if err != nil {
 		return err
 	}
@@ -5043,7 +5062,7 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
 		}
 	}
 	if machine, found := r.supervisor.Machine(token); found {
-		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token}); err != nil {
+		if err := machine.Handle(ctx, supervise.RequestTreeClose{Claim: token, Tree: payload.Tree}); err != nil {
 			return true, fmt.Errorf("close the tree of claim %s: %w", token, err)
 		}
 	}

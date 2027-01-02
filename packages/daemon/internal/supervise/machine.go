@@ -105,6 +105,7 @@ type Claim struct {
 	ServingCheckLook             CheckLook
 	ServingRetroRun              RetroRun
 	LastStartRow                 int64
+	TaskStartRow                 int64
 	StoppedStartRow              int64
 	Start                        StartWork
 	DeliveredRows                []int64
@@ -665,6 +666,7 @@ type Machine struct {
 	startMu               sync.Mutex
 	cancelStart           context.CancelCauseFunc
 	cancelRow             int64
+	taskStartRow          int64
 	startTree             string
 	startStopped          bool
 	startGeneration       uint64
@@ -938,7 +940,7 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return ErrEvicted
 	}
 	ev = storetext.Strings(ev)
-	if request, ending := ev.(RequestEnd); ending && !endFenced(m.Published(), request) && !m.pauseEnded(request) &&
+	if request, ending := ev.(RequestEnd); ending && !m.endFenced(m.Published(), request) && !m.pauseEnded(request) &&
 		!m.endNamesAnotherStart(request) {
 		if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
 			return err
@@ -1919,6 +1921,28 @@ func (m *Machine) StartedBy(ctx context.Context, row int64, task *RequestDeliver
 		return err
 	}
 	return m.releaseHeld(ctx, row, task)
+}
+
+// OrderTaskStart records the outbox number of a task start before that start launches or takes its worker, so that an
+// end whose row has an earlier number leaves the worker alone. The claim's next write stores it.
+func (m *Machine) OrderTaskStart(row int64) {
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
+	m.taskStartRow, m.cancelRow = max(m.taskStartRow, row), max(m.cancelRow, row)
+}
+
+// KeepTaskStart stores the number that OrderTaskStart recorded.
+func (m *Machine) KeepTaskStart(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "KeepTaskStart"
+	return m.persist(ctx)
+}
+
+func (m *Machine) orderedTaskStart() int64 {
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
+	return m.taskStartRow
 }
 
 func (m *Machine) releaseHeld(ctx context.Context, row int64, task *RequestDeliver) error {
@@ -3255,7 +3279,7 @@ func (m *Machine) launchFailureCause(err error) FailureCause {
 func (m *Machine) startable(ctx context.Context) (context.Context, func()) {
 	starting, cancel := context.WithCancelCause(ctx)
 	m.startMu.Lock()
-	m.cancelStart, m.cancelRow, m.startTree, m.startStopped, m.startGeneration = cancel, m.claim.LastStartRow, m.claim.Tree, false, 0
+	m.cancelStart, m.cancelRow, m.startTree, m.startStopped, m.startGeneration = cancel, max(m.claim.LastStart(), m.taskStartRow), m.claim.Tree, false, 0
 	m.startMu.Unlock()
 	return starting, func() {
 		m.startMu.Lock()
@@ -4056,15 +4080,17 @@ func deathAccount(observation runtime.Observation) string {
 }
 
 type AbandonedSession struct {
-	Session     string       `json:"session"`
-	SessionFile string       `json:"sessionFile,omitempty"`
-	Why         string       `json:"why"`
-	At          time.Time    `json:"at"`
-	Agent       plan.AgentID `json:"agent,omitempty"`
-	Told        bool         `json:"told,omitempty"`
-	ToldBy      string       `json:"toldBy,omitempty"`
-	Released    time.Time    `json:"released,omitzero"`
-	ReadyNamed  bool         `json:"readyNamed,omitempty"`
+	Session     string          `json:"session"`
+	SessionFile string          `json:"sessionFile,omitempty"`
+	Why         string          `json:"why"`
+	At          time.Time       `json:"at"`
+	Agent       plan.AgentID    `json:"agent,omitempty"`
+	Role        claim.Role      `json:"role,omitempty"`
+	Backend     runtime.Backend `json:"backend,omitempty"`
+	Told        bool            `json:"told,omitempty"`
+	ToldBy      string          `json:"toldBy,omitempty"`
+	Released    time.Time       `json:"released,omitzero"`
+	ReadyNamed  bool            `json:"readyNamed,omitempty"`
 }
 
 func (a AbandonedSession) Tells() bool { return a.Session != "" && !a.Told }
@@ -4109,7 +4135,7 @@ func (m *Machine) abandonedSession(why string) AbandonedSession {
 	}
 	return AbandonedSession{
 		Session: m.claim.Session, SessionFile: m.claim.SessionFile, Why: storetext.FarSideError(why), At: m.deps.Clock.Now(),
-		Agent: m.claim.SessionAgent,
+		Agent: m.claim.SessionAgent, Role: m.claim.Role, Backend: m.claim.RecordedSessionBackend(),
 	}
 }
 
@@ -4882,6 +4908,7 @@ func (m *Machine) stored() Claim {
 		m.awaitRecord(afterRecord{revoke: []Enrollment{*enrollment}})
 	}
 	m.claim.AnsweredModel = m.endedAnswer()
+	m.claim.TaskStartRow = max(m.claim.TaskStartRow, m.orderedTaskStart())
 	c := StoredClaim(m.claim)
 	if c.State == StateLaunching && m.spawnWaitsForAdmission() {
 		c.State = m.relaunch.beforeAdmission

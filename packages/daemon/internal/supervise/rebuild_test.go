@@ -353,6 +353,7 @@ var rebuildFields = map[string]string{
 	"cancelStart":           "kept: a start's cancel belongs to the decision that holds mu",
 	"startStopped":          "kept: a start's cancel belongs to the decision that holds mu",
 	"cancelRow":             "kept: goes with cancelStart; the outbox row of the start in flight, since an end asked from an older row does not cut that start short",
+	"taskStartRow":          "kept: the outbox number of a task start that the next claim write stores; without it an end asked before that start would end its worker",
 	"startTree":             "kept: goes with cancelStart; the tree of the start in flight, since an end decided in another tree does not cut that start short",
 	"startGeneration":       "kept: goes with cancelStart; the generation of the start in flight, the one start a project release's cut names",
 	"startAttempt":          "kept: goes with cancelStart; the start in flight, which an end that names another start does not cut short",
