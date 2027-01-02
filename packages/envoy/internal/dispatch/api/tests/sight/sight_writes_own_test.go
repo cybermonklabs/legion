@@ -79,6 +79,14 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	if asked != "" {
 		ask("that question withdrawn", put, requests+"/{id}/cancellation", requests+"/"+asked+"/cancellation", map[string]any{"reason": "stopped"})
 	}
+	const assistant = "/api/v2/assistant-runs"
+	asked = sightMadeID(ask("a question to the assistant that cites a hidden issue", post, assistant, assistant, map[string]any{"kind": "question", "words": "What of dispatch://" + cited + "?", "project": apitest.SightSeen, "context": about(visible, apitest.SightSeen)}))
+	pair("a question to the assistant about the hidden project", post, assistant, assistant, map[string]any{"kind": "question", "words": "What stands there?", "project": apitest.SightHidden})
+	pair("a question to the assistant from a hidden issue's page", post, assistant, assistant, map[string]any{"kind": "question", "words": "What stands there?", "context": about(above, apitest.SightHidden)})
+	testserver.AwaitBackgroundWrites(w.t, w.tour.Served)
+	if asked != "" {
+		ask("that question to the assistant withdrawn", http.MethodPatch, assistant+"/{id}", assistant+"/"+asked, map[string]any{"state": "withdrawn", "reason": "stopped"})
+	}
 
 	bar, unlisted := writer, writer
 	if writer.agent == nil {
@@ -125,6 +133,10 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 		ask("the plan of "+whose+" approved", put, runs+"/{id}/plan-review", at+"/plan-review", map[string]any{"decision": "approve", "plan": 1, "version": "v1", "rows": []map[string]any{{"row": 0, "tick": true}}})
 		ask("the plan of "+whose+" refused", put, runs+"/{id}/plan-review", at+"/plan-review", map[string]any{"decision": "reject", "plan": 1, "version": "v1"})
 		ask("the plan of "+whose+" undone", put, runs+"/{id}/reversal", at+"/reversal", nil)
+		at = assistant + "/" + run
+		ask("the plan of "+whose+" approved", put, assistant+"/{id}/plan-review", at+"/plan-review", map[string]any{"decision": "approve", "plan": 1, "version": "v1", "rows": []map[string]any{{"row": 0, "tick": true}}})
+		ask("the plan of "+whose+" refused", put, assistant+"/{id}/plan-review", at+"/plan-review", map[string]any{"decision": "reject", "plan": 1, "version": "v1"})
+		ask("the plan of "+whose+" undone", put, assistant+"/{id}/reversal", at+"/reversal", nil)
 	}
 	judged("an own run that cites a hidden issue", sightMadeID(cites))
 	judged("an own run about a hidden issue", past.run)

@@ -16,6 +16,7 @@ import (
 var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
 	// A credential that holds no scope, and a session's own token, are held to what the request names.
 	"POST /api/v2/going-runs",
+	"POST /api/v2/assistant-runs: a run",
 })
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
@@ -23,6 +24,7 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 		"words": "Which create stores its node?", "context": map[string]any{"project": "LOCK"},
 	}}},
 	"POST /api/v2/going-requests": {postCall: noObject},
+	"POST /api/v2/assistant-runs": {postCall: noObject},
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
@@ -36,6 +38,20 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "a personal token cannot undo a run", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
 		{Name: "a keyed reversal carrying a JSON body", Change: refusalReversalWithBody, Code: apicode.GoingPlanReviewInput},
 	},
+	"POST /api/v2/assistant-runs": {
+		{Name: "a token that names another project, asking of a private project it does not name", Change: refusalGoingInAPrivateProject, Code: apicode.ProjectNotFound},
+		{Name: "a question that says how much a run may work", Change: refusalQuestionWithALevel, Code: apicode.GoingInput},
+	},
+	"PATCH /api/v2/assistant-runs/{id}": {
+		{Name: "a question is stopped as a run", Change: refusalStopOfAQuestion, Code: apicode.GoingRunNotFound},
+	},
+	"PUT /api/v2/assistant-runs/{id}/plan-review": {
+		{Name: "a personal token cannot approve a plan", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
+	},
+	"PUT /api/v2/assistant-runs/{id}/reversal": {
+		{Name: "a personal token cannot undo a run", Change: refusalCommandPersonalToken, Code: apicode.OAuthScopeRequired, ExplicitResponse: true},
+		{Name: "a keyed reversal carrying a JSON body", Change: refusalReversalWithBody, Code: apicode.GoingPlanReviewInput},
+	},
 	"POST /api/v2/going-requests": {
 		{Name: "a token that names another project, asking of a private project it does not name", Change: refusalGoingInAPrivateProject, Code: apicode.ProjectNotFound},
 	},
@@ -44,6 +60,18 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 func refusalReversalWithBody(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	request.Body = map[string]any{}
 	request.Key = "tour-reversal-with-body"
+	return request
+}
+
+func refusalQuestionWithALevel(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	body := maps.Clone(request.Body.(map[string]any))
+	body["level"] = "deep"
+	request.Body = body
+	return request
+}
+
+func refusalStopOfAQuestion(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+	request.Body = map[string]string{"state": "stopped"}
 	return request
 }
 

@@ -3,6 +3,8 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "going",
     srcs = [
+        "assistant_run_answers.go",
+        "assistant_run_operations.go",
         "bridge_asks_testhooks.go",
         "bridge_documents_testhooks.go",
         "bridge_going_testhooks.go",
@@ -68,6 +70,7 @@ go_library(
         "//packages/envoy/agentloop",
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchops/assistantruns",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/chips",
@@ -106,6 +109,7 @@ go_library(
         "//packages/envoy/internal/dispatch/identity",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelrun",
+        "//packages/envoy/internal/dispatch/platform/apiform",
         "//packages/envoy/internal/dispatch/platform/ownerrule",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",

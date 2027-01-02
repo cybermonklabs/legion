@@ -22,11 +22,13 @@ import (
 )
 
 var _ = callerRequestRows.Add("callerRequestRows", map[string]CallerRequest{
-	"PUT /api/v2/going-runs/{id}/plan-review": callerGoingPlanWrite(false),
-	"PUT /api/v2/going-runs/{id}/reversal":    callerGoingPlanWrite(true),
+	"PUT /api/v2/going-runs/{id}/plan-review":     callerGoingPlanWrite("/api/v2/going-runs/", false),
+	"PUT /api/v2/going-runs/{id}/reversal":        callerGoingPlanWrite("/api/v2/going-runs/", true),
+	"PUT /api/v2/assistant-runs/{id}/plan-review": callerGoingPlanWrite("/api/v2/assistant-runs/", false),
+	"PUT /api/v2/assistant-runs/{id}/reversal":    callerGoingPlanWrite("/api/v2/assistant-runs/", true),
 })
 
-func callerGoingPlanWrite(reversal bool) CallerRequest {
+func callerGoingPlanWrite(address string, reversal bool) CallerRequest {
 	return func(_ *testing.T, w *CallerWorld, mount CallerMount) func(*testing.T) CallerBuilt {
 		return w.WritesBuild(mount, func(t *testing.T) CallerSend {
 			signed, _ := w.ForCaller(t, mount, CapturedCaller{Id: "iap"})
@@ -72,9 +74,9 @@ func callerGoingPlanWrite(reversal bool) CallerRequest {
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			send := CallerSend{Method: http.MethodPut, Target: "/api/v2/going-runs/" + run}
+			send := CallerSend{Method: http.MethodPut, Target: address + run}
 			if reversal {
-				stop := CallerSend{Method: http.MethodPut, Target: send.Target + "/state", Body: map[string]string{"state": "stopped"},
+				stop := CallerSend{Method: http.MethodPut, Target: "/api/v2/going-runs/" + run + "/state", Body: map[string]string{"state": "stopped"},
 					Header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}.Request(t, "", "")
 				stop.Header.Set(identity.IAPAssertionHeader, signed.iapAssertion)
 				stopped := httptest.NewRecorder()

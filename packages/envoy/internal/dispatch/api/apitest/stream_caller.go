@@ -9,10 +9,12 @@ import (
 var EventStreamsAsked = map[string]string{
 	"a definition's": "/definitions/{id}",
 	"a rewrite's":    "/asks/{id}/rewrite",
-	"a definition's, at its replaced address": "/definitions/{id}/stream",
-	"a rewrite's, at its replaced address":    "/asks/{id}/rewrites/stream",
-	"an answer's":                             "/going-requests/{id}/stream",
-	"a quiet command run's":                   "/going-runs/{id}/events",
+	"a definition's, at its replaced address":   "/definitions/{id}/stream",
+	"a rewrite's, at its replaced address":      "/asks/{id}/rewrites/stream",
+	"an answer's":                               "/going-requests/{id}/stream",
+	"a quiet command run's":                     "/going-runs/{id}/events",
+	"an answer's, at its own address":           "/assistant-runs/{id}",
+	"a quiet command run's, at its own address": "/assistant-runs/{id}",
 }
 
 type StartedSink struct {

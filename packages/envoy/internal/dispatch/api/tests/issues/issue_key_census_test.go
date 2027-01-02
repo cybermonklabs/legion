@@ -300,13 +300,23 @@ func issueKeyPathCases(t *testing.T, tour *testserver.RouteTour) []issueKeyCase 
 
 func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 	t.Helper()
+	cases := []issueKeyCase{issueKeyReviewCase("/api/v2/going-runs/"), issueKeyReviewCase("/api/v2/assistant-runs/")}
+	for _, row := range issueKeyBodyRows() {
+		cases = append(cases, issueKeyCase{name: row.Name(), rows: []string{row.Name()}, run: func(t *testing.T, issues *unbornIssues) {
+			issues.RunOnBase(t, row)
+		}})
+	}
+	return cases
+}
+
+func issueKeyReviewCase(address string) issueKeyCase {
 	reviewRow := issueKeyRow{
-		route: "PUT /api/v2/going-runs/{id}/plan-review", field: "rows[].values{}",
+		route: "PUT " + address + "{id}/plan-review", field: "rows[].values{}",
 		status: http.StatusBadRequest, code: "GOING_PLAN_REVIEW_INPUT",
 	}
-	cases := []issueKeyCase{{name: reviewRow.Name(), rows: []string{reviewRow.Name()}, run: func(t *testing.T, issues *unbornIssues) {
+	return issueKeyCase{name: reviewRow.Name(), rows: []string{reviewRow.Name()}, run: func(t *testing.T, issues *unbornIssues) {
 		tour := issues.tour
-		w := testserver.NewCookieCommandWitness(t, tour.Database, false)
+		w := testserver.NewCookieCommandWitnessOn(t, testserver.TestServerOptions{Store: tour.Database, Register: apptest.RegisterModules})
 		issue, blocker, replacement := tour.Issue(t), tour.Issue(t), tour.Issue(t)
 		path, _ := w.Propose(t, "Review an issue blocker", agentwire.PlanChange{
 			Tool: "dispatch_issue_blocker_add",
@@ -332,7 +342,7 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 			t.Fatalf("the refused review changed the waiting plan: %+v", kept)
 		}
 		input.Rows[0].Values["blocked_by"] = apitest.CommandJSON(t, []string{replacement.Key})
-		accepted := apitest.DispatchRequest(t, w.Alice, http.MethodPut, path+"/plan-review", input, "")
+		accepted := apitest.DispatchRequest(t, w.Alice, http.MethodPut, address+plan.Run+"/plan-review", input, "")
 		apitest.RequireCommandStatus(t, "review an existing replacement blocker", accepted, http.StatusOK)
 		reviewed := apitest.DecodeBody[goingplan.Plan](t, accepted)
 		var arguments struct {
@@ -342,13 +352,7 @@ func issueKeyBodyCases(t *testing.T, _ *testserver.RouteTour) []issueKeyCase {
 			reviewed.State != "approved" || !slices.Equal(arguments.BlockedBy, []string{replacement.Key}) {
 			t.Fatalf("the review did not approve the edited blocker: %+v, %v", reviewed, err)
 		}
-	}}}
-	for _, row := range issueKeyBodyRows() {
-		cases = append(cases, issueKeyCase{name: row.Name(), rows: []string{row.Name()}, run: func(t *testing.T, issues *unbornIssues) {
-			issues.RunOnBase(t, row)
-		}})
-	}
-	return cases
+	}}
 }
 
 type unbornIssues struct {

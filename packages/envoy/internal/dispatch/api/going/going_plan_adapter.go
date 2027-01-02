@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -32,32 +31,29 @@ func (s *Server) getGoingPlan(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	answer, ok := s.readGoingRunWithPlan(w, r, id, caller)
-	if !ok {
-		return
+	answer, err := s.readGoingRunWithPlan(r.Context(), id, caller)
+	if err == nil && answer.Plan == nil {
+		err = goingPlanNotFound()
 	}
-	if answer.Plan == nil {
-		core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	routing.WriteJSON(w, http.StatusOK, answer.Plan)
 }
 
-func (s *Server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id string, caller model.Actor) (goingRunWithPlan, bool) {
-	ctx, pool := r.Context(), s.Deps.Store.Pool
+func (s *Server) readGoingRunWithPlan(ctx context.Context, id string, caller model.Actor) (goingRunWithPlan, error) {
+	pool := s.Deps.Store.Pool
 	run, err := goingrun.Read(ctx, pool, id, caller)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		writeGoingRunNotFound(w, r)
-		return goingRunWithPlan{}, false
+		return goingRunWithPlan{}, goingRunNotFound()
 	case err != nil:
-		s.WriteHandlerError(w, r, err)
-		return goingRunWithPlan{}, false
+		return goingRunWithPlan{}, err
 	}
 	plan, err := goingplan.PlanOf(ctx, pool, id, model.CanonicalLogin(caller.ID))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return goingRunWithPlan{}, false
+		return goingRunWithPlan{}, err
 	}
 	if plan != nil {
 		reader, err := s.GoingPlanReader(ctx, pool, caller)
@@ -72,19 +68,17 @@ func (s *Server) readGoingRunWithPlan(w http.ResponseWriter, r *http.Request, id
 		case errors.As(err, &refused):
 			plan = nil
 		case err != nil:
-			s.WriteHandlerError(w, r, err)
-			return goingRunWithPlan{}, false
+			return goingRunWithPlan{}, err
 		}
 	}
 	undoable := false
 	if plan != nil && goingrun.Ended(run.State) {
 		undoable, err = goingplan.UndoOf(ctx, pool, id)
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return goingRunWithPlan{}, false
+			return goingRunWithPlan{}, err
 		}
 	}
-	return goingRunWithPlan{Run: run, Plan: plan, Undoable: undoable}, true
+	return goingRunWithPlan{Run: run, Plan: plan, Undoable: undoable}, nil
 }
 
 var ErrPlanClaimContended = goingplan.Refusal{Reason: "the issue's claim changed while the plan was checked"}

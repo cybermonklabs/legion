@@ -513,7 +513,7 @@ export const REFERENCE_TARGETS_MAX = 256;
  * each issue as its step's write answered it, and a repeat that takes the key of a call that
  * stopped runs only the steps the point does not hold. A stored 4xx that stops it part way is never
  * resumed: read `changed`, then send the change under a new key. A repeat of a
- * `PUT /api/v2/going-runs/{id}/reversal` that answered a 5xx reverses the rows that still stand,
+ * `PUT /api/v2/assistant-runs/{id}/reversal` that answered a 5xx reverses the rows that still stand,
  * and is never `409 IDEMPOTENCY_KEY_COMMITTED`. Where a first answer was a comment or an issue
  * message, these writes answer its repeat with that post read afresh, under the first answer's
  * status: a comment's edit, resolve, reopen, accept and reject, an issue message's edit, a

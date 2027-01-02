@@ -1,11 +1,8 @@
 package going
 
 import (
-	"errors"
-
-	"net/http"
-
 	"context"
+	"errors"
 	"fmt"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -19,8 +16,8 @@ import (
 
 var errNoRunGrant = errors.New("api: a command-bar route was reached with no grant its caller rule built")
 
-func grantedRun(r *http.Request) (core.GoingGrant, error) {
-	grant, ok := r.Context().Value(core.RunGrantKey{}).(core.GoingGrant)
+func grantedRun(ctx context.Context) (core.GoingGrant, error) {
+	grant, ok := ctx.Value(core.RunGrantKey{}).(core.GoingGrant)
 	if !ok {
 		return core.GoingGrant{}, errNoRunGrant
 	}
