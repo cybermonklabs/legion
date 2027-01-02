@@ -77,6 +77,25 @@ describe("the real catalogue", () => {
     });
   });
 
+  test("two actions of one page that apply to different rows share their key, and a third action of the page does not take it", () => {
+    for (const [action, key] of [
+      ["inbox.reply", "r"],
+      ["inbox.change-answer", "r"],
+      ["threads.read-pane", "l"],
+      ["issue.labels", "l"],
+    ] as const) {
+      expect(refusalOf(action, [key], NO_PERSON_KEYS)).toEqual({ kind: "accepted", notices: [] });
+    }
+    expect(refusalOf("inbox.dismiss", ["r"], NO_PERSON_KEYS)).toMatchObject({
+      kind: "refused",
+      other: "inbox.reply",
+    });
+    expect(refusalOf("threads.search", ["l"], NO_PERSON_KEYS)).toMatchObject({
+      kind: "refused",
+      other: "issue.labels",
+    });
+  });
+
   test("the digits, the arrows, Enter, Escape, Tab, Space, Alt+Enter and the browser's keys are refused", () => {
     for (const key of ["1", "Shift+ArrowDown", "Enter", "Escape", "Tab", "Space"]) {
       expect(refusalOf("global.create", [key], NO_PERSON_KEYS, undefined, PC)).toMatchObject({

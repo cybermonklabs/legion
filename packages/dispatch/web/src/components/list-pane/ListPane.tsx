@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { type KeyBinding, type KeymapScope, useKeymap } from "../../hooks/keymap";
+import { type ActionBinding, type KeymapScope, useKeymap } from "../../hooks/keymap";
 import { focusLost, scrollToNearest } from "../focus-place";
 import { landMarkedControl, type MarkedPlace, useLastMarkedPlace } from "../SelectionBar";
 import { ViewportAnchor } from "../ViewportAnchor";
@@ -115,8 +115,8 @@ export interface ListViewport {
 }
 
 export type ListKeys = RowPaneKeys & {
-  readonly all: readonly KeyBinding[];
-  readonly openOption: KeyBinding;
+  readonly all: readonly ActionBinding[];
+  readonly openOption: ActionBinding;
 };
 
 export type {
@@ -226,7 +226,7 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
   };
   readonly keymapScope: KeymapScope;
   readonly label: string;
-  readonly keys?: (list: ListPaneState<Row>) => readonly KeyBinding[];
+  readonly keys?: (list: ListPaneState<Row>) => readonly ActionBinding[];
   // biome-ignore lint/plugin/free-element-prop: the list column, which the page draws from its placed rows and the handle
   readonly list?: (
     list: ListPaneState<Row>,
@@ -325,7 +325,7 @@ function isReadingItem<Row extends ListRow>(subject: Row | ReadingItem): subject
   return subject.kind === "item";
 }
 
-const allKeys = <Row extends ListRow>(list: ListPaneState<Row>): readonly KeyBinding[] =>
+const allKeys = <Row extends ListRow>(list: ListPaneState<Row>): readonly ActionBinding[] =>
   list.keys.all;
 
 export function ListPane<Row extends ListRow, Bands = undefined>({
@@ -716,7 +716,6 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     scroller,
     searchAvailable: search.available ?? never,
     searchField: search.field,
-    searchLabel: search.label,
   });
   // Below 1280 px with a row open, the page draws that row's reading view in the list's place and
   // hides the list (`page`'s `readingView`), and a focus put in the hidden list falls to the

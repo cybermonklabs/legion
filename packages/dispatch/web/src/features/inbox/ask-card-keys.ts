@@ -1,9 +1,9 @@
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
-import { type KeyBinding, type KeymapScope, useKeymap } from "../../hooks/keymap";
+import { type ActionBinding, type KeymapScope, useKeymap } from "../../hooks/keymap";
 import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
 import { focusAnswerField } from "./answer-place";
 import { sendsFromFocus } from "./ask-card";
-import { ASK_OPTION_KEYS, allInOwnCard, askOptionForKey, inOwnCard } from "./option-digits";
+import { allInOwnCard, askOptionForKey, inOwnCard } from "./option-digits";
 
 export interface AskCardActions {
   rewrite?: () => void;
@@ -44,23 +44,17 @@ export function askCardActions(element: Element | null): AskCardActions | undefi
   return body === null ? undefined : cards.get(body);
 }
 
-export function askCardLeadKeys(card: () => Element | null): KeyBinding[] {
+export function askCardLeadKeys(card: () => Element | null): ActionBinding[] {
   return [
     {
+      action: "ask.option",
       effect: "moves nothing",
-      id: "option",
-      keys: ASK_OPTION_KEYS,
-      label: "Pick an option",
-      suppressRepeat: true,
       run: (event) => askOptionForKey(card(), event.key)?.click(),
       when: () => inOwnCard(card(), "[data-ask-option]") !== null,
     },
     {
+      action: "ask.answer",
       effect: "moves the reader",
-      id: "answer",
-      keys: "Enter",
-      label: "Put the cursor in the answer box",
-      suppressRepeat: true,
       run: () => focusAnswerField(inOwnCard(card(), "[data-ask-answer]")),
       when: () => {
         const held = card();
@@ -82,7 +76,7 @@ const OPTION_PLACES = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
 
 export function useAskCardKeys(
   card: () => Element | null,
-  lead: readonly KeyBinding[],
+  lead: readonly ActionBinding[],
   scope: KeymapScope = "ask"
 ): void {
   const actions = () => askCardActions(card());
@@ -90,60 +84,46 @@ export function useAskCardKeys(
   useKeymap(scope, [
     ...lead,
     ...OPTION_PLACES.map(
-      (place): KeyBinding => ({
+      (place): ActionBinding => ({
+        action: `ask.option-${place}`,
         effect: "moves nothing",
-        id: `option-${place}`,
-        keys: [],
-        label: `Pick option ${place}`,
         run: () => realOptions()[place - 1]?.click(),
         when: () => realOptions().length >= place,
       })
     ),
     {
+      action: "ask.rewrite",
       effect: "moves nothing",
-      id: "rewrite",
-      keys: "r",
-      label: "Rewrite",
       run: () => actions()?.rewrite?.(),
       when: () => actions()?.rewrite !== undefined,
     },
     {
+      action: "ask.rewrite-with-instructions",
       effect: "moves the reader",
-      id: "rewrite-with-instructions",
-      keys: "Shift+R",
-      label: "Rewrite with instructions…",
       run: () => actions()?.rewriteWithInstructions?.(),
       when: () => actions()?.rewriteWithInstructions !== undefined,
     },
     {
+      action: "ask.ask-back",
       effect: "moves nothing",
-      id: "ask-back",
-      keys: "b",
-      label: "Ask back",
       run: () => actions()?.askBack?.(),
       when: () => actions()?.askBack !== undefined,
     },
     {
+      action: "ask.hand-on",
       effect: "moves the reader",
-      id: "hand-on",
-      keys: "a",
-      label: "Hand this question to…",
       run: () => actions()?.handOn?.(),
       when: () => actions()?.handOn !== undefined,
     },
     {
+      action: "ask.decline",
       effect: "moves the reader",
-      id: "decline",
-      keys: "n",
-      label: "Decline to answer",
       run: () => actions()?.decline?.(),
       when: () => actions()?.decline !== undefined,
     },
     {
+      action: "ask.define",
       effect: "moves nothing",
-      id: "define",
-      keys: "d",
-      label: "Define selected words",
       run: () => actions()?.define(),
       when: () => actions()?.canDefine() === true,
     },
@@ -153,30 +133,21 @@ export function useAskCardKeys(
       () => actions()?.hasSelection() === true
     ),
     {
+      action: "ask.original",
       effect: "moves nothing",
-      id: "original",
-      keys: "w",
-      label: "Show or hide the original wording",
       run: () => actions()?.toggleOriginal?.(),
       when: () => actions()?.toggleOriginal !== undefined,
     },
     {
+      action: "ask.send",
       effect: "moves nothing",
-      id: "send",
-      inEditable: true,
-      keys: "$mod+Enter",
-      label: "Send the answer, or the question back",
-      palette: false,
       run: () => actions()?.send(),
       when: () => actions() !== undefined && sendsFromFocus(card(), document.activeElement),
     },
     {
+      action: "ask.close-definition",
       effect: "moves nothing",
       fallback: true,
-      id: "close-definition",
-      inEditable: true,
-      keys: "Escape",
-      label: "Close a definition",
       run: () => actions()?.closeDefinition?.(),
       when: () => actions()?.closeDefinition !== undefined,
     },

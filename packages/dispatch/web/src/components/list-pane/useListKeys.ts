@@ -15,8 +15,9 @@ import {
   quoteSelection,
 } from "../../features/threads/quote-reply";
 import {
+  type ActionBinding,
   DIALOG_SCOPE,
-  type KeyBinding,
+  type KeymapBinding,
   type KeymapScope,
   takesText,
   useKeymap,
@@ -75,7 +76,6 @@ export function useListKeys<Row extends ListRow>({
   scroller,
   searchAvailable,
   searchField,
-  searchLabel,
 }: {
   active: boolean;
   answerKeysReach: "page" | "list";
@@ -113,8 +113,8 @@ export function useListKeys<Row extends ListRow>({
   scroller: RefObject<HTMLElement | null> | undefined;
   searchAvailable: () => boolean;
   searchField: () => HTMLElement | null;
-  searchLabel: string;
 }) {
+  const table = keymapScope === "threads" ? "threads" : "inbox";
   const handFacts = (): RowFacts | undefined => {
     const row = handRow();
     return row === undefined ? undefined : facts(row);
@@ -197,7 +197,7 @@ export function useListKeys<Row extends ListRow>({
   /** The list's own keys. While the compose dialog is open every key is the dialog's: in the
    *  drawer this list's keys stand in the dialog scope beside the dialog's, where `j` or Escape
    *  would act on the list under it, so the list lets its keys go until the dialog closes. */
-  const listKeys = (bindings: readonly KeyBinding[]): KeyBinding[] =>
+  const listKeys = (bindings: readonly KeymapBinding[]): KeymapBinding[] =>
     composing || !active
       ? []
       : keymapScope === DIALOG_SCOPE
@@ -209,13 +209,10 @@ export function useListKeys<Row extends ListRow>({
   // The card's own `1`–`9` and Enter, which act on the card the reading column or the focused
   // row shows. Below 1280 px with no row open the list's own `1`–`9` and Enter open the focused
   // row instead (`open-option`, `open-row`), so these stand down there.
-  const cardLead: KeyBinding[] = [
+  const cardLead: ActionBinding[] = [
     {
+      action: "ask.option",
       effect: "moves nothing",
-      id: "option",
-      keys: ASK_OPTION_KEYS,
-      label: "Pick an option",
-      suppressRepeat: true,
       run: (event) => {
         const option = askOptionForKey(cardHand(), event.key);
         if (option !== null) {
@@ -233,11 +230,8 @@ export function useListKeys<Row extends ListRow>({
         (inOwnCard(cardHand(), "[data-ask-option]") !== null || pendingOptionAsk() !== undefined),
     },
     {
+      action: "ask.answer",
       effect: "moves the reader",
-      id: "answer",
-      keys: "Enter",
-      label: "Put the cursor in the answer box",
-      suppressRepeat: true,
       // The answer box stands in place in every ask body (`ask-body/AskBody.tsx`), the compact
       // one a decision block hosts among them, so Enter puts the caret in it.
       run: () => focusAnswerField(inAnswerHand("[data-ask-answer]")),
@@ -351,7 +345,6 @@ export function useListKeys<Row extends ListRow>({
           mode !== "reading",
       },
     },
-    backFromText: true,
     copyControl: COPY_REF_SELECTOR,
     copyOpensRow: () => mode === "list" && handFacts()?.copyOpens === true,
     documentAddress: () => documentAddress(handRow()),
@@ -374,18 +367,16 @@ export function useListKeys<Row extends ListRow>({
       takes: () => handFacts()?.replies === true,
     },
     scroller: paneScroller,
-    searchLabel,
     showsRow: keysOnShownRow,
     step: (delta, event, letter) =>
       move(delta, event, undefined, letter && mode === "columns" && !done),
+    table,
   });
-  const openOption: KeyBinding = {
+  const openOption: ActionBinding = {
     // The short row has no option controls until its reading view opens.
+    action: `${table}.open-option`,
     effect: "moves the reader",
-    id: "open-option",
-    keys: ASK_OPTION_KEYS,
     label: `Pick an option of the ${keysOnShownRow ? "selected" : "focused"} ask`,
-    suppressRepeat: true,
     run: (event) => {
       const offered = ASK_OPTION_KEYS.slice(0, focusedOptionCount() + 1);
       if (offered.some((key) => key === event.key)) {
@@ -404,17 +395,13 @@ export function useListKeys<Row extends ListRow>({
       listScroller.current?.contains(focused) === true
     );
   };
-  const answerReach: readonly KeyBinding[] =
+  const answerReach: readonly ActionBinding[] =
     answerKeysReach === "list"
       ? [
           {
+            action: `${table}.option-reach`,
             effect: "moves nothing",
             help: false,
-            id: "option-reach",
-            keys: ASK_OPTION_KEYS,
-            label: "Pick an option of the open question",
-            palette: false,
-            suppressRepeat: true,
             run: (event) => askOptionForKey(cardHand(), event.key)?.click(),
             when: onTheList,
           },

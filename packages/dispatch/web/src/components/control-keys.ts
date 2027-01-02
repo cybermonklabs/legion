@@ -1,7 +1,8 @@
 import { innermostModal } from "@legion/design/ui";
 import { type RefObject, useLayoutEffect } from "react";
 
-import { type KeyBinding, useKeymap } from "../hooks/keymap";
+import { type ActionBinding, useKeymap } from "../hooks/keymap";
+import type { KeymapActionId } from "../hooks/keymap-catalogue";
 import { focusOnDocument } from "../lib/roving";
 import { CONTROL, controlIn } from "./control-names";
 import { firstFocusableIn } from "./focus-place";
@@ -11,14 +12,16 @@ export type ControlRowScope = "agents" | "board" | "dialog" | "inbox" | "project
 
 type KeyedControl = typeof CONTROL.panelTrigger | typeof CONTROL.displayMenu;
 
-const ROW_ACTIONS: Record<ControlRowScope, { readonly display?: string; readonly filter: string }> =
-  {
-    agents: { filter: "agents.filter" },
-    board: { filter: "board.filter" },
-    dialog: { display: "inbox.display", filter: "inbox.filter" },
-    inbox: { display: "inbox.display", filter: "inbox.filter" },
-    project: { display: "project.display", filter: "project.filter" },
-  };
+const ROW_ACTIONS: Record<
+  ControlRowScope,
+  { readonly display?: KeymapActionId; readonly filter: KeymapActionId }
+> = {
+  agents: { filter: "agents.agents.filter" },
+  board: { filter: "board.board.filter" },
+  dialog: { display: "inbox.inbox.display", filter: "inbox.inbox.filter" },
+  inbox: { display: "inbox.inbox.display", filter: "inbox.inbox.filter" },
+  project: { display: "project.project.display", filter: "project.project.filter" },
+};
 
 export const DISPLAY_IN_MORE = "data-display-in-more";
 
@@ -148,28 +151,23 @@ export function useControlRowKeys(
       });
     };
   }, [rowRef]);
-  const binding = (id: string, keys: string, label: string, name: KeyedControl): KeyBinding => ({
+  const binding = (action: KeymapActionId, name: KeyedControl): ActionBinding => ({
+    action,
     effect: "moves the reader",
-    id,
-    keys,
-    label,
     run: () => {
       if (rowRef.current !== null) openRowControl(rowRef.current, name);
     },
-    suppressRepeat: true,
     when: () => {
       const row = rowRef.current;
       if (row === null || (controlIn(row, name) ?? moreHolding(row, name)) === null) return false;
       return scope !== "dialog" || innermostModal()?.contains(row) === true;
     },
   });
-  const bindings: KeyBinding[] = [];
+  const bindings: ActionBinding[] = [];
   if (scope !== undefined) {
     const { display, filter } = ROW_ACTIONS[scope];
-    bindings.push(binding(filter, "Shift+F", "Open the filter panel", CONTROL.panelTrigger));
-    if (display !== undefined) {
-      bindings.push(binding(display, "Shift+V", "Open the display menu", CONTROL.displayMenu));
-    }
+    bindings.push(binding(filter, CONTROL.panelTrigger));
+    if (display !== undefined) bindings.push(binding(display, CONTROL.displayMenu));
   }
   useKeymap(scope ?? "global", bindings);
 }

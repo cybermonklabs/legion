@@ -47,6 +47,17 @@ const ABOVE_WHILE_FOCUSED: Partial<Record<KeySurface, readonly KeySurface[]>> = 
   tree: ["issue"],
 };
 
+export const SHARED_BY_FOCUS: readonly (readonly [string, string])[] = [
+  ["inbox.reply", "inbox.change-answer"],
+  ["threads.read-pane", "issue.labels"],
+];
+
+export function sharedByFocus(one: string, two: string): boolean {
+  return SHARED_BY_FOCUS.some(
+    ([first, second]) => (first === one && second === two) || (first === two && second === one)
+  );
+}
+
 const RESERVED_KEYS: Record<string, true> = {
   ArrowDown: true,
   ArrowLeft: true,
@@ -303,7 +314,7 @@ export function refusalOf(
             other
           );
         }
-        if (!sameChord(chord, otherChord, isMac)) continue;
+        if (!sameChord(chord, otherChord, isMac) || sharedByFocus(action, other)) continue;
         if (drawnTogether(entry.surface, otherEntry.surface)) {
           return refused(`${keyText(key)} is already the key of ${otherEntry.label}.`, other);
         }

@@ -50,7 +50,7 @@ const ON_PAGE = {
 export interface SplitButtonItem {
   id: string;
   label: string;
-  hotkey: string;
+  hotkey?: string;
   refused?: string;
   run: () => void;
 }
@@ -59,6 +59,15 @@ function shownKey(hotkey: string): { shifted: boolean; named: string } {
   return /^[A-Z]$/.test(hotkey)
     ? { shifted: true, named: `Shift+${hotkey}` }
     : { shifted: false, named: hotkey };
+}
+
+export function menuHotkey(keys: readonly string[]): string | undefined {
+  for (const key of keys) {
+    if (/^[^\s+]$/.test(key)) return key;
+    const shifted = /^Shift\+([a-zA-Z])$/.exec(key)?.[1];
+    if (shifted !== undefined) return shifted.toUpperCase();
+  }
+  return undefined;
 }
 
 const HALF = "min-h-[42px]";
@@ -257,7 +266,9 @@ export function SplitButton({
                 close();
                 return;
               }
-              const item = shown.flat().find((one) => one.hotkey === event.key);
+              const item = shown
+                .flat()
+                .find((one) => one.hotkey !== undefined && one.hotkey === event.key);
               if (item !== undefined && !event.metaKey && !event.ctrlKey && !event.altKey) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -275,12 +286,12 @@ export function SplitButton({
                 )}
                 {group.map((item) => {
                   const described = !tooltips && item.refused !== undefined;
-                  const key = shownKey(item.hotkey);
+                  const key = item.hotkey === undefined ? undefined : shownKey(item.hotkey);
                   return (
                     <button
                       aria-describedby={described ? `${reasonId}-${item.id}` : undefined}
                       aria-disabled={item.refused !== undefined}
-                      aria-keyshortcuts={key.named}
+                      aria-keyshortcuts={key?.named}
                       aria-label={item.label}
                       // biome-ignore lint/plugin/literal-style: main's menu item inset (px-2.5), kept as is; the card look changes only the item's height, and the drawn Shift only the gap before the key
                       className={`group flex ${look === "card" ? "ds-control h-7 max-md:h-9 touch-floor:h-[44px]" : "min-h-11 sm:min-h-9"} w-full items-center justify-between gap-4 rounded-md px-2.5 text-left text-sm outline-none ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
@@ -292,18 +303,20 @@ export function SplitButton({
                       type="button"
                     >
                       <span {...wordsMark}>{item.label}</span>
-                      <kbd
-                        className={`min-w-5 rounded px-1.5 py-0.5 text-center font-mono text-xs font-medium group-aria-disabled:opacity-50 ${tooltips ? kbdHint : ON_PAGE.key}`}
-                      >
-                        {key.shifted ? (
-                          <span className="flex items-center justify-center [&>svg]:size-3">
-                            <Icon name="shift" />
-                            {item.hotkey}
-                          </span>
-                        ) : (
-                          item.hotkey
-                        )}
-                      </kbd>
+                      {key === undefined ? null : (
+                        <kbd
+                          className={`min-w-5 rounded px-1.5 py-0.5 text-center font-mono text-xs font-medium group-aria-disabled:opacity-50 ${tooltips ? kbdHint : ON_PAGE.key}`}
+                        >
+                          {key.shifted ? (
+                            <span className="flex items-center justify-center [&>svg]:size-3">
+                              <Icon name="shift" />
+                              {item.hotkey}
+                            </span>
+                          ) : (
+                            item.hotkey
+                          )}
+                        </kbd>
+                      )}
                       {described ? (
                         <span className="sr-only" id={`${reasonId}-${item.id}`} {...wordsMark}>
                           {item.refused}
