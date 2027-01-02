@@ -281,12 +281,12 @@ export function watchAnswers(page: Page, method: string, path: string): KeyedAns
 async function routedAnswers<T>(
   page: Page,
   method: string,
-  path: string,
+  address: string | ((url: URL) => boolean),
   read: (request: Request, answer: Pick<APIResponse, "headers" | "status">, body: unknown) => T
 ): Promise<T[]> {
   const answers: T[] = [];
   await page.route(
-    (url) => url.pathname === path,
+    typeof address === "string" ? (url) => url.pathname === address : address,
     async (route) => {
       const request = route.request();
       try {
@@ -316,9 +316,9 @@ async function routedAnswers<T>(
 export function watchRoutedAnswers(
   page: Page,
   method: string,
-  path: string
+  address: string | ((url: URL) => boolean)
 ): Promise<KeyedAnswer[]> {
-  return routedAnswers(page, method, path, keyedAnswer);
+  return routedAnswers(page, method, address, keyedAnswer);
 }
 
 export async function dropFirstAnswer(

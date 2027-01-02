@@ -1239,7 +1239,7 @@ test("the Dashboard and Spec tab reads answer each issue of the shell that has a
 
   for (const [key, spec] of SHELL_SPECS) {
     const text = given.issues.find((issue) => issue.key === key)?.spec?.text ?? "";
-    expect(await call(running, "GET", `/api/v1/artifacts/${spec}/text`)).toEqual({
+    expect(await call(running, "GET", `/api/v2/artifacts/${spec}?include=text`)).toMatchObject({
       body: { asks: [], markdown: text, token: `${spec}:1`, unsettled: false, version: 1 },
       status: 200,
     });
@@ -1388,9 +1388,9 @@ test("the Dashboard and Spec tab reads leave unanswered what the world does not 
   const unknown = "019a2c01-0000-7000-8000-00000000dfff";
 
   for (const path of [
-    `/api/v1/artifacts/${unknown}/text`,
+    `/api/v2/artifacts/${unknown}?include=text`,
     `/api/v2/artifacts/${unknown}?include=blocks`,
-    `/api/v2/artifacts/${spec}?include=text`,
+    `/api/v2/artifacts/${spec}?include=text&include=blocks`,
     `/api/v1/me/documents/${unknown}/read`,
     "/api/v1/issues/CORE-9/handoffs",
     "/api/v1/issues/CORE-9/results?results=standing&comparisons=none",

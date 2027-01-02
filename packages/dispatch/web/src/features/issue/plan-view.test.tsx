@@ -7,6 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
+import { documentBlocksHandler } from "../../__tests__/document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
@@ -143,9 +144,7 @@ beforeEach(() => {
   treeReads = 0;
   answerIssuePageReads((id) => ISSUE.artifacts?.find((artifact) => artifact.id === id));
   answerRequests(
-    http.get("/api/v2/artifacts/:id", ({ params }) =>
-      params.id === PLAN.id ? readBlocks() : Response.json({ blocks: [] })
-    ),
+    documentBlocksHandler((id) => (id === PLAN.id ? readBlocks() : Response.json({ blocks: [] }))),
     http.get("/api/v1/reference-targets", async ({ request }) => {
       const refused = await names();
       if (refused !== undefined) return refused;
@@ -359,9 +358,9 @@ test("no other view of the issue reads the plan's blocks, names or runs for it",
   blocks = [planStep("t1", [requirement(VIEW_IDS.r1)])];
   let planReads = 0;
   answerRequests(
-    http.get("/api/v2/artifacts/:id", ({ params }) => {
-      if (params.id === PLAN.id) planReads += 1;
-      return Response.json({ blocks: params.id === PLAN.id ? blocks : [] });
+    documentBlocksHandler((id) => {
+      if (id === PLAN.id) planReads += 1;
+      return Response.json({ blocks: id === PLAN.id ? blocks : [] });
     })
   );
   const page = openPlan(`/issues/${KEY}/spec`);
