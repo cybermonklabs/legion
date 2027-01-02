@@ -723,19 +723,34 @@ once for that push; the records survive new runs, attempts and process restarts.
 with no result, counted from the staging's pushes whichever jobs it names, ends
 `cancelled_three_times` and records the affected work names for all members. This does not create
 an own-failure exclusion, but it starts an infrastructure cooldown.
-A build Job that the build service does not admit within `admit_limit` (default 60 minutes) of its
-creation is the exception, and so is a Job that the service admits later than that, also where the
-Job then failed: the service is full, and a second try meets the same queue. The tester journals that
-loss with `service_full` before it deletes the Job. Where any Job of the push has such a loss, the
-push's result of none carries the mark and a reason that starts with `the build service is full: `,
-which `GET /api/v2/merge-bot/staging` shows, so a bot that reads that result again, after a restart
-or an end that did not commit, ends the staging the same way. The staging ends `stalled` at once,
-with no second push and no member blamed, and its members wait the infrastructure cooldown below.
-The staging's reason, which each member's comment gives, is that result's reason. After the end
-commits, the bot logs ERROR `dispatch: merge bot: the build service is full`
-(`BuildServiceFullMessage`) once, which the merge bot's alert matches. The end checks the push and
-its run, as the verdict of a run does, and not the push's progress, which each good read of the
-build stamps (`EndFullStaging`).
+A build Job that the build service does not admit within its admission limit of its creation is the
+exception, and so is a Job that the service admits later than that, also where the Job then failed
+or was marked for deletion: the service is full, and a further try meets the same queue. The limit
+is the one that the Job's intent recorded (`admit_limit`, default 60 minutes; the bot's own limit,
+or the default where that is longer, for an intent that recorded none), and the time counts from
+the Job's creation on the manager (its `creationTimestamp`), not from the pass that created it. A
+Job that failed or was marked for deletion before the bot read its admission is such a loss only
+where the manager's Workload shows the late admission; where that read fails, the loss is an
+ordinary one. The tester journals that loss with `service_full` before it deletes the Job, and a
+delete that the manager refuses does not hold the end back. Where any Job of the push has such a
+loss, the push's result of none carries the mark and a reason that starts with
+`the build service is full: `, which `GET /api/v2/merge-bot/staging` shows. The staging ends
+`stalled` at once, with no further push and no member blamed, and its members wait the
+infrastructure cooldown below. The staging's reason, which each member's comment gives, is that
+result's reason. The push's first result decides, under the staging's row: where it is such a
+result of none, the store refuses the push's lost work, by a run again or by a loss at the test
+limit, and the verdict of a run, and ends the staging full (`EndFullStaging`); where lost work of
+the push is stored first, as by a pod of the release before, it refuses the full end, and that
+lost work goes on. So every bot that reads that result, after a restart, after an end that did not
+commit, or with no build tester, ends the staging the same way. The end checks the push and its
+run, as the verdict of a run does, and not the push's progress, which each good read of the build
+stamps. In the end's transaction the store records that the staging owes the ERROR line
+`dispatch: merge bot: the build service is full` (`BuildServiceFullMessage`), with `repo`,
+`staging`, `push` and `reason`, which the merge bot's alert matches. Each staging step of any bot
+gives each owed line and records it as given in one transaction, which commits after the line is
+logged and which holds the staging's row, so each full end logs the line at least once after it
+commits, also after a lost reply or a restart, and two bots do not log it together. A refused end
+owes no line.
 If no matching run appears more than **10 database-time minutes** after a sent push, that run has
 no result and is recorded for the work `start`. A selected run that a successfully read answer no
 longer holds on its ref takes the same path, retaining its selected run id, once that grace has
@@ -843,16 +858,17 @@ where another bot observed the run complete; where the staging has a verdict, as
 that lands stays in flight; where any bot stamped a good read of the run or the build within the
 last 31 minutes; where
 a Job of the push's journal has not reached its own end; and where the journal's first result is a
-pass or a failure, or a result of none written, by the database's clock, within the last 30 minutes.
-The push keeps a pass or a failure, however old: a bot with a build tester acts on it at its next
-pass, as on any result it reads, also a bot with no worker reader, as the tester reads the journal
-first. A result of none that no bot acted on within 30 minutes stays the push's result,
-and the push runs again. A result, a start of a Job or a read written while the loss holds the
-staging's row comes after the lost work, and the store then refuses the push's verdict. Under the
-same row the store refuses a second result of a push while its staging is in flight
-(`ErrBuildResultExists`), as the push's first result decides for every reader; a bot whose read
-found a pass after another bot's loss stored its result of none reads the journal again at its next
-pass and acts on that first result. A Job's
+pass or a failure, a result of none that says that the build service was full, or a result of none
+written, by the database's clock, within the last 30 minutes. The push keeps a pass or a failure,
+however old: a bot with a build tester acts on it at its next pass, as on any result it reads, also
+a bot with no worker reader, as the tester reads the journal first. A full result ends the staging
+full on any bot, one with no build tester included. Another result of none that no bot acted on
+within 30 minutes stays the push's result, and the push runs again. A result, a start of a Job or a
+read written while the loss holds the staging's row comes after the lost work, and the store then
+refuses the push's verdict. Under the same row the store refuses a second result of a push while its
+staging is in flight (`ErrBuildResultExists`), as the push's first result decides for every reader;
+a bot whose read found a pass after another bot's loss stored its result of none reads the journal
+again at its next pass and acts on that first result. A Job's
 intent and its create take the staging's row too, and the store refuses both, writing nothing,
 where the push's lost work is stored, a newer push replaced it, or the staging has its verdict or
 ended: the third run with no result and a stalled end end it, and a staging that lands keeps its

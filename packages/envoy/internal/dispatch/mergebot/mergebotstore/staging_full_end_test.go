@@ -12,7 +12,7 @@ const fullReason = "the build service is full: job plan is lost: the Job was not
 
 func endFull(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) (bool, error) {
 	t.Helper()
-	return s.EndFullStaging(t.Context(), g.Repo, g.ID, 1, 0, fullReason, mergebot.ModeLand, nil)
+	return s.EndFullStaging(t.Context(), g.Repo, g.ID, 1, 0, mergebot.ModeLand, nil)
 }
 
 // The first result of a push's journal decides whether the push ends full or runs again, under the
@@ -22,7 +22,8 @@ func endFull(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) (bool, er
 // it: the staging ends full. A full end (EndFullStaging) ends it only there, and not where another
 // bot, as of a release before, stored lost work for the push, or where the first result is of
 // another cause. The controls: a full end after a full result ends the staging stalled with that
-// result's reason, and lost work after a result of another cause is stored.
+// result's reason, lost work after a result of another cause is stored, and a pod that finds lost
+// work of a release before after a full result goes on with that lost work.
 func TestAFullEndAndALossOfTheSamePushAreExclusive(t *testing.T) {
 	t.Parallel()
 	fullResult := func(t *testing.T, p *store.Pool, g mergebot.Staging) {
@@ -44,7 +45,12 @@ func TestAFullEndAndALossOfTheSamePushAreExclusive(t *testing.T) {
 	}
 	runAgain := func(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) (bool, error) {
 		t.Helper()
-		_, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 0, []string{mergebot.BuildServiceWork}, []int{}, mergebot.PushRunsAgain)
+		_, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 0, []string{mergebot.BuildServiceWork}, []int{}, mergebot.PushRunsAgain, false)
+		return ok, err
+	}
+	resumeLostWork := func(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) (bool, error) {
+		t.Helper()
+		_, ok, err := s.ObserveCancels(t.Context(), g.Repo, g.ID, 1, 0, []string{mergebot.BuildServiceWork}, nil, mergebot.PushOutsideCancel, false)
 		return ok, err
 	}
 	loseAtTheLimit := func(t *testing.T, s *mergebotstore.Store, g mergebot.Staging) (bool, error) {
@@ -72,6 +78,7 @@ func TestAFullEndAndALossOfTheSamePushAreExclusive(t *testing.T) {
 		{name: "control: a full end after a full result", write: []func(*testing.T, *store.Pool, mergebot.Staging){fullResult}, act: endFull, ok: true, verdict: mergebot.StagingStalled},
 		{name: "control: a run again after a result of another cause", write: []func(*testing.T, *store.Pool, mergebot.Staging){otherResult}, act: runAgain, ok: true, lost: true},
 		{name: "control: a loss at the test limit after a result of another cause", write: []func(*testing.T, *store.Pool, mergebot.Staging){otherResult}, act: loseAtTheLimit, ok: true, lost: true},
+		{name: "control: a run again after a full result and lost work another bot stored", write: []func(*testing.T, *store.Pool, mergebot.Staging){fullResult, lostWork}, act: resumeLostWork, ok: true, lost: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

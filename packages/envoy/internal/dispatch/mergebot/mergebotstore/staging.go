@@ -354,7 +354,10 @@ func (s *Store) RecordStagingRun(ctx context.Context, repo string, id uuid.UUID,
 // not known.
 // A push with a stored timeout has a result, so a call for it stores nothing and answers false,
 // unless a pod of an earlier build, which reads no timeout, stored lost work for it: the caller then
-// goes on with that lost work, which a stop before the next push would otherwise leave standing.
+// goes on with that lost work, which a stop before the next push would otherwise leave standing. A
+// push whose build journal's first result says that the build service was full ends full
+// (EndFullStaging), which reads that result under the same row, so a call for it stores nothing
+// and answers false, with the same exception for lost work that an earlier build stored.
 // A staging with its verdict, as one that passed and lands, stores no lost work: a pod that read the
 // push before the verdict leaves it to its landing.
 // With unlisted, the caller stores the lost work of bound run run because GitHub's answer holds no run
@@ -376,16 +379,16 @@ func (s *Store) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n
 func observeCancels(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string, unlisted bool) (map[string]int, bool, error) {
 	works = slices.Compact(slices.Sorted(slices.Values(works)))
 	var stored []string
-	var same, timedOut, read, decided bool
+	var same, timedOut, full, read, decided bool
 	if err := tx.QueryRow(ctx, `select coalesce((select array_agg(c.work) from merge_bot_staging_cancels c where c.repo=$1 and c.staging=$2 and c.n=$3),'{}'),
- coalesce(p.cancel_reason,'outside_cancel')=$4 and p.cancel_named_pull_requests is not distinct from $5::integer[], p.timed_out is not null,
+ coalesce(p.cancel_reason,'outside_cancel')=$4 and p.cancel_named_pull_requests is not distinct from $5::integer[], p.timed_out is not null, `+firstResultFull+`,
  coalesce(greatest(p.build_read_at, p.completed_at) > now() - $6::bigint * interval '1 microsecond', false),
  exists(select from merge_bot_stagings g where g.repo=$1 and g.id=$2 and g.verdict is not null)
  from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n=$3`, repo, id, n, reason, named,
-		(mergebot.StagingStallAfter+mergebot.BuildReadStampEvery).Microseconds()).Scan(&stored, &same, &timedOut, &read, &decided); err != nil {
+		(mergebot.StagingStallAfter+mergebot.BuildReadStampEvery).Microseconds()).Scan(&stored, &same, &timedOut, &full, &read, &decided); err != nil {
 		return nil, false, err
 	}
-	if decided || timedOut && len(stored) == 0 {
+	if decided || (timedOut || full) && len(stored) == 0 {
 		return nil, false, nil
 	}
 	if len(stored) == 0 && unlisted && run != 0 && read {
@@ -424,8 +427,9 @@ func observeCancels(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, n
 // verdict keeps the staging in flight to land only when it ends in land and land started it: a
 // staging another mode started was built at that mode's group size, so it ends with no landing,
 // and its members are staged again. A verdict read from a run does not end a staging whose push
-// expectPush has stored lost work: a pod that read the run before that store leaves the push to its
-// recovery. The other ends still end it.
+// expectPush has stored lost work, or whose journal's first result for the push says that the
+// build service was full: a pod that read the run before that store leaves the push to its
+// recovery, and the full result ends the staging full (EndFullStaging). The other ends still end it.
 //
 // A thrice-cancelled end also writes cooldown_count, which no read of this build takes: the
 // release before decides its waits by it while this release rolls out. The count is the number of
@@ -434,7 +438,7 @@ func observeCancels(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, n
 // drops it (store README, "Rolling releases").
 func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict mergebot.StagingVerdict, left []mergebot.StagingLeft, halves [][]int, mode string) (bool, error) {
 	return s.transition(ctx, repo, id, expectPush, expectRun, func(tx pgx.Tx) (bool, error) {
-		if lost, err := runVerdictAfterLostWork(ctx, tx, repo, id, expectPush, verdict); err != nil || lost {
+		if refused, err := runVerdictRefused(ctx, tx, repo, id, expectPush, verdict); err != nil || refused {
 			return false, err
 		}
 		count := 0
@@ -469,16 +473,17 @@ func stagingLeftRow(repo string, staging uuid.UUID, l mergebot.StagingLeft) []an
 	return []any{repo, staging, l.Number, l.Head, l.IssueKey, l.Reason, l.Run, l.Test, text.StorableReplacement(l.Log), l.Named}
 }
 
-// runVerdictAfterLostWork answers whether verdict is a run's and push n of staging id holds stored
-// lost work.
-func runVerdictAfterLostWork(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, n int, verdict mergebot.StagingVerdict) (bool, error) {
+func runVerdictRefused(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, n int, verdict mergebot.StagingVerdict) (bool, error) {
 	if !slices.Contains(runVerdicts, verdict) {
 		return false, nil
 	}
-	var lost bool
-	err := tx.QueryRow(ctx, `select exists(select from merge_bot_staging_cancels where repo=$1 and staging=$2 and n=$3)`, repo, id, n).Scan(&lost)
-	return lost, err
+	var refused bool
+	err := tx.QueryRow(ctx, `select exists(select from merge_bot_staging_cancels where repo=$1 and staging=$2 and n=$3) or `+firstResultFull, repo, id, n).Scan(&refused)
+	return refused, err
 }
+
+const firstResultFull = `coalesce((select r.payload->>'Result'='none' and coalesce((r.payload->>'service_full')::boolean,false)
+	from merge_bot_build_journal r where r.repo=$1 and r.staging=$2 and r.push=$3 and r.kind='result' order by r.id limit 1),false)`
 
 func (s *Store) Staging(ctx context.Context, repo string, id uuid.UUID) (mergebot.Staging, bool, error) {
 	r, found, err := s.oneStaging(ctx, `where s.repo=$1 and s.id=$2`, repo, id)

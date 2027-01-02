@@ -132,7 +132,9 @@ func lockStagingForBoundJob(ctx context.Context, tx pgx.Tx, repo string, id uuid
 // a good read of the push's test within mergebot.StagingStallAfter and mergebot.BuildReadStampEvery
 // (build_read_at). For a
 // build, it reads the push's journal and stores nothing where build.Due answers that the build is
-// not due; it appends build.Result where the journal holds no result. A
+// not due, or, as ObserveCancels does, where the journal's first result says that the build
+// service was full, as that push ends full (EndFullStaging); it appends build.Result where the
+// journal holds no result. A
 // start of a Job, a read stamp and a result of a staging in flight each take the staging's row
 // first (AppendBuildEvent, RecordBuildRead), so each is read here or comes after the lost work, and
 // the store then refuses the push's verdict (EndStaging).

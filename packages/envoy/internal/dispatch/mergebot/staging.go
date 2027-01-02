@@ -897,7 +897,7 @@ func (b *Bot) mainMovedFrom(ctx context.Context, repo, mode string, seen evaluat
 }
 
 func (b *Bot) finishStagings(ctx context.Context, repo string) error {
-	var pending error
+	pending := b.pageFullStagings(ctx, repo)
 	if b.Teller != nil {
 		left, err := b.Stagings.UntoldLeft(ctx, repo, 100)
 		pending = errors.Join(pending, err)

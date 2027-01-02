@@ -34,12 +34,12 @@ type refusingFullEnd struct {
 	calls     int
 }
 
-func (s *refusingFullEnd) EndFullStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, reason, mode string, issues map[int]string) (bool, error) {
+func (s *refusingFullEnd) EndFullStaging(ctx context.Context, repo string, id uuid.UUID, n int, run int64, mode string, issues map[int]string) (bool, error) {
 	s.calls++
 	if s.refuse {
 		return false, nil
 	}
-	ended, err := s.StagingStore.EndFullStaging(ctx, repo, id, n, run, reason, mode, issues)
+	ended, err := s.StagingStore.EndFullStaging(ctx, repo, id, n, run, mode, issues)
 	if s.lostReply {
 		return false, errors.Join(errors.New("the end's reply was lost after its commit"), err)
 	}
@@ -140,7 +140,7 @@ func memberComments(t *testing.T, r *stagingRig, id uuid.UUID) map[int]memberCom
 }
 
 // A build Job that the build service does not admit within 60 minutes of its creation finds the
-// service full, and a second try meets the same queue. So its staging ends at once: stalled, with
+// service full, and a further try meets the same queue. So its staging ends at once: stalled, with
 // no further push, no member marked as failed, and the infrastructure wait of 30 minutes for each
 // member, in which no staging starts again. The staging's reason and each member's comment say that
 // the build service is full, and the bot logs mergebot.BuildServiceFullMessage at ERROR once, in the

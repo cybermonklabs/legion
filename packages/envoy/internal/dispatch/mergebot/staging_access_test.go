@@ -110,6 +110,9 @@ func (s endedStagings) StagingRefsToDelete(context.Context, string, time.Duratio
 	return s.ended, nil
 }
 func (endedStagings) RecordStagingRefsDeleted(context.Context, string, uuid.UUID) error { return nil }
+func (endedStagings) PageFullStagings(context.Context, string, func(FullStagingPage)) error {
+	return nil
+}
 
 type refDeletes struct {
 	StagingBuilder
