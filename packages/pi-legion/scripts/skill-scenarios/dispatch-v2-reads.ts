@@ -34,6 +34,7 @@ export interface Move {
   readonly v1?: string;
   readonly under?: string;
   readonly query?: Readonly<Record<string, string>>;
+  readonly row?: (row: Json) => Json;
 }
 
 const PERSON_HISTORY = { from: "since", to: "until", token_name: "through_token" };
@@ -65,10 +66,10 @@ export const MOVED_READS: Readonly<Partial<Record<string, Move>>> = {
   "/known-sessions": { v1: "/agents/known", under: "sessions" },
   "/limit-set": { v1: "/limits" },
   "/machine-logins": { under: "credentials" },
-  "/me/answers": { under: "rows", query: PERSON_HISTORY },
+  "/me/answers": { under: "rows", query: PERSON_HISTORY, row: noLabelsOfNoIssue },
   "/me/reviews": { under: "rows", query: PERSON_HISTORY },
   "/me/signins": { v1: "/signins", under: "signins" },
-  "/me/threads": { v1: "/me/replies", under: "rows" },
+  "/me/threads": { v1: "/me/replies", under: "rows", row: noLabelsOfNoIssue },
   "/messages/{id}/corrections": { v1: "/messages/{id}/history", under: "entries" },
   "/priorities": { under: "priorities" },
   "/priorities/{id}/acts": { v1: "/priorities/{id}/history" },
@@ -121,8 +122,16 @@ const REACH_MEMBERS = [
   "route_status_reason",
   "takeable_at",
 ];
-const TEXT_MEMBERS = ["asks", "markdown", "markdown_tree", "token", "unsettled", "version"];
-const PAGE_MEMBERS = ["items", "total", "limit", "offset"];
+const TEXT_MEMBERS = [
+  "asks",
+  "delete_count",
+  "markdown",
+  "markdown_tree",
+  "token",
+  "unsettled",
+  "version",
+];
+const PAGE_MEMBERS = ["items", "total", "limit", "offset", "next"];
 const REFUSED_FOR_THE_DATA: Readonly<Partial<Record<number, "each" | readonly string[]>>> = {
   400: ["ARTIFACT_AGENT_OWNED", "ARTIFACT_LINKED", "INVALID_ISSUE_REF", "NOT_DOCUMENT"],
   403: "each",
@@ -282,11 +291,14 @@ class Read {
   }
 
   page(listed: readonly unknown[], members: Json = {}): Json {
-    const { itemMembers } = this.declared;
+    const { limit, offset } = this;
+    const { itemMembers, members: declared } = this.declared;
     const items = listed
-      .slice(this.offset, this.offset + this.limit)
+      .slice(offset, offset + limit)
       .map((row) => (itemMembers === undefined || !isJson(row) ? row : picked(row, itemMembers)));
-    return { total: listed.length, ...members, items, limit: this.limit, offset: this.offset };
+    const page: Json = { total: listed.length, ...members, items, limit, offset };
+    const ends = typeof page.total === "number" && offset + items.length >= page.total;
+    return ends && declared?.includes("next") === true ? { ...page, next: null } : page;
   }
 
   list(template: string, query: URLSearchParams, under = "items") {
@@ -382,10 +394,28 @@ function artifactRow(read: Read, artifact: Json, named: readonly string[] = []):
 function artifactRead(read: Read): Json {
   const id = read.params.id ?? "";
   const own = read.answer(read.at("/artifacts/{id}"));
-  if (read.query.has("version") || read.include.has("task_identities")) throw new Ended(undefined);
   const artifact = own ?? (read.include.size === 0 ? undefined : read.v1.artifact(id));
   if (!isJson(artifact)) throw new Ended(undefined);
-  return artifactRow(read, artifact);
+  const number = read.query.get("version");
+  return number === null ? artifactRow(read, artifact) : artifactAtVersion(read, artifact, number);
+}
+
+function artifactAtVersion(read: Read, artifact: Json, number: string): Json {
+  if (textless(artifact)) {
+    const versions = wholeVersions(artifact);
+    const selected = versions?.find((version) => String(version.number) === number);
+    if (selected === undefined)
+      throw new Ended(versions === undefined ? undefined : versionMissing(number));
+    return artifactV2(artifact, { selected_version: selected });
+  }
+  const { markdown, blocks, ...selected } = versionAt(read, number);
+  return artifactV2(artifact, {
+    version: selected.number,
+    unsettled: false,
+    selected_version: selected,
+    ...(read.include.has("text") ? { markdown } : {}),
+    ...(read.include.has("blocks") ? { blocks } : {}),
+  });
 }
 
 export function documentsAtV1(template: string, asked: URLSearchParams) {
@@ -419,15 +449,20 @@ function artifactList(read: Read, template: string): Json {
   );
 }
 
-function versionRead(read: Read): Json {
-  const query = new URLSearchParams(read.query);
-  if (read.include.has("blocks")) query.set("blocks", "true");
-  const { id = "", number = "" } = read.params;
-  const artifact = read.v1.artifact(id);
-  const missing = problem(404, {
+function versionMissing(number: string): ApiAnswer {
+  return problem(404, {
     code: "VERSION_NOT_FOUND",
     error: `the document has no version ${number}`,
   });
+}
+
+function versionAt(read: Read, number: string): Json {
+  const query = new URLSearchParams(read.query);
+  query.delete("version");
+  if (read.include.has("blocks")) query.set("blocks", "true");
+  const { id = "" } = read.params;
+  const artifact = read.v1.artifact(id);
+  const missing = versionMissing(number);
   for (const base of documentBases(id, artifact)) {
     const named = `${base}/versions/${encodeURIComponent(number)}`;
     const answer = read.v1.read(`${named}${query.size === 0 ? "" : `?${query}`}`);
@@ -451,7 +486,9 @@ function wholeVersions(artifact: Json | undefined): Json[] | undefined {
 }
 
 function versionList(read: Read): Json {
-  const versions = wholeVersions(read.object(read.at("/artifacts/{id}")))?.sort(
+  const artifact =
+    read.answer(read.at("/artifacts/{id}")) ?? read.v1.artifact(read.params.id ?? "");
+  const versions = wholeVersions(isJson(artifact) ? artifact : undefined)?.sort(
     (a, b) => Number(a.number) - Number(b.number)
   );
   if (versions === undefined) throw new Ended(undefined);
@@ -503,6 +540,21 @@ function lastReply(read: Read, ask: Json): unknown {
   return last === undefined ? null : picked(last, ["author", "created_at"]);
 }
 
+function commentV2(comment: Json): Json {
+  return { direct_session_id: null, broadcast_id: null, ...comment };
+}
+
+function repliesV2(thread: Json): Json {
+  return Array.isArray(thread.replies)
+    ? { ...thread, replies: rows(thread.replies).map(commentV2) }
+    : thread;
+}
+
+function commentList(read: Read, template: string): Json {
+  const page = movedRead(read, template);
+  return { ...page, items: rows(page.items).map(commentV2) };
+}
+
 function askRow(read: Read, ask: Json): Json {
   const document =
     typeof ask.issue_key !== "string" && typeof ask.artifact_id === "string"
@@ -513,6 +565,7 @@ function askRow(read: Read, ask: Json): Json {
     ...askV2(ask, read.issue(ask.issue_key), document),
     opened_event_id: ask.opened_event_id ?? opened,
     last_reply: lastReply(read, ask),
+    ...(isJson(ask.thread) ? { thread: repliesV2(ask.thread) } : {}),
   };
 }
 
@@ -521,7 +574,7 @@ function askRead(read: Read): Json {
   if (!isJson(ask)) throw new Ended(undefined);
   return {
     ...without(askRow(read, ask), ["write_recipients"]),
-    ...(read.include.has("thread") ? { thread: picked(thread, THREAD_MEMBERS) } : {}),
+    ...(read.include.has("thread") ? { thread: repliesV2(picked(thread, THREAD_MEMBERS)) } : {}),
   };
 }
 
@@ -569,7 +622,8 @@ function sessionAnswers(read: Read, template: string): Json {
 function threadV2(item: unknown, member: "comment" | "message"): Json {
   const post = isJson(item) ? item[member] : undefined;
   if (!isJson(item) || !isJson(post)) throw new Ended(undefined);
-  return { ...without(post, ["write_recipients"]), replies: item.replies };
+  const thread = { ...without(post, ["write_recipients"]), replies: item.replies };
+  return member === "comment" ? commentV2(repliesV2(thread)) : thread;
 }
 
 function postRead(read: Read, member: "comment" | "message"): Json {
@@ -710,12 +764,24 @@ function me(read: Read): Json {
   };
 }
 
+const FILE_LIMITS = {
+  file_bytes: STAND_INS.fileBytes,
+  file_too_large: STAND_INS.fileTooLarge,
+};
+
 function limitSet(read: Read, template: string): Json {
-  return {
-    ...movedRead(read, template),
-    file_bytes: STAND_INS.fileBytes,
-    file_too_large: STAND_INS.fileTooLarge,
+  return { ...movedRead(read, template), ...FILE_LIMITS };
+}
+
+function schemaRead(read: Read): Json {
+  const blocks = read.object("/api/v1/schema/blocks");
+  const limits = read.held("/api/v1/limits") ?? STAND_INS.limits;
+  const body = {
+    ...without(blocks, ["store_types"]),
+    lens_kinds: rows(blocks.lens_kinds),
+    limits: { ...limits, ...FILE_LIMITS },
   };
+  return read.declared.whole(body) ? body : { ...body, lens_kinds: [] };
 }
 
 function issueRow(read: Read, issue: Json): Json {
@@ -829,6 +895,12 @@ function personHistory(read: Read, template: string): Json {
   return page;
 }
 
+function noLabelsOfNoIssue(row: Json): Json {
+  const ofOwner = isJson(row.owner) ? row.owner.issue : undefined;
+  const ofNoIssue = [row.issue, ofOwner, row.root].every((held) => held === undefined);
+  return ofNoIssue ? { labels: [], ...row } : row;
+}
+
 function checkList(read: Read, template: string): Json {
   const page = movedRead(read, template);
   const comparedNothing = ({ issue_key: key, compared_nothing: reason }: Json) => {
@@ -870,14 +942,15 @@ function relatedCheckStats(read: Read, template: string): Json {
 }
 
 function movedRead(read: Read, template: string): Json {
-  const { v1 = template, under, query }: Move = MOVED_READS[template] ?? {};
+  const { v1 = template, under, query, row = (held) => held }: Move = MOVED_READS[template] ?? {};
   const asked = renamed(read.query, query);
   if (!read.declared.query.has("limit")) {
     const body = read.object(read.at(v1, asked));
     return read.declared.members === undefined ? body : picked(body, read.declared.members);
   }
   const { listed, extra, total } = read.list(v1, asked, under);
-  return read.page(listed, { ...picked(extra, read.declared.members ?? []), total });
+  const shown = listed.map((held) => (isJson(held) ? row(held) : held));
+  return read.page(shown, { ...picked(extra, read.declared.members ?? []), total });
 }
 
 const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) => Json>>> = {
@@ -886,10 +959,11 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/agents/{session_id}/messages": threads,
   "/artifacts/{id}": artifactRead,
   "/artifacts/{id}/asks": askList,
+  "/artifacts/{id}/comments": commentList,
   "/artifacts/{id}/events": eventList,
   "/artifacts/{id}/references": artifactReferences,
   "/artifacts/{id}/versions": versionList,
-  "/artifacts/{id}/versions/{number}": versionRead,
+  "/artifacts/{id}/versions/{number}": (read) => versionAt(read, read.params.number ?? ""),
   "/asks": openAsks,
   "/asks/{id}": askRead,
   "/block-schema": (read, template) =>
@@ -901,6 +975,7 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/issues/{key}/artifacts": artifactList,
   "/issues/{key}/asks": askList,
   "/issues/{key}/checks": checkList,
+  "/issues/{key}/comments": commentList,
   "/issues/{key}/decisions": decisionList,
   "/issues/{key}/events": eventList,
   "/issues/{key}/handoffs": handoffList,
@@ -914,6 +989,7 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/projects": projectList,
   "/projects/{key}/artifacts": artifactList,
   "/related-check-stats": relatedCheckStats,
+  "/schema": schemaRead,
   "/search-results": searchResults,
 };
 
@@ -936,7 +1012,8 @@ export function v2Read(url: URL, v1: V1Reads): ApiAnswer | undefined {
   if (found === undefined) return undefined;
   const template = found.route[1].slice("/api/v2".length);
   const convert = CONVERTED[template] ?? (NO_V1_FORM.has(template) ? undefined : movedRead);
-  if (convert === undefined || url.searchParams.has("as_of")) return undefined;
+  const identities = included(url, found.route[2]).has("task_identities");
+  if (convert === undefined || identities || url.searchParams.has("as_of")) return undefined;
   const issue = template.startsWith("/issues/{key}/")
     ? v1.known(v1At("/issues/{key}", found.params))
     : undefined;
