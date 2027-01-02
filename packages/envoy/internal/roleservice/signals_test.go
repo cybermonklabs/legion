@@ -91,7 +91,7 @@ func TestTheSignalsOfAHolder(t *testing.T) {
 	if len(page.Copies) != 2 {
 		t.Fatalf("the page = %+v, want two copies", page)
 	}
-	s.engine.Receipt(t.Context(), a, native.RoleReceiptRequest{HeldRole: held, Copy: "no-id", Seq: 1})
+	s.engine.Receipt(t.Context(), a, native.RoleReceiptRequest{HeldRole: held, Copy: "no-id", Seq: 1}, noListener)
 	if left := s.waiting("reviewer"); left != 3 {
 		t.Errorf("after a receipt for the copy that no page shows, %d copies are left, want all three", left)
 	}
@@ -99,10 +99,10 @@ func TestTheSignalsOfAHolder(t *testing.T) {
 	ref := func(i int) native.RoleReceiptRequest {
 		return native.RoleReceiptRequest{HeldRole: held, Copy: page.Copies[i].Copy, Seq: page.Copies[i].Seq}
 	}
-	s.engine.Receipt(t.Context(), a, ref(0))
+	s.engine.Receipt(t.Context(), a, ref(0), noListener)
 	s.wants(endedSeries+`{how="receipt"}`, 1)
 	s.wants(endedSeries+`{how="refusal"}`, 0)
-	s.engine.Refuse(t.Context(), a, native.RoleRefuseRequest{RoleReceiptRequest: ref(1), Reason: native.DeadLetterReason{Kind: "unreadable"}})
+	s.engine.Refuse(t.Context(), a, native.RoleRefuseRequest{RoleReceiptRequest: ref(1), Reason: native.DeadLetterReason{Kind: "unreadable"}}, noListener)
 	s.wants(endedSeries+`{how="refusal"}`, 1)
 }
 

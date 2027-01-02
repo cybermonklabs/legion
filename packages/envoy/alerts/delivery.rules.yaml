@@ -82,12 +82,12 @@ rules:
 
   - name: envoy_probe_stopped
     summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
-    expr: 'time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])'
+    expr: 'time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role|native_session"}[10m])) > ${seconds} or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])'
     for: 0s
     params:
       seconds:
         value: 120
-        reason: The 2 minutes in which the probe may send nothing. The 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too.
+        reason: The 2 minutes in which the probe may send nothing. The 10-minute range keeps the samples from before a failed scrape, the absent clause fires for a probe whose process ended, and a probe whose sends the listener refuses has no accepted send, so it fires too. A probe without a third session serves no native_session series, so that path neither fires nor counts as absent. With one, that path's gauge starts at the time at which the probe started, so the first deploy of the session does not fire.
 
   - name: envoy_probe_native_heartbeat_unanswered
     summary: The delivery probe's session on the native path has had no standing heartbeat for 80 seconds.
@@ -136,6 +136,15 @@ rules:
       stopped:
         value: 0
         reason: The gauge is 1 while no record of the group counts for the listener, and 0 while one does, also in a move, and where the hub has no role service. A listener that signs in with a fixed key serves no sample, so it does not fire. One scrape can meet a listener before its first read, and the minute passes over it.
+
+  - name: envoy_role_cutoff_unread
+    summary: For more than a minute a listener has not been able to read a cutoff of a group of roles, so it answers each call for a role of that group with "try again".
+    expr: max(envoy_listener_role_cutoff_unread_seconds) > ${seconds}
+    for: 0s
+    params:
+      seconds:
+        value: 60
+        reason: The gauge is the time between the first and the last failed read with no successful one between them, so one read that fails is 0, and a store whose leader moves answers again within seconds. It falls to 0 at the next successful read, or 5 minutes after the last failed one.
 
   - name: envoy_catchup_away
     owner: catchup

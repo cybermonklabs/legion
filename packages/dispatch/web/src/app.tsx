@@ -1,22 +1,13 @@
-import {
-  Button,
-  ButtonLink,
-  CONTROL_ROW,
-  IconButton,
-  PaletteScope,
-  Skeleton,
-} from "@legion/design/ui";
+import { Button, CONTROL_ROW, IconButton, PaletteScope } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
   lazy,
-  memo,
   type ReactNode,
   type RefObject,
   Suspense,
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -24,15 +15,12 @@ import {
 } from "react";
 import {
   createPath,
-  createRoutesFromElements,
   Link,
   matchRoutes,
   NavigationType,
-  Route,
   useLocation,
   useNavigate,
   useNavigationType,
-  useRoutes,
 } from "react-router-dom";
 
 import { ApiError, api, isNoIdentity, isUnauthorized, type WriteBounds } from "./api/client";
@@ -43,6 +31,7 @@ import { type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queri
 import { askSignInAgain, removeReaderReads } from "./api/query-client";
 import { backgroundRead, readingAs, sameRead } from "./api/read-purpose";
 import { armHandOff, endPressOnLeaving } from "./components/focus-place";
+import { KeymapProvider } from "./components/KeymapProvider";
 import { armBarFor } from "./components/narrow-bar";
 import { loadPanelParts } from "./components/panel-parts-store";
 import {
@@ -59,20 +48,16 @@ import { lineSavesAnswered, unsentLines } from "./features/conversation-tree/kep
 import { useConversationHere } from "./features/conversation-tree/tree-here";
 import { classifyDocumentParagraph } from "./features/doc/document-paragraphs";
 import { TextAskBlockCard } from "./features/doc/TextAskBlockCard";
+import { CompactInboxBadge } from "./features/inbox/CompactInboxBadge";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
-import { inboxSignInAddress } from "./features/inbox/entry-state";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { LazyInboxDrawer, preloadInboxDrawer } from "./features/inbox/inbox-drawer-loader";
-import {
-  useDrawnInboxCount,
-  useInboxCount,
-  useInboxCountReads,
-} from "./features/inbox/useInboxCount";
+import { useInboxCount, useInboxCountReads } from "./features/inbox/useInboxCount";
 import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
 import { PageDrawings } from "./features/issue-page/drawing";
 import { IconRail } from "./features/issue-page/IconRail";
-import { IssueLoadingStatus, IssuePageFrame } from "./features/issue-page/IssuePageFrame";
+import { IssueLoadingStatus } from "./features/issue-page/IssuePageFrame";
 import {
   type MarginDrawer,
   MarginSlotProvider,
@@ -101,27 +86,18 @@ import {
   threadsTabRoute,
 } from "./features/refs/page-routes";
 import { RefPreviewHost } from "./features/refs/RefPreview";
-import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
-import { PageReadTogether, usePageReadsPending } from "./features/refs/reference-reads-together";
+import { PageReadTogether } from "./features/refs/reference-reads-together";
 import { StandaloneParagraphClassifier } from "./features/refs/standalone-paragraphs";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
 import { AppDialog } from "./features/shell/AppDialog";
 import { loadDialogParts } from "./features/shell/dialog-parts-store";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
-import { KeymapProvider } from "./features/shell/KeymapProvider";
-import {
-  appKeymap,
-  type KeyBindingDescription,
-  MOD_KEY_LABEL,
-  useKeymap,
-} from "./features/shell/keymap";
+import { LiveUpdatesStopped } from "./features/shell/LiveUpdatesStopped";
 import { PlaceAfterBack } from "./features/shell/PlaceAfterBack";
 import { RailButton } from "./features/shell/RailButton";
-import { focusPageMain } from "./features/shell/roving";
 import { ShellDialogs, ShellSearch } from "./features/shell/ShellDialogs";
-import { UNSAVED_HOLD_WORDS, usePersonReload } from "./features/shell/save-before-reload";
 import {
   type OpenNavigation,
   type ShellNavigation,
@@ -132,14 +108,6 @@ import {
   SignInChannel,
   type UnsentChange,
 } from "./features/shell/sign-in-channel";
-import {
-  COMPACT_VIEWPORT_QUERY,
-  INBOX_PHONE_VIEWPORT_QUERY,
-  INBOX_TIGHT_HEAD_QUERY,
-  MD_VIEWPORT_QUERY,
-  useCloseOnNavigation,
-  useMediaQuery,
-} from "./features/shell/useDialog";
 import { AccountMenu } from "./features/sidebar/AccountMenu";
 import {
   NAV_DRAWER_WIDTH,
@@ -151,12 +119,22 @@ import {
 import { Sidebar } from "./features/sidebar/Sidebar";
 import { resetQuotes } from "./features/threads/quote-reply";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
+import { appKeymap, type KeyBindingDescription, MOD_KEY_LABEL, useKeymap } from "./hooks/keymap";
+import {
+  COMPACT_VIEWPORT_QUERY,
+  INBOX_PHONE_VIEWPORT_QUERY,
+  INBOX_TIGHT_HEAD_QUERY,
+  MD_VIEWPORT_QUERY,
+  useCloseOnNavigation,
+  useMediaQuery,
+} from "./hooks/useDialog";
 import { useKeyboardFit } from "./hooks/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./hooks/userPreference";
 import { AGENT_WORKSPACE_PATH } from "./lib/app-route-paths";
 import { isPlainClick } from "./lib/plain-click";
+import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./lib/ref-preview-card";
+import { focusPageMain } from "./lib/roving";
 import "./features/writes/kinds";
-import { KeptWrites } from "./features/writes/KeptWrites";
 import { doubtedNote } from "./features/writes/keyed-write";
 import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
@@ -165,34 +143,26 @@ import type { Write } from "./features/writes/write-rows";
 import { useColumnEdges, useFloatEdges } from "./hooks/useColumnEdges";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
-import { addressPath, copyAddress } from "./lib/page-address";
 import { rumTracking } from "./lib/rum";
-import { ROUTES } from "./route-data";
+import { IssueFrameFallback, PageFallback, ShellSkeleton } from "./loading-frames";
+import { ConnectionErrorPage, ShellMessagePage, SignInPage } from "./message-pages";
 import { routeAt } from "./route-loaders";
-import { ROUTE_COMPONENTS } from "./route-table";
+import { DASHBOARD_ROUTES, ShellRoutes } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
 import {
-  badgeBlocking,
-  calloutDangerBg,
-  calloutDangerBorder,
   calloutWarningBorder,
   canvasText,
-  card,
   linkHoverText,
   linkText,
   railBg,
   railBorder,
   railFocusOverlayBg,
   railFocusOverlayText,
-  railHoverBg,
-  railNeedsYouBadgeBg,
-  railNeedsYouBadgeText,
   railText,
   shellLeftRailInset,
   shellMainInset,
   shellRightRailInset,
   statusConnecting,
-  textMutedOnSurface,
   textSecondaryOnSurface,
 } from "./theme/shell-classes";
 
@@ -230,126 +200,6 @@ async function signOutWithDeviceCleanup(
   } finally {
     clearTimeout(timer);
   }
-}
-
-type ScreenHandle = { screen: BrowserScreen };
-
-export const DASHBOARD_ROUTES = createRoutesFromElements(
-  ROUTES.flatMap((route) => {
-    const Page = ROUTE_COMPONENTS[route.id];
-    const handle =
-      "screen" in route ? ({ screen: route.screen } satisfies ScreenHandle) : undefined;
-    return route.paths.map((path) => (
-      <Route element={<Page route={route} />} handle={handle} key={path} path={path} />
-    ));
-  })
-);
-
-const ShellRoutes = memo(function ShellRoutes(): ReactNode {
-  return useRoutes(DASHBOARD_ROUTES);
-});
-
-function LoadingLines({ rows }: { rows: readonly number[] }): ReactNode {
-  return rows.map((row) => <Skeleton key={row} />);
-}
-
-function PageFallback(): ReactNode {
-  usePageReadsPending(true);
-  return (
-    <div aria-busy="true" className="space-y-4">
-      <Skeleton className="w-16" />
-      <Skeleton className="w-2/3" line="title" />
-      <LoadingLines rows={[0, 1, 2, 3]} />
-    </div>
-  );
-}
-
-function IssueFrameFallback(): ReactNode {
-  usePageReadsPending(true);
-  return <IssuePageFrame />;
-}
-
-function ShellMessagePage({ children, title }: { children?: ReactNode; title: string }): ReactNode {
-  return (
-    <main className={`grid min-h-dvh place-items-center px-6 ${canvasText}`}>
-      <section className={`w-full max-w-md rounded-lg border p-8 ${card}`}>
-        <p className={`text-xs font-medium ${textMutedOnSurface}`}>Dispatch</p>
-        <h1 className="mt-2 text-xl font-semibold">{title}</h1>
-        {children}
-      </section>
-    </main>
-  );
-}
-
-function SignInPage(): ReactNode {
-  const notKeptWordsId = useId();
-  const queryClient = useQueryClient();
-  const { pathname, search, state } = useLocation();
-  const query = copyAddress();
-  query.set("next", inboxSignInAddress(pathname, search, state));
-  return (
-    <ShellMessagePage title="Make the next decision clear.">
-      <p className={`mt-2 text-sm ${textSecondaryOnSurface}`}>
-        Sign in to review your team&apos;s open decisions.
-      </p>
-      <div className="mt-6 flex">
-        <ButtonLink
-          aria-describedby={notKeptWordsId}
-          href={addressPath("/auth/start", query)}
-          onClick={(event) => {
-            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-            writesOf(queryClient).leavingToSignIn();
-          }}
-          variant="primary"
-        >
-          Sign in with Google
-        </ButtonLink>
-      </div>
-      <KeptWrites notKeptWordsId={notKeptWordsId} />
-    </ShellMessagePage>
-  );
-}
-
-function ConnectionErrorPage({ onRetry }: { onRetry: () => void }): ReactNode {
-  return (
-    <ShellMessagePage title="Couldn't reach Dispatch.">
-      <div className="mt-4 flex" role="alert">
-        <Button onClick={onRetry} variant="link">
-          Retry
-        </Button>
-      </div>
-    </ShellMessagePage>
-  );
-}
-
-function ShellSkeleton(): ReactNode {
-  return (
-    <div aria-busy="true" className={`xl:flex ${canvasText}`}>
-      <header
-        className={`flex items-center px-3 xl:hidden ${railBorder} ${railBg} ${railText} border-b`}
-      >
-        <span className="flex min-h-9 items-center text-sm font-semibold any-pointer-coarse:min-h-11">
-          Dispatch
-        </span>
-      </header>
-      <PaletteScope name="rail">
-        <aside
-          // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-          className={`hidden ${NAV_INSET} xl:block xl:min-h-dvh ${NAV_WIDTH} xl:border-r ${railBorder} ${railBg} ${railText}`}
-        >
-          <span className="flex h-7 items-center pr-2 pl-8 text-sm font-medium">Dispatch</span>
-          <div aria-label="Loading navigation" className="mt-4 space-y-2" role="status">
-            <LoadingLines rows={[0, 1, 2, 3]} />
-          </div>
-        </aside>
-      </PaletteScope>
-      <main className="min-w-0 flex-1 p-6">
-        <div aria-label="Loading Dispatch" className="space-y-3" role="status">
-          <LoadingLines rows={[0, 1, 2]} />
-        </div>
-      </main>
-    </div>
-  );
 }
 
 function signOutFailure(error: Error): string {
@@ -463,25 +313,6 @@ function ShellProviders({
   );
 }
 
-function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode {
-  const { count, pending } = useDrawnInboxCount();
-  const counted = count !== undefined && count !== 0;
-  const label = counted ? `Inbox ${count}` : "Inbox";
-  const badge = {
-    className: `whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${
-      counted ? `${railNeedsYouBadgeBg} ${railNeedsYouBadgeText}` : railHoverBg
-    }`,
-    "data-inbox-count-pending": pending || undefined,
-  };
-  return onInboxPage ? (
-    <span {...badge}>{label}</span>
-  ) : (
-    <Link {...badge} to="/">
-      {label}
-    </Link>
-  );
-}
-
 function ShellIconRail(props: Omit<ComponentProps<typeof IconRail>, "inboxCount">): ReactNode {
   return <IconRail {...props} inboxCount={useInboxCount()} />;
 }
@@ -490,20 +321,6 @@ function ShellReads(): null {
   useInboxCountReads();
   useQuery({ ...userAgentStateQuery(), notifyOnChangeProps: [] });
   return null;
-}
-
-function LiveUpdatesStopped(): ReactNode {
-  const reload = usePersonReload();
-  return (
-    <p
-      aria-live="polite"
-      className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium shadow-lg xl:any-pointer-coarse:min-h-11 ${calloutDangerBorder} ${calloutDangerBg} ${badgeBlocking.text}`}
-      data-testid="connection-pill"
-    >
-      {reload.held ? UNSAVED_HOLD_WORDS : "Live updates are not reaching this page"}
-      <Button onClick={reload.press}>Reload</Button>
-    </p>
-  );
 }
 
 function AppShell({ user }: { user: SignedInUser }): ReactNode {

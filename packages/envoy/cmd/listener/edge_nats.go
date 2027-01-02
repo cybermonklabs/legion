@@ -47,7 +47,7 @@ func connectListenerBus(cfg config.Service, edge *edgeGrant, instance string, st
 // listener keeps, and whether it reads who serves a role. The program that moves a group reads it there.
 func listenerConnectionName(instance string, environment func(string) (string, bool)) string {
 	keys := "no"
-	if readsRoleKeys(environment) {
+	if presentsServiceCredential(environment) {
 		keys = "yes"
 	}
 	return fmt.Sprintf("envoy-listener %s role-rules=%d role-keys=%s", instance, rolerules.RoleRules, keys)

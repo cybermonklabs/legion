@@ -10,6 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 type RoleReleaseAuthority struct {
@@ -17,14 +18,16 @@ type RoleReleaseAuthority struct {
 	Force            bool
 	Stated           HolderStatement
 	Rule             RoleRule
-	// Elsewhere readies the release of a role whose guard answers ErrServedElsewhere, at the program that serves
-	// it, and changes nothing yet. epoch is the one that the caller stated, 0 for none.
+	// Elsewhere readies the release of a role that the guard refuses, at the program that serves it, and changes
+	// nothing yet. It answers nil where this registry serves the role now. epoch is the one that the caller stated, 0
+	// for none.
 	Elsewhere func(ctx context.Context, role string, epoch uint64, handsBack bool) (ReleaseElsewhere, error)
 	handsBack bool
 	all       bool
 }
 
 // ReleaseElsewhere carries out a release that is ready, and answers whether the session still holds the role after it.
+// Its error is ErrRoleMoved where the role has moved since: then Elsewhere is asked again.
 type ReleaseElsewhere func(ctx context.Context) (stands bool, err error)
 
 // ErrReleasedInPart says of a failed release that it had released a role before it failed.
@@ -125,7 +128,7 @@ func (r *Registry) releaseEach(ctx context.Context, sessionID string, roles []st
 		if refusal == nil || elsewhere[role] != nil {
 			continue
 		}
-		if release.Elsewhere != nil && errors.Is(refusal, ErrServedElsewhere) {
+		if release.Elsewhere != nil {
 			elsewhere[role], refusal = release.Elsewhere(ctx, role, release.Stated.Epoch(role), release.handsBack)
 		}
 		if refusal != nil {
@@ -133,11 +136,11 @@ func (r *Registry) releaseEach(ctx context.Context, sessionID string, roles []st
 		}
 	}
 	stands = make(map[string]bool, len(roles))
-	carryOut := func(role string, releases ReleaseElsewhere) error {
+	carryOut := func(role string) error {
 		if _, done := stands[role]; done {
 			return nil
 		}
-		still, err := releases(ctx)
+		still, err := r.releaseWhereServed(ctx, sessionID, role, release, elsewhere[role])
 		if errors.Is(err, errRoleEffectSuperseded) {
 			superseded = append(superseded, role)
 		} else if err != nil {
@@ -147,19 +150,37 @@ func (r *Registry) releaseEach(ctx context.Context, sessionID string, roles []st
 		return nil
 	}
 	for _, role := range roles {
-		if releases := elsewhere[role]; releases != nil {
-			if err := carryOut(role, releases); err != nil {
+		if elsewhere[role] != nil {
+			if err := carryOut(role); err != nil {
 				return nil, nil, err
 			}
 		}
 	}
 	for _, role := range roles {
-		if err := carryOut(role, func(ctx context.Context) (bool, error) { return r.releaseRoleClaim(ctx, sessionID, role, release) }); err != nil {
+		if err := carryOut(role); err != nil {
 			return nil, nil, err
 		}
 	}
 	slices.Sort(superseded)
 	return stands, superseded, nil
+}
+
+const roleReleaseTries = 3
+
+func (r *Registry) releaseWhereServed(ctx context.Context, sessionID, role string, release RoleReleaseAuthority, elsewhere ReleaseElsewhere) (stands bool, err error) {
+	for try := 1; ; try++ {
+		if elsewhere != nil {
+			stands, err = elsewhere(ctx)
+		} else {
+			stands, err = r.releaseRoleClaim(ctx, sessionID, role, release)
+		}
+		if try == roleReleaseTries || release.Elsewhere == nil || !errors.Is(err, ErrRoleMoved) {
+			return stands, err
+		}
+		if elsewhere, err = release.Elsewhere(ctx, role, release.Stated.Epoch(role), release.handsBack); err != nil {
+			return false, err
+		}
+	}
 }
 
 func (r *Registry) releaseRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) ([]string, []string, error) {
@@ -200,12 +221,19 @@ func (r *Registry) releaseRoleClaim(ctx context.Context, sessionID, role string,
 const roleClaimReleaseAttempts = 3
 
 func (r *Registry) deleteRoleClaim(ctx context.Context, role string, read RoleClaim, stated roleEpochStatement, deletes func(claim RoleClaim) bool) (roleClaimWriteOutcome, RoleClaim, error) {
+	record := r.freeing().Release
 	return r.writeRoleClaim(ctx, read, roleClaimWrite{
 		role:     role,
 		attempts: roleClaimReleaseAttempts,
 		stated:   stated,
 		writes:   deletes,
 		prepare: func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error) {
+			if record != nil {
+				if err := record(ctx, role, claim.HolderSessionID); err != nil {
+					return nil, err
+				}
+				record = nil
+			}
 			return func() (uint64, error) {
 				return 0, r.roles().DeleteWithHeader(ctx, role, claim.Revision, epochDeleteHeader(claim.epochFloor()))
 			}, nil
@@ -214,28 +242,49 @@ func (r *Registry) deleteRoleClaim(ctx context.Context, role string, read RoleCl
 	})
 }
 
-func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role string, read RoleClaim, release RoleReleaseAuthority, stated roleEpochStatement) (bool, error) {
+func (r *Registry) releaseReadRoleClaim(ctx context.Context, sessionID, role string, read RoleClaim, release RoleReleaseAuthority, stated roleEpochStatement) (stands bool, err error) {
+	superseded := false
+	_, err = r.inTurn(ctx, rolelease.ActRelease, role, func() (written roleWritten, err error) {
+		stands, written, err = r.writeRoleRelease(ctx, sessionID, role, read, release, stated)
+		if superseded = errors.Is(err, errRoleEffectSuperseded); superseded {
+			return nil, nil
+		}
+		return written, err
+	})
+	if err == nil && superseded {
+		err = errRoleEffectSuperseded
+	}
+	return stands, err
+}
+
+func (r *Registry) writeRoleRelease(ctx context.Context, sessionID, role string, read RoleClaim, release RoleReleaseAuthority, stated roleEpochStatement) (stands bool, written roleWritten, err error) {
 	outcome, stood, err := r.deleteRoleClaim(ctx, role, read, stated, func(claim RoleClaim) bool {
 		return release.frees(claim, sessionID) && claim.sameGrant(read)
 	})
 	switch {
 	case err != nil:
-		return false, fmt.Errorf("release role %s's claim held by %s: %w", role, sessionID, err)
+		return false, nil, fmt.Errorf("release role %s's claim held by %s: %w", role, sessionID, err)
 	case outcome == roleClaimWriteSuperseded:
-		return true, errRoleEffectSuperseded
+		return true, nil, errRoleEffectSuperseded
 	case outcome == roleClaimWriteRaced:
-		return false, fmt.Errorf("release role %s's claim held by %s: the claim was renewed under each of this release's %d conditional deletes and is left standing", role, sessionID, roleClaimReleaseAttempts)
+		return false, nil, fmt.Errorf("release role %s's claim held by %s: the claim was renewed under each of this release's %d conditional deletes and is left standing", role, sessionID, roleClaimReleaseAttempts)
+	case outcome == roleClaimWriteLanded:
+		return false, writtenRelease(read), nil
 	case outcome != roleClaimWriteStood:
-		return false, nil
+		return false, nil, nil
 	}
-	stands := stood.HolderSessionID == sessionID
+	stands = stood.HolderSessionID == sessionID
 	if !release.handsBack {
-		return stands, nil
+		return stands, nil, nil
 	}
-	return stands, r.markRoleClaimHandedBack(ctx, sessionID, role, stood, stated)
+	marked, err := r.markRoleClaimHandedBack(ctx, sessionID, role, stood, stated)
+	if marked {
+		written = writtenRelease(stood)
+	}
+	return stands, written, err
 }
 
-func (r *Registry) markRoleClaimHandedBack(ctx context.Context, sessionID, role string, read RoleClaim, stated roleEpochStatement) error {
+func (r *Registry) markRoleClaimHandedBack(ctx context.Context, sessionID, role string, read RoleClaim, stated roleEpochStatement) (marked bool, err error) {
 	outcome, _, err := r.writeRoleClaim(ctx, read, roleClaimWrite{
 		role:     role,
 		attempts: roleClaimReleaseAttempts,
@@ -257,21 +306,29 @@ func (r *Registry) markRoleClaimHandedBack(ctx context.Context, sessionID, role 
 	})
 	switch {
 	case err != nil:
-		return fmt.Errorf("mark role %s's claim held by %s handed back: %w", role, sessionID, err)
+		return false, fmt.Errorf("mark role %s's claim held by %s handed back: %w", role, sessionID, err)
 	case outcome == roleClaimWriteSuperseded:
-		return errRoleEffectSuperseded
+		return false, errRoleEffectSuperseded
 	case outcome == roleClaimWriteRaced:
-		return fmt.Errorf("mark role %s's claim held by %s handed back: the claim was written again under each of this release's %d conditional writes and is left unmarked", role, sessionID, roleClaimReleaseAttempts)
+		return false, fmt.Errorf("mark role %s's claim held by %s handed back: the claim was written again under each of this release's %d conditional writes and is left unmarked", role, sessionID, roleClaimReleaseAttempts)
 	}
-	return nil
+	return outcome == roleClaimWriteLanded, nil
 }
 
-func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string, claim RoleClaim, sessionTTL time.Duration) (ExpiredRoleClaimRelease, error) {
+func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string, claim RoleClaim, sessionTTL time.Duration, record func(ctx context.Context, role, holder string) error) (ExpiredRoleClaimRelease, error) {
 	if claim.Revision == 0 {
 		return ExpiredRoleClaimMissing, nil
 	}
 	if since := r.serviceStart(); !claim.HandedBack && sessionTTL > 0 && claim.Created.Before(since) && r.now().Sub(since) < sessionTTL {
 		return ExpiredRoleClaimRetained, nil
+	}
+	failed := func(err error) (ExpiredRoleClaimRelease, error) {
+		return ExpiredRoleClaimRetained, fmt.Errorf("release role %s's expired claim held by %s: %w", role, claim.HolderSessionID, err)
+	}
+	if record != nil {
+		if err := record(ctx, role, claim.HolderSessionID); err != nil {
+			return failed(err)
+		}
 	}
 	epoch := r.roleViewEpoch()
 	roles := r.roles()
@@ -287,7 +344,7 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 	case bus.IsCASConflict(err):
 		return ExpiredRoleClaimSuperseded, nil
 	default:
-		return ExpiredRoleClaimRetained, fmt.Errorf("release role %s's expired claim held by %s: %w", role, claim.HolderSessionID, err)
+		return failed(err)
 	}
 }
 

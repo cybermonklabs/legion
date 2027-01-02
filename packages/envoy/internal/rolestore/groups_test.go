@@ -3,6 +3,7 @@ package rolestore_test
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -25,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -226,6 +229,87 @@ func (s *groupScene) removesNewest(bucket, key string) {
 	if err := s.js.DeleteMsg("KV_"+bucket, newest.Sequence); err != nil {
 		s.Fatal(err)
 	}
+}
+
+func TestAStopThatLastsTooLongIsGivenUp(t *testing.T) {
+	r := start(t)
+	at := time.UnixMilli(1_798_000_000_000).UTC()
+	place := rolelease.Place{Number: 7, At: at}
+	stop := roles.Group{
+		Side: roles.GroupMoving, From: roles.GroupListener, StartedAt: at, LeasesLostAt: at, Number: 3, Goal: roles.GroupService, Read: []uint64{9}, Place: place,
+	}
+	back := roles.Group{Side: roles.GroupListener, LeasesLostAt: at, Number: 4, Place: place}
+	opened := roles.Group{Side: roles.GroupService, StartedAt: at, LeasesLostAt: at, Number: 4, Goal: roles.GroupService, Place: place}
+	for what, row := range map[string]struct {
+		number uint64
+		known  time.Duration
+		want   roles.Group
+	}{
+		"its second is not over":    {3, time.Second - 1, stop},
+		"its second is over":        {3, time.Second, back},
+		"it has another number now": {2, time.Minute, stop},
+	} {
+		t.Run(what, func(t *testing.T) {
+			s := newGroupScene(t, r)
+			s.writesBoth(stop)
+			s.opens()
+			if err := s.stores.GiveUpStop(testwait.Context(t), contracts.CutoffSmall, row.number, row.known); err != nil {
+				t.Fatal(err)
+			}
+			s.holdBoth(what, bus.RoleGroupSmall, text(t, bus.RoleGroupSmall, row.want))
+			s.holdBoth(what, bus.RoleGroupRest, text(t, bus.RoleGroupRest, stop))
+		})
+	}
+	t.Run("the mover opens the other side first", func(t *testing.T) {
+		s := newGroupScene(t, r)
+		s.writesBoth(stop)
+		relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$KV."+firstBucket+"."+bus.RoleGroupSmall)
+		held, late := make(chan struct{}), make(chan error, 1)
+		relay.HoldNext(held)
+		if err := s.tries(relay.URL()); err != nil {
+			t.Fatal(err)
+		}
+		ctx := testwait.Context(t)
+		go func() { late <- s.stores.GiveUpStop(ctx, contracts.CutoffSmall, 3, time.Second) }()
+		testwait.Eventually(t, "the write that gives the stop up to be under way", func() bool { return relay.Sent() == 1 })
+		s.writes(firstBucket, bus.RoleGroupSmall, opened)
+		close(held)
+		if err := testwait.Receive(t, "the answer to the late write", late); err != nil {
+			t.Errorf("another writer was first, and the service hears %v", err)
+		}
+		for bucket, want := range map[string]roles.Group{firstBucket: opened, copyBucket: stop} {
+			if got := s.stored(bucket, bus.RoleGroupSmall); got != text(t, bus.RoleGroupSmall, want) {
+				t.Errorf("bucket %s holds %s, want %+v", bucket, got, want)
+			}
+		}
+	})
+	t.Run("the first store has lost the record", func(t *testing.T) {
+		s := newGroupScene(t, r)
+		s.writesBoth(stop)
+		s.deletes(firstBucket, bus.RoleGroupSmall)
+		s.opens()
+		if err := s.stores.GiveUpStop(testwait.Context(t), contracts.CutoffSmall, 3, time.Minute); err != nil {
+			t.Error(err)
+		}
+		for bucket, want := range map[string]string{firstBucket: "", copyBucket: text(t, bus.RoleGroupSmall, stop)} {
+			if got := s.stored(bucket, bus.RoleGroupSmall); got != want {
+				t.Errorf("bucket %s holds %q, want %q", bucket, got, want)
+			}
+		}
+	})
+	t.Run("the first store is gone", func(t *testing.T) {
+		s := newGroupScene(t, r)
+		s.writesBoth(stop)
+		s.opens()
+		rolestoretest.Delete(t, r.conn, groupsStream)
+		defer rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[groupsStream])
+		if err := s.stores.GiveUpStop(testwait.Context(t), contracts.CutoffSmall, 3, time.Minute); err != nil {
+			t.Error(err)
+		}
+		if got := s.stored(copyBucket, bus.RoleGroupSmall); got != text(t, bus.RoleGroupSmall, stop) {
+			t.Errorf("the second store holds %s, want the stop", got)
+		}
+	})
 }
 
 func onService(number uint64) roles.Group {
@@ -1131,6 +1215,63 @@ func TestTheFirstStoreOfTheGroupsDoesNotAnswer(t *testing.T) {
 	first.Misdirect(0, 1000, failing)
 	if err := s.tries(first.URL()); err != nil {
 		t.Errorf("a process that has found the first store written does not open its next connection: %v", err)
+	}
+}
+
+// A record of every role takes 16 ms to decode, and each act reads it. A store that was restored can give another
+// record under a revision that this process has read.
+func TestARecordIsDecodedOnceForEachRevision(t *testing.T) {
+	decode, key := rolestore.DecodeGroupIn(), bus.RoleGroupSmall
+	named := func(role string) []byte {
+		return []byte(text(t, key, roles.Group{Side: roles.GroupService, Number: 1, Roles: []string{role}}))
+	}
+	var last *string
+	for _, row := range []struct {
+		what     string
+		revision uint64
+		role     string
+		anew     bool
+	}{
+		{"the first read", 1, "ACME.reviewer", true},
+		{"the same revision", 1, "ACME.reviewer", false},
+		{"a new revision", 2, "ACME.tester", true},
+		{"the new revision again", 2, "ACME.tester", false},
+		{"the same revision of a restored store", 2, "ACME.writer", true},
+	} {
+		got, err := decode(key, row.revision, named(row.role))
+		if err != nil || len(got.Roles) != 1 || got.Roles[0] != row.role {
+			t.Fatalf("%s gives %+v (%v), want the role %s", row.what, got, err, row.role)
+		}
+		if anew := &got.Roles[0] != last; anew != row.anew {
+			t.Errorf("%s is decoded anew: %t, want %t", row.what, anew, row.anew)
+		}
+		last = &got.Roles[0]
+	}
+	for range 2 {
+		if got, err := decode(key, 3, []byte(laterRelease)); !errors.Is(err, roles.ErrNewerGroup) || got.Side != "" {
+			t.Errorf("a record of a later release gives %+v (%v), want that error alone", got, err)
+		}
+	}
+}
+
+func TestAFailedReadAfterAGoodOneIsAnError(t *testing.T) {
+	r := start(t)
+	first := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.MSG.GET."+groupsStream)
+	both := testnats.StartUnansweredRelayOn(t, first.URL(), "$JS.API.STREAM.MSG.GET."+copyStream)
+	first.Arm(0)
+	both.Arm(0)
+	s := newGroupScene(t, r)
+	s.writesBoth(onService(1))
+	if err := s.tries(both.URL()); err != nil {
+		t.Fatal(err)
+	}
+	s.reads("while both stores answer", roleservice.SideService, roleservice.SideService, false)
+	first.Arm(1000)
+	both.Arm(1000)
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
+	defer cancel()
+	if got, err := s.stores.Groups.Read(ctx); err == nil {
+		t.Errorf("without an answer of a store the groups are %+v, want an error", got)
 	}
 }
 

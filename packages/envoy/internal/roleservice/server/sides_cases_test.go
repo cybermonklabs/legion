@@ -41,8 +41,10 @@ func TestTheBuiltProgramsFollowWhoServesARole(t *testing.T) {
 
 	role := p.role(openProject)
 	epoch := p.takes(t, holder, role)
-	p.leaveTo(t, roles.Group{Side: roles.GroupMoving, From: roles.GroupService, StartedAt: time.Now()})
+	goOn := rolestoretest.Stop(t, p.admin, roles.Group{Side: roles.GroupListener}, roles.Group{Side: roles.GroupMoving, From: roles.GroupService, StartedAt: time.Now()})
+	p.awaitSide(t, roles.GroupMoving)
 	t.Run("moving", func(t *testing.T) { p.nothingMoves(t, holder, role) })
+	goOn()
 	p.leaveTo(t, roles.Group{Side: roles.GroupService})
 	p.requireHolder(t, role, holder, epoch)
 }
@@ -78,18 +80,20 @@ func actsAfterAStop(t *testing.T, connection string) {
 func (p *programs) leaveTo(t *testing.T, group roles.Group) {
 	t.Helper()
 	rolestoretest.Serve(t, p.admin, roles.Group{Side: roles.GroupListener}, group)
-	side := fmt.Sprintf("envoy_listener_role_group_number{group=%q,side=%q} ", bus.RoleGroupRest, group.Side)
-	testwait.Until(t, "the listener to read that the roles are on "+string(group.Side), func() (string, bool) {
-		_, metrics := p.call(t, nil, http.MethodGet, "/metrics", nil)
-		return string(metrics), strings.Contains(string(metrics), side)
-	})
-	if group.Side == roles.GroupMoving {
-		return
-	}
+	p.awaitSide(t, group.Side)
 	free := p.role(openProject)
 	testwait.Until(t, "the serving side to say that nobody holds "+free, func() (string, bool) {
 		status, body := p.lookup(t, free)
 		return fmt.Sprintf("%d %s", status, body), status == http.StatusNotFound
+	})
+}
+
+func (p *programs) awaitSide(t *testing.T, side roles.GroupSide) {
+	t.Helper()
+	series := fmt.Sprintf("envoy_listener_role_group_number{group=%q,side=%q} ", bus.RoleGroupRest, side)
+	testwait.Until(t, "the listener to read that the roles are on "+string(side), func() (string, bool) {
+		_, metrics := p.call(t, nil, http.MethodGet, "/metrics", nil)
+		return string(metrics), strings.Contains(string(metrics), series)
 	})
 }
 
@@ -117,7 +121,8 @@ func (p *programs) eachActOnce(t *testing.T, holder *session, service bool) {
 	require.Equal(t, holder.identity, sent.Holder, "%s", body)
 	require.False(t, sent.Kept, "%s", body)
 	if service {
-		p.requireMail(t, mail, item)
+		p.requireMail(t, mail, holder, item)
+		p.receivesOnce(t, holder, item.PayloadSummary)
 	} else {
 		require.Equal(t, sent.EventID, p.receivesOnce(t, holder, item.PayloadSummary).EventID)
 		count, _, err := mail.Pending()
@@ -144,7 +149,11 @@ func (p *programs) nothingMoves(t *testing.T, holder *session, role string) {
 	}
 	before, last := now(), p.lastSequence(t)
 	mail, item := p.mailboxes(t), messageOf(p.open)(t, role)
-	for _, act := range []struct {
+	type answer struct {
+		status int
+		body   []byte
+	}
+	acts := []struct {
 		name, code string
 		do         func() (int, []byte)
 	}{
@@ -152,8 +161,18 @@ func (p *programs) nothingMoves(t *testing.T, holder *session, role string) {
 		{"a send", listenerwire.CodeNotSent, func() (int, []byte) { return p.publish(t, p.open, item) }},
 		{"a lookup", listenerwire.CodeBusUnanswered, func() (int, []byte) { return p.lookup(t, role) }},
 		{"a release", listenerwire.CodeBusUnanswered, func() (int, []byte) { return p.release(t, holder, role) }},
-	} {
-		status, body := act.do()
+	}
+	answers := make([]answer, len(acts))
+	var asked sync.WaitGroup
+	for i, act := range acts {
+		asked.Go(func() { answers[i].status, answers[i].body = act.do() })
+	}
+	asked.Wait()
+	if t.Failed() {
+		return
+	}
+	for i, act := range acts {
+		status, body := answers[i].status, answers[i].body
 		var refusal listenerwire.APIError
 		require.NoError(t, json.Unmarshal(body, &refusal), "%s: %s", act.name, body)
 		if status != http.StatusServiceUnavailable || refusal.Code != act.code || !strings.Contains(refusal.Error, "is moving between the listener and the role service") {
@@ -216,7 +235,7 @@ func (p *programs) eachActAfterAStop(t *testing.T, holder *session, connection s
 	require.NoError(t, json.Unmarshal(answers["claim"], &claim))
 	p.requireHolder(t, taken, holder, claim.HolderEpoch)
 	require.Subset(t, rolesNamed(t, answers["heartbeat"]), []string{held}, "the roles that the heartbeat names")
-	p.requireMail(t, mail, item)
+	p.requireMail(t, mail, holder, item)
 	var found listenerwire.RoleHolder
 	require.NoError(t, json.Unmarshal(answers["lookup"], &found))
 	require.Equal(t, holder.identity, found.Holder, "%s", answers["lookup"])
@@ -308,12 +327,19 @@ func (p *programs) mailboxes(t *testing.T) *nats.Subscription {
 	return mail
 }
 
-func (p *programs) requireMail(t *testing.T, mail *nats.Subscription, item contracts.Envelope) {
+func (p *programs) requireMail(t *testing.T, mail *nats.Subscription, holder *session, item contracts.Envelope) {
 	t.Helper()
 	stored, err := mail.NextMsgWithContext(testwait.Context(t))
 	require.NoError(t, err)
 	require.Contains(t, string(stored.Data), item.PayloadSummary)
-	require.Empty(t, p.stored(t, item.PayloadSummary, ""), "the copies of a send to the role service in the listener's lanes")
+	testwait.Eventually(t, "the listener to store the message for "+holder.identity, func() bool {
+		return len(p.stored(t, item.PayloadSummary, "."+holder.identity)) > 0
+	})
+	for _, message := range p.storedAfter(t, 0) {
+		if strings.Contains(string(message.Data), item.PayloadSummary) {
+			require.NotEmpty(t, message.Header.Get(bus.RoleCopyHeader), "a send to the role service is in the listener's lane %s", message.Subject)
+		}
+	}
 }
 
 func (p *programs) requireHolder(t *testing.T, role string, holder *session, epoch uint64) {

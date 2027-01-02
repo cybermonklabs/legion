@@ -101,10 +101,7 @@ exports_files(
 filegroup(
     name = "event_payload_recordings",
     srcs = glob(["testdata/event_payloads/*.json"]),
-    visibility = [
-        "//packages/envoy/cmd/listener:__pkg__",
-        "//packages/envoy/internal/dispatch:__subpackages__",
-    ],
+    visibility = ["//packages/envoy/internal/dispatch:__subpackages__"],
 )
 
 # The payload tests a check names, under one name at every head, and their one run in a CI run:
@@ -119,4 +116,10 @@ go_test_part(
         anchored(CHECK_STATES_TESTS),
     ],
     data = ["//packages/contracts:check_state_contract"],
+)
+
+filegroup(
+    name = "event_payload_recordings_for_listener",
+    srcs = [":event_payload_recordings"],
+    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
 )

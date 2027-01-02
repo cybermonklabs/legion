@@ -59,16 +59,20 @@ const KeptKeepForHeader = "Envoy-Keep-For"
 const KeptKeepKeyHeader = "Envoy-Keep-Key"
 
 type Keep struct {
-	For         time.Duration
-	Key         string
-	Since       time.Time
-	Receipts    bool
-	Keyed       bool
-	Receipt     KeptReceipt
-	Origin      string
-	Copy        *KeptCopyIdentity
-	CopyInvalid bool
-	WriterCopy  *KeptCopyIdentity
+	For           time.Duration
+	Key           string
+	Since         time.Time
+	Receipts      bool
+	Keyed         bool
+	Receipt       KeptReceipt
+	Origin        string
+	Copy          *KeptCopyIdentity
+	CopyInvalid   bool
+	WriterCopy    *KeptCopyIdentity
+	RoleCopy      string
+	RoleCopyPlace uint64
+	Moved         bool
+	On            *LastOn
 	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
 	// header took it past the server's max payload, and is given that copy. No header carries it.
 	OriginDropped func(contracts.Envelope)
@@ -109,7 +113,7 @@ func KeepOf(subject string, header nats.Header) Keep {
 	}
 	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", Origin: subject}
 	if _, _, kept := ParseKeptRoleSubject(subject); kept {
-		keep.Keyed = header.Get(KeptKeyedHeader) == "true"
+		keep.Keyed, keep.Moved = header.Get(KeptKeyedHeader) == "true", header.Get(native.RoleMoveHeader) != ""
 	}
 	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
 		keep.Since = time.UnixMilli(millis)
@@ -123,6 +127,10 @@ func KeepOf(subject string, header nats.Header) Keep {
 	}
 	if origin := header.Get(native.HeaderOriginSubject); ConcreteSubject(origin) && OriginHeaderTrusted(subject) {
 		keep.Origin = origin
+	}
+	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
+		keep.RoleCopy = header.Get(RoleCopyHeader)
+		keep.RoleCopyPlace, _ = strconv.ParseUint(header.Get(RoleCopyPlaceHeader), 10, 64)
 	}
 	keep.Copy, keep.CopyInvalid = keptIdentityOf(subject, header)
 	return keep
@@ -150,9 +158,9 @@ func (k Keep) header() nats.Header {
 			KeptKeepKeyHeader: {k.Key},
 		}
 	}
-	if k.Receipts || k.Keyed || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" {
+	if k.Receipts || k.Keyed || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" || k.RoleCopy != "" {
 		if header == nil {
-			header = make(nats.Header, 7)
+			header = make(nats.Header, 8)
 		}
 		if !k.Since.IsZero() {
 			header.Set(KeptSinceHeader, strconv.FormatInt(k.Since.UnixMilli(), 10))
@@ -174,6 +182,18 @@ func (k Keep) header() nats.Header {
 		if k.Origin != "" {
 			header.Set(native.HeaderOriginSubject, k.Origin)
 		}
+		if k.RoleCopy != "" {
+			header.Set(RoleCopyHeader, k.RoleCopy)
+			if k.RoleCopyPlace != 0 {
+				header.Set(RoleCopyPlaceHeader, strconv.FormatUint(k.RoleCopyPlace, 10))
+			}
+		}
+	}
+	if k.On != nil {
+		if header == nil {
+			header = make(nats.Header, 2)
+		}
+		k.On.set(header)
 	}
 	return header
 }
@@ -353,6 +373,8 @@ func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
 	return kind
 }
 
+// PublishKeptCopyExpiry tells Dispatch that a kept copy of a role ended. The write carries the condition that
+// WithLastOn put on ctx.
 func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpiry) error {
 	data, err := json.Marshal(notice)
 	if err != nil {
@@ -360,6 +382,6 @@ func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpir
 	}
 	msgID := KeptExpiryMsgID(notice.Role, notice.Sequence)
 	subject := KeptExpiredSubject(notice.Role)
-	_, err = c.publishStoredRaw(ctx, subject, data, msgIDHeader(c.storageID("kept-expiry", msgID)))
+	_, err = c.publishStoredRaw(ctx, subject, data, withLastOn(ctx, msgIDHeader(c.storageID("kept-expiry", msgID))))
 	return err
 }

@@ -46,7 +46,7 @@ func TestAReleaseAsksTheOtherProgramBeforeItChangesAnything(t *testing.T) {
 						return nil
 					}
 					return ErrServedElsewhere
-				}, nil)
+				}, nil, nil)
 				var acts []string
 				topics := []string{contracts.RoleTopicPrefix + here, contracts.RoleTopicPrefix + first, contracts.RoleTopicPrefix + second}
 				if all {
@@ -91,8 +91,8 @@ func TestARemovalOfAllNamesTheRoleThatStopsItOnlyToACallerWhoMayKnowOfIt(t *test
 		guard, ready, release error
 		byScan                bool
 	}{
-		"nobody serves it":                   {guard: notNow},
-		"nobody serves it, and a scan finds": {guard: notNow, byScan: true},
+		"nobody serves it":                   {guard: notNow, ready: notNow},
+		"nobody serves it, and a scan finds": {guard: notNow, ready: notNow, byScan: true},
 		"its program is not ready":           {guard: ErrServedElsewhere, ready: notNow},
 		"its program does not release it":    {guard: ErrServedElsewhere, release: notNow},
 	} {
@@ -117,7 +117,7 @@ func TestARemovalOfAllNamesTheRoleThatStopsItOnlyToACallerWhoMayKnowOfIt(t *test
 				} else {
 					reg = releasableRoleClaim(t, role, holder, roleClaimInstance)
 				}
-				reg.GuardRoles(func(string) error { return at.guard }, nil)
+				reg.GuardRoles(func(string) error { return at.guard }, nil, nil)
 				release := row.release
 				release.ClientInstanceID = roleClaimInstance
 				release.Elsewhere = func(context.Context, string, uint64, bool) (ReleaseElsewhere, error) {
@@ -187,9 +187,9 @@ func TestARemovalOfAllThatIsRefusedChangesNothingOrSaysThatItHadBegun(t *testing
 						return nil
 					}
 					return row.refusal
-				}, nil)
+				}, nil, nil)
 				_, err := reg.Remove(t.Context(), holder, nil, releasedByItsProcess, nil)
-				reg.GuardRoles(nil, nil)
+				reg.GuardRoles(nil, nil, nil)
 				if !errors.Is(err, row.refusal) || errors.Is(err, ErrReleasedInPart) != row.turns {
 					t.Errorf("answered %v, want %v, and that it had begun: %t", err, row.refusal, row.turns)
 				}
@@ -230,11 +230,11 @@ func TestAReleaseByNameThatFailsOnceTheRoleIsFreeSaysThatItHadBegunAndNamesNoOth
 			return notNow
 		}
 		return nil
-	}, nil)
+	}, nil, nil)
 	release := releasedByItsProcess
 	release.Rule = func(of string) (bool, error) { return of != controller, nil }
 	_, err := reg.Remove(t.Context(), holder, []string{contracts.RoleTopicPrefix + role}, release, nil)
-	reg.GuardRoles(nil, nil)
+	reg.GuardRoles(nil, nil, nil)
 	if !errors.Is(err, notNow) || !errors.Is(err, ErrReleasedInPart) {
 		t.Fatalf("answered %v, want %v, and that the release had begun", err, notNow)
 	}
@@ -256,7 +256,7 @@ func TestARenewalThatNobodyCanJudgeCountsAsFailedAndOneOfAnotherProgramDoesNot(t
 			t.Parallel()
 			reg := releasableRoleClaim(t, role, holder, roleClaimInstance)
 			before := storedRoleClaim(t, reg, role)
-			reg.GuardRoles(func(string) error { return row.refusal }, nil)
+			reg.GuardRoles(func(string) error { return row.refusal }, nil, nil)
 			renewal, err := reg.RenewRoleClaims(t.Context(), holder, roleClaimInstance, Interest{SessionID: holder, Topics: []string{contracts.RoleTopicPrefix + role}}, 0, nil, HolderStatement{})
 			if err != nil || len(renewal.Renewed) != 0 {
 				t.Errorf("the renewal answered %+v: %v, want nothing renewed and no error", renewal, err)
@@ -264,7 +264,7 @@ func TestARenewalThatNobodyCanJudgeCountsAsFailedAndOneOfAnotherProgramDoesNot(t
 			if _, failed := reg.RenewalFailedWithin(role, holder, time.Hour); failed != row.failed {
 				t.Errorf("the renewal is recorded as failed: %t, want %t", failed, row.failed)
 			}
-			reg.GuardRoles(func(string) error { return nil }, nil)
+			reg.GuardRoles(func(string) error { return nil }, nil, nil)
 			if after := storedRoleClaim(t, reg, role); after.Revision != before.Revision {
 				t.Errorf("the claim went from revision %d to %d", before.Revision, after.Revision)
 			}

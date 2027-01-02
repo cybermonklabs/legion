@@ -65,6 +65,7 @@ type listenerDeps struct {
 	legionKeyPolicy              legionKeyPolicy
 	ciStore                      *cistore.Store
 	checkWaitShutdown            context.Context
+	checkWaitLimits              *checkWaitLimits
 	roleLane                     *bus.Client
 	consumers                    *sessionDelivery
 	caches                       []listenerCache
@@ -915,7 +916,7 @@ func main() {
 		ciLegacyHeld = met.NewGauge("envoy_ci_legacy_records_held", "CI records a head-gated listener left unsettled that the summary loop's last pass held back")
 	}
 	registerListGauges(met, &v1Deps)
-	brokerTokenAuth.registerGauges(met)
+	brokerTokenAuth.registerMetrics(met)
 	missing := &missingBuckets{}
 	met.NewGaugeFunc("envoy_kv_buckets_missing", "Operator-managed KV buckets the listener last found missing", func() int64 { return int64(missing.count()) })
 
@@ -1110,7 +1111,7 @@ func main() {
 		mergeStateObserver = mergeStateReady
 	}
 	var sides *roleSides
-	if readsRoleKeys(os.LookupEnv) {
+	if presentsServiceCredential(os.LookupEnv) {
 		refused := func(err error) {
 			logger.Error("listener may not read who serves a role: its auth service does not grant it, so the listener ends", slog.String("error", err.Error()))
 			exitListener(1)
@@ -1160,7 +1161,7 @@ func main() {
 	})
 	var lists *roleLists
 	if sides != nil {
-		registry.GuardRoles(sides.serves, sides.namesHolder)
+		registry.GuardRoles(sides.serves, sides.namesHolder, storeMoves{sides})
 		lists = &roleLists{registry: registry, sides: sides, dispatch: dispatchPrincipal}
 	}
 	mergeStateSubs.set(registry)
@@ -1299,16 +1300,14 @@ func main() {
 	start.exit = reports.leave
 	passesCtx, stopPasses := context.WithCancel(context.Background())
 	pushesCtx, stopPushes := context.WithCancel(context.Background())
-	wakeStorage := wakeStore{sharedOnly: cfg.HostListener}
 	var wakes *wakeReporter
 	if edge == nil {
 		wakes = newWakeReporter(reports, client)
-		wakes.store = wakeStorage
 	}
 
 	var handoff *legionHandoff
 	if edge == nil {
-		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, logger: logger}
+		handoff = &legionHandoff{client: client, registry: registry, sessions: sessions, agents: legionAgents, sides: sides, logger: logger}
 	}
 	private := privateProjectsFor(cfg, endpointsOn, client, logger, os.LookupEnv)
 	copiesRead := &firstReadiness{}
@@ -1322,7 +1321,7 @@ func main() {
 		private:               private,
 		besideDispatch:        cfg.NoSessionConsumerGrant,
 		repositoryRenames:     renames,
-		forwardRole:           startRoleForward(client, clock.Real(), sides.serves),
+		forwardRole:           startRoleForward(client, clock.Real()),
 		registry:              registry,
 		sessions:              sessions,
 		known:                 known,
@@ -1340,16 +1339,18 @@ func main() {
 		roleReceipts:          roleReceipts,
 		roleKeptExpiryNotices: roleKeptExpiryNotices,
 		roleKeptUndecodable:   roleKeptUndecodable,
-		handoversPending:      handoversPending,
-		roleKeptSweepWalked:   roleKeptSweepWalked,
-		roleKeptSweepPasses:   roleKeptSweepPasses,
-		roleKeptSweepHoldAge:  roleKeptSweepHoldAge,
-		publishDeadLetter:     client.PublishOwnNotice,
-		publishExpiryNotice:   client.PublishKeptCopyExpiry,
-		keepPublish:           client.PublishStoredAckKeptFor,
-		sides:                 sides,
+		carriedOver: met.NewCounter("envoy_listener_role_messages_carried_over_total",
+			"Role messages that the listener passed over without a word, since a move of their group has carried them to the role service"),
+		handoversPending:     handoversPending,
+		roleKeptSweepWalked:  roleKeptSweepWalked,
+		roleKeptSweepPasses:  roleKeptSweepPasses,
+		roleKeptSweepHoldAge: roleKeptSweepHoldAge,
+		publishDeadLetter:    client.PublishOwnNotice,
+		publishExpiryNotice:  client.PublishKeptCopyExpiry,
+		keepPublish:          client.PublishStoredAckKeptFor,
+		sides:                sides,
 		roleLaneElsewhere: met.NewCounter("envoy_listener_role_lane_messages_elsewhere_total",
-			"Messages that a program wrote straight into the stream for a role that this listener does not serve, by side: each is kept for its hour and handed to nobody"),
+			"Messages that a program published on the subject of a role that this listener does not serve, by side: each is handed to the side that serves the role, and counts as failed where that side does not take it"),
 		laneRefused:          laneRefused,
 		sourceRefused:        sourceRefused,
 		originCopiesTooLarge: originCopiesTooLarge,
@@ -1359,7 +1360,7 @@ func main() {
 
 		fanoutUnresponsiveSkips: fanoutUnresponsiveSkips,
 		wakesWithoutProject:     wakesWithoutProject,
-		wakeStore:               wakeStorage,
+		wakesSharedOnly:         cfg.HostListener,
 
 		unplaceableRetryWindow: unplaceableRetryWindow,
 		consumerHold:           consumerCopyHold,
@@ -1373,6 +1374,10 @@ func main() {
 		handoffGiveUpWindow:    legionHandoffWindow(),
 		now:                    time.Now,
 		consumerGrant:          &consumerGrantAnswer{},
+	}
+	deliveryConfig.roleMail = newRoleMail(deliveryConfig, cfg.EdgeProjects, met)
+	if wakes != nil {
+		wakes.store = deliveryConfig.wakeStore()
 	}
 	deliveryConfig = wireRoleForwarder(deliveryConfig)
 	roleForwards := deliveryConfig.roleForwards
@@ -1413,6 +1418,9 @@ func main() {
 	serveSessionMoves(met, delivery.paths)
 	deliveryConfig.consumerGrant.set(delivery.holdsConsumerGrant)
 	deliveryConfig.consumerGrant.setRefused(delivery.grantRefused)
+	if !cfg.HostListener {
+		recordFreedRoles(registry, deliveryConfig)
+	}
 	relays.restartWait = func() time.Duration { return relayRestartWait(podLease.Load()) }
 	converted := func(err error) {
 		logger.Error("session consumer naming stops the listener: "+err.Error(), slog.String("error", err.Error()))
@@ -1628,6 +1636,8 @@ func main() {
 	}
 	parts.rolePass = startRolePass(ready, os.LookupEnv, rolePassStands, apiAuthConfig.requests, logger)
 	parts.roleQuestion = startRoleQuestion(ready, os.LookupEnv, roleQuestionStands, apiAuthConfig.requests, logger)
+	parts.roleMail = deliveryConfig.roleMail
+	parts.roleMail.start(ready, os.LookupEnv, apiAuthConfig.requests, logger)
 
 	if deliveryLease != nil {
 		deliveryLease.heldBetween = bindings.heldBetween
@@ -1765,6 +1775,7 @@ type listenerParts struct {
 	lane         roleLane
 	rolePass     *rolePass
 	roleQuestion *rolePass
+	roleMail     *holderMail
 	delivery     *sessionDelivery
 	relays       *sessionRelays
 	sockets      *relaySockets
@@ -1855,6 +1866,7 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	loops.receiver.Stop(shutdownCtx)
 
 	parts.relays.stop(shutdownCtx)
+	parts.roleMail.stop()
 	parts.sockets.stop()
 	if parts.profile != nil {
 		_ = parts.profile.Close()

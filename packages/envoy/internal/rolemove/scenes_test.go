@@ -615,6 +615,44 @@ func TestTheNextStartFinishesTheSecondLook(t *testing.T) {
 	}
 }
 
+// TestTheNextStartWaitsForTheRestOfTheTime has a start that takes over when the last one found the side clean, as after a
+// lost connection. It waits for the whole time again once it finds another move, or something left to do on that side.
+func TestTheNextStartWaitsForTheRestOfTheTime(t *testing.T) {
+	t.Parallel()
+	const before = 6 * time.Minute
+	for _, from := range sides {
+		for name, row := range map[string]struct {
+			change func(s *stage, next *rolemove.State)
+			waits  time.Duration
+		}{
+			"the same move": {func(*stage, *rolemove.State) {}, 10*time.Minute - before},
+			"another move":  {func(_ *stage, next *rolemove.State) { next.CleanOf-- }, 10 * time.Minute},
+			"a holder on the side that was left": {func(s *stage, _ *rolemove.State) {
+				_, revision := s.w.Side(from).Holder(builder)
+				if !s.w.Side(from).SetHolder(rolemove.Holder{Lease: rolelease.Lease{Role: builder, Epoch: 9, Holder: &rolelease.Holder{Session: "late", ClaimedAt: s.now}}}, revision) {
+					s.fail("nobody holds the role")
+				}
+			}, 10 * time.Minute},
+			"a cutoff that is gone": {func(s *stage, _ *rolemove.State) {
+				s.w.Side(from).LoseCutoff(s.w.Side(from).HolderStore())
+			}, 10 * time.Minute},
+		} {
+			s := served(t, from, 1)
+			last := s.start(other(from))
+			s.until(last, looksOnceMore)
+			s.now = s.now.Add(before)
+			next := s.start(other(from))
+			next.State.CleanAt, next.State.CleanOf = last.State.CleanAt, last.State.CleanOf
+			row.change(s, &next.State)
+			began := s.now
+			s.until(next, record(roles.GroupSide(other(from))))
+			if took := s.now.Sub(began); took < row.waits-time.Second || took > row.waits+time.Second {
+				s.fail("%s, from the %s: the second look comes after %s, want %s", name, from, took, row.waits)
+			}
+		}
+	}
+}
+
 func TestTheLastPlaceCoversOnlyWhatWasFound(t *testing.T) {
 	t.Parallel()
 	s := served(t, rolelease.SideListener, 1)

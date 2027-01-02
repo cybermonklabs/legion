@@ -388,8 +388,9 @@ func TestAReaderBehindAListenerOfSomeProjectsReadsNothingOfAnother(t *testing.T)
 		{"another session's id", "step.recorded", `{"step":"spec","session":"` + sessionB + `"}`, sessionB},
 	} {
 		for who, sees := range map[string]func(*rolelease.Caller){
-			"names its project":           func(by *rolelease.Caller) { by.Projects = []string{"ACME"} },
-			"names the other project too": func(by *rolelease.Caller) { by.Projects = []string{"ACME", "CORE"} },
+			"names its project":            func(by *rolelease.Caller) { by.Projects = []string{"ACME"} },
+			"names the other project too":  func(by *rolelease.Caller) { by.Projects = []string{"ACME", "CORE"} },
+			"sees every project by itself": func(by *rolelease.Caller) { by.SeesAll = true },
 		} {
 			t.Run(row.what+", for a caller who "+who, func(t *testing.T) {
 				s, itself := plainScene(t), agent(sessionA)
@@ -476,7 +477,7 @@ func TestACopyThatCannotBeReadStopsNoOther(t *testing.T) {
 		strings.Repeat("2", 64): {Meta: good.Meta, Body: []byte("{\"topic\":\"\xff\"}")},
 		"short":                 {Meta: good.Meta, Body: good.Body},
 	} {
-		if err := s.world.Mail.Put(t.Context(), "notifications.envoy.mailbox.role.ACME.reviewer."+id, bad.Meta, bad.Body); err != nil {
+		if err := s.world.Mail.Put(t.Context(), "notifications.envoy.mailbox.role.ACME.reviewer."+id, bad.Meta, bad.Body, rolemailbox.Cutoff{}); err != nil {
 			t.Fatal(err)
 		}
 	}

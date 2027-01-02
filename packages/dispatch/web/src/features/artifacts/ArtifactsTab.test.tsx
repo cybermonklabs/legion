@@ -1,4 +1,11 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  Artifact,
+  ArtifactUploadResponse,
+  DisplayTree,
+  IssueReferences,
+  ReferenceLink,
+} from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the dropped file below is a drop, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -10,6 +17,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { heldNotDisabled } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { statesOf } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
@@ -25,13 +33,6 @@ import {
 import { accessChangeReads } from "../../api/event-refresh";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
-import type {
-  Artifact,
-  ArtifactUploadResponse,
-  DisplayTree,
-  IssueReferences,
-  ReferenceLink,
-} from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
@@ -77,6 +78,14 @@ const artifact = {
     },
   ],
 } satisfies Artifact;
+
+async function openReferences(name: string): Promise<HTMLElement> {
+  const fold = await screen.findByRole("button", { name });
+  expect(fold).toHaveAttribute("aria-expanded", "false");
+  await userEvent.setup().click(fold);
+  expect(fold).toHaveAttribute("aria-expanded", "true");
+  return screen.getByRole("region", { name: name.replace(/ \(\d+\)$/, "") });
+}
 
 const noReferences: IssueReferences = {
   linked_from: [],
@@ -640,7 +649,7 @@ test("New document by the keyboard: Enter puts the focus in Title, and Cancel gi
   }
 });
 
-test("New document leaves the focus where the reader moved it while Create was out", async () => {
+test("while Create is out New document is held and a press on it leaves the form, and the answer leaves the focus where the reader moved it", async () => {
   const user = userEvent.setup();
   const { getIssueReferences, listArtifacts, view } = renderTab([]);
   const answer = Promise.withResolvers<ArtifactUploadResponse>();
@@ -653,6 +662,11 @@ test("New document leaves the focus where the reader moved it while Create was o
     await user.paste("Design notes");
     await user.click(screen.getByRole("button", { name: "Create" }));
     await waitFor(() => expect(uploadArtifact).toHaveBeenCalled());
+    const opener = screen.getByRole<HTMLButtonElement>("button", { name: "New document" });
+    expect(heldNotDisabled(opener, "New document")).toBe(true);
+    expect(opener).toHaveAttribute("aria-busy", "true");
+    await user.click(opener);
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Design notes");
     const filter = screen.getByRole("searchbox", { name: "Filter artifacts" });
     await user.click(filter);
 
@@ -856,12 +870,9 @@ test("From an answer without links, References lists closure members with chip, 
   });
 
   try {
-    const summary = await screen.findByText("References (1)");
-    const details = summary.closest("details");
-    expect(details).toBeInstanceOf(HTMLDetailsElement);
-    expect((details as HTMLDetailsElement).open).toBe(false);
-
-    const references = within(view.container).getByRole("region", { name: "References" });
+    await screen.findByText("References (1)");
+    expect(screen.queryByRole("link", { name: "Design notes" })).not.toBeInTheDocument();
+    const references = await openReferences("References (1)");
     expect(within(references).getByRole("link", { name: "Design notes" })).toHaveAttribute(
       "href",
       "/projects/CORE/documents/design-notes"
@@ -988,22 +999,12 @@ test("References lists the issue's links and Referenced by the nodes that link t
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], answer);
 
   try {
-    await screen.findByText("References (4)");
-    expect(screen.getByText("Referenced by (2)")).toBeInTheDocument();
-    const references = within(view.container).getByRole("region", {
-      hidden: true,
-      name: "References",
-    });
-    const referencedBy = within(view.container).getByRole("region", {
-      hidden: true,
-      name: "Referenced by",
-    });
-    const referencedByRows = within(referencedBy).getAllByRole("listitem", { hidden: true });
-    const referenceRows = within(references)
-      .getAllByRole("listitem", { hidden: true })
-      .filter((row) => !referencedBy.contains(row));
+    const references = await openReferences("References (4)");
+    const referencedBy = await openReferences("Referenced by (2)");
+    const referencedByRows = within(referencedBy).getAllByRole("listitem");
+    const referenceRows = within(references).getAllByRole("listitem");
     const linkOf = (row: HTMLElement) => {
-      const link = within(row).getAllByRole("link", { hidden: true })[0];
+      const link = within(row).getAllByRole("link")[0];
       return [link?.textContent, link?.getAttribute("href")];
     };
 
@@ -1033,7 +1034,7 @@ test("References lists the issue's links and Referenced by the nodes that link t
     expect(documentRow).toHaveTextContent("OPS");
     expect(documentRow).toHaveTextContent("artifact · to artifact");
     expect(messageRow).toHaveTextContent("message · to issue");
-    expect(screen.getAllByRole("link", { hidden: true, name: "c.md" })).toHaveLength(1);
+    expect(screen.getAllByRole("link", { name: "c.md" })).toHaveLength(1);
 
     expect(references).not.toHaveTextContent("depth");
     expect(referencedBy).not.toHaveTextContent("depth");
@@ -1083,12 +1084,8 @@ test("an issue only other nodes link to shows Referenced by (1) before the secti
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], answer);
 
   try {
-    const shown = (await screen.findAllByText(/Referenced by \(1\)/)).filter((element) => {
-      const closed = element.closest("details:not([open])");
-      return closed === null || (closed.querySelector("summary")?.contains(element) ?? false);
-    });
-    expect(shown).not.toHaveLength(0);
-    await screen.findByRole("link", { hidden: true, name: "This links to CORE-1." });
+    await openReferences("Referenced by (1)");
+    await screen.findByRole("link", { name: "This links to CORE-1." });
     await waitFor(() => expect(getIssueSummary).toHaveBeenCalledWith("CORE-1"));
   } finally {
     view.unmount();
@@ -1143,12 +1140,8 @@ async function withAddressedRow(
   });
   const { getIssueReferences, listArtifacts, view } = renderTab([artifact], answer);
   try {
-    check(
-      await screen.findByRole("link", {
-        hidden: true,
-        name: "Decided in CORE-2 on Friday.",
-      })
-    );
+    await openReferences("References (1)");
+    check(await screen.findByRole("link", { name: "Decided in CORE-2 on Friday." }));
     expect(getIssueSummary).toHaveBeenCalledWith("CORE-2");
   } finally {
     view.unmount();
@@ -1214,7 +1207,8 @@ test("a references row named by a document's name draws it as the characters it 
     truncated: false,
   });
   try {
-    expect(await screen.findByRole("link", { hidden: true, name: documentName })).toBeDefined();
+    const references = await openReferences("References (1)");
+    expect(within(references).getByRole("link", { name: documentName })).toBeDefined();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();
@@ -1229,14 +1223,7 @@ function renderReferenceRow(list: "links" | "linked_from", row: ReferenceLink) {
     links: list === "links" ? [row] : [],
   });
   const label = list === "links" ? "References" : "Referenced by";
-  const drawnRow = async () => {
-    await screen.findByText(`${label} (1)`);
-    const section = within(rendered.view.container).getByRole("region", {
-      hidden: true,
-      name: label,
-    });
-    return within(section).getByRole("listitem", { hidden: true });
-  };
+  const drawnRow = async () => within(await openReferences(`${label} (1)`)).getByRole("listitem");
   return { ...rendered, drawnRow };
 }
 
@@ -1261,7 +1248,7 @@ test("a References row for a comment its author deleted draws the deleted line a
 
   try {
     const row = await drawnRow();
-    const link = within(row).getByRole("link", { hidden: true });
+    const link = within(row).getByRole("link");
     expect(link).toHaveAttribute("href", `/issues/CORE-9/comments/${comment}`);
     const line = link.querySelector("[data-post-deleted]");
     expect(line?.textContent).toMatch(/^Deleted by alice · /);
@@ -1294,7 +1281,7 @@ test("a Referenced by row for a message its author edited names it, then says ·
 
   try {
     const row = await drawnRow();
-    const link = within(row).getByRole("link", { hidden: true });
+    const link = within(row).getByRole("link");
     expect(link.textContent).toBe("See the diagram · edited");
     expect(link).toHaveAttribute("href", `/issues/CORE-7/messages/${message}`);
     expect(row.querySelector("[data-post-deleted]")).toBeNull();
@@ -1328,7 +1315,7 @@ test("a References row for a block of a deleted comment draws the deleted line a
 
   try {
     const row = await drawnRow();
-    const link = within(row).getByRole("link", { hidden: true });
+    const link = within(row).getByRole("link");
     expect(link).toHaveAttribute("href", `/issues/CORE-9/comments/${comment}#b-b1`);
     const line = link.querySelector("[data-post-deleted]");
     expect(line?.textContent).toMatch(/^Deleted by alice · /);
@@ -1399,8 +1386,8 @@ test("From an answer without links, References names the agent that owns a conve
   });
 
   try {
-    const references = await screen.findByRole("region", { name: "References", hidden: true });
-    const owner = await within(references).findByRole("link", { hidden: true, name: "Planner" });
+    const references = await openReferences("References (1)");
+    const owner = await within(references).findByRole("link", { name: "Planner" });
     expect(owner).toHaveAttribute("href", "/agents/planner-session/live");
     expect(references).toHaveTextContent("agent Planner · via comment · depth 1");
   } finally {

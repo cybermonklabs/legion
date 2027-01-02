@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 type RoleRenewal struct {
@@ -51,6 +52,7 @@ type DroppedRenewal struct {
 
 type claimRenewal struct {
 	sent       *RoleClaim
+	read       uint64
 	dropped    *DroppedRenewal
 	superseded *SupersededRenewal
 	unadopted  bool
@@ -185,48 +187,157 @@ func (r *Registry) RenewRoleClaims(ctx context.Context, sessionID, clientInstanc
 	if len(renewal.Unjudged) > 0 {
 		stated = stated.AdoptingNone()
 	}
-	unjudgedRoles := make(map[string]bool, len(renewal.Unjudged))
-	for _, role := range renewal.Unjudged {
-		unjudgedRoles[role] = true
-	}
-	var failures []error
-	for _, role := range renewal.Set {
-		if epoch, refused := stated.refused[role]; refused {
+	run := &renewalRun{RoleRenewal: &renewal, sessionID: sessionID, clientInstanceID: clientInstanceID, registeredAt: registeredAt, stated: stated}
+	roles := slices.DeleteFunc(slices.Clone(renewal.Set), func(role string) bool {
+		epoch, refused := stated.refused[role]
+		if refused {
 			renewal.Superseded = append(renewal.Superseded, SupersededRenewal{Role: role, HolderEpoch: epoch})
-			continue
 		}
-		if refusal := r.refusal(role); refusal != nil {
-			if !errors.Is(refusal, ErrServedElsewhere) {
-				r.recordRenewalFailure(role, sessionID, stated.of(role), fmt.Errorf("renew role %s's claim held by %s: %w", DiagnosticName(role), sessionID, refusal))
+		return refused
+	})
+	for round := 1; len(roles) > 0; round++ {
+		moved := r.renewInTurn(ctx, run, roles)
+		if round == roleRenewalRounds {
+			for _, role := range moved {
+				run.failed(r, role, fmt.Errorf("renew role %s's claim held by %s: %w", DiagnosticName(role), sessionID, ErrRoleMoved))
 			}
-			continue
+			break
 		}
-		renewed, err := r.renewRoleClaim(ctx, role, sessionID, clientInstanceID, registeredAt, stated.of(role))
-		if renewed.sent != nil && stated.Epoch(role) != 0 {
-			if renewal.sent == nil {
-				renewal.sent = make(map[string]RoleClaim, len(stated.epochs))
-			}
-			renewal.sent[role] = *renewed.sent
-		}
-		if len(renewal.Unjudged) > 0 && renewed.unadopted || unjudgedRoles[role] && renewed.superseded != nil {
-			r.recordRenewalFailure(role, sessionID, stated.of(role),
-				fmt.Errorf("renew role %s's claim held by %s: a rule of the request could not be read: %w", DiagnosticName(role), sessionID, renewal.RuleErr))
-		}
-		switch {
-		case err != nil:
-			failures = append(failures, err)
-		case renewed.superseded != nil:
-			renewal.Superseded = append(renewal.Superseded, *renewed.superseded)
-		case renewed.dropped != nil:
-			renewal.Dropped = append(renewal.Dropped, *renewed.dropped)
-		case renewed.sent != nil:
-			renewal.Renewed = append(renewal.Renewed, role)
-		}
+		roles, run.stated = moved, stated.JudgedBy(renewal)
 	}
+	slices.Sort(renewal.Renewed)
+	slices.SortFunc(renewal.Superseded, func(a, b SupersededRenewal) int { return strings.Compare(a.Role, b.Role) })
 	for _, role := range refusedBefore {
 		renewal.Superseded = append(renewal.Superseded, SupersededRenewal{Role: role, HolderEpoch: stated.refused[role]})
 	}
-	return renewal, errors.Join(failures...)
+	return renewal, errors.Join(run.failures...)
+}
+
+const roleRenewalRounds = 3
+
+type renewalRun struct {
+	*RoleRenewal
+	sessionID, clientInstanceID string
+	registeredAt                int64
+	stated                      HolderStatement
+	failures                    []error
+	newest                      uint64
+}
+
+func (run *renewalRun) failed(r *Registry, role string, err error) {
+	r.recordRenewalFailure(role, run.sessionID, run.stated.of(role), err)
+	run.failures = append(run.failures, err)
+}
+
+// renewInTurn renews each role once, and answers those whose group has moved meanwhile: their renewal does not count.
+// A heartbeat can hold many roles, so their records and the cutoffs are read in one request before the writes and in
+// one after them.
+func (r *Registry) renewInTurn(ctx context.Context, run *renewalRun, roles []string) (moved []string) {
+	moves := r.moves()
+	var read rolesRead
+	if moves != nil {
+		roles = slices.DeleteFunc(roles, func(role string) bool { return errors.Is(r.refusal(role), ErrServedElsewhere) })
+		if len(roles) == 0 {
+			return nil
+		}
+		read = r.readRoles(ctx, moves, roles, run.newest)
+	}
+	type written struct {
+		role   string
+		before RoleSight
+		claimRenewal
+	}
+	var writes []written
+	for _, role := range roles {
+		var before RoleSight
+		var refusal error
+		if moves == nil {
+			refusal = r.refusal(role)
+		} else {
+			before, refusal = moves.MayGoOn(ctx, rolelease.ActRenewal, role, read.cutoff)
+		}
+		if refusal != nil {
+			r.recordRenewalFailure(role, run.sessionID, run.stated.of(role), fmt.Errorf("renew role %s's claim held by %s: %w", DiagnosticName(role), run.sessionID, refusal))
+			continue
+		}
+		renewed, err := r.renewRoleClaim(ctx, role, run.sessionID, run.clientInstanceID, run.registeredAt, run.stated.of(role), read.of(role))
+		run.noteSent(role, renewed)
+		if moves != nil {
+			switch {
+			case err == nil && renewed.sent != nil:
+				writes, run.newest = append(writes, written{role, before, renewed}), max(run.newest, renewed.sent.Revision)
+				continue
+			case err == nil && renewed.superseded != nil:
+				if err = r.stillServes(ctx, role); err != nil {
+					renewed = claimRenewal{}
+				}
+			}
+			if errors.Is(err, ErrRoleMoved) {
+				moved = append(moved, role)
+				continue
+			}
+		}
+		run.take(r, role, renewed, err)
+	}
+	if len(writes) == 0 {
+		return moved
+	}
+	stand := make([]string, 0, len(writes))
+	for _, write := range writes {
+		stand = append(stand, write.role)
+	}
+	after, notes := r.readRoles(ctx, moves, stand, run.newest), sync.OnceValue(func() RoleNotes { return moves.Notes(ctx) })
+	for _, write := range writes {
+		standing, record := after.claims[write.role], rolelease.WrittenUnknown
+		if standing.err == nil {
+			record = writtenClaim(*write.sent)(standing.claim)
+		}
+		looked, err := judgeRole(ctx, rolelease.ActRenewal, write.role, write.before, record, after.cutoff, notes)
+		switch looked {
+		case rolelease.LookedDone:
+			run.take(r, write.role, write.claimRenewal, nil)
+		case rolelease.LookedReplaced:
+			lost := claimRenewal{dropped: &DroppedRenewal{Role: write.role, ReadRevision: write.read}}
+			if run.stated.of(write.role).supersededBy(ctx, standing.claim) {
+				lost = claimRenewal{superseded: &SupersededRenewal{Role: write.role, HolderEpoch: standing.claim.HolderEpoch()}}
+			}
+			run.take(r, write.role, lost, nil)
+		case rolelease.LookedAgain:
+			moved = append(moved, write.role)
+		default:
+			run.failed(r, write.role, fmt.Errorf("renew role %s's claim held by %s: nobody can say whether the renewal counts: %w",
+				DiagnosticName(write.role), run.sessionID, errors.Join(standing.err, err)))
+		}
+	}
+	return moved
+}
+
+func (run *renewalRun) noteSent(role string, renewed claimRenewal) {
+	if renewed.sent == nil || run.stated.Epoch(role) == 0 {
+		return
+	}
+	if run.sent == nil {
+		run.sent = make(map[string]RoleClaim, len(run.stated.epochs))
+	}
+	run.sent[role] = *renewed.sent
+}
+
+func (run *renewalRun) take(r *Registry, role string, renewed claimRenewal, err error) {
+	unjudged := slices.Contains(run.Unjudged, role)
+	if len(run.Unjudged) > 0 && renewed.unadopted || unjudged && renewed.superseded != nil {
+		r.recordRenewalFailure(role, run.sessionID, run.stated.of(role),
+			fmt.Errorf("renew role %s's claim held by %s: a rule of the request could not be read: %w", DiagnosticName(role), run.sessionID, run.RuleErr))
+	}
+	switch {
+	case err != nil:
+		run.failures = append(run.failures, err)
+	case renewed.superseded != nil:
+		run.Superseded = append(run.Superseded, *renewed.superseded)
+	case renewed.dropped != nil:
+		run.Dropped = append(run.Dropped, *renewed.dropped)
+	case renewed.sent != nil:
+		run.Renewed = append(run.Renewed, role)
+	}
 }
 
 func (renewal *RoleRenewal) weighed(roles []string, holds RoleRule, stated HolderStatement) []string {
@@ -298,6 +409,9 @@ func (r *Registry) ReleaseRefusedRoleClaims(ctx context.Context, sessionID strin
 		}
 		weighed = append(weighed, role)
 		freed, err := r.releaseHeldRoleClaim(ctx, sessionID, role)
+		if err != nil && !r.Serves(role) {
+			continue
+		}
 		if err != nil {
 			failures = append(failures, err)
 			continue
@@ -343,6 +457,9 @@ func (r *Registry) releaseRefusedRoleClaimsByScan(ctx context.Context, sessionID
 			continue
 		}
 		stands, err := r.releaseReadRoleClaim(ctx, sessionID, scanned.Role, scanned.Claim, RoleReleaseAuthority{Force: true}, roleEpochStatement{})
+		if err != nil && !r.Serves(scanned.Role) {
+			continue
+		}
 		if err != nil {
 			failures = append(failures, err)
 			continue
@@ -411,10 +528,17 @@ func (r *Registry) ReleaseUnrenewedRoleClaims(ctx context.Context, claims map[st
 	var failures []error
 	for _, role := range slices.Sorted(maps.Keys(claims)) {
 		read := claims[role]
-		outcome, _, err := r.deleteRoleClaim(ctx, role, read, roleEpochStatement{}, func(claim RoleClaim) bool { return claim.Revision == read.Revision })
+		freed := false
+		_, err := r.inTurn(ctx, rolelease.ActRelease, role, func() (roleWritten, error) {
+			outcome, _, err := r.deleteRoleClaim(ctx, role, read, roleEpochStatement{}, func(claim RoleClaim) bool { return claim.Revision == read.Revision })
+			if freed = err == nil && outcome == roleClaimWriteLanded; !freed {
+				return nil, err
+			}
+			return writtenRelease(read), nil
+		})
 		if err != nil {
 			failures = append(failures, fmt.Errorf("release role %s's claim held by %s: %w", role, read.HolderSessionID, err))
-		} else if outcome == roleClaimWriteLanded {
+		} else if freed {
 			released = append(released, role)
 		}
 	}
@@ -425,19 +549,36 @@ func (r *Registry) ReleaseUnrenewedRoleClaims(ctx context.Context, claims map[st
 // grant and holder epoch, and answers the claim that then stands: the zero one where the role has
 // been claimed since, by a session that holds it or has released it again.
 func (r *Registry) RestoreRoleClaim(ctx context.Context, role string, claim RoleClaim) (RoleClaim, error) {
-	fail := func(err error) (RoleClaim, error) {
+	restored := RoleClaim{}
+	standing, err := r.inTurn(ctx, rolelease.ActClaim, role, func() (roleWritten, error) {
+		var err error
+		if restored, err = r.writeClaimBack(ctx, role, claim); err != nil || restored.Revision == 0 {
+			return nil, err
+		}
+		return writtenClaim(restored), nil
+	})
+	switch {
+	case err != nil:
 		return RoleClaim{}, fmt.Errorf("give role %s's claim back to %s: %w", role, claim.HolderSessionID, err)
+	case standing.replaced:
+		return RoleClaim{}, nil
+	case standing.looked:
+		return standing.claim, nil
 	}
+	return restored, nil
+}
+
+func (r *Registry) writeClaimBack(ctx context.Context, role string, claim RoleClaim) (RoleClaim, error) {
 	standing, revision, epoch, err := r.readRoleRecordFromLeader(ctx, role)
 	if err != nil {
-		return fail(err)
+		return RoleClaim{}, err
 	}
 	if standing.Revision != 0 || epoch > claim.epochFloor() {
 		return RoleClaim{}, nil
 	}
 	data, err := encodeRoleClaim(claim)
 	if err != nil {
-		return fail(err)
+		return RoleClaim{}, err
 	}
 	view := r.roleViewEpoch()
 	written, answered, err := bus.BoundedOn(ctx, r.roles(), func() (uint64, error) { return r.roles().UpdateWithin(ctx, role, data, revision) })
@@ -445,7 +586,7 @@ func (r *Registry) RestoreRoleClaim(ctx context.Context, role string, claim Role
 	case answered && bus.IsCASConflict(err):
 		return RoleClaim{}, nil
 	case err != nil:
-		return fail(err)
+		return RoleClaim{}, err
 	}
 	r.setOwnRoleHolder(role, claim.HolderSessionID, written, view)
 	claim.Revision = written
@@ -583,7 +724,8 @@ func roleOfTopic(topic string) (string, bool) {
 // writes nothing and is answered with the epoch of the claim that refused it (SupersededRenewal),
 // which is no renewal failure and is not recorded as one here (RenewRoleClaims). A claim that only a
 // statement that adopts none kept from being adopted is answered in claimRenewal.unadopted. The zero
-// statement states none: its claim is read with a direct get and is never refused as superseded.
+// statement states none: its claim is never refused as superseded, and it is read with a direct get
+// unless a group of roles can move between two programs (RoleMoves).
 //
 // A read of the claim that did not answer or failed - ErrMalformedRoleClaim and a key the bus
 // refuses included - and a write that did not answer or failed are this renewal's failures: each
@@ -591,30 +733,42 @@ func roleOfTopic(topic string) (string, bool) {
 // compare-and-swap, a claim of another session or process, a handed-back claim and a role with no
 // claim record are none: the record said what stands, and nothing of sessionID's went unrenewed. A
 // write that landed clears the record of role for sessionID (renewalFailures.clear).
-func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientInstanceID string, registeredAt int64, stated roleEpochStatement) (claimRenewal, error) {
+//
+// read is the record of role where the caller has read it, nil else. It is then no read of the leader, so a statement
+// reads the claim once more where that record leads to no write.
+func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientInstanceID string, registeredAt int64, stated roleEpochStatement, read *claimRead) (claimRenewal, error) {
 	key := renewalFailureKey{role: role, sessionID: sessionID}
-	claim, err := stated.readClaim(ctx, r, role)
+	var sent *RoleClaim
+	unadopted := false
+	renews := func(claim RoleClaim) bool {
+		unadopted = false
+		if claim.HolderSessionID != sessionID || claim.HandedBack {
+			return false
+		}
+		if claim.ClientInstanceID == "" && !claim.RenewedWithoutProcess {
+			unadopted = stated.adoptsNone
+			return !unadopted
+		}
+		return claim.ClientInstanceID == clientInstanceID
+	}
+	var claim RoleClaim
+	var err error
+	if read != nil {
+		claim, err = read.claim, read.err
+	}
+	if read == nil || stated.named && (err != nil || claim.Revision == 0 || stated.supersededBy(ctx, claim) || !renews(claim)) {
+		claim, err = stated.readClaim(ctx, r, role)
+	}
 	if err != nil {
 		err = fmt.Errorf("renew role %s's claim held by %s: %w", DiagnosticName(role), sessionID, err)
 		r.recordRenewalFailure(role, sessionID, stated, err)
 		return claimRenewal{}, err
 	}
-	var sent *RoleClaim
-	unadopted := false
 	outcome, standing, err := r.writeRoleClaim(ctx, claim, roleClaimWrite{
 		role:     role,
 		attempts: 1,
 		stated:   stated,
-		writes: func(claim RoleClaim) bool {
-			if claim.HolderSessionID != sessionID || claim.HandedBack {
-				return false
-			}
-			if claim.ClientInstanceID == "" && !claim.RenewedWithoutProcess {
-				unadopted = stated.adoptsNone
-				return !unadopted
-			}
-			return claim.ClientInstanceID == clientInstanceID
-		},
+		writes:   renews,
 		prepare: func(ctx context.Context, claim RoleClaim) (func() (uint64, error), error) {
 			renewed := claim
 			adopting := claim.ClientInstanceID == "" && clientInstanceID != ""
@@ -638,7 +792,10 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 			sent = &renewed
 			return func() (uint64, error) { return r.roles().UpdateWithin(ctx, role, data, claim.Revision) }, nil
 		},
-		landed: func(_ RoleClaim, revision, epoch uint64) { r.setOwnRoleHolder(role, sessionID, revision, epoch) },
+		landed: func(_ RoleClaim, revision, epoch uint64) {
+			sent.Revision = revision
+			r.setOwnRoleHolder(role, sessionID, revision, epoch)
+		},
 	})
 	switch {
 	case err != nil:
@@ -647,7 +804,7 @@ func (r *Registry) renewRoleClaim(ctx context.Context, role, sessionID, clientIn
 		return claimRenewal{sent: sent}, err
 	case outcome == roleClaimWriteLanded:
 		r.renewalFailures.clear(key)
-		return claimRenewal{sent: sent}, nil
+		return claimRenewal{sent: sent, read: claim.Revision}, nil
 	case outcome == roleClaimWriteSuperseded:
 		return claimRenewal{superseded: &SupersededRenewal{Role: role, HolderEpoch: standing.HolderEpoch()}}, nil
 	case outcome == roleClaimWriteRaced, outcome == roleClaimWriteMissing:
@@ -796,7 +953,7 @@ func (r *Registry) RecordRenewalFailures(sessionID string, cause error, known []
 }
 
 func (r *Registry) recordRenewalFailure(role, sessionID string, stated roleEpochStatement, err error) {
-	if !stated.onRecord {
+	if !stated.onRecord && !errors.Is(err, ErrServedElsewhere) {
 		key := renewalFailureKey{role: role, sessionID: sessionID}
 		r.renewalFailures.record(r.now(), key, err)
 		r.sharedFailures.share(key)

@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/testnatscallout"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/topology"
@@ -145,6 +146,41 @@ func lastWrites(t *testing.T, conn *natsgo.Conn) map[string]uint64 {
 		last[stream] = info.State.LastSeq
 	}
 	return last
+}
+
+func lastInLogOf(t *testing.T, conn *natsgo.Conn, sequence uint64) string {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := js.GetMsg(bus.Stream, sequence)
+	if err != nil {
+		return err.Error()
+	}
+	return stored.Subject + ": " + string(stored.Data)
+}
+
+func awaitRoleCopyFor(t *testing.T, conn *natsgo.Conn, session string) {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := js.SubscribeSync(contracts.LegacyAgentSubject(session), natsgo.OrderedConsumer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stored.Unsubscribe() }()
+	for {
+		msg, err := stored.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("wait for the listener to store a role's mail for %s: %v", session, err)
+		}
+		if msg.Header.Get(bus.RoleCopyHeader) != "" {
+			return
+		}
+	}
 }
 
 func sidesSend(t *testing.T, session, role, key string) native.RoleSendRequest {
@@ -414,10 +450,11 @@ func TestAnEdgeListenerProcessPassesCallsOnAndTakesNoneOfTheRoleService(t *testi
 	if output := edge.Output.String(); !strings.Contains(output, "role question not subscribed") || strings.Contains(output, "role question refused") {
 		t.Errorf("the edge listener asked its hub for the role service's questions:\n%s", strings.Join(logLines(output, "role question"), ""))
 	}
-	if names := hub.mainConnections(t); len(names) != 1 || !strings.HasSuffix(names[0], "role-rules=1 role-keys=yes") {
+	if names := hub.mainConnections(t); len(names) != 1 || !strings.HasSuffix(names[0], "role-rules=2 role-keys=yes") {
 		t.Errorf("the hub lists the edge listener as %q, want one connection that says role-keys=yes", names)
 	}
 
+	awaitRoleCopyFor(t, hub.admin, sidesHolder)
 	rolestoretest.Serve(t, hub.admin, onListener(sidesSmall), movingFrom(roles.GroupService))
 	testwait.Until(t, "the edge listener to read that the group moves", func() (string, bool) {
 		_, text := callListener(t, edge.port, http.MethodGet, "/metrics", "")
@@ -431,7 +468,7 @@ func TestAnEdgeListenerProcessPassesCallsOnAndTakesNoneOfTheRoleService(t *testi
 	requireTryAgain(t, edge.call(t, token, http.MethodPost, "/v1/interests/unsubscribe", fmt.Sprintf(`{"session_id":%q,"topics":[%q],"client_instance_id":"epoch-1"}`, sidesHolder, contracts.RoleTopicPrefix+sidesRole)),
 		"a release", listenerwire.CodeBusUnanswered, "", why)
 	if after := lastWrites(t, hub.admin); !maps.Equal(after, before) {
-		t.Errorf("the calls for a role that moves changed the stores from %v to %v", before, after)
+		t.Errorf("the calls for a role that moves changed the stores from %v to %v; the log's last message is %s", before, after, lastInLogOf(t, hub.admin, after[bus.Stream]))
 	}
 	if t.Failed() {
 		t.Logf("the edge listener:\n%s\nthe role service:\n%s", edge.Output.String(), hub.logs)
@@ -506,7 +543,7 @@ func TestAListenerProcessWithAFixedKeyOfTheHubServesEveryRole(t *testing.T) {
 		}
 	}
 	hub.requireNoListenerIsAsked(t, "the listener with a fixed key")
-	if names := hub.mainConnections(t); len(names) != 1 || !strings.HasSuffix(names[0], "role-rules=1 role-keys=no") {
+	if names := hub.mainConnections(t); len(names) != 1 || !strings.HasSuffix(names[0], "role-rules=2 role-keys=no") {
 		t.Errorf("the hub lists the listener as %q, want one connection that says role-keys=no", names)
 	}
 	if _, text := callListener(t, listener.port, http.MethodGet, "/metrics", ""); strings.Contains(text, "envoy_listener_role_group_number{") {
@@ -557,8 +594,8 @@ func (r *sidesRig) serviceOnAClock(t *testing.T) (later func(time.Duration)) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dial := func(inbox string) func() (*natsgo.Conn, error) {
-		return func() (*natsgo.Conn, error) {
+	dial := func(inbox string) func(context.Context) (*natsgo.Conn, error) {
+		return func(context.Context) (*natsgo.Conn, error) {
 			return natsgo.Connect(r.url, natsgo.CustomInboxPrefix(inbox), natsgo.NoReconnect())
 		}
 	}
@@ -668,7 +705,7 @@ func TestASuccessorBehindAnEdgeListenerGetsTheDirectMailOnceItClaimsThroughAList
 		"target_session": sidesHolder, "source_session": writer, "message": "for the predecessor itself",
 	}), http.StatusOK, "a direct message")
 
-	shared.serve(t, onListener(sidesSmall), onService())
+	shared.serve(t, onListener(sidesSmall), placedAt(onService(), rolelease.Place{Number: shared.lastInLog(t), At: time.Now()}))
 	testwait.Eventually(t, "the edge listener to follow the group", func() bool { return edge.deps.sides.of(sidesRole).service() })
 	edge.takes(t, first, sidesHolder, sidesRole)
 	next := edge.register(t, sidesOther, "epoch-1", "INFRA")

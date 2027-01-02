@@ -1266,11 +1266,32 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 
 	client := relay.harness.client
 	ctx := testwait.Context(t)
-	lookup, cancel := context.WithTimeout(ctx, time.Second)
-	forgedAt, _, lookupErr := client.DirectSendReceivedAt(lookup, sessionID, messageID, 1, "4a9e7c2e-677f-4244-ac4d-077c607e7ecf", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	awaited := "handled"
+	if row.refuseRecords {
+		awaited = "origin"
+	} else if !relay.relays.lines.wait(ctx) {
+		t.Fatal("the relay's record writes did not finish")
+	}
+	reads := countDirectSendReads(t, relay.url, awaited)
+	type receipt struct {
+		At    time.Time
+		Event string
+		Err   error
+	}
+	forged := make(chan receipt, 1)
+	lookup, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		at, event, err := client.DirectSendReceivedAt(lookup, sessionID, messageID, 1, "4a9e7c2e-677f-4244-ac4d-077c607e7ecf", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+		forged <- receipt{At: at, Event: event, Err: err}
+	}()
+	testwait.UntilBeforeAnswer(t, "its second read of the "+awaited+" record, which follows the stream's answer that it holds none", "the lookup of a forged receipt", forged, func() (int32, bool) {
+		asked := reads.Load()
+		return asked, asked >= 2
+	})
 	cancel()
-	if !forgedAt.IsZero() || lookupErr == nil || !errors.Is(lookup.Err(), context.DeadlineExceeded) {
-		t.Fatalf("the bus answered a forged receipt, before the relay reached the session, with first handling at %v (%v), want none within the lookup's second", forgedAt, lookupErr)
+	if got := testwait.Receive(t, "the lookup of a forged receipt to end", forged); !got.At.IsZero() || got.Event != "" || got.Err == nil {
+		t.Fatalf("the bus answered a forged receipt, before the relay reached the session, with first handling at %v of event %q (%v), want none until the test ends the lookup", got.At, got.Event, got.Err)
 	}
 
 	fake.Set(resume)
@@ -1683,13 +1704,15 @@ func TestPausedRelayRecordsFirstHandlingFromTheOnlyBufferedDelivery(t *testing.T
 	}
 }
 
-func countFirstHandlingReads(t *testing.T, url string) *atomic.Int32 {
+func countDirectSendReads(t *testing.T, url, record string) *atomic.Int32 {
 	t.Helper()
 	watching := testnats.Connect(t, url)
 	t.Cleanup(watching.Close)
 	reads := &atomic.Int32{}
+	inboxes := map[string]bool{}
 	if _, err := watching.Subscribe("$JS.API.STREAM.MSG.GET."+bus.Stream, func(msg *natsgo.Msg) {
-		if bytes.Contains(msg.Data, []byte(bus.DirectSendReceiptPrefix+"handled.")) {
+		if bytes.Contains(msg.Data, []byte(bus.DirectSendReceiptPrefix+record+".")) && !inboxes[msg.Reply] {
+			inboxes[msg.Reply] = true
 			reads.Add(1)
 		}
 	}); err != nil {
@@ -1723,7 +1746,7 @@ func TestAFirstHandlingRecordWhoseAnswerNeverComesIsReadBackWithinItsLimits(t *t
 		t.Fatal(err)
 	}
 	unanswered := proxy.WithholdPublishAck(bus.Stream, stream.State.LastSeq+1)
-	looks := countFirstHandlingReads(t, url)
+	looks := countDirectSendReads(t, url, "handled")
 	standIn.claim(frame, claimKey)
 	testwait.Receive(t, "the first handling to be stored with its answer withheld", unanswered.Held())
 	steps.AwaitArmedAt(t, "the relay's limit on its record", steps.Now().Add(500*time.Millisecond))

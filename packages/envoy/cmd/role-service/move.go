@@ -41,7 +41,6 @@ type moveStores struct {
 }
 
 // moveReach is how the command gets to the servers. No connection that open makes comes back after a loss: it says lost then.
-// Without open the command has no way to the stores of the two sides.
 type moveReach struct {
 	builds func(ctx context.Context, sets ...[]movecheck.Server) []movecheck.Build
 	open   func(ctx context.Context, call moveCall, lost func(error)) (moveStores, error)
@@ -101,18 +100,15 @@ func runMove(ctx context.Context, args, environ []string, stdout, stderr io.Writ
 		fmt.Fprintf(stderr, "%s %s: %v\n", name, moveGroup, err)
 		return p.ends(call, resultBadCall, unknownStanding)
 	}
-	if reach.open == nil {
-		p.say("This release has no way to the stores of the two sides, so it moves no group.")
-		return p.ends(call, resultLaterRelease, unknownStanding)
-	}
 	p.dispatch(call.dispatch)
 	if call.isStatus {
 		return call.status(ctx, p, reach, stderr)
 	}
 	ctx, end := context.WithTimeoutCause(ctx, moveLasts, errTimeIsOver)
 	defer end()
+	var known rolemove.State
 	for isFirst := true; ; isFirst = false {
-		result, now, anew := call.start(ctx, p, reach, isFirst)
+		result, now, anew := call.start(ctx, p, reach, isFirst, &known)
 		if anew == nil {
 			return p.ends(call, result, now)
 		}
@@ -157,7 +153,7 @@ func lacksAnswer(s rolemove.Status) bool {
 }
 
 // start is one run over connections of its own. An error says why the next start goes on.
-func (c moveCall) start(ctx context.Context, p *movePrinter, reach moveReach, isFirst bool) (moveResult, standing, error) {
+func (c moveCall) start(ctx context.Context, p *movePrinter, reach moveReach, isFirst bool, known *rolemove.State) (moveResult, standing, error) {
 	p.servers(reach.builds(ctx, c.log, c.own), len(c.own) > 0)
 	ctx, lost := context.WithCancelCause(ctx)
 	defer lost(nil)
@@ -168,7 +164,7 @@ func (c moveCall) start(ctx context.Context, p *movePrinter, reach moveReach, is
 	defer stores.close()
 	records := &lastNotes{Notes: stores.notes}
 	stores.notes = records
-	m := &move{moveCall: c, moveStores: stores, movePrinter: p, isFirst: isFirst, records: records}
+	m := &move{moveCall: c, moveStores: stores, movePrinter: p, isFirst: isFirst, records: records, known: known}
 	result, anew := m.run(ctx)
 	if c.goal == rolelease.SideListener && result == resultBlocked {
 		m.printUnreadable(ctx)
@@ -190,6 +186,7 @@ type move struct {
 	moveStores
 	*movePrinter
 	records   *lastNotes
+	known     *rolemove.State
 	isFirst   bool
 	isSilence bool
 }
@@ -207,7 +204,9 @@ func (n *lastNotes) Read(ctx context.Context) rolemove.NotesRead {
 }
 
 func (m *move) state() rolemove.State {
-	return rolemove.State{Group: m.group, Goal: m.goal, FirstGone: m.firstGone, Key: m.key, Leave: m.leave}
+	return rolemove.State{
+		Group: m.group, Goal: m.goal, FirstGone: m.firstGone, Key: m.key, Leave: m.leave, CleanAt: m.known.CleanAt, CleanOf: m.known.CleanOf,
+	}
 }
 
 // read asks for the groups' records, and then for what both sides hold by them.
@@ -250,6 +249,7 @@ func (m *move) run(ctx context.Context) (moveResult, error) {
 		Check: func(ctx context.Context) []string { return m.check(ctx, m.movePrinter.own.StartedAt.IsZero()) },
 	}
 	last, err := mover.Run(ctx)
+	*m.known = last.State
 	isUnanswered := last.End == rolemove.EndUnanswered || last.End == rolemove.EndBlocked && m.isSilence
 	switch {
 	case err != nil, isUnanswered && ctx.Err() != nil:

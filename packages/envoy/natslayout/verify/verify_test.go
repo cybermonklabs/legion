@@ -99,6 +99,11 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.RoleService()
 		case natsgrant.KindRoleStorage:
 			grant = natsgrant.RoleStorage()
+		case natsgrant.KindRoleMove:
+			grant = natsgrant.RoleMove()
+			if p.User == natscred.RoleMoveCensusUser {
+				grant = natsgrant.RoleMoveCensus()
+			}
 		case natsgrant.KindSessionMove:
 			grant = natsgrant.SessionMove()
 		case natsgrant.KindClickHouse:
@@ -386,6 +391,21 @@ var (
 	readerLogReset      = "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-log-0"
 	dispatchOccupant    = natslayout.Occupant{Kind: natsgrant.KindDispatch, User: natscred.ServiceUser}
 )
+
+func TestNoIdentityDeletesOrPurgesTheNotificationStream(t *testing.T) {
+	t.Parallel()
+	for _, step := range []natslayout.Step{firstHold, containment} {
+		in := productionInput(t, step)
+		require.NotEmpty(t, in.Grants, "the census reads no grant at %s", step)
+		for _, grants := range []Grants{in.Grants, in.CutWriters} {
+			for occupant, grant := range grants {
+				for _, call := range []string{notificationsDelete, "$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS"} {
+					require.False(t, publishes(grant, call), "%s at %s holds %s", occupantName(occupant), step, call)
+				}
+			}
+		}
+	}
+}
 
 type verifierRow struct {
 	name    string
@@ -710,6 +730,12 @@ func verifierRows() []verifierRow {
 		{"another-kind-as-connection-cut-in-system-account", firstHold, func(t *testing.T, in *Input) {
 			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindDaemon, User: "connection-cut"}, natslayout.SystemAccount)
 		}, RuleSystemAccount, "daemon/connection-cut", false},
+		{"another-kind-as-role-move-census-in-system-account", firstHold, func(t *testing.T, in *Input) {
+			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindRoleStorage, User: "role-move-census"}, natslayout.SystemAccount)
+		}, RuleSystemAccount, "role-storage/role-move-census", false},
+		{"first-login-of-role-move-in-system-account", firstHold, func(t *testing.T, in *Input) {
+			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindRoleMove, User: "role-move"}, natslayout.SystemAccount)
+		}, RuleSystemAccount, "role-move/role-move", false},
 		{"roleclaims-imports-api", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.RoleClaimsAccount, natslayout.LegacyAccount, "$JS.API.>")
 		}, RuleOperatorImport, "$JS.API.>", false},

@@ -149,7 +149,7 @@ func holderTook(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, ho
 	}
 	for _, sender := range senders {
 		recordedHolder, seq, recorded := recordedForward(forwards, forwardDigest(holder, sender, forward.DedupeKey, forward))
-		if !recorded || recordedHolder != holder || seq == 0 {
+		if !recorded || recordedHolder != holder || seq == 0 || !cfg.sides.since(role, seq) {
 			continue
 		}
 		held, stored, err := readHoldersCopy(ctx, cfg, holder, seq)

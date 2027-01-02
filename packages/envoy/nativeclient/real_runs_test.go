@@ -71,11 +71,11 @@ type realRunsMail struct {
 	r *realRuns
 }
 
-func (m realRunsMail) Put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
+func (m realRunsMail) Put(ctx context.Context, subject string, meta map[string]string, body []byte, read rolemailbox.Cutoff) error {
 	if m.r.alters != nil {
 		body = m.r.alters(body)
 	}
-	return m.Store.Put(ctx, subject, meta, body)
+	return m.Store.Put(ctx, subject, meta, body, read)
 }
 
 type realRunsNotices struct {

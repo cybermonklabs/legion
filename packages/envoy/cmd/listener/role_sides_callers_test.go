@@ -112,6 +112,9 @@ func (r *sidesRig) storedHolder(t *testing.T, role string) leaseHolder {
 		t.Fatal(err)
 	}
 	stored, err := r.harness.client.JS().GetLastMsg("KV_"+bus.RoleLeasesBucket, "$KV."+bus.RoleLeasesBucket+"."+named.Key())
+	if errors.Is(err, natsgo.ErrMsgNotFound) {
+		return leaseHolder{}
+	}
 	if err != nil {
 		t.Fatalf("read the lease of %s: %v", role, err)
 	}

@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 type streamInfoLookup interface {
@@ -471,7 +472,11 @@ const senderStampReadTimeout = 1 * time.Second
 
 func (d *listenerDeps) firstCopyTooLarge(item contracts.Envelope, msgID string) error {
 	return d.tooLargeToPublish(item, msgID, func(item contracts.Envelope, msgID string) error {
-		return d.client.FirstCopyTooLarge(item, msgID, bus.Keep{})
+		keep := bus.Keep{}
+		if item.Role != "" {
+			keep.On = d.sides.widestCondition()
+		}
+		return d.client.FirstCopyTooLarge(item, msgID, keep)
 	})
 }
 
@@ -558,7 +563,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if refused {
 			return
 		}
-		if refuseRoleMark(w, r, d, record, request.Role) {
+		if refuseRoleMark(w, r, d, record, request.Role, arrived) {
 			return
 		}
 		if refusal := edgeSenderRefusal(r, strings.TrimSpace(body.Source), senderSession); refusal != nil {
@@ -743,7 +748,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		var handed *legionHandedOff
 		decision, err := decideSend(ctx, d, &target, sendDuty{
-			address: targetSession, subject: placed.subject, payload: item.Payload, connectedOnly: request.ConnectedOnly, probe: probe,
+			address: targetSession, subject: placed.subject, item: item, connectedOnly: request.ConnectedOnly, probe: probe,
 			handOff: func(ctx context.Context) (bool, *keyedRepeat, error) {
 				var stored *keyedRepeat
 				var answered bool
@@ -834,19 +839,26 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 				return
 			}
+			if item.Role != "" && goesBehind(ctx, *d.delivery, item.Role, item) {
+				keepRoleSend(w, d, record, charge, &item, sender, targetSession, targetSession, body.ExpectsReply, bus.ForwardKeep(placed.subject, keep))
+				return
+			}
 			var original bus.StoredAck
 			publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
 				if item.Role != "" {
+					keep.On = d.sides.widestCondition()
 					if err := roleCopyAdmissionTooLarge(d.client, item.Role, item, keep); err != nil {
 						return bus.StoredAck{}, err
 					}
 				}
-				if epoch != "" {
-					var err error
-					original, err = d.client.PublishEnrolledDirectSend(ctx, placed.subject, item, placed.msgID, *send, epoch)
-					return original, err
-				}
-				return d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
+				return d.sides.storeAnew(ctx, item.Role, placed.msgID, func(ctx context.Context, on *bus.LastOn, msgID string) (ack bus.StoredAck, err error) {
+					if epoch != "" {
+						original, err = d.client.PublishEnrolledDirectSendOn(ctx, placed.subject, item, msgID, *send, epoch, on)
+						return original, err
+					}
+					keep.On = on
+					return d.client.PublishAckAsKeptFor(ctx, placed.subject, item, msgID, keep)
+				})
 			}
 			var handed *legionHandedOff
 			handed, duplicate, err = publishSend(ctx, d.client, placed.subject, publish, record, sender, &item, keyed != "")
@@ -2032,7 +2044,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 				release.Rule = requestRoleRule(projects, edge, private.holdOf(r))
 				release.Elsewhere = d.roleReleaserFor(r, sessionID, "", true)
 				defer d.lists.forget()
-				if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID); err != nil {
+				if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID, nil); err != nil {
 					writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 					return
 				}
@@ -2294,17 +2306,17 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			writeJSONError(w, http.StatusNotFound, "session is not registered")
 			return
 		}
-		side := d.sides.of(body.Role)
-		var caller roleCaller
-		if !side.listener() {
-			if caller, err = d.callerFor(r, body.Role, side, body.SessionID, ""); err != nil {
-				writeRoleActRefused(w, err, roleActClaim)
-				return
-			}
-			if body.IfClaimRevision != nil {
-				writeJSONError(w, http.StatusBadRequest, "if_claim_revision is not taken for a role that the role service serves: it numbers no claim", "if_claim_revision")
-				return
-			}
+		side, err := d.sides.route(ctx, rolelease.ActClaim, body.Role, false)
+		if err == nil && !side.listener() {
+			_, err = d.callerFor(r, body.Role, side, body.SessionID, "")
+		}
+		if err != nil {
+			writeRoleActRefused(w, err, roleActClaim)
+			return
+		}
+		if !side.listener() && body.IfClaimRevision != nil {
+			writeJSONError(w, http.StatusBadRequest, "if_claim_revision is not taken for a role that the role service serves: it numbers no claim", "if_claim_revision")
+			return
 		}
 		claimantInstanceID := body.ClientInstanceID
 		_, before := d.sessions.Lookup(body.SessionID)
@@ -2376,199 +2388,256 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			role: body.Role, session: body.SessionID, replaced: replaced, registration: registration,
 			records: brokerToken || !own, roleWarning: roleWarning, knownUnavailable: knownUnavailable,
 		}
-		if side.service() {
-			present := entry
-			if own {
-				present = prior
+		ask := &roleClaimAsk{
+			RoleSetRequest: body, conditional: conditional, replaced: replaced, process: claimantInstanceID, registered: registeredInstanceID, claimed: claimed,
+		}
+		present := entry
+		if own {
+			present = prior
+		}
+		present.MachineID = registration.MachineID
+		err = d.sides.atSide(ctx, rolelease.ActClaim, body.Role, false, func() (err error) {
+			landed, err = d.claimHere(ctx, w, r, logger, ask)
+			return err
+		}, func(side roleSide) (err error) {
+			carried := false
+			if ask.written != "" && body.IfClaimRevision != nil {
+				if carried, err = d.sides.namesHolder(ctx, body.Role, body.SessionID); err != nil {
+					return err
+				}
 			}
-			present.MachineID = registration.MachineID
-			process := cmp.Or(claimantInstanceID, registeredInstanceID)
-			landed = d.claimPassed(ctx, w, r, logger, caller, serviceClaim{
-				role: body.Role, session: body.SessionID, process: process, replaced: replaced, soft: body.Soft, conditional: conditional,
+			if body.IfClaimRevision != nil && !carried {
+				writeJSON(w, http.StatusConflict, map[string]any{"error": fmt.Sprintf("role %s's claim changed: the role service serves the role now", body.Role), "role": body.Role})
+				return nil
+			}
+			caller, err := d.callerFor(r, body.Role, side, body.SessionID, "")
+			if err != nil {
+				return err
+			}
+			landed, err = d.claimPassed(ctx, w, r, logger, caller, serviceClaim{
+				role: body.Role, session: body.SessionID, process: cmp.Or(claimantInstanceID, registeredInstanceID), replaced: replaced, soft: body.Soft, conditional: conditional || carried,
 			}, present, claimed)
+			return err
+		})
+		if err == nil {
 			return
 		}
-		previous := ""
-		if body.Soft {
-			previous = strings.TrimSpace(body.PreviousSessionID)
+		if _, ok := writeRoleActRefused(w, err, roleActClaim); !ok {
+			writeRoleClaimNotWritten(w, fmt.Sprintf("%s: %s", busUnansweredPrefix, err))
 		}
-		liveWindow, _ := d.sessions.Windows()
-		decideSoftClaim := func() (supersedable []string, claim store.RoleClaim, verdict roleSupersession, err error) {
-			claim, err = d.registry.RoleClaimFromLeader(ctx, body.Role)
-			if err != nil {
-				return nil, store.RoleClaim{}, roleUnclaimed, fmt.Errorf("read role holder: %w", err)
+	}
+}
+
+type roleClaimAsk struct {
+	listenerwire.RoleSetRequest
+	conditional                   bool
+	replaced, process, registered string
+	claimed                       landedClaim
+	written                       string
+}
+
+func (d *listenerDeps) claimHere(ctx context.Context, w http.ResponseWriter, r *http.Request, logger *logging.Logger, ask *roleClaimAsk) (landed bool, err error) {
+	previous := ""
+	if ask.Soft {
+		previous = strings.TrimSpace(ask.PreviousSessionID)
+	}
+	liveWindow, _ := d.sessions.Windows()
+	decideSoftClaim := func() (supersedable []string, claim store.RoleClaim, verdict roleSupersession, err error) {
+		claim, err = d.registry.RoleClaimFromLeader(ctx, ask.Role)
+		if err != nil {
+			return nil, store.RoleClaim{}, roleUnclaimed, fmt.Errorf("read role holder: %w", err)
+		}
+		holder := claim.HolderSessionID
+		switch {
+		case holder == "":
+			return nil, claim, roleUnclaimed, nil
+		case holder == ask.SessionID:
+			verdict, err = roleOwnSessionVerdict(ctx, d.registry, ask.Role, claim, ask.process, liveWindow)
+		default:
+			claimantInstance := ask.process
+			if claimantInstance == "" {
+				claimantInstance = ask.registered
 			}
-			holder := claim.HolderSessionID
+			verdict, err = roleSupersessionVerdict(ctx, d.clk(), d.sessions, holder, previous, claimantInstance)
+		}
+		if verdict == roleTakenFromHolder || verdict == roleTakenFromUnidentifiedPredecessor {
+			supersedable = append(supersedable, holder)
+		}
+		return supersedable, claim, verdict, err
+	}
+	condition := ask.IfClaimRevision
+	if condition != nil && ask.written != "" {
+		standing, err := d.registry.RoleClaimFromLeader(ctx, ask.Role)
+		if err != nil {
+			return false, err
+		}
+		if standing.GrantID == ask.written {
+			condition = &standing.Revision
+		}
+	}
+	for attempt := 0; ; attempt++ {
+		var supersedable []string
+		var claim store.RoleClaim
+		verdict := roleUnclaimed
+		ifClaimRevision := condition
+		if ask.conditional {
+			standing, readErr := d.registry.RoleClaimFromLeader(ctx, ask.Role)
+			if readErr != nil {
+				if errors.Is(readErr, store.ErrMalformedRoleClaim) {
+					writeRoleClaimUnreadable(w, ask.Role, readErr)
+				} else {
+					writeStoreError(ctx, w, readErr, http.StatusServiceUnavailable)
+				}
+				return false, nil
+			}
+			if standing.HolderSessionID != "" && standing.HolderSessionID != ask.SessionID && standing.HolderSessionID != ask.replaced {
+				if err := d.sides.stillServes(ctx, rolelease.ActAnswer, ask.Role); err != nil {
+					return false, err
+				}
+				d.answerRoleHeld(ctx, w, r, logger, &roleHeld{role: ask.Role, holder: standing.HolderSessionID, epoch: standing.HolderEpoch(), condition: true})
+				return false, nil
+			}
+			revision := standing.Revision
+			ifClaimRevision = &revision
+		}
+		if ask.Soft {
+			var decideErr error
+			supersedable, claim, verdict, decideErr = decideSoftClaim()
 			switch {
-			case holder == "":
-				return nil, claim, roleUnclaimed, nil
-			case holder == body.SessionID:
-				verdict, err = roleOwnSessionVerdict(ctx, d.registry, body.Role, claim, claimantInstanceID, liveWindow)
-			default:
-				claimantInstance := claimantInstanceID
-				if claimantInstance == "" {
-					claimantInstance = registeredInstanceID
+			case verdict == roleHolderUnread:
+				writeBusUnavailable(w, unresolvedHolder(logger, ask.Role, decideErr))
+				return false, nil
+			case verdict == roleGrantGuarded:
+				if err := d.sides.stillServes(ctx, rolelease.ActAnswer, ask.Role); err != nil {
+					return false, err
 				}
-				verdict, err = roleSupersessionVerdict(ctx, d.clk(), d.sessions, holder, previous, claimantInstance)
-			}
-			if verdict == roleTakenFromHolder || verdict == roleTakenFromUnidentifiedPredecessor {
-				supersedable = append(supersedable, holder)
-			}
-			return supersedable, claim, verdict, err
-		}
-		for attempt := 0; ; attempt++ {
-			var supersedable []string
-			var claim store.RoleClaim
-			verdict := roleUnclaimed
-			ifClaimRevision := body.IfClaimRevision
-			if conditional {
-				standing, readErr := d.registry.RoleClaimFromLeader(ctx, body.Role)
-				if readErr != nil {
-					if errors.Is(readErr, store.ErrMalformedRoleClaim) {
-						writeRoleClaimUnreadable(w, body.Role, readErr)
-					} else {
-						writeStoreError(ctx, w, readErr, http.StatusServiceUnavailable)
-					}
-					return
-				}
-				if standing.HolderSessionID != "" && standing.HolderSessionID != body.SessionID && standing.HolderSessionID != replaced {
-					d.answerRoleHeld(ctx, w, r, logger, &roleHeld{role: body.Role, holder: standing.HolderSessionID, epoch: standing.HolderEpoch(), condition: true})
-					return
-				}
-				revision := standing.Revision
-				ifClaimRevision = &revision
-			}
-			if body.Soft {
-				var decideErr error
-				supersedable, claim, verdict, decideErr = decideSoftClaim()
-				switch {
-				case verdict == roleHolderUnread:
-					writeBusUnavailable(w, unresolvedHolder(logger, body.Role, decideErr))
-					return
-				case verdict == roleGrantGuarded:
-					logger.Info("listener role claim refused: the grant guard cannot vouch that the process holding the role under this session id stopped renewing it",
-						slog.String("role", body.Role),
-						slog.String("session_id", body.SessionID),
-						slog.String("holder_client_instance_id", claim.ClientInstanceID),
-						slog.String("client_instance_id", claimantInstanceID),
-						slog.String("arm", decideErr.Error()))
-					writeGrantGuardRefusal(w, body.Role, claim.HolderSessionID, claim.HolderEpoch(), decideErr)
-					return
-				case errors.Is(decideErr, store.ErrMalformedRoleClaim):
-					writeRoleClaimUnreadable(w, body.Role, decideErr)
-					return
-				case decideErr != nil:
-					writeStoreError(ctx, w, decideErr, http.StatusServiceUnavailable)
-					return
-				}
-				if ifClaimRevision == nil {
-					decidedRevision := claim.Revision
-					ifClaimRevision = &decidedRevision
-				}
-			}
-			tries := &takeoverTries{cfg: *d.delivery, claimant: body.SessionID, role: body.Role}
-			item, granted, err := d.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
-				SessionID:         body.SessionID,
-				MachineID:         registration.MachineID,
-				ClientInstanceID:  claimantInstanceID,
-				RegisteredAt:      registration.UpdatedAt,
-				Role:              body.Role,
-				PreviousSessionID: previous,
-				Soft:              body.Soft,
-				IfClaimRevision:   ifClaimRevision,
-				Supersedable:      supersedable,
-				BeforeTry:         tries.beforeTry,
-				Sent:              sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"),
-			})
-			recordFollowedTopics(ctx, d, body.SessionID, sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"), false, logger)
-			if err == nil && tries.replaced != "" {
-				narrowFormerHolder(ctx, d, logger, body.Role, body.SessionID, tries.replaced)
-			}
-			if away, ok := awayOf(d.roleRuleOf(r).FailedAtRow(err, body.Role)); ok {
-				writeRoleAway(w, away, roleActClaim)
-				return
-			}
-			if errors.Is(err, store.ErrRoleClaimContended) || errors.Is(err, errTakeoverUnrecorded) {
-				if errors.Is(err, errTakeoverUnrecorded) {
-					warnTakeoverUnrecorded(logger, d.clk().Now(), body.Role, body.SessionID, err)
-				}
-				writeRoleClaimNotWritten(w, takeoverRefusalText(err, body.Role))
-				return
-			}
-			var stale *store.ErrRoleClaimRevisionMismatch
-			mismatch := errors.As(err, &stale)
-			if mismatch && conditional && ctx.Err() == nil {
-				continue
-			}
-			if mismatch && attempt == 0 && body.Soft && body.IfClaimRevision == nil {
-				continue
-			}
-			switch verdict {
-			case roleTakenFromUnidentifiedPredecessor:
-				logger.Info("listener role taken from a live predecessor because one side carries no client instance id",
-					slog.String("role", body.Role),
-					slog.String("session_id", body.SessionID),
-					slog.String("previous_session_id", claim.HolderSessionID))
-			case roleHeldByAnotherProcess:
-				logger.Info("listener role claim refused: the role is held under this session id by another process",
-					slog.String("role", body.Role),
-					slog.String("session_id", body.SessionID),
+				logger.Info("listener role claim refused: the grant guard cannot vouch that the process holding the role under this session id stopped renewing it",
+					slog.String("role", ask.Role),
+					slog.String("session_id", ask.SessionID),
 					slog.String("holder_client_instance_id", claim.ClientInstanceID),
-					slog.String("client_instance_id", claimantInstanceID))
+					slog.String("client_instance_id", ask.process),
+					slog.String("arm", decideErr.Error()))
+				writeGrantGuardRefusal(w, ask.Role, claim.HolderSessionID, claim.HolderEpoch(), decideErr)
+				return false, nil
+			case errors.Is(decideErr, store.ErrMalformedRoleClaim):
+				writeRoleClaimUnreadable(w, ask.Role, decideErr)
+				return false, nil
+			case decideErr != nil:
+				writeStoreError(ctx, w, decideErr, http.StatusServiceUnavailable)
+				return false, nil
 			}
-			if mismatch {
-				answer := map[string]any{
-					"error":          err.Error(),
-					"role":           stale.Role,
-					"holder":         stale.Holder,
-					"claim_revision": stale.Actual,
-				}
-				withHolderEpoch(answer, stale.HolderEpoch)
-				if named, namedErr := holderNamed(ctx, r, d, stale.Holder); namedErr != nil {
-					writeHolderUnchecked(w, logger, stale.Role, stale.Holder, namedErr)
-					return
-				} else if stale.Holder != "" && !named {
-					answer = roleHeldElsewhere(stale.Role)
-				}
-				writeJSON(w, http.StatusConflict, answer)
-				return
+			if ifClaimRevision == nil {
+				decidedRevision := claim.Revision
+				ifClaimRevision = &decidedRevision
 			}
-			var held *store.ErrRoleHeld
-			if errors.As(err, &held) {
-				d.answerRoleHeld(ctx, w, r, logger, &roleHeld{role: held.Role, holder: held.Holder, epoch: held.HolderEpoch})
-				return
-			}
-			var claimantRow *store.ClaimantRowError
-			if errors.As(err, &claimantRow) {
-				err = hideClaimant(logger, "listener role claim did not finish: the role's topic was not written on the claimant's interest record, or not taken back; its answer names no session",
-					body.Role, body.SessionID, "write role "+body.Role+"'s claim", err)
-			}
-			if errors.Is(err, bus.ErrPublishDenied) {
-				writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", listenerwire.PublishDeniedPrefix, err))
-				return
-			}
-			if errors.Is(err, bus.ErrRefused) {
-				status := http.StatusBadRequest
-				if errors.Is(err, bus.ErrTooLarge) {
-					status = http.StatusRequestEntityTooLarge
-				}
-				writeJSONError(w, status, err.Error())
-				return
-			}
-			var notApplied *bus.GuardedWriteNotAppliedError
-			if errors.As(err, &notApplied) || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, bus.ErrNoLeaderAnswer) || errors.Is(err, bus.ErrWriteUnknown) {
-				writeRoleClaimNotWritten(w, fmt.Sprintf("%s: %s", busUnansweredPrefix, err))
-				return
-			}
-			if err != nil {
-				writeStoreError(ctx, w, err, listenerwire.FaultStatus)
-				return
-			}
-			landed = true
-			claimed.former, claimed.item, claimed.epoch, claimed.drains = tries.replaced, item, granted.HolderEpoch(), true
-			d.answerLandedClaim(ctx, w, r, logger, claimed)
-			return
 		}
+		tries := &takeoverTries{cfg: *d.delivery, claimant: ask.SessionID, role: ask.Role}
+		item, granted, err := d.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
+			SessionID:         ask.SessionID,
+			MachineID:         ask.claimed.registration.MachineID,
+			ClientInstanceID:  ask.process,
+			RegisteredAt:      ask.claimed.registration.UpdatedAt,
+			Role:              ask.Role,
+			PreviousSessionID: previous,
+			Soft:              ask.Soft,
+			IfClaimRevision:   ifClaimRevision,
+			Supersedable:      supersedable,
+			BeforeTry:         tries.beforeTry,
+			Sent:              sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"),
+		})
+		recordFollowedTopics(ctx, d, ask.SessionID, sentSeries(d.checkCounters.RecordWrites, "term", "role_claim"), false, logger)
+		if err == nil && tries.replaced != "" {
+			narrowFormerHolder(ctx, d, logger, ask.Role, ask.SessionID, tries.replaced)
+		}
+		away, isAway := awayOf(d.roleRuleOf(r).FailedAtRow(err, ask.Role))
+		if errors.Is(err, store.ErrRoleMoved) && (!isAway || away.role == ask.Role) {
+			ask.written = granted.GrantID
+			return false, err
+		}
+		if isAway {
+			writeRoleAway(w, away, roleActClaim)
+			return false, nil
+		}
+		if errors.Is(err, store.ErrRoleClaimContended) || errors.Is(err, errTakeoverUnrecorded) {
+			if errors.Is(err, errTakeoverUnrecorded) {
+				warnTakeoverUnrecorded(logger, d.clk().Now(), ask.Role, ask.SessionID, err)
+			}
+			writeRoleClaimNotWritten(w, takeoverRefusalText(err, ask.Role))
+			return false, nil
+		}
+		var stale *store.ErrRoleClaimRevisionMismatch
+		mismatch := errors.As(err, &stale)
+		if mismatch && ask.conditional && ctx.Err() == nil {
+			continue
+		}
+		if mismatch && attempt == 0 && ask.Soft && ask.IfClaimRevision == nil {
+			continue
+		}
+		switch verdict {
+		case roleTakenFromUnidentifiedPredecessor:
+			logger.Info("listener role taken from a live predecessor because one side carries no client instance id",
+				slog.String("role", ask.Role),
+				slog.String("session_id", ask.SessionID),
+				slog.String("previous_session_id", claim.HolderSessionID))
+		case roleHeldByAnotherProcess:
+			logger.Info("listener role claim refused: the role is held under this session id by another process",
+				slog.String("role", ask.Role),
+				slog.String("session_id", ask.SessionID),
+				slog.String("holder_client_instance_id", claim.ClientInstanceID),
+				slog.String("client_instance_id", ask.process))
+		}
+		if mismatch {
+			answer := map[string]any{
+				"error":          err.Error(),
+				"role":           stale.Role,
+				"holder":         stale.Holder,
+				"claim_revision": stale.Actual,
+			}
+			withHolderEpoch(answer, stale.HolderEpoch)
+			if named, namedErr := holderNamed(ctx, r, d, stale.Holder); namedErr != nil {
+				writeHolderUnchecked(w, logger, stale.Role, stale.Holder, namedErr)
+				return false, nil
+			} else if stale.Holder != "" && !named {
+				answer = roleHeldElsewhere(stale.Role)
+			}
+			writeJSON(w, http.StatusConflict, answer)
+			return false, nil
+		}
+		var held *store.ErrRoleHeld
+		if errors.As(err, &held) {
+			d.answerRoleHeld(ctx, w, r, logger, &roleHeld{role: held.Role, holder: held.Holder, epoch: held.HolderEpoch})
+			return false, nil
+		}
+		var claimantRow *store.ClaimantRowError
+		if errors.As(err, &claimantRow) {
+			err = hideClaimant(logger, "listener role claim did not finish: the role's topic was not written on the claimant's interest record, or not taken back; its answer names no session",
+				ask.Role, ask.SessionID, "write role "+ask.Role+"'s claim", err)
+		}
+		if errors.Is(err, bus.ErrPublishDenied) {
+			writeJSONError(w, http.StatusForbidden, fmt.Sprintf("%s: %s", listenerwire.PublishDeniedPrefix, err))
+			return false, nil
+		}
+		if errors.Is(err, bus.ErrRefused) {
+			status := http.StatusBadRequest
+			if errors.Is(err, bus.ErrTooLarge) {
+				status = http.StatusRequestEntityTooLarge
+			}
+			writeJSONError(w, status, err.Error())
+			return false, nil
+		}
+		var notApplied *bus.GuardedWriteNotAppliedError
+		if errors.As(err, &notApplied) || errors.Is(err, bus.ErrUnreadableSubject) || errors.Is(err, bus.ErrNoLeaderAnswer) || errors.Is(err, bus.ErrWriteUnknown) {
+			writeRoleClaimNotWritten(w, fmt.Sprintf("%s: %s", busUnansweredPrefix, err))
+			return false, nil
+		}
+		if err != nil {
+			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
+			return false, nil
+		}
+		landed := ask.claimed
+		landed.former, landed.item, landed.epoch, landed.drains = tries.replaced, item, granted.HolderEpoch(), true
+		d.answerLandedClaim(ctx, w, r, logger, landed)
+		return true, nil
 	}
 }
 
@@ -2585,6 +2654,8 @@ func (d *listenerDeps) answerLandedClaim(ctx context.Context, w http.ResponseWri
 	}
 	if claim.drains {
 		startHandover(*d.delivery, claim.role, runTakenRoleDrain)
+	} else if unrecorded == nil {
+		d.delivery.roleMail.claimed(claim)
 	}
 	if unrecorded != nil {
 		writeStoreError(ctx, w, unrecorded, http.StatusServiceUnavailable)
@@ -3175,9 +3246,11 @@ func (d *listenerDeps) registerSession(
 		defer cancel()
 		_ = d.consumers.storedFilterWrite(settleCtx, d.registry, d.sessions, body.SessionID, filterAfterUnansweredRegistration)
 	}()
-	if err := d.consumers.takeReturnAtRegistration(ctx, d, body.SessionID, asked); err != nil {
+	tookStay, err := d.consumers.takeReturnAtRegistration(ctx, d, body.SessionID, asked)
+	if err != nil {
 		return registeredSession{}, nil, err
 	}
+	asked.tookStay = tookStay
 	replanned := false
 	asked.lastPass = &passPlace{}
 	for attempt := 1; attempt <= registrationPlanAttempts; {
@@ -3310,6 +3383,7 @@ func (d *listenerDeps) registerPass(
 		SessionID: body.SessionID,
 		MachineID: machineID,
 		Dir:       body.Dir,
+		Stay:      asked.tookStay,
 	}, plan, mutation)
 	if err != nil {
 		return registered, false, nil, err
@@ -4231,7 +4305,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 
 func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, topics []string, authority store.RoleReleaseAuthority) (removal store.InterestRemoval, unrecorded, err error) {
 	defer d.lists.forget()
-	if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID); err != nil {
+	if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID, topics); err != nil {
 		return store.InterestRemoval{}, nil, err
 	}
 	mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe")}
@@ -4296,6 +4370,11 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 		warnTopicsUnrecorded(logger, body.SessionID, unrecorded)
 		if errors.Is(err, errPrivateProjectsUnknown) {
 			writePrivateHoldError(w, err)
+			return
+		}
+		if errors.Is(err, errServedElsewhere) {
+			moving := (sessionAsked{}).refusal(body.SessionID, err)
+			writeJSON(w, moving.status, listenerwire.APIError{Error: moving.Error, Code: moving.Reason.String()})
 			return
 		}
 		if err != nil {

@@ -60,8 +60,8 @@ func (s *Server) GraphReader(ctx context.Context, caller model.Actor) (model.Act
 	return caller, nil
 }
 
-// StoreViewerOf is viewer for a read under the row policies, and for no write: HeldTo stays empty, since model.Viewer does not
-// carry the one project that a credential writes to.
+// StoreViewerOf is viewer for a statement under the row policies. HeldTo stays empty, since model.Viewer does not carry the one
+// project that a credential writes to: whoever lets the statement write fills it in, as OnRequestPool does.
 func StoreViewerOf(viewer model.Viewer) store.Viewer {
 	return store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open}
 }
@@ -149,7 +149,7 @@ func (s *Server) RequestViewer(ctx context.Context) (model.Viewer, error) {
 // wait held back and that needs nothing more from the database. So where that read fails, the one before it stands while the
 // caller saw every row and its access epoch stands. Any other answer asks CallerAfterWait, and a failed read ends it.
 func (s *Server) ViewerAfterWait(ctx context.Context) (context.Context, model.Viewer, error) {
-	again, viewer, err := SnapshotViewerOf(ctx, s.Database())
+	again, viewer, err := s.readCallerAgain(ctx)
 	if err == nil {
 		return again, viewer, heldMemberRefusal(again, viewer)
 	}

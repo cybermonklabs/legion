@@ -42,7 +42,7 @@ func runChangeGroup(ctx context.Context, args, environ []string, stdout, stderr 
 		fmt.Fprintf(stderr, "%s %s: %v\n", name, changeGroup, err)
 		return 2
 	}
-	conn, err := server.ConnectStores(values, slog.New(slog.NewTextHandler(stderr, nil)))
+	conn, err := server.ConnectStores(ctx, values, slog.New(slog.NewTextHandler(stderr, nil)))
 	if err != nil {
 		fmt.Fprintf(stderr, "%s %s: nothing is written: %v\n", name, changeGroup, err)
 		return 1
@@ -64,7 +64,7 @@ func readGroupChange(args []string, stdout io.Writer) (groupChange, error) {
 	leasesLost := flags.Bool("leases-lost", false, "note that the leases were lost: the time is now")
 	storeLost := flags.Bool("store-lost", false, "note that another store was lost or has to be restored: the time is now")
 	side := flags.String("side", "", "the side of the group, `listener` or service, for a record that has to be written again since none counts; it moves no group; name the group")
-	list := flags.String("roles", "", "the roles of the small group, as `project.role` with a comma between two, or \"\" for none; refused while the two groups are on different sides; name the group")
+	list := flags.String("roles", "", "the roles of the small group, as `project.role` with a comma between two, or \"\" for none; refused while the two groups are on different sides, and while their places in the listeners' log differ and the later one is less than 72 hours old; name the group")
 	number := flags.Uint64("number", 0, "the `number` of the record, for a process that has read a higher one than the record gets by itself and follows no lower one; refused if it is lower than that; name the group")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -127,6 +127,13 @@ func (c groupChange) apply(ctx context.Context, change func(ctx context.Context,
 		fmt.Fprintf(stdout, "%s: written: %s\n", key, text)
 		if left := written.LeftOut; len(left) > 0 {
 			fmt.Fprintf(stdout, "%s: the record has no room for %d void copies of the last move, so a holder can get these messages a second time: %s\n", key, len(left), strings.Join(left, " "))
+		}
+		if written.ListUncompared {
+			from := ""
+			if at := written.OtherListFrom; !at.IsZero() {
+				from = fmt.Sprintf(" From %s on another list does no harm, and a wrong one cannot be put right before that.", at.Add(time.Second-1).UTC().Format(time.RFC3339))
+			}
+			fmt.Fprintf(stdout, "%s: no record counted, so nothing compares this list with the one from before the loss. Give the same one: a role that changes groups can lose mail that nobody read.%s\n", key, from)
 		}
 		switch written.Copy {
 		case rolestore.CopyMissing:

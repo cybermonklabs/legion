@@ -4,23 +4,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/rolerecord"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
 // ErrInvalidSend refuses a send that can never be taken as it is. A repeat of it gets the same error.
 var ErrInvalidSend = errors.New("the send cannot be taken")
-
-const daemonNotices = "notifications.envoy.kept.daemon."
-
-var projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
 
 type message struct {
 	id      string
@@ -52,11 +47,11 @@ func newMessage(by rolelease.Caller, role rolelease.Role, public rolelease.Publi
 		if !contracts.IsLegionDaemonSession(contracts.LegionDaemonSessionPrefix + project) {
 			return message{}, fmt.Errorf("%w: the identity of the daemon is no project's token", ErrInvalidSend)
 		}
-		lane = daemonNotices + project + "." + role.Key()
+		lane = rolerecord.DaemonLane(project, role)
 	}
 	m.record, err = rolelease.NewCopy(rolelease.Message{
 		To: role, Public: public, From: from,
-		ID: ask.ID, Origin: ask.Origin, Mentions: mentionsOf(ask.Origin, body),
+		ID: ask.ID, Origin: ask.Origin, Mentions: rolerecord.Mentions(ask.Origin, body),
 		NoticeID: id.New(), NoticeEventID: id.New(), DaemonLane: lane,
 	})
 	if err != nil {
@@ -109,26 +104,7 @@ func wordsOf(role rolelease.Role, text []byte) string {
 	return rolelease.WordsOf(role, item.PayloadSummary, item.Payload)
 }
 
-func storedText(body []byte) (item contracts.Envelope, err error) {
-	text := native.StatedEnvelope(body)
-	if text == nil {
-		text = body
-	}
-	return item, json.Unmarshal(text, &item)
-}
-
 func deliveryOf(payload string) rolelease.Delivery {
 	mode, err := native.DeliveryMode(payload)
 	return rolelease.Delivery{Asked: mode != "" || err != nil, Mode: mode}
-}
-
-func mentionsOf(origin string, text []byte) rolelease.Mentions {
-	read := frameprojects.Read(text)
-	named, err := read.Projects()
-	for _, project := range read.Undelivered {
-		if projectKey.MatchString(project) {
-			named = append(named, project)
-		}
-	}
-	return rolelease.Mentions{Projects: append(named, contracts.SubjectProjects(origin)...), Placed: err == nil, Login: read.Login}
 }

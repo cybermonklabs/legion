@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -38,9 +37,9 @@ import (
 // NativeGrant is the grant of a session on sessionpath.Native under the context id of its token's
 // authority, and Lists stores its list of projects (sessionlist.Store.Hold). Such a session is refused
 // without either, without an authority that can be read, and where the hub's layout step places sessions
-// in natslayout.ClientsAccount. Ended says whether the operator has
-// ended the pod of a service's token, or its account's tokens from issued and before (ends.Store.IsEnded);
-// without it no service is asked about.
+// in natslayout.ClientsAccount. Ended says whether the operator has ended pod, or the tokens of account from
+// issued and before (ends.Store.IsEnded). It is asked about the token of a service, and about the token that a
+// session's token was traded for. Without it neither is asked about.
 // LoginDraw, when set, replaces the independent uniform draw in [0, 1) for each service login;
 // it must be safe for concurrent calls.
 type Deps struct {
@@ -77,6 +76,9 @@ type Deps struct {
 	// LetsIn are the paths on which a session gets in at these servers, and nil lets each path in. It is
 	// compared with the path that the session's token was told, and a refused session leaves nothing stored.
 	LetsIn []sessionpath.Path
+	// Program is who decides, as each decision's line in the log names it (signinlog.Line), and Hub the servers
+	// that it answers. Without Program no decision gets a line.
+	Program, Hub string
 	// NeedsLayout is set for the new servers, which all name the step native, and refuses each sign-in at a
 	// server that does not. Without it each sign-in at a server that does is refused. An address can lead to a
 	// server of the other set by a second name, and the two sets differ in who gets in and in whose writer
@@ -131,14 +133,20 @@ type Decision struct {
 	// Neither gets a drawn length.
 	Drawn bool
 	// Account is the account the user is placed in: the one the layout step of the request's server
-	// places it in, the system account for the hold's census user and the connection-cut login, and ""
-	// for the account BROKER_NATS_ACCOUNT names (admit).
+	// places it in, the system account for the hold's census user, the connection-cut login and the census
+	// user of role-move, and "" for the account BROKER_NATS_ACCOUNT names (admit).
 	Account         string
 	UnreadAuthority error
 	// EndUnread is whether the user is let in though nobody could read if its pod or account has ended.
 	// It then lasts unreadEndLife at most, so that the next sign-in asks again: the row that ended the
 	// pod's connections can be finished by now, and no look would find this one.
 	EndUnread bool
+	// HoldUnread is whether the user is let in though the writer hold could not be read.
+	HoldUnread bool
+	// LabelsUnread is how the read of the labels' key ended, where the user is let in without labels for it.
+	LabelsUnread ReadResult
+	// Path is the stored path of a session, and "" for every other user.
+	Path sessionpath.Path
 }
 
 const (
@@ -268,6 +276,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.CaptureRead()
 	case config.NATSRoleStorage:
 		return natsgrant.RoleStorage()
+	case config.NATSRoleMove:
+		return natsgrant.RoleMove()
 	case config.NATSAuditRead:
 		return natsgrant.AuditRead()
 	case config.NATSAuditDrill:
@@ -342,6 +352,8 @@ func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
 		return natsgrant.FamilyGrantCatchupStore
 	case config.NATSSessionMove:
 		return natsgrant.FamilyGrantSessionMove
+	case config.NATSRoleMove:
+		return natsgrant.FamilyGrantRoleMove
 	default:
 		return natsgrant.FamilyGrantNone
 	}
@@ -435,7 +447,7 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, us
 	if longest := received.Add(operatorLife); expiry.After(longest) {
 		expiry = longest
 	}
-	decision.Expires = expiry
+	decision.Expires, decision.HoldUnread = expiry, holdErr != nil
 	return decision, nil
 }
 
@@ -549,11 +561,14 @@ func guard(account string, d Decision) *Refusal {
 	if system && natsgrant.IsConnectionCut(d.Grant) {
 		return nil
 	}
+	if system && natsgrant.IsRoleMoveCensus(d.Grant) {
+		return nil
+	}
 	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {
 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
 	}
 	if system && !census {
-		return refuse(labelSystemSubject, "the system account holds the grants of the hold's census and of the connection cut alone")
+		return refuse(labelSystemSubject, "the system account holds the grants of the hold's census, of the connection cut and of role-move's census alone")
 	}
 	if direction, open := natsgrant.OpenDirection(d.Grant); open {
 		return refuse(labelOpenDirection, openDirectionReason(direction))
@@ -678,6 +693,9 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 		expires = longest
 	}
 	decision.Expires = expires
+	if refused := sessionEnded(ctx, deps, answer.Records); refused != nil {
+		return Decision{}, refused
+	}
 	decision, err = outsideTheHold(ctx, deps, decision)
 	if err != nil {
 		return Decision{}, err
@@ -755,7 +773,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		}
 	}
 	if entry == nil || !oidc.NamesIssuer(entry.Issuers, caller.Issuer) ||
-		(entry.Kind.RequiresKubernetes() && !boot.IsPodKind(caller.Account.Kind)) {
+		entry.Kind.CheckAccount(caller.Account.Kind) != nil {
 		reason := "service not listed: " + caller.Account.Address
 		if req.User != natscred.ServiceUser {
 			reason += " as user " + req.User
@@ -773,7 +791,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 			return Decision{}, err
 		}
 		decision.EndUnread = unread != nil
-		decision.Labels, _ = deps.labelsWhereRead(records...)
+		decision.Labels, decision.LabelsUnread = deps.labelsWhereRead(records...)
 		return decision, nil
 	}
 	labels, err := deps.labels(records...)
@@ -808,6 +826,22 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 
 const endLimit = 200 * time.Millisecond
 
+func sessionEnded(ctx context.Context, deps Deps, records oauthwire.TokenRecords) *Refusal {
+	if records.Pod == "" && records.Account == "" {
+		return nil
+	}
+	ended, unread := serviceEnded(ctx, deps, identity.Caller{
+		Pod: records.Pod, Account: identity.Account{Address: records.Account}, IssuedAt: time.Unix(records.Issued, 0),
+	})
+	switch {
+	case unread != nil:
+		return refuse(labelLoginDatabase, "whether the operator has ended the pod or the account of this token cannot be read now, try again").because(unread)
+	case ended:
+		return refuse(labelServiceEnded, "service ended: the operator has ended the pod that this token comes from, or the tokens of its account up to the one that was traded for it")
+	}
+	return nil
+}
+
 func serviceEnded(ctx context.Context, deps Deps, caller identity.Caller) (ended bool, unread error) {
 	if deps.Ended == nil {
 		return false, nil
@@ -825,20 +859,25 @@ const connectionCutHeldReason = "connection_cut_held: the login that ends connec
 // decideConnectionCut admits the login also while the hold row or the ended pods cannot be read: it can
 // only list and end connections, and an ended session must not stay because a record is damaged.
 func decideConnectionCut(ctx context.Context, deps Deps, entry config.NATSService, caller identity.Caller, labels []string) (Decision, error) {
-	if phase, err := deps.Hold.phase(ctx); err == nil && phase == natsgrant.OperatorPhaseHeld {
+	phase, holdErr := deps.Hold.phase(ctx)
+	if holdErr == nil && phase == natsgrant.OperatorPhaseHeld {
 		return Decision{}, refuse(labelConnectionCutHeld, connectionCutHeldReason)
 	}
 	decision, _ := serviceDecision(entry, entry.User(), serviceGrant(entry), natslayout.Layout{})
-	decision.Expires, decision.Labels = caller.Expiry, labels
+	decision.Expires, decision.Labels, decision.HoldUnread = caller.Expiry, labels, holdErr != nil
 	return decision, nil
 }
 
 func serviceDecision(entry config.NATSService, user string, grant natsgrant.Permissions, layout natslayout.Layout) (decision Decision, placed bool) {
 	var account string
-	switch entry.Kind {
-	case config.NATSConnectionCut:
+	switch {
+	case entry.Kind == config.NATSConnectionCut:
 		account, placed = natslayout.SystemAccount, true
-	case config.NATSJSRead:
+	case user == natscred.RoleMoveCensusUser:
+		// No listener connects to a new server, so there is nobody for this user to list.
+		grant = natsgrant.RoleMoveCensus()
+		account, placed = natslayout.SystemAccount, layout.Step != natslayout.StepNative
+	case entry.Kind == config.NATSJSRead:
 		account, placed = placeOfReader(layout, user)
 	default:
 		account, placed = placeOf(layout, natslayout.Occupant{Kind: string(entry.Kind), User: user})

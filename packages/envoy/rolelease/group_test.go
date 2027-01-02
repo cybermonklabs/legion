@@ -1,6 +1,7 @@
 package rolelease_test
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -68,6 +69,25 @@ func TestTheLowerOfTwoPlacesCounts(t *testing.T) {
 			if !got.Equal(row.want) {
 				t.Errorf("%s: %+v, want %+v", row.what, got, row.want)
 			}
+		}
+	}
+}
+
+func TestARecordNamesTheSideThatServesOrTheOneThatAMoveLeaves(t *testing.T) {
+	began := time.UnixMilli(1_800_000_000_000)
+	for what, row := range map[string]struct {
+		side, from rolelease.Side
+		startedAt  time.Time
+		want       rolelease.GroupNote
+	}{
+		"a listener serves":                   {rolelease.SideListener, "", time.Time{}, rolelease.GroupNote{Side: rolelease.SideListener, Number: 5}},
+		"the service serves, still in a move": {rolelease.SideService, "", began, rolelease.GroupNote{Side: rolelease.SideService, Unfinished: true, Number: 5}},
+		"a move leaves the service":           {rolelease.SideMoving, rolelease.SideService, began, rolelease.GroupNote{Side: rolelease.SideService, Stopped: true, Unfinished: true, Number: 5}},
+		"a move that leaves no side":          {rolelease.SideMoving, "", time.Time{}, rolelease.GroupNote{Stopped: true, Number: 5}},
+		"no record":                           {"", "", time.Time{}, rolelease.GroupNote{Number: 5}},
+	} {
+		if got := rolelease.NoteOf(row.side, row.from, row.startedAt, 5); !reflect.DeepEqual(got, row.want) {
+			t.Errorf("%s: %+v, want %+v", what, got, row.want)
 		}
 	}
 }

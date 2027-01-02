@@ -26,11 +26,6 @@ func sameRoleHolders(a, b []model.IssueRoleHolderRecord) bool {
 	})
 }
 
-type issueRoleHolder struct {
-	Role    string `json:"role" required:"true" pattern:"^[a-z][a-z0-9-]{0,31}$"`
-	Session string `json:"session" required:"true"`
-}
-
 type issueRoleHolders struct {
 	Issue    string                        `json:"issue"`
 	Holders  []model.IssueRoleHolderRecord `json:"holders"`
@@ -56,10 +51,6 @@ func (in issueRoleHoldersInput) asSetInput() legionkit.IssueRoleHolderSetInput {
 
 type roleSession struct {
 	role, session string
-}
-
-func provesIssueDaemon(credential *model.Credential, key string) bool {
-	return credential != nil && credential.Holds(model.ScopeLegionStatus) && credential.Session == core.LegionDaemonSessionOf(key)
 }
 
 func writeRoleHoldersIssueNotFound(w http.ResponseWriter, r *http.Request, key string) {

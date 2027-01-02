@@ -43,6 +43,14 @@ const RoleServiceUser = "role-service"
 // other sign-in.
 const RoleStorageUser = "role-storage"
 
+// RoleMoveUser and RoleMoveCensusUser are the two CONNECT users of the tool that moves role groups, which
+// signs in with one token as both: the first holds the natsgrant.RoleMove grant, and the second, in the
+// system account, the natsgrant.RoleMoveCensus grant.
+const (
+	RoleMoveUser       = "role-move"
+	RoleMoveCensusUser = "role-move-census"
+)
+
 // AuditDrillUser and AuditDrillControlUser select an account's audit-drill and audit-drill-control
 // entries, so one account can hold both beside its default entry.
 const (
@@ -59,6 +67,10 @@ const (
 	FanoutUser       = "fanout"
 	FanoutAnswerUser = "fanout-answer"
 )
+
+// ProgramUser is the CONNECT user of a program that follows topics with its own service account's token as the
+// password (package program). A program is no service of a deployment, so no setting lists its account.
+const ProgramUser = "program"
 
 // HoldCensusUser is the CONNECT user of the writer hold's census reader, which the auth service
 // admits only while the hold row reads held, in the system account.
@@ -85,14 +97,14 @@ const BackupUserPrefix = "backup-"
 
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
 // platform identity token: ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser,
-// RoleStorageUser, AuditDrillUser, AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser,
+// RoleStorageUser, RoleMoveUser, RoleMoveCensusUser, AuditDrillUser, AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser,
 // FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser, or OperatorUserPrefix or
 // ReaderUserPrefix and one account word of lower-case letters, digits and '_'. Every other user is no
 // service's, so the auth service reads no platform token beside it. Which entry a user asks for, and
 // whether a step declares the store account such a user names, is the auth service's to decide.
 func IsServiceUser(user string) bool {
 	switch user {
-	case ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser, RoleStorageUser, AuditDrillUser,
+	case ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser, RoleStorageUser, RoleMoveUser, RoleMoveCensusUser, AuditDrillUser,
 		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser:
 		return true
 	}
@@ -177,6 +189,16 @@ func RoleService(reader TokenReader) (nats.Option, Keeper) {
 
 func RoleStorage(reader TokenReader) (nats.Option, Keeper) {
 	return serviceCredentialOf(reader, RoleStorageUser)
+}
+
+// RoleMove is the connection credential of the tool that moves role groups.
+func RoleMove(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, RoleMoveUser)
+}
+
+// RoleMoveCensus is the connection credential of that tool's login in the system account.
+func RoleMoveCensus(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, RoleMoveCensusUser)
 }
 
 func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {

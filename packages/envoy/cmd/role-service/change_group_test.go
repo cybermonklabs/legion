@@ -33,6 +33,8 @@ func TestTheCommandSaysThatAStoreCanBeMadeOnlyAfterTheWait(t *testing.T) {
 		args     []string
 		refused  string
 		leftOut  []string
+		anew     bool
+		from     time.Time
 		stop     time.Duration
 		code     int
 		took     time.Duration
@@ -47,6 +49,10 @@ func TestTheCommandSaysThatAStoreCanBeMadeOnlyAfterTheWait(t *testing.T) {
 		{name: "a side", args: []string{"--group", "rest", "--side", "service"}, stop: never, out: []string{"group.rest: written: "}},
 		{name: "a side, and void copies without room", args: []string{"--group", "rest", "--side", "listener"}, leftOut: []string{"id-1", "id-2"}, stop: never,
 			out: []string{"group.rest: written: ", "no room for 2 void copies", ": id-1 id-2\n"}},
+		{name: "a list after a loss, and a place that is left", args: []string{"--group", "small", "--side", "listener", "--roles", "ACME.reviewer"}, anew: true, from: time.Date(2000, 1, 2, 3, 4, 5, 1, time.UTC), stop: never,
+			out: []string{"group.small: written: ", "can lose mail that nobody read. From 2000-01-02T03:04:06Z on another list does no harm, and a wrong one cannot be put right before that.\n"}},
+		{name: "a list after a loss, and no place", args: []string{"--group", "small", "--side", "listener", "--roles", "ACME.reviewer"}, anew: true, stop: never,
+			out: []string{"group.small: written: ", "can lose mail that nobody read.\n"}},
 		{name: "a side that is refused", args: []string{"--group", "rest", "--side", "service"}, refused: bus.RoleGroupRest, stop: never, code: 1, err: []string{"group.rest: "}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -63,7 +69,7 @@ func TestTheCommandSaysThatAStoreCanBeMadeOnlyAfterTheWait(t *testing.T) {
 					if key == row.refused {
 						return rolestore.GroupWrite{}, errors.New("a spoiled record")
 					}
-					return rolestore.GroupWrite{Record: roles.Group{Side: roles.GroupListener, LeasesLostAt: asked.change.LeasesLostAt, Number: 7}, LeftOut: row.leftOut}, nil
+					return rolestore.GroupWrite{Record: roles.Group{Side: roles.GroupListener, LeasesLostAt: asked.change.LeasesLostAt, Number: 7}, LeftOut: row.leftOut, ListUncompared: row.anew, OtherListFrom: row.from}, nil
 				}, &out, &errs)
 				require.Equal(t, row.code, code, errs.String())
 				require.Equal(t, row.took, time.Since(began))

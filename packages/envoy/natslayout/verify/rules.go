@@ -75,6 +75,7 @@ var rules = []func(*judge){
 var (
 	holdCensus            = natslayout.Occupant{Kind: natsgrant.KindOperator, User: natscred.HoldCensusUser}
 	connectionCut         = natslayout.Occupant{Kind: natsgrant.KindConnectionCut, User: natscred.ConnectionCutUser}
+	roleMoveCensus        = natslayout.Occupant{Kind: natsgrant.KindRoleMove, User: natscred.RoleMoveCensusUser}
 	fanoutStream          = kvStream + native.FanoutBucket
 	streamLevelGet        = jsAPI + "DIRECT.GET." + fanoutStream
 	checkpointGet         = streamLevelGet + "." + kvKeys + native.FanoutBucket + "." + bus.FanoutCheckpointKeyPrefix + "*"
@@ -114,11 +115,11 @@ func (j *judge) capturedFamilies(account string) []reviewed.Family {
 
 func (j *judge) onNewServers() bool { return j.l.Step == natslayout.StepNative }
 
-func (j *judge) sessions() string {
+func (j *judge) mailReaders() []string {
 	if j.onNewServers() {
-		return natslayout.SessionAccount
+		return readServiceCallers
 	}
-	return natslayout.ClientsAccount
+	return []string{natslayout.ClientsAccount}
 }
 
 func userInGlobal(j *judge) {
@@ -158,12 +159,14 @@ func staticUserAccount(j *judge) {
 	}
 }
 
-func inSystemAccount(o natslayout.Occupant) bool { return o == holdCensus || o == connectionCut }
+func inSystemAccount(o natslayout.Occupant) bool {
+	return o == holdCensus || o == connectionCut || o == roleMoveCensus
+}
 
 func systemAccount(j *judge) {
 	for _, o := range j.occupants() {
 		if o.account == natslayout.SystemAccount && !inSystemAccount(o.Occupant) {
-			j.refuse(RuleSystemAccount, o.account, occupantName(o.Occupant), "only the hold's census user and the connection-cut login sit in the system account")
+			j.refuse(RuleSystemAccount, o.account, occupantName(o.Occupant), "only the hold's census user, the connection-cut login and the census user of role-move sit in the system account")
 		}
 	}
 }
@@ -446,10 +449,13 @@ func clickHouseAccount(j *judge) {
 }
 
 func deleteImport(j *judge) {
-	type deletion struct{ subject, taker string }
-	deletions := []deletion{{mailboxMsgDelete, ""}, {notificationMsgDelete, ""}}
+	type deletion struct {
+		subject string
+		takers  []string
+	}
+	deletions := []deletion{{mailboxMsgDelete, nil}, {notificationMsgDelete, nil}}
 	for n := range topology.RoleMailStreams {
-		deletions = append(deletions, deletion{jsAPI + "STREAM.PURGE." + n.Name(), natslayout.RoleAccount})
+		deletions = append(deletions, deletion{jsAPI + "STREAM.PURGE." + n.Name(), []string{natslayout.RoleAccount, natslayout.RoleMoveAccount}})
 	}
 	for _, a := range j.l.Accounts {
 		for _, i := range a.ServiceImports {
@@ -457,7 +463,7 @@ func deleteImport(j *judge) {
 				continue
 			}
 			for _, d := range deletions {
-				if a.Name != d.taker && natsgrant.SubjectsOverlap(i.Subject, d.subject) {
+				if !slices.Contains(d.takers, a.Name) && natsgrant.SubjectsOverlap(i.Subject, d.subject) {
 					j.refuse(RuleDeleteImport, a.Name, i.Subject, "it imports %s, which %s may not take", d.subject, a.Name)
 				}
 			}
@@ -710,7 +716,7 @@ func deliveryPrefix(j *judge) {
 		}
 		for k, x := range streams {
 			for _, y := range streams[:k] {
-				if x.From != y.From && natsgrant.SubjectsOverlap(x.Subject, y.Subject) {
+				if x.From != y.From && natsgrant.SubjectsOverlap(x.Subject, y.Subject) && !SharedByCallers(x.Subject, y.Subject, x.From, y.From) {
 					j.reachFrom(RuleDeliveryPrefix, x.Account, x.Subject, x.From, y.Subject, "it comes from %s and overlaps %s from %s", x.From, y.Subject, y.From)
 				}
 			}
@@ -805,7 +811,7 @@ func doubleDelivery(j *judge) {
 	for _, a := range j.l.Accounts {
 		for k, x := range a.ServiceImports {
 			for _, y := range a.ServiceImports[:k] {
-				if natsgrant.SubjectsOverlap(x.Subject, y.Subject) {
+				if natsgrant.SubjectsOverlap(x.Subject, y.Subject) && !SharedByCallers(x.Subject, y.Subject, x.From, y.From) {
 					j.refuse(RuleDoubleDelivery, a.Name, x.Subject, "a subject reaches both it and %s", y.Subject)
 				}
 			}
@@ -937,8 +943,8 @@ func liveCrossing(j *judge) {
 	if j.onNewServers() {
 		crossing = natslayout.LiveSubjects
 	}
-	holder, sessions := j.holder(native.MailboxStream), j.sessions()
-	crossings := 0
+	holder, readers := j.holder(native.MailboxStream), j.mailReaders()
+	crossings := map[string]int{}
 	for _, a := range j.l.Accounts {
 		for _, i := range a.StreamImports {
 			local, err := EffectiveImportSubject(i)
@@ -947,21 +953,23 @@ func liveCrossing(j *judge) {
 			}
 			switch {
 			case !natsgrant.SubjectsOverlap(i.Subject, live) && !natsgrant.SubjectsOverlap(local, live):
-			case a.Name == sessions && i.From == holder && i.Subject == crossing && local == crossing:
-				crossings++
+			case slices.Contains(readers, a.Name) && i.From == holder && i.Subject == crossing && local == crossing:
+				crossings[a.Name]++
 			default:
-				j.refuse(RuleCatchupLiveExport, a.Name, local, "the stream import of %s from %s reaches %s, which only %s takes, from %s, the holder of %s, under its own name", i.Subject, i.From, live, sessions, holder, native.MailboxStream)
+				j.refuse(RuleCatchupLiveExport, a.Name, local, "the stream import of %s from %s reaches %s, which only %s takes, from %s, the holder of %s, under its own name", i.Subject, i.From, live, strings.Join(readers, " and "), holder, native.MailboxStream)
 			}
 		}
 		for _, i := range a.ServiceImports {
-			offered := j.onNewServers() && a.Name == natslayout.ClientsAccount && i.From == sessions && i.Subject == crossing
+			offered := j.onNewServers() && a.Name == natslayout.ClientsAccount && i.From == natslayout.SessionAccount && i.Subject == crossing
 			if !offered && natsgrant.SubjectsOverlap(i.Subject, live) {
 				j.refuse(RuleCatchupLiveExport, a.Name, i.Subject, "the service import from %s reaches %s, which crosses only as a stream", i.From, live)
 			}
 		}
 	}
-	if crossings != 1 {
-		j.refuse(RuleCatchupLiveExport, sessions, live, "it takes %s from %s, the holder of %s, in %d same-name stream imports, not one", live, holder, native.MailboxStream, crossings)
+	for _, reader := range readers {
+		if crossings[reader] != 1 {
+			j.refuse(RuleCatchupLiveExport, reader, live, "it takes %s from %s, the holder of %s, in %d same-name stream imports, not one", live, holder, native.MailboxStream, crossings[reader])
+		}
 	}
 }
 
@@ -1048,7 +1056,7 @@ func fanoutCrossing(j *judge) {
 			}
 			switch {
 			case a.Name == natslayout.FanoutAccount && i.From == holder && slices.Contains(natsgrant.Fanout().Publish, i.Subject):
-			case a.Name == natslayout.CatchupStoreAccount && i.From == holder && (i.Subject == jsAPI+"STREAM.MSG.GET."+fanoutStream || i.Subject == jsAPI+"STREAM.INFO."+fanoutStream):
+			case (a.Name == natslayout.CatchupStoreAccount || a.Name == natslayout.MoveToolAccount) && i.From == holder && slices.Contains(natsgrant.KVRead(native.FanoutBucket), i.Subject):
 			case readers[a.Name] == i.From && slices.Contains(reads, i.Subject):
 			case a.Name == notificationsReader && readers[a.Name] == i.From && slices.Contains(stepDowns, i.Subject):
 			case a.Name == natslayout.ClientsAccount && i.From == holder && slices.Contains(signCalls, i.Subject):

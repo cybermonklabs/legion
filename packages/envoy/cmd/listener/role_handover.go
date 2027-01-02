@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -389,16 +390,19 @@ func handoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig, rec
 }
 
 func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord) (bool, error) {
-	next, _, err := floorStart(ctx, cfg, record.Previous)
+	next, known, err := floorStart(ctx, cfg, record.Previous)
 	if err != nil {
 		return false, err
 	}
-	base := takeoverBase(record)
-	stall := cfg.takeoverFaults.faults().mailCheckRead
-	scan := newTakenSubjectScan(cfg.client, record.Previous, 0, cfg.mailList)
+	mail := takenMail{cfg: cfg, record: record, handover: true, floorKnown: known}
+	return mail.holdsUnread(ctx, newTakenSubjectScan(cfg.client, record.Previous, 0, cfg.mailList), next)
+}
+
+func (m takenMail) holdsUnread(ctx context.Context, scan *takenSubjectScan, next uint64) (bool, error) {
+	stall := m.cfg.takeoverFaults.faults().mailCheckRead
 	for {
 		if stall != nil {
-			if err := stall(ctx, record.Previous); err != nil {
+			if err := stall(ctx, m.record.Previous); err != nil {
 				return false, err
 			}
 		}
@@ -407,11 +411,11 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 		case errors.Is(err, nats.ErrMsgNotFound):
 			return false, nil
 		case err != nil:
-			return false, fmt.Errorf("read %s's own subjects after %d: %w", record.Previous, next, err)
+			return false, fmt.Errorf("read %s's own subjects after %d: %w", m.record.Previous, next, err)
 		}
-		judged := judgeSource(cfg, message.Subject, message.Keep.Origin, message.Data)
+		judged := judgeSource(m.cfg, message.Subject, message.Keep.Origin, message.Data)
 		if copyrules.LaneMessageRefusal(message.Subject, message.HeaderBlock) == "" && judged.reason == "" {
-			if _, kind := takenMessage(message, record, true, base); kind == takenRoleCopy || kind == takenDirectCopy {
+			if _, kind := m.read(ctx, message); kind == takenRoleCopy || kind == takenDirectCopy {
 				return true, nil
 			}
 		}
@@ -512,7 +516,7 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	msgID, keep := handedOverMsgID(successor, handed.EventID), bus.ForwardKeep(message.Keep.Origin, bus.Keep{})
 	keep.OriginDropped = originDropReport(cfg, originCopyHandover, keep.Origin)
 	_, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
-		return cfg.keepPublish(ctx, handed.Topic, handed, msgID, keep)
+		return cfg.keepInLog(ctx, roleframe.RoleOf(handed), handed.Topic, handed, msgID, keep)
 	})
 	if err != nil {
 		return fmt.Errorf("hand %s's message %s over to %s: %w", previous, handed.EventID, successor, err)

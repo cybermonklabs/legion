@@ -15,8 +15,8 @@ import (
 // store at the first hold; the containment cut moves the other stores into the nine store accounts
 // after it. CLIENTS is the callout account, where every client the step places nowhere else sits.
 // Every other account holds the identities that must not share an account with CLIENTS' clients.
-// StepNative has no JETSTREAM and another callout account, GlobalAccount; SESSION, TOPOLOGY and STEPDOWN are
-// its alone.
+// StepNative has no JETSTREAM and another callout account, GlobalAccount; SESSION, TOPOLOGY,
+// STEPDOWN and ROLE_MOVE are its alone.
 const (
 	JetStreamAccount      = "JETSTREAM"
 	ClientsAccount        = "CLIENTS"
@@ -38,7 +38,9 @@ const (
 	RedeliveryAccount     = "REDELIVERY"
 	StoreAccount          = "STORE"
 	SessionAccount        = "SESSION"
+	ProgramsAccount       = "PROGRAMS"
 	TopologyAccount       = "TOPOLOGY"
+	RoleMoveAccount       = "ROLE_MOVE"
 	StepDownAccount       = "STEPDOWN"
 )
 
@@ -68,10 +70,12 @@ func ReaderAccount(storeAccount string) string { return readerAccountPrefix + st
 const CatchupSessionResponseThreshold = 30 * time.Minute
 
 // The occupant kinds a placement names beside natsgrant's: every static user of a hub's render,
-// every session, and whoever copies the stores of one account.
+// every session, every program that follows topics under its own name (natsgrant.Program), and whoever
+// copies the stores of one account.
 const (
 	KindStatic  = "static"
 	KindSession = "session"
+	KindProgram = "program"
 	KindBackup  = "backup"
 )
 
@@ -87,10 +91,13 @@ const LiveSubjects = native.SessionLivePrefix + "*.*"
 func SessionServices() []string {
 	return []string{
 		LiveSubjects,
-		native.SessionInboxPrefix + "*.*." + native.CatchupReplyToken + ".>",
+		ReadServiceAnswers,
 		native.SessionInboxPrefix + "*.*." + native.RoleReplyToken + ".>",
 	}
 }
+
+// ReadServiceAnswers are the addresses on which the read service answers sessions and programs.
+const ReadServiceAnswers = native.SessionInboxPrefix + "*.*." + native.CatchupReplyToken + ".>"
 
 // SessionCallSubjects are the subjects on which a session asks the read service and the role service.
 func SessionCallSubjects() []string {

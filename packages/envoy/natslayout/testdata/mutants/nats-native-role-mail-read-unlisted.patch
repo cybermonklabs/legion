@@ -3,14 +3,14 @@
 # must fail: TestTheRoleServiceReadsItsMailAtNative
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -129,7 +129,9 @@ func declareNative() (Layout, error) {
- 
+@@ -132,7 +132,9 @@
  	n.right(ClientsAccount, OperatorAtNative().Publish)
  	n.right(CatchupStoreAccount, natsgrant.CatchupStore().Publish)
--	n.right(RoleAccount, natsgrant.RoleStorage().Publish)
-+	n.right(RoleAccount, slices.DeleteFunc(natsgrant.RoleStorage().Publish, func(right string) bool {
+ 	storage := natsgrant.FamilyDeny(natsgrant.RoleStorage(), natsgrant.FamilyGrantRoleStorage)
+-	n.right(RoleAccount, storage.Publish, storage.PublishDeny...)
++	n.right(RoleAccount, slices.DeleteFunc(storage.Publish, func(right string) bool {
 +		return right == jsAPI+"STREAM.INFO."+topology.RoleMailStream(0).Name()
-+	}))
++	}), storage.PublishDeny...)
+ 	n.right(RoleMoveAccount, natsgrant.RoleMove().Publish)
  	n.right(TopologyAccount, natsgrant.Topology().Publish)
  	n.right(StepDownAccount, natsgrant.StepDown().Publish)
- 	n.right(FanoutAccount, natsgrant.Fanout().Publish)

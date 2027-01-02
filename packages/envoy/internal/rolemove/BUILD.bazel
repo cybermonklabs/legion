@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "rolemove",
     srcs = [
@@ -7,14 +9,18 @@ go_library(
         "ended.go",
         "mover.go",
         "notes.go",
+        "side_options.go",
         "status.go",
         "steps.go",
         "stores.go",
+        "waits_nohooks.go",
+        "waits_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/rolemove",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/roles",
         "//packages/envoy/rolelease",
         "//packages/envoy/topology",

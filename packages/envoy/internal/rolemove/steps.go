@@ -104,7 +104,7 @@ type Copied struct {
 }
 
 // State is what a mover knows between two decisions. A start sets Group, Goal, FirstGone, Key and Leave, and leaves the
-// rest empty.
+// rest empty. It can also take over CleanAt and CleanOf from the last start in the same process.
 //
 // FirstGone is the word of a person that the first store of the groups' records is gone for good. The other one counts
 // alone then, and the start only ends the move that is under way. Key is the secret that goes into the ids of copies.
@@ -120,6 +120,10 @@ type Copied struct {
 //
 // Trouble is why the last write is not done, and Refusals how often in a row a store refused one that the next reading
 // asks for again. Refused is a refusal that ends the try.
+//
+// CleanAt is when nothing was left to do on the side that the group has left, in the move with the number CleanOf. The
+// second look comes ten minutes later, and a login can end before that. So a start that finds the same move, and the side
+// still clean, waits only for the rest of that time.
 type State struct {
 	Group     string
 	Goal      rolelease.Side
@@ -155,6 +159,7 @@ type State struct {
 	StopAt    time.Time
 	GaveUpAt  time.Time
 	CleanAt   time.Time
+	CleanOf   uint64
 	CheckedAt time.Time
 	Stops     int
 	End       EndReason
@@ -643,7 +648,7 @@ func (m *mover) cutReceiving() Decision {
 
 func (m *mover) copyAhead() Decision {
 	here, there := m.Leaving, m.receiving()
-	if clear := m.CutAt.Add(clearOfMinute); there == rolelease.SideListener && m.in.Now.Before(clear) {
+	if clear := m.CutAt.Add(waitOf(clearOfMinute)); there == rolelease.SideListener && m.in.Now.Before(clear) {
 		return m.reads(clear, true, here, there)
 	}
 	if !m.has(true, here, there) {
@@ -826,6 +831,7 @@ func (m *mover) clean() Decision {
 	case higher != "":
 		return m.ends(EndSuperseded, higher)
 	case len(plan) > 0:
+		m.CleanAt = time.Time{}
 		return m.plans(plan)
 	case m.Refused != "":
 		return m.ends(EndBlocked, m.Refused)
@@ -849,9 +855,13 @@ func (m *mover) clean() Decision {
 		}
 	}
 	if len(plan) > 0 {
+		m.CleanAt = time.Time{}
 		return m.plans(plan)
 	}
-	m.Step, m.CleanAt = StepLook, m.in.Now
+	if m.CleanAt.IsZero() || m.CleanOf != m.Number {
+		m.CleanAt, m.CleanOf = m.in.Now, m.Number
+	}
+	m.Step = StepLook
 	return m.lookOnceMore()
 }
 
@@ -866,7 +876,7 @@ func (m *mover) readUpTo(store Store) uint64 {
 
 func (m *mover) lookOnceMore() Decision {
 	here, there := m.Leaving, m.receiving()
-	if due := m.CleanAt.Add(lookAgain); m.in.Now.Before(due) {
+	if due := m.CleanAt.Add(waitOf(lookAgain)); m.in.Now.Before(due) {
 		return m.reads(due, true, here, there)
 	}
 	if !m.has(true, here, there) {

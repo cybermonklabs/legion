@@ -123,7 +123,7 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		claim(t, holder, roleClaimInstance, role)
 		race := raceRoles(t, cluster, reg)
 
-		renewed, err := reg.renewRoleClaim(ctx, role, holder, roleClaimInstance, 0, roleEpochStatement{})
+		renewed, err := reg.renewRoleClaim(ctx, role, holder, roleClaimInstance, 0, roleEpochStatement{}, nil)
 		if err != nil || renewed.sent != nil || renewed.dropped == nil {
 			t.Fatalf("renewRoleClaim = %+v, %v; want the renewal dropped, answering no claim it sent, and no error", renewed, err)
 		}
@@ -138,7 +138,7 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		read := storedRoleClaim(t, reg, role)
 		race := raceRoles(t, cluster, reg)
 
-		release, err := reg.releaseReadExpiredRoleClaim(ctx, role, read, 0)
+		release, err := reg.releaseReadExpiredRoleClaim(ctx, role, read, 0, nil)
 		if err != nil || release != ExpiredRoleClaimSuperseded {
 			t.Fatalf("releaseReadExpiredRoleClaim = %v, %v; want superseded and no error", release, err)
 		}

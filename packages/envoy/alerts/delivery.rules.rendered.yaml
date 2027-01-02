@@ -37,7 +37,7 @@ groups:
         annotations:
           summary: A delivery probe message had no receipt 60 seconds after its send.
       - alert: envoy_probe_stopped
-        expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])) > 120 or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])
+        expr: time() - max by (path) (max_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role|native_session"}[10m])) > 120 or absent_over_time(envoy_probe_last_send_timestamp_seconds{path=~"direct|role"}[10m])
         for: 0s
         annotations:
           summary: The delivery probe has sent nothing on a path for 2 minutes, or its series are absent.
@@ -66,6 +66,11 @@ groups:
         for: 1m
         annotations:
           summary: A listener has had no record that counts for one group of roles for a minute, so it answers each call for such a role with "try again".
+      - alert: envoy_role_cutoff_unread
+        expr: max(envoy_listener_role_cutoff_unread_seconds) > 60
+        for: 0s
+        annotations:
+          summary: For more than a minute a listener has not been able to read a cutoff of a group of roles, so it answers each call for a role of that group with "try again".
       - alert: envoy_catchup_away
         expr: time() - max(max_over_time(envoy_catchup_own_record_timestamp_seconds[10m]) or 0 * (kube_deployment_spec_replicas{deployment=~".+-catchup"} > 0)) > 90
         for: 0s

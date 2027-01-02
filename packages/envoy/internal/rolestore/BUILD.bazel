@@ -25,6 +25,7 @@ _PARTS = {
 go_library(
     name = "rolestore",
     srcs = [
+        "away.go",
         "bucket.go",
         "groups.go",
         "held.go",
@@ -45,7 +46,9 @@ go_library(
     deps = [
         "//packages/envoy/eventline",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/rolemailbox/jsstore",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice",

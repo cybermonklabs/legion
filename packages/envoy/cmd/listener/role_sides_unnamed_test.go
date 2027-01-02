@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -55,7 +56,7 @@ func (r *sidesRig) refusesReads(role string, err error) {
 			return err
 		}
 		return r.deps.sides.serves(of)
-	}, r.deps.sides.namesHolder)
+	}, r.deps.sides.namesHolder, storeMoves{r.deps.sides})
 }
 
 func (r *sidesRig) namesOnlyToWhoMayKnow(t *testing.T, act, path string, fields map[string]any, controller string) {
@@ -85,6 +86,22 @@ func TestARegistrationThatStopsAtAnotherRoleNamesItOnlyToACallerWhoMayKnowOfIt(t
 		"session_id": sidesHolder, "client_instance_id": "epoch-1", "self_subscribed": true, "topics": []string{},
 		"delivery": map[string]any{"consumer": true, "epoch": "epoch-1"},
 	}, controller)
+}
+
+func TestARemovalOfAllWhoseTakeoverRecordDoesNotStoreNamesTheRoleOnlyToACallerWhoMayKnowOfIt(t *testing.T) {
+	t.Parallel()
+	const private = "PRIV.reviewer"
+	rig := newSidesRig(t, onListener(sidesSmall, private), onService())
+	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+	rig.takes(t, token, sidesHolder, private)
+	rig.makePrivate(t, "PRIV")
+	setTakeoverFaults(t, *rig.deps.delivery, takeoverFaultSet{claimRecordWrite: func(string, string) error { return errors.New("the record did not store") }})
+	rig.namesOnlyToWhoMayKnow(t, "the removal of all", "/v1/interests/unsubscribe", map[string]any{
+		"session_id": sidesHolder, "client_instance_id": "epoch-1", "topics": []string{},
+	}, private)
+	if holder := rig.claimAtListener(t, private).HolderSessionID; holder != sidesHolder {
+		t.Errorf("after the removals whose record did not store the role is held by %q, want %q", holder, sidesHolder)
+	}
 }
 
 func TestAnUnsubscribeWhoseFilterUpdateLosesTheHubNamesNoPrivateRole(t *testing.T) {

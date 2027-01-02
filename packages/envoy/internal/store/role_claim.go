@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvchunk"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 var ErrRoleClaimContended = errors.New("the role's claim record changed under every try of this claim's write")
@@ -59,7 +60,39 @@ func (r *Registry) SetRole(sessionID, machineID, role string, soft bool, superse
 	})
 }
 
+// SetRoleWithPrevious gives req's session the role. Where the role's group moved while it wrote, the claim beside
+// ErrRoleMoved is the one that it wrote, which does not count.
 func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest) (Interest, RoleClaim, error) {
+	var item Interest
+	var claim RoleClaim
+	var refused error
+	standing, err := r.inTurn(ctx, rolelease.ActClaim, req.Role, func() (roleWritten, error) {
+		if item, claim, refused = r.setRole(ctx, req); refused == nil {
+			return writtenClaim(claim), nil
+		}
+		held, isHeld := errors.AsType[*ErrRoleHeld](refused)
+		stale, isStale := errors.AsType[*ErrRoleClaimRevisionMismatch](refused)
+		if isHeld && held != nil || isStale && stale != nil {
+			return nil, nil
+		}
+		return nil, refused
+	})
+	switch {
+	case err != nil:
+		return item, claim, err
+	case refused != nil:
+		return Interest{}, RoleClaim{}, refused
+	case standing.replaced && standing.claim.HolderSessionID == "":
+		return Interest{}, RoleClaim{}, fmt.Errorf("%w: role %s was claimed and released again", ErrRoleClaimContended, req.Role)
+	case standing.replaced:
+		return Interest{}, RoleClaim{}, &ErrRoleHeld{Role: req.Role, Holder: standing.claim.HolderSessionID, HolderEpoch: standing.claim.HolderEpoch()}
+	case standing.looked:
+		claim = standing.claim
+	}
+	return item, claim, nil
+}
+
+func (r *Registry) setRole(ctx context.Context, req RoleClaimRequest) (Interest, RoleClaim, error) {
 	roleTopic := contracts.RoleTopicPrefix + req.Role
 	tries, cancelTries := r.claimTriesContext(ctx)
 	defer cancelTries()

@@ -32,11 +32,13 @@ func (s Sender) nobody() bool {
 // Mentions are the projects that a message names, by the listener's rule for a frame. NewCopy adds the role's
 // own. Placed is false for a message that this rule cannot place in any project. Login is what the message asks
 // of its reader's login. A stored record has it only where the message asks something, so a build that does not
-// know it cannot read such a record (ErrUnreadable) and shows the copy to nobody.
+// know it cannot read such a record (ErrUnreadable) and shows the copy to nobody. OnlyFor is a word for who can read
+// the text at all. This release decides nothing by it, and a word that it does not know changes nothing.
 type Mentions struct {
 	Projects []string
 	Placed   bool
 	Login    native.LoginEntry
+	OnlyFor  string
 }
 
 // Message is what a send brings about its message. If Public says that the project of To is public, the
@@ -134,6 +136,7 @@ type copyWire struct {
 	NoticeID      string            `json:"notice_id"`
 	NoticeEventID string            `json:"notice_event_id"`
 	Move          uint64            `json:"move,omitzero"`
+	OnlyFor       string            `json:"only_for,omitzero"`
 }
 
 var randomID = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -146,16 +149,8 @@ func checkSubject(subject string) error {
 }
 
 func (c CopyRecord) check() error {
-	if c.NoticeTo == "" && !c.From.nobody() {
-		return fmt.Errorf("%w: it is a %s", ErrNoReader, c.From.Kind)
-	}
-	switch c.From.Kind {
-	case CallerSession, CallerDispatch, CallerDaemon, CallerOperator, CallerUnnamed:
-	default:
-		return fmt.Errorf("%q is no kind of sender", c.From.Kind)
-	}
-	if c.From.Principal == "" && c.From.Kind != CallerSession && c.From.Kind != CallerUnnamed {
-		return errors.New("the sender has no principal")
+	if err := checkNotice(c.From, c.NoticeTo, c.NoticeID, c.NoticeEventID); err != nil {
+		return err
 	}
 	if _, err := native.ParsePublicationDigest(c.Digest); err != nil {
 		return err
@@ -163,18 +158,31 @@ func (c CopyRecord) check() error {
 	if c.Move > maxEpoch {
 		return fmt.Errorf("move %d is too large", c.Move)
 	}
-	if !randomID.MatchString(c.NoticeID) || !randomID.MatchString(c.NoticeEventID) || c.NoticeID == c.NoticeEventID {
-		return errors.New("the notice of its end has no two random ids")
-	}
-	if c.NoticeTo != "" {
-		if err := checkSubject(c.NoticeTo); err != nil {
-			return err
-		}
-	}
 	if !c.Login.Valid() {
 		return errors.New("what it asks of the reader's login is in no known form")
 	}
 	return errors.Join(checkSubject(c.Origin), checkProjects(c.Projects))
+}
+
+func checkNotice(from Sender, to, noticeID, eventID string) error {
+	if to == "" && !from.nobody() {
+		return fmt.Errorf("%w: it is a %s", ErrNoReader, from.Kind)
+	}
+	switch from.Kind {
+	case CallerSession, CallerDispatch, CallerDaemon, CallerOperator, CallerUnnamed:
+	default:
+		return fmt.Errorf("%q is no kind of sender", from.Kind)
+	}
+	if from.Principal == "" && from.Kind != CallerSession && from.Kind != CallerUnnamed {
+		return errors.New("the sender has no principal")
+	}
+	if !randomID.MatchString(noticeID) || !randomID.MatchString(eventID) || noticeID == eventID {
+		return errors.New("the notice of its end has no two random ids")
+	}
+	if to == "" {
+		return nil
+	}
+	return checkSubject(to)
 }
 
 // EncodeCopy is the stored text of c, one line that fits into a header.
@@ -183,6 +191,7 @@ func EncodeCopy(c CopyRecord) ([]byte, error) {
 		V: recordVersion, Origin: c.Origin, Digest: c.Digest, Projects: c.Projects, Placed: c.Placed, Login: c.Login,
 		Kind: c.From.Kind, Principal: orNull(c.From.Principal), Session: orNull(c.From.Session),
 		NoticeTo: orNull(c.NoticeTo), NoticeID: c.NoticeID, NoticeEventID: c.NoticeEventID, Move: c.Move,
+		OnlyFor: c.OnlyFor,
 	})
 }
 
@@ -190,7 +199,7 @@ func EncodeCopy(c CopyRecord) ([]byte, error) {
 func DecodeCopy(raw []byte) (CopyRecord, error) {
 	return decodeRecord("the record of a copy", raw, func(wire copyWire) CopyRecord {
 		return CopyRecord{
-			Origin: wire.Origin, Digest: wire.Digest, Mentions: Mentions{Projects: wire.Projects, Placed: wire.Placed, Login: wire.Login},
+			Origin: wire.Origin, Digest: wire.Digest, Mentions: Mentions{Projects: wire.Projects, Placed: wire.Placed, Login: wire.Login, OnlyFor: wire.OnlyFor},
 			From:     Sender{Kind: wire.Kind, Principal: orZero(wire.Principal), Session: orZero(wire.Session)},
 			NoticeTo: orZero(wire.NoticeTo), NoticeID: wire.NoticeID, NoticeEventID: wire.NoticeEventID, Move: wire.Move,
 		}

@@ -1150,16 +1150,6 @@ func TestEachServerOfBothSetsIsAskedForItsBuild(t *testing.T) {
 	})
 }
 
-func TestWithoutAWayToTheStoresNothingMoves(t *testing.T) {
-	t.Parallel()
-	onStack(t, func(t *testing.T, r *moveRig) {
-		var out, errs bytes.Buffer
-		code := run(t.Context(), append([]string{moveGroup}, toService...), r.env, &out, &errs)
-		require.Equal(t, 8, code, out.String()+errs.String())
-		require.Equal(t, "later_release", read(t, code, out.String(), errs.String()).word)
-	})
-}
-
 func TestTheNameOfDispatchIsPrintedAndHandedOn(t *testing.T) {
 	t.Parallel()
 	onStack(t, func(t *testing.T, r *moveRig) {
