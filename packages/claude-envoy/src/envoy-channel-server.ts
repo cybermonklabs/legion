@@ -3810,12 +3810,11 @@ function installRelay(
       const relay = vars.relay?.sessionID === identity.id ? vars.relay.delivery : undefined
       const leaveOf = (topic: string) => leftAt.get(topic) ?? Number.NEGATIVE_INFINITY
       const askOf = (topic: string) => topicTurns.ownAskAt(topic, leaveOf(topic))
-      const isAskedSince = (topic: string) =>
-        (askOf(topic) ?? Number.NEGATIVE_INFINITY) >= leaveOf(topic)
       const again = gone.filter(
         (topic) =>
           userTopics.has(topic) &&
-          (topicTurns.isFollowedAgain(topic, began) || isAskedSince(topic)),
+          (topicTurns.isFollowedAgain(topic, began) ||
+            (askOf(topic) ?? Number.NEGATIVE_INFINITY) >= leaveOf(topic)),
       )
       const askTimes = new Map(again.map((topic) => [topic, askOf(topic)]))
       const left = again.filter((topic) => leftAt.get(topic) !== undefined)
@@ -3829,8 +3828,7 @@ function installRelay(
       for (const topic of [...(added.topics ?? []), ...dated].filter((each) =>
         userTopics.has(each),
       )) {
-        const ownAskAt = isAskedSince(topic) ? askOf(topic) : undefined
-        const at = Math.min(since.get(topic) ?? 0, ownAskAt ?? Number.POSITIVE_INFINITY)
+        const at = Math.min(since.get(topic) ?? 0, askOf(topic) ?? Number.POSITIVE_INFINITY)
         if (unopened !== undefined) {
           unopened.snapshot.follows[topic] = Math.min(unopened.snapshot.follows[topic] ?? at, at)
         }
