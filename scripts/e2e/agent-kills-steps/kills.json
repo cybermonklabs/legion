@@ -1,0 +1,70 @@
+{
+  "architect": [
+    {
+      "tool": "legion",
+      "input": {
+        "op": "register_plan",
+        "issue": "${ISSUE}",
+        "artifactId": "plan-md",
+        "version": 1
+      }
+    },
+    {
+      "say": "The steps are done."
+    }
+  ],
+  "implementer": [
+    {
+      "bash": "dispatch task start"
+    },
+    {
+      "bash": ": agent-kills-call; for i in $(seq 45); do date +%s; sleep 1; done",
+      "times": 4
+    },
+    {
+      "bash": "dispatch task start"
+    },
+    {
+      "bash": ": agent-kills-call; for i in $(seq 45); do date +%s; sleep 1; done",
+      "times": 4
+    },
+    {
+      "say": "The first part is done."
+    },
+    {
+      "bash": "dispatch task start >/dev/null && dispatch declare-wait --waiting-on 'the time' --wake-at \"$(date -u -d '+9 minutes' +%FT%TZ)\" --no-own-job"
+    },
+    {
+      "bash": "dispatch task start >/dev/null && dispatch declare-wait --waiting-on 'the time' --wake-at \"$(date -u -d '+9 minutes' +%FT%TZ)\" --no-own-job",
+      "when": "interrupted|started anew|started again"
+    },
+    {
+      "bash": ": agent-kills-call; for i in $(seq 45); do date +%s; sleep 1; done",
+      "times": 3
+    },
+    {
+      "say": "I wait for the time."
+    },
+    {
+      "bash": ": agent-kills-call; for i in $(seq 45); do date +%s; sleep 1; done",
+      "times": 4
+    },
+    {
+      "bash": "dispatch task start >/dev/null && c=$(git rev-parse HEAD) && dispatch report --body \"{\\\"summary\\\": \\\"The steps of the issue are done.\\\", \\\"commit\\\": \\\"$c\\\", \\\"body\\\": \\\"{\\\\\\\"head\\\\\\\": \\\\\\\"$c\\\\\\\"}\\\"}\""
+    },
+    {
+      "say": "The steps are done."
+    }
+  ],
+  "reviewer": [
+    {
+      "bash": "dispatch task start"
+    },
+    {
+      "bash": "dispatch task start >/dev/null && c=$(git rev-parse HEAD) && dispatch report --body \"{\\\"summary\\\": \\\"The steps ran in their order.\\\", \\\"verdict\\\": \\\"pass\\\", \\\"commit\\\": \\\"$c\\\", \\\"body\\\": \\\"{\\\\\\\"head\\\\\\\": \\\\\\\"$c\\\\\\\"}\\\"}\""
+    },
+    {
+      "say": "The steps are done."
+    }
+  ]
+}

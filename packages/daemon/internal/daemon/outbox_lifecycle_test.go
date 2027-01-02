@@ -1478,6 +1478,51 @@ func TestAStopRowForAClaimTheDaemonNeitherRunsNorStoresFinishesWithoutALauncherC
 	}
 }
 
+func TestOnlyAStopOfTheWorkEndsTheTurnThatAClaimWithoutAProcessOwes(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		request record.SuperviseRequest
+		owes    bool
+	}{
+		"the step stop of a stopped task": {request: record.SuperviseRequest{Op: "step_stop"}},
+		"an end that cuts a turn off":     {request: record.SuperviseRequest{Op: "end_session", CutsTurn: true}},
+		"an end that cuts no turn off":    {request: record.SuperviseRequest{Op: "end_session"}, owes: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
+			putOutboxIssue(t, pool, records, issue)
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)
+			if err != nil {
+				t.Fatalf("claim token: %v", err)
+			}
+			machine, _, err := createPinnedForTest(t, sup, t.Context(), supervise.Claim{
+				Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, State: supervise.StateQueued,
+				Generation: 3, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl", SessionRun: supervise.SessionRun{OwedTurnGeneration: 3},
+			})
+			if err != nil {
+				t.Fatalf("create the queued implementer: %v", err)
+			}
+			now := time.Now().UTC()
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree), project: "legion", log: quietLogger(),
+				now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
+			tc.request.Tree, tc.request.Role, tc.request.Generation, tc.request.Reason = issue.Tree, claim.RoleImplementer, issue.Generation, "the work of the implementer was stopped"
+			row := mustOutboxRow(t, issue.Key, tc.request, now)
+			row.ID = 41
+
+			if err := runner.execute(t.Context(), row); err != nil {
+				t.Fatalf("the %s row = %v, want it finished", tc.request.Op, err)
+			}
+			if got := machine.Claim(); got.SessionRun.OwesTurn() != tc.owes || got.State != supervise.StateQueued {
+				t.Errorf("the implementer is %s and owes a turn: %t, want it queued and owing a turn: %t", got.State, got.SessionRun.OwesTurn(), tc.owes)
+			}
+		})
+	}
+}
+
 func heldImplementer(t *testing.T, sup *supervisor, issue record.Issue, kept supervise.Delivery) *supervise.Machine {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue.Key, claim.RoleImplementer)

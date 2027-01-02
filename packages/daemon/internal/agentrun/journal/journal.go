@@ -482,14 +482,18 @@ func (j *Journal) Conversation() (Conversation, bool) {
 // call stays as it is, for the time when its conversation is back.
 func (j *Journal) SetConversation(conversation Conversation) error {
 	return j.change(func(s *state, _ time.Time) error {
-		if conversation.ID != s.Conversation.ID {
-			s.Held, s.Told, s.Choices, s.Halted = nil, nil, nil, false
-			for id, m := range s.Messages {
-				m.Inside, m.Words = m.Inside && m.Cancelled != nil, nil
-				s.Messages[id] = m
-			}
-		}
-		s.Conversation = conversation
+		s.goesInto(conversation)
+		return nil
+	})
+}
+
+// CutOff opens a conversation whose earlier turn was interrupted together with the disk of its journal, and owes that
+// turn. The end of that turn is in no list of ends: the one who says that it was cut off knows that end already.
+func (j *Journal) CutOff(conversation Conversation) error {
+	return j.change(func(s *state, now time.Time) error {
+		s.goesInto(conversation)
+		s.Owed = &Debt{End: End{Turn: uuid.NewString(), Conversation: conversation.ID, At: now, Confirmed: true,
+			Ending: Ending{Reason: launcherwire.EndReasonInterrupted}}}
 		return nil
 	})
 }

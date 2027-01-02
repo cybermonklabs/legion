@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -35,6 +36,7 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 	r := newIssueRig(t)
 	r.sup.store, r.sup.deps.Store = st, st
 	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	r.sup.deps.AgentRun = func(claim.Token, uint64) bool { return true }
 	_, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
@@ -87,8 +89,9 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 			t.Fatal(err)
 		}
 		testwait.Returns(t, "the turn of "+task+" to be recorded", m.Wait)
-		if got := m.Claim(); got.State != supervise.StateWorking || got.Pending == nil || got.Pending.ID != launch.BindingID {
-			t.Fatalf("before the cancellation the %s worker has state %s and delivery %+v, want its bound turn", task, got.State, got.Pending)
+		if got := m.Claim(); got.State != supervise.StateWorking || got.Pending == nil || got.Pending.ID != launch.BindingID || !got.SessionRun.OwesTurn() {
+			t.Fatalf("before the cancellation the %s worker has state %s, delivery %+v and owes a turn: %t, want its bound turn, which it owes",
+				task, got.State, got.Pending, got.SessionRun.OwesTurn())
 		}
 		return running{machine: m, launch: launch, shown: dispatch.WorkflowLaunch{Number: 1, Session: c.Session, Agent: string(agent)}}
 	}
@@ -151,6 +154,10 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 		t.Fatalf("the cancelled task's worker has state %s, holds a delivery %t and ended its process at %v, want its turn and process ended",
 			got.State, got.Pending != nil, got.ProcessEndedAt())
 	}
+	if stored, found, err := st.ReadClaim(ctx, cancelledRun.launch.Claim); err != nil || !found || stored.SessionRun.OwesTurn() {
+		t.Fatalf("the stored claim of the cancelled task's worker is found %t, %v, and owes its turn: %t; want it to owe none",
+			found, err, stored.SessionRun.OwesTurn())
+	}
 	stops := r.rt.CallsOf("Stop")
 	if len(stops) != 1 || stops[0].Locator.Claim != cancelledRun.launch.Claim {
 		t.Fatalf("runtime stops = %+v, want one, of the cancelled task's process", stops)
@@ -187,9 +194,9 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 	}
 
 	if got := keptRun.machine.Claim(); got.State != supervise.StateWorking || got.Pending == nil || got.Pending.ID != keptRun.launch.BindingID ||
-		!got.ProcessEndedAt().IsZero() {
-		t.Fatalf("the other task's worker has state %s, holds its delivery %t and ended its process at %v, want its turn still running",
-			got.State, got.Pending != nil && got.Pending.ID == keptRun.launch.BindingID, got.ProcessEndedAt())
+		!got.ProcessEndedAt().IsZero() || !got.SessionRun.OwesTurn() {
+		t.Fatalf("the other task's worker has state %s, holds its delivery %t, ended its process at %v and owes its turn: %t, want its turn still running",
+			got.State, got.Pending != nil && got.Pending.ID == keptRun.launch.BindingID, got.ProcessEndedAt(), got.SessionRun.OwesTurn())
 	}
 	if held, err := st.TaskProcessHeld(ctx, keptRun.machine.Claim()); err != nil || !held {
 		t.Fatalf("the other task's launch holds its process = %t, %v; want it held", held, err)
@@ -204,5 +211,156 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 	}
 	if spawns := r.rt.CallsOf("Spawn"); len(spawns) != 2 {
 		t.Fatalf("runtime spawns = %d, want only the two first launches", len(spawns))
+	}
+}
+
+func TestTheTurnThatEndedWithItsPodIsOwedUntilItsTaskLeavesTheAgent(t *testing.T) {
+	t.Parallel()
+	const cut, other = "review", "test"
+	const cutAttempt, otherAttempt = "0f4c3f0e-8f43-4a8e-9a55-0d6f3b1c2a71", "5b7e2d14-3c6a-4f0b-8e1d-9a2c4b6d8e03"
+	const agent, otherAgent = claim.Agent("task-reviewer"), claim.Agent("second-reviewer")
+	for name, tc := range map[string]struct {
+		neverRan    bool
+		noNext      bool
+		second      bool
+		secondEnded bool
+		movesTo     claim.Agent
+		owes        bool
+	}{
+		"the plan cancels the task while its next launch waits for a pod":                 {},
+		"the plan cancels the task before its next launch is saved":                       {noNext: true},
+		"the plan cancels the task of an agent that has another one":                      {second: true, owes: true},
+		"the plan cancels the task of an agent that finished another one in that process": {second: true, secondEnded: true},
+		"the plan cancels a task that waits for an agent whose own turn was cut":          {neverRan: true, owes: true},
+		"the task goes to another agent":                                                  {movesTo: otherAgent},
+		"the task goes to another agent, and the agent before has another one":            {second: true, movesTo: otherAgent, owes: true},
+		"the same agent goes on with the task":                                            {movesTo: agent, owes: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := taskCustodyTestStore(t)
+			if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, custodyTestIssue); err != nil {
+				t.Fatal(err)
+			}
+			r := newIssueRig(t)
+			r.sup.store, r.sup.deps.Store = st, st
+			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+			r.sup.deps.AgentRun = func(claim.Token, uint64) bool { return true }
+			if _, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
+				t.Fatal(err)
+			}
+			token, err := claim.AgentToken(r.project, custodyTestIssue, agent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: token, Project: r.project,
+				Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleReviewer, State: supervise.StateQueued})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.conns.Register(token, fake.NewConn())
+			if err := m.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+				t.Fatal(err)
+			}
+			r.sayReady(token, m)
+			c := m.Claim()
+
+			var team string
+			take := func(task, attempt string) {
+				t.Helper()
+				saved, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := st.RecordTaskTake(ctx, saved, attempt); err != nil {
+					t.Fatal(err)
+				}
+				team = saved.TeamRun
+			}
+			reserve := func(task, attempt string, number uint64) store.SavedTaskLaunch {
+				t.Helper()
+				launch, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: task, Attempt: attempt, Launch: number}, team, token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return launch
+			}
+			bind := func(launch store.SavedTaskLaunch) {
+				t.Helper()
+				if err := st.BindTaskProcess(ctx, launch, c.Generation); err != nil {
+					t.Fatal(err)
+				}
+				if err := st.RecordTaskSession(ctx, launch, c.Session); err != nil {
+					t.Fatal(err)
+				}
+			}
+			take(cut, cutAttempt)
+			first := reserve(cut, cutAttempt, 1)
+			if !tc.neverRan {
+				bind(first)
+			}
+			if tc.second {
+				take(other, otherAttempt)
+				bind(reserve(other, otherAttempt, 1))
+			}
+
+			if err := m.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Returns(t, "the turn to be recorded", m.Wait)
+			r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+			if err := m.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *c.Locator, Kind: runtime.Gone, At: time.Now()}}); err != nil {
+				t.Fatal(err)
+			}
+			testwait.Returns(t, "the end of the process to be recorded", m.Wait)
+			if got := m.Claim(); got.State != supervise.StateQueued || !got.SessionRun.OwesTurn() || got.Generation != c.Generation {
+				t.Fatalf("after the end of the pod the agent is %s at generation %d and owes a turn: %t, want it queued at %d and owing it",
+					got.State, got.Generation, got.SessionRun.OwesTurn(), c.Generation)
+			}
+			if !tc.neverRan {
+				if err := st.RecordTaskProcessExit(ctx, first); err != nil {
+					t.Fatal(err)
+				}
+				if !tc.noNext {
+					reserve(cut, cutAttempt, 2)
+				}
+			}
+
+			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Revision: 6, Status: "in_progress", Open: true, Labeled: true,
+				Tasks: []dispatch.WorkflowTaskSlot{{ID: cut, Key: cut, Role: "reviewer", Attempt: cutAttempt, TeamRun: team, Cancelled: tc.movesTo == ""}},
+				Attempts: []dispatch.WorkflowAttempt{{ID: cutAttempt, Task: cut, TaskKey: cut, Current: true, TeamRun: team,
+					Definition: dispatch.WorkflowTask{ID: cut, Role: "reviewer"}}}}
+			if tc.second {
+				attempt := dispatch.WorkflowAttempt{ID: otherAttempt, Task: other, TaskKey: other, Current: true, TeamRun: team,
+					Definition: dispatch.WorkflowTask{ID: other, Role: "reviewer"}}
+				if tc.secondEnded {
+					attempt.Report = &report.Receipt{ID: "other-result", Issue: custodyTestIssue, Run: otherAttempt, Launch: 1, Session: c.Session, Status: report.Accepted}
+				}
+				snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: other, Key: other, Role: "reviewer", Attempt: otherAttempt, TeamRun: team})
+				snapshot.Attempts = append(snapshot.Attempts, attempt)
+			}
+			work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatchProject: "LEGION", projectID: r.project,
+				outbox: &outbox{supervisor: r.sup}, log: quietLogger()}
+			if tc.movesTo == "" {
+				err = work.settleTaskDeliveries(ctx, snapshot)
+			} else {
+				var worker claim.Token
+				if worker, err = claim.AgentToken(r.project, custodyTestIssue, tc.movesTo); err != nil {
+					t.Fatal(err)
+				}
+				_, err = work.endFormerTaskAgents(ctx, snapshot, cut, worker)
+			}
+			if err != nil {
+				t.Fatalf("read the task's snapshot: %v", err)
+			}
+			stored, found, err := st.ReadClaim(ctx, token)
+			if err != nil || !found {
+				t.Fatalf("read the agent's claim: found %t, %v", found, err)
+			}
+			if got := m.Claim(); got.SessionRun.OwesTurn() != tc.owes || stored.SessionRun.OwesTurn() != tc.owes {
+				t.Errorf("the agent owes the turn: %t, in the store: %t; want %t", got.SessionRun.OwesTurn(), stored.SessionRun.OwesTurn(), tc.owes)
+			}
+		})
 	}
 }
