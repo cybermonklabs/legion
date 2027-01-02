@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -663,7 +664,7 @@ func TestAnApprovalMoveAcrossAnInstallMovesOnce(t *testing.T) {
 		`, id, moved); err != nil {
 			t.Fatalf("write version 2: %v", err)
 		}
-		return MoveApprovalAsk(ctx, tx, service.events, id, model.Version{Number: 2}, moved, model.Actor{Kind: "user", ID: "alice"}, true)
+		return MoveApprovalAsk(ctx, tx, doctext.Go(), service.events, id, model.Version{Number: 2}, moved, model.Actor{Kind: "user", ID: "alice"}, true)
 	}); err != nil {
 		t.Fatalf("an approval move an install overtook answered %v, want it taken", err)
 	}
@@ -774,7 +775,7 @@ func TestAnApprovalCarryAcrossAnInstallCarriesOnce(t *testing.T) {
 		`, id, approved); err != nil {
 			t.Fatalf("write version 2: %v", err)
 		}
-		return CarryUploadedApproval(ctx, tx, service.events, formKept, id, model.Version{Number: 2}, approved, nil)
+		return CarryUploadedApproval(ctx, tx, doctext.Go(), service.events, formKept, id, model.Version{Number: 2}, approved, nil)
 	}); err != nil {
 		t.Fatalf("an approval carry an install overtook answered %v, want it taken", err)
 	}
@@ -817,7 +818,7 @@ func TestAnApprovalCarryIsHeldToTheFormOfTheSchemaInstalledDuringItsCheck(t *tes
 	}
 	if err := joinedCommit(t, service, func(ctx context.Context, tx pgx.Tx) error {
 		insertStoredVersion(ctx, t, tx, id, 3, approved)
-		return CarryUploadedApproval(ctx, tx, service.events, gate, id, model.Version{Number: 3}, approved, nil)
+		return CarryUploadedApproval(ctx, tx, doctext.Go(), service.events, gate, id, model.Version{Number: 3}, approved, nil)
 	}); err != nil {
 		t.Fatalf("an upload whose form check an install overtook answered %v, want it taken", err)
 	}

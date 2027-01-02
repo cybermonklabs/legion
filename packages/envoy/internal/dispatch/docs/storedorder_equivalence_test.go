@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 )
 
 type storedOrderHistoryTx struct {
@@ -70,7 +72,7 @@ func checkStoredOrderEquivalence(t *testing.T, name string, updates [][]byte, ga
 	tx := &storedOrderHistoryTx{updates: updates, versions: versions}
 	var got, want StoredOrderReport
 	wantErr := fullPrefixStoredOrder(context.Background(), tx, "replay", since, nil, &want)
-	gotErr := foldStoredOrder(context.Background(), tx, "replay", since, nil, nil, &got)
+	gotErr := foldStoredOrder(context.Background(), tx, doctext.Go(), "replay", since, nil, nil, &got)
 	if fmt.Sprint(gotErr) != fmt.Sprint(wantErr) || !reflect.DeepEqual(got, want) {
 		for i, update := range updates {
 			t.Logf("row %d: %x", versions[i], update)

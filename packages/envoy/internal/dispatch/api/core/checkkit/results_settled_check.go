@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -269,7 +270,7 @@ func stampPreparedVersion(
 	if len(written) == 0 {
 		return nil
 	}
-	kept, err := refs.KeptVersions(ctx, q, projection.Artifact, markdown, offsets, written)
+	kept, err := refs.KeptVersions(ctx, q, doctext.Go(), projection.Artifact, markdown, offsets, written)
 	if err != nil {
 		return err
 	}
@@ -297,7 +298,7 @@ func keepIndexedWords(
 	if len(differing) == 0 {
 		return nil
 	}
-	kept, err := refs.KeptVersions(ctx, q, artifactID, markdown, offsets, differing)
+	kept, err := refs.KeptVersions(ctx, q, doctext.Go(), artifactID, markdown, offsets, differing)
 	if err != nil {
 		return err
 	}

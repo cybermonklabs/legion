@@ -126,7 +126,7 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 	if err := indexing.planTextSince(ctx, q, index, version.Ages); err != nil {
 		return BlockIndexing{}, false, err
 	}
-	indexing.candidates = aloneCandidates(version.Blocks, indexing.candidates)
+	indexing.planRespellings(index, version.Markdown, choice.nodes)
 	// What the typed-node pass read and what the caller states beside the pass are of blocks that
 	// wait, or of the whole version.
 	alone := version
@@ -146,7 +146,7 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 		return BlockIndexing{}, false, err
 	}
 	indexing.numberHeld(texts.held)
-	indexing.held = BlockIndex{blocks: texts.held, respellable: texts.respellable, links: links, stand: index.stand, placed: placed}
+	indexing.held = BlockIndex{blocks: texts.held, links: links, stand: index.stand, placed: placed}
 	return indexing, true, nil
 }
 

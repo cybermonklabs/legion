@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -14,11 +15,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, mover model.Actor, bySettlement bool) error {
-	return moveApprovalAsk(ctx, tx, broker, artifactID, version, versions.Stored{Text: markdown}, nil, mover, nil, bySettlement)
+func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, codec doctext.Codec, broker *events.Broker, artifactID string, version model.Version, markdown string, mover model.Actor, bySettlement bool) error {
+	return moveApprovalAskWith(ctx, tx, codec, broker, artifactID, version, versions.Stored{Text: markdown}, nil, mover, nil, bySettlement)
 }
 
 func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, stored versions.Stored, tree *pmdoc.Node, mover model.Actor, keptEditor *model.Actor, bySettlement bool) error {
+	return moveApprovalAskWith(ctx, tx, doctext.Go(), broker, artifactID, version, stored, tree, mover, keptEditor, bySettlement)
+}
+
+func moveApprovalAskWith(ctx context.Context, tx pgx.Tx, codec doctext.Codec, broker *events.Broker, artifactID string, version model.Version, stored versions.Stored, tree *pmdoc.Node, mover model.Actor, keptEditor *model.Actor, bySettlement bool) error {
 	unsent, lock, err := lockedAsks(ctx, tx, artifactID)
 	if err != nil {
 		return err
@@ -44,11 +49,11 @@ func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 	keepsTurn := false
 	if bySettlement && moved.RequestedVersion == moved.Version {
 		if keepsTurn, err = repeatUnderDocumentSchema(ctx, artifactID, func(overtaken bool) (bool, error) {
-			restored, err := restoresApprovedText(ctx, tx, artifactID, moved.Version, stored.Text)
+			restored, err := restoresApprovedText(ctx, tx, codec, artifactID, moved.Version, stored.Text)
 			if err != nil || restored {
 				return restored, err
 			}
-			return changesAskAttributesAlone(ctx, tx, artifactID, moved.Version, version.Number, stored, tree, overtaken)
+			return changesAskAttributesAlone(ctx, tx, codec, artifactID, moved.Version, version.Number, stored, tree, overtaken)
 		}); err != nil {
 			return err
 		}

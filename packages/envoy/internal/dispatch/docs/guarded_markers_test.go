@@ -18,6 +18,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -239,7 +240,7 @@ func TestALoadWhoseHistoryHoldsThePredecessorLandsTheGroupAndStoresIt(t *testing
 	if len(rows) != 4 || !rows[3].contentChanged {
 		t.Fatalf("want base, guarded row, predecessor and content-changing landing, got %#v", rows)
 	}
-	report, err := CheckStoredOrder(context.Background(), db.Pool, room, time.Time{})
+	report, err := CheckStoredOrder(context.Background(), db.Pool, doctext.Go(), room, time.Time{})
 	if err != nil || !report.Clean() {
 		t.Fatalf("stored-order landing replay: report=%+v error=%v", report, err)
 	}
@@ -564,7 +565,7 @@ func TestALandedPartLosesItsMarkerInTheTransactionThatStoresIt(t *testing.T) {
 			rows := storedRows(t, db, room)
 			requireGuardedClient(t, rows[1].update, f.client, f.clock, false)
 			requireGuardedClient(t, rows[len(rows)-1].update, f.client, f.clock, true)
-			report, err := CheckStoredOrder(context.Background(), db.Pool, room, time.Time{})
+			report, err := CheckStoredOrder(context.Background(), db.Pool, doctext.Go(), room, time.Time{})
 			if err != nil || !report.Clean() {
 				t.Fatalf("landing order = %+v, %v", report, err)
 			}
@@ -1016,7 +1017,7 @@ func TestEveryReaderOfStoredBlobsAppliesTheMarkers(t *testing.T) {
 			if _, err := p.AppendParkedUpdate(context.Background(), r, emptyUpdateV1); err != nil {
 				t.Fatal(err)
 			}
-			report, e := CheckStoredOrder(context.Background(), p.pool(), r, time.Time{})
+			report, e := CheckStoredOrder(context.Background(), p.pool(), doctext.Go(), r, time.Time{})
 			if e != nil || !report.Clean() {
 				t.Fatalf("stored order: %+v %v", report, e)
 			}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -308,12 +309,17 @@ var versionOneAt = time.Date(2026, time.November, 1, 9, 0, 0, 0, time.UTC)
 
 func indexOtherRendererVersionOne(t *testing.T, tx pgx.Tx, artifact, markdown string, cuts []struct{ nodeType, text string }) (*pmdoc.Node, []pmdoc.BlockOffset) {
 	t.Helper()
+	return indexVersionOne(t, tx, artifact, markdown, pmdoc.RendererVersion-1, cuts)
+}
+
+func indexVersionOne(t *testing.T, tx pgx.Tx, artifact, markdown string, stamp int, cuts []struct{ nodeType, text string }) (*pmdoc.Node, []pmdoc.BlockOffset) {
+	t.Helper()
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
 		t.Fatalf("read %q: %v", markdown, err)
 	}
 	stored := respelledVersionBlocks(t, tree, markdown, cuts)
-	insertRenderedVersion(t, tx, artifact, 1, markdown, pmdoc.RendererVersion-1, versionOneAt)
+	insertRenderedVersion(t, tx, artifact, 1, markdown, stamp, versionOneAt)
 	if _, won, _, err := IndexBlocks(context.Background(), tx, versions.HeadForm, artifact, 1, versionOneAt, markdown, stored, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
 		t.Fatalf("index version 1 (won %v): %v", won, err)
 	}
@@ -437,7 +443,7 @@ func TestABlockKeepsItsChangedVersionAcrossAnotherRenderersSpelling(t *testing.T
 			t.Fatalf("this build writes block %s as version 1 recorded it, %q; the test needs a spelling no build writes", block.ID, body)
 		}
 		wantVersion, wantAt := 1, versionOneAt
-		if block.ID == quotedList || block.ID == closing {
+		if block.ID == closing {
 			wantVersion, wantAt = 2, versionTwoAt
 		}
 		got := indexed[block.ID]
@@ -455,17 +461,13 @@ func TestABlockKeepsItsChangedVersionAcrossAnotherRenderersSpelling(t *testing.T
 	`, artifact).Scan(&textsAtTwo); err != nil {
 		t.Fatalf("read the block texts of version 2: %v", err)
 	}
-	slices.Sort(textsAtTwo)
-	want := []string{quotedList, closing}
-	slices.Sort(want)
-	if !slices.Equal(textsAtTwo, want) {
-		t.Errorf("version 2 records the texts of blocks %v, want those of the list inside the quote and the reworded paragraph alone (%v)", textsAtTwo, want)
+	if want := []string{closing}; !slices.Equal(textsAtTwo, want) {
+		t.Errorf("version 2 records the texts of blocks %v, want that of the reworded paragraph alone (%v)", textsAtTwo, want)
 	}
-	if slices.Contains(moved, Target{Kind: "block", ID: refKey + "#" + list}) {
-		t.Errorf("version 2 counts the cited top-level list as moved (%v); its text holds the tree it held", moved)
-	}
-	if !slices.Contains(moved, Target{Kind: "block", ID: refKey + "#" + quotedList}) {
-		t.Errorf("version 2 does not count the cited list inside the quote as moved (%v); it took version 2", moved)
+	for _, respelled := range []string{list, quotedList} {
+		if slices.Contains(moved, Target{Kind: "block", ID: refKey + "#" + respelled}) {
+			t.Errorf("version 2 counts the cited list %s as moved (%v); its text holds the tree it held", respelled, moved)
+		}
 	}
 }
 
@@ -535,7 +537,147 @@ var typedDocumentBlocks = []struct{ nodeType, text string }{
 
 func TestABlockInsideATypedBlockKeepsItsChangedVersion(t *testing.T) {
 	t.Parallel()
-	checkKeptAcrossRenderers(t, "typed-md", typedDocument, typedDocumentBlocks, map[int]string{7: "* "}, 13, 18, 19, 23, 26, 27, 30)
+	checkKeptAcrossRenderers(t, "typed-md", typedDocument, typedDocumentBlocks, map[int]string{7: "* "}, 30)
+}
+
+func TestABlockOfARespelledListKeepsItsChangedVersionUntilItsContentChanges(t *testing.T) {
+	t.Parallel()
+	const document = "- one\n\n  - five\n  \n\n  - six\n\n- two\n"
+	const top, one, inner, five, six, two = 0, 1, 2, 3, 4, 5
+	cuts := []struct{ nodeType, text string }{
+		{"bullet_list", "- one\n\n  - five\n  \n\n  - six\n\n- two"},
+		{"paragraph", "one"},
+		{"bullet_list", "- five\n  \n\n  - six"},
+		{"paragraph", "five"},
+		{"paragraph", "six"},
+		{"paragraph", "two"},
+	}
+	reword := func(from string) func(*pmdoc.Node) {
+		return func(tree *pmdoc.Node) {
+			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+				if node.Text == from {
+					node.Text += ", reworded"
+				}
+				return true
+			})
+		}
+	}
+	item := func(words string) *pmdoc.Node {
+		paragraph := &pmdoc.Node{Type: "paragraph"}
+		if words != "" {
+			paragraph.Children = []*pmdoc.Node{{Type: "text", Text: words}}
+		}
+		return &pmdoc.Node{Type: "list_item", Children: []*pmdoc.Node{paragraph}}
+	}
+	for _, test := range []struct {
+		name            string
+		stamp           int
+		edit            func(*pmdoc.Node)
+		takesVersionTwo []int
+	}{
+		{"nothing changes", pmdoc.RendererVersion - 1, func(*pmdoc.Node) {}, nil},
+		{"nothing changes in a text with this build's number", pmdoc.RendererVersion, func(*pmdoc.Node) {}, nil},
+		{"another item is reworded", doctext.EditorWriter, reword("two"), []int{top, two}},
+		{"another item is reworded in a text with this build's number", pmdoc.RendererVersion, reword("two"), []int{top, two}},
+		{"an item of the inner list is reworded", doctext.EditorWriter, reword("six"), []int{top, inner, six}},
+		{"an item is added before the inner list", doctext.EditorWriter, func(tree *pmdoc.Node) {
+			tree.Children[0].Children = slices.Insert(tree.Children[0].Children, 0, item("zero"))
+		}, []int{top}},
+		{"the item before the inner list goes", doctext.EditorWriter, func(tree *pmdoc.Node) {
+			tree.Children[0].Children = tree.Children[0].Children[:1]
+		}, []int{top}},
+		{"an empty item is added to the inner list", doctext.EditorWriter, func(tree *pmdoc.Node) {
+			list := tree.Children[0].Children[0].Children[1]
+			list.Children = append(list.Children, item(""))
+		}, []int{top, inner}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			tx := windowFixture(t)
+			artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "one-item-md")
+			tree, stored := indexVersionOne(t, tx, artifact, document, test.stamp, cuts)
+			test.edit(tree)
+			pmdoc.EnsureBlockIDs(tree)
+			markdown, blocks := renderedBlocks(t, tree)
+			indexVersionTwo(t, tx, artifact, markdown, blocks)
+			for index, block := range stored {
+				at := slices.IndexFunc(blocks, func(now pmdoc.BlockOffset) bool { return now.ID == block.ID })
+				if at < 0 {
+					continue
+				}
+				body := markdown[blocks[at].From:blocks[at].To]
+				if index == inner && body == cuts[inner].text {
+					t.Fatalf("this build writes the inner list as version 1 recorded it, %q; the test needs another spelling", body)
+				}
+				want := 1
+				if slices.Contains(test.takesVersionTwo, index) {
+					want = 2
+				}
+				if changed, _, sum, _ := indexedChange(t, tx, artifact, block.ID, 2); changed != want || sum != BlockTextSum(body) {
+					t.Errorf("the %s %q, now %q, changed at version %d with the sum %s, want version %d with the sum of its text", block.Type, cuts[index].text, body, changed, sum, want)
+				}
+			}
+		})
+	}
+}
+
+func TestAnUnchangedBlocksDateSurvivesBothSwitchDirections(t *testing.T) {
+	t.Parallel()
+	const document = "First [one] paragraph.\n\n- item [two]\n\n  - inner [three]\n\n- another item\n\nLast paragraph.\n"
+	editors := func(markdown string, blocks []pmdoc.BlockOffset) (string, []pmdoc.BlockOffset) {
+		moved := slices.Clone(blocks)
+		for index, block := range blocks {
+			moved[index].From += strings.Count(markdown[:block.From], "[")
+			moved[index].To += strings.Count(markdown[:block.To], "[")
+		}
+		return strings.ReplaceAll(markdown, "[", "\\["), moved
+	}
+	for _, test := range []struct{ name, edited string }{
+		{"another block is edited", "Last paragraph."},
+		{"another item of the same list is edited", "another item"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			tx := windowFixture(t)
+			artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "switched-md")
+			tree, err := pmdoc.ParseRendering(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			edited := tree.Children[2]
+			if test.edited == "another item" {
+				edited = tree.Children[1].Children[1].Children[0]
+			}
+			changed := []string{edited.ID()}
+			if test.edited == "another item" {
+				changed = append(changed, tree.Children[1].ID())
+			}
+			for number := 1; number <= 3; number++ {
+				edited.Children[0].Text = strings.Repeat("again ", number-1) + test.edited
+				markdown, blocks := renderedBlocks(t, tree)
+				stamp := pmdoc.RendererVersion
+				if number == 2 {
+					markdown, blocks = editors(markdown, blocks)
+					stamp = doctext.EditorWriter
+				}
+				at := versionOneAt.Add(time.Duration(number-1) * time.Hour)
+				insertRenderedVersion(t, tx, artifact, number, markdown, stamp, at)
+				if _, won, _, err := IndexBlocks(t.Context(), tx, versions.HeadForm, artifact, number, at, markdown, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+					t.Fatalf("index version %d (won %v): %v", number, won, err)
+				}
+				for _, block := range blocks {
+					body := markdown[block.From:block.To]
+					want, wantAt := 1, versionOneAt
+					if slices.Contains(changed, block.ID) {
+						want, wantAt = number, at
+					}
+					if version, changedAt, sum, _ := indexedChange(t, tx, artifact, block.ID, number); version != want || !changedAt.Equal(wantAt) || sum != BlockTextSum(body) {
+						t.Errorf("at version %d the %s %q changed at version %d (%s), want version %d (%s)", number, block.Type, body, version, changedAt.UTC(), want, wantAt)
+					}
+				}
+			}
+		})
+	}
 }
 
 const footnotedDocument = "Opening paragraph, see \\[^1] here.\n\n[^1]: A note.\n"
@@ -689,62 +831,6 @@ func TestInnermostBlocksPicksTheTightestRangeHoldingEachStart(t *testing.T) {
 	want := []int{0, 1, 0, 0, 2, 0, -1, 3, -1}
 	if !slices.Equal(got, want) {
 		t.Fatalf("innermostBlocks = %v, want %v", got, want)
-	}
-}
-
-func TestAloneCandidatesKeepsTheBlocksOnlyTypedBlocksEnclose(t *testing.T) {
-	t.Parallel()
-	block := func(id, nodeType string, from, to int) pmdoc.BlockOffset {
-		return pmdoc.BlockOffset{ID: id, Type: nodeType, From: from, To: to}
-	}
-	for _, test := range []struct {
-		name   string
-		blocks []pmdoc.BlockOffset
-		kept   []string
-	}{
-		{"a top-level block", []pmdoc.BlockOffset{block("p", "paragraph", 0, 10)}, []string{"p"}},
-		{"a block inside a callout",
-			[]pmdoc.BlockOffset{block("c", "callout", 0, 40), block("p", "paragraph", 30, 36)}, []string{"c", "p"}},
-		{"a block inside a callout inside a callout",
-			[]pmdoc.BlockOffset{block("c1", "callout", 0, 90), block("c2", "callout", 30, 80), block("p", "paragraph", 60, 66)},
-			[]string{"c1", "c2", "p"}},
-		{"a block inside a callout inside a blockquote",
-			[]pmdoc.BlockOffset{block("q", "blockquote", 0, 70), block("c", "callout", 2, 70), block("p", "paragraph", 34, 40)},
-			[]string{"q"}},
-		{"a block inside a bullet_list inside a callout",
-			[]pmdoc.BlockOffset{block("c", "callout", 0, 60), block("l", "bullet_list", 30, 50), block("p", "paragraph", 32, 50)},
-			[]string{"c", "l"}},
-		{"an empty block whose From is its callout's To",
-			[]pmdoc.BlockOffset{block("c", "callout", 0, 40), block("p", "paragraph", 40, 40)}, []string{"c", "p"}},
-		{"an empty block whose From is its bullet_list's To",
-			[]pmdoc.BlockOffset{block("l", "bullet_list", 0, 10), block("p", "paragraph", 10, 10)}, []string{"l"}},
-		{"a top-level block after a callout's end",
-			[]pmdoc.BlockOffset{block("c", "callout", 0, 40), block("p1", "paragraph", 30, 36), block("p2", "paragraph", 42, 50)},
-			[]string{"c", "p1", "p2"}},
-		{"a top-level block after a blockquote's end",
-			[]pmdoc.BlockOffset{block("q", "blockquote", 0, 20), block("p1", "paragraph", 2, 20), block("p2", "paragraph", 22, 30)},
-			[]string{"q", "p2"}},
-		{"a block inside a footnote_definition",
-			[]pmdoc.BlockOffset{block("f", "footnote_definition", 0, 20), block("p", "paragraph", 6, 20)}, []string{"f"}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			every := make([]respellCandidate, len(test.blocks))
-			for index, block := range test.blocks {
-				every[index] = respellCandidate{block: block}
-			}
-			var kept []string
-			for _, candidate := range aloneCandidates(test.blocks, every) {
-				kept = append(kept, candidate.block.ID)
-			}
-			if !slices.Equal(kept, test.kept) {
-				t.Errorf("aloneCandidates of every block of %+v keeps %v, want %v", test.blocks, kept, test.kept)
-			}
-			last := test.blocks[len(test.blocks)-1]
-			alone := aloneCandidates(test.blocks, []respellCandidate{{block: last}})
-			if want := slices.Contains(test.kept, last.ID); (len(alone) == 1) != want {
-				t.Errorf("aloneCandidates of block %s alone of %+v keeps %d candidates, want it kept: %t", last.ID, test.blocks, len(alone), want)
-			}
-		})
 	}
 }
 

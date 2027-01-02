@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -117,7 +118,7 @@ func moveStoredApprovalAsk(t *testing.T, database *store.Store, artifactID strin
 		t.Fatalf("write version %d: %v", number, err)
 	}
 	queued, ledger := queueWrites(ctx, tx)
-	if err := MoveApprovalAsk(queued, tx, events.NewBroker(), artifactID, model.Version{Number: number}, markdown,
+	if err := MoveApprovalAsk(queued, tx, doctext.Go(), events.NewBroker(), artifactID, model.Version{Number: number}, markdown,
 		model.Actor{Kind: "user", ID: "alice"}, true); err != nil {
 		t.Fatalf("move the request to version %d: %v", number, err)
 	}

@@ -582,6 +582,7 @@ go_test(
         "block_pointer_links_test.go",
         "block_rest_page_test.go",
         "block_text_reads_test.go",
+        "both_spellings_test.go",
         "caller_content_test.go",
         "check_branches_test.go",
         "ci_check_test.go",

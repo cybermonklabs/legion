@@ -89,6 +89,18 @@ func canGoOn(line string) bool {
 	return marker[0] == '.' || marker[0] == ')'
 }
 
+// FootnoteLabels lists the labels of the footnotes that a stored text defines, for Piece.Footnotes of a
+// piece of it.
+func FootnoteLabels(markdown string) []string {
+	var labels []string
+	for line := range strings.Lines(markdown) {
+		if label, footnote, defines := definition(line); defines && footnote {
+			labels = append(labels, label)
+		}
+	}
+	return labels
+}
+
 func definition(line string) (label string, footnote, defines bool) {
 	opening, bracket := strings.CutPrefix(strings.TrimLeft(line, " \t>-*+.)0123456789"), "[")
 	if !bracket {
