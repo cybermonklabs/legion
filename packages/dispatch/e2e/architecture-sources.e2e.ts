@@ -15,6 +15,8 @@ import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
+test.use({ viewport: { height: 900, width: 1440 } });
+
 const legionFiles = {
   "platform.md": "---\ntitle: Platform\n---\nEverything that runs.\n",
   "web.md": "---\ntitle: Web\nparent: platform\n---\nThe SPA.\n",

@@ -35,6 +35,8 @@ import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
+test.use({ viewport: { height: 900, width: 1440 } });
+
 const SETTINGS = settingsOf("CORE");
 const ASSIGNEE = "Default assignee";
 const REPOSITORY = "Default repository";
