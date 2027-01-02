@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "envoy-login_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/cmd/envoy-login",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/logmask",
+        "//packages/envoy/internal/envoylogin",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/serviceboot",
+    ],
+)
+
+go_binary(
+    name = "envoy-login",
+    embed = [":envoy-login_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "envoy-login_test",
+    size = "small",
+    srcs = ["main_test.go"],
+    embed = [":envoy-login_lib"],
+    deps = [
+        "//packages/envoy/internal/cipher/config",
+        "@com_github_stretchr_testify//require",
+    ],
+)
