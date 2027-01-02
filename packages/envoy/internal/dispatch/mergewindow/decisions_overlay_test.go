@@ -1105,11 +1105,14 @@ func TestAStackNamesItsLowerLayersQueuePlacesWhileTheBotIsNotAskedAboutTheUpperL
 	}
 }
 
-// TestALowerLayersQueuePlaceKeepsItsReadCause: the stack of excludedOlderPlacesStack, with the bot
-// taking #2, and each lower queue read failed for a recorded cause. #1's line names each lower
-// queue place with its cause, as it names a pull request's own unread place, also where the bot's
-// answer for #4 names #4's queue place as the read it waits on. The control records no cause, and
-// the line gives none.
+// TestALowerLayersQueuePlaceKeepsItsReadCause: #2 ranks above #1, conflicts with it, and the merge
+// bot takes #2, which is stacked on #4 and #4 on #3, and each lower queue read failed for a
+// recorded cause. #1's line names each lower queue place with its cause, as it names a pull
+// request's own unread place: where the bot excluded both lower heads, whose places are at older
+// commits (excludedOlderPlacesStack), and where the bot declines #3, whose place is unread at its
+// head, and its answer for #4 names #4's queue place at an older commit as the read it waits on,
+// whether the snapshot marks that place unread or only the older commit of the entry says so.
+// The control records no cause, and the line gives none.
 func TestALowerLayersQueuePlaceKeepsItsReadCause(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1119,18 +1122,28 @@ func TestALowerLayersQueuePlaceKeepsItsReadCause(t *testing.T) {
 	for _, row := range []struct {
 		name        string
 		answersFour bool
+		headOnly    bool
 		causes      bool
 	}{
-		{"the bot excluded both lower heads", false, true},
-		{"the bot's answer for #4 waits on #4's queue place", true, true},
-		{"control: no cause recorded", true, false},
+		{"the bot excluded both lower heads", false, false, true},
+		{"the bot declines #3 and its answer for #4 names #4's queue place", true, false, true},
+		{"the same, with only the older commit of #4's queue entry", true, true, true},
+		{"control: no cause recorded", true, true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			s := excludedOlderPlacesStack(mergewindow.BotTake{Take: true})
 			if row.answersFour {
-				s.Bot.Excluded = s.Bot.Excluded[:1]
-				s.Bot.Takes[4] = mergewindow.BotTake{Unread: "the queue of #4"}
+				s = window(
+					pull(1, issueAt("ACME", 30)),
+					pull(2, issueAt("ACME", 10), layerOf(7, "b4")),
+					pull(3, issueAt("ACME", 40), layerOf(7, "main"), func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadQueue} }),
+					pull(4, issueAt("ACME", 50), layerOf(7, "b3"), func(p *mergewindow.PullRequest) { p.Queued, p.QueueHead = true, "older" }),
+				)
+				if !row.headOnly {
+					s.PullRequests[3].Unread = []string{mergewindow.UnreadQueue}
+				}
+				s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: true}, 3: {}, 4: {Unread: "the queue of #4"}}}
 			}
 			if row.causes {
 				s.PullRequests[2].UnreadCauses = map[string]string{mergewindow.UnreadQueue: thirdCause}
