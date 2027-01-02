@@ -64,12 +64,14 @@ const (
 	escapedWorkerAccount = "system:serviceaccount:example-ns:example-escaped-worker"
 	roleServiceAccount   = "system:serviceaccount:example-ns:example-role-service"
 	listenerAccount      = "system:serviceaccount:example-ns:example-listener"
+	secondAccount        = "system:serviceaccount:example-ns:example-second-listener"
 	dispatchAccount      = "system:serviceaccount:example-ns:example-dispatch"
 	operatorAccount      = "system:serviceaccount:example-ns:example-operator"
 	besideAccount        = "system:serviceaccount:example-ns:example-dispatch-listener"
 	daemonAccount        = "system:serviceaccount:example-ns:example-daemon"
 
 	listenerMachine  = "example-hub"
+	secondMachine    = "example-hub-2"
 	dispatchIdentity = "example-dispatch"
 	daemonIdentity   = "infra"
 
@@ -215,13 +217,14 @@ func (p *programs) startAuthService(t *testing.T, database string, settings ...s
 			"role-service/-/*=" + roleServiceAccount,
 			"role-storage/-/*=" + roleServiceAccount,
 			"listener/" + listenerMachine + "/*=" + listenerAccount,
+			"listener/" + secondMachine + "/*=" + secondAccount,
 			"dispatch/" + dispatchIdentity + "/*=" + dispatchAccount,
 			"dispatch-listener/" + dispatchIdentity + "/*=" + besideAccount,
 			"daemon/-/-=" + daemonAccount,
 			"operator/-/*=" + operatorAccount,
 		}, " "),
 		"BROKER_NATS_LEGION_PROJECTS=" + openProject + " " + privateProject,
-		"BROKER_NATS_LISTENER_MACHINE_IDS=" + listenerMachine + " " + dispatchIdentity,
+		"BROKER_NATS_LISTENER_MACHINE_IDS=" + listenerMachine + " " + secondMachine + " " + dispatchIdentity,
 	}, settings...)
 	process := cmdtest.Start(t, "the auth service", command)
 	showWhenFailed(t, "the auth service", process)
