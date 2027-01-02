@@ -397,6 +397,17 @@ var documentedCalls = map[string]documentedCall{
 		answer: map[string]any{"verification.deliveries.has_result": false},
 		routes: []string{"GET /api/v2/issues/{key}/close"},
 	},
+	"ReadCheckResults": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			read, err := c.ReadCheckResults(ctx, callIssue)
+			if err == nil && len(read.Checks) != 201 {
+				return fmt.Errorf("read %d checks over two pages, want 201", len(read.Checks))
+			}
+			return err
+		},
+		fullPage: true,
+		routes:   []string{"GET /api/v2/issues/{key}/checks"},
+	},
 	"FoldCloseSequence": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			_, _, err := c.FoldCloseSequence(ctx, callIssue)
@@ -850,6 +861,9 @@ var fieldExceptions = map[exception]map[string][]string{
 			"AskAnswerWithTrees id",
 			"AttemptLaunch agent_key binding_id placement report_write_route result role_type scope_ended_at session worker_key_bound",
 			"AttemptPlanTaskWithTrees agent attests block_id child_issue dependency_inputs fixes_defect merges model needs pull_request qualified_needs repository role text type workspace",
+			"CheckBasis merge_commit",
+			"CheckPassStands results",
+			"CheckResult commit_stands",
 			"ExternalLink kind",
 			"IssueCloseState close_sequence",
 			"IssueListItemV2 cancelled_close_seq rank_revision",
@@ -864,6 +878,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"PlanTaskWithTrees agent attests block_id child_issue dependency_inputs fixes_defect merges model pull_request qualified_needs repository role text type workspace",
 			"PreparedPullCheckResult prepared_placement_supported pull",
 			"ProjectV2 default_repository",
+			"ResultCommitStands basis",
 			"TaskCheck ci_case",
 			"TaskDependencyResult attempt evidence repository revision task_key",
 			"TaskNeed task_key",
@@ -942,6 +957,9 @@ var ownStructs = map[string][]string{
 	holdsActor: {
 		"dispatch.Actor",
 		"dispatch.Artifact",
+		"dispatch.CheckResult",
+		"dispatch.CheckResults",
+		"dispatch.CheckWithResults",
 		"dispatch.Comment",
 		"dispatch.Event",
 		"dispatch.EventActor",
@@ -1000,9 +1018,12 @@ var ownStructs = map[string][]string{
 		"unnamed WorkflowWait",
 	},
 	besideActor: {
+		"dispatch.CheckPassStanding",
 		"dispatch.DesignGateDocument",
 		"dispatch.IssueLink",
 		"dispatch.PlanDocument",
+		"dispatch.ResultBasis",
+		"dispatch.ResultCommitStands",
 		"dispatch.RoleFailure",
 		"dispatch.RoleHolder",
 		"dispatch.TaskPlanWrite",
