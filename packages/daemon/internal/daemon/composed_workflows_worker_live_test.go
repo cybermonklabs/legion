@@ -1057,14 +1057,14 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 			if err != nil {
 				return err
 			}
+			if status >= 200 && status < 300 {
+				return fmt.Errorf("Dispatch accepted a bound report for %s/%s at the wrong revision %s: %s", start.Issue, start.Task, facts.Commit, answer)
+			}
 			outcome := composedWorkerRefusal{Session: setup.Session}
 			if err := json.Unmarshal(answer, &outcome); err != nil {
 				return fmt.Errorf("decode bound report HTTP %d response: %w", status, err)
 			}
 			outcome.Status = status
-			if status == http.StatusOK {
-				return fmt.Errorf("Dispatch accepted a bound report for %s/%s at the wrong revision %s: %s", start.Issue, start.Task, facts.Commit, answer)
-			}
 			probeResponses = append(probeResponses, outcome)
 		}
 		if len(probeResponses) != 0 {
