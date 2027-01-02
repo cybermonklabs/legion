@@ -1,0 +1,429 @@
+package daemon
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+)
+
+var rv2Leaves = map[string]func(*historyRig) intake.IssueHint{
+	"parked": func(h *historyRig) intake.IssueHint {
+		return h.storeLiveParent("issue.updated", "backlog", true, map[string]any{"changed": []string{"status"}})
+	},
+	"closed": func(h *historyRig) intake.IssueHint {
+		return h.storeLiveParent("issue.closed", record.DoneStatus, true, map[string]any{"closed_at": time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC),
+			"close": map[string]any{"disposition": "cancelled", "request_id": nil, "reason": "The work is not wanted."}})
+	},
+}
+
+func rv2Rig(t *testing.T) *historyRig {
+	return historyRigOf(t, rootEdit{name: "a rename", field: "title", before: liveParent, after: liveParent}, xpShape{unrecorded: true})
+}
+
+func (h *historyRig) rv2Notice() intake.IssueHint {
+	return h.board.store(xpRoot, intake.StopReachedEventType, gcPerson, map[string]any{"by": liveParent, "by_seq": h.board.revision(liveParent), "cause": "backlog"})
+}
+
+func (h *historyRig) rv2State() string {
+	got := readIssue(h.t, h.pool, xpRoot)
+	if got == nil {
+		return "no record"
+	}
+	return fmt.Sprintf("tree=%s stoppedBy=%q stopSeq=%d phase=%s status=%s gen=%d slot=%t cursor=%d readmitted=%d", got.Tree, got.StoppedBy, got.StopSeq, got.Phase, got.Status, got.Generation, h.slotted(), got.LastDispatchSeq, got.ReadmittedSeq)
+}
+
+func (h *historyRig) rv2Say(name string) {
+	fmt.Printf("RESULT %s | %s | owes=%t retry=%t | broken=%q failing=%q\n", name, h.rv2State(), h.w.owesIssueReconcile(), h.queue.owesRetry(), h.broken, h.failing)
+}
+
+func (h *historyRig) rv2List(times int) {
+	for range times {
+		h.list(false)
+		h.admit()
+		h.deliver()
+	}
+}
+
+func (h *historyRig) rv2Retro() string {
+	var rows, started, opened int
+	if err := h.pool.QueryRow(h.t.Context(), `select count(*), count(retro_started_at), count(opened_at) from run_retros where issue = $1`, xpRoot).Scan(&rows, &started, &opened); err != nil {
+		return err.Error()
+	}
+	var tasks int
+	if err := h.pool.QueryRow(h.t.Context(), `select count(*) from task_retros where issue = $1`, xpRoot).Scan(&tasks); err != nil {
+		return err.Error()
+	}
+	return fmt.Sprintf("retros rows=%d started=%d opened=%d taskRetros=%d", rows, started, opened, tasks)
+}
+
+type rv2Board struct {
+	*historyBoard
+	h     *historyRig
+	wrote []string
+}
+
+func (b *rv2Board) SetStatusAt(_ context.Context, issue dispatch.Issue, status string) (dispatch.Issue, error) {
+	b.wrote = append(b.wrote, status)
+	b.h.store(rootStep{status: status, session: dispatch.DaemonSession(xpRoot)})
+	return issue, nil
+}
+
+func (h *historyRig) rv2Send() string {
+	rows, err := h.pool.Query(h.t.Context(), `select id from outbox where issue = $1 and kind = $2 order by id`, xpRoot, string(record.OutboxKindDispatchStatus))
+	if err != nil {
+		return err.Error()
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return err.Error()
+	}
+	board := &rv2Board{historyBoard: h.served, h: h}
+	runner := &outbox{pool: h.pool, records: record.NewStore(), dispatch: board, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	var errs []string
+	for _, id := range ids {
+		var row record.OutboxRow
+		if err := store.Transact(h.t.Context(), h.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			row, _, err = record.NewStore().ClaimRow(ctx, tx, id, time.Now().Add(time.Hour), outboxLease)
+			return err
+		}); err != nil {
+			errs = append(errs, err.Error())
+			continue
+		}
+		if err := runner.execute(h.t.Context(), row); err != nil {
+			errs = append(errs, err.Error())
+			continue
+		}
+		h.exec(`delete from outbox where id = $1`, id)
+	}
+	return fmt.Sprintf("rows=%d wrote=%v errors=%q", len(ids), board.wrote, strings.Join(errs, "; "))
+}
+
+func (h *historyRig) rv2End() string {
+	end := h.end()
+	return fmt.Sprintf("ENDS %s START %q phase=%s status=%s shown=%s stop=%s gen=%d slot=%t failing=%q", end.Ends, end.Start, end.Phase, end.Status, h.status, end.StoppedBy, end.Generation, end.Slotted, end.Failing)
+}
+
+// M: a closed root, a person's todo, a later in_progress, a stop from above, in everyday orders, with the real launch gate.
+func TestRV2MNotices(t *testing.T) {
+	t.Parallel()
+	edits := map[string]rootEdit{"no parent": renameOfAFreeRoot, "linked": {name: "a rename", field: "title", before: liveParent, after: liveParent}}
+	later := map[string][]rootStep{
+		"todo, a session's in_progress, notice": {todoRoot, begunBySome, stopFromAbove},
+		"todo, a person's in_progress, notice":  {todoRoot, begunByPerson, stopFromAbove},
+		"todo, notice":                          {todoRoot, stopFromAbove},
+		"todo, notice, in_progress":             {todoRoot, stopFromAbove, begunByPerson},
+		"todo, in_progress, notice, edit":       {todoRoot, begunByPerson, stopFromAbove, editRoot},
+		"todo, park, in_progress, notice":       {todoRoot, parkRoot, begunByPerson, stopFromAbove},
+	}
+	for shape, edit := range edits {
+		for closes, closed := range map[string]rootStep{"proven": provenClose, "ordinary": otherClose} {
+			for history, steps := range later {
+				for _, order := range []string{"live", "late in order", "a restart, then in order", "a listing, then in order", "the todo fails once", "only a restart", "only listings"} {
+					name := fmt.Sprintf("%s, %s close, %s, %s", shape, closes, history, order)
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+						h := newHistoryRig(t, edit)
+						h.deliver(h.store(editRoot))
+						h.deliver(h.store(closed))
+						h.admit()
+						var hints []intake.IssueHint
+						for _, step := range steps {
+							hint := h.store(step)
+							hints = append(hints, hint)
+							if order == "live" {
+								h.deliver(hint)
+								h.admit()
+							}
+						}
+						switch order {
+						case "a restart, then in order", "only a restart":
+							h.restart()
+							h.admit()
+						case "a listing, then in order":
+							h.rv2List(1)
+						case "the todo fails once":
+							hints = append(append([]intake.IssueHint{}, hints[1:]...), hints[0])
+						}
+						if order != "live" && !strings.HasPrefix(order, "only") {
+							for _, hint := range hints {
+								h.deliver(hint)
+								h.admit()
+							}
+						}
+						h.rv2List(2)
+						fmt.Printf("RESULT M %s | %s\n", name, h.rv2End())
+						h.restart()
+						h.admit()
+						h.rv2List(2)
+						fmt.Printf("RESULT M then a restart, %s | %s\n", name, h.rv2End())
+					})
+				}
+			}
+		}
+	}
+}
+
+// N: the retro where each event is read as it happens, against the same history read late.
+func TestRV2NRetro(t *testing.T) {
+	t.Parallel()
+	edits := map[string]rootEdit{"no parent": renameOfAFreeRoot, "linked": {name: "a rename", field: "title", before: liveParent, after: liveParent}}
+	befores := map[string][]rootStep{"nothing": nil, "a person's park": {parkRoot}, "a session's park": {sessionPark}, "label off and on": {unlabelled, relabelled}, "a stop from above": {stopFromAbove}}
+	for shape, edit := range edits {
+		for before, steps := range befores {
+			for closes, closed := range map[string]rootStep{"proven": provenClose, "ordinary": otherClose} {
+				for _, order := range []string{"live", "late in order", "the close first"} {
+					for _, ph := range []string{"verifying", "retro", "merging", "implementing"} {
+						name := fmt.Sprintf("%s, %s, %s before a %s close, %s", shape, ph, before, closes, order)
+						t.Run(name, func(t *testing.T) {
+							t.Parallel()
+							h := newHistoryRig(t, edit)
+							h.deliver(h.store(editRoot))
+							h.exec(`update issues set phase = $2 where key = $1`, xpRoot, ph)
+							started := "null"
+							if ph == "retro" {
+								started = "now()"
+							}
+							h.exec(`insert into run_retros (issue, generation, tree, started_at, retro_started_at) values ($1, 1, $1, now() - interval '1 hour', `+started+`) on conflict do nothing`, xpRoot)
+							var hints []intake.IssueHint
+							for _, step := range append(append([]rootStep{}, steps...), closed) {
+								hint := h.store(step)
+								hints = append(hints, hint)
+								if order == "live" {
+									h.deliver(hint)
+									h.admit()
+								}
+							}
+							switch order {
+							case "late in order":
+								for _, hint := range hints {
+									h.deliver(hint)
+									h.admit()
+								}
+							case "the close first":
+								h.deliver(hints[len(hints)-1])
+								h.admit()
+								h.deliver(hints[:len(hints)-1]...)
+								h.admit()
+							}
+							h.rv2List(2)
+							var starts int
+							if err := h.pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, xpRoot).Scan(&starts); err != nil {
+								t.Error(err)
+							}
+							fmt.Printf("RESULT N %s | %s | %s queuedStarts=%d | broken=%q failing=%q\n", name, h.rv2State(), h.rv2Retro(), starts, h.broken, h.failing)
+						})
+					}
+				}
+			}
+		}
+	}
+}
+
+// O: the in_progress write that meets a close and a todo that the daemon reads only later.
+func TestRV2OStatusWrite(t *testing.T) {
+	t.Parallel()
+	edits := map[string]rootEdit{"no parent": renameOfAFreeRoot, "linked": {name: "a rename", field: "title", before: liveParent, after: liveParent}}
+	later := map[string][]rootStep{
+		"ordinary close, a person's todo": {otherClose, todoRoot}, "proven close, a person's todo": {provenClose, todoRoot}, "ordinary close, a session's todo": {otherClose, sessionTodo},
+		"park, ordinary close, a person's todo": {parkRoot, otherClose, todoRoot},
+	}
+	for shape, edit := range edits {
+		for history, steps := range later {
+			for _, read := range []string{"listing", "events in order", "events newest first", "restart", "restart, then events in order"} {
+				name := fmt.Sprintf("%s, %s, then %s", shape, history, read)
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					h := newHistoryRig(t, edit)
+					for _, step := range []rootStep{parkRoot, todoRoot} {
+						h.deliver(h.store(step))
+						h.admit()
+					}
+					hints := h.storeAll(steps)
+					first := h.rv2Send()
+					if strings.HasPrefix(read, "restart") {
+						h.restart()
+						h.admit()
+					}
+					if strings.HasSuffix(read, "events in order") {
+						for _, hint := range hints {
+							h.deliver(hint)
+							h.admit()
+						}
+					}
+					if read == "events newest first" {
+						for i := len(hints) - 1; i >= 0; i-- {
+							h.deliver(hints[i])
+							h.admit()
+						}
+					}
+					var sent []string
+					for range 4 {
+						h.rv2List(2)
+						sent = append(sent, h.rv2Send())
+					}
+					fmt.Printf("RESULT O %s | %s | first %s | later %v\n", name, h.rv2End(), first, sent)
+				})
+			}
+		}
+	}
+}
+
+// P: an issue the daemon has no record of: a todo, a stop above it, then its label goes and comes back.
+func TestRV2PRestoredLabel(t *testing.T) {
+	t.Parallel()
+	for state, leave := range rv2Leaves {
+		for who, todo := range map[string]rootStep{"a person": todoRoot, "a session": sessionTodo} {
+			for labels, steps := range map[string][]rootStep{"label off and on": {unlabelled, relabelled}, "label off and on, edit": {unlabelled, relabelled, editRoot}, "no label change": nil} {
+				for _, notice := range []string{"stop above", "own park", "no stop"} {
+					for _, read := range []string{"events in order", "listing, then events", "restart, then events", "only listings", "the parent's stop, listing, then events"} {
+						name := fmt.Sprintf("parent %s, todo of %s, %s, %s, %s", state, who, notice, labels, read)
+						t.Run(name, func(t *testing.T) {
+							t.Parallel()
+							h := rv2Rig(t)
+							hints := []intake.IssueHint{h.store(todo)}
+							var left intake.IssueHint
+							switch notice {
+							case "stop above":
+								left = leave(h)
+								hints = append(hints, left, h.rv2Notice())
+							case "own park":
+								hints = append(hints, h.store(parkRoot))
+							}
+							for _, step := range steps {
+								hints = append(hints, h.store(step))
+							}
+							switch read {
+							case "listing, then events", "only listings":
+								h.rv2List(1)
+							case "restart, then events":
+								h.restart()
+								h.admit()
+							case "the parent's stop, listing, then events":
+								if notice == "stop above" {
+									h.deliver(left)
+									h.admit()
+								}
+								h.rv2List(1)
+							}
+							h.rv2Say("P before the events, " + name)
+							if read != "only listings" {
+								for _, hint := range hints {
+									h.deliver(hint)
+									h.admit()
+								}
+							}
+							h.rv2List(2)
+							h.rv2Say("P after, " + name)
+							h.restart()
+							h.admit()
+							h.rv2List(2)
+							h.rv2Say("P after a restart, " + name)
+						})
+					}
+				}
+			}
+		}
+	}
+}
+
+// R: the notice of an older stop is applied while the pass that starts the issue at a newer todo has not committed.
+func TestRV2RNoticeDuringAdmission(t *testing.T) {
+	t.Parallel()
+	for state, leave := range rv2Leaves {
+		for who, todo := range map[string]rootStep{"a person": todoRoot, "a session": sessionTodo} {
+			for _, when := range []string{"while the start waits to commit", "before the start", "after the start"} {
+				name := fmt.Sprintf("parent %s, todo of %s, notice %s", state, who, when)
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+					h := rv2Rig(t)
+					left := leave(h)
+					h.deliver(left)
+					h.admit()
+					notice := h.rv2Notice()
+					h.store(todo)
+					take := func() chan error {
+						taken := make(chan error, 1)
+						if !h.queue.offer(h.t.Context(), notice, func(err error) { taken <- err }) {
+							taken <- fmt.Errorf("refused")
+						}
+						return taken
+					}
+					order := ""
+					switch when {
+					case "before the start":
+						order = fmt.Sprint(<-take())
+						h.rv2List(1)
+					case "after the start":
+						h.rv2List(1)
+						order = fmt.Sprint(<-take())
+					default:
+						rows := h.rv2Rows()
+						held, err := h.pool.Begin(t.Context())
+						if err != nil {
+							t.Fatal(err)
+						}
+						if _, err := held.Exec(t.Context(), `lock table issues in share mode`); err != nil {
+							t.Fatal(err)
+						}
+						passed := make(chan error, 1)
+						go func() { passed <- h.w.reconcileTaskAdmission(h.t.Context(), rows, false) }()
+						waits := func(want int) int {
+							n := 0
+							for range 100 {
+								if err := h.pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`).Scan(&n); err != nil {
+									t.Error(err)
+								}
+								if n >= want {
+									break
+								}
+								time.Sleep(50 * time.Millisecond)
+							}
+							return n
+						}
+						first := waits(1)
+						taken := take()
+						time.Sleep(time.Second)
+						early := "the notice still waits"
+						select {
+						case err := <-taken:
+							early = fmt.Sprintf("the notice was taken first (%v)", err)
+							taken <- err
+						default:
+						}
+						second := waits(1)
+						if err := held.Rollback(t.Context()); err != nil {
+							t.Error(err)
+						}
+						order = fmt.Sprintf("waiting %d then %d, %s, pass %v, notice %v", first, second, early, <-passed, <-taken)
+					}
+					h.settle()
+					h.admit()
+					h.rv2Say("R at once, " + name + " {" + order + "}")
+					h.rv2List(2)
+					h.restart()
+					h.admit()
+					h.rv2List(2)
+					h.rv2Say("R after a restart, " + name)
+				})
+			}
+		}
+	}
+}
+
+func (h *historyRig) rv2Rows() []dispatch.IssueSummary {
+	rows, err := h.board.ListIssues(h.t.Context(), "LEGION", nil)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return rows
+}
