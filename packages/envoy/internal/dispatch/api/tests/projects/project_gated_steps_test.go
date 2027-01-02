@@ -324,8 +324,6 @@ func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 			}
 		}
 	}
-	apitest.StoreRankOrder(t, database, "RANK", "board_rank_alone")
-	apitest.StoreRankOrder(t, database, "BARE", "one_board_order")
 
 	patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/projects/RANK",
 		map[string]any{"gated_steps": []string{"criteria"}, "rank_order": "priority_first"}, "alice")
@@ -340,13 +338,6 @@ func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 		t.Fatalf("publish gated steps: status=%d body=%s", response.Code, response.Body.String())
 	}
 	requireNoRankOrder(t, "PUT /api/v1/projects/RANK/gated-steps", response.Body.Bytes())
-	var order string
-	if err := database.Pool.QueryRow(t.Context(), `select rank_order from project_rank_orders where project_key = 'RANK'`).Scan(&order); err != nil {
-		t.Fatal(err)
-	}
-	if order != "board_rank_alone" {
-		t.Fatalf("stored rank order after both writes = %q, want the seeded board_rank_alone", order)
-	}
 	event := apitest.LastProjectUpdate(t, database, "RANK")
 	if got := string(event["gated_steps"]); got != `["spec"]` {
 		t.Errorf("project.updated gated_steps = %s, want the published [\"spec\"]", got)

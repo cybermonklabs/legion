@@ -53,7 +53,7 @@ Each step owns its Dispatch and daemon databases; the archived daemon first boot
 
 | Steps | What the manual group exercises |
 | --- | --- |
-| `c-no-setting-reader` | The reader-release daemon follows the one board order while its project's row of `project_rank_orders` holds `priority_first`. It has no committed revision, so its `legion state` gives the time it read the order. |
+| `c-no-setting-reader` | The reader-release daemon follows the one board order. It has no committed revision, so its `legion state` gives the time it read the order. |
 | `c-event-upgrade` | This checkout's daemon takes over the Dispatch durable of a pre-reader daemon, neither replaces nor rewinds it, and adds the project subject to it. |
 | `c-compat-mixed` | On one Dispatch, a pre-reader daemon orders its line by priority and stores no rank, while this checkout's daemon reads its rank decision. |
 | `c-release-read-mixed`, `c-release-read-omitted`, `c-release-read-stale`, `c-release-read-clear`, `c-release-read-no-list` | `legion rank-readers` verdicts against live stored admission blocks. It names a pre-reader daemon, a daemon that never ran and a stopped daemon, prints `CLEAR` when every daemon reads the rank, and prints `UNKNOWN` when Dispatch lists no project or refuses the token. Dispatch stores the rank's setting and unread reason but not its committed revision, so these steps wait for a stored rank with a setting and no unread reason. |

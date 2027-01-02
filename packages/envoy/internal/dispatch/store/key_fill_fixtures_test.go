@@ -173,7 +173,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 
 	case "legion_event_cursors", "legion_settings":
 		fixture.row = map[string]string{"project": keyFillProject}
-	case "legion_fences", "project_controllers", "project_rank_orders", "project_role_holder_marks":
+	case "legion_fences", "project_controllers", "project_role_holder_marks":
 		fixture.row = map[string]string{"project_key": keyFillProject}
 	case "projects":
 		fixture.row = map[string]string{"key": `'G' || n`}

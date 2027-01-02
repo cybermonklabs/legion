@@ -394,8 +394,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"post_body_history_message",
 		"events_artifact_version_number",
 		"events_comment_created_id",
-		"document_blocks_naming_no_node",
-		"block_refs_naming_no_node",
 		"events_person_words_destinations",
 		"events_person_words_published",
 		"person_answers_page",

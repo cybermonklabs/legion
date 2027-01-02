@@ -325,9 +325,6 @@ In the release of that code, do not drop or rename a table or column, change a c
 - Nothing reads or writes `route_roster_session_projects`, and the function `record_project_made_private` with its trigger `projects_made_private_reached` on `projects` does nothing.
   Drop all three in the release after the one with `20270101080200_listed_projects_unused`, when no server of an earlier release still reads the table.
 
-- The release with `20270102030620_drop_unused_tables` is the first that neither reads nor writes the table `project_rank_orders` and the column `server_processes.legion_state_intake`.
-  Drop both once production runs that release alone, and with the table its trigger and the trigger's function, `delivery_rank_setting_revision`.
-
 - A table that only database triggers write may become a same-name view in one release if running builds neither write it nor take row locks on it.
   Replace the table and remove or update every database function that uses the physical table in one transaction that refuses a held lock.
   Keep the column names, order, types, collations and grants, make it a `security_invoker` view, and mark its entry in `RowSecurityClasses` as a view.
@@ -1077,7 +1074,7 @@ It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_d
 It lists `issues_rank_order` too, which a marked build makes and no migration drops, and the retirement drops it under the same conditions on its replacement, `issues_rank_list_order`.
 The replacement has the same keys and also includes `project_key` and `status`, so since commit `e86cf48847`, which added it, no read needs the old index.
 This index does not need the proof below that every earlier process has ended: without `issues_rank_order`, a process of an earlier build gives the same answers, only more slowly.
-It lists `check_states_unpublished` and `check_state_sets_unpublished` too, which the newest baseline makes and no migration drops.
+It lists `check_states_unpublished`, `check_state_sets_unpublished`, `document_blocks_naming_no_node` and `block_refs_naming_no_node` too, which the newest baseline makes and no migration drops.
 No release from the rollback floor on reads them, so they have no replacement, and they do not need that proof either.
 The two older repeat keys of `graph_tuples` wait in the same way for `graph_tuples_repeat_key`, which a marked build makes, so they stand while that build is owed ([Retire the two older repeat keys of graph_tuples](#retire-the-two-older-repeat-keys-of-graph_tuples)).
 During the roll of a release that retires an owed index, and after a rollback to the release before, that release still owes it: its job builds the index again, and each of its processes can write the overdue line at its start and every hour, until it stops.

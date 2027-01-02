@@ -70,7 +70,7 @@ func TestProjectEventsCarryTheRankRevision(t *testing.T) {
 		name, change string
 		event        model.Event
 	}{
-		{"setting", `insert into project_rank_orders (project_key, rank_order) values ('PP', 'one_board_order')`, model.Event{
+		{"project", `update projects set visibility = 'private' where key = 'PP'`, model.Event{
 			ProjectKey: new("PP"), Type: "project.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
 			Payload: model.ProjectUpdatedEventPayload{Project: model.Project{Key: "PP"}},
 		}},

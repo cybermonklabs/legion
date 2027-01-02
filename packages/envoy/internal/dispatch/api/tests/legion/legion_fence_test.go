@@ -131,9 +131,8 @@ var fenceOutcomes = []string{requestkit.RaiseOutcomeRaisedForTest, requestkit.Ra
 const earlierBuildAdmit = `
 	with registered as (
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
-			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-			legion_state_intake)
-		values ($1, 'c0', 'build-c0', '{}', 0, 0, '', false, 1, 1)
+			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol)
+		values ($1, 'c0', 'build-c0', '{}', 0, 0, '', false, 1)
 		on conflict (instance) do update set heartbeat_at = now()
 		returning instance
 	), keywords as (

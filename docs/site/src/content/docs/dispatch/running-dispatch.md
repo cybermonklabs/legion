@@ -2732,18 +2732,6 @@ it ranks. The table declares no foreign key, so a pass's write takes no lock on 
 `projects`, and the read answers a row only where the caller may read both of its issues. The
 earlier release neither reads nor writes the table, so the two roll side by side.
 
-Migration `20261207062052_project_rank_orders_one_board_order` widens the check on
-`project_rank_orders.rank_order` to take `one_board_order` beside `priority_first` and
-`board_rank_alone`. This release neither reads nor writes `project_rank_orders`, so a later release
-drops the table once no server of a release that still uses it runs. The migration drops the check without `cascade` and adds the
-wider one back `not valid`, so neither operation scans or rewrites a stored row, each of which the
-narrower check took. It names no table but `project_rank_orders`, so it takes no lock on
-`projects`, and it holds ACCESS EXCLUSIVE on that small table for its catalog write alone, under
-the [default migration lock timeout](/legion/dispatch/reference/limits/). The check widens what
-the table takes and narrows nothing, so the earlier release serves beside this one while it
-rolls: that release writes no value, since its create's row holds the column's default, null, and
-reads the two values it knows, which the check still takes.
-
 ### Moving the search fills to `worker`
 
 `legion-envoy-v66.0.0` and each later release run both search fills in processes whose roles include `worker`; an earlier one runs them in `api`.

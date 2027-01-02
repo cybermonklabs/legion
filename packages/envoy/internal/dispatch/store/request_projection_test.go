@@ -110,7 +110,6 @@ func openRequestProjectionStore(t *testing.T) (*Store, *Pool, context.Context) {
 		{"priority_tuples", `case when from_kind = 'issue' then substring(from_id from '^(.*)-[0-9]+$') end`},
 		{"issue_components", `substring(issue_key from '^(.*)-[0-9]+$')`},
 		{"issue_links", `substring(issue_key from '^(.*)-[0-9]+$')`},
-		{"project_rank_orders", "project_key"},
 		{"events", `coalesce(project_key, substring(issue_key from '^(.*)-[0-9]+$'))`},
 	} {
 		holdProjectionRows(t, system, policy[0], policy[1])
@@ -144,7 +143,6 @@ func TestRequestWritesKeepDeliveryRankRevisions(t *testing.T) {
 		`update issues set priority = 2 where key = 'PUB-1'`,
 		`insert into issue_links (issue_key, kind, target_key) values ('PUB-1', 'blocked_by', 'PUB-2')`,
 		`delete from issue_links where issue_key = 'PUB-1' and kind = 'blocked_by' and target_key = 'PUB-2'`,
-		`insert into project_rank_orders (project_key, rank_order) values ('PUB', 'one_board_order')`,
 		`update projects set visibility = 'private' where key = 'PUB'`,
 	} {
 		if _, err := request.Exec(viewer, statement); err != nil {
@@ -156,8 +154,8 @@ func TestRequestWritesKeepDeliveryRankRevisions(t *testing.T) {
 		IssueRankRevisionOf("'PRIV-1'")+`, `+ProjectRankRevisionOf("'PRIV'")).Scan(&issue, &project, &hiddenIssue, &hiddenProject); err != nil {
 		t.Fatal(err)
 	}
-	if issue != 3 || project != 2 || hiddenIssue != 0 || hiddenProject != 0 {
-		t.Fatalf("revisions: visible issue=%d project=%d hidden issue=%d project=%d; want 3, 2, 0, 0", issue, project, hiddenIssue, hiddenProject)
+	if issue != 3 || project != 1 || hiddenIssue != 0 || hiddenProject != 0 {
+		t.Fatalf("revisions: visible issue=%d project=%d hidden issue=%d project=%d; want 3, 1, 0, 0", issue, project, hiddenIssue, hiddenProject)
 	}
 	var role string
 	if err := request.QueryRow(viewer, `select current_user::text`).Scan(&role); err != nil || role != RequestRole {
