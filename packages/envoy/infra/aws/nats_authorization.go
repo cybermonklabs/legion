@@ -22,6 +22,7 @@ type AuthorizationArgs struct {
 	HeldRender                bool                    `pulumi:"heldRender,optional"`
 	StaticPublishDeny         []string                `pulumi:"staticPublishDeny,optional"`
 	LoginLevel                *int                    `pulumi:"loginLevel,optional"`
+	LoginJudge                bool                    `pulumi:"loginJudge,optional"`
 }
 
 func (a *AuthorizationArgs) Annotate(an infer.Annotator) { an.SetToken("aws", "Authorization") }
@@ -80,6 +81,6 @@ func (a *AuthorizationArgs) plain() *rendering.NatsAuthorization {
 		Users: users, NoAuthUser: a.NoAuthUser, Callout: a.Callout.Core(), PrivateProjects: a.PrivateProjects,
 		PrivateProjectsDaemon: a.PrivateProjectsDaemon, ProtectedConsumers: protected, StreamsOperatorMade: a.StreamsOperatorMade,
 		AccountLayout: a.AccountLayout, AccountLayoutEdgeMachines: a.AccountLayoutEdgeMachines, HeldRender: a.HeldRender,
-		StaticPublishDeny: a.StaticPublishDeny, LoginLevel: a.LoginLevel,
+		StaticPublishDeny: a.StaticPublishDeny, LoginLevel: a.LoginLevel, LoginJudge: a.LoginJudge,
 	}
 }
