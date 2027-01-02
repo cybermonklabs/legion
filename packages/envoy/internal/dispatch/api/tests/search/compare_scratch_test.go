@@ -214,7 +214,7 @@ func scratchRead(t *testing.T, name string, database *store.Store) scratchBase {
 	t.Helper()
 	ctx := t.Context()
 	labels := map[string]string{}
-	rows, err := database.Pool.Query(ctx, `select id::text, 'comment of '||issue_key||' '||body from comments
+	rows, err := database.Pool.Query(ctx, `select id::text, 'comment of '||coalesce(issue_key, '')||' '||body from comments
 		union all select id::text, 'document '||coalesce(issue_key, '')||' '||name from artifacts
 		union all select id::text, 'ask '||question from asks
 		union all select id::text, 'message '||body from messages`)
@@ -337,6 +337,11 @@ func compareOracleBases(t *testing.T) bool {
 	write := func(name string, fill func(t testing.TB, database *store.Store, embedder *apitest.FakeEmbedder), then func(database *store.Store)) scratchBase {
 		database := storetest.Open(t)
 		fill(t, database, searchResultsEmbedder())
+		var bytes int64
+		if err := database.Pool.QueryRow(t.Context(), `select pg_database_size(current_database())`).Scan(&bytes); err != nil {
+			t.Errorf("read the size of the database: %v", err)
+		}
+		fmt.Fprintf(os.Stderr, "COMPARE total size of %s: %.1f MiB\n", name, float64(bytes)/(1<<20))
 		read := scratchRead(t, name, database)
 		if then != nil {
 			then(database)
@@ -397,7 +402,9 @@ func repeatOracleWriters(t *testing.T) bool {
 	for range 3 {
 		writers.Go(func() {
 			for time.Now().Before(until) {
-				writeSearchResultsCorpus(t, storetest.Open(t), searchResultsEmbedder())
+				t.Run("data set", func(t *testing.T) {
+					writeSearchResultsCorpus(t, storetest.Open(t), searchResultsEmbedder())
+				})
 				mu.Lock()
 				wrote++
 				mu.Unlock()
