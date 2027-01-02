@@ -1,0 +1,108 @@
+package activitytimeline
+
+import (
+	"reflect"
+	"testing"
+	"time"
+)
+
+func handCountedSpans() []Span {
+	cost := func(s Span, usd *float64, tokens int64) Span {
+		s.Cost, s.TotalTokens = usd, &tokens
+		return s
+	}
+	late := span("A", "late", SpanTool, "bash", 50, 55)
+	late.CreatedAt = at(24*60 + 10)
+	dup := span("A", "t2", SpanTool, "read", 5, 6)
+	dup.CreatedAt = at(6.5)
+	t3 := span("A", "t3", SpanTool, "bash", 11, 41)
+	t3.WaitKind, t3.IsError, t3.ErrorType = "ci", true, "exit"
+	return []Span{
+		span("A", "m1", SpanModel, "claude", 0, 2),
+		span("A", "t1", SpanTool, "bash", 2, 10),
+		span("A", "t2", SpanTool, "read", 5, 7),
+		dup,
+		span("A", "m2", SpanModel, "claude", 10, 11),
+		t3,
+		span("A", "c1", SpanCompaction, "compaction_native", 20, 20.5),
+		span("A", "m3", SpanModel, "claude", 41, 43),
+		cost(span("A", "g1", SpanGateway, "", 0, 2), new(0.5), 100),
+		cost(span("A", "g2", SpanGateway, "", 10, 11), nil, 80),
+		cost(span("A", "g3", SpanGateway, "", 41, 43), new(0.0), 50),
+		late,
+	}
+}
+
+func TestMeasureMatchesAHandCount(t *testing.T) {
+	f := measure(latestSpans(handCountedSpans(), t0.Add(24*time.Hour)), day)
+	min := func(m float64) int64 { return int64(m * 60000) }
+	wantTime := SpanTime{ActiveMs: min(43), ModelMs: min(5), ToolMs: min(38), WaitingMs: min(30), SpanMs: min(43),
+		ByTool: map[string]ToolTime{"bash": {Ms: min(38), Calls: 2}, "read": {Ms: min(2), Calls: 1}}}
+	if !reflect.DeepEqual(f.time, wantTime) {
+		t.Errorf("time = %+v, want %+v", f.time, wantTime)
+	}
+	wantBuckets := []SpanBucket{
+		{Bucket: 0, At: at(0), ModelMs: min(3), ToolMs: min(12), WaitingMs: min(4), ModelCalls: 2, ToolStarts: 3},
+		{Bucket: 1, At: at(15), ToolMs: min(15), WaitingMs: min(15), Compactions: 1},
+		{Bucket: 2, At: at(30), ModelMs: min(2), ToolMs: min(11), WaitingMs: min(11), ModelCalls: 1},
+	}
+	if !reflect.DeepEqual(f.activity, wantBuckets) {
+		t.Errorf("activity = %+v, want %+v", f.activity, wantBuckets)
+	}
+	if f.errors != 1 || !f.startedAt.Equal(at(0)) || !f.lastEventAt.Equal(at(43)) {
+		t.Errorf("errors %d, started %v, last %v; want 1, %v, %v", f.errors, f.startedAt, f.lastEventAt, at(0), at(43))
+	}
+	if want := (SessionStep{Kind: "model", Name: "claude", At: at(43)}); f.lastStep == nil || *f.lastStep != want {
+		t.Errorf("last step = %+v, want %+v", f.lastStep, want)
+	}
+	var longest []string
+	for _, call := range f.longest {
+		longest = append(longest, call.CallID)
+	}
+	if want := []string{"t3", "t1", "t2"}; !reflect.DeepEqual(longest, want) {
+		t.Errorf("longest = %v, want %v (the stored-last copy of t2 ends at 7)", longest, want)
+	}
+	if f.longest[0].DurationMs != min(30) || f.longest[0].WaitKind != "ci" || !f.longest[0].IsError || f.longest[0].ErrorType != "exit" {
+		t.Errorf("longest call = %+v", f.longest[0])
+	}
+	if want := []SessionCompaction{{ID: "c1", At: at(20)}}; !reflect.DeepEqual(f.compactions, want) {
+		t.Errorf("compactions = %+v, want %+v", f.compactions, want)
+	}
+	if want := (SessionCost{USDRecorded: 0.5, Calls: 3, UnpricedCalls: 2}); f.cost == nil || *f.cost != want || f.costUnknown != nil {
+		t.Errorf("cost = %+v (%+v), want %+v", f.cost, f.costUnknown, want)
+	}
+}
+
+func TestMeasureFallsBackToGatewayCallsAndKeepsNoCostOfASubagent(t *testing.T) {
+	g := span("S", "g", SpanGateway, "", 0, 4)
+	tool := sub(span("S", "t", SpanTool, "bash", 4, 5), "scout", "")
+	f := measure([]Span{g, tool}, day)
+	if f.time.ModelMs != 4*60000 || f.agentName != "scout" {
+		t.Errorf("model ms %d, agent %q; want 240000 from the gateway call and scout", f.time.ModelMs, f.agentName)
+	}
+	if f.cost != nil || f.costUnknown == nil || f.costUnknown.Reason != ReasonCostInAgent {
+		t.Errorf("cost %+v, unknown %+v; want none beside %s", f.cost, f.costUnknown, ReasonCostInAgent)
+	}
+	empty := measure(nil, day)
+	if empty.startedAt != nil || empty.costUnknown == nil || empty.costUnknown.Reason != ReasonNoSpans {
+		t.Errorf("no spans: started %v, cost unknown %+v", empty.startedAt, empty.costUnknown)
+	}
+}
+
+func TestBucketOfTheWindow(t *testing.T) {
+	for _, tc := range []struct {
+		length  time.Duration
+		ms      int64
+		buckets int
+	}{
+		{48 * time.Hour, 15 * 60000, 192},
+		{48*time.Hour + time.Minute, 60 * 60000, 49},
+		{7 * 24 * time.Hour, 60 * 60000, 168},
+		{20 * time.Minute, 15 * 60000, 2},
+	} {
+		ms, buckets := BucketOf(activityWindow(tc.length))
+		if ms != tc.ms || buckets != tc.buckets {
+			t.Errorf("%s: %d ms x %d, want %d x %d", tc.length, ms, buckets, tc.ms, tc.buckets)
+		}
+	}
+}

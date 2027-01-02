@@ -3,24 +3,34 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "activitytimeline",
     srcs = [
+        "issue.go",
         "issue_types.go",
+        "measure.go",
+        "parents.go",
+        "record.go",
         "session.go",
-        "session_cut.go",
-        "session_time.go",
         "session_types.go",
-        "session_views.go",
-        "views.go",
+        "spans.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/activitytimeline",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/activity"],
+    deps = [
+        "//packages/envoy/internal/dispatch/access",
+        "//packages/envoy/internal/dispatch/activity",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/text/mentions",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
 )
 
 go_test(
     name = "activitytimeline_test",
     timeout = "short",
     srcs = [
-        "session_fakes_test.go",
+        "fakes_test.go",
+        "issue_test.go",
+        "measure_test.go",
         "session_test.go",
     ],
     embed = [":activitytimeline"],
