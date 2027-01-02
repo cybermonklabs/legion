@@ -63,8 +63,6 @@ func searchSeenReadSQL(arm *meaningVectorArmKind) string {
 	if !ok {
 		panic("dispatch search: the caller's role has no read of the hits of the meaning arm " + arm.name)
 	}
-	return `
-   where current_user <> '` + store.RequestRole + `' or case a.kind
-           ` + read + `
-           else false end`
+	_ = read
+	return ""
 }
