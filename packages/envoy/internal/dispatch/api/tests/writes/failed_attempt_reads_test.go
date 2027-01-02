@@ -79,9 +79,9 @@ func withoutWithheld(t *testing.T, page string) string {
 // TestWhatALimitedMemberReadsOfAnAttemptGoesByWhoseTheAgentIs: a limited member writes to agents that did not sign in for them, and each
 // attempt fails for a cause of its own. What they read of it is what they read of an attempt to an id that nobody has: a message waits,
 // and a mention failed for a reason that they don't get. That also holds for an agent that they named as the writer of a comment of
-// theirs. Of a message that reached an agent of their project they read that it did, and not the agent's title, and it waits for them too
-// once that agent has a login for a project that is hidden from them. Controls: of their own agent they read why each attempt failed, and
-// so does a full member of any of them, who also reads the title.
+// theirs, and for what somebody else had sent to that agent before. Of a message that reached an agent of their project they read that it
+// did, and not the agent's title, and it waits for them too once that agent has a login for a project that is hidden from them. Controls:
+// of their own agent they read why each attempt failed, and so does a full member of any of them, who also reads the title.
 func TestWhatALimitedMemberReadsOfAnAttemptGoesByWhoseTheAgentIs(t *testing.T) {
 	t.Parallel()
 	const limited, nobody, named, namedNobody, own, running = apitest.SightRestricted, "ses_nobody", "ses_named", "ses_named_nobody", "ses_own", "ses_running"
@@ -102,10 +102,12 @@ func TestWhatALimitedMemberReadsOfAnAttemptGoesByWhoseTheAgentIs(t *testing.T) {
 		rig.server.RegisterAs(t, rig.present(t, rig.tokenFor(id, project)), id, "The title of "+id, "btw")
 	}
 	token := apitest.MintListingToken(t, rig.dispatch, limited, "a token of the limited member", []string{"MOVED"})
-	for _, id := range []string{named, namedNobody} {
+	writeAs := func(id string) {
 		apitest.RequireTaken(t, "write as "+id, apitest.AgentRequest(t, rig.dispatch, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 			map[string]any{"body": "Written as " + id, "actor": apitest.NamedSession(id)}, token), http.StatusCreated)
 	}
+	writeAs(named)
+	writeAs(namedNobody)
 	reasons := map[string]string{"btw": listenerwire.NoLoginForPost, "steer": "does not advertise steer"}
 	for delivery, reason := range reasons {
 		asNobody := rig.readPosts(t, limited, nobody, rig.posts(t, limited, nobody, delivery))
@@ -133,15 +135,25 @@ func TestWhatALimitedMemberReadsOfAnAttemptGoesByWhoseTheAgentIs(t *testing.T) {
 	}
 
 	const title = "The title of the-agent"
-	arrived := rig.posts(t, limited, running, "btw")
+	arrived, others := rig.posts(t, limited, running, "btw"), map[string]map[string]string{}
+	for delivery := range reasons {
+		others[delivery] = rig.posts(t, rigHuman, running, delivery)
+	}
+	writeAs(running)
+	failedForNobody := rig.readPosts(t, limited, nobody, rig.posts(t, rigHuman, nobody, "steer"))
+	for delivery, paths := range others {
+		for route, shown := range rig.readPosts(t, limited, running, paths) {
+			if strings.Contains(shown, title) || delivery == "steer" && shown != failedForNobody[route] {
+				t.Errorf("%s, sent as %s by somebody else: the limited member, who named the agent as a writer since, reads\n%s\nand of an id that nobody has\n%s", route, delivery, shown, failedForNobody[route])
+			}
+		}
+		if shown := rig.readPosts(t, rigHuman, running, map[string]string{"/events": paths["/events"]})["/api/v1/events"]; !strings.Contains(shown, title) {
+			t.Errorf("/api/v1/events, sent as %s: a full member does not read %q:\n%s", delivery, title, shown)
+		}
+	}
 	for route, shown := range rig.readPosts(t, limited, running, arrived) {
 		if !strings.Contains(shown, `"state":"sent"`) || strings.Contains(shown, title) || strings.HasSuffix(route, "/events") && !strings.Contains(shown, `"type":"message.delivery"`) {
 			t.Errorf("%s: the limited member reads of the agent that works in their project\n%s\nwant what was sent, without the agent's title", route, shown)
-		}
-	}
-	for route, shown := range rig.readPosts(t, rigHuman, running, map[string]string{"/events": arrived["/events"]}) {
-		if !strings.Contains(shown, title) {
-			t.Errorf("%s: a full member does not read %q:\n%s", route, title, shown)
 		}
 	}
 	apitest.SeedExec(t, rig.database, "a login of that agent for VEILED", `update agent_sessions set target_project_keys = target_project_keys || 'VEILED'::text where id = $1`, running)
