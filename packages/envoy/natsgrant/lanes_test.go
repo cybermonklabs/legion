@@ -122,17 +122,15 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
 	for name, grant := range map[string]natsgrant.Permissions{
-		"SessionPattern()":    natsgrant.SessionPattern(),
-		"Session(ses_a)":      session,
-		"Daemon()":            natsgrant.Daemon(),
-		"Measure()":           natsgrant.Measure(),
-		"IntakeReceiver()":    natsgrant.IntakeReceiver(),
-		"BrokerWake()":        natsgrant.BrokerWake(),
-		"JSRead()":            natsgrant.JSRead(),
-		"StepDown()":          natsgrant.StepDown(),
-		"OSSVFind()":          natsgrant.OSSVFind(),
-		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
-		"SessionWatch()":      natsgrant.SessionWatch(),
+		"SessionPattern()": natsgrant.SessionPattern(),
+		"Session(ses_a)":   session,
+		"Daemon()":         natsgrant.Daemon(),
+		"Measure()":        natsgrant.Measure(),
+		"IntakeReceiver()": natsgrant.IntakeReceiver(),
+		"BrokerWake()":     natsgrant.BrokerWake(),
+		"JSRead()":         natsgrant.JSRead(),
+		"StepDown()":       natsgrant.StepDown(),
+		"SessionWatch()":   natsgrant.SessionWatch(),
 	} {
 		require.Empty(t, grant.PublishDeny, "%s publish deny", name)
 		require.Empty(t, grant.SubscribeDeny, "%s subscribe deny", name)

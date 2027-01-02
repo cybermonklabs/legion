@@ -180,6 +180,7 @@ func TestParseNATSServicesRefusesProjectsForMeasure(t *testing.T) {
 func TestParseNATSServicesRefusals(t *testing.T) {
 	for name, raw := range map[string]string{
 		"an unknown kind":                             "relay/-/*=" + daemonAccount,
+		"the unknown kind ossv-find":                  "ossv-find/-/*=" + daemonAccount,
 		"a dispatch entry with no machine id":         "dispatch/-/*=" + daemonAccount,
 		"a listener entry with no machine id":         "listener/-/*=" + listenerAccount,
 		"a webhook-listener entry with no machine id": "webhook-listener/-/*=" + webhookListenerAccount,
@@ -679,72 +680,6 @@ func TestParseNATSServicesReadsBothFanoutKindsFromOneServiceAccount(t *testing.T
 	require.ErrorContains(t, err, "name the same in both", "a token of an issuer that fan-out's store login does not take signs in for its answers")
 }
 
-func TestParseNATSServicesReadsProofFrontierProjects(t *testing.T) {
-	const account = "system:serviceaccount:example-ns:example-proof-frontier"
-	const raw = "proof-frontier/-/SECOND,EXAMPLE=" + account
-	services, err := ParseNATSServices(raw, noIssuers)
-	require.NoError(t, err)
-	require.Equal(t, []NATSService{
-		{Kind: NATSProofFrontier, Account: inCluster(account), Projects: []string{"EXAMPLE", "SECOND"}, Text: raw},
-	}, services)
-	require.Equal(t, "proof-frontier/"+account, services[0].Name())
-	require.Equal(t, natscred.ServiceUser, services[0].User())
-}
-
-// If this test fails because it is brittle, delete it.
-func TestParseNATSServicesReadsTheIssuersAProofFrontierEntryNames(t *testing.T) {
-	const account = "system:serviceaccount:example-ns:example-proof-frontier"
-	for raw, issuers := range map[string][]string{
-		"proof-frontier/-/SECOND,EXAMPLE=" + account + "=second": {"second"},
-		"proof-frontier/-/SECOND,EXAMPLE=" + account:             {"first"},
-	} {
-		services, err := ParseNATSServices(raw, issuersOf(t, twoIssuers))
-		require.NoError(t, err, "ParseNATSServices(%q)", raw)
-		require.Equal(t, []NATSService{
-			{Kind: NATSProofFrontier, Account: inCluster(account), Issuers: issuers, Projects: []string{"EXAMPLE", "SECOND"}, Text: raw},
-		}, services, "ParseNATSServices(%q)", raw)
-	}
-	const unheld = "proof-frontier/-/EXAMPLE=" + account + "=third"
-	_, err := ParseNATSServices(unheld, issuersOf(t, twoIssuers))
-	require.ErrorContains(t, err, strconv.Quote(unheld))
-	require.ErrorContains(t, err, strconv.Quote("third"))
-}
-
-// If this test fails because it is brittle, delete it.
-func TestParseNATSServicesRefusesInvalidProofFrontierEntries(t *testing.T) {
-	const account = "system:serviceaccount:example-ns:example-proof-frontier"
-	const first = "proof-frontier/-/EXAMPLE=" + account
-	for _, row := range []struct {
-		name, entry, why string
-	}{
-		{"machine id", "proof-frontier/host-a/EXAMPLE=" + account, "names a machine id"},
-		{"wildcard scope", "proof-frontier/-/*=" + account, "is not a project key"},
-		{"exchange scope", "proof-frontier/-/-=" + account, "is not a project key"},
-		{"empty scope", "proof-frontier/-/=" + account, "is not a project key"},
-		{"empty key", "proof-frontier/-/EXAMPLE,=" + account, "is not a project key"},
-		{"wildcard mixed with keys", "proof-frontier/-/EXAMPLE,*=" + account, "is not a project key"},
-		{"lowercase", "proof-frontier/-/example=" + account, "is not a project key"},
-		{"repeated key", "proof-frontier/-/EXAMPLE,EXAMPLE=" + account, "not sorted and named once each"},
-		{"dotted", "proof-frontier/-/EXAMPLE.SECOND=" + account, "is not a project key"},
-		{"too many keys", "proof-frontier/-/AA,AB,AC,AD,AE,AF,AG,AH,AI,AJ,AK,AL,AM,AN,AO,AP,AQ=" + account, "names at most 16"},
-		{"consumer selector", "proof-frontier/-/proof-frontier-dispatch-EXAMPLE=" + account, "is not a project key"},
-		{"Google account", "proof-frontier/-/EXAMPLE=google:" + measureAccount, "must name a Kubernetes ServiceAccount"},
-		{"namespace default account", "proof-frontier/-/EXAMPLE=system:serviceaccount:example-ns:default", "default service account"},
-		{"static credential shape", "proof-frontier/-/EXAMPLE=nkey:example", "account system:serviceaccount:"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			_, err := ParseNATSServices(row.entry, noIssuers)
-			require.ErrorContains(t, err, strconv.Quote(row.entry))
-			require.ErrorContains(t, err, row.why)
-		})
-	}
-	const second = "proof-frontier/-/EXAMPLE=system:serviceaccount:example-other-ns:example-proof-frontier"
-	_, err := ParseNATSServices(first+" "+second, noIssuers)
-	require.ErrorContains(t, err, "lists a second proof-frontier entry")
-	require.ErrorContains(t, err, strconv.Quote(first))
-	require.ErrorContains(t, err, strconv.Quote(second))
-}
-
 func TestParseNATSServicesReadsTheStepDownKind(t *testing.T) {
 	const (
 		worker = "system:serviceaccount:example-ns:example-stepdown"
@@ -778,47 +713,6 @@ func TestParseNATSServicesRefusesAStepDownEntryWithAMachineIDOrANarrowerScope(t 
 	raw := "stepdown/-/ACME=" + account
 	_, err := ParseNATSServices(raw, noIssuers)
 	require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
-}
-
-func TestParseNATSServicesReadsTheOSSVFindKinds(t *testing.T) {
-	const (
-		runner    = "system:serviceaccount:ossv-find:ossv-find-builder"
-		consumers = "system:serviceaccount:ossv-find:ossv-find-consumers"
-	)
-	find, job := "ossv-find/-/*="+runner, "ossv-find-consumers/-/*="+consumers
-	services, err := ParseNATSServices(find+" "+job, noIssuers)
-	require.NoError(t, err)
-	require.Equal(t, []NATSService{
-		{Kind: NATSOSSVFind, Account: inCluster(runner), AllProjects: true, Text: find},
-		{Kind: NATSOSSVFindConsumers, Account: inCluster(consumers), AllProjects: true, Text: job},
-	}, services)
-	require.Equal(t, "ossv-find/"+runner, services[0].Name())
-	require.Equal(t, "ossv-find-consumers/"+consumers, services[1].Name())
-	for _, entry := range services {
-		require.Equal(t, natscred.ServiceUser, entry.User(), "the CONNECT user that asks for %q", entry.Text)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestParseNATSServicesRefusesAnOSSVFindEntryWithAMachineIDOrANarrowerScope(t *testing.T) {
-	const (
-		runner    = "system:serviceaccount:ossv-find:ossv-find-builder"
-		consumers = "system:serviceaccount:ossv-find:ossv-find-consumers"
-		heldBy    = "which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *"
-		form      = "must be <kind>/<machine id or ->/<scope>=<account> entries"
-	)
-	for raw, why := range map[string]string{
-		"ossv-find/host-a/*=" + runner:              "names a machine id, which a ossv-find's grant does not take",
-		"ossv-find/-/-=" + runner:                   "holds the OSS Verify find-index runner to its exchange projects, " + heldBy,
-		"ossv-find/-/ACME=" + runner:                form,
-		"ossv-find-consumers/host-a/*=" + consumers: "names a machine id, which a ossv-find-consumers's grant does not take",
-		"ossv-find-consumers/-/-=" + consumers:      "holds the Job that makes the OSS Verify find-index runner's durable to its exchange projects, " + heldBy,
-		"ossv-find-consumers/-/ACME=" + consumers:   form,
-	} {
-		_, err := ParseNATSServices(raw, noIssuers)
-		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
-		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
-	}
 }
 
 func TestParseNATSServicesReadsTheTopologyKind(t *testing.T) {

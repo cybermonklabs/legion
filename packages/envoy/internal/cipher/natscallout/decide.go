@@ -233,18 +233,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.Measure()
 	case config.NATSJSRead:
 		return natsgrant.JSRead()
-	case config.NATSProofFrontier:
-		if entry.AllProjects {
-			return natsgrant.Permissions{}
-		}
-		grant, _ := natsgrant.ProofFrontier(entry.Projects)
-		return grant
 	case config.NATSStepDown:
 		return natsgrant.StepDown()
-	case config.NATSOSSVFind:
-		return natsgrant.OSSVFind()
-	case config.NATSOSSVFindConsumers:
-		return natsgrant.OSSVFindConsumers()
 	case config.NATSTopology:
 		return natsgrant.Topology()
 	case config.NATSConsumerAge:
@@ -307,14 +297,8 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 		return natsgrant.DispatchOwner(entry.MachineID)
 	case config.NATSDaemon:
 		return natsgrant.DaemonOwner()
-	case config.NATSProofFrontier:
-		return natsgrant.ProofFrontierOwner(entry.Projects)
-	case config.NATSOSSVFind:
-		return natsgrant.OSSVFindOwner()
 	case config.NATSSessionWatch:
 		return natsgrant.SessionWatchOwner()
-	case config.NATSOSSVFindConsumers:
-		return natsgrant.OSSVFindConsumersOwner()
 	case config.NATSTopology:
 		return natsgrant.TopologyOwner()
 	case config.NATSFanout:

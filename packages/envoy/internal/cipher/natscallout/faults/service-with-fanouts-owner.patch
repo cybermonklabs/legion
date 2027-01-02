@@ -10,8 +10,8 @@ diff --git a/packages/envoy/internal/cipher/natscallout/decide.go b/packages/env
  	case config.NATSRoleStorage:
  		return natsgrant.RoleStorage()
  	case config.NATSAuditRead:
-@@ -297,7 +297,7 @@
- 		return natsgrant.OSSVFindConsumersOwner()
+@@ -281,7 +281,7 @@
+ 		return natsgrant.SessionWatchOwner()
  	case config.NATSTopology:
  		return natsgrant.TopologyOwner()
 -	case config.NATSFanout:

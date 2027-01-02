@@ -1194,7 +1194,7 @@ type Config struct {
 	// static ids with interior spaces or characters a service entry cannot carry.
 	// Only json= selects JSON; a bare [ remains a legacy id.
 	// Every listener, webhook-listener, dispatch and edge-listener entry's machine id must occur
-	// in the machine-id list, and every proof-frontier entry's project in the project list.
+	// in the machine-id list.
 	// Two ids that spell one durable, or an id that spells the CI repair reader's durable, are
 	// refused. An invalid entry is refused by its list and position, and a seed split across
 	// entries by its list, never with its text.
@@ -1205,8 +1205,8 @@ type Config struct {
 	// BROKER_NATS_SERVICES is refused while it is unset or empty.
 	// BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
-	// dispatch-listener, listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread,
-	// proof-frontier, stepdown, ossv-find or ossv-find-consumers; intake-receiver takes no machine
+	// dispatch-listener, listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread
+	// or stepdown; intake-receiver takes no machine
 	// id and requires *, receiving the standalone webhook receiver's grant; webhook-listener is the
 	// listener that receives GitHub's webhook, the one listener whose grant publishes GitHub's lane;
 	// broker-wake publishes only notifications.envoy.brokerwake.* and subscribes only
@@ -1217,25 +1217,14 @@ type Config struct {
 	// infos and no message (natsgrant.JSRead): its entry takes no machine id and refuses -, and a
 	// deployment lists one for each account its Legion pods run under. On a server with the tag
 	// envoy-layout-native it signs in as jsread-<account word>, once for each account with stores
-	// (natscred.ReaderUserPrefix), and elsewhere as service; proof-frontier reads only
-	// the Dispatch consumers for its listed projects (natsgrant.ProofFrontier). List at most one
-	// proof-frontier/-/<KEY>[,<KEY>…] entry for a Kubernetes ServiceAccount. Its scope cannot be *,
-	// -, or empty;
+	// (natscred.ReaderUserPrefix), and elsewhere as service;
 	// stepdown is the leader step-down service, whose grant only publishes the leader
 	// step-downs of ENVOY_NOTIFICATIONS and of fan-out's two stores, with those of the readers of
 	// ENVOY_NOTIFICATIONS and of envoy_fanout, and subscribes its own inbox
 	// (natsgrant.StepDown): its entry takes no machine id and refuses -, a deployment may list
 	// more than one, each its own account, and a client asks for one with the CONNECT user
 	// stepdown (natscred.StepDownUser), so its account may also hold an entry for the default
-	// CONNECT user service; ossv-find is the OSS Verify
-	// find-index runner, whose grant reads the info of its one durable of ENVOY_NOTIFICATIONS,
-	// ossv-find-builder, pulls its messages and acknowledges them, creates no consumer and
-	// subscribes its own inbox (natsgrant.OSSVFind); ossv-find-consumers is the Job that makes
-	// that durable, whose grant creates or updates it and reads its info, and no other consumer,
-	// and subscribes its own inbox (natsgrant.OSSVFindConsumers): a create can read every message
-	// a filter subject it names admits, and deliver each to a subject of its choosing,
-	// so the deployment runs that account only in the Job of its apply; each of the two takes no
-	// machine id and refuses -;
+	// CONNECT user service;
 	// topology, the provisioning Job that applies topology's public table, whose grant creates
 	// and updates only the declared streams and their declared consumers, and updates the log (natsgrant.Topology): a
 	// stream create or update carries a configuration whose source or republish can read any

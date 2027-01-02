@@ -912,30 +912,7 @@ func JSRead() Permissions {
 	})
 }
 
-const ProofFrontierInbox = "_INBOX_proof_frontier"
-
 const proofFrontierDurablePrefix = "proof-frontier-dispatch-"
-
-func ProofFrontier(projects []string) (Permissions, error) {
-	if len(projects) == 0 {
-		return Permissions{}, errors.New("natsgrant: proof-frontier requires at least one project key")
-	}
-	if err := oauthwire.ValidProjects(projects); err != nil {
-		return Permissions{}, fmt.Errorf("natsgrant: the proof-frontier projects %q are no list of project keys: %w", projects, err)
-	}
-
-	const durablePrefix = bus.Stream + "." + proofFrontierDurablePrefix
-	publish := make([]string, 0, 4*len(projects))
-	for _, project := range projects {
-		publish = append(publish,
-			jsAPI+"CONSUMER.INFO."+durablePrefix+project,
-			jsAPI+"CONSUMER.MSG.NEXT."+durablePrefix+project,
-			jsAck+durablePrefix+project+".>",
-			jsAPI+"CONSUMER.CREATE."+durablePrefix+project+"."+contracts.DispatchIssueTopicPrefix+project+".>",
-		)
-	}
-	return built(Permissions{Publish: publish, Subscribe: []string{ProofFrontierInbox + ".>"}}), nil
-}
 
 const StepDownInbox = "_INBOX_envoy_stepdown"
 
@@ -966,32 +943,9 @@ func StepDown() Permissions {
 	return built(Permissions{Publish: publish, Subscribe: []string{StepDownInbox + ".>"}})
 }
 
-const OSSVFindInbox = "_INBOX_ossv_find"
-
-const OSSVFindConsumersInbox = "_INBOX_ossv_find_consumers"
-
+// OSSVFindDurable is a durable consumer of the notification stream that no grant may make or read, so
+// each login that could reach it is denied it. The hub keeps its metrics.
 const OSSVFindDurable = "ossv-find-builder"
-
-func OSSVFind() Permissions {
-	return built(Permissions{
-		Publish: []string{
-			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + OSSVFindDurable,
-			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + "." + OSSVFindDurable,
-			jsAck + bus.Stream + "." + OSSVFindDurable + ".>",
-		},
-		Subscribe: []string{OSSVFindInbox + ".>"},
-	})
-}
-
-func OSSVFindConsumers() Permissions {
-	return built(Permissions{
-		Publish: []string{
-			jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + OSSVFindDurable,
-			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + OSSVFindDurable,
-		},
-		Subscribe: []string{OSSVFindConsumersInbox + ".>"},
-	})
-}
 
 // SessionWatchInbox is the inbox prefix of theorem-session's watch (SessionWatch): every answer to
 // its JetStream calls and every delivery of its wake durable arrives under it.

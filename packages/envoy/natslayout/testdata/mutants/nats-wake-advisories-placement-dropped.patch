@@ -4,10 +4,9 @@
 # must fail: TestEachStepPlacesEveryOccupantAsTheReviewedListSays/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -592,7 +592,7 @@ func placements(step Step, storeAccounts []string) []Placement {
+@@ -592,6 +592,6 @@ func placements(step Step, storeAccounts []string) []Placement {
  		natsgrant.KindDispatch, natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
- 		natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
- 		natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe, natsgrant.KindConsumerAge,
+ 		natsgrant.KindMeasure, natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe, natsgrant.KindConsumerAge,
 -		natsgrant.KindConsumerDrill, natsgrant.KindWakeAdvisories,
 +		natsgrant.KindConsumerDrill,
  	} {

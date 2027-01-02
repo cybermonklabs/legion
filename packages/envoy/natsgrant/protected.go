@@ -94,9 +94,6 @@ const (
 	ownerDaemon
 	ownerOperator
 	ownerClickHouse
-	ownerProofFrontier
-	ownerOSSVFind
-	ownerOSSVFindConsumers
 	ownerTopology
 	ownerFanout
 	ownerCatchupStore
@@ -106,7 +103,6 @@ const (
 type ConsumerOwner struct {
 	kind      consumerOwnerKind
 	machineID string
-	projects  []string
 	phase     OperatorPhase
 }
 
@@ -136,18 +132,6 @@ func OperatorOwner(phase OperatorPhase) ConsumerOwner {
 
 func ClickHouseOwner() ConsumerOwner {
 	return ConsumerOwner{kind: ownerClickHouse}
-}
-
-func ProofFrontierOwner(projects []string) ConsumerOwner {
-	return ConsumerOwner{kind: ownerProofFrontier, projects: slices.Clone(projects)}
-}
-
-func OSSVFindOwner() ConsumerOwner {
-	return ConsumerOwner{kind: ownerOSSVFind}
-}
-
-func OSSVFindConsumersOwner() ConsumerOwner {
-	return ConsumerOwner{kind: ownerOSSVFindConsumers}
 }
 
 func TopologyOwner() ConsumerOwner {
@@ -366,18 +350,6 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 	case ownerClickHouse:
 		if name.family == consumerClickHouse {
 			return consumerPull | consumerAck
-		}
-	case ownerProofFrontier:
-		if name.family == consumerProofFrontier && slices.Contains(owner.projects, name.key) {
-			return consumerReaderCalls
-		}
-	case ownerOSSVFind:
-		if name.family == consumerOSSVFind {
-			return consumerPull | consumerAck
-		}
-	case ownerOSSVFindConsumers:
-		if name.family == consumerOSSVFind {
-			return consumerCreate
 		}
 	case ownerTopology:
 		switch name.family {

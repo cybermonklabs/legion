@@ -67,14 +67,8 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 		grant = natsgrant.Measure()
 	case natsgrant.KindJSRead:
 		grant = natsgrant.JSRead()
-	case natsgrant.KindProofFrontier:
-		grant, err = natsgrant.ProofFrontier([]string{"PROJ"})
 	case natsgrant.KindStepDown:
 		grant = natsgrant.StepDown()
-	case natsgrant.KindOSSVFind:
-		grant = natsgrant.OSSVFind()
-	case natsgrant.KindOSSVFindConsumers:
-		grant = natsgrant.OSSVFindConsumers()
 	case natsgrant.KindTopology:
 		grant = natsgrant.Topology()
 	case natsgrant.KindEdgeListener:

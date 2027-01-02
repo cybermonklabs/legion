@@ -122,7 +122,7 @@ Machine ids use that form for service ids, or `json=` followed by a JSON string 
 `json=["example-machine", "example host"]` for static ids with interior spaces.
 Only the `json=` prefix selects JSON; a value beginning with `[` alone keeps the space/comma form.
 Malformed selected JSON is refused without printing its value.
-The first list includes each `proof-frontier` entry's projects; the second includes every listener,
+The second list includes every listener,
 webhook-listener, dispatch, dispatch-listener and edge-listener entry's machine id in `BROKER_NATS_SERVICES`.
 Two machine ids that spell one durable, or an id that spells `listener-ci-repairs`, are refused.
 The auth service refuses a missing, empty, malformed or inconsistent list before it serves.

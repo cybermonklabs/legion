@@ -25,18 +25,11 @@ var operatorPhases = []natsgrant.OperatorPhase{
 	natsgrant.OperatorPhaseHeld,
 }
 
-const (
-	reviewedProject     = "PROJ"
-	reviewedEdgeProject = "P1"
-)
+const reviewedEdgeProject = "P1"
 
 func admittedServiceGrants(t testing.TB, kind config.NATSServiceKind, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
 	t.Helper()
-	project := reviewedProject
-	if kind == config.NATSEdgeListener {
-		project = reviewedEdgeProject
-	}
-	return admittedGrantsOf(t, fixtureInventory(t), kind, project, phases)
+	return admittedGrantsOf(t, fixtureInventory(t), kind, reviewedEdgeProject, phases)
 }
 
 func admittedGrantsOf(t testing.TB, inventory *natsgrant.ProtectedConsumers, kind config.NATSServiceKind, project string, phases []natsgrant.OperatorPhase) []natsgrant.Permissions {
@@ -44,8 +37,6 @@ func admittedGrantsOf(t testing.TB, inventory *natsgrant.ProtectedConsumers, kin
 	entry := config.NATSService{Kind: kind, MachineID: "example-machine", AllProjects: true}
 	if kind == config.NATSEdgeListener {
 		entry.AllProjects, entry.Projects = false, []string{project}
-	} else if kind == config.NATSProofFrontier {
-		entry.MachineID, entry.AllProjects, entry.Projects = "", false, []string{project}
 	}
 	var admitted []natsgrant.Permissions
 	account := config.GlobalNATSAccount

@@ -274,13 +274,6 @@ func loadNATSCallout(getenv func(string) string, identities boot.Settings) (NATS
 		if entry.MachineID != "" && !slices.Contains(listedMachines, entry.MachineID) {
 			return NATSCallout{}, fmt.Errorf("BROKER_NATS_LISTENER_MACHINE_IDS omits machine id %q of BROKER_NATS_SERVICES entry %d", entry.MachineID, index+1)
 		}
-		if entry.Kind == NATSProofFrontier {
-			for _, project := range entry.Projects {
-				if !slices.Contains(listedProjects, project) {
-					return NATSCallout{}, fmt.Errorf("BROKER_NATS_LEGION_PROJECTS omits project %q of BROKER_NATS_SERVICES entry %d", project, index+1)
-				}
-			}
-		}
 	}
 	if settings.WakeReaders, err = ParseNATSWakeReaders(getenv(NATSWakeReadersVariable), listedProjects, services); err != nil {
 		return NATSCallout{}, err

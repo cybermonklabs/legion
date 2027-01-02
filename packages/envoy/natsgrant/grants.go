@@ -17,10 +17,6 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, jetStre
 	if err != nil {
 		return nil, err
 	}
-	frontier, err := ProofFrontier(projects)
-	if err != nil {
-		return nil, err
-	}
 	contextID := strings.Repeat("0", 64)
 	roleSession, err := RoleSession(sessionID, contextID)
 	if err != nil {
@@ -43,8 +39,6 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, jetStre
 		"BrokerWake()":        BrokerWake(),
 		"JSRead()":            JSRead(),
 		"StepDown()":          StepDown(),
-		"OSSVFind()":          OSSVFind(),
-		"OSSVFindConsumers()": OSSVFindConsumers(),
 		"SessionWatch()":      SessionWatch(),
 		"Topology()":          Topology(),
 		"Fanout()":            Fanout(),
@@ -81,7 +75,6 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, jetStre
 	grants["RoleSession("+sessionID+", "+contextID+")"] = roleSession
 	grants["NativeSession("+sessionID+", "+contextID+")"] = nativeSession
 	grants["Program("+sessionID+", "+contextID+")"] = program
-	grants["ProofFrontier("+list+")"] = frontier
 	scoped, err := WithinProjects(Daemon(), projects, daemonAccount)
 	if err != nil {
 		return nil, err

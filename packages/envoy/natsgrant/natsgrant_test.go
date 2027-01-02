@@ -353,47 +353,6 @@ func TestJSReadSubscribesOnlyItsOwnInbox(t *testing.T) {
 	})
 }
 
-// If this test fails because it is brittle, delete it.
-func TestProofFrontierGrantNamesOnlyTheConfiguredDispatchDurablesAndItsInbox(t *testing.T) {
-	grant, err := natsgrant.ProofFrontier([]string{"EXAMPLE", "SECOND"})
-	require.NoError(t, err)
-	require.Equal(t, natsgrant.Permissions{
-		Publish: []string{
-			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE",
-			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE",
-			"$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE.>",
-			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-EXAMPLE.notifications.dispatch.issue.EXAMPLE.>",
-			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND",
-			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND",
-			"$JS.ACK.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND.>",
-			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-SECOND.notifications.dispatch.issue.SECOND.>",
-		},
-		Subscribe: []string{"_INBOX_proof_frontier.>"},
-	}, grant)
-}
-
-func TestProofFrontierGrantRefusesInvalidProjectLists(t *testing.T) {
-	for name, projects := range map[string][]string{
-		"nil list":       nil,
-		"empty list":     {},
-		"empty key":      {""},
-		"exchange scope": {"-"},
-		"wildcard":       {"*"},
-		"wildcard mixed": {"EXAMPLE", "*"},
-		"lowercase":      {"example"},
-		"repeated":       {"EXAMPLE", "EXAMPLE"},
-		"dotted":         {"EXAMPLE.SECOND"},
-		"unsorted":       {"SECOND", "EXAMPLE"},
-		"too many":       strings.Split("AA,AB,AC,AD,AE,AF,AG,AH,AI,AJ,AK,AL,AM,AN,AO,AP,AQ", ","),
-	} {
-		t.Run(name, func(t *testing.T) {
-			grant, err := natsgrant.ProofFrontier(projects)
-			require.Error(t, err)
-			require.Equal(t, natsgrant.Permissions{}, grant)
-		})
-	}
-}
-
 func collisions(grant natsgrant.Permissions, forbidden []string) []string {
 	var found []string
 	for _, entry := range grant.Publish {
@@ -474,81 +433,6 @@ func TestStepDownPublishesOnlyTheLeaderStepDownsOfItsStores(t *testing.T) {
 		want = append(want, "$JS.API.STREAM.LEADER.STEPDOWN."+stream)
 	}
 	require.ElementsMatch(t, want, natsgrant.StepDown().Publish)
-}
-
-// If this test fails because it is brittle, delete it.
-func TestOSSVFindIsExactly(t *testing.T) {
-	require.Equal(t, "ossv-find-builder", natsgrant.OSSVFindDurable)
-	require.Equal(t, natsgrant.Permissions{
-		Publish: []string{
-			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-builder",
-			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ossv-find-builder",
-			"$JS.ACK.ENVOY_NOTIFICATIONS.ossv-find-builder.>",
-		},
-		Subscribe: []string{"_INBOX_ossv_find.>"},
-	}, natsgrant.OSSVFind(), "OSSVFind()")
-}
-
-// If this test fails because it is brittle, delete it.
-func TestOSSVFindConsumersIsExactly(t *testing.T) {
-	require.Equal(t, natsgrant.Permissions{
-		Publish: []string{
-			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder",
-			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ossv-find-builder",
-		},
-		Subscribe: []string{"_INBOX_ossv_find_consumers.>"},
-	}, natsgrant.OSSVFindConsumers(), "OSSVFindConsumers()")
-}
-
-// If this test fails because it is brittle, delete it.
-func TestOSSVFindSubscribesOnlyItsOwnInbox(t *testing.T) {
-	require.Equal(t, "_INBOX_ossv_find", natsgrant.OSSVFindInbox)
-	rows := []struct {
-		name, subscription string
-		admitted           bool
-	}{
-		{"the runner's own inbox", "_INBOX_ossv_find.Fq3kZ.*", true},
-		{"the runner's pull inbox", "_INBOX_ossv_find.Fq3kZ", true},
-		{"the inbox of the Job that makes its durable", "_INBOX_ossv_find_consumers.Fq3kZ.*", false},
-		{"nats.go's inbox, where other clients' replies arrive", "_INBOX.Fq3kZ.*", false},
-		{"the JetStream reader's inbox", "_INBOX_legion_jsread.x.*", false},
-		{"a token under the reply root", "_INBOX_envoy.x.*", false},
-		{"a session's delivery channel", "notifications.envoy.deliver.ses_a", false},
-	}
-	for _, row := range rows {
-		t.Run(row.name, func(t *testing.T) {
-			require.Equal(t, row.admitted, subscribes(t, natsgrant.OSSVFind(), row.subscription),
-				"OSSVFind() admits a subscription to %q", row.subscription)
-		})
-	}
-	t.Run("control: a grant of nats.go's inbox admits its row", func(t *testing.T) {
-		require.True(t, subscribes(t, natsgrant.Daemon(), "_INBOX.Fq3kZ.*"))
-	})
-}
-
-// If this test fails because it is brittle, delete it.
-func TestOSSVFindConsumersSubscribesOnlyItsOwnInbox(t *testing.T) {
-	require.Equal(t, "_INBOX_ossv_find_consumers", natsgrant.OSSVFindConsumersInbox)
-	rows := []struct {
-		name, subscription string
-		admitted           bool
-	}{
-		{"the Job's own inbox", "_INBOX_ossv_find_consumers.Fq3kZ.*", true},
-		{"the runner's inbox", "_INBOX_ossv_find.Fq3kZ.*", false},
-		{"nats.go's inbox, where other clients' replies arrive", "_INBOX.Fq3kZ.*", false},
-		{"the JetStream reader's inbox", "_INBOX_legion_jsread.x.*", false},
-		{"a token under the reply root", "_INBOX_envoy.x.*", false},
-		{"a session's delivery channel", "notifications.envoy.deliver.ses_a", false},
-	}
-	for _, row := range rows {
-		t.Run(row.name, func(t *testing.T) {
-			require.Equal(t, row.admitted, subscribes(t, natsgrant.OSSVFindConsumers(), row.subscription),
-				"OSSVFindConsumers() admits a subscription to %q", row.subscription)
-		})
-	}
-	t.Run("control: a grant of nats.go's inbox admits its row", func(t *testing.T) {
-		require.True(t, subscribes(t, natsgrant.Daemon(), "_INBOX.Fq3kZ.*"))
-	})
 }
 
 func topologyPublish(t *testing.T) []string {
@@ -654,8 +538,6 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	export := natsgrant.ReplyRoot + ".>"
 	session, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
-	frontier, err := natsgrant.ProofFrontier([]string{"EXAMPLE"})
-	require.NoError(t, err)
 	wakes, err := natsgrant.WakeAdvisories(jetStreamWord, []string{"legion-go-EXAMPLE-wake"})
 	require.NoError(t, err)
 	rows := []struct {
@@ -673,10 +555,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"session", session, "", nil},
 		{"measure", natsgrant.Measure(), natsgrant.MeasureInbox, []string{"_INBOX_envoy_measure.>"}},
 		{"jsread", natsgrant.JSRead(), "", []string{"_INBOX_legion_jsread.>"}},
-		{"proof-frontier", frontier, "", []string{"_INBOX_proof_frontier.>"}},
 		{"stepdown", natsgrant.StepDown(), "", []string{"_INBOX_envoy_stepdown.>"}},
-		{"ossv-find", natsgrant.OSSVFind(), "", []string{"_INBOX_ossv_find.>"}},
-		{"ossv-find-consumers", natsgrant.OSSVFindConsumers(), "", []string{"_INBOX_ossv_find_consumers.>"}},
 		{"topology", natsgrant.Topology(), natsgrant.TopologyInbox, nil},
 		{"operator", natsgrant.Operator(natsgrant.OperatorPhaseReleased), natsgrant.OperatorInbox, nil},
 		{"intake receiver", natsgrant.IntakeReceiver(), bus.IntakeReceiverInbox, nil},

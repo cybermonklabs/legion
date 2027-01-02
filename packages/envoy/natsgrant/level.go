@@ -99,12 +99,6 @@ func builderOwner(name, key string) ConsumerOwner {
 		return OperatorOwner(OperatorPhaseHeld)
 	case "ClickHouse":
 		return ClickHouseOwner()
-	case "ProofFrontier":
-		return ProofFrontierOwner([]string{key})
-	case "OSSVFind":
-		return OSSVFindOwner()
-	case "OSSVFindConsumers":
-		return OSSVFindConsumersOwner()
 	case "Topology":
 		return TopologyOwner()
 	case writerFanout:

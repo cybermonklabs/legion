@@ -31,10 +31,7 @@ const (
 	NATSDaemon            NATSServiceKind = natsgrant.KindDaemon
 	NATSMeasure           NATSServiceKind = natsgrant.KindMeasure
 	NATSJSRead            NATSServiceKind = natsgrant.KindJSRead
-	NATSProofFrontier     NATSServiceKind = natsgrant.KindProofFrontier
 	NATSStepDown          NATSServiceKind = natsgrant.KindStepDown
-	NATSOSSVFind          NATSServiceKind = natsgrant.KindOSSVFind
-	NATSOSSVFindConsumers NATSServiceKind = natsgrant.KindOSSVFindConsumers
 	NATSOperator          NATSServiceKind = natsgrant.KindOperator
 	NATSProbe             NATSServiceKind = natsgrant.KindProbe
 	NATSEdgeListener      NATSServiceKind = natsgrant.KindEdgeListener
@@ -61,8 +58,7 @@ var natsServiceMachines = map[NATSServiceKind]bool{
 	NATSDispatch: true, NATSDispatchListener: true, NATSListener: true, NATSWebhookListener: true, NATSEdgeListener: true,
 	NATSIntakeReceiver: false, NATSDaemon: false, NATSMeasure: false, NATSJSRead: false,
 	NATSCatchupStore: false, NATSCatchupAnswer: false, NATSFanout: false, NATSFanoutAnswer: false,
-	NATSProofFrontier: false, NATSStepDown: false, NATSOSSVFind: false, NATSOSSVFindConsumers: false,
-	NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
+	NATSStepDown: false, NATSOperator: false, NATSProbe: false, NATSTopology: false, NATSConsumerAge: false,
 	NATSConsumerDrill: false, NATSWakeAdvisories: false, NATSCaptureRead: false, NATSSessionMove: false, NATSRoleService: false,
 	NATSRoleStorage: false, NATSConnectionCut: false,
 	NATSAuditRead: false, NATSAuditDrill: false, NATSAuditDrillControl: false,
@@ -73,7 +69,7 @@ func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsS
 
 func (kind NATSServiceKind) RequiresKubernetes() bool {
 	switch kind {
-	case NATSProofFrontier, NATSCaptureRead, NATSAuditRead, NATSAuditDrill, NATSAuditDrillControl,
+	case NATSCaptureRead, NATSAuditRead, NATSAuditDrill, NATSAuditDrillControl,
 		NATSCatchupStore, NATSCatchupAnswer, NATSConnectionCut, NATSFanout, NATSFanoutAnswer, NATSSessionWatch:
 		return true
 	default:
@@ -83,7 +79,7 @@ func (kind NATSServiceKind) RequiresKubernetes() bool {
 
 func onlyOne(kind NATSServiceKind) bool {
 	switch kind {
-	case NATSOperator, NATSProbe, NATSProofFrontier, NATSConsumerDrill, NATSFanout, NATSFanoutAnswer, NATSSessionWatch:
+	case NATSOperator, NATSProbe, NATSConsumerDrill, NATSFanout, NATSFanoutAnswer, NATSSessionWatch:
 		return true
 	}
 	return false
@@ -223,7 +219,7 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 		for _, kind := range NATSServiceKinds() {
 			kinds = append(kinds, string(kind))
 		}
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of %s and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, strings.Join(kinds, ", "), text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener, the kind one of %s and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, strings.Join(kinds, ", "), text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
@@ -257,7 +253,7 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 	switch {
 	case entry.Kind == NATSEdgeListener && (scope == allProjectsScope || scope == exchangeScope):
 		return NATSService{}, fmt.Errorf("%s entry %q gives an edge listener %s, and an edge listener serves only the projects its entry names: write them as <KEY>[,<KEY>…]", NATSServicesVariable, text, scope)
-	case entry.Kind == NATSEdgeListener || entry.Kind == NATSProofFrontier:
+	case entry.Kind == NATSEdgeListener:
 		projects, err := serviceProjects(text, scope)
 		if err != nil {
 			return NATSService{}, err
@@ -281,10 +277,6 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q holds the JetStream reader to its exchange projects, which its grant cannot be held to: its stream reads list every project's subjects, so write *", NATSServicesVariable, text)
 		case NATSStepDown:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the leader step-down service to its exchange projects, which its grant cannot be held to: it holds the leader step-down of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
-		case NATSOSSVFind:
-			return NATSService{}, fmt.Errorf("%s entry %q holds the OSS Verify find-index runner to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
-		case NATSOSSVFindConsumers:
-			return NATSService{}, fmt.Errorf("%s entry %q holds the Job that makes the OSS Verify find-index runner's durable to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
 		case NATSTopology:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the topology service to its exchange projects, which its grant cannot be held to: it creates and updates streams, and no project scope can hold a stream create, so write *", NATSServicesVariable, text)
 		case NATSConsumerAge, NATSConsumerDrill:

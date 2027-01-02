@@ -607,8 +607,6 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		{"measure", natscred.ServiceUser, platformToken{account: measureAccount, google: true, issued: issued, expiry: issued.Add(longest)}, capped},
 		{"jsread", natscred.ServiceUser, long(jsreadAccount), capped},
 		{"stepdown", natscred.StepDownUser, long(stepdownAccount), capped},
-		{"ossv-find", natscred.ServiceUser, long(ossvFindAccount), capped},
-		{"ossv-find-consumers", natscred.ServiceUser, long(ossvFindConsumersAccount), capped},
 		{"probe", natscred.ServiceUser, long(probeAccount), capped},
 		{"operator", natscred.ServiceUser, long(operatorAccount), tenMinutes},
 		{"role-service", natscred.RoleServiceUser, long(roleServiceAccount), tenMinutes},

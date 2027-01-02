@@ -4753,8 +4753,8 @@ every 30 seconds. The PodMonitoring's metric relabeling drops each series whose 
 `nats_consumer_.+` before Managed Prometheus stores it, since each carries a consumer's
 `consumer_name` and `consumer_desc`, which every holder of `monitoring.timeSeries.list` in the
 project could read, with one exception: it keeps each series whose `consumer_name` is
-`ossv-find-builder` (`natsgrant.OSSVFindDurable`), the durable consumer of `ENVOY_NOTIFICATIONS`
-that the OSS Verify find-index runner reads, whose name carries no project's text, so that an
+`ossv-find-builder` (`natsgrant.OSSVFindDurable`), a durable consumer of `ENVOY_NOTIFICATIONS`
+that no login may make or read, whose name carries no project's text, so that an
 alert can read its `nats_consumer_num_pending` and `nats_consumer_num_ack_pending`.
 Relabeling's regular expressions have no negative lookahead, so it is three rules. A `replace`
 writes the label `__tmp_kept_consumer` on each series whose name and `consumer_name`, joined by

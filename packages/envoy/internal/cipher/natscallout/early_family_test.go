@@ -56,8 +56,6 @@ func TestEarlyFamilyCallout(t *testing.T) {
 					entry.MachineID = "example-machine"
 				case config.NATSEdgeListener:
 					entry.MachineID, entry.AllProjects, entry.Projects = "example-machine", false, []string{"INFRA"}
-				case config.NATSProofFrontier:
-					entry.AllProjects, entry.Projects = false, []string{"INFRA"}
 				}
 				grant := issue(t, Deps{
 					Hold: protectedHold(t, phase),

@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The NATS auth service no longer admits the kinds `proof-frontier`, `ossv-find` and `ossv-find-consumers`, and `natsgrant` has no grant for them. Before the update, take each entry of these kinds out of `BROKER_NATS_SERVICES`: with one left, the service does not start, and its error names the entry. The durable consumers `ossv-find-builder` and `proof-frontier-dispatch-<project>` stay protected names of the hub, now with no login that may make or read them.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-7057

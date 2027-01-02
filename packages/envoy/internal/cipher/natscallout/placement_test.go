@@ -75,8 +75,7 @@ func placementAccountOf(kind config.NATSServiceKind) string {
 }
 
 // placementEntry is the rig's BROKER_NATS_SERVICES entry of kind: a machine id for the kinds whose
-// grant takes one, the projects of an edge listener's and a proof-frontier entry, and every project
-// for the others.
+// grant takes one, the project of an edge listener's entry, and every project for the others.
 func placementEntry(kind config.NATSServiceKind) string {
 	machineID, scope := "-", "*"
 	switch kind {
@@ -84,8 +83,6 @@ func placementEntry(kind config.NATSServiceKind) string {
 		machineID = "example-" + string(kind)
 	case config.NATSEdgeListener:
 		machineID, scope = "edge-a", "PRIV"
-	case config.NATSProofFrontier:
-		scope = "EXAMPLE"
 	}
 	return string(kind) + "/" + machineID + "/" + scope + "=" + placementAccountOf(kind)
 }
@@ -819,7 +816,7 @@ func ungranted(operations []reviewed.SupportedOperation, grants map[string][]nat
 // writes, such as a role's kept session or daemon lane, and no service import carries one out of its
 // account. Only the reviewed
 // operations are checked: no operation is read off a grant's wildcards, since notifications.> is no
-// evidence of a publisher. The control rows drop from the proof-frontier grant the pull of its
+// evidence of a publisher. The control rows drop from the session watch's grant the pull of its
 // durable, which crosses, and from the edge listener's its project's role lanes, which do not, and
 // the grant check then names each.
 func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
@@ -902,8 +899,8 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	}
 	t.Run("dropped-grant", func(t *testing.T) {
 		for kind, dropped := range map[string]string{
-			natsgrant.KindProofFrontier: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.proof-frontier-dispatch-" + reviewedProject,
-			natsgrant.KindEdgeListener:  "notifications.role." + reviewedEdgeProject + ".r1",
+			natsgrant.KindSessionWatch: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
+			natsgrant.KindEdgeListener: "notifications.role." + reviewedEdgeProject + ".r1",
 		} {
 			narrowed := maps.Clone(grants)
 			narrowed[kind] = nil
