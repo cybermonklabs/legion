@@ -76,6 +76,8 @@ spec:
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
+      nodeSelector:
+        cloud.google.com/compute-class: __DISPATCH_COMPUTE_CLASS__
       # Production's spread (packages/envoy/infra/gcp/dispatch_kube.go's dispatchSpread): no two
       # servers of a Deployment on one node, and its servers over two zones or more.
       affinity:

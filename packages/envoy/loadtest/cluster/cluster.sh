@@ -11,6 +11,7 @@
 #                 --production-repo OWNER/REPO [--pg-volume 100Gi | --source-size-gib G --claim-multiple M]
 #                 [--pg-cpu 32] [--pg-memory 208Gi] [--pg-compute-class dispatch-scratch-db|none]
 #                 [--runner-cpu 8] [--runner-memory 16Gi] [--runner-compute-class none]
+#                 [--dispatch-compute-class none]
 #                 [--listener-cpu 1] [--listener-memory 3Gi]
 #                 [--listener-image REF] [--nats-image REF] [--nats-volume 31Gi]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
@@ -49,7 +50,8 @@
 #       production's Cloud SQL tier by default, db-custom-32-212992: --pg-cpu 32 / --pg-memory
 #       208Gi, requests equal to limits, on a node of the ComputeClass --pg-compute-class, default
 #       dispatch-scratch-db, whose nodeSelector Autopilot answers with its toleration; each Dispatch
-#       server --dispatch-cpu 16 / --dispatch-memory, default 32Gi, which state.json keeps as
+#       server --dispatch-cpu 16 / --dispatch-memory on a node of the class --dispatch-compute-class (none
+#       leaves it to the namespace, whose class can share a machine's processors), default 32Gi, which state.json keeps as
 #       dispatch_memory for every later render, the listener's one pod --listener-cpu 1 / --listener-memory 3Gi, which
 #       each step's layout.json names, dispatch-listener 500m / 1Gi, the token issuer 50m / 64Mi, NATS 3 × 5 / 32Gi, runner
 #       --runner-cpu 8 / --runner-memory 16Gi), checks that the
@@ -3413,7 +3415,7 @@ declare -A PLACEHOLDER_KIND=(
   [OIDC_KEY_ID]=b64url256 [OIDC_KEY_X]=b64url256 [OIDC_KEY_Y]=b64url256
   [DSN_HOST]=dsn_host [DSN_PORT]=port [DSN_LOGIN_SECRET]=pod [DSN_SSLMODE]=sslmode [DSN_INSTANCE]=pod
   [DSN_DBNAME]=dbname [DATABASE_URL_KEY]=secret_key [PG_COMPUTE_CLASS]=label_value
-  [RUNNER_CPU]=cpu [RUNNER_MEMORY]=memory [RUNNER_COMPUTE_CLASS]=label_value
+  [RUNNER_CPU]=cpu [RUNNER_MEMORY]=memory [RUNNER_COMPUTE_CLASS]=label_value [DISPATCH_COMPUTE_CLASS]=label_value
   [RESTORE_ROLE]=pod [RESTORE_SERVICE_ACCOUNT]=pod [RESTORE_DEADLINE]=restore_deadline [RUNNER_DEADLINE]=restore_deadline [DUMP_BUCKET]=bucket [DUMP_CLAIM]=pod [DUMP_PREFIX]=dump_prefix
   [GOOGLE_API_ADDRESS]=ip
   [LISTENER_CPU]=dispatch_cpu [LISTENER_MEMORY]=memory [LISTENER_GOMEMLIMIT]=gomemlimit
@@ -3448,7 +3450,7 @@ declare -A PLACEHOLDER_KIND=(
 for setting in "${POOL_SETTINGS[@]}"; do PLACEHOLDER_KIND[$setting]=pool_size; done
 unset setting
 
-LABEL_PLACEHOLDERS=" DISPATCH_BUILD PG_COMPUTE_CLASS RUNNER_COMPUTE_CLASS SCRATCH_SQL_RUN "
+LABEL_PLACEHOLDERS=" DISPATCH_BUILD DISPATCH_COMPUTE_CLASS PG_COMPUTE_CLASS RUNNER_COMPUTE_CLASS SCRATCH_SQL_RUN "
 OPTIONAL_PLACEHOLDERS=" DISPATCH_ROLES DISPATCH_MIGRATE_STEP DISPATCH_FINAL_METRICS_LOG ${POOL_SETTINGS[*]} MERGE_WINDOW_REPOS MERGE_WINDOW_WORKER_URL MERGE_BOT_MODES MERGE_BOT_GROUP_SIZES MERGE_GROUP_CANCELS STUB_MERGE_WINDOW_NO_RECORD "
 OPTIONAL_PLACEHOLDERS+="LEGION_STATE_TOKEN_URLS RECALL_STORAGE_CLASS DUMP_BUCKET DUMP_CLAIM "
 NATS_IMAGE_LINE='^\([[:blank:]]*image: \)[^ ]*/library/nats@sha256:[0-9a-f]\{64\}$'
@@ -3585,6 +3587,7 @@ manifest_values() {
     "PG_TIER=\(.postgres.tier)", "PG_CPU=\(.postgres.cpu)", "PG_MEMORY=\(.postgres.memory)",
     "PG_VOLUME=\(.postgres.volume)", "PG_COMPUTE_CLASS=\(.postgres.compute_class // "")",
     "RUNNER_CPU=\(.runner.cpu // $runner_cpu)", "RUNNER_MEMORY=\(.runner.memory // $runner_memory)", "RUNNER_COMPUTE_CLASS=\(.runner.compute_class // "")",
+    "DISPATCH_COMPUTE_CLASS=\(.dispatch_compute_class // "")",
     "LISTENER_CPU=\(.listener.cpu // $listener_cpu)", "LISTENER_MEMORY=\(.listener.memory // $listener_memory)",
     "LISTENER_GOMEMLIMIT=\(.listener.memory // $listener_memory | rtrimstr("Gi") | tonumber * 5120 / 6 | floor)MiB",
     "NATS_CLAIM=\(.hub_claim_gi // $hub_claim_default)Gi", "RUNNER_DEADLINE=\(.runner_deadline_seconds // $runner_deadline)",
@@ -8913,7 +8916,7 @@ resolve_runner_pod() {
 
 UP_LAYOUT_FLAGS="layout dispatch-replicas dispatch-cpu api-replicas api-cpu api-memory api-pools worker-replicas worker-cpu worker-memory worker-pools"
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
-UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class runner-cpu runner-memory runner-compute-class dispatch-memory listener-cpu listener-memory listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
+UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class runner-cpu runner-memory runner-compute-class dispatch-compute-class dispatch-memory listener-cpu listener-memory listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched db-empty attribute-spend"
 REPLAY_MIX_VALUE_FLAGS="public-projects mix phase-mix share mix-top-up mix-items agent-sessions search-profile edit-documents rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute warmup probe hot-set-relations graph-kinds fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency embed-query-delays production-answers production-tables phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record expect-search-read ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
 
@@ -9010,6 +9013,8 @@ up_run() {
   [ "$pg_class" != none ] || pg_class=""
   local runner_cpu=${OPT[runner-cpu]:-$RUNNER_CPU_DEFAULT} runner_memory=${OPT[runner-memory]:-$RUNNER_MEMORY_DEFAULT} runner_class=${OPT[runner-compute-class]:-none}
   [ "$runner_class" != none ] || runner_class=""
+  local dispatch_class=${OPT[dispatch-compute-class]:-none}
+  [ "$dispatch_class" != none ] || dispatch_class=""
   local listener_cpu=${OPT[listener-cpu]:-$LISTENER_CPU_DEFAULT} listener_memory=${OPT[listener-memory]:-$LISTENER_MEMORY_DEFAULT}
   PRODUCTION_REPO=${OPT[production-repo]:-}
   local tool tools=(kubectl jq curl gh go git setsid timeout sha256sum awk tar gzip base64)
@@ -9050,6 +9055,8 @@ up_run() {
   valid memory "$runner_memory" || die "up: --runner-memory '$runner_memory' is not a whole number of Gi (default $RUNNER_MEMORY_DEFAULT): the pod that drives the load"
   [ -z "$runner_class" ] || valid label_value "$runner_class" ||
     die "up: --runner-compute-class '$runner_class' is not a ComputeClass name, or none (default none)"
+  [ -z "$dispatch_class" ] || valid label_value "$dispatch_class" ||
+    die "up: --dispatch-compute-class '$dispatch_class' is not a ComputeClass name, or none (default none)"
   valid dispatch_cpu "$listener_cpu" ||
     die "up: --listener-cpu '$listener_cpu' is not a whole number of CPUs from 1 to 99, or millicores (default $LISTENER_CPU_DEFAULT): the one pod that takes the sessions and the webhooks"
   valid memory "$listener_memory" ||
@@ -9243,10 +9250,10 @@ up_run() {
       secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk, push_vapid_key: $pvk, stub_chat_token: $ct, stub_broker_token: $bt,
         sign_in_client_secret: $sic}}' >"$STATE")
   chmod 600 "$STATE"
-  # shellcheck disable=SC2016 # $c, $b, $d, $n, $lc, $lm, $rc, $rm, $rk and $sp are jq's variables
-  state_set '.runner = {cpu: $rc, memory: $rm, compute_class: (if $rk == "" then null else $rk end)} | .listener = {cpu: $lc, memory: $lm} | .hub_claim_gi = $c | .hub_claim_bytes = (if $b == "" then null else ($b | tonumber) end) | .runner_deadline_seconds = $d | .named_days = $n | .sql_proxy = $sp' \
+  # shellcheck disable=SC2016 # $c, $b, $d, $n, $lc, $lm, $rc, $rm, $rk, $dk and $sp are jq's variables
+  state_set '.runner = {cpu: $rc, memory: $rm, compute_class: (if $rk == "" then null else $rk end)} | .dispatch_compute_class = (if $dk == "" then null else $dk end) | .listener = {cpu: $lc, memory: $lm} | .hub_claim_gi = $c | .hub_claim_bytes = (if $b == "" then null else ($b | tonumber) end) | .runner_deadline_seconds = $d | .named_days = $n | .sql_proxy = $sp' \
     --argjson sp "$SQL_PROXY" --arg lc "$listener_cpu" --arg lm "$listener_memory" \
-    --arg rc "$runner_cpu" --arg rm "$runner_memory" --arg rk "$runner_class" --argjson c "$HUB_CLAIM_GI" --arg b "$HUB_CLAIM_BYTES" --argjson d "$(job_pod_deadline "$RUNNER_DEADLINE_SECONDS")" --argjson n "$named_days"
+    --arg rc "$runner_cpu" --arg rm "$runner_memory" --arg rk "$runner_class" --arg dk "$dispatch_class" --argjson c "$HUB_CLAIM_GI" --arg b "$HUB_CLAIM_BYTES" --argjson d "$(job_pod_deadline "$RUNNER_DEADLINE_SECONDS")" --argjson n "$named_days"
   local sample
   for sample in chat gateway broker merge-window identity file-store; do
     [ -z "${OPT[$sample-sample]:-}" ] || install -m 600 -- "${OPT[$sample-sample]}" "$RUN_DIR/tmp/$sample-sample.json" ||
@@ -11474,7 +11481,7 @@ cmd_hold() {
 
 cmd_all() {
   dispatch_env_split "$@"
-  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class runner-cpu runner-memory runner-compute-class dispatch-memory listener-cpu listener-memory listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix grace-seconds prestop-seconds chat-sample chat-no-record gateway-sample gateway-no-record broker-sample broker-no-record identity-sample identity-no-record legion-sample file-store-sample file-store-no-record file-store-latency profile manifest upload-issue keep-for" "keep no-migrate-job attribute-spend" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
+  parse "namespace storage-class dispatch-commit pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class runner-cpu runner-memory runner-compute-class dispatch-compute-class dispatch-memory listener-cpu listener-memory listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix grace-seconds prestop-seconds chat-sample chat-no-record gateway-sample gateway-no-record broker-sample broker-no-record identity-sample identity-no-record legion-sample file-store-sample file-store-no-record file-store-latency profile manifest upload-issue keep-for" "keep no-migrate-job attribute-spend" ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   positional 0 "no positional arguments"
   local step_d hour_d replay_to refine collect_rc issue=${OPT[upload-issue]:-} manifest=${OPT[manifest]:-} why
   case ${OPT[profile]:-} in
