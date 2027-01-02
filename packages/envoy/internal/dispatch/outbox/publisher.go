@@ -2783,12 +2783,10 @@ func mayCarryIntents(event model.Event) bool {
 }
 
 func intentCommentOf(intents []eventIntent) string {
-	for _, one := range intents {
-		if one.intent.PostKind == model.IntentPostComment {
-			return one.intent.PostID
-		}
+	if len(intents) == 0 {
+		return ""
 	}
-	return ""
+	return intents[0].intent.PostID
 }
 
 func intentTargetsOf(intents []eventIntent) []string {

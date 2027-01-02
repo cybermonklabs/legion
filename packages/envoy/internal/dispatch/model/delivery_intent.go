@@ -243,12 +243,6 @@ type RelayFunc func(ctx context.Context, intent DeliveryIntent, turn *SendTurn, 
 // destination that a send of the relay reached. OnTakenByRoleService follows it where Envoy's role
 // service took that send: its answer does not say when the bus acknowledged the copy.
 //
-// Guard is the outbox's guard against two of its relays of one intent at once: it reports
-// whether no other relay of the outbox runs the intent, and answers the release of the take where
-// none does. The relay of a pair's later intent takes the pair's first intent through it before
-// it relays that one, as the outbox takes every intent it relays itself; nil takes every intent,
-// a relay a test runs with no outbox.
-//
 // Deadline is when the hold ends, nil for a relay that a test runs with no outbox: a send that waited
 // before it left reads it, and the relay answers ErrFencePassed where it had passed.
 type Fence struct {
@@ -256,7 +250,6 @@ type Fence struct {
 	Hold                 func(ctx context.Context, tx pgx.Tx) error
 	OnDelivered          func(destination string)
 	OnTakenByRoleService func()
-	Guard                func(intent DeliveryIntent) (release func(), taken bool)
 	Deadline             func() time.Time
 	// OnAcknowledged takes the time from the relay's send to the answer that accepted it.
 	OnAcknowledged func(roundTrip time.Duration)
@@ -272,14 +265,6 @@ func (f Fence) Lock(ctx context.Context, tx pgx.Tx) error {
 		return nil
 	}
 	return f.Hold(ctx, tx)
-}
-
-// Take takes intent through f.Guard, and takes every intent where f has none.
-func (f Fence) Take(intent DeliveryIntent) (release func(), taken bool) {
-	if f.Guard == nil {
-		return func() {}, true
-	}
-	return f.Guard(intent)
 }
 
 // Delivered calls f.OnDelivered, where it is set.

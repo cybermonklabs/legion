@@ -166,7 +166,7 @@ func TestADeleteWaitsForTheRelaysHoldOfAnAttemptPastTheRolesDefault(t *testing.T
 			return err
 		}},
 		{name: "a session", refused: true, write: func(ctx context.Context, tx pgx.Tx, attempt attempts.Key) error {
-			_, _, held, err := attempts.Resolve(ctx, tx, attempt, attempts.Resolution{Delivery: "steer", SessionID: new("s1")})
+			_, held, err := attempts.Resolve(ctx, tx, attempt, attempts.Resolution{Delivery: "steer", SessionID: new("s1")})
 			if err == nil && !held {
 				err = errors.New("the attempt does not wait")
 			}

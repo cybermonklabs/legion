@@ -566,7 +566,7 @@ func (s *Server) RecordCommentIntentResolution(
 		return model.CommentDelivery{}, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	recorded, _, held, err = attempts.Resolve(ctx, tx, attempts.KeyOf(intent), attempts.Resolution{
+	recorded, held, err = attempts.Resolve(ctx, tx, attempts.KeyOf(intent), attempts.Resolution{
 		Delivery: target.Delivery, SessionID: target.SessionID, ResolveError: resolveError, NamesExactly: target.namesExactly,
 	})
 	if err != nil || !held {

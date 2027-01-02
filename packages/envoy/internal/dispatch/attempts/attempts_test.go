@@ -78,7 +78,7 @@ func (r rig) open(post, target string) attempts.Key {
 	r.Helper()
 	number := 0
 	r.in(func(ctx context.Context, tx pgx.Tx) (err error) {
-		number, _, err = attempts.OpenNext(ctx, tx, attempts.Next{
+		number, err = attempts.OpenNext(ctx, tx, attempts.Next{
 			PostID: post, Target: target, Delivery: "aside", RequestedBy: model.Actor{Kind: "user", ID: "alice"},
 		})
 		return err
@@ -264,21 +264,25 @@ func TestTwoEndsOfOneSendingLeaveTheOneThatHeldTheAttempt(t *testing.T) {
 	if ended, err := attempts.End(ctx, holder, attempt, attempts.Ending{Outcome: model.IntentSent}); err != nil || !ended {
 		t.Fatalf("the first end: %v, %v", ended, err)
 	}
-	second := make(chan bool, 1)
+	type answer struct {
+		ended bool
+		err   error
+	}
+	second := make(chan answer, 1)
 	go func() {
-		ended := true
-		_ = pgx.BeginFunc(ctx, r.db.Pool, func(tx pgx.Tx) (err error) {
-			ended, err = attempts.End(ctx, tx, attempt, attempts.Ending{Outcome: model.IntentFailed})
+		var got answer
+		got.err = pgx.BeginFunc(ctx, r.db.Pool, func(tx pgx.Tx) (err error) {
+			got.ended, err = attempts.End(ctx, tx, attempt, attempts.Ending{Outcome: model.IntentFailed})
 			return err
 		})
-		second <- ended
+		second <- got
 	}()
 	storetest.WaitForLockWaiters(t, holder, 1)
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if testwait.Receive(t, "the second end", second) {
-		t.Error("the second end answers that it ended the sending")
+	if got := testwait.Receive(t, "the second end", second); got.err != nil || got.ended {
+		t.Errorf("the second end answers that it ended the sending: %t (%v), want false", got.ended, got.err)
 	}
 	if got := r.row(attempt)["send_outcome"]; got != model.IntentSent {
 		t.Errorf("the sending ended as %v, want the first end's %s", got, model.IntentSent)

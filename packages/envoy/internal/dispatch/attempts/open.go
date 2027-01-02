@@ -64,12 +64,12 @@ type Next struct {
 	QueuesUnknownSession bool
 }
 
-// OpenNext opens next, which its writer holds from claimedAt on. The caller has locked what keeps a second writer from
+// OpenNext opens next, claimed by its writer, and answers its number. The caller has locked what keeps a second writer from
 // opening the same number.
-func OpenNext(ctx context.Context, tx pgx.Tx, next Next) (number int, claimedAt time.Time, err error) {
+func OpenNext(ctx context.Context, tx pgx.Tx, next Next) (number int, err error) {
 	requester, err := json.Marshal(next.RequestedBy)
 	if err != nil {
-		return 0, time.Time{}, err
+		return 0, err
 	}
 	err = tx.QueryRow(ctx, `
 		insert into comment_deliveries (comment_id, target, attempt, delivery, state, claimed_at, requested_by,
@@ -79,9 +79,9 @@ func OpenNext(ctx context.Context, tx pgx.Tx, next Next) (number int, claimedAt 
 		       (select earliest.connected_only from comment_deliveries earliest
 		        where earliest.comment_id = $1::uuid and earliest.target = $2::text order by earliest.attempt limit 1)
 		from comment_deliveries where comment_id = $1::uuid and target = $2::text
-		returning attempt, claimed_at
-	`, next.PostID, next.Target, next.Delivery, requester, next.QueuesUnknownSession).Scan(&number, &claimedAt)
-	return number, claimedAt, err
+		returning attempt
+	`, next.PostID, next.Target, next.Delivery, requester, next.QueuesUnknownSession).Scan(&number)
+	return number, err
 }
 
 // Send is the place of an attempt in the queue.

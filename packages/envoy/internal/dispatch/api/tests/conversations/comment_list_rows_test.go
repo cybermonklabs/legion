@@ -124,7 +124,7 @@ func claimCommentDelivery(t *testing.T, served *api.ServerForTest, comment strin
 		t.Fatalf("open the claim's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, _, err := attempts.OpenNext(ctx, tx, attempts.Next{
+	if _, err := attempts.OpenNext(ctx, tx, attempts.Next{
 		PostID: comment, Target: "session:s1", Delivery: "steer", RequestedBy: model.Actor{Kind: "user", ID: "alice"},
 	}); err != nil {
 		t.Fatalf("claim the delivery attempt: %v", err)
