@@ -1,0 +1,89 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ask": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "issue": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kind": {
+      "enum": [
+        "blocker",
+        "check",
+        "changes_requested",
+        "queue",
+        "merge",
+        "ask",
+        "review",
+        "agent",
+        "unclaimed",
+        "none"
+      ],
+      "type": "string"
+    },
+    "label": {
+      "type": "string"
+    },
+    "reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "session": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "since": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "since_basis": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "since_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "url": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "label",
+    "since",
+    "since_basis",
+    "since_unknown",
+    "reason",
+    "issue",
+    "ask",
+    "session",
+    "url"
+  ],
+  "type": "object"
+}

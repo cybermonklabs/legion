@@ -337,6 +337,7 @@ type Deps struct {
 	// itself, goes there whatever Logger is. A test that reads the server's lines passes one of its
 	// own, so it runs beside the others.
 	Logger               *slog.Logger
+	ActivityDeps         `dispatch:"private"`
 	ChecksDeps           `dispatch:"private"`
 	IssuesDeps           `dispatch:"private"`
 	DeploysDeps          `dispatch:"private"`

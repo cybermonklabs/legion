@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "line": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/StuckLine"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "pulls": {
+      "items": {
+        "$ref": "#/components/schemas/StuckPull"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "line",
+    "pulls"
+  ],
+  "type": "object"
+}

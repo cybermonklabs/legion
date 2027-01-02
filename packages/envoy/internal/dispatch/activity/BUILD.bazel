@@ -1,3 +1,4 @@
+load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
@@ -5,6 +6,7 @@ go_library(
     srcs = [
         "activity.go",
         "claim.go",
+        "cut.go",
         "rows.go",
         "scope.go",
         "store.go",
@@ -17,6 +19,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/text",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -25,15 +28,31 @@ go_test(
     name = "activity_test",
     timeout = "moderate",
     srcs = [
+        "cut_test.go",
+        "recheck_test.go",
         "scope_test.go",
+        "views_test.go",
         "window_test.go",
     ],
+    data = [":envoy_go_files"],  # keep
     embed = [":activity"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres_dispatch"],
     deps = [
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
     ],
+)
+
+# keep
+tree_files(
+    name = "envoy_go_files",
+    srcs = [
+        "//dispatch/internal:go_tree",
+        "//packages/envoy:go_tree",
+    ],
+    exclude_name_suffixes = ["_test.go"],
+    name_suffixes = [".go"],
 )

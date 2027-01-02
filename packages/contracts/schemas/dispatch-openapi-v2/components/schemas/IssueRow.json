@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "parent": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "type": "string"
+    },
+    "stuck": {
+      "$ref": "#/components/schemas/StuckRow"
+    },
+    "timeline": {
+      "$ref": "#/components/schemas/TimelineRow"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "title",
+    "state",
+    "parent"
+  ],
+  "type": "object"
+}

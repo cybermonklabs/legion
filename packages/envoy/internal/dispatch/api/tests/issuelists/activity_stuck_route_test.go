@@ -1,0 +1,129 @@
+//go:build testhooks
+
+package issuelists_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/activity"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+)
+
+type activityRefusal struct {
+	Code  string `json:"code"`
+	Error string `json:"error"`
+}
+
+func activityQuery(project string, from, to time.Time, more ...string) string {
+	query := url.Values{"project": {project}, "by": {"issue"}, "state": {"stuck"},
+		"from": {from.Format(time.RFC3339)}, "to": {to.Format(time.RFC3339)}}
+	for index := 0; index+1 < len(more); index += 2 {
+		if more[index+1] == "" {
+			query.Del(more[index])
+			continue
+		}
+		query.Set(more[index], more[index+1])
+	}
+	return "/api/v2/activity?" + query.Encode()
+}
+
+func TestTheStuckListAnswersItsPageToAReaderOfTheProject(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, database, deps, "bob", "full", "")
+	apitest.CreateListedIssues(t, handler, "SEEN", 2)
+	apitest.CreateListedIssues(t, handler, "VAULT", 1)
+	testserver.MakeProjectPrivate(t, database, deps, "VAULT")
+	to := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
+	from := to.Add(-activity.MaxWindow)
+
+	path := activityQuery("SEEN", from, to, "limit", "5", "offset", "1")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s: status=%d body=%s, want 200", path, response.Code, response.Body.String())
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(response.Body.Bytes(), &members); err != nil {
+		t.Fatalf("%s: decode the answer: %v", path, err)
+	}
+	for _, member := range []string{"items", "total", "total_unknown", "limit", "offset", "window", "telemetry", "stuck"} {
+		if _, held := members[member]; !held {
+			t.Errorf("%s answers no %s: %s", path, member, response.Body.String())
+		}
+	}
+	if _, held := members["timeline"]; held {
+		t.Errorf("%s answers the Timeline's part with state=stuck: %s", path, response.Body.String())
+	}
+	page := apitest.DecodeBody[activity.Page[activity.IssueRow]](t, response)
+	if page.Items == nil || page.Limit != 5 || page.Offset != 1 || !page.Window.From.Equal(from) || !page.Window.To.Equal(to) {
+		t.Errorf("%s answers items %v, limit %d, offset %d and window %v, want a list, limit 5, offset 1 and [%s, %s)",
+			path, page.Items, page.Limit, page.Offset, page.Window, from, to)
+	}
+	if page.Stuck == nil || page.Stuck.InactivityMs != activity.StuckInactivity.Milliseconds() || page.Stuck.Movement.Issues == "" ||
+		page.Stuck.Movement.Pulls == "" || page.Stuck.Notes == nil || page.Stuck.AsOf.After(to) {
+		t.Errorf("%s answers the stuck part %+v, want the rule of movement, %d ms and a cut no later than %s",
+			path, page.Stuck, activity.StuckInactivity.Milliseconds(), to)
+	}
+	for _, row := range page.Items {
+		if !strings.HasPrefix(row.Key, "SEEN-") || row.Stuck == nil || row.Timeline != nil {
+			t.Errorf("%s answers the row %+v, want an issue of SEEN with its stuck part alone", path, row)
+		}
+	}
+	if response := apitest.DispatchRequest(t, handler, http.MethodGet, activityQuery("VAULT", from, to), nil, "alice"); response.Code != http.StatusOK {
+		t.Errorf("the owner of VAULT reads its stuck list: status=%d body=%s, want 200", response.Code, response.Body.String())
+	}
+}
+
+func TestTheStuckListRefusesWhatItCannotRead(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, database, deps, "bob", "full", "")
+	apitest.CreateListedIssues(t, handler, "SEEN", 1)
+	apitest.CreateListedIssues(t, handler, "VAULT", 1)
+	testserver.MakeProjectPrivate(t, database, deps, "VAULT")
+	to := time.Now().UTC().Truncate(time.Second)
+	from := to.Add(-24 * time.Hour)
+	hidden := apitest.DispatchRequest(t, handler, http.MethodGet, activityQuery("VAULT", from, to), nil, "bob")
+	missing := apitest.DispatchRequest(t, handler, http.MethodGet, activityQuery("NOWHERE", from, to), nil, "bob")
+
+	for _, row := range []struct {
+		name, path   string
+		login        string
+		status       int
+		code, member string
+	}{
+		{"a project the caller does not read", activityQuery("VAULT", from, to), "bob", http.StatusNotFound, "PROJECT_NOT_FOUND", ""},
+		{"a window longer than " + activity.MaxWindowText, activityQuery("SEEN", to.Add(-activity.MaxWindow-time.Second), to), "bob",
+			http.StatusBadRequest, "INVALID_INPUT", "to"},
+		{"no from", activityQuery("SEEN", from, to, "from", ""), "bob", http.StatusBadRequest, "INVALID_INPUT", "from"},
+		{"by=experiment, which waits for the store's access proof", activityQuery("SEEN", from, to, "by", "experiment"), "bob",
+			http.StatusNotFound, "NOT_FOUND", ""},
+		{"by=experiment on a project the caller does not read, which is refused before any read",
+			activityQuery("VAULT", from, to, "by", "experiment"), "bob", http.StatusNotFound, "NOT_FOUND", ""},
+		{"view=timeline, which no reader answers yet", activityQuery("SEEN", from, to, "state", "", "view", "timeline"), "bob",
+			http.StatusNotFound, "NOT_FOUND", ""},
+		{"by that is no grouping", activityQuery("SEEN", from, to, "by", "sessions"), "bob", http.StatusBadRequest, "INVALID_INPUT", "by"},
+		{"both state and view", activityQuery("SEEN", from, to, "view", "timeline"), "bob", http.StatusBadRequest, "INVALID_INPUT", "view"},
+		{"a root that is no issue", activityQuery("SEEN", from, to, "root", "SEEN-999"), "bob", http.StatusNotFound, "ISSUE_NOT_FOUND", ""},
+	} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, row.path, nil, row.login)
+		if response.Code != row.status {
+			t.Errorf("%s: status=%d body=%s, want %d %s", row.name, response.Code, response.Body.String(), row.status, row.code)
+			continue
+		}
+		body := apitest.DecodeBody[activityRefusal](t, response)
+		if body.Code != row.code || (row.member != "" && !strings.HasPrefix(body.Error, row.member+" ")) {
+			t.Errorf("%s: refusal %+v, want %s naming %q", row.name, body, row.code, row.member)
+		}
+	}
+	if hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
+		t.Errorf("a project bob does not read answers %d %s, and one that does not exist %d %s: want the same answer",
+			hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+	}
+}

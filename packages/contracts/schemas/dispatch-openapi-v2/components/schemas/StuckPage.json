@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "as_of": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "inactivity_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "lines": {
+      "type": "integer"
+    },
+    "movement": {
+      "$ref": "#/components/schemas/StuckMovement"
+    },
+    "notes": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "as_of",
+    "inactivity_ms",
+    "movement",
+    "lines",
+    "notes"
+  ],
+  "type": "object"
+}
