@@ -420,6 +420,7 @@ import {
   STOP_NOT_SAVED_COMMAND,
   type StoppedUserTurn,
   StopUnreadError,
+  sentAttempt,
   stopOutcome,
   tellUnmarkedWithdrawn,
   type UntoldWithdrawals,
@@ -3462,7 +3463,11 @@ function installPersonTurns(
     owner: Relay,
     delivery: DispatchDelivery
   ): Promise<ShownAttempt | undefined> =>
-    readAttempt(async (timeoutMs) => relayDispatch(owner, timeoutMs), owner.sessionID, delivery);
+    readAttempt(
+      async (timeoutMs) => relayDispatch(owner, timeoutMs),
+      owner.sessionID,
+      sentAttempt(owner.sessionID, delivery)
+    );
 
   const warnNotTaken = (refusal: UserTurnRefusal): void => {
     const fields = { attempt: refusal.delivery.attempt, messageID: refusal.delivery.id };
@@ -4710,7 +4715,7 @@ async function sideQuestionAnswered(session: string, delivery: DispatchDelivery)
     const shown = await readAttempt(
       (timeoutMs) => timedDispatchClient(timeoutMs, () => session),
       session,
-      delivery
+      sentAttempt(session, delivery)
     );
     return shown?.delivery.reply_id != null;
   } catch (error) {

@@ -91,9 +91,8 @@ export function returnsLog(log: (line: string) => void): (sessionId: string, err
 }
 
 type DispatchSource = UserTurnAcceptOptions["dispatch"];
-type Attempt = Pick<DispatchDelivery, "resource" | "id" | "attempt" | "mode"> & {
-  readonly target: string;
-};
+type PostAttempt = Pick<DispatchDelivery, "resource" | "id" | "attempt" | "mode">;
+type Attempt = PostAttempt & { readonly target: string };
 
 export const sentAttempt = (sessionId: string, delivery: DispatchDelivery): Attempt => ({
   ...delivery,
@@ -173,7 +172,10 @@ export const WITHDRAWN_AT_DISPATCH: StopOutcome = {
   knownToDispatch: true,
 };
 
-const notKnown = (sessionId: string, { resource, id, attempt, mode }: Attempt): StopOutcome => ({
+const notKnown = (
+  sessionId: string,
+  { resource, id, attempt, mode }: PostAttempt
+): StopOutcome => ({
   kind: "stop-not-known",
   shown: false,
   answer: {
@@ -190,7 +192,7 @@ const notKnown = (sessionId: string, { resource, id, attempt, mode }: Attempt): 
 export function stopOutcome(
   { delivery }: ShownAttempt,
   sessionId: string,
-  attempt: Attempt
+  attempt: PostAttempt
 ): StopOutcome | undefined {
   if (delivery.withdrawn_at != null || delivery.error === STOP_WITHDREW) {
     return WITHDRAWN_AT_DISPATCH;
