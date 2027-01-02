@@ -1024,7 +1024,11 @@ describe("the question for open requests", () => {
   });
 
   test.each([
-    ["73 hours ago, so its message is gone, names", REQUESTED_AT, [`tell ended.dispatch-7 ${ENDED}`]],
+    [
+      "73 hours ago, so its message is gone, names",
+      REQUESTED_AT,
+      [`tell ended.dispatch-7 ${ENDED}`],
+    ],
     ["at no known time, names", "0001-01-01T00:00:00Z", [`tell ended.dispatch-7 ${ENDED}`]],
     ["an hour ago, so its message still comes, leaves", "2027-01-02T12:00:00Z", []],
   ] as const)(
