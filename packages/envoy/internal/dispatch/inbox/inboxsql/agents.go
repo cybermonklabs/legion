@@ -124,7 +124,10 @@ func MyAgentRootFilter(row string) string {
 // user_agent_comment_thread_dismissed_clear writes it, or deletes the row, in the transaction that writes a session's reply.
 //
 // It names the few dismissals that do not stand, by the index on those with a list, so that a read of all the others is a
-// read of their index alone.
+// read of their index alone. Whether an open viewer may read a reply depends on agents alone: the one that wrote it, and those of
+// the conversation. So one question is asked of all the writers (access.AskedSessions), and then one of the agents of the
+// conversations where a writer passed. Any other viewer is also held to the project that the reply stands in, and ReplyRead is
+// asked about one reply of each kind.
 func AgentDismissals(viewer string) string {
 	return `(
 			select comment_id, dismissed_at from user_agent_comment_thread_dismissed
@@ -132,10 +135,6 @@ func AgentDismissals(viewer string) string {
 		)`
 }
 
-// endedAgentDismissals selects the dismissals of the person $1 that leave out a reply which viewer may read (ReplyRead). Whether an
-// open viewer may read one depends on agents alone: the one that wrote it, and those of the conversation. So one question is asked
-// of all the writers (access.AskedSessions), and then one of the agents of the conversations where a writer passed. Any other viewer
-// is also held to the project that the reply stands in, and is asked about one reply of each kind.
 func endedAgentDismissals(viewer string) string {
 	if viewer == EveryRow {
 		return `
@@ -179,7 +178,8 @@ func endedAgentDismissals(viewer string) string {
 }
 
 // UncoveredReplies is the ids of the unread replies under the root r that viewer may not read, which a dismissal by viewer
-// leaves out. The statement has the marks of MyAgentMarks.
+// leaves out. The statement has the marks of MyAgentMarks. It has to find replies that viewer may not read, so it never runs on a
+// connection with the row rules on, which would hide them.
 func UncoveredReplies(viewer string) string {
 	return `case when ` + access.EveryRowSeen(viewer) + ` then '{}'::text[] else array(` + agentThreadCTE("r.root_id") + `
 			select t.id::text from thread t join comments root on root.id = r.root_id

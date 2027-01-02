@@ -319,6 +319,32 @@ func TestADismissalCoversTheAnswersThatItsReaderMayRead(t *testing.T) {
 	d.wantUnread(t, "once HIDDEN is public", d.member, roots[d.narrow.name], slices.Clone(hidden[d.narrow.name]))
 }
 
+// TestADismissalCoversAnAnswerThatCountsAsRead: an answer that its reader may not read can count as read for them, by its id or by
+// their mark for the agent. A dismissal beside it covers it, so the conversation stays dismissed once they may read the answer.
+func TestADismissalCoversAnAnswerThatCountsAsRead(t *testing.T) {
+	t.Parallel()
+	d := newAnsweredDismissals(t)
+	roots := map[string]model.Message{}
+	for _, by := range []string{"its id", "the mark for the agent"} {
+		root := d.ask(t, d.outsider.name, "Which port is it?")
+		roots[by] = root
+		unread := []string{d.answer(t, root, dismissalAgent)}
+		hidden := d.answer(t, root, d.HiddenSession)
+		if by == "its id" {
+			apitest.SeedExec(t, d.Rig.Database, "the person has read the hidden answer", `insert into user_agent_reply_read (login, session_id, reply_id) values ($1, $2, $3)`, d.outsider.name, dismissalAgent, hidden)
+		} else {
+			apitest.PutAgentState(t, d.Rig.Handler, d.outsider.name, dismissalAgent, map[string]any{"read_through": testserver.DatabaseNow(t, d.Rig.Database.Pool).UTC().Format(time.RFC3339Nano)})
+			unread = nil
+		}
+		d.dismiss(t, d.outsider, "v2", root, append(unread, d.answer(t, root, otherDismissalAgent))...)
+		d.wantStored(t, "after a dismissal beside a hidden answer that counts as read by "+by, root, true)
+	}
+	d.HiddenNoLonger(t)
+	for by, root := range roots {
+		d.wantUnread(t, "once the answer that counts as read by "+by+" is public", d.outsider, root, nil)
+	}
+}
+
 // TestADismissalThatLeavesAnAnswerOutEnds: a restore and an answer while no project is private end it as they end one that covers
 // every answer. A later dismissal takes from it the answers that it covers, and no dismissal takes from another what that one covers,
 // or its later moment.
