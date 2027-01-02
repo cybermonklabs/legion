@@ -9,8 +9,8 @@
     },
     "carries_version": {
       "type": [
-        "null",
-        "integer"
+        "integer",
+        "null"
       ]
     },
     "version": {

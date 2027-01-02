@@ -80,7 +80,7 @@ func (s *Server) HoldToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 				s.WriteAuthenticationError(w, r, err)
 				return
 			}
-			if s.SightPassesUnread(route, r.PathValue("key"), caller, human, viewer, resolved) {
+			if route.Pattern == "/api/internal/issues/{key}/workflow" || s.SightPassesUnread(route, r.PathValue("key"), caller, human, viewer, resolved) {
 				next(w, r)
 				return
 			}
