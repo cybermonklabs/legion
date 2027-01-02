@@ -8,17 +8,16 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	excerptLeaseNamespace   int32 = 0x4C4F4F50
-	previousRefsFormsLease        = "refs-forms-result"
-	storeRefsFormsLease           = "refs-forms-store"
-	decisionsRefsFormsLease       = "refs-forms-decisions"
-	legacyRefsFormsLease          = "refs-forms"
+	previousRefsFormsLease  = "refs-forms-result"
+	storeRefsFormsLease     = "refs-forms-store"
+	decisionsRefsFormsLease = "refs-forms-decisions"
+	legacyRefsFormsLease    = "refs-forms"
 )
 
 type processOutputs []*dispatchProcess
@@ -36,8 +35,6 @@ func (o processOutputs) String() string {
 	}
 	return out.String()
 }
-
-const unlockExcerptWorkerLeases = `select bool_and(pg_advisory_unlock($1, hashtext(n))) from unnest($2::text[]) n`
 
 var formsLeases = []string{docs.RefsFormsLease, previousRefsFormsLease, storeRefsFormsLease, decisionsRefsFormsLease, legacyRefsFormsLease}
 
@@ -57,13 +54,12 @@ func holdWorkerLeases(t *testing.T, label string, database *store.Store, leases 
 			conn.Release()
 			return
 		}
-		_ = duty.FreeSessionLock(conn, unlockExcerptWorkerLeases, excerptLeaseNamespace, taken)
+		_ = freeDutyLeases(conn, taken)
 	}()
 	for _, name := range leases {
 		testwait.Until(t, fmt.Sprintf("%s: the %q lease to come free", label, name), func() (withOutput[string], bool) {
-			var held bool
-			if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`,
-				excerptLeaseNamespace, name).Scan(&held); err != nil {
+			held, err := advisorystore.LockDutyLease(name).Try(ctx, conn)
+			if err != nil {
 				t.Fatalf("%s: take the %q lease: %v", label, name, err)
 			}
 			return readWith("pg_try_advisory_lock answered false: another session holds it", processOutputs(processes)), held
@@ -73,7 +69,7 @@ func holdWorkerLeases(t *testing.T, label string, database *store.Store, leases 
 	var once sync.Once
 	release := func() {
 		once.Do(func() {
-			if err := duty.FreeSessionLock(conn, unlockExcerptWorkerLeases, excerptLeaseNamespace, leases); err != nil {
+			if err := freeDutyLeases(conn, leases); err != nil {
 				t.Errorf("%s: free held worker leases: %v", label, err)
 			}
 		})

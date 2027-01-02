@@ -619,8 +619,6 @@ func (s *Store) withSessionKey(ctx context.Context, lock advisorystore.Take, key
 	return fn(ctx, conn)
 }
 
-const keyUnlock = "select pg_advisory_unlock($1)"
-
 func unlockSessionKey(conn *pgxpool.Conn, unlock advisorystore.Unlock, key int64, name string) {
 	err := duty.FreeSessionUnlockThenReset(conn, resetLent, unlock)
 	switch {

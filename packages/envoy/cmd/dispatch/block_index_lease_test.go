@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
@@ -15,7 +17,21 @@ import (
 
 var passLeases = []string{docs.BlockIndexLease, docs.MovedPostsLease, docs.ObjectNodesLease}
 
-const freePassLeases = `select bool_and(pg_advisory_unlock($1, hashtext(name))) from unnest($2::text[]) as name`
+func freeDutyLeases(conn *pgxpool.Conn, leases []string) error {
+	last := len(leases) - 1
+	for _, lease := range leases[:last] {
+		freed, err := advisorystore.LockDutyLease(lease).Unlock().Try(context.Background(), conn)
+		if err == nil && !freed {
+			err = fmt.Errorf("the session did not hold the lease %q", lease)
+		}
+		if err != nil {
+			err = duty.CloseSession(conn.Conn(), err)
+			conn.Release()
+			return err
+		}
+	}
+	return duty.FreeSessionUnlock(conn, advisorystore.LockDutyLease(leases[last]).Unlock())
+}
 
 func holdPassLeases(t *testing.T, leases duty.Leases, name string, wait time.Duration, output func() string) func() {
 	t.Helper()
@@ -44,9 +60,8 @@ func tryHoldPassLeases(ctx context.Context, testName string, leases duty.Leases,
 	var held []string
 	for _, lease := range passLeases {
 		err = waitForMemory(ctx, testName, fmt.Sprintf("the lease %q", lease), func() (string, bool, error) {
-			var took bool
-			if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`,
-				advisorystore.LeaseNamespace, lease).Scan(&took); err != nil {
+			took, err := advisorystore.LockDutyLease(lease).Try(ctx, conn)
+			if err != nil {
 				return "", false, fmt.Errorf("take the lease %q: %w", lease, err)
 			}
 			return fmt.Sprintf("a pass still holds the lease %q", lease), took, nil
@@ -59,13 +74,13 @@ func tryHoldPassLeases(ctx context.Context, testName string, leases duty.Leases,
 	if err != nil {
 		if len(held) == 0 {
 			conn.Release()
-		} else if freeErr := duty.FreeSessionLock(conn, freePassLeases, advisorystore.LeaseNamespace, held); freeErr != nil {
+		} else if freeErr := freeDutyLeases(conn, held); freeErr != nil {
 			err = errors.Join(err, fmt.Errorf("give back the leases %q taken before it: %w", held, freeErr))
 		}
 		return nil, fmt.Errorf("%w; the server's output ends:\n%s", err, output())
 	}
 	return func() error {
-		if err := duty.FreeSessionLock(conn, freePassLeases, advisorystore.LeaseNamespace, held); err != nil {
+		if err := freeDutyLeases(conn, held); err != nil {
 			return fmt.Errorf("give the leases %q back: %w", held, err)
 		}
 		return nil

@@ -502,6 +502,7 @@ func LockMeaningGraphBuilds() Take {
 // LockGitHubSnippetCache takes the lock of the snippet cache's publication, of the deletion of a
 // name's files when the name passes to another repository, and of the cache's prune.
 func LockGitHubSnippetCache() Take { return take(&GitHubSnippetCache, Exclusive, Transaction, "") }
+
 // TryMeaningVectorPartition tries the key of a step that moves a project's vectors into or out of
 // its meaning vector partition, for its transaction.
 func TryMeaningVectorPartition() Take {
