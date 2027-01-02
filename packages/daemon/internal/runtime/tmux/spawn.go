@@ -623,9 +623,19 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		DispatchBroker:  broker,
 		OMPSettingsFile: settingsFile,
 	}, files)
+	issued := false
+	if issue := spec.IssueProcessStart; issue != nil {
+		spec.IssueProcessStart = func(ctx context.Context) error {
+			err := issue(ctx)
+			issued = err == nil
+			return err
+		}
+	}
 	loc, err := r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command), own)
 	if err != nil {
-		r.releaseUnopened(spec.Claim, identity)
+		if !issued || errors.Is(err, runtime.ErrNoProcessStarted) {
+			r.releaseUnopened(spec.Claim, identity)
+		}
 		return runtime.Locator{}, err
 	}
 	if identity != nil {
@@ -699,12 +709,18 @@ func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefaul
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
+	afterCreateFailed := func(err error) (runtime.Locator, error) {
+		if spec.IssueProcessStart == nil {
+			err = errors.Join(err, r.killUnrecorded(ctx, report))
+		}
+		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+	}
 	if err := r.awaitPaneCommand(ctx, report); err != nil {
-		return runtime.Locator{}, errors.Join(fmt.Errorf("spawn %s: %w", spec.Claim, err), r.killUnrecorded(ctx, report))
+		return afterCreateFailed(err)
 	}
 	ticks, alive, err := r.startTicks(report.pid)
 	if err != nil {
-		return runtime.Locator{}, errors.Join(fmt.Errorf("spawn %s: %w", spec.Claim, err), r.killUnrecorded(ctx, report))
+		return afterCreateFailed(err)
 	}
 	if !alive {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: pane %s exited before its process identity could be recorded (/proc/%d/stat unreadable)",
@@ -720,7 +736,7 @@ func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefaul
 	}
 	if own.Generation != 0 {
 		if err := r.recordLauncher(loc); err != nil {
-			return runtime.Locator{}, errors.Join(fmt.Errorf("spawn %s: %w", spec.Claim, err), r.killUnrecorded(ctx, report))
+			return afterCreateFailed(err)
 		}
 	}
 	r.track(loc, key, spec.Repository, ghDefault, spec.Role)
@@ -833,7 +849,7 @@ func (r *Runtime) openWindow(ctx context.Context, name string, pane []string, sp
 	if first == nil {
 		return report, nil
 	}
-	if ctx.Err() != nil || errors.Is(first, runtime.ErrProcessStartStopped) || created && !noServerStderr.MatchString(first.Error()) {
+	if spec.IssueProcessStart != nil || ctx.Err() != nil || errors.Is(first, runtime.ErrProcessStartStopped) || created && !noServerStderr.MatchString(first.Error()) {
 		return paneReport{}, first
 	}
 	recreated, err := r.ensureSession(ctx)
@@ -929,8 +945,16 @@ func (r *Runtime) splitWindow(ctx context.Context, window string, pane []string,
 	return report, nil
 }
 
+// FencesTaskProcessStart identifies tmux as a consumer of a durable task start permit.
+func (*Runtime) FencesTaskProcessStart() {}
+
 func (r *Runtime) createPane(ctx context.Context, spec runtime.SpawnSpec, argv []string, window bool) (paneReport, error) {
 	if spec.OrderProcessStart == nil {
+		if spec.IssueProcessStart != nil {
+			if err := spec.IssueProcessStart(ctx); err != nil {
+				return paneReport{}, runtime.NoProcessStarted(err)
+			}
+		}
 		res, err := r.run(ctx, argv)
 		if err != nil {
 			return paneReport{}, err
@@ -960,6 +984,12 @@ func (r *Runtime) createPane(ctx context.Context, spec runtime.SpawnSpec, argv [
 	}
 	var unresolved func(context.Context) error
 	defer func() { finish(unresolved) }()
+	if spec.IssueProcessStart != nil {
+		if err := spec.IssueProcessStart(creating); err != nil {
+			_, cleanup := r.revokePane(context.WithoutCancel(ctx), permit)
+			return paneReport{}, runtime.NoProcessStarted(errors.Join(err, cleanup))
+		}
+	}
 	res, err := r.run(creating, r.conditionalPane(argv, permit))
 	if errors.Is(context.Cause(creating), runtime.ErrProcessStartStopped) ||
 		err == nil && res.exitCode == 0 && strings.TrimSpace(res.stdout) == "legion-start-refused" {
@@ -974,6 +1004,9 @@ func (r *Runtime) createPane(ctx context.Context, spec runtime.SpawnSpec, argv [
 		if res.exitCode > 0 && targetAbsent(res) {
 			return paneReport{}, err
 		}
+	}
+	if spec.IssueProcessStart != nil {
+		return paneReport{}, err
 	}
 	recoverPane := func(ctx context.Context) error { return r.recoverPane(ctx, permit) }
 	if cleanup := recoverPane(context.WithoutCancel(ctx)); cleanup != nil {

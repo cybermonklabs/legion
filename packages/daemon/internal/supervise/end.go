@@ -215,6 +215,9 @@ func (m *Machine) releaseCutTheStart() bool {
 
 func (m *Machine) endNow(ctx context.Context, kind endKind, release bool) error {
 	if m.claim.Locator == nil {
+		if _, err := m.checkUnlocatedTmuxTaskScope(ctx); err != nil {
+			return err
+		}
 		return m.ended(ctx, kind, stopOwed)
 	}
 	if err := m.makeStop(ctx, processStop{loc: cloneLocator(m.claim.Locator), release: release}); err != nil {

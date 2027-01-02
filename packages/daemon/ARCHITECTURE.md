@@ -369,6 +369,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Every other fact, such as the confirmation of a task, takes the project barrier alone on its first run, with one exception.
   The handler of the stored notice of a message that nobody read (`intake.KeptNotice`) takes the lock of admission with `store.TransactKept`, before it gives back what the message named.
 
+- The daemon records a tmux task process generation as unissued before it prepares the start and consumes that permit before it asks tmux to create the process.
+  The store checks the exact claim, generation, binding and local stop before it consumes the permit.
+  A missing pane or process does not settle a generation that may already have run: the launcher may have left a writer.
+  An exact refusal or writer-scope end settles only its original generation; the daemon keeps unresolved generations and does not replace them.
+
 - One daemon is meant to serve a project: one Deployment replica, `internal/registry` on a state directory, `store.ProjectLock` on a database.
   `store.ProjectLock` is a session's advisory lock, so once the first daemon's session ends a second daemon can take it while the first still runs.
   A second daemon on one state directory stops at `statelock.Acquire`, which takes that directory's lock file, and the worker-stream listener refuses a socket another listener still answers on.

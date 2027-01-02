@@ -79,7 +79,7 @@ const claimColumnsTail = `, c.session,
 	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), c.over,
 	d.answered_failures, d.task_launch, coalesce(c.native_task_start_binding::text, '')`
 
-const claimColumns = claimColumnsHead + claimOperatorTree + claimColumnsTail + `, c.boot_relaunch_owed, c.exhausted_at, c.architect_exit_streak, c.architect_exit_step, c.end_cause`
+const claimColumns = claimColumnsHead + claimOperatorTree + claimColumnsTail + `, c.boot_relaunch_owed, c.exhausted_at, c.architect_exit_streak, c.architect_exit_step, c.end_cause, c.unissued_process_start`
 const claimFrom = ` from claims c left join pending_task_deliveries d on d.claim_token = c.token`
 const claimSelect = claimColumns + claimFrom
 
@@ -235,6 +235,29 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 	if err := clearAtEpoch(ctx, tx, c); err != nil {
 		return false, false, err
 	}
+	if binding := supervise.IssuingProcessStart(ctx); binding != "" {
+		var stopped bool
+		err := tx.QueryRow(ctx, `select stopped_by <> '' from issues where key = $1 for share`, c.Issue).Scan(&stopped)
+		if err != nil {
+			return false, false, fmt.Errorf("check issue %s before issuing the process start: %w", c.Issue, err)
+		}
+		if stopped {
+			return false, false, runtime.ErrProcessStartStopped
+		}
+		var available bool
+		err = tx.QueryRow(ctx, `select state = 'launching' and locator is null and not over
+			and unissued_process_start = generation
+			and (stopped_start_row = 0 or last_start_row > greatest(stopped_start_row, 0))
+			and exists (select from task_agent_launches l where l.claim_token = claims.token
+				and l.process_generation = claims.generation and l.binding_id = $4::uuid and l.ended_at is null)
+			from claims where token = $1 and issue = $2 and generation = $3 for update`, c.Token, c.Issue, c.Generation, binding).Scan(&available)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && !available {
+			return false, false, runtime.ErrProcessStartStopped
+		}
+		if err != nil {
+			return false, false, err
+		}
+	}
 	save := upsertClaimAndWork
 	if c.Issue != "" {
 		var taskClaim bool
@@ -355,6 +378,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		{"serving retro run", uint64(c.ServingRetroRun)},
 		{"start's run", c.Start.Generation},
 		{"generation of the process whose end it records", c.ProcessEnded.Generation},
+		{"generation of the unissued process start", c.UnissuedProcessStart},
 		{"generation of the start it is owed", c.StartOwedGeneration},
 	} {
 		if fit.value > math.MaxInt64 {
@@ -488,12 +512,12 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
 		start_owed_since, process_ended_incarnation, start_owed_generation, end_kept_task, wake_place, answered_model, start_obligation,
 		release_stopped, terminal_capability_hash, terminal_capability_generation, stopped_start_row, native_task_start_binding, boot_relaunch_owed,
-		exhausted_at, architect_exit_streak, architect_exit_step, end_cause)
+		exhausted_at, architect_exit_streak, architect_exit_step, end_cause, unissued_process_start)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($89::text, ''),
 		$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53,
 		$54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75::jsonb, $76, $77,
 		case when $11 = any($78::text[]) then now() end,
-		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96, $97, nullif($98::text, '')::uuid, $99, $101, $102, $103, $104::jsonb)
+		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96, $97, nullif($98::text, '')::uuid, $99, $101, $102, $103, $104::jsonb, $105)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -611,6 +635,9 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		process_ended_incarnation = excluded.process_ended_incarnation,
 		start_owed_generation = excluded.start_owed_generation,
 		native_task_start_binding = excluded.native_task_start_binding,
+		unissued_process_start = case when excluded.generation = claims.generation
+			then least(claims.unissued_process_start, excluded.unissued_process_start)
+			else excluded.unissued_process_start end,
 		-- The release mark stays set while pacing holds a replacement launch.
 		boot_relaunch_owed = not $100::boolean and excluded.generation = claims.generation and not claims.over
 			and excluded.state in ('queued', 'launching') and excluded.locator is null
@@ -682,7 +709,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, c.EndKeptTask, wakePlace,
 		answeredModel, startObligation, c.ProjectReleaseStopped, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
 		c.StoppedStartRow, c.NativeTaskStartBinding, c.BootRelaunchOwed, c.BootRelaunchCancelled, exhaustedAtOf(c),
-		c.ArchitectExitStreak, string(c.ArchitectExitStep), endCause,
+		c.ArchitectExitStreak, string(c.ArchitectExitStep), endCause, int64(c.UnissuedProcessStart),
 	).Scan(&over)
 	if err != nil {
 		return false, fmt.Errorf("put claim %s: %w", c.Token, err)
@@ -1714,7 +1741,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
 		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord, &pluginContractFloor,
 		&ownerStep, &promptReason, &c.Over, &answeredFailures, &taskLaunch, &c.NativeTaskStartBinding, &c.BootRelaunchOwed, &exhaustedAt,
-		&c.ArchitectExitStreak, &c.ArchitectExitStep, &endCause)
+		&c.ArchitectExitStreak, &c.ArchitectExitStep, &endCause, &c.UnissuedProcessStart)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
 	}

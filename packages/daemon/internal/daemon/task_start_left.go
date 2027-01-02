@@ -62,7 +62,12 @@ func (s *taskStart) readLeft() {
 	l.StopHolds = c.StopHolds()
 	l.Over = supervise.ClaimOver(&over) && s.kind != supervise.RetroAfterClose
 	l.SessionPassed = open && claimPassedLaunchSession(c, launch)
-	l.StartUnfinished = c.UnfinishedLaunch() || s.found && !l.StopHolds && taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch})
+	_, tmuxStart := s.w.outbox.supervisor.deps.Runtime.(runtime.TaskProcessStartFencer)
+	searchOwed := s.found && !l.StopHolds && taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}, tmuxStart)
+	l.StartUnfinished = c.UnfinishedLaunch() || searchOwed
+	if tmuxStart && searchOwed {
+		s.facts.Launch.Ended = false
+	}
 	l.OwnProcess = launch.ProcessGeneration == c.Generation
 	l.EndUnrecorded = open && l.OwnProcess && !c.ProcessEndedAt().IsZero()
 	l.ProcessLeft = open && claimLeftLaunchProcess(c, launch)

@@ -2524,9 +2524,14 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 	if !exists {
 		return fmt.Errorf("the task release cannot read claim %s for launch %d", launch.Claim, launch.Launch)
 	}
-	if c.UnfinishedLaunch() || supervise.IsGone(c.State) && c.Locator == nil || taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}) {
+	_, tmuxStart := sup.deps.Runtime.(runtime.TaskProcessStartFencer)
+	if c.UnfinishedLaunch() || supervise.IsGone(c.State) && c.Locator == nil || taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch}, tmuxStart) {
 		s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
 		if _, err := s.recoverUnfinishedTaskProcess(ctx, m, true); err != nil {
+			var unproved unprovedEnd
+			if errors.As(err, &unproved) {
+				return errors.Join(err, w.noticeUnprovedTaskEnd(ctx, unproved.launch, err))
+			}
 			return err
 		}
 		if m.View().Claim.Locator == nil {
