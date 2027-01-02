@@ -30,7 +30,7 @@ const resultCarryDescription = "Record a pass carried from an earlier commit. Se
 	"The earlier commit must have a standing pass that the caller sees at the current check revision (409 CARRY_SOURCE_HAS_NO_PASS). " +
 	"A CI job check is 409 CHECK_PROVED_BY_CI, and a live check is 409 CHECK_CANNOT_BE_CARRIED. " +
 	"The agent whose accepted report delivered the work at the source head, directly or through an earlier destination merge, cannot carry its pass (409 CARRY_BY_IMPLEMENTER). " +
-	"The conflict worker must confirm that the range from the earlier commit to the target contains only destination-branch merges (409 CARRY_RANGE_NOT_CONFIRMED). The carry copies the earlier pass's run, surface and negative control. " +
+	"The conflict worker must confirm that only merges of the destination branch separate the two heads and that Git can recreate each merge from its parents without a conflict or extra edits (409 CARRY_RANGE_NOT_CONFIRMED). The carry copies the earlier pass's run, surface and negative control. " +
 	"The copied negative_control must be nonblank (400 NEGATIVE_CONTROL_REQUIRED). " +
 	"Dispatch records an ordinary pass at commit, with carried_from and the observed text carried from <earlier commit>: <reason>."
 
@@ -211,13 +211,16 @@ func (s *Server) confirmDestinationMerges(ctx context.Context, r resultCarryRang
 	if destination.ForwardMergeOnly || destination.BaseMergesOnly || !destination.DecidesBaseMergesOnly() {
 		return refuse("the worker could not establish that the head is outside the destination history")
 	}
-	if !rangeAnswer.ForwardMergeOnly && !rangeAnswer.BaseMergesOnly {
-		if !rangeAnswer.DecidesBaseMergesOnly() {
-			return refuse("the conflict worker did not confirm the range")
-		}
+	switch {
+	case rangeAnswer.ForwardMergeOnly:
+		return nil
+	case !rangeAnswer.DecidesBaseMergesOnly():
+		return refuse("the conflict worker did not confirm the range")
+	case rangeAnswer.BaseMergesOnly:
+		return refuse("Git could not recreate a destination merge from its parents without a conflict or extra edits; run the check at the target head")
+	default:
 		return refuse("the range includes ordinary work or omits the source commit; run the check at the target head")
 	}
-	return nil
 }
 
 func (s *Server) carrySourceContains(ctx context.Context, pull report.ResultPullRequest, commit, source string) (bool, error) {

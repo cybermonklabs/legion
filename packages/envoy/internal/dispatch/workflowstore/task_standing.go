@@ -266,7 +266,7 @@ func (w *TaskWorkflow) deriveHeldTaskSlot(slot *TaskSlot, held *TaskAttempt) {
 	slot.TeamRun = held.TeamRun
 	slot.LaunchReady = w.LaunchAllowed(held)
 	slot.ReleaseRequired = w.RevokedByFold(held)
-	if held.Decision == report.TaskStale && w.reportedPullCheckPlacement(held) != nil {
+	if held.Decision == report.TaskStale && w.staleBoundPullCheck(held) && w.resumableClosedPullCheck(held) == nil {
 		latest := held.LatestLaunch()
 		slot.ReleaseRequired = slot.ReleaseRequired ||
 			latest != nil && !latest.Retired && latest.EndedAt == nil && latest.ScopeEndedAt == nil
@@ -567,6 +567,28 @@ func (w *TaskWorkflow) boundPullCheckPlacement(a *TaskAttempt) *report.Placement
 		}
 	}
 	return p
+}
+
+func (w *TaskWorkflow) staleBoundPullCheck(a *TaskAttempt) bool {
+	return w.stalePullCheckReason(a) != "" || w.reportedPullCheckPlacement(a) != nil
+}
+
+func (w *TaskWorkflow) resumableClosedPullCheck(a *TaskAttempt) *TaskPull {
+	if !a.Current || w.stalePullCheckReason(a) != PullCheckStaleClosed || !w.testingInputsMatchPlan(a) {
+		return nil
+	}
+	p := w.boundPullCheckPlacement(a)
+	if p == nil {
+		return nil
+	}
+	pull := w.Pull(p.Repository, p.PullRequest)
+	launch := a.LatestLaunch()
+	if pull == nil || (pull.State != "open" && pull.State != "closed") || pull.Head != checkedCommit(a) ||
+		pull.RepositoryID != p.RepositoryID || pull.PullID != p.PullID ||
+		launch == nil || launch.Retired || uint64(launch.Number) != a.Report.Launch {
+		return nil
+	}
+	return pull
 }
 
 func (w *TaskWorkflow) reportedPullCheckPlacement(a *TaskAttempt) *report.Placement {

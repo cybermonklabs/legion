@@ -197,11 +197,11 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 		r.ID, decision, serial, tested.Head, tested.NotPassed); err != nil {
 		return err
 	}
-	a.Report, a.Decision, a.CheckSerial, a.ChecksNotPassed = &r, decision, serial, tested.NotPassed
+	a.Report, a.ChecksNotPassed = &r, tested.NotPassed
 	if tested.Head != "" {
 		a.TestedCommit = tested.Head
 	}
-	w.rememberTaskDecision(a.ID, decision)
+	w.rememberTaskDecision(a, decision, serial)
 	if decision == report.TaskFail && len(r.FailedTasks) == 0 && PlanTask(a.Definition).Testing() && len(failed) != 0 {
 		failure := &testedTaskFailure{Receipt: r.ID, Targets: failed}
 		if _, err := tx.Exec(ctx, `update workflow_task_attempts set task = jsonb_set(task, '{tested_failure}', $3::jsonb)
@@ -399,8 +399,8 @@ func (w *TaskWorkflow) finishFailureRounds(ctx context.Context, tx pgx.Tx) ([]st
 				if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = 'stale' where id = $1`, a.Report.ID); err != nil {
 					return nil, err
 				}
-				a.Decision, a.PassStands = report.TaskStale, false
-				w.rememberTaskDecision(a.ID, report.TaskStale)
+				a.PassStands = false
+				w.rememberTaskDecision(a, report.TaskStale, a.CheckSerial)
 				changed = append(changed, slot.ID)
 			}
 			if w.byTaskKey[slot.Key].resultAttempt == id && !slot.Cancelled && !a.Delivered {
