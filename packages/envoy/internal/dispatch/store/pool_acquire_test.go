@@ -163,6 +163,12 @@ func TestEachPoolsWaitsCarryTheNameOfItsGauges(t *testing.T) {
 	if len(pools) != len(stats) {
 		t.Fatalf("this test acquires from %d pools and Stats names %d", len(pools), len(stats))
 	}
+	named := func() int {
+		return strings.Count(string(registry.Text(PoolAcquireMetric)), PoolAcquireMetric+"_count{")
+	}
+	if labels := named(); labels != len(stats) {
+		t.Errorf("before an acquire from each open pool the waits carry %d pool names, want the %d of Stats", labels, len(stats))
+	}
 	for i, pool := range pools {
 		for range i + 1 {
 			takeAndGiveBack(t, pool)
@@ -188,8 +194,7 @@ func TestEachPoolsWaitsCarryTheNameOfItsGauges(t *testing.T) {
 	if got := acquireSample(t, registry, `_count{pool="registry"}`); got != 1 {
 		t.Errorf("one acquire from the registry's pool added %g observations, want 1", got)
 	}
-	labels := strings.Count(string(registry.Text(PoolAcquireMetric)), PoolAcquireMetric+"_count{")
-	if labels != len(stats)+1 {
+	if labels := named(); labels != len(stats)+1 {
 		t.Errorf("the waits carry %d pool names, want the %d of Stats and registry", labels, len(stats))
 	}
 }

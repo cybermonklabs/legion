@@ -2,10 +2,10 @@ import {
   DISPATCH_READING_FORMS,
   DISPATCH_READING_SURFACES,
   type DispatchReadingForm,
+  type Issue,
 } from "@legion/contracts";
 import { expect, type Locator, test } from "@playwright/test";
 
-import type { Issue } from "../web/src/api/types";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   createComment,
