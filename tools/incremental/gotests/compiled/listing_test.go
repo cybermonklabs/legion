@@ -30,6 +30,8 @@ type whole struct {
 	// Unlisted are packages of which the listing says nothing, and Linker is how many symbols the linker itself writes, or takes from the C compiler.
 	Unlisted []string
 	Linker   int
+	// Assembled are symbols of the assembler's files, and Alone those of packages of which the listing says nothing. Both are held against the program alone.
+	Assembled, Alone int
 	Wrong    []string
 }
 
@@ -292,6 +294,11 @@ func (w *whole) compare(p *Program, from io.Reader) error {
 			case o.name(i) == "":
 				w.Beside++
 				continue
+			case o != p.byPackage[o.pkg]:
+				// The assembler lists nothing here, so what its files have is held against the program alone.
+				w.Assembled++
+			case !compiled[o.pkg]:
+				w.Alone++
 			default:
 				w.wrong("the file of %s has %q (kind %d, %d bytes), and the listing does not", o.pkg, o.name(i), o.kind(i), o.size(i))
 			}

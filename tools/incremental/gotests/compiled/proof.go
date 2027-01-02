@@ -338,7 +338,7 @@ func (v *proof) stands(n int, at uint64, table bool) error {
 func (v *proof) check(n int) error {
 	o, i := v.p.at(n)
 	at := v.at[n]
-	if err := v.same(o, i, at); err != nil {
+	if err := v.same(o, i, at); err != nil && !(o.fixed(i) && len(o.content(i)) == 0 && v.filled(o, i, at)) {
 		return fmt.Errorf("%w%s", err, v.differs(o, i, at))
 	}
 	v.Bytes += int(o.size(i))
@@ -366,6 +366,49 @@ func (v *proof) check(n int) error {
 		return v.line(o, i, n)
 	}
 	return nil
+}
+
+// filled says whether an assembler's file gives the content to what an outside package only declares: the linker takes the one with content.
+func (v *proof) filled(o *object, i int, at uint64) bool {
+	for _, q := range v.p.objects {
+		if q == o || q.pkg != o.pkg {
+			continue
+		}
+		for j := range q.defined() {
+			if len(q.content(j)) > 0 && q.size(j) == o.size(i) && q.name(j) == o.name(i) && v.same(q, j, at) == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// bothWays finds the functions that the files have for both ways of calling.
+func (p *Program) bothWays() map[string]bool {
+	both := map[string]bool{}
+	for _, o := range p.objects {
+		for i := range o.defined() {
+			if o.isText(i) && o.version(i) == 0 {
+				both[strings.ReplaceAll(o.name(i), "\u00b7", ".")] = false
+			}
+		}
+	}
+	for i := range p.names {
+		if n := &p.names[i]; n.version == 0 && len(n.copies) == 0 {
+			both[strings.ReplaceAll(n.text, "\u00b7", ".")] = false
+		}
+	}
+	for _, o := range p.objects {
+		for i := range o.defined() {
+			if !o.isText(i) || o.version(i) != 1 {
+				continue
+			}
+			if _, is := both[string(o.called(i))]; is {
+				both[string(o.called(i))] = true
+			}
+		}
+	}
+	return both
 }
 
 // differs shows a person where a symbol has another byte than the program.

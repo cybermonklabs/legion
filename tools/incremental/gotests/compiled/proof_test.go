@@ -313,6 +313,11 @@ func TestEachCopyThatTheProgramCanHaveCounts(t *testing.T) {
 	right := say()
 	if len(right.Copies) > 0 {
 		t.Errorf("of these the program is said not to show which it has: %q", right.Copies)
+		for node, more := range p.others {
+			if slices.Contains(right.Copies, p.title(node)) {
+				t.Logf("%s: %s", p.title(node), p.apart(node, int(more[0])))
+			}
+		}
 	}
 	tried, shown := 0, 0
 	for node, more := range p.others {
@@ -340,6 +345,55 @@ func TestEachCopyThatTheProgramCanHaveCounts(t *testing.T) {
 	if shown < 2 {
 		t.Error("UNKNOWN: too few copies were changed")
 	}
+}
+
+// apart finds where two copies first differ.
+func (p *Program) apart(x, y int) string {
+	type pair struct{ x, y int }
+	came := map[pair]string{{x, y}: ""}
+	for next := []pair{{x, y}}; len(next) > 0; next = next[1:] {
+		at := next[0]
+		way := came[at] + " > " + p.title(at.x)
+		o, i := p.at(at.x)
+		q, j := p.at(at.y)
+		if s, r := o.symbol(i), q.symbol(j); s[10] != r[10] || !bytes.Equal(s[13:], r[13:]) || !bytes.Equal(unnumbered(o.called(i)), unnumbered(q.called(j))) {
+			return fmt.Sprintf("%s: %x and %x, %q and %q of %s", way, s[10:], r[10:], o.called(i), q.called(j), q.pkg)
+		}
+		if !bytes.Equal(o.content(i), q.content(j)) {
+			return fmt.Sprintf("%s: content %.80x and %.80x of %s", way, o.content(i), q.content(j), q.pkg)
+		}
+		type line struct {
+			what []byte
+			to   int
+			text string
+		}
+		of := func(o *object, i int) (all []line) {
+			for what, r := range o.lines(i) {
+				one := line{what, o.node(r), ""}
+				if one.to < 0 {
+					one.text = string(o.calls(r))
+				}
+				all = append(all, one)
+			}
+			return all
+		}
+		a, b := of(o, i), of(q, j)
+		if len(a) != len(b) {
+			return fmt.Sprintf("%s: %d and %d lines", way, len(a), len(b))
+		}
+		for k := range a {
+			if !bytes.Equal(a[k].what, b[k].what) || a[k].text != b[k].text || (a[k].to < 0) != (b[k].to < 0) {
+				return fmt.Sprintf("%s: line %d: %x %s and %x %s", way, k, a[k].what, a[k].text, b[k].what, b[k].text)
+			}
+			if to := (pair{a[k].to, b[k].to}); to.x != to.y {
+				if _, is := came[to]; !is {
+					came[to] = way
+					next = append(next, to)
+				}
+			}
+		}
+	}
+	return "they do not differ"
 }
 
 // spoilStart gives a size to the first line of a package's start that names another package's start.
@@ -376,7 +430,10 @@ func TestNoByteOfAFileChangesWithoutAWord(t *testing.T) {
 	}
 	from := rand.New(rand.NewPCG(9656, 1))
 	tried, lines, left := 0, 0, 0
-	for range 100 {
+	for range 1000 {
+		if tried-left >= 100 && lines >= 40 {
+			break
+		}
 		n := in[from.IntN(len(in))]
 		said := ""
 		p := held(t, work, program, false, func(p *Program) {

@@ -18,6 +18,9 @@ type linked struct {
 	// names has what stands under a name, and again what stands there too, as where two functions got their name from one place in the source.
 	names map[string]stand
 	again map[string][]stand
+	// both are the functions that the files have for both ways of calling. Of those the linker marks the one for assembler code (cmd/link/internal/ld,
+	// mangleABIName), so without that mark the program does not have it.
+	both map[string]bool
 	// runtimes are the addresses of what Go's own package runtime has under a name.
 	runtimes map[uint64]bool
 	// text, types and rodata are where the parts begin from which the program counts a distance, and tables where the tables beside functions begin.
@@ -111,7 +114,7 @@ func open(file string) (l *linked, err error) {
 func (l *linked) under(name string, version uint16, text bool) (stand, []stand) {
 	name = strings.ReplaceAll(name, "\u00b7", ".")
 	if text && version == 0 {
-		if one, is := l.names[name+".abi0"]; is {
+		if one, is := l.names[name+".abi0"]; is || l.both[name] {
 			return one, l.again[name+".abi0"]
 		}
 	}
