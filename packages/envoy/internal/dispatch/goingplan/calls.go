@@ -194,12 +194,14 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 // stands at, its count of deletes, the token of the document with its marks, and the sha256 of its
 // markdown. A change of its text after the row showed it makes the row wait for approval again; a
 // mark, such as the suggestion of an earlier row, does not. The write of the row is refused where
-// the document changed after the row's own read.
+// the document changed after the row's own read. It keeps the path it was read from, so the
+// landing of the row's write reads the document there again (DocumentAgain).
 type DocumentAt struct {
 	Version     int    `json:"version"`
 	DeleteCount int64  `json:"delete_count"`
 	Token       string `json:"token"`
 	Text        string `json:"text"`
+	read        string
 }
 
 // documentReads are the reads, in order, of the document whose text a call edits or whose quote a
@@ -265,13 +267,27 @@ func documentAt(ctx context.Context, lookups Lookups, reads []string) (*Document
 			continue
 		}
 		text := sha256.Sum256([]byte(*read.Markdown))
-		at := DocumentAt{Version: read.LatestVersion, DeleteCount: read.DeleteCount, Token: read.Token, Text: hex.EncodeToString(text[:])}
+		at := DocumentAt{Version: read.LatestVersion, DeleteCount: read.DeleteCount, Token: read.Token, Text: hex.EncodeToString(text[:]), read: path}
 		if read.Version != nil {
 			at.Version = *read.Version
 		}
 		return &at, nil
 	}
 	return nil, nil
+}
+
+// DocumentAgain is the document read, as the person reads it now, where a row read it as shown: the
+// landing of the row's write keeps it (Effect.Document) as where the write left the document. It is
+// nil for a row with no document, one whose document was not read here, or a read that fails.
+func DocumentAgain(ctx context.Context, lookups Lookups, shown *DocumentAt) *DocumentAt {
+	if shown == nil || shown.read == "" {
+		return nil
+	}
+	again, err := documentAt(ctx, lookups, []string{shown.read})
+	if err != nil {
+		return nil
+	}
+	return again
 }
 
 // sameDocument says whether a document's text reads as it did when a row showed it. A row shown
@@ -902,7 +918,9 @@ func editQuery(query map[string]goingapi.QueryValues, member string, value any) 
 }
 
 func sameCallSinceShown(catalogue *goingapi.Catalogue, row Row, now Observation, plan Plan, landings []Landing) bool {
-	if SameBefore(row.Observation, now) {
+	shown := row.Observation
+	shown.Document = DocumentLeft(row, plan, landings)
+	if SameBefore(shown, now) {
 		return true
 	}
 	var expected, live map[string]json.RawMessage
@@ -923,28 +941,27 @@ func sameCallSinceShown(catalogue *goingapi.Catalogue, row Row, now Observation,
 			return false
 		}
 	}
-	return row.Item == now.Item && !now.Deleted && (sameDocument(row.Document, now.Document) || wroteDocumentBefore(catalogue, row, plan, landings))
+	return row.Item == now.Item && !now.Deleted && sameDocument(shown.Document, now.Document)
 }
 
-// wroteDocumentBefore says whether a row of plan before row, shown with the document as row shows
-// it, landed a write of its text: a batch edit of its blocks or the accept of a suggestion on it. The
-// text that row compares is then the plan's own, as several accepts on one document write it.
-func wroteDocumentBefore(catalogue *goingapi.Catalogue, row Row, plan Plan, landings []Landing) bool {
-	return row.Document != nil && catalogue != nil && slices.ContainsFunc(landings, func(landing Landing) bool {
-		if landing.Plan != plan.Number || landing.Row >= row.Number || landing.Row >= len(plan.Rows) || landing.Answer.Status < 200 || landing.Answer.Status >= 300 {
-			return false
+// DocumentLeft is the document that row's write finds where an earlier row of plan wrote it: as the
+// last earlier row shown with the document as row shows it left it, where that row's write landed
+// and its landing kept the document as the write left it (Effect.Document), else as row shows it.
+// A later accept or batch edit of one document is compared with the text the plan's own write left,
+// so a change that anybody else made after that write makes it wait, and a batch edit is sent at the
+// version and the count of deletes that write left.
+func DocumentLeft(row Row, plan Plan, landings []Landing) *DocumentAt {
+	left := row.Document
+	for _, landing := range landings {
+		if row.Document == nil || landing.Plan != plan.Number || landing.Row >= row.Number || landing.Row >= len(plan.Rows) ||
+			landing.Effect == nil || landing.Effect.Document == nil {
+			continue
 		}
-		earlier := plan.Rows[landing.Row]
-		if earlier.Document == nil || *earlier.Document != *row.Document {
-			return false
+		if earlier := plan.Rows[landing.Row].Document; earlier != nil && *earlier == *row.Document {
+			left = landing.Effect.Document
 		}
-		call, err := parseCall(earlier.Arguments)
-		if err != nil {
-			return false
-		}
-		operation, _, err := catalogue.Resolve(call)
-		return err == nil && (operation.Edits != "" || call.Body["state"] == "accepted")
-	})
+	}
+	return left
 }
 
 // wroteBefore is what the rows of plan before row wrote, where their write landed, to the record
