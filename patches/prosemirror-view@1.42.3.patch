@@ -14,7 +14,7 @@ mutations on keydown" (https://code.haverbeke.berlin/prosemirror/prosemirror-vie
 Before a key's handlers run, ProseMirror reads a caret move whose `selectionchange` has not reached
 it yet, so a key it handles itself, such as Backspace or Enter at a paragraph's start, acts where
 the browser's caret stands and not at ProseMirror's older selection. On iOS, iPadOS and Android
-Chrome, Enter is handled before this flush, and `packages/proof-editor/src/caret-before-enter.ts`
+Chrome, Enter is handled before this flush, and `packages/proof-editor/src/caret-before-input.ts`
 reads the caret for it. Upstream's `forceFlush(always)` calls `flush(true)`; 1.42.3's `flush()`
 takes no argument and always reads the DOM selection, which is what `flush(true)` does, so the
 patch calls `flush()`.
