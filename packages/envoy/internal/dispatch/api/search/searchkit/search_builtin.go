@@ -117,7 +117,7 @@ func searchBuiltinReadSQL(projects searchProjectScope, window searchWindow, kind
 	}
 	return `with ` + builtinSearchWords + `,
      ` + searchBuiltinMatched(projects, kinds, p, everyWord, named) + `
-select list, kind, id, written_at, ` + searchBM25Loose + `
+select list, kind, id, written_at
   from (` + strings.Join(lists, "\n        union all\n        ") + `) lists
  ` + searchBuiltinReadOrder, names
 }

@@ -305,8 +305,6 @@ func SearchBM25ReadMatchedForTest(v *searchBM25Read) **int64 { return &v.matched
 
 const SearchBM25ReadOrderForTest = searchBM25ReadOrder
 
-const SearchBM25LooseForTest = searchBM25Loose
-
 var SearchBM25ReadParamsForTest = searchBM25ReadParams
 
 func SearchBM25ReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths searchBM25Depths) (string, bool) {

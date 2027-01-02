@@ -216,7 +216,7 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 		if missing.Has(searchBM25NewestIndex) {
 			return "", false
 		}
-		read = `select list, kind, id, written_at, false as open, null::bigint as matched, ` + searchBM25Loose + `
+		read = `select list, kind, id, written_at, false as open, null::bigint as matched
   from (` + searchBM25NewestSQL(p, kinds, label, filters, searchBM25FiltersOn(projects, kinds, p, searchBM25NewestCommentVector(viewer))) + `) lists
  ` + SearchKeywordListReadOrder
 		if kinds == 0 {
@@ -328,7 +328,7 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 		matched = fmt.Sprintf("least(coalesce(max(matched) over (), 0)%s, %d)::bigint", projectedCount, searchTotalCap+1)
 	}
 	return "with " + strings.Join(ctes, ",\n     ") + `
-select list, kind, id, written_at, open, ` + matched + ` as matched, ` + searchBM25Loose + `
+select list, kind, id, written_at, open, ` + matched + ` as matched
   from (` + searchKeywordListRanked(searchKeywordListBest(searchKeywordListCandidates(from), projected, among, rows, depths.KindRows, from.Guesses), titles, searchBM25TitleNameOfRow(p), live, from.Guesses) + `) lists
  ` + SearchKeywordListReadOrder, len(titles) > 0
 }
@@ -666,13 +666,13 @@ func scanKeywordList(rows pgx.Rows, engine searchEngine) (read searchBM25Read, o
 	for rows.Next() {
 		var list, kind, id string
 		var written time.Time
-		var deeper, loose bool
-		if err := rows.Scan(&list, &kind, &id, &written, &deeper, &read.matched, &loose); err != nil {
+		var deeper bool
+		if err := rows.Scan(&list, &kind, &id, &written, &deeper, &read.matched); err != nil {
 			return searchBM25Read{}, false, err
 		}
 		open = open || deeper
 		read.lists, read.kinds, read.ids = append(read.lists, list), append(read.kinds, kind), append(read.ids, id)
-		read.written, read.loose = append(read.written, written), append(read.loose, loose)
+		read.written = append(read.written, written)
 	}
 	if err := rows.Err(); err != nil {
 		return searchBM25Read{}, false, err

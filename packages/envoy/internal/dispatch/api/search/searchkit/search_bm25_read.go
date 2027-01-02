@@ -18,7 +18,6 @@ import (
 type searchBM25Read struct {
 	lists, kinds, ids []string
 	written           []time.Time
-	loose             []bool
 	engine            searchEngine
 	deadline          time.Time
 	matched           *int64
@@ -234,12 +233,11 @@ func scanBM25Read(rows pgx.Rows, engine searchEngine) (searchBM25Read, error) {
 	for rows.Next() {
 		var list, kind, id string
 		var written time.Time
-		var loose bool
-		if err := rows.Scan(&list, &kind, &id, &written, &loose); err != nil {
+		if err := rows.Scan(&list, &kind, &id, &written); err != nil {
 			return searchBM25Read{}, err
 		}
 		read.lists, read.kinds, read.ids = append(read.lists, list), append(read.kinds, kind), append(read.ids, id)
-		read.written, read.loose = append(read.written, written), append(read.loose, loose)
+		read.written = append(read.written, written)
 	}
 	if err := rows.Err(); err != nil {
 		return searchBM25Read{}, err

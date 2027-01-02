@@ -274,14 +274,12 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds S
 	if len(ctes) > 0 {
 		with = "with " + strings.Join(ctes, ",\n     ") + "\n"
 	}
-	return with + `select list, kind, id, written_at, ` + searchBM25Loose + `
+	return with + `select list, kind, id, written_at
   from (` + strings.Join(lists, "\n        union all\n        ") + `) lists
  ` + searchBM25ReadOrder, titles && len(scans) > 0
 }
 
 const searchBM25ReadOrder = "order by list, first, second, written_at desc, kind, id"
-
-const searchBM25Loose = `case when lists.kind in ('comment', 'ask') then exists (select from search_items loose where loose.kind = lists.kind and loose.id = lists.id and coalesce(loose.project_key, '') = '') else false end as loose`
 
 func searchBM25Label(projects searchProjectScope) string {
 	return "(" + projects.of("s.project_key") + ") is true"
