@@ -334,7 +334,8 @@ function ReadersTree({
         const padding = Number.parseFloat(
           getComputedStyle(document.documentElement).scrollPaddingTop
         );
-        if (!(row.getBoundingClientRect().top < (Number.isFinite(padding) ? padding : 0))) return;
+        const { bottom, top } = row.getBoundingClientRect();
+        if (bottom <= 0 || top >= (Number.isFinite(padding) ? padding : 0)) return;
         row.scrollIntoView({ block: "nearest" });
         afterOwnScroll.current();
       });
