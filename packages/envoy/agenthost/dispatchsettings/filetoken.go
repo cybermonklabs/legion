@@ -3,7 +3,6 @@ package dispatchsettings
 import (
 	"context"
 	"errors"
-	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -26,14 +25,6 @@ var (
 	isoDateForm      = regexp.MustCompile(`^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:Z|([+-])(\d{2}):(\d{2}))$`)
 )
 
-func settingRequired(env Env, name, kind string) (string, error) {
-	named := env.trimmed(name)
-	if named == "" {
-		return "", newSettingError(name + " is required by " + identityVar + "=" + kind)
-	}
-	return named, nil
-}
-
 type tokenFileReader struct {
 	path    string
 	name    string
@@ -43,18 +34,18 @@ type tokenFileReader struct {
 }
 
 func tokenFileClient(env Env, own string, read *readTrade, held *hookkit.Held) (*tokenFileReader, error) {
-	path, err := settingRequired(env, cipherTokenFileVar, identityTokenFile)
+	path, err := requiredVariable(env, cipherTokenFileVar, identityTokenFile)
 	if err != nil {
 		return nil, err
 	}
-	session, err := settingRequired(env, sessionVar, identityTokenFile)
+	session, err := requiredVariable(env, sessionVar, identityTokenFile)
 	if err != nil {
 		return nil, err
 	}
 	if mine := hookkit.TrimJS(own); mine != "" && mine != session {
 		return nil, errors.New("token file " + cipherTokenFileVar + " cannot serve a different session")
 	}
-	dir, err := settingRequired(env, keyDirVar, identityTokenFile)
+	dir, err := requiredVariable(env, keyDirVar, identityTokenFile)
 	if err != nil {
 		return nil, err
 	}
@@ -145,11 +136,6 @@ func (r *tokenFileReader) parse(text string) (string, error) {
 		return "", errors.New("token file " + r.name + " holds an expired token")
 	}
 	return holding(r.held, access), nil
-}
-
-func isPathPlace(value any) bool {
-	number, ok := value.(float64)
-	return ok && number >= 0 && number <= 9007199254740991 && number == math.Trunc(number)
 }
 
 func isoDateMs(text string) (float64, bool) {
