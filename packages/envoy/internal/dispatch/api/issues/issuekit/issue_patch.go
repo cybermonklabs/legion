@@ -217,13 +217,13 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	if input.Labels != nil {
 		own := ""
 		if slices.ContainsFunc(*input.Labels, func(value string) bool {
-			return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), RepoLabelPrefix)
+			return strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), core.RepoLabelPrefix)
 		}) {
 			if own, err = heldOwnRepoLabel(ctx, q, call.Key); err != nil {
 				return core.IssueWriteRead{}, err
 			}
 		}
-		if read.Labels, err = NormalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
+		if read.Labels, err = core.NormalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
 			return core.IssueWriteRead{}, err
 		}
 	}
@@ -1569,12 +1569,10 @@ func (s *Server) settleReopenedTaskCI(ctx context.Context, tx pgx.Tx, issue stri
 
 var githubIssueLink = regexp.MustCompile(`^https://github\.com/([^/]+/[^/]+)/issues/[0-9]+$`)
 
-const RepoLabelPrefix = "repo:"
-
 func ownRepoLabel(labels []string, links []model.ExternalLink) string {
 	for _, label := range labels {
 		key := strings.ToLower(label)
-		repo, isRepoLabel := strings.CutPrefix(key, RepoLabelPrefix)
+		repo, isRepoLabel := strings.CutPrefix(key, core.RepoLabelPrefix)
 		if !isRepoLabel {
 			continue
 		}
@@ -1608,7 +1606,7 @@ func heldOwnRepoLabel(ctx context.Context, q core.Queryer, key string) (string, 
 	return ownRepoLabel(labels, links), nil
 }
 
-func replacementLabelLimit(own string) labelLimit {
+func replacementLabelLimit(own string) core.LabelLimit {
 	return func(key string) (int, bool) {
 		if own != "" && key == own {
 			return 0, false
@@ -1625,7 +1623,7 @@ func PatchLabelsOf(call core.IssueWriteCall, read core.IssueWriteRead, before mo
 		labels, merged = mergeIssueLabels(before.Labels, read.LabelsAdd, own)
 	}
 	if input.Labels != nil {
-		if labels, err = NormalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
+		if labels, err = core.NormalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
 			return nil, nil, nil, err
 		}
 	}

@@ -89,7 +89,7 @@ var ProgressScanResolveForTest = (*ProgressScan).Resolve
 
 var ProgressScanTargetsForTest = (*ProgressScan).Targets
 
-const RepoLabelPrefixForTest = RepoLabelPrefix
+const RepoLabelPrefixForTest = core.RepoLabelPrefix
 
 var ResolveIssueWaitsForTest = resolveIssueWaits
 

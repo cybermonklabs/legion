@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
@@ -52,7 +51,7 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 	statuses := ParseStatusFilter(query["status"])
 	parent := strings.TrimSpace(query.Get("parent"))
 	apiform.WarnLoneCR(r.Context(), "label", query["label"]...)
-	picks, err := issuekit.LabelFilter(query["label"])
+	picks, err := core.LabelFilter(query["label"])
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

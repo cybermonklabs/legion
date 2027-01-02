@@ -5,7 +5,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -62,6 +61,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			NoETag: "Its as_of is the read's now(), the time of the snapshot it reads in (readMyReplies, which " +
 				"listMyThreadsV2 calls).",
 		},
-		Refusals: core.ListRefusals(core.PositionRefusal, myThreadsPositionRefusal, issuekit.LabelsInvalidRefusal),
+		Refusals: core.ListRefusals(core.PositionRefusal, myThreadsPositionRefusal, core.LabelsInvalidRefusal),
 	}
 })

@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
@@ -68,7 +67,7 @@ func (s *Server) listMyThreadsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	picks, err := issuekit.LabelFilter(query.Label)
+	picks, err := core.LabelFilter(query.Label)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

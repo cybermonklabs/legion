@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
@@ -44,7 +43,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The answer is {items, total, limit, offset}, total exact also on a page past the last item.",
 		Handler: func(w http.ResponseWriter, r *http.Request) {
 			query := core.V2Query[MyAnswersV2Query](r)
-			picks, err := issuekit.LabelFilter(query.Label)
+			picks, err := core.LabelFilter(query.Label)
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
@@ -55,6 +54,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:    MyAnswersV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.MyAnswerV2]{}},
 		List:     routing.ListBounds{Default: ownhistory.DefaultLimit, Max: ownhistory.MaxLimit},
-		Refusals: core.ListRefusals(ownhistory.V2FiltersRefusal, issuekit.LabelsInvalidRefusal),
+		Refusals: core.ListRefusals(ownhistory.V2FiltersRefusal, core.LabelsInvalidRefusal),
 	}
 })

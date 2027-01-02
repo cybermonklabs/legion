@@ -2,8 +2,6 @@
 ["TestADismissHoldingTheAgentRootGivesTheThreadBackOnTheReply"]	300
 ["TestADismissedAgentThreadComesBackOnASessionReplyWhateverItsTime"]	300
 ["TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne"]	300
-["TestALabelFindsTheOnlyDismissedThreadAndAnswerPastTheFirstUnfilteredPage"]	300
-["TestALabelNoIssueCarriesReadsNoPileOfDismissedThreadsWhereConnectionsPlanForAnyValue"]	300
 ["TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder"]	300
 ["TestAPersonsOwnAgentReplyAndADismissOfItsRootNeitherWaitsOnTheOther"]	300
 ["TestAReplyThatMentionsASessionThatLeftTheThreadStillReachesIt"]	300
@@ -63,7 +61,6 @@
 ["TestLeavingAThreadByItsDeepestCommentTheOutboxCountsRecordsTheLeaveOnItsRoot"]	300
 ["TestLiveViewCommandReceiptIsNoInboxRow"]	300
 ["TestMessageThreadPagePersonSplitsThreadsAndLeavesOutTheDaemons"]	300
-["TestMyDismissedThreadsAndAnswersKeepWhatCarriesEveryPickedLabelWhateverItsCase"]	300
 ["TestMyRepliesApprovalGatesUseThePageSnapshot"]	300
 ["TestOnlyIssueRowsInTheInboxAndDismissedCarryApprovalGates"]	300
 ["TestTheApprovalGateReadsAStoredListWithoutTheDecisionsStep"]	300

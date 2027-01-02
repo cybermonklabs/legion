@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1409,7 +1408,7 @@ func (cmpr v2GatheringComparison) changedPages(t *testing.T) {
 
 func v2GatheringArguments(t *testing.T, projects []string, values url.Values, viewer []byte) []any {
 	t.Helper()
-	picks, err := issuekit.LabelFilter(values["label"])
+	picks, err := core.LabelFilter(values["label"])
 	if err != nil {
 		t.Fatalf("labels %v: %v", values["label"], err)
 	}

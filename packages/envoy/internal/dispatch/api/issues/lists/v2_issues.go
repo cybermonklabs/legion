@@ -83,7 +83,7 @@ func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 
 func IssueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return core.ListRefusals(slices.Concat(core.EnvoyListenerRefusals(
-		apiissues.PriorityInvalidRefusal, issuekit.LabelsInvalidRefusal, core.ActingSessionMismatchRefusal,
+		apiissues.PriorityInvalidRefusal, core.LabelsInvalidRefusal, core.ActingSessionMismatchRefusal,
 		apicode.Refusal{Condition: apicode.AdvancesFilterInvalid, Code: apicode.InvalidAdvances},
 		apicode.Refusal{Condition: apicode.ClosedWindowInverted, Code: apicode.InvalidClosedWindow},
 		apicode.Refusal{Condition: apicode.IssueListTextTooLong, Code: apicode.InvalidQuery},
@@ -338,7 +338,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 	apiform.WarnLoneCR(r.Context(), "label", filters.Label...)
-	picks, err := issuekit.LabelFilter(filters.Label)
+	picks, err := core.LabelFilter(filters.Label)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
