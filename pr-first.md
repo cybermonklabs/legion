@@ -5,7 +5,7 @@
 **Change:**
 
 - A test that creates an issue sends `"force": true`, because `POST /api/v2/issues` answers `409 POSSIBLE_DUPLICATE` to an issue that nearly copies another one.
-- A test that reads a list decodes the page through a type in the new file `dispatch_lists_test.go`. `wholeList` fails the test when the page is not the whole list. `pageRows` takes one page.
+- A test that reads a list decodes the page through a type in the new file `dispatch_lists_test.go`. `wholeList` fails the test when the page is not the whole list. `pageRows` takes one page. Both refuse an answer without `items`, so a test that wants an empty list cannot pass on an answer of another form.
 - Some calls have another address or form on `/api/v2`: `/whoami` is `/me`, `/results/{id}/retract` is `/results/{id}/state`, `/artifacts/{id}/text` is `/artifacts/{id}?include=text`, `GET /issues/{key}/results` is `/issues/{key}/checks`, and `GET /issues/{key}/steps` is `/issues/{key}/step-tasks`.
 - `/api/v2` refuses an edit that deletes a block when the edit does not name the version that the caller read (`428 PRECONDITION_REQUIRED`, since #20911). `carrier_authored_cancellation_live_test.go` and `plan_task_size_helpers_test.go` now read the document's token first and send it.
 - Three tests made the same call on `/api/v1` and on `/api/v2`: `issue_create_scope_live_test.go`, `check_states_live_ci_from_events_reads_test.go` and `plan_task_size_helpers_test.go`. Each keeps the `/api/v2` call with its assertions. The comparison of the two answers goes, because only one of them is left.
@@ -19,6 +19,8 @@
 - Changed without a conflict, because the code around them had moved: `late_count_recovery_test.go` and `step_models_boundary_test.go`. `/api/v2` names the issue on each step, so each test checks it there.
 - Added after that review, for the edits with a token: `documentToken`, `deleteBlock` and `sendEdit` in `person_handover_scratch_dispatch_test.go`, the one call of `deleteBlock` in `carrier_authored_cancellation_live_test.go`, and `sizeEdits` in `plan_task_size_helpers_test.go`.
 - `dispatch_broker_live_test.go` gets only the helper `pathPastVersion`, which `issue_create_production_kind_live_test.go` calls.
+- Added in the review of this pull request (`58e1eda760`): the two list types refuse an answer without `items`, `documentListing` in `done_by_checks_rig_test.go` compares the slug of each document, because `?slug=` also matches a file name, and one condition in `scripts/e2e/lib/issue-create-scope-pod.ts` stands on one line, as Biome wants it.
+- `main` `33a246ccc7` is joined. It had one conflict, in `scripts/e2e/docs/approved-version-news.md`, where the text keeps the `/api/v2` addresses.
 - The other changes of that range to 16 files come with the second pull request, because INFRA-10463's own pull request changes those files too.
 
 **Proven by:** every Bazel target that runs a changed test, and the live proofs of `scripts/e2e` that can run on a build machine. At the head of this pull request, 182 of 183 targets pass. The live proofs ran with the code of both pull requests, as the table below shows. One target and six live proofs fail for a cause that is not this change, and the list below names them.
@@ -40,7 +42,8 @@ Each command ran on the remote test runner at a pushed commit.
 
 | What | Commit | Result |
 |---|---|---|
-| Every target of a changed test, the `//scripts` proofs and `//:gazelle_test` | `a26e820c3b`, this pull request | 182 of 183 pass. The other one is `daemon_step_models_chain_test`. |
+| Every target of a changed test, the `//scripts` proofs and `//:gazelle_test` | @@HEAD10@@, this pull request | @@ALL@@ |
+| The same targets | `a26e820c3b`, before the review and on `main` `454c76d704` | 182 of 183 pass. The other one is `daemon_step_models_chain_test`. |
 | `go vet` of `internal/daemon`, with and without `-tags e2e`, and `gofmt -l` | the same | clean |
 | `handoff-records.sh` | `38d2c414aa`, an earlier state of both pull requests, merged into `main` `a779e9f5e1`. Its test file is the same today. | passes |
 | `late-completion.sh` | `2aaf30800f`, both pull requests | passes |

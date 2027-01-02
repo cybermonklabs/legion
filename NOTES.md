@@ -110,3 +110,13 @@ Read a finished run: `gcloud storage cat gs://theorem-build-io/out/legion/<run>/
 - CI's "Larger package tests" on #22551 (run 53256256914, merged with main 05d81a8b1c) was red in shards 20, 21, 65, 103, 112 beside the chain test. Only shard 65 (TestBlockedIssuesAreNotStartedAgainstScratchDispatch) is in a file this change touches: every call was answered, and the daemon did not hand a child over after its root closed. main changed the retro after the close in between (#20618). Controls: red-main-a/b (main 05d81a8b1c) against red-first-a/b (5c1a12f0d4).
 - Two-build proof (TestQualifiedReferencesAcrossTwoDispatchBuilds): the older build c53f728e1e cannot start on today's main, because #19958 deleted search_builtin_ranking. With the table put back (scratch-qrefs b022c6144f) it starts, and its own writes answer 500, SQLSTATE 42703: main has deleted columns it uses (#21907 dropped events.published_at). Its calls were on `/api/v2` before this change. The map answers the same 267 bytes at /api/v2 and /api/internal (TestScratchMapAtBothAddresses passes there).
 - Next change of the issue (R4, plan block final-addresses): the same implementer prepares it on INFRA-10568/scratch-final, on top of legion/INFRA-10568, and opens no pull request until #22562 has merged.
+
+## R4, the next change (branch INFRA-10568/scratch-final, on top of 2945402b0f)
+
+- bb15dbf7be: the mark `X-Dispatch-Test-Call: 1` on 28 request builders in 20 files, each on the request and never on a client. `rig_daemon_test.go` forwards the daemon's own calls in `ServeHTTP` and must stay without it.
+- The literal header stands at each place on purpose: a helper would not exist in the archives of older builds that compile some of these files.
+- Served by main at 06:25Z and able to carry our reads: `GET /issues/{key}/runs` (step-tasks, role-holder-session-set), `GET /schema`. Not served: /answers, /comments, /artifacts and /results as collections, /handoffs, /tokens, POST /asks, `GET /projects/{key}`; `GET /events` and `GET /asks` take no `issue=`; `GET /issues/{key}` has no include for checks or close.
+- `/api/v2/block-schema` stays: plan_task_size_live_test.go also reads it from builds that serve no `/schema`.
+- `role-holder-set` stays with the mark: its assertion is the fold of that address itself.
+- `/runs` also lists native runs from the moment they are made, so a test that counts records exactly must be run.
+- Inventory: final/bin/inventory.py (repo, the route table as Markdown, an output file) matches our `/api/v2` lines to INFRA-2946's table.

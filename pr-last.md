@@ -5,7 +5,7 @@
 **Change:**
 
 - The calls that the first pull request left, in 50 test files, go to `/api/v2`.
-- Five helpers in `dispatch_lists_test.go` each hold one address that will move once more: an issue's documents, events, comments and results, and a document's reviews. 129 calls of a real Dispatch use them, so the next move changes one line for each address.
+- Six helpers each hold one address that will move once more. Five are in `dispatch_lists_test.go`: an issue's documents, events, comments and results, and a document's reviews. The sixth, `stepTasksPath` in `step_records_rig_test.go`, holds an issue's step tasks. 135 calls of a real Dispatch use them, so the next move changes one line for each address.
 - A call whose `/api/v2` form differs sends and reads the new form. For example, a result is retracted with `PUT /api/v2/results/{id}/state`, and the goal check reads each open question and thread with one `GET /api/v2/me/inbox?waiting_on=anyone`.
 - Two tests that delete a task from a plan (`composed_workflows_cancel_last_task_live_test.go`, `project_release_kind_live_test.go`) read the document's token first and send it, because `/api/v2` refuses such an edit without one.
 - The stand-ins for Dispatch in `dispatch_board_test.go` and `retained_relist_daemon_test.go` no longer answer `/api/v1`.
@@ -36,7 +36,7 @@ It leaves out Kubernetes paths (`/api/v1/namespaces/…`), the Go package `ateap
 | 12 and 1 | `scratch_dispatch_lines_test.go`, `role_holders_real_sessions_live_test.go` | Log lines that a real Dispatch wrote, kept as recorded. |
 | 1 and 1 | `internal/store/plan_ratings_way_back_test.go`, `internal/store/step_variant_way_back_test.go` | Error texts that an earlier daemon stored. |
 | 2 | `earlier_release_scratch_dispatch_test.go` | SQL that puts a kept key on the old route, where the earlier release kept it. It calls nothing. |
-| 4 | `architect_world_live_test.go`, `goal_context_recovery_live_test.go`, `project_release_kind_live_test.go`, `provider_capacity_native_slot_test.go` | `PUT /api/v1/projects/{key}/default-repository` has no other address yet. INFRA-10470 moves it. |
+| 4 | `architect_world_live_test.go`, `goal_context_recovery_live_test.go`, `project_release_kind_live_test.go`, `provider_capacity_native_slot_test.go` | `PUT /api/v1/projects/{key}/default-repository`. `/api/v2` has the same act in `PATCH /api/v2/projects/{key}`, as `default_repository`. INFRA-10470 deletes the old route and moves these four calls with it. |
 | 1 | `internal/dispatch/api_calls_test.go` | INFRA-10463's file. It answers `404` to such a call and serves nothing. |
 | 1 | `internal/dispatch/client.go` | A comment in product code. |
 
@@ -46,15 +46,14 @@ Outside the Go files, `packages/daemon` names `/api/v1` only in text that calls 
 
 **Proven by:** every Bazel target that runs a changed test, and the live proofs that can run on a build machine. 182 of 183 targets pass. The table below names each run and its commit. The commits after that run change one live test, one script and one guide, and the later rows cover them.
 
-**Still open:** one run has not ended, and I will write its result here: `TestQualifiedReferencesAcrossTwoDispatchBuilds`, with the older build `c53f728e1e` beside today's. It covers the read of the map at its new address.
-
-**Not proven:** `project-release-kind` and `goal-check-live` with a model did not run. The first needs a kind cluster, and the second a model. I compared their calls with the `/api/v2` document and with the calls of the tests that ran.
+**Not proven:** `project-release-kind` and `goal-check-live` with a model did not run. The first needs a kind cluster, and the second a model. I compared their calls with the `/api/v2` document and with the calls of the tests that ran. `TestQualifiedReferencesAcrossTwoDispatchBuilds` does not reach the lines that this change moved, as the list below says.
 
 These fail for a cause that is not this change:
 
 - The target `daemon_step_models_chain_test` fails on `main` `454c76d704` too, in the same place, also when it runs alone: a planner's step still counts as running after 30 seconds. With this change on the older `main` `d61a40279a` it passed. It fails since #22009, and INFRA-10468 has the report.
 - `role-holders-real-sessions.sh` fails on `main` too, at the same line: the daemon does not start a task claim within 3 minutes (`role_holders_real_sessions_live_test.go:1389`). Its steps before that one pass.
 - `TestComposedWorkflowReturnLifecycleLive` fails on `main` too, in the same five cases with the same messages. Four wait for `issue.pull_request_attribution_changed`, which does not come. In the fifth, Dispatch refuses a plan in which no task checks work.
+- `TestQualifiedReferencesAcrossTwoDispatchBuilds` runs today's Dispatch beside an older build, `c53f728e1e`. All three of its cases stop because the older build cannot start: it reads the table `search_builtin_ranking`, which #19958 deleted on `main`. I did not run it on `main` without the change. On a scratch commit that puts the table back, the older build starts and one case passes. The other two stop when the older build answers `500` to its own write, because its SQL names a column that `main` has deleted. This change moved no call to the older build. On the same scratch commit, a control reads the map of one issue at `/api/v2` and at `/api/internal`, and the two answers are the same.
 
 ## Verification
 
@@ -67,7 +66,8 @@ Each command ran on the remote test runner at a pushed commit. The commits of th
 | `goal-context-reader.sh` | `6f445f7fea` | passes |
 | `goal-context-recovery.sh` | `38d2c414aa`, an earlier state of both pull requests, merged into `main` `a779e9f5e1` | passes |
 | `goal-check-live.sh --stage-only`, with `gh` 2.106.0 | `6f445f7fea` | passes |
-| `TestQualifiedReferencesAcrossTwoDispatchBuilds`, with the older build `c53f728e1e` | `a9259afe8a` | runs now |
+| `TestQualifiedReferencesAcrossTwoDispatchBuilds`, with the older build `c53f728e1e` | `a9259afe8a` | fails in its three cases: the older build does not start |
+| The same test, with the deleted table put back, and a control that reads the map at both addresses | `b022c6144f`, a scratch commit on `a9259afe8a` | one case passes, two stop at a `500` of the older build. The control passes. |
 | `TestComposedWorkflowsOutsideRed`, `TestComposedOutsideGrantDeliversVerifiedClose`, `TestComposedOutsideScopedWakeReachesWorkerReceipt`, the three `TestFrozenApprovedVersion…Live`, `TestParentWaitsWithoutAChildInputLive`, `TestHandoffRecordIdentityControls` and `TestTheRoleHolderProofReadsTheHeadsRequestLine` | `38d2c414aa`, merged into `main` `e610be0517` | pass |
 | `role-holders-real-sessions.sh` | `38d2c414aa`, merged into `main` `a779e9f5e1`, and `main` `454c76d704` | fails on both, at the same line |
 | `TestComposedWorkflowReturnLifecycleLive` | `38d2c414aa`, merged into `main` `e610be0517`, and `main` `454c76d704` | fails on both, in the same five cases |
