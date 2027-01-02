@@ -27,6 +27,8 @@ Set `protectedConsumers {projects, listenerMachineIds}` for a generated static l
 - <a name="envoy-infra-buckets"></a>[`envoy-infra buckets`](docs/buckets.md): create copied key-value buckets, diagnose missing buckets, and prepare a restore. See also [break-glass creation](docs/buckets.md#until-the-cutover-create---break-glass).
 - <a name="envoy-infra-topology"></a>`envoy-infra topology`: list, check and apply declared JetStream stores and consumers. `envoy-infra topology --help` gives its credentials, pod input, waits and exit codes; [the record of a run](#the-record-of-a-topology-run) says what `apply` writes for a Job.
   Pass `--set one` where the deployment has a single set of NATS servers. Without it, a run leaves out the stores that belong on the native servers of a deployment with two sets.
+- `envoy-infra single-node init`: make the login of the [one-machine setup](../deploy/compose/single-node.compose.yml)'s stores, and the users of its NATS server.
+  The setup runs it at each start, before NATS, and it keeps what an earlier run wrote.
 - `envoy-infra routes`: check a clustered hub's routes after an authorization change.
 - `envoy-infra barrier-read` and `step-read`: check a clustered hub stack with a census that they start, before a barrier capture or a layout step.
 - [`envoy-infra accounts-compare`](docs/nats-hub.md#the-comparison-in-a-deploy): compare the accounts that each server of a clustered hub runs with those of the hub's file, in the Job that a deploy starts.

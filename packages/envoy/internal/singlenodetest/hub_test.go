@@ -1,0 +1,179 @@
+// Package singlenodetest_test runs the parts of the one-machine setup as its Compose file starts them.
+package singlenodetest_test
+
+import (
+	"bytes"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
+
+	"github.com/sjawhar/envoy/internal/singlenode"
+	"github.com/sjawhar/envoy/internal/testnats"
+)
+
+const composeDir = "../../deploy/compose"
+
+type mount struct{ Type, Source, Target string }
+
+func (m *mount) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode {
+		name, target, _ := strings.Cut(node.Value, ":")
+		target, _, _ = strings.Cut(target, ":")
+		*m = mount{Type: "volume", Source: name, Target: target}
+		return nil
+	}
+	type long mount
+	return node.Decode((*long)(m))
+}
+
+type service struct {
+	Command []string
+	Volumes []mount
+}
+
+type machine struct {
+	services map[string]service
+	volumes  map[string]string
+}
+
+type composeFile struct {
+	Services map[string]service
+	Volumes  map[string]any
+}
+
+func readCompose(t *testing.T, path string) (file composeFile) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.NoError(t, yaml.Unmarshal(data, &file))
+	return file
+}
+
+func newMachine(t *testing.T) machine {
+	t.Helper()
+	file := readCompose(t, filepath.Join(composeDir, "single-node.compose.yml"))
+	m := machine{services: file.Services, volumes: map[string]string{}}
+	for name := range file.Volumes {
+		m.volumes[name] = t.TempDir()
+	}
+	return m
+}
+
+var composeDefault = regexp.MustCompile(`\$\{[A-Z_]+:-([^}]*)\}`)
+
+func (m machine) command(t *testing.T, name string) []string {
+	t.Helper()
+	run, known := m.services[name]
+	require.True(t, known, "the setup has no service %s", name)
+	root := t.TempDir()
+	for _, mounted := range run.Volumes {
+		source := m.volumes[mounted.Source]
+		if mounted.Type == "bind" {
+			var err error
+			source, err = filepath.Abs(filepath.Join(composeDir, mounted.Source))
+			require.NoError(t, err)
+		}
+		require.NotEmpty(t, source, "the setup has no volume %s", mounted.Source)
+		target := filepath.Join(root, mounted.Target)
+		require.NoError(t, os.MkdirAll(filepath.Dir(target), 0o700))
+		require.NoError(t, os.Symlink(source, target))
+	}
+	args := make([]string, 0, len(run.Command))
+	for _, arg := range run.Command {
+		flagName, value, given := strings.Cut(composeDefault.ReplaceAllString(arg, "$1"), "=")
+		if strings.HasPrefix(value, "/") {
+			value = filepath.Join(root, value)
+		}
+		if given {
+			flagName += "=" + value
+		}
+		args = append(args, flagName)
+	}
+	return args
+}
+
+func flagValue(t *testing.T, args []string, name string) string {
+	t.Helper()
+	for _, arg := range args {
+		if value, found := strings.CutPrefix(arg, name+"="); found {
+			return value
+		}
+	}
+	t.Fatalf("no %s in %v", name, args)
+	return ""
+}
+
+func (m machine) init(t *testing.T) {
+	t.Helper()
+	args := m.command(t, "init")
+	require.Equal(t, "single-node", args[0])
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "--owner=") {
+			args[i] = fmt.Sprintf("--owner=%d:%d", os.Getuid(), os.Getgid())
+		}
+	}
+	var out bytes.Buffer
+	require.Zero(t, singlenode.Command(args[1:], &out, &out), out.String())
+}
+
+func startHub(t *testing.T, command []string) (server *natsserver.Server, conn *nats.Conn, stop func()) {
+	t.Helper()
+	flags := flag.NewFlagSet("nats-server", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	opts, err := natsserver.ConfigureOptions(flags, command, nil, nil, nil)
+	natsserver.FlagSnapshot = nil
+	require.NoError(t, err)
+	require.Equal(t, "127.0.0.1", opts.Host, "only this machine reaches the setup's server, which takes connections without a credential")
+	require.Contains(t, []string{"", opts.Host}, opts.HTTPHost, "only this machine reaches the server's monitoring port")
+	require.Equal(t, [6]int{}, [6]int{opts.HTTPSPort, opts.Websocket.Port, opts.MQTT.Port, opts.LeafNode.Port, opts.Gateway.Port, opts.Cluster.Port}, "the server opens a port that other machines may reach")
+	opts.Port, opts.HTTPPort, opts.NoSigs = -1, -1, true
+	server, stop = testnats.StartOptions(t, opts)
+	return server, testnats.Connect(t, server.ClientURL()), stop
+}
+
+//nolint:paralleltest // natsserver.ConfigureOptions writes nats-server's package-level FlagSnapshot.
+func TestTheHubWritesEachMessageToDiskAndKeepsAnEarlierSetupsMessages(t *testing.T) {
+	setup := newMachine(t)
+	earlier := machine{services: readCompose(t, "testdata/earlier.compose.yml").Services, volumes: setup.volumes}
+
+	server, conn, stop := startHub(t, earlier.command(t, "nats"))
+	require.False(t, server.JetStreamConfig().SyncAlways, "the earlier setup's server already syncs each write, so this test shows nothing")
+	js, err := jetstream.New(conn)
+	require.NoError(t, err)
+	_, err = js.CreateStream(t.Context(), jetstream.StreamConfig{Name: "WAITING", Subjects: []string{"waiting.>"}})
+	require.NoError(t, err)
+	_, err = js.Publish(t.Context(), "waiting.one", []byte("before the move"))
+	require.NoError(t, err)
+	conn.Close()
+	stop()
+
+	setup.init(t)
+	server, conn, _ = startHub(t, setup.command(t, "nats"))
+	require.True(t, server.JetStreamConfig().SyncAlways, "the setup's server answers a write before it is on disk")
+	require.EqualValues(t, 1<<40, server.JetStreamConfig().MaxStore, "the setup's server refuses stores on a machine with a small disk")
+	seed, err := os.ReadFile(flagValue(t, setup.command(t, "stores"), "--seed-file"))
+	require.NoError(t, err)
+	stores, err := testnats.ConnectSeed(t, server.ClientURL(), string(seed))
+	require.NoError(t, err, "the setup's server does not know the login of the stores")
+	defer stores.Close()
+	for who, conn := range map[string]*nats.Conn{"a connection with no credential": conn, "the login of the stores": stores} {
+		js, err = jetstream.New(conn)
+		require.NoError(t, err)
+		stream, err := js.Stream(t.Context(), "WAITING")
+		require.NoError(t, err, "%s: the setup's server lost the stream of the earlier setup", who)
+		kept, err := stream.GetLastMsgForSubject(t.Context(), "waiting.one")
+		require.NoError(t, err, "%s: the setup's server lost a message of the earlier setup", who)
+		require.Equal(t, "before the move", string(kept.Data), who)
+	}
+}

@@ -2516,14 +2516,15 @@ as above.
    curl http://127.0.0.1:9020/healthz
    ```
 
-   The first `up` builds the `buckets` image from the checkout, which takes a minute or so; each
-   later `up` rebuilds it from cached layers in seconds. `up` starts NATS, then runs `buckets`,
-   which makes the buckets and exits, then starts the listener. `--wait` returns once `buckets`
-   has exited 0 and NATS and the listener pass their health checks, so `/healthz` answers `200`. Its
+   The first `up` builds the image of `init`, `buckets` and `stores` from the checkout, which takes
+   a minute or so; each later `up` rebuilds it from cached layers in seconds. `up` runs `init`, which
+   makes a login, and starts NATS. Then it runs `buckets` and `stores`, which make the buckets and the
+   stores, and last it starts the listener. `--wait` returns once the three that run once have
+   exited 0 and NATS and the listener pass their health checks, so `/healthz` answers `200`. Its
    `status` is `healthy` once the listener receives, and can be `degraded` for a moment before that
    ([Health and readiness](#health-and-readiness)). NATS and the listener restart with
    Docker unless you stop them. `up` refuses an empty `ENVOY_MACHINE_ID` and an `ENVOY_IMAGE_TAG`
-   that was never published; when `buckets` fails or a container stays unhealthy instead (a port
+   that was never published; when one of the three fails or a container stays unhealthy instead (a port
    already in use, say), `docker compose -f single-node.compose.yml logs --tail 50` says why.
 
 3. Point the sessions at it in `~/.config/legion/envoy.json` (`mkdir -p ~/.config/legion` first):
@@ -2592,8 +2593,45 @@ envoy-infra buckets create: refused: a bucket named is there with other copies o
 
 `down -v` deletes the buckets with the rest of the volume, and the next `up` makes them again.
 
+Each `up` also makes the stores of Envoy's other programs. First the service `init` makes a login
+for them, once: a later `up` keeps it. Its seed is in the volume `envoy-single-node_stores-seed`,
+which the services `init` and `stores` alone mount. Then `stores` runs `envoy-infra topology apply`
+with that login. It makes each missing store with one copy and at most 1 GiB, and changes nothing of
+a store that is as it should be. When it fails, `up` fails with
+`service "stores" didn't complete successfully`, and its log
+(`docker compose -f single-node.compose.yml logs stores`) says why.
+
+An empty store takes almost nothing, and all of them together take at most 14 GiB when they are full.
+NATS would give its stores only three quarters of the disk that is free when it starts, and refuse them
+on a small disk. `max_file_store` in `single-node.nats.conf` lifts that, so watch the disk yourself.
+
+The messages keep to 1 GiB too. Past it, NATS takes no new message until an old one is past its 72
+hours, and the listener answers a send with `503` and the code `stream_full`. To keep more, set a
+higher limit with [NATS's own command line](https://github.com/nats-io/natscli), such as
+`nats stream edit ENVOY_NOTIFICATIONS --max-bytes=10GB`: `stores` leaves a higher limit as it is.
+Messages that had no limit, as an earlier version of this setup kept them, get the one of 1 GiB at the
+next `up`, unless they already take more than 70% of it.
+
+NATS takes a connection without a credential and lets it do everything: only programs on this machine
+reach the server. It refuses a user, a password or a token, and each key but the one of the stores. It
+reads that key when it starts. So after you delete the volume of the key, run the `up` command, then
+`docker compose -f single-node.compose.yml restart nats`, then the `up` command again.
+
 NATS keeps the event stream and Envoy's key-value buckets in the `envoy-single-node_nats-data`
-volume. A restart keeps the last 72 hours of events, and the subscriptions and role claims of every
+volume. It forces each message it stores to disk before it answers the sender, so a stored message
+is still there after the machine lost power. The setting is `sync_interval: always` in
+`single-node.nats.conf`, beside the Compose file, and each of these writes waits for the disk. A
+setup that ran an earlier Compose file gets it with its next `up`, which starts NATS anew on the
+same volume, with its messages.
+
+NATS reads `single-node.nats.conf` from the checkout at each start, also when Docker or the machine
+starts again. Without that file NATS doesn't start, so keep the checkout where it is, and run the
+`up` command again after you move it. After you change its version, run the `up` command at once,
+because a NATS that runs since before can lack a file that the new settings name. Then run
+`docker compose -f single-node.compose.yml restart nats`: `up` alone leaves NATS on the old settings
+where only the text of that file changed.
+
+A restart keeps the last 72 hours of events, and the subscriptions and role claims of every
 session still running; once NATS is back, each session shows what was sent to it, or published on
 a topic it follows that the stream keeps, while NATS was down
 ([Messages a session missed](#messages-a-session-missed)). A running session renews its
@@ -2604,7 +2642,7 @@ and recovers what the stream kept for them.
 
 | Task | Command, from `packages/envoy/deploy/compose` |
 | --- | --- |
-| Upgrade to the newest published image | `docker compose -f single-node.compose.yml pull && docker compose -f single-node.compose.yml up -d --wait` (`pull` skips `buckets`, whose image `up` builds from the checkout, so update the checkout first) |
+| Upgrade to the newest published image | `docker compose -f single-node.compose.yml pull && docker compose -f single-node.compose.yml up -d --wait` (`pull` skips `init`, `buckets` and `stores`, whose image `up` builds from the checkout, so update the checkout first) |
 | Read the logs | `docker compose -f single-node.compose.yml logs -f` |
 | Stop it, keeping its data | `docker compose -f single-node.compose.yml down` |
-| Stop it and delete its data | `docker compose -f single-node.compose.yml down -v` (the next `up` makes the buckets again) |
+| Stop it and delete its data | `docker compose -f single-node.compose.yml down -v` (the next `up` makes the buckets, the stores and their login again) |

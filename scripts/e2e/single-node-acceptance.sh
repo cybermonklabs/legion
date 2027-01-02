@@ -505,18 +505,22 @@ start_envoy() {
     [[ $setting =~ $setting_grammar ]] ||
       fail "Dispatch's identity setting ${setting%%=*} cannot be written into $work/envoy.compose.yml"
   done
+  local hub_settings=''
+  [ ! -f "${envoy_compose_file%/*}/single-node.nats.conf" ] || hub_settings='--config=/etc/nats/single-node.conf, '
+  local stores=''
+  ! grep -q '^  stores:$' "$envoy_compose_file" || stores=$'\n  stores:\n    command: [--version]'
   cat >"$work/envoy.compose.yml" <<EOF
 services:
   nats:
     container_name: legion-sna-nats-$run_word-$$
     cpus: 1
     mem_limit: 512m
-    command: [--name=envoy-nats, "--addr=$nats_host", "--port=$port_nats", "--http_port=$monitor", --jetstream, --store_dir=/data]
+    command: [$hub_settings--name=envoy-nats, "--addr=$nats_host", "--port=$port_nats", "--http_port=$monitor", --jetstream, --store_dir=/data]
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, "http://$nats_host:$monitor/healthz?js-enabled-only=true"]
   buckets:
     container_name: legion-sna-buckets-$run_word-$$
-    command: [buckets, create, "--nats=nats://$nats_host:$port_nats", --bucket=envoy_interests, --bucket=envoy_roles, --bucket=envoy_sessions, --bucket=envoy_known_sessions, --bucket=envoy_ci_state]
+    command: [buckets, create, "--nats=nats://$nats_host:$port_nats", --bucket=envoy_interests, --bucket=envoy_roles, --bucket=envoy_sessions, --bucket=envoy_known_sessions, --bucket=envoy_ci_state]$stores
   listener:
     container_name: $listener_container
     image: $envoy_image

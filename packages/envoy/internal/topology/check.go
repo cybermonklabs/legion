@@ -28,6 +28,8 @@ type Difference struct {
 	Consumer           string
 	Field              string
 	Declared, Deployed string
+	// Uncapped is the row's own byte limit where a run's cap puts the lower one of Declared in its place.
+	Uncapped string
 	// Lane is set for a lane that CheckLanes misses, and Consumer and Field are then empty.
 	Lane string
 	Owed string
@@ -39,7 +41,7 @@ func (d Difference) String() string {
 	if d.Lane != "" {
 		return named(d.Stream, "") + " lacks the lane " + d.Lane
 	}
-	line := fmt.Sprintf("%s: %s is %s, declared %s", named(d.Stream, d.Consumer), showField(d.Field), d.Deployed, d.Declared)
+	line := fmt.Sprintf("%s: %s is %s, %s", named(d.Stream, d.Consumer), showField(d.Field), d.Deployed, wanted(d.Declared, d.Uncapped))
 	if d.Field == "" {
 		line = named(d.Stream, d.Consumer) + " is missing"
 	}
@@ -52,6 +54,20 @@ func (d Difference) String() string {
 func (d Difference) plain() Difference {
 	d.Owed, d.Owing = "", 0
 	return d
+}
+
+func wanted(declared, uncapped string) string {
+	if uncapped == "" {
+		return "declared " + declared
+	}
+	return "capped at " + belowDeclared(declared, uncapped)
+}
+
+func belowDeclared(limit, uncapped string) string {
+	if uncapped == "" {
+		return limit
+	}
+	return limit + ", below the declared " + uncapped
 }
 
 func named(stream, consumer string) string {
@@ -266,7 +282,8 @@ func compareStream(store topology.Store, stream heldConfig, options Options) (co
 			return comparison[nats.StreamConfig]{}, err
 		}
 	}
-	declared.MaxBytes = cappedBytes(declared.MaxBytes, store.MaxBytesCap, deployed.MaxBytes)
+	uncapped := declared.MaxBytes
+	declared.MaxBytes = cappedBytes(uncapped, store.MaxBytesCap, deployed.MaxBytes)
 	if declared.MaxBytes <= 0 {
 		declared.MaxBytes = deployed.MaxBytes
 	}
@@ -295,6 +312,13 @@ func compareStream(store topology.Store, stream heldConfig, options Options) (co
 		return comparison[nats.StreamConfig]{}, err
 	}
 	f := streamFields(declared, deployed, stream.stored)
+	if declared.MaxBytes < uncapped {
+		for i := range f {
+			if f[i].name == "max_bytes" {
+				f[i].uncapped = show(uncapped)
+			}
+		}
+	}
 	lowers := false
 	if options.lowers(store, stream.stored) {
 		for i := range f {
@@ -344,6 +368,7 @@ func compareConsumer(consumer topology.Consumer, reader heldConfig, streamReplic
 type field[C any] struct {
 	name               string
 	declared, deployed string
+	uncapped           string
 	refused            string
 	// owed is why Apply leaves the field to another step, and owing which kind of step.
 	owed  string
@@ -352,7 +377,7 @@ type field[C any] struct {
 }
 
 func (f field[C]) difference(stream, consumer string) Difference {
-	return Difference{Stream: stream, Consumer: consumer, Field: f.name, Declared: f.declared, Deployed: f.deployed, Owed: f.owed, Owing: f.owing}
+	return Difference{Stream: stream, Consumer: consumer, Field: f.name, Declared: f.declared, Deployed: f.deployed, Uncapped: f.uncapped, Owed: f.owed, Owing: f.owing}
 }
 
 type fields[C any] []field[C]
