@@ -11,6 +11,7 @@ holds_writer=b1ddce75e431fa459907f78c64122907951dd86b
 unattested_writer=7a5969af083f634b7d189a758c6760cabd0dbead
 planner_writer=a1d9a8204b6e00dbafd5e29ffbadbadb6c6b7de9
 upgrade_case=
+cancel_upgrade=
 capture_early=
 cases=readers
 cases_given=
@@ -81,6 +82,9 @@ else
       readers) readers_case=1 ;;
       child-wait-defaults|needs|unplanned-takeover|handover|subset|outside-verified-close|outside-backlog|launch-identity|review-pass-first|review-pass-merge-only|review-pass-ci-ok|review-pass-ci-ok-after-merge|nested-join|pod-plan-to-close|cancel-last-task) ;;
       upgrade) upgrade_case=1 ;;
+      upgrade-cancel-last-task) upgrade_case=1 cancel_upgrade=TestTaskWorkflowImportCancelsTheLastTaskLive:cancel_last_task ;;
+      upgrade-cancel-bound-pull) upgrade_case=1 cancel_upgrade=TestTaskWorkflowImportCancelsTheBoundPullTaskLive:cancel_bound_pull ;;
+      upgrade-cancel-race) upgrade_case=1 cancel_upgrade=TestTaskWorkflowImportCancellationLosesTheArtifactRaceLive:cancel_race ;;
       index|identity|views|disposition)
         refuse_input "case $item is not available in this driver" ;;
       *) refuse_input "unknown case $item" ;;
@@ -89,7 +93,7 @@ else
     declared_cases+="$item,"
   done
   if [[ -n "$upgrade_case" ]]; then
-    [[ ("$cases" == upgrade || "$cases" == readers,upgrade) && -z "$control$history_input$archives" && "$seed" == writers ]] ||
+    [[ ("$cases" == upgrade || "$cases" == readers,upgrade || (-n "$cancel_upgrade" && "$cases" != *,*)) && -z "$control$history_input$archives" && "$seed" == writers ]] ||
       refuse_input 'upgrade runs alone or after readers, with its two pinned writers'
   fi
 fi
@@ -238,6 +242,7 @@ if [[ -n "$upgrade_case" ]]; then
   upgrade_status=0
   set +e
   releases=(legion-v34.1.0 legion-v35.2.2)
+  [[ -z "$cancel_upgrade" ]] || releases=(legion-v35.2.2)
   for release in "${releases[@]}"; do
     (
       set -e
@@ -254,6 +259,7 @@ if [[ -n "$upgrade_case" ]]; then
           import_tests=(TestTaskWorkflowImportContinuesAnOpenTurnLive TestTaskWorkflowImportContinuesAnIdleImplementerLive)
           import_dirs=("$proof_evidence" "$proof_evidence/idle_between_turns") ;;
       esac
+      [[ -z "$cancel_upgrade" ]] || { import_tests=("${cancel_upgrade%%:*}"); import_dirs=("$proof_evidence/${cancel_upgrade#*:}"); }
       mkdir -p "$proof_evidence"
       export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_TASK_UPGRADE=1
       if [[ -n "${LEGION_E2E_UPGRADE_CLIENT:-}" ]]; then

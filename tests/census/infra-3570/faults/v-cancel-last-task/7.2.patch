@@ -1,0 +1,26 @@
+Fault: the empty cancellation no longer compares the selected document under the write lock, so a cancellation whose artifact another writer replaced at the same numeric version is written instead of refused with 409.
+Expect: was not refused with 409 naming the new selection
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -326,8 +326,7 @@
+ 			}
+ 			initial := gitHub.initial
+ 			if (initial == nil) != (previous == nil) || initial != nil && (initial.ID != previous.ID ||
+-				initial.Generation != previous.Generation || initial.Source != previous.Source ||
+-				!reflect.DeepEqual(initial.Document, previous.Document)) {
++				initial.Generation != previous.Generation || initial.Source != previous.Source) {
+ 				err := core.Errorf(apicode.RunReportConflict, "the selected plan changed while its cancellation was being written")
+ 				if previous != nil && previous.Document != nil && previous.Document.ArtifactID != document.ArtifactID {
+ 					err = documentConflict()
+@@ -344,10 +343,6 @@
+ 				s.WriteHandlerError(w, r, core.ErrReportStale)
+ 				return
+ 			}
+-			if previous.Document.ArtifactID != document.ArtifactID {
+-				s.WriteHandlerError(w, r, documentConflict())
+-				return
+-			}
+ 			if document.Version <= previous.Document.Version {
+ 				s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportConflict,
+ 					"cancellation document %s version %d must be newer than the selected version %d",

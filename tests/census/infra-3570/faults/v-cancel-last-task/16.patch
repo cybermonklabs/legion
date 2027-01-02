@@ -1,5 +1,5 @@
 Fault: cancelling a task of a plan selected before the upgrade drops the slot's original attempt when the one-time import carried that attempt from the earlier release's step (legacy_task)
-Expect: after the cancellation, want the original slot .* to keep the attempt .* from before the upgrade with its reason and archive
+Expect: the cancellation: the cancelled slot \S+ holds attempt "", want its original attempt \S+ from before the upgrade
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
 index 38cdf565c26..d56ae0583ad 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go

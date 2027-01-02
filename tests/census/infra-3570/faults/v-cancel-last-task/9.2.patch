@@ -1,0 +1,12 @@
+Fault: the bound-pull archive check is skipped when no archive is submitted, so the plan holder cancels the imported task whose open pull was bound before its first attempt without an archive
+Expect: the cancellation of the bound-pull task without an archive answered \(error false\)
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_archives.go b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+index d0a119cbe31..4021ef95477 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_archives.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+@@ -377,2 +377,5 @@ func verifyBoundTaskPullArchive(ctx context.Context, tx pgx.Tx, issue, task stri
+ 	proof, read := archive.boundHeads[bound]
++	if !read {
++		return "", nil
++	}
+ 	revision := head.Head

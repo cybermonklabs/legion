@@ -1,0 +1,715 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
+)
+
+// TestTaskWorkflowImportCancelsTheLastTaskLive cancels the only authored task of a running plan that
+// the legion-v35.2.2 writer selected before the upgrade, after that task reported unmerged work.
+// The released writer selects only step-form documents, and the candidate cancels only a task-form
+// one, so the holder marks the task in task form (version 3) before it removes it (version 4).
+func TestTaskWorkflowImportCancelsTheLastTaskLive(t *testing.T) {
+	runTaskImportCancelLastTask(t, taskWorkflowImportInput(t, "legion-v35.2.2"))
+}
+
+const (
+	cancelImportTask         = "default"
+	cancelImportTag          = "legion-cancelled/default"
+	cancelImportSiblingTag   = "legion-cancelled/sibling"
+	cancelImportCheck        = "still-required"
+	cancelImportReason       = "Retire the imported implementation and keep its unmerged revision."
+	cancelImportArchiveToken = "task-import-archive-token"
+	cancelImportRepositoryID = int64(81)
+	cancelImportEarlierEnv   = "LEGION_E2E_CANCEL_LAST_TASK_EARLIER"
+)
+
+type cancelImportRemote struct {
+	git         string
+	tagReads    atomic.Int32
+	comparisons atomic.Int32
+}
+
+type cancelImportSlot struct {
+	dispatch.WorkflowTaskSlot
+	Archive *report.TaskArchive `json:"archive"`
+}
+
+type cancelImportView struct {
+	dispatch.WorkflowSnapshot
+	Tasks []cancelImportSlot `json:"tasks"`
+}
+
+func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
+	t.Helper()
+	earlier := os.Getenv(cancelImportEarlierEnv) == "1"
+	writerInput := *input
+	writerInput.Old = &writerInput.Server
+	t.Setenv(lateCompletionDispatchBinary, testbuild.EnvoyBinary(t, "./cmd/dispatch"))
+	r := newLateCompletionLive(t, runtime.BackendOmp, &writerInput, "cancel-last-task", "")
+	readRateLaneLive(t, r.js)
+	out := filepath.Join(filepath.Dir(os.Getenv("LEGION_E2E_TWO_TREE_INPUT")), "cancel_last_task")
+	if err := os.MkdirAll(out, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	architect, implementer, tester := r.token(claim.RoleArchitect), r.token(claim.RoleImplementer), r.token(claim.RoleTester)
+	r.heldTurn(claim.RoleImplementer, phase.Implementing, r.implementerCall)
+	first := r.twoTree.pane(implementer)
+	main := r.head
+	work, sibling := cancelImportRevisions(t, r)
+	if work == main || sibling == work {
+		t.Fatalf("the reported work %s must be a distinct revision beside main %s and the sibling %s", work, main, sibling)
+	}
+	asked := 0
+	act := func(inputs ...map[string]any) []toolResult {
+		t.Helper()
+		asked++
+		marker := fmt.Sprintf("CANCEL-LAST-TASK-%d", asked)
+		r.await("the architect to stand between turns", paneReady, func() bool {
+			current, _, found := r.listedClaim(architect)
+			return found && current.Session != "" && freeForAnOperatorTask(current)
+		})
+		calls := []*paneCall{r.panes[architect].arm(marker, inputs[0], false)}
+		for _, next := range inputs[1:] {
+			calls = append(calls, calls[len(calls)-1].then(next, false))
+		}
+		r.legionClaims("deliver", "--claim", string(architect), "--task", marker+": act on "+r.key+" with the legion tool.")
+		results := make([]toolResult, len(calls))
+		for i, call := range calls {
+			results[i] = call.awaitResult(t, 2*time.Minute)
+			r.note("architect legion %v answered (error %t): %s", call.input["op"], results[i].isError, results[i].text)
+		}
+		return results
+	}
+	var uploaded struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	r.dispatch.user(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts", map[string]any{"name": "plan.md",
+		"content": ":::plan_task{#" + cancelImportTask + " steps=\"implementer\"}\nImplement the change " + r.key + " asks for.\n:::\n"},
+		http.StatusCreated, &uploaded)
+	doc := uploaded.Artifact.ID
+	if stopped := act(map[string]any{"op": "stop_task", "issue": r.key, "task": cancelImportTask}); stopped[0].isError {
+		t.Fatalf("the released architect could not stop task %s: %s", cancelImportTask, stopped[0].text)
+	}
+	r.implementerCall.input = map[string]any{"op": "look"}
+	r.implementerCall.release()
+	ended := r.implementerCall.awaitResult(t, 2*time.Minute)
+	r.note("the stopped implementer ended its held turn (error %t): %s", ended.isError, ended.text)
+	restarted := r.panes[implementer].arm("Phase: implementing.", r.implementation(), true)
+	registered := act(map[string]any{"op": "register_plan", "issue": r.key, "artifactId": doc, "version": 1})[0]
+	var selected api.PlanRegisterResponse
+	if registered.isError || json.Unmarshal([]byte(registered.text), &selected) != nil || selected.Plan.Version != 1 ||
+		len(selected.Plan.Tasks) != 1 || selected.Plan.Tasks[0].ID != cancelImportTask ||
+		!slices.Equal(selected.Plan.Tasks[0].Steps, []string{string(claim.RoleImplementer)}) {
+		t.Fatalf("the released writer did not select version 1 with the one authored task: %s", registered.text)
+	}
+	restarted.awaitReached(t, paneReady)
+	original := r.twoTree.pane(implementer)
+	if original.Session == first.Session || original.Claim.PluginContract != input.Server.Contract {
+		t.Fatalf("the released writer did not restart task %s on its own plugin: first %s, now %+v", cancelImportTask, first.Session, original.Claim)
+	}
+	writeTaskImportEvidence(t, out, "task-import-released-plan.json", map[string]any{
+		"issue": r.key, "writer": input.Server.Commit, "artifact": doc, "registered": json.RawMessage(registered.text),
+		"session": original.Session, "launch": original.Claim.Generation, "main": main, "work": work, "sibling": sibling,
+	})
+	edit := func(label string, ops []map[string]string) int {
+		t.Helper()
+		var saved struct {
+			Version struct {
+				Number int `json:"number"`
+			} `json:"version"`
+		}
+		r.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+doc+"/edits", map[string]any{"ops": ops}, http.StatusOK, &saved)
+		r.note("%s saved plan %s version %d", label, doc, saved.Version.Number)
+		return saved.Version.Number
+	}
+	cancellations := []report.PlanTaskCancellation{{Task: cancelImportTask, Reason: cancelImportReason}}
+	register := func(version int, cancellations []report.PlanTaskCancellation, archives []report.TaskArchive) toolResult {
+		t.Helper()
+		call := map[string]any{"op": "register_plan", "issue": r.key, "artifactId": doc, "version": version}
+		if cancellations != nil {
+			call["cancellations"] = cancellations
+		}
+		if archives != nil {
+			call["archives"] = archives
+		}
+		return act(call)[0]
+	}
+	requireAccepted := func(result toolResult, version int) api.PlanRegisterResponse {
+		t.Helper()
+		var answer api.PlanRegisterResponse
+		if result.isError || json.Unmarshal([]byte(result.text), &answer) != nil || answer.Plan.Version != version ||
+			answer.Plan.Tasks == nil || len(answer.Plan.Tasks) != 0 {
+			t.Fatalf("the holder's cancellation of the last task at version %d answered (error %t) %s, want version %d with no tasks",
+				version, result.isError, result.text, version)
+		}
+		return answer
+	}
+	if earlier {
+		restarted.release()
+		if result := restarted.awaitResult(t, 2*time.Minute); result.isError {
+			t.Fatalf("the restarted implementer could not report its work: %s", result.text)
+		}
+		version := edit("the removal of the last authored task", []map[string]string{{"op": "delete", "block": cancelImportTask}})
+		requireAccepted(register(version, cancellations, []report.TaskArchive{{Task: cancelImportTask, Repository: liveRepo,
+			Tag: cancelImportTag, Commit: work}}), version)
+		return
+	}
+
+	remote := &cancelImportRemote{git: filepath.Join(t.TempDir(), "archive.git")}
+	r.run.Run(filepath.Dir(remote.git), "git", "clone", "--bare", "--no-hardlinks", "--quiet", filepath.Join(filepath.Dir(r.home), "origin.git"), remote.git)
+	r.run.Run(remote.git, "git", "update-ref", "refs/heads/main", main)
+	r.run.Run(remote.git, "git", "update-ref", "refs/tags/"+cancelImportTag, work)
+	r.run.Run(remote.git, "git", "update-ref", "refs/tags/"+cancelImportSiblingTag, sibling)
+	if base := r.run.Run(remote.git, "git", "merge-base", work, sibling); base != main {
+		t.Fatalf("the sibling %s must share only main %s with the reported work %s, not %s", sibling, main, work, base)
+	}
+	h := r.twoTree
+	t.Cleanup(h.stop)
+	h.stop()
+	provider, err := pgx.Connect(t.Context(), r.dispatch.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = provider.Close(testwait.Context(t)) })
+	opened := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	if _, err := provider.Exec(t.Context(), `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
+			title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at, head_before_sha,
+			attribution_complete, read_via, facts_at)
+		values ($1, $2, $3, $4, 'main', 'open', $5, 'title_body', $6, $7, $8, $8, 18, '', null, null, true, null, $8)`,
+		liveRepo, r.number, work, claim.IssueBranch(r.key), r.key, r.key+" "+r.title,
+		fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, r.number), opened); err != nil {
+		t.Fatal(err)
+	}
+	github := cancelImportGitHub(t, r, remote, main, work, opened, int64(810000+r.number))
+	if !r.dispatch.stop() {
+		t.Fatal("the earlier Dispatch writer did not stop before changing to the candidate binary")
+	}
+	cancelImportCoveredRelease(t, r.dispatch.scratchDispatch)
+	r.dispatch.binary = os.Getenv("LEGION_E2E_TASK_UPGRADE_DISPATCH")
+	r.dispatch.env = append(r.dispatch.env,
+		"DISPATCH_GITHUB_API_BASE="+github,
+		"DISPATCH_APP_CLIENT_ID=Iv1.scratch",
+		"DISPATCH_APP_PEM_B64="+scratchAppKey(t),
+		"DISPATCH_TEST_HOOKS=1",
+		"DISPATCH_CREATE_HELD_PLAN_FIELDS=on",
+		"DISPATCH_TEST_RECONCILE_AT_START=1",
+	)
+	origin, err := url.Parse(r.dispatch.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := httptest.NewServer(httputil.NewSingleHostReverseProxy(origin))
+	t.Cleanup(relay.Close)
+	r.dispatch.acceptProofsAt(relay.URL)
+	h.cfg.DispatchURL = relay.URL
+	r.d = h.boot(input.Client, input.Client, nil)
+	r.await("the candidate to import the running plan", 2*time.Minute, func() bool {
+		stage, err := store.ReadTaskWorkflowImport(t.Context(), r.st.Pool(), r.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stage.Imported
+	})
+	read := func() (cancelImportView, cancelImportSlot) {
+		t.Helper()
+		var view cancelImportView
+		r.dispatch.user(http.MethodGet, "/api/v2/issues/"+r.key+"/workflow", nil, http.StatusOK, &view)
+		at := slices.IndexFunc(view.Tasks, func(slot cancelImportSlot) bool { return slot.ID == cancelImportTask })
+		if view.Plan == nil || at < 0 {
+			t.Fatalf("the workflow of %s holds no selected plan or no slot %s: plan %+v, slots %+v", r.key, cancelImportTask, view.Plan, view.Tasks)
+		}
+		return view, view.Tasks[at]
+	}
+
+	r.note("%s", r.legionClaims("stop", "--claim", string(architect)))
+	r.await("the released plan holder to retire", 2*time.Minute, func() bool {
+		return claimHeldIn(r.claim(architect), supervise.StateQueued, nil)
+	})
+	r.note("%s", r.legionClaims("retry", "--claim", string(architect), "--fresh-session"))
+	r.await("the candidate to relaunch the plan holder on its own plugin", paneReady, func() bool {
+		current, _, found := r.listedClaim(architect)
+		return found && current.Session != "" && current.PluginContract == input.Client.Contract && freeForAnOperatorTask(current)
+	})
+	var verification struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	r.dispatch.user(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts", map[string]any{"name": "verification.md",
+		"content": ":::check{#" + cancelImportCheck + " when=\"default_branch\"}\nThe retained change still passes on the default branch.\n:::\n"},
+		http.StatusCreated, &verification)
+	r.dispatch.user(http.MethodPost, "/api/v1/artifacts/"+verification.Artifact.ID+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	readClose := func() composedCloseState {
+		t.Helper()
+		var state composedCloseState
+		r.dispatch.user(http.MethodGet, "/api/v2/issues/"+r.key+"/close", nil, http.StatusOK, &state)
+		return state
+	}
+	requireCheckOwed := func(label string) composedCloseState {
+		t.Helper()
+		state := readClose()
+		owed := slices.ContainsFunc(state.Blockers, func(blocker composedCloseBlocker) bool {
+			return blocker.Rule == "CLOSE_CHECK_PENDING" && slices.Equal(blocker.Keys, []string{cancelImportCheck})
+		})
+		if state.State != "open" || state.Disposition != nil || !owed {
+			t.Fatalf("%s: the issue must stay open and owe the agreed check %s: %+v", label, cancelImportCheck, state)
+		}
+		return state
+	}
+	restarted.release()
+	if result := restarted.awaitResult(t, 2*time.Minute); result.isError {
+		t.Fatalf("the restarted implementer could not report its work: %s", result.text)
+	}
+	var before cancelImportView
+	var slot cancelImportSlot
+	r.await("Dispatch to keep the report of the imported attempt", 2*time.Minute, func() bool {
+		before, slot = read()
+		attempt, found := taskAttemptOf(before.WorkflowSnapshot, slot.Attempt)
+		return found && attempt.Report != nil
+	})
+	reported, _ := taskAttemptOf(before.WorkflowSnapshot, slot.Attempt)
+	if before.Plan.Version == nil || *before.Plan.Version != 1 || before.Plan.ArtifactID == nil || *before.Plan.ArtifactID != doc ||
+		len(before.Plan.Tasks) != 1 || before.Plan.Tasks[0].ID != cancelImportTask || reported.Report.Commit != work ||
+		reported.Delivered || len(reported.Launches) != 1 || reported.Launches[0].Session != original.Session ||
+		reported.Launches[0].Number != uint64(original.Claim.Generation) {
+		t.Fatalf("the import did not keep version 1 running with the unmerged report of its one launch: plan %+v, attempt %+v", before.Plan, reported)
+	}
+	requireCheckOwed("the approved check before any write")
+	before, slot = read()
+	starts := func() map[claim.Token]uint64 {
+		launched := map[claim.Token]uint64{}
+		for _, c := range r.d.claims() {
+			if c.Issue == r.key && c.Session != "" {
+				launched[c.Token] = c.Generation
+			}
+		}
+		return launched
+	}
+	startsBefore := starts()
+	if startsBefore[implementer] != original.Claim.Generation || startsBefore[tester] != 0 {
+		t.Fatalf("before any write the implementer must hold its imported launch %d and no tester may run: %v", original.Claim.Generation, startsBefore)
+	}
+	requireStartsAndChecks := func(label string, after cancelImportView) {
+		t.Helper()
+		if now := starts(); !reflect.DeepEqual(now, startsBefore) || !reflect.DeepEqual(cancelImportCheckResults(after), cancelImportCheckResults(before)) {
+			t.Fatalf("%s changed the starts or the check results: starts %v, then %v; checks %+v, then %+v",
+				label, startsBefore, now, before.Checks, after.Checks)
+		}
+		requireCheckOwed(label)
+	}
+	requireUnchanged := func(label string, want cancelImportView) {
+		t.Helper()
+		after, _ := read()
+		for part, pair := range map[string][2]any{"selection": {want.Plan, after.Plan}, "slots": {cancelImportSlots(want), cancelImportSlots(after)},
+			"attempts": {want.Attempts, after.Attempts}, "pulls": {want.PullRequests, after.PullRequests}} {
+			if !reflect.DeepEqual(pair[0], pair[1]) {
+				was, _ := json.Marshal(pair[0])
+				now, _ := json.Marshal(pair[1])
+				t.Fatalf("%s changed the %s: before %s\nafter %s", label, part, was, now)
+			}
+		}
+		requireStartsAndChecks(label, after)
+	}
+	refused := func(result toolResult, status int, code string) bool {
+		return result.isError && strings.Contains(result.text, fmt.Sprintf("failed with %d %s", status, code))
+	}
+	archives := []report.TaskArchive{{Task: slot.Key, Repository: liveRepo, Tag: cancelImportTag, Commit: work}}
+
+	direct := edit("the removal of the imported task", []map[string]string{{"op": "delete", "block": cancelImportTask}})
+	if direct != 2 {
+		t.Fatalf("the removal of the imported task saved plan version %d, want version 2", direct)
+	}
+	if result := register(direct, nil, nil); !refused(result, http.StatusConflict, "PLAN_REFUSED") ||
+		!strings.Contains(result.text, "This version removes the task. Give its ID and reason in cancellations.") {
+		t.Fatalf("the removal without a disposition answered (error %t) %s", result.isError, result.text)
+	}
+	requireUnchanged("the removal without a disposition", before)
+	if result := register(direct, cancellations, archives); !refused(result, http.StatusConflict, "PLAN_REFUSED") ||
+		!strings.Contains(result.text, "task "+cancelImportTask+" in the selected plan document must use task-form before cancellation") {
+		t.Fatalf("the cancellation of the imported step-form plan at version %d answered (error %t) %s",
+			direct, result.isError, result.text)
+	}
+	requireUnchanged("the cancellation of the imported step-form plan", before)
+	marked := edit("the task-form marking", []map[string]string{{"op": "insert", "after": "end",
+		"markdown": ":::plan_task{#" + cancelImportTask + " role=\"implementer\" merges=\"true\"}\nImplement the change " + r.key + " asks for.\n:::\n"}})
+	var markedAnswer api.PlanRegisterResponse
+	if result := register(marked, nil, nil); result.isError || json.Unmarshal([]byte(result.text), &markedAnswer) != nil ||
+		markedAnswer.Plan.Version != marked || len(markedAnswer.Plan.Tasks) != 1 || markedAnswer.Plan.Tasks[0].ID != cancelImportTask {
+		t.Fatalf("the task-form marking at version %d answered (error %t) %s", marked, result.isError, result.text)
+	}
+	markedView, markedSlot := read()
+	markedAttempt, found := taskAttemptOf(markedView.WorkflowSnapshot, markedSlot.Attempt)
+	if marked != 3 || markedView.Plan.Version == nil || *markedView.Plan.Version != marked || markedSlot.Key != slot.Key ||
+		markedSlot.Attempt != slot.Attempt || markedSlot.Cancelled || !found || markedAttempt.Delivered ||
+		!reflect.DeepEqual(markedAttempt.Report, reported.Report) || !reflect.DeepEqual(markedAttempt.Launches, reported.Launches) {
+		t.Fatalf("the task-form marking at version %d did not keep slot %s with its original attempt %s, launch and report: plan %+v, slot %+v, attempt %+v",
+			marked, slot.Key, slot.Attempt, markedView.Plan, markedSlot, markedAttempt)
+	}
+	requireStartsAndChecks("the task-form marking", markedView)
+	before = markedView
+	version := edit("the removal of the last authored task", []map[string]string{{"op": "delete", "block": cancelImportTask}})
+	if version != 4 {
+		t.Fatalf("the removal of the last authored task saved plan version %d, want version 4", version)
+	}
+	if result := register(version, cancellations, nil); !refused(result, http.StatusConflict, "PLAN_REFUSED") ||
+		!strings.Contains(result.text, "needs its verified remote archive") {
+		t.Fatalf("the cancellation without an archive answered (error %t) %s", result.isError, result.text)
+	}
+	requireUnchanged("the cancellation without an archive", before)
+	wrong := archives[0]
+	wrong.Tag = cancelImportSiblingTag
+	readsBefore := remote.tagReads.Load()
+	if result := register(version, cancellations, []report.TaskArchive{wrong}); !refused(result, http.StatusConflict, "PLAN_REFUSED") ||
+		!strings.Contains(result.text, "does not reach task") || remote.tagReads.Load() <= readsBefore {
+		t.Fatalf("the sibling tag answered (error %t) %s (%d tag reads, %d before)", result.isError, result.text, remote.tagReads.Load(), readsBefore)
+	}
+	requireUnchanged("the cancellation with the sibling tag", before)
+
+	accepted := register(version, cancellations, archives)
+	answer := requireAccepted(accepted, version)
+	requireRemoteTag := func(stage string) {
+		t.Helper()
+		ref := "refs/tags/" + cancelImportTag
+		tip, named, ok := strings.Cut(r.run.Run(remote.git, "git", "ls-remote", "--exit-code", remote.git, ref), "\t")
+		if !ok || named != ref || tip != work {
+			t.Fatalf("%s: the remote tag %s holds %q, want the reported revision %s", stage, ref, tip, work)
+		}
+		if _, err := r.run.Try(remote.git, "git", "merge-base", "--is-ancestor", work, tip); err != nil {
+			t.Fatalf("%s: the remote tag %s does not reach the reported revision %s: %v", stage, tip, work, err)
+		}
+		if head := r.run.Run(remote.git, "git", "rev-parse", "refs/heads/main"); head != main {
+			t.Fatalf("%s: main moved to %s, want %s", stage, head, main)
+		}
+	}
+	readCancelled := func(label string) cancelImportView {
+		t.Helper()
+		cancelled, got := read()
+		historical, found := taskAttemptOf(cancelled.WorkflowSnapshot, reported.ID)
+		if got.Key != slot.Key || got.Attempt != slot.Attempt {
+			t.Fatalf("%s: the cancelled slot %s holds attempt %q, want its original attempt %s from before the upgrade", label, got.Key, got.Attempt, slot.Attempt)
+		}
+		if cancelled.Plan.ID != before.Plan.ID || cancelled.Plan.Version == nil || *cancelled.Plan.Version != version ||
+			cancelled.Plan.Tasks == nil || len(cancelled.Plan.Tasks) != 0 ||
+			!got.Cancelled || got.CancelReason == nil || *got.CancelReason != cancelImportReason || got.Ready || got.LaunchReady ||
+			got.Archive == nil || *got.Archive != archives[0] {
+			t.Fatalf("%s: the empty selection did not keep the cancelled slot with its reason and exact tag: %+v, plan %+v", label, got, cancelled.Plan)
+		}
+		if !found || historical.Delivered || historical.PassStands && !markedAttempt.PassStands || len(cancelled.Attempts) != len(before.Attempts) ||
+			!reflect.DeepEqual(historical.Report, reported.Report) || !reflect.DeepEqual(historical.Launches, reported.Launches) {
+			was, _ := json.Marshal(markedAttempt)
+			now, _ := json.Marshal(historical)
+			t.Fatalf("%s: the cancelled task lost the launch or report from before the upgrade (found %t, %d attempts, %d before):\nbefore %s\nafter %s",
+				label, found, len(cancelled.Attempts), len(before.Attempts), was, now)
+		}
+		requireStartsAndChecks(label, cancelled)
+		requireRemoteTag(label)
+		return cancelled
+	}
+	cancelled := readCancelled("the cancellation")
+	reads := remote.tagReads.Load()
+	if replay := register(version, cancellations, archives); replay.isError || replay.text != accepted.text || remote.tagReads.Load() != reads {
+		t.Fatalf("the exact replay answered (error %t) %s, want %s without another tag read (%d, then %d)",
+			replay.isError, replay.text, accepted.text, reads, remote.tagReads.Load())
+	}
+	requireUnchanged("the exact replay", cancelled)
+	readCancelled("the exact replay")
+	changed := []report.PlanTaskCancellation{{Task: cancelImportTask, Reason: "Replace the recorded reason."}}
+	for _, retry := range []struct {
+		label         string
+		cancellations []report.PlanTaskCancellation
+		archives      []report.TaskArchive
+	}{{"the replay with a changed reason", changed, archives}, {"the replay without its archive", cancellations, nil}} {
+		if result := register(version, retry.cancellations, retry.archives); !refused(result, http.StatusConflict, "PLAN_REFUSED") ||
+			!strings.Contains(result.text, "already recorded a different disposition write") || remote.tagReads.Load() != reads {
+			t.Fatalf("%s answered (error %t) %s (%d tag reads)", retry.label, result.isError, result.text, remote.tagReads.Load())
+		}
+		requireUnchanged(retry.label, cancelled)
+	}
+	for _, old := range []int{1, marked} {
+		if result := register(old, nil, nil); !refused(result, http.StatusConflict, "PLAN_REFUSED") {
+			t.Fatalf("the old version %d answered (error %t) %s", old, result.isError, result.text)
+		}
+		requireUnchanged(fmt.Sprintf("the old version %d", old), cancelled)
+	}
+	if unwanted := testwait.Holds(2*time.Second, 25*time.Millisecond, func() bool {
+		return !reflect.DeepEqual(starts(), startsBefore)
+	}); unwanted {
+		t.Fatalf("the empty selection started another task: %v, before %v", starts(), startsBefore)
+	}
+	if _, err := provider.Exec(t.Context(), `update pull_request_heads set state = 'closed' where repo = $1 and number = $2`,
+		liveRepo, r.number); err != nil {
+		t.Fatal(err)
+	}
+	var pullClosed cancelImportView
+	r.await("the closed pull request to leave the issue's check sets", 30*time.Second, func() bool {
+		pullClosed, _ = read()
+		return len(pullClosed.Checks) == 0
+	})
+	var closing int
+	var closed []byte
+	var refusal composedCloseRecord
+	r.await("a verified close at the issue's current revision", 30*time.Second, func() bool {
+		owed := requireCheckOwed("the verified close request")
+		closing, closed = cancelImportPersonPost(t, r, "/api/v2/issues/"+r.key+"/close", map[string]any{
+			"request_id": uuid.NewString(), "expected_revision": *owed.Revision,
+		})
+		refusal = composedCloseRecord{}
+		return json.Unmarshal(closed, &refusal) != nil || refusal.Code == nil || *refusal.Code != "CLOSE_REVISION_STALE"
+	})
+	if closing != http.StatusConflict || json.Unmarshal(closed, &refusal) != nil || refusal.Outcome != "refused" ||
+		refusal.Code == nil || *refusal.Code != "CLOSE_CHECK_PENDING" {
+		t.Fatalf("verified close with the agreed check %s outstanding answered HTTP %d %s, want 409 CLOSE_CHECK_PENDING", cancelImportCheck, closing, closed)
+	}
+	before = pullClosed
+	requireUnchanged("the refused verified close", pullClosed)
+	final := readCancelled("the refused verified close")
+	evidence := map[string]any{"writer": input.Server.Commit, "candidate": input.Client.Commit, "artifact": doc,
+		"removedVersion": direct, "markedVersion": marked, "cancelledVersion": version, "attempt": reported.ID,
+		"session": original.Session, "launch": original.Claim.Generation, "receipt": reported.Report.ID, "commit": work,
+		"main": main, "tag": cancelImportTag, "tagReads": remote.tagReads.Load(), "comparisons": remote.comparisons.Load(),
+		"starts": startsBefore, "answer": json.RawMessage(accepted.text), "plan": final.Plan, "close": refusal,
+		"registered": answer.Plan.Version}
+	writeTaskImportEvidence(t, out, "task-import-cancelled.json", evidence)
+	evidence["complete"] = true
+	writeTaskImportEvidence(t, out, "task-import-complete.json", evidence)
+}
+
+func cancelImportCheckResults(view cancelImportView) []dispatch.WorkflowCheckSet {
+	sets := slices.Clone(view.Checks)
+	for i := range sets {
+		sets[i].Serial, sets[i].Current = 0, false
+	}
+	return sets
+}
+
+func cancelImportSlots(view cancelImportView) []cancelImportSlot {
+	slots := slices.Clone(view.Tasks)
+	for i := range slots {
+		slots[i].ReadinessRevision = 0
+	}
+	return slots
+}
+
+func cancelImportCoveredRelease(t *testing.T, d *scratchDispatch) {
+	t.Helper()
+	candidate := d.binary
+	d.binary = os.Getenv(coveredMigrationsDispatchEnv)
+	if output, err := d.subcommand("migrate").CombinedOutput(); err != nil {
+		t.Fatalf("migrate with the last release that holds the covered migrations: %v\n%s", err, output)
+	}
+	conn, err := pgx.Connect(t.Context(), d.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(testwait.Context(t))
+	if paused, err := conn.Exec(t.Context(), `update key_fill_control set paused = true`); err != nil || paused.RowsAffected() != 1 {
+		t.Fatalf("pause the key fill of the last release that holds the covered migrations: %d rows, %v", paused.RowsAffected(), err)
+	}
+	d.start()
+	testwait.Until(t, "the last release that holds the covered migrations to copy the delivery state and queue the plan's search work", func() (struct{}, bool) {
+		var seeded, unqueued bool
+		if err := conn.QueryRow(t.Context(), `select (select seeded from event_delivery_rollout), exists (
+			select from embeddings e where e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
+				and e.text_snapshot ~ '[^[:space:]]' and (e.embedding is null or e.embedded_hash is distinct from e.content_hash)
+				and not exists (select from embedding_queue q where q.kind = e.kind and q.id = e.id
+					and q.content_hash = e.content_hash and (q.dead or not e.dead))
+			union all
+			select from embedding_queue q join embeddings e using (kind, id)
+				where q.kind in ('document_block', 'comment_block', 'message_block', 'ask_part') and e.content_hash is distinct from q.content_hash)`,
+		).Scan(&seeded, &unqueued); err != nil {
+			t.Fatalf("read the covered release's delivery state and search queue: %v", err)
+		}
+		return struct{}{}, seeded && !unqueued
+	})
+	if !d.stop() {
+		t.Fatal("the last release that holds the covered migrations did not stop")
+	}
+	d.binary = candidate
+}
+
+func cancelImportRevisions(t *testing.T, r *lateCompletionLive) (string, string) {
+	t.Helper()
+	branch := claim.IssueBranch(r.key)
+	origin := filepath.Join(filepath.Dir(r.home), "origin.git")
+	writeProofFile(t, filepath.Join(r.workspace, "retained.txt"), "The unmerged work "+r.key+" keeps.\n")
+	r.workspaceJJ("commit", "-m", "retain the work of "+r.key, "retained.txt")
+	work := r.workspaceJJ("log", "-r", "@-", "--no-graph", "-T", "commit_id")
+	r.workspaceJJ("bookmark", "set", branch, "-r", work)
+	gitRoot := r.workspaceJJ("git", "root")
+	r.run.Run(filepath.Dir(origin), "git", "--git-dir", origin, "fetch", "--quiet", gitRoot, "+refs/heads/"+branch+":refs/heads/"+branch)
+	if pushed := r.run.Run(origin, "git", "rev-parse", "refs/heads/"+branch); pushed != work {
+		t.Fatalf("the origin branch %s is at %s, want the retained work %s", branch, pushed, work)
+	}
+	repo, err := ghrepo.Parse("the proof's repository", liveRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.workspaceJJ("git", "remote", "set-url", "origin", origin)
+	r.workspaceJJ("git", "fetch", "--remote", "origin")
+	r.workspaceJJ("git", "remote", "set-url", "origin", workspace.GitHubURL(repo))
+	if pushed := r.pushedHead(); pushed != work {
+		t.Fatalf("%s@origin is %q in the shared clone, want the retained work %s", branch, pushed, work)
+	}
+	scratch := t.TempDir()
+	r.run.Run(scratch, "git", "clone", "--quiet", "--no-hardlinks", origin, "sibling")
+	checkout := filepath.Join(scratch, "sibling")
+	r.run.Run(checkout, "git", "checkout", "--quiet", "--detach", r.head)
+	writeProofFile(t, filepath.Join(checkout, "sibling.txt"), "Work from a separate branch.\n")
+	r.run.Run(checkout, "git", "add", "sibling.txt")
+	r.run.Run(checkout, "git", "-c", "user.name=Sibling", "-c", "user.email=sibling@example.invalid", "commit", "--quiet", "-m", "add unrelated work")
+	sibling := r.run.Run(checkout, "git", "rev-parse", "HEAD")
+	r.run.Run(checkout, "git", "push", "--quiet", "origin", "HEAD:refs/heads/sibling")
+	r.github.mu.Lock()
+	r.github.sha = work
+	if pulls, listed := r.github.also["/pulls"].([]any); listed {
+		for _, entry := range pulls {
+			if pull, isPull := entry.(map[string]any); isPull {
+				if head, hasHead := pull["head"].(map[string]any); hasHead {
+					head["sha"] = work
+				}
+			}
+		}
+	}
+	r.github.mu.Unlock()
+	r.note("retained unmerged work %s on %s above main %s; sibling %s shares only main", work, branch, r.head, sibling)
+	r.head = work
+	return work, sibling
+}
+
+func cancelImportPersonPost(t *testing.T, r *lateCompletionLive, path string, body any) (int, []byte) {
+	t.Helper()
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := http.NewRequest(http.MethodPost, r.dispatch.base+path, bytes.NewReader(encoded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dispatch-User", handoffRecordsUser)
+	return r.dispatch.do(request)
+}
+
+func cancelImportGitHub(t *testing.T, r *lateCompletionLive, remote *cancelImportRemote, main, work string, opened time.Time, pullID int64) string {
+	t.Helper()
+	repoPath := "/repos/" + liveRepo
+	pullPath := fmt.Sprintf("%s/pulls/%d", repoPath, r.number)
+	routes := http.NewServeMux()
+	github := newRigGitHubCore(t, work)
+	github.registerRoutes(routes, repoPath)
+	repository := map[string]any{"id": cancelImportRepositoryID, "full_name": liveRepo, "default_branch": "main"}
+	routes.HandleFunc("GET "+repoPath, func(w http.ResponseWriter, _ *http.Request) {
+		github.write(w, http.StatusOK, repository)
+	})
+	routes.HandleFunc("GET "+pullPath, func(w http.ResponseWriter, _ *http.Request) {
+		pull := rigGitHubPull{number: r.number, branch: claim.IssueBranch(r.key), head: work, base: "main",
+			openedAt: opened, updatedAt: opened, repository: liveRepo}
+		answer := pull.answer(r.key+" "+r.title, nil)
+		answer["id"] = pullID
+		answer["base"] = map[string]any{"ref": "main", "sha": main, "repo": repository}
+		answer["head"] = map[string]any{"ref": claim.IssueBranch(r.key), "sha": work, "repo": repository}
+		github.write(w, http.StatusOK, answer)
+	})
+	routes.HandleFunc("GET "+pullPath+"/commits", func(w http.ResponseWriter, _ *http.Request) {
+		github.write(w, http.StatusOK, []any{})
+	})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if !remote.serve(w, req, repoPath) {
+			routes.ServeHTTP(w, req)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func (remote *cancelImportRemote) serve(w http.ResponseWriter, req *http.Request, repoPath string) bool {
+	if req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, "/app/installations/") && strings.HasSuffix(req.URL.Path, "/access_tokens") {
+		body, err := io.ReadAll(req.Body)
+		_ = req.Body.Close()
+		if err != nil {
+			http.Error(w, "read the archive token request", http.StatusBadRequest)
+			return true
+		}
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		var asked struct {
+			Repositories []int64           `json:"repository_ids"`
+			Permissions  map[string]string `json:"permissions"`
+		}
+		if json.Unmarshal(body, &asked) != nil || !slices.Equal(asked.Repositories, []int64{cancelImportRepositoryID}) ||
+			len(asked.Permissions) != 1 || asked.Permissions["contents"] != "read" {
+			return false
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"token": cancelImportArchiveToken, "expires_at": time.Now().Add(time.Hour), "repository_selection": "selected",
+			"permissions":  map[string]string{"contents": "read"},
+			"repositories": []map[string]any{{"id": cancelImportRepositoryID, "full_name": liveRepo}},
+		})
+		return true
+	}
+	if req.Method != http.MethodGet || req.Header.Get("Authorization") != "Bearer "+cancelImportArchiveToken {
+		return false
+	}
+	if rangeName, isComparison := strings.CutPrefix(req.URL.Path, repoPath+"/compare/"); isComparison {
+		base, head, ok := strings.Cut(rangeName, "...")
+		mergeBase, err := exec.CommandContext(req.Context(), "git", "--git-dir", remote.git, "merge-base", "--", base, head).Output()
+		if !ok || err != nil {
+			http.NotFound(w, req)
+			return true
+		}
+		remote.comparisons.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"merge_base_commit": map[string]string{"sha": strings.TrimSpace(string(mergeBase))}})
+		return true
+	}
+	tag, isTag := strings.CutPrefix(req.URL.Path, repoPath+"/git/ref/tags/")
+	if !isTag {
+		return false
+	}
+	ref := "refs/tags/" + tag
+	tip, err := exec.CommandContext(req.Context(), "git", "--git-dir", remote.git, "rev-parse", "--verify", ref).Output()
+	if err != nil {
+		http.NotFound(w, req)
+		return true
+	}
+	remote.tagReads.Add(1)
+	_ = json.NewEncoder(w).Encode(map[string]any{"ref": ref, "object": map[string]string{"type": "commit", "sha": strings.TrimSpace(string(tip))}})
+	return true
+}
