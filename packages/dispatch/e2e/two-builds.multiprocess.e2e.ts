@@ -171,6 +171,13 @@ const shown = {
   treeRequirement: "Every row of the outline loads from either build.",
 };
 
+const handbookTable = [
+  "| Step | Build |",
+  "| --- | --- |",
+  "| Serve the assets | B |",
+  "| Draw the page | A |",
+].join("\n");
+
 const longListItems = 300;
 const longList = "- a rollout step\n".repeat(longListItems);
 
@@ -302,7 +309,7 @@ async function seedEveryRoute(dist: Dist, answerAgent: AnswerAgentStream): Promi
     name: "rollout.wav",
   });
   const document = await createProjectDocument("CORE", {
-    content: `# Handbook\n\n${shown.document}\n\ndispatch://issues?project=CORE\n`,
+    content: `# Handbook\n\n${shown.document}\n\n${handbookTable}\n\ndispatch://issues?project=CORE\n`,
     name: "handbook.md",
   });
   const priority = await createPriority({
@@ -594,6 +601,7 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
   const drawsTreeViews = [...dist.files.keys()].some((file) => treeViewChunk.test(file));
   const drawsDatePicker = [...dist.files.keys()].some((file) => datePickerChunk.test(file));
   const drawsIssueQueries = [...dist.files.keys()].some((file) => issueQueryTableChunk.test(file));
+  const drawsTableControls = hasChunk(dist, "MarkdownTableFrame");
   return [
     {
       after: async (page) => {
@@ -1005,7 +1013,15 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
       url: "/projects/CORE/pipeline",
     },
     {
-      loads: ["editor", "issue-query-table"],
+      after: async (page) => {
+        if (!drawsTableControls) return;
+        const frame = documentEditor(page).locator("[data-markdown-table-frame]");
+        await frame.getByRole("button", { exact: true, name: "Sort by Step" }).click();
+        await expect(
+          frame.getByRole("button", { exact: true, name: "Sorted by Step, A to Z" })
+        ).toBeVisible();
+      },
+      loads: ["editor", "issue-query-table", "table-controls"],
       route: "/projects/:key/documents/:slug",
       shows: (page) => {
         const content = openDocument(page, shown.document);
