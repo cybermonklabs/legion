@@ -37,7 +37,7 @@ func (cut SearchCut) SourcePieces() []Piece {
 	return cut.placement.pieces(nil, 0, cut.from, cut.to)
 }
 
-func SearchSnippet(headline, source, start, stop string, read func(markdown string) Places, pieceMarkdown func(piece string) string) SearchCut {
+func SearchSnippet(headline, source, start, stop string, read func(markdown string) Places) SearchCut {
 	plain := strings.NewReplacer(start, "", stop, "").Replace(headline)
 	var tags []headlineTag
 	if strings.IndexByte(source, '<') >= 0 {
@@ -118,7 +118,7 @@ func SearchSnippet(headline, source, start, stop string, read func(markdown stri
 			pieces = composedPieces(kept, pieces)
 		}
 	}
-	answer, pieces = pieceSpelled(answer, pieces, pieceMarkdown)
+	answer, pieces = pieceSpelled(answer, pieces)
 	drawn := read(answer)
 	if !drawn.drawsCode() && drawn.Marks >= marks {
 		return SearchCut{Markdown: answer, pieces: pieces}
@@ -128,7 +128,7 @@ func SearchSnippet(headline, source, start, stop string, read func(markdown stri
 		return SearchCut{Markdown: answer, pieces: pieces}
 	}
 	if from, to = held.run(source, from, to); from > 0 || to < len(source) {
-		run, runPieces := pieceSpelled(source[from:at]+headline+source[end:to], setBack.pieces(nil, 0, from, to), pieceMarkdown)
+		run, runPieces := pieceSpelled(source[from:at]+headline+source[end:to], setBack.pieces(nil, 0, from, to))
 		if ran := read(run); ran.Marks >= held.Marks && !held.drawsOutside(ran, runPieces, nil) {
 			return SearchCut{Markdown: run, pieces: runPieces}
 		}

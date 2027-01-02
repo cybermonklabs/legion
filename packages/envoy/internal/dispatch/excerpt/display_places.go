@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // Places is where the display read of a text draws code, where the text's top-level blocks
@@ -122,17 +124,17 @@ func composedPieces(outer, inner []Piece) []Piece {
 }
 
 // pieceSpelled is markdown, which pieces map into a text it is cut from, spelled as a piece of
-// that text (pieceMarkdown) where its first byte stands past that text's first: a U+FEFF it starts
+// that text (text.PieceMarkdown) where its first byte stands past that text's first: a U+FEFF it starts
 // with is content there, which a read of markdown as a whole text would drop as a byte order mark.
 // The line feed the spelling puts in front stands at no byte of the other text, so each piece moves
 // on past it, written in place. Where the first byte is the other text's first, a U+FEFF it starts
 // with is that text's own byte order mark, and markdown comes back as it came, as it does where the
 // first byte stands nowhere in the other text, as a sentinel does.
-func pieceSpelled(markdown string, pieces []Piece, pieceMarkdown func(piece string) string) (string, []Piece) {
+func pieceSpelled(markdown string, pieces []Piece) (string, []Piece) {
 	if len(pieces) == 0 || pieces[0].From > 0 || pieces[0].At == 0 {
 		return markdown, pieces
 	}
-	spelled := pieceMarkdown(markdown)
+	spelled := text.PieceMarkdown(markdown)
 	if lead := len(spelled) - len(markdown); lead > 0 {
 		for index := range pieces {
 			pieces[index].From += lead

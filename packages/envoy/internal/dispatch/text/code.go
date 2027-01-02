@@ -104,6 +104,13 @@ func WithoutLeadingMark(text string) (rest string, mark int) {
 	return rest, mark
 }
 
+func PieceMarkdown(piece string) string {
+	if strings.HasPrefix(piece, ByteOrderMark) {
+		return "\n" + piece
+	}
+	return piece
+}
+
 func CodeRanges(body string) []CodeRange {
 	return codeRanges(body)
 }

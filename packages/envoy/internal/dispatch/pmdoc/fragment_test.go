@@ -673,7 +673,7 @@ func TestASearchSnippetReadsAHitThreeTimesAtMost(t *testing.T) {
 			got := excerpt.SearchSnippet(test.headline, test.source, snippetStart, snippetStop, func(markdown string) displayPlaces {
 				reads++
 				return readDisplayPlaces(markdown, test.mode, snippetStart, snippetStop)
-			}, PieceMarkdown)
+			})
 			if want := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, test.mode).Markdown; got.Markdown != want {
 				t.Fatalf("excerpt.SearchSnippet answered %q where SearchSnippet answers %q", got.Markdown, want)
 			}

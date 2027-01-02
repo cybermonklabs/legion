@@ -100,6 +100,7 @@ go_library(
         "footnote_referring.go",
         "footnotes.go",
         "from_json.go",
+        "go_copy_seams.go",
         "held_plan_fields.go",
         "html_flow.go",
         "image_links.go",
@@ -183,6 +184,7 @@ go_library(
         "task_form_comments.go",
         "tasks.go",
         "testhooks.go",
+        "text_names.go",
         "text_scan.go",
         "token.go",
         "torn_words.go",
@@ -194,7 +196,6 @@ go_library(
         "version_source.go",
         "walk.go",
         "whole_addresses.go",
-        "words.go",
         "work_testhooks.go",
     ],
     embedsrcs = [

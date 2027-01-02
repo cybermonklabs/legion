@@ -9,12 +9,6 @@ type (
 	textRange     = excerpt.Range
 )
 
-func SearchSnippet(headline, source, start, stop string, mode DisplayMode) SearchCut {
-	return excerpt.SearchSnippet(headline, source, start, stop, func(markdown string) displayPlaces {
-		return readDisplayPlaces(markdown, mode, start, stop)
-	}, PieceMarkdown)
-}
-
 func PartsHeadline(headline, split, source, start, stop string) (string, bool) {
 	return excerpt.PartsHeadline(headline, split, source, start, stop)
 }
