@@ -17,7 +17,7 @@ type TaskProgress struct {
 	Total int
 }
 
-var taskBox = regexp.MustCompile(`\[(?:[ \txX]|\n[ \t>]*)\]`)
+var taskBox = regexp.MustCompile(`\[[ \txX]\]`)
 
 func CountTasksMarkdown(markdown string) (progress TaskProgress, err error) {
 	defer recoverPanic(&progress, &err, "counting task items")

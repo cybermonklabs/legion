@@ -90,7 +90,7 @@ func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (d
 	source := []byte(markdown)
 	front, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
 	body := source[rest:]
-	root, context, err := displayRoot(body, unclosedFrontmatter, NewWriteBudget(), displayDefinitions{})
+	root, context, err := displayRoot(body, unclosedFrontmatter, NewWriteBudget())
 	if err != nil {
 		visit.literal()
 		return literalDocument(markdown)
@@ -98,12 +98,11 @@ func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (d
 	spans := displaySpans(body, root)
 	visit.spans(rest, spans)
 	visit.parsed(root, body, 0)
-	definitions := readDisplayDefinitions(root, body, context)
-	children, err := displayChildren(body, root, context, definitions, 0, mode)
+	children, err := displayChildren(body, root, context, mode)
 	if err == nil {
 		visit.drawn(root, body, 0)
 	} else {
-		children = displayBlockByBlock(body, spans, definitions, mode, visit)
+		children = displayBlockByBlock(body, spans, mode, visit)
 	}
 	if front != nil {
 		children = append([]*Node{front}, children...)
@@ -114,12 +113,8 @@ func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (d
 	return &Node{Type: "doc", Children: children}
 }
 
-func displayRoot(body []byte, unclosedFrontmatter bool, budget *WriteBudget, definitions displayDefinitions) (ast.Node, parser.Context, error) {
-	context, count := displayReader.readContext(unclosedFrontmatter, budget, 0)
-	if definitions.document != nil {
-		context = documentReferences{Context: context, document: definitions.document}
-	}
-	root, err := parseSource(displayReader.md.Parser(), body, context)
+func displayRoot(body []byte, unclosedFrontmatter bool, budget *WriteBudget) (ast.Node, parser.Context, error) {
+	root, count, context, err := displayReader.read(body, unclosedFrontmatter, budget, 0)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -133,15 +128,11 @@ func displayRoot(body []byte, unclosedFrontmatter bool, budget *WriteBudget, def
 	return root, context, nil
 }
 
-func displayChildren(body []byte, root ast.Node, context parser.Context, definitions displayDefinitions, offset int, mode DisplayMode) ([]*Node, error) {
+func displayChildren(body []byte, root ast.Node, context parser.Context, mode DisplayMode) ([]*Node, error) {
 	if padding, _ := context.Get(tablePaddingErrorKey).(error); padding != nil {
 		return nil, padding
 	}
-	lines := spaceLists(root, body)
-	if err := definitions.settle(root, body, lines, offset, context); err != nil {
-		return nil, err
-	}
-	if err := refuseEndedOuterItem(root, lines); err != nil {
+	if err := browserListSpacing(root, body); err != nil {
 		return nil, err
 	}
 	drawDisplayBlocks(root, body, mode)
@@ -190,24 +181,19 @@ func displaySpans(body []byte, root ast.Node) []textRange {
 	return spans
 }
 
-func displayBlockByBlock(body []byte, spans []textRange, definitions displayDefinitions, mode DisplayMode, visit displayVisitor) []*Node {
-	definitions = definitions.usedWhereDrawn(body, spans, mode)
+func displayBlockByBlock(body []byte, spans []textRange, mode DisplayMode, visit displayVisitor) []*Node {
 	budget := NewWriteBudget()
 	children := make([]*Node, 0, len(spans))
 	for _, span := range spans {
-		children = append(children, displaySpanNodes(body[span.start:span.stop], span.start, budget, definitions, mode, visit)...)
+		children = append(children, displaySpanNodes(body[span.start:span.stop], span.start, budget, mode, visit)...)
 	}
 	return children
 }
 
-func displaySpanNodes(part []byte, offset int, budget *WriteBudget, definitions displayDefinitions, mode DisplayMode, visit displayVisitor) []*Node {
-	if root, context, err := displayRoot(part, false, budget, definitions); err == nil {
+func displaySpanNodes(part []byte, offset int, budget *WriteBudget, mode DisplayMode, visit displayVisitor) []*Node {
+	if root, context, err := displayRoot(part, false, budget); err == nil {
 		visit.parsed(root, part, offset)
-		at := offset
-		if definitions.document == nil {
-			definitions, at = readDisplayDefinitions(root, part, context), 0
-		}
-		if children, err := displayChildren(part, root, context, definitions, at, mode); err == nil {
+		if children, err := displayChildren(part, root, context, mode); err == nil {
 			visit.drawn(root, part, offset)
 			return children
 		}
