@@ -7,6 +7,7 @@ import { keyedLayer } from "../../test/keyed-layer";
 import { runDispatchCli } from "../dispatch-cli";
 import { parseCommand } from "../dispatch-command";
 import { readFileText } from "../dispatch-file-text";
+import { type ByteRefusal, byteRefusal, refusedBytes } from "./byte-refusal";
 import { schemaFileFlags } from "./file-flags";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
@@ -91,14 +92,18 @@ async function run(
 async function refusedAlike(
   argv: readonly string[],
   stdin: Uint8Array,
-  stdout: string,
+  stdout: string | ByteRefusal,
   name: string,
   env: Record<string, string | undefined> = omp
 ): Promise<void> {
   const named = `${name}: ${argv.join(" ")}`;
   contacts.length = 0;
   const dry = await run([...argv, "--dry-run"], env, stdin);
-  expect(dry, named).toEqual({ code: 1, stdout, stderr: "" });
+  const shown =
+    typeof stdout === "string"
+      ? dry
+      : { ...dry, stdout: byteRefusal(dry.stdout, stdout.field ?? "") };
+  expect(shown, named).toEqual({ code: 1, stdout, stderr: "" });
   const call = await run(argv, env, stdin);
   expect(call, named).toEqual(dry);
   expect(contacts, named).toEqual([]);
@@ -129,7 +134,7 @@ async function commentPostedAsRead(file: string, body: string): Promise<void> {
 interface RefusedBytes {
   readonly name: string;
   readonly bytes: Uint8Array;
-  readonly stdout: (field: string) => string;
+  readonly stdout: (field: string) => string | ByteRefusal;
 }
 
 async function uploadRefusedEveryWay(
@@ -166,30 +171,26 @@ const UPLOAD = ["artifact", "--issue", "DSP-1", "--name", "notes.md", "--content
 const PAST_DOCUMENT_LIMIT = `# Notes\n\n${"é".repeat(524_288)}\n`;
 const DOCUMENT_TOO_LARGE =
   "CAP_EXCEEDED: a markdown document is at most 1 MiB; a larger file is stored as a binary artifact under another content type";
-const notUtf8 = (field: string, byte: string, character: number): string =>
-  `INVALID_UTF8: ${field} holds a byte that is not UTF-8 (${byte}) at character ${character}, which Dispatch cannot store\n`;
-const nul = (field: string, character: number): string =>
-  `NUL_CHARACTER: ${field} holds a NUL character (U+0000) at character ${character}, which Dispatch cannot store\n`;
 
 describe("the bytes a -file flag reads, and what Dispatch cannot store", () => {
   // If this test fails because it is brittle, delete it.
   test("a file or stdin holding a byte that is not UTF-8 is refused with Dispatch's INVALID_UTF8 by the dry run as by the call, sending nothing, and UTF-8 reads as before", async () => {
     const file = join(stateDir, "text");
-    const refused: { argv: string[]; file?: Buffer; stdin?: Buffer; stdout: string }[] = [
+    const refused: { argv: string[]; file?: Buffer; stdin?: Buffer; stdout: ByteRefusal }[] = [
       {
         argv: UPLOAD,
         stdin: Buffer.concat([Buffer.from("\uFEFFé😀 "), Buffer.from([0xff])]),
-        stdout: notUtf8("content", "0xFF", 6),
+        stdout: refusedBytes("INVALID_UTF8", "content", 0xff, 6),
       },
       {
         argv: ["comment", "--issue", "DSP-1", "--body-file", file],
         file: Buffer.concat([Buffer.from("Looks good.\n"), Buffer.from([0xff])]),
-        stdout: notUtf8("body", "0xFF", 13),
+        stdout: refusedBytes("INVALID_UTF8", "body", 0xff, 13),
       },
       {
         argv: ["message", "--issue", "DSP-1", "--body-file", "-"],
         stdin: Buffer.concat([Buffer.from("ab"), Buffer.from([0xe2, 0x82]), Buffer.from("c")]),
-        stdout: notUtf8("body", "0xE2", 3),
+        stdout: refusedBytes("INVALID_UTF8", "body", 0xe2, 3),
       },
     ];
     for (const row of refused) {
@@ -203,12 +204,12 @@ describe("the bytes a -file flag reads, and what Dispatch cannot store", () => {
   const utf8WithNulRow: RefusedBytes = {
     name: "UTF-8 holding U+0000",
     bytes: Buffer.from("# Notes\n\nA\u0000B\n"),
-    stdout: (field) => nul(field, 11),
+    stdout: (field) => refusedBytes("NUL_CHARACTER", field, 0, 11),
   };
   const notUtf8Row: RefusedBytes = {
     name: "a file holding a byte that is not UTF-8",
     bytes: Buffer.concat([Buffer.from("# Notes\n\nA"), Buffer.from([0xff]), Buffer.from("B\n")]),
-    stdout: (field) => notUtf8(field, "0xFF", 11),
+    stdout: (field) => refusedBytes("INVALID_UTF8", field, 0xff, 11),
   };
 
   // If this test fails because it is brittle, delete it.
@@ -218,7 +219,7 @@ describe("the bytes a -file flag reads, and what Dispatch cannot store", () => {
       {
         name: "a file holding U+0000 before a byte that is not UTF-8",
         bytes: nulFirst,
-        stdout: (field) => nul(field, 2),
+        stdout: (field) => refusedBytes("NUL_CHARACTER", field, 0, 2),
       },
       {
         name: "a file past the bytes one document holds holding a byte that is not UTF-8",
@@ -236,14 +237,20 @@ describe("the bytes a -file flag reads, and what Dispatch cannot store", () => {
     const file = join(stateDir, "text");
     writeFileSync(file, nulFirst);
     const comment = ["comment", "--issue", "DSP-1", "--body-file", file];
-    await refusedAlike(comment, Buffer.of(), nul("body", 2), "a comment");
+    await refusedAlike(
+      comment,
+      Buffer.of(),
+      refusedBytes("NUL_CHARACTER", "body", 0, 2),
+      "a comment"
+    );
     const nulInUtf8 = Buffer.from("Looks good.\u0000\n");
     writeFileSync(file, nulInUtf8);
-    await refusedAlike(comment, Buffer.of(), nul("body", 12), "a comment holding U+0000");
+    const atTwelve = refusedBytes("NUL_CHARACTER", "body", 0, 12);
+    await refusedAlike(comment, Buffer.of(), atTwelve, "a comment holding U+0000");
     await refusedAlike(
       ["comment", "--issue", "DSP-1", "--body-file", "-"],
       nulInUtf8,
-      nul("body", 12),
+      atTwelve,
       "a comment holding U+0000 from stdin"
     );
   });
@@ -291,18 +298,20 @@ describe("the bytes a -file flag reads, and what Dispatch cannot store", () => {
   test("stored file flags report bad bytes on stdout before contacting Dispatch", async () => {
     const file = join(stateDir, "bad-text");
     const inputs = [
-      [Buffer.of(0x61, 0x00, 0x62), "NUL_CHARACTER:"],
-      [Buffer.of(0x61, 0xff, 0x62), "INVALID_UTF8:"],
+      [Buffer.of(0x61, 0x00, 0x62), "NUL_CHARACTER", 0],
+      [Buffer.of(0x61, 0xff, 0x62), "INVALID_UTF8", 0xff],
     ] as const;
-    for (const [bytes, diagnostic] of inputs) {
+    for (const [bytes, code, byte] of inputs) {
       writeFileSync(file, bytes);
       for (const { words, field, flag, label } of schemaFileFlags()) {
         if (label === "result --observed-file") continue;
-        if (label === "api --body-file" && diagnostic === "NUL_CHARACTER:") continue;
+        if (label === "api --body-file" && code === "NUL_CHARACTER") continue;
         for (const path of [file, "-"]) {
           const call = await run([...words, flag, path], omp, bytes);
           expect(call.code, label).toBe(1);
-          expect(call.stdout, label).toStartWith(`${diagnostic} ${field} `);
+          expect(byteRefusal(call.stdout, field), label).toEqual(
+            refusedBytes(code, field, byte, 2)
+          );
           expect(call.stderr, label).toBe("");
           expect(contacts, label).toEqual([]);
         }
@@ -339,8 +348,16 @@ describe("the bytes a -file flag reads, and what Dispatch cannot store", () => {
       const dry = await run([...argv, "--dry-run"], omp, Buffer.of());
       const call = await run(argv, omp, Buffer.of());
       const sent = [...contacts];
-      seen[argv.join(" ")] = { dry, call, sent };
-      const refused = { code: 1, stdout: nul(field, character), stderr: "" };
+      seen[argv.join(" ")] = {
+        dry: { ...dry, stdout: byteRefusal(dry.stdout, field) },
+        call: { ...call, stdout: byteRefusal(call.stdout, field) },
+        sent,
+      };
+      const refused = {
+        code: 1,
+        stdout: refusedBytes("NUL_CHARACTER", field, 0, character),
+        stderr: "",
+      };
       expected[argv.join(" ")] = { dry: refused, call: refused, sent: [] };
     }
     expect(seen).toEqual(expected);
@@ -366,7 +383,7 @@ describe("the bytes a -file flag reads, and what Dispatch cannot store", () => {
     await refusedAlike(
       [...argv, "--body-file", file],
       Buffer.of(),
-      notUtf8("body", "0xFF", 11),
+      refusedBytes("INVALID_UTF8", "body", 0xff, 11),
       "an api body that is not UTF-8"
     );
   });
@@ -375,26 +392,19 @@ describe("the bytes a -file flag reads, and what Dispatch cannot store", () => {
     const file = join(stateDir, "mixed-body.json");
     const argv = ["api", "--method", "POST", "--path", "/api/v1/issues/DSP-1/comments"];
     const rows = [
-      [Buffer.from([0x61, 0x00, 0x62, 0xff]), /INVALID_UTF8:.*\(0xFF\) at character 4\b/],
-      [
-        Buffer.concat([Buffer.from("é\u0000b"), Buffer.of(0xff, 0xfe)]),
-        /INVALID_UTF8:.*\(0xFF\) at character 4\b/,
-      ],
-      [
-        Buffer.concat([Buffer.from("😀\u0000b"), Buffer.of(0xfe, 0xff)]),
-        /INVALID_UTF8:.*\(0xFE\) at character 5\b/,
-      ],
-      [
-        Buffer.concat([Buffer.from('{"a":"x'), Buffer.of(0xe2, 0x82)]),
-        /INVALID_UTF8:.*\(0xE2\) at character 8\b/,
-      ],
+      [Buffer.from([0x61, 0x00, 0x62, 0xff]), 0xff, 4],
+      [Buffer.concat([Buffer.from("é\u0000b"), Buffer.of(0xff, 0xfe)]), 0xff, 4],
+      [Buffer.concat([Buffer.from("😀\u0000b"), Buffer.of(0xfe, 0xff)]), 0xfe, 5],
+      [Buffer.concat([Buffer.from('{"a":"x'), Buffer.of(0xe2, 0x82)]), 0xe2, 8],
     ] as const;
-    for (const [bytes, diagnostic] of rows) {
+    for (const [bytes, byte, character] of rows) {
       writeFileSync(file, bytes);
       for (const path of [file, "-"]) {
         const call = await run([...argv, "--body-file", path], omp, bytes);
         expect(call.code).toBe(1);
-        expect(call.stdout).toMatch(diagnostic);
+        expect(byteRefusal(call.stdout, "body")).toEqual(
+          refusedBytes("INVALID_UTF8", "body", byte, character)
+        );
         expect(call.stderr).toBe("");
         expect(contacts).toEqual([]);
       }

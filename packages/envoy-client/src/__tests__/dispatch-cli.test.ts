@@ -58,6 +58,7 @@ import { forgetShownPictures } from "../dispatch-picture-tools";
 import { formatDispatchWarning } from "../dispatch-warning";
 import { type DeviceOf, envoyConfigPath, readEnvoyConfig } from "../envoy-config";
 import { shellQuote } from "../shell-quote";
+import { byteRefusal, refusedBytes } from "./byte-refusal";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 interface Recorded {
@@ -838,8 +839,6 @@ const BLOCK_HTML_REFUSED = {
 const PAST_DOCUMENT_LIMIT = `# Notes\n\n${"é".repeat(MARKDOWN_DOCUMENT_MAX_BYTES / 2)}\n`;
 const DOCUMENT_TOO_LARGE =
   "CAP_EXCEEDED: a markdown document is at most 1 MiB; a larger file is stored as a binary artifact under another content type";
-const nul = (field: string, character: number): string =>
-  `NUL_CHARACTER: ${field} holds a NUL character (U+0000) at character ${character}, which Dispatch cannot store\n`;
 const MANY_ITEMS = "- a\n".repeat(12_000);
 const TOO_MANY_ELEMENTS = {
   code: "REQUEST_TOO_LARGE",
@@ -2164,7 +2163,11 @@ describe("the dispatch CLI", () => {
     ] as const) {
       requests.length = 0;
       const dry = await run([...argv, "--dry-run"], omp, stdin);
-      expect(dry, argv.join(" ")).toEqual({ code: 1, stdout: nul(field, 11), stderr: "" });
+      expect({ ...dry, stdout: byteRefusal(dry.stdout, field) }, argv.join(" ")).toEqual({
+        code: 1,
+        stdout: refusedBytes("NUL_CHARACTER", field, 0, 11),
+        stderr: "",
+      });
       expect(await run(argv, omp, stdin), argv.join(" ")).toEqual(dry);
       expect(requests, argv.join(" ")).toEqual([]);
     }

@@ -10,6 +10,7 @@ import { runDispatchCli } from "../dispatch-cli";
 import { parseCommand } from "../dispatch-command";
 import { observedAsKept } from "../dispatch-commands/observed-text";
 import { readFileText } from "../dispatch-file-text";
+import { byteRefusal, refusedBytes } from "./byte-refusal";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-observed-text");
@@ -174,33 +175,24 @@ describe("result's observed text, as a CI job sends it", () => {
   });
 
   test("a --reason-file with a NUL, in UTF-8 or before a byte that is not, or with invalid UTF-8 exits 1, names the first such character, and sends nothing", async () => {
-    const rows: [content: Buffer, named: string][] = [
-      [
-        Buffer.from([0x61, 0x00, 0x62]),
-        "NUL_CHARACTER: reason holds a NUL character (U+0000) at character 2",
-      ],
-      [
-        Buffer.from([0x61, 0x00, 0x62, 0xff, 0x63]),
-        "NUL_CHARACTER: reason holds a NUL character (U+0000) at character 2",
-      ],
-      [
-        Buffer.from([0x61, 0xff, 0x62]),
-        "INVALID_UTF8: reason holds a byte that is not UTF-8 (0xFF) at character 2",
-      ],
-    ];
+    const rows = [
+      [Buffer.from([0x61, 0x00, 0x62]), refusedBytes("NUL_CHARACTER", "reason", 0, 2)],
+      [Buffer.from([0x61, 0x00, 0x62, 0xff, 0x63]), refusedBytes("NUL_CHARACTER", "reason", 0, 2)],
+      [Buffer.from([0x61, 0xff, 0x62]), refusedBytes("INVALID_UTF8", "reason", 0xff, 2)],
+    ] as const;
     const outcomes: unknown[] = [];
-    for (const [content, named] of rows) {
+    for (const [content] of rows) {
       const file = join(stateDir, "reason-unstorable.txt");
       writeFileSync(file, content);
       const ran = await run([...record, "--reason-file", file]);
       outcomes.push({
         code: ran.code,
-        named: ran.stdout.includes(named),
+        stdout: byteRefusal(ran.stdout, "reason"),
         stderr: ran.stderr,
         sent: seen.length,
       });
     }
-    expect(outcomes).toEqual(rows.map(() => ({ code: 1, named: true, stderr: "", sent: 0 })));
+    expect(outcomes).toEqual(rows.map(([, stdout]) => ({ code: 1, stdout, stderr: "", sent: 0 })));
   });
 
   test("an observed file one byte past 1,048,576 exits 2, names the flag and the bound, and sends nothing", async () => {

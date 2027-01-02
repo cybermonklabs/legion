@@ -1,21 +1,21 @@
 import { describe, expect, test } from "bun:test";
 import { NotUtf8Error, readFileText, unstorableBytes } from "../dispatch-file-text";
+import { byteRefusal, refusedBytes } from "./byte-refusal";
 
 const bytesOf = (...parts: (string | number)[]): Uint8Array =>
   Buffer.concat(
     parts.map((part) => (typeof part === "string" ? Buffer.from(part) : Buffer.of(part)))
   );
 
-const nul = (character: number) =>
-  `NUL_CHARACTER: content holds a NUL character (U+0000) at character ${character}, which Dispatch cannot store`;
-const notUtf8 = (byte: string, character: number) =>
-  `INVALID_UTF8: content holds a byte that is not UTF-8 (${byte}) at character ${character}, which Dispatch cannot store`;
+const nul = (character: number) => refusedBytes("NUL_CHARACTER", "content", 0, character, 0);
+const notUtf8 = (byte: number, character: number) =>
+  refusedBytes("INVALID_UTF8", "content", byte, character, 0);
 
 describe("unstorableBytes", () => {
   // If this test fails because it is brittle, delete it.
   test.each([
     ["a NUL before a byte that is not UTF-8", bytesOf("A", 0x00, "B", 0xff), nul(2)],
-    ["a byte that is not UTF-8 before a NUL", bytesOf("A", 0xff, "B", 0x00), notUtf8("0xFF", 2)],
+    ["a byte that is not UTF-8 before a NUL", bytesOf("A", 0xff, "B", 0x00), notUtf8(0xff, 2)],
     [
       "a byte order mark and a four-byte character before a NUL",
       bytesOf("\uFEFF😀", 0x00, 0xff),
@@ -24,11 +24,13 @@ describe("unstorableBytes", () => {
     [
       "a byte order mark and a four-byte character before a byte that is not UTF-8",
       bytesOf("\uFEFF😀", 0xfe, 0x00),
-      notUtf8("0xFE", 4),
+      notUtf8(0xfe, 4),
     ],
-    ["a NUL that cuts a sequence short", bytesOf("A", 0xe2, 0x82, 0x00), notUtf8("0xE2", 2)],
+    ["a NUL that cuts a sequence short", bytesOf("A", 0xe2, 0x82, 0x00), notUtf8(0xe2, 2)],
   ])("refuses %s at the first of them", (_name, bytes, refusal) => {
-    expect(unstorableBytes("content", bytes)?.message).toBe(refusal);
+    expect(byteRefusal(unstorableBytes("content", bytes)?.message ?? "", "content")).toEqual(
+      refusal
+    );
   });
 
   test("refuses nothing in UTF-8 without a NUL, a byte order mark and U+FFFD among it", () => {
