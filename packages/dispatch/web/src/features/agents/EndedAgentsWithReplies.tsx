@@ -1,9 +1,8 @@
+import type { Agent } from "@legion/contracts";
 import { ChipText } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-
 import { userAgentStateQuery } from "../../api/queries";
-import type { Agent } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, card } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";

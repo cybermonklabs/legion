@@ -125,15 +125,14 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   So the process asks for the role once more with the older id as its predecessor, and the listener decides by the registration of that id (`roleSupersessionVerdict` in `packages/envoy/cmd/listener/role_holder.go`).
   Where the listener grants that, the role moves to the present id and is free at no moment.
   Where another process has the older id registered, the listener refuses, and the claim, that registration and the role record of the older id stay as they are.
-  In Claude Code the role is then lost like any other.
-  On Codex only a role that the thread already had is lost there, since the server waits for one that is still to move from the thread before it.
+  The role is then lost like any other, except one that is still to move from a session that a note names as the one before, for which the server waits.
   Where the listener leaves one of these requests without an answer, nothing is decided, and the next heartbeat asks again.
   A heartbeat first moves a role that is still to move from the older session id, and only then checks the role that it holds.
 
 - On Codex each thread has a plugin server of its own, and only one of them serves the Codex process at a time.
   After a `/new` or `/resume` the server of the older thread can end before it has moved the role, or still be registered while the next server asks for it.
-  So the hook that records the move also notes which thread the process left (`leftSessionFile`), and a server that starts in the new thread moves the role from there (`leftSession`).
-  Where another process still has the older session registered, the role stays with it, and the server asks again at each heartbeat (`waitsForLeftRole`) until that registration ends or expires.
+  So the hook that records the move also notes at the new thread which one the process left (`leftSessionFile`), and a server that starts in the new thread moves the role from there (`leftSession`).
+  Where another process still has the older session registered, the role stays with it, and the server asks again at each heartbeat (`awaitsRole`) until that registration ends or expires.
   Until then the session counts as having no role, and the claim, the registration and the role record of the older session stay as they are.
   After `ROLE_CLAIM_WAIT_MS`, which is longer than a killed process keeps its registration or counts as live on the native path, the older session runs on elsewhere, so the agent is told once who has the role, and told again only if the role comes after all.
   Where the person moves on to a third thread while the role is still with the older session, the wait goes on there, and the time until the agent is told starts again.
@@ -145,7 +144,14 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The native path waits in the same way, since there too only the server's own claim moves the role after a `/resume` and to a server that starts in the new thread.
   There a refusal that names no holder decides nothing, and the wait goes on.
   While the server waits for a role (`awaitsRole`), the transport does not tell the agent that another session holds it, and the server itself tells how the wait ends.
-  Claude Code asks once, since there another process with the older session is another terminal.
+  In Claude Code another process with the older session is another terminal, so a session that a `/resume` opened asks once.
+
+- In Claude Code the hook notes the session before a `/clear`, and only there, before it names the new session to the plugin server.
+  A process can die between the two, and the next one can start in the new session, in the older one, or in another Claude Code.
+  Each finds the note at the new session, so it waits for the role as on Codex and takes along the cards that the agent is owed.
+  On the native path it also saves which sessions the new one replaces before it asks for a token, since Envoy moves the unread mail only for a session that is named there.
+  The note goes only after that record is saved, since until then nothing else says where the mail is.
+  Where the plugin hears that the person resumed a session, an older note at that session does not count, and the hook removes each note that names it (`forgetNotesOf`): the person is back in it, so its mail stays there.
 
 - A claim that the listener took up before the `/clear` can register the older id again after it.
   That registration carries no client instance id, so the listener also grants the role to the process that starts after a kill.

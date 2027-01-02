@@ -1,8 +1,7 @@
+import type { RequirementCoverage } from "@legion/contracts";
 import { ChipText } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
-
-import type { RequirementCoverage } from "../../api/types";
 import { PagePalette } from "../../components/tooltips";
 import { BlockReferences } from "../refs/ReferencedBy";
 import type { ItemReference } from "../refs/routes";

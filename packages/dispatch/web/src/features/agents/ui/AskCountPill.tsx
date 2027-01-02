@@ -1,8 +1,7 @@
+import type { Agent } from "@legion/contracts";
 import { ChipText } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
-import type { Agent } from "../../../api/types";
 import { buildInboxPath } from "../../inbox/inbox-route";
 
 /** A whose-turn pill: a non-zero ask count linking to the Inbox narrowed to this agent's asks.

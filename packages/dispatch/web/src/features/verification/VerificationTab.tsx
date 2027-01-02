@@ -1,3 +1,4 @@
+import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "@legion/contracts";
 import {
   derivedResult,
   mergedPullRequestsWords,
@@ -8,9 +9,7 @@ import {
 import { Button, ChipText, type ChipTextProps } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
-
 import { checkHistoryQuery, standingResultsQuery } from "../../api/queries";
-import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
 import { textMutedOnCanvas } from "../../theme/classes";

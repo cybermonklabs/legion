@@ -1,12 +1,11 @@
 import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import type { IssueSummary, UserState } from "@legion/contracts";
 import { ChipText } from "@legion/design/ui";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-
 import type { BoardReadScope } from "../../api/board-reads";
-import type { IssueSummary, UserState } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { IssueCard } from "../../components/list/IssueCard";
 import { StatusPill } from "../../components/list/status";
