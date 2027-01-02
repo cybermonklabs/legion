@@ -87,6 +87,39 @@ export function mixedDocument(seed: number): string {
   return out.join("\n") + (next() < 0.7 ? "\n" : "");
 }
 
+const delimiters = ["**", "*", "_", "__", "~~", "***"] as const;
+
+const marked = [
+  "a",
+  "a b",
+  "Done!",
+  '"Launch"',
+  "(a)",
+  "a.",
+  "!a",
+  "`c`",
+  "[a](/u)",
+  "*a*",
+  "🎉",
+  "✅",
+  "𠀀",
+] as const;
+
+const beside = ["", "", " ", "x", ".", '"', "\\", "&amp;", "🎉", "✅", "𠀀"] as const;
+
+export function emphasisDocument(seed: number): string {
+  const next = random(seed);
+  const lines = Array.from({ length: 1 + Math.floor(next() * 3) }, () => {
+    let line: string = pick(next, ["", "", "", "# ", "- ", "> "]);
+    for (let words = 1 + Math.floor(next() * 2); words > 0; words--) {
+      const delimiter = pick(next, delimiters);
+      line += pick(next, beside) + delimiter + pick(next, marked) + delimiter + pick(next, beside);
+    }
+    return line;
+  });
+  return `${lines.join(pick(next, ["\n", "\n\n"]))}\n`;
+}
+
 const containers = ["> ", "- ", "  ", "> > ", "- > ", "1. ", "> - "] as const;
 
 const closedBlocks = [
@@ -241,6 +274,9 @@ const marks = [
   "{",
   "}",
   '"',
+  "🎉",
+  "✅",
+  "𠀀",
 ] as const;
 
 const openings = ["  ", "    ", "> ", "- ", "\t", "1. "] as const;

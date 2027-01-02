@@ -24,6 +24,17 @@ describe("the new texts", () => {
     expect(drawn.filter(({ id }) => id.startsWith("corpus:"))).toHaveLength(160);
   });
 
+  test("have mixed texts of many lengths in one run", () => {
+    const lengths = drawn
+      .filter(({ id }) => id.startsWith("mixed:"))
+      .map(({ md }) => md.split("\n").length);
+    expect(new Set(lengths).size).toBeGreaterThan(10);
+  });
+
+  test("put an emoji of two code units beside a mark", () => {
+    expect(drawn.some(({ md }) => /[*_~]🎉|🎉[*_~]/u.test(md))).toBe(true);
+  });
+
   test("do not change a text that is too long for a quick run", () => {
     const long = { id: "corpus:long", md: "word ".repeat(2_000) };
     const ids = [...newTexts(7, 400, [...corpus, long])].map(({ id }) => id);
