@@ -80,7 +80,7 @@ func IssueCandidates(candidates string) string {
 
 func IssueCandidateChildren(parent, columns, alias, seen string) string {
 	return IssueCandidates(asof.IssuesNamingParent(parent)) + `
-		cross join lateral (select ` + columns + ` from issues c where c.key = candidate.candidate_key and c.parent_key = ` + parent + seen + ` offset 0) ` + alias
+		cross join lateral (select ` + columns + ` from issues c where c.key = candidate.candidate_key` + seen + ` offset 0) ` + alias
 }
 
 const IssueAdvancesColumns = `coalesce(advances.ids, '{}'), coalesce(advances.revision, 0), coalesce(advances.inherited, '{}')`
