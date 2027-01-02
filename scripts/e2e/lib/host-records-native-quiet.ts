@@ -222,7 +222,8 @@ export async function quietCardsOnNative(session: NativeSession, then: "goes-on"
   assert(again.flat().every(({ isWhole }) => isWhole), "A card is cut short");
   assert(again.flat().every(({ says }) => says !== "nothing"), "A card does not say that another session has, or may have, handled it");
   if (again.flat().some(({ says }) => says === "maybe")) throw new Refusal("Envoy did not say of each message that another session has handled it, so the turns show nothing about quiet cards");
-  if (inTheThird !== null && session.oldMayTakeIt === true && inTheThird.every((count) => count === 0)) throw new Refusal(`The conversation that the person left took all six as its turn ended, so no saved message crossed the clear: ${JSON.stringify(found)}`);
+  // Claude Code keeps a saved message with the conversation that the person leaves, so nothing crosses there.
+  if (inTheThird !== null && session.oldMayTakeIt === true && session.terminal === undefined && inTheThird.every((count) => count === 0)) throw new Refusal(`The conversation that the person left took all six as its turn ended, so no saved message crossed the clear: ${JSON.stringify(found)}`);
   const isQuiet = ({ ofEach, inAll }: Turns, others: number): boolean => ofEach.every((count) => count <= others) && (session.startsWithAWord !== true || inAll <= others);
   // The turn that is held can hold the cards that came before it.
   assert(isQuiet(turnsBehindTheTurn, oneOfTheDriver + 1), `A message that another session has handled starts a turn before the held one: ${JSON.stringify(turnsBehindTheTurn)}`);
