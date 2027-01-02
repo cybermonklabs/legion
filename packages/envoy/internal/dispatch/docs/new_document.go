@@ -208,6 +208,9 @@ func stringOf(value *string) string {
 // Repaired is whether the write replaced a live tree outside the Proof schema, which has no token
 // to name: a repair, which ReplaceText knows under the write's own locks and records on the ledger
 // (Ledger.wroteWholeText). The upload route counts each repair. A seed repairs nothing.
+//
+// Token is the document's token as the write leaves it, with the marks that the write kept, which the next
+// write names as its precondition. It is nil for a tree that has no token.
 type WrittenText struct {
 	Markdown string
 	Version  model.Version
@@ -215,6 +218,7 @@ type WrittenText struct {
 	Changes  model.ReferenceChanges
 	Blocks   graphstore.Uncaused
 	Repaired bool
+	Token    *string
 }
 
 // WriteDocumentText writes markdown as the whole text of the document artifactID and queues it as
@@ -266,7 +270,7 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	return WrittenText{
 		Markdown: stored.Markdown, Version: version, ReadBack: ledger.ReadBackOf(artifactID, stored.Markdown),
 		Changes: changes, Blocks: blocks,
-		Repaired: ledger.repairedOf(artifactID, stored.Markdown),
+		Repaired: ledger.repairedOf(artifactID, stored.Markdown), Token: stored.Token,
 	}, nil
 }
 

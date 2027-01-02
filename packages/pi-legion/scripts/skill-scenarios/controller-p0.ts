@@ -493,7 +493,7 @@ export function scoreControllerP0(run: string, evidence: ControllerEvidence) {
     const route = document ?? text;
     if (route === undefined) continue;
     const scope = route.route[2];
-    const key = route.params.key;
+    const key = route.params.key ?? new URLSearchParams(write.query).get("issue");
     const id = route.params.id;
     const onX =
       (scope === "issue" && key === x.key) ||

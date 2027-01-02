@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `POST /api/v2/artifacts` is one address for the upload of a document, a file or an image. The query names the one owner: `issue=`, `project=` or `agent=`. An upload under a name that the owner already holds names the token of the version that it replaces, for a file and an image too. One that names none is refused with `428 PRECONDITION_REQUIRED`, which says which version stands and how to read its token. Only a session whose credential proves its id names none, over a file or an image whose newest version it made itself. `version.token` in the answer is the token of what was stored, for a document too. `free_name=true` stores the upload as a new artifact, under the first free name where the owner already holds the one that it gives.
+time: 2027-01-02T03:50:00Z
+custom:
+  Issue: INFRA-10464
