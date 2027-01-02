@@ -318,7 +318,10 @@ claude-envoy is the same design for Claude Code.
   Takeover writes its completions in parts of at most 200 records, and writes the follows, relay position, attempts, commands and initialization last, in one part.
   Only that last part holds an initialization, so a session whose process ended between parts still needs its takeover at the next start, and a fork still takes its follows from the copied journal.
   The next takeover counts the completions written since the last initialization as its own: it leaves them out when it decides what was handled, and skips a card only where its whole set of names was written, so it ends where one takeover that was not stopped ends.
-  A walk of the journal yields between slices, one walk runs at a time, and a move of the branch during a walk makes the next read list the journal again.
+  A walk of the journal yields between slices, one walk runs at a time, a survey copies what it returns before the next walk starts, and a move of the branch during a walk makes the next read list the journal again.
+  A walk reads the host's live list of entries (`getEntriesView`, or a copy from `getEntries` on a host without it) and, before it yields, copies only the entries past those it walked before, so a read after a card costs what the journal gained.
+  Oh My Pi 19.9 grows that list in place and puts a new list there for any other change, so a walk keeps what it walked while the list is the same one, no shorter, with the same last walked entry; a new list or a copy must hold each walked entry at its place, or the walk starts again.
+  A read whose leaf has not moved skips the walk only while the live list keeps its identity, length and last entry, or trusts the leaf without a view; an effect, or a confirmation after a save, needs the row at its place in the host's current list, and a miss makes the next read walk again.
   A returned command whose refusal is already in flight shares that answer without waiting for its old acceptance continuation, so later messages can reach the resumed session while the refusal and earlier save are held.
 
 - A person's message stays where a Stop finds it from its arrival until Oh My Pi queues it, or until the start of a shell command is saved, whatever it waits for: the records, a read of Dispatch, the accept, or another message's picture.
@@ -455,9 +458,12 @@ claude-envoy is the same design for Claude Code.
 - A `/clear` (`session_clear`) gives back the cards that Oh My Pi dropped.
   Oh My Pi has dropped the cards that it accepted and had not written.
   On a host that tags cards, the heartbeat's withdrawal check finds each dropped card gone and gives it back, so the clear itself gives back nothing.
-  In a task subagent and on a host without tags, the plugin gives back each card handed before the clear's `reset_boundary` entry that has no line and no running save, so Envoy delivers it again, and a card handed after it stays;
-  a card accepted in the moment between Oh My Pi's queue reset and that entry can come twice, and nothing is lost.
-  A card given back at a clear starts no turn while admission is closed.
+  In a task subagent and on a host without tags, the plugin gives back each card that has no line and no running save and was handed while the journal's newest `reset_boundary` entry was not the clear's, so Envoy delivers it again, and a card handed after that entry stays;
+  a card accepted in the moment between Oh My Pi's queue reset and that entry can come twice, as can a card whose send Oh My Pi takes into its new queue only after the clear, and nothing is lost.
+  When such a card is inert, the inert total counts one card fewer than Oh My Pi holds until the next request, since the plugin cannot tell that Oh My Pi kept the first send.
+  On a host without tags, a card handed before that entry whose send Oh My Pi accepts only after the clear is given back once Oh My Pi accepts it, if it has no line then, and a card whose relay has closed frees its room then.
+  An inert card that a clear finds with no line takes its bytes out of the inert total at once, since Oh My Pi dropped it and will not add it to the next request.
+  A card given back at a clear starts no turn while admission is closed, and it waits in its place, before the cards that came after it.
 
 - A start, and a `/resume` of another conversation, wakes the agent once for all the messages that it has not read (`CardWake.resumed`).
   A message counts as handled from the moment that its line is saved, and Oh My Pi writes the cards that still wait as it stops, so nothing else would bring them to the agent.

@@ -40,6 +40,20 @@ const historyStarts = grownFold(
   }
 );
 
+export function newestResetBoundary(entries: readonly unknown[]): unknown {
+  return newestResets(entries).id;
+}
+
+const newestResets = grownFold(
+  () => ({ id: undefined as unknown }),
+  (newest, entry) => {
+    const found = fields(entry);
+    if (found?.type === "reset_boundary") {
+      newest.id = typeof found.id === "string" ? found.id : entry;
+    }
+  }
+);
+
 function transcriptResetId(branch: readonly unknown[], start: number): string | undefined {
   const id = transcriptEntryId(branch[start - 1]);
   return id === undefined ? undefined : `reset:${id}`;

@@ -22,6 +22,7 @@ import {
 } from "./card-room";
 import type { CardIdentity, HandledOutcome } from "./host-records";
 import { type HeldReplayNotice, type ReplayNotices, writtenNoticeId } from "./missed-messages";
+import { newestResetBoundary } from "./transcript-branch";
 
 export type CardDelivery = "card" | "aside" | "inert" | "notice";
 
@@ -68,10 +69,12 @@ interface UnwrittenCard extends Unwritten {
   readonly handed:
     | {
         readonly at: number;
-        readonly atMs: number;
+        readonly resetSeen: { readonly id: unknown } | undefined;
         readonly bytes: number;
+        readonly inertRoom: { bytes: number } | undefined;
         readonly orderUntilPass: number;
         pending: boolean;
+        isCleared: boolean;
       }
     | undefined;
   isStopped: boolean;
@@ -558,36 +561,43 @@ export class UnwrittenFrames {
     }
   }
 
-  contextCleared(sessionID: string, resetAtMs: number | undefined): void {
+  contextCleared(sessionID: string): void {
     if (sessionID !== this.#host.sessionID() || this.#host.takesCardsBack()) return;
-    if (resetAtMs === undefined) return;
-    const admits = this.#host.admitsTurns?.() !== false;
+    const reset = newestResetBoundary(this.#host.linesUnder(undefined));
+    if (reset === undefined) return;
     const lines: CardLines = new Map();
     for (const card of [...this.#cards.values()]) {
       if (card.sessionID !== sessionID || this.#cards.get(card.originalClaim) !== card) continue;
-      if (card.handed === undefined || card.handed.pending || card.stop !== undefined) continue;
-      if (card.isStopped && card.claim !== RESERVED) continue;
-      if (card.handed.atMs > resetAtMs) continue;
-      try {
-        if (this.#savedLine(card.hostTag, card.identity, lines)) {
-          this.#settleShown(card);
-          continue;
-        }
-        if (card.claim === RESERVED || card.isCurrent?.() === false) {
-          this.#stopAwaitingWrite(card);
-          card.claim.release();
-          continue;
-        }
-        if (!admits && card.deliverAs !== "inert" && card.deliverAs !== "notice") continue;
-        const waiting = { ...card, handed: undefined };
-        this.#awaitWrite(waiting);
-        if (eventBudget(waiting) === undefined) this.#hand(waiting);
-      } catch (error) {
-        this.#host.handBackFailed(card.identity, error);
-      }
+      const { handed } = card;
+      if (handed?.resetSeen === undefined || handed.resetSeen.id === reset) continue;
+      if (handed.pending) handed.isCleared = true;
+      else this.#giveBackCleared(card, lines);
     }
     this.#handWaiting();
     this.#handWaiting("inert");
+  }
+
+  #giveBackCleared(card: UnwrittenCard, lines: CardLines): void {
+    if (card.stop !== undefined || (card.isStopped && card.claim !== RESERVED)) return;
+    try {
+      if (this.#savedLine(card.hostTag, card.identity, lines)) {
+        this.#settleShown(card);
+        return;
+      }
+      if (card.handed?.inertRoom !== undefined) card.handed.inertRoom.bytes -= card.handed.bytes;
+      if (card.claim === RESERVED || card.isCurrent?.() === false) {
+        this.#stopAwaitingWrite(card);
+        card.claim.release();
+        return;
+      }
+      const waiting = { ...card, handed: undefined };
+      this.#awaitWrite(waiting);
+      const admits = this.#host.admitsTurns?.() !== false;
+      if (!admits && card.deliverAs !== "inert" && card.deliverAs !== "notice") return;
+      if (eventBudget(waiting) === undefined) this.#hand(waiting);
+    } catch (error) {
+      this.#host.handBackFailed(card.identity, error);
+    }
   }
 
   runAborted(): void {
@@ -879,15 +889,19 @@ export class UnwrittenFrames {
       { eventId: card.identity.eventId, topic: card.topic, sender: card.identity.sender }
     );
     const budget = eventBudget(card);
-    const placement = {
-      at: this.#moments,
-      atMs: Date.now(),
-      bytes: content === card.content ? card.bytes : cardBytes(content),
-      orderUntilPass: this.#handBackPass + ORDER_WAIT_PASSES,
-      pending: budget !== undefined,
-    };
     const inertRoom =
       budget === "inert" ? (this.#inertSinceRun.get(card.sessionID) ?? { bytes: 0 }) : undefined;
+    const placement = {
+      at: this.#moments,
+      resetSeen: this.#host.takesCardsBack()
+        ? undefined
+        : { id: newestResetBoundary(this.#host.linesUnder(undefined)) },
+      bytes: content === card.content ? card.bytes : cardBytes(content),
+      inertRoom,
+      orderUntilPass: this.#handBackPass + ORDER_WAIT_PASSES,
+      pending: budget !== undefined,
+      isCleared: false,
+    };
     if (inertRoom !== undefined) {
       inertRoom.bytes += placement.bytes;
       this.#inertSinceRun.set(card.sessionID, inertRoom);
@@ -915,13 +929,16 @@ export class UnwrittenFrames {
         void Promise.resolve(sent).then(
           () => {
             placement.pending = false;
+            const latest = this.#cards.get(card.originalClaim);
             if (
-              budget !== undefined &&
-              this.#host.sessionID() === card.sessionID &&
-              this.#cards.get(card.originalClaim)?.handed === placement
+              budget === undefined ||
+              this.#host.sessionID() !== card.sessionID ||
+              latest?.handed !== placement
             ) {
-              this.#handWaiting(budget);
+              return;
             }
+            if (placement.isCleared) this.#giveBackCleared(latest, new Map());
+            this.#handWaiting(budget);
           },
           (error: unknown) => {
             retry();

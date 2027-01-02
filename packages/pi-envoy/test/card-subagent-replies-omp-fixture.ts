@@ -8,6 +8,7 @@ import {
   newestMessage,
   pluginCall,
   type Request,
+  toolResultJSON,
   toolResultsIn,
 } from "@legion/pi-shared/test/omp-harness";
 import { decode } from "@toon-format/toon";
@@ -61,7 +62,7 @@ export async function noticesToSubagent(): Promise<void> {
   }
   const { session_id: address } = z
     .object({ session_id: z.string().min(1) })
-    .parse(JSON.parse(whoami.text));
+    .parse(toolResultJSON(whoami));
   const worker = address.split("~").at(-1) ?? "";
 
   const show = async (state: "idle" | "working", step: "sent" | "written"): Promise<string> => {
@@ -202,7 +203,7 @@ export async function directReply(
         }
         const { main, sessionId } = z
           .object({ main: z.boolean(), sessionId: z.string().min(1) })
-          .parse(JSON.parse(probe.text));
+          .parse(toolResultJSON(probe));
         return { task, turn, main, sessionId };
       })
     );
@@ -228,7 +229,7 @@ export async function directReply(
   if (whoami === undefined || whoami.is_error) {
     throw new Error(newestMessage(identified.request.body));
   }
-  const identity = z.object({ session_id: z.string().min(1) }).parse(JSON.parse(whoami.text));
+  const identity = z.object({ session_id: z.string().min(1) }).parse(toolResultJSON(whoami));
   identified.reply([
     sessionTool(identified, "envoy_send", {
       session_id: peer.sid,
@@ -341,7 +342,7 @@ export async function directReply(
     if (probe === undefined || probe.is_error) {
       throw new Error(newestMessage(revived.request.body));
     }
-    expect(z.object({ sessionId: z.string().min(1) }).parse(JSON.parse(probe.text)).sessionId).toBe(
+    expect(z.object({ sessionId: z.string().min(1) }).parse(toolResultJSON(probe)).sessionId).toBe(
       workerSessionId
     );
     revived.reply([text("I received the reply.")]);
@@ -358,7 +359,9 @@ export async function directReply(
   const inbox = await session.nextTurn("the parent reads its Envoy inbox", parentTurn);
   const parentInbox = toolResultsIn(inbox.request).at(-1);
   expect(parentInbox?.is_error).toBe(false);
-  expect(z.array(z.unknown()).parse(JSON.parse(parentInbox?.text ?? "null"))).toEqual([]);
+  expect(
+    z.array(z.unknown()).parse(parentInbox === undefined ? null : toolResultJSON(parentInbox))
+  ).toEqual([]);
   const parentDone = `The parent finished its inbox check. ${randomUUID()}`;
   inbox.reply([text(workerThread ? parentDone : "Done.")]);
   expect(await session.cardEntries()).not.toContainEqual(expect.stringContaining(answer));

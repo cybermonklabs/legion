@@ -2872,7 +2872,8 @@ function installUnwrittenFrames(
       return asked?.withdrawn.some((queued) => queued.tag === tag) === true ? "given-back" : "gone";
     },
     linesUnder: (tag) => {
-      const entries = vars.activeSessionContext?.sessionManager.getEntries() ?? [];
+      const manager = vars.activeSessionContext?.sessionManager;
+      const entries = manager?.getEntriesView?.() ?? manager?.getEntries() ?? [];
       return tag === undefined ? entries : entries.filter((entry) => storedTag(entry) === tag);
     },
     tellStopped: ({ identity, delivery, sessionID: stopped, isCard }, withdrawn) =>
@@ -8767,11 +8768,7 @@ function installAgentStream(
       later.subagentInbox.contextCleared();
       return;
     }
-    const reset = context?.sessionManager
-      .getEntries()
-      .findLast((entry) => stringField(entry, "type") === "reset_boundary");
-    const resetAtMs = Date.parse(stringField(reset, "timestamp") ?? "");
-    unwritten.contextCleared(session, Number.isNaN(resetAtMs) ? undefined : resetAtMs);
+    unwritten.contextCleared(session);
   });
 
   pi.on("message_start", async (event, context) => {

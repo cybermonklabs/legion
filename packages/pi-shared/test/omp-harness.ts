@@ -880,6 +880,12 @@ export function toolResultsIn(request: Request): ToolResult[] {
   });
 }
 
+const TOOK_NOTE = /\n+\[took \d+(?:\.\d+)?s\]\s*$/;
+
+export function toolResultJSON(result: ToolResult): unknown {
+  return JSON.parse(result.text.replace(TOOK_NOTE, ""));
+}
+
 export function call(name: string, input: Record<string, unknown>): Block {
   return { type: "tool_use", name, input: { i: "Running the case's step", ...input } };
 }

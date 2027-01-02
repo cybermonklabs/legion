@@ -1270,4 +1270,51 @@ describe("consumer delivery", () => {
       })
     );
   });
+
+  test(
+    "an untagged host's event cards and their records read its live journal view when they are handed, not a copy of the journal",
+    inRow(async () => {
+      const label = "hand-reads-view";
+      const session = await bootConsumer(label, { turn: "streaming" });
+      const manager = session.context.sessionManager as {
+        getEntries: () => readonly unknown[];
+        getEntriesView?: () => readonly unknown[];
+      };
+      const journal = manager.getEntries.bind(manager);
+      let views = 0;
+      let copies = 0;
+      manager.getEntriesView = () => {
+        views += 1;
+        return journal();
+      };
+      manager.getEntries = () => {
+        copies += 1;
+        return journal();
+      };
+      try {
+        const ids = Array.from({ length: 12 }, (_, n) => {
+          const key = `${label}-${n}`;
+          session.relay(
+            n + 1,
+            JSON.stringify({
+              ...JSON.parse(peer(key)),
+              source: "github",
+              source_session: undefined,
+              payload: JSON.stringify(`checks settled on pull request ${n}`),
+            })
+          );
+          return `evt-${key}`;
+        });
+        await until(
+          "every event card handed",
+          rowProbe(() => ids.every((id) => session.events.includes(`handed ${id}`)))
+        );
+
+        expect(views).toBeGreaterThanOrEqual(ids.length);
+        expect(copies).toBe(0);
+      } finally {
+        await session.stop();
+      }
+    })
+  );
 });
