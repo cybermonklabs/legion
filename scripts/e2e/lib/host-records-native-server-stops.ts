@@ -19,6 +19,9 @@ const GOES_ON_MS = 3_000;
 const SHOWN_MS = 240_000;
 const LOOK_EVERY_MS = 400;
 const STORED_WHILE_AWAY_MIN = 10;
+const TAKES_NOTHING_MS = 120_000;
+/** Longer than the longest time after which a path gives a message again whose answer was lost. */
+const LATE_COPIES_MS = 100_000;
 
 interface Entry {
   readonly words: string;
@@ -29,7 +32,12 @@ interface Entry {
 /** A read that a stopped server may refuse for a time. */
 const steady = <T>(what: string, read: () => Promise<T>, ms = 90_000): Promise<T> => {
   let last: unknown;
-  return until(what, () => read().then((value) => ({ value }), (error: unknown) => void (last = error)), ms, () => String(last).slice(0, 400)).then(({ value }) => value);
+  return until(what, () => read().then((value) => ({ value }), (error: unknown) => void (last = error)), ms, () => String(last).slice(0, 400)).then(
+    ({ value }) => value,
+    (error: unknown) => {
+      throw new Refusal(`The servers did not answer: ${String(error).slice(0, 600)}`);
+    }
+  );
 };
 
 /** Every message of this case that a stream holds from a place on, in the order of the stream. */
@@ -104,18 +112,34 @@ export async function keepsItsOrder(session: NativeSession, path: "native" | "re
     return [from!, to!];
   };
   const pattern = (round: string): RegExp => new RegExp(`${mark}-${round}-n\\d{4}-t\\d+`);
-  const cards = async (): Promise<readonly string[]> => (await session.rows(id)).flatMap((row) => row.split(/^envoy:$/m));
-  const shownIn = async (round: string): Promise<readonly string[]> => (await cards()).flatMap((card) => card.match(pattern(round))?.[0] ?? []);
+  /** Each message of a round once for each card that holds it, in the order of the conversation. */
+  const shownIn = async (round: string): Promise<readonly string[]> => {
+    const every = new RegExp(pattern(round).source, "g");
+    return (await session.rows(id)).flatMap((row) => row.split(/^envoy:$/m)).flatMap((card) => [...new Set([...card.matchAll(every)].map((found) => found[0]))]);
+  };
+  const judgedOrder = (entries: readonly Entry[], shown: readonly string[]): Json => {
+    const placeOf = new Map(entries.map(({ words, seq }) => [words, seq]));
+    return {
+      shown: shown.length,
+      missing: entries.filter(({ words }) => !shown.includes(words)).map(({ words }) => words),
+      twice: [...new Set(shown.filter((words, place) => shown.indexOf(words) !== place))],
+      notInTheLog: shown.filter((words) => !placeOf.has(words)),
+      late: lateIn(shown, placeOf),
+    };
+  };
+  const ofEachRound = new Map<string, readonly Entry[]>();
 
   await allCurrent();
   const rounds: Json[] = [];
-  for (let number = 1; number <= ROUNDS; number += 1) {
+  const plays = async (number: number): Promise<void> => {
     const round = `r${String(number).padStart(2, "0")}`;
     const signal = number % 2 === 1 ? "KILL" : "TERM";
     const leader = String((await steady("the leader", () => clusterOf(target))).leader);
     const from = (await steady("the end of the log", () => streams.info(LOG))).state.last_seq + 1;
     const mailFrom = (await steady("the end of the mailboxes", () => streams.info(MAIL))).state.last_seq + 1;
     const failed: Json[] = [];
+    const taken: { readonly words: string; readonly seq: number }[] = [];
+    let unwatched: string | undefined;
     const firstSeen = new Map<string, number>();
     let isOver = false;
     let isDense = true;
@@ -123,15 +147,16 @@ export async function keepsItsOrder(session: NativeSession, path: "native" | "re
     const sends = async (): Promise<number> => {
       let sent = 0;
       for (; !isOver; sent += 1) {
+        const firstTry = Date.now();
         for (let attempt = 1; ; attempt += 1) {
           const words = `${mark}-${round}-n${String(sent + 1).padStart(4, "0")}-t${attempt}`;
           const at = Date.now();
-          const isTaken = await relay.publish(id, words).then(() => true, (error: unknown) => {
+          const isTaken = await relay.publish(id, words).then(({ ack }) => taken.push({ words, seq: Number(ack.seq) }) > 0, (error: unknown) => {
             failed.push({ words, at, ms: Date.now() - at, error: String(error).slice(0, 200) });
             return false;
           });
           if (isTaken) break;
-          if (failed.length > 500) throw new Refusal(`The log takes no message any more: ${JSON.stringify(failed.at(-1))}`);
+          if (Date.now() - firstTry > TAKES_NOTHING_MS) throw new Refusal(`The log takes no message any more: ${JSON.stringify(failed.at(-1))}`);
           await Bun.sleep(50);
         }
         await Bun.sleep(isDense ? DENSE_MS : SPARSE_MS);
@@ -140,7 +165,11 @@ export async function keepsItsOrder(session: NativeSession, path: "native" | "re
     };
     const watches = async (): Promise<void> => {
       while (isWatching) {
-        for (const words of await shownIn(round)) if (!firstSeen.has(words)) firstSeen.set(words, Date.now());
+        const shown = await shownIn(round).catch((error: unknown) => {
+          unwatched = String(error).slice(0, 300);
+          return [];
+        });
+        for (const words of shown) if (!firstSeen.has(words)) firstSeen.set(words, Date.now());
         await Bun.sleep(LOOK_EVERY_MS);
       }
     };
@@ -151,6 +180,8 @@ export async function keepsItsOrder(session: NativeSession, path: "native" | "re
     let found: Json;
     try {
       await Bun.sleep(BEFORE_THE_STOP_MS);
+      const leads = (await steady("the leader at the stop", () => clusterOf(target))).leader;
+      if (leads !== leader) throw new Refusal(`${leads} leads ${target} at the stop, and no longer ${leader}`);
       const [signalledAt, goneAt] = await asksTheRig("stop", `${leader} ${signal}`);
       const nextLeader = await until("another server to lead the store", async () => {
         const now = await clusterOf(target).then((cluster) => cluster.leader, () => undefined);
@@ -167,13 +198,17 @@ export async function keepsItsOrder(session: NativeSession, path: "native" | "re
       const sent = await sending;
       const entries = await entriesOf(manager, LOG, from, pattern(round), `notifications.agent.${id}`);
       await until("the conversation to show every message of the log", async () => {
-        const shown = new Set(await shownIn(round));
+        const shown = new Set(await shownIn(round).catch(() => []));
         return entries.every(({ words }) => shown.has(words)) ? true : undefined;
       }, SHOWN_MS).catch(() => undefined);
       await Bun.sleep(LOOK_EVERY_MS * 2);
       const shown = await shownIn(round);
       const copies = isOnNative ? await entriesOf(manager, MAIL, mailFrom, pattern(round), `notifications.envoy.mailbox.session.${id}.`) : [];
+      ofEachRound.set(round, entries);
       const placeOf = new Map(entries.map(({ words, seq }) => [words, seq]));
+      /** What the store whose leader stops took, so that the stop is seen to meet its writes. */
+      const written = (target === LOG ? entries : copies).map(({ at }) => at);
+      const [lastBefore, firstAfter] = [Math.max(...written.filter((at) => at <= goneAt)), Math.min(...written.filter((at) => at > goneAt))];
       const waits = entries.flatMap(({ words, at }) => (firstSeen.has(words) ? [{ words, ms: firstSeen.get(words)! - at }] : [])).sort((left, right) => right.ms - left.ms);
       found = {
         round,
@@ -188,16 +223,17 @@ export async function keepsItsOrder(session: NativeSession, path: "native" | "re
         failed: failed.length,
         firstFailures: failed.slice(0, 3),
         inTheLog: entries.length,
-        storedBefore: entries.filter(({ at }) => at < signalledAt).length,
-        storedWhileAway: entries.filter(({ at }) => at > goneAt && at < startedAt).length,
+        writtenBefore: written.filter((at) => at < signalledAt).length,
+        writtenWhileAway: written.filter((at) => at > goneAt && at < startedAt).length,
+        lastWriteBeforeMs: goneAt - lastBefore,
+        firstWriteAfterMs: firstAfter - goneAt,
+        takenAndLost: taken.filter(({ words, seq }) => placeOf.get(words) !== seq),
+        neverSeen: entries.filter(({ words }) => !firstSeen.has(words)).length,
+        unwatched: unwatched ?? null,
         storedAgain: entries.filter(({ words }) => !words.endsWith("-t1")).length,
         copies: copies.length,
         copiedLate: lateIn(copies.map(({ words }) => words), placeOf),
-        shown: shown.length,
-        missing: entries.filter(({ words }) => !shown.includes(words)).map(({ words }) => words),
-        twice: [...new Set(shown.filter((words, place) => shown.indexOf(words) !== place))],
-        notInTheLog: shown.filter((words) => !placeOf.has(words)),
-        late: lateIn(shown, placeOf),
+        ...judgedOrder(entries, shown),
         longestWaits: waits.slice(0, 3),
         medianWaitMs: waits[Math.floor(waits.length / 2)]?.ms ?? null,
       };
@@ -211,10 +247,18 @@ export async function keepsItsOrder(session: NativeSession, path: "native" | "re
     rounds.push(found);
     record(join(session.dir, "server-stops-rounds.jsonl"), { at: Date.now(), ...found });
     console.log(`native-server-stops-round ${JSON.stringify({ ...found, firstFailures: undefined })}`);
-    if (found.storedBefore < STORED_WHILE_AWAY_MIN || found.storedWhileAway < STORED_WHILE_AWAY_MIN) throw new Refusal(`Too few messages flowed around the stop: ${JSON.stringify(found).slice(0, 900)}`);
+    if (found.writtenBefore < STORED_WHILE_AWAY_MIN || found.writtenWhileAway < STORED_WHILE_AWAY_MIN || !(found.lastWriteBeforeMs < BEFORE_THE_STOP_MS)) throw new Refusal(`Too few messages flowed around the stop: ${JSON.stringify(found).slice(0, 900)}`);
     await allCurrent();
+  };
+  let endedBy: unknown;
+  for (let number = 1; number <= ROUNDS && endedBy === undefined; number += 1) await plays(number).catch((error: unknown) => void (endedBy = error ?? "unknown"));
+  if (rounds.length === 0) throw endedBy;
+  await Bun.sleep(LATE_COPIES_MS);
+  for (const each of rounds) {
+    const entries = ofEachRound.get(each.round)!;
+    Object.assign(each, { shownAtFirst: each.shown }, judgedOrder(entries, await shownIn(each.round)));
+    record(join(session.dir, "server-stops-rounds.jsonl"), { at: Date.now(), isAtTheEnd: true, ...each });
   }
-
   await session.capture("final-native");
   const lines = await told(session, id);
   const sum = (of: (each: Json) => number): number => rounds.reduce((all, each) => all + of(each), 0);
@@ -230,6 +274,8 @@ export async function keepsItsOrder(session: NativeSession, path: "native" | "re
     missing: sum((each) => each.missing.length),
     twice: sum((each) => each.twice.length),
     notInTheLog: sum((each) => each.notInTheLog.length),
+    takenAndLost: sum((each) => each.takenAndLost.length),
+    endedBy: endedBy === undefined ? null : String(endedBy).slice(0, 600),
     failedSends: sum((each) => each.failed),
     storedAgain: sum((each) => each.storedAgain),
     longestWaitMs: Math.max(...rounds.map((each) => each.longestWaits[0]?.ms ?? 0)),
@@ -242,4 +288,6 @@ export async function keepsItsOrder(session: NativeSession, path: "native" | "re
   assert.deepEqual([found.missing, found.notInTheLog], [0, 0], `The conversation lacks ${found.missing} messages of the log, and shows ${found.notInTheLog} that the log does not hold`);
   assert.equal(found.late, 0, `${found.late} messages came after a later one of the log, in ${found.roundsWithALateOne.length} of ${found.rounds} rounds`);
   assert.equal(found.twice, 0, `${found.twice} messages show more than once`);
+  assert.equal(found.takenAndLost, 0, `The log has lost ${found.takenAndLost} messages that it had taken`);
+  if (endedBy !== undefined) throw endedBy;
 }
