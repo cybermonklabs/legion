@@ -107,10 +107,6 @@ export async function emptyLineAfter(page: Page, text: string) {
 
 export async function openDocument(page: Page, document: SeededDocument, text?: string) {
   await page.goto(document.path);
-  await expectDrawn(page, text);
-}
-
-export async function expectDrawn(page: Page, text?: string) {
   const editor = expect(documentEditor(page));
   if (text === undefined) await editor.toBeVisible();
   else await editor.toContainText(text);

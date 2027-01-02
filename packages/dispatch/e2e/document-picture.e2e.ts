@@ -15,7 +15,6 @@ import {
   DOCUMENT_PAGES,
   DOCUMENT_PAGES_WITHOUT_MENUS,
   documentViewport,
-  expectDrawn,
   expectSaved,
   insertButton,
   openDocument,
@@ -671,7 +670,7 @@ test("pending picture: the Link address box goes with the Spec view while the up
   const document = await spec.seed(text);
   await page.goto("/inbox");
   await navigateInApp(page, document.path);
-  await expectDrawn(page, "catXhat");
+  await expect(documentEditor(page)).toContainText("catXhat");
   const uploads = await holdUploads(page, uploadPath(document));
   await pastePending(page);
   await expect.poll(uploads.posts).toBe(1);
