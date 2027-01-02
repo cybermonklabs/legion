@@ -8751,7 +8751,7 @@ A common defect stays held until -first-passed.`)
 		"With a load by agents it also names, for each factor F of -headroom, --headroom-mix F=FILE: the load of the same week and hour for F times the agents, which the runs with headroom steps take")
 	publicProjectsPath := fs.String("public-projects", "", "the projects that are public in production, as public-projects.sql reads them (required with -dump-bucket and -dump-claim, refused with -seed-manifest); with -resume, a newer reading, which each Job made from then on takes")
 	titleColumns := fs.String("title-check-accept", "", "the columns that the title check of this dump's copies may find a session's title or folder in, table.column, comma-separated (required with -dump-bucket and with -seed-manifest); with -resume and no dump, the list that each copy made from then on takes")
-	prepareArgsFile := fs.String("prepare-args", "", "a JSON array of prepare's flags every copy takes, such as copy's --multiple, with --private-projects none; none the campaign sets (required)")
+	prepareArgsFile := fs.String("prepare-args", "", "a JSON array of prepare's flags every copy takes, such as copy's --multiple, with --private-projects none; none the campaign sets, but --before-multiply-sql FILE where the table holds no A' shape (required)")
 	aprimeSQL := fs.String("aprime-sql", "", "the SQL that turns A into A' on the A' copy, before its multiply (required with an A' shape)")
 	neighbourProfile := fs.String("neighbour-profile", "", "neighbour-profile's output, which the copies' neighbour databases and the shared runs' load take, made from the catalog snapshot pair the campaign reads, or from the dry run's seed sizes where it reads none (required with a shared shape)")
 	neighbourSchemaArgs := fs.String("neighbour-schema-args", "", "a JSON array of neighbour-schema's flags but -profile, -repo, -out and -catalog-snapshots, such as -schema-at COMMIT and -release SET=COMMIT: the releases whose schemas the neighbour databases take (required with a shared shape)")
@@ -9748,6 +9748,10 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 		return errors.New("-prepare-args: a campaign's Jobs take --private-projects none alone, and it must be given. The copy finds by itself the projects " +
 			"that were private at the recovery point; for one switched to private since, restore from a newer recovery point")
 	}
+	if aprime && slices.Contains(cfg.PrepareArgs, "--before-multiply-sql") {
+		return errors.New("-prepare-args gives --before-multiply-sql, which every copy takes, and the table holds an A' shape, whose copy takes it from -aprime-sql: " +
+			"a campaign gives a copy one such file")
+	}
 	cfg.ReplayArgs, cfg.HeadroomMix = splitHeadroomMixes(cfg.ReplayArgs)
 	if err := cfg.readLoads(); err != nil {
 		return fmt.Errorf("-replay-args: %w", err)
@@ -10155,6 +10159,7 @@ func readCampaignArgs(flagName, file string, allowEnv bool) ([]string, error) {
 	}
 	for _, a := range args {
 		switch {
+		case a == "--before-multiply-sql" && flagName == "prepare-args": // the campaign sets it on the A' copy alone, and no other Job knows it
 		case slices.Contains(campaignSetFlags, a) || slices.Contains(tableFleetFlags, a):
 			return nil, fmt.Errorf("-%s %s gives %s, which the campaign sets itself", flagName, file, a)
 		case a == "--dispatch-env" && !allowEnv:

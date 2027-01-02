@@ -12404,17 +12404,18 @@ jq -e --slurpfile p "$prep_json" '.ready_at == $p[0].frozen_at' "$fake/runner/wo
   fail "copy.json's ready_at is not prepare.json's frozen_at, written once: $(cat "$fake/runner/work/copy/copy.json" 2>/dev/null) frozen_at $(jq -r .frozen_at "$prep_json") $(cat "$fake/mark-ready-runs" 2>/dev/null)"
 jq -e '.disk == {restored_bytes: 10737418240, data_disk_size_gb: 7000, holds_multiple: 490}
   and .before_multiply == [
-    {step: "before-multiply-1", file: "before-multiply.sql", table: "embeddings", blocks_writes: true, lock_error: null},
-    {step: "before-multiply-2", file: "fill.sql", table: null, blocks_writes: false, lock_error: null},
-    {step: "before-multiply-3", file: "before-index.sql", table: "embeddings", blocks_writes: false, lock_error: null}]
+    {step: "before-multiply-1", file: "before-multiply.sql", sha256: $h1, table: "embeddings", blocks_writes: true, lock_error: null},
+    {step: "before-multiply-2", file: "fill.sql", sha256: $h2, table: null, blocks_writes: false, lock_error: null},
+    {step: "before-multiply-3", file: "before-index.sql", sha256: $h3, table: "embeddings", blocks_writes: false, lock_error: null}]
   and .largest_graph == {index: "meaning_vectors_p1_hnsw", bytes: 144000000, build_took_s: 3723.5} and .largest_graph_note == null
   and .databases_before_neighbours == ["cloudsqladmin", "dispatch", "postgres", "template0", "template1"]
   and .settings == {show_all_sha256: "'"$(printf '%s\n' effective_cache_size=45GB max_connections=1000 shared_buffers=20480MB track_io_timing=on work_mem=4MB | sha256sum | cut -d' ' -f1)"'",
     show_all_settings: 5, track_io_timing: "on",
     flags: ([{name: "max_connections", flag: "1000", setting: "1000"}] + ($closed | map({name, flag: .instance, setting: .instance})) + [{name: "track_io_timing", flag: "on", setting: "on"}]),
     production_flags: {reading: $production[0], not_compared: null, differences: $closed},
-    extensions: [{name: "pg_stat_statements", version: "1.11"}, {name: "vector", version: "0.8.1"}]}' --slurpfile production "$prod_flags" --argjson closed "$closed_differences" "$prep_json" >/dev/null ||
-  fail "prepare.json does not record the disk, whether each file before the multiply blocks writes, the largest meaning graph's build, the databases or the settings: $(jq -c '{disk, before_multiply, largest_graph, largest_graph_note, databases_before_neighbours, settings}' "$prep_json")"
+    extensions: [{name: "pg_stat_statements", version: "1.11"}, {name: "vector", version: "0.8.1"}]}' --slurpfile production "$prod_flags" --argjson closed "$closed_differences" --arg h1 "$(sha256sum <"$before" | cut -d' ' -f1)" \
+  --arg h2 "$(sha256sum <"$fill" | cut -d' ' -f1)" --arg h3 "$(sha256sum <"$index" | cut -d' ' -f1)" "$prep_json" >/dev/null ||
+  fail "prepare.json does not record the disk, each file before the multiply with its SHA-256 and whether it blocks writes, the largest meaning graph's build, the databases or the settings: $(jq -c '{disk, before_multiply, largest_graph, largest_graph_note, databases_before_neighbours, settings}' "$prep_json")"
 in_order "databases=$(kline 'select datname from pg_database order by 1')" "search-index=$(kline "pg_get_indexdef(to_regclass('public.search_items_search'))")" \
   "vacuum=$(kline 'VACUUM (FREEZE, ANALYZE)')"
 jq -e '.search_items_search == "CREATE INDEX search_items_search ON public.search_items USING gin (project_key, kind, search) WITH (fastupdate=off)"' "$prep_json" >/dev/null &&

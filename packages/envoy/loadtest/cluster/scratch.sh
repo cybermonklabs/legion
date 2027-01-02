@@ -1712,7 +1712,7 @@ prepare_before_multiply() {
   ((rc == 0)) || die "$what: psql -f $step.sql on database dispatch ended with $rc; $log says why: $(tail -n 3 <<<"$out" | tr '\n' ' ')"
   scratch_step "$step" "$started" "$ended"
   # shellcheck disable=SC2016
-  PREPARE_BEFORE_WRITES=$(jq -c --arg s "$step" --arg f "${file##*/}" --arg t "$table" --arg b "$blocks" --arg e "$err" '. + [{step: $s, file: $f,
+  PREPARE_BEFORE_WRITES=$(jq -c --arg s "$step" --arg f "${file##*/}" --arg t "$table" --arg b "$blocks" --arg e "$err" --arg h "$(sha256sum <"$file" | cut -d' ' -f1)" '. + [{step: $s, file: $f, sha256: $h,
     table: (if $t == "" then null else $t end), blocks_writes: (if $b == "true" then true elif $b == "unknown" then null else false end),
     lock_error: (if $b == "unknown" then $e else null end)}]' <<<"$PREPARE_BEFORE_WRITES") ||
     die "$what: recording whether $step blocks writes failed"

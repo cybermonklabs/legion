@@ -1105,7 +1105,7 @@
 #       (before-multiply-1, -2, ...), in a session of its own, while a second session, once the
 #       first holds a lock on a table, takes on that table the lock a write takes (ROW EXCLUSIVE)
 #       with lock_timeout 1s in a transaction it rolls back: prepare.json's before_multiply gives
-#       each file's table and blocks_writes (true where that lock timed out, false where it was
+#       each file's sha256, its table and blocks_writes (true where that lock timed out, false where it was
 #       taken or the file held no lock on a table while the second session looked, null with
 #       lock_error where it failed otherwise); dispatch's settings and extensions (settings: the
 #       sha256 of SHOW ALL's name=setting lines in byte order, their count, track_io_timing, each
