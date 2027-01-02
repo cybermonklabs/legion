@@ -9,7 +9,10 @@ import { labelsControlName } from "../web/src/features/issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
 import { blockedByControlName } from "../web/src/features/issue-page/details-names";
 import { DETAILS_ROW_REQUEST_EVENT } from "../web/src/features/issue-page/details-rows";
-import { PHONE_GROUP_LIST_PAGE } from "../web/src/features/issue-page/group-list-page";
+import {
+  GROUP_LIST_PAGE,
+  PHONE_GROUP_LIST_PAGE,
+} from "../web/src/features/issue-page/group-list-page";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PROPERTY_GROUP_NAMES } from "../web/src/features/issue-page/page-structure";
 import {
@@ -21,7 +24,7 @@ import {
   STATE_LINES,
 } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
-import { showMoreName } from "../web/src/features/issue-page/show-more-fixture";
+import { SHOW_MORE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { UPDATED_LABEL } from "../web/src/features/issue-page/sidebar/AboutGroup";
 import { PROPERTY_GROUPS } from "../web/src/features/issue-page/sidebar/property-folds";
 import {
@@ -1186,6 +1189,62 @@ test("each control in Details saves and reads back", async ({ browser }) => {
       "a Done issue with no labels offers an active label picker"
     ).toHaveAttribute("aria-disabled", "true");
   });
+});
+
+// SLOW(>=2s): an issue for each width with one page of labels, and a load of each
+test("a label added in Details is drawn at once after the labels before it, the eleventh at 1440 px and the fourth at 390 px @phone", async ({
+  browser,
+}) => {
+  const widths = test.info().project.name === "iphone" ? [390] : [1440, 390];
+  await phase(
+    browser,
+    async () => {
+      await createProject({ key: "ADDS", name: "Added labels" });
+      const issues: { key: string; labels: string[]; width: number }[] = [];
+      for (const width of widths) {
+        const count = width < 768 ? PHONE_GROUP_LIST_PAGE : GROUP_LIST_PAGE;
+        const labels = Array.from(
+          { length: count },
+          (_, index) => `label-${String(index + 1).padStart(2, "0")}`
+        );
+        const { key } = await createIssue({ labels, project: "ADDS", title: `At ${width} px` });
+        issues.push({ key, labels, width });
+      }
+      return issues;
+    },
+    async (page, issues) => {
+      for (const { key, labels, width } of issues) {
+        await page.setViewportSize(viewportAt(width));
+        await gotoIssue(page, `/issues/${key}/conversation`);
+        await openDetails(page);
+        const row = detailsRow(page, PROPERTY_LABELS.labels);
+        const drawn = row.locator('[data-list-part="labels"]');
+        await expect(drawn, `Labels at ${width} px did not draw its one page whole`).toHaveCount(
+          labels.length
+        );
+        await expect(row.getByRole("button", { name: SHOW_MORE })).toHaveCount(0);
+        const edit = row.getByRole("button", {
+          name: labelsControlName(key, { labels, saving: false, words: CONTROL_NAME_WORDS }),
+        });
+        await edit.click();
+        const search = page.getByRole("combobox", { name: "Search or create label" });
+        await search.fill("label-added");
+        await expect(page.getByRole("option", { name: 'Create "label-added"' })).toBeVisible();
+        await search.press("Enter");
+        await edit.click();
+        await expect.poll(async () => (await getIssue(key)).labels ?? []).toContain("label-added");
+        await expect(
+          row.getByText("label-added", { exact: true }),
+          `the label added at ${width} px stands behind Show more`
+        ).toBeVisible();
+        await expect(drawn).toHaveCount(labels.length + 1);
+        await expect(
+          row.getByRole("button", { name: SHOW_MORE }),
+          `Show more at ${width} px hides what the reader just added`
+        ).toHaveCount(0);
+      }
+    }
+  );
 });
 
 function priorityLine(page: Page): Locator {
