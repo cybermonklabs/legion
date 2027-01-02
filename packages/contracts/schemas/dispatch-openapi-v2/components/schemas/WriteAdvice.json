@@ -46,6 +46,10 @@
     "moved_approval_request": {
       "$ref": "#/components/schemas/MovedApprovalRequest"
     },
+    "plan_size": {
+      "$ref": "#/components/schemas/PlanSize",
+      "description": "The estimated tokens of each plan_task block of the issue's plan document as written, and one proposed cut of its tasks in two. A task's estimate is the byte length of its whole block over 3.75, rounded. Present only after a write that stored a version of an issue's plan document that holds a plan_task block. The numbers change nothing: the write, its status and every gate stand as they would without them."
+    },
     "session_writes_since_human": {
       "description": "Counts the caller's messages, comments and asks on this issue since the last event by a person or the last reminder for this session on this issue, whichever came later. A count of 100 means 100 or more. The count excludes merge train acceptance records. A merge train acceptance record omits this field.",
       "type": "integer"

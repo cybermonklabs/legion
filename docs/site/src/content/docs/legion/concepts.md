@@ -264,6 +264,12 @@ When the architect holds the plan task, Dispatch refuses to select a new version
 This applies even to work without a separate merge. `register_plan` names the work that needs a check.
 The architect-only experiment and tasks delegated to child issues are exempt from this check.
 
+When a write stores a version of the plan, `dispatch artifact` and `dispatch doc-edit` print the estimated tokens of each `plan_task` block, its bytes over 3.75, and their total.
+They also print one proposed cut of the tasks in two: part A holds every task that its tasks need, each part holds between a third and two thirds of the tokens, and the cut crosses the fewest `needs` from B to A.
+For a plan of more than 20 tasks the search is bounded, and a cut that it did not prove smallest is printed as the best found.
+The write's answer holds the same numbers in `advice.plan_size`.
+They change nothing about the write: the author decides whether to split the plan.
+
 Publishing a version leaves the selected plan in place until the architect selects the new version.
 A changed role, model or agent applies on the next attempt. Task text takes effect in the next brief.
 Cancellation ends the named attempt. An explicit cancellation can remove a running check of unchanged work. Dispatch still holds the merge until the work has a qualifying pass.

@@ -212,6 +212,11 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 			return mutation.Keep(ctx, tx, core.GoingKept{Status: http.StatusOK, Body: core.GoingValue(editAnswer(removal, input.Precondition, responsePayload))})
 		}
 	}
+	var planMarkdown string
+	planned := written != nil && core.DocumentPlays(artifact, model.ArtifactRolePlan)
+	if planned {
+		planMarkdown, planned = ledger.PendingVersionMarkdown(artifact.ID, written.Version.Number)
+	}
 	s.PublishFirst(r.Context(), ledger, published...)
 	if err := ledger.CommitReading(r.Context(), keep); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -229,15 +234,20 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input docume
 			func(ctx context.Context) (model.Viewer, error) { return s.CallerViewer(r.WithContext(ctx)) }),
 		AnsweredAsksReverting: reverting,
 	}
+	var planSize *displaymodel.PlanSize
+	if planned {
+		planSize = documentkit.PlanSizeFor(artifact.RefKey, nil, planMarkdown)
+	}
 	if artifact.IssueKey == nil || advice == nil {
 		routing.WriteJSON(w, http.StatusOK, displaymodel.WithRawAdvice(answer, DocumentWriteAdvice{
-			EditBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved,
+			EditBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved, PlanSize: planSize,
 		}))
 		return
 	}
 	advice.EditBlocks = blocks
 	advice.SupersededApproval = superseded
 	advice.MovedApprovalRequest = moved
+	advice.PlanSize = planSize
 	routing.WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(answer, advice))
 }
 

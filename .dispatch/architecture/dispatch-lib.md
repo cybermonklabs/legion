@@ -14,6 +14,7 @@ paths:
   - packages/envoy/internal/dispatch/bytelru
   - packages/envoy/internal/dispatch/credentialtext
   - packages/envoy/internal/dispatch/memorybudget
+  - packages/envoy/internal/dispatch/plansize
   - packages/envoy/internal/dispatch/processor
   - packages/envoy/internal/dispatch/reponame
   - packages/envoy/internal/dispatch/retry

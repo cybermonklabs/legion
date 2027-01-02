@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "tasks": {
+      "description": "The part's task ids in document order.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "tokens": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "tasks",
+    "tokens"
+  ],
+  "type": "object"
+}

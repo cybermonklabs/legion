@@ -86,6 +86,20 @@ const advice = /* @__PURE__ */ lazySchema("advice", () =>
           design_gates: z.array(z.looseObject({ issue: z.string(), step: z.string() })).optional(),
         })
         .optional(),
+      plan_size: z
+        .looseObject({
+          tasks: z.array(z.looseObject({ id: z.string(), tokens: z.number().int() })),
+          tokens: z.number().int(),
+          cut: z
+            .looseObject({
+              needs: z.number().int(),
+              proved: z.boolean(),
+              a: z.looseObject({ tasks: z.array(z.string()), tokens: z.number().int() }),
+              b: z.looseObject({ tasks: z.array(z.string()), tokens: z.number().int() }),
+            })
+            .optional(),
+        })
+        .optional(),
     })
     .optional()
 );

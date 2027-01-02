@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "tokens": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "id",
+    "tokens"
+  ],
+  "type": "object"
+}

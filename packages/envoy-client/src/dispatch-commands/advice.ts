@@ -74,6 +74,9 @@ export function renderAdvice(
   const openAsks = issueAdvice?.your_open_asks ?? undefined;
   const cadence = cadenceCount(tool, issueAdvice, opts.isAskReply);
   const lines: string[] = [];
+  if (tool === "dispatch_doc_edit" || tool === "dispatch_artifact") {
+    lines.push(...planSizeLines(advice.plan_size));
+  }
   const unparsed = advice.unparsed_openers;
   if (
     unparsed !== undefined &&
@@ -208,6 +211,24 @@ export function renderAdvice(
     );
   }
 
+  return lines;
+}
+
+function planSizeLines(size: DocumentWriteAdvice["plan_size"]): string[] {
+  if (size === undefined || size.tasks.length === 0) return [];
+  const count = (value: number): string => value.toLocaleString("en-US");
+  const tasks = size.tasks.map((task) => `${task.id} ${count(task.tokens)}`).join(" · ");
+  const lines = [`Plan tasks (estimated tokens): ${tasks} — total ${count(size.tokens)}`];
+  const cut = size.cut;
+  if (cut !== undefined) {
+    const edges = `${cut.needs} needs ${cut.needs === 1 ? "edge" : "edges"}`;
+    const head = cut.proved
+      ? `Proposed cut across ${edges}`
+      : `Best cut found, not proved smallest, across ${edges}`;
+    lines.push(
+      `${head}: A = ${cut.a.tasks.join(" ")} (${count(cut.a.tokens)}) · B = ${cut.b.tasks.join(" ")} (${count(cut.b.tokens)})`
+    );
+  }
   return lines;
 }
 

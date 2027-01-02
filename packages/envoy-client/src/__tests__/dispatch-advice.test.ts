@@ -467,6 +467,65 @@ describe("Dispatch write advice", () => {
     }
     expect(result.details["advice"]).toEqual(rawAdvice);
   });
+  const planArgs = {
+    dispatch_artifact: {
+      issue: "DSP-42",
+      name: "plan.md",
+      content: ":::plan_task{#t1}\nBuild.\n:::\n",
+    },
+    dispatch_doc_edit: {
+      issue: "DSP-42",
+      artifact: "spec",
+      ops: [{ op: "replace", find: "draft", with: "final" }],
+    },
+  };
+  const planSize = {
+    tasks: [
+      { id: "t1", tokens: 1240 },
+      { id: "t2", tokens: 3310 },
+      { id: "t3", tokens: 880 },
+    ],
+    tokens: 5430,
+  };
+  const planParts = {
+    a: { tasks: ["t1", "t3"], tokens: 2120 },
+    b: { tasks: ["t2"], tokens: 3310 },
+  };
+  test.each([
+    ["dispatch_artifact", true, "Proposed cut across 1 needs edge"],
+    ["dispatch_doc_edit", false, "Best cut found, not proved smallest, across 1 needs edge"],
+  ] as const)(
+    "%s prints each plan task's estimated tokens and the cut",
+    async (tool, proved, head) => {
+      const rawAdvice = advice({
+        plan_size: { ...planSize, cut: { needs: 1, proved, ...planParts } },
+      });
+      const result = await executeWrite(tool, planArgs[tool], rawAdvice);
+
+      expect(result.text).toContain(
+        "\nPlan tasks (estimated tokens): t1 1,240 · t2 3,310 · t3 880 — total 5,430\n" +
+          `${head}: A = t1 t3 (2,120) · B = t2 (3,310)`
+      );
+      expect(result.details["advice"]).toEqual(rawAdvice);
+    }
+  );
+
+  test.each([
+    ["a plan with no cut", advice({ plan_size: planSize }), "across"],
+    [
+      "a cut across two needs",
+      advice({ plan_size: { ...planSize, cut: { needs: 2, proved: true, ...planParts } } }),
+      "needs edge:",
+    ],
+  ])("prints the plan lines of %s", async (_case, rawAdvice, absent) => {
+    const result = await executeWrite("dispatch_doc_edit", planArgs.dispatch_doc_edit, rawAdvice);
+
+    expect(result.text).toContain(
+      "Plan tasks (estimated tokens): t1 1,240 · t2 3,310 · t3 880 — total 5,430"
+    );
+    expect(result.text).not.toContain(absent);
+  });
+
   test("handles decision-only advice on a project-document ask reply", async () => {
     const ask = "01234567-0000-4000-8000-000000000042";
     const rawAdvice: DocumentWriteAdvice = { decision_blocks: 0, decision_blocks_added: 0 };
