@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -30,7 +31,7 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
        envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--set <set>] [--stores <names>] [--max-store-bytes <bytes>] [--admit-wait <duration>] [--webhook-intake]
        envoy-infra topology list --json [--set <set>] [--webhook-intake]
   apply makes missing stores and their declared consumers, and updates toward the declared
-    settings without deleting anything or lowering a limit. While every failure of a run is a
+    settings without deleting any of them or lowering a limit. While every failure of a run is a
     create, or an update that raises a stream's replicas, answered "no suitable peers for
     placement, peer offline" (error code 10005), as a hub answers after a member's route pool
     registers again until that member's next statistics reach the meta leader and while a member
@@ -48,10 +49,26 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   Except with --set native, both also take fan-out's readers of the notification stream, which the
     table does not declare:
     apply makes and updates each by its name, after the table's rows, and check compares it. Neither
-    reports or changes that stream's own configuration. Where the hub has no such stream, apply
-    makes none of them, says so on standard error and is not failed by it; check reports each as
-    missing.
-  Beside those readers, apply and check act only on the selected rows.
+    reports or changes that stream's own configuration, but for the lanes below. Where the hub has no
+    such stream, apply makes none of them, says so on standard error and is not failed by it; check
+    reports each as missing.
+  ENVOY_TOPOLOGY_ADD_LANES names, comma-separated, lanes of that stream that apply adds and check
+    wants, whatever --stores selects: notifications.envoy.list.*, notifications.envoy.notice.>,
+    notifications.envoy.deadletter.*.* and notifications.envoy.brokerwake.>. Any other name ends the
+    command with exit code 2 before it connects, and so does the setting with --set native. apply
+    takes the configuration from the stream's leader and sends it back with the lanes added and
+    nothing else changed; it updates only under a leader that has led for a minute, and runs again
+    until then. It removes no lane, also not one that a later run names no more. Where the hub has no
+    such stream, apply says so on standard error and is not failed by it. check prints each named
+    lane that the stream lacks as a difference. Unset or empty, neither looks at that stream's lanes.
+    Set it only once the hub's login level denies these lanes to every login but their writers.
+  Where a run takes fan-out's readers, it also looks for the stream ENVOY_CI_REVISIONS, a leftover of
+    earlier releases. apply deletes it if it was never used, and prints a line that says so or why it
+    stays: a message was once stored in it, a program waits on its consumer dispatch-ci-revisions, or
+    it has another consumer. check prints a line while it stands. Neither is failed by it, nor by an
+    auth service of an earlier release that refuses these calls: then one line on standard error says
+    so.
+  Beside those readers, those lanes and that stream, apply and check act only on the selected rows.
   list prints the selected rows as one JSON object without connecting: fileStore (the bytes
     each hub member's file store needs: the byte limits of the stores that have one, with a tenth
     more for Raft; an unbounded bucket adds nothing), each store's name, kind, byte and
@@ -186,6 +203,10 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	if !isSet(*set) {
 		return usage(setRefusal)
 	}
+	lanes, err := lanesToAdd(os.Getenv(addLanesEnvVar), *set)
+	if err != nil {
+		return usage(err.Error())
+	}
 	if *maxStoreBytes < 0 {
 		return usage("--max-store-bytes must be 0 or greater")
 	}
@@ -223,6 +244,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 			return usage("selecting KV_envoy_webhook_handled requires --webhook-intake")
 		}
 	}
+	leftover := len(readers) > 0
 	rows, others, err := divideRows(*set, rows)
 	if err != nil {
 		stderrf(stderr, "%s: %v\n", program, err)
@@ -264,7 +286,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return held, nil
 	}
 	if word == "apply" {
-		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr, stores: rows, readers: readers}
+		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr, stores: rows, readers: readers, lanes: lanes}
 		defer wait.close()
 		changes, err := applyWhileMomentary(ctx, c, stderr, *placementWait, wait.apply)
 		var printErr error
@@ -279,6 +301,9 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 			return 1
 		}
 		nameStrays(wait.held.work, wait.held, *set, others, program, stdout, stderr)
+		if leftover {
+			clearLeftover(wait.held.work, wait.held, true, program, stdout, stderr)
+		}
 		return 0
 	}
 	held, err := admit(ctx, false)
@@ -293,6 +318,11 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		ofReaders, err = reconcile.CheckReaders(held.work, held, readers)
 		differences = append(differences, ofReaders...)
 	}
+	if err == nil && len(lanes) > 0 {
+		var ofLanes []reconcile.Difference
+		ofLanes, err = reconcile.CheckLanes(held.work, held, bus.Stream, lanes)
+		differences = append(differences, ofLanes...)
+	}
 	var printErr error
 	for _, difference := range differences {
 		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {
@@ -305,6 +335,9 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 1
 	}
 	nameStrays(held.work, held, *set, others, program, stdout, stderr)
+	if leftover {
+		clearLeftover(held.work, held, false, program, stdout, stderr)
+	}
 	if len(differences) > 0 {
 		return 1
 	}
@@ -429,6 +462,7 @@ type grantWait struct {
 	lastRefusal error
 	stores      []topology.Store
 	readers     []topology.FixedReader
+	lanes       []string
 }
 
 func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
@@ -461,6 +495,14 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 			err = errors.Join(err, readersErr)
 			for _, stream := range absent {
 				stderrf(g.stderr, "%s made no reader on stream %s: the hub has no such stream; apply again once it stands\n", g.clock.Now().Format(time.RFC3339Nano), stream)
+			}
+		}
+		if len(g.lanes) > 0 && reconcile.OnlyRefusals(err) {
+			changes, found, lanesErr := reconcile.ApplyLanes(g.held.work, g.held, bus.Stream, g.lanes)
+			made = append(made, changes...)
+			err = errors.Join(err, lanesErr)
+			if lanesErr == nil && !found {
+				stderrf(g.stderr, "%s added no lane to stream %s: the hub has no such stream; apply again once it stands\n", g.clock.Now().Format(time.RFC3339Nano), bus.Stream)
 			}
 		}
 		subject, refused := g.held.refused()

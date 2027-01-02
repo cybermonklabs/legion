@@ -99,8 +99,13 @@ test("token-file mode selects the runtime token over HTTP bearer settings", () =
       "DPoP file-token"
     );
     const dir = env["AGENT_SECRETS_KEY_DIR"] ?? "";
-    const config = await readEnvoyConfig(join(dir, "envoy.json"), settings, { cwd: dir });
-    const envoy = await envoySettings(settings, config, { nats: false, session: "session-one" });
+    const config = await readEnvoyConfig(join(dir, "envoy.json"), settings, {
+      cwd: dir,
+    });
+    const envoy = await envoySettings(settings, config, {
+      nats: false,
+      session: "session-one",
+    });
     if (!envoy.enabled) throw new Error(envoy.error ?? envoy.notice);
     expect((await envoy.credential?.headers("GET", url))?.["Authorization"]).toBe(
       "DPoP file-token"
@@ -134,7 +139,11 @@ test("the Dispatch command resolves token-file credentials and refuses a missing
       (await dispatch.config.credential.headers("GET", dispatch.config.url))["Authorization"]
     ).toBe("DPoP file-token");
     const read = await unhostedDispatch(
-      { ...settings, DISPATCH_TOKEN_BROKER_READ: "1", DISPATCH_TOKEN: "unrelated-bearer" },
+      {
+        ...settings,
+        DISPATCH_TOKEN_BROKER_READ: "1",
+        DISPATCH_TOKEN: "unrelated-bearer",
+      },
       "read"
     );
     if ("problem" in read) throw new Error(read.problem);
@@ -165,7 +174,11 @@ test("listener transport sends nothing on a token-file failure but keeps legacy 
       },
     });
     try {
-      const options = { baseUrl: server.url.origin, retry: false, fetch } as const;
+      const options = {
+        baseUrl: server.url.origin,
+        retry: false,
+        fetch,
+      } as const;
       const path = join(env["AGENT_SECRETS_KEY_DIR"] ?? "", "subject");
       await writeFile(path, "fixture-subject-token");
       const legacy = brokerCredential(
@@ -206,7 +219,9 @@ test("token-file NATS readiness waits for a replacement while its lifetime remai
     await expect(credential.ready()).rejects.toThrow("CIPHER_TOKEN_FILE");
     await replace("new-token");
     expect(await waiting).toBe("ready");
-    expect(credential.authenticator("nonce")).toMatchObject({ auth_token: "new-token" });
+    expect(credential.authenticator("nonce")).toMatchObject({
+      auth_token: "new-token",
+    });
   }));
 
 test("token-file NATS readiness throws the lifetime's reason rather than an early file error", () =>
@@ -217,7 +232,9 @@ test("token-file NATS readiness throws the lifetime's reason rather than an earl
     expect(life.aborted).toBe(true);
     expect(result).toBe(life.reason);
     await replace("new-token");
-    expect(credential.authenticator("nonce")).toMatchObject({ auth_token: "new-token" });
+    expect(credential.authenticator("nonce")).toMatchObject({
+      auth_token: "new-token",
+    });
   }));
 
 test("bounded token-file readiness names the missing file when the deadline expires", () =>
@@ -236,7 +253,9 @@ test("the trading-only NATS factory refuses a token-file environment", () =>
     expect(() => brokerNatsCredential(env, "session-one")).toThrow("sessionNatsCredential");
     const session = sessionNatsCredential(env, "session-one");
     await session.ready();
-    expect(session.authenticator("nonce")).toMatchObject({ auth_token: "file-token" });
+    expect(session.authenticator("nonce")).toMatchObject({
+      auth_token: "file-token",
+    });
   }));
 
 test("each NATS reconnect rereads the file, including a newly mismatched session", () =>
@@ -244,12 +263,16 @@ test("each NATS reconnect rereads the file, including a newly mismatched session
     const credential = sessionNatsCredential(env, "session-one");
     await replace("first-token");
     await credential.ready();
-    expect(credential.authenticator("nonce-1")).toMatchObject({ auth_token: "first-token" });
+    expect(credential.authenticator("nonce-1")).toMatchObject({
+      auth_token: "first-token",
+    });
     credential.admitted();
     await replace("foreign-token", "session-two");
     expect(() => credential.authenticator("nonce-2")).toThrow(/session/);
     await replace("new-token");
-    expect(credential.authenticator("nonce-3")).toMatchObject({ auth_token: "new-token" });
+    expect(credential.authenticator("nonce-3")).toMatchObject({
+      auth_token: "new-token",
+    });
   }));
 
 test("a token file invalidated after readiness sends no NATS CONNECT; a fresh file allows a new dial", () =>
@@ -291,6 +314,7 @@ interface FileConnection {
   readonly credential: SessionNatsCredential;
   readonly connection: NatsConnection;
   readonly warnings: readonly string[];
+  readonly logs: readonly string[];
   readonly until: (what: string, done: () => boolean) => Promise<void>;
 }
 
@@ -330,12 +354,16 @@ function onFileConnection(
           reconnectDelayHandler: brokerRedialDelays(credential, () => 0),
         });
         const warnings: string[] = [];
-        stopKeeping = keepNatsCredential(connection, credential, (warning) =>
-          warnings.push(warning)
+        const logs: string[] = [];
+        stopKeeping = keepNatsCredential(
+          connection,
+          credential,
+          (warning) => warnings.push(warning),
+          (line) => logs.push(line)
         );
         const until = (what: string, done: () => boolean) =>
           turnsUntil(what, done, whileRedialSleeps);
-        await run({ env, replace, hub, credential, connection, warnings, until });
+        await run({ env, replace, hub, credential, connection, warnings, logs, until });
       } finally {
         try {
           stopKeeping?.();
@@ -352,7 +380,7 @@ function onFileConnection(
 
 test(
   "an admitted NATS connection retries local file refusals without sending CONNECT",
-  onFileConnection(async ({ env, replace, hub, connection, warnings, until }) => {
+  onFileConnection(async ({ env, replace, hub, connection, warnings, logs, until }) => {
     const statuses = connection.status();
     const connectsAtRefusal: number[] = [];
     let recovered = false;
@@ -385,8 +413,10 @@ test(
     expect(connection.isClosed()).toBe(false);
     expect(hub.connects()).toBe(2);
     expect(hub.answered.map((answer) => answer.token)).toEqual([1, 2]);
-    expect(warnings).toEqual([expect.stringContaining("CIPHER_TOKEN_FILE")]);
-    expect(warnings[0]).not.toContain(env["CIPHER_TOKEN_FILE"] ?? "");
+    expect(warnings).toEqual([]);
+    expect(logs.filter((line) => line.includes("CIPHER_TOKEN_FILE"))).toHaveLength(2);
+    expect(logs.join("\n")).not.toContain(env["CIPHER_TOKEN_FILE"] ?? "");
+    expect(logs.at(-1)).toContain("recovered after 2");
   }, FILE_REDIAL_GUARD_MS),
   FILE_REDIAL_GUARD_MS
 );
@@ -399,14 +429,14 @@ const ANOTHER_LIST = {
 
 test(
   "a file whose token comes to be of another list leaves the running connection, and the refusals after its end name the parts that differ",
-  onFileConnection(async ({ replace, hub, credential, connection, warnings, until }) => {
+  onFileConnection(async ({ replace, hub, credential, connection, warnings, logs, until }) => {
     await replace("another-list-token", "session-one", ANOTHER_LIST);
     await connection.flush();
     expect(hub.connects()).toBe(1);
     expect(credential.listDiffers()).toBeUndefined();
     hub.refuseAndDrop();
     await until("two refusals of the file's token", () => hub.answered.length === 3);
-    await until("the keeper's warning", () => warnings.length > 0);
+    await until("both list refusals logged", () => logs.length >= 2);
     expect(credential.listDiffers()).toBe("projects identity");
     hub.admit();
     await until("the admission of the file's token", () => credential.admissions().count === 1);
@@ -416,15 +446,20 @@ test(
       [2, false],
       [2, true],
     ]);
-    expect(warnings).toEqual([expect.stringContaining("projects, identity")]);
+    expect(warnings).toEqual([]);
+    expect(logs.filter((line) => line.includes("projects, identity"))).toHaveLength(2);
+    expect(logs.at(-1)).toContain("recovered after 2");
     expect(credential.listDiffers()).toBeUndefined();
     hub.refuseAndDrop();
     await until("a refusal of the token admitted before", () => hub.answered.length === 5);
     expect(credential.listDiffers()).toBeUndefined();
     await replace("next-list-token", "session-one", ANOTHER_LIST);
-    await until("the keeper's warning of the next token", () => warnings.length > 1);
+    await until(
+      "another list refusal logged",
+      () => logs.filter((line) => line.includes("projects, identity")).length === 3
+    );
     expect(credential.listDiffers()).toBe("projects identity");
-    expect(warnings[1]).toBe(warnings[0]);
+    expect(warnings).toEqual([]);
   })
 );
 

@@ -17,7 +17,6 @@ import { highlightRing, textMutedOnCanvas, textPrimaryOnSurface } from "../../th
 import {
   card,
   dangerText,
-  inputClasses,
   linkHoverText,
   linkText,
   pressClearance,
@@ -230,40 +229,42 @@ export function ArtifactHeader({
     >
       <span aria-hidden="true">Version</span>
       {comparison === undefined ? (
-        <MultiSelect
-          afterOptions={afterOptions}
-          emptyMessage="No version matches that."
-          label="Version"
-          mode="single"
-          onOpenChange={setVersionsOpen}
-          onPick={(value) => openVersion(value === "" ? undefined : Number(value))}
-          onScrollEnd={onScrollEnd}
-          open={versionsOpen}
-          optionDetail={(value) =>
-            toolbar?.approvedVersion !== undefined && value === String(toolbar.approvedVersion)
-              ? "Approved"
-              : undefined
-          }
-          optionLabel={(value) =>
-            value === "" ? "Current" : (versionLabels.get(value) ?? `Version ${value}`)
-          }
-          options={["", ...versions.map((item) => String(item.number))]}
-          searchLabel="Search versions"
-          triggerClassName={`min-h-11 min-w-0 max-w-56 rounded-md border px-2 py-2 text-left font-normal ${inputClasses(true)}`}
-          value={shown}
-        />
+        <div className="flex min-w-0 max-w-56">
+          <MultiSelect
+            afterOptions={afterOptions}
+            emptyMessage="No version matches that."
+            label="Version"
+            mode="single"
+            onOpenChange={setVersionsOpen}
+            onPick={(value) => openVersion(value === "" ? undefined : Number(value))}
+            onScrollEnd={onScrollEnd}
+            open={versionsOpen}
+            optionDetail={(value) =>
+              toolbar?.approvedVersion !== undefined && value === String(toolbar.approvedVersion)
+                ? "Approved"
+                : undefined
+            }
+            optionLabel={(value) =>
+              value === "" ? "Current" : (versionLabels.get(value) ?? `Version ${value}`)
+            }
+            options={["", ...versions.map((item) => String(item.number))]}
+            searchLabel="Search versions"
+            value={shown}
+          />
+        </div>
       ) : (
-        <VersionMenu
-          approvedVersion={toolbar?.approvedVersion}
-          hasCurrent
-          label="Version"
-          onOpenChange={setVersionsOpen}
-          onPick={openVersion}
-          open={versionsOpen}
-          triggerClassName="max-w-48"
-          value={version}
-          versions={versions}
-        />
+        <div className="flex min-w-0 max-w-48">
+          <VersionMenu
+            approvedVersion={toolbar?.approvedVersion}
+            hasCurrent
+            label="Version"
+            onOpenChange={setVersionsOpen}
+            onPick={openVersion}
+            open={versionsOpen}
+            value={version}
+            versions={versions}
+          />
+        </div>
       )}
     </div>
   ) : null;
@@ -369,7 +370,7 @@ export function ArtifactHeader({
           {}
           <div className="flex min-w-0 items-start gap-1">
             <h2
-              className={`min-w-0 break-words text-lg font-semibold ${textPrimaryOnSurface}`}
+              className={`min-w-0 break-words text-xl font-semibold ${textPrimaryOnSurface}`}
               {...{ elementtiming: nameTiming }}
               key={nameTiming === undefined ? "unmarked" : "marked"}
             >

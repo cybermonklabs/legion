@@ -15,5 +15,3 @@ type GoingRunRefusedKeyForTest = GoingRunRefusedKey
 func NewGoingRunRefusedForTest(f GoingRunRefusedFieldsForTest) *GoingRunRefused {
 	return &GoingRunRefused{Key: f.Key, Login: f.Login}
 }
-
-func PlannedStepBodyOfForTest(v PlannedStep) []byte { return v.Body }

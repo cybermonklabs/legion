@@ -62,7 +62,7 @@ func TestTheFenceJudgesAWriterThatMayNotSeeItsProject(t *testing.T) {
 	mustRaise(t, database, "FENCEA", 2)
 	request := storetest.Request(t, database)
 	unseeing := store.WithViewer(context.Background(), store.Viewer{Person: "mallory"})
-	ctx := store.WithFenceStep(unseeing, TransactionStep("FENCEA", 1, nil, StepHooks{}))
+	ctx := store.WithFenceStep(unseeing, TransactionStep("FENCEA", 1, func(string, *StaleEpochError) {}, StepHooks{}))
 	tx, err := request.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)

@@ -272,10 +272,7 @@ func rowSecurityStoredColumns(classes RowSecurityList, name string) []RowSecurit
 			RowSecurityColumn{"copied_owner_required", "boolean"}, RowSecurityColumn{"copied_parties", "text[]"})
 	}
 	if table.Writer && !table.TargetOnly {
-		columns = append(columns, RowSecurityColumn{"writer_project", "text"}, RowSecurityColumn{"writer_person", "text"},
-			RowSecurityColumn{"writer_recorded", "boolean"}, RowSecurityColumn{"writer_decides", "boolean"},
-			RowSecurityColumn{"writer_project_known", "boolean"}, RowSecurityColumn{"writer_origin", "text"},
-			RowSecurityColumn{"recipient_project", "text"})
+		columns = append(columns, writerColumns...)
 		if table.Recipient != "" {
 			columns = append(columns, recipientDecisionColumns...)
 		}
@@ -299,6 +296,24 @@ type RowSecurityMigration struct {
 }
 
 var contentStampedLater = append(slices.Clone(retainedDocumentRevisionTables), "issue_sessions", "search_coverage_issues")
+
+// RowSecurityContentSQL renders the functions and the triggers that fill the key columns.
+func RowSecurityContentSQL() (string, error) {
+	classes := contentSQLRegistry()
+	statements, err := rowSecuritySQL(classes, contentSQLTables(), contentStampedLater...)
+	if err != nil {
+		return "", err
+	}
+	goingLocks, err := rowSecurityGoingLocks(classes)
+	if err != nil {
+		return "", err
+	}
+	writerKeys, err := writerKeysSQL(classes)
+	if err != nil {
+		return "", err
+	}
+	return writerKeys + statements.Stamps + goingLocks, nil
+}
 
 func dropStampSQL(name string) string {
 	return fmt.Sprintf("drop trigger zz_row_security_stamp on public.%[1]s;\ndrop trigger zz_row_security_stamp_unfilled on public.%[1]s;\ndrop function public.%[1]s_row_security_stamp();\n", name)

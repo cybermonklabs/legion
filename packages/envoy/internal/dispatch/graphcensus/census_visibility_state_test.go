@@ -35,7 +35,7 @@ func TestTheCensusHoldsEachNodesVisibilityAndStateToItsNewestTuples(t *testing.T
 		t.Fatalf("begin the lens: %v", err)
 	}
 	if err := graphstore.Write(ctx, tx, []graphstore.Node{{
-		Kind: graphstore.KindLens, ID: lens, Supertag: graphstore.KindLens,
+		Type: graphstore.TypeLens, ID: lens,
 		Visibility: graphstore.VisibilityProject, State: graphstore.StateLive, Project: "CORE",
 		MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
 	}}, nil); err != nil {

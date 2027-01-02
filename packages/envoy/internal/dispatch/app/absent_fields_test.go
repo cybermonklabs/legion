@@ -5,16 +5,14 @@ package app_test
 import (
 	"bytes"
 	"encoding/json"
-	"flag"
 	"os"
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
-
-var updateAbsentFields = flag.Bool("update", false, "rewrite ../asof/testdata/absent-fields.json from the absent fields the composed routes declare")
 
 const absentFieldsFixture = "../asof/testdata/absent-fields.json"
 
@@ -50,7 +48,7 @@ func TestTheAbsentFieldsFixtureIsTheDeclarations(t *testing.T) {
 		t.Fatalf("encode the pointers of the declared absent fields: %v", err)
 	}
 	got := append(encoded, '\n')
-	if *updateAbsentFields {
+	if *apitest.UpdateFixtures {
 		if err := os.WriteFile(absentFieldsFixture, got, 0o644); err != nil {
 			t.Fatal(err)
 		}

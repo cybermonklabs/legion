@@ -146,7 +146,7 @@ func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 	seedSearchCorpus(t, handler)
 	testserver.WindowOwedOwners(t, deps)
 
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/search/coverage", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/search-coverage", nil, "alice")
 	if !bytes.HasPrefix(response.Body.Bytes(), []byte(`{"identity":null,"place":null,"model":null,`)) {
 		t.Fatalf("coverage with no embedder: status=%d body=%s, want identity, place and model null", response.Code, response.Body.String())
 	}
@@ -164,24 +164,24 @@ func TestSearchCoverageAuthentication(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 
-	if agent := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/search/coverage", nil, "agent-token"); agent.Code != http.StatusOK {
+	if agent := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/search-coverage", nil, "agent-token"); agent.Code != http.StatusOK {
 		t.Fatalf("agent coverage: status=%d body=%s", agent.Code, agent.Body.String())
 	}
 
 	cookieDatabase := storetest.Open(t)
 	_, _, _, cookieRequest, _ := testserver.NewCookieServerOn(t, cookieDatabase, 0)
-	if cookie := cookieRequest(http.MethodGet, "/api/v1/search/coverage", nil); cookie.Code != http.StatusOK {
+	if cookie := cookieRequest(http.MethodGet, "/api/v2/search-coverage", nil); cookie.Code != http.StatusOK {
 		t.Fatalf("cookie coverage: status=%d body=%s", cookie.Code, cookie.Body.String())
 	}
 
-	anonymous := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/search/coverage", nil, "")
-	search := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/search?q=astrolabe", nil, "")
+	anonymous := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/search-coverage", nil, "")
+	search := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/search-results?q=astrolabe", nil, "")
 	if anonymous.Code != http.StatusUnauthorized || anonymous.Code != search.Code || anonymous.Body.String() != search.Body.String() {
 		t.Fatalf("anonymous coverage: status=%d body=%s, want what anonymous search answers: status=%d body=%s",
 			anonymous.Code, anonymous.Body.String(), search.Code, search.Body.String())
 	}
 
-	wrongBearerRequest := httptest.NewRequest(http.MethodGet, "/api/v1/search/coverage", nil)
+	wrongBearerRequest := httptest.NewRequest(http.MethodGet, "/api/v2/search-coverage", nil)
 	wrongBearerRequest.Header.Set("Authorization", "Bearer wrong-token")
 	wrongBearer := httptest.NewRecorder()
 	handler.ServeHTTP(wrongBearer, wrongBearerRequest)
@@ -196,10 +196,8 @@ func TestSearchCoverageRefusesUntilTheNewCountsActivate(t *testing.T) {
 	if _, err := database.Pool.Exec(t.Context(), kepttriggers.DropSQL); err != nil {
 		t.Fatalf("drop the kept count triggers: %v", err)
 	}
-	for _, path := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-		if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"SEARCH_COVERAGE_NOT_FILLED"`) {
-			t.Errorf("%s before activation: status=%d body=%s, want 503 SEARCH_COVERAGE_NOT_FILLED", path, response.Code, response.Body.String())
-		}
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/search-coverage", nil, "alice")
+	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"SEARCH_COVERAGE_NOT_FILLED"`) {
+		t.Errorf("coverage before activation: status=%d body=%s, want 503 SEARCH_COVERAGE_NOT_FILLED", response.Code, response.Body.String())
 	}
 }

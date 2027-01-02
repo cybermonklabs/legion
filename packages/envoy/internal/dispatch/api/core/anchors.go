@@ -17,6 +17,13 @@ func QuoteSnapshotBytes(value string) ([]byte, error) {
 	return snapshot, nil
 }
 
+func CommentMarkKind(input CommentInput) docs.MarkKind {
+	if input.Suggestion != nil {
+		return docs.MarkSuggestion
+	}
+	return docs.MarkComment
+}
+
 func (s *Server) ReadAnchorArtifact(ctx context.Context, q Queryer, owner Owner, artifactRef string) (model.Artifact, error) {
 	if owner.IssueKey != nil {
 		return docs.ScanArtifact(q.QueryRow(ctx, `

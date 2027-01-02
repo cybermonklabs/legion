@@ -72,7 +72,7 @@ func (r *countRig) told() int {
 // TestANewerRetainedListingStartsItsFailuresInARowAtNone: LEGION-215's retained listing at seq 2 fails in five owed
 // passes in a row. A listing of the issue at seq 3 then replaces it, and fails in the next pass. That is the newer
 // listing's first failure in a row: one warning naming one failure, and it stays retained. It is not dropped as the
-// sixth failure of the listing it replaced: the drop is after 6 failures in a row of the same listing (INFRA-9179).
+// sixth failure of the listing it replaced: the drop is after 6 failures in a row of the same listing.
 func TestANewerRetainedListingStartsItsFailuresInARowAtNone(t *testing.T) {
 	t.Parallel()
 	r := newCountRig(t)
@@ -125,7 +125,7 @@ func TestAPassThatAppliedAReplacedListingKeepsTheNewerListingsCount(t *testing.T
 // TestARetainedListingReplacedWhileItsPassRanIsNeitherCountedNorDropped: an owed pass takes LEGION-215's retained
 // listing at seq 2, which has failed in five passes in a row, and fails it again. Before that pass commits, a listing of
 // the issue at seq 3 replaces it. The failure was the old listing's: the newer listing stays retained with no failure
-// counted, no warning or drop line is written, and the daemon is told of no drop (INFRA-9179).
+// counted, no warning or drop line is written, and the daemon is told of no drop.
 func TestARetainedListingReplacedWhileItsPassRanIsNeitherCountedNorDropped(t *testing.T) {
 	t.Parallel()
 	r := newCountRig(t)

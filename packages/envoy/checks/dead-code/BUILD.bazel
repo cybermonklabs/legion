@@ -1,5 +1,6 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:module_seed.bzl", "go_module_seed")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load(":defs.bzl", "dead_code_report")  # keep
 
@@ -36,10 +37,6 @@ _PENDING = [
     "internal/dispatch/mergebot",
     # keep: server-command
     # keep: api
-    # keep: what only the capability check called; the next changes delete it, so do not edit it unless it stops the build
-    "internal/dispatch/api/core",
-    "internal/dispatch/api/core/requestkit",
-    "internal/dispatch/api/going",
     # keep: apirefusal
 ]
 
@@ -55,6 +52,7 @@ _PROGRAMS = [
     "cmd/outbox-oldest-sampler",
     "cmd/spec-check",
     "internal/dispatch/evals/independent/cmd",
+    "internal/dispatch/pmdoc/gen/renderblocks",
     "internal/dispatch/store/cmd/sqlfunctions",
 ]
 
@@ -96,6 +94,21 @@ go_srcs(
 )
 
 # keep
+go_module_seed(
+    name = "unused_seed",
+    testonly = True,
+    flags = [
+        "-trimpath",
+        "-vet=off",
+    ],
+    module = "packages/envoy",
+    deps = [
+        "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
+        "//packages/envoy/internal/dispatch/api/apitest",
+    ] + ["//packages/envoy/" + program for program in _PROGRAMS],
+)
+
+# keep
 dead_code_report(
     name = "unused",
     testonly = True,
@@ -116,6 +129,7 @@ dead_code_report(
     ],
     memory = 5000,
     pending = _PENDING,
+    seed = ":unused_seed",
     tool = "//bazel/tools:golangci_lint",
 )
 

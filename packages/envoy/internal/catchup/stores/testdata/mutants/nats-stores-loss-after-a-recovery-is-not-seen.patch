@@ -8,7 +8,7 @@
  		return id + "." + i.Loss.Value
  	}
  	drawnByThen := !i.Drawn.IsZero() && !i.Drawn.After(at.Add(-clocksDifferBy))
--	if i.Loss.Before == "" || drawnByThen {
+-	if drawnByThen {
 +	if before, _, known := i.Previous(); !known || before != id+"."+i.Loss.Before || drawnByThen {
  		return id + "." + i.Loss.Value
  	}

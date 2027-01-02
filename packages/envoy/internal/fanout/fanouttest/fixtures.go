@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/visible"
 )
 
 // FixtureListEntry is the body of a list entry the loader writes on a session's list subject. It
@@ -69,6 +70,6 @@ func (FixtureLists) DecodeList(subject string, header map[string][]string, body 
 type FixtureVisibility struct{}
 
 // Judge answers Whole with the stored body.
-func (FixtureVisibility) Judge(j route.Judgement) (route.Answer, []byte, error) {
-	return route.Whole, j.Message.Data, nil
+func (FixtureVisibility) Judge(j route.Judgement) visible.Verdict {
+	return visible.Verdict{Answer: visible.Whole, Data: j.Message.Data}
 }

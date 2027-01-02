@@ -244,7 +244,11 @@ export class SessionService {
   }
 
   store(session: string, message: StoredMessage) {
-    return this.#fanout.store(session, message)?.seq;
+    return this.#fanout.store([session], message)[0]?.seq;
+  }
+
+  storeForAll(sessions: readonly string[], message: StoredMessage): void {
+    this.#fanout.store(sessions, message);
   }
 
   copyAgain(session: string, id: string): bigint {

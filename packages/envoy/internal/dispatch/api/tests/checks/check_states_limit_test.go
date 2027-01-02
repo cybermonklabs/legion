@@ -3,10 +3,14 @@
 package checks_test
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -30,7 +34,7 @@ func TestAPartThatHoldsItsIssueTooLongEndsAndTheNextSettleGoesOnAfterThePartsBef
 		create function store_later_parts_slowly() returns trigger language plpgsql as $$
 		begin
 			if exists (select 1 from check_state_serials where issue_key = new.issue_key and serial > 0) then
-				perform pg_sleep(5);
+				perform pg_sleep(30);
 			end if;
 			return new;
 		end $$`)
@@ -60,27 +64,50 @@ func TestAPartThatHoldsItsIssueTooLongEndsAndTheNextSettleGoesOnAfterThePartsBef
 	if stored := apitest.CheckStateEventsAfter(t, rig.Database, after); len(stored) != part {
 		t.Errorf("the settle published %v, want the %d events of its first part", apitest.EventLines(stored), part)
 	}
-	var stopped []string
-	for _, record := range lines.Records() {
-		if record.Message == "dispatch: a step kept its locks for as long as it may and was stopped" {
-			named := map[string]string{}
-			record.Attrs(func(attr slog.Attr) bool {
-				named[attr.Key] = attr.Value.String()
-				return true
-			})
-			stopped = append(stopped, named["step"]+" of "+named["subject"])
+	stops := func() (stopped []string, longest time.Duration) {
+		for _, record := range lines.Records() {
+			if record.Message == "dispatch: a step kept its locks for as long as it may and was stopped" {
+				named := map[string]slog.Value{}
+				record.Attrs(func(attr slog.Attr) bool {
+					named[attr.Key] = attr.Value
+					return true
+				})
+				stopped = append(stopped, fmt.Sprintf("%s of %s, %s in a row", named["step"], named["subject"], named["in_a_row"]))
+				longest = max(longest, named["held"].Duration())
+			}
 		}
+		return stopped, longest
 	}
-	if want := "check-states of " + rig.Issue; len(stopped) != 1 || stopped[0] != want {
-		t.Errorf("the log names the stopped steps %q, want %q once", stopped, want)
+	first := fmt.Sprintf("check-states of %s, 1 in a row", rig.Issue)
+	stopped, held := stops()
+	if !slices.Equal(stopped, []string{first}) {
+		t.Errorf("the log names the stopped steps %q, want %q", stopped, first)
+	}
+	if held >= 30*time.Second {
+		t.Errorf("the stopped part held the issue for %s, want its slow statement ended at the limit", held)
 	}
 
 	rig.Database.Pool.SetTurnLimitsForTest(usual)
 	rig.Exec(t, `drop trigger store_later_parts_slowly on check_states`)
+	(*core.CheckStatesSchedulePartForTest(delivery.CheckStatesSettlerScheduleForTest(settler))) = states
 	if !settle() {
 		t.Error("the next settle did not run to its end")
 	}
 	wantEachStateOnce(t, rig, after, states)
+
+	err := rig.Database.Pool.InBackground(poolguard.WithTransactionTracking(t.Context()), store.BackgroundStep{
+		Name: "check-states", Subject: rig.Issue, Hold: 10 * time.Millisecond,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			return store.LockOwners(ctx, tx, store.IssueOwner(rig.Issue))
+		},
+		Work: func(ctx context.Context, _ pgx.Tx) error {
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	})
+	if stopped, _ = stops(); err == nil || !slices.Equal(stopped, []string{first, first}) {
+		t.Errorf("a stop after a settle that ended well: the log names %q and the error is %v, want %q twice", stopped, err, first)
+	}
 }
 
 func TestHeadsThatChangeWithoutAnEventAreStoredInParts(t *testing.T) {

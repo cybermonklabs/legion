@@ -141,20 +141,6 @@ func TestTheOnePlanFilesPassOverAStampThatAServerDropped(t *testing.T) {
 	}
 }
 
-// replacedBeforeOnePlan are the files that replace a function of onePlanFunctions without its settings, and that every
-// database runs before 20261231060000_one_plan gives them.
-var replacedBeforeOnePlan = []string{
-	"20261229080205_content_writer_keys.up.sql",
-	"20261229080210_content_row_security_functions.up.sql",
-	"20261229080223_retained_document_revisions.up.sql",
-	"20261229080224_retained_search_maintenance.up.sql",
-	"20261229080225_issue_sessions_parent.up.sql",
-	"20261229080235_issue_list_and_run_security.up.sql",
-	"20261229080300_role_holder_revision_keys.up.sql",
-	"20261229080306_doc_room_state_keys.up.sql",
-	"20261230165500_node_changed_event_keys.up.sql",
-}
-
 type functionHead struct {
 	name     string
 	settings map[string]string
@@ -287,12 +273,6 @@ func (head functionHead) holds(settings map[string]string) bool {
 
 const primaryKeyReadVersion = "20261231231143"
 
-var earlierPrimaryKeyStampDefinitions = []string{
-	"20261229080210_content_row_security_functions.up.sql",
-	"20261229080223_retained_document_revisions.up.sql",
-	"20261229080306_doc_room_state_keys.up.sql",
-}
-
 // A deployed database runs a file with a lower number after the higher ones that it has already, and the function then loses
 // the settings. A test database runs the files in the order of their numbers, so only the text shows it.
 func TestNoLaterFileTakesTheSettingsOfAKeyFunction(t *testing.T) {
@@ -350,13 +330,10 @@ func TestNoLaterFileTakesTheSettingsOfAKeyFunction(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if name < primaryKeyReadVersion && !slices.Contains(earlierPrimaryKeyStampDefinitions, name) {
+		if name < primaryKeyReadVersion {
 			for _, function := range restores(string(sql)) {
 				t.Errorf("%s can replace %s after the primary-key read migration has run", name, function)
 			}
-		}
-		if slices.Contains(replacedBeforeOnePlan, name) {
-			continue
 		}
 		if names := without(string(sql)); len(names) != 0 {
 			t.Errorf("%s replaces %v without `%s %s`: a database that has 20261231060000_one_plan loses the settings", name, names, planOnceSetting, searchIndexSetting)
@@ -450,7 +427,7 @@ func TestEachKeyFunctionHasOnePlanOrAReason(t *testing.T) {
 	}
 
 	for _, function := range onePlanFunctions {
-		name, stamp := strings.CutSuffix(function, "_row_security_stamp()")
+		name, stamp := tableOfStamp(function)
 		if !stamp {
 			continue
 		}
@@ -458,7 +435,7 @@ func TestEachKeyFunctionHasOnePlanOrAReason(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(rendered, onePlanSettings+" as $$") {
+		if strings.Count(rendered, onePlanSettings+" as $$") != strings.Count(rendered, "_row_security_stamp() returns trigger") {
 			t.Errorf("the generator renders %s without its settings, so a migration that replaces it would lose them", function)
 		}
 	}

@@ -56,6 +56,9 @@ type fakeInstallation struct {
 
 type fakeHead struct {
 	runs, suites, workflowRuns []map[string]any
+	earlierAttempts            []map[string]any
+	newestRuns                 map[int64][]map[string]any
+	attemptStatus, suiteStatus int
 	statuses                   []map[string]any
 	failPage                   int
 	refusal                    string
@@ -178,6 +181,33 @@ func (g *backfillGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			head = &fakeHead{}
 		}
 		writeBackfillList(w, "workflow_runs", head.workflowRuns)
+	case r.Method == http.MethodGet && len(parts) == 8 && parts[0] == "repos" && parts[3] == "actions" && parts[4] == "runs" && parts[6] == "attempts":
+		for _, head := range g.heads {
+			for _, run := range head.earlierAttempts {
+				if fmt.Sprint(run["id"]) == parts[5] && fmt.Sprint(run["run_attempt"]) == parts[7] {
+					if head.attemptStatus != 0 {
+						w.WriteHeader(head.attemptStatus)
+						return
+					}
+					_ = json.NewEncoder(w).Encode(run)
+					return
+				}
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
+	case r.Method == http.MethodGet && len(parts) == 6 && parts[0] == "repos" && parts[3] == "check-suites" && parts[5] == "check-runs":
+		suite, _ := strconv.ParseInt(parts[4], 10, 64)
+		for _, head := range g.heads {
+			if runs, held := head.newestRuns[suite]; held {
+				if head.suiteStatus != 0 {
+					w.WriteHeader(head.suiteStatus)
+					return
+				}
+				writeBackfillList(w, "check_runs", runs)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusNotFound)
 	default:
 		githubtest.Unexpected(g.t, w, r)
 	}
@@ -440,6 +470,14 @@ func (r *backfillRig) exec(sql string, args ...any) {
 		r.t.Fatalf("%s: %v", sql, err)
 	}
 }
+
+func (r *backfillRig) cover(sha string) {
+	r.t.Helper()
+	r.exec(coverHead, backfillRepo, sha)
+}
+
+const coverHead = `insert into ci_lane_covers (generation, repo, head_sha, covered_at, covered_delivery)
+	select max(generation), lower($1), $2, now(), 'backfill:lane_start_cover:rig' from ci_lane_controls where op = 'activate'`
 
 func (r *backfillRig) openPR(number int, sha string) {
 	r.t.Helper()

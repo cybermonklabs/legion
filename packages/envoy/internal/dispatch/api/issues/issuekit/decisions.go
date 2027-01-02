@@ -73,7 +73,7 @@ func (s *Server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Ac
 	login := model.CanonicalLogin(actor.ID)
 	address := refs.BlockAddress(document.RefKey, decision.BlockID)
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	earlier, err := graphstore.CurrentOut(ctx, tx, refs.BlockNodeKind, address, []string{refs.TupleKeptBy})
+	earlier, err := graphstore.CurrentOut(ctx, tx, refs.BlockNodeKind, address, []string{graphstore.TupleKeptBy})
 	if err != nil {
 		return model.DecisionKeep{}, model.Event{}, err
 	}
@@ -81,18 +81,18 @@ func (s *Server) keepDecisionNode(ctx context.Context, tx pgx.Tx, actor model.Ac
 	for _, kept := range earlier {
 		if kept.ToKind != graphstore.KindPerson || kept.ToID != login {
 			tuples = append(tuples, graphstore.Tuple{
-				FromKind: refs.BlockNodeKind, FromID: address, Kind: refs.TupleKeptBy,
+				FromKind: refs.BlockNodeKind, FromID: address, Kind: graphstore.LinkKeptBy,
 				ToKind: kept.ToKind, ToID: kept.ToID, At: at, Who: actor, Asserted: false,
 			})
 		}
 	}
 	tuples = append(tuples,
 		graphstore.Tuple{
-			FromKind: refs.BlockNodeKind, FromID: address, Kind: refs.TupleKeptBy,
+			FromKind: refs.BlockNodeKind, FromID: address, Kind: graphstore.LinkKeptBy,
 			ToKind: graphstore.KindPerson, ToID: login, At: at, Who: actor, Asserted: true,
 		},
 		graphstore.Tuple{
-			FromKind: refs.BlockNodeKind, FromID: address, Kind: refs.ValueKeptTextSum,
+			FromKind: refs.BlockNodeKind, FromID: address, Attribute: refs.ValueKeptTextSum,
 			ToKind: graphstore.KindValue, ToID: decision.TextSHA256, At: at, Who: actor, Asserted: true,
 		},
 	)

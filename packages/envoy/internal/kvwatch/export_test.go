@@ -2,9 +2,16 @@ package kvwatch
 
 import (
 	"context"
+	"log/slog"
+	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 )
+
+func ScanFilteredKeysOn(ctx context.Context, kv bus.KeyValue, keys []string, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, opts ...ScanOption) (KeyScan, error) {
+	return drainScan(ctx, kv, keys, true, what, idle, idleClock, log, visitLive, opts)
+}
 
 func WatchOn(w *Watcher, kv bus.KeyValue) error {
 	return w.watch(context.Background(), kv, 0)
