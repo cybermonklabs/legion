@@ -227,6 +227,50 @@ test("a no-route answer is sent again, and the next answer resolves the request"
   expect(wait.waits[0]).toBeLessThanOrEqual(1_250);
 });
 
+test("a limited member's lists come whole from /api/v2, under the names the page knows", async () => {
+  const issues = Array.from({ length: 251 }, (_, index) => ({ key: `CORE-${index}` }));
+  const page = (items: readonly object[], limit: number, offset: number) => () =>
+    Response.json({
+      items: items.slice(offset, offset + limit),
+      limit,
+      offset,
+      total: items.length,
+    });
+  const stub = scriptedFetch([
+    () =>
+      Response.json({ event_head: "0", kind: "user", login: "alice", member_kind: "restricted" }),
+    page([{ default_repository: "example-org/widgets", key: "CORE" }, { key: "OPS" }], 200, 0),
+    page(issues, 250, 0),
+    page(issues, 250, 249),
+    page(issues, 200, 0),
+  ]);
+  const client = createApiClient(stub.fetch);
+  await client.whoAmI();
+
+  expect(await client.listProjects()).toMatchObject([
+    { default_repo: "example-org/widgets", key: "CORE" },
+    { key: "OPS" },
+  ]);
+  const closed = { closed_before: "2026-12-02T00:00:00Z", closed_since: "2026-12-01T00:00:00Z" };
+  const done = await client.listIssues({ ...closed, project: "CORE", status: ["done"] });
+  expect(done.map(({ key }) => key)).toEqual(issues.map(({ key }) => key));
+  const first = await client.listIssuePage({ advances: ["P-1"], limit: 200, offset: 0 });
+  expect([first.issues?.length, first.limit, first.offset, first.total]).toEqual([200, 200, 0, 251]);
+
+  const asked = stub.requests.slice(1).map(({ path }) => {
+    const { pathname, searchParams } = new URL(path, "http://dispatch.test");
+    return [pathname, Object.fromEntries(searchParams)];
+  });
+  const window = { closed_from: closed.closed_since, closed_to: closed.closed_before };
+  const whole = { ...window, limit: "250", project: "CORE", status: "done" };
+  expect(asked).toEqual([
+    ["/api/v2/projects", { limit: "200", offset: "0" }],
+    ["/api/v2/issues", { ...whole, offset: "0" }],
+    ["/api/v2/issues", { ...whole, offset: "249" }],
+    ["/api/v2/issues", { advances: "P-1", limit: "200", offset: "0" }],
+  ]);
+});
+
 function problem(
   status: number,
   title: string,
