@@ -431,10 +431,15 @@ func eventStoreReaderStartScript(executable, token, started string) string {
 		"token=" + core.ShellQuote(token) + " started=" + core.ShellQuote(started) + "\n" +
 		`stat -L -c %Y "$token" >"$started"` + "\n" +
 		password + `=$(cat "$token")` + "\n" +
-		"case $" + password + " in '' | *[!A-Za-z0-9._-]*)\n" +
-		`  echo "reader: $token holds no token of a JWT's form, which the auth service takes" >&2` + "\n" +
-		"  exit 1 ;;\n" +
+		"form=\n" +
+		"case $" + password + " in\n" +
+		"*[!A-Za-z0-9._-]* | .* | *. | *..* | *.*.*.*) ;;\n" +
+		"*.*.*) form=jwt ;;\n" +
 		"esac\n" +
+		`if [ "$form" != jwt ]; then` + "\n" +
+		`  echo "reader: $token holds no token of a JWT's form, three nonempty parts of letters, digits, _ and - between two dots, which the auth service takes" >&2` + "\n" +
+		"  exit 1\n" +
+		"fi\n" +
 		"export " + password + "\n" +
 		"exec " + core.ShellQuote(executable) + ` "$@"` + "\n"
 }

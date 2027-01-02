@@ -102,6 +102,12 @@ func TestTheReaderStartScriptRefusesATokenOfAnotherForm(t *testing.T) {
 		{"a token of two lines", "refused\ntoken"},
 		{"a token with a quote", "refused\"token"},
 		{"a token with a dollar", "refused$token"},
+		{"a token of letters alone", "refusedtoken"},
+		{"a token of two parts", "refused.token"},
+		{"a token of four parts", "refused.token.of.four"},
+		{"a token with an empty part", "refused..token"},
+		{"a token with a dot first", ".refused.token"},
+		{"a token with a dot last", "refused.token."},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

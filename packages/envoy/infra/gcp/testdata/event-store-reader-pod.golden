@@ -21,7 +21,7 @@
         "command": [
           "/bin/sh",
           "-c",
-          "set -eu\ntoken=/var/run/secrets/envoy/nats-token started=/var/run/legion-reader/token-mtime\nstat -L -c %Y \"$token\" \u003e\"$started\"\nLEGION_READER_NATS_PASSWORD=$(cat \"$token\")\ncase $LEGION_READER_NATS_PASSWORD in '' | *[!A-Za-z0-9._-]*)\n  echo \"reader: $token holds no token of a JWT's form, which the auth service takes\" \u003e\u00262\n  exit 1 ;;\nesac\nexport LEGION_READER_NATS_PASSWORD\nexec /redpanda-connect \"$@\"\n",
+          "set -eu\ntoken=/var/run/secrets/envoy/nats-token started=/var/run/legion-reader/token-mtime\nstat -L -c %Y \"$token\" \u003e\"$started\"\nLEGION_READER_NATS_PASSWORD=$(cat \"$token\")\nform=\ncase $LEGION_READER_NATS_PASSWORD in\n*[!A-Za-z0-9._-]* | .* | *. | *..* | *.*.*.*) ;;\n*.*.*) form=jwt ;;\nesac\nif [ \"$form\" != jwt ]; then\n  echo \"reader: $token holds no token of a JWT's form, three nonempty parts of letters, digits, _ and - between two dots, which the auth service takes\" \u003e\u00262\n  exit 1\nfi\nexport LEGION_READER_NATS_PASSWORD\nexec /redpanda-connect \"$@\"\n",
           "reader"
         ],
         "env": [

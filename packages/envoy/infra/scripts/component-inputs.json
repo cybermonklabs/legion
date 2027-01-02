@@ -1170,7 +1170,13 @@
     "TestAHubWithBucketsRefusesToMoveASeededListenerInTheSameUpdate",
     "TestAHubWithBucketsRefusesToMoveASeededListenerInTheSameUpdate/gcp:ClusteredNatsHub's_tailnet.listener",
     "TestAHubWithBucketsRefusesToMoveASeededListenerInTheSameUpdate/gcp:ClusteredNatsHub's_own_listener",
-    "TestTheBrokersGuideGivesTheHubsAddressFromItsInputs"
+    "TestTheBrokersGuideGivesTheHubsAddressFromItsInputs",
+    "TestTheReaderStartScriptRefusesATokenOfAnotherForm/a_token_of_letters_alone",
+    "TestTheReaderStartScriptRefusesATokenOfAnotherForm/a_token_of_two_parts",
+    "TestTheReaderStartScriptRefusesATokenOfAnotherForm/a_token_of_four_parts",
+    "TestTheReaderStartScriptRefusesATokenOfAnotherForm/a_token_with_an_empty_part",
+    "TestTheReaderStartScriptRefusesATokenOfAnotherForm/a_token_with_a_dot_first",
+    "TestTheReaderStartScriptRefusesATokenOfAnotherForm/a_token_with_a_dot_last"
   ],
   "//packages/envoy/infra/provider:provider_test": [
     "TestConstructRefusesAFractionInEveryIntegerInput",
