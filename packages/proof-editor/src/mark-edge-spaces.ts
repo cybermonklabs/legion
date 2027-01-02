@@ -47,9 +47,11 @@ function kindOf(character: string): "space" | "punctuation" | "letter" {
 const wordsOf = ({ type, value }: TreeNode) =>
   type === "text" && typeof value === "string" ? value : "";
 
-function heldAt(node: TreeNode, edge: Edge): string {
-  const child = childAt(node, edge);
-  return child ? heldAt(child, edge) : characterAt(wordsOf(node), edge);
+function holdsSpaceAt(node: TreeNode | undefined, edge: Edge): boolean {
+  const child = node && childAt(node, edge);
+  return child
+    ? holdsSpaceAt(child, edge)
+    : node !== undefined && SPACES_AT[edge].test(wordsOf(node));
 }
 
 function writtenAt(leaf: Leaf | undefined, edge: Edge): string {
@@ -99,8 +101,8 @@ function spellBoundary(left: Leaf | undefined, right: Leaf | undefined): boolean
   for (const { inside, edge, outside, across } of ending) {
     const beside = writtenAt(outside, across);
     if (kindOf(writtenAt(inside, edge)) !== "punctuation" || kindOf(beside) !== "letter") continue;
-    const heldSpace = inside?.[edge] || (inside && kindOf(heldAt(inside.node, edge)) === "space");
-    if (heldSpace || !isSymbolOfTwoUnits(beside)) spelled = spell(outside, across) && spelled;
+    const spelledInside = inside?.[edge] || holdsSpaceAt(inside?.node, edge);
+    if (spelledInside || !isSymbolOfTwoUnits(beside)) spelled = spell(outside, across) && spelled;
   }
   return spelled;
 }
@@ -163,7 +165,7 @@ export function spellMarkEdges(parent: TreeNode, inComment = false): void {
   }
   const spelled = new Map<TreeNode, TreeNode>();
   for (const leaf of leaves) {
-    const escapedOnlyHere = parent.type === "link" && kindOf(heldAt(leaf.node, "last")) === "space";
+    const escapedOnlyHere = parent.type === "link" && holdsSpaceAt(leaf.node, "last");
     if (leaf.node.type !== "text")
       spellMarkEdges(leaf.node, inComment || leaf.node.type === "proofMark");
     else if (leaf.first || leaf.last || escapedOnlyHere) spelled.set(leaf.node, edged(leaf));
