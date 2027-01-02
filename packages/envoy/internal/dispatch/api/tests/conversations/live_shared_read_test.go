@@ -6,7 +6,6 @@ import (
 	"context"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -20,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -128,12 +126,10 @@ func TestALimitedMembersPageGetsNoEventOfAnotherProjectWhileEveryProjectIsPublic
 	}
 }
 
-// holdStatement has gate hold the next statement that contains part, from the close of held until letGo or the test's end.
 func holdStatement(t *testing.T, gate *storetest.StatementGate, part string) (held <-chan struct{}, letGo func()) {
 	t.Helper()
-	holds, resume := make(chan struct{}), make(chan struct{})
-	letGo = sync.OnceFunc(func() { close(resume) })
-	testcleanup.Add(t, letGo)
+	holds := make(chan struct{})
+	resume, letGo := apitest.HeldUntilReleased(t)
 	gate.Arm(func(query pgx.TraceQueryStartData) bool { return strings.Contains(query.SQL, part) }, func(ctx context.Context, _ *pgx.Conn) {
 		close(holds)
 		select {

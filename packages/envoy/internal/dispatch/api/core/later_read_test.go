@@ -134,10 +134,15 @@ func TestACallerWhoAsksAfterAStopIsRefusedAtOnce(t *testing.T) {
 		for range 2 {
 			ctx, leave := context.WithCancel(t.Context())
 			got := askLater(ctx, &shared, &server, func() (int, error) { return 7, nil })
-			leave()
-			if outcome := <-got; !errors.Is(outcome.err, ErrShuttingDown) {
-				t.Errorf("a caller after the stop got %+v, want %v", outcome, ErrShuttingDown)
+			select {
+			case outcome := <-got:
+				if !errors.Is(outcome.err, ErrShuttingDown) {
+					t.Errorf("a caller after the stop got %+v, want %v", outcome, ErrShuttingDown)
+				}
+			default:
+				t.Error("a caller after the stop still waits, want it refused at once")
 			}
+			leave()
 		}
 	})
 }
