@@ -674,7 +674,12 @@ export function headRoom(page: Page): Promise<number> {
     const column = document.querySelector<HTMLElement>('[data-testid="inbox-pane-scroller"]');
     const lines =
       column?.querySelectorAll<HTMLElement>("[data-pane-head-line], [data-pane-stuck-line]") ?? [];
-    return Array.from(lines).reduce((room, line) => room + line.getBoundingClientRect().height, 0);
+    const strip =
+      column === null ? 0 : Number.parseFloat(getComputedStyle(column).scrollPaddingTop);
+    return Array.from(lines).reduce(
+      (room, line) => room + line.getBoundingClientRect().height,
+      Number.isNaN(strip) ? 0 : strip
+    );
   });
 }
 
