@@ -30,6 +30,7 @@ import (
 
 type StubBroker struct {
 	Server *httptest.Server
+	ServiceEnds
 
 	mu                  sync.Mutex
 	answers             map[string]ciphertoken.Introspection
@@ -59,6 +60,9 @@ func NewStubBroker(t testing.TB) *StubBroker {
 	broker := &StubBroker{answers: map[string]ciphertoken.Introspection{}, raw: map[string]string{}, written: map[string]func(http.ResponseWriter){},
 		repositories: map[string][]string{}, forms: map[string][]url.Values{}}
 	broker.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if broker.ServiceEnds.serves(w, r) {
+			return
+		}
 		if r.Method == http.MethodGet && r.URL.Path == ProjectRepositoriesPath {
 			broker.answerRepositories(w, r)
 			return

@@ -91,6 +91,25 @@ func (s Store) Ended(ctx context.Context, origins ...Origin) ([]bool, error) {
 	return ended(ctx, s.Pool, origins)
 }
 
+// EndedAt is the time from which the end of a pod or an account counts, by the database's clock, and the zero
+// time where the operator has ended none. kind and record are those of End, whose Takes says which tokens of an
+// account the end takes.
+func (s Store) EndedAt(ctx context.Context, kind, record string) (time.Time, error) {
+	at, err := endedAt(ctx, s.Pool, kind, record)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("serviceends: read the end of a %s: %w", kind, err)
+	}
+	return at, nil
+}
+
+func endedAt(ctx context.Context, db querier, kind, record string) (at time.Time, err error) {
+	err = db.QueryRow(ctx, `select ended_at from service_ends where kind = $1 and record = $2`, kind, record).Scan(&at)
+	return at, err
+}
+
 type querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -173,7 +192,7 @@ func StoreEnd(ctx context.Context, db querier, end End) (at time.Time, err error
 			where stored.kind = '`+KindAccount+`' and excluded.ended_at > stored.ended_at
 		returning ended_at`, end.Kind, end.Record, end.Reason, end.By).Scan(&at)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = db.QueryRow(ctx, `select ended_at from service_ends where kind = $1 and record = $2`, end.Kind, end.Record).Scan(&at)
+		at, err = endedAt(ctx, db, end.Kind, end.Record)
 	}
 	if err != nil {
 		return time.Time{}, fmt.Errorf("serviceends: store the end of a %s: %w", end.Kind, err)

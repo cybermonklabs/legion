@@ -35,7 +35,7 @@ func writeReadyz(w http.ResponseWriter, missing []string) {
 	routing.WriteJSON(w, http.StatusServiceUnavailable, readyzResponse{Missing: missing})
 }
 
-func readyzHandler(database *store.Store, release *readiness.Build, outbox outboxStatus, access natsAccesses) http.HandlerFunc {
+func readyzHandler(database *store.Store, release *readiness.Build, outbox outboxStatus, access natsAccesses, ends *serviceEndsGate) http.HandlerFunc {
 	var prerequisitesDone atomic.Bool
 	prerequisitesDone.Store(release == nil)
 	databaseMissing := func(r *http.Request) []string {
@@ -61,7 +61,11 @@ func readyzHandler(database *store.Store, release *readiness.Build, outbox outbo
 		return nil
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		writeReadyz(w, slices.Concat(databaseMissing(r), outboxMissing(outbox), access.missing()))
+		missing := slices.Concat(databaseMissing(r), outboxMissing(outbox), access.missing())
+		if len(missing) == 0 && ends.waits(r.Context()) {
+			missing = []string{"service_ends"}
+		}
+		writeReadyz(w, missing)
 	}
 }
 

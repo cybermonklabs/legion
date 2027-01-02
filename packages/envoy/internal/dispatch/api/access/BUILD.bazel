@@ -202,6 +202,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text/nuljson",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/serviceend",
         "//packages/envoy/poolguard",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",

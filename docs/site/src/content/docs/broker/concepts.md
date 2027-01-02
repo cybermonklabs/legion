@@ -733,8 +733,8 @@ Dispatch answers and what remains is cluster access (delete the service's pods, 
 account from `BROKER_SERVICE_LOGINS` and redeploy the broker), such a dismissal or deny is refused
 `503 MEMBER_KIND_UNCHECKABLE`, and the approval page shows no request (`503`). While Dispatch does
 not answer at all (a timeout, a failed connection, a `408` or a `429` whatever its body names, a
-gateway's `502`, `503` or `504`, Dispatch's own `DATABASE_UNAVAILABLE`, `DATABASE_BUSY` or
-`OIDC_ISSUER_UNAVAILABLE`, or a `500` that names no code or names `INTERNAL`, which is how Dispatch answers a read its database
+gateway's `502`, `503` or `504`, Dispatch's own `DATABASE_UNAVAILABLE`, `DATABASE_BUSY`,
+`OIDC_ISSUER_UNAVAILABLE` or `SERVICE_CALLER_UNCHECKED`, or a `500` that names no code or names `INTERNAL`, which is how Dispatch answers a read its database
 failed), only the person a grant names as its approver ends it through the broker as an approver,
 since a revoke only takes access away. Every revoke through a group or as anyone is then refused
 `503 MEMBER_KIND_UNCHECKABLE`, whatever session holds the grant. A grant on a person's session can

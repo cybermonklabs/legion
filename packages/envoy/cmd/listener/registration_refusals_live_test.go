@@ -99,6 +99,8 @@ var refusalCodes = map[refusal.Cause]string{
 	refusal.TokenCheckFailed:          listenerwire.CodeTokenUnchecked,
 	refusal.KnownRecordUnreadable:     listenerwire.CodeKnownRecordUnreadable,
 	refusal.IdentityIssuerUnavailable: listenerwire.CodeIdentityUnchecked,
+	refusal.ServiceEnded:              listenerwire.CodeServiceEnded,
+	refusal.ServiceEndUnknown:         listenerwire.CodeIdentityUnchecked,
 	refusal.NoGrant:                   listenerwire.CodeNoGrant,
 	refusal.ConsumerError:             listenerwire.CodeConsumerError,
 	refusal.RegistryUnavailable:       listenerwire.CodeBusUnanswered,
@@ -726,8 +728,15 @@ func identityRefusals(t *testing.T, binary string, rows *refusalRows) {
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "refusals-key")
 	issuer.FailDiscovery(http.StatusServiceUnavailable)
+	broker := ciphertokentest.NewStubBroker(t)
+	broker.AnswersServiceEnds(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusServiceUnavailable) })
+	account := filepath.Join(t.TempDir(), "account-token")
+	if err := os.WriteFile(account, []byte("the-listener-account-token"), 0o600); err != nil {
+		t.Fatalf("write the account token: %v", err)
+	}
 	listener := startListenerProcess(t, binary, testnats.URL(t), "refusals-identity",
-		"ENVOY_OIDC_ISSUER="+issuer.URL(), "ENVOY_OIDC_AUDIENCE="+listenerTestAudience, "ENVOY_OIDC_ACCOUNTS="+listenerListedSubject)
+		"ENVOY_OIDC_ISSUER="+issuer.URL(), "ENVOY_OIDC_AUDIENCE="+listenerTestAudience, "ENVOY_OIDC_ACCOUNTS="+listenerListedSubject,
+		EnvBrokerURL+"="+broker.Server.URL, EnvBrokerAccountTokenFile+"="+account)
 	listener.waitHealthy(t)
 	origin := listenerOrigin(listener.port)
 	projected := issuer.Mint(t, key, issuer.Claims(listenerListedSubject, listenerTestAudience))
@@ -761,6 +770,25 @@ func identityRefusals(t *testing.T, binary string, rows *refusalRows) {
 			return "status " + strconv.Itoa(status), status == http.StatusUnauthorized
 		})
 		return made
+	})
+	registerPod := func(t *testing.T, pod string) (int, string) {
+		claims := issuer.Claims(listenerListedSubject, listenerTestAudience)
+		claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": pod}}
+		return postRegistration(t, origin, http.MethodPost, consumerRegistration("ses_refused_service", "epoch-1"), bearer(issuer.Mint(t, key, claims)))
+	}
+	rows.row(t, refusal.ServiceEndUnknown, func(t *testing.T) map[refusal.Cause]int {
+		status, body := registerPod(t, "pod-unknown-end")
+		requireAnswer(t, "a registration while the broker never said whether a service has ended", status, body, http.StatusServiceUnavailable, "does not say whether the pod or the account")
+		rows.requireCode(t, "a registration while the broker never said whether a service has ended", body)
+		return oneRefusal(refusal.ServiceEndUnknown)
+	})
+	rows.row(t, refusal.ServiceEnded, func(t *testing.T) map[refusal.Cause]int {
+		broker.EndPod("pod-ended")
+		broker.AnswersServiceEnds(nil)
+		status, body := registerPod(t, "pod-ended")
+		requireAnswer(t, "a registration by an ended pod", status, body, http.StatusUnauthorized, "the operator has ended the pod")
+		rows.requireCode(t, "a registration by an ended pod", body)
+		return oneRefusal(refusal.ServiceEnded)
 	})
 }
 

@@ -3,6 +3,7 @@ package core
 import (
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
+	"github.com/sjawhar/envoy/internal/serviceend"
 )
 
 type IdentityDeps struct {
@@ -11,7 +12,8 @@ type IdentityDeps struct {
 	// JWT-shaped bearer is only ever an unknown personal token. A configured
 	// verifier stays non-nil while its issuer is undiscovered, so such a bearer
 	// is answered 503 then, never taken for a personal token.
-	OIDC ServiceTokenVerifier
+	OIDC        ServiceTokenVerifier
+	ServiceEnds *serviceend.Checker
 	// BrokerTokens decides a caller presenting an access token the secrets broker issued, under
 	// the DPoP scheme (brokerTokenActor); nil is a deployment with no broker, which has no such
 	// credential kind and answers a DPoP presentation exactly as it always has.

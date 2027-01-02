@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -174,6 +175,19 @@ func New(t *testing.T, cfg Config) *Broker {
 }
 
 func (b *Broker) Now() time.Time { return b.clock.Now() }
+
+// EndService ends the pod of the uid pod, or the tokens of the Google account where pod is empty, as the
+// operator does.
+func (b *Broker) EndService(t *testing.T, pod, account string) {
+	t.Helper()
+	end := serviceends.End{Kind: serviceends.KindPod, Record: pod, Reason: "a test ends it", By: "operator@example.com"}
+	if pod == "" {
+		end.Kind, end.Record = serviceends.KindAccount, account
+	}
+	if _, err := serviceends.StoreEnd(context.Background(), b.store.Pool, end); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func (b *Broker) RequestPendingTTL() time.Duration { return b.requests.PendingTTL }
 

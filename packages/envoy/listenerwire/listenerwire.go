@@ -150,7 +150,13 @@ const PublishDeniedPrefix = "envoy: the message bus denied the publish under thi
 
 const CodeMaybeStored = "maybe_stored"
 
+// CodeIdentityUnchecked (503): the listener could not check an identity token, because its issuer does not answer, or
+// because the secrets broker does not say whether the token's pod or account has ended. The request did nothing.
 const CodeIdentityUnchecked = "identity_unchecked"
+
+// CodeServiceEnded (401): the operator has ended the pod or the Google account of an identity token. No later token
+// of that pod gets in; one that the account got after its end does.
+const CodeServiceEnded = "service_ended"
 
 const CodeHandoverUnrecorded = "handover_unrecorded"
 
@@ -293,6 +299,7 @@ func IsCode(code string) bool {
 var codes = map[string]struct{}{
 	CodeMaybeStored:               {},
 	CodeIdentityUnchecked:         {},
+	CodeServiceEnded:              {},
 	CodeHandoverUnrecorded:        {},
 	CodeRoleClaimNotWritten:       {},
 	CodeRoleNotKept:               {},
@@ -821,6 +828,7 @@ type Health struct {
 	ReceiveFailingMS *int64           `json:"receive_failing_ms,omitempty"`
 	Role             string           `json:"role,omitempty"`
 	RoleClaimRepair  *RoleClaimRepair `json:"role_claim_repair,omitempty"`
+	ServiceEnds      *bool            `json:"service_ends,omitempty"`
 	*SessionCache
 	Status string `json:"status"`
 }

@@ -1,11 +1,18 @@
 package main
 
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+)
+
 func (state *startupState) prepareServiceTokens() {
 	serviceTokens := serviceTokenVerifier(state.boot)
 	if serviceTokens != nil {
 		logServiceTokens(state.boot)
 	}
 	state.serviceTokens = serviceTokens
+	state.serviceEnds = serviceEndChecker(state.boot)
 }
 
 func (state *startupState) startIssuers() {
@@ -17,5 +24,11 @@ func (state *startupState) startIssuers() {
 	if serviceTokens := state.serviceTokens; serviceTokens != nil && runner.allows(jobServiceTokens) {
 		runner.startJob(jobServiceTokens, func() { serviceTokens.Run(state.ctx) })
 		state.issuerHealth.serviceTokens = serviceTokens
+	}
+	if serviceEnds := state.serviceEnds; serviceEnds != nil && runner.allows(jobServiceEnds) {
+		runner.startJob(jobServiceEnds, func() { serviceEnds.Run(state.ctx) })
+		state.issuerHealth.serviceEnds = &serviceEndsGate{ends: serviceEnds, live: func(ctx context.Context) ([]processes.Process, error) {
+			return processes.Live(ctx, state.database.Pool)
+		}}
 	}
 }

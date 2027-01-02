@@ -119,6 +119,11 @@ const (
 	// path (oauthwire.FormServes), which stores that path for a session without one. It is a word of a
 	// request that readsTokensBack already admits, so the handler asks for it and no route declares it.
 	servesSessions
+	// asksServiceEnds is asking whether the operator has ended one pod or one Google account (GET
+	// /v1/service-ends). A service that takes other services' own platform tokens, and checks them by
+	// itself, needs it to refuse the ended ones. Its route spends DefaultServiceEndLimit before caller
+	// verification. It says nothing of any credential, and changes nothing.
+	asksServiceEnds
 )
 
 // Account is a caller of the accountAuth routes: the name BROKER_API_ACCOUNTS gives its
@@ -153,9 +158,9 @@ func (a Account) ReadsTokensBack() bool { return a.may(readsTokensBack) }
 
 // accountPowers is the broker's whole table of caller names: every name BROKER_API_ACCOUNTS may
 // give a ServiceAccount, and what that name may do. dispatch is Dispatch's server, which relays a
-// person's decisions, reads tokens back and makes the GitHub App operations it needs; listener is
-// the Envoy listener, which reads a token back, says which session it is about to serve and relays
-// no decision; token-reader is any other service that reads a token back, and does nothing else;
+// person's decisions, reads tokens back, makes the GitHub App operations it needs and asks whether a
+// calling service has ended; listener is the Envoy listener, which reads a token back, says which session
+// it is about to serve, asks whether a calling service has ended and relays no decision; token-reader is any other service that reads a token back, and does nothing else;
 // access-review is the identity a quarterly access review calls as, which reads the grant log and
 // nothing else; legion-daemond is the Legion daemons' service, which makes the App operations that
 // read the App and its installations and nothing else; group-sync is the sync that tells the broker
@@ -167,10 +172,10 @@ func (a Account) ReadsTokensBack() bool { return a.may(readsTokensBack) }
 // not a label: a name this table does not know refuses the broker's boot.
 var accountPowers = map[string]power{
 	"access-review":  readsGrantLog,
-	"dispatch":       readsTokensBack | relaysDecisions | githubAppOperations,
+	"dispatch":       readsTokensBack | relaysDecisions | githubAppOperations | asksServiceEnds,
 	"group-sync":     setsGroups,
 	"legion-daemond": githubAppOperations,
-	"listener":       readsTokensBack | servesSessions,
+	"listener":       readsTokensBack | servesSessions | asksServiceEnds,
 	"token-reader":   readsTokensBack,
 }
 
@@ -815,7 +820,7 @@ func routes() []apiRoute {
 		// NOT_APPROVER, saying why. Each of these revokes nothing. While Dispatch does not answer
 		// what kind of member the person is (a timeout, a failed connection, a 408 or a 429
 		// whatever its body names, a gateway's 502, 503 or 504, Dispatch's own DATABASE_UNAVAILABLE,
-		// DATABASE_BUSY or OIDC_ISSUER_UNAVAILABLE, or a 500 naming no code or INTERNAL, which it answers
+		// DATABASE_BUSY, OIDC_ISSUER_UNAVAILABLE or SERVICE_CALLER_UNCHECKED, or a 500 naming no code or INTERNAL, which it answers
 		// while its database fails), a person it last answered a full member is read as one, from
 		// the kind the broker keeps, and revokes as while it answers; for anyone else, only the
 		// person the grant names as its approver ends it as an approver. Every revoke through a
@@ -1144,6 +1149,17 @@ func routes() []apiRoute {
 		// broker that cuts no connection stores the end for its routes alone and answers 409 cut_off, and the
 		// operator sends the request again once it cuts them, for an account only within two hours.
 		{http.MethodPost, natsEndsRoute, operatorAuth((*server).endNATSService)},
+		// Say whether the operator has ended one pod of a service, ?pod_uid=, or one Google account, ?account=
+		// its address, and from when the end counts. Dispatch and the Envoy listener ask it about a caller whose
+		// own platform token they have verified, so that they refuse what the broker's routes refuse as
+		// service_ended; the request never carries that token. A pod is known by its uid alone, whichever
+		// cluster it runs in, and one that the broker has stored no end of is answered as not ended, also where
+		// the broker does not know it or its cluster. The broker answers from its own database and asks nobody. A query that
+		// names both or neither, or a record of more than 320 bytes, is 400 INVALID_REQUEST, and a database that
+		// cannot be read is 503 DATABASE_UNAVAILABLE, which says nothing of the pod or the account. Only a caller
+		// with the power asksServiceEnds is answered, and a request spends a bucket of this route's own before
+		// verification.
+		{http.MethodGet, serviceEndsRoute, accountAuth(asksServiceEnds, (*server).serviceEnd)},
 		// Read one session's mail path: the path the broker stores for it, legacy or native, none
 		// without one, or unknown for a word that this release does not know, the path's random id
 		// (link), what the session's program last said that it can run, both paths for an actor, and

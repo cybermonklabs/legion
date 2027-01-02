@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -26,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/serviceend"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -126,6 +129,13 @@ func TestADependencyHeldAsItsClientLeavesIsNoFaultOfTheDependency(t *testing.T) 
 			})(t, deps, held)
 		}
 	}
+	podOf := func(t *testing.T, deps core.Deps, held string) (http.Handler, *http.Request) {
+		deps.OIDC = issuer.Verifier(t)
+		account := ciphertoken.NewAccountToken("", apitest.TestEnvoyAccountTokenFile(t, held))
+		deps.ServiceEnds = serviceend.New(serviceend.NewCipher(held, account, nil), clock.Real(), slog.New(slog.DiscardHandler))
+		handler, _ := route(http.MethodGet, "/api/v2/me", nil)(t, deps, held)
+		return handler, apitest.NewAgentRequest(t, http.MethodGet, "/api/v2/me", nil, issuer.MintMethod(t, apitest.ServiceTokenAudience))
+	}
 	replier, replaced := model.Actor{Kind: "session", ID: "replier"}, "replaced"
 	for _, site := range []struct {
 		name, code string
@@ -162,6 +172,7 @@ func TestADependencyHeldAsItsClientLeavesIsNoFaultOfTheDependency(t *testing.T) 
 			_, _, err := s.ServiceTokenActor(r, token)
 			return err
 		})},
+		{"whether the pod of a service token has ended", "SERVICE_CALLER_UNCHECKED", 0, podOf},
 		{"the issuer of a person's sign-in", "SIGNIN_UNAVAILABLE", 0, presenting(func(s *api.ServerForTest, r *http.Request, token string) error {
 			_, _, err := api.ServerDepsForTest(s).OIDC.VerifyClaims(r.Context(), token)
 			return fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err)

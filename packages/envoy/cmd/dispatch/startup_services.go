@@ -201,6 +201,7 @@ func (startup *startupState) configureRuntime() {
 	if serviceTokens != nil {
 		built.OIDC = serviceTokens
 	}
+	built.ServiceEnds = startup.serviceEnds
 	if answerer != nil {
 		built.Answerer = answerer
 		built.ChangeWriter = changeWriter

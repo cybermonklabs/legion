@@ -48,9 +48,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/serviceend"
 )
 
 var ProjectKeyPattern = regexp.MustCompile(contracts.ProjectKeyPattern)
@@ -717,11 +719,13 @@ var (
 	serviceAccountCredential = &model.Credential{ServiceAccount: true}
 )
 
-// serviceTokenClaims are the verified claims beyond oidc.Claims read from a Kubernetes projected
-// service-account token to key its database-time charge: its jti, else the bound pod's uid
-// under kubernetes.io.
+// serviceTokenClaims are the verified claims beyond oidc.Claims read from a service's token: its jti,
+// which keys its database-time charge, and under kubernetes.io the pod's uid that a Kubernetes projected
+// token is bound to, which does so for a token without a jti. A Google identity token names its account
+// in email.
 type serviceTokenClaims struct {
 	JTI        string `json:"jti"`
+	Email      string `json:"email"`
 	Kubernetes struct {
 		Pod struct {
 			UID string `json:"uid"`
@@ -733,6 +737,13 @@ type serviceTokenClaims struct {
 // pod's uid, or "" when the token carries neither.
 func (c serviceTokenClaims) tokenID() string {
 	return cmp.Or(strings.TrimSpace(c.JTI), strings.TrimSpace(c.Kubernetes.Pod.UID))
+}
+
+func (c serviceTokenClaims) endsWith() serviceend.Service {
+	if c.Kubernetes.Pod.UID != "" {
+		return serviceend.Service{Pod: c.Kubernetes.Pod.UID}
+	}
+	return serviceend.Service{Account: fold.ASCII(c.Email)}
 }
 
 // verifyServiceToken verifies raw with verifier and reads its registered and Kubernetes projected
@@ -757,6 +768,10 @@ func verifyServiceToken(ctx context.Context, verifier ServiceTokenVerifier, raw 
 // accepted only on a route whose caller kind names the list that holds it (callerKindFacts.services).
 // Dispatch records the actor's subject alone, so a named issuer's token must match a listed issuer
 // and subject even when the lists are empty: two trusted clusters can run accounts of one name.
+// Only then is the secrets broker asked whether the token's pod or Google account has ended. An ended
+// one is a 401 SERVICE_CALLER_ENDED, and a broker that has been silent for too long is a 503
+// SERVICE_CALLER_UNCHECKED. A Google token is minted without its account's address where its caller does
+// not ask for one, so beside a broker such a token is refused: it could hide an ended account.
 func (s *Server) ServiceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	issuer, claims, extra, err := verifyServiceToken(r.Context(), s.Deps.OIDC, token)
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
@@ -777,6 +792,20 @@ func (s *Server) ServiceTokenActor(r *http.Request, token string) (model.Actor, 
 	if !s.mountServesServiceToken(r.Context(), issuer, claims.Subject) {
 		return model.Actor{}, false, ErrServiceTokenOffItsRoute
 	}
+	service := extra.endsWith()
+	if s.Deps.ServiceEnds != nil && service == (serviceend.Service{}) && oidc.CanonicalIssuer(claims.Issuer) == oidc.GoogleIssuer {
+		return model.Actor{}, false, Errorf(apicode.OIDCTokenInvalid,
+			"service-account token rejected (no_email): ask Google for a token that names its account's email")
+	}
+	switch err := s.Deps.ServiceEnds.Judge(r.Context(), service, claims.IssuedAt); {
+	case errors.Is(err, serviceend.ErrEnded):
+		return model.Actor{}, false, Errorf(apicode.ServiceCallerEnded,
+			"the operator has ended the pod or the account of this service-account token; call from another pod of the service, or with a token that its account got since then")
+	case err != nil:
+		return model.Actor{}, false, DependencyRefusal(r.Context(), err, Errorf(apicode.ServiceCallerUnchecked,
+			"the secrets broker does not say whether the pod or the account of this service-account token has ended; try again in a minute"), nil)
+	}
+	s.Deps.ServiceEnds.Watch(r.Context(), service, claims.IssuedAt)
 	// A credential that holds no scope, not the absence of one: a pod's projected token proves a
 	// workload and no person, so it acts as nobody.
 	credential := serviceAccountCredential

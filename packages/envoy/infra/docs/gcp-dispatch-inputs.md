@@ -1379,7 +1379,7 @@ Two optional groups each come as all their inputs or none. Neither takes a secre
 broker relay's credential is a token the kubelet mints and the App key is read at run time, so no
 broker credential or App key ever enters the component or its Pulumi state. Both reach the app's
 `envoy-dispatch` container alone; the front door and the listener are the same with them as
-without.
+without, unless `listenerAsksServiceEnds` is set (below).
 
 `agentSecretsUrl` with `agentSecretsAudience` (both plain) turns on Dispatch's secrets-broker
 relay: the URL must be absolute http(s) with a host and no path, as Dispatch requires of
@@ -1423,6 +1423,21 @@ set the removed `agentSecretsTokenSecret` sets `agentSecretsAudience` in its pla
 deletes the SecretProviderClass `<hostname>-agent-secrets-token` and the grant
 `<hostname>-agent-secrets-token-accessor`, and the Secret Manager secret that held the old bearer
 is the consumer's to delete.
+
+`listenerAsksServiceEnds`, `false` by default, has the listener ask that broker too whether the pod that calls it has ended.
+It needs `agentSecretsUrl`, which the component names when it is unset.
+Set, it changes these parts of the listener and rolls it:
+
+- `ENVOY_AGENT_SECRETS_URL` is the `agentSecretsUrl` above, which the listener's pods must reach directly as the app's do.
+- `ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE` names a token of the listener's own account for `agentSecretsAudience`, in a projected volume as the app's is.
+- `ENVOY_OWN_SERVICE_URL` is the listener's own Service, and its NetworkPolicy admits the listener's own pods there.
+  A new copy that the broker has not answered yet stays unready while another copy still admits Dispatch.
+
+The component sets no `ENVOY_PUBLIC_URL` there, so this listener still takes no broker token.
+Before you set it, run a broker that answers `GET /v1/service-ends`, and add the listener's account to its `BROKER_API_ACCOUNTS`, as `listener=system:serviceaccount:<namespace>:<hostname>-listener`.
+A broker that does not list the account refuses each question, which the listener takes as silence.
+The update then stops at the first new copy, which stays unready while an old one serves, and where no old one is left the new ones refuse Dispatch with a `503`.
+An `envoyImage` from before this input refuses to start with it, because it requires `ENVOY_PUBLIC_URL` beside the broker's address.
 
 `oidcAudience` (plain) turns on the other direction, Dispatch verifying a caller's own projected
 ServiceAccount token: `DISPATCH_OIDC_AUDIENCE` is the audience such a token must carry and
@@ -1758,7 +1773,8 @@ naming the other: `agentSecretsAudience`, the
 listener's own audience (its URL, `http://<hostname>-listener.<namespace>.svc.cluster.local:9020`),
 `oidcAudience`, `oidcIssuer` or any issuer URL of its named entries, or the keyless Azure form's
 (`azureFederationAudience`, or `api://AzureADTokenExchange` while that is unset); it
-refuses an `agentSecretsUrl` or an `agentSecretsAudience` whose partner input is missing, an
+refuses an `agentSecretsUrl` or an `agentSecretsAudience` whose partner input is missing, a
+`listenerAsksServiceEnds` with no `agentSecretsUrl`, an
 `oidcIssuer` with no `oidcAudience`, an `oidcIssuer` that is neither one https issuer URL nor
 named entries of such URLs that Dispatch reads, a `publicOrigin` that breaks the rule its own paragraph states or is set beside the
 tailnet inputs and `iapAudience`,

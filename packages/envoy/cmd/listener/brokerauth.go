@@ -68,13 +68,17 @@ func (c listenerBrokerConfig) account() ciphertoken.Account {
 	return ciphertoken.NewGoogleAccount(c.GoogleAudience)
 }
 
-func resolveListenerBrokerConfig(getenv func(string) string) (listenerBrokerConfig, error) {
-	config := listenerBrokerConfig{
+func readBrokerSettings(getenv func(string) string) listenerBrokerConfig {
+	return listenerBrokerConfig{
 		BrokerURL:        strings.TrimSpace(getenv(EnvBrokerURL)),
 		AccountTokenFile: strings.TrimSpace(getenv(EnvBrokerAccountTokenFile)),
 		GoogleAudience:   strings.TrimSpace(getenv(EnvBrokerGoogleAudience)),
 		Origin:           strings.TrimSpace(getenv(EnvPublicURL)),
 	}
+}
+
+func resolveListenerBrokerConfig(getenv func(string) string) (listenerBrokerConfig, error) {
+	config := readBrokerSettings(getenv)
 	proofOrigins := strings.TrimSpace(getenv(EnvProofOrigins))
 	if config.BrokerURL == "" && config.AccountTokenFile == "" && config.GoogleAudience == "" && config.Origin == "" && proofOrigins == "" {
 		return listenerBrokerConfig{}, nil
@@ -94,8 +98,12 @@ func resolveListenerBrokerConfig(getenv func(string) string) (listenerBrokerConf
 		return listenerBrokerConfig{}, fmt.Errorf("%s or %s is required when %s is set: the broker resolves the calling service from the identity token each introspection presents",
 			EnvBrokerAccountTokenFile, EnvBrokerGoogleAudience, EnvBrokerURL)
 	}
+	if config.Origin == "" && proofOrigins == "" && admitsServices(getenv) {
+		return listenerBrokerConfig{}, nil
+	}
 	if config.Origin == "" {
-		return listenerBrokerConfig{}, fmt.Errorf("%s is required when %s is set: a DPoP proof's target URI is checked against this listener's own origin", EnvPublicURL, EnvBrokerURL)
+		return listenerBrokerConfig{}, fmt.Errorf("%s is required when %s is set: a DPoP proof's target URI is checked against this listener's own origin. Only a listener with an ENVOY_OIDC_ISSUER or an ENVOY_OIDC_GOOGLE_AUDIENCE, and no %s, goes without it: it takes no broker token, and asks there whether the pods and accounts of its callers have ended",
+			EnvPublicURL, EnvBrokerURL, EnvProofOrigins)
 	}
 	var err error
 	if config.ProofOrigins, err = proofOriginEntries(proofOrigins); err != nil {
@@ -115,15 +123,23 @@ func proofOriginEntries(value string) ([]string, error) {
 		if entry == "" {
 			return nil, fmt.Errorf("%s entry %d of %d is empty", EnvProofOrigins, i+1, len(entries))
 		}
-		parsed, err := url.Parse(entry)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" ||
-			parsed.Path != "" || parsed.User != nil || strings.ContainsAny(entry, "?#") {
+		origin, ok := originOf(entry)
+		if !ok {
 			return nil, fmt.Errorf("%s entry %d of %d is %q (expected an origin: an absolute http(s) URL with no path, query, fragment or user)",
 				EnvProofOrigins, i+1, len(entries), redact.URL(entry))
 		}
-		origins = append(origins, parsed.Scheme+"://"+parsed.Host)
+		origins = append(origins, origin)
 	}
 	return origins, nil
+}
+
+func originOf(value string) (string, bool) {
+	parsed, err := url.Parse(value)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Hostname() == "" ||
+		parsed.Path != "" || parsed.User != nil || strings.ContainsAny(value, "?#") {
+		return "", false
+	}
+	return parsed.Scheme + "://" + parsed.Host, true
 }
 
 var errBrokerTokensStarting = errors.New("the listener is still opening the store this credential needs")

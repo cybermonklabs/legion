@@ -313,6 +313,7 @@ go_library(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/principal",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/serviceend",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
@@ -1152,6 +1153,22 @@ _DISPATCH_TEST_PARTS = [
             tools = ["bun"],
         ),
     ),
+    dict(
+        cases = ["TestAnEndedPodSendsAndGetsNothingOverHTTPTenSecondsAfterItsEnd"],
+        rule = dict(
+            name = "service_end_live_test",
+            size = "medium",
+            timeout = "moderate",
+            of = "deploys_test",
+            data = _LIVE_DATA + ["//packages/envoy/cmd/cipherd"],
+            deadline = 120,
+            env = _LIVE_ENV | {"ENVOY_TEST_BINARIES": json.encode(_LIVE_BINARIES + [{
+                "binaries": [{"flags": [], "path": "$(rlocationpath //packages/envoy/cmd/cipherd)"}],
+                "command": "envoy-broker",
+            }])},
+            tools = ["bun"],
+        ),
+    ),
 ] + [
     dict(
         cases = cases,
@@ -1462,6 +1479,7 @@ go_test(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/procgroup",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/serviceend",
         "//packages/envoy/internal/testbaseline",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",

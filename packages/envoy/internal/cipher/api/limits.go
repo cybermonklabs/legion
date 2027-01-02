@@ -41,7 +41,7 @@ var DefaultLauncherLimits = LauncherLimits{
 
 var DefaultTokenLimit = ratelimit.Limit{Every: 500 * time.Millisecond, Burst: 60}
 
-// DefaultAccountLimit bounds non-introspection account routes, the service, operator and
+// DefaultAccountLimit bounds the account routes without a bucket of their own, the service, operator and
 // edge-listener classes, the approval page's routes and public GET /signin/status.
 // They share one bucket per source address and process: burst 200, refilled at fifty a second.
 // The spend precedes token verification or a page's first read, so refused requests cause
@@ -59,6 +59,12 @@ var DefaultAccountLimit = ratelimit.Limit{Every: 20 * time.Millisecond, Burst: 2
 // per-process demand when 21,700 live tokens are checked once every six seconds across two
 // processes, which is how often readers ask.
 var DefaultIntrospectionLimit = ratelimit.PerSecond(2800, 22400)
+
+// DefaultServiceEndLimit bounds GET /v1/service-ends, independently of the two buckets above: 400
+// requests a second, burst 3,200, per source address and process. A service asks about each pod that calls
+// it once every six seconds at most, so one address can ask about 2,400 pods. A request spends once before
+// caller verification, even with a forged token.
+var DefaultServiceEndLimit = ratelimit.PerSecond(400, 3200)
 
 const DefaultRereadBurst = 30
 
@@ -262,13 +268,17 @@ func (s *server) accountAddressAllows(r *http.Request) bool {
 }
 
 // refuseAccountAddress spends the pre-verification bucket selected by the route's declared
-// power. Token-reading routes share introspection's bucket, not the approval bucket.
+// power. Token-reading routes share introspection's bucket, and the question whether a pod or an account
+// has ended has one of its own, so neither takes anything from the approval bucket.
 // Every bearer class answers the same JSON refusal. Browser routes use accountAddressAllows
 // and write their own HTML refusal, while public sign-in status writes address-only JSON.
 func (s *server) refuseAccountAddress(w http.ResponseWriter, r *http.Request, needs power) bool {
 	limiter := s.accountLimiter
-	if needs == readsTokensBack {
+	switch needs {
+	case readsTokensBack:
 		limiter = s.introspectionLimiter
+	case asksServiceEnds:
+		limiter = s.serviceEndLimiter
 	}
 	if limiter.AllowAt(s.address(r), time.Now()) {
 		return false

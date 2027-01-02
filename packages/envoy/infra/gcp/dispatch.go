@@ -169,8 +169,9 @@ type DispatchArgs struct {
 	RequireOutsideTaskArchitectSession bool `pulumi:"requireOutsideTaskArchitectSession,optional"`
 	ForwardMergeManualResults          bool `pulumi:"forwardMergeManualResults,optional"`
 
-	AgentSecretsUrl      string `pulumi:"agentSecretsUrl,optional"`
-	AgentSecretsAudience string `pulumi:"agentSecretsAudience,optional"`
+	AgentSecretsUrl         string `pulumi:"agentSecretsUrl,optional"`
+	AgentSecretsAudience    string `pulumi:"agentSecretsAudience,optional"`
+	ListenerAsksServiceEnds bool   `pulumi:"listenerAsksServiceEnds,optional"`
 
 	GitHubReadBrokerProfile          string `pulumi:"githubReadBrokerProfile,optional"`
 	GitHubReadRepository             string `pulumi:"githubReadRepository,optional"`
@@ -357,6 +358,9 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 	an.Describe(&a.ListenerSharedToken,
 		"Whether the listener accepts a shared bearer token, which Dispatch also holds. True when unset. "+
 			"When false, the component generates no such token, and the listener admits only the service-account token of Dispatch.")
+	an.Describe(&a.ListenerAsksServiceEnds,
+		"Whether the listener asks the broker of agentSecretsUrl if the pod that calls it has ended, and refuses an ended one. False when unset. "+
+			"Needs agentSecretsUrl and agentSecretsAudience, and a broker whose BROKER_API_ACCOUNTS lists the listener's own account under listener.")
 	an.Describe(&a.SessionMoveConsumers,
 		"Service accounts allowed to consume and assign session moves. "+
 			"Use unique system:serviceaccount:<namespace>:<name>=<issuer name> entries. "+
@@ -814,6 +818,7 @@ type dispatchSettings struct {
 	databaseVersion, databaseTier               string
 	databaseAvailabilityType                    string
 	agentSecretsURL, agentSecretsAudience       string
+	listenerAsksServiceEnds                     bool
 	githubRead                                  dispatchGitHubRead
 	broker                                      dispatchBroker
 	nativeNATSURLs, natsAudience                string
@@ -1300,6 +1305,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"roleDelivery", args.RoleDelivery != ""},
 		{"agentSecretsUrl", args.AgentSecretsUrl != ""},
 		{"agentSecretsAudience", args.AgentSecretsAudience != ""},
+		{"listenerAsksServiceEnds", args.ListenerAsksServiceEnds},
 		{"githubReadBrokerProfile", args.GitHubReadBrokerProfile != ""},
 		{"githubReadRepository", args.GitHubReadRepository != ""},
 		{"githubReadBrokerService", args.GitHubReadBrokerService != ""},
@@ -2179,6 +2185,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if args.AgentSecretsAudience != "" && args.AgentSecretsUrl == "" {
 		return dispatchSettings{}, core.InputErrorf("agentSecretsUrl", "agentSecretsUrl is required when agentSecretsAudience is set")
 	}
+	if args.ListenerAsksServiceEnds && args.AgentSecretsUrl == "" {
+		return dispatchSettings{}, core.InputErrorf("agentSecretsUrl", "agentSecretsUrl is required when listenerAsksServiceEnds is true: the listener asks that broker whether its caller's pod has ended")
+	}
 	agentSecretsURL := strings.TrimSuffix(args.AgentSecretsUrl, "/")
 	if args.AgentSecretsUrl != "" {
 		if args.AgentSecretsAudience == "" {
@@ -2340,6 +2349,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.iap = args.IapAudience != nil
 	s.agentSecretsURL = agentSecretsURL
 	s.agentSecretsAudience = args.AgentSecretsAudience
+	s.listenerAsksServiceEnds = args.ListenerAsksServiceEnds
 	s.githubRead = githubRead
 	s.broker = broker
 	s.nativeNATSURLs = nativeNATSURLs

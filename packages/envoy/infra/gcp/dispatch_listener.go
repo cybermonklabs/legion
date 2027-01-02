@@ -67,6 +67,14 @@ func dispatchListenerIdentityEnv(s dispatchSettings, issuer, audience string) co
 	}
 }
 
+func dispatchListenerServiceEndsEnv(s dispatchSettings) corev1.EnvVarArray {
+	return corev1.EnvVarArray{
+		valueEnv("ENVOY_AGENT_SECRETS_URL", s.agentSecretsURL),
+		valueEnv("ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", agentSecretsTokenFile),
+		valueEnv("ENVOY_OWN_SERVICE_URL", dispatchListenerURL(s)),
+	}
+}
+
 func dispatchAccountTokenVolume(audience string) (corev1.VolumeMountArgs, corev1.VolumeArgs) {
 	const name = "envoy-listener-account-token"
 	return corev1.VolumeMountArgs{Name: pulumi.String(name), MountPath: pulumi.String(dispatchAccountTokenDir), ReadOnly: pulumi.Bool(true)},

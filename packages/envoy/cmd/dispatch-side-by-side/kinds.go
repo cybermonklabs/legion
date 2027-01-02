@@ -310,6 +310,8 @@ var unmadeRefusals = map[string]string{
 	"SIGNIN_UNAVAILABLE":        "an outside service: the sign-in issuer does not answer",
 	"OIDC_ISSUER_UNAVAILABLE":   "an outside service: the token issuer does not answer",
 	"BROKER_UNAVAILABLE":        "an outside service: the token broker does not answer",
+	"SERVICE_CALLER_ENDED":      "an outside service: the token broker has ended the caller's pod",
+	"SERVICE_CALLER_UNCHECKED":  "an outside service: the token broker does not say whether the caller's pod has ended",
 	"BROKER_TOKEN_RATE_LIMITED": "an outside service: the token broker refuses the server's rate",
 	"KEY_IN_FLIGHT":             "a race: the first request of the key is still running",
 	"KEY_COMMITTED":             "a server fault: it stopped after the write and before it kept the answer",
