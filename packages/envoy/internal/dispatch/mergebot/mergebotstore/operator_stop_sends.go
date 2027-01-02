@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// OperatorStopSendsChannel is notified with the repository when a send record settles or is removed.
+// OperatorStopSendsChannel is notified, with no message, when a send record settles or is removed.
 const OperatorStopSendsChannel = "dispatch_merge_bot_operator_stop_sends"
 
 const (
@@ -60,11 +60,11 @@ const openOperatorStopSend = `insert into merge_bot_operator_stop_sends (id, rep
 
 const deleteOperatorStopSend = `with settled as (
 	delete from merge_bot_operator_stop_sends where id = $1 returning repo
-) select pg_notify($2, repo) from settled`
+) select pg_notify($2, '') from settled`
 
 const markOperatorStopSendUnanswered = `with settled as (
 	update merge_bot_operator_stop_sends set unanswered = true where id = $1 returning repo
-) select pg_notify($2, repo) from settled`
+) select pg_notify($2, '') from settled`
 
 // SendUnlessStopped records a send before reading the operator's stop. It calls send with a bounded
 // context only when the stop allows it, and answers the stop it read last and the result of the
@@ -92,28 +92,28 @@ func (s *Store) SendUnlessStopped(ctx context.Context, repo string, send func(co
 		return s.pool.QueryRow(attempt, openOperatorStopSend, id, repo, instance).Scan(&recorded)
 	})
 	if err != nil {
-		s.settleSend(ctx, repo, id, deleteOperatorStopSend)
+		s.settleSend(ctx, repo, id, false)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return mergebot.OperatorStop{}, fmt.Errorf("record a send to %s: the server process %s is not in the process registry, so a stop could not tell whether the send returned", repo, instance)
 		}
 		return mergebot.OperatorStop{}, fmt.Errorf("record a send to %s before reading its operator's stop: %w", repo, err)
 	}
-	settle := markOperatorStopSendUnanswered
-	defer func() { s.settleSend(ctx, repo, id, settle) }()
+	unanswered := true
+	defer func() { s.settleSend(ctx, repo, id, unanswered) }()
 	if s.sends.recorded != nil {
 		s.sends.recorded(repo)
 	}
 	stop, err := s.OperatorStop(bounded, repo)
 	if err != nil {
-		settle = deleteOperatorStopSend
+		unanswered = false
 		return mergebot.OperatorStop{}, fmt.Errorf("read the operator's stop of %s: %w", repo, err)
 	}
 	if stop.Stopped {
-		settle = deleteOperatorStopSend
+		unanswered = false
 		return stop, nil
 	}
 	if err := bounded.Err(); err != nil {
-		settle = deleteOperatorStopSend
+		unanswered = false
 		return stop, err
 	}
 	var mu sync.Mutex
@@ -142,7 +142,7 @@ func (s *Store) SendUnlessStopped(ctx context.Context, repo string, send func(co
 	if !began || err == nil || errors.As(err, &refused) || errors.As(err, &answered) || errors.As(err, &unsent) ||
 		bounded.Err() == nil && !errors.Is(err, context.Canceled) &&
 			!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, mergebot.ErrSendUnanswered) {
-		settle = deleteOperatorStopSend
+		unanswered = false
 	}
 	return stop, err
 }
@@ -190,7 +190,7 @@ func failedSave(err error) bool {
 		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
-func (s *Store) settleSend(ctx context.Context, repo, id, settle string) {
+func (s *Store) settleSend(ctx context.Context, repo, id string, unanswered bool) {
 	life := s.life
 	if life == nil {
 		life = ctx
@@ -198,7 +198,12 @@ func (s *Store) settleSend(ctx context.Context, repo, id, settle string) {
 	var wait time.Duration
 	for {
 		settling, finish := s.clock.WithTimeout(context.WithoutCancel(ctx), operatorStopSendClose)
-		_, err := s.pool.Exec(settling, settle, id, OperatorStopSendsChannel)
+		var err error
+		if unanswered {
+			_, err = s.pool.Exec(settling, markOperatorStopSendUnanswered, id, OperatorStopSendsChannel)
+		} else {
+			_, err = s.pool.Exec(settling, deleteOperatorStopSend, id, OperatorStopSendsChannel)
+		}
 		finish()
 		if err == nil {
 			return
@@ -254,7 +259,7 @@ const discardOperatorStopSends = `with discarded as (
 		removed_gone = s.removed_gone + c.gone, removed_at = clock_timestamp()
 	from counted c where s.repo = c.repo
 		and s.last_change = (select max(l.last_change) from merge_bot_operator_stops l where l.repo = c.repo)
-) select pg_notify($2, repo) from marked`
+) select pg_notify($2, '') from marked`
 
 type operatorStopSendRead struct {
 	ids, terminal             []string

@@ -27,3 +27,6 @@ delivery.deliverySettingsInput production_apply_step_name none
 delivery.deliverySettingsInput production_job_names[] none
 delivery.deliverySettingsInput staging_apply_job_name none
 delivery.deliverySettingsInput staging_e2e_job_name none
+delivery.settingsChangeInput merge_bot{key} none
+delivery.settingsChangeInput merge_bot{}.reason none
+delivery.settingsChangeInput merge_bot{}.stopped none

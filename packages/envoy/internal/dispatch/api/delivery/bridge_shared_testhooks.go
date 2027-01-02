@@ -166,8 +166,12 @@ type MergeBotFirstReadinessV2ForTest = mergeBotFirstReadinessV2
 
 type MergeBotJournalEntryV2ForTest = mergeBotJournalEntryV2
 
+type MergeBotSettingForTest = mergeBotSetting
+
 type MergeBotShadowDifferenceV2ForTest = mergeBotShadowDifferenceV2
 
 type MergeBotStagingPushCancelV2ForTest = mergeBotStagingPushCancelV2
 
 type MergeBotStagingV2ForTest = mergeBotStagingV2
+
+type MergeBotStopRecordForTest = mergeBotStopRecord

@@ -226,6 +226,45 @@ func TestAPersonStopsAndResumesTheMergeBotThroughTheSettings(t *testing.T) {
 	}
 }
 
+// TestEveryPersonReadsTheSameStopsWhateverProjectsTheySee stops one repository while VAULT is private
+// to alice, and reads the settings and the record of the stops as alice and as bob, whom VAULT's list
+// does not name. A stop belongs to a repository and names no project, so both are answered the same
+// bytes, which hold the stop; the restricted member is refused both reads. The control reads the
+// projects: alice gets VAULT and bob does not, so the readers see different projects.
+//
+// Fails where a read of the stops answers a person by the projects that the person sees.
+func TestEveryPersonReadsTheSameStopsWhateverProjectsTheySee(t *testing.T) {
+	t.Parallel()
+	handler, database := newStopServer(t)
+	apitest.SeedPeople(t, database, "bob")
+	apitest.CreateTestProject(t, handler, "VAULT")
+	apitest.SeedExec(t, database, "VAULT made private", `update projects set owner = 'alice', visibility = 'private' where key = 'VAULT'`)
+	if alice, bob := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects", nil, "alice"),
+		apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects", nil, "bob"); !strings.Contains(alice.Body.String(), `"VAULT"`) || strings.Contains(bob.Body.String(), `"VAULT"`) {
+		t.Fatalf("control: the projects answer alice %d %s and bob %d %s, want VAULT in alice's alone", alice.Code, alice.Body, bob.Code, bob.Body)
+	}
+	requireStopSettings(t, apitest.DispatchRequest(t, handler, http.MethodPatch, settingsPath, stopBody(stopRepo, true, "main is red"), "alice"), "the stop", stopRepo)
+	for _, path := range []string{settingsPath + "?include=merge_bot", stopsPath} {
+		answers := map[string]string{}
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, apitest.SightRestricted), http.StatusForbidden, "RESTRICTED_MEMBER")
+		for _, login := range []string{"alice", "bob"} {
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login)
+			if response.Code != http.StatusOK {
+				t.Fatalf("GET %s as %s = %d %s, want 200", path, login, response.Code, response.Body.String())
+			}
+			answers[login] = response.Body.String()
+		}
+		if !strings.Contains(answers["alice"], `"main is red"`) {
+			t.Fatalf("control: GET %s answers alice %s, want the stop", path, answers["alice"])
+		}
+		for login, answer := range answers {
+			if answer != answers["alice"] {
+				t.Errorf("GET %s answers %s %s, and alice %s: want the same bytes", path, login, answer, answers["alice"])
+			}
+		}
+	}
+}
+
 // TestAStopAnswersTheStopThatItWaitedFor holds a send of the merge bot while a stop waits it out, and
 // meanwhile resumes and stops again. Each stop reads the held send, and reads it again at a notice while
 // the send runs, so neither has answered; once it returns, each answers the stop that it made, the first

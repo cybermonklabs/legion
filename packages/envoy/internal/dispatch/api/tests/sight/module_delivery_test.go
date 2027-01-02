@@ -21,6 +21,14 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds the error and " +
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutesThroughItsAgent the writer",
 	"GET /api/v2/merge-bot/target-reports": "the merge bot's test results and staged pull request heads, which the walk's server does not record; TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports holds it",
+	"GET /api/internal/merge-bot/stops": "the operator's stops of the merge bot, each of a repository and in its operator's words, no project's row; " +
+		"TestEveryPersonReadsTheSameStopsWhateverProjectsTheySee holds that a person who does not see a private project reads the same bytes",
+	"GET /api/v2/settings": "the operator's stop of the merge bot in each repository that the merge window serves, in its operator's words, no project's row; " +
+		"TestEveryPersonReadsTheSameStopsWhateverProjectsTheySee holds that a person who does not see a private project reads the same bytes",
+})
+
+var _ = apitest.AddRows(sightUnsentWrites, "sightUnsentWrites", map[string]string{
+	"PATCH /api/v2/settings": "a setting of the server, the operator's stop of the merge bot in a repository, as the call wrote it, no project's row",
 })
 
 var _ = apitest.AppendRows(&sendsARow, "sendsARow", apitest.Itself, []string{
@@ -29,6 +37,7 @@ var _ = apitest.AppendRows(&sendsARow, "sendsARow", apitest.Itself, []string{
 
 var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
 	"GET /api/internal/merge-bot/first-readiness",
+	"GET /api/internal/merge-bot/stops",
 	"GET /api/internal/merge-bot/state",
 	"GET /api/v2/covered-repositories",
 	"GET /api/v2/merge-bot/groups",
@@ -41,4 +50,6 @@ var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []stri
 	"GET /api/v2/merge-window/labels",
 	"GET /api/v2/merge-window/tail",
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge",
+	"GET /api/v2/settings",
+	"PATCH /api/v2/settings",
 })

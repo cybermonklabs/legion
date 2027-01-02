@@ -228,6 +228,7 @@ const (
 	plainFixedWord    = "it is one word of a fixed set"
 	plainProgramWords = "a program writes it: a label, a cause, a description or a line about a CI run"
 	plainUndrawn      = "no page draws it as Markdown"
+	plainStopWords    = "an operator's words for a stop or a resume of the merge bot, which the dispatch commands print as written and no page draws"
 )
 
 var plainTextFields = []plainTextField{
@@ -315,6 +316,9 @@ var plainTextFields = []plainTextField{
 	{delivery.MergeBotFirstReadinessV2ForTest{}, "FirstUnknownReason", plainFixedWord},
 	{delivery.MergeBotStagingPushCancelV2ForTest{}, "Reason", plainFixedWord},
 	{delivery.MergeBotStagingV2ForTest{}, "Verdict", plainFixedWord},
+	{delivery.MergeBotSettingForTest{}, "Reason", plainStopWords},
+	{delivery.MergeBotStopRecordForTest{}, "Reason", plainStopWords},
+	{delivery.MergeBotStopRecordForTest{}, "ClearedReason", plainStopWords},
 	{core.NewIssueSettings{}, "Label", "it is the name of the label that a new issue gets"},
 	{core.RouteIndexEntry{}, "Description", plainProgramWords},
 	{core.RouteIndexV2Entry{}, "Description", plainProgramWords},

@@ -84,6 +84,8 @@ const requiredProseRoute = routes([
 
 type TextExclusionRoute = Parameters<typeof dispatchTextExclusion>[0];
 
+const MAP_KEYED_FIELDS = ["milestones", "merge_bot"];
+
 function safeFieldName(name: string): string {
   return /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(name) ? name : "<invalid field name>";
 }
@@ -153,7 +155,9 @@ function unclassifiedBodyField(
     }
   } else {
     for (const [key, entry] of Object.entries(value)) {
-      const segment = path === "milestones" ? "map_key" : safeFieldName(goJsonMemberName(key));
+      const segment = MAP_KEYED_FIELDS.includes(path)
+        ? "map_key"
+        : safeFieldName(goJsonMemberName(key));
       const problem = unclassifiedBodyField(entry, route, fields, prefix + segment);
       if (problem !== undefined) return problem;
     }

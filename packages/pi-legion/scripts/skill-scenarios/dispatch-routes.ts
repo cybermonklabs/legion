@@ -140,6 +140,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
     ["attester_block_id", "task_block_id"],
   ],
   ["PUT", "/api/v2/issues/{key}/state", "none", ["reason"]],
+  ["PATCH", "/api/v2/settings", "none", ["merge_bot.map_key.reason"]],
   ["POST", "/api/v2/priorities", "none", ["description", "title"]],
   ["POST", "/api/v2/going-requests", "none", ["words"]],
   ["POST", "/api/v2/going-runs", "none", ["words"]],

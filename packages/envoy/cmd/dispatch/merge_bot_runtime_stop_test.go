@@ -106,7 +106,7 @@ func (a *runtimeStopAct) watch(h *mergeBotRuntime, committed chan<- error) {
 		return
 	}
 	committed <- nil
-	a.settledAt, a.settleErr = settledOn(ctx, conn, runtimeRepo, a.sends)
+	a.settledAt, a.settleErr = settledOn(ctx, conn, a.sends)
 }
 
 func notifiedOn(ctx context.Context, conn *pgxpool.Conn, channel, payload string) (time.Time, error) {
@@ -121,9 +121,9 @@ func notifiedOn(ctx context.Context, conn *pgxpool.Conn, channel, payload string
 	}
 }
 
-func settledOn(ctx context.Context, conn *pgxpool.Conn, repo string, ids []string) (time.Time, error) {
+func settledOn(ctx context.Context, conn *pgxpool.Conn, ids []string) (time.Time, error) {
 	for {
-		if _, err := notifiedOn(ctx, conn, mergebotstore.OperatorStopSendsChannel, repo); err != nil {
+		if _, err := notifiedOn(ctx, conn, mergebotstore.OperatorStopSendsChannel, ""); err != nil {
 			return time.Time{}, err
 		}
 		at := time.Now()
