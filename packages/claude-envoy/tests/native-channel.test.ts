@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "bun:test"
 import { FollowedTopics } from "@legion/envoy-client/host/followed-topics"
+import { heldMessages } from "@legion/envoy-client/host/held-messages"
 import { createTopicTurns } from "@legion/envoy-client/host/removals"
 import { savedFollows } from "@legion/envoy-client/host/saved-follows"
 import type { SessionMailHarness } from "@legion/envoy-client/host/session-mail-host"
@@ -12,7 +13,7 @@ import { createClaudeRecordRuntime } from "../src/claude-record-delivery"
 import { createNativeChannel, type NativeChannelHost } from "../src/native-channel"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { StandInEnvoy } from "./stand-in-envoy"
-import { Machine, PEOPLE, SESSION } from "./stopped-session"
+import { Machine, PEOPLE, personMail, SESSION } from "./stopped-session"
 
 isolatePaneEnvironment()
 beforeEach(() => useRowGuard(30_000))
@@ -279,5 +280,63 @@ test("a follow that comes while a registration saves its follows outlives the st
   const view = await runtime.read()
   const saved = savedFollows(view).state?.topics ?? unlistedWishes(view).follow
   expect(saved.toSorted()).toEqual([TOPIC, OTHER_TOPIC])
+  await runtime.close()
+})
+
+test("a person's message counts as held while the session's records do not answer, and not while the conversation does not", async () => {
+  const machine = await new Machine().create()
+  const records = createClaudeHostRecords({
+    binding: PEOPLE,
+    configDir: machine.configDir,
+    transcriptPath: machine.transcript(SESSION),
+  })
+  const rows = Promise.withResolvers<void>()
+  const store = Promise.withResolvers<void>()
+  let isSilent = false
+  let rowsAsked = 0
+  const waiting = new Set<object>()
+  const runtime = createClaudeRecordRuntime({
+    binding: PEOPLE,
+    records: {
+      ...records,
+      async findRepeat(...asked) {
+        if (isSilent) rowsAsked += 1
+        await rows.promise
+        return await records.findRepeat(...asked)
+      },
+      async read(...asked) {
+        if (isSilent) await store.promise
+        return await records.read(...asked)
+      },
+    },
+    held: {
+      ...heldMessages({
+        sessionID: SESSION,
+        dispatch: async () => undefined,
+        log: () => undefined,
+      }),
+      holds(message) {
+        waiting.add(message)
+        return () => {
+          waiting.delete(message)
+        }
+      },
+    },
+  })
+  const envoy = new StandInEnvoy()
+  const channel = channelFor(envoy)
+  channel.open(runtime)
+  await until("the native path to open", () => channel.stands())
+  isSilent = true
+  const word = envoy.library.give("m-1", personMail()).catch(() => undefined)
+  await until("the conversation to be asked", () => rowsAsked > 0)
+  expect(waiting.size).toBe(0)
+  rows.resolve()
+  await until("the message to count as held", () => waiting.size === 1)
+  isSilent = false
+  store.resolve()
+  await word
+  expect(waiting.size).toBe(0)
+  await channel.close()
   await runtime.close()
 })

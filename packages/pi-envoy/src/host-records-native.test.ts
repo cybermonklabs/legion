@@ -6,6 +6,7 @@ import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
 import { legacyDispatchIssueSubject, uncapturedTopicWarning } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
+import { HELD_REPORT_AFTER_MS, HELD_REPORT_GAP_MS } from "@legion/envoy-client/host/held-messages";
 import { MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity";
 import { hostRecord } from "@legion/envoy-client/host/records";
 import type { HostWord } from "@legion/envoy-client/host/session-transport";
@@ -32,6 +33,7 @@ import {
 } from "../test/confirmed-host";
 import {
   configDirectory,
+  holdPlainTimeouts,
   onPassClock,
   type PassClock,
   rowProbe,
@@ -590,6 +592,53 @@ describe("mail on the native path", () => {
       expect(await envoy.library.give("m-1", raw)).toBe("handled");
       expect(host.typed.map(({ text }) => text)).toEqual(["Where is the dashboard?"]);
       expect(host.shown("Where is the dashboard?")).toEqual([]);
+    })
+  );
+
+  test(
+    "Dispatch hears that a person's message waits for the record, until the record takes it",
+    inRow(async () => {
+      const dispatch = new RecordedDispatch();
+      const answer = dispatch.answer.bind(dispatch);
+      const counts: number[] = [];
+      dispatch.answer = (url, init) => {
+        if (init?.method !== "PATCH" || !url.pathname.endsWith(`/agents/${RECORDED_SESSION}`)) {
+          return answer(url, init);
+        }
+        const { held_messages: held } = JSON.parse(init.body?.toString() ?? "{}");
+        if (held !== undefined) counts.push(held.count);
+        return Response.json({ outcome: "changed" });
+      };
+      const { host, envoy } = await start("held", new StandInEnvoy(), { dispatch });
+      const isReported = (...expected: readonly number[]) =>
+        until(
+          `the reports ${expected}`,
+          rowProbe(() => Bun.deepEquals(counts, expected))
+        );
+      await isReported(0);
+
+      const raw = personMail({ body: WORDS });
+      dispatch.stores(raw);
+      const journal = host.journal();
+      journal.hold((row) => names(row, RECORDED_MESSAGE));
+      const { elapse } = holdPlainTimeouts();
+      const passes = async (ms: number): Promise<void> => {
+        setSystemTime(new Date(Date.now() + ms));
+        await elapse();
+      };
+      const word = envoy.library.give("m-1", raw);
+      await until(
+        "the message to wait for the record",
+        rowProbe(() => journal.waiting().length > 0)
+      );
+      await passes(HELD_REPORT_AFTER_MS);
+      await isReported(0, 1);
+
+      journal.release();
+      expect(await word).toBe("handled");
+      await passes(HELD_REPORT_GAP_MS);
+      await isReported(0, 1, 0);
+      expect(host.typed.map(({ text }) => text)).toEqual([WORDS]);
     })
   );
 
