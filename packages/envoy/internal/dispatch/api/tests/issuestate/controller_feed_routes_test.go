@@ -173,16 +173,21 @@ func requireOneIssueFeed(t *testing.T, database *store.Store, what string, since
 }
 
 // requirePriorityFeeds holds that the latest write of the priority id since wrote one feed to each
-// project of members, that says "A strategic priority of KEYS changed" of that project's issues
-// that serve it, holds each of those issues alone, and names neither the priority nor any of hidden.
-func requirePriorityFeeds(t *testing.T, database *store.Store, what string, since int64, id string, members map[string][]string, hidden ...string) {
+// project of members, that says "A strategic priority that KEYS serve was DONE" of that project's
+// issues that serve it, holds each of those issues alone with field, and names neither the priority
+// nor any of hidden.
+func requirePriorityFeeds(t *testing.T, database *store.Store, what string, since int64, id, field, done string, members map[string][]string, hidden ...string) {
 	t.Helper()
 	feeds := requireOneFeedEach(t, database, what, since, "priority.updated", latestPriorityWrite(t, database, id), "priority", members)
 	for project, feed := range feeds {
-		requireFeedText(t, what, feed, "A strategic priority of "+strings.Join(members[project], ", ")+" changed")
+		serve := " serve"
+		if len(members[project]) == 1 {
+			serve = " serves"
+		}
+		requireFeedText(t, what, feed, "A strategic priority that "+strings.Join(members[project], ", ")+serve+" was "+done)
 		for _, change := range feed.payload.Changes {
-			if change != (model.ControllerFeedChange{Kind: change.Kind, Issue: change.Issue}) {
-				t.Errorf("%s: %s's feed holds the change %+v, want an issue alone", what, project, change)
+			if change != (model.ControllerFeedChange{Kind: change.Kind, Issue: change.Issue, Field: field}) {
+				t.Errorf("%s: %s's feed holds the change %+v, want an issue alone with field %q", what, project, change, field)
 			}
 		}
 		requireFeedOmits(t, what, feed, append([]string{id}, hidden...)...)
@@ -235,11 +240,11 @@ func exerciseFeedIssuePatch(t *testing.T, rig *testserver.ControllerAPIRig, rout
 
 	since := patch("gain the parent's priority and membership", map[string]any{"parent": parent.Key})
 	requireOneIssueFeed(t, rig.Database, "a move under a parent", since, "issue.updated", project, child.Key, "level",
-		"The priority of "+child.Key+" is now P3\nThe strategic priorities of "+child.Key+" changed")
+		"The priority of "+child.Key+" is now P3\n"+child.Key+" now serves another strategic priority")
 
 	since = patch("serve a priority explicitly", map[string]any{"advances": []string{added}})
 	requireOneIssueFeed(t, rig.Database, "an explicit membership", since, "issue.updated", project, child.Key, "membership",
-		"The strategic priorities of "+child.Key+" changed")
+		child.Key+" now serves another strategic priority")
 
 	since = patch("give the issue its own priority", map[string]any{"priority": 2})
 	requireOneIssueFeed(t, rig.Database, "an own priority", since, "issue.updated", project, child.Key, "level", "The own priority of "+child.Key+" is now P2")
@@ -429,7 +434,7 @@ func exerciseFeedPriorityPatch(t *testing.T, rig *testserver.ControllerAPIRig, r
 
 	since = newestEventID(t, rig.Database)
 	apitest.RequireTaken(t, "rename the priority", sendFeedMutation(t, rig, route, id, map[string]any{"title": "New name"}), http.StatusOK)
-	requirePriorityFeeds(t, rig.Database, "a priority rename", since, id, members, "Old name", "New name")
+	requirePriorityFeeds(t, rig.Database, "a priority rename", since, id, "title", "renamed", members, "Old name", "New name")
 
 	before := priorityRank(t, rig.Database, id)
 	since = newestEventID(t, rig.Database)
@@ -438,7 +443,7 @@ func exerciseFeedPriorityPatch(t *testing.T, rig *testserver.ControllerAPIRig, r
 	if after == "" || after >= before {
 		t.Fatalf("priority order moved from %q to %q, want an earlier rank", before, after)
 	}
-	requirePriorityFeeds(t, rig.Database, "a priority move", since, id, members, "New name", anchor, "Earlier priority")
+	requirePriorityFeeds(t, rig.Database, "a priority move", since, id, "rank", "moved to another rank", members, "New name", anchor, "Earlier priority")
 }
 
 func exerciseFeedPriorityDelete(t *testing.T, rig *testserver.ControllerAPIRig, route api.MountedRoute) {
@@ -448,5 +453,5 @@ func exerciseFeedPriorityDelete(t *testing.T, rig *testserver.ControllerAPIRig, 
 	member := rig.Issue(t, apitest.BrokerTestProject, "Issue serving the deleted priority", map[string]any{"advances": []string{id}})
 	since := newestEventID(t, rig.Database)
 	apitest.RequireTaken(t, "delete a priority with a member", sendFeedMutation(t, rig, route, id, nil), http.StatusNoContent)
-	requirePriorityFeeds(t, rig.Database, "a priority deletion", since, id, map[string][]string{apitest.BrokerTestProject: {member.Key}}, title)
+	requirePriorityFeeds(t, rig.Database, "a priority deletion", since, id, "deleted", "deleted", map[string][]string{apitest.BrokerTestProject: {member.Key}}, title)
 }

@@ -2585,7 +2585,10 @@ The four share one module, which pins their dependency versions, and one image; 
   An issue below that already serves the priority some other way does not count as touched.
   A feed names only its own project's issues, and names the writer of another project's issue as the feed's system actor.
   A feed names no strategic priority, whoever gets it: for a change of one, or of those that an issue serves, it names the issues of its project that the change touches.
-  It names the 20 with the lowest numbers and says how many more there are, and the controller reads the priorities from Dispatch.
+  Each of its lines names the 20 with the lowest numbers and says how many more there are, and the controller reads the priorities from Dispatch.
+  It says what changed: a priority that the issues serve was renamed, moved to another rank or deleted, or an issue now serves another priority, no longer serves one, or now serves directly one that it served through an issue above it, or the reverse.
+  Each change of the feed holds the same kind, in `field` for a priority and in `after` for an issue.
+  Where the data does not tell what changed for an issue (a priority that is not live, or an older parent that no event names), the line says only that its strategic priorities changed, and its change holds the issue alone.
   The trigger runs at commit so that every event and row of the write is in place, and as the owner so that a feed reaches a project the writer cannot read.
   A second trigger takes the rows of the projects a feed may number when the event is appended, in key order, so the feed's commit does not wait, under the advisory lock of `priority_members`, for a project row that a create holds.
   A write that changes no priority, a description or owner edit of a priority, a title or rank write that keeps the value, and the copies a priority write leaves on the issues below it give no feed of their own.

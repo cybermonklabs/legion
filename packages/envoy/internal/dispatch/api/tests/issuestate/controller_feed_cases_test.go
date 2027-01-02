@@ -235,7 +235,8 @@ func TestAReopenAndOtherIssueEditsWriteNoFeedAndEachCloseWritesOne(t *testing.T)
 // TestAMoveBetweenParentsInAnotherProjectFeedsOnlyTheMovedIssuesProject: an issue moved from one
 // parent to another, both in another project and each serving a priority of its own, changes what
 // it and its child serve. Its own project gets one controller.feed that names the moved issue
-// alone: the child, in the same project, is not named. The parents' project gets none.
+// alone, once for the priority that it now serves and once for the one that it no longer serves:
+// the child, in the same project, is not named. The parents' project gets none.
 func TestAMoveBetweenParentsInAnotherProjectFeedsOnlyTheMovedIssuesProject(t *testing.T) {
 	t.Parallel()
 	rig := newTriggerFeedRig(t)
@@ -249,8 +250,9 @@ func TestAMoveBetweenParentsInAnotherProjectFeedsOnlyTheMovedIssuesProject(t *te
 	patchFeedIssue(t, rig, "move the child to the new parent", child.Key, map[string]any{"parent": next.Key})
 	const what = "a move between serving parents"
 	feeds := requireOneFeedEach(t, rig.Database, what, since, "issue.updated", sourceEventID(t, rig.Database, child.Key, "issue.updated"), "membership",
-		map[string][]string{apitest.BrokerTestProject: {child.Key}})
-	requireFeedText(t, what, feeds[apitest.BrokerTestProject], "The strategic priorities of "+child.Key+" changed")
+		map[string][]string{apitest.BrokerTestProject: {child.Key, child.Key}})
+	requireFeedText(t, what, feeds[apitest.BrokerTestProject],
+		child.Key+" now serves another strategic priority\n"+child.Key+" no longer serves a strategic priority")
 	requireFeedOmits(t, what, feeds[apitest.BrokerTestProject], grandchild.Key, old.Key, next.Key, "old-work", "new-work")
 }
 
