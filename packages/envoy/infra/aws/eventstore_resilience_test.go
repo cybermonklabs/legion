@@ -63,6 +63,17 @@ func eventStoreCommand(t *testing.T, children map[string]pulumitest.Registration
 	return step.Inputs.RunCommand[0]
 }
 
+func TestEventStoreConfigureInstallsNKeyReader(t *testing.T) {
+	children, _ := mustRunStore(t, exampleStoreArgs())
+	files, _ := eventStoreHostFiles(t, children, "example-store")
+	const path = "/etc/event-store/reader/redpanda-connect.yaml"
+	require.Contains(t, files, path, "the configure document must install the reader configuration")
+	require.Equal(t, readGolden(t, "eventstore-reader.golden.yaml"), files[path])
+	command := eventStoreCommand(t, children, "example-store")
+	require.Equal(t, 1, strings.Count(command, "\nput "+path+" "), "the configure document must install the reader configuration once")
+	require.Contains(t, command, "\nput "+path+" 0644 ", "the non-root reader must be able to read its configuration")
+}
+
 func TestEventStoreDoesNotFormatUnknownNonzeroData(t *testing.T) {
 	children, _ := mustRunStore(t, exampleStoreArgs())
 	files, _ := eventStoreHostFiles(t, children, "example-store")
@@ -154,6 +165,12 @@ func eventStorePolicyAllows(t *testing.T, policy, action, arn, sourceInstance st
 	return got
 }
 
+// TestEventStoreSchedulesBackupsToRetainedPrivateS3 checks the grants for the
+// archive and lock requests captured from TestLifecycleBackupReadsBackFromAnIsolatedKeeper
+// in eventstore/backup_live_test.go. It also checks the archive discovery step in
+// docs/aws-event-store.md and the multipart upload and recovery permissions.
+// See https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html
+// for the S3 operation-to-permission mapping.
 func TestEventStoreSchedulesBackupsToRetainedPrivateS3(t *testing.T) {
 	children, _ := mustRunStore(t, exampleStoreArgs())
 	bucket := children["example-store-backups"]
@@ -175,23 +192,49 @@ func TestEventStoreSchedulesBackupsToRetainedPrivateS3(t *testing.T) {
 	policy := inputsOf(t, children, "example-store-instance-backups")["policy"].(string)
 	const bucketArn = "arn:aws:s3:::example-event-archives"
 	const archive = bucketArn + "/events/fixture.tar"
-	for _, attempt := range []struct {
-		action, arn string
-		allowed     bool
-	}{
-		{"s3:ListBucket", bucketArn, true},
-		{"s3:ListBucket", bucketArn + "-other", false},
-		{"s3:GetObject", archive, true},
-		{"s3:PutObject", archive, true},
-		{"s3:AbortMultipartUpload", archive, true},
-		{"s3:ListMultipartUploadParts", archive, true},
-		{"s3:PutObject", bucketArn + "/events-old/fixture.tar", false},
-		{"s3:GetObject", bucketArn + "-other/events/fixture.tar", false},
-		{"s3:DeleteObject", archive + ".lock", true},
-		{"s3:DeleteObject", archive, false},
-		{"s3:DeleteBucket", bucketArn, false},
+	const lock = archive + ".lock"
+	type request struct{ operation, arn string }
+	backupAndReadback := []request{
+		{"HeadObject", archive},
+		{"HeadObject", lock},
+		{"PutObject", lock},
+		{"GetObject", lock},
+		{"PutObject", archive},
+		{"DeleteObject", lock},
+		{"GetObject", archive},
+	}
+	discoveryAndMultipart := []request{
+		{"ListObjectsV2", bucketArn},
+		{"CreateMultipartUpload", archive},
+		{"UploadPart", archive},
+		{"CompleteMultipartUpload", archive},
+		{"ListParts", archive},
+		{"AbortMultipartUpload", archive},
+	}
+	for _, req := range append(backupAndReadback, discoveryAndMultipart...) {
+		action := req.operation
+		switch req.operation {
+		case "HeadObject":
+			action = "GetObject"
+		case "ListObjectsV2":
+			action = "ListBucket"
+		case "CreateMultipartUpload", "UploadPart", "CompleteMultipartUpload":
+			action = "PutObject"
+		case "ListParts":
+			action = "ListMultipartUploadParts"
+		}
+		t.Run(req.operation+strings.TrimPrefix(req.arn, bucketArn), func(t *testing.T) {
+			requireEventStoreGrant(t, policy, "s3:"+action, req.arn, true)
+		})
+	}
+	for _, refused := range []struct{ action, arn string }{
+		{"s3:ListBucket", bucketArn + "-other"},
+		{"s3:PutObject", bucketArn + "/events-old/fixture.tar"},
+		{"s3:GetObject", bucketArn + "-other/events/fixture.tar"},
+		{"s3:DeleteObject", archive},
+		{"s3:DeleteBucket", bucketArn},
 	} {
-		requireEventStoreGrant(t, policy, attempt.action, attempt.arn, attempt.allowed)
+		requireEventStoreGrant(t, policy, refused.action, refused.arn, false)
 	}
 
 	files, enabled := eventStoreHostFiles(t, children, "example-store")
