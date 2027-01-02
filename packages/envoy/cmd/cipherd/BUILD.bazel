@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "go_control_run_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
@@ -464,6 +465,7 @@ go_test(
         "airlock_settings_test.go",
         "airlock_tls_test.go",
         "answer_record_test.go",
+        "app_operation_caller_leaves_e2e_test.go",
         "app_operations_check_test.go",
         "approval_page_test.go",
         "approvals_test.go",
@@ -654,9 +656,11 @@ go_test(
     tags = ["cpu:2"],  # keep
     tools = ["jq"],  # keep
     deps = [
+        "//packages/envoy/cipherappops",
         "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/githubrate",
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/api",
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
@@ -728,6 +732,7 @@ go_test(
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/testgrpc",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
@@ -746,7 +751,10 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nkeys//:nkeys",
+        "@com_google_cloud_go_kms//apiv1/kmspb",
         "@io_opentelemetry_go_otel//:otel",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//credentials",
         "@org_golang_google_grpc//grpclog",
         "@org_golang_x_oauth2//:oauth2",
     ] + select({
@@ -1057,6 +1065,28 @@ go_test_part(
     services = ["postgres"],
     shared = True,
     tags = ["cpu:2"],
+)
+
+# keep
+go_control_run_test(
+    name = "control_app_operation_caller_leaves_run",
+    size = "small",
+    deadline = 60,
+    env = {
+        "CIPHERD_RELEASED_NATS_SERVER": "$(rlocationpath //bazel/tools:nats_server_2_15_4_published)",
+        "ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES),
+    },
+    filter = "TestTheBinaryCountsAnAppOperationWhoseCallerLeavesAsCancelled",
+    library = "//packages/envoy/internal/cipher/kmssign",
+    message = [
+        "after an operation whose caller left, the counts are map[outcome=\"failed\",code=\"HTTP_503\",caller_class=\"account\":1 outcome=\"served\",code=\"HTTP_401\",caller_class=\"account\":1]; want map[",
+        "want no \"broker: GitHub App operation failed\" line",
+        "asymmetric sign with projects/acme/locations/us-central1/keyRings/github-apps/cryptoKeys/widgets-app/cryptoKeyVersions/1 failed: Canceled",
+    ],
+    patch = "controls/app-operation-caller-leaves/kms-drops-the-cancel.patch",
+    services = ["postgres"],
+    tags = ["cpu:2"],
+    test = ":cipherd_judge_serving_s1_test",
 )
 
 # keep
