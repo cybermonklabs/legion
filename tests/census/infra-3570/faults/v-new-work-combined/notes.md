@@ -1,1 +1,2 @@
 - The map's row "none / case not found" for fault 8 (TestWithdrawDefectAnswersEachCase, DEFECT_WITHDRAW_NOT_OWNER) is removed: that case does not exist; the control rows of fault 8 on the real cases replace it.
+- The twin has the same text as v-new-work; it takes v-new-work's treatment rows it lacked (branch and base resolution, creation at the current base, later unmerged commits kept, fallback when the old base is gone, and the admission and reopen tests), and v-new-work takes the twin's TestReconcileNeverReadmitsAChildAsARoot.
