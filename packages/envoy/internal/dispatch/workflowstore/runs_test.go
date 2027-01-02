@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -290,14 +291,53 @@ func TestAnAttemptChangesOnlyTheRecordOfANodeWithNoEnd(t *testing.T) {
 	for _, field := range reflect.VisibleFields(reflect.TypeFor[Step]()) {
 		open := node
 		reflect.ValueOf(&open.Step).Elem().FieldByIndex(field.Index).SetZero()
-		if changed := recordText(OverNode(open, attempt)) != recordText(open); changed != (field.Name == "StartedAt") {
-			t.Errorf("the attempt changes the record of an ended node without its %s: %t", field.Name, changed)
+		if recordText(OverNode(open, attempt)) != recordText(open) {
+			t.Errorf("the attempt changes the record of an ended node without its %s", field.Name)
 		}
 	}
 	open := node
 	open.EndedAt, open.Result = nil, ""
 	if recordText(OverNode(open, attempt)) == recordText(open) {
 		t.Error("the attempt changes nothing of a node with no end")
+	}
+	open.StartedAt = nil
+	if started := OverNode(open, attempt).StartedAt; started != nil {
+		t.Errorf("the attempt gives a node without a start time the start %s", started)
+	}
+}
+
+func TestTheNamedPullRequestsOfARun(t *testing.T) {
+	t.Parallel()
+	pull := func(number int) *StepPullRequest { return &StepPullRequest{Repo: acceptanceRepo, Number: number} }
+	imported := StepRead{
+		Step:        Step{PullRequest: pull(1), MadeBy: model.Actor{Kind: "session", ID: "legion-daemon:LEG"}},
+		TeamProject: "TEAM", Starts: []RunStart{{PullRequest: pull(2)}, {PullRequest: pull(3)}, {PullRequest: pull(2)}, {}}, recorded: pull(1),
+	}
+	attempt := imported
+	attempt.Step, attempt.recorded = Step{PullRequest: pull(2)}, nil
+	for name, test := range map[string]struct {
+		run  StepRead
+		sees []string
+		want string
+	}{
+		"both forms, to a reader who sees both":                             {imported, []string{"LEG", "TEAM"}, "1 2 3"},
+		"both forms, to a reader who does not see the team":                 {imported, []string{"LEG"}, "1 2-hidden 3-hidden"},
+		"both forms, to a reader who does not see the writer of the record": {imported, []string{"TEAM"}, "1-hidden 2-hidden 3-hidden"},
+		"an attempt alone, to a reader who sees the team":                   {attempt, []string{"TEAM"}, "2 3"},
+		"an attempt alone, to a reader who does not see the team":           {attempt, nil, "2-hidden 3-hidden"},
+		"a run that names none":                                             {StepRead{}, nil, ""},
+	} {
+		var got []string
+		for _, named := range test.run.NamedPullRequests(func(project string) bool { return slices.Contains(test.sees, project) }) {
+			text := strconv.Itoa(named.Number)
+			if named.Hidden {
+				text += "-hidden"
+			}
+			got = append(got, text)
+		}
+		if text := strings.Join(got, " "); text != test.want {
+			t.Errorf("%s: the run names the pull requests %q, want %q", name, text, test.want)
+		}
 	}
 }
 

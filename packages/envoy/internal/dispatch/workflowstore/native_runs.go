@@ -60,6 +60,9 @@ func IssueNativeRuns(ctx context.Context, q store.Queryer, issue string, cut *ti
 			report: facts.undatedReports[run.ID], model: run.Model != "",
 			result: !unreported || run.Result == ResultStopped || len(attempt.Launches) == 0,
 		}.members()
+		if unreported && run.EndedAt == nil {
+			run.Result = ""
+		}
 		runs = append(runs, run)
 	}
 	return runs, undated, nil

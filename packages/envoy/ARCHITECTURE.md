@@ -2177,10 +2177,10 @@ The six share one module, which pins their dependency versions, and one image; t
   Such an attempt counts for the number of a later one in every answer, so a run has the same number in all of them.
   A start that has no session yet changes nothing of the run: the newest start that has one, or the one that the run's report came from, gives the run its agent, its end and the result `stopped`.
   A run that both forms hold is its step node until the attempt ends it, and a node that has an end of its own stays as it is.
-  Only a start time that the node lacks comes from the attempt in both cases.
   An attempt that ended or that its task let go before any session took it up is no run of its own, but it ends its step node.
   Where the attempt gives the end, each fact that the attempt names takes the place of the node's: the agent, the session, the type, the model and the pull request of the start that ended the run, the two commits, the report and the rating.
-  The starts of such a run and their pull requests come from the attempt at once, so a rule finds the sessions and the pull requests of a run through them, not through the one that the run shows.
+  The starts of such a run and their pull requests come from the attempt at once, so a rule finds the sessions of a run through its starts, and its pull requests through `NamedPullRequests`, not through the one that the run shows.
+  A node without a start time stays without one, because an import that knows no start time gives the attempt the time of the import.
   `workflowstore.OverNode` makes that one run for every reader but the changes of a day, whose SQL statement keeps the two rules for the acceptances, and the list of finished tasks, whose SQL statement leaves out an attempt that has a step node.
   At a past time, a run that a continued import brought is its step node until the time holds its accepted report, since no record dates that import.
   The step nodes alone answer the events of a step's writes, the rules of an import, and the acceptance of a pull request (`IssueSteps`).
