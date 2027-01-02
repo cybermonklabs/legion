@@ -1140,12 +1140,24 @@ It starts a new conversation, and the daemon reports once that the old one is lo
 A transcript with nothing of the conversation, for example an empty one, counts as missing, because Claude Code ends when it is told to resume it.
 When the session database or a folder cannot be read, the daemon keeps the conversation and tries the start again.
 
-A role that a plan or a repository defines follows the built-in role of its type: `planning` the planner, `implementation` the implementer, `testing` the tester and `review` the reviewer.
+A role that a plan or a repository defines follows the built-in role of its type: `design` the architect, `planning` the planner, `implementation` the implementer, `testing` the tester and `review` the reviewer.
 Where that role is in `acp_roles`, the role's agent has the same program, skills and way to get its task.
-In a pod whose launcher is too old for that program, its agent runs on Oh My Pi, and it moves in a new conversation with its first task in a newer pod.
+Where that program is Claude Code and the pod's launcher is too old for it, the role's agent runs on Oh My Pi, and it moves in a new conversation with its first task in a newer pod.
 The retro that Dispatch adds follows the implementer.
 A retro that a plan defines follows the role of its type.
-A role of the type `design`, or of a type that the deployment defines, runs on Oh My Pi.
+A role of a type that the deployment defines runs on Oh My Pi.
+
+On Kubernetes, every role in `acp_roles` but the controller needs `runtime.kubernetes.agent_secrets.exchange_audience`.
+The daemon registers the key of each agent process with the secrets broker, and Dispatch then gives the task only to the process with that key.
+Until the broker has confirmed the key, the agent hears of no task. The daemon tries the registration again by itself.
+The architect's agent registers a plan, takes a task of another issue and asks for the close of its issue with `dispatch plan register`, `dispatch task take` and `dispatch issue close`.
+`dispatch read --issue` shows it why an issue does not start.
+Each of the first three commands signs its request to the daemon with the key of the agent's own process, and the daemon finds the agent by that key.
+Under tmux the launcher in the agent's pane makes that key at each start and keeps it in the agent's own Claude Code directory.
+
+`acp_roles` takes `controller` only with `controller: daemon`, because a controller that a person starts runs in that person's own Oh My Pi.
+Such a controller reads the state and acts on agents with the `legion controller` commands.
+The daemon records its session itself and sends it the start message through Envoy, again and again until the session takes it.
 
 ## The full run of `main`
 
@@ -1470,20 +1482,22 @@ A step that names a role neither Legion, the plan nor a role file of the reposit
 An owner's launch tells it, beside Legion's five step roles, each role the role files of its issue's repository define at the commit its default branch stands at, `<name> (<type>)` and ` with the model <model>` where the file names one, where it names no model or one the deployment lists; a file that defines no role is left out and logged, and a read that fails tells it none and is logged, since `register_plan` reads each file a plan names anyway.
 
 `role_types` lists additional type labels in the deployment's settings. It does not limit the types a plan block or repository role file can name: any label that follows the role grammar is valid.
-`worker_backends` takes Legion's issue roles alone, `role_config_files` takes those and the controller, and a hook's `roles` takes the planner, the implementer, the tester, the reviewer and the merger.
+`worker_backends` and `role_config_files` take Legion's issue roles and the controller, and a hook's `roles` takes the planner, the implementer, the tester, the reviewer and the merger.
 The project's `default_steps` and the operator's `legion claims spawn` take Legion's roles, never a role an issue's plan or a repository's file defines; a default step of another role is refused as none of the roles of Legion's a project's default steps may name.
 
 A step of a role an issue's plan defines runs at the phase `step`, at the place the task's steps give it.
 It writes no handoff record: it reports its step with `handoff_complete`, the verdict `pass` or `fail` and the commit its workspace stands on, and a fail may name `return_to`, the place of an earlier step of its task.
-Such a role runs on Oh My Pi.
+Such a role runs on Oh My Pi unless `acp_roles` names the built-in role of its type.
 The daemon puts `roles/pod.md` first and `roles/common.md` last, with the role's own text from its block or file between them.
 For `planning`, `implementation`, `testing` and `review`, the daemon puts the corresponding built-in instructions just before the role's own text.
 These instructions apply within the role's existing authority.
 The rest of the prompt follows as for Legion's roles: the sentence that says which claim it is, the deployment's `instructions` and each drawn arm's (below, "A role's system prompt is a file").
-Where the role names a `model`, which must be one `models` lists, its agent runs that model (`--model <model>`); without one, Oh My Pi runs its `default` model role (`--model @default`).
+Where the role names a `model`, which must be one `models` lists, its agent runs that model (`--model <model>`); without one, such a role on Oh My Pi runs its `default` model role (`--model @default`).
 The role acts on GitHub as the implement App where its type is `implementation`, and as the review App for another type or none.
 Under `runtime: kubernetes` an issue pod is built with a launcher and a role Secret for each agent of the issue's plan in force whose name none of Legion's roles has, the agent of a role the plan defines among them.
-An issue pod built before the plan named such an agent runs it once the pod's update round replaces the pod.
+The pod also has sixteen free places, each with a launcher and a role Secret of its own.
+An agent that the plan names only after the pod was built starts in one of them, and its claim then has the name of the place, such as `place-1`.
+An issue pod from a release before the free places runs such an agent once the pod's update round replaces the pod.
 The round opens when the agent has to start, not when the plan names it.
 Until then a start of the agent waits on its row, and a launch the supervisor makes itself, such as a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
 Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and then replaces the pod without a read of its workspace.
@@ -1498,10 +1512,10 @@ worker_backends:
   implementer: claude
 ```
 
-Each key is one of Legion's issue roles (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`).
-A role left out runs on Oh My Pi, and the controller always uses Oh My Pi.
+Each key is one of Legion's issue roles (`architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger`) or `controller`.
+A role left out runs on Oh My Pi, and so does a controller that a person starts.
 Each value is `omp`, `claude`, or `codex`.
-Claude Code runs the phase workers under either runtime.
+Claude Code runs the phase workers under either runtime, and the architect and the controller where `acp_roles` names them.
 Its Kubernetes worker image carries the claude-envoy plugin and the pin from which the pod installs and verifies Claude Code at launch.
 Codex runs the implementer alone.
 The loader refuses a role on a harness that cannot run it and names both.
@@ -1662,8 +1676,9 @@ Legion reports the number of model calls for Codex steps as unknown because the 
 
 ## A role on Oh My Pi, run by the pod's launcher
 
-`acp_roles` takes `planner`, `implementer`, `tester`, `reviewer` and `merger`, one of them or several.
+`acp_roles` takes `architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger` and `controller`, one of them or several.
 Where such a role runs on Oh My Pi, the pod's launcher runs Oh My Pi itself over the Agent Client Protocol (`omp acp`), and the role reads its task with `dispatch task start`.
+The controller has no task and gets its first words as a message.
 The deployment must run under Kubernetes.
 Where `acp_roles` names `implementer`, `codex_issues` must be empty.
 The model, the provider keys, both extensions and the settings files are those of any other Oh My Pi role: `PI_CONFIG_FILES` names the operator's files, then those that `role_config_files` gives the role, then the `config_files` of the project's `memory`.
@@ -1935,7 +1950,8 @@ A name in no row of this table is the pane's as the daemon holds it.
   take --resume-in-cwd …`, or `boot gate: the daemon could not read whether …`). The refusal
   names the version, or that it could not be read, and the invocation as the daemon shows it
   with `omp_launch_prefix`: the prefix's program and how many arguments follow, never an
-  argument. Every deployment reads it, since the architect runs on Oh My Pi alone. Install an
+  argument. The boot gate, with each of its checks, runs only where a role that the daemon
+  launches runs on Oh My Pi. Install an
   Oh My Pi that takes the flag (the cybermonklabs/oh-my-pi releases from
   `v18.18.6-sami.20261203-024609`; the one this release's `.omp-pin` names takes it) and point
   `omp_invocation` or `LEGION_OMP_PATH` at it.
@@ -2150,7 +2166,8 @@ A name in no row of this table is the pane's as the daemon holds it.
   runtime. After two launches of one session in a row end before the session finishes a turn — a
   death the daemon charges, before or after ready, or a retirement at the registration deadline —
   the next launch starts a fresh session. `controller_session_max_age_hours` (72 by default, `0`
-  off) is how old the session, read from its id, may grow before a launch the daemon makes of it
+  off) is how old the session may grow, read from its ID, or counted from its first registration
+  where its ID tells no time, as with Claude Code, before a launch the daemon makes of it
   starts a fresh session instead of resuming it: every launch of the controller that no
   operator's request raised, a death's, a launch failure's, a pod update's or displacement's, a
   stale-plugin refresh's, the keeper's start or retry, and the boot relaunch of an unfinished
@@ -2232,7 +2249,7 @@ The daemon logs one warning at every boot that says so and names this key.
 The switch is one sudo rule, which the operator writes and the daemon never installs:
 
 ```sudoers
-legion ALL=(legion-pane) NOPASSWD:SETENV: /usr/local/bin/legion worker-shim *
+legion ALL=(legion-pane) NOPASSWD:SETENV: /usr/local/bin/legion worker-shim *, /usr/local/bin/legion pane-host *
 ```
 
 `legion` is the daemon's own Unix user, `legion-pane` the pane user, and the path names the
@@ -2262,8 +2279,9 @@ The dynamic linker drops `TMPDIR`, `LD_LIBRARY_PATH`, `LD_PRELOAD` and a few mor
 environment of every set-user-ID program, sudo among them, before sudo reads it, so no `Defaults`
 line lets those through and no pane under a pane user can be given one: taking the name out is
 the only remedy.
-The rule admits `worker-shim` and nothing else: every pane and every helper is that one command,
+The rule admits `worker-shim` and `pane-host` and nothing else: a pane runs `worker-shim` or `pane-host launcher`, and every helper runs `pane-host <op>`,
 so the daemon can act as the pane user for its panes and for nothing else on the host.
+With a rule that lacks `pane-host`, sudo refuses every helper, and the daemon does not boot.
 
 The group is the other half.
 The pane user has a group of its own, and every file and directory a pane reads is given that group.
@@ -2524,11 +2542,11 @@ Boot proves the rule works before it starts anything.
 It first reads the daemon's own `/proc/self/mountinfo` and its groups, which no pane can change, and no process of the pane user's, and refuses a `/proc` mounted with a `hidepid` that hides that user's processes from the daemon (any but `0` or `off`, unless the daemon's user is in the group its `gid=` names and the value is not `ptraceable`).
 Under such a `/proc`, supervision, which reads `/proc/<pid>/stat` of every pane it watches, would read a pane whose entry the daemon cannot see as gone and relaunch its claim, and would fail every check of a pane whose read is refused.
 That refusal comes before any helper runs, so it stops the boot and fails `legion config check` whatever a pane does to the helper, one it kills before the helper answers among them.
-Next it runs `legion worker-shim host self-test` through the switch, and refuses a run that sudo refused, quoting sudo's first line of standard error, as well as a uid that is root's, the daemon's own or not the pane user's, and a name of the pane environment that did not arrive.
+Next it runs `legion pane-host self-test` through the switch, and refuses a run that sudo refused, quoting sudo's first line of standard error, as well as a uid that is root's, the daemon's own or not the pane user's, and a name of the pane environment that did not arrive.
 The self-test's helper then waits for one reply from the daemon, and before the daemon replies it reads that helper's own `/proc/<pid>/stat`, the read supervision makes of every pane it watches.
 A read that fails stops no boot, since a pane can make it fail by ending the helper first.
 A host that hides the pane user's processes from the daemon while `/proc/self/mountinfo` shows no `hidepid` option, such as one whose Linux security module refuses the read, makes it fail too.
-Where the self-test proves the setup, it then asks that user, through `legion worker-shim host can-read`, which of the daemon's own
+Where the self-test proves the setup, it then asks that user, through `legion pane-host can-read`, which of the daemon's own
 keys it can read — the `legion.yaml` that holds `postgres_dsn` or an inline `private_key`, each
 of the daemon's own NATS seed and service token files (`nats_daemon_nkey_seed_file` or
 `NATS_DAEMON_NKEY_SEED_FILE`, `nats_daemon_service_token_file` or
@@ -2609,7 +2627,7 @@ The bound rides in the helper's request, and a helper that is not stopped ends i
 At the bound the daemon closes the helper's input, which is how a helper is told to stop, and reads what it answers in the time an orderly stop takes, two seconds.
 The daemon starts each helper's sudo in a session of its own, whose id is the pid of that sudo, so the helper and everything it starts are in that session unless they leave it, and no other process can join it.
 That holds only while sudo runs its command in that session itself: under a sudoers rule with I/O logging (`log_input`, `log_output` or an I/O plugin) sudo runs its command under a monitor in a session of its own, which the daemon cannot name, so the rule must leave I/O logging off.
-A helper still there after that stop is ended with every process of the pane user's in its session: the daemon runs `legion worker-shim host end` as the pane user, through the same sudo rule, which sends each such process SIGTERM and SIGCONT, so that a stopped helper goes on and stops in order, and kills whatever is left two seconds later.
+A helper still there after that stop is ended with every process of the pane user's in its session: the daemon runs `legion pane-host end` as the pane user, through the same sudo rule, which sends each such process SIGTERM and SIGCONT, so that a stopped helper goes on and stops in order, and kills whatever is left two seconds later.
 The end names the session by the pid of the sudo the daemon started, which the daemon has not yet reaped, and never by a pid a helper wrote, so it signals no process that was not started for that act.
 The codegraph build a provision starts leaves the session on purpose, and no end reaches it.
 The end's helper is the pane user's too, so a pane can stop it or have it fail as it can the helper it ends.
@@ -2646,7 +2664,7 @@ The acts, the op each sends and its bound:
 
 - The end of a helper that did not stop (`end`): one minute.
 
-A new act the daemon makes as the pane user is a new op of `legion worker-shim host` with a bound of its own (`paneuser.Bounds`), and this list names it.
+A new act the daemon makes as the pane user is a new op of `legion pane-host` with a bound of its own (`paneuser.Bounds`), and this list names it.
 
 Every request the daemon sends on the worker stream waits on a process of the pane user's too, though none is an act of a helper: under a pane user the pane's own shim, through which each request is answered, and the Oh My Pi it runs, which answers some of them, are that user's.
 
