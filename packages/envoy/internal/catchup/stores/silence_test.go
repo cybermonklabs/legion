@@ -108,7 +108,7 @@ func TestAKindHasAtMostTwoOpenQuestionsForEachPlace(t *testing.T) {
 	member := playStream(t)
 	conn, places := dial(t, member), mailPlaces(most)
 	member.fallsSilent(readQuestions)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	ended := make(chan error, 10)
 	for range cap(ended) {
@@ -121,14 +121,14 @@ func TestAKindHasAtMostTwoOpenQuestionsForEachPlace(t *testing.T) {
 		asked := member.lost(readQuestions)
 		return asked, asked >= 3*most
 	})
-	member.answersTheLost(readQuestions)
-	answered := 0
+	testwait.Until(t, "two open questions for each place", func() (int, bool) {
+		open := member.stillAwaited(readQuestions)
+		return open, open == 2*most
+	})
+	cancel()
 	for range cap(ended) {
-		if testwait.Receive(t, "a read", ended) == nil {
-			answered++
-		}
+		require.Error(t, testwait.Receive(t, "a read", ended))
 	}
-	require.Equal(t, 2*most, answered, "the reads whose question was still open")
 	testwait.Until(t, "each place to be free again", func() (int, bool) {
 		held := len(places.kinds[Mail]) + len(places.late[Mail])
 		return held, held == 0

@@ -29,20 +29,21 @@ type besideTheLeader interface {
 }
 
 type playedStream struct {
-	url string
+	url    string
+	server *natsserver.Server
 
 	mu            sync.Mutex
 	states, reads testnats.Answering
 	askedFor      map[string]int
 	questions     int64
 	silent        map[string]bool
-	unheard       map[string][]func()
+	unheard       map[string][]string
 }
 
 func playStream(t *testing.T) *playedStream {
 	t.Helper()
 	server, _ := testnats.StartOptions(t, &natsserver.Options{ServerName: "played-stream", Host: "127.0.0.1", Port: -1, NoSigs: true})
-	p := &playedStream{url: server.ClientURL(), askedFor: map[string]int{}, unheard: map[string][]func(){}}
+	p := &playedStream{url: server.ClientURL(), server: server, askedFor: map[string]int{}, unheard: map[string][]string{}}
 	leader, cluster, found := strings.Cut(recordInfo, `"cluster":`)
 	require.True(t, found, cluster)
 	conn := dial(t, p)
@@ -58,7 +59,7 @@ func playStream(t *testing.T) *playedStream {
 				_ = msg.Respond(nil)
 				return
 			}
-			if p.hearsNot(subject, func() { _ = msg.Respond(bustest.NamedInfo(subject, []byte(answers.leaders))) }) {
+			if p.hearsNot(subject, msg.Reply) {
 				return
 			}
 			answer := answers.leaders
@@ -82,11 +83,11 @@ func (p *playedStream) takes(how *testnats.Answering, question string) bool {
 	return *how == testnats.AnswersAlone || *how == testnats.AnswersFirst && before%2 == 0
 }
 
-func (p *playedStream) hearsNot(subject string, answer func()) bool {
+func (p *playedStream) hearsNot(subject, reply string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.silent[subject] {
-		p.unheard[subject] = append(p.unheard[subject], answer)
+		p.unheard[subject] = append(p.unheard[subject], reply)
 	}
 	return p.silent[subject]
 }
@@ -106,12 +107,15 @@ func (p *playedStream) lost(subject string) int {
 	return len(p.unheard[subject])
 }
 
-func (p *playedStream) answersTheLost(subject string) {
+func (p *playedStream) stillAwaited(subject string) (open int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	for _, answer := range p.unheard[subject] {
-		answer()
+	for _, reply := range p.unheard[subject] {
+		if p.server.GlobalAccount().SubscriptionInterest(reply) {
+			open++
+		}
 	}
+	return open
 }
 
 func (p *playedStream) URL() string { return p.url }
