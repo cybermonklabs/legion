@@ -217,6 +217,7 @@ func TestAnActorsLaunchHoldsNoModelGatewayKeyAndNoServiceAccountToken(t *testing
 		t.Fatal(err)
 	}
 	disposable := "sk-ant-disposable-" + hex.EncodeToString(nonce)
+	t.Logf("%d", disposable)
 	for _, tc := range []struct {
 		name  string
 		plant func(*runtime.SpawnSpec)
