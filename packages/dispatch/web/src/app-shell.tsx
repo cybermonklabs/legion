@@ -74,7 +74,6 @@ import {
   threadsTabRoute,
 } from "./features/refs/page-routes";
 import { RefPreviewHost } from "./features/refs/RefPreview";
-import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
 import { PageReadTogether } from "./features/refs/reference-reads-together";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
@@ -82,16 +81,9 @@ import { useRecordRecents } from "./features/search/recents";
 import { AppDialog } from "./features/shell/AppDialog";
 import { loadDialogParts } from "./features/shell/dialog-parts-store";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
-import {
-  appKeymap,
-  type KeyBindingDescription,
-  MOD_KEY_LABEL,
-  useKeymap,
-} from "./features/shell/keymap";
 import { LiveUpdatesStopped } from "./features/shell/LiveUpdatesStopped";
 import { PlaceAfterBack } from "./features/shell/PlaceAfterBack";
 import { RailButton } from "./features/shell/RailButton";
-import { focusPageMain } from "./features/shell/roving";
 import { ShellDialogs, ShellSearch } from "./features/shell/ShellDialogs";
 import {
   type OpenNavigation,
@@ -99,14 +91,6 @@ import {
   ShellNavigationContext,
 } from "./features/shell/shell-navigation";
 import { SignInChannel, type UnsentChange } from "./features/shell/sign-in-channel";
-import {
-  COMPACT_VIEWPORT_QUERY,
-  INBOX_PHONE_VIEWPORT_QUERY,
-  INBOX_TIGHT_HEAD_QUERY,
-  MD_VIEWPORT_QUERY,
-  useCloseOnNavigation,
-  useMediaQuery,
-} from "./features/shell/useDialog";
 import { AccountMenu } from "./features/sidebar/AccountMenu";
 import {
   NAV_DRAWER_WIDTH,
@@ -122,13 +106,24 @@ import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { writesOf } from "./features/writes/useWrites";
 import type { Write } from "./features/writes/write-rows";
+import { appKeymap, type KeyBindingDescription, MOD_KEY_LABEL, useKeymap } from "./hooks/keymap";
 import { useColumnEdges, useFloatEdges } from "./hooks/useColumnEdges";
+import {
+  COMPACT_VIEWPORT_QUERY,
+  INBOX_PHONE_VIEWPORT_QUERY,
+  INBOX_TIGHT_HEAD_QUERY,
+  MD_VIEWPORT_QUERY,
+  useCloseOnNavigation,
+  useMediaQuery,
+} from "./hooks/useDialog";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { useKeyboardFit } from "./hooks/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./hooks/userPreference";
 import { AGENT_WORKSPACE_PATH } from "./lib/app-route-paths";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
 import { isPlainClick } from "./lib/plain-click";
+import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./lib/ref-preview-card";
+import { focusPageMain } from "./lib/roving";
 import { rumTracking } from "./lib/rum";
 import { IssueFrameFallback, PageFallback } from "./loading-frames";
 import { routeAt } from "./route-loaders";
