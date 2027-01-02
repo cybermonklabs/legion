@@ -470,7 +470,8 @@ test("priority is pressable even on a closed card; urgency is the open card's na
   page,
 }) => {
   let card = await open(page, 1440);
-  const priority = (target: Locator) => target.getByRole("button", { name: /Priority level of CORE-1/ });
+  const priority = (target: Locator) =>
+    target.getByRole("button", { name: /Priority level of CORE-1/ });
   const picker = page.getByRole("listbox");
   await expect(place(card, "urgency").getByRole("img", { name: "Urgency: High" })).toBeVisible();
   await expect(priority(card).locator("[data-priority-chevron]")).toBeVisible();
