@@ -724,6 +724,9 @@ func TestBeginReturnsEveryTrackedInstanceAfterTheRegistryPrunedIt(t *testing.T) 
 	}
 	unregister(t, pool, first)
 	unregister(t, pool, second)
+	if _, err := pool.Exec(t.Context(), `update public.qualified_need_activation set fence = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'`); err != nil {
+		t.Fatal(err)
+	}
 	if fenced, known := beginActivation(t, pool, uuid.NewString()); !fenced || !slices.Equal(known, want) {
 		t.Fatalf("begin after the registry deleted both legacy rows answers fenced %t with %v; want fenced with %v", fenced, known, want)
 	}
