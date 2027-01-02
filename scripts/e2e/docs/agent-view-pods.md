@@ -19,6 +19,13 @@ An agent with a task would get a reminder after each turn, and that reminder wou
 - `new-pod` gives the case an order that ends the agent's pod, and compares the pod before and after the case.
   Its control is a run with `--control`, where the order does nothing: the case must give UNKNOWN.
 
+  The case `asked` has a [text](../agent-view-texts/hands-over.md) of its own, and is no case of `agent-view-cases.ts`.
+  The architect finishes its task, so the daemon does not start it by itself in the next pod: only a message starts it.
+  A person writes to it while its pod is replaced, and the agent must answer.
+  The daemon's log says whether that start had to wait for the pod (`this start waits for its pod's update round`).
+  The case writes again in up to eight new pods until one start had to wait, and is UNKNOWN when none did.
+  The agent must answer each of those messages, and a fresh view must show each message and its answer once.
+
 ## What a run leaves
 
 `--out` has the tape of the case (`tape.json`), the looks for a daemon (`daemon.jsonl`), and the requests to the model (`model.jsonl` and `bodies/`).

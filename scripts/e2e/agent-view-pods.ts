@@ -20,6 +20,7 @@ import {
   Unknown,
   until,
 } from "./lib/agent-view-copy";
+import { asked, neverWaited } from "./lib/agent-view-asked";
 import { inside, type Place } from "./lib/agent-view-inside";
 import { serveModel } from "./lib/agent-view-model";
 
@@ -33,7 +34,9 @@ const usage = `agent-view-pods.ts: a person watches an agent of Legion in its re
 PROGRAM is omp, claude or codex. The agent is the architect of an issue that has no work.
 PART is one of these, and CASE is a case of agent-view-cases.ts:
   daemon-down  the daemon of the project is stopped, and the case runs while it stays down (basic, message, stop, two)
-  new-pod      what the case orders against the agent replaces the agent's pod (restart, long)
+  new-pod      what the case orders against the agent replaces the agent's pod (restart, long).
+               The case asked is not in that file: the architect has finished its task, so only a message starts it
+               again. A person writes while the pod is replaced, until one such start had to wait for the pod.
   inside       CASE is no case of that file but a pod, issue or controller. A command of the agent there tries the
                launcher's socket, and a stop and a ! command that do not come from Dispatch; each must be refused.
                Each way is also tried by somebody who may, and must then work.
@@ -41,6 +44,8 @@ The controller's pod on omp has no plugins of Legion and Envoy: with them Oh My 
 The case basic on codex runs with the model gpt-6.1-sol, which sends a summary of its reasoning at about every second
 turn: gpt-6.2-sol-daybreak sends none. A run without one is UNKNOWN.
 With --control the order of new-pod does nothing, and the case must not pass.
+In restart and long on omp, what the earlier rows lack of their writer, message and time is named and fails no case:
+they need release 7 of the program.
 
 MODEL_GATEWAY_URL and MODEL_TOKEN_COMMAND are those of agent-system.ts.
 Exit 0 is PASS, 1 is FAIL, and 2 is UNKNOWN. The last line says why.`;
@@ -51,14 +56,14 @@ const programs = { omp: "omp", claude: "claude-code", codex: "codex" } as const;
 type Program = keyof typeof programs;
 const cases = {
   "daemon-down": ["basic", "message", "stop", "two"],
-  "new-pod": ["restart", "long"],
+  "new-pod": ["restart", "long", "asked"],
   inside: ["issue", "controller"],
 } as const;
 type Part = keyof typeof cases;
 type Settings = { out: string; program: Program; part: Part; name: string; control: boolean };
 
 async function begin(copy: Copy, { program, part, name }: Settings): Promise<string> {
-  const spec = join(here, "agent-view-texts/waits.md");
+  const spec = join(here, "agent-view-texts", name === "asked" ? "hands-over.md" : "waits.md");
   await copy.runner("create", "--case", `agent-view-${part}-${name}-${program}`, "--spec-file", spec);
   const manifest = readFileSync(join(copy.out, "run/manifest.json"), "utf8");
   copy.issue = JSON.parse(manifest).issue;
@@ -178,6 +183,13 @@ async function daemonDown(copy: Copy, session: string, name: string): Promise<st
   return found;
 }
 
+async function askedStart(copy: Copy, person: Person, session: string, control: boolean) {
+  const found = await asked(copy, person, session, control, () => idle(person, session));
+  if (!control) return found;
+  if (neverWaited(found)) return [];
+  return [`without a new pod the case gives: ${found.join("; ") || "PASS"}`];
+}
+
 async function newPod(copy: Copy, session: string, name: string, control: boolean) {
   const own = [process.execPath, import.meta.path, "order", "--out", copy.out];
   process.env.AGENT_VIEW_ORDER = program(
@@ -217,6 +229,7 @@ async function play(settings: Settings): Promise<number> {
   mkdirSync(out, { recursive: true });
   const title = `${part} ${name} on ${program}${control ? ", control" : ""}`;
   const copy = new Copy(out);
+  if (program === "omp") process.env.AGENT_VIEW_ROWS_WAIT_FOR = "release 7";
   let found: string[];
   try {
     const session = await begin(copy, settings);
@@ -225,7 +238,9 @@ async function play(settings: Settings): Promise<number> {
       part === "daemon-down"
         ? await daemonDown(copy, session, name)
         : part === "new-pod"
-          ? await newPod(copy, session, name, control)
+          ? name === "asked"
+            ? await askedStart(copy, person, session, control)
+            : await newPod(copy, session, name, control)
           : await inside(copy, person, name as Place, program, (of) => idle(person, of));
   } catch (error) {
     found = [`UNKNOWN ${error instanceof Error ? error.message : error}`];

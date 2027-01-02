@@ -245,7 +245,7 @@ export async function call<T = Json>(
   return JSON.parse(text) as T;
 }
 
-async function inView<T>(person: Person, session: string, work: (view: View) => Promise<T>) {
+export async function inView<T>(person: Person, session: string, work: (view: View) => Promise<T>) {
   const view = new View(person, session);
   try {
     await view.opened();
