@@ -26,8 +26,7 @@ export function newPathAnswer(
   const pathAnswer = { path, place };
   const stoodOnNative = native.connectedAt !== undefined || native.list !== undefined;
   const stoodOn = last?.path ?? (stoodOnNative ? "native" : undefined);
-  const isPutBack = path === "relay" && place === 0;
-  const isLost = isPutBack || (last !== undefined && place < last.place);
+  const isLost = (path === "relay" && place === 0) || (last !== undefined && place < last.place);
   const lost = [
     ...(stoodOn !== undefined && stoodOn !== path && isLost
       ? [
@@ -38,9 +37,10 @@ export function newPathAnswer(
           ),
         ]
       : []),
-    ...(isPutBack && stoodOn !== "relay" ? native.replaced.filter(hasOpenMail) : []).map(
-      (earlier) => leftBehindWords(earlier.session, sessionId, missingSince(earlier))
-    ),
+    ...(path === "relay" && stoodOn !== "relay" && isLost
+      ? native.replaced.filter(hasOpenMail)
+      : []
+    ).map((earlier) => leftBehindWords(earlier.session, sessionId, missingSince(earlier))),
   ];
   if (lost.length === 0) return { pathAnswer };
   const id = PATH_LOSS + crypto.randomUUID();

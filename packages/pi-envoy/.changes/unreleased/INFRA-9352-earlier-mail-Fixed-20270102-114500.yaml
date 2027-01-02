@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Where a loss in Envoy's sign-in puts a session back on the listener's relay with a lower count of
+  moves than before, its agent now also hears that messages to the sessions that it replaced may be
+  missing. Before, it heard this only where the count was zero, and otherwise of its own messages
+  alone.
+time: 2027-01-02T11:45:00Z
+custom:
+  Issue: INFRA-9352

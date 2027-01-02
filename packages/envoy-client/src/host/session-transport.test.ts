@@ -1864,6 +1864,25 @@ describe("a session whose way back to the relay no move has led", () => {
     }
   );
 
+  test.each([
+    { stood: "native", to: "legacy", place: 1, lines: 1 },
+    { stood: "native", to: "legacy", place: 3, lines: 0 },
+    { stood: "relay", to: "legacy", place: 1, lines: 0 },
+    { stood: "relay", to: "native", place: 1, lines: 0 },
+  ] as const)(
+    "reads $lines times of the mail of a session that it replaced, where it stood on $stood with the number 2 and $to comes with $place",
+    async ({ stood, to, place, lines }) => {
+      const world = new World(
+        named({ pathAnswer: { path: stood, place: 2 }, replaces: [earlier] })
+      );
+      await (await startsOn(world, to, place)).transport.close();
+      const ofEarlier = told(world).filter((text) =>
+        text.includes("Messages to session old, which this one replaced, may be")
+      );
+      expect(ofEarlier).toHaveLength(lines);
+    }
+  );
+
   const relayTold = { session: "old", path: "relay", owesNoLoss: true } as const;
   test.each([
     {
