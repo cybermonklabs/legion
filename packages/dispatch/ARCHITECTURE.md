@@ -104,6 +104,8 @@ Each concern goes through one module (paths under `web/src/`):
   The followers of an issue or of a document are read in `session_id` order and then sorted newest heartbeat first, because in the server's default order each heartbeat moves a session, so a reading of several pages would seldom count.
 
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
+  Every kind of write is loaded before the kept writes resume, because the resume forgets a kept write whose kind it does not know: `app.tsx` imports `writes.generated.ts`, which `bun run contributions` renders from each `defineWriteKind` and `watchWriteStores` call of a feature.
+  Every store of words that are not sent yet is a `defineDraftStore` call of its feature, and `app.tsx` tells each store in `drafts.generated.ts` of a sign-in and a sign-out, because a store outside that list keeps a person's words in the browser after the sign-out.
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
   `KEY_REUSED` says that the key is another request's, for example of the same write at an address before it moved, so after it the write may have been saved too; `writeUnderKey` keeps that with the write.
   One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
@@ -237,6 +239,8 @@ Each concern goes through one module (paths under `web/src/`):
 - The reader's own scroll: `lib/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`components/ViewportAnchor.tsx`) is outside it, and so is the focus that a list gives back once it is read again (`features/doc/read-again-focus.ts`), which a press, a key, the wheel or a touch ends too.
 
 - Keys: `useKeymap` (`hooks/keymap.ts`), one stack of scopes, so an open dialog's keys win.
+  A scope is a `*.scope.ts` file of its feature, with the heading and the place that the list of shortcuts gives it.
+  A dialog or a host that stands beside every page is a `*.mount.tsx` file of its feature, with the key that opens it: `bun run contributions` lists the mounts, and the shell draws each at its place (`contributions/mount.tsx`).
 
 - Keys typed into a document that stops taking text: `features/shell/typing-hold.ts`, which holds them so that none becomes a command, since the person who types has not seen that the cursor is gone.
   A hold starts where the field that has the cursor stops taking keys without an act of the person: the document's text, an answer box in it or its link address box is taken away, built again or turned read-only, for whatever reason and however long ago.
@@ -310,7 +314,7 @@ Each concern goes through one module (paths under `web/src/`):
   What counts is the answer to the write's own read, also where it is queued behind an earlier one that a hidden tab or a lost network has paused, or the next answer where it got none: so the control can be pressed again while a late read can still take it away, and the focus is handed on when it does.
   A send of the composer, a change to the kept edits and an answered pick of an issue's field do not go through `useKeyedWrite`, and keep their press the same way through `pressThroughReads`; so do a `useReadBound` hold (`api/read-bound.ts`) and a press on a list of agents (`useListedWrite`), whose read the write store starts.
   A press that only reads (`useReadPress`) ends with the promise of its read, answered or not.
-  A press also ends when the reader goes to another path, by a "Go to" shortcut (`goTo` in `app.tsx`) or by Back or Forward; a "Go to" the page already shown leaves the reader there, and the Inbox's own Back changes only the query, so both keep the press that their hand-off needs.
+  A press also ends when the reader goes to another path, by a "Go to" shortcut (`goTo` in `app-shell.tsx`) or by Back or Forward; a "Go to" the page already shown leaves the reader there, and the Inbox's own Back changes only the query, so both keep the press that their hand-off needs.
   A reader who moves the focus out of the press's places leaves the press: it moves the focus no more, even once the focus comes back, since a focus moved back by a key or a script grants it nothing (`leftPress` in `components/focus-place.ts`).
   An action that a held control accepts after the reader left its press starts a press of its own (`armAcceptedPress` and `armAcceptedHandOff` in `components/focus-place.ts`), and one while the reader stays joins the live press; a focus that only comes back starts none.
   A native label press belongs to its associated held control, except when the reader presses an independently interactive descendant of the label.
