@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "reviewer": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "reviewer"
+  ],
+  "type": "object"
+}

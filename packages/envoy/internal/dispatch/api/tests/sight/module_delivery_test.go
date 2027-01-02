@@ -6,6 +6,7 @@ import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 
 var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 	"GET /api/v2/covered-repositories":                      "a service caller's alone: every person, the control viewer among them, is refused 403 SERVICE_CALLER_REQUIRED before anything is read",
+	"GET /api/internal/issues/{key}/base-merges":            "the passes and the approvals that the merge of an issue's pull requests rests on, of which the walk's server records none; TestFullMembersWhoSeeAnIssueReadItsBaseMerges holds that who does not see the issue reads none",
 	"GET /api/internal/merge-bot/first-readiness":           "the merge bot's first readiness of pull requests, which the walk's server does not record; TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory holds that bob, who does not see PRIV, reads no rank of PRIV's issue",
 	"GET /api/internal/merge-bot/state":                     "the merge bot's proposal and stagings at a report start, which the walk's server does not record; TestMergeBotFirstReadinessPreservesTheFirstRankAndExpiredHistory holds that bob, who does not see PRIV, reads no rank of PRIV's issue in the proposal",
 	"GET /api/v2/merge-bot/groups":                          "the merge bot's queue of pull requests, which the walk's server does not record; TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
