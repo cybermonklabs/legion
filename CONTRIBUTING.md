@@ -341,6 +341,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A function whose body runs `EXECUTE` or a `DO` block, in any form of body, does not parse, or is in another language refuses each new column, with the finding `FUNCTION <function> UNREAD FOR <column>`, which a record can accept after an audit of the body.
 
 - Whenever there are new migrations, the Release Packages check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
+  It builds those tests outside Bazel.
+  It writes the previous release's store migrations to a runfiles archive and points the tests to its state file with `RUNFILES_DIR` and `DAEMON_MIGRATION_BASE_STATE`.
   It leaves out two tests that new migrations can fail by design, and its output names each one: `TestMigrateAppliesNothingASecondTime` asserts that no newer migration exists, and `TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase` asserts the exact catalog.
   It refuses new or changed test failures and missing test results.
   On the candidate-migrated schema it does not run a subtest, one level below a test, whose name is `<table>.<column>` for a column that a new migration adds with `CREATE TABLE` or `ALTER TABLE … ADD COLUMN`, unless a subtest of that name ran on the untouched schema.
