@@ -569,7 +569,7 @@ func (c *checkStatesSettler) park(ctx context.Context, tx pgx.Tx, issue string, 
 			select waited.n, case when waited.waiting then coalesce((
 				select max(w.held_until) from check_states_base_waits w join check_states_owed o on o.id = w.mark
 				where w.repo = waited.repo and o.issue_key = $3 and w.held_until > now()), now())
-			else now() + make_interval(secs => $4) end as at
+			else now() + make_interval(secs => 100 * $4) end as at
 			from unnest($1::text[], $2::bool[]) with ordinality as waited (repo, waiting, n)
 		)
 		select array(select at from held order by n), extract(epoch from (select min(at) from held) - now())::float8`,
