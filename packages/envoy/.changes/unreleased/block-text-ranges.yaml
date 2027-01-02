@@ -1,0 +1,35 @@
+kind: Changed
+body: |-
+  Dispatch can store a long past document block text once, in its document version. A worker pass,
+  which starts paused, replaces a matching past text of 4,096 bytes or more with its byte range,
+  SHA-256 and opening. `document_block_history` still returns the whole text. It refuses a text
+  whose version is missing, or whose own bytes there have changed, instead of returning another
+  text or reporting the block removed. The table column is now `kept_text`. A save or second indexing through
+  `document_block_text_store` restores the row to a whole text.
+
+  Start the pass 12 hours or more after the deploy of this release with `UPDATE
+  public.document_block_text_compaction SET paused = false WHERE singleton`, and pause it by setting
+  `paused = true`. It uses `DISPATCH_MEANING_FILL_DUTY` and
+  `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND`, and however much the rest of the database writes,
+  that rate leaves it at least 5% of the time. Worker logs name each version or text that the pass
+  leaves whole, and count the versions that ran out of time (`versions_skipped`) and those whose
+  stored form is damaged (`versions_damaged`). A short pass reads the documents with a recently
+  written version or text every six hours. A pass over the whole table runs every seven days. Each
+  pass goes on at its place after a restart.
+
+  A process that runs the `worker` role holds one more PostgreSQL connection, for the lease of the
+  pass: 141 in all at the default pool sizes. The lease pool's default is 51 connections, and
+  the Pulumi component's `dispatchConnectionsPerPod` is 141. If you set `connectionBudget`, raise
+  `roles.server` by one for each process that it counts, before you deploy this release.
+
+  This release leaves the rollback floor where it is: each release that Dispatch can go back to reads
+  and saves shortened texts too, with no script.
+
+  `card-questions.sh load` writes each block's text to `document_block_text_store` where the
+  database has that name, and to `document_block_texts` where it has not.
+
+  `dispatch-seed --no-migrate` needs the schema of its own build or of a later one. It refuses a database
+  without the column `document_block_versions.texts_written_at` before it writes a row.
+time: 2026-12-29T09:01:00Z
+custom:
+    Issue: INFRA-7288

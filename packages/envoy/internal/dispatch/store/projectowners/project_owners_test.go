@@ -171,12 +171,7 @@ func TestTheBootsFillWaitsForABusyProjectWithNoConnection(t *testing.T) {
 	insertOwnerlessProjects(t, database, "STRAY")
 	busy := store.ProjectOwner("STRAY")
 	storetest.RequireWaitWithoutConnection(t, database, busy, "the fill of a project's owner", func(ctx context.Context) error {
-		return EnsureProjectOwners(ctx, database.Pool, ownerFallback, func(ctx context.Context, tx pgx.Tx, key, owner string) (func(), error) {
-			if err := store.LockOwner(ctx, tx, busy); err != nil {
-				return nil, err
-			}
-			return giveByUpdate(ctx, tx, key, owner)
-		})
+		return EnsureProjectOwners(ctx, database.Pool, ownerFallback, giveByUpdate)
 	})
 	if got := projectOwner(t, database, "STRAY"); got != ownerFallback {
 		t.Errorf("project STRAY owner = %q, want %q", got, ownerFallback)
