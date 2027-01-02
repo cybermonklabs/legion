@@ -3079,7 +3079,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		kept := row.FirstPublish
 		reroute := kept != nil && kept.Topic != topic && (!legacyChildFailure || kept.Topic != "")
 		// Persist the marker before keeping retry wording so rollback removes the publication.
-		upgrade := legacyChildFailure && kept == nil
+		upgrade := false
 		if reroute || upgrade {
 			if reroute {
 				payload.ResendOf = 0
