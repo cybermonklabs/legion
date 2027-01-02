@@ -1,0 +1,15 @@
+# nats-program-agents-account-admitted: an account that agents' pods run as signs in as a program.
+# package: ./internal/cipher/natscallout/
+# must fail: TestWhoeverIsNoProgramOfOursGetsNoProgramsName/the_accounts_of_agents
+# must fail: TestWhoeverIsNoProgramOfOursGetsNoProgramsName/an_agents_machine_of_Google
+--- a/packages/envoy/internal/cipher/natscallout/programs.go
++++ b/packages/envoy/internal/cipher/natscallout/programs.go
+@@ -125,7 +125,7 @@
+ 	}
+ 	name, err := program.Name(issuer, account.Address)
+ 	switch {
+-	case slices.Contains(p.AgentAccounts, account):
++	case false && slices.Contains(p.AgentAccounts, account):
+ 		return "", refused("is the account of agents' pods")
+ 	case errors.Is(err, program.ErrSharedAccount):
+ 		return "", refused("is an account that several programs can run as")
