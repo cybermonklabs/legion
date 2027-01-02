@@ -12,9 +12,9 @@ body: |-
   `envoy_listener_role_call_longest_wait_seconds` and `envoy_listener_role_messages_carried_over_total`.
   `envoy_listener_role_lane_messages_elsewhere_total` counts the messages that were published on the
   subject of a role that the other side serves. Nothing changes while no group is on the role
-  service's side. The auth service gives a listener one right more, `$JS.API.DIRECT.GET.KV_envoy_roles`,
-  so deploy it before the listeners. The image's label `org.cybermonklabs.envoy.role-rules` is 2 now:
-  move no group while a listener of the stack says less.
+  service's side. Deploy the auth service before the listeners: a listener now reads the holders of
+  several roles in one request, and that service gives the right for it. The image's label
+  `org.cybermonklabs.envoy.role-rules` is 2 now: move no group while a listener of the stack says less.
 time: 2027-01-02T06:00:00Z
 custom:
   Issue: INFRA-8537

@@ -339,10 +339,13 @@ func TestFinishEndsEndsNothingForItsAge(t *testing.T) {
 	f.put(t, inbox, "broken", "x")
 	f.breakCopy(inbox, "broken")
 	f.put(t, inbox, "due", "x")
+	if _, err := f.Waiting(t.Context(), inbox); err != nil {
+		t.Fatal(err)
+	}
 	f.now = f.now.Add(maxAge)
 	store.reads()
 
-	for _, read := range []string{"broken due old refused taken", "broken due"} {
+	for _, read := range []string{"broken old refused taken", "broken"} {
 		unreadable, err := f.FinishEnds(t.Context(), inbox, o)
 		if got, left := store.reads(), f.ids(t); got != read || left != "broken due" || unreadable != 1 || err != nil {
 			t.Errorf("it read %q and left %q, unreadable %d, %v; want %q, %q and 1", got, left, unreadable, err, read, "broken due")

@@ -140,7 +140,7 @@ func TestASessionThatGetsAProjectBackGetsTheRoleMessageThatWaited(t *testing.T) 
 			rig.readsTheMailbox(t)
 			require.Empty(t, rig.roleMessagesThroughMarker(t, standIn, older), "the session gets the message twice")
 			require.Len(t, rig.storedAt(t, mailHidden), row.stored)
-			require.Equal(t, []string{mailHidden}, rig.service.Receipts())
+			require.Equal(t, []string{mailHidden}, rig.receipted())
 		})
 	}
 }
