@@ -561,6 +561,7 @@ test("a teammate's message shows its words under the teammate who sent it, as a 
     uuid: "mailbox",
   })
   expect(live.drawn("e:mailbox")).not.toHaveProperty("eventKind")
+  await identitiesSaved(configDir, ["mailbox"])
 
   const reloaded = liveView(configDir)
   await reloaded.restore()
@@ -2601,6 +2602,7 @@ test("a pane's Envoy card in a history page after the ring evicts it is the fram
   expect(live.replayed().map(({ id }) => id)).not.toContain("e:card")
 
   expect(await live.earlierPage()).toEqual([card, person])
+  await identitiesSaved(configDir, ["card", "person", ...turns.events.map(({ uuid }) => uuid)])
 })
 
 test("a context note says it is a notice and a compaction says it is one, with its summary or with none, after a restore and on an earlier page", async () => {
@@ -2707,6 +2709,10 @@ test("a command echo and an unread prompt this session claimed stay hidden from 
   await appendFile(path, turns.lines)
   for (const event of turns.events) live.record(event)
   expect((await live.earlierPage()).map(({ parts }) => parts)).toEqual(typed)
+  await identitiesSaved(
+    configDir,
+    turns.events.map(({ uuid }) => uuid),
+  )
 })
 
 test("a warm history page reads only the new tail, anchors and selected body during an append", async () => {
