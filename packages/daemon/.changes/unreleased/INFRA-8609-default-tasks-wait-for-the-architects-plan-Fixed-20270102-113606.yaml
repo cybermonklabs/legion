@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Two implementers no longer work on one issue when the default planner reports before the architect has registered its plan. The tasks after the default planner now wait for the architect: the daemon tells it with one `plan-not-taken` notice that they wait, they never start if the architect registers a plan, and they start as soon as its turn ends without one. They start at once when the issue has no architect, when the architect's program has failed for good, or when a default task after the planner has already started, so an upgrade stops no task.
+time: 2027-01-02T11:36:06Z
+custom:
+  Issue: INFRA-8609

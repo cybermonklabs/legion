@@ -3566,6 +3566,7 @@ type taskIssueFacts struct {
 	// retroWorkers holds, for an issue Dispatch shows done, the own tasks of the issue whose current launch ran
 	// the agent of an open retro after the close, with that agent's claim (closedTaskRetroWorkers).
 	retroWorkers map[string]claim.Token
+	waitingTasks map[string]bool
 }
 
 // readTaskIssueFacts reads the local facts a task pass over snapshot decides on (taskGraphInputs, then
@@ -3577,7 +3578,10 @@ func (w *workflowRuntime) readTaskIssueFacts(ctx context.Context, snapshot dispa
 	if err != nil || local.stoppedBy != "" {
 		return local, err
 	}
-	local.retroWorkers, err = w.closedTaskRetroWorkers(ctx, snapshot, team)
+	if local.retroWorkers, err = w.closedTaskRetroWorkers(ctx, snapshot, team); err != nil {
+		return local, err
+	}
+	local.waitingTasks, err = w.defaultTasksWaiting(ctx, snapshot, local)
 	return local, err
 }
 
@@ -4236,7 +4240,7 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 		continuing := found && attempt.Current && attempt.Report == nil && attempt.TaskKey == slot.Key && attempt.TeamRun == slot.TeamRun
 		facts.Slots = append(facts.Slots, taskgraph.Slot{
 			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: cmp.Or(slot.Role, task.Role),
-			Ready: !legacyProduction && slot.Ready && !bound, Cancelled: slot.Cancelled,
+			Ready: !legacyProduction && slot.Ready && !bound && !local.waitingTasks[slot.ID], Cancelled: slot.Cancelled,
 			LaunchReady: slot.LaunchReady && !bound && !waitingAttempts[slot.Attempt] &&
 				(!legacyProduction || continuing && (!closed || local.verifiedClose)),
 			Releasing:          slot.ClosedAt != nil || slot.ReleaseRequired,
