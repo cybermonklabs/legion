@@ -14,10 +14,10 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { documentTextHandler } from "../__tests__/document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../__tests__/document-runtime";
 import { onFakeClock, tick } from "../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../__tests__/frames";
@@ -208,7 +208,7 @@ test("the text and the name of a document with kept edits keep the purpose of th
     );
 
     expect(sent.map(({ path, read }) => [path, read])).toEqual([
-      [`/api/v1/artifacts/${id}/text`, "background"],
+      [`/api/v2/artifacts/${id}`, "background"],
       [`/api/v2/artifacts/${id}`, "background"],
     ]);
   } finally {
@@ -487,11 +487,11 @@ const refusal = (code: string) => Response.json({ code, error: code }, { status:
 
 function answerDocumentWith(text: (request: number) => Response): void {
   answerRequests(
-    ...documentSurfaceHandlers(),
-    http.get("/api/v1/artifacts/:id/text", ({ request }) => {
+    documentTextHandler((request) => {
       note(request.url, request.headers);
       return text(sent.length);
-    })
+    }),
+    ...documentSurfaceHandlers()
   );
 }
 

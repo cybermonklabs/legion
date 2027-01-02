@@ -492,7 +492,7 @@ test("task drawing/inline-fragment: a reference's hover card draws the target's 
   const alice = await probedContext(browser, REFERENCED_WORDS);
   try {
     const page = await alice.newPage();
-    const answers = watchAnswers(page, (path) => path.endsWith("/text"));
+    const answers = watchAnswers(page, (_path, query) => query.toString() === "include=text");
     await page.goto(`/issues/${sourceKey}/conversation`);
     const carried: Carried[] = [];
     for (const target of targets) {
@@ -514,7 +514,7 @@ test("task drawing/inline-fragment: a reference's hover card draws the target's 
         trees.length,
         `${target.fixture.name}: the card read the spec with its tree`
       ).toBeGreaterThan(0);
-      expectKept(trees[0], target.fixture, `${target.fixture.name}: /text`);
+      expectKept(trees[0], target.fixture, `${target.fixture.name}: include=text`);
       carried.push({ label: target.fixture.name, tree: trees[0] });
       evidence.add({
         fixture: target.fixture.name,

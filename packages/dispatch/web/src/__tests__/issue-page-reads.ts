@@ -1,10 +1,4 @@
-import type {
-  Artifact,
-  ArtifactText,
-  GraphReferences,
-  IssueCoverage,
-  IssueReferences,
-} from "@legion/contracts";
+import type { Artifact, GraphReferences, IssueCoverage, IssueReferences } from "@legion/contracts";
 import type { IssueTimeline } from "@legion/contracts/dispatch-api-v2";
 import { http, type RequestHandler } from "msw";
 import { documentReadHandler, listedRows } from "./document-rows";
@@ -74,14 +68,6 @@ export function answerIssuePageReads(
     }),
     emptyTimelineHandler(),
     documentReadHandler(recordOf),
-    http.get("/api/v1/artifacts/:id/text", () =>
-      Response.json({
-        markdown: "",
-        token: "sha256:empty",
-        version: null,
-        unsettled: true,
-      } satisfies ArtifactText)
-    ),
     artifactRecordHandler(recordOf),
     ...decisionsAndReadMarkHandlers()
   );

@@ -6,7 +6,7 @@ import {
 } from "@legion/proof-editor/pending-rows";
 import type { KeptEntry } from "@legion/proof-editor/transport";
 
-import { api, isArtifactDeleted, isDocumentRemoved } from "../../api/client";
+import { api, isArtifactDeleted, isArtifactNotFound } from "../../api/client";
 import { addressPath, copyAddress } from "../../lib/page-address";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 
@@ -78,7 +78,7 @@ export async function readDocumentAnswer(artifactId: string): Promise<DocumentAn
       kind: "live",
     };
   } catch (error) {
-    if (isDocumentRemoved(error)) {
+    if (isArtifactNotFound(error)) {
       return { kind: "removed" };
     }
     if (isArtifactDeleted(error)) {

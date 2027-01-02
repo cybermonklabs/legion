@@ -325,7 +325,11 @@ async function expectInView(target: Locator, what: string): Promise<void> {
 }
 
 async function pressOWithTextHeld(page: Page, artifactId: string): Promise<void> {
-  const held = await holdRequests(page, "GET", new RegExp(`/api/v1/artifacts/${artifactId}/text$`));
+  const held = await holdRequests(
+    page,
+    "GET",
+    new RegExp(`/api/v2/artifacts/${artifactId}\\?include=text$`)
+  );
   try {
     await page.keyboard.press("o");
     await expect

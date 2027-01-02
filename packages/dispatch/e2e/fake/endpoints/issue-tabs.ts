@@ -195,25 +195,26 @@ export function issueTabReads(
     return spec;
   }
 
-  const text: Endpoint = getEndpoint("/api/v1/artifacts/{id}/text", (world, ask) => {
-    const { artifact, latest, text: markdown } = document(world, named(text, ask).id);
-    return {
-      asks: [],
-      markdown,
-      token: `${artifact.id}:${latest.number}`,
-      unsettled: false,
-      version: latest.number,
-    };
-  });
-
-  const blocks: Endpoint = getEndpoint(
+  const part: Endpoint = getEndpoint(
     "/api/v2/artifacts/{id}",
     (world, ask) => {
-      if (ask.query.getAll("include").join(",") !== "blocks") {
-        throw new UnmodelledQuery("expected include=blocks");
+      const include = ask.query.getAll("include").join(",");
+      if (include !== "blocks" && include !== "text") {
+        throw new UnmodelledQuery("expected include=blocks or include=text");
       }
-      const spec = document(world, named(blocks, ask).id);
-      return { ...listedRow(spec.artifact), blocks: [...spec.blocks] };
+      const { artifact, blocks, latest, text } = document(world, named(part, ask).id);
+      return {
+        ...listedRow(artifact),
+        ...(include === "blocks"
+          ? { blocks: [...blocks] }
+          : {
+              asks: [],
+              markdown: text,
+              token: `${artifact.id}:${latest.number}`,
+              unsettled: false,
+              version: latest.number,
+            }),
+      };
     },
     ["include"]
   );
@@ -405,8 +406,7 @@ export function issueTabReads(
   };
 
   return [
-    text,
-    blocks,
+    part,
     references,
     readMark,
     markRead,

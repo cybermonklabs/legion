@@ -31,6 +31,7 @@ import {
 } from "./api";
 import { openCardRecipients } from "./ask-card";
 import { openBoardPages } from "./board-seed";
+import { readsText } from "./document-reads";
 import { blockId } from "./editor";
 import {
   expiredCredentialRequest,
@@ -337,13 +338,15 @@ for (const label of ["Save", "What changed?", "Name toolbar opener"] as const) {
 
 test("Rebuild this document keeps keyboard focus while rebuilding", async ({ page }) => {
   const issue = await seedIssue("Rebuild document", "The original text.\n");
-  await page.route(/\/api\/v1\/artifacts\/[^/]+\/text$/, (route) =>
-    route.request().method() === "GET"
-      ? route.fulfill({
-          json: { code: "DOCUMENT_UNLOADABLE", error: "The history cannot load." },
-          status: 409,
-        })
-      : route.fallback()
+  await page.route(
+    (url) => readsText(url),
+    (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({
+            json: { code: "DOCUMENT_UNLOADABLE", error: "The history cannot load." },
+            status: 409,
+          })
+        : route.fallback()
   );
   page.on("dialog", (dialog) => void dialog.accept());
   await page.goto(`/issues/${issue.key}/spec`);
@@ -951,7 +954,7 @@ for (const label of ["Keep", "Send change", "Kept Send change"] as const) {
         const read = await holdRequests(
           page,
           "GET",
-          new RegExp(`/api/v1/artifacts/${artifact}/text$`)
+          new RegExp(`/api/v2/artifacts/${artifact}\\?include=text$`)
         );
         const write = await holdRequests(page, "POST", comments);
         try {
@@ -1048,7 +1051,11 @@ test("Issue-page Kept Send change keeps focus through removal", async ({ page })
   await expect(composer).toHaveCount(0);
   network.end();
 
-  const read = await holdRequests(page, "GET", new RegExp(`/api/v1/artifacts/${artifact}/text$`));
+  const read = await holdRequests(
+    page,
+    "GET",
+    new RegExp(`/api/v2/artifacts/${artifact}\\?include=text$`)
+  );
   const write = await holdRequests(page, "POST", issueURL(issue.key, "/comments"));
   const attempts = posts.length;
   try {

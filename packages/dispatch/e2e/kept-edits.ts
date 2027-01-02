@@ -15,6 +15,7 @@ import {
 } from "@playwright/test";
 
 import { baseUrl, createIssue, createIssueArtifact, createProject, userHeaders } from "./api";
+import { readsText } from "./document-reads";
 import {
   connectedDot,
   type DocumentTransport,
@@ -445,8 +446,7 @@ export async function admissionMeets(
   navigate: () => Promise<unknown>,
   meet: () => Promise<unknown>
 ): Promise<APIResponse> {
-  const path = `/api/v1/artifacts/${id}/text`;
-  const { held } = await holdFirstRequest(page, new RegExp(`${path}(\\?|$)`, "u"), {
+  const { held } = await holdFirstRequest(page, (url) => readsText(url, id), {
     method: "GET",
   });
   await navigate();
@@ -609,7 +609,7 @@ export async function holdTextReads(
   page: Page,
   id: string
 ): Promise<{ held: () => number; release: () => Promise<void> }> {
-  const pattern = new RegExp(`/api/v1/artifacts/${id}/text(\\?|$)`, "u");
+  const pattern = (url: URL) => readsText(url, id);
   const held: Route[] = [];
   let releasing = false;
   const handler = async (route: Route) => {
