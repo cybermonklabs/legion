@@ -962,11 +962,10 @@ func (s *Store) BindTaskProcessSeen(ctx context.Context, saved SavedTaskLaunch, 
 // BindTaskProcessAt binds the launch to the process loc names, the run of a launcher in a pod or an
 // actor, at that run's generation.
 func (s *Store) BindTaskProcessAt(ctx context.Context, saved SavedTaskLaunch, loc runtime.Locator) error {
-	generation, launched := loc.LauncherGeneration()
-	if err := loc.Validate(); err != nil || loc.Claim != saved.Claim || !launched {
+	if err := loc.Validate(); err != nil || loc.Claim != saved.Claim || loc.Sandbox == nil {
 		return ErrTaskCustodyChanged
 	}
-	return s.bindTaskProcess(ctx, saved, generation, &loc, nil)
+	return s.bindTaskProcess(ctx, saved, loc.Sandbox.Generation, &loc, nil)
 }
 
 // BindPreparedTaskPod binds the launch to the generation of the launcher's run that loc names, in a
