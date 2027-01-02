@@ -4,6 +4,9 @@ package fanouttest
 
 import (
 	"context"
+	"encoding/json"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,21 +19,33 @@ import (
 )
 
 // troubledStream is a stream some of whose servers have trouble: the first consumer stands on one that has only the
-// entries under shows, and silent questions for the stream's state get no answer.
+// entries under shows, silent questions for the stream's state wait for an answer in vain, and refused requests end
+// without one at once.
 type troubledStream struct {
 	jetstream.Stream
-	shows  string
-	silent int
+	shows           string
+	silent, refused int
 }
 
 func (s *troubledStream) OrderedConsumer(ctx context.Context, cfg jetstream.OrderedConsumerConfig) (jetstream.Consumer, error) {
+	if s.refuses() {
+		return nil, jetstream.ErrNoStreamResponse
+	}
 	if s.shows != "" {
 		cfg.FilterSubjects, s.shows = []string{s.shows}, ""
 	}
 	return s.Stream.OrderedConsumer(ctx, cfg)
 }
 
+func (s *troubledStream) refuses() bool {
+	s.refused--
+	return s.refused >= 0
+}
+
 func (s *troubledStream) Info(ctx context.Context, opts ...jetstream.StreamInfoOpt) (*jetstream.StreamInfo, error) {
+	if s.refuses() {
+		return nil, jetstream.ErrNoStreamResponse
+	}
 	if s.silent > 0 {
 		s.silent--
 		<-ctx.Done()
@@ -39,20 +54,26 @@ func (s *troubledStream) Info(ctx context.Context, opts ...jetstream.StreamInfoO
 	return s.Stream.Info(ctx, opts...)
 }
 
-func openTroubled(t *testing.T) (*Beside, *troubledStream, nats.JetStreamContext) {
+func makeBoth(t *testing.T, conn *nats.Conn) nats.JetStreamContext {
 	t.Helper()
-	_, url := testnats.Start(t)
-	ctx, conn := testnats.Context(t), testnats.Connect(t, url)
 	js, err := conn.JetStream()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, subject := range map[string]string{bus.Stream: "notifications.agent.>", native.MailboxStream: native.SessionMailboxPrefix + ">"} {
-		if _, err := js.AddStream(&nats.StreamConfig{Name: name, Subjects: []string{subject}}, nats.Context(ctx)); err != nil {
+	for name, subjects := range map[string][]string{bus.Stream: {"notifications.agent.>", native.SessionListPrefix + ">"}, native.MailboxStream: {native.SessionMailboxPrefix + ">"}} {
+		if _, err := js.AddStream(&nats.StreamConfig{Name: name, Subjects: subjects}, nats.Context(testnats.Context(t))); err != nil {
 			t.Fatal(err)
 		}
 	}
-	b, err := OpenBeside(ctx, conn, conn)
+	return js
+}
+
+func openTroubled(t *testing.T) (*Beside, *troubledStream, nats.JetStreamContext) {
+	t.Helper()
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	js := makeBoth(t, conn)
+	b, err := OpenBeside(testnats.Context(t), conn, conn)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +103,47 @@ func TestAReadGoesOnWhereAServerLacksTheNewestEntries(t *testing.T) {
 	trouble.shows = "notifications.agent.early"
 	if times, err := b.LogTimes(ctx, 1, 4); err != nil || len(times) != 3 {
 		t.Errorf("with the fourth entry gone: the times of %d entries, %v; want three, and no wait for the one that is gone", len(times), err)
+	}
+}
+
+func TestAReadAfterTheLoadAsksAgainWhereAQuestionGetsNoAnswer(t *testing.T) {
+	t.Parallel()
+	b, trouble, js := openTroubled(t)
+	ctx := testnats.Context(t)
+	const own, more = "notifications.agent.a", "notifications.agent.b"
+	lists := []ReplayRecord{{List: &ReplayList{Time: stageDay, Session: "a", Kind: ListKind, Topics: []string{own}}}, {List: &ReplayList{Time: at(1), Session: "a", Kind: ListKind, Topics: []string{own, more}}}}
+	w := readWindow(t, replayOf(t, []string{"a"}, lists...), Arrangement{Name: "test", Span: time.Hour, Sets: 1})
+	body, err := json.Marshal(FixtureListEntry{Session: "a", Kind: ListKind, Topics: []string{own, more}, Context: FixtureContext("a"), Change: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := &nats.Msg{Subject: native.SessionListPrefix + "a", Data: body, Header: nats.Header{FixtureListWriteHeader: {strings.Repeat("1", 32)}}}
+	if _, err := js.PublishMsg(list, nats.Context(ctx)); err != nil {
+		t.Fatal(err)
+	}
+	trouble.refused = 1
+	if seqs, stored, err := b.ListsStood(ctx, FixtureLists{}, w, 0); err != nil || !slices.Contains(seqs, 1) || len(stored) != 1 || !slices.Equal(stored[0].Body, body) {
+		t.Errorf("after a question without an answer the lists stand at %v, as %+v, %v; want the one of the change at 1", seqs, stored, err)
+	}
+	trouble.refused = 1
+	if times, err := b.LogTimes(ctx, 1, 1); err != nil || len(times) != 1 {
+		t.Errorf("after a question without an answer the log gives %d times, %v; want the one of its entry", len(times), err)
+	}
+}
+
+func TestAPlayDoesNotBeginWithALoginThatMayNotAskTheLeaders(t *testing.T) {
+	t.Parallel()
+	for _, stream := range []string{bus.Stream, native.MailboxStream} {
+		seed, public := testnats.User(t)
+		url := testnats.StartNkeyDenied(t, public, "$JS.API.STREAM.MSG.GET."+stream)
+		makeBoth(t, testnats.Connect(t, url))
+		conn, err := testnats.ConnectSeed(t, url, seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := OpenBeside(testnats.Context(t), conn, conn); err == nil || !strings.Contains(err.Error(), stream+", which needs $JS.API.STREAM.MSG.GET") {
+			t.Errorf("a login that may not ask the leader of %s opens the streams with %v, want an error that names the right", stream, err)
+		}
 	}
 }
 

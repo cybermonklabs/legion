@@ -152,7 +152,7 @@ func (s *session) isHere() bool {
 
 func (s *session) starts() error {
 	s.mu.Lock()
-	s.isEnded, s.asksEnd, s.hasList = false, time.Time{}, make(chan struct{})
+	s.isEnded, s.hasList = false, make(chan struct{})
 	s.getsList = sync.OnceFunc(func() { close(s.hasList) })
 	if s.mailbox, s.newest, s.place = "", 0, 0; s.wasHere {
 		s.back = &comeback{asked: time.Now(), again: map[givenAgain]givenState{}}
@@ -259,10 +259,10 @@ func (s *session) listed(result native.SessionListResult) {
 	if result.Status != native.SessionListStatusEnded {
 		return
 	}
-	if !s.isEnded && !s.asksEnd.IsZero() {
+	if !s.asksEnd.IsZero() {
 		s.hears(time.Now(), "ended", fmt.Sprintf("asked_ns=%d", s.asksEnd.UnixNano()))
 	}
-	s.isEnded = true
+	s.isEnded, s.asksEnd = true, time.Time{}
 }
 
 func laterOf(a, b time.Time) time.Time {
@@ -275,6 +275,7 @@ func laterOf(a, b time.Time) time.Time {
 func (s *session) follow(topics []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.asksEnd = time.Time{}
 	s.wants(append([]string{}, topics...))
 }
 

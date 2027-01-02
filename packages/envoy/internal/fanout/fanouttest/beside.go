@@ -19,7 +19,24 @@ const (
 	copiesPoll   = time.Second
 	clocksWithin = 2 * time.Second
 	listsWithin  = 10 * time.Second
+	askedAgain   = 20
 )
+
+// askAgain asks until ask succeeds: a stream has no leader for some seconds after its server stopped, and one unanswered
+// question after the load must not cost the play.
+func askAgain(ctx context.Context, ask func() error) error {
+	for try := 1; ; try++ {
+		err := ask()
+		if err == nil || try == askedAgain {
+			return err
+		}
+		select {
+		case <-time.After(copiesPoll):
+		case <-ctx.Done():
+			return errors.Join(err, ctx.Err())
+		}
+	}
+}
 
 // Beside are the log and the mailboxes of services that run already. Others write to both, and entries of both
 // can have gone, so nothing is read from how many they hold.
@@ -27,7 +44,8 @@ type Beside struct {
 	log, mailboxes readStream
 }
 
-// OpenBeside opens the log on the connection log, and the mailboxes on mailboxes.
+// OpenBeside opens the log on the connection log, and the mailboxes on mailboxes. It asks each leader for an entry, so
+// that a login without that right ends a play before its first message.
 func OpenBeside(ctx context.Context, log, mailboxes *nats.Conn) (*Beside, error) {
 	b := &Beside{}
 	for _, open := range []struct {
@@ -41,6 +59,9 @@ func OpenBeside(ctx context.Context, log, mailboxes *nats.Conn) (*Beside, error)
 		}
 		if *open.into, err = openRead(ctx, js, open.name); err != nil {
 			return nil, fmt.Errorf("open %s: %w", open.name, err)
+		}
+		if _, err := open.into.leader.Next(ctx, ">", 1); err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
+			return nil, fmt.Errorf("read an entry at the leader of %s, which needs $JS.API.STREAM.MSG.GET: %w", open.name, err)
 		}
 	}
 	return b, nil
@@ -72,20 +93,24 @@ func (b *Beside) ListsStood(ctx context.Context, decoder route.ListDecoder, w *W
 		return nil, nil, nil
 	}
 	for until := time.Now().Add(listsWithin); ; {
-		info, err := b.log.Info(ctx)
-		if err != nil {
-			return nil, nil, err
-		}
-		entries, stored := map[string][]route.ListEntry{}, []StoredList(nil)
-		err = b.log.eachEntry(ctx, jetstream.OrderedConsumerConfig{FilterSubjects: []string{native.SessionListPrefix + ">"}}, after+1, info.State.LastSeq, func(entry jetstream.Msg, meta *jetstream.MsgMetadata) error {
-			list, err := decoder.DecodeList(entry.Subject(), entry.Headers(), entry.Data())
+		var entries map[string][]route.ListEntry
+		var stored []StoredList
+		err := askAgain(ctx, func() error {
+			info, err := b.log.Info(ctx)
 			if err != nil {
-				return fmt.Errorf("read the list at %d of the log: %w", meta.Sequence.Stream, err)
+				return err
 			}
-			list.Seq = meta.Sequence.Stream
-			entries[list.Session] = append(entries[list.Session], list)
-			stored = append(stored, StoredList{Seq: list.Seq, Subject: entry.Subject(), StoredAt: meta.Timestamp.UnixNano(), Header: entry.Headers(), Body: entry.Data()})
-			return nil
+			entries, stored = map[string][]route.ListEntry{}, nil
+			return b.log.eachEntry(ctx, jetstream.OrderedConsumerConfig{FilterSubjects: []string{native.SessionListPrefix + ">"}}, after+1, info.State.LastSeq, func(entry jetstream.Msg, meta *jetstream.MsgMetadata) error {
+				list, err := decoder.DecodeList(entry.Subject(), entry.Headers(), entry.Data())
+				if err != nil {
+					return fmt.Errorf("read the list at %d of the log: %w", meta.Sequence.Stream, err)
+				}
+				list.Seq = meta.Sequence.Stream
+				entries[list.Session] = append(entries[list.Session], list)
+				stored = append(stored, StoredList{Seq: list.Seq, Subject: entry.Subject(), StoredAt: meta.Timestamp.UnixNano(), Header: entry.Headers(), Body: entry.Data()})
+				return nil
+			})
 		})
 		if err != nil {
 			return nil, nil, err
@@ -146,11 +171,13 @@ func (b *Beside) AwaitCopies(ctx, waiting context.Context, w *Window, l *Loaded,
 // is gone has the time of the next one.
 func (b *Beside) LogTimes(ctx context.Context, from, to uint64) ([]int64, error) {
 	times := make([]int64, 0, to-from+1)
-	err := b.log.eachHeader(ctx, from, to, func(_ jetstream.Msg, meta *jetstream.MsgMetadata) error {
-		for uint64(len(times)) <= meta.Sequence.Stream-from {
-			times = append(times, meta.Timestamp.UnixNano())
-		}
-		return nil
+	err := askAgain(ctx, func() error {
+		return b.log.eachHeader(ctx, from+uint64(len(times)), to, func(_ jetstream.Msg, meta *jetstream.MsgMetadata) error {
+			for uint64(len(times)) <= meta.Sequence.Stream-from {
+				times = append(times, meta.Timestamp.UnixNano())
+			}
+			return nil
+		})
 	})
 	return times, err
 }

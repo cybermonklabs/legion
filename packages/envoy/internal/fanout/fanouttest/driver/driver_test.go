@@ -288,6 +288,11 @@ func TestASessionOwesItsEndUntilTheReadServiceHasEndedItsList(t *testing.T) {
 	if err := p.Come(0); err != nil {
 		t.Fatal(err)
 	}
+	ask, err := native.EncodeSessionListRequest(native.SessionListRequest{RequestID: strings.Repeat("a", 32), End: strings.Repeat("b", 32)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.asksForList(ask, time.Unix(0, 7))
 	p.listed(native.SessionListResult{List: &native.SessionList{}})
 	if isGone(); !isOwed() {
 		t.Error("the read service has not answered the end, and the session owes none")
@@ -296,11 +301,16 @@ func TestASessionOwesItsEndUntilTheReadServiceHasEndedItsList(t *testing.T) {
 	if err := p.Come(0); err != nil {
 		t.Fatal(err)
 	}
+	p.asksForList(ask, time.Unix(0, 8))
 	p.listed(native.SessionListResult{List: &native.SessionList{}, Status: native.SessionListStatusEnded})
 	if isGone(); isOwed() || len(p.follows) != 0 {
 		t.Errorf("the read service has ended the list, and the session owes its end: %t, and follows %q", isOwed(), p.follows)
 	}
 	isTold(2)
+	ended := slices.DeleteFunc(p.rows(WordsFile), func(row map[string]string) bool { return row["word"] != "ended" })
+	if len(ended) != 1 || ended[0]["about"] != "asked_ns=7" {
+		t.Errorf("the record says of the end %v, want that it came once and was first asked for at 7", ended)
+	}
 }
 
 func TestATopicStaysWhereAFollowOfItWaits(t *testing.T) {
