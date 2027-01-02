@@ -1095,22 +1095,29 @@ func TestOffsetsBackCountTheByteOrderMark(t *testing.T) {
 
 func TestASearchSnippetKeepsALaterParagraphsLeadingUFEFF(t *testing.T) {
 	t.Parallel()
-	for _, piece := range []string{
-		"\ufeffQuokka words",
-		"\ufeff# Quokka words",
-		"\ufeff_under_ Quokka words",
+	text := func(value string, marks ...Mark) *Node {
+		return &Node{Type: "text", Text: value, Marks: marks}
+	}
+	italic := Mark{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("*")}}}
+	for _, test := range []struct {
+		piece string
+		shown []*Node
+	}{
+		{"\ufeffQuokka words", []*Node{text("\ufeffQuokka words")}},
+		{"\ufeff# Quokka words", []*Node{text("\ufeff# Quokka words")}},
+		{"\ufeff_under_ Quokka words", []*Node{text("\ufeff"), text("under", italic), text(" Quokka words")}},
 	} {
-		t.Run(piece, func(t *testing.T) {
-			source := strings.Repeat("Introduction words before the match. ", 20) + "\n\n" + piece +
+		t.Run(test.piece, func(t *testing.T) {
+			source := strings.Repeat("Introduction words before the match. ", 20) + "\n\n" + test.piece +
 				"\n\n" + strings.Repeat("Tail words after the match. ", 20)
-			headline := strings.Replace(piece, "Quokka", snippetStart+"Quokka"+snippetStop, 1)
+			headline := strings.Replace(test.piece, "Quokka", snippetStart+"Quokka"+snippetStop, 1)
 			snippet := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayBody).Markdown
 			plain := strings.NewReplacer(snippetStart, "", snippetStop, "").Replace(snippet)
 			shown := ReadForDisplay(plain, DisplayBody)
-			want := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: piece}}}
+			want := &Node{Type: "paragraph", Children: test.shown}
 			if len(shown.Children) != 1 || !shown.Children[0].Equal(want) {
 				got, _ := shown.JSON()
-				t.Fatalf("the snippet %q draws %s, want one paragraph of literal text %q", snippet, got, piece)
+				t.Fatalf("the snippet %q draws %s, want one paragraph that reads as %q does", snippet, got, test.piece)
 			}
 		})
 	}
