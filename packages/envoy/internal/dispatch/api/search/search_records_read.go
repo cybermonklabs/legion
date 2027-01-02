@@ -386,7 +386,7 @@ func (row *searchRecordRow) read(viewer model.Viewer) (searchRecordRead, error) 
 		return searchRecordRead{}, fmt.Errorf("decode the steps of search record %s: %w", record.ID, err)
 	}
 	for index := range record.Steps {
-		record.Steps[index].Dropped.KeepReadable(viewer)
+		record.Steps[index].KeepReadable(viewer)
 	}
 	if wait := slices.IndexFunc(record.Steps, func(step searchkit.SearchStep) bool { return step.Name == searchkit.SearchStepEmbedWait }); wait >= 0 {
 		record.LessEmbedUS -= record.Steps[wait].US
