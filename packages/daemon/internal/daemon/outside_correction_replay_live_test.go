@@ -493,11 +493,11 @@ func outside651OldPlan(t *testing.T, f *composedOutside, db *pgx.Conn, team, own
   map[string]any{"source":"owner", "generation":1, "plan_group":"owner", "artifact_id":artifact, "version":3, "tasks":all}, http.StatusOK)
  body := f.selectAs("deny-stale-cancellation-of-g", owner, issue, plan,
   map[string]any{"source":"owner", "generation":1, "plan_group":"owner", "artifact_id":artifact, "version":2, "tasks":older,
-   "cancellations": []report.PlanTaskCancellation{{Task:"retire", Reason:"This is the earlier discarded plan."}}}, http.StatusOK)
- var selection struct { Version int `json:"version"` }
+   "cancellations": []report.PlanTaskCancellation{{Task:"retire", Reason:"This is the earlier discarded plan."}}}, http.StatusBadRequest)
+ outside630Refusal(t, body, "PLAN_INPUT", "task dispositions require a newly selected plan version")
  current := outside643View(t, f, team, issue)
  held := outside630Slot(t, current, "retire")
- if json.Unmarshal(body, &selection) != nil || selection.Version != 3 || current.Plan == nil || current.Plan.Version == nil || *current.Plan.Version != 3 ||
+ if current.Plan == nil || current.Plan.Version == nil || *current.Plan.Version != 3 ||
     held.Cancelled || held.Attempt != start.Attempt || outside651ScopeEnded(t, db, start) { t.Fatal("stale_cancellation_changed_current_grant_g") }
  outside630Starts(t, f, team, issue, claim.RoleImplementer, held.Key, start.Attempt)
  outside643Stage("stale_cancellation_left_grant_g_running")
@@ -523,15 +523,16 @@ func outside651ScopeEnded(t *testing.T, db *pgx.Conn, start composedWorkerStart)
  return ended
 }
 
-func outside651LateReport(t *testing.T, f *composedOutside, writer http.RoundTripper, start composedWorkerStart, head string) {
+func outside651LateReport(t *testing.T, f *composedOutside, writer http.RoundTripper, start composedWorkerStart, head, label string, want ...int) []byte {
  t.Helper()
  submission := report.Submission{Launch:start.Launch, BindingID:start.BindingID,
   Facts:report.Facts{Summary:"Late result for the exact held launch", Commit:head, Verdict:"pass", Body:`{}`}}
  path := "/api/v2/issues/"+start.Issue+"/runs/"+start.Attempt+"/reports"
  mark := f.proxy.count()
- f.callKeyedWith(&http.Client{Transport:writer, Timeout:20*time.Second}, "refuse-late-exact-launch-report", http.MethodPut, path, uuid.NewString(), submission, http.StatusConflict, http.StatusForbidden)
+ body := f.callKeyedWith(&http.Client{Transport:writer, Timeout:20*time.Second}, label, http.MethodPut, path, uuid.NewString(), submission, want...)
  sent := f.proxy.since(t, mark)
- if !slices.ContainsFunc(sent, func(w proxyRecord) bool { return w.Method == http.MethodPut && w.Route == path && w.Scheme == "DPoP" && (w.Status == http.StatusConflict || w.Status == http.StatusForbidden) }) { t.Fatal("late_exact_launch_report_never_reached_dispatch_as_signed") }
+ if !slices.ContainsFunc(sent, func(w proxyRecord) bool { return w.Method == http.MethodPut && w.Route == path && w.Scheme == "DPoP" && slices.Contains(want, w.Status) }) { t.Fatal("late_exact_launch_report_never_reached_dispatch_as_signed") }
+ return body
 }
 
 func outside651ReleaseSibling(t *testing.T, f *composedOutside, db *pgx.Conn, team composedTeam, worker composedWorker, result report.Receipt, gate *outside643ReplayGate) {
@@ -565,7 +566,7 @@ func outside651ReleaseSibling(t *testing.T, f *composedOutside, db *pgx.Conn, te
  body := f.callWith(client, "open-sibling-only-after-exact-execution-end", http.MethodPost, path+"open", open, http.StatusOK)
  current := outside630Slot(t, outside643View(t, f, team, start.Issue), "sibling")
  if json.Unmarshal(body, &opened) != nil || opened.ReleaseID != close.ReleaseID || opened.ClosedAt != nil || current.Attempt != "" || current.Ready { t.Fatal("release_did_not_keep_sibling_result_without_custody") }
- outside651LateReport(t, f, writer, start, result.Commit)
+ outside651LateReport(t, f, writer, start, result.Commit, "refuse-late-exact-launch-report", http.StatusConflict, http.StatusForbidden)
  f.assertSingleWorkerReport("sibling-receipt-survives-exact-release", result)
  outside643Stage("sibling_release_after_exact_end_preserved_report")
 }
@@ -754,10 +755,16 @@ func outside643Cancel(t *testing.T, f *composedOutside, db *pgx.Conn, team compo
 	if !retired.Cancelled || retired.Attempt != retiring.start.Attempt || retired.LaunchReady {
 		t.Fatal("current_amendment_did_not_cancel_exact_grant_g")
 	}
-	outside651LateReport(t, f, writer, retiring.start, head)
-	var lateRows int
-	if err := db.QueryRow(t.Context(), `select count(*) from workflow_run_reports where issue_key=$1 and run_id=$2::uuid`,
-		issue, retiring.start.Attempt).Scan(&lateRows); err != nil || lateRows != 0 { t.Fatal("late_report_changed_cancelled_grant_g") }
+	late := outside651LateReport(t, f, writer, retiring.start, head, "keep-late-exact-launch-report-as-history", http.StatusOK)
+	var kept report.Receipt
+	var lateRows, historyRows int
+	if err := db.QueryRow(t.Context(), `select count(*), count(*) filter (where state = 'historical') from workflow_run_reports where issue_key=$1 and run_id=$2::uuid`,
+		issue, retiring.start.Attempt).Scan(&lateRows, &historyRows); err != nil || json.Unmarshal(late, &kept) != nil || kept.Status != report.Historical ||
+		!kept.ForLaunch(retiring.start.Issue, retiring.start.Attempt, retiring.start.Launch, retiring.start.Session) || kept.Commit != head ||
+		lateRows != 1 || historyRows != 1 { t.Fatal("late_report_changed_cancelled_grant_g") }
+	if after := outside630Slot(t, outside643View(t, f, team, issue), "retire"); !after.Cancelled || after.Attempt != retiring.start.Attempt || after.LaunchReady {
+		t.Fatal("late_report_changed_cancelled_grant_g")
+	}
 	outside643Stage("late_report_refused_on_cancelled_grant_g")
 
 	replay.first <- struct{}{}
@@ -817,6 +824,10 @@ func outside643Cancel(t *testing.T, f *composedOutside, db *pgx.Conn, team compo
 		Facts: report.Facts{Summary: "Checked the independent original work", Verdict: "pass", Commit: head, Body: `{}`}})
 	f.completed("sibling-result", issue, worker, result)
 	f.assertSingleWorkerReport("sibling-report-on-original-issue", result)
+	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "the sibling's pass to stand before its release", func() bool {
+		checked := outside630Attempt(t, outside643View(t, f, team, issue), worker.start.Attempt)
+		return checked.PassStands && checked.Report != nil && checked.Report.ID == result.ID
+	})
 	for _, r := range []*personHandoverRig{f.home, f.other} {
 		for _, start := range f.workerRuntimes[r].launchesFor(issue) {
 			if start.task == outside630Slot(t, amended, "custody-check").Key { t.Fatal("custody_attester_launched") }
