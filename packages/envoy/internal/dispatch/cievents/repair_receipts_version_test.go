@@ -1728,12 +1728,12 @@ func TestAnAcceptedCopyHoldsItsContextExactlyWhereMainsReceiptDoes(t *testing.T)
 // A row of a delivery in a replaced copy stream refuses no receipt of that delivery in the new stream, also
 // where a need-11 answer reached the row's copy: the redelivery's receipt is stored in the new stream as main
 // stores it. The new row takes no answer of the old stream, but the old row's answer proves the status version
-// the receipt names, so it settles the delivery (delivery_settled_at) and the new copy is not owed, where main
-// owes it and reads the object again. A row that named no status version, answered with a status older than
+// the receipt names, so the row is stored already marked settled (delivery_settled_at), which outlives the old
+// row, and the new copy is not owed, where main owes it and reads the object again. A row that named no status version, answered with a status older than
 // the one the redelivery names, settles nothing, and that redelivery is owed as main's is.
 // Mutants: a guard on a row answered through its copy (the redelivery of copied adds no row; fails); a guard
-// on any answered row (neither redelivery adds a row; fails); no settlement of the new row (both are owed;
-// fails); a settlement whatever the answer's status version (older-answer reads settled; fails).
+// on any answered row (neither redelivery adds a row; fails); the new row stored without the mark (never-copied
+// reads unmarked; fails); a settlement whatever the answer's status version (older-answer reads settled; fails).
 func TestAReceiptInAReplacedStreamIsStoredAsMainStoresIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -1766,14 +1766,16 @@ func TestAReceiptInAReplacedStreamIsStoredAsMainStoresIt(t *testing.T) {
 	}
 	for delivery, wantOwed := range map[string]bool{"never-copied": false, "copied": false, "older-answer": true} {
 		var rows int
-		var owed bool
+		var owed, marked bool
 		if err := pool.QueryRow(ctx, `select count(*), coalesce(bool_or(exists (select from ci_receipt_uncovered u
-				where u.delivery_guid = d.delivery_guid and u.stream_epoch = d.stream_epoch)), false)
-			from ci_receipt_debts d where d.delivery_guid = $1 and d.stream_epoch = 701`, delivery).Scan(&rows, &owed); err != nil {
+				where u.delivery_guid = d.delivery_guid and u.stream_epoch = d.stream_epoch)), false),
+				coalesce(bool_or(d.delivery_settled_at is not null), false)
+			from ci_receipt_debts d where d.delivery_guid = $1 and d.stream_epoch = 701`, delivery).Scan(&rows, &owed, &marked); err != nil {
 			t.Fatal(err)
 		}
-		if rows != 1 || owed != wantOwed {
-			t.Errorf("the redelivery of %s in the replaced copy stream has %d rows, owed %t; want one row, owed %t", delivery, rows, owed, wantOwed)
+		if rows != 1 || owed != wantOwed || marked == wantOwed {
+			t.Errorf("the redelivery of %s in the replaced copy stream has %d rows, owed %t, marked %t; want one row, owed %t, marked %t",
+				delivery, rows, owed, marked, wantOwed, !wantOwed)
 		}
 	}
 }

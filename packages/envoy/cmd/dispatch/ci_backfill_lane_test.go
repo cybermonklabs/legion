@@ -78,7 +78,7 @@ func (r *backfillRig) storeReceipt(sha string) {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	receipt, err := contracts.GitHubCIReceiptForCopy(input, copies.State.LastSeq+1, bus.StreamEpoch(copies.Created))
+	receipt, err := contracts.GitHubCIReceiptFirstForCopy(input, copies.State.LastSeq+1, bus.StreamEpoch(copies.Created))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -145,7 +145,6 @@ func TestOnlyAFullBackfillOfTheCurrentActivationPermitsCIServing(t *testing.T) {
 	run("--statuses-only")
 	serve(3, 2)
 	run()
-	rig.exec(`update ci_event_positions set copy_first_at = null where durable = $1 and worker = 0`, cievidence.ReceiptsDurable)
 	serve(3, 0)
 
 	rig.suspend(4, "cutover-suspended")
@@ -206,7 +205,6 @@ func TestCIServeWaitsForAReceiptLedgerThatCanProveCoverage(t *testing.T) {
 		t.Fatal("an empty receipt stream selected event evidence")
 	}
 	rig.storeReceipt(backfillSHA(999))
-	rig.exec(`update ci_event_positions set copy_first_at = null where durable = $1 and worker = 0`, cievidence.ReceiptsDurable)
 	receipts := func(set string) {
 		t.Helper()
 		rig.exec(`update ci_event_positions set `+set+` where durable = $1 and worker = 0`, cievidence.ReceiptsDurable)
@@ -334,7 +332,6 @@ func TestTheFullRunPermitsServingOnceTheOpenHeadsAreRead(t *testing.T) {
 		}
 	}
 	rig.proveReceiptCoverage()
-	rig.exec(`update ci_event_positions set copy_first_at = null where durable = $1 and worker = 0`, cievidence.ReceiptsDurable)
 	var served bytes.Buffer
 	if code := runCILane(t.Context(), []string{"serve", "--generation", "1"}, envGetter(rig.env), nil, &served, &served, ciLaneHooks{}, nil); code != 0 {
 		t.Errorf("ci-lane serve exited %d after the run, want 0:\n%s", code, served.String())

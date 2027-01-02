@@ -184,10 +184,10 @@ Such a Dispatch can still claim the row, and its claim would keep the row out of
 A pass gives a fresh `claimed_at` to such a claim when its lease has ended (`claimed_at` is `infinity`), its row names a status version, and `ci_repair_outbox` holds no answer for it.
 The pass then frees it like any other lapsed claim, after `CIRepairClaimLease` (30 minutes), and moves its loss cursors back, so the row is read again.
 A `ci-backfill --statuses-only` answer can settle a receipt that an older answer left unsettled when its copy boundary reaches the receipt in the same copy stream incarnation.
-A read that settles a receipt settles its delivery: it marks the delivery's receipt rows of the same object in the other copy stream incarnations (`delivery_settled_at`), as when GitHub redelivers after `ENVOY_CI_COPIES` is replaced, and a receipt of the delivery that arrives in another incarnation after the read is not stored; main stores it and reads the object again.
+A read that settles a receipt settles its delivery: it marks the delivery's receipt rows of the same object in the other copy stream incarnations (`delivery_settled_at`), as when GitHub redelivers after `ENVOY_CI_COPIES` is replaced, and a receipt of the delivery that arrives in another incarnation after the read is stored as main stores it, already marked, so it holds nothing unread and the repair does not read the object again, where main reads it again.
 A delete of an answered row marks the same rows (the trigger `ci_receipt_debts_settle`), so the prune at the end of the receipt window keeps them settled, the prune of a release before this one included.
 A status receipt stays owed until an answer proves its status version: the mark covers no row whose receipt names a later version, and a second receipt that names the status version of a marked row that named none takes the mark back, unless the delivery's row in another incarnation proves that version.
-A newer answer can extend that proof at the same copy boundary.
+An answer at a copy boundary the row's answer already reached leaves that proof as it is, so a later receipt that names a newer version than the proof stays owed and is read again, as main reads it.
 Each row of a settled delivery keeps the answered sequence it had, so a later delivery's receipt into that incarnation takes no answer from one of them, and the mark settles no other delivery.
 A receipt that GitHub redelivers after every row of its delivery was deleted, 72 hours after it was received, is owed again.
 

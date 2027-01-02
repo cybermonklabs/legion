@@ -13,8 +13,9 @@
 -- no status version, or the deleted row's version, or a version no newer than the one the deleted
 -- row's answer proved (answered_status_*, 20270101091002). It runs after the delete, because a
 -- statement that deletes several rows of one delivery cannot also update them before it deletes
--- them. The seed marks the rows whose delivery was answered so in another incarnation before this
--- migration.
+-- them. A row whose delivery was answered so in another incarnation before this migration needs no
+-- mark: ci_receipt_uncovered leaves it out by that answered row (20270102010810), and the trigger
+-- marks it when the answered row is deleted.
 -- The receipt ledger records where the intake last checked it (ledger_checked_*), and a commit
 -- marker that the intake verified against the receipt it committed (verified). Old writers can still
 -- advance the receipt position and insert commit markers. They leave the ledger's checked position
@@ -49,18 +50,6 @@ revoke execute on function ci_receipt_debts_settle() from public;
 create trigger ci_receipt_debts_settle after delete on ci_receipt_debts
     for each row when (old.raw_seq <= old.answered_through)
     execute function ci_receipt_debts_settle();
-
-update ci_receipt_debts d set delivery_settled_at = clock_timestamp()
-where d.raw_seq > d.answered_through and exists (
-    select from ci_receipt_debts o
-    where (o.delivery_guid, o.repo, o.head_sha, o.kind, o.object_id, o.context, o.attempt) =
-            (d.delivery_guid, d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt)
-        and o.stream_epoch <> d.stream_epoch and o.raw_seq <= o.answered_through
-        and (d.status_created_at is null
-            or (o.status_created_at, coalesce(o.status_id, 0)) is not distinct from (d.status_created_at, coalesce(d.status_id, 0))
-            or (o.answered_status_created_at is not null and (d.status_created_at < o.answered_status_created_at
-                or (d.status_created_at = o.answered_status_created_at
-                    and (d.status_id is null or o.answered_status_id is null or d.status_id <= o.answered_status_id))))));
 
 -- The read role dispatch_reader reads these columns, as it reads the rest of ci_receipt_debts,
 -- ci_event_positions and ci_receipt_commits (20261224052013, 20270101091000); none holds a

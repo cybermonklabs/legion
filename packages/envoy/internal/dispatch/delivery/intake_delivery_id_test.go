@@ -449,8 +449,8 @@ func TestAReconcilePassDiscardsTheReceiptsOfAppliedMessages(t *testing.T) {
 // delivery's rows in the other incarnations (ci_receipt_debts_settle), so the sibling stays covered
 // without it.
 // Mutants: no delete trigger (the sibling reads uncovered; fails); a trigger that marks the rows of
-// the object whatever their delivery, or marks for an unanswered row it deletes (other@6 reads
-// covered; fails).
+// the object whatever their delivery (other@6 reads marked and covered; fails); a trigger that marks
+// for an unanswered row it deletes (applied@6 reads marked; fails).
 func TestThePruneSettlesADeliveryWhoseAnsweredRowItRemoves(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -467,6 +467,8 @@ func TestThePruneSettlesADeliveryWhoseAnsweredRowItRemoves(t *testing.T) {
 		{"rolled", 6, 2, 0, 2 * time.Hour},
 		{"other", 5, 3, 0, contracts.GitHubCIReceiptTTL + time.Hour},
 		{"other", 6, 4, 0, 2 * time.Hour},
+		{"applied", 5, 5, 0, contracts.GitHubCIReceiptTTL + time.Hour},
+		{"applied", 6, 6, 0, 2 * time.Hour},
 	} {
 		if _, err := pool.Exec(ctx, `insert into ci_receipt_debts
 			(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq, received_at, answered_through)
@@ -475,6 +477,11 @@ func TestThePruneSettlesADeliveryWhoseAnsweredRowItRemoves(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// The applied delivery's rows are covered by its application, not by an answer, so the prune
+	// deletes its expired row, which is unanswered, and that delete marks nothing.
+	if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id, effect, applied_at) values ('applied', 'ci_status', $1)`, now); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := PruneAppliedDeliveries(ctx, pool, now.Add(-AppliedDeliveriesKept)); err != nil {
 		t.Fatal(err)
 	}
@@ -482,6 +489,10 @@ func TestThePruneSettlesADeliveryWhoseAnsweredRowItRemoves(t *testing.T) {
 	if err := pool.QueryRow(ctx, `select coalesce(string_agg(delivery_guid || '@' || stream_epoch, ' ' order by delivery_guid, stream_epoch), '')
 		from ci_receipt_debts where head_sha = $1 and delivery_settled_at is not null`, sha).Scan(&settled); err != nil {
 		t.Fatal(err)
+	}
+	var applied int
+	if err := pool.QueryRow(ctx, `select count(*) from ci_receipt_debts where head_sha = $1 and delivery_guid = 'applied'`, sha).Scan(&applied); err != nil || applied != 1 {
+		t.Fatalf("control: the prune left %d rows of the applied delivery (%v), want its unexpired row alone", applied, err)
 	}
 	if settled != "rolled@6" {
 		t.Errorf("the prune marked %q settled, want the row of the delivery whose answered row it removed", settled)
