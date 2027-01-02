@@ -5282,6 +5282,28 @@ describe("what a start gives back", () => {
         });
       });
 
+      test("stays in each, where both were left and followed again, and Envoy answers one follow before an older end of the other spelling reaches the session", async () => {
+        const world = new World(
+          follows("alerts", ...SPELLINGS),
+          native({ list: { topics: ["alerts", ...SPELLINGS], leavesOut: [], at: SAVED_AT } })
+        );
+        const { mail } = await world.start();
+        await world.relayRecords().saveFollows({ topics: ["alerts"] });
+        await world.relayRecords().saveFollows({ topics: ["alerts", ...SPELLINGS] });
+        await mail.host.save(news({ list: list("alerts") }));
+        const [older = "", newest = ""] = idsOf(world.handed);
+        await mail.host.save(news({ list: later(1n, "alerts", OLDER), answered: [older] }));
+        const takenOff = [goneElsewhere(NEWEST)];
+        await mail.host.save(news({ list: later(2n, "alerts", OLDER), takenOff }));
+        await mail.host.save(news({ list: later(3n, "alerts", ...SPELLINGS), answered: [newest] }));
+        await world.settle();
+        expect({
+          asked: named(world.handed),
+          saved: await topicsOf(world),
+          told: [...world.read, ...(await toldIn(world))],
+        }).toEqual({ asked: ASKED, saved: ["alerts", ...SPELLINGS].sort(), told: [] });
+      });
+
       test("stays ended in each, where both were left and Envoy answers the two follows one after the other", async () => {
         const { world, handed, mail } = await bothAskedBy("the agent");
         const [older = "", newest = ""] = idsOf(handed.splice(0));
