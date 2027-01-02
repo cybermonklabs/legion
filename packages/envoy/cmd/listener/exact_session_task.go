@@ -249,9 +249,6 @@ func (d *listenerDeps) sendTaskAsMessage(ctx context.Context, w http.ResponseWri
 	case err == nil && prior.Answer != "":
 		writeTaskAnswer(w, request.TargetSession, taskID, prior.Answer)
 		return
-	case err == nil && (prior.Claimed || prior.ReadOnly):
-		writeTaskTaken(w, request.TargetSession, taskID)
-		return
 	case err == nil && prior.ExpiresAt > d.clk().Now().UnixNano():
 		writeTaskUnknown(w, taskID)
 		return
