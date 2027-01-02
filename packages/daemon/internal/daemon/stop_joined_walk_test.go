@@ -43,7 +43,7 @@ func joinedAfterBoard() (*gcBoard, int64) {
 func TestTheStopWalkLeavesOutWhatJoinedBeneathTheStoppedIssueAfterTheStop(t *testing.T) {
 	t.Parallel()
 	board, move := joinedAfterBoard()
-	targets, walked, joined, err := workflow.StopWalk(t.Context(), board, "LEGION", gcStopped, true, move)
+	targets, walked, joined, _, err := workflow.StopWalk(t.Context(), board, "LEGION", gcStopped, true, move)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestTheStopWalkLeavesOutWhatJoinedBeneathTheStoppedIssueAfterTheStop(t *tes
 func TestTheStopWalkWithNoMoveEventMarksWhatDispatchShows(t *testing.T) {
 	t.Parallel()
 	board, _ := joinedAfterBoard()
-	targets, _, joined, err := workflow.StopWalk(t.Context(), board, "LEGION", gcStopped, false, 0)
+	targets, _, joined, _, err := workflow.StopWalk(t.Context(), board, "LEGION", gcStopped, false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
