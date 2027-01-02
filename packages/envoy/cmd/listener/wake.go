@@ -16,11 +16,13 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 const (
@@ -398,11 +400,8 @@ func (s wakeStore) publishSweptRoleWake(lifetime context.Context, clk clock.Cloc
 		return
 	}
 	project := roleWakeProject(role)
-	for i, named := range sweptWakeMessages(messages) {
-		key := sweptRoleWakeID(role, now)
-		if i > 0 {
-			key += "." + strconv.Itoa(i)
-		}
+	for _, named := range sweptWakeMessages(messages) {
+		key := listenerwire.WakeDeliveryKey(sweptRoleWakeID(role, now), named)
 		report := wakeReport{Kind: wakeKindRole, Role: role, At: now.UnixMilli(), Kept: true, Messages: named}
 		project.count(withoutProject, wakeKindRole)
 		if err := s.storeKeyedWake(lifetime, clk, client, logger, report, key, project); err != nil && !errors.Is(err, errWakeReportNotBuilt) {
@@ -493,14 +492,52 @@ func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string, kept b
 		func(context.Context, clock.Clock) wakeProject { return project }, d.wakesWithoutProject)
 }
 
-func keptMessages(kept keptRoleCopy, err error) []string {
+func (s wakeStore) keptMessages(role string, kept keptRoleCopy, err error) []string {
 	if err != nil {
 		return nil
 	}
-	if delivery := listenerwire.DeliveryID(kept.item, ""); delivery != "" {
+	if delivery := s.keptDelivery(role, kept.item); delivery != "" {
 		return []string{delivery}
 	}
 	return nil
+}
+
+// keptDelivery projects a stored copy onto the readers of the role's wake subjects.
+func (s wakeStore) keptDelivery(role string, item contracts.Envelope) string {
+	var reader rolelease.Caller
+	public := func(string) rolelease.Answer { return rolelease.Yes }
+	if s.private != nil {
+		private, known := s.private.current()
+		if !known {
+			return ""
+		}
+		token, err := s.privateToken(roleWakeProject(role), role)
+		if err != nil {
+			return ""
+		}
+		for _, project := range private {
+			if name, _ := listenerwire.LegionProjectToken(project); token != "" && name == token {
+				reader.Projects = []string{project}
+				break
+			}
+		}
+		public = func(project string) rolelease.Answer {
+			if slices.Contains(private, project) {
+				return rolelease.No
+			}
+			return rolelease.Yes
+		}
+	}
+	raw, err := json.Marshal(item)
+	if err != nil {
+		return ""
+	}
+	frame := frameprojects.Read(raw)
+	projects, err := frame.Projects()
+	if rolelease.MaySee(rolelease.Mentions{Projects: projects, Placed: err == nil, Login: frame.Login}, reader, public) != rolelease.Yes {
+		return ""
+	}
+	return listenerwire.DeliveryID(item, "")
 }
 
 func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID string, key bus.MsgKey, read legionEntryRead) {

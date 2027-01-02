@@ -223,9 +223,6 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 
 func (s *Postgres) JoinStartDeliveries(ctx context.Context, tx pgx.Tx, id int64, deliveries []string) (bool, error) {
 	joining := StartDeliveries(deliveries...).IDs()
-	if len(joining) == 0 {
-		return true, nil
-	}
 	var carried []string
 	err := tx.QueryRow(ctx, `select deliveries from outbox
 		where id = $1 and kind = $2 and payload->>'op' = 'start'
@@ -249,4 +246,80 @@ func (s *Postgres) JoinStartDeliveries(ctx context.Context, tx pgx.Tx, id int64,
 		return false, fmt.Errorf("join the deliveries %v to the start row %d: %w", joining, id, err)
 	}
 	return true, nil
+}
+
+// LockArchitectStartCauses serializes a role's wake decisions with later notices and retries.
+func LockArchitectStartCauses(ctx context.Context, tx pgx.Tx, architect claim.Token) error {
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('legion.architect_start_causes'), hashtext($1))`, string(architect)); err != nil {
+		return fmt.Errorf("lock the starts of architect %s: %w", architect, err)
+	}
+	return nil
+}
+
+type StartCauseKind string
+
+const (
+	DeliveryStartCause StartCauseKind = "delivery"
+	NoticeStartCause   StartCauseKind = "notice"
+	TaskStartCause     StartCauseKind = "task"
+)
+
+// UnlinkedStartDeliveries returns only deliveries that have not already caused a start of this architect.
+func UnlinkedStartDeliveries(ctx context.Context, tx pgx.Tx, architect claim.Token, deliveries []string) ([]string, error) {
+	ids := StartDeliveries(deliveries...).IDs()
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var unlinked []string
+	err := tx.QueryRow(ctx, `select array(select id from unnest($2::text[]) with ordinality d(id, position)
+		where not exists (select from architect_start_causes where architect = $1 and kind = 'delivery' and cause = d.id)
+		order by d.position)`, string(architect), ids).Scan(&unlinked)
+	return unlinked, err
+}
+
+func ArchitectStartForCause(ctx context.Context, tx pgx.Tx, architect claim.Token, kind StartCauseKind, cause string) (int64, error) {
+	var start int64
+	err := tx.QueryRow(ctx, `select start_row from architect_start_causes where architect = $1 and kind = $2 and cause = $3`,
+		string(architect), string(kind), cause).Scan(&start)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	return start, err
+}
+
+// RememberArchitectStartCauses records the association in the same transaction that creates or joins the start.
+// An exact retry may record the association again. The association survives removal of the outbox row.
+func RememberArchitectStartCauses(ctx context.Context, tx pgx.Tx, architect claim.Token, start int64, kind StartCauseKind, causes ...string) error {
+	if len(causes) == 0 {
+		return nil
+	}
+	tag, err := tx.Exec(ctx, `insert into architect_start_causes (architect, kind, cause, start_row)
+		select $1, $2, cause, $3 from unnest($4::text[]) cause
+		on conflict (architect, kind, cause) do update set start_row = excluded.start_row
+		where architect_start_causes.start_row = excluded.start_row`, string(architect), string(kind), start, causes)
+	if err != nil {
+		return fmt.Errorf("record the causes of architect %s's start row %d: %w", architect, start, err)
+	}
+	if tag.RowsAffected() != int64(len(causes)) {
+		return fmt.Errorf("a cause of architect %s's start row %d is already linked to another start", architect, start)
+	}
+	return nil
+}
+
+// AcceptArchitectStartNotice keeps the actual accepted wire ID with the notice that caused the start.
+// The derived ID is an alias when the accepting listener stored the copy under its own event ID.
+func AcceptArchitectStartNotice(ctx context.Context, tx pgx.Tx, architect claim.Token, cause, event, alias, holder string) (int64, error) {
+	var start int64
+	err := tx.QueryRow(ctx, `update architect_start_causes
+		set accepted_event = $3, accepted_alias = $4, accepted_holder = $5
+		where architect = $1 and kind = 'notice' and cause = $2 and accepted_event is null
+		returning start_row`, string(architect), cause, event, alias, holder).Scan(&start)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	ids := StartDeliveries(event, alias).IDs()
+	return start, RememberArchitectStartCauses(ctx, tx, architect, start, DeliveryStartCause, ids...)
 }

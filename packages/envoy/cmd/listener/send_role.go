@@ -201,7 +201,7 @@ func keepRoleSend(w http.ResponseWriter, d *listenerDeps, record *requestRecord,
 	}
 	charge.woke()
 	kept, err := keepForNextHolder(d.delivery.keepsWhereServed(item.Role), item.Role, *item, keep)
-	reportRoleWake(d, d.delivery.logger, item.Role, err == nil, keptMessages(kept, err)...)
+	reportRoleWake(d, d.delivery.logger, item.Role, err == nil, d.delivery.wakeStore().keptMessages(item.Role, kept, err)...)
 	if err != nil {
 		charge.keepFailed(err)
 		record.refuseBusUnavailable(w, fmt.Errorf("keep the message for role %s's next holder: %w", item.Role, err))

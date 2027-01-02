@@ -273,7 +273,7 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 			answer.Topic == topic && answer.DedupeKey == dedupeKey &&
 			answer.PayloadSummary == message && answer.Payload == payloadText {
 			published.StoredEventID = answer.EventID
-			published.OutboxNoticeID = listenerwire.DaemonNoticeEventID(sourceSession, topic, dedupeKey)
+			published.OutboxNoticeID = listenerwire.DaemonNoticeEventID(sourceSession, topic, dedupeKey, message, payloadText)
 		}
 		return published, nil
 	case fault.EnvoyKept:

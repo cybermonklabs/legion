@@ -433,12 +433,15 @@ func TestADuplicateDeliveryCommitsOnce(t *testing.T) {
 	})
 }
 
-func TestAnEnvoyDeliveryWakesTheExistingWorkspaceFreeSessionOnce(t *testing.T) {
+// A submit with the fields envoy/internal/beside/submit.go sends wakes a session opened with no
+// workspace once. No Envoy adapter process runs here: the input is Envoy-shaped, written straight to
+// the gateway. The turn's bash call is refused before it runs, since the session has no workspace.
+func TestAnEnvoyShapedGatewayInputWakesTheWorkspaceFreeSessionOnce(t *testing.T) {
 	r := newRig(t, apart)
 	r.start("gateway")
 	r.start("driver")
 	first := r.dial()
-	sid, err := first.open("")
+	sid, err := first.openWithoutWorkspace(r.workDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -449,9 +452,10 @@ func TestAnEnvoyDeliveryWakesTheExistingWorkspaceFreeSessionOnce(t *testing.T) {
 
 	relay := r.dial()
 	const delivery = "kept-architect-message"
+	wake := true
 	params := legionacp.SubmitParams{
-		SessionID: sid.String(), DeliveryID: delivery, Source: string(event.SourceEnvoy),
-		Prompt: []acp.ContentBlock{acp.TextBlock("e2e-resume: the architect's kept message")},
+		SessionID: sid.String(), DeliveryID: delivery, Wake: &wake, Source: string(event.SourceEnvoy),
+		Prompt: []acp.ContentBlock{acp.TextBlock("legion-smoke-$((6*7)): the architect's kept message")},
 	}
 	sent := actorCall[legionacp.SubmitResult](t, relay, legionacp.MethodSubmit, params)
 	if sent.Dup || sent.Seq == 0 {
@@ -485,7 +489,7 @@ func TestAnEnvoyDeliveryWakesTheExistingWorkspaceFreeSessionOnce(t *testing.T) {
 			answer += text(reply.Items)
 		}
 	}
-	if answer != "e2e-resume done" {
+	if answer != "legion-smoke-42" {
 		t.Fatalf("the Envoy turn's saved answer = %q, want the scripted model's reply", answer)
 	}
 	head, err := r.log.Head(r.ctx, sid)
@@ -494,6 +498,30 @@ func TestAnEnvoyDeliveryWakesTheExistingWorkspaceFreeSessionOnce(t *testing.T) {
 	}
 	if head.Spec.Workspace != nil || len(ofKind(events, event.KindWorkspaceSet)) != 0 || len(ofKind(events, event.KindToolStarted)) != 0 {
 		t.Fatalf("the message attached a workspace or started a tool in the session: %+v", head.Spec.Workspace)
+	}
+	var opened *event.WindowHead
+	for _, e := range ofKind(events, event.KindCheckpoint) {
+		if cp := decode[event.Checkpoint](t, e); cp.Method == event.MethodOpen {
+			opened = cp.WindowHead
+		}
+	}
+	if opened == nil || opened.WorkspaceAtOpen {
+		t.Fatalf("the session's open checkpoint has the window head %+v, want one with no workspace at open", opened)
+	}
+	planned := ofKind(events, event.KindToolPlanned)
+	if len(planned) != 1 {
+		t.Fatalf("the session planned %d tool calls, want the Envoy turn's one bash call", len(planned))
+	}
+	call := decode[event.ToolPlanned](t, planned[0])
+	_, res, ok := resultOf(t, events, call.CallID)
+	if call.Turn != 2 || call.Name != "bash" || !ok || !res.Refused || !res.Result.IsError || res.Status != event.StatusError {
+		t.Fatalf("the Envoy turn's call %+v ended %+v (found %t), want bash in turn 2 refused as an error", call, res, ok)
+	}
+	if text := resultText(res); !strings.Contains(strings.ToLower(text), "workspace") {
+		t.Errorf("the refusal reads %q, want it to name the missing workspace", text)
+	}
+	if got := r.model.forRule(t, "smoke-turn"); len(got) != 2 {
+		t.Fatalf("the model was called %d times for the Envoy turn, want 2 (the call, then the answer)", len(got))
 	}
 }
 

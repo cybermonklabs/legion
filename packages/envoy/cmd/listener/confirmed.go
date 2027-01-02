@@ -283,7 +283,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			return
 		}
 		if kept != nil {
-			reportRoleWake(s.d, s.d.delivery.logger, s.role, true, keptMessages(*kept, nil)...)
+			reportRoleWake(s.d, s.d.delivery.logger, s.role, true, s.d.delivery.wakeStore().keptMessages(s.role, *kept, nil)...)
 			s.kept(result, *kept)
 			return
 		}
@@ -306,7 +306,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			}
 		}
 	} else {
-		reportRoleWake(s.d, s.d.delivery.logger, s.role, false, s.record.noticeEventID)
+		reportRoleWake(s.d, s.d.delivery.logger, s.role, false)
 	}
 	s.record.charge.woke()
 	refuseRole := s.record.refuseRoleHolder
@@ -320,20 +320,17 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			s.refused(err)
 			return
 		}
-		woken := keptMessages(kept, err)
-		if err != nil {
-			woken = []string{s.record.noticeEventID}
-		}
-		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil, woken...)
 		if err == nil {
 			if s.vouched != nil && !handOverKeptCopy(*s.d.delivery, keptLane{role: s.role, keepFor: s.retention.For}, kept.sequence) {
 				s.maybeStored(fmt.Errorf("%w: role %s: event %s is kept, and whether the role's holder has it was not settled within %s",
 					bus.ErrUnacknowledged, s.role, kept.item.EventID, keptHandOverWait))
 				return
 			}
+			reportRoleWake(s.d, s.d.delivery.logger, s.role, true, s.d.delivery.wakeStore().keptMessages(s.role, kept, nil)...)
 			s.kept(result, kept)
 			return
 		}
+		reportRoleWake(s.d, s.d.delivery.logger, s.role, false)
 		if errors.Is(err, bus.ErrTooLarge) {
 			s.record.charge.keepFailed(err)
 			s.refused(err)

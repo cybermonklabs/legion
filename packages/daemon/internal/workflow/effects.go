@@ -212,9 +212,17 @@ func (e *Engine) enqueue(ctx context.Context, tx pgx.Tx, issue string, payload r
 }
 
 func (e *Engine) enqueueAt(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload, at time.Time) error {
-	row, err := queuedRow(ctx, tx, e.store, issue, payload, at)
+	row, err := e.outboxRowAt(ctx, tx, issue, payload, at)
 	if err != nil {
 		return err
+	}
+	return e.store.Enqueue(ctx, tx, row)
+}
+
+func (e *Engine) outboxRowAt(ctx context.Context, tx pgx.Tx, issue string, payload record.OutboxPayload, at time.Time) (record.OutboxRow, error) {
+	row, err := queuedRow(ctx, tx, e.store, issue, payload, at)
+	if err != nil {
+		return record.OutboxRow{}, err
 	}
 	if row.Kind.KeptForRole() {
 		row.CreatedAt = e.now()
@@ -222,15 +230,15 @@ func (e *Engine) enqueueAt(ctx context.Context, tx pgx.Tx, issue string, payload
 	if start, ok := payload.(record.SuperviseRequest); ok && start.Op == "start" && start.Task != "" {
 		recorded, err := e.store.Issue(ctx, tx, issue)
 		if err != nil {
-			return err
+			return record.OutboxRow{}, err
 		}
 		if recorded != nil {
 			if err := endWaitForStart(ctx, tx, e.store, *recorded, start, e.now()); err != nil {
-				return err
+				return record.OutboxRow{}, err
 			}
 		}
 	}
-	return e.store.Enqueue(ctx, tx, row)
+	return row, nil
 }
 
 func (e *Engine) logOnCommit(ctx context.Context, msg string, args ...any) {

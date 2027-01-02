@@ -63,19 +63,21 @@ func TestADeliveryIsNamedAsTheAdapterShowsIt(t *testing.T) {
 func TestADaemonNoticeKeepsItsDeliveryIdentityAcrossRefusals(t *testing.T) {
 	t.Parallel()
 	const (
-		origin = "legion-daemon:LEGION"
-		topic  = "notifications.role.legion-legion-legion-1-architect"
-		key    = "legion-outbox:106:1767225600000000"
-		id     = "091b54116fdda1938ee1a60758dec6b5"
+		origin  = "legion-daemon:LEGION"
+		topic   = "notifications.role.legion-legion-legion-1-architect"
+		key     = "legion-outbox:106:1767225600000000"
+		summary = "held on LEGION-1"
+		payload = `{"kind":"held"}`
+		id      = "d0a02c51758eaf9fe31a153a62a3c8df"
 	)
 	for _, tc := range []struct{ origin, topic, key, want string }{
 		{origin, topic, key, id},
 		{origin, topic, key + ":r1", id},
 		{origin, topic, key + ":r2", id},
-		{"legion-daemon:OTHER", topic, key, "5737dc4b1f83df53a8f25a5e7a8f7a12"},
-		{origin, "notifications.role.legion-legion-legion-2-architect", key, "ea2684c593a49bdd76e7f09d608361f3"},
-		{origin, topic, "legion-outbox:107:1767225600000000", "7451b7cd4999b189a29d6db08b87cc51"},
-		{origin, topic, "legion-outbox:106:1767225600000001", "6b7843ae89d6294442b58488f144a029"},
+		{"legion-daemon:OTHER", topic, key, "b35bdc59283f439c7ad8e8e681f7afda"},
+		{origin, "notifications.role.legion-legion-legion-2-architect", key, "bf60499ea3c256191b3b39410772176e"},
+		{origin, topic, "legion-outbox:107:1767225600000000", "28d3f0ad4e154590e0b710c49681dd7b"},
+		{origin, topic, "legion-outbox:106:1767225600000001", "b7c75536a0f5925a741b6015fe446c65"},
 		{origin, topic, "legion-outbox:106", ""},
 		{origin, topic, "legion-outbox:0106:1767225600000000", ""},
 		{origin, topic, key + ":r0", ""},
@@ -85,8 +87,14 @@ func TestADaemonNoticeKeepsItsDeliveryIdentityAcrossRefusals(t *testing.T) {
 		{"", topic, key, ""},
 		{origin, "", key, ""},
 	} {
-		if got := listenerwire.DaemonNoticeEventID(tc.origin, tc.topic, tc.key); got != tc.want {
+		if got := listenerwire.DaemonNoticeEventID(tc.origin, tc.topic, tc.key, summary, payload); got != tc.want {
 			t.Errorf("notice of %s on %s under %s = %q, want %q", tc.origin, tc.topic, tc.key, got, tc.want)
 		}
+	}
+	if got := listenerwire.DaemonNoticeEventID(origin, topic, key, "held again", payload); got != "03da44d7bf6bcebbf8aa8e14b74c97cb" {
+		t.Errorf("another summary under the same key has ID %q", got)
+	}
+	if got := listenerwire.DaemonNoticeEventID(origin, topic, key, summary, `{"kind":"released"}`); got != "3353cba02aba39eecb1d812485c7b768" {
+		t.Errorf("another payload under the same key has ID %q", got)
 	}
 }

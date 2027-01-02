@@ -30,13 +30,14 @@ const (
 // Nudge is a push or a wake. The fields that its kind does not use are empty, so none of them can slip
 // into a message that may not hold it. A wake's Messages are the delivery ids of the mail it is for, in stored order.
 type Nudge struct {
-	Kind     NudgeKind
-	Role     Role
-	ID       string
-	Epoch    uint64
-	Session  string
-	Context  string
-	Messages []string
+	Kind           NudgeKind
+	Role           Role
+	ID             string
+	Epoch          uint64
+	Session        string
+	Context        string
+	Messages       []string
+	PublicMessages []string
 }
 
 const roleWakePrefix = "legion.wake.role."
@@ -66,13 +67,20 @@ func NudgeFor(f Facts, mail []Unread, public Public, key []byte) *Nudge {
 		}
 	case held.Holds == Yes && held.Suspended != No:
 	default:
-		var messages []string
+		var messages, shared []string
+		project := Caller{Projects: []string{f.Lease.Role.Project}}
 		for _, u := range mail[i:] {
-			if visible(u) && u.DeliveryID != "" && !slices.Contains(messages, u.DeliveryID) {
+			if !visible(u) || u.DeliveryID == "" {
+				continue
+			}
+			if MaySee(u.Mentions, project, public) == Yes && !slices.Contains(messages, u.DeliveryID) {
 				messages = append(messages, u.DeliveryID)
 			}
+			if MaySee(u.Mentions, Caller{}, public) == Yes && !slices.Contains(shared, u.DeliveryID) {
+				shared = append(shared, u.DeliveryID)
+			}
 		}
-		return &Nudge{Kind: NudgeRole, Role: f.Lease.Role, Messages: messages, ID: roleWakePrefix + digestOf(hmac.New(sha256.New, key), f.Lease.Role.Key(), mail[i].ID,
+		return &Nudge{Kind: NudgeRole, Role: f.Lease.Role, Messages: messages, PublicMessages: shared, ID: roleWakePrefix + digestOf(hmac.New(sha256.New, key), f.Lease.Role.Key(), mail[i].ID,
 			strconv.FormatInt(orZero(millis(f.Presence.Seen)), 10), strconv.FormatInt(f.Now.Unix()/3600, 10))}
 	}
 	return nil

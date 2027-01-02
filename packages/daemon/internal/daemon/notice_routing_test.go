@@ -106,17 +106,18 @@ func (p *holderPublisher) setAbsent(topics ...string) {
 }
 
 // statingListener answers as holderPublisher does, and refuses a message that no holder takes as the listener does:
-// a notify client reads the 404 of a listener whose event_id is what states gives for the topic and key sent.
+// a notify client reads the 404 of a listener whose event_id is what states gives for the request.
 type statingListener struct {
 	*holderPublisher
 	origin  string
-	states  func(topic, key string) string
+	states  func(listenerwire.PublishRequest) string
 	refuser *notify.HTTPPublisher
 	saidMu  sync.Mutex
 	said    []string
+	reached []string
 }
 
-func newStatingListener(t *testing.T, origin string, states func(topic, key string) string) *statingListener {
+func newStatingListener(t *testing.T, origin string, states func(listenerwire.PublishRequest) string) *statingListener {
 	t.Helper()
 	listener := &statingListener{holderPublisher: &holderPublisher{}, origin: origin, states: states}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -125,7 +126,7 @@ func newStatingListener(t *testing.T, origin string, states func(topic, key stri
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		stated := listener.states(sent.Topic, sent.DedupeKey)
+		stated := listener.states(sent)
 		listener.saidMu.Lock()
 		listener.said = append(listener.said, stated)
 		listener.saidMu.Unlock()
@@ -143,10 +144,19 @@ func (l *statingListener) NoticeOrigin() string { return l.origin }
 
 func (l *statingListener) Publish(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
 	taken, err := l.holderPublisher.Publish(ctx, topic, message, payload, key)
-	if !errors.Is(err, notify.ErrNoHolder) {
-		return taken, err
+	if errors.Is(err, notify.ErrNoHolder) {
+		return l.refuser.Publish(ctx, topic, message, payload, key)
 	}
-	return l.refuser.Publish(ctx, topic, message, payload, key)
+	if err == nil {
+		body, err := json.Marshal(payload)
+		if err != nil {
+			return notify.Published{}, err
+		}
+		l.saidMu.Lock()
+		l.reached = append(l.reached, listenerwire.DaemonNoticeEventID(l.origin, topic, key, message, string(body)))
+		l.saidMu.Unlock()
+	}
+	return taken, err
 }
 
 func (l *statingListener) statements() []string {
@@ -155,10 +165,20 @@ func (l *statingListener) statements() []string {
 	return slices.Clone(l.said)
 }
 
+func (l *statingListener) received() []string {
+	l.saidMu.Lock()
+	defer l.saidMu.Unlock()
+	return slices.Clone(l.reached)
+}
+
 const statingDaemon = "legion-daemon:LEGION"
 
-func statesTheDaemonsID(topic, key string) string {
-	return listenerwire.DaemonNoticeEventID(statingDaemon, topic, key)
+func statesTheDaemonsID(sent listenerwire.PublishRequest) string {
+	var payload string
+	if sent.Payload != nil {
+		payload = *sent.Payload
+	}
+	return listenerwire.DaemonNoticeEventID(statingDaemon, sent.Topic, sent.DedupeKey, sent.Message, payload)
 }
 
 func architectTopic(t *testing.T, issue string) string {
@@ -811,15 +831,15 @@ func TestANoticeForARootArchitectWhoseSessionEndedStartsIt(t *testing.T) {
 			}
 			root := readIssue(t, pool, "LEGION-1")
 			tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: *root, issues: map[string]record.Issue{root.Key: *root}}}
-			if err := runner.wakeRootForNotice(context.Background(), tree, token, carried[0]); err != nil {
+			if err := runner.wakeRootForNotice(context.Background(), tree, token, 0, carried[0]); err != nil {
 				t.Fatalf("the notice's next attempt: %v", err)
 			}
 			restarted := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), notices: publisher, supervisor: sup,
 				project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-			if err := restarted.wakeRootForNotice(context.Background(), tree, token, "another-notice", carried[0]); err != nil {
+			if err := restarted.wakeRootForNotice(context.Background(), tree, token, 0, "another-notice", carried[0]); err != nil {
 				t.Fatalf("another notice's attempt after a restart: %v", err)
 			}
-			if err := restarted.wakeRootForNotice(context.Background(), tree, token, "another-notice"); err != nil {
+			if err := restarted.wakeRootForNotice(context.Background(), tree, token, 0, "another-notice"); err != nil {
 				t.Fatalf("the other notice's next attempt: %v", err)
 			}
 			again := architectStartsOf(t, pool, "LEGION-1")
@@ -835,14 +855,14 @@ func TestARootArchitectsStartNamesANoticeOnlyUnderTheIDTheListenerStates(t *test
 	for _, tc := range []struct {
 		name    string
 		origin  string
-		states  func(topic, key string) string
+		states  func(listenerwire.PublishRequest) string
 		carries bool
 	}{
 		{name: "a listener that states the notice's id", origin: statingDaemon, states: statesTheDaemonsID, carries: true},
-		{name: "control: a listener of an earlier release states none", origin: statingDaemon, states: func(string, string) string { return "" }},
+		{name: "control: a listener of an earlier release states none", origin: statingDaemon, states: func(listenerwire.PublishRequest) string { return "" }},
 		{name: "control: a publisher with the Envoy token has no session to check the id against", states: statesTheDaemonsID},
 		{name: "control: the listener states an id the daemon does not give the attempt", origin: statingDaemon,
-			states: func(string, string) string { return "5737dc4b1f83df53a8f25a5e7a8f7a12" }},
+			states: func(listenerwire.PublishRequest) string { return "5737dc4b1f83df53a8f25a5e7a8f7a12" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1008,7 +1028,7 @@ func TestANoticeForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.
 				}
 				current := readIssue(t, pool, "LEGION-1")
 				tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: *current, issues: map[string]record.Issue{current.Key: *current}}}
-				if err := runner.wakeRootForNotice(context.Background(), tree, token, "091b54116fdda1938ee1a60758dec6b5"); err != nil {
+				if err := runner.wakeRootForNotice(context.Background(), tree, token, 0, "091b54116fdda1938ee1a60758dec6b5"); err != nil {
 					t.Fatalf("a notice's attempt that the listener named, with the %s's stop holding: %v", tc.stoppedBy, err)
 				}
 				if again := architectStartsOf(t, pool, "LEGION-1"); len(again) != 0 {
@@ -1053,9 +1073,9 @@ func TestANoticeForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.
 				t.Fatalf("after the woken root holds its role: delivered %v, %d rows left; want the notice delivered once", deliveredKinds(t, delivered), outboxRows(t, pool))
 			} else if !strings.HasSuffix(delivered[0].key, ":r1") {
 				t.Fatalf("premise: the notice reached the woken root under key %s, want the key after one refusal, ending :r1", delivered[0].key)
-			} else if reached := listenerwire.DaemonNoticeEventID(statingDaemon, delivered[0].topic, delivered[0].key); reached != carried[0] {
-				t.Fatalf("the notice reached the woken root under key %s, which the listener shows as %s, and its start carried %s; want the same delivery",
-					delivered[0].key, reached, carried[0])
+			} else if reached := publisher.received(); !slices.Equal(reached, carried) {
+				t.Fatalf("the notice reached the woken root under key %s with IDs %v, and its start carried %v; want the same delivery",
+					delivered[0].key, reached, carried)
 			}
 		})
 	}
@@ -1105,6 +1125,7 @@ func TestANoticeAcceptedAfterListenerRollbackKeepsItsStoredEventID(t *testing.T)
 		t.Fatalf("rolled-back notice left %d attempts, stored copies %v and %d outbox rows", attempts, stored, outboxRows(t, pool))
 	}
 	enqueueOutbox(t, pool, records, row)
+	noticeID := noticeRowID(t, pool)
 	run()
 	starts := architectStartsOf(t, pool, root.Key)
 	stated := publisher.statements()
@@ -1144,9 +1165,37 @@ func TestANoticeAcceptedAfterListenerRollbackKeepsItsStoredEventID(t *testing.T)
 	}))
 	t.Cleanup(earlier.Close)
 	runner.notices = &acceptedNoticeListener{holder: publisher, HTTPPublisher: notify.NewWithTransport(earlier.URL, http.DefaultTransport, statingDaemon)}
+	interrupted := false
+	runner.failFinish = func(row record.OutboxRow) error {
+		if row.ID != noticeID {
+			return nil
+		}
+		interrupted = true
+		return errors.New("the notice was accepted before its settlement committed")
+	}
 	clock = clock.Add(2 * time.Minute)
 	run()
+	checkLink := func() {
+		t.Helper()
+		var start int64
+		var physical, alias, recipient *string
+		err := pool.QueryRow(ctx, `select start_row, accepted_event, accepted_alias, accepted_holder
+			from architect_start_causes where architect = $1 and kind = 'notice' and cause = $2`,
+			token, fmt.Sprint(noticeID)).Scan(&start, &physical, &alias, &recipient)
+		if err != nil || start != startRow || physical == nil || *physical != earlierEvent ||
+			alias == nil || *alias != stated[0] || recipient == nil || *recipient != holder {
+			t.Fatalf("notice %d links to start %d (%v), want the stored ID %s and alias %s for holder %s at start %d",
+				noticeID, start, err, earlierEvent, stated[0], holder, startRow)
+		}
+	}
+	if !interrupted || outboxRows(t, pool) != 1 {
+		t.Fatalf("interrupting settlement left %d rows (interrupted %t), want one pending notice", outboxRows(t, pool), interrupted)
+	}
+	checkLink()
+	runner = restarted(runner)
+	clock = clock.Add(30 * time.Minute)
 	run()
+	checkLink()
 	mu.Lock()
 	var stored []listenerwire.Envelope
 	for _, item := range held {

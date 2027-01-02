@@ -1131,7 +1131,7 @@ func daemonNoticeEventID(r *http.Request, side roleSide, role string, item contr
 	if vouched != nil || !side.listener() || !daemonSendsAsItself(r, item) || !strings.EqualFold(project, provedDaemonProject(r)) {
 		return ""
 	}
-	return listenerwire.DaemonNoticeEventID(item.SourceSession, item.Topic, item.DedupeKey)
+	return listenerwire.DaemonNoticeEventID(item.SourceSession, item.Topic, item.DedupeKey, item.PayloadSummary, item.Payload)
 }
 
 func publishMessage(w http.ResponseWriter, r *http.Request, d *listenerDeps, logger *logging.Logger, record *requestRecord, request listenerwire.PublishRequest, arrived time.Time, vouched *vouchedSend) {

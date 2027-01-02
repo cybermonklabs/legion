@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -126,14 +126,19 @@ func (e *Engine) wakeRole(ctx context.Context, n rolelease.Nudge, now time.Time)
 	if err != nil {
 		return err
 	}
-	for i, named := range wakeChunks(n.Messages) {
-		wakeID := n.ID
-		if i > 0 {
-			wakeID += "." + strconv.Itoa(i)
+	// The ordinary wake lanes are readable by other projects. Only a private lane can name
+	// a copy whose visibility requires membership of the role's project.
+	for _, subject := range subjects {
+		messages := n.PublicMessages
+		if strings.HasPrefix(subject, "private.") {
+			messages = n.Messages
 		}
-		if err := e.storeWake(ctx, subjects, wakeID, listenerwire.LegionWakeReport{Kind: listenerwire.WakeKindRole, Role: n.Role.Key(),
-			At: now.UnixMilli(), Kept: true, Messages: named}); err != nil {
-			return err
+		for _, named := range wakeChunks(messages) {
+			wakeID := listenerwire.WakeDeliveryKey(n.ID, named)
+			if err := e.storeWake(ctx, []string{subject}, wakeID, listenerwire.LegionWakeReport{Kind: listenerwire.WakeKindRole, Role: n.Role.Key(),
+				At: now.UnixMilli(), Kept: true, Messages: named}); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

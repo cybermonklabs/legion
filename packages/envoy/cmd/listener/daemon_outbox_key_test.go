@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -242,8 +244,9 @@ func TestADaemonNoticeWakeNamesTheRetryAndAcceptsItOnce(t *testing.T) {
 	rig := newPassRig(t)
 	rig.broker.Says("daemon", daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
 	item := passEnvelope(passRole, "agent", passDaemonSession, "legion-outbox:12:1767225600000000", "the phase finished")
+	item.Payload = outboxLaunched
 	fields := map[string]any{"keep": false, "handoff": false}
-	want := listenerwire.DaemonNoticeEventID(passDaemonSession, item.Topic, item.DedupeKey)
+	want := listenerwire.DaemonNoticeEventID(passDaemonSession, item.Topic, item.DedupeKey, item.PayloadSummary, item.Payload)
 	refusal := rig.route(t, "daemon", item, fields).require(t, "the daemon's notice with no holder", http.StatusNotFound)
 	if want == "" || refusal.refusal.EventID != want {
 		t.Fatalf("the refused notice names %q, want %q", refusal.refusal.EventID, want)
@@ -252,8 +255,8 @@ func TestADaemonNoticeWakeNamesTheRetryAndAcceptsItOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the refused notice reports no wake: %v", err)
 	}
-	if report := wakeReportIn(t, reportMsg); report.Role != passRole || report.Kept || !slices.Equal(report.Messages, []string{want}) {
-		t.Fatalf("the refused notice reports %+v, want one ID %q on the unkept wake of %s", report, want, passRole)
+	if report := wakeReportIn(t, reportMsg); report.Role != passRole || report.Kept || len(report.Messages) != 0 {
+		t.Fatalf("the refused notice reports %+v, want an unkept wake of %s without a delivery ID", report, passRole)
 	}
 	if kept := rig.keptCopies(t, passRole); len(kept) != 0 {
 		t.Fatalf("the listener kept %+v, want no copy of the refused attempt", kept)
@@ -267,6 +270,14 @@ func TestADaemonNoticeWakeNamesTheRetryAndAcceptsItOnce(t *testing.T) {
 		len(forwards) != 1 || forwards[0].EventID != want || forwards[0].SourceEventID == "" {
 		t.Fatalf("accepted %s then %s with forwards %+v, want one stored event %q and one duplicate answer", first.body, again.body, forwards, want)
 	}
+	changed := item
+	changed.Payload = outboxReleased
+	other := rig.route(t, "daemon", changed, fields).require(t, "a distinct notice under the same key", http.StatusOK)
+	forwards = rig.forwards(t, passHolder)
+	if other.taken.Duplicate || other.taken.EventID == "" || other.taken.EventID == want || len(forwards) != 2 ||
+		forwards[0].EventID != want || forwards[1].EventID != other.taken.EventID || forwards[1].Payload != outboxReleased {
+		t.Fatalf("the distinct notice answered %s and forwards were %+v, want a second input distinct from %s", other.body, forwards, want)
+	}
 }
 
 func TestAnExactDaemonNoticeReplayKeepsTheAlreadyStoredEventID(t *testing.T) {
@@ -275,9 +286,21 @@ func TestAnExactDaemonNoticeReplayKeepsTheAlreadyStoredEventID(t *testing.T) {
 	rig.broker.Says("daemon", daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
 	rig.claimed(t, passHolder, passRole, "INFRA")
 	item := passEnvelope(passRole, "agent", passDaemonSession, "legion-outbox:34:1767225600000000:r1", "the phase finished")
-	legacy := rig.send(t, passOf(t, passDaemon("INFRA"), item)).require(t, "store a copy with its own ID", http.StatusOK)
-	want := legacy.taken.EventID
-	if want != item.EventID || want == listenerwire.DaemonNoticeEventID(passDaemonSession, item.Topic, item.DedupeKey) {
+	item.Payload = outboxLaunched
+	subject := contracts.LegacyAgentSubject(passHolder)
+	legacy := item
+	legacy.DedupeKey = callersForwardKey(item)
+	resolved, err := resolveRoleHolderFromLeaders(testwait.Context(t), rig.deps, passRole)
+	if err != nil || resolved.Holder != passHolder {
+		t.Fatalf("resolve the holder for the legacy copy: got %+v, %v", resolved, err)
+	}
+	legacy.HolderEpoch = envelopeHolderEpoch(resolved.HolderEpoch)
+	if _, err := rig.deps.delivery.forwardAndWait(testwait.Context(t), subject, legacy, bus.KeyedMsgID(legacy, subject),
+		time.Second, bus.ForwardKeep(item.Topic, bus.Keep{})); err != nil {
+		t.Fatalf("store a legacy forward with its own ID: %v", err)
+	}
+	want := rig.one(t, subject).EventID
+	if want != item.EventID || want == listenerwire.DaemonNoticeEventID(passDaemonSession, item.Topic, item.DedupeKey, item.PayloadSummary, item.Payload) {
 		t.Fatalf("the premise stored event %q, want the original ID %q distinct from the new listener's ID", want, item.EventID)
 	}
 	replay := rig.route(t, "daemon", item, map[string]any{"keep": false, "handoff": false}).
@@ -285,5 +308,36 @@ func TestAnExactDaemonNoticeReplayKeepsTheAlreadyStoredEventID(t *testing.T) {
 	forwards := rig.forwards(t, passHolder)
 	if !replay.taken.Duplicate || replay.taken.EventID != want || len(forwards) != 1 || forwards[0].EventID != want {
 		t.Fatalf("the repeated publish answered %s with forwards %+v, want the one stored ID %q", replay.body, forwards, want)
+	}
+	awaitNoWakeInFlight(t, rig.deps.wakes)
+	if got := storedWakeCopies(t, rig.harness.client, wakeKindRole, passRole); len(got) != 0 {
+		t.Fatalf("replaying a settled notice raised wakes %+v, want none", got)
+	}
+}
+
+func TestAKeepThatFailsToStoreNamesNoDeliveryInItsWake(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	rig.broker.Says("daemon", daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+	cfg := *rig.deps.delivery
+	writes := 0
+	cfg.keepPublish = func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
+		writes++
+		return bus.StoredAck{}, bus.ErrTooLarge
+	}
+	rig.deps.delivery = &cfg
+	item := passEnvelope(passRole, "agent", passDaemonSession, "legion-outbox:57:1767225600000000", "the phase finished")
+	item.Payload = outboxLaunched
+	rig.route(t, "daemon", item, map[string]any{"keep": true, "handoff": false}).
+		require(t, "fail the store of a daemon notice", http.StatusRequestEntityTooLarge)
+	if writes == 0 || len(rig.keptCopies(t, passRole)) != 0 {
+		t.Fatalf("failed-keep premise: intercepted %d writes, want at least one and no durable copy", writes)
+	}
+	report, err := rig.wakes.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("read the wake after the failed store: %v", err)
+	}
+	if got := wakeReportIn(t, report); got.Role != passRole || got.Kept || len(got.Messages) != 0 {
+		t.Fatalf("the wake after the failed store = %+v, want an unkept wake with no delivery ID", got)
 	}
 }

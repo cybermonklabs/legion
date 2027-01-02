@@ -14,10 +14,7 @@ import (
 // message and no running agent, or a listener that has started. The listener and the role service write it.
 //
 // Messages names the kept messages that the wake is for, using DeliveryID.
-// A wake names at most MaxLegionWakeMessages of them. A wake that keeps nothing names none, except for a Legion
-// daemon's notice that no holder took and the listener kept nothing of: the daemon keeps that notice in its outbox
-// row and sends it again, so such a wake, with Kept false, names the id that the listener gives the notice
-// (DaemonNoticeEventID).
+// A wake names at most MaxLegionWakeMessages of them. A wake that keeps nothing names none.
 type LegionWakeReport struct {
 	Kind     string   `json:"kind"`
 	Role     string   `json:"role,omitempty"`
@@ -50,6 +47,19 @@ func WakeMessages(ids ...string) []string {
 	return named
 }
 
+// WakeDeliveryKey keeps two reports from sharing a storage key when they name different deliveries.
+// A reordered set uses the same key.
+func WakeDeliveryKey(key string, ids []string) string {
+	if len(ids) == 0 {
+		return key
+	}
+	sorted := slices.Clone(ids)
+	slices.Sort(sorted)
+	encoded, _ := json.Marshal(sorted)
+	sum := sha256.Sum256(encoded)
+	return key + "." + hex.EncodeToString(sum[:16])
+}
+
 // DeliveryID is the id under which an agent's adapter shows the message that e carries, before the
 // adapter gives a later copy of a message the id of the first copy it showed. For a person's own message,
 // or a person's comment addressed to one session, that Dispatch delivers, it is the id of the Dispatch
@@ -75,22 +85,19 @@ func DeliveryID(e Envelope, fallback string) string {
 //
 // key names the row by its id and the microsecond it was created: "legion-outbox:", the id, ":" and the
 // time, each a decimal number with no leading zero. After n refusals of the row's attempts, the daemon
-// sends the row under the same key followed by ":r" and n. The id leaves that count out, so every attempt
-// of one row has one id. Two stored copies with that id are copies of one attempt: the listener stores no
-// copy of an attempt that it refuses, and the daemon sends the row under a new count only after a refusal,
-// so no attempt under an earlier count left a copy that a session can show. A row whose key has no creation
-// time keeps the id that the listener draws for each message.
+// sends the row under the same key followed by ":r" and n. The id leaves that count out.
+// A row whose key has no creation time keeps the id that the listener draws for each message.
 //
-// The id is the first 32 hex characters of the SHA-256 of the kind of the message, origin, topic and the
-// row's key, each written as its length in bytes, ":" and itself. It is "" where origin or topic is empty,
-// or key does not name a row in that form.
-func DaemonNoticeEventID(origin, topic, key string) string {
+// The id includes the summary and payload that separate stored messages sharing a row key. Each field
+// is written as its byte length, ":" and itself before computing the first 32 hex characters of SHA-256.
+// It is empty when origin or topic is empty, or the key does not name a timed row.
+func DaemonNoticeEventID(origin, topic, key, summary, payload string) string {
 	row, ok := outboxRowKey(key)
 	if !ok || origin == "" || topic == "" {
 		return ""
 	}
 	var identity strings.Builder
-	for _, part := range [...]string{daemonNoticeKind, origin, topic, row} {
+	for _, part := range [...]string{daemonNoticeKind, origin, topic, row, summary, payload} {
 		identity.WriteString(strconv.Itoa(len(part)))
 		identity.WriteByte(':')
 		identity.WriteString(part)

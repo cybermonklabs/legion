@@ -42,7 +42,7 @@ func TestAStartForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.T
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-1"}, nil
 				}}}
 			root := readIssue(t, pool, "LEGION-1")
-			taskStart := record.SuperviseRequest{Op: "start", Tree: "LEGION-1", Role: claim.RoleArchitect, Generation: 1, Task: "review the issue"}
+			taskStart := record.SuperviseRequest{Op: "start", Tree: "LEGION-1", Role: claim.RoleArchitect, Generation: 1, Phase: root.Phase, Task: "review the issue"}
 			wakeStart := workflow.SessionWakeRow(*root, pods.WakeRoleMessage, string(token), "event-kept-1", "event-kept-2")
 			run := func(start record.SuperviseRequest) record.OutboxRow {
 				t.Helper()
@@ -118,6 +118,31 @@ func TestAStartForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.T
 			ids, _ := receipts[0]["deliveries"].([]any)
 			if !slices.Equal(ids, want) {
 				t.Fatalf("start row %d settled with deliveries %v, want %v", row.ID, ids, want)
+			}
+			if tc.task {
+				resume := taskStart
+				resume.ResumeTask = true
+				next := leasedOutboxRow(t, pool, records, mustOutboxRow(t, root.Key, resume, time.Now()))
+				request := taskOfStartRow(next.ID, token, resume)
+				if !keepsStartTask(machine.Claim(), &request) {
+					t.Fatalf("the resume fixture does not inherit the original pending task: %+v", machine.Claim().Pending)
+				}
+				if err := runner.execute(ctx, next); err != nil {
+					t.Fatalf("resume with the original task still pending: %v", err)
+				}
+				testwait.Returns(t, "the inherited task's resume to finish", machine.Wait)
+				var carried []string
+				if err := pool.QueryRow(ctx, `select deliveries from outbox where id = $1`, next.ID).Scan(&carried); err != nil || len(carried) != 0 {
+					t.Fatalf("the later resume carries %q (%v), want no delivery of the inherited task", carried, err)
+				}
+				var start int64
+				if err := pool.QueryRow(ctx, `select start_row from architect_start_causes
+					where architect = $1 and kind = 'task' and cause = $2`, token, want[0]).Scan(&start); err != nil || start != row.ID {
+					t.Fatalf("the task links to start %d (%v), want its original start %d", start, err, row.ID)
+				}
+				if err := runner.finish(ctx, next, nil); err != nil {
+					t.Fatalf("finish the inherited task's resume: %v", err)
+				}
 			}
 		})
 	}

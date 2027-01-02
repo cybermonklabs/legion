@@ -414,6 +414,26 @@ func TestARoleMessageWakesARootArchitectWhoseOwnExitEndedItsSession(t *testing.T
 		}
 	})
 
+	t.Run("a full retro start leaves the next kept delivery for a second start", func(t *testing.T) {
+		t.Parallel()
+		r := closedTree(t, supervise.StateQueued)
+		full := make([]string, record.MaxStartDeliveries)
+		for i := range full {
+			full[i] = "kept-retro-" + strconv.Itoa(i)
+		}
+		r.apply("registered-retro-wake", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: architectToken,
+			At: r.clock.now, Kept: true, Report: "retro-report-first", Messages: full})
+		if got := startDeliveriesOf(t, r.pool); len(got) != 1 || !slices.Equal(got[0], full) {
+			t.Fatalf("premise: start deliveries %q, want one full retro start", got)
+		}
+		const next = "kept-retro-after-full"
+		r.apply("next-retro-wake", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: architectToken,
+			At: r.clock.now, Kept: true, Report: "retro-report-next", Messages: []string{next}})
+		if got := startDeliveriesOf(t, r.pool); len(got) != 2 || !slices.Equal(got[0], full) || !slices.Equal(got[1], []string{next}) {
+			t.Fatalf("starts after the next retro delivery: %d, want the full start and a second start carrying %s", len(got), next)
+		}
+	})
+
 	t.Run("a retro after the tree's close while a pause holds the project", func(t *testing.T) {
 		t.Parallel()
 		r := closedTree(t, supervise.StateQueued)
@@ -524,6 +544,32 @@ func TestEachStartOfARootArchitectWhoseSessionEndedCarriesEachKeptMessageOnce(t 
 		oneStartCarriesEach(t, rig.pool, ids)
 	})
 
+	t.Run("a new report after settlement and a daemon restart does not start the architect again", func(t *testing.T) {
+		t.Parallel()
+		rig := newWakeRig(t)
+		first := ids[0]
+		rig.apply("first-wake", kept(t, "first-report", first))
+		oneStartCarriesEach(t, rig.pool, []string{first})
+		var settled int64
+		if err := rig.pool.QueryRow(t.Context(), `delete from outbox where issue = 'LEGION-208' and kind = 'supervise'
+			and payload->>'op' = 'start' returning id`).Scan(&settled); err != nil {
+			t.Fatalf("settle the first start: %v", err)
+		}
+		restarted := New(record.NewStore(), rig.engine.cfg, slog.New(slog.NewTextHandler(rig.logged, nil)), testCore)
+		again := applyFacts(t, rig.pool, restarted)
+		again("new-wake", kept(t, "new-report", first))
+		if starts := startDeliveriesOf(t, rig.pool); len(starts) != 0 {
+			t.Fatalf("the fresh report of the settled delivery queued starts carrying %q, want none", starts)
+		}
+		var linked int64
+		if err := rig.pool.QueryRow(t.Context(), `select start_row from architect_start_causes
+			where architect = $1 and kind = 'delivery' and cause = $2`, architect(t), first).Scan(&linked); err != nil || linked != settled {
+			t.Fatalf("the delivery links to start %d (%v), want the settled start %d", linked, err, settled)
+		}
+		again("another-wake", kept(t, "another-report", first, ids[1]))
+		oneStartCarriesEach(t, rig.pool, ids[1:2])
+	})
+
 	t.Run("a start queued before the wake carries the wake's message", func(t *testing.T) {
 		t.Parallel()
 		rig := newWakeRig(t)
@@ -566,6 +612,17 @@ func TestEachStartOfARootArchitectWhoseSessionEndedCarriesEachKeptMessageOnce(t 
 		carried := startDeliveriesOf(t, rig.pool)
 		if len(carried) != 1 || startsCarrying(carried, ids[0]) != 0 || len(carried[0]) != 0 {
 			t.Fatalf("the starts of the architect carry %q, want one start that carries no delivery", carried)
+		}
+	})
+
+	t.Run("an unkept wake carries no unverified delivery", func(t *testing.T) {
+		t.Parallel()
+		rig := newWakeRig(t)
+		report := kept(t, "report-unkept", ids[0])
+		report.Kept = false
+		rig.apply("unkept-wake", report)
+		if got := startDeliveriesOf(t, rig.pool); len(got) != 1 || len(got[0]) != 0 {
+			t.Fatalf("the unkept wake queued starts carrying %q, want one start without the unverified ID", got)
 		}
 	})
 }

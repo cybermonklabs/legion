@@ -115,6 +115,63 @@ func TestAWakeOfTheRoleGoesWhereItsProjectIsKnown(t *testing.T) {
 	}
 }
 
+func TestPublicWakeSubjectsOmitTheDeliveryOfAPrivateProject(t *testing.T) {
+	s := plainScene(t)
+	s.world.Private("ACME", rolelease.Yes)
+	s.world.Private("CORE", rolelease.No)
+	const role = "legion-acme-acme-12-architect"
+	answer := s.send(dispatch, "private-with-public-role", func(ask *roleservice.SendRequest) {
+		ask.Role = role
+		ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) {
+			item.Source = "dispatch"
+			item.Topic = "notifications.role.ACME." + role
+			item.Payload = eventOn("CORE-4", "comment.created", `{}`)
+		})
+	})
+	kept := keptCopy(t, s)
+	if got, err := base64.StdEncoding.DecodeString(kept.Meta["Envoy-Role-Delivery"]); err != nil || len(got) == 0 || answer.Result != rolelease.SendStored {
+		t.Fatalf("the cross-project copy = %+v (%q, %v), want a retained private delivery ID", answer, got, err)
+	}
+	var subjects []string
+	for _, notice := range s.world.Notices() {
+		subjects = append(subjects, notice.Subject)
+		var item listenerwire.Envelope
+		var wake listenerwire.LegionWakeReport
+		if err := json.Unmarshal(notice.Body, &item); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(item.Payload), &wake); err != nil || !wake.Kept || len(wake.Messages) != 0 {
+			t.Errorf("wake on %s = %+v (%v), want a kept wake without the private delivery ID", notice.Subject, wake, err)
+		}
+	}
+	if want := []string{"notifications.legion.wake", "notifications.legion.acme.wake"}; !slices.Equal(subjects, want) {
+		t.Errorf("the wake subjects = %q, want %q", subjects, want)
+	}
+}
+
+func TestAPassRecoversWakeIDsAfterTheMailboxCommitInTheSameHour(t *testing.T) {
+	s := plainScene(t)
+	first := s.send(sender, "first", nil)
+	s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), refuses("Notices.Store")))
+	second := s.send(sender, "second", nil)
+	if first.Result != rolelease.SendStored || second.Result != rolelease.SendStored || first.EventID == second.EventID ||
+		first.EventID == "" || second.EventID == "" {
+		t.Fatalf("the sends returned %+v then %+v, want two distinct retained copies", first, second)
+	}
+	if _, named := wakes(t, s.world.Notices()); !slices.EqualFunc(named, [][]string{{first.EventID}}, slices.Equal) {
+		t.Fatalf("after the failed wake, the stored wakes name %q, want only the first delivery %s", named, first.EventID)
+	}
+	s.engine = s.world.Engine()
+	for range 2 {
+		if err := s.engine.Pass(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if _, named := wakes(t, s.world.Notices()); !slices.EqualFunc(named, [][]string{{first.EventID}, {first.EventID, second.EventID}}, slices.Equal) {
+			t.Fatalf("after a same-hour pass, the stored wakes name %q, want the first delivery and the two retained deliveries %q", named, []string{first.EventID, second.EventID})
+		}
+	}
+}
+
 func wakeIDs(s *scene) []string {
 	var ids []string
 	for _, n := range s.world.Notices() {

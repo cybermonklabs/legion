@@ -91,6 +91,8 @@ func (rig *wakeCopiesRig) sendMarked(t *testing.T, target, role, sourceSession s
 	body := map[string]any{"target_session": target, "role": role, "source": "dispatch", "message": "for the role's holder"}
 	if sourceSession != "" {
 		body["source_session"] = sourceSession
+		project := strings.ToUpper(roleWakeProject(role).token)
+		body["payload"] = fmt.Sprintf(`{"id":1,"type":"comment.created","project":%q,"issue_key":%q,"actor":{"kind":"user","id":"alice"},"payload":{}}`, project, project+"-1")
 	}
 	encoded, err := json.Marshal(body)
 	if err != nil {
@@ -1023,6 +1025,14 @@ func TestASweepAfterARestartNamesTheCopiesTheFirstReportLeftOutInEachLaterSweep(
 	}
 
 	waiting := []keptLaneWait{{lane: keptLane{role: role}, from: 1}}
+	replaced := rig.cfg()
+	replaced.client = setupPublishTestClient(t)
+	replaced.now = func() time.Time { return at }
+	raiseKeptRoleWake(testwait.Context(t), replaced, role, waiting)
+	if shared := storedWakeCopies(t, rig.harness.client, wakeKindRole, role)[bus.LegionWakeTopic]; len(shared) != 2 ||
+		!slices.Equal(shared[0].report.Messages, kept[:most]) || !slices.Equal(shared[1].report.Messages, kept[most:]) {
+		t.Fatalf("the same-interval sweep left %v, want the original report and one report for the 33rd copy", shared)
+	}
 	for sweep := 1; sweep <= 2; sweep++ {
 		restarted := rig.cfg()
 		restarted.client = setupPublishTestClient(t)
@@ -1030,10 +1040,12 @@ func TestASweepAfterARestartNamesTheCopiesTheFirstReportLeftOutInEachLaterSweep(
 		restarted.now = func() time.Time { return later }
 		raiseKeptRoleWake(testwait.Context(t), restarted, role, waiting)
 		key := sweptRoleWakeID(role, later)
+		firstKey := id.Keyed(listenerwire.WakeDeliveryKey(key, kept[:most]))
+		secondKey := id.Keyed(listenerwire.WakeDeliveryKey(key, kept[most:]))
 		named := map[string]int{}
 		reports := 0
 		for _, copy := range storedWakeCopies(t, rig.harness.client, wakeKindRole, role)[bus.LegionWakeTopic] {
-			if copy.msgID != id.Keyed(key) && copy.msgID != id.Keyed(key+".1") {
+			if copy.msgID != firstKey && copy.msgID != secondKey {
 				continue
 			}
 			reports++

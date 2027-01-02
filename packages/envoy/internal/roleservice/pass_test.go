@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -283,8 +284,12 @@ func TestAPassNamesTheThirtyThirdWaitingCopyInASecondReport(t *testing.T) {
 	}
 	s.pass()
 	ids, named := wakes(t, s.world.Notices())
-	if len(ids) != 2 || ids[1] != ids[0]+".1" || !slices.EqualFunc(named, [][]string{events[:32], events[32:]}, slices.Equal) {
-		t.Errorf("the pass stores the wakes %q naming %q, want two, the second under the id of the first with .1, naming %q and %q", ids, named, events[:32], events[32:])
+	if len(ids) != 2 || !slices.EqualFunc(named, [][]string{events[:32], events[32:]}, slices.Equal) {
+		t.Fatalf("the pass stores the wakes %q naming %q, want two wakes naming %q and %q", ids, named, events[:32], events[32:])
+	}
+	base := ids[0][:strings.LastIndexByte(ids[0], '.')]
+	if ids[0] != listenerwire.WakeDeliveryKey(base, events[:32]) || ids[1] != listenerwire.WakeDeliveryKey(base, events[32:]) {
+		t.Errorf("the wake reports use %q, want the same wake key with a distinct suffix for each set of delivery IDs", ids)
 	}
 }
 

@@ -2,6 +2,8 @@ package roleservice_test
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -472,18 +475,40 @@ func TestTheRecordOfACopyStandsInBase64(t *testing.T) {
 	s.send(dashed, "m-1", nil)
 	s.read(a)
 	stored, err := s.world.Mail.Read(t.Context(), "notifications.envoy.mailbox.role.ACME.reviewer."+s.copies[0].Copy)
-	if err != nil || len(stored.Meta) != 1 {
-		t.Fatalf("the copy is stored with %v, %v", stored.Meta, err)
+	if err != nil || len(stored.Meta) != 2 {
+		t.Fatalf("the copy is stored with %v, %v, want the copy and delivery headers", stored.Meta, err)
 	}
-	for name, value := range stored.Meta {
-		if strings.Contains(value, "-") {
-			t.Errorf("the header %s holds a text of the sender: %s", name, value)
-		}
+	header, err := base64.StdEncoding.DecodeString(stored.Meta["Envoy-Role-Copy"])
+	if err != nil {
+		t.Fatalf("the copy header is malformed Base64: %v", err)
+	}
+	record, err := rolelease.DecodeCopy(header)
+	if err != nil || record.From.Session != "ses-with-dashes" {
+		t.Fatalf("the decoded copy record = %+v (%v), want sender ses-with-dashes", record, err)
+	}
+	var item listenerwire.Envelope
+	if err := json.Unmarshal(stored.Body, &item); err != nil {
+		t.Fatalf("decode the copy: %v", err)
+	}
+	delivery, err := base64.StdEncoding.DecodeString(stored.Meta["Envoy-Role-Delivery"])
+	if want := listenerwire.DeliveryID(item, ""); err != nil || want == "" || string(delivery) != want {
+		t.Fatalf("the decoded delivery header = %q (%v), want %q from the stored copy", delivery, err, want)
 	}
 	if got := s.refuse(a); got.Result != native.RoleEndResultDone {
 		t.Fatalf("a refusal hears %+v", got)
 	}
 	if told := notices(s); len(told) != 1 || told[0].Subject != "notifications.envoy.notice._.ses-with-dashes" {
 		t.Errorf("the notice goes to %+v", told)
+	}
+}
+
+func TestTheRecordOfAnOlderCopySuppliesItsDeliveryFromTheEnvelope(t *testing.T) {
+	s := newPassScene(t)
+	const event = "old-copy-event"
+	s.storesText(acme("reviewer").Mailbox()+"."+rolelease.CopyID(storedSender, "old", acme("reviewer")),
+		map[string]string{"Envoy-Role-Copy": base64.StdEncoding.EncodeToString([]byte(s.recordOf("reviewer", "old")))}, keptText(event))
+	s.pass()
+	if _, named := wakes(t, s.world.Notices()); !slices.EqualFunc(named, [][]string{{event}}, slices.Equal) {
+		t.Fatalf("the pass of a copy with only its record header named %q, want %q", named, event)
 	}
 }

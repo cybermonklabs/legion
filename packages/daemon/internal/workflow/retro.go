@@ -951,7 +951,7 @@ func (e *Engine) architectRun(ctx context.Context, tx pgx.Tx, root record.Issue)
 }
 
 func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim, deliveries ...string) error {
-	if held.Role != claim.RoleArchitect ||
+	if held.Role != claim.RoleArchitect || held.StopHolds() ||
 		held.State != supervise.StateQueued {
 		return nil
 	}
@@ -975,13 +975,16 @@ func (e *Engine) retroWake(ctx context.Context, tx pgx.Tx, held supervise.Claim,
 			return nil
 		}
 		retro := record.RoleRun{Queued: slices.DeleteFunc(slices.Clone(run.Queued), func(queued record.QueuedSupervise) bool { return !retroWakeStart(queued) })}
-		return e.joinQueuedStart(ctx, tx, root.Key, retro, pods.WakeRoleMessage, string(token), deliveries...)
+		joined, err := e.joinQueuedStart(ctx, tx, root.Key, token, retro, pods.WakeRoleMessage, string(token), deliveries...)
+		if err != nil || joined {
+			return err
+		}
 	}
 	wake := wakeRow(*root, claim.RoleArchitect, pods.WakeRoleMessage, string(token), retroArchitectWakeTask(string(token)), deliveries...)
 	wake.RetroWake = true
 	e.logOnCommit(ctx, "wake: a message to the root architect of a closed tree wakes it while the tree takes a retro's wake",
 		"tree", root.Key, "architect", token, "state", held.State, "deliveries", wake.Deliveries.IDs())
-	return e.enqueue(ctx, tx, root.Key, wake)
+	return e.enqueueWake(ctx, tx, root.Key, token, wake)
 }
 
 func retroWakeStart(queued record.QueuedSupervise) bool {

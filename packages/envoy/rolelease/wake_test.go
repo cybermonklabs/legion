@@ -66,8 +66,11 @@ func TestWhoIsToldThatMailWaits(t *testing.T) {
 		if (got.ID != "") != (got.Kind == rolelease.NudgeRole) {
 			t.Errorf("%+v: a wake has an id, and a push has none", got)
 		}
-		if wakes := got.Kind == rolelease.NudgeRole; wakes != slices.Equal(got.Messages, []string{"event-of-c1"}) {
-			t.Errorf("%+v: a wake names the event of the one message it is for, event-of-c1, and a push names none", got)
+		if wakes := got.Kind == rolelease.NudgeRole; wakes != slices.Equal(got.Messages, []string{"delivery-of-c1"}) {
+			t.Errorf("%+v: a wake names delivery-of-c1, and a push names none", got)
+		}
+		if len(got.PublicMessages) != 0 {
+			t.Errorf("%+v: a private copy names no delivery on a public wake lane", got)
 		}
 		if got.ID, got.Messages = "", nil; !reflect.DeepEqual(got, wants[want]) {
 			t.Errorf("%+v, want %+v", got, wants[want])
@@ -137,7 +140,7 @@ func TestAWakeNamesEachMessageItsAgentCanSeeOnce(t *testing.T) {
 		mail []rolelease.Unread
 		want []string
 	}{
-		{"nobody holds the role", facts(leaseless()), []rolelease.Unread{hidden, shown, other}, []string{"delivery-of-hidden", "delivery-of-shown", "delivery-of-other"}},
+		{"nobody holds the role", facts(leaseless()), []rolelease.Unread{hidden, shown, other}, []string{"delivery-of-shown", "delivery-of-other"}},
 		{"the holder that is gone sees two of them", facts(heldBy()), []rolelease.Unread{hidden, shown, other}, []string{"delivery-of-shown", "delivery-of-other"}},
 		{"one that nobody can ever see, a copy twice, and one whose delivery id nobody read", facts(leaseless()), []rolelease.Unread{unplaced(hidden), shown, shown, {ID: "unread-delivery", Mentions: shown.Mentions}}, []string{"delivery-of-shown"}},
 	} {

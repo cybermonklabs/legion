@@ -3040,7 +3040,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			case ownerStepNoHolder:
 				return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, notify.ErrNoHolder)
 			case ownerStepWaitsForCheckout:
-				if err := r.wakeRootForNotice(ctx, tree, architect); err != nil {
+				if err := r.wakeRootForNotice(ctx, tree, architect, row.ID); err != nil {
 					return fmt.Errorf("start the architect %s for its notice of %s: %w", architect, row.Issue, err)
 				}
 				return fmt.Errorf("%w: the owner-step of %s waits for the architect %s's receiving checkout", errNoticeWaits, row.Issue, architect)
@@ -3116,6 +3116,8 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return err
 		}
 	}
+	first.Topic = topic
+	row.FirstPublish = &first
 	return r.noticeAnswered(ctx, row, payload, tree, architect, taken, published)
 }
 
@@ -4689,20 +4691,21 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			told = true
 		}
+		ownsPending := task != nil && held.Pending != nil && held.Pending.ID == task.ID
 		if payload.Role == claim.RoleArchitect && claim.IsTreeRoot(issue.Key, issue.Tree) &&
-			current.Session != "" && payload.WakeKind == "" && (told || keeps) {
+			current.Session != "" && payload.WakeKind == "" && task != nil && (told || ownsPending) {
 			delivery := task.ID
-			if keeps {
-				delivery = held.Pending.ID
-			}
 			if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 				linked, err := r.records.JoinStartDeliveries(ctx, tx, row.ID, []string{delivery})
-				if err == nil && !linked {
-					pg.OnCommit(ctx, func() {
-						r.logger().Warn("outbox start did not retain its task ID", "row", row.ID, "issue", issue.Key, "delivery", delivery)
-					})
+				if err != nil {
+					return err
 				}
-				return err
+				if !linked {
+					if live, err := r.records.JoinStartDeliveries(ctx, tx, row.ID, nil); err != nil || !live {
+						return err
+					}
+				}
+				return record.RememberArchitectStartCauses(ctx, tx, token, row.ID, record.TaskStartCause, delivery)
 			}); err != nil {
 				return fmt.Errorf("link task %s to start row %d: %w", delivery, row.ID, err)
 			}

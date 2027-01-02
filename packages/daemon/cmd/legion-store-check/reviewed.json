@@ -2,7 +2,7 @@
   "migrations": [
     {
       "name": "outbox_deliveries",
-      "sha256": "08b2db53a8e1099e0a2d74c937ab589f64f66bd992c70d1e82a99c1628542d51",
+      "sha256": "e15755688ec675d3223f6c7d1bdd3b5ce8152daa1618771f00841ff992f44d08",
       "effect": "adds"
     },
     {

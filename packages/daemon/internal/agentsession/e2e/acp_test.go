@@ -116,6 +116,20 @@ func (c *client) open(dir string) (uuid.UUID, error) {
 	return uuid.Parse(string(resp.SessionId))
 }
 
+func (c *client) openWithoutWorkspace(dir string) (uuid.UUID, error) {
+	req := acp.NewSessionRequest{Cwd: dir, McpServers: []acp.McpServer{}}
+	for key, value := range map[string]any{legionacp.KeyAgent: "worker", legionacp.KeyWorkspace: nil} {
+		if err := req.Meta.Set(key, value); err != nil {
+			return uuid.Nil, err
+		}
+	}
+	resp, err := c.conn.NewSession(c.ctx, req)
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("session/new: %w", err)
+	}
+	return uuid.Parse(string(resp.SessionId))
+}
+
 func (r *rig) session(c *client) uuid.UUID {
 	r.t.Helper()
 	sid, err := c.open(r.workDir)

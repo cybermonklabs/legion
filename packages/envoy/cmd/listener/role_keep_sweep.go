@@ -496,9 +496,9 @@ type wakingCopies struct {
 	messages []string
 }
 
-func (w *wakingCopies) add(item contracts.Envelope) {
+func (w *wakingCopies) add(scope wakeStore, role string, item contracts.Envelope) {
 	w.wakes = true
-	if delivery := listenerwire.DeliveryID(item, ""); delivery != "" {
+	if delivery := scope.keptDelivery(role, item); delivery != "" {
 		w.messages = append(w.messages, delivery)
 	}
 }
@@ -527,7 +527,7 @@ func keptLaneWakingCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		}
 		after = stored.Sequence
 		if item, wakes := keptCopyWaking(cfg, wait, stored, now); wakes {
-			waking.add(item)
+			waking.add(cfg.wakeStore(), wait.lane.role, item)
 		}
 	}
 	return waking, nil
@@ -556,7 +556,7 @@ func walkedWakingCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			continue
 		}
 		if item, wakes := keptCopyWaking(cfg, wait, stored, now); wakes {
-			waking.add(item)
+			waking.add(cfg.wakeStore(), wait.lane.role, item)
 		}
 	}
 	if waking.wakes {
