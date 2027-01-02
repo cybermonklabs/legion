@@ -1805,6 +1805,41 @@ func TestPlanDependencyOnlyUnchangedWorkWaitsForTheVerifiedClose(t *testing.T) {
 	}
 }
 
+func TestAnIssueWithOnlyUnchangedWorkMeetsItsWaiterOnVerifiedClose(t *testing.T) {
+	tour := testserver.NewRouteTour(t)
+	w := newProtectedMergeWaiters(t, tour)
+	writer := apitest.GraphTask("first")
+	writer["role"], writer["merges"] = "writer", true
+	apitest.WantStatus(t, "select one merging writer", tour.Serve(w.producer.Selection(t, uuid.NewString(), 3, writer)), http.StatusOK)
+	w.passWithoutCommit(t, "first")
+	w.requireWaiting(t)
+
+	close := testserver.CloseRig{RouteTour: tour, Issue: w.producer.Issue.Key, Daemon: w.producer.Daemon}
+	requestID := uuid.NewString()
+	testserver.WantClosed(t, close.Close(t, close.Daemon, requestID, close.Revision(t)), core.CloseOutcomeClosedForTest)
+	if state := close.CloseState(t, close.Daemon); state.Disposition == nil || *state.Disposition != "verified" {
+		t.Fatalf("close disposition = %v, want verified", state.Disposition)
+	}
+	var evidence string
+	if err := tour.Database.Pool.QueryRow(t.Context(), `
+		select id::text from events
+		where issue_key = $1 and type = 'issue.closed' and payload->'close'->>'request_id' = $2`,
+		close.Issue, requestID).Scan(&evidence); err != nil {
+		t.Fatal(err)
+	}
+	for _, waiter := range []testserver.DependencyPlanIssue{w.whole, w.qualified} {
+		current := testserver.ReadDependencyWorkflow(t, waiter.TaskWorkflowRig)
+		slot := current.Tasks[0]
+		if !slot.Ready || len(slot.DependencyInputs) != 1 || slot.DependencyInputs[0].Issue != close.Issue ||
+			slot.DependencyInputs[0].Evidence != evidence || slot.DependencyInputs[0].Revision != "" {
+			t.Fatalf("%s/%s after verified close = %+v, want ready on the close event %s", waiter.Issue.Key, slot.ID, slot, evidence)
+		}
+		if waiter.Issue.Key == w.whole.Issue.Key && (!current.Admission.Eligible || len(current.Admission.BlockedBy) != 0) {
+			t.Fatalf("%s admission = %+v after verified close, want eligible", waiter.Issue.Key, current.Admission)
+		}
+	}
+}
+
 func TestDependentTaskPlansFollowSelectionAndDelegation(t *testing.T) {
 	apitest.UseQualifiedPlanWriter(t)
 	tour := testserver.NewRouteTour(t)
