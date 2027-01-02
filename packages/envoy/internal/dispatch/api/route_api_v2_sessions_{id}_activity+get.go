@@ -32,12 +32,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "sessions", Kind: core.KindItemForAPI, Key: "{id}",
 		IDs:   &routing.IDRoute{Reason: "a session id, which the reader looks up whole in Dispatch's record and the store's spans"},
 		Query: SessionActivityQuery{},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: activitytimeline.SessionDetail{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: activitytimeline.SessionDetail{},
+			NoETag: "Each answer carries observed_at, the request's own clock, and reads the spans stored by then, so two reads a moment apart differ with nothing written between them."},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
 			core.ValueInvalidRefusal,
 			{Condition: apicode.ProjectMissing, Code: apicode.ProjectNotFound},
-			{Condition: apicode.ActivitySessionMissing, Code: apicode.NotFound},
+			{Condition: apicode.ThingMissing, Code: apicode.NotFound},
 		},
 	}
 })

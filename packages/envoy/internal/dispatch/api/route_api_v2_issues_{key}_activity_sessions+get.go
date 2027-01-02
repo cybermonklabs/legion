@@ -28,7 +28,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&server{Server: s}).getIssueSessionsActivityV2,
 		Resource: "sessions", Kind: routing.KindSingleton,
 		Query: IssueSessionsQuery{},
-		Shape: core.RouteShape{Status: http.StatusOK, Response: activitytimeline.IssueSessions{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: activitytimeline.IssueSessions{},
+			NoETag: "Each answer carries observed_at, the request's own clock, and reads the spans stored by then, so two reads a moment apart differ with nothing written between them."},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
 			core.ValueInvalidRefusal,
