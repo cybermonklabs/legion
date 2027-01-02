@@ -21,7 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -71,11 +71,11 @@ func newOriginRig(t *testing.T, serving testserver.TestServerOptions) *originRig
 		apitest.SeedExec(t, rig.Database, "the projects "+session+" worked in",
 			`insert into session_projects (session_id, project_key) select $1, unnest($2::text[])`, session, projects)
 	}
-	rig.says(agentNamingPrivate, apitest.ListedPerson, ciphertoken.ProjectScopeNamed, apitest.PrivateTestProject)
-	rig.says(agentOnceInPrivate, apitest.ListedPerson, ciphertoken.ProjectScopePerson)
-	rig.says(agentThatReads, apitest.ListedPerson, ciphertoken.ProjectScopePerson, apitest.BrokerTestProject)
-	rig.says(agentOfOpen, apitest.UnlistedPerson, ciphertoken.ProjectScopeNamed, apitest.BrokerTestProject)
-	rig.says(agentOfBoth, apitest.ListedPerson, ciphertoken.ProjectScopeNamed, apitest.BrokerTestProject)
+	rig.says(agentNamingPrivate, apitest.ListedPerson, cipheroauth.ProjectScopeNamed, apitest.PrivateTestProject)
+	rig.says(agentOnceInPrivate, apitest.ListedPerson, cipheroauth.ProjectScopePerson)
+	rig.says(agentThatReads, apitest.ListedPerson, cipheroauth.ProjectScopePerson, apitest.BrokerTestProject)
+	rig.says(agentOfOpen, apitest.UnlistedPerson, cipheroauth.ProjectScopeNamed, apitest.BrokerTestProject)
+	rig.says(agentOfBoth, apitest.ListedPerson, cipheroauth.ProjectScopeNamed, apitest.BrokerTestProject)
 	rig.write(t)
 	return rig
 }
@@ -102,7 +102,7 @@ func (rig *originRig) as(t *testing.T, session, method, path string, body map[st
 func (rig *originRig) write(t *testing.T) {
 	t.Helper()
 	rig.issue = rig.Issue(t, apitest.BrokerTestProject, "Rebuild the quay", nil)
-	apitest.RequireTaken(t, "make a priority", rig.as(t, agentOnceInPrivate, http.MethodPost, "/api/v1/priorities",
+	apitest.RequireTaken(t, "make a priority", rig.as(t, agentOnceInPrivate, http.MethodPost, "/api/v2/priorities",
 		map[string]any{"id": "mend-the-harbour", "title": "Mend the harbour"}), http.StatusCreated)
 	parked := rig.Issue(t, apitest.BrokerTestProject, "Dredge the basin", map[string]any{"advances": []string{"mend-the-harbour"}})
 	apitest.RequireTaken(t, "park an issue", rig.as(t, agentOnceInPrivate, http.MethodPatch, "/api/v1/issues/"+parked, map[string]any{"status": "backlog"}), http.StatusOK)
@@ -205,6 +205,9 @@ func (rig *originRig) reads() []originRead {
 		{path: fmt.Sprintf("/api/v1/events/log?limit=%d", rig.events), names: everyone, events: true, wholeLog: true},
 		{path: fmt.Sprintf("/api/v2/events?limit=%d", rig.events), names: everyone, events: true, wholeLog: true},
 		{path: "/api/v2/events/pages?issue=" + rig.issue, names: everyone, events: true, wholeLog: true},
+		{path: "/api/v2/artifacts/" + rig.document, names: []string{agentOfBoth}},
+		{path: "/api/v2/artifacts/" + rig.document + "?include=text", names: []string{agentOfBoth}},
+		{path: "/api/v2/artifacts/" + rig.document + "?version=1&include=text,blocks", names: []string{agentOfBoth}},
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		reads = append(reads,
@@ -506,7 +509,7 @@ func (rig *originRig) pastTheOrigins(t *testing.T, target string) (with, without
 		Actor: model.Actor{Kind: "user", ID: apitest.UnlistedPerson, Credential: core.PersonCredentialForTest, Proven: true}})
 	answer := func(layers []api.RouteLayerForTest) *httptest.ResponseRecorder {
 		mux := http.NewServeMux()
-		for _, route := range api.ServerRoutesForTest(rig.Served) {
+		for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(rig.Served)) {
 			if route.Method != http.MethodGet {
 				continue
 			}

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -338,20 +340,22 @@ func (s *stepSight) note(args []any) {
 	s.sent = append(s.sent, fmt.Sprint(args...))
 }
 
-func (s *stepSight) triesBefore(mark string, wanted, held Owner) int {
+func (s *stepSight) triesBefore(starts, waits string, wanted, held Owner) (tries int, sent bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	tries := 0
-	for _, args := range s.sent[slices.Index(s.sent, mark):] {
+	waiting := false
+	for _, args := range s.sent[slices.Index(s.sent, starts):] {
 		switch {
+		case args == waits:
+			waiting = true
 		case !strings.Contains(args, wanted.LockKey()):
 		case !strings.Contains(args, held.LockKey()):
-			return tries
-		default:
+			return tries, true
+		case waiting:
 			tries++
 		}
 	}
-	return tries
+	return tries, false
 }
 
 func (s *stepSight) timesAsked(mark string, owners ...Owner) int {
@@ -396,16 +400,19 @@ func TestAStepThatGivesItsLocksBackLetsEachWaitingWriteGoFirst(t *testing.T) {
 			process.awaitCounts("the step in line for the held issue", turnCounts{inLine: 1})
 			for at := range 6 {
 				there := other.start(turnRequestContext(t), "a write of another process", lockEach(queued))
+				starts, waits := fmt.Sprintf("write %d starts", at), fmt.Sprintf("write %d waits", at)
+				sight.note([]any{starts})
 				here := process.start(turnRequestContext(t), "a write of the step's process", lockEach(free))
 				testwait.Eventually(t, "the write to wait behind the step or to have its turn", func() bool {
 					counts := process.counts()
 					return counts.working == 1 || counts.inMemory+counts.inLine == 2
 				})
-				mark := fmt.Sprintf("write %d waits", at)
-				sight.note([]any{mark})
+				sight.note([]any{waits})
 				requireTurnCommit(t, process.granted(here, "a write of the step's process while the held issue is busy"))
 				requireTurnCommit(t, other.granted(there, "a write of another process while the held issue is busy"))
-				if tries := sight.triesBefore(mark, free, held); tries > 1 {
+				if tries, sent := sight.triesBefore(starts, waits, free, held); !sent {
+					t.Errorf("write %d: its own statement is not among those that its process sent", at)
+				} else if tries > 1 {
 					t.Errorf("write %d: the step took its issue %d more times before it, want once at most", at, tries)
 				}
 			}
@@ -773,47 +780,13 @@ func TestAStepThatKeepsItsLocksTooLongEndsAndSavesNothing(t *testing.T) {
 	s.process.requireNobodyLeft()
 }
 
-func TestAStepThatLiftedItsLimitGoesOnAndOneThatCameTooLateDoesNot(t *testing.T) {
+func TestAStepGoesOnToTheLimitOfItsOwn(t *testing.T) {
 	t.Parallel()
-	s := newStepStore(t, "step-lift")
-	s.process.pool.turns.limits.Hold = 100 * time.Millisecond
+	s := newStepStore(t, "step-longer")
 	sleeps := func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `select pg_sleep(0.2)`)
 		return err
 	}
-	lifts := s.step("lifts", 0, func(ctx context.Context, tx pgx.Tx) error {
-		if err := LiftHold(tx); err != nil {
-			return err
-		}
-		return sleeps(ctx, tx)
-	})
-	if err := s.process.pool.InBackground(turnBackground(t), lifts); err != nil {
-		t.Errorf("a step that lifted its limit: %v", err)
-	}
-	if rows := s.stored(t, "lifts"); rows != 1 {
-		t.Errorf("a step that lifted its limit stored %d rows, want 1", rows)
-	}
-	s.requireCounts(t, 0, 0, 1)
-
-	changed := false
-	tooLate := s.step("too late", 0, func(ctx context.Context, tx pgx.Tx) error {
-		<-ctx.Done()
-		if err := LiftHold(tx); err != nil {
-			return err
-		}
-		changed = true
-		return nil
-	})
-	var ended *HoldEndedError
-	if err := s.process.pool.InBackground(turnBackground(t), tooLate); !errors.As(err, &ended) {
-		t.Errorf("a step that states no limit and lifts the usual one too late: %v, want a HoldEndedError", err)
-	}
-	if changed {
-		t.Error("LiftHold answered nil after the limit had ended the step")
-	}
-	s.requireCounts(t, 1, 0, notRead)
-
-	s = newStepStore(t, "step-longer")
 	s.process.pool.turns.limits.Hold = 100 * time.Millisecond
 	for what, hold := range map[string]time.Duration{"longer": time.Minute, "without a limit": -1} {
 		if err := s.process.pool.InBackground(turnBackground(t), s.step(what, hold, sleeps)); err != nil || s.stored(t, what) != 1 {
@@ -821,10 +794,15 @@ func TestAStepThatLiftedItsLimitGoesOnAndOneThatCameTooLateDoesNot(t *testing.T)
 		}
 	}
 	s.requireCounts(t, 0, 0, 2)
+	var ended *HoldEndedError
 	if err := s.process.pool.InBackground(turnBackground(t), s.step("longer", 300*time.Millisecond, untilItsLimit)); !errors.As(err, &ended) {
 		t.Errorf("a step past its own longer limit: %v, want a HoldEndedError", err)
 	}
 	s.requireCounts(t, 1, 0, 3)
+	if err := s.process.pool.InBackground(turnBackground(t), s.step("usual", 0, untilItsLimit)); !errors.As(err, &ended) || ended.Limit != 100*time.Millisecond {
+		t.Errorf("a step that states no limit, past the usual one: %v, want a HoldEndedError at 100ms", err)
+	}
+	s.requireCounts(t, 2, 0, notRead)
 	s.process.requireNobodyLeft()
 }
 

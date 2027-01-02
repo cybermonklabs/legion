@@ -121,8 +121,11 @@ class EveryChangeOfASplitTestsNames(unittest.TestCase):
             for test, found in sources.items():
                 row = f"{test}\t{slow_tests.TARGET}\t-\tmoved from {OTHER}\n"
                 for raised, rows in (({"deadline": seconds[found] + 1}, ""), (MEDIUM, row), (kept[test] | {"shards": 2}, "")):
-                    if not check(rules(head, **kept | {test: raised}), old, rows):
+                    problems = check(rules(head, **kept | {test: raised}), old, rows)
+                    if not problems:
                         yield f"{test} passes with {raised}, above {found} at the base"
+                    elif not any(problem.startswith(f"{test}: ") for problem in problems):
+                        yield f"no refusal of {test} with {raised} names it: {problems}"
 
         self.each(holds)
 

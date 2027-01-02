@@ -19,8 +19,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 const (
@@ -247,7 +248,7 @@ func TestAResultNamesItsRunAndNoPerson(t *testing.T) {
 	}
 	want := map[string]any{
 		"kind": "agent", "session": "ci-results:" + apitest.SpecResultsRepository + "/" + apitest.SpecResultsWorkflowPath,
-		"project": apitest.SpecResultsProject, "project_scope": ciphertoken.ProjectScopeResults,
+		"project": apitest.SpecResultsProject, "project_scope": cipheroauth.ProjectScopeResults,
 		"scopes": []any{}, "sign_in_required": false,
 	}
 	refused := rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), map[string]any{})
@@ -343,7 +344,7 @@ func TestAResultDispatchsReadWroteIsReadWithItsRecorder(t *testing.T) {
 	}
 	row := specresults.Row{
 		Project: apitest.SpecResultsProject, Check: apitest.ProbeCheck, ProcedureDigest: specCheckDigest(t, apitest.ProbeCheck), Job: "go-checks",
-		Run: oauthwire.Run{
+		Run: cipheroauth.Run{
 			Repository: apitest.SpecResultsRepository, WorkflowRef: apitest.SpecResultsRepository + "/" + workflow + "@refs/heads/main",
 			Ref: "refs/heads/topic", SHA: apitest.SpecResultsCommit, JobWorkflowSHA: specResultsWorkflowCommit, EventName: "push",
 			RunnerEnvironment: "github-hosted", Workflow: workflow, ID: 8, Attempt: 1, CheckRun: 98,
@@ -825,7 +826,7 @@ func TestOnlyAResultsTokenWritesTheRoute(t *testing.T) {
 		"the shared token":     *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: core.ScopelessCredentialForTest}}),
 		"no credential at all": *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "session", ID: "s-1"}}),
 		"a credential that names a run and is no results token": *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Owner: new("alice@example.com"),
-			Credential: &model.Credential{CI: &oauthwire.Run{Repository: "example-org/example-repo", CheckRun: 1}}}}),
+			Credential: &model.Credential{CI: &cipheroauth.Run{Repository: "example-org/example-repo", CheckRun: 1}}}}),
 	} {
 		request := apitest.BrokerRequest(t, http.MethodPost, "/api/v1/projects/"+apitest.SpecResultsProject+"/results", apitest.PassOf(apitest.ProbeCheck), "", "")
 		request.SetPathValue("key", apitest.SpecResultsProject)
@@ -974,7 +975,7 @@ func TestTheReadIsInRecordOrderNewestFirst(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	workflow := ".github/workflows/ci-results.yaml"
-	run := oauthwire.Run{
+	run := cipheroauth.Run{
 		Repository: apitest.SpecResultsRepository, WorkflowRef: apitest.SpecResultsRepository + "/" + workflow + "@refs/heads/topic",
 		Ref: "refs/heads/topic", SHA: apitest.SpecResultsCommit, JobWorkflowSHA: apitest.SpecResultsCommit, EventName: "push", RunnerEnvironment: "github-hosted",
 		Workflow: workflow, ID: 7, Attempt: 1, CheckRun: apitest.SpecResultsCheckRun,
@@ -1036,7 +1037,7 @@ func TestTheReadAnswersEachRecordedReadOfTheCommit(t *testing.T) {
 	recorded := readOf(apitest.SpecResultsProject, apitest.SpecResultsRepository, apitest.SpecResultsCommit, 9, 1)
 	row := specresults.Row{
 		Project: apitest.SpecResultsProject, Check: apitest.ProbeCheck, ProcedureDigest: specCheckDigest(t, apitest.ProbeCheck), Job: "go-checks",
-		Run: oauthwire.Run{
+		Run: cipheroauth.Run{
 			Repository: apitest.SpecResultsRepository, WorkflowRef: apitest.SpecResultsRepository + "/" + workflow + "@refs/heads/main",
 			Ref: "refs/heads/main", SHA: apitest.SpecResultsCommit, JobWorkflowSHA: apitest.SpecResultsCommit, EventName: "push",
 			RunnerEnvironment: "github-hosted", Workflow: workflow, ID: 9, Attempt: 1, CheckRun: 99,
@@ -1253,9 +1254,23 @@ func TestAGitHubReadRefusalKeepsGitHubsWordsOutOfItsAnswerAndLog(t *testing.T) {
 		{name: "the files, GitHub answering 502", setUp: func(g *apitest.SpecGitHub) { g.FilesStatus = http.StatusBadGateway }, status: http.StatusServiceUnavailable, code: "FILES_UNREADABLE", reaches: true},
 		{name: "the workflow file, GitHub answering 500", setUp: func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusInternalServerError }, status: http.StatusServiceUnavailable, code: "WORKFLOW_UNREADABLE", reaches: true},
 		{name: "the workflow file, GitHub answering 404", setUp: func(g *apitest.SpecGitHub) { g.WorkflowStatus = http.StatusNotFound }, status: http.StatusConflict, code: "WORKFLOW_NOT_SHOWN"},
+		{name: "the files, GitHub refusing the App's token", setUp: func(g *apitest.SpecGitHub) {
+			g.TokenAnswer = githubtest.ServeHTTPFixture(t, "refused-token-mint-401.txt", "Bad credentials", canary)
+		}, status: http.StatusServiceUnavailable, code: "FILES_UNREADABLE", reaches: true},
+		{name: "the files, GitHub answering a rate limit", setUp: func(g *apitest.SpecGitHub) {
+			g.FilesAnswer = githubtest.ServeHTTPFixture(t, "refused-search-rate-limit-403.txt", "API rate limit exceeded", canary)
+		}, status: http.StatusServiceUnavailable, code: "FILES_UNREADABLE", reaches: true},
+		{name: "the files, GitHub answering 200 with an error", setUp: func(g *apitest.SpecGitHub) {
+			g.FilesAnswer = githubtest.ServeHTTPFixture(t, "graphql-error-200.txt", "Could not resolve to a Repository", canary)
+		}, status: http.StatusServiceUnavailable, code: "FILES_UNREADABLE", reaches: true},
+		{name: "the files, GitHub answering 200 with plain text", setUp: func(g *apitest.SpecGitHub) {
+			g.FilesAnswer = githubtest.ServeHTTPFixture(t, "plain-text-200.txt", "Anything added dilutes everything else", canary)
+		}, status: http.StatusServiceUnavailable, code: "FILES_UNREADABLE", reaches: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			rig := testserver.NewSpecResultsRig(t)
+			rig := testserver.NewSpecResultsRigOn(t, testserver.TestServerOptions{}, func(g *apitest.SpecGitHub) {
+				g.TokenExpires = time.Now().UTC().Format(time.RFC3339)
+			})
 			rig.Github.GithubWords = " " + canary
 			row.setUp(rig.Github)
 			before := len(logged.String())

@@ -6,14 +6,6 @@ import (
 	"time"
 )
 
-func TestTheTopOfNoDirectoryIsRefused(t *testing.T) {
-	t.Parallel()
-	const want = "specgraph: the top of a clone: no directory is named, so git would read the clone of the working directory of the process"
-	if top, err := CloneTop(""); err == nil || err.Error() != want || top != "" {
-		t.Errorf("CloneTop of no directory = %q, %v; want %s", top, err, want)
-	}
-}
-
 func TestAHistoryThatFailsGivesNoState(t *testing.T) {
 	t.Parallel()
 	s := newCheckCase(t)

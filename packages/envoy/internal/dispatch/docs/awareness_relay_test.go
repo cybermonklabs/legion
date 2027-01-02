@@ -20,6 +20,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -499,7 +500,7 @@ func (p awarenessPublications) Publish(_ string, body []byte) error {
 	return nil
 }
 
-func (p awarenessPublications) Connected() bool { return true }
+func (p awarenessPublications) Connection() envoybus.RoomConnection { return envoybus.RoomConnected }
 
 type blockedPostgresAwarenessHost struct {
 	*Service
@@ -813,7 +814,7 @@ func (h *closingRelayHost) notifyPostgresAwareness(context.Context, string) erro
 
 func (h *closingRelayHost) roomBusDown() bool { return false }
 
-func (h *closingRelayHost) roomsWithReaders() []string { return nil }
+func (h *closingRelayHost) roomNames() []string { return nil }
 
 func (h *closingRelayHost) relayClock() clock.Clock { return clock.Real() }
 
@@ -832,6 +833,8 @@ func (h *closingRelayHost) log() *slog.Logger { return logTo(nil) }
 func (h *closingRelayHost) countAwarenessChange(string, uint64, awarenessChange) {}
 
 func (*closingRelayHost) dropRoomSync(string, int) {}
+
+func (*closingRelayHost) awaitRoomBusRenewal(context.Context) {}
 
 func relayStateEntry(client, clock uint64, state string) []byte {
 	return encoding.EncodeBytes(func(encoder *encoding.Encoder) {

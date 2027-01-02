@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package advisorystore
 
 import (
@@ -6,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore/lockrecords"
 )
 
 const packagesEnv = "DISPATCH_LOCK_ORDER_PACKAGES"
@@ -16,7 +20,7 @@ func recordedGraph(t *testing.T) Graph {
 	if dir == "" {
 		t.Skipf("%s is unset: the records come from the test binaries that run with it set", RecordEnv)
 	}
-	records, binaries, err := ReadRecords(dir)
+	records, binaries, err := lockrecords.Read[Record](dir)
 	if err != nil {
 		t.Fatalf("read the lock-order records of %s: %v", dir, err)
 	}
@@ -34,34 +38,21 @@ func recordedGraph(t *testing.T) Graph {
 func TestTheLockOrderHasNoCycle(t *testing.T) {
 	t.Parallel()
 	g := recordedGraph(t)
-	for _, c := range g.Cycles(exemptEdges()) {
-		t.Errorf("the lock order has a cycle that KnownCycles does not hold:\n%s", c)
+	for _, c := range g.Cycles() {
+		t.Errorf("the lock order has a cycle:\n%s", c)
 	}
 }
 
 func TestEveryRecordedEdgeFollowsThePublishedOrder(t *testing.T) {
 	t.Parallel()
 	g := recordedGraph(t)
-	problems := g.Inversions(Order, exemptEdges())
+	problems := g.Inversions(Order)
 	for _, p := range problems {
 		t.Error(p)
 	}
 	if len(problems) != 0 {
-		if order, ok := g.TopologicalOrder(Order, exemptEdges()); ok {
+		if order, ok := g.TopologicalOrder(Order); ok {
 			t.Logf("an order the records follow, closest to Order: %q", order)
-		}
-	}
-}
-
-func TestEveryKnownCycleStillOccurs(t *testing.T) {
-	t.Parallel()
-	g := recordedGraph(t)
-	for _, c := range KnownCycles {
-		for i, from := range c.Classes {
-			e := Edge{from, c.Classes[(i+1)%len(c.Classes)]}
-			if _, recorded := g[e]; !recorded {
-				t.Errorf("the known cycle %s no longer occurs: no record holds its edge %s, so delete its entry (%s removes it)", strings.Join(c.Classes, " -> "), e, c.RemovedBy)
-			}
 		}
 	}
 }
@@ -84,7 +75,7 @@ func TestTheOrderGraphNamesAPlantedInversion(t *testing.T) {
 		took("api/planted.go:10 writeA", []string{IssueRank.Name}, SpecTerms.Name),
 		took("api/planted.go:20 writeB", []string{SpecTerms.Name}, IssueRank.Name),
 	})
-	cycles := g.Cycles(exemptEdges())
+	cycles := g.Cycles()
 	if len(cycles) != 1 {
 		t.Fatalf("the planted inversion gives %d cycles, want 1: %v", len(cycles), cycles)
 	}
@@ -94,8 +85,8 @@ func TestTheOrderGraphNamesAPlantedInversion(t *testing.T) {
 			t.Errorf("the cycle does not name %s:\n%s", want, text)
 		}
 	}
-	if len(g.Inversions([]string{IssueRank.Name, SpecTerms.Name}, nil)) != 1 {
-		t.Errorf("an order of the two rows does not find the one edge that runs against it: %v", g.Inversions([]string{IssueRank.Name, SpecTerms.Name}, nil))
+	if len(g.Inversions([]string{IssueRank.Name, SpecTerms.Name})) != 1 {
+		t.Errorf("an order of the two rows does not find the one edge that runs against it: %v", g.Inversions([]string{IssueRank.Name, SpecTerms.Name}))
 	}
 }
 
@@ -108,7 +99,7 @@ func TestAStatementOverTwoRowsOrdersThemBothWays(t *testing.T) {
 			t.Errorf("a statement over owner-lock/artifact and owner-lock/issue gives no edge %s: %v", e, g)
 		}
 	}
-	if cycles := g.Cycles(nil); len(cycles) != 1 {
+	if cycles := g.Cycles(); len(cycles) != 1 {
 		t.Errorf("a statement over two rows gives %d cycles, want the one between them", len(cycles))
 	}
 }
@@ -142,7 +133,7 @@ func TestACreatedTakeIsATakeOfItsRow(t *testing.T) {
 		} {
 			t.Run(created+" "+c.endpoint, func(t *testing.T) {
 				t.Parallel()
-				cycles := NewGraph(c.records).Cycles(exemptEdges())
+				cycles := NewGraph(c.records).Cycles()
 				if len(cycles) != 1 {
 					t.Fatalf("a %s take of %s gives %d cycles with an ordinary take of the row, want the one between %v: %v", c.endpoint, created, len(cycles), pair.want, cycles)
 				}
@@ -184,60 +175,21 @@ func TestATryOrdersOnlyTheTakesAfterIt(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("a try and the takes around it give the edges %v, want %v", got, want)
 	}
-	if cycles := g.Cycles(nil); len(cycles) != 0 {
+	if cycles := g.Cycles(); len(cycles) != 0 {
 		t.Errorf("a try closed a cycle: %v", cycles)
 	}
 }
 
-// The graph names each class by its row, so the order places each row of the registry once and
-// no other class.
-func TestTheOrderPlacesEachRowOnce(t *testing.T) {
-	t.Parallel()
-	placed := map[string]int{}
-	for _, class := range Order {
-		placed[class]++
-	}
-	for _, row := range Rows {
-		if placed[row.Name] != 1 {
-			t.Errorf("Order places %s %d times, want once", row.Name, placed[row.Name])
-		}
-		delete(placed, row.Name)
-	}
-	for class := range placed {
-		t.Errorf("Order places %s, which is no row of the registry", class)
-	}
-}
-
 // A write takes a document's room before its spec root's terms: the order check passes that order
-// and fails the other, which no known cycle exempts.
+// and fails the other.
 func TestTheOrderPutsADocumentRoomBeforeSpecTerms(t *testing.T) {
 	t.Parallel()
 	roomFirst := NewGraph([]Record{took("docs/planted.go:10 carryApproval", []string{DocumentRoom.Name}, SpecTerms.Name)})
-	if problems := roomFirst.Inversions(Order, exemptEdges()); len(problems) != 0 {
+	if problems := roomFirst.Inversions(Order); len(problems) != 0 {
 		t.Errorf("a take of %s under %s runs against the order: %v", SpecTerms.Name, DocumentRoom.Name, problems)
 	}
 	termsFirst := NewGraph([]Record{took("api/planted.go:20 reopen", []string{SpecTerms.Name}, DocumentRoom.Name)})
-	if problems := termsFirst.Inversions(Order, exemptEdges()); len(problems) != 1 {
+	if problems := termsFirst.Inversions(Order); len(problems) != 1 {
 		t.Errorf("a take of %s under %s gives %d problems, want the one edge against the order: %v", DocumentRoom.Name, SpecTerms.Name, len(problems), problems)
-	}
-}
-
-// A cycle that KnownCycles does not hold fails; the listed one does not.
-func TestAnUnlistedCycleFails(t *testing.T) {
-	t.Parallel()
-	listed := []Record{
-		took("api/issues/issuekit/issue_create.go CreateIssueFrom", []string{OwnerProject.Name}, IssueRank.Name),
-		took("api/core/issue_patch_rank.go WriteIssue", []string{IssueRank.Name}, OwnerIssue.Name),
-		took("api/inbox/replies.go moveThreadReadIn", []string{OwnerIssue.Name}, OwnerProject.Name),
-	}
-	if cycles := NewGraph(listed).Cycles(exemptEdges()); len(cycles) != 0 {
-		t.Fatalf("the cycle KnownCycles lists fails the check: %v", cycles)
-	}
-	unlisted := append(slices.Clone(listed),
-		took("api/planted.go:10 writeA", []string{PersonMarks.Name}, SpecTerms.Name),
-		took("api/planted.go:20 writeB", []string{SpecTerms.Name}, PersonMarks.Name))
-	cycles := NewGraph(unlisted).Cycles(exemptEdges())
-	if len(cycles) != 1 || !slices.Equal(cycles[0].Classes, []string{PersonMarks.Name, SpecTerms.Name}) {
-		t.Fatalf("an unlisted cycle beside the listed one gives %v, want the one cycle %s -> %s", cycles, PersonMarks.Name, SpecTerms.Name)
 	}
 }

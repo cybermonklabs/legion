@@ -87,6 +87,27 @@ func SettleRowsIn(ctx context.Context, db batchSender, eventID int64, personWord
 	return markWithRows(ctx, db, eventID, personWordsTypesSQL, rows, false)
 }
 
+// ForgetRecipients deletes the marks and the event_recipients rows of ids, as if no write had
+// recorded them. It clears a row's comment_id first, since the trigger event_recipients_kept keeps
+// a row that has one. The marks and the rows go in one transaction, because an outbox sends a
+// marked event with no rows to nobody.
+func ForgetRecipients(t testing.TB, database *store.Store, ids ...int64) {
+	t.Helper()
+	batch := &pgx.Batch{}
+	for _, statement := range []string{
+		`delete from event_recipients_written where event_id = any($1::bigint[])`,
+		`update event_recipients set comment_id = null where event_id = any($1::bigint[])`,
+		`delete from event_recipients where event_id = any($1::bigint[])`,
+	} {
+		batch.Queue(statement, ids)
+	}
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		return tx.SendBatch(t.Context(), batch).Close()
+	}); err != nil {
+		t.Fatalf("forget the recipients of events %v: %v", ids, err)
+	}
+}
+
 type batchSender interface {
 	SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 }

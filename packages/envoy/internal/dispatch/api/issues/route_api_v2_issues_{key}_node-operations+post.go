@@ -93,7 +93,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"words again and a move that leaves a node where it stands included, appends none. A person's write notifies the sessions a person's comment on the issue reaches and " +
 			"the author session of each requirement, check and supersession it changed; a write that only moves asks and comments, and an " +
 			"agent's write, notify nobody, and a move of a post is no reason to notify its author.",
-		Handler:  (&Server{Server: s}).writeNodeOperations,
+		Recovery: core.RecoverableWrite[core.NodeOperationsRecovery]{Write: (&Server{Server: s}).writeNodeOperations, Replay: (&Server{Server: s}).replayNodeOperations, KeepsAnswer: true}.On(s),
 		Resource: "node-operations", Kind: routing.KindCollection,
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: requestkit.NodeOperationsInput{}},
 		Shape: core.RouteShape{
@@ -104,7 +104,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			},
 		},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
-		Replay: core.ReplayKeptOrRecovered(s, (&Server{Server: s}).replayNodeOperations),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal,
 			{Condition: apicode.NodeOperationInvalid, Code: apicode.NodeOperationInput},
@@ -113,6 +112,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.NodeRevisionMoved, Code: apicode.NodeChanged},
 			{Condition: apicode.NodeHeadSuperseded, Code: apicode.SupersessionExists},
 			{Condition: apicode.NodeMissing, Code: apicode.NotFound},
+			{Condition: apicode.NodePostMissing, Code: apicode.NotFound},
 			{Condition: apicode.NodeHeldGone, Code: apicode.NodeGone},
 			{Condition: apicode.NodeHeldNotProposed, Code: apicode.NodeNotProposed},
 			{Condition: apicode.NodeHeldNotSettled, Code: apicode.NodeNotSettled},
@@ -123,7 +123,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.NodeCheckControlMissing, Code: apicode.NegativeControlRequired},
 			{Condition: apicode.RequirementChecksStranded, Code: apicode.RequirementHasChecks},
 			{Condition: apicode.NodeUnderItsOwnTree, Code: apicode.NodeUnderItself},
-			{Condition: apicode.NodePostMissing, Code: apicode.NotFound},
 			{Condition: apicode.NodePostDeleted, Code: apicode.NodeGone},
 			{Condition: apicode.NodePostNotMovable, Code: apicode.NodeOperationInput},
 			{Condition: apicode.NodeCommentUnderMessage, Code: apicode.UnderInput},
@@ -133,8 +132,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	}
 })
 
-func (s *Server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
-	if s.AnsweredUnderWriteSchema(w, r, s.writeNodeOperations) {
+func (s *Server) writeNodeOperations(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.NodeOperationsRecovery]) {
+	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		s.writeNodeOperations(w, r, recovery)
+	}) {
 		return
 	}
 	key := r.PathValue("key")
@@ -178,7 +179,7 @@ func (s *Server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
 	for index, node := range written {
 		answer.Nodes[index] = core.NodeOperationWritten{Address: node.Address(), State: node.State, Revision: node.Revision}
 	}
-	if err := core.BindRequestKeyRecovery(ctx, tx, core.NodeOperationsRecovery{Issue: core.PointIssue{Key: key}, Answer: answer}); err != nil {
+	if err := recovery.Bind(ctx, tx, core.NodeOperationsRecovery{Issue: core.PointIssue{Key: key}, Answer: answer}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

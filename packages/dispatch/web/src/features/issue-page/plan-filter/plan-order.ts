@@ -1,4 +1,4 @@
-import type { Artifact } from "../../../api/types";
+import type { Artifact } from "@legion/contracts";
 import { documentOfNode } from "../issue-artifacts";
 import type { NodeChip, TreeNode } from "../issue-tree";
 import { axisOf, dayEnd, type GanttAxis, HOUR, MINUTE, wallClock } from "./gantt-time";

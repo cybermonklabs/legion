@@ -1,10 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import type { RumEvent } from "@datadog/browser-rum-slim";
 import { DISPATCH_TIMING_ID_HEADER } from "@legion/contracts/dispatch-api-limits";
+import { holdPageModal } from "@legion/design/ui";
 
 import { spyOnTimingMarks } from "../__tests__/first-screen-timing";
 import { nextFrame } from "../__tests__/frames";
 import { createApiClient } from "../api/client";
+import { visible } from "./browser-timing-draws";
 import {
   beginNamedPress,
   identifyBrowserUser,
@@ -134,7 +136,7 @@ test.each(commentCases)("a named comment joins in %s (%s)", async (_, order, suf
   margin.dataset.marginSheet = "";
   margin.style.position = "fixed";
   margin.style.overflowY = "auto";
-  const phone = place === "review" || place === "thread";
+  const phone = place !== "main" && place !== "desktop";
   margin.getBoundingClientRect = () => new DOMRect(0, phone ? 200 : 0, 100, 100);
   document.body.append(main, margin);
   const dialog = document.createElement("section");
@@ -144,8 +146,9 @@ test.each(commentCases)("a named comment joins in %s (%s)", async (_, order, suf
   scroller.style.overflowY = "auto";
   scroller.getBoundingClientRect = () => new DOMRect(0, 50, 100, 100);
   if (place === "thread") {
+    dialog.dataset.phoneThread = "";
     dialog.append(scroller);
-    margin.append(dialog);
+    document.body.append(dialog);
   }
   const surface = place === "thread" ? scroller : place === "main" ? main : margin;
   const top = place === "review" ? 225 : 75;
@@ -221,6 +224,7 @@ test.each(commentCases)("a named comment joins in %s (%s)", async (_, order, suf
     identifyBrowserUser(undefined);
     main.remove();
     margin.remove();
+    dialog.remove();
     history.replaceState(null, "", originalURL);
     if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
     else Object.defineProperty(document, "hidden", hidden);
@@ -228,6 +232,31 @@ test.each(commentCases)("a named comment joins in %s (%s)", async (_, order, suf
     reset.mockRestore();
     mark.mockRestore();
     tracking.mockRestore();
+  }
+});
+
+test("a row behind an open dialog is drawn, and a row that the page itself hides is not", () => {
+  const draw = (around: string) => {
+    const box = document.createElement("div");
+    box.innerHTML = `${around}<p></p>`;
+    const row = box.querySelector("p") as HTMLElement;
+    row.getBoundingClientRect = () => new DOMRect(0, 10, 20, 20);
+    document.body.append(box);
+    return { box, row };
+  };
+  const page = draw("");
+  const copy = draw("");
+  copy.box.setAttribute("aria-hidden", "true");
+  const dialog = document.createElement("div");
+  document.body.append(dialog);
+  const close = holdPageModal(dialog);
+  try {
+    expect(page.box.getAttribute("aria-hidden"), "the dialog hides nothing").toBe("true");
+    expect(visible(page.row)).toBe(true);
+    expect(visible(copy.row)).toBe(false);
+  } finally {
+    close();
+    for (const part of [page.box, copy.box, dialog]) part.remove();
   }
 });
 

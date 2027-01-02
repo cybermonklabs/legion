@@ -94,7 +94,7 @@ func TestAWriteMadeForARunNamesEachNodeItMarksOnce(t *testing.T) {
 	}
 
 	pointer := Tuple{
-		FromKind: KindComment, FromID: quiet, Kind: "mentions", ToKind: KindIssue, ToID: "RUN-1",
+		FromKind: KindComment, FromID: quiet, Kind: LinkMentions, ToKind: KindIssue, ToID: "RUN-1",
 		At: at, Who: author, SourceEvent: NoEvent, Asserted: true, Changes: true,
 	}
 	runInOneTransaction(t, database, "a fact marked as changing its node, written for the run", func(_ context.Context, tx pgx.Tx) error {

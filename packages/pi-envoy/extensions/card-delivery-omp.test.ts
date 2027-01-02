@@ -257,6 +257,35 @@ test.skipIf(skip)(
   }
 );
 
+test.skipIf(skip).each([undefined, "SIGTERM"] as const)(
+  "cards that wait as Oh My Pi stops (signal: %s) wake the agent once at the next start",
+  async (signal) => {
+    const session = await startSession();
+    await session.command({ type: "prompt", message: "Start case r." });
+    const first = await session.nextTurn("the first model request");
+    first.reply([text("Started.")]);
+    await session.settled();
+    await session.command({ type: "prompt", message: "Go on with case r." });
+    const cut = await session.nextTurn("the request that the stop cuts off");
+    const cards = [await session.card("r1"), await session.card("r2")];
+    await session.until("the plugin to hand both cards to Oh My Pi", async () =>
+      handOversIn(await session.journal()).length >= cards.length ? true : undefined
+    );
+    await session.restart(signal);
+
+    const woken = await session.nextTurn("the turn that the next start brings");
+    expect(woken.index).toBe(cut.index + 1);
+    expect(newestMessage(woken.request.body)).toMatch(WAKE_TEXT);
+    for (const card of cards) expect(conversation(woken.request)).toContain(card);
+    woken.reply([text("Read both cards.")]);
+    await session.settled();
+    const entries = await session.cardEntries();
+    for (const card of cards) {
+      expect(entries.filter((entry) => entry.includes(card))).toHaveLength(1);
+    }
+  }
+);
+
 test.skipIf(skip)(
   "a card that lands during a run's automatic compaction, in a session interrupted earlier, gets a turn",
   async () => {
@@ -317,44 +346,53 @@ const CardEntrySchema = z.object({
 });
 
 test.skipIf(skip).each([
-  { card: "a card that Oh My Pi still has at the next heartbeat", heartbeatMs: 200, then: [] },
+  {
+    card: "a card that Oh My Pi still has at the next heartbeat",
+    heartbeatMs: 200,
+    commands: [],
+    handOver: "run-active",
+  },
   {
     card: "a card that Oh My Pi drops with a cleared context",
     heartbeatMs: 1_000,
-    then: ["clear_context"],
+    commands: ["clear_context"],
+    handOver: "startup",
   },
-])("an RPC abort leaves $card in the conversation once", async ({ heartbeatMs, then }) => {
-  const session = await startSession({ heartbeatMs });
-  await session.command({ type: "prompt", message: "Start case h." });
-  await session.nextTurn("the request that the abort cuts");
-  const card = await session.card("h1");
-  const copies = (written: string) => written.split(card).length - 1;
-  const lines = async () =>
-    (await session.cardEntries())
-      .filter((entry) => entry.includes(card))
-      .map((entry) => CardEntrySchema.parse(JSON.parse(entry)));
-  await session.until("the plugin to hand the card to Oh My Pi", async () => {
-    const { sessionFile } = await session.state();
-    if (sessionFile === undefined || !(await Bun.file(sessionFile).exists())) return undefined;
-    return handOversIn(await storedEntries(sessionFile)).length > 0 ? true : undefined;
-  });
-  await session.heartbeats(2);
-  for (const type of ["abort", ...then]) await session.command({ type });
+])(
+  "an RPC abort leaves $card in the conversation once",
+  async ({ heartbeatMs, commands, handOver }) => {
+    const session = await startSession({ heartbeatMs });
+    await session.command({ type: "prompt", message: "Start case h." });
+    await session.nextTurn("the request that the abort cuts");
+    const card = await session.card("h1");
+    const copies = (written: string) => written.split(card).length - 1;
+    const lines = async () =>
+      (await session.cardEntries())
+        .filter((entry) => entry.includes(card))
+        .map((entry) => CardEntrySchema.parse(JSON.parse(entry)));
+    await session.until("the plugin to hand the card to Oh My Pi", async () => {
+      const { sessionFile } = await session.state();
+      if (sessionFile === undefined || !(await Bun.file(sessionFile).exists())) return undefined;
+      return handOversIn(await storedEntries(sessionFile)).length > 0 ? true : undefined;
+    });
+    await session.heartbeats(2);
+    for (const type of ["abort", ...commands]) await session.command({ type });
 
-  const woken = await session.nextTurn("the turn that the card gets");
-  expect(conversation(woken.request)).toContain(card);
-  woken.reply([text("Read the card.")]);
-  await session.until("the session to settle or to ask the model again", async () =>
-    session.turns.length > woken.index + 1 || (await session.state()).isSettled ? true : undefined
-  );
-  expect((await lines()).map(({ details }) => details.handOver)).toEqual(["startup"]);
+    const woken = await session.nextTurn("the turn that the card gets");
+    expect(conversation(woken.request)).toContain(card);
+    woken.reply([text("Read the card.")]);
+    await session.until("the session to settle or to ask the model again", async () =>
+      session.turns.length > woken.index + 1 || (await session.state()).isSettled ? true : undefined
+    );
+    expect((await lines()).map(({ details }) => details.handOver)).toEqual([handOver]);
 
-  await session.heartbeats(2);
-  const last = await probe(session, woken.index + 1);
-  const stored = await lines();
-  expect(stored.map(({ details }) => details.handOver)).toEqual(["startup"]);
-  expect(copies(conversation(last))).toBe(copies(JSON.stringify(stored[0]?.content)));
-});
+    await session.heartbeats(2);
+    const last = await probe(session, woken.index + 1);
+    const stored = await lines();
+    expect(stored.map(({ details }) => details.handOver)).toEqual([handOver]);
+    expect(copies(conversation(last))).toBe(copies(JSON.stringify(stored[0]?.content)));
+  }
+);
 
 test.skipIf(skip).each([
   { what: "a skill", line: "/skill:case-k", waits: commandsIn },

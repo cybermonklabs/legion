@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  Dispatch no longer reads `DISPATCH_SEARCH_HEDGE_AFTER`, which started a search's keyword read beside a slow meaning read. A server that still has it set starts and logs a warning that names it. A search whose meaning read runs out of time is followed by one keyword read, as on every server that did not set it, and with `DISPATCH_MEANING_VECTOR_ARMS=on`, once the fill of `meaning_vectors` is done, the two reads run beside each other. The value `keyword-cancelled` of `search_fallback` in the request log is gone with it.
+time: 2027-01-01T08:40:00Z
+custom:
+  Issue: INFRA-7178

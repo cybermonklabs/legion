@@ -1,3 +1,4 @@
+import type { IssueDetails, UserState } from "@legion/contracts";
 import { PaletteScope, TextButton } from "@legion/design/ui";
 import {
   type FocusEvent,
@@ -11,9 +12,7 @@ import {
   useState,
 } from "react";
 import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router-dom";
-
 import { primarySpec } from "../../api/issue-cache";
-import type { IssueDetails, UserState } from "../../api/types";
 import { useDelayedFocus } from "../../components/reader-acts";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";

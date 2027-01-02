@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"os/exec"
@@ -204,7 +205,7 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	c.git("checkout", "-q", "HEAD", "--", calibration.Path)
 
 	full := recordOf(nextName, 1, 1_000_000)
-	full.Set.Time = 12 * time.Second
+	full.Set.Time = 13 * time.Second
 	c.hold(calibration.Path, string(full.Text()))
 	c.goesOn([]string{"rm -f " + migrationsPath + "/" + nextName}, []string{commitRecordLine, addEntryLine, runTestsLine, "gh pr create"})
 	c.git("checkout", "-q", "HEAD", "--", calibration.Path)
@@ -222,9 +223,9 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(recorded, lowest.Text()) {
-		t.Errorf("the calibration in force is\n%s\nwant the record with the lowest 20 s figure\n%s", recorded, lowest.Text())
+		t.Errorf("the calibration in force is\n%s\nwant the record with the lowest bound\n%s", recorded, lowest.Text())
 	}
-	requireWords(t, stdout, "300000 blocks", nextOlder, "1000000 blocks", commitRecordLine, addEntryLine, runTestsLine, "seq 2 7", "a baseline of 3 migrations")
+	requireWords(t, stdout, "300000 blocks", nextOlder, "1000000 blocks", commitRecordLine, addEntryLine, runTestsLine, "$(seq 7)", "a baseline of 3 migrations")
 	requireNoWords(t, stdout, pushScratchLine, commitCutLine)
 	c.git("add", "-A")
 	c.git("commit", "-q", "-m", "the calibration")
@@ -429,9 +430,9 @@ func TestACalibrationAloneTakesTheRecordsOfTheNewestBaseline(t *testing.T) {
 		t.Errorf("with three records, the run exited %d; want %d", code, exitDone)
 	}
 	if recorded, err := os.ReadFile(filepath.Join(c.dir, filepath.FromSlash(calibration.Path))); err != nil || !bytes.Equal(recorded, lowest.Text()) {
-		t.Errorf("the calibration in force is %q, %v; want the record with the lowest 20 s figure", recorded, err)
+		t.Errorf("the calibration in force is %q, %v; want the record with the lowest bound", recorded, err)
 	}
-	requireWords(t, stdout, "500000 blocks", calibration.Path)
+	requireWords(t, stdout, "500000 blocks", calibration.Path, fmt.Sprintf("cut: the 40 s figure is %d blocks", lowest.Figure(40)), fmt.Sprintf("the 24 s figure is %d blocks", lowest.Figure(24)))
 	requireNoWords(t, stdout, "a new cut is due")
 	if want := []string{"M " + calibration.Path}; !slices.Equal(c.changes(), want) {
 		t.Errorf("the run changed %q; want %q", c.changes(), want)

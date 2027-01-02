@@ -114,16 +114,13 @@ func (s *Shares) charge(kind chargeKind, id string, spent time.Duration) {
 		return
 	}
 	s.seconds[kind].Add(spent)
-	if spent <= 0 && !s.hooks.observed() {
+	s.hooks.beforeCharge(&s.mu, kind, id, spent)
+	if spent <= 0 {
 		return
 	}
 	key, shown := ClipID(id), shownID(id)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.hooks.chargedLocked(kind, key, spent)
-	if spent <= 0 {
-		return
-	}
 	held := s.minuteLocked(minuteOf(s.clock.Now()))
 	if held.reported {
 		return

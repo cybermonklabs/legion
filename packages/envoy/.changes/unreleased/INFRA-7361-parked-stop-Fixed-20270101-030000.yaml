@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A stopping server no longer ends between the saves of two edits that came before the ones they build on: it waits for them until its exit deadline, 25 seconds after the signal. The page had to send such an edit again.
+time: 2027-01-01T03:00:00Z
+custom:
+  Issue: INFRA-7361

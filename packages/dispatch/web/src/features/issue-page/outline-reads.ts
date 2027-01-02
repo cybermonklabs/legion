@@ -1,6 +1,5 @@
+import type { IssueDetails } from "@legion/contracts";
 import { useMemo } from "react";
-
-import type { IssueDetails } from "../../api/types";
 import type { PublishedReferences } from "../refs/reference-names";
 import type { TreeNode } from "./issue-tree";
 import { STATE_LINES } from "./page-words";

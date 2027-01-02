@@ -3,12 +3,12 @@
 # must fail: TestAccountGateCompareWaitsForTheServersThatNothingHolds
 --- a/packages/envoy/infra/accountgate/roll.go
 +++ b/packages/envoy/infra/accountgate/roll.go
-@@ -21,7 +21,7 @@
+@@ -22,7 +22,7 @@
  
  const (
  	settleBound = time.Minute
 -	rollBound   = core.NATSDeploymentWait
 +	rollBound   = core.NATSDeploymentWait - 2*time.Minute
  	rollMinutes = int64(rollBound / time.Minute)
- )
  
+ 	refreshFirst = "Run `pulumi refresh --target` with the URN of this StatefulSet, which `pulumi stack --show-urns` lists, and then deploy again"

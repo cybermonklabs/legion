@@ -43,6 +43,8 @@ var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
 
 const NearCopyNotMadeBoundForTest = NearCopyNotMadeBound
 
+const NearCopyRecordTimeoutForTest = NearCopyRecordTimeout
+
 func NewStoredEndForTest(f core.StoredEndFieldsForTest) *StoredEnd {
 	return &StoredEnd{Id: f.Id, Kind: f.Kind}
 }

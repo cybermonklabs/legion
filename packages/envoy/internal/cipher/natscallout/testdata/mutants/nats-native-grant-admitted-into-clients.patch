@@ -14,8 +14,8 @@
 -	"github.com/sjawhar/envoy/natslayout"
  )
  
- // The hold gate's readReserve keeps both times free after its question to Dispatch.
-@@ -124,8 +123,6 @@
+ // pathLimit and listLimit bound each question about the path and the list, and the hold gate's readReserve keeps
+@@ -129,8 +128,6 @@
  		return today, nil
  	case deps.NativeGrant == nil:
  		return unknown(errors.New("natscallout: this release has no rights for a session on the path native"))

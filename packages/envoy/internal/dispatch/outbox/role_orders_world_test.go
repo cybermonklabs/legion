@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -463,7 +464,7 @@ func (w *orderWorld) exec(t *testing.T, statement string, args ...any) {
 func (w *orderWorld) pass(t *testing.T) {
 	t.Helper()
 	w.exec(t, `with intents as (update delivery_intents set next_attempt_at = now() where state = 'pending' and next_attempt_at is not null)
-		update events set next_attempt_at = now() where published_at is null and next_attempt_at is not null`)
+		update event_delivery_state set next_attempt_at = now() where published_at is null and next_attempt_at is not null`)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	_, _, owes := w.open(t)
@@ -543,19 +544,17 @@ func (w *orderWorld) begin(t *testing.T, o order) {
 	}
 	w.mu.Unlock()
 
-	w.exec(t, `update events set published_at = now() where published_at is null`)
+	w.exec(t, `update event_delivery_state set published_at = now() where published_at is null`)
 	w.exec(t, `update delivery_intents set state = 'failed', settled_at = now() where state = 'pending'`)
-	w.exec(t, `delete from comment_thread_follows`)
 	// A comment also goes to each session that has written in its thread, so orders that shared one would each
 	// send to the sessions of all orders before them.
 	w.root = uuid.NewString()
 	w.exec(t, `insert into comments (id, issue_key, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', 'The thread.')`, w.root, relayIssue)
-	w.exec(t, `insert into comment_thread_follows (comment_id, session_id, follows) select $1, unnest($2::text[]), true`, w.root, func() []string {
-		if o.reader == aFollows {
-			return []string{w.a, w.f}
-		}
-		return []string{w.f}
-	}())
+	follows := []storetest.ThreadFollow{{Root: w.root, Session: w.f, Follows: true}}
+	if o.reader == aFollows {
+		follows = append(follows, storetest.ThreadFollow{Root: w.root, Session: w.a, Follows: true})
+	}
+	storetest.FollowThreads(t, w.database, follows...)
 	w.exec(t, `update issues set route = case when $1 then $2 end where key = $3`, o.reader == aHoldsRoute, "role:"+w.route, relayIssue)
 	path, body := "/comments", map[string]any{"body": "For the role.", "reply_to": w.root, "mentions": []map[string]any{{"target": "role:" + w.role}}}
 	if o.reader == noCopies {
@@ -575,7 +574,7 @@ func (w *orderWorld) open(t *testing.T) (post, last, event bool) {
 	if err := w.database.Pool.QueryRow(t.Context(), `
 		select exists (select 1 from delivery_intents where post_id = $1 and state = 'pending'),
 		       (select state = 'pending' from delivery_intents where post_id = $1 order by attempt desc limit 1),
-		       exists (select 1 from events where id = $2 and published_at is null)`, w.post, w.event).Scan(&post, &last, &event); err != nil {
+		       exists (select 1 from event_delivery where id = $2 and published_at is null)`, w.post, w.event).Scan(&post, &last, &event); err != nil {
 		t.Fatalf("%s: read what is still owed: %v", w.order, err)
 	}
 	return post, last, event

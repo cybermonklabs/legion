@@ -1,10 +1,8 @@
-import { PaletteScope, TextButton } from "@legion/design/ui";
+import type { Artifact, IssueChild, IssueDetails } from "@legion/contracts";
+import { MD_CLEARANCE_FOR_28, PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-
-import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
 import { HeaderLabelChip } from "../../components/list/labels";
-import { approvalPillClassName } from "../../components/Pill";
 import { pageSegmentBg, pageSegmentProgressBg } from "../../theme/classes";
 import {
   pageInkText,
@@ -13,7 +11,7 @@ import {
   pageSegmentDoneBg,
 } from "../../theme/shell-classes";
 import { requestedDocument, useWaitingItems } from "../dashboard/useWaitingItems";
-import { ApprovalChip } from "../doc/ApprovalChip";
+import { ApprovalChip, ApprovalText, approvalRequested } from "../doc/ApprovalChip";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
 import { gatedStepEntries } from "../issue/gated-steps";
@@ -46,11 +44,10 @@ export function IssuePropertiesRow({
   const stepHoldsPrimaryDocument = entries.some(
     (entry) => entry.document?.id === issue.primary_artifact_id
   );
-  const approval = documentArtifact?.approval;
 
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-1 text-sm any-pointer-coarse:gap-y-2 min-[761px]:gap-x-3 min-[761px]:px-6 md:any-pointer-coarse:gap-y-4 md:any-pointer-coarse:pt-2 md:any-pointer-coarse:pb-4 ${pageLineBorder} ${pageMutedText}`}
+      className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-1 text-sm any-pointer-coarse:gap-y-2 min-[761px]:gap-x-3 min-[761px]:px-6 ${MD_CLEARANCE_FOR_28} md:any-pointer-coarse:pt-2 md:any-pointer-coarse:pb-4 ${pageLineBorder} ${pageMutedText}`}
       data-testid="issue-state-actions"
     >
       {lead}
@@ -62,11 +59,10 @@ export function IssuePropertiesRow({
       />
       <ChildrenProgress childIssues={issue.children ?? []} />
       {}
-      {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : approval === undefined ||
-        approval.state === "draft" ? (
-        <span className={approvalPillClassName("draft", "compact")} {...pageChrome}>
-          {CONTROL_LABELS.not_requested}
-        </span>
+      {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : !approvalRequested(
+          documentArtifact.approval
+        ) ? (
+        <ApprovalText size="page" wrap />
       ) : (
         <ApprovalChip
           artifact={documentArtifact}

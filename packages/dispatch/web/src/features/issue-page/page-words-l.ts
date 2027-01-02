@@ -172,6 +172,8 @@ export const COMPOSER_ANSWER_WORDS = freeze({
   },
   send_refusals: COMPOSER_WORDS.refusals,
   stopped: {
+    doubted:
+      "Dispatch has not confirmed this message, which may be delivered, and a Retry may deliver it a second time.",
     expired:
       "Dispatch has not confirmed this message and no longer holds its key, so a Retry sends it anew and may deliver it a second time.",
     interrupted: {
@@ -294,7 +296,6 @@ export default {
       mode_btw: MODE_LABELS.btw,
       mode_send: MODE_LABELS.steer,
       stop_trying: STOP_TRYING_LABEL,
-      target_end_mark: "×",
       target_separator: "·",
     },
   },

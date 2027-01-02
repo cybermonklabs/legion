@@ -1,9 +1,8 @@
+import type { Actor } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { anyPendingMutation } from "../../api/pending-writes";
-import type { Actor } from "../../api/types";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useFocusOrigin } from "../../hooks/useFocusOrigin";
 import { pageComposer } from "../../theme/classes";
@@ -376,7 +375,6 @@ function WriteLine({
     discardDraft: CONTROL_LABELS.discard_draft,
     editing: documentQuote.active ? undefined : writer.editing,
     end,
-    endMark: CONTROL_LABELS.target_end_mark,
     kept: { issue: ANSWER_LINES.kept_on_issue, statement: ANSWER_LINES.kept_on_statement },
     kinds: writesKinds ? KINDS : [],
     names: NAMES,
@@ -484,7 +482,6 @@ function EditLine({
     cancelReply: CONTROL_LABELS.write_on_issue,
     discardDraft: CONTROL_LABELS.discard_draft,
     end: back,
-    endMark: CONTROL_LABELS.target_end_mark,
     kinds: [],
     names: NAMES,
     picker: PICKER,

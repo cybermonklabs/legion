@@ -62,9 +62,13 @@ func (r *newsPathRig) closeAndReopen() {
 
 func (r *newsPathRig) restartDaemon() {
 	r.t.Helper()
-	st, ok := r.sup.deps.Store.(*store.Store)
+	held := r.sup.deps.Store
+	if gated, ok := held.(launchGatedStore); ok {
+		held = gated.Store
+	}
+	st, ok := held.(*store.Store)
 	if !ok {
-		r.t.Fatalf("the rig's claim store is %T, want the daemon's", r.sup.deps.Store)
+		r.t.Fatalf("the rig's claim store is %T, want the daemon's", held)
 	}
 	stored, err := snapshotClaims(r.ctx, st, "legion")
 	if err != nil {
@@ -408,6 +412,12 @@ func TestANewsTaskWhoseTurnEndsBeforeItsSendIsAcknowledgedIsToldOnce(t *testing.
 				flag.id.Store(0)
 			}
 			r.wantTold("after the news task's result and acknowledgement", pathRoot, record.AudienceHolder, 4, false)
+			if looks := r.run(ofKind(record.OutboxKindDesignChanges)); len(looks) != 1 {
+				t.Fatalf("%d looks at the news follow the task that the reviewer took, want one", len(looks))
+			}
+			if again := r.held(startOf(pathRoot, claim.RoleReviewer, true)); len(again) != 0 {
+				t.Fatalf("that look queued %d starts of news, want none: the reviewer took version 4", len(again))
+			}
 			r.sweepNews()
 			if rows := r.held(ofKind(record.OutboxKindDesignChanges)); len(rows) != 0 {
 				t.Fatalf("the sweep queued %d reconciles of the tree's news, want none: the reviewer took version 4 once", len(rows))

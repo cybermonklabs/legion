@@ -14,6 +14,12 @@ export function secondTimeNote(made: string): string {
   return `With a Retry, it can be ${made} twice.`;
 }
 
+export function sentAgainNote(made: string, effect: "expired" | "once" | "twice"): string {
+  return effect === "once"
+    ? `Sent again within ${KEY_HOURS} hours of the first try, it is ${made} only once. After ${KEY_HOURS} hours, it can be ${made} twice.`
+    : `Sent again, it can be ${made} twice.`;
+}
+
 export const SAME_KEY_CHANGE_NOTE = `Retry sends it again. If you retry within ${KEY_HOURS} hours of the first try, Dispatch makes this change only once. After ${KEY_HOURS} hours, a Retry is a new write, so check first that nobody has made a newer change.`;
 
 export const EXPIRED_CHANGE_NOTE = `The first try is ${KEY_HOURS} hours old or more, so a Retry is a new write. Check first that nobody has made a newer change.`;
@@ -48,6 +54,8 @@ export const SEND_KIND_WORDS = {
   comment: { label: "Comment", made: "posted", noun: "comment", what: "your comment" },
   message: { label: "Message", made: "delivered", noun: "message", what: "your message" },
 } as const;
+
+export const REPLY_SEND_WORDS = { made: "posted", what: "your reply" } as const;
 
 export const STOPPED_SEND_WORDS = {
   made: SEND_KIND_WORDS.message.made,

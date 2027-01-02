@@ -38,7 +38,7 @@ const cardLines = async (file: string, card: string) =>
     return line.success && JSON.stringify(line.data.content).includes(card) ? [line.data] : [];
   });
 
-async function expectHandedOnceMore(session: LiveSession, file: string, card: string) {
+async function expectStandsOnce(session: LiveSession, file: string, card: string) {
   const next = `Read what stands above: ${randomUUID()}`;
   await session.send(next);
   const last = await session.observe("the next Send's request", () =>
@@ -48,7 +48,7 @@ async function expectHandedOnceMore(session: LiveSession, file: string, card: st
   await session.heartbeats(2);
   await session.waitForIdle();
   const stored = await cardLines(file, card);
-  expect(stored.map(({ details }) => details.handOver)).toEqual(["startup"]);
+  expect(stored.map(({ details }) => details.handOver)).toEqual(["run-active"]);
   expect(JSON.stringify(ownMessages(last.body)).split(card)).toHaveLength(
     JSON.stringify(stored[0]?.content).split(card).length
   );
@@ -486,7 +486,7 @@ test.skipIf(skip)(
     session.answerModels(() => [{ type: "text", text: "Read." }]);
     woken.reply([{ type: "text", text: "Read the card." }]);
     const { sessionFile } = await session.waitForIdle();
-    await expectHandedOnceMore(session, sessionFile, card);
+    await expectStandsOnce(session, sessionFile, card);
   }
 );
 
@@ -556,6 +556,6 @@ test.skipIf(skip)(
     await session.observe("the card's stopped turn frame", () => session.frames[4]);
     expect(session.frames.map((frame) => frame.running)).toEqual([false, true, false, true, false]);
     expect(modelCalls(session)).toHaveLength(2);
-    await expectHandedOnceMore(session, sessionFile, card);
+    await expectStandsOnce(session, sessionFile, card);
   }
 );

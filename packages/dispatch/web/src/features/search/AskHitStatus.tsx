@@ -1,7 +1,8 @@
+import type { DisplayTree } from "@legion/contracts";
 import { actorActText } from "@legion/contracts/actor-label";
+import type { SearchAsk } from "@legion/contracts/dispatch-api-v2";
 import { Badge } from "@legion/design/ui";
 import { Fragment, type ReactNode, useLayoutEffect, useMemo, useState } from "react";
-import type { DisplayTree, SearchAsk } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { textMutedOnSurfaceMuted, textSecondaryOnSurface } from "../../theme/shell-classes";

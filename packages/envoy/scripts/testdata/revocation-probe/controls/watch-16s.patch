@@ -1,9 +1,13 @@
---- a/packages/envoy/internal/cipher/proxy/proxy.go
-+++ b/packages/envoy/internal/cipher/proxy/proxy.go
-@@ -73,3 +73,5 @@ const (
- // need refreshing.
--const watchInterval = 13 * time.Second
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -51,7 +51,9 @@
+ // became of it: an end that commits just after a reading has read the grant waits this long. Each
+ // reading costs the database the reads of one request, so a shorter interval costs every pod
+ // more of them for each grant it carries a call of. scripts/revocation-check.sh reads this line.
+-const watchInterval = 4 * time.Second
 +// revocation-check's watch-16s control: phased just after a watch read, the next read comes more
-+// than 15 s after a revocation.
++// than 10 s after a revocation.
 +const watchInterval = 16 * time.Second
  
+ // NewCarriedCalls registers broker_airlock_carried_calls on r, the gauge Options.CarriedCalls
+ // takes: how many calls the airlock's proxy carries on this pod now.

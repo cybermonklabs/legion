@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
-
 import { boardCountQuery } from "./board-reads";
 import { pageReadRefreshTargets } from "./page-read-refresh";
-import type { DispatchEvent } from "./types";
 
 const ownerEvent = {
   actor: { kind: "user", id: "alice" },

@@ -86,8 +86,8 @@ func TestMeaningVectorSearchRejectsADeletedOwnersLeftoverCopy(t *testing.T) {
 				cut := w.Cut(t)
 				w.Fill(t, cut)
 				answer := w.searchAt(t, query, cut)
-				if shape := searchShapeOf(t, w.served, w.database, answer.SearchID); !strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
-					t.Errorf("past-time search ran as %q, without vector arms", shape)
+				if shape := searchShapeOf(t, w.served, w.database, answer.SearchID); strings.HasSuffix(shape, searchkit.SearchShapeVectorsForTest) {
+					t.Errorf("past-time search ran as %q, with vector arms", shape)
 				}
 				if answer.hit(kind, id) != nil || answer.Total != before.total-1 || answer.Reachable != before.reachable-1 {
 					t.Errorf("past time after delete: deleted %s counted or answered: %+v", kind, answer.SearchResponse)

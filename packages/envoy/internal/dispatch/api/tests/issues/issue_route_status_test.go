@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -376,11 +376,11 @@ func TestRouteReachNamesAnUnresponsiveHolderRatherThanDroppingIt(t *testing.T) {
 func TestRouteStatusFilterTakesHolderUnresponsive(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"live", "holder_unresponsive", "no_holder", "unknown", ""} {
-		if got, err := issues.ParseRouteStatusFilterForTest(value); err != nil || got != value {
+		if got, err := lists.ParseRouteStatusFilterForTest(value); err != nil || got != value {
 			t.Errorf("route_status=%q: %q, %v; want it accepted", value, got, err)
 		}
 	}
-	_, err := issues.ParseRouteStatusFilterForTest("unresponsive")
+	_, err := lists.ParseRouteStatusFilterForTest("unresponsive")
 	if err == nil || !strings.Contains(err.Error(), "holder_unresponsive") {
 		t.Fatalf("route_status=unresponsive: %v, want a refusal naming holder_unresponsive", err)
 	}
@@ -629,7 +629,7 @@ func TestTwoServersJudgeARouteAgainstTheOneStoredListenerAnswer(t *testing.T) {
 	if got := apitest.DetailReach(t, handler, key); got != "live ses-sre" {
 		t.Fatalf("the first server reads %s, want live ses-sre", got)
 	}
-	testwait.Returns(t, "the storage of the listener's answer to end", served.ReadWorkers.Wait)
+	testwait.Returns(t, "the storage of the listener's answer to end", served.Hooks.ReadWorkers.Wait)
 	roster.End("ses-sre")
 	if got := apitest.DetailReach(t, other, key); got != "live ses-sre" {
 		t.Fatalf("the second server reads %s inside the TTL of the answer the first stored, want live ses-sre", got)
@@ -658,7 +658,7 @@ func TestAListenerFailureOneServerMetReadsUnknownOnTheOther(t *testing.T) {
 	if got := apitest.DetailReach(t, handler, key); got != "unknown null" {
 		t.Fatalf("the first server reads %s with the listener down, want unknown null", got)
 	}
-	testwait.Returns(t, "the storage of the listener's failure to end", served.ReadWorkers.Wait)
+	testwait.Returns(t, "the storage of the listener's failure to end", served.Hooks.ReadWorkers.Wait)
 	roster.Down.Store(false)
 	roster.Set("ses-sre", "sre")
 	if got := apitest.DetailReach(t, other, key); got != "unknown null" {
@@ -691,7 +691,7 @@ func TestARefillOneServerMetIsARefillOnTheOther(t *testing.T) {
 	key := apitest.RoutedIssueKey(t, handler, "role:sre")
 
 	requireReach(t, handler, key, "unknown", "", "refilling")
-	testwait.Returns(t, "the storage of the listener's refill to end", served.ReadWorkers.Wait)
+	testwait.Returns(t, "the storage of the listener's refill to end", served.Hooks.ReadWorkers.Wait)
 	requireReach(t, other, key, "unknown", "", "refilling")
 	testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), "/api/v2/agents", apitest.DispatchRequest(t, other, http.MethodGet, "/api/v2/agents", nil, "alice"), "7")
 }

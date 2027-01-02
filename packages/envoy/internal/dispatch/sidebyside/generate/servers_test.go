@@ -26,8 +26,8 @@ func TestTheServerLogKeepsWarningsErrorsAndEachServerFault(t *testing.T) {
 	logger.With("status", 503).Info("dispatch: request", "route", "GET /api/v2/asks/{id}")
 	logger.With("status", 404).Info("dispatch: request", "route", "GET /api/v2/asks/{id}/answers")
 	type line struct {
-		Level, Msg, Route, Error string
-		Status                   int
+		Severity, Message, Route, Error string
+		Status                          int
 	}
 	var kept []line
 	lines := bufio.NewScanner(&written)
@@ -39,10 +39,10 @@ func TestTheServerLogKeepsWarningsErrorsAndEachServerFault(t *testing.T) {
 		kept = append(kept, read)
 	}
 	want := []line{
-		{Level: "WARN", Msg: "dispatch: relay reconnects", Error: "conn reset"},
-		{Level: "ERROR", Msg: "dispatch: API handler failed", Route: "POST /api/v1/projects", Error: "FATAL: terminating connection"},
-		{Level: "INFO", Msg: "dispatch: request", Route: "POST /api/v1/projects", Status: 500},
-		{Level: "INFO", Msg: "dispatch: request", Route: "GET /api/v2/asks/{id}", Status: 503},
+		{Severity: "WARNING", Message: "dispatch: relay reconnects", Error: "conn reset"},
+		{Severity: "ERROR", Message: "dispatch: API handler failed", Route: "POST /api/v1/projects", Error: "FATAL: terminating connection"},
+		{Severity: "INFO", Message: "dispatch: request", Route: "POST /api/v1/projects", Status: 500},
+		{Severity: "INFO", Message: "dispatch: request", Route: "GET /api/v2/asks/{id}", Status: 503},
 	}
 	if !slices.Equal(kept, want) {
 		t.Fatalf("the server log kept\n%+v\nwant\n%+v", kept, want)

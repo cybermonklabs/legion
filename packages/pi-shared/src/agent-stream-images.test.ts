@@ -447,6 +447,27 @@ describe("an image in an Oh My Pi conversation", () => {
     return process.memoryUsage().heapUsed;
   }
 
+  test("the event ring releases the rest of a long text after it keeps the prefix", async () => {
+    const { stream, published } = harness();
+    attached(stream);
+    const before = await settledHeap();
+    const record = (at: number) => {
+      const content = `event-${at} ${randomBytes(6_000_000).toString("base64")}`;
+      stream.record(SUBJECT, { ...shellEvent(at), content }, false, undefined, "journal");
+    };
+    for (const at of [1, 2, 3, 4]) record(at);
+    const retained = (await settledHeap()) - before;
+    const messages = published.filter((frame) => frame.kind === "message");
+    expect(messages).toHaveLength(4);
+    for (const [index, frame] of messages.entries()) {
+      const prefix = `event-${index + 1} `;
+      expect(
+        frame.message.parts.some((part) => part.type === "text" && part.text.startsWith(prefix))
+      ).toBe(true);
+    }
+    expect(retained).toBeLessThan(16_000_000);
+  });
+
   const publishers: AgentStreamPublisher[] = [];
 
   const madeRow = (at: number, data: string) =>

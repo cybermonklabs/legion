@@ -1,0 +1,3 @@
+#!/bin/sh
+printf '%s\n' 'direct docker calls are not allowed in this rig: use rig_docker or the skill rig Docker adapter (docker_call)' >&2
+exit 126

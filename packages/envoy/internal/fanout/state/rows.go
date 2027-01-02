@@ -42,13 +42,14 @@ const (
 	BehindEntry
 )
 
-// Entry is one key of a slice as Rows gives it. Ended reports a delete marker, so that a caller drops what
-// it knew of the row or mark. Err says why a stored value does not decode: Kind, Session and Revision
+// Entry is one key of a slice as Rows gives it, and Written is when the bucket stored it. Ended reports a
+// delete marker, so that a caller drops what it knew of the row or mark. Err says why a stored value does not decode: Kind, Session and Revision
 // still hold then, and the caller can replace the value.
 type Entry struct {
 	Kind     EntryKind
 	Session  string
 	Revision uint64
+	Written  time.Time
 	Ended    bool
 	Row      native.FanoutRow
 	Behind   native.FanoutBehind
@@ -181,7 +182,9 @@ func (p *pass) pull(ctx context.Context, pulls *nats.Subscription, wait time.Dur
 		}
 		p.delivered, p.last, p.pending = meta.Sequence.Consumer, meta.Sequence.Stream, meta.NumPending
 		p.read[msg.Subject] = struct{}{}
-		if !p.take(p.entry(msg, p.last)) {
+		entry := p.entry(msg, p.last)
+		entry.Written = meta.Timestamp
+		if !p.take(entry) {
 			return errPassStopped
 		}
 	}

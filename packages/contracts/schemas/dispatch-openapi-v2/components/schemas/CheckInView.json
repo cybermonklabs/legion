@@ -14,14 +14,11 @@
       ],
       "type": "integer"
     },
-    "issue_key": {
-      "type": "string"
-    },
     "mark": {
       "$ref": "#/components/schemas/CheckInMark"
     },
     "next_due_at": {
-      "description": "Null while the check-in is paused or removed, or its issue is closed.",
+      "description": "Null while the check-in is paused or its issue is closed.",
       "format": "date-time",
       "type": [
         "null",
@@ -43,28 +40,28 @@
     "session_id": {
       "type": "string"
     },
+    "session_title": {
+      "description": "The newest title the session stamped; empty where it stamped none and where the reader may not see the session.",
+      "type": "string"
+    },
     "state": {
       "enum": [
         "active",
-        "paused",
-        "removed"
+        "paused"
       ],
       "type": "string"
     },
     "thread_id": {
-      "description": "The first comment of the thread.",
+      "description": "The first comment of the thread the check-in is in.",
       "type": "string"
-    },
-    "write_recipients": {
-      "$ref": "#/components/schemas/WriteRecipients"
     }
   },
   "required": [
     "id",
-    "issue_key",
     "thread_id",
     "owner",
     "session_id",
+    "session_title",
     "state",
     "interval_hours",
     "prompt",

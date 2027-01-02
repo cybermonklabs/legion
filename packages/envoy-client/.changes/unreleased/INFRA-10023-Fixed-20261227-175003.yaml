@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `keepNatsCredential` accepts a log callback as its fourth argument.
+  Server refusals, failed renewals, token expiry and recovery go to the log callback.
+  A terminal refusal that requires operator action goes to the warn callback once with the cause.
+  The renewal deadline allows the token client's full attempt before reporting a failure.
+time: 2026-12-27T17:50:03Z
+custom:
+    Issue: INFRA-10023

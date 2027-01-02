@@ -76,6 +76,22 @@ function expectBodyAsTheRunAsks(stored: StoredDeliveryEnvelope, delivery: Signed
       ...(raw.action === undefined ? {} : { action: raw.action }),
     });
     expect(projected.repository).not.toHaveProperty("url");
+    if (delivery.event === "issues") {
+      expect(typeof raw.issue.created_at, `${subject}'s delivery issue.created_at`).toBe("string");
+      expect(projected.issue.created_at, `${subject}'s issue.created_at`).toBe(
+        raw.issue.created_at
+      );
+    }
+    if (
+      raw.changes !== undefined &&
+      delivery.event === "pull_request" &&
+      subject.endsWith(".body")
+    ) {
+      const named = Object.keys(raw.changes).filter((key) => key === "title" || key === "body");
+      expect(projected.changes, `${subject}'s changes`).toEqual(
+        Object.fromEntries(named.map((key) => [key, {}]))
+      );
+    }
     expect(envelope.github_event, `${subject}'s github_event`).toBe(delivery.event);
     expect(envelope.github_body_omitted, `${subject}'s marker`).toBeUndefined();
   } else {

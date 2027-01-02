@@ -1,14 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import type { CommentThreadPage } from "@legion/contracts";
-
-import type { EventPages } from "../../../api/event-feed";
 import type {
+  CommentThreadPage,
   CommentWithTrees,
   DispatchEvent,
   MessageWithTrees,
   MyRepliesResponse,
   UserState,
-} from "../../../api/types";
+} from "@legion/contracts";
+
+import type { EventPages } from "../../../api/event-feed";
 import commentsInBody from "./fixtures/comments-in.json";
 import eventsBody from "./fixtures/events.json";
 import eventsPast200Body from "./fixtures/events-past-200.json";
