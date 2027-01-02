@@ -559,6 +559,10 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 }
 
 func (r *Runtime) stop(ctx context.Context, loc runtime.Locator) error {
+	if loc.Claim != "" {
+		r.untrack(loc)
+		return nil
+	}
 	if r.foreign(loc) {
 		r.log.Info("tmux runtime: nothing to stop for a process another runtime recorded", "claim", loc.Claim, "process", loc.Label())
 		r.forgetDisplaced(loc)
