@@ -36,23 +36,23 @@ const (
 )
 
 type upgradeFacts struct {
-	Project, Issue, Title, Role, Token, Session string
-	Artifact                                    string
-	Number                                      int
-	Heads                                       []string
-	Tokens                                      []string
-	Live                                        []liveWorker
-	State, Attempt                              string
-	Generation                                  uint64
-	Process                                     bool
+	Project, Issue, Root, Title, Role, Token, Session string
+	Artifact                                          string
+	Number                                            int
+	Heads                                             []string
+	Tokens                                            []string
+	Live                                              []liveWorker
+	State, Attempt                                    string
+	Generation                                        uint64
+	Process                                           bool
 }
 
 type liveWorker struct {
-	Token, Role, Tree, Session, Secret, BootToken, Model, SetModel string
-	Open                                                           []string
-	Counts                                                         map[string]uint64
-	Read, OutsideForm                                              uint64
-	Overflowed                                                     bool
+	Token, Issue, Role, Tree, Session, Secret, BootToken, Model, SetModel string
+	Open                                                                  []string
+	Counts                                                                map[string]uint64
+	Read, OutsideForm                                                     uint64
+	Overflowed                                                            bool
 }
 
 type databaseIdentity struct {

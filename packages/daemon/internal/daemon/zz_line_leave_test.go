@@ -32,7 +32,7 @@ type lineFacts struct {
 	Runs   []lineRun
 }
 
-type lineRun struct{ ID, Kind, Role, Run, Forgotten string }
+type lineRun struct{ ID, Kind, Role, Run, Task, Result, Session, Forgotten string }
 
 const lineLookWaits = 4 * time.Minute
 
@@ -126,6 +126,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		return c
 	}
 	var last *stepClaimant
+	subject := r.key
 	heads := []string{stepRecordsHead}
 	testsAndMoves := func(next phase.Phase) {
 		tester := r.worker(claim.RoleTester)
@@ -206,10 +207,10 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	case "linger":
 		r.runStep("implementer", answerPass, phase.Testing)
 		idle(claim.RoleTester)
-		last = r.worker(claim.RoleArchitect)
 		child := r.childInBacklog()
+		subject = child
 		if status, body := r.d.request(http.MethodPost, "/legion/v1/waves/release",
-			api.WaveReleaseRequest{GrantID: last.grant(), Issues: []string{child}}, false); status != http.StatusOK {
+			api.WaveReleaseRequest{GrantID: r.worker(claim.RoleArchitect).grant(), Issues: []string{child}}, false); status != http.StatusOK {
 			t.Fatalf("release_children of %s = %d %s", child, status, body)
 		}
 		r.waitPhaseOf(child, phase.Implementing, phase.Planning)
@@ -220,6 +221,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		worker := r.workerOf(child, first)
 		worker.take()
 		worker.endTurn()
+		last = worker
 		r.personMoves("done", "issue.closed")
 		testwait.WithinPolling(t, 45*time.Second, 100*time.Millisecond, "the closed tree to linger over its open child", func() bool {
 			var lingers bool
@@ -316,7 +318,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	if two != nil {
 		r.claims = two.claims
 	}
-	facts := lineFacts{Stands: stands, upgradeFacts: upgradeFacts{Project: r.cfg.Project, Issue: r.key, Title: r.title(), Role: string(last.role), Token: string(last.token),
+	facts := lineFacts{Stands: stands, upgradeFacts: upgradeFacts{Project: r.cfg.Project, Issue: subject, Root: r.key, Title: r.title(), Role: string(last.role), Token: string(last.token),
 		Session: last.session, Number: r.number, Artifact: artifact, Heads: heads}}
 	for _, token := range slices.Sorted(maps.Keys(r.claims)) {
 		worker, held := r.claims[token], r.d.claim(token)
@@ -325,13 +327,14 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			continue
 		}
 		worker.mu.Lock()
-		facts.Live = append(facts.Live, liveWorker{Token: string(worker.token), Role: string(worker.role), Tree: worker.tree, Session: worker.session,
+		facts.Live = append(facts.Live, liveWorker{Token: string(worker.token), Issue: worker.issue, Role: string(worker.role), Tree: worker.tree, Session: worker.session,
 			Secret: worker.secret, BootToken: worker.bootToken, Model: worker.model, SetModel: worker.setModel, Open: slices.Clone(worker.open), Counts: maps.Clone(worker.counts),
 			Read: worker.read, OutsideForm: worker.outsideForm, Overflowed: worker.overflowed})
 		worker.mu.Unlock()
 	}
 	r.d.stop()
-	for _, text := range texts(`select json_build_object('ID', record->>'id', 'Kind', kind, 'Role', role, 'Run', run)::text from step_starts where issue = $1 order by started_at`, r.key) {
+	for _, text := range texts(`select json_build_object('ID', record->>'id', 'Kind', kind, 'Role', role, 'Run', run, 'Task', record->>'task', 'Result', record->>'result',
+		'Session', record->>'session')::text from step_starts where issue = $1 order by started_at`, subject) {
 		var run lineRun
 		if err := json.Unmarshal([]byte(text), &run); err != nil {
 			t.Fatal(err)
@@ -366,7 +369,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			fmt.Printf("OLD %s ROW %.1400s\n", name, line)
 		}
 	}
-	if read, err := r.readStepsOf(r.key); err != nil {
+	if read, err := r.readStepsOf(subject); err != nil {
 		fmt.Printf("OLD %s DISPATCH's step records are unread: %v\n", name, err)
 	} else {
 		for _, task := range read.Tasks {
