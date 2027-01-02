@@ -126,7 +126,7 @@ func storedProviders(t *testing.T, row recordedRow) *identity.Registry {
 		workflows = append(workflows, github.WorkflowEntry{Repository: c.Repository, Workflow: c.Workflow, Ref: c.Ref, Project: storedProject, Person: c.Person})
 	}
 	if account := machineAccountOf(c); account != "" {
-		machines = append(machines, google.GoogleEntry{Account: account, Service: c.Service, Project: storedProject, Person: storedPerson})
+		machines = append(machines, google.GoogleEntry{Account: account, UniqueID: storedMachineUniqueID, Service: c.Service, Project: storedProject, Person: storedPerson})
 	}
 	pods, err := kubernetes.New(kubernetes.Config{Accounts: accounts, Reads: reads})
 	if err != nil {
@@ -219,8 +219,10 @@ func decided(t *testing.T, row recordedRow, registry *identity.Registry) exchang
 	return claims
 }
 
+const storedMachineUniqueID = "100000000000000000001"
+
 func googleClaims(id google.Identity) map[string]any {
-	claims := map[string]any{"email": id.Account, "email_verified": true}
+	claims := map[string]any{"email": id.Account, "email_verified": true, "sub": storedMachineUniqueID}
 	if !id.Compute.Empty() {
 		claims["google"] = map[string]any{"compute_engine": map[string]any{
 			"project_id": id.Compute.Project, "zone": id.Compute.Zone,
