@@ -75,7 +75,7 @@ def validate_inputs(args, env):
     contract.require(contract.read_git(ROOT, "rev-parse", "HEAD").strip().decode() == args.ref)
     if not args.dry_run:
         contract.require(contract.ref_on_main(args.ref))
-    contract.read_git(ROOT, "diff-index", "--quiet", "HEAD", "--")
+    contract.read_git(ROOT, "diff", "--quiet", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", "HEAD", "--")
     contract.require(env["WORKFLOW_PRODUCTION_TEST_PERSON_REF"] == PERSON_REF)
     test_person = contract.verify_test_person_checkout(env["WORKFLOW_PRODUCTION_TEST_PERSON_CHECKOUT"], PERSON_REF)
     env["WORKFLOW_PRODUCTION_TEST_PERSON_CHECKOUT"] = str(test_person)
