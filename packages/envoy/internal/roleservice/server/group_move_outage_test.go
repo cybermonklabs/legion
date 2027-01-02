@@ -125,6 +125,7 @@ func TestAMoveHoldsWhenTheLeaderOfAStoreStops(t *testing.T) {
 			meets()
 			server.Start(t)
 			p.awaitEveryCopy(t)
+			p.dumpsWhenSilent(t)
 			p.awaitReady(t, "the role service", p.serviceURL)
 			p.awaitReady(t, "the listener", p.listener.URL)
 			p.awaitReady(t, "the second listener", b.second.listener.URL)
@@ -477,4 +478,27 @@ func withoutDeadline(t *testing.T) context.Context {
 	t.Cleanup(cancel)
 	context.AfterFunc(test, cancel)
 	return ctx
+}
+
+func (p *programs) dumpsWhenSilent(t *testing.T) {
+	t.Helper()
+	client := &http.Client{Timeout: time.Second}
+	for range 15 {
+		answer, err := client.Get(p.serviceURL + "/readyz")
+		if err == nil {
+			_ = answer.Body.Close()
+			return
+		}
+		time.Sleep(time.Second)
+	}
+	before := len(p.service.Output.String())
+	require.NoError(t, p.service.Cmd.Process.Signal(syscall.SIGQUIT))
+	testwait.Receive(t, "the silent role service to end", p.service.Exited)
+	dump := p.service.Output.String()[before:]
+	for len(dump) > 0 {
+		n := min(len(dump), 60000)
+		t.Logf("DUMP\n%s", dump[:n])
+		dump = dump[n:]
+	}
+	t.FailNow()
 }
