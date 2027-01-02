@@ -3,10 +3,10 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "rolestest",
     srcs = ["rolestest.go"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/roles/rolestest",
+    importpath = "github.com/sjawhar/envoy/dispatchsettings/roles/rolestest",
     visibility = [
         "//dispatch:__subpackages__",
         "//packages/envoy:__subpackages__",
     ],
-    deps = ["//packages/envoy/internal/dispatch/roles"],
+    deps = ["//packages/envoy/dispatchsettings/roles"],
 )

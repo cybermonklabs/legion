@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 )
 
 // LeasePoolSize bounds the pool the once-overall leases (duty.Exclusive), the intakes' holds

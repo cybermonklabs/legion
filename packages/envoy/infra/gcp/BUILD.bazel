@@ -84,6 +84,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchsettings",
+        "//packages/envoy/dispatchsettings/roles",
         "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
@@ -98,7 +99,6 @@ go_library(
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/weborigin",
         "//packages/envoy/natsgrant",
@@ -296,6 +296,8 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/dispatchsettings",
+        "//packages/envoy/dispatchsettings/roles",
+        "//packages/envoy/dispatchsettings/roles/rolestest",
         "//packages/envoy/dispatchsettings/settingstest",
         "//packages/envoy/infra/accountgate",
         "//packages/envoy/infra/buckets",
@@ -317,8 +319,6 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/roles",
-        "//packages/envoy/internal/dispatch/roles/rolestest",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/intake/receiver",
         "//packages/envoy/internal/oidc/oidctest",
