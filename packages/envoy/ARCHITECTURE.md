@@ -3277,7 +3277,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The webhook listener stores the copy, the receipt and the CI lane's message before it writes its own CI records, so a refused record write costs Dispatch nothing, also when GitHub never sends the delivery again.
   Only deliveries on a topic that a session follows also produce a reference and receipt on the notification stream.
   A session follows a topic by its row in the interest bucket, or by its newest list in the log (`store.ListFollowers`), and a repository's former name counts too.
-  Where that index has not read each list that the log holds, the delivery is refused with 503, like one whose copy is not stored, and comes again from the intake's queue or, by Dispatch's sweep, from GitHub.
+  Where that index cannot show that it has read each list that the log held, the delivery is refused with 503, like one whose copy is not stored.
+  It comes again from the intake's queue, until that queue gives it up after 12 hours of failing while others succeed (`ENVOY_INTAKE_FAILURE_LIMIT`), or from GitHub by Dispatch's sweep, for 72 hours after its first failed attempt.
   The index can name a follower too many, and then a receipt and a reference are stored that no session reads.
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
   Once the body is gone, the reference stands for the message without its body, unless the session's record says that its follows also take the receipt, which then stands for both.
