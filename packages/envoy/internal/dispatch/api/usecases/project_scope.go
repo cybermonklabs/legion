@@ -164,7 +164,7 @@ func (s *Server) UndecidableWrites(routes []core.ApiRoute) []string {
 		}
 		name := route.Method + " " + route.Pattern
 		switch route.Scope {
-		case routing.ScopeSession, routing.ScopeDeployment, routing.ScopeProjectInBody, routing.ScopeNoWrite:
+		case routing.ScopeSession, routing.ScopeDeployment, routing.ScopeProjectInBody, routing.ScopeOwner, routing.ScopeNoWrite:
 		case routing.ScopeProject:
 			if _, addressed := s.projectResolverFor(route); !addressed {
 				undecidable = append(undecidable, name+": classed as a project's write, but its address names no object whose project can be resolved")
