@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -150,20 +152,41 @@ func TestASliceHoldsWhatItsTestsReachAndNoMore(t *testing.T) {
 	}
 }
 
-func TestADeclarationKeepsItsLine(t *testing.T) {
+func TestAFileWithATestOfTheSliceKeepsItsLines(t *testing.T) {
+	t.Parallel()
+	sources := shop()
+	whole := map[string]string{}
+	for _, src := range sources {
+		whole[src.name] = string(src.text)
+	}
+	all := cutAll(t, sources, request{families: shopFamilies})
+	for test, name := range map[string]string{"TestPlain": "server_test.go", "TestServer": "server_test.go", "TestPrice": "price_test.go"} {
+		cut := strings.Split(all[sliceOf(t, all, test)][name], "\n")
+		want := slices.IndexFunc(strings.Split(whole[name], "\n"), func(line string) bool { return strings.HasPrefix(line, "func "+test) })
+		if got := slices.IndexFunc(cut, func(line string) bool { return strings.HasPrefix(line, "func "+test) }); got != want {
+			t.Errorf("%s is on line %d of its slice's %s, and on line %d of the package's:\n%s", test, got+1, name, want+1, strings.Join(cut, "\n"))
+		}
+	}
+}
+
+func TestAHelperOfAnotherFileCountsItsOwnLines(t *testing.T) {
 	t.Parallel()
 	all := cutAll(t, shop(), request{families: shopFamilies})
-	got := strings.Split(all[sliceOf(t, all, "TestOrder")]["rig_test.go"], "\n")
-	for number, line := range strings.Split(rigFile, "\n") {
-		if strings.Contains(line, "unused()") || strings.Contains(line, `"fmt"`) {
-			continue
+	text := all[sliceOf(t, all, "TestOrder")]["rig_test.go"]
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "rig_test.go", text, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, decl := range file.Decls {
+		if function, ok := decl.(*ast.FuncDecl); ok {
+			got[function.Name.Name] = fset.Position(function.Name.Pos()).String()
 		}
-		if number >= len(got) && line == "" {
-			continue
-		}
-		if number >= len(got) || got[number] != line {
-			t.Errorf("line %d is not %q in\n%s", number+1, line, strings.Join(got, "\n"))
-		}
+	}
+	want := map[string]string{"startRig": "startRig@rig_test.go:2", "serve": "rig.serve@rig_test.go:1", "answer": "answer@rig_test.go:1"}
+	if !maps.Equal(got, want) {
+		t.Errorf("the functions stand at %v, want %v, in\n%s", got, want, text)
 	}
 }
 
@@ -209,6 +232,12 @@ func TestAnEditChangesTheSlicesThatUseIt(t *testing.T) {
 	}
 	if got := changed("rig_test.go", "nobody calls it", "nobody at all"); len(got) != 0 {
 		t.Errorf("an edit of a function nothing calls changed the slices %v", got)
+	}
+	if got := changed("rig_test.go", "// startRig", "\n\n// startRig"); len(got) != 0 {
+		t.Errorf("a move of a helper in a file without tests changed the slices %v", got)
+	}
+	if got, own := changed("price_test.go", "func TestPrice", "\n\nfunc TestPrice"), sliceOf(t, before, "TestPrice"); !slices.Equal(got, []int{own}) {
+		t.Errorf("a move of TestPrice in slice %d, and of a helper below it that tests of every slice call, changed the slices %v", own, got)
 	}
 	if got := changed("price_test.go", "func total() {}", "func total() { _ = 1 }"); len(got) != 7 {
 		t.Errorf("an edit of a helper that tests of every slice call changed the slices %v", got)

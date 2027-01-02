@@ -174,6 +174,7 @@ The tests of one file are in one slice, unless some of them start a server progr
 `//packages/daemon:go_vet_e2e` still checks it without the detector.
 A test you add, rename or delete lands in a shard with no edit of any list.
 When long tests share a shard and it comes near its deadline, another `seed` of `daemon_test` deals the files to other slices.
+A failure in a helper from a file of which the slice holds no test names the helper and counts from its first line: `dispatchCall@blockers_scratch_dispatch_test.go:12` is line 12 of `dispatchCall`, its comment included.
 A helper that the cut leaves out of a slice by mistake fails that slice's compile, and `daemon_test_slices_test` checks that each test is in one slice.
 [Find the shard for a daemon case in an unfiltered run's test outputs](running-tests-with-bazel.md#case-time-caps).
 Each shard has its own PostgreSQL and NATS servers.
