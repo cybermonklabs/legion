@@ -115,6 +115,20 @@ function packBatches<T>(items: readonly T[], lengthOf: (item: T) => number, most
   return batches;
 }
 
+const ISSUE_DOCUMENTS = /^(\/api\/v2\/issues\/[^/?]+\/artifacts)\?(slug=[^&]+)$/;
+
+function documentsInOneRead(paths: readonly string[]): string[] {
+  const named = paths.map((path) => ISSUE_DOCUMENTS.exec(path));
+  const slugs = new Map<string, string[]>();
+  for (const [, list = "", slug = ""] of named.filter((found) => found !== null)) {
+    slugs.set(list, [...(slugs.get(list) ?? []), slug]);
+  }
+  return paths.map((path, index) => {
+    const list = named[index]?.[1];
+    return list === undefined ? path : `${list}?${(slugs.get(list) ?? []).join("&")}&limit=200`;
+  });
+}
+
 function releasedOnce(release: () => void): () => void {
   let released = false;
   return () => {
@@ -335,9 +349,11 @@ export class ReadsTogether {
   }
 
   async #members(paths: readonly string[]): Promise<readonly Outcome[]> {
-    const members = (await this.#readSeveral(paths)).items ?? [];
-    return paths.map((path, index): Outcome => {
-      const member = members[index];
+    const reads = documentsInOneRead(paths);
+    const sent = [...new Set(reads)];
+    const members = (await this.#readSeveral(sent)).items ?? [];
+    return reads.map((path): Outcome => {
+      const member = members[sent.indexOf(path)];
       if (member === undefined || member.read !== path) {
         return { error: new Error(`the read of several records answered no member for ${path}`) };
       }
