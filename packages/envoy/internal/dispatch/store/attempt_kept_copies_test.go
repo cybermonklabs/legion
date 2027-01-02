@@ -229,6 +229,29 @@ func TestAttemptInOneRowLeavesTheKeptCopiesOfAnotherRoleAndPost(t *testing.T) {
 	}
 }
 
+// TestAttemptInOneRowOutlivesThePruneOfAKeptCopy: the build before prunes its two tables without the lock of an attempt, so a
+// trigger that took a delete along would wait for attempts in the order of the pruned rows.
+func TestAttemptInOneRowOutlivesThePruneOfAKeptCopy(t *testing.T) {
+	t.Parallel()
+	w := openOneRow(t)
+	pool, crew, confirmed := w.database.Pool, keptRole{"crew", "crew"}, false
+	comment := twoAttemptsOf(t, pool, crew)
+	w.keepNotice(t, true, comment, crew, keptNotice{Cause: "expired", KeepFor: "2h0m0s"})
+	w.keepNotice(t, true, comment, crew, keptNotice{Session: "ses_first"})
+	holder, _ := w.begin(t)
+	oneRowExec(t, holder, "hold the attempts", `select from comment_deliveries where comment_id = $1 for update`, comment)
+	prune, _ := w.begin(t)
+	oneRowExec(t, prune, "wait for no lock", `set local lock_timeout = '1s'`)
+	for _, table := range []string{"kept_delivery_expiries", "kept_delivery_forwards"} {
+		if pruned := oneRowExec(t, prune, "prune "+table, `delete from `+table+` where post_id = $1`, comment); pruned != 1 {
+			t.Errorf("the prune deleted %d rows of %s, want 1", pruned, table)
+		}
+	}
+	oneRowCommit(t, prune)
+	oneRowCommit(t, holder)
+	requireOnEachAttempt(t, pool, "after the prune", comment, keptEntry{Unconfirmed: &confirmed, Cause: "expired", KeepFor: "2h0m0s", Session: "ses_first"})
+}
+
 func TestAttemptSendsCopyTakesWhatTheListenerSaidOfACopy(t *testing.T) {
 	t.Parallel()
 	w := openOneRow(t)
