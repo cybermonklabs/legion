@@ -34,13 +34,16 @@ type OwnerKeys struct {
 //
 // HandlerChecks is a key whose value the server reads nothing about: the handler judges each row that it
 // gives. FullMembersOnly refuses a limited member who sends the key. NoneIsFilter is a query key whose
-// value QueryNone is a filter and names no owner.
+// value QueryNone is a filter and names no owner. Repeats is a query key with HandlerChecks that one
+// request may send several times: the decided owner holds the first value, and the handler reads them all
+// from its input.
 type OwnerKey struct {
 	Name            string
 	Of              ProjectPath
 	HandlerChecks   bool
 	FullMembersOnly bool
 	NoneIsFilter    bool
+	Repeats         bool
 }
 
 // DecidedOwner is what a request works on, as the server decided it before the handler ran: the key
@@ -117,7 +120,7 @@ func (owner OwnerKeys) InQuery(query url.Values) (*SentOwner, error) {
 		switch {
 		case !named, key.NoneIsFilter && slices.Equal(values, []string{QueryNone}):
 			continue
-		case len(values) > 1:
+		case len(values) > 1 && !key.Repeats:
 			return nil, apicode.RefuseInput(key.Name, apicode.InvalidInput, "%s is given %d times; it takes one value", key.Name, len(values))
 		}
 		sent = append(sent, SentOwner{OwnerKey: key, Value: values[0]})
@@ -183,6 +186,8 @@ func (owner OwnerKeys) Faults() []string {
 			faults = append(faults, "its owner key "+key.Name+" names a kind of thing that the server finds by no owner key (Of)")
 		case key.NoneIsFilter && owner.In != PartQuery:
 			faults = append(faults, "its owner key "+key.Name+" states NoneIsFilter outside the query")
+		case key.Repeats && (owner.In != PartQuery || !key.HandlerChecks):
+			faults = append(faults, "its owner key "+key.Name+" states Repeats and is no query key that the handler checks")
 		}
 		seen[key.Name] = true
 	}

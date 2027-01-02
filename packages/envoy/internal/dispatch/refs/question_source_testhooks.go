@@ -3,8 +3,12 @@
 package refs
 
 // QuestionHooks run between the reads of a question map, each where it is set. A nil set runs
-// nothing.
-type QuestionHooks struct{ BeforeDocument, AfterScope, BeforeCopy, BeforeCopySnapshot func() }
+// nothing. Step takes the name of each step of a list of the documents of texts, whose reads run side
+// by side.
+type QuestionHooks struct {
+	BeforeDocument, AfterScope, BeforeCopy, BeforeCopySnapshot func()
+	Step                                                       func(step string)
+}
 
 func (h *QuestionHooks) run(hook func(*QuestionHooks) func()) {
 	if h == nil {
@@ -12,6 +16,12 @@ func (h *QuestionHooks) run(hook func(*QuestionHooks) func()) {
 	}
 	if run := hook(h); run != nil {
 		run()
+	}
+}
+
+func (h *QuestionHooks) RunStep(step string) {
+	if h != nil && h.Step != nil {
+		h.Step(step)
 	}
 }
 

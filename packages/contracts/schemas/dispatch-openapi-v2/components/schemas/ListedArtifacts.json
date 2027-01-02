@@ -3,7 +3,7 @@
   "properties": {
     "items": {
       "items": {
-        "$ref": "#/components/schemas/ArtifactV2"
+        "$ref": "#/components/schemas/ListedArtifact"
       },
       "type": "array"
     },
@@ -13,6 +13,13 @@
         "null",
         "string"
       ]
+    },
+    "sources": {
+      "description": "The document of each source= of the request, in the order sent. It is there with source= alone.",
+      "items": {
+        "$ref": "#/components/schemas/TextDocument"
+      },
+      "type": "array"
     },
     "total": {
       "description": "How many things the filters keep, of those that the caller may see.",

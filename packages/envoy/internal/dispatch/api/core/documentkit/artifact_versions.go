@@ -100,7 +100,7 @@ func QueueHeads(b *pgx.Batch, ids []string, heads map[string]ArtifactHead) {
 }
 
 func QueueHeadApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact, heads map[string]ArtifactHead) func() {
-	return core.QueueApprovals(ctx, b, artifacts, func(artifact *model.Artifact) int { return heads[artifact.ID].Newest() })
+	return core.QueueApprovals(ctx, b, artifacts, newestIn(heads))
 }
 
 func QueueArtifactHeads(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact, heads map[string]ArtifactHead) func() {
@@ -108,6 +108,17 @@ func QueueArtifactHeads(ctx context.Context, b *pgx.Batch, artifacts []*model.Ar
 		QueueHeads(b, ids, heads)
 	}
 	return QueueHeadApprovals(ctx, b, artifacts, heads)
+}
+
+// QueueHeadsOf is QueueArtifactHeads for artifacts that the batch itself reads, by their ids
+// (core.QueueApprovalsOf).
+func QueueHeadsOf(ctx context.Context, b *pgx.Batch, ids []string, heads map[string]ArtifactHead) func([]*model.Artifact) {
+	QueueHeads(b, ids, heads)
+	return core.QueueApprovalsOf(ctx, b, ids, newestIn(heads))
+}
+
+func newestIn(heads map[string]ArtifactHead) func(*model.Artifact) int {
+	return func(artifact *model.Artifact) int { return heads[artifact.ID].Newest() }
 }
 
 func ReadArtifactHeads(ctx context.Context, q core.Queryer, ids []string) (map[string]ArtifactHead, error) {
