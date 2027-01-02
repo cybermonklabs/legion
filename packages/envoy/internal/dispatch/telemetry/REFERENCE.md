@@ -4649,6 +4649,20 @@ The view runs as its definer and returns only the hours of sessions that pass th
 
 - `events.activity_issue_hours_public(project, since, until)`: for each issue of `project`, if the project is public, each span session tied to it and each whole UTC hour from the hour that holds `since` to before `until`: the session's worker role, its agent name (empty for a root session), the hour's start in milliseconds, the milliseconds of each state in the hour, and when the store wrote the session's current hour rows.
 
+## The store's activity views
+
+Legion defines neither of the two views below: the event store does, and their names, parameters and columns are the store's contract with Dispatch's activity reads.
+Migration `20270102054426_activity_views_grant` grants `SELECT` on these two views to `legion_dispatch_reader`, and nothing more: no other object, and nothing to `legion_reader`, which reads neither.
+A `GRANT` names an object and does not require it to exist, so the grant can apply before the store makes the views, and takes effect once they exist.
+Each view runs as its definer and returns only spans of sessions that pass the store's shared session visibility lookup, without span content; the views check no viewer, so the reader still passes only the sessions and issues its viewer may read.
+The helper views the activity views read as their definer get no grant here.
+
+- `events.activity_spans_public(sessions, from_time, to_time)`: one row per span of the asked sessions that starts in the window: its kind (gateway call, model call, tool call, agent run or compaction), names, times, error, the tool's wait kind, the issue and role, and a gateway call's cost.
+
+- `events.activity_issue_spans_public(issues, from_time, to_time)`: for each asked issue of a public project, each session and agent with spans in the window, its role and its first and last span time.
+
+`legion_dispatch_reader` already reads `events.stage_visits_public` and `events.issue_pull_requests_public`, Legion's own views (`20261222030000_issue_timeline`), so this migration does not name them.
+
 ## Queries
 
 Each Dispatch event of an issue, in the order Dispatch wrote them, as `legion_reader` reads them:
