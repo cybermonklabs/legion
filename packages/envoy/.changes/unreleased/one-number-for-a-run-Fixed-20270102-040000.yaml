@@ -5,6 +5,7 @@ body: |-
   A run names the plan document that it began with, where a later plan of the issue has another document.
   The end of a merger that releases work it held now reaches an open page at once.
   A run that its task let go before an agent took it up shows as stopped on the page, in the lists and on the timeline.
+  The timeline shows a task as done only when each pull request that one of its runs names is settled.
 time: 2027-01-02T04:00:00Z
 custom:
   Issue: one-number-for-a-run

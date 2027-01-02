@@ -173,7 +173,7 @@ func readEstimateNodes(ctx context.Context, q store.Queryer, project string, vie
 			return nil, nil, fmt.Errorf("read runs of finished estimate tasks: %w", err)
 		}
 		nodes[key] = append(nodes[key], run)
-		if run.StartedAt == nil || run.EndedAt == nil {
+		if run.EndedAt == nil {
 			open[key.Issue] = workflowstore.IssueFirstRuns{Steps: append(open[key.Issue].Steps, run)}
 		}
 	}
