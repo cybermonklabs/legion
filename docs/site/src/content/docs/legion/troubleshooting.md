@@ -1585,8 +1585,10 @@ Only the architect that owns the issue's plan, or holds the issue's `@plan` task
 The new version can have no tasks, and the issue still owes its existing verification checks.
 Move an issue with ordered steps to Backlog in Dispatch to pause its work and keep its plan tasks.
 Dispatch requires an archive for cancelled unmerged implementation: a tag on the remote that reaches the reported commit.
+With a report, the archive's `commit` names the reported commit.
 The tag must also reach the head of the task's pull request, and with no report, the archive's `commit` names that head.
 Use the workflow task key in `archives[].task`.
+The workflow read, `dispatch api --path /api/v2/issues/<key>/workflow`, gives that key as `tasks[].key`.
 
 ## Which role made a commit
 

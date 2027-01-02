@@ -146,6 +146,19 @@ const NO_REPORT_COMMIT: Fact = {
   ],
 };
 
+const REPORTED_COMMIT: Fact = {
+  fact: "with a report, the archive's commit is the reported commit",
+  says: [
+    /\b(with a report|(when|if) (there is|it has|the task has) a report),? (the archive's |its |the )?commit (names|is|must name|must be) (the|its|the task's) reported commit\b/,
+  ],
+  contradicts: [
+    NEGATION,
+    /\b(or|any|some|may|can|optional|optionally|only|instead|either)\b/,
+    /\b(different|another|other|older|newer|earlier|later|base|parent|sibling|first|head|branch|tag)\b/,
+    /\bno report\b|\bwithout a report\b/,
+  ],
+};
+
 const LAST_TASK_CANCELLATION = [
   HOLDER,
   ID_AND_REASON,
@@ -155,6 +168,7 @@ const LAST_TASK_CANCELLATION = [
   WORKFLOW_KEY,
   PULL_REQUEST_HEAD_REACH,
   NO_REPORT_COMMIT,
+  REPORTED_COMMIT,
 ];
 
 type Sentence = { label: string; text: string };
@@ -738,6 +752,37 @@ const CONTRADICTIONS: Contradiction[] = [
     kind: "with no report, commit other than the pull request head",
     fact: NO_REPORT_COMMIT,
     sentence: "With no report, commit names a revision that differs from the pull request head.",
+  },
+  {
+    kind: "with a report, the pull request head in place of the reported commit",
+    fact: REPORTED_COMMIT,
+    sentence: "With a report, the archive's commit names the head of the task's pull request.",
+  },
+  {
+    kind: "with a report, the pull request head in place of the reported commit",
+    fact: REPORTED_COMMIT,
+    sentence:
+      "With a report, the archive's commit is the newer head of the pull request after a merge.",
+  },
+  {
+    kind: "with a report, any revision the tag reaches",
+    fact: REPORTED_COMMIT,
+    sentence: "With a report, the archive's commit may name any revision the tag reaches.",
+  },
+  {
+    kind: "with a report, any revision the tag reaches",
+    fact: REPORTED_COMMIT,
+    sentence: "With a report, the archive's commit names the reported commit or a later one.",
+  },
+  {
+    kind: "the reported commit only with no report",
+    fact: REPORTED_COMMIT,
+    sentence: "With no report, the archive's commit names the reported commit.",
+  },
+  {
+    kind: "negation",
+    fact: REPORTED_COMMIT,
+    sentence: "With a report, the archive's commit need not be the reported commit.",
   },
 ];
 

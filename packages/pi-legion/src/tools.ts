@@ -465,7 +465,8 @@ function toolSchema(pi: PiApi): unknown {
         z.object({ task: z.string(), repository: z.string(), tag: z.string(), commit: z.string() })
       )
       .describe(
-        "Use the workflow task key in task. Dispatch verifies that the remote tag reaches the reported commit and the head of the task's pull request."
+        "Use the workflow task key in task. The workflow read gives that key as tasks[].key. Dispatch verifies that the remote tag reaches the reported commit and the head of the task's pull request. " +
+          "With a report, commit names the reported commit."
       )
       .optional(),
     issues: z.array(z.string()).optional(),
@@ -696,7 +697,8 @@ export function createLegionTool(deps: {
         "You can cancel a running check of unchanged work. Dispatch still needs a qualifying pass at merge. " +
         "Use `{task, binding}` in `transfers` to continue work under a new binding. " +
         "When cancelling unmerged implementation, give `{task, repository, tag, commit}` in `archives`. Use the workflow task key in `task`. " +
-        "The tag must be on the remote and reach the task's reported commit. " +
+        "The workflow read, `dispatch api --path /api/v2/issues/<issue>/workflow`, gives that key as `tasks[].key`. " +
+        "The tag must be on the remote and reach the task's reported commit. With a report, `commit` names the reported commit. " +
         "The tag must also reach the head of the task's pull request, and with no report, `commit` names that head.\n" +
         "  - Define a `plan_role` with its name as the block ID, its `type`, its `model` and its prompt as the block text. " +
         "Use a Dispatch block schema version at or above `plan_role`'s `creatable_since` in the manifest.\n" +

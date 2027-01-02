@@ -1,7 +1,9 @@
 kind: Fixed
 body: |-
   The `register_plan` help says that the archive of a cancelled task is a tag on the remote.
-  The tag must reach the task's reported commit and the head of its pull request.
+  The tag must reach the task's reported commit and the head of its pull request. With a report,
+  the archive's `commit` is the reported commit, and the workflow read gives the workflow task key
+  as `tasks[].key`.
 time: 2027-01-02T08:10:08Z
 custom:
   Issue: INFRA-3570

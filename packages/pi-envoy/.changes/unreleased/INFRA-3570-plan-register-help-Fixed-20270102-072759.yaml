@@ -3,7 +3,9 @@ body: |-
   `dispatch plan register --help` says that each cancellation gives the task ID and the reason,
   and that the new version can have no tasks. It says that a cancelled task with unmerged work
   needs an archive: a tag on the remote that reaches its reported commit. The tag must also reach
-  the head of the task's pull request, and the archive uses the workflow task key.
+  the head of the task's pull request, and the archive uses the workflow task key. With a report,
+  the archive's commit is the reported commit, and the workflow read gives the workflow task key as
+  `tasks[].key`.
 time: 2027-01-02T07:27:59Z
 custom:
   Issue: INFRA-3570
