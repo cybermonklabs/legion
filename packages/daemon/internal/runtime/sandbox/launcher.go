@@ -431,13 +431,18 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 		orderCodex(l, &order)
 	default:
 		order.Executable, order.Model = rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), l.spec.Generation), l.spec.Model
-		order.PluginDirs = []string{claudePluginDir}
+		if !l.envoyBeside {
+			order.PluginDirs = []string{claudePluginDir}
+		}
 		if l.claude.resume {
 			order.Conversation = l.claude.session
 		}
 	}
 	if r.mountsProviders() {
 		order.ProviderEnvDir = ProvidersDir
+	}
+	if l.envoyBeside {
+		return &order
 	}
 	for _, name := range slices.Sorted(maps.Keys(l.claude.servers)) {
 		server := l.claude.servers[name]
@@ -459,7 +464,12 @@ func orderCodex(l launch, order *shimwire.LauncherAgentOrder) {
 }
 
 func takesEnvoyProgram(l launch, env []string) bool {
-	if !l.envoyProgram || l.spec.AgentProgram != shimwire.AgentProgramOhMyPi && l.spec.AgentProgram != shimwire.AgentProgramCodex {
+	able := map[string]bool{
+		shimwire.AgentProgramOhMyPi:     l.envoyProgram,
+		shimwire.AgentProgramClaudeCode: l.envoyCommand,
+		shimwire.AgentProgramCodex:      l.envoyProgram,
+	}
+	if !able[l.spec.AgentProgram] {
 		return false
 	}
 	for _, name := range []string{"ENVOY_URL", "ENVOY_NATS_URL", "AGENT_SECRETS_URL", machineIdentityVariable} {
@@ -538,6 +548,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		claudeDir = rolestart.ClaudeConfigDir(slot)
 		files[claudeMCPFile] = l.claude.mcp
 	}
+	l.envoyBeside = l.spec.AgentProgram != "" && takesEnvoyProgram(l, values)
 	agent := l.agentArgv(r.agent)
 	if adapter := agentAdapters[l.spec.AgentProgram]; adapter != nil {
 		agent = slices.Clone(adapter)
@@ -553,7 +564,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	if l.spec.AgentProgram != "" {
 		command.Argv = agentArgv
 		command.Agent = agentOrder(l, r)
-		if takesEnvoyProgram(l, values) {
+		if l.envoyBeside {
 			runEnvoyProgram(&command, l, stateHome)
 		}
 		if l.spec.Role != claim.RoleController {

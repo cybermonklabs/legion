@@ -80,7 +80,8 @@ func TestTheTextOfEachRoleForATaskByCommandNamesNoLegionOperation(t *testing.T) 
 			t.Errorf("%s for a task by command names a skill or a helper as %q, and the agent knows it by its name alone", name, prefixed)
 		}
 		if name == "the Claude Code part" {
-			for _, words := range []string{"with the name of the skill alone", "select `fresh-reader`"} {
+			for _, words := range []string{"with the name of the skill alone", "select `fresh-reader`", "run `envoy` from `PATH`",
+				"no prefix either: `using-dispatch`, `asking-well`, `dispatch-writing-specs`, `plain-words`, `envoy` and `agent-secrets`"} {
 				if !strings.Contains(text, words) {
 					t.Errorf("%s for a task by command does not say %q", name, words)
 				}

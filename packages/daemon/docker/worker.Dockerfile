@@ -1285,6 +1285,7 @@ RUN --mount=type=bind,source=packages/pi-shared/src/role-skills.json,target=/tmp
     for role in architect planner implementer tester reviewer merger controller; do \
       for host in omp claude codex; do \
         dest="/opt/legion/role-files/$role/$host/skills"; \
+        set --; if [ "$host" != omp ]; then set -- --shared-skills /opt/legion/claude-envoy/skills; fi; \
         install-role-files \
           --role "$role" --host "$host" \
           --target-dir "$dest" \
@@ -1292,7 +1293,12 @@ RUN --mount=type=bind,source=packages/pi-shared/src/role-skills.json,target=/tmp
           --skills-source /opt/legion/pi-legion/dist/skills \
           --roles-source /nonexistent \
           --community-root "superpowers=$sp" \
-          --community-root "compound-engineering=$ce"; \
+          --community-root "compound-engineering=$ce" "$@"; \
+        if [ "$host" != omp ]; then \
+          for skill in using-dispatch asking-well dispatch-writing-specs plain-words envoy agent-secrets; do \
+            test -s "$dest/$skill/SKILL.md" || { echo "role-files: $dest has no skill $skill" >&2; exit 1; }; \
+          done; \
+        fi; \
       done; \
       cp -R "/opt/legion/claude-envoy/legion/roles/$role/agents" "/opt/legion/role-files/$role/claude/agents"; \
       test -s "/opt/legion/role-files/$role/claude/agents/fresh-reader.md"; \
