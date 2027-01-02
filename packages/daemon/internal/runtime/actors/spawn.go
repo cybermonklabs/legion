@@ -134,12 +134,6 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	if err != nil {
 		return fail("wait for its launcher's hello", err)
 	}
-	if state, connected := r.launchers.State(spec.Claim, owner.UID); connected && state.Child != nil && state.Child.Generation < spec.Generation {
-		stale := state.Child.Generation
-		if err := r.launchers.Stop(starting, spec.Claim, owner.UID, r.stopFrame(stale)); err != nil {
-			return fail(fmt.Sprintf("stop its earlier generation %d", stale), err)
-		}
-	}
 	if err := r.serveLeakCheck(starting, spec.Claim, owner.UID, session); err != nil {
 		return fail("serve the shared public leak check", err)
 	}
