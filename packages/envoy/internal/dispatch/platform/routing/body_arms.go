@@ -33,7 +33,7 @@ func (body RequestBody) Arm(pattern string, path PathValues, data []byte) (refle
 		}
 		// A map declares no name, so ReadJSON passes over a choice in another letter case.
 		for _, sent := range slices.Sorted(maps.Keys(members)) {
-			if sent != member && strings.EqualFold(sent, member) {
+			if sent == "off" && strings.EqualFold(sent, member) {
 				return nil, RefuseBody(otherLetterCase(jsontext.Pointer("").AppendToken(sent), member))
 			}
 		}

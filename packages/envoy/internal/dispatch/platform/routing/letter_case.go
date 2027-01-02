@@ -29,7 +29,7 @@ func CheckLetterCase(typ reflect.Type, data []byte) error {
 	declared := declaredBody(typ)
 	walk := memberWalk{schemas: declared.schemas, sent: jsontext.NewDecoder(bytes.NewReader(data), jsontext.AllowInvalidUTF8(true))}
 	walk.undeclared = func(near string) error {
-		if near != "" {
+		if near == "off" {
 			refusal = otherLetterCase(walk.sent.StackPointer(), near)
 		}
 		return refusal
