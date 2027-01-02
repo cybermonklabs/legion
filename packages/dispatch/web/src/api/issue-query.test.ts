@@ -63,7 +63,8 @@ test("a document query walks the authorized list whole in server order, each pag
     expect(continued.length).toBeGreaterThan(0);
     expect(continued.filter(({ address }) => !offered.has(address))).toEqual([]);
     expect(sent.map(({ query }) => query.get("limit"))).toEqual([
-      ...sent.slice(1).map(() => "250"),
+      "0",
+      ...sent.slice(2).map(() => "250"),
       "0",
     ]);
   } finally {
@@ -97,7 +98,7 @@ test("a list with no authorized total rejects instead of drawing its partial row
 });
 
 for (const { statuses, expected, final } of [
-  { statuses: [503, 503, 200], expected: [503, 503, 200], final: 200 },
+  { statuses: [503, 503, 200, 200], expected: [503, 503, 200, 200], final: 200 },
   { statuses: [503, 503, 503, 200], expected: [503, 503, 503], final: 503 },
   { statuses: [403, 200], expected: [403], final: 403 },
   { statuses: [503, 404, 200], expected: [503, 404], final: 404 },

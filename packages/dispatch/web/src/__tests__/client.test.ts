@@ -2860,6 +2860,7 @@ test("API client reaches every remaining documented endpoint", async () => {
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v1/projects"],
+    ["GET", "/api/v2/issues?limit=0&sort=created"],
     ["GET", "/api/v2/issues?sort=created&limit=250"],
     ["GET", "/api/v2/search-results?q=astrolabe"],
     ["POST", "/api/v1/issues"],
