@@ -15,9 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/machine"
+	"github.com/sjawhar/envoy/internal/cipher/loginroutes"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/natsholdwire"
@@ -58,12 +57,6 @@ type NATSHold struct {
 	RowFloor *signedrecord.Floor
 }
 
-// longestOperatorToken is the longest life the operator's or the move tool's token may have from its
-// issue, the bound the auth service holds every service's platform token to (natscallout's
-// longestServiceToken): a token login's, beside the proof clock skew. The operator's commands mint
-// ten minutes.
-const longestOperatorToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
-
 func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request, route apiRoute) (caller, bool) {
 	verified, err := s.verifyHoldOperator(r)
 	if err != nil {
@@ -93,7 +86,7 @@ func (s *server) accountOrOperatorCaller(w http.ResponseWriter, r *http.Request,
 }
 
 func (h NATSHold) namesOperator(c identity.Caller) bool {
-	return h.OperatorAccount.Address != "" && c.Account == h.OperatorAccount && oidc.NamesIssuer(h.OperatorIssuers, c.Issuer)
+	return loginroutes.EntryNames(h.OperatorAccount, h.OperatorIssuers, c)
 }
 
 func verifyPlatformToken(r *http.Request, verify func(ctx context.Context, raw string) (identity.Caller, error)) (identity.Caller, error) {
@@ -103,10 +96,9 @@ func verifyPlatformToken(r *http.Request, verify func(ctx context.Context, raw s
 		return identity.Caller{}, err
 	case err != nil:
 		return identity.Caller{}, errors.New("the caller's token does not verify as a platform token of the NATS audiences")
-	case verified.IssuedAt.IsZero() || verified.Expiry.Sub(verified.IssuedAt) > longestOperatorToken:
-		return identity.Caller{}, errors.New("the caller's token names no issue time or lives longer than an hour from it")
-	case !verified.Expiry.After(time.Now()):
-		return identity.Caller{}, errors.New("the caller's token has expired")
+	}
+	if err := loginroutes.TokenFault(verified, time.Now()); err != nil {
+		return identity.Caller{}, err
 	}
 	return verified, nil
 }

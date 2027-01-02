@@ -70,6 +70,13 @@ func (r endRig) end(t *testing.T, end serviceends.End) Ended {
 	return done
 }
 
+func (r endRig) requireEnded(t *testing.T, end serviceends.End, want Ended, why ...any) {
+	t.Helper()
+	done := r.end(t, end)
+	require.NoError(t, r.svc.Store.Pool.QueryRow(t.Context(), `select ended_at from service_ends where kind = $1 and record = $2`, end.Kind, end.Record).Scan(&want.At))
+	require.Equal(t, want, done, why...)
+}
+
 func machineLoginOf(key loginKey, expires time.Time) TokenLogin {
 	return TokenLogin{
 		Subject: google.MachineSubject(google.Identity{Account: machineAccountEmail}, key.thumbprint), Service: machineFleet,
@@ -508,8 +515,8 @@ func TestWhatAnEndEnds(t *testing.T) {
 		other := r.worker(t, daemon, "other-pod", "", "session-other")
 		insertLiveGrant(t, r.svc, other.ID)
 
-		require.Equal(t, Ended{Logins: 1, Enrollments: 3}, r.end(t, podEnd(endingPod)))
-		require.Equal(t, Ended{}, r.end(t, podEnd(endingPod)), "a second call ended something again")
+		r.requireEnded(t, podEnd(endingPod), Ended{Logins: 1, Enrollments: 3})
+		r.requireEnded(t, podEnd(endingPod), Ended{}, "a second call ended something again")
 		require.False(t, r.serves(t, own))
 		require.False(t, r.tokenStored(t, "of-its-login"))
 		for name, enrolled := range map[string]Enrollment{"dormant": dormant, "plain": plain, "lapsed": lapsed} {
@@ -624,8 +631,8 @@ func TestWhatAnEndEnds(t *testing.T) {
 		require.NoError(t, err)
 
 		panes := []string{"first-pane", "second-pane"}
-		require.Equal(t, Ended{Logins: 2, Enrollments: 2, PanesThatGoOn: panes}, r.end(t, accountEnd()))
-		require.Equal(t, Ended{PanesThatGoOn: panes}, r.end(t, accountEnd()), "a second call ended something again")
+		r.requireEnded(t, accountEnd(), Ended{Logins: 2, Enrollments: 2, PanesThatGoOn: panes})
+		r.requireEnded(t, accountEnd(), Ended{PanesThatGoOn: panes}, "a second call ended something again")
 		for name := range ending {
 			require.False(t, r.tokenStored(t, name), "%s keeps its token", name)
 		}
