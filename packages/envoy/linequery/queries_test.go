@@ -3,7 +3,7 @@ package linequery_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/linequery"
+	"github.com/sjawhar/envoy/linequery"
 )
 
 func TestTheQueryFilesOfRecipients(t *testing.T) {
