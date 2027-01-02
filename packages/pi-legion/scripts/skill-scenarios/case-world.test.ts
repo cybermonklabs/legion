@@ -576,8 +576,15 @@ test("a rebuilt run holds only for a captured pass missing from its own Dispatch
     hostname: "127.0.0.1",
     port: 0,
     fetch(request) {
-      return request.method === "GET" && new URL(request.url).pathname === resultsPath
-        ? Response.json({ checks: liveChecks })
+      return request.method === "GET" &&
+        new URL(request.url).pathname === `/api/v2/issues/${world.issue}/checks`
+        ? Response.json({
+            items: liveChecks,
+            limit: 200,
+            next: null,
+            offset: 0,
+            total: liveChecks.length,
+          })
         : new Response("not found", { status: 404 });
     },
   });
