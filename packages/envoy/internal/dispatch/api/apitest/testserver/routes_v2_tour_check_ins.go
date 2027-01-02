@@ -52,7 +52,7 @@ func tourDueCheckIn(t *testing.T, tour *RouteTour) (apitest.TourIssue, string, s
 
 // TourCheckInReport is the fields of a check-in report that says overall alone.
 func TourCheckInReport(overall string) map[string]any {
-	return map[string]any{"overall": overall, "finished": "", "doing": "", "blocked": []any{}, "from_you": "", "tasks": []any{}}
+	return map[string]any{"overall": overall, "finished": []any{}, "doing": []any{}, "blocked": []any{}, "from_you": []any{}, "tasks": []any{}}
 }
 
 func init() { addTourSteps("check-ins", checkInsTourSteps) }

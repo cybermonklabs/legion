@@ -21,10 +21,10 @@ import (
 // Report is what an agent session reports at a check-in.
 type Report struct {
 	Overall  string     `json:"overall" description:"Does the work meet the deadline: on time, late or stuck, by how much, and the main reason. Its words alone must make sense, since the Inbox shows this line without its links."`
-	Finished string     `json:"finished" description:"What the person can now use or see that is new since the last check-in."`
-	Doing    string     `json:"doing" description:"What is being made now, and the session's own next step."`
+	Finished []string   `json:"finished" nullable:"false" description:"Each thing that the person can now use or see that is new since the last check-in, one short text for each. Empty where nothing is new."`
+	Doing    []string   `json:"doing" nullable:"false" description:"Each thing that is being made now, and the session's own next step, one short text for each."`
 	Blocked  []Blocked  `json:"blocked" nullable:"false" description:"Each thing that stands still until a person or a system outside the team acts."`
-	FromYou  string     `json:"from_you" description:"The one decision or act the session needs from the person now, with its recommendation."`
+	FromYou  []string   `json:"from_you" nullable:"false" description:"Each decision or act the session needs from the person now, with its recommendation, one short text for each. Empty where it needs nothing."`
 	Tasks    []TaskLine `json:"tasks" nullable:"false" description:"One line for each task, by the task's id in the issue's plan."`
 }
 
@@ -46,6 +46,7 @@ const (
 	doingLabel    = "Doing:"
 	blockedLabel  = "Blocked:"
 	fromYouLabel  = "From you:"
+	tasksLabel    = "Tasks:"
 	nothing       = "nothing"
 	nothingNew    = "nothing new"
 	unwritten     = "-"
@@ -119,15 +120,15 @@ func Field(text string) string {
 	return text
 }
 
-// Clean is the report as its comment holds it: each field made safe; Finished, Doing and From you
-// empty where they say nothing, as the words that the comment shows for an empty one do; no blocked
+// Clean is the report as its comment holds it: each field made safe; no item of Finished or Doing
+// and no From you that says nothing, as the words that the comment shows for an empty one do; no blocked
 // item without words of its own and with a cause that says nothing, as "Blocked: nothing" is; no
 // task line without a task or a line; and the lines of one task joined into one, in the order they
 // came.
 func Clean(r Report) Report {
 	out := Report{
-		Overall: Field(r.Overall), Finished: quiet(r.Finished, nothingNew), Doing: quiet(r.Doing, nothing),
-		FromYou: quiet(r.FromYou, nothing), Blocked: []Blocked{}, Tasks: []TaskLine{},
+		Overall: Field(r.Overall), Finished: quietItems(r.Finished, nothingNew), Doing: quietItems(r.Doing, nothing),
+		FromYou: quietItems(r.FromYou, nothing), Blocked: []Blocked{}, Tasks: []TaskLine{},
 	}
 	for _, b := range r.Blocked {
 		item := Blocked{What: Field(b.What), Cause: Field(b.Cause)}
@@ -158,6 +159,16 @@ func quiet(text, shown string) string {
 		return ""
 	}
 	return text
+}
+
+func quietItems(items []string, shown string) []string {
+	out := []string{}
+	for _, item := range items {
+		if item = quiet(item, shown); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 func or(text, shown string) string {
@@ -269,9 +280,11 @@ func isAlphanumeric(c byte) bool {
 }
 
 // Text writes the comment of report r on issue issueKey, after Clean: the overall line, then
-// Finished, Doing, Blocked with a list of its items, From you, and a list with a line for each task
-// that starts with the link to its task. names gives the name a task's link shows, where it knows
-// the task; a blocked item whose What is a task it knows starts with that task's link too. A link
+// Finished and Doing, Blocked with a list of its items, From you, and under the label Tasks a list
+// with a line for each task that starts with the link to its task. Finished, Doing and From you
+// each show their one item after their label, or a list of two or more under it; the label of the
+// task lines keeps them apart from a list of From you. names gives the name a task's link shows,
+// where it knows the task; a blocked item whose What is a task it knows starts with that task's link too. A link
 // [words](address) in a field, with an http, https or dispatch address, is a link in the comment
 // where it stands alone (Words); any other text shows as it was written.
 func Text(issueKey string, r Report, names map[string]string) string {
@@ -286,10 +299,22 @@ func Text(issueKey string, r Report, names map[string]string) string {
 	labelled := func(label, value string) string {
 		return "**" + label + "** " + escapeLinked(value)
 	}
-	parts := []string{
-		escapeLinked(or(r.Overall, unwritten)), labelled(finishedLabel, or(r.Finished, nothingNew)),
-		labelled(doingLabel, or(r.Doing, nothing)),
+	listed := func(label string, items []string, shown string) []string {
+		switch len(items) {
+		case 0:
+			return []string{labelled(label, shown)}
+		case 1:
+			return []string{labelled(label, items[0])}
+		}
+		lines := make([]string, 0, len(items))
+		for _, item := range items {
+			lines = append(lines, "- "+escapeLinked(item))
+		}
+		return []string{"**" + label + "**", strings.Join(lines, "\n")}
 	}
+	parts := []string{escapeLinked(or(r.Overall, unwritten))}
+	parts = append(parts, listed(finishedLabel, r.Finished, nothingNew)...)
+	parts = append(parts, listed(doingLabel, r.Doing, nothing)...)
 	if len(r.Blocked) == 0 {
 		parts = append(parts, labelled(blockedLabel, nothing))
 	} else {
@@ -307,8 +332,9 @@ func Text(issueKey string, r Report, names map[string]string) string {
 		}
 		parts = append(parts, "**"+blockedLabel+"**", strings.Join(items, "\n"))
 	}
-	parts = append(parts, labelled(fromYouLabel, or(r.FromYou, nothing)))
+	parts = append(parts, listed(fromYouLabel, r.FromYou, nothing)...)
 	if len(r.Tasks) > 0 {
+		parts = append(parts, "**"+tasksLabel+"**")
 		items := make([]string, 0, len(r.Tasks))
 		for _, t := range r.Tasks {
 			items = append(items, "- "+taskLink(t.Task)+afterName+escapeLinked(t.Line))
@@ -322,7 +348,8 @@ func Text(issueKey string, r Report, names map[string]string) string {
 var ErrNotAReport = errors.New("not the text of a check-in report")
 
 // Parse reads the fields back from the text of a report's comment, by the order of its parts:
-// the overall line, Finished, Doing, Blocked and its list, From you, and the list of task lines.
+// the overall line, Finished and Doing, each with its list where its label stands alone, Blocked
+// and its list, From you as Finished is, and the list of task lines after its label.
 // It takes each field's value from after its label and never reads the label's words, and it
 // takes a task's id from the link that starts its line. It returns the report cleaned, so
 // Parse(Text(k, r, n)) is Clean(r).
@@ -332,16 +359,16 @@ func Parse(text string) (Report, error) {
 		return Report{}, fmt.Errorf("%w: %w", ErrNotAReport, err)
 	}
 	parts := &reader{blocks: doc.Children}
-	r := Report{Blocked: []Blocked{}, Tasks: []TaskLine{}}
+	r := Report{Finished: []string{}, Doing: []string{}, Blocked: []Blocked{}, Tasks: []TaskLine{}}
 	overall, err := parts.paragraph()
 	if err == nil {
 		r.Overall, err = plain(overall)
 	}
 	if err == nil {
-		r.Finished, err = parts.labelled()
+		r.Finished, err = parts.items()
 	}
 	if err == nil {
-		r.Doing, err = parts.labelled()
+		r.Doing, err = parts.items()
 	}
 	if err == nil {
 		_, err = parts.labelled()
@@ -350,7 +377,10 @@ func Parse(text string) (Report, error) {
 		r.Blocked, err = readItems(parts.next(), blockedItem)
 	}
 	if err == nil {
-		r.FromYou, err = parts.labelled()
+		r.FromYou, err = parts.items()
+	}
+	if err == nil && len(parts.blocks) > 0 && !parts.list() {
+		_, err = parts.labelled()
 	}
 	if err == nil && parts.list() {
 		r.Tasks, err = readItems(parts.next(), taskItem)
@@ -401,6 +431,16 @@ func (p *reader) labelled() (string, error) {
 		return "", err
 	}
 	return value, nil
+}
+
+// items reads a part that holds its one item after its label, or its list under a label that
+// stands alone.
+func (p *reader) items() ([]string, error) {
+	value, err := p.labelled()
+	if err != nil || value != "" || !p.list() {
+		return []string{value}, err
+	}
+	return readItems(p.next(), plain)
 }
 
 func readItems[T any](list *pmdoc.Node, read func([]*pmdoc.Node) (T, error)) ([]T, error) {

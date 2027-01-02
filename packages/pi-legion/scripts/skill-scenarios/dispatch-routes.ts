@@ -37,11 +37,11 @@ const COMMENT = ["body", "suggestion.replace_with"];
 const REPLY = ["body", "error"];
 const CHECK_IN_REPORT = [
   "fields.overall",
-  "fields.finished",
-  "fields.doing",
+  "fields.finished.[]",
+  "fields.doing.[]",
   "fields.blocked.[].what",
   "fields.blocked.[].cause",
-  "fields.from_you",
+  "fields.from_you.[]",
   "fields.tasks.[].line",
 ];
 

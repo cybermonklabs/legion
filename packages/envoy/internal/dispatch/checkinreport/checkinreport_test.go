@@ -66,9 +66,17 @@ func randomText(r *rand.Rand) string {
 	return strings.Join(parts, []string{"", " ", "\n", "\n\n"}[r.IntN(4)])
 }
 
+func randomItems(r *rand.Rand) []string {
+	items := make([]string, r.IntN(4))
+	for i := range items {
+		items[i] = randomText(r)
+	}
+	return items
+}
+
 func randomReport(r *rand.Rand) (checkinreport.Report, map[string]string) {
 	report := checkinreport.Report{
-		Overall: randomText(r), Finished: randomText(r), Doing: randomText(r), FromYou: randomText(r),
+		Overall: randomText(r), Finished: randomItems(r), Doing: randomItems(r), FromYou: randomItems(r),
 	}
 	names := map[string]string{}
 	for range r.IntN(4) {
@@ -122,8 +130,22 @@ func shownLines(report checkinreport.Report, names map[string]string) []string {
 	}
 	name := func(id string) string { return or(checkinreport.Field(names[id]), id) }
 	words := checkinreport.Words
-	lines := []string{or(words(report.Overall), "-"), "Finished: " + or(words(report.Finished), "nothing new"),
-		"Doing: " + or(words(report.Doing), "nothing")}
+	listed := func(label string, items []string, none string) []string {
+		switch len(items) {
+		case 0:
+			return []string{label + " " + none}
+		case 1:
+			return []string{label + " " + words(items[0])}
+		}
+		lines := []string{label}
+		for _, item := range items {
+			lines = append(lines, words(item))
+		}
+		return lines
+	}
+	lines := []string{or(words(report.Overall), "-")}
+	lines = append(lines, listed("Finished:", report.Finished, "nothing new")...)
+	lines = append(lines, listed("Doing:", report.Doing, "nothing")...)
 	if len(report.Blocked) == 0 {
 		lines = append(lines, "Blocked: nothing")
 	} else {
@@ -139,7 +161,10 @@ func shownLines(report checkinreport.Report, names map[string]string) []string {
 			lines = append(lines, b.What+": "+or(words(b.Cause), "-"))
 		}
 	}
-	lines = append(lines, "From you: "+or(words(report.FromYou), "nothing"))
+	lines = append(lines, listed("From you:", report.FromYou, "nothing")...)
+	if len(report.Tasks) > 0 {
+		lines = append(lines, "Tasks:")
+	}
 	for _, task := range report.Tasks {
 		lines = append(lines, name(task.Task)+": "+words(task.Line))
 	}
@@ -174,7 +199,7 @@ func requirePlain(t *testing.T, doc *pmdoc.Node, text string, report checkinrepo
 	if got, want := linesOf(doc), shownLines(report, names); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the text\n%s\nshows\n%q\nnot\n%q", text, got, want)
 	}
-	fields := []string{report.Overall, report.Finished, report.Doing, report.FromYou}
+	fields := append(append(append([]string{report.Overall}, report.Finished...), report.Doing...), report.FromYou...)
 	for _, b := range report.Blocked {
 		fields = append(fields, b.Cause)
 	}
@@ -221,6 +246,9 @@ func requirePlain(t *testing.T, doc *pmdoc.Node, text string, report checkinrepo
 	}
 	walk(doc)
 	wantStrongs, wantLinks := 4, len(report.Tasks)
+	if len(report.Tasks) > 0 {
+		wantStrongs++
+	}
 	for _, b := range report.Blocked {
 		if _, task := names[b.What]; task && b.What != "" {
 			wantLinks++
@@ -249,7 +277,7 @@ func TestEachHostileTextReadsBackInEachField(t *testing.T) {
 	for _, text := range append(hostile, strings.Repeat("🚀a*_`[<\n", 500), strings.Repeat("x", 4000)) {
 		names := map[string]string{"impl-a": text}
 		requireReadsBack(t, checkinreport.Report{
-			Overall: text, Finished: text, Doing: text, FromYou: text,
+			Overall: text, Finished: []string{text}, Doing: []string{text, text}, FromYou: []string{text, text},
 			Blocked: []checkinreport.Blocked{{What: text, Cause: text}, {What: "impl-a", Cause: text}, {Cause: text}},
 			Tasks:   []checkinreport.TaskLine{{Task: "impl-a", Line: text}, {Task: text, Line: text}},
 		}, names)
@@ -262,16 +290,23 @@ func FuzzTextReadsBack(f *testing.F) {
 	}
 	f.Fuzz(func(t *testing.T, overall, finished, doing, cause, fromYou, line, task string) {
 		requireReadsBack(t, checkinreport.Report{
-			Overall: overall, Finished: finished, Doing: doing, FromYou: fromYou,
+			Overall: overall, Finished: []string{finished}, Doing: []string{doing, finished}, FromYou: []string{fromYou, fromYou},
 			Blocked: []checkinreport.Blocked{{What: task, Cause: cause}, {Cause: cause}},
 			Tasks:   []checkinreport.TaskLine{{Task: task, Line: line}},
 		}, map[string]string{task: line})
 	})
 }
 
+// answer is a trial's answer as the trial recorded it, when Finished, Doing and From you were one
+// text each.
 type answer struct {
-	Report checkinreport.Report `json:"report"`
-	Stray  []string             `json:"stray"`
+	Report struct {
+		checkinreport.Report
+		Finished string `json:"finished"`
+		Doing    string `json:"doing"`
+		FromYou  string `json:"from_you"`
+	} `json:"report"`
+	Stray []string `json:"stray"`
 }
 
 func TestEveryRealAnswerReadsBackWithItsWordsUnchanged(t *testing.T) {
@@ -289,15 +324,24 @@ func TestEveryRealAnswerReadsBackWithItsWordsUnchanged(t *testing.T) {
 		if err := json.Unmarshal(data, &real); err != nil {
 			t.Fatalf("%s: %v", file, err)
 		}
+		report := real.Report.Report
+		report.Finished, report.Doing = []string{real.Report.Finished}, []string{real.Report.Doing}
+		report.FromYou = []string{real.Report.FromYou}
 		names := map[string]string{}
-		for _, task := range real.Report.Tasks {
+		for _, task := range report.Tasks {
 			names[task.Task] = "Name of " + task.Task
 		}
-		requireReadsBack(t, real.Report, names)
-		clean := checkinreport.Clean(real.Report)
+		requireReadsBack(t, report, names)
+		clean := checkinreport.Clean(report)
+		one := func(items []string) string {
+			if len(items) > 1 {
+				t.Errorf("%s: one text became %d items: %q", file, len(items), items)
+			}
+			return strings.Join(items, "")
+		}
 		for i, pair := range [][2]string{
-			{real.Report.Overall, clean.Overall}, {real.Report.Finished, clean.Finished}, {real.Report.Doing, clean.Doing},
-			{real.Report.FromYou, clean.FromYou},
+			{report.Overall, clean.Overall}, {real.Report.Finished, one(clean.Finished)}, {real.Report.Doing, one(clean.Doing)},
+			{real.Report.FromYou, one(clean.FromYou)},
 		} {
 			saysNothing := i > 0 && pair[1] == "" && checkinreport.Empty(pair[0])
 			if strings.Join(strings.Fields(pair[0]), " ") != pair[1] && !saysNothing {
@@ -305,7 +349,7 @@ func TestEveryRealAnswerReadsBackWithItsWordsUnchanged(t *testing.T) {
 			}
 		}
 		lines := 0
-		for _, task := range real.Report.Tasks {
+		for _, task := range report.Tasks {
 			if strings.TrimSpace(task.Line) != "" {
 				lines++
 			}
@@ -319,14 +363,14 @@ func TestEveryRealAnswerReadsBackWithItsWordsUnchanged(t *testing.T) {
 func TestParseReadsThePartsByTheirOrderNotByTheirWords(t *testing.T) {
 	t.Parallel()
 	report := checkinreport.Report{
-		Overall: "On time.", Finished: "The export.", Doing: "The mailer.", FromYou: "nothing",
+		Overall: "On time.", Finished: []string{"The export."}, Doing: []string{"The mailer.", "Its tests."}, FromYou: []string{"nothing"},
 		Blocked: []checkinreport.Blocked{{What: "mailer", Cause: "The provider."}, {What: "Billing", Cause: "Finance."}},
 		Tasks:   []checkinreport.TaskLine{{Task: "export", Line: "Works."}, {Task: "mailer", Line: "Waits."}},
 	}
 	text := checkinreport.Text("ACME-1", report, map[string]string{"export": "Export", "mailer": "Mailer"})
 	reworded := strings.NewReplacer(
 		"**Finished:**", "**Done since the last time:**", "**Doing:**", "**Now:**", "**Blocked:**", "**Stuck:**",
-		"**From you:**", "**Asked of you:**", "[Export]", "[Another name]", "dispatch://ACME-1/", "dispatch://ACME-9/",
+		"**From you:**", "**Asked of you:**", "**Tasks:**", "**Lines:**", "[Export]", "[Another name]", "dispatch://ACME-1/", "dispatch://ACME-9/",
 	).Replace(text)
 	if reworded == text {
 		t.Fatal("the test changed no words")
@@ -352,6 +396,9 @@ func TestParseRefusesATextThatTextDidNotWrite(t *testing.T) {
 		"On time.\n\n**Finished:** x\n\n**Doing:** y\n\n**Blocked:** nothing\n\n**From you:** z\n\n# More",
 		"On time.\n\n**Finished:** [a](ftp://example.com)\n\n**Doing:** y\n\n**Blocked:** nothing\n\n**From you:** z",
 		"On time.\n\n**Finished:** [a](https://example.com/(b))\n\n**Doing:** y\n\n**Blocked:** nothing\n\n**From you:** z",
+		"On time.\n\n**Finished:** x\n\n- y\n\n**Doing:** y\n\n**Blocked:** nothing\n\n**From you:** z",
+		"On time.\n\n**Finished:**\n\n- x\n\n  more\n\n**Doing:** y\n\n**Blocked:** nothing\n\n**From you:** z",
+		"On time.\n\n**Finished:** x\n\n**Doing:** y\n\n- z\n\n**Blocked:** nothing\n\n**From you:** z",
 	} {
 		if got, err := checkinreport.Parse(text); !errors.Is(err, checkinreport.ErrNotAReport) {
 			t.Errorf("Parse(%q) = %#v, %v; want ErrNotAReport", text, got, err)
@@ -362,7 +409,7 @@ func TestParseRefusesATextThatTextDidNotWrite(t *testing.T) {
 func TestCleanKeepsOneLineForEachTaskAndNoBlockThatSaysNothing(t *testing.T) {
 	t.Parallel()
 	got := checkinreport.Clean(checkinreport.Report{
-		Overall: " -\n", Finished: "a\n\n b", Doing: "-", FromYou: "Nothing.",
+		Overall: " -\n", Finished: []string{"a\n\n b", " ", "nothing new", "c"}, Doing: []string{"-", ""}, FromYou: []string{"Nothing."},
 		Blocked: []checkinreport.Blocked{{Cause: "nothing"}, {Cause: "- "}, {What: "impl-a", Cause: "none"}, {Cause: "The review."}},
 		Tasks: []checkinreport.TaskLine{
 			{Task: "impl-a", Line: "Half."}, {Task: "review", Line: " "}, {Task: "", Line: "No task."},
@@ -370,7 +417,7 @@ func TestCleanKeepsOneLineForEachTaskAndNoBlockThatSaysNothing(t *testing.T) {
 		},
 	})
 	want := checkinreport.Report{
-		Overall: "", Finished: "a b", Doing: "", FromYou: "",
+		Overall: "", Finished: []string{"a b", "c"}, Doing: []string{}, FromYou: []string{},
 		Blocked: []checkinreport.Blocked{{What: "impl-a", Cause: "none"}, {Cause: "The review."}},
 		Tasks:   []checkinreport.TaskLine{{Task: "impl-a", Line: "Half. Tests green."}, {Task: "impl-b", Line: "Started."}},
 	}
@@ -383,8 +430,8 @@ func TestAFieldThatSaysNothingShowsTheWordsOfAnEmptyOne(t *testing.T) {
 	t.Parallel()
 	for _, said := range []string{"", "-", "none", "Nothing.", "n/a", "*nothing*"} {
 		for _, finished := range []string{said, "Nothing new.", "nothing new"} {
-			report := checkinreport.Clean(checkinreport.Report{Overall: "On time.", Finished: finished, Doing: said, FromYou: said})
-			if report.Finished != "" || report.Doing != "" || report.FromYou != "" {
+			report := checkinreport.Clean(checkinreport.Report{Overall: "On time.", Finished: []string{finished}, Doing: []string{said, said}, FromYou: []string{said}})
+			if len(report.Finished) != 0 || len(report.Doing) != 0 || len(report.FromYou) != 0 {
 				t.Fatalf("%q and %q clean to %#v", finished, said, report)
 			}
 			want := "On time.\n\n**Finished:** nothing new\n\n**Doing:** nothing\n\n**Blocked:** nothing\n\n**From you:** nothing"
@@ -393,9 +440,48 @@ func TestAFieldThatSaysNothingShowsTheWordsOfAnEmptyOne(t *testing.T) {
 			}
 		}
 	}
-	kept := checkinreport.Report{Overall: "On time.", Finished: "nothing to show yet", Doing: "nothing now", FromYou: "nothing now; a merge by 3 Jan"}
-	if got := checkinreport.Clean(kept); !reflect.DeepEqual(got.Finished+got.Doing+got.FromYou, kept.Finished+kept.Doing+kept.FromYou) {
+	kept := checkinreport.Report{Overall: "On time.", Finished: []string{"nothing to show yet"}, Doing: []string{"nothing now"}, FromYou: []string{"nothing now; a merge by 3 Jan"}}
+	if got := checkinreport.Clean(kept); !reflect.DeepEqual([]any{got.Finished, got.Doing, got.FromYou}, []any{kept.Finished, kept.Doing, kept.FromYou}) {
 		t.Fatalf("words beyond nothing became %#v", got)
+	}
+}
+
+func TestTwoItemsOrMoreStandAsAListUnderTheirLabelAndOneStandsAfterIt(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		finished, doing []string
+		want            string
+	}{
+		{nil, []string{}, "**Finished:** nothing new\n\n**Doing:** nothing"},
+		{[]string{"The export."}, []string{" ", "The mailer."}, "**Finished:** The export.\n\n**Doing:** The mailer."},
+		{[]string{"The export.", "nothing", "- The import."}, []string{"The mailer.", "Its tests."},
+			"**Finished:**\n\n- The export.\n- \\- The import.\n\n**Doing:**\n\n- The mailer.\n- Its tests."},
+	} {
+		report := checkinreport.Report{Overall: "On time.", Finished: c.finished, Doing: c.doing}
+		text := checkinreport.Text("ACME-1", report, nil)
+		if want := "On time.\n\n" + c.want + "\n\n**Blocked:** nothing\n\n**From you:** nothing"; text != want {
+			t.Errorf("%q and %q write\n%s\nnot\n%s", c.finished, c.doing, text, want)
+		}
+		if back, err := checkinreport.Parse(text); err != nil || !reflect.DeepEqual(back, checkinreport.Clean(report)) {
+			t.Errorf("%q and %q read back as %#v, %v", c.finished, c.doing, back, err)
+		}
+	}
+}
+
+func TestTheTaskLinesStandUnderTheirLabelApartFromAListOfFromYou(t *testing.T) {
+	t.Parallel()
+	report := checkinreport.Report{
+		Overall: "On time.", FromYou: []string{"Choose the storage.", "Review the form."},
+		Tasks: []checkinreport.TaskLine{{Task: "export", Line: "Works."}},
+	}
+	text := checkinreport.Text("ACME-1", report, map[string]string{"export": "Export"})
+	want := "On time.\n\n**Finished:** nothing new\n\n**Doing:** nothing\n\n**Blocked:** nothing\n\n**From you:**\n\n" +
+		"- Choose the storage.\n- Review the form.\n\n**Tasks:**\n\n- [Export](dispatch://ACME-1/tasks/default/export): Works."
+	if text != want {
+		t.Fatalf("the report writes\n%s\nnot\n%s", text, want)
+	}
+	if back, err := checkinreport.Parse(text); err != nil || !reflect.DeepEqual(back, checkinreport.Clean(report)) {
+		t.Fatalf("it reads back as %#v, %v", back, err)
 	}
 }
 
@@ -429,7 +515,7 @@ func TestALinkThatStandsAloneIsALinkAndEveryOtherStaysText(t *testing.T) {
 		"![a](https://example.com/q) [a](<https://example.com/q>)":  nil,
 		"[a](https://example.com/u \"title\")":                      nil,
 	} {
-		text := checkinreport.Text("ACME-1", checkinreport.Report{Overall: "On time.", Finished: field}, nil)
+		text := checkinreport.Text("ACME-1", checkinreport.Report{Overall: "On time.", Finished: []string{field}}, nil)
 		doc, err := pmdoc.Parse(text)
 		if err != nil {
 			t.Fatalf("parse %s: %v", text, err)

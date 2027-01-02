@@ -4,6 +4,9 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -24,13 +27,6 @@ import (
 func TestTheCheckInReportMigrationsStopNoReadOfCommentsButForHalfASecond(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	const first = 20270102010559
-	stems := []string{
-		"20270102010559_comments_check_in_report",
-		"20270102010600_comments_check_in_report_check_in",
-		"20270102010601_comments_check_in_report_due",
-	}
-	db := openMigratedTestStore(t, migrationBefore(t, first))
 	all, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatal(err)
@@ -39,6 +35,19 @@ func TestTheCheckInReportMigrationsStopNoReadOfCommentsButForHalfASecond(t *test
 	for _, m := range all {
 		sqlOf[m.Name] = m.SQL
 	}
+	var stems []string
+	first := 0
+	for _, name := range []string{"comments_check_in_report", "comments_check_in_report_check_in", "comments_check_in_report_due"} {
+		at := slices.IndexFunc(all, func(m pgmigrate.Migration) bool { return m.Name == fmt.Sprintf("%d_%s.up.sql", m.Version, name) })
+		if at < 0 {
+			t.Fatalf("no migration is named %s", name)
+		}
+		if first == 0 {
+			first = all[at].Version
+		}
+		stems = append(stems, strings.TrimSuffix(all[at].Name, ".up.sql"))
+	}
+	db := openMigratedTestStore(t, migrationBefore(t, first))
 	runner, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
 	if err != nil {
 		t.Fatal(err)
