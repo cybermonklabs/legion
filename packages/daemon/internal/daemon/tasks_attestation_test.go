@@ -1551,8 +1551,11 @@ func newObservedAttestationRig(t *testing.T, configure func(*tasksRig), observe 
 
 func newAttestationRigOn(t *testing.T, nats string, configure func(*tasksRig), observe func(*http.Request), dispatchEnv ...string) (*tasksRig, *dispatch.HTTPClient) {
 	t.Helper()
+	t.Logf("diag %s rig-start", time.Now().Format("15:04:05.000"))
 	proof := newLiveProofOn(t, nats)
+	t.Logf("diag %s proof-end", time.Now().Format("15:04:05.000"))
 	r := newTasksPodRig(t, &proof, false)
+	t.Logf("diag %s podrig-end", time.Now().Format("15:04:05.000"))
 	r.repo.Identify(attestationRepositoryID)
 
 	repository := "/repos/" + liveRepo
@@ -1611,8 +1614,11 @@ func newAttestationRigOn(t *testing.T, nats string, configure func(*tasksRig), o
 		}
 		routes.ServeHTTP(w, req)
 	}})
+	t.Logf("diag %s github-end", time.Now().Format("15:04:05.000"))
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, github: r.githubURL, env: append(slices.Clone(createsStaged), dispatchEnv...)})
+	t.Logf("diag %s dispatch-end", time.Now().Format("15:04:05.000"))
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, config.Project{}, nil)
+	t.Logf("diag %s seeded-end", time.Now().Format("15:04:05.000"))
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
 	if configure != nil {

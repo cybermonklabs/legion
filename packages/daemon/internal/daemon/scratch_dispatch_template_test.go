@@ -50,7 +50,9 @@ func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
 		testdb.PlainDatabase(t, "dispatch_scratch_test")
 	}
 	binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
+	t.Logf("diag %s template-start", time.Now().Format("15:04:05.000"))
 	template := scratchDispatchTemplateOf(t, server, binary, root)
+	t.Logf("diag %s template-end", time.Now().Format("15:04:05.000"))
 	name, err := testdb.RandomName("dispatch_scratch_test")
 	if err != nil {
 		t.Fatal(err)
