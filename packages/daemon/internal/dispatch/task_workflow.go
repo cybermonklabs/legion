@@ -280,6 +280,7 @@ type WorkflowTaskSlot struct {
 	Child                  *WorkflowIssueState       `json:"child"`
 	ChildClosedSeq         *int64                    `json:"child_closed_seq,omitempty"`
 	DependencyInputs       []WorkflowDependencyInput `json:"dependency_inputs,omitempty"`
+	DelegatedResult        *WorkflowDependencyInput  `json:"delegated_result,omitempty"`
 }
 
 type WorkflowAttempt struct {
