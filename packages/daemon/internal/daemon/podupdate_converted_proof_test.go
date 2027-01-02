@@ -199,7 +199,26 @@ func endConvertedReportLaunch(t *testing.T, rig *podUpdateRig, launch store.Save
 	}
 }
 
-func testConvertedReportAuthority(t *testing.T, endLaunch bool) {
+func supersedeConvertedReportLaunch(t *testing.T, rig *podUpdateRig, old store.SavedTaskLaunch) store.SavedTaskLaunch {
+	t.Helper()
+	next := old.TaskLaunch
+	next.Launch++
+	current, err := rig.st.ReserveTaskLaunch(rig.ctx, next, old.TeamRun, old.Claim)
+	if err != nil {
+		t.Fatalf("reserve the still-authorized launch: %v", err)
+	}
+	worker := rig.claimOf(convertedProofRole)
+	current.Session = worker.Session
+	if err := rig.st.BindTaskProcess(rig.ctx, current, worker.Generation); err != nil {
+		t.Fatalf("bind the still-authorized launch's process: %v", err)
+	}
+	if err := rig.st.RecordTaskSession(rig.ctx, current, current.Session); err != nil {
+		t.Fatalf("record the still-authorized launch's session: %v", err)
+	}
+	return current
+}
+
+func testConvertedReportAuthority(t *testing.T, supersede bool) {
 	t.Helper()
 	rig := newPodUpdateRig(t, readyWorker(convertedProofRole))
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
@@ -281,13 +300,18 @@ func testConvertedReportAuthority(t *testing.T, endLaunch bool) {
 	expectConvertedPodRetained(t, pod, "after a coded 403 with no durable end")
 	t.Logf("issue %s, attempt %s, launch %d, binding %s, original pod UID %s: both 503 and 403 RUN_REPORT_FORBIDDEN held the pod before any durable end",
 		launch.Issue, launch.Attempt, launch.Launch, launch.BindingID, pod.uid)
-	if endLaunch {
+	if supersede {
 		endConvertedReportLaunch(t, rig, launch)
+		rig.sweepSettled()
+		expectConvertedPodRetained(t, pod, "after recording the local launch end without a confirmed successor")
+		current := supersedeConvertedReportLaunch(t, rig, launch)
+		t.Logf("durable launch %d, binding %s, superseded launch %d in issue %s, attempt %s",
+			current.Launch, current.BindingID, launch.Launch, launch.Issue, launch.Attempt)
 		testwait.Holds(reportStateBound, testwait.Poll, func() bool {
 			rig.sweepSettled()
 			return len(pod.evictions) > 0
 		})
-		expectConvertedPodEvicted(t, rig, pod, "after the matching launch's durable end")
+		expectConvertedPodEvicted(t, rig, pod, "after the same claim recorded a successor launch")
 		preserved, err := os.ReadFile(request)
 		if err != nil || !bytes.Equal(preserved, original) {
 			t.Fatalf("the saved report changed or disappeared from the pod's backing state: %v", err)
@@ -333,20 +357,7 @@ func testMixedConvertedReports(t *testing.T, obsoleteFirst bool) {
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 	old := recordsLaunchersTask(t, rig.st, rig.claimOf(convertedProofRole), podUpdateIssue)
 	endConvertedReportLaunch(t, rig, old)
-	next := old.TaskLaunch
-	next.Launch++
-	current, err := rig.st.ReserveTaskLaunch(rig.ctx, next, old.TeamRun, old.Claim)
-	if err != nil {
-		t.Fatalf("reserve the still-authorized launch: %v", err)
-	}
-	worker := rig.claimOf(convertedProofRole)
-	current.Session = worker.Session
-	if err := rig.st.BindTaskProcess(rig.ctx, current, worker.Generation); err != nil {
-		t.Fatalf("bind the still-authorized launch's process: %v", err)
-	}
-	if err := rig.st.RecordTaskSession(rig.ctx, current, current.Session); err != nil {
-		t.Fatalf("record the still-authorized launch's session: %v", err)
-	}
+	current := supersedeConvertedReportLaunch(t, rig, old)
 	launches := map[string]store.SavedTaskLaunch{obsoleteKey: old, savedReportKey: current}
 	order := []string{savedReportKey, obsoleteKey}
 	if obsoleteFirst {
