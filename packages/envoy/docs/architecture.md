@@ -5890,6 +5890,14 @@ While the listener holds no list of private projects that it may act on, it stor
 A kept report is tried again until the listener can tell, or stops.
 The wake of a stored message is tried again at each later delivery of that message, and after the last one it stays on the project's own subject alone.
 The sweep's role wake has one try, and the next sweep raises it again.
+
+A wake of a session whose registry entry the listener could not read waits too, while a project is private or the listener holds no list, because the session can be a private project's (`wakeStore.waitsForEntry`).
+The listener stores nothing of it, and reads the entry again at each later try.
+A kept report waits 30 s for the entry (`wakeEntryWait`) and goes at its next try after that, or when the listener stops.
+The wake of a stored message waits until the last try of that message.
+After that the wake goes on the shared subject alone with the session's id, so the session's own daemon still gets it.
+An entry that does not decode or names no project token tells no project at a later read either, and a registry that is not open can stay so for good, so such a wake goes there at once.
+
 A listener that connects as a static NATS user reads no project as private, so it stores every wake as one of a public project.
 
 The event id and the dedupe key of a report are the hash of its key (`id.Keyed`), since a key can name another project's issue, role or repository.
@@ -5908,13 +5916,15 @@ The line `legion wake report published`, or `legion wake report was already stor
 A role wake's project is the token after `legion-` in the role's name, up to its next hyphen, in either form of the name (`contracts.CanonicalRole`), as the daemon reads it (`roleWakeProject`): an issue's role token and the controller's `legion-<project token>-controller` alike.
 An agent or followed-topic wake's project is the `legion_project` of the session's entry in the Legion agent registry (`legionagents.Agent.LegionProject`).
 An agent wake reuses the entry the send route's hand-off or the durable's offer read (`legionHandoffTarget.read`).
-Where neither read the entry, the wake makes one read within `legionRegistryReadBound` (2 s), through `agentWakeProject`.
+Where neither read the entry, or that read failed, the wake makes one read within `legionRegistryReadBound` (2 s), through `agentWakeProject`.
 The send route makes that read off its answer, so the read delays no answer.
 Each listener reads a followed-topic wake's session entry at most once in each five-minute interval (`followedWakeMemo.project`), within the same 2 s bound.
+It does not keep a failed read on which a wake waits, so the next message reads the entry again.
 
 A wake of no project the listener knows goes on `notifications.legion.wake` alone, except one whose role names a private project, and the listener counts it on `envoy_listener_wakes_without_project_total{kind,cause}`.
 The cause is `not_a_legion_role` for a role wake whose role names no Legion project, `no_entry` for an agent or followed-topic wake of a session the registry holds no entry for, and `unread` for one whose entry the listener could not read: a read that failed or ran past its bound, a registry that is not open, or an entry that does not decode or names no project token.
 Each listener counts each wake it decides, whether or not its publish then succeeds, so one message that the send route and two durables judge counts three times.
+A wake that waits for its session's entry is counted once the listener stores it without one.
 The listener declares at its start, at 0, the five series that can occur (`wakesWithoutProjectSeries`): `role_message` with `not_a_legion_role`, and `agent_message` and `followed_topic` each with `no_entry` and with `unread`.
 `listener_ready` names no project: it goes on `notifications.legion.wake` alone, at the listener's start and every 5 minutes, and is counted under no cause.
 While the last one waits to be stored, the listener makes no new one.
@@ -5933,7 +5943,7 @@ No session follows it, since a registration stores no topic outside `notificatio
 Each Legion daemon reads the shared subject, its project's public subject, `notifications.legion.<project token>.wake`, and its project's private one, `private.<KEY>.notifications.legion.wake`, each through a durable of its own.
 It applies a wake once by its event id, whichever of them it reads the wake on.
 A daemon that reads `notifications.legion.wake` alone gets every wake of a public project that a listener reports too.
-Of a private project it gets only the wake of a session whose registry entry is missing or cannot be read.
+Of a private project it gets only the wake of a session whose registry entry is missing, tells no project, or was still unread at the wake's last try.
 The listener knows no project for that wake, so it goes on the shared subject, and it names the session's id and no topic of a private project.
 The publish route refuses every wake subject to its callers (`bus.IsLegionWakeSubject`, "Listener API" above).
 

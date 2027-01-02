@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -137,6 +136,9 @@ func newWakesWithoutProjectCounter(met *metrics.Registry) *metrics.Counter {
 type wakeProject struct {
 	token string
 	cause string
+	// mayRead is set where the read of the session's entry failed and a later read may name the project.
+	// A registry that is not open can stay so for good, so it sets nothing.
+	mayRead bool
 }
 
 type wakeStore struct {
@@ -158,7 +160,7 @@ func (s wakeStore) projectSubject(project wakeProject) string {
 // subjects answers where a wake is stored. The daemon of every project reads the shared subject, so a
 // private project's wake goes on the project's own subject alone. While the listener holds
 // no list of private projects, it answers the own subject with the error, and the caller's next try
-// stores the rest.
+// stores the rest. It answers no subject where the role names another project than the own subject's.
 func (s wakeStore) subjects(project wakeProject, role string) ([]string, error) {
 	var own []string
 	if subject := s.projectSubject(project); subject != "" {
@@ -167,6 +169,10 @@ func (s wakeStore) subjects(project wakeProject, role string) ([]string, error) 
 	token, err := s.privateToken(project, role)
 	switch {
 	case err != nil:
+		of, _, _ := contracts.CanonicalRole(role)
+		if ofRole, _ := listenerwire.LegionProjectToken(of); of != contracts.NoProject && ofRole != project.token {
+			return nil, err
+		}
 		return own, err
 	case token != "":
 		return []string{contracts.LegionWakeSubject(token)}, nil
@@ -187,10 +193,23 @@ func (s wakeStore) privateToken(project wakeProject, role string) (string, error
 	}
 	for _, key := range private {
 		if token, _ := listenerwire.LegionProjectToken(key); token == project.token || key == ofRole {
-			return cmp.Or(project.token, token), nil
+			return token, nil
 		}
 	}
 	return "", nil
+}
+
+var errWakeProjectUnread = errors.New("the listener cannot read which project the wake's session is of")
+
+// waitsForEntry tells whether the wake's session can be a private project's while a later read may still
+// give its entry. The caller then stores nothing and tries again. At its last try it stores the wake all
+// the same, and the wake goes on the shared subject.
+func (s wakeStore) waitsForEntry(project wakeProject) bool {
+	if !project.mayRead || s.private == nil {
+		return false
+	}
+	private, known := s.private.current()
+	return !known || len(private) != 0
 }
 
 // shownTopic is the topic that a wake names, and empty where the topic may be a private project's that
@@ -251,7 +270,8 @@ func (r legionEntryRead) project() wakeProject {
 	case r.entry == nil && (errors.Is(r.err, legionagents.ErrNotFound) || errors.Is(r.err, legionagents.ErrInvalid)):
 		return wakeProject{cause: wakeCauseNoEntry}
 	}
-	return wakeProject{cause: wakeCauseUnread}
+	failed := r.err != nil && !errors.Is(r.err, legionagents.ErrMalformedRecord) && !errors.Is(r.err, errLegionRegistryNotOpen)
+	return wakeProject{cause: wakeCauseUnread, mayRead: failed}
 }
 
 func readLegionEntry(ctx context.Context, clk clock.Timeouts, agents *legionAgentRegistry, sessionID string) legionEntryRead {
@@ -326,7 +346,11 @@ func storeSharedWake(ctx context.Context, clk clock.Clock, client *bus.Client, i
 
 const wakeReportLostLine = "legion wake report not published"
 
-func (s wakeStore) newWakeReport(keeper *reportKeeper, client *bus.Client, logger *logging.Logger, report wakeReport, key string, decide func(context.Context) wakeProject) (*listenerReport, bool) {
+// wakeEntryWait bounds how long a kept wake waits for its session's entry, since a registry that the
+// listener may not read stays unread for good.
+const wakeEntryWait = 30 * time.Second
+
+func (s wakeStore) newWakeReport(keeper *reportKeeper, client *bus.Client, logger *logging.Logger, report wakeReport, key string, decide func(context.Context) wakeProject, withoutProject *metrics.Counter) (*listenerReport, bool) {
 	report.At = contracts.NowMillis()
 	item, ok := wakeReportEnvelope(logger, report, key)
 	if !ok {
@@ -334,7 +358,8 @@ func (s wakeStore) newWakeReport(keeper *reportKeeper, client *bus.Client, logge
 	}
 	var project *wakeProject
 	var subjects []string
-	held := false
+	held, read := false, false
+	readUntil := keeper.clock.Now().Add(wakeEntryWait)
 	return &listenerReport{
 		kind:      report.Kind,
 		topic:     item.Topic,
@@ -346,8 +371,16 @@ func (s wakeStore) newWakeReport(keeper *reportKeeper, client *bus.Client, logge
 		bytes:     reportBytes(item, report.Role, report.Session, report.Topic),
 		send: func(ctx context.Context) (err error) {
 			if project == nil {
-				decided := decide(ctx)
+				decided := wakeProject{cause: wakeCauseUnread}
+				waits := !keeper.leaving() && keeper.clock.Now().Before(readUntil)
+				if waits || !read {
+					decided, read = decide(ctx), true
+				}
+				if waits && s.waitsForEntry(decided) {
+					return errWakeProjectUnread
+				}
 				project = &decided
+				project.count(withoutProject, report.Kind)
 			}
 			subjects, held, err = s.storeWakeCopies(ctx, keeper.clock, client, item, *project, report)
 			return err
@@ -431,19 +464,16 @@ type wakeReporter struct {
 	store  wakeStore
 }
 
-func newWakeReporter(keeper *reportKeeper, client *bus.Client) *wakeReporter {
-	return &wakeReporter{keeper: keeper, client: client, slots: make(chan struct{}, wakeReportsInFlight)}
+func newWakeReporter(keeper *reportKeeper, client *bus.Client, store wakeStore) *wakeReporter {
+	return &wakeReporter{keeper: keeper, client: client, slots: make(chan struct{}, wakeReportsInFlight), store: store}
 }
 
 func (r *wakeReporter) report(logger *logging.Logger, report wakeReport, key string, project func(context.Context, clock.Clock) wakeProject, withoutProject *metrics.Counter) *listenerReport {
 	if r == nil || r.client == nil {
 		return nil
 	}
-	wake, ok := r.store.newWakeReport(r.keeper, r.client, logger, report, key, func(ctx context.Context) wakeProject {
-		decided := project(ctx, r.keeper.clock)
-		decided.count(withoutProject, report.Kind)
-		return decided
-	})
+	wake, ok := r.store.newWakeReport(r.keeper, r.client, logger, report, key,
+		func(ctx context.Context) wakeProject { return project(ctx, r.keeper.clock) }, withoutProject)
 	if !ok {
 		return nil
 	}
@@ -474,8 +504,7 @@ func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID string, 
 	project := func(ctx context.Context, clk clock.Clock) wakeProject {
 		return agentWakeProject(ctx, clk, d.handoff, sessionID, legionEntryRead{})
 	}
-	if read.made {
-		made := read.project()
+	if made := read.project(); read.made && !made.mayRead {
 		made.token = strings.Clone(made.token)
 		project = func(context.Context, clock.Clock) wakeProject { return made }
 	}

@@ -55,7 +55,7 @@ func newTestReportKeeper(t testing.TB, clk clock.Clock) *reportKeeper {
 
 func newTestWakeReporter(t testing.TB, client *bus.Client) *wakeReporter {
 	t.Helper()
-	return newWakeReporter(newTestReportKeeper(t, clock.Real()), client)
+	return newWakeReporter(newTestReportKeeper(t, clock.Real()), client, wakeStore{})
 }
 
 func publishTestException(client *bus.Client, item contracts.Envelope, reason, recipientSession string) error {
@@ -72,7 +72,7 @@ func publishTestException(client *bus.Client, item contracts.Envelope, reason, r
 }
 
 func publishWakeReport(keeper *reportKeeper, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) {
-	if wake, ok := (wakeStore{}).newWakeReport(keeper, client, logger, report, key, func(context.Context) wakeProject { return project }); ok {
+	if wake, ok := (wakeStore{}).newWakeReport(keeper, client, logger, report, key, func(context.Context) wakeProject { return project }, nil); ok {
 		keeper.send(keeper.lifetime, wake)
 	}
 }
@@ -146,7 +146,7 @@ func newKeptRig(t *testing.T, client *bus.Client) *keptRig {
 		clock:  fake,
 		keeper: keeper,
 		cfg:    listenerDeliveryHandlerConfig{client: client, logger: logging.NewWithWriter("test", logs, logging.WithLevel(slog.LevelDebug)), reports: keeper, ledger: dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)},
-		deps:   &listenerDeps{client: client, wakes: newWakeReporter(keeper, client)},
+		deps:   &listenerDeps{client: client, wakes: newWakeReporter(keeper, client, wakeStore{})},
 		logs:   logs,
 	}
 }
