@@ -15,6 +15,7 @@ Brackets show the words that carry the mark.
 | c. a replace of exactly its words | `[Later]`, row quotes `Later`, not orphaned | the same | the old proposal replaces the new word | the same |
 
 The torn line of `main` comes from the test row on `main` ("white space that an agent leaves of the second half") and not from the probe.
+Ours is held by `TestTheHalfOfATornSuggestionGoesBackOnlyInItsOwnSentence`, and cases b and c by `edit_places_test.go`; all are green at `40657ac3a`.
 
 An accept in case b finds its place by the words that the row quotes, so it does not stop at the words that carry the mark.
 
