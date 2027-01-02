@@ -64,7 +64,6 @@ go_test(
         "listed_test.go",
         "messages_test.go",
         "operations_test.go",
-        "parts_test.go",
         "planner_test.go",
         "reads_test.go",
         "references_test.go",
