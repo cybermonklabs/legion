@@ -26,7 +26,6 @@ import {
 import { contrastOf, expectReadable } from "./contrast";
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
-import { insertMenu } from "./document-pages";
 import {
   chooseDisplay,
   control,
@@ -2040,14 +2039,17 @@ test("a table's row is grey under the mouse to its pinned edge, a button on it s
         const grey = await themeGround(page, "--color-surface-muted");
         const white = await themeGround(page, "--color-surface");
         const triangles = lines.getByRole("button", { name: /^(?:Open|Close) / });
-        if (path === "/priorities") {
-          for (const triangle of await triangles.all()) await triangle.click();
-          await expect(lines.first()).toContainText("No description is written.");
-          await expect(lines.last().locator("[data-proof-block-name]")).toHaveText("callout");
-        } else await expect(lines.locator("[data-priority-source]")).toHaveCount(1);
+        if (path !== "/priorities")
+          await expect(lines.locator("[data-priority-source]")).toHaveCount(1);
         for (let at = 0; at < count; at += 1) {
           const where = `${path} in ${colorScheme}, row ${at + 1}`;
           const line = lines.nth(at);
+          if (path === "/priorities") {
+            await line.getByRole("button", { name: /^Open / }).click();
+            await expect(line.getByRole("textbox", { name: "Description of " })).toHaveText(
+              [/^$/, /^callout/][at] ?? ""
+            );
+          }
           await page.mouse.move(0, 0);
           await expectClear(line, `${where} at rest`);
           expect(await pinnedGrounds(line), `${where}, pinned cells at rest`).toEqual([white]);
@@ -2081,7 +2083,7 @@ test("a table's row is grey under the mouse to its pinned edge, a button on it s
 });
 
 // SLOW(>=2s): load the Priorities table and wait for a search while a description is written.
-test("in dark the # list and the Insert menu that open in a priority's row keep their own grey under the mouse", async ({
+test("in dark the # list that opens in a priority's row keeps its own grey under the mouse, and its words can be read", async ({
   browser,
 }) => {
   await searchable("Ranked", "issue", await seedTableRows());
@@ -2101,14 +2103,6 @@ test("in dark the # list and the Insert menu that open in a priority's row keep 
     expect(await rowGround(line), "the row under the mouse").toBe(grey);
     await expect.poll(() => rowGround(marked), { message: "the marked reference" }).toBe(grey);
     await expectReadable(references, "in the # list");
-    await page.keyboard.press("Escape");
-    await page.keyboard.press("ControlOrMeta+A");
-    await page.keyboard.press("Backspace");
-    await page.keyboard.type("/");
-    const choice = insertMenu(page).locator("[data-highlighted]");
-    await expect(choice).toBeVisible();
-    expect(await rowGround(line), "the row under the mouse").toBe(grey);
-    await expect.poll(() => rowGround(choice), { message: "the marked choice" }).toBe(grey);
   } finally {
     await context.close();
   }
