@@ -33,48 +33,31 @@ import (
 )
 
 type supervision struct {
-	cfg                     config.Config
-	log                     *slog.Logger
-	plan                    plan
-	stream                  *stream.Listener
-	runtime                 runtime.Runtime
-	supervisor              *supervisor
-	tokens                  *api.BootTokens
-	claims                  []supervise.Claim
-	releaseStopped          *releaseStoppedClaims
-	alerts                  *fleetalert.Writer
-	refreshGate             supervise.RefreshAdmitter
-	planRole                planRoleReader
-	agentRuns               *taskway.Registry
-	recorder                agenthistory.Recorder
-	restoreRegistry         func(context.Context)
-	afterRefreshAdmit       func(claim.Token, *supervise.RefreshCredit)
-	pauses                  *projectPause
-	imageReport             bootprobe.ImageReport
-	probed                  bool
-	reportMu                sync.Mutex
-	reportedGaps            []string
-	reports                 map[claim.Token]capabilities.Report
-	podUpdateMu             sync.Mutex
-	podUpdateOpenedAt       time.Time
-	podUpdateOpened         map[string]podUpdateOpening
-	podUpdateWalkOnce       sync.Once
-	podUpdateWalk           chan struct{}
-	podRoundRecordBound     time.Duration
-	podUpdateRoundsMu       sync.Mutex
-	podUpdateRounds         api.PodUpdateRounds
-	podUpdateEndedMu        sync.Mutex
-	podUpdateEnded          map[string]string
-	podWaitHeldTold         map[string]podWaitHeld
-	podUpdateBootMu         sync.Mutex
-	podUpdateBootSwept      bool
-	podUpdateBootRounds     map[string]bool
-	podUpdateRestated       map[string]string
-	podUpdateLaunchMu       sync.Mutex
-	podUpdateLaunchReplaced map[string]*launchRound
-	reportStore             capabilityReportStore
-	finalKept               func(ctx context.Context, tx pgx.Tx) error
-	olderPluginTasks        func(ctx context.Context, claims []supervise.Claim, floor int)
+	cfg               config.Config
+	log               *slog.Logger
+	plan              plan
+	stream            *stream.Listener
+	runtime           runtime.Runtime
+	supervisor        *supervisor
+	tokens            *api.BootTokens
+	claims            []supervise.Claim
+	releaseStopped    *releaseStoppedClaims
+	alerts            *fleetalert.Writer
+	refreshGate       supervise.RefreshAdmitter
+	planRole          planRoleReader
+	agentRuns         *taskway.Registry
+	recorder          agenthistory.Recorder
+	restoreRegistry   func(context.Context)
+	afterRefreshAdmit func(claim.Token, *supervise.RefreshCredit)
+	pauses            *projectPause
+	imageReport       bootprobe.ImageReport
+	probed            bool
+	reportMu          sync.Mutex
+	reportedGaps      []string
+	reports           map[claim.Token]capabilities.Report
+	reportStore       capabilityReportStore
+	finalKept         func(ctx context.Context, tx pgx.Tx) error
+	olderPluginTasks  func(ctx context.Context, claims []supervise.Claim, floor int)
 
 	cancel         context.CancelFunc
 	confirmMu      sync.Mutex
@@ -243,7 +226,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		BeforeStartCut:          p.beforeStartCut,
 		BeforeProcessStart:      p.beforeProcessStart,
 		TaskStartDue:            p.taskStartDue,
-		PodRoundWanted:          sup.wantPodRound,
 		TaskProcessHeld:         st.TaskProcessHeld,
 		TaskSessionOwed:         st.TaskSessionOwed,
 		RetireBoundReports:      p.retireBoundReports,

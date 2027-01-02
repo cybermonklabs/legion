@@ -176,7 +176,6 @@ type plan struct {
 	ownJobPods              *ownJobPods
 	agentRegistry           *taskway.Registry
 	setAgentRuns            func(*taskwayRuns)
-	launchRounds            *launchRounds
 	actorOperators          *actorOperators // the operator route's admission under runtime actors; nil serves no route
 	pauseFlag               *pauseFlag
 	taskConfirmed           func(context.Context, supervise.Claim)

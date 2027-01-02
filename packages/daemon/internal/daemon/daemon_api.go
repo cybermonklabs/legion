@@ -156,8 +156,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Ready:                ready.serving,
 		Supervisor:           s.supervisor,
 		AwaitStream:          s.awaitStream,
-		PodUpdateRounds:      s.podUpdateRoundsView,
-		RequestPodUpdate:     s.requestPodUpdate,
 		DeleteIssuePod:       deletePodOf,
 		BootTokens:           s.tokens,
 		Project:              p.project,

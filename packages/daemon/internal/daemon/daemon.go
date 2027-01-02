@@ -481,9 +481,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if o.bootSupervisor != nil {
 		o.bootSupervisor(s.supervisor)
 	}
-	if plan.launchRounds != nil {
-		plan.launchRounds.bind(s.roundPodEndsAtLaunch, s.recordLaunchTakes, s.tellLaunchTook)
-	}
 	if plan.probe != nil {
 		report, err := plan.probe(ctx, s.runtime)
 		if err != nil {
