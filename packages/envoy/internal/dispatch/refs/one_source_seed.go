@@ -144,7 +144,7 @@ func oneSourceSeedKinds() map[string]oneSourceSeedKind {
 			`select id, body from comments %s order by id limit $1`,
 			OneSourceCodeOwed("body"),
 			fmt.Sprintf(oneSourceTextColumns, "body")),
-		"message": oneSourceSeedOwedAs("comment", oneSourceSeedRead(
+		"message": oneSourceSeedOwedAs("", oneSourceSeedRead(
 			`select id, issue_key, body from (select id, issue_key, body from comments where moved) m %s order by id limit $1`,
 			`issue_key is not null and `+OneSourceCodeOwed("body"),
 			fmt.Sprintf(oneSourceTextColumns, "body"))),
