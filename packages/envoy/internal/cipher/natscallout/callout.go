@@ -410,6 +410,9 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 		}
 		return
 	}
+	if a.deps.observeLoginRequest != nil {
+		a.deps.observeLoginRequest(claims.ConnectOptions.Name, claims.Server.Name, received.at)
+	}
 	req := Request{
 		UserNkey: claims.UserNkey, ServerID: claims.Server.ID,
 		Nonce: claims.ClientInformation.Nonce, Token: claims.ConnectOptions.Token, Sig: claims.ConnectOptions.SignedNonce,
