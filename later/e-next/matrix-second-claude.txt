@@ -1,0 +1,1 @@
+claude-second-program|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_SERVER_SETS=one HOST_RECORDS_SERVICES_AGE_MS=420000|follows/native-clears-after-a-second-program|

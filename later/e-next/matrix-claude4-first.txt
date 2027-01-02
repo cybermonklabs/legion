@@ -1,0 +1,5 @@
+claude-ends-unread|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_SERVICES_AGE_MS=420000|follows/native-ends-unread|
+claude-loses-a-project|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_AGENT_PROJECTS=PRIV|follows/native-loses-a-project|
+claude-quiet-clears|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy HOST_RECORDS_SERVICES_AGE_MS=420000|follows/native-quiet-cards-at-a-clear|
+claude-stop-second-send|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy|follows/native-stop-after-a-second-send|
+claude-stop-question|claude||2.1.355|HOST_RECORDS_REAL_SERVICES=yes HOST_RECORDS_NATIVE_SERVERS=real HOST_RECORDS_SESSION_DELIVERY=envoy|follows/native-stop-beside-a-question-after-a-card|
