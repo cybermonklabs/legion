@@ -29,6 +29,10 @@ var followCases = map[native.Refusal][]string{
 		"notifications.github.example.app.*.ci",
 		"notifications.github.*.*.merge_state.>",
 		"notifications.github.>",
+		"notifications.github.example.app.ci.>",
+		"notifications.github.example.app.ci.failed",
+		"notifications.github.example.*.ci.>",
+		"notifications.github.*.*.ci.>",
 		"notifications.envoy.github_rate.example._",
 		"notifications.envoy.github_rate.>",
 		"notifications.slack.C1.>",
@@ -59,12 +63,6 @@ var followCases = map[native.Refusal][]string{
 	{Kind: native.NothingToday, Reason: native.SessionTopicReasonRawCi}: {
 		"notifications.ci.>",
 		"notifications.ci.example.app.12",
-	},
-	{Kind: native.OnlyOldPath, Reason: native.SessionTopicReasonCiNotYet}: {
-		"notifications.github.example.app.ci.>",
-		"notifications.github.example.app.ci.failed",
-		"notifications.github.example.*.ci.>",
-		"notifications.github.*.*.ci.>",
 	},
 	{Kind: native.NothingToday, Reason: native.SessionTopicReasonNameOfAnotherSession}: {
 		"notifications.agent." + otherSession,
@@ -148,8 +146,8 @@ func TestARefusedTopicBringsNothingTodayExactlyWhereItIsSaidTo(t *testing.T) {
 			continue
 		}
 		for _, topic := range topics {
-			if served := servedByTheListener(topic, controller); served != (refusal.Kind == native.OnlyOldPath) {
-				t.Errorf("%q is refused as %+v, and the listener serves it: %t", topic, refusal, served)
+			if servedByTheListener(topic, controller) {
+				t.Errorf("%q is refused as %+v, and the listener serves it", topic, refusal)
 			}
 		}
 	}

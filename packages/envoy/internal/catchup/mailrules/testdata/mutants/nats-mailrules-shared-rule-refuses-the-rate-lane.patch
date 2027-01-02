@@ -8,7 +8,7 @@
  		return Refusal{NothingToday, SessionTopicReasonNameOfAnotherSession}
  	case under(githubRateTopicPrefix):
 -		return Refusal{}
-+		return Refusal{OnlyOldPath, SessionTopicReasonPrivateLane}
++		return Refusal{NothingToday, SessionTopicReasonPrivateLane}
  	case under(agentTopicPrefix), under(roleTopicPrefix), under(legionTopicPrefix), under(envoyTopicPrefix), under(DispatchAgentPrefix), under(GithubMergeStatePrefix):
  		return Refusal{NothingToday, SessionTopicReasonPrivateLane}
  	}

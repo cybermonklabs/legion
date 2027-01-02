@@ -35,7 +35,6 @@ import (
 
 const (
 	earlierMove  = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
-	onlyOldPath  = "notifications.github.example.app.ci.>"
 	refusedHere  = "notifications.example.a..b"
 	noticeLane   = contracts.LegionNoticeTopicPrefix + "example" + contracts.ControllerNoticeSuffix
 	legacyStays  = "refused: legacy serves ses_moved. Nothing was written.\n"
@@ -261,7 +260,6 @@ func TestAMoveSaysWhoServes(t *testing.T) {
 		{name: "a consumer that is being changed", set: func(t *testing.T, s *moveStand) {
 			s.Put(t, consumernames.SessionBucket, consumernames.Record{Key: livetest.Session, Current: "old", Op: &consumernames.Op{Kind: consumernames.OpDelete, Old: "old", ReservedAt: time.Now()}})
 		}, want: legacyStays + "  consumer_changes: the listener is changing its consumer at this moment. Run the command again\n"},
-		{name: "a topic that only the old path serves", set: func(t *testing.T, s *moveStand) { s.follows(t, livetest.Topic, onlyOldPath) }, want: legacyStays + "  only_old_path: the new path does not bring " + onlyOldPath + " yet\n"},
 		{name: "topics that are too large", set: func(t *testing.T, s *moveStand) {
 			topics := make([]string, 161)
 			for i := range topics {

@@ -62,7 +62,6 @@ func JudgeTopic(topic string, f TopicFacts) TopicVerdict {
 		out.Reason = "not_a_topic"
 		return out
 	}
-	parts := strings.Split(topic, ".")
 	ownMergeState := f.Session != "" && subset(topic, native.GithubMergeStatePrefix+f.Session+".>")
 	follow := native.FollowRefusal(f.Session, topic)
 	if ownMergeState && f.Member == "full" || !ownMergeState && follow.Kind == native.Direct {
@@ -85,10 +84,6 @@ func JudgeTopic(topic string, f TopicFacts) TopicVerdict {
 	slack := subset(topic, "notifications.slack.>")
 	if f.Member != "full" && (subset(topic, "notifications.github.>") || (slack && !f.SlackInSessionProject) || (!slack && f.NoProjectTopic)) {
 		out.Reason = "limited_member"
-		return out
-	}
-	if len(parts) >= 5 && parts[1] == "github" && parts[4] == "ci" {
-		out.Reason = "ci_not_yet"
 		return out
 	}
 	allowed := false
@@ -123,7 +118,7 @@ func JudgeTopic(topic string, f TopicFacts) TopicVerdict {
 	if f.Member != "full" && f.ReachesNoProject {
 		out.LeavesOut = append(out.LeavesOut, "no_project")
 	}
-	if overlap(topic, "notifications.github.*.*.ci.>") {
+	if events := "notifications.github.*.*.ci.>"; overlap(topic, events) && !subset(topic, events) {
 		out.LeavesOut = append(out.LeavesOut, "ci_events")
 	}
 	if !strings.HasPrefix(topic, rateLane) && (overlap(topic, "notifications.agent.*") || slices.ContainsFunc(closedLanes, func(lane string) bool { return overlap(topic, lane+">") })) {

@@ -64,6 +64,7 @@ var (
 type realMail struct {
 	t         *testing.T
 	urls      []string
+	between   *testnats.Proxy
 	admin     *nats.Conn
 	adminSeed string
 	js        nats.JetStreamContext
@@ -82,7 +83,7 @@ type realMailUser struct {
 	rights  nativeclient.Rights
 }
 
-func startRealMail(t *testing.T) *realMail {
+func startRealMail(t *testing.T, member string) *realMail {
 	t.Helper()
 	m := &realMail{t: t, service: &logs{}, stopped: make(chan error, 1)}
 	keys := testnats.NewCalloutKeys(t)
@@ -90,7 +91,9 @@ func startRealMail(t *testing.T) *realMail {
 	users := []testnats.StaticUser{{NKey: admin, Publish: []string{">"}, Subscribe: []string{">"}}}
 	user := func(session string, projects ...string) *realMailUser {
 		seed, public := testnats.User(t)
-		rights, err := nativeclient.NewRights(session, realScope(projects...), testnats.SeedOption(t, seed), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
+		scope := realScope(projects...)
+		scope.Member = member
+		rights, err := nativeclient.NewRights(session, scope, testnats.SeedOption(t, seed), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			m.refused = append(m.refused, err)
@@ -117,6 +120,7 @@ func startRealMail(t *testing.T) *realMail {
 	m.createsStores()
 	m.fanout = startRealFanout(m)
 	admitsTheService(t, cluster.URL(), keys)
+	m.between = testnats.StartProxy(t, m.urls[0])
 	m.startsTheService()
 	return m
 }
@@ -204,7 +208,7 @@ func (m *realMail) startsTheService() {
 	if err := os.WriteFile(token, []byte("a-service-token"), 0o600); err != nil {
 		m.t.Fatal(err)
 	}
-	service := catchup.New(catchup.Values{NATSURLs: m.urls, TokenFile: token}, slog.New(slog.NewJSONHandler(m.service, nil)), clock.Real())
+	service := catchup.New(catchup.Values{NATSURLs: []string{m.between.URL()}, TokenFile: token}, slog.New(slog.NewJSONHandler(m.service, nil)), clock.Real())
 	m.t.Cleanup(func() {
 		if m.t.Failed() {
 			m.t.Logf("the read service logged:\n%s", m.service)
@@ -655,7 +659,7 @@ func (p *realMailProgram) confirms(c native.SessionMailCopy) {
 
 func TestRealMailService_ConfirmsAMessageThatCameLiveAndOneByAPage(t *testing.T) {
 	t.Parallel()
-	m := startRealMail(t)
+	m := startRealMail(t, native.TokenMemberLimited)
 	p := m.program(m.mine)
 	p.startsNew(acmeTopic)
 	if l := m.list(mySession); l.ContextID != m.mine.rights.Context || !l.SignIn || l.Ended != "" || l.Handover != nil {
@@ -702,7 +706,7 @@ func (m *realMail) logged(prefix string) (all []*nats.RawStreamMsg) {
 
 func TestRealMailService_PassesARefusedMessageAndTellsItsSender(t *testing.T) {
 	t.Parallel()
-	m := startRealMail(t)
+	m := startRealMail(t, native.TokenMemberLimited)
 	p := m.program(m.mine)
 	p.answers(func(text string) *nativeclient.Answer {
 		switch text {
@@ -746,7 +750,7 @@ func TestRealMailService_PassesARefusedMessageAndTellsItsSender(t *testing.T) {
 
 func TestRealMailService_GivesANewSessionTheRestOfTheOldOnesMail(t *testing.T) {
 	t.Parallel()
-	m := startRealMail(t)
+	m := startRealMail(t, native.TokenMemberLimited)
 	old := m.program(m.mine)
 	old.answers(func(text string) *nativeclient.Answer {
 		if text == "open" {
@@ -805,7 +809,7 @@ func TestRealMailService_GivesANewSessionTheRestOfTheOldOnesMail(t *testing.T) {
 
 func TestRealMailService_TakesAProjectAwayAndBringsItsMailAgain(t *testing.T) {
 	t.Parallel()
-	m := startRealMail(t)
+	m := startRealMail(t, native.TokenMemberLimited)
 	p := m.program(m.mine)
 	p.host.renews = func() { go p.SetRights(m.narrow.rights) }
 	p.answers(func(text string) *nativeclient.Answer {
@@ -882,7 +886,7 @@ func (m *realMail) givesAllAgain(session string) sessionmail.Given {
 
 func TestRealMailService_ShowsMailThatIsGivenAgainWithItsTime(t *testing.T) {
 	t.Parallel()
-	m := startRealMail(t)
+	m := startRealMail(t, native.TokenMemberLimited)
 	p := m.program(m.mine)
 	p.startsNew(acmeTopic)
 	m.comments("ACME", "one")

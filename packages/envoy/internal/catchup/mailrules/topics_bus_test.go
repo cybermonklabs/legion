@@ -63,7 +63,8 @@ func TestTopicLeavesOutMatchesBusSubjectOverlap(t *testing.T) {
 		if got.Reason != "" || got.Omit {
 			continue
 		}
-		ci := bus.SubjectsOverlap(topic, "notifications.github.*.*.ci.>")
+		const events = "notifications.github.*.*.ci.>"
+		ci := bus.SubjectsOverlap(topic, events) && !bus.SubjectContains(events, topic)
 		direct := !bus.SubjectContains(rateLane, topic) && (bus.SubjectsOverlap(topic, "notifications.agent.*") || slices.ContainsFunc(closedLanes, func(lane string) bool { return bus.SubjectsOverlap(topic, lane) }))
 		if slices.Contains(got.LeavesOut, "ci_events") != ci || slices.Contains(got.LeavesOut, "direct_mail") != direct {
 			t.Fatalf("topic %q leaves out %v; bus overlap says CI %t, direct %t", topic, got.LeavesOut, ci, direct)
