@@ -157,13 +157,13 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 			t.Fatalf("store the fixture artifacts' counts of versions: %v", err)
 		}
 	}
+	if slices.Contains(names, "messages") {
+		carryMessages(t, tx)
+	}
 	if linked {
 		if _, err := tx.Exec(ctx, refstest.TextLinksFromTheOldTables); err != nil {
 			t.Fatalf("state the fixture's links in text_links: %v", err)
 		}
-	}
-	if slices.Contains(names, "messages") {
-		carryMessages(t, tx)
 	}
 	setUserTriggers(t, tx, true, names...)
 	if err := tx.Commit(ctx); err != nil {
