@@ -70,7 +70,7 @@ func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency(t *testing.T) 
 
 // TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatencyDuringTheFileTextBacklog: the same
 // writes keep the same bound while the extractors read a backlog of files stored before them, each a
-// service log of 1 MiB, the most of a file search reads, from a file store that takes 200 ms a file.
+// service log of 1 MiB, the most that file_text keeps of a file, from a file store that takes 200 ms a file.
 // A write starts every quarter second, whether or not the ones before it have arrived, so the
 // moments that the worker spends on a backlog file have their share of the writes.
 //

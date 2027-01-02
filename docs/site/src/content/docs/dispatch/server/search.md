@@ -57,7 +57,10 @@ A comment or document meaning arm over `embeddings` would have to scan its kind'
 At production scale, a scan of every project's vectors alone exceeds `api.SearchStatementBound`.
 So those two arms read `meaning_vectors` alone, and run only with [`DISPATCH_MEANING_VECTOR_ARMS`](#meaning-search-by-project) on, or for the one search of the present whose request sends the header `Dispatch-Meaning-Vector-Arms: on`.
 
-Where `DISPATCH_FILE_SEARCH` lets an uploaded text file of an issue or a project into the search table, a search of the present finds the file by the words of the first 1 MiB of its latest version, and, as it finds a document, by its name when the name holds every word of the query.
+Where `DISPATCH_FILE_SEARCH` lets an uploaded text file of an issue or a project into the search table, a search of the present finds the file by the words of the first 64 KiB of its latest version, and, as it finds a document, by its name when the name holds every word of the query.
+`file_text` keeps the first 1 MiB of a file, and the search table takes the first 65,536 bytes of that, cut back to the last whole character and not to a word (`store.SearchedFileText`).
+The cut comes before the text is cleaned for search, and the snippet of a hit is taken from the same part.
+The answer of a search that reads files holds `file_bytes_searched`, and so does each hit in a longer file, by the size of its latest version; the palette and `dispatch search` then say that only the first part is searched.
 At `off`, the default, no file gets a row there; at `uploads` a file gets one when Dispatch next reads its text or the file is renamed or moved; at `all` every text file gets one, the files stored before through the [file text extractor](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files).
 Dispatch reads and stores the text of files at every value, so a later `all` brings in each file that was left out.
 After a change to a lower value the rows already there stay; at `off`, the next change of a file's text or name removes its row.
@@ -69,7 +72,7 @@ Keep a Dispatch server with the `worker` role running while the queue worker reb
 Run the following with `psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1`.
 The recipe disables this session's statement timeout so the whole-source insert is not cut short by the server role's 30-second default.
 It queues every current source item, including an item whose `search_items` row is missing, and every existing search row so the worker also removes rows whose source is gone.
-It leaves the uploaded text files to the [file text extractor](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files), which queues them one at a time and pauses 30 s for each MiB of text, so that they do not hold up other search writes.
+It leaves the uploaded text files to the [file text extractor](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files), which queues them one at a time and pauses 30 s for each MiB of the text that a search reads, so about 2 s for a file of 64 KiB or more, so that they do not hold up other search writes.
 The worker reads current source rows when it drains each batch; do not truncate `search_items`.
 
 ```sql
@@ -104,6 +107,19 @@ For a file, wait until `file_text_search_owed` is empty too, which takes days wh
 Only `DISPATCH_FILE_SEARCH=all` rebuilds the files: at another value their rows stay in `file_text_search_owed` until a server runs with `all`, so do not wait for that table.
 On a database receiving writes, new queue entries can arrive during that wait.
 The recipe rebuilds `search_items` from its sources; it does not repair a missing `document_search` row or another source projection.
+
+**Cutting the rows of long files.**
+
+A row that an earlier release wrote with up to 1 MiB of a file stays as it is until the file gets a new version, a new name or another place.
+To write these rows again with the first 64 KiB alone, run this on a server with `DISPATCH_FILE_SEARCH=all`:
+
+```sql
+insert into file_text_search_owed (artifact_id)
+select artifact_id from file_text where state = 'text' and octet_length(text) > 65536
+on conflict (artifact_id) do nothing;
+```
+
+The file text extractor then takes them one at a time, as it does in a rebuild.
 
 A `bm25` index's score is a float4, which before `pg_textsearch` 1.6.0 is computed, for a row still in the index's memtable, from the exact document length, where a text score and a spilled row use a fieldnorm-rounded length, which is exact for each length through 40 tokens:
 with an average length of 300 the two differ, for a word that the text holds once, by about 1.3% at 95 tokens and 6% at 2,500 tokens, so before 1.6.0 a spill can move a row's rank without an edit.

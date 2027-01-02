@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -499,6 +500,25 @@ func TestTheNewestFileOwedItsItemIsQueuedFirst(t *testing.T) {
 	}
 	if want := []string{newer, older, gone}; !slices.Equal(queued, want) {
 		t.Errorf("queueOwedFileSearchItem queued %v over four calls, want the newest first and the deleted file last, %v", queued, want)
+	}
+}
+
+// TestTheTurnOfAFileOwedItsItemCountsTheTextASearchReads: a turn that queues the search item of a
+// stored file of 1 MiB counts 64 KiB, so the lane's pause after it is that of the text the item holds.
+func TestTheTurnOfAFileOwedItsItemCountsTheTextASearchReads(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	seedFileTextIssue(t, store)
+	id := seedFileTextArtifact(t, store, "file", "service.log")
+	storeFileVersion(t, store, nil, id, 1, []byte(strings.Repeat("the wombat\n", 1<<20/11)), true)
+	extractFileTexts(t, store, nil)
+	seedSearchItemsExec(t, store, "a file owed its item", `insert into file_text_search_owed (artifact_id) values ($1)`, id)
+	result, err := store.RunFileTextBacklogTurn(context.Background(), nil, time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(result.Wrote, []string{id}) || result.TextBytes != 65536 {
+		t.Errorf("the turn queued %v and counts %d bytes of text, want %s and 65536", result.Wrote, result.TextBytes, id)
 	}
 }
 

@@ -203,6 +203,7 @@ A version that the release before inserts during a roll has a lane of its own, s
 Where a search items worker of the release before takes that version's queue row first, search finds the file only after the roll, and only with `DISPATCH_FILE_SEARCH=all`.
 The backlog lane, which reads the files stored before this server started, pauses 30 s for each MiB of text so that it does not hold up other search writes; with thousands of files it takes days.
 Only with `DISPATCH_FILE_SEARCH=all` does that lane also bring into the search table each stored text file that the table lacks, a file that another process left out during a roll among them.
+For such a file the pause counts only the text that a search reads, at most 64 KiB, and the lane takes at most one file a second.
 
 ### The version pass
 
