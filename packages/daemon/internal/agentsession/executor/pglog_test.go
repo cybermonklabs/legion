@@ -28,6 +28,9 @@ type pgLog struct {
 	// that write, so a test can move the lease, or close the executor, between a call's admission
 	// and its fenced start.
 	beforeStarted func(ctx context.Context, sid uuid.UUID)
+	// afterConsume, when set, runs after the log granted a consume, so a test can close the
+	// executor while a consumed attempt is about to be answered.
+	afterConsume func(sid uuid.UUID)
 }
 
 func newTestLog(t *testing.T) *pgLog {
@@ -56,6 +59,17 @@ func (p *pgLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...ev
 		hook(ctx, sid)
 	}
 	return p.PG.Write(ctx, sid, epoch, evs...)
+}
+
+func (p *pgLog) ConsumeLaunchTicket(ctx context.Context, sid uuid.UUID, reporter sessionlog.ExecutorCredential, attemptID, launcherID uuid.UUID, f sessionlog.Forker) (bool, error) {
+	granted, err := p.PG.ConsumeLaunchTicket(ctx, sid, reporter, attemptID, launcherID, f)
+	p.mu.Lock()
+	hook := p.afterConsume
+	p.mu.Unlock()
+	if hook != nil && err == nil && granted {
+		hook(sid)
+	}
+	return granted, err
 }
 
 func (p *pgLog) AppendResult(ctx context.Context, sid uuid.UUID, evs ...event.Event) ([]int64, error) {
