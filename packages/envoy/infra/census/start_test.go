@@ -731,11 +731,14 @@ func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
 		want          ReasonCode
 	}
 	noRow := answer{404, map[string]any{"error": "no_row", "message": "absent", "hold_read": false}}
+	begun := released(2, 2*time.Hour)
+	begun["phase"], begun["effective_phase"], begun["hold_id"] = "held", "held", "backup"
 	cases := []window{
 		{"released", answer{200, released(1, 2*time.Hour)}, answer{}, "", ""},
 		{"recent released", answer{200, released(1, 30*time.Second)}, answer{}, "", ReasonHoldRecentRelease},
 		{"released exactly a minute ago", answer{200, released(1, time.Minute)}, answer{}, "", ""},
 		{"generation released to released", answer{200, released(1, 2*time.Hour)}, answer{200, released(2, 2*time.Hour)}, "", ReasonHoldChanged},
+		{"released, then a hold that began", answer{200, released(1, 2*time.Hour)}, answer{200, begun}, "", ReasonHoldActive},
 		{"route refused", answer{403, map[string]string{"error": "forbidden"}}, answer{}, "", ReasonHoldUnreadable},
 		{"route failed", answer{500, map[string]string{"error": "failed"}}, answer{}, "", ReasonHoldUnreadable},
 		{"no row disabled", noRow, answer{}, "", ""},
