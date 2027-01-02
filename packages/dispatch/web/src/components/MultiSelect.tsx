@@ -329,6 +329,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       return;
     }
     const picked = isPicked(value);
+    ((window as unknown as { __pp?: string[] }).__pp ??= []).push(`${Math.round(performance.now())} MS choose label=${label} value=${value} picked=${picked} selected=${JSON.stringify(selected)}`);
     awaiting.current = { picked, pointer, value };
     props.onChange(
       picked
@@ -516,6 +517,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   }, [head, open]);
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter") {
+      ((window as unknown as { __pp?: string[] }).__pp ??= []).push(`${Math.round(performance.now())} MS Enter label=${label} open=${open} active=${String(activeRow)} rows=${JSON.stringify(rows)} selected=${JSON.stringify(selected)} query=${query} repeat=${event.repeat} prevented=${event.defaultPrevented}`);
+    }
     const modified = event.altKey || event.ctrlKey || event.metaKey;
     const keyed = modified || inputMethodKey(event) ? undefined : optionOfKey(event.key);
     if (keyed !== undefined) {

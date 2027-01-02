@@ -2,7 +2,7 @@ import type { Issue } from "@legion/contracts";
 import { MAX_ISSUE_ADVANCES } from "@legion/contracts/dispatch-api-constants";
 import type { PriorityRow } from "@legion/contracts/dispatch-api-v2";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiErrorMessage, issuePatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
@@ -94,6 +94,17 @@ export function IssuePriorityLine({
     },
   });
   const saving = write.isPending;
+  const __log = (line: string) => {
+    ((window as unknown as { __pp?: string[] }).__pp ??= []).push(`${Math.round(performance.now())} ${issue.key} ${line}`);
+  };
+  const __id = useState(() => Math.random().toString(36).slice(2, 6))[0];
+  useEffect(() => {
+    __log(`MOUNT ${__id}`);
+    return () => __log(`UNMOUNT ${__id}`);
+  }, []);
+  if (draft !== null || saving) {
+    __log(`render ${__id} draft=${draft === null ? "null" : JSON.stringify(draft.ids)} own=${JSON.stringify(own)} saving=${saving} disabled=${disabled} rev=${issue.advances_revision} options=${rows.length}`);
+  }
 
   const live = rows
     .map((row) => row.id)
@@ -101,6 +112,7 @@ export function IssuePriorityLine({
   const options = [...live, ...own.filter((id) => !live.includes(id))];
 
   const setOpen = (next: boolean) => {
+    __log(`setOpen ${__id} next=${next} saving=${saving} disabled=${disabled} draft=${draft === null ? "null" : JSON.stringify(draft.ids)} own=${JSON.stringify(own)} stack=${(new Error().stack ?? "").split("\n").slice(2, 6).map((l) => l.trim().replace(/https?:\/\/[^/]+\/assets\//, "").slice(0, 80)).join(" < ")}`);
     if (next) {
       if (disabled || saving) return;
       setDraft({ from: own, ids: [...own], revision: issue.advances_revision });
@@ -118,6 +130,7 @@ export function IssuePriorityLine({
     }
   };
   const changeDraft = (next: string[]) => {
+    __log(`changeDraft ${__id} next=${JSON.stringify(next)} draft=${draft === null ? "null" : JSON.stringify(draft.ids)}`);
     if (next.length > MAX_ISSUE_ADVANCES) {
       setInputError(
         page?.STATE_LINES.advances_at_cap ??

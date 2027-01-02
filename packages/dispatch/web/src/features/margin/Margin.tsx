@@ -267,6 +267,7 @@ function DetailsDrawer({
     const field =
       kept instanceof HTMLTextAreaElement || kept instanceof HTMLInputElement ? kept : null;
     const selection = field === null ? null : ([field.selectionStart, field.selectionEnd] as const);
+    ((window as unknown as { __pp?: string[] }).__pp ??= []).push(`${Math.round(performance.now())} HOLDER move to ${place === home.current ? "home" : "dock"} kept=${kept?.getAttribute("aria-label") ?? kept?.tagName ?? "none"}`);
     place.append(holder);
     if (kept === null) return;
     kept.focus({ preventScroll: true });
