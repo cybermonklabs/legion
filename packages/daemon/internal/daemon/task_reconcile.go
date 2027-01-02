@@ -1086,6 +1086,7 @@ func (q *taskIssueQueue) rememberOutsideTeams(ctx context.Context, snapshot disp
 			teams[take.Team] = struct{}{}
 		}
 	}
+	tracked := len(teams) != 0
 	q.mu.Lock()
 	var released []string
 	for team := range q.outside[snapshot.Issue] {
@@ -1098,7 +1099,7 @@ func (q *taskIssueQueue) rememberOutsideTeams(ctx context.Context, snapshot disp
 	for _, team := range released {
 		q.wakeOutsideIssue(team)
 	}
-	return len(teams) != 0, nil
+	return tracked, nil
 }
 
 func outsideTaskGrantOf(source string, attempt dispatch.WorkflowAttempt) store.OutsideTaskGrant {
