@@ -1,7 +1,7 @@
 """The parts of //packages/daemon/internal/daemon:daemon_test that run their tests apart."""
 
 load("//bazel/bun:defs.bzl", "bun_output")
-load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_test_part")
+load("//bazel/go:defs.bzl", "anchored", "go_case_cap", "go_test", "go_test_part")
 load("//bazel/go:test_pipeline.bzl", "part_of")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load("//scripts/e2e/lib:plugin_pack.bzl", "PLUGIN_SOURCES", "plugin_pack")
@@ -256,23 +256,52 @@ def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_d
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
-    for name, cases in {
-        "daemon_dispatch_recovery_test": _DISPATCH_RECOVERY,
-        "daemon_boot_refused_dispatch_cut_test": _BOOT_REFUSED_DISPATCH_CUT,
-    }.items():
-        go_test_part(
-            name = name,
-            of = "daemon_test",
-            args = [
-                "-test.run",
-                anchored(cases),
-                "-test.v",
-            ],
-            deadline = 120,
-            shared = True,
-            size = "small",
-            tools = ["jj"],
-        )
+    go_test_part(
+        name = "daemon_dispatch_recovery_test",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_DISPATCH_RECOVERY),
+            "-test.v",
+        ],
+        deadline = 120,
+        shared = True,
+        size = "small",
+        tools = ["jj"],
+    )
+
+    go_test(
+        name = "daemon_native_dispatch_cut_test",
+        size = "small",
+        srcs = ["dispatch_cut_native_test.go"],
+        args = ["-test.run", anchored(_BOOT_REFUSED_DISPATCH_CUT), "-test.v"],
+        deadline = 120,
+        embed = [":daemon"],
+        race = "on",
+        services = ["postgres"],
+        tags = part_of("daemon_test") + ["x86_64"],
+        tools = ["jj"],
+        deps = [
+            "//packages/daemon/internal/appauth",
+            "//packages/daemon/internal/bootprobe",
+            "//packages/daemon/internal/config",
+            "//packages/daemon/internal/dispatch",
+            "//packages/daemon/internal/dispatch/dispatchtest",
+            "//packages/daemon/internal/ghrepo",
+            "//packages/daemon/internal/runtime",
+            "//packages/daemon/internal/runtime/fake",
+            "//packages/daemon/internal/store",
+            "//packages/daemon/internal/stream",
+            "//packages/daemon/internal/testnats",
+            "//packages/daemon/internal/testnkeys",
+            "//packages/daemon/internal/testpg",
+            "//packages/daemon/internal/testtmp",
+            "//packages/daemon/internal/testwait",
+            "//packages/envoy/consumernames",
+            "//packages/envoy/testnatscallout",
+            "@com_github_nats_io_nats_go//jetstream",
+        ],
+    )
 
     go_test_part(
         name = "daemon_kept_property_test",

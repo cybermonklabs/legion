@@ -86,6 +86,7 @@ go_library(
 
 _DISPATCH_RECOVERY = [
     "TestAReadThatSeesTwoConsumersGivesNoTargetAndNoPosition",
+    "TestAScopedReadWritesALineForEachAnswerThatItsProbesNameIsTaken",
     "TestScopedDaemonIntakePreservesBacklogAndReadsNoStreamInfo",
     "TestScopedDispatchCutDoesNotWaitForAnotherMatch",
     "TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo",
