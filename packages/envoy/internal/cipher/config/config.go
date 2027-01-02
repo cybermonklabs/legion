@@ -1118,13 +1118,6 @@ type Config struct {
 	// (BROKER_SECRETS_STORE) is no development store, is refused naming it.
 	ResultGrantTestSeconds int
 	Identity               boot.Settings
-	// BROKER_PRIVATE_PROJECTS: the Dispatch projects the operator declares private,
-	// whitespace-separated project keys, such as PRIV ACME, each an uppercase letter, then 1 to 9
-	// uppercase letters or digits. A key that is not one, and a key named twice, refuse the
-	// start, naming the key. This build reads and checks the list and acts on none of it: every
-	// token exchange, enrollment and exchange entry is decided as with the setting unset. Unset
-	// or blank, no project is private.
-	PrivateProjects exchange.PrivateProjects
 	// BROKER_ENVOY_URL: an Envoy listener the broker notifies, best effort, when a session's
 	// pending request expires undecided or is denied by a broker that signs nobody in. Unset, the
 	// broker sends nothing but what BROKER_ENVOY_WAKE_LANE has it publish. Leave it set for 72 hours
@@ -3583,9 +3576,6 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.Introspectors, err = parseIntrospectors("BROKER_EXCHANGE_INTROSPECTORS", getenv("BROKER_EXCHANGE_INTROSPECTORS"), cfg.Identity, cfg.APIAccounts); err != nil {
 		return Config{}, err
-	}
-	if cfg.PrivateProjects, err = exchange.ParsePrivateProjects(getenv("BROKER_PRIVATE_PROJECTS")); err != nil {
-		return Config{}, fmt.Errorf("BROKER_PRIVATE_PROJECTS: %w", err)
 	}
 	if cfg.EnvoyURL != "" {
 		if cfg.EnvoyAccountTokenFile = strings.TrimSpace(getenv("BROKER_ENVOY_ACCOUNT_TOKEN_FILE")); cfg.EnvoyAccountTokenFile == "" {

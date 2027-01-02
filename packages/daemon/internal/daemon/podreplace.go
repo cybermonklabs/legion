@@ -140,7 +140,7 @@ func (s *supervision) endTakenRound(group []supervise.Claim, r store.PodReplacem
 	}
 	s.log.Info("supervise: a launch removed the pod of this update round; the round is over",
 		append(attrs, "inPod", namesOf(roundWorkers(group, rec.Round)))...)
-	s.endPodUpdates(r.Issue, group, rec.Round)
+	s.endPodUpdates(r.Issue, rec.Round)
 }
 
 func (s *supervision) finishReplacements(ctx context.Context, claims []supervise.Claim) (map[string]bool, error) {

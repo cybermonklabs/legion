@@ -81,16 +81,7 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 	}
 	askReply := insertScopeComment(t, tx, scopeComment{issueKey: "ACME-2", anchor: spec, askID: ask.ID})
 	message := insertIndexedItem(t, tx, ItemMessage, "ACME-2", "A message with a block.")
-	messageBlock := "message/" + message + "#b1"
-	messageReply := insertScopeMessage(t, tx, "ACME-3")
-	directMessage := insertScopeMessage(t, tx, "")
-	messageQuote := insertScopeMessage(t, tx, "ACME-3")
-	if _, err := tx.Exec(ctx, `
-		update messages set in_reply_to = $1::uuid,
-		                    replies_to_block = case when id = $3::uuid then $4::text end
-		where id = any($2::uuid[])`, message, []string{messageReply, messageQuote}, messageQuote, messageBlock); err != nil {
-		t.Fatal(err)
-	}
+	messageBlock := "comment/" + message + "#b1"
 
 	absent := model.TextScope{}
 	none := model.TextScope{Named: true}
@@ -116,11 +107,8 @@ func TestTheReferencesReadKeepsEachNodesAndParentsNamedDocument(t *testing.T) {
 		{"comment", loop, none, "comment", loop, none},
 		{"comment", askReply, inSpec, "ask", ask.ID, inNotes},
 		{"comment_block", commentBlock, absent, "comment", root, inNotes},
-		{"message", message, inSpec, "issue", "ACME-2", none},
-		{"message", messageReply, none, "message", message, inSpec},
-		{"message", directMessage, none, "", "", absent},
-		{"message", messageQuote, none, "block", messageBlock, inSpec},
-		{"message_block", messageBlock, absent, "message", message, inSpec},
+		{"comment", message, inSpec, "issue", "ACME-2", none},
+		{"comment_block", messageBlock, absent, "comment", message, inSpec},
 	}
 	for _, source := range cases {
 		insertReference(t, tx, source.kind, source.id, "issue", "ACME-1")

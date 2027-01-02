@@ -1835,6 +1835,103 @@ func TestACancellationByVersionZeroIsToldAndOneNamingNoPlanWriteIsWarnedOf(t *te
 	}
 }
 
+// A Dispatch from before its cancellation migration (20261229185330) names no plan write for any
+// cancelled slot, so the daemon reads each cancellation as unidentified and tells it to no one.
+// That migration later gives a slot the plan write that cancelled it, and changes neither the slot's
+// cancelled state nor its readiness revision. A cancellation that the first read of the issue after
+// the deploy found so is then the one that read already passed over, as it passes over every
+// cancellation it finds: it is not told, and its mark is spent so no later read tells it. A
+// cancellation that a later read first found without its plan write, as a Dispatch pod from before
+// the migration can serve it, is new since the deploy, and it is told once Dispatch names its write.
+// So is a slot the daemon reads cancelled for the first time after the migration, and a slot that
+// Dispatch restores and cancels again, at a readiness revision of its own.
+func TestACancellationReadBeforeDispatchNamedItsWriteIsNotToldOnceDispatchNamesIt(t *testing.T) {
+	t.Parallel()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	issue := podIssueRecord()
+	issue.HandedOver = true
+	putOutboxIssue(t, pool, records, issue)
+	recordOutboxWrites(t, pool)
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return recordTaskEndsToldFrom(ctx, tx, issue.Project, time.Now())
+	}); err != nil {
+		t.Fatalf("record that this release tells the task ends of %s: %v", issue.Project, err)
+	}
+	logs := &syncBuffer{}
+	const plan = "5b2e7c1a-9d43-4f6e-8a10-2c7d9e3f4b61"
+	reason := "The plan no longer needs a second check."
+	snapshot := dispatch.WorkflowSnapshot{
+		Issue: issue.Key, Project: issue.Project, Open: true, Status: "in_progress", Labeled: true, Revision: issue.LastDispatchSeq,
+		Plan: &dispatch.WorkflowPlan{ID: plan, Generation: 1, Source: "owner", Version: new(4), Tasks: []dispatch.WorkflowTask{{ID: "stay", Role: "implementer"}}},
+		Tasks: []dispatch.WorkflowTaskSlot{
+			{ID: "stay", Key: "stay-block", Role: "implementer", Authored: true, Ready: true},
+			{ID: "check", Key: "check-block", Role: "tester", Authored: true, Cancelled: true, ReadinessRevision: 3, CancelReason: &reason},
+		},
+	}
+	reconcile := func() {
+		t.Helper()
+		w := &workflowRuntime{pool: pool, records: records, dispatchProject: issue.Project, log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now}
+		queue, err := newTaskIssueQueue(w, nativeRecoverySnapshots{snapshot: &snapshot}, func(context.Context, dispatch.WorkflowSnapshot) error {
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := queue.reconcile(t.Context(), intake.IssueHint{Issue: issue.Key, Reload: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	told := func() []string {
+		t.Helper()
+		var ends []string
+		for _, notice := range writtenNotices(t, pool, issue.Key, taskFinishedKind) {
+			ends = append(ends, notice.TaskFinished.Task+" "+carriedOf(notice))
+		}
+		return ends
+	}
+
+	reconcile()
+	if ends, warned := told(), linesOf(t, logs, taskCancellationUnidentifiedLine); len(ends) != 0 || len(warned) != 1 {
+		t.Fatalf("the first read of a cancellation that names no plan write told %q and warned %d times, want nothing told and one warning: the case's premise", ends, len(warned))
+	}
+
+	// After the first read, late is cancelled and read as Dispatch's pod from before the migration
+	// serves it: without its plan write.
+	snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: "late", Key: "late-block", Role: "tester", Authored: true,
+		Cancelled: true, ReadinessRevision: 5, CancelReason: &reason})
+	reconcile()
+	if ends, warned := told(), linesOf(t, logs, taskCancellationUnidentifiedLine); len(ends) != 0 || len(warned) != 2 {
+		t.Fatalf("a later read of a new cancellation that names no plan write told %q and warned %d times, want nothing told and two warnings", ends, len(warned))
+	}
+
+	// Dispatch's migration names the plan writes that cancelled check and late, at the readiness
+	// revisions the daemon read; fresh is a slot the daemon reads cancelled for the first time after it.
+	snapshot.Tasks[1].Cancellation = &dispatch.WorkflowTaskCancellation{PlanID: plan, Version: new(int64(2))}
+	snapshot.Tasks[2].Cancellation = &dispatch.WorkflowTaskCancellation{PlanID: plan, Version: new(int64(3))}
+	snapshot.Tasks = append(snapshot.Tasks, dispatch.WorkflowTaskSlot{ID: "fresh", Key: "fresh-block", Role: "tester", Authored: true,
+		Cancelled: true, ReadinessRevision: 4, CancelReason: &reason, Cancellation: &dispatch.WorkflowTaskCancellation{PlanID: plan, Version: new(int64(4))}})
+	reconcile()
+	reconcile()
+	if ends := told(); !slices.Equal(ends, []string{"late " + plan + "/3", "fresh " + plan + "/4"}) {
+		t.Fatalf("once Dispatch named the plan writes of the cancellations the daemon had read without one, the reads told %q, want late, %s/3, and fresh, %s/4: "+
+			"the cancellation of check that the first read passed over is not new, and the one of late came after that read", ends, plan, plan)
+	}
+	if passed := linesOf(t, logs, taskCancellationNamedLateLine); len(passed) != 1 || fmt.Sprint(passed[0]["ends"]) != "1" {
+		t.Fatalf("the reads logged %v, want one line that passes over one cancellation, the one of check", passed)
+	}
+	if !restoredSlotNoticeSpent(t, pool, records, issue.Key, "cancelled") {
+		t.Fatal("the mark of the cancellation of check is unspent, so a later read could still tell it")
+	}
+
+	// Dispatch restores check and cancels it again: a new cancellation, at a readiness revision of its own.
+	snapshot.Tasks[1].ReadinessRevision = 6
+	snapshot.Tasks[1].Cancellation = &dispatch.WorkflowTaskCancellation{PlanID: plan, Version: new(int64(5))}
+	reconcile()
+	if ends := told(); !slices.Equal(ends, []string{"late " + plan + "/3", "fresh " + plan + "/4", "check " + plan + "/5"}) {
+		t.Fatalf("after Dispatch restored check and cancelled it again the reads told %q, want that new cancellation told after late and fresh", ends)
+	}
+}
+
 // restoredSlotRerun is Dispatch's workflow of issue at revision after a restored slot ran again.
 // Restoring a cancelled slot clears the slot's attempt, so the task runs under a new attempt of the
 // same slot key, which holds the standing pass when passed is set. The slot keeps the reason of the

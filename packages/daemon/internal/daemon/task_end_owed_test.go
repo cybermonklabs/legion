@@ -156,6 +156,34 @@ func TestATaskEndWhoseArchitectWillNotHoldItsRoleAgainStaysQueued(t *testing.T) 
 	rig.wantTakenOnce("once a session takes the role", rig.noticeNextAt())
 }
 
+// TestATaskEndThatSleepsAnHourIsDueAtOnceWhenItsArchitectBecomesReady puts a task end to sleep, as
+// its architect will not hold its role again, and then has that architect become ready a minute
+// into the sleep, as supervision reports a ready architect to the outbox (releaseReadied's
+// releaseWaiting). The end is due at once, not an hour after the attempt that put it to sleep, and
+// the session that now holds the role takes it at that minute.
+func TestATaskEndThatSleepsAnHourIsDueAtOnceWhenItsArchitectBecomesReady(t *testing.T) {
+	t.Parallel()
+	rig := newTaskFinishedTeardownRig(t)
+	rig.publisher.answerWith(func() (notify.Published, error) {
+		return notify.Published{}, fmt.Errorf("publish notice: listener returned 404 Not Found: {\"reason\":\"unclaimed\"}: %w", notify.ErrNoHolder)
+	})
+	slept := rig.clock
+	rig.run("while no session holds the role")
+	rig.wantSleep("while no session holds the role", taskEndEndedCause)
+	if due, want := rig.noticeNextAt(), slept.Add(time.Hour); !due.Equal(want) {
+		t.Fatalf("the task end sleeps until %s, want %s, an hour after the attempt that put it to sleep: the case's premise", due, want)
+	}
+
+	rig.clock = slept.Add(time.Minute)
+	if err := rig.runner.releaseWaiting(t.Context(), rig.architect); err != nil {
+		t.Fatalf("tell the outbox that the architect %s is ready: %v", rig.architect, err)
+	}
+	if due := rig.noticeNextAt(); due.After(rig.clock) {
+		t.Fatalf("a minute into its sleep its architect became ready, and the task end is due at %s, want it due at once, by %s:\n%s", due, rig.clock, rig.logs.String())
+	}
+	rig.wantTakenOnce("a minute into the sleep, once its architect is ready", rig.clock)
+}
+
 // TestATaskEndTheListenerRefusesStaysQueued drives each answer of the listener that ends a send
 // for good: a holder that does not take the delivery mode, a grant that denies the forward, a
 // message too large to forward, and a key the listener ended. Each answer is built as notify builds

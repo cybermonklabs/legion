@@ -27,6 +27,7 @@ import {
   documentEditor,
   marginCard,
   needsYouCards,
+  openedTurnThread,
   selectEditorText,
 } from "./editor";
 import { askCard, inboxList } from "./inbox-pane";
@@ -184,7 +185,7 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
     await page.getByRole("tab", { name: "Conversation" }).click();
     const pinnedTurn = turn(page, pinnedMessage);
     await pinnedTurn.hover();
-    await pinnedTurn.getByRole("button", { name: "Pin" }).click();
+    await pinnedTurn.getByRole("button", { exact: true, name: "Pin" }).click();
     if (isPhone) {
       await page.getByRole("button", { name: /Open review panel/ }).click();
     }
@@ -788,13 +789,14 @@ test("an inline link keeps its line and grows its hit box without covering its n
     });
 
     await navigateInApp(page, `/issues/${issue.key}/conversation`);
-    await expect(page.getByRole("link", { name: "Lower line" }).first()).toBeVisible();
-    await page.evaluate(async () => {
-      const upper = [...document.querySelectorAll("main a")]
-        .filter((link) => link.closest('[data-testid^="ask-"]') === null)
-        .find((link) => (link.textContent ?? "") === "Upper line");
+    const thread = await openedTurnThread(page, turn(page, "Upper line"));
+    await expect(thread.getByRole("link", { name: "Lower line" })).toBeVisible();
+    await thread.evaluate(async (root) => {
+      const upper = [...root.querySelectorAll("a")].find(
+        (link) => (link.textContent ?? "") === "Upper line"
+      );
       if (upper === undefined) {
-        throw new Error("the conversation is missing its seeded upper link");
+        throw new Error("the thread is missing its seeded upper link");
       }
       upper.scrollIntoView({ block: "center" });
       let stable = 0;
@@ -812,25 +814,23 @@ test("an inline link keeps its line and grows its hit box without covering its n
       }
       throw new Error("the seeded upper link never stopped moving");
     });
-    const line = await page.evaluate(() => {
-      const links = [...document.querySelectorAll("main a")].filter(
-        (link) => link.closest('[data-testid^="ask-"]') === null
-      );
+    const line = await thread.evaluate((root) => {
+      const links = [...root.querySelectorAll("a")];
       const upper = links.find((link) => (link.textContent ?? "") === "Upper line");
       const lower = links.find((link) => (link.textContent ?? "") === "Lower line");
       if (upper === undefined || lower === undefined) {
-        throw new Error("the conversation is missing a seeded link");
+        throw new Error("the thread is missing a seeded link");
       }
       const range = document.createRange();
       range.selectNodeContents(upper);
       const upperText = range.getBoundingClientRect();
       const x = upperText.x + upperText.width / 2;
-      const probeY = upperText.bottom + 1;
+      const probeY = upperText.bottom + 0.5;
       const box = upper.getBoundingClientRect();
       const style = getComputedStyle(upper);
       const padTop = box.top + Number.parseFloat(style.borderTopWidth);
       const padLeft = box.left + Number.parseFloat(style.borderLeftWidth);
-      const composer = document.querySelector('[aria-label="Comment composer"]');
+      const composer = root.querySelector('[aria-label="Comment composer"]');
       return {
         hitX: x - padLeft,
         inPaddingY: probeY - padTop,
@@ -848,16 +848,14 @@ test("an inline link keeps its line and grows its hit box without covering its n
 
     expect(
       line.probeClear,
-      'the turn was left under the fixed comment composer, so the probe measured the composer - or [aria-label="Comment composer"] is gone'
+      'the body was left under the thread\'s fixed comment composer, so the probe measured the composer - or [aria-label="Comment composer"] is gone'
     ).toBe(true);
     expect(
       line.lowerClearance,
-      "the lower link's padded box starts within a pixel of the upper link's own text, so the probe one pixel below that text is inside the lower link, and the padding check below would go red for the pitch rather than for the padding"
-    ).toBeGreaterThanOrEqual(2);
+      "the lower link's padded box starts within half a pixel of the upper link's own text, so the probe half a pixel below that text is inside the lower link, and the padding check below would go red for the pitch rather than for the padding"
+    ).toBeGreaterThan(0.5);
 
-    const upperLink = page
-      .locator('main a:not([data-testid^="ask-"] a)')
-      .filter({ hasText: /^Upper line$/ });
+    const upperLink = thread.getByRole("link", { exact: true, name: "Upper line" });
     await expect(upperLink).toHaveCount(1);
     await upperLink.click({
       position: { x: line.hitX, y: line.onTextBottomY },

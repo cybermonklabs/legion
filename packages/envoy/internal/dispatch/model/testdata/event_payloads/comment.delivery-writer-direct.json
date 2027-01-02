@@ -1,0 +1,16 @@
+{
+  "type": "comment.delivery",
+  "payload": {
+    "comment_id": "77777777-7777-4777-8777-777777777777",
+    "ask_id": null,
+    "target": "session:session-review",
+    "attempt": 1,
+    "delivery": "steer",
+    "session_id": "session-review",
+    "state": "sent",
+    "duplicate": true,
+    "delivered_as_message": true,
+    "reply_id": null,
+    "direct_session_id": "session-review"
+  }
+}

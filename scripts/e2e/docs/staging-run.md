@@ -7,6 +7,7 @@ A case drives those changes through the application and GitHub between runner co
 Set `STAGING_RUN_DISPATCH_URL`, `STAGING_RUN_PROJECT`, `STAGING_RUN_REPOSITORY`, and `STAGING_RUN_BROKER_URL` to the approved staging target and run with the staging pod's identity.
 Repository operations use the pod's configured GitHub identity.
 For a scratch rehearsal, set `STAGING_RUN_TARGET=scratch`, use explicit loopback HTTP origins for Dispatch and `STAGING_RUN_GITHUB_URL`, and supply the scratch Dispatch CLI's token as `STAGING_RUN_SCRATCH_TOKEN`.
+With `STAGING_RUN_PERSON`, a scratch run creates its issue as that person, through Dispatch's trusted identity header, since a server with `DISPATCH_ISSUE_CREATE_SCOPE=on` refuses the shared token.
 For a single-node run, set `STAGING_RUN_TARGET=single-node`: Dispatch is the rig's loopback origin and `STAGING_RUN_SCRATCH_TOKEN` its CLI token, as in a scratch run, and the repository is the real test repository, read and cleaned up through `gh`, as in staging.
 A single-node `create` refuses a project under which the repository already holds a branch (`legion/PROJECT-…`) or a pull request from one, or whose branches or pull requests it cannot list whole, so its cleanup can never close or delete another run's objects; a child issue (`--parent`) takes its parent's project.
 [`single-node-acceptance.sh`](single-node-acceptance.md) drives its issues this way.
@@ -54,7 +55,7 @@ Use a different private directory for each issue; `create` refuses to reuse an e
 The capture index lists saved files and errors by name.
 The run's branches and pull requests are discovered whole or not at all: a read that fails leaves the manifest as it was, records the error under `inventory.json`, and writes no `prs.json`, so a judge never takes part of the run's pull requests for the whole.
 `issue.json`, `events.json`, `steps.json`, `role-holders.json`, `issues.json`, `daemon.json`, `results.json`, `results.txt`, `handoffs.json`, and `handoff-bodies/` retain the actual Dispatch responses.
-`events.json`, `handoffs.json`, each `sessions/ID-messages.json`, and the `checks` of `results.json` hold the rows of every page that Dispatch answered, without the page's own fields.
+`events.json`, `handoffs.json`, each `sessions/ID-comments.json`, and the `checks` of `results.json` hold the rows of every page that Dispatch answered, without the page's own fields.
 `issues.json` is the first page, of at most 250, of the project's open issues; its `total` says how many there are.
 `steps.json` keeps each role's actual start and end times; for a child run, pod identity must also come from the staging receipt reader.
 The selected version's native blocks are in `plan-version.json` when the daemon recorded a selected plan; `plan-blocks.txt` is only the current document view.
@@ -64,7 +65,7 @@ Single-node captures also keep `repository.json` and `default-branch-rules.json`
 When supplied, `STAGING_RUN_TRANSCRIPT_READER` names an absolute executable that reads one authenticated session as JSON given `--session ID`.
 This is the evidence reader supplied by staging, including subagent records when that reader holds them.
 For a guidance case, return `{entries: [...], composed_prompt: "..."}` with the raw Oh My Pi entries and the composed prompt of that session.
-The runner writes its checked-scope output to `sessions/ID.json`; `sessions/ID-messages.json` separately holds Dispatch-targeted messages and is not a substitute for the transcript.
+The runner writes its checked-scope output to `sessions/ID.json`; `sessions/ID-comments.json` separately holds the session's Dispatch direct conversations and is not a substitute for the transcript.
 When configured, `STAGING_RUN_CONTROLLER_READER` names an absolute executable the runner calls with `--issue KEY --label LABEL`.
 Its JSON goes to `controller-receipts.json` without normalization; this allows staging to supply pod identity, raw daemon tick, outbox, and Envoy holder receipts together.
 The corresponding transcript read must retain original agent events, including `agent_end`; the runner does not infer them from step timing.

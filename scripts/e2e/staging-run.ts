@@ -49,9 +49,10 @@ class HTTPError extends Error {
   constructor(
     readonly status: number,
     method: string,
-    path: string
+    path: string,
+    said = ""
   ) {
-    super(`${method} ${path}: HTTP ${status}`);
+    super(`${method} ${path}: HTTP ${status}${said && `: ${said.trim().slice(0, 600)}`}`);
   }
 }
 const env = process.env;
@@ -163,8 +164,8 @@ async function command(
       }
     }
     const http = /(?:HTTP |\()([45]\d\d)\b/.exec(stderr);
-    if (http?.[1]) throw new HTTPError(Number(http[1]), argv[0] ?? "command", argv[2] ?? "read");
-    throw new Error(`${label} exited ${status}`);
+    if (http?.[1]) throw new HTTPError(Number(http[1]), label, argv[2] ?? "read", stderr);
+    throw new Error(`${label} exited ${status}: ${stderr.trim().slice(0, 600)}`);
   }
   return stdout;
 }
@@ -226,8 +227,9 @@ async function localRequest<T>(
     signal: AbortSignal.timeout(20_000),
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!response.ok) throw new HTTPError(response.status, method, path);
-  return parsed<T>(await response.text());
+  const text = await response.text();
+  if (!response.ok) throw new HTTPError(response.status, method, path, text);
+  return parsed<T>(text);
 }
 
 async function dispatch<T = Wire>(target: Target, dir: string, path: string) {
@@ -583,8 +585,8 @@ async function capture(
   await mkdir(join(out, "sessions"), { mode: 0o700 });
   for (const session of sessions) {
     if (!idPattern.test(session)) continue;
-    await get(`sessions/${session}-messages.json`, () =>
-      readRows(api, `/api/v2/agents/${session}/messages`)
+    await get(`sessions/${session}-comments.json`, () =>
+      readRows(api, `/api/v2/agents/${session}/comments`)
     );
     const reader = env.STAGING_RUN_TRANSCRIPT_READER;
     if (reader?.startsWith("/")) {
@@ -707,23 +709,33 @@ async function main() {
     } else if (target.mode === "single-node") await requireUnusedProject(target);
     await mkdir(dir, { mode: 0o700 });
     const title = `${titlePrefix}${v.case} ${randomUUID()}]`;
-    const created = await cli(
-      target,
-      dir,
-      [
-        "issue",
-        "--title",
-        title,
-        "--project",
-        target.project,
-        "--repo",
-        target.repo,
-        "--spec-file",
-        "-",
-        ...(v.parent ? ["--parent", v.parent] : []),
-      ],
-      spec
-    );
+    const person = env.STAGING_RUN_PERSON;
+    requireInput(!person || target.mode === "scratch", "STAGING_RUN_PERSON is for scratch alone");
+    const created = person
+      ? await localRequest<Wire>(
+          target.dispatch,
+          "/api/v2/issues",
+          "POST",
+          { title, spec, project: target.project, repo: target.repo, parent: v.parent },
+          { "X-Dispatch-User": person }
+        ).then((issue) => `Created ${issue.key}: `)
+      : await cli(
+          target,
+          dir,
+          [
+            "issue",
+            "--title",
+            title,
+            "--project",
+            target.project,
+            "--repo",
+            target.repo,
+            "--spec-file",
+            "-",
+            ...(v.parent ? ["--parent", v.parent] : []),
+          ],
+          spec
+        );
     const key = /^Created ([A-Z][A-Z0-9]{0,9}-[1-9]\d*): /.exec(created)?.[1] ?? "";
     requireInput(key.startsWith(`${target.project}-`), "create returned no issue key");
     const run: Manifest = {

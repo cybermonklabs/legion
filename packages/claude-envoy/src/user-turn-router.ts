@@ -21,6 +21,8 @@ import type { BeginCommand } from "@legion/envoy-client/host/record-delivery"
 import type { ConfirmedOutcome, DeliveryWork, RecordView } from "@legion/envoy-client/host/records"
 import type { PersonEnd, PersonMessage } from "@legion/envoy-client/host/session-mail-host"
 import { lostAnswers } from "@legion/envoy-client/lost-answer"
+import type { ShellCommandOutcome } from "@legion/envoy-client/shell-host"
+import { terminalShellCommand } from "@legion/envoy-client/shell-host"
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
@@ -64,6 +66,7 @@ import {
   createRecordedUserTurns,
   PICTURES_TIMEOUT_MS,
   replyWarning,
+  shellReply,
   takeWithdrawn,
 } from "./recorded-user-turns"
 import type { TakenMessage } from "./taken-messages"
@@ -208,6 +211,12 @@ export interface UserTurnRouterOptions {
   readonly refreshSettings: () => void
   readonly warn: (text: string) => void
   readonly tell?: TellSession
+  readonly shellCommand?: (
+    command: string,
+    line: string,
+    messageId: string,
+    sessionId: string,
+  ) => Promise<ShellCommandOutcome>
   readonly commandWaitingMs?: number
   readonly records?: ClaudeRecordRuntime
   readonly lateRowMs?: number
@@ -329,6 +338,7 @@ interface RouterWrites {
   readonly track: (write: Promise<void>) => Promise<void>
   readonly take: (take: TakenMessage) => Promise<void>
   readonly answer: (post: () => Promise<void>, takes?: TakenMessage) => Promise<void>
+  readonly trackReply: (reply: Promise<void>) => void
   readonly answersPosted: () => Promise<void>
   readonly idle: () => Promise<void>
 }
@@ -355,6 +365,7 @@ function routerWrites(
       answers.track(
         takes === undefined ? post() : postThenRecordTake(post, () => void take(takes)),
       ),
+    trackReply: (reply) => void answers.track(reply),
     async answersPosted() {
       await Promise.all([answers.idle(), state.refusalsSettled()])
     },
@@ -620,12 +631,8 @@ export function createModUserTurnRouter<Effort>(
   ): Promise<void> => {
     if (body === undefined) return
     const outcome = final?.outcome
-    const posting = () =>
-      post(
-        delivery,
-        { body, ...(outcome === undefined ? {} : { command_outcome: outcome }) },
-        final?.acceptingSessionId,
-      )
+    const result = { body, ...(outcome === undefined ? {} : { command_outcome: outcome }) }
+    const posting = () => post(delivery, result, final?.acceptingSessionId)
     try {
       await writes.answer(
         posting,
@@ -635,7 +642,7 @@ export function createModUserTurnRouter<Effort>(
       )
     } catch (error) {
       warn(replyWarning(delivery.id, error))
-      if (final !== undefined) lost.tell(delivery, { body }, final.acceptingSessionId, error)
+      if (final !== undefined) lost.tell(delivery, result, final.acceptingSessionId, error)
     }
   }
 
@@ -718,6 +725,23 @@ export function createModUserTurnRouter<Effort>(
     return await readStopOutcome(options.dispatch, sessionId, person)
   }
 
+  const runShell = async (
+    delivery: DispatchDelivery,
+    body: string,
+    command: string,
+    acceptingSessionId: string,
+  ): Promise<void> => {
+    if (options.shellCommand === undefined) return
+    const result = await shellReply(
+      options.shellCommand,
+      command,
+      body,
+      delivery.id,
+      acceptingSessionId,
+    )
+    await answer(delivery, result.body, { acceptingSessionId, outcome: result.command_outcome })
+  }
+
   return {
     ...createRecordedUserTurns(options, mod, { inPane, waitingMs, shownPictures }),
     stopOutcome,
@@ -754,6 +778,22 @@ export function createModUserTurnRouter<Effort>(
       if (accept === undefined) return undefined
       if (accept === "withdrawn") return withdrawnTurn(startHandoff)
       const { delivery, turn } = accept
+      const shellCmd =
+        options.shellCommand !== undefined && !comesAgain
+          ? terminalShellCommand(turn.body)
+          : undefined
+      if (shellCmd !== undefined) {
+        return {
+          acceptedKind: "command",
+          handoff: () => {
+            const shell = runShell(delivery, turn.body, shellCmd, acceptingSessionId)
+            writes.trackReply(shell)
+            void shell.catch((error: unknown) => {
+              warn(`a shell command from Dispatch failed — ${messageFor(error)}`)
+            })
+          },
+        }
+      }
       if (turn.body.startsWith("/")) {
         return {
           acceptedKind: "command",
