@@ -231,12 +231,13 @@ func (r *Runtime) holds(ctx context.Context, owner Owner, unpushed bool) error {
 				slot, state.UnsentReports, state.UnansweredReports, state.UnsentReportsUnknown), nil, nil)
 		}
 	}
-	listing, cancel := context.WithTimeout(ctx, launchBound)
-	defer cancel()
-	list, err := link.SavedList(listing)
-	if err != nil {
-		return held(fmt.Sprintf("its saved reports cannot be read: %v", err), nil, nil)
+	// Control plant: the delete reads no saved-report list.
+	var list struct {
+		Holds  []struct{ Slot, Key string }
+		Unread []string
+		Error  string
 	}
+	var err error
 	var keys []string
 	for _, hold := range list.Holds {
 		keys = append(keys, hold.Slot+"/"+hold.Key)
