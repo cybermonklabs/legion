@@ -10,11 +10,16 @@ const OLD_COPIES_MS = 60_000;
 const RECORD_LOST = /record of the messages that it handled was lost/gi;
 /** The line of a start at which only the gap shows the loss. Where Envoy names a message that the record lacks, the line goes on with "or" instead. */
 const ONLY_THE_GAP = "record of the messages that it handled was lost. A message can come again";
+const LIST_LOST = /follows no topic any more/i;
 const PUT_BACK = /that this session has had are missing in this conversation/i;
 const OTHER_SIGN = "record of the messages that it handled was lost, or this conversation was put back";
 /** The host's words for a gap, beside those for the record. */
 const A_GAP = /may be missing|mail can be missing|stream recreated/i;
 const timesIn = (lines: readonly string[]): number => lines.reduce((count, line) => count + [...line.matchAll(RECORD_LOST)].length, 0);
+
+/** The topics that the record holds as Envoy's last answer. */
+const listedIn = (records: readonly Json[]): readonly string[] =>
+  (records.flatMap(({ payload }) => [payload?.list, payload?.native?.list]).filter((list) => list !== undefined && list !== null).at(-1)?.topics as readonly string[] | undefined) ?? [];
 
 /** The last message that Envoy's own record of the session names as handled. Each start reads the name from there. */
 async function namedAsHandled({ relay }: NativeSession, id: string): Promise<{ readonly records: number; readonly ofTheSession: readonly string[]; readonly named: readonly string[] }> {
@@ -107,7 +112,12 @@ export async function losesItsRecord(session: NativeSession, onANewDisk: () => N
       return [name, { rows: own.length, saysRepeat: own.filter((card) => card.includes(MAY_BE_A_REPEAT)).length, read: next.requests(words) }];
     }));
   };
-  const atTheStart = { counts: await counted(), recordLost: timesIn(await told(next, id)), stillOwed: timesIn(await owedLines(next, id)) };
+  const linesAtTheStart = { told: await told(next, id), owed: await owedLines(next, id) };
+  const topicsAtTheStart = listedIn(await next.records(id));
+  const atTheStart = {
+    counts: await counted(), recordLost: timesIn(linesAtTheStart.told), stillOwed: timesIn(linesAtTheStart.owed), topics: topicsAtTheStart,
+    isStillFollowed: topicsAtTheStart.some((topic) => topic.includes(issue)), saysListLost: linesAtTheStart.told.concat(linesAtTheStart.owed).some((line) => LIST_LOST.test(line)),
+  };
   const waitingCommand = command === undefined ? null : await attemptsOf(next, waiting);
   await next.stopInOrder();
   await next.resume();
@@ -143,6 +153,7 @@ export async function losesItsRecord(session: NativeSession, onANewDisk: () => N
   assert.deepEqual([counts.fresh!.rows, counts.fresh!.read > 0, counts.later!.rows, counts.later!.read > 0, counts.later!.saysRepeat], [1, true, 1, true, 0], "A message that was sent after the loss does not show once, or the agent did not read it, or a new one is called a repeat");
   assert.deepEqual([found.recordLost, found.stillOwed, found.isRecordLossRead, found.isOtherSignRead], [1, 0, true, false], `The agent reads ${found.recordLost} times that its record was lost, and once is right, without the words for a conversation that was put back`);
   assert.deepEqual([atTheStart.recordLost, atTheStart.stillOwed], [1, 0], `Before the program starts once more, the agent has read ${atTheStart.recordLost} times that its record was lost`);
+  assert.equal(atTheStart.saysListLost, !atTheStart.isStillFollowed, `The session ${atTheStart.isStillFollowed ? "still follows" : "no longer follows"} its topic, and the agent ${atTheStart.saysListLost ? "reads" : "does not read"} that its list was lost`);
   assert(!said.concat(owed).some((line) => PUT_BACK.test(line)), "The agent reads that its conversation was put back, and it was not");
   if (commands !== null) {
     assert.equal(commands.ranAfter, 1, "A command that a person sends once the session is back does not run once");
