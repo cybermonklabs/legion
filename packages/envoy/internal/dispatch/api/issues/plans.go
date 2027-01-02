@@ -643,7 +643,7 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 			return nil, nil, err
 		}
 	}
-	if write.taskForm && write.trees != nil {
+	if write.taskForm && write.trees != nil && (write.written.Document == nil || write.written.Document.Version <= 1) {
 		if err := issuekit.AssertPlanDependencyGraph(ctx, tx, write.trees, write.written); err != nil {
 			return nil, nil, err
 		}

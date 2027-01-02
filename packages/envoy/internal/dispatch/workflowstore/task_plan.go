@@ -291,7 +291,7 @@ func validateTaskPlan(issue string, tasks []PlanTask) error {
 			return err
 		}
 	}
-	return validateTaskMergeWaits(issue, tasks)
+	return nil
 }
 
 // ValidateTaskPlanModels refuses two named models for the same explicit agent key.

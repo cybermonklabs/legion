@@ -205,6 +205,11 @@ func (write PlanWrite) attributes() (string, []attribute, error) {
 		if err := validateTaskPlan(write.Issue, write.Tasks); err != nil {
 			return "", nil, err
 		}
+		if document.Version <= 1 {
+			if err := validateTaskMergeWaits(write.Issue, write.Tasks); err != nil {
+				return "", nil, err
+			}
+		}
 		if write.Group != "" {
 			switch write.Group {
 			case "owner", "default", "owner-alone":
