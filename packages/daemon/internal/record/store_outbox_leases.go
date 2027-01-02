@@ -325,8 +325,12 @@ func ReleaseFirstTaskNoticePublish(ctx context.Context, tx pgx.Tx, row OutboxRow
 
 // CountTaskNoticeRefusal advances the key of a refused CI notice while keeping the saved recipient and content.
 func CountTaskNoticeRefusal(ctx context.Context, tx pgx.Tx, row OutboxRow, refusedKey, nextKey string) error {
+	// A definite refusal of the check's earlier key says that nothing under that key is stored for the
+	// role, so the key is given up with it: a later send goes out under a key of its recipient.
 	tag, err := tx.Exec(ctx, `update outbox set refusals = refusals + 1,
-		first_publish = jsonb_set(first_publish, '{dedupe_key}', to_jsonb($4::text))
+		first_publish = jsonb_set(first_publish, '{dedupe_key}', to_jsonb($4::text)),
+		task_check_failure = case when task_check_failure->>'earlier_key' = $3
+			then task_check_failure - 'earlier_key' else task_check_failure end
 		where id = $1 and `+heldUnder("$2")+` and first_publish->>'dedupe_key' = $3`,
 		row.ID, row.LeaseToken, refusedKey, nextKey)
 	if err != nil {
