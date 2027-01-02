@@ -297,12 +297,14 @@ func reportLeaksOnSignal(process string) {
 	signal.Notify(signals, syscall.SIGUSR2)
 	go func() {
 		var marked goleak.Option
+		var markedOthers map[string]bool
 		for range signals {
 			http.DefaultTransport.(*http.Transport).CloseIdleConnections()
 			if marked == nil {
 				marked = goleak.IgnoreCurrent()
-				others, calls := leastGoroutines()
-				fmt.Fprintf(os.Stderr, runBoundsLeakLine, process, others, calls, liveAfterCollection(), "marked")
+				others, calls := goroutineCounts(goroutineStacks())
+				markedOthers = others
+				fmt.Fprintf(os.Stderr, runBoundsLeakLine, process, len(others), calls, liveAfterCollection(), "marked")
 				continue
 			}
 			var found error
@@ -317,38 +319,52 @@ func reportLeaksOnSignal(process string) {
 			if found != nil {
 				verdict = strings.ReplaceAll(found.Error(), "\n", " | ")
 			}
-			others, calls := leastGoroutines()
+			others, calls := goroutinesOfTheMark(markedOthers, found == nil)
 			fmt.Fprintf(os.Stderr, runBoundsLeakLine, process, others, calls, liveAfterCollection(), verdict)
 		}
 	}()
 }
 
-func leastGoroutines() (others, calls int) {
-	others, calls = goroutineCounts()
-	for range 20 {
-		time.Sleep(100 * time.Millisecond)
-		other, call := goroutineCounts()
-		others, calls = min(others, other), min(calls, call)
+func goroutinesOfTheMark(marked map[string]bool, clean bool) (int, int) {
+	giveUp := time.Now().Add(10 * time.Second)
+	for {
+		others, calls := goroutineCounts(goroutineStacks())
+		if !clean || !time.Now().Before(giveUp) || onlyMarked(others, marked) {
+			return len(others), calls
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
-	return others, calls
 }
 
-func goroutineCounts() (others, calls int) {
+func onlyMarked(others, marked map[string]bool) bool {
+	for id := range others {
+		if !marked[id] {
+			return false
+		}
+	}
+	return true
+}
+
+func goroutineStacks() []byte {
 	stacks := make([]byte, 1<<20)
 	for {
 		written := runtime.Stack(stacks, true)
 		if written < len(stacks) {
-			stacks = stacks[:written]
-			break
+			return stacks[:written]
 		}
 		stacks = make([]byte, 2*len(stacks))
 	}
+}
+
+func goroutineCounts(stacks []byte) (others map[string]bool, calls int) {
+	others = map[string]bool{}
 	for goroutine := range bytes.SplitSeq(bytes.TrimSpace(stacks), []byte("\n\n")) {
 		if agentCallStack(goroutine) {
 			calls++
-		} else {
-			others++
+			continue
 		}
+		id, _, _ := bytes.Cut(bytes.TrimPrefix(goroutine, []byte("goroutine ")), []byte(" "))
+		others[string(id)] = true
 	}
 	return others, calls
 }
