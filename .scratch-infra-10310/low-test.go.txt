@@ -1,0 +1,43 @@
+// TestAPartialIndexAfterADropIfExistsOfItsNameRefusesOnlyForItsPredicate runs check on the shape of the
+// store migration 20261229185645_outbox_pause_due_merge_uncertain: a DROP INDEX IF EXISTS, with no
+// schema, of an index of the previous release, and then a partial index of that name on the previous
+// release's table, with a record of the DROP. The DROP finds the index in public and drops it, and the
+// CREATE INDEX then makes the new one in public, so the index refuses for its WHERE predicate alone,
+// not for its name. In the control the DROP names another schema, public keeps the index, and the
+// index refuses for its name too.
+func TestAPartialIndexAfterADropIfExistsOfItsNameRefusesOnlyForItsPredicate(t *testing.T) {
+	const (
+		previous = "create table claims (token text primary key);\ncreate index claims_by_token on claims (token);\n"
+		create   = "create index claims_by_token on claims (token) where token <> '';"
+	)
+	predicate := "index claims_by_token on public.claims has a WHERE predicate"
+	for _, tc := range []struct {
+		name, drop string
+		shadow     bool
+	}{
+		{"a partial index after DROP INDEX IF EXISTS of its name", "drop index if exists claims_by_token;", false},
+		{"control: a partial index after DROP INDEX IF EXISTS of its name in another schema", "drop index if exists side.claims_by_token;", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sql := tc.drop + "\n" + create + "\n"
+			before := maps.Clone(claimsReader)
+			before[daemon+"/internal/store/migrations/20260101000000_previous.up.sql"] = previous
+			gitRepository(t, before, map[string]string{recordedProbe: sql})
+			useRecords(t, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(sql), previous: []string{commitAt(t, "HEAD~1")},
+				findings: []string{"DROP sha256:" + fileSum(tc.drop)}, reason: "the drop's audit"})
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
+			if want := refusedAs("DROP", tc.drop) + "\naccepted by record: the drop's audit\n"; !strings.Contains(out.String(), want) {
+				t.Errorf("output = %q, want the record to accept %q", out.String(), want)
+			}
+			reason := predicate
+			if tc.shadow {
+				reason = takesName("claims_by_token") + "; " + predicate
+			}
+			assertRefusals(t, out.String(), err, []refusal{{"INDEX", create, reason}})
+			if shadowed := err != nil && strings.Contains(err.Error(), takesName("claims_by_token")); shadowed != tc.shadow {
+				t.Errorf("check = %v with output %q, want the reason %q: %v", err, out.String(), takesName("claims_by_token"), tc.shadow)
+			}
+		})
+	}
+}
