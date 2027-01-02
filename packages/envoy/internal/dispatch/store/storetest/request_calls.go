@@ -814,8 +814,9 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		),
 	},
 	"issue_resolved_recompute": {
-		Rows:  []string{catalogueIssues, catalogueIssueComponents},
-		Calls: ownerCalls(`select public.issue_resolved_recompute(array['CAT-1'], true)`),
+		Rows:   []string{catalogueIssues, catalogueIssueComponents},
+		Calls:  ownerCalls(`select public.issue_resolved_recompute(array['CAT-1'], true)`),
+		Unread: map[string]string{"refs": "refs is the name of a Go package in the function's comments"},
 	},
 	"priority_members_recompute": {
 		Rows:  []string{catalogueIssues},
