@@ -349,3 +349,39 @@ func TestTheWorkAndTheHeldTasksOfAProjectKeepTheirReaders(t *testing.T) {
 		}
 	}
 }
+
+func TestTheThreeReadsAnswerTwoUnknownProjectsAlike(t *testing.T) {
+	t.Parallel()
+	rig := newWorkRig(t)
+	const known, missing = apitest.PrivateTestProject, "NONE"
+	setStatus(t, rig, "todo", rig.Issue(t, known, "Of a project that its owner alone knows", nil))
+	rig.MakePrivate(t)
+	const limited = "listed@other.example"
+	testserver.SeedMember(t, rig.Database, rig.Deps, limited, string(model.MemberRestricted), apitest.BrokerTestProject)
+	as := func(login string) func(string) *httptest.ResponseRecorder {
+		return func(path string) *httptest.ResponseRecorder {
+			return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodGet, path, nil, "", ""), login))
+		}
+	}
+	by := func(token string) func(string) *httptest.ResponseRecorder {
+		return func(path string) *httptest.ResponseRecorder { return rig.Send(t, token, http.MethodGet, path, nil) }
+	}
+	for reader, ask := range map[string]func(string) *httptest.ResponseRecorder{
+		"a person": as("mallory@example.com"), "a limited member": as(limited), "another project's daemon": by(workDaemon),
+		"a read-only token": by(workReadOnly), "a token of another project": by(apitest.ScopedToken), "a service with no person": by(workService),
+	} {
+		for _, read := range []string{"work", "held-tasks", "admission-block"} {
+			for _, fault := range []string{"", "?include=ranks", "?as_of=yesterday", "?cursor=none&cursor=none", "?%zz"} {
+				one, other := ask("/api/internal/projects/"+known+"/"+read+fault), ask("/api/internal/projects/"+missing+"/"+read+fault)
+				if one.Code < http.StatusBadRequest || one.Code != other.Code || strings.ReplaceAll(one.Body.String(), known, missing) != other.Body.String() {
+					t.Errorf("%s asks for %s%s: %d %s for the one project and %d %s for the other, want one answer", reader, read, fault, one.Code, one.Body, other.Code, other.Body)
+				}
+			}
+		}
+	}
+	for _, read := range []string{"work", "admission-block"} {
+		if owner := as(apitest.BrokerTestPerson)("/api/internal/projects/" + known + "/" + read); apitest.GateRefusalOf(owner).Code == apicode.ProjectNotFound.Name() {
+			t.Errorf("the project's owner asks for its %s: %d %s, want a project that is found", read, owner.Code, owner.Body)
+		}
+	}
+}
