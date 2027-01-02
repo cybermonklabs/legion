@@ -23,9 +23,9 @@ func TestAConversationHasTheKeysOfItsFirstPost(t *testing.T) {
 	const post = `insert into comments (author, direct_session_id, body) values ($1::jsonb, $2, 'Words.')`
 	conversations := []struct{ name, root string }{
 		{"to an agent of a public project", store(post, carolWrites, agentOfPublic)},
-		{"that quotes a block of a hidden comment", store(`insert into comments (author, direct_session_id, body, replies_to_block) values ($1::jsonb, $2, 'Words.', 'dispatch://DIRPRIV-1/comment/' || $3::text)`,
+		{"that quotes a block of a hidden comment", store(`insert into comments (author, direct_session_id, body, answers, replies_to_block) values ($1::jsonb, $2, 'Words.', $3::uuid, 'dispatch://DIRPRIV-1/comment/' || $3::uuid)`,
 			carolWrites, agentOfPublic, hidden)},
-		{"that answers a hidden comment", store(`insert into comments (author, direct_session_id, body, answers, replies_to_quote) values ($1::jsonb, $2, 'Words.', $3, 'On the issue.')`,
+		{"that quotes the words of a hidden comment", store(`insert into comments (author, direct_session_id, body, answers, replies_to_quote) values ($1::jsonb, $2, 'Words.', $3, 'On the issue.')`,
 			carolWrites, agentOfPublic, hidden)},
 		{"to an agent of a private project", store(post, carolWrites, agentOfPrivate)},
 		{"to an agent without a project", store(post, carolWrites, agentUnplaced)},
@@ -79,10 +79,9 @@ func TestAConversationHasTheKeysOfItsFirstPost(t *testing.T) {
 		t.Fatalf("the outsider may not read %d of the %d first posts, want some", before, len(conversations))
 	}
 
-	changeRow(t, database, `update agent_sessions set project_key = 'DIRPRIV' where id = $1`, agentOfPublic)
-	changeRow(t, database, `update comments set body = 'Changed.', edited_at = now() where id = $1::uuid`, conversations[0].root)
-	requireKeys("after a first post came into the private project")
-	if after := requireAccess("after a first post came into the private project"); after != before+1 {
-		t.Errorf("after a first post came into the private project, %d first posts are hidden, want %d", after, before+1)
+	changeRow(t, database, `update comments set answers = $2::uuid, replies_to_quote = 'On the issue.' where id = $1::uuid`, conversations[0].root, hidden)
+	requireKeys("after a first post came to quote a hidden comment")
+	if after := requireAccess("after a first post came to quote a hidden comment"); after != before+1 {
+		t.Errorf("after a first post came to quote a hidden comment, %d first posts are hidden, want %d", after, before+1)
 	}
 }
