@@ -31,6 +31,7 @@ func TestAStopReadsItsStatusWithinTheRequestWhileClosesStall(t *testing.T) {
 	r := newRig(t)
 	log := &stalledCloses{Log: r.log}
 	r.reopenWith(log)
+	const kept = 3
 	for i := 0; i < kept; i++ {
 		r.e.closes.keep(ticketClose{session: r.sid, attempt: uuid.New(), launcher: uuid.New(),
 			what:  fmt.Sprintf("call stalled-%d", i),
