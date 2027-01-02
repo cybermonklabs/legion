@@ -823,6 +823,7 @@ func TestASearchByMeaningAtACutFindsItsDocumentsByTheWordIndex(t *testing.T) {
 		tree := apitest.NewSearchPlanTree(t, searchPlanAtTheCut(t, w.database, sent, nil, "analyze"))
 		nested := apitest.NewSearchPlanTree(t, searchPlanAtTheCut(t, w.database, sent, []string{"set local enable_hashjoin = off", "set local enable_mergejoin = off"}, "analyze"))
 		for way, tree := range map[string]apitest.SearchPlanTree{"by the plan that PostgreSQL takes": tree, "by nested loops alone": nested} {
+			probePlan(t, search.project+" "+search.words+" "+way, tree.Plan)
 			var texts, tested float64
 			for at, node := range tree.Nodes {
 				if node.SubplanName == "CTE text_standing" {
@@ -1797,4 +1798,40 @@ func cutReadsByScan(tree apitest.SearchPlanTree, nodes []int) string {
 		}
 	}
 	return lines.String()
+}
+
+func probePlan(t *testing.T, label string, plan json.RawMessage) {
+	t.Helper()
+	var read any
+	if err := json.Unmarshal(plan, &read); err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	var walk func(at any, depth int, inside bool)
+	walk = func(at any, depth int, inside bool) {
+		switch v := at.(type) {
+		case []any:
+			for _, one := range v {
+				walk(one, depth, inside)
+			}
+		case map[string]any:
+			if of, is := v["Plan"]; is {
+				walk(of, depth, inside)
+				return
+			}
+			name, _ := v["Subplan Name"].(string)
+			if name == "CTE text_visible" {
+				inside, depth = true, 0
+			} else if name == "CTE text_standing" || name == "CTE text_bounds" {
+				lines = append(lines, fmt.Sprintf("%s expects %v, gives %v", name, v["Plan Rows"], v["Actual Rows"]))
+			}
+			if inside && depth < 4 {
+				filter := fmt.Sprint(v["Filter"], " ", v["Join Filter"])
+				lines = append(lines, fmt.Sprintf("%s%v %v %v | expects %v cost %v..%v | gives %v loops %v removed %v | %.90s", strings.Repeat("  ", depth), v["Parent Relationship"], v["Node Type"], v["CTE Name"], v["Plan Rows"], v["Startup Cost"], v["Total Cost"], v["Actual Rows"], v["Actual Loops"], v["Rows Removed by Filter"], filter))
+			}
+			walk(v["Plans"], depth+1, inside)
+		}
+	}
+	walk(read, 0, false)
+	t.Logf("PROBE %s\n%s", label, strings.Join(lines, "\n"))
 }
