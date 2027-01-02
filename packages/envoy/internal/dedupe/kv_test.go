@@ -894,6 +894,50 @@ func TestALedgersTakeOverAnswersTheForwardsTheAttemptItTookOverIntended(t *testi
 	}
 }
 
+func TestALedgersHeldAnswerNamesTheForwardsTheHoldingAttemptIntends(t *testing.T) {
+	kv := openTestBucket(t)
+	intended := Forward{Digest: "digest of the holding attempt's forward", Holder: "ses_target", MsgID: "envoy.caller.key:agent.ses_target"}
+	for name, pods := range map[string]func(clock *testClock) (holding, asking Ledger, held Verdict){
+		"memory": func(clock *testClock) (Ledger, Ledger, Verdict) {
+			memory := newTestMemory(clock)
+			return memory, memory, InFlight
+		},
+		"kv of one process": func(clock *testClock) (Ledger, Ledger, Verdict) {
+			ledger := newTestKV(kv, "boot-a", clock)
+			return ledger, ledger, InFlight
+		},
+		"kv of another boot": func(clock *testClock) (Ledger, Ledger, Verdict) {
+			return newTestKV(kv, "boot-a", clock), newTestKV(kv, "boot-b", clock), Deferred
+		},
+		"joining": func(clock *testClock) (Ledger, Ledger, Verdict) {
+			joining := NewJoining(testTakeoverAfter)
+			joining.Join(newTestKV(kv, "boot-a", clock))
+			return joining, joining, InFlight
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			clock := newTestClock()
+			holding, asking, verdict := pods(clock)
+			key := "publish.holding." + name
+			first := mustAttempt(t, holding, key, "ses_target", Proceed, intended)
+			if len(first.Holding) != 0 {
+				t.Fatalf("a first attempt names %+v as held, want nothing", first.Holding)
+			}
+			held := mustAttempt(t, asking, key, "ses_target", verdict)
+			if !slices.Equal(held.Holding, []Forward{intended}) || len(held.InDoubt) != 0 {
+				t.Fatalf("the %s answer names %+v held and %+v in doubt, want the forward the holding attempt intends held and nothing in doubt",
+					verdict, held.Holding, held.InDoubt)
+			}
+			if err := holding.Record(first); err != nil {
+				t.Fatalf("Record: %v", err)
+			}
+			if got := mustAttempt(t, asking, key, "ses_target", Delivered).Holding; len(got) != 0 {
+				t.Fatalf("the delivered answer names %+v as held, want nothing", got)
+			}
+		})
+	}
+}
+
 func TestALedgersTakeOverKeepsTheLastForwardsIntended(t *testing.T) {
 	kv := openTestBucket(t)
 	for name, ledgerOn := range map[string]func(clock *testClock) Ledger{

@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A CI notice that moves to the role's next session after its first session ended now reaches that
+  session once. Before, when the first send's answer was lost and the session then ended, the notice
+  went out again under a new key made from the next session. The next session could then get it twice:
+  once as the first session's unread copy, which the listener hands over or the role's mailbox keeps,
+  and once from the new send. Now the notice keeps the key of the send that may have reached the role.
+  The listener gives the next holder one copy of a message under that key, and the role service answers
+  the repeat from the copy it recorded: where the first session read the notice there, the next
+  session is not told, as for an accepted notice whose answer arrived. After a definite refusal nothing was
+  stored, and the notice still goes out under a key of the next session.
+time: 2027-01-02T09:33:33Z

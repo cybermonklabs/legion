@@ -17,6 +17,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+// TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds: a role publish's forward to a holder that
+// lost the role is stored past its fence, and the publish is answered by what the route's withdrawal of that forward
+// finds. In each row the new holder gets the message once. Where the publish answered 503, the sender's retry under the
+// same key finds the copy that the hand-over gave the new holder through the delivery ledger, and is answered as a
+// repeat of it: the new holder holds the message once, not a second copy under the retry's event id.
 func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -103,13 +108,6 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			if wantMarks := map[bool]int{true: 1, false: 0}[tc.withdrawn]; marks != wantMarks {
 				t.Fatalf("the kept lane holds %d withdrawal marks of %s, want %d", marks, eventID, wantMarks)
 			}
-			retryEventID := func(retry *httptest.ResponseRecorder) string {
-				delivered := requireAnswered(t, "the sender's retry", retry, b)
-				if delivered.EventID == "" || delivered.EventID == eventID {
-					t.Fatalf("the sender's retry answered with event id %q, want a new id distinct from %q", delivered.EventID, eventID)
-				}
-				return delivered.EventID
-			}
 			wantEvent := eventID
 			rig.sweep(rig.cfg(), role)
 			rig.sweep(rig.cfg(), role)
@@ -121,15 +119,13 @@ func TestAPublishForwardStoredPastItsFenceIsAnsweredByWhatItsWithdrawalFinds(t *
 			}
 			if tc.wantStatus == http.StatusServiceUnavailable {
 				retry := rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body)
-				retryEvent := retryEventID(retry)
-				again := rig.throughHandover(next, b, role)
-				heardUnder(t, again, message, retryEvent, "the role's holder "+b+", from the retry")
-				events := map[string]bool{}
-				for _, frame := range framesOf(append(got, again...), message) {
-					events[frame.item.EventID] = true
+				if repeat := requireAnswered(t, "the sender's retry", retry, b); repeat.EventID != eventID || !repeat.Duplicate {
+					t.Fatalf("the sender's retry answered %s, want a duplicate of %s, the copy that the hand-over gave %s", retry.Body.String(), eventID, b)
 				}
-				if len(events) != 2 {
-					t.Fatalf("after the retry the role's holder received the message under %d event ids, want 2: the accepted duplicate of the 503 branch", len(events))
+				again := rig.throughHandover(next, b, role)
+				if frames := framesOf(again, message); len(frames) != 0 {
+					t.Fatalf("after the retry the role's holder %s received the message again (frames %v), want no second copy: the hand-over gave it the message under the key",
+						b, frameEvents(frames))
 				}
 			}
 		})

@@ -69,6 +69,11 @@ type Keep struct {
 	Copy        *KeptCopyIdentity
 	CopyInvalid bool
 	WriterCopy  *KeptCopyIdentity
+	// From is, on a role forward of a takeover's copy, the sequence of that copy on the role's kept lane, whose
+	// identity names the key that the message first went out under. It is a pointer and not a key: a reader
+	// believes it only after it reads that copy on the kept lane, which only the listener writes, and finds the
+	// forward's own key in it.
+	From uint64
 	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
 	// header took it past the server's max payload, and is given that copy. No header carries it.
 	OriginDropped func(contracts.Envelope)
@@ -82,6 +87,7 @@ const (
 	KeptReceiptKeyHeader     = "Envoy-Receipt-Key"
 	KeptReceiptRoleHeader    = "Envoy-Receipt-Role"
 	KeptReceiptProjectHeader = "Envoy-Receipt-Project"
+	KeptFromHeader           = "Envoy-Kept-From"
 )
 
 type KeptReceipt struct {
@@ -125,6 +131,9 @@ func KeepOf(subject string, header nats.Header) Keep {
 		keep.Origin = origin
 	}
 	keep.Copy, keep.CopyInvalid = keptIdentityOf(subject, header)
+	if from, err := strconv.ParseUint(header.Get(KeptFromHeader), 10, 64); err == nil && from > 0 {
+		keep.From = from
+	}
 	return keep
 }
 
@@ -150,9 +159,9 @@ func (k Keep) header() nats.Header {
 			KeptKeepKeyHeader: {k.Key},
 		}
 	}
-	if k.Receipts || k.Keyed || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" {
+	if k.Receipts || k.Keyed || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" || k.From != 0 {
 		if header == nil {
-			header = make(nats.Header, 7)
+			header = make(nats.Header, 8)
 		}
 		if !k.Since.IsZero() {
 			header.Set(KeptSinceHeader, strconv.FormatInt(k.Since.UnixMilli(), 10))
@@ -173,6 +182,9 @@ func (k Keep) header() nats.Header {
 		}
 		if k.Origin != "" {
 			header.Set(native.HeaderOriginSubject, k.Origin)
+		}
+		if k.From != 0 {
+			header.Set(KeptFromHeader, strconv.FormatUint(k.From, 10))
 		}
 	}
 	return header
