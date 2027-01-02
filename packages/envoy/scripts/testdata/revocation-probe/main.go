@@ -98,6 +98,7 @@ type options struct {
 
 	tokens, endedRows              int
 	dispatchBinary, listenerBinary string
+	lossBinary                     string
 	dispatchURL                    string
 }
 
@@ -127,6 +128,7 @@ func run(args []string) int {
 	fs.IntVar(&o.endedRows, "ended-rows", 0, "tenfold: how many ended pods and accounts are stored before the load, at most 200000 (REVOCATION_CHECK_ENDED_ROWS)")
 	fs.StringVar(&o.dispatchBinary, "dispatch-binary", "", "loss: the Dispatch server built from this checkout")
 	fs.StringVar(&o.listenerBinary, "listener-binary", "", "loss: the listener built from this checkout")
+	fs.StringVar(&o.lossBinary, "loss-binary", "", "loss: the program built from this checkout that takes access away")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
@@ -195,9 +197,12 @@ func run(args []string) int {
 	defer rep.close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	defer runCleanups()
+	defer func() { _ = runCleanups() }()
 	if err := guarded(func() error { return mode(ctx, rep, o) }); err != nil {
 		rep.add(o.mode+".setup", false, "the mode's stand-ins, brokers and credentials are in place", "the run stopped: "+err.Error(), nil)
+	}
+	if err := runCleanups(); err != nil {
+		rep.add(o.mode+".cleanup", false, "the mode's stand-ins end well", err.Error(), nil)
 	}
 	rep.missing(expected)
 	if !rep.passed() {
@@ -330,14 +335,16 @@ var (
 	cleanups   []func()
 )
 
-// runCleanups runs every Cleanup in the reverse of the order they were registered.
-func runCleanups() {
+// runCleanups runs every Cleanup in the reverse of the order they were registered, and answers what failed.
+func runCleanups() error {
 	cleanupsMu.Lock()
 	defer cleanupsMu.Unlock()
+	var failed error
 	for i := len(cleanups) - 1; i >= 0; i-- {
-		cleanups[i]()
+		failed = errors.Join(failed, guarded(func() error { cleanups[i](); return nil }))
 	}
 	cleanups = nil
+	return failed
 }
 
 // --- The handshake with the script --------------------------------------------------------------
