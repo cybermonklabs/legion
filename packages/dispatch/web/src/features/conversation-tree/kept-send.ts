@@ -71,6 +71,7 @@ function anewOver({ request, ...edit }: FrozenEdit, words_revision: string): Fro
 function createSend(create: FrozenWrite, state: KeptState): KeptSend {
   const { isReadSince, login, now, tree } = state;
   if (create.reused === true) return { held: "maybeSaved" };
+  if (create.key !== "") return { go: create };
   const tellsAge = knownSince(create, now) !== undefined;
   if (!tellsAge && !isReadSince) return { held: "unread" };
   const write = tellsAge
@@ -93,7 +94,7 @@ function editSend(edit: FrozenEdit, line: Line, state: KeptState): KeptSend {
     row !== undefined && edit.over.some((words) => rowHolds(row, words, edit.clashed));
   if (isKnownYoung(edit, now)) return isOver ? { go: edit } : { held: "changed" };
   const revision = isOver ? revisionOf(row) : undefined;
-  return revision !== undefined && Number(revision) <= 1
+  return revision !== undefined
     ? { go: anewOver(edit, revision) }
     : { held: "maybeSaved" };
 }

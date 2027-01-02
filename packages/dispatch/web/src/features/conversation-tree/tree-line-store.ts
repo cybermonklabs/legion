@@ -978,7 +978,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       sync();
       const isStillRead = isReadSince && Date.now() - startedAt < READ_COUNTS_MS;
       const now = judged(key, write, isStillRead);
-      if ("held" in now || now.go.key !== write.key) throw new HeldBackError();
+      if ("held" in now && write.key === "") throw new HeldBackError();
     };
     flight(key, true);
     api.send(write.request, { goesOn, key: write.key, login }).then(
