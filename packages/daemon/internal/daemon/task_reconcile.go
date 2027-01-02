@@ -33,7 +33,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -255,10 +254,6 @@ func (e workflowBehindError) Error() string {
 // notification for this project lets intake check the event once the notification is old.
 func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) error {
 	err := q.reconcileWith(ctx, hint, q.reconcileEventReader())
-	if ctx.Err() == nil && errors.Is(err, runtime.ErrAwaitingPodRound) && onlyTaskStartWait(err) {
-		q.deferRead(hint)
-		return nil
-	}
 	if _, behind := err.(workflowBehindError); behind && ctx.Err() == nil &&
 		hint.Event > 0 && hint.Revision > 0 && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		return &intake.DispatchEventUnconfirmedError{Issue: hint.Issue, Event: hint.Event, Revision: hint.Revision, Err: err}
@@ -267,11 +262,6 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 }
 
 func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHint, events *reconcileEvents) (err error) {
-	defer func() {
-		if err == nil {
-			q.work.letWaitingRetrosGo(hint.Issue, func(string) bool { return true })
-		}
-	}()
 	if q.prepare != nil && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		if err := q.prepare(ctx, hint.Issue); err != nil {
 			return err
@@ -296,7 +286,6 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 			return q.withUnstoredEvent(ctx, hint, events, err)
 		}
 	}
-	q.work.letWithdrawnRetrosGo(snapshot)
 	if !snapshot.PositionalPlan() {
 		ctx = blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool { return key == snapshot.Issue })
 		snapshot.Admission.BlockedBy = nil

@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -90,51 +89,9 @@ func (w *workflowRuntime) stampRecordedBoot() {
 	}
 }
 
-const gatewayClassBootLine = "legion workflow boot queued a gateway-class write for each Sandbox whose mark differs from its target's"
-
-func (w *workflowRuntime) queueGatewayClassBoot(ctx context.Context, marks runtime.GatewayClassWriter) error {
-	differences, err := marks.GatewayClassDifferences(ctx)
-	if err != nil {
-		return fmt.Errorf("read the gateway-class marks of %s's Sandboxes at boot %d: %w", w.dispatchProject, w.bootRecord, err)
-	}
-	if err := w.enqueueGatewayClass(ctx, differences...); err != nil {
-		return err
-	}
-	w.log.Info(gatewayClassBootLine, "project", w.dispatchProject, "boot", w.bootRecord, "rows", len(differences))
-	return nil
-}
-
-func (w *workflowRuntime) enqueueGatewayClass(ctx context.Context, targets ...runtime.GatewayClassTarget) error {
-	if len(targets) == 0 {
-		return nil
-	}
-	now := time.Now().UTC()
-	rows := make([]record.OutboxRow, 0, len(targets))
-	for _, target := range targets {
-		row, err := gatewayClassRow(w.dispatchProject, target, now)
-		if err != nil {
-			return fmt.Errorf("queue the gateway-class write of %+v: %w", target, err)
-		}
-		rows = append(rows, row)
-	}
-	return store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		for _, row := range rows {
-			if err := w.records.Enqueue(ctx, tx, row); err != nil {
-				return fmt.Errorf("queue the gateway-class write keyed %s: %w", row.Issue, err)
-			}
-		}
-		return nil
-	})
-}
-
-func (w *workflowRuntime) startGatewayClassLane(ctx context.Context, marks runtime.GatewayClassWriter, callers *callerrecord.Keeper) error {
-	if marks != nil {
-		if err := marks.SetGatewayClassBoot(w.bootRecord); err != nil {
-			return fmt.Errorf("tell the runtime boot %d's id for the gateway-class mark: %w", w.bootRecord, err)
-		}
-	}
+func (w *workflowRuntime) startGatewayClassLane(ctx context.Context, callers *callerrecord.Keeper) error {
 	runner := &outbox{pool: w.pool, records: w.records, project: w.projectID, dispatchProject: w.dispatchProject, log: w.log,
-		now: time.Now, clock: supervise.RealClock{}, sweepEvery: w.outboxSweep, marks: marks,
+		now: time.Now, clock: supervise.RealClock{}, sweepEvery: w.outboxSweep,
 		runs: gatewayClassLaneOnly}
 	if callers != nil {
 		runner.callers = callers

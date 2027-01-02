@@ -14,31 +14,26 @@ import (
 var (
 	_ runtime.Runtime             = (*Runtime)(nil)
 	_ runtime.IssuePodReader      = (*Runtime)(nil)
-	_ runtime.IssuePodReplacer    = (*Runtime)(nil)
 	_ runtime.LaunchSessionNamer  = (*Runtime)(nil)
 	_ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 	_ runtime.PodWorkspaceReader  = (*Runtime)(nil)
 	_ runtime.IssueVolumeReader   = (*Runtime)(nil)
-	_ runtime.ActReader           = (*Runtime)(nil)
-	_ runtime.GatewayClassWriter  = (*Runtime)(nil)
 )
 
 type Call struct {
-	Method       string
-	Spec         runtime.SpawnSpec
-	Locator      runtime.Locator
-	Previous     *runtime.Locator
-	Released     runtime.Known
-	Pod          runtime.Known
-	Known        []runtime.Known
-	Grace        time.Duration
-	Tree         string
-	Issue        string
-	PodUID       string
-	Token        claim.Token
-	MergedHeads  []string
-	GatewayClass runtime.GatewayClassTarget
-	BootID       int64
+	Method      string
+	Spec        runtime.SpawnSpec
+	Locator     runtime.Locator
+	Previous    *runtime.Locator
+	Released    runtime.Known
+	Pod         runtime.Known
+	Known       []runtime.Known
+	Grace       time.Duration
+	Tree        string
+	Issue       string
+	PodUID      string
+	Token       claim.Token
+	MergedHeads []string
 }
 
 type SpawnResult struct {
@@ -62,78 +57,49 @@ type Runtime struct {
 	OnSpawn               func(ctx context.Context) error
 	RefuseLookupByID      bool
 	RefuseRunningPrevious bool
-	RoundPodEnds          runtime.RoundPodEnds
 
-	mu                    sync.Mutex
-	pending               *sync.Cond
-	calls                 []Call
-	spawns                []SpawnResult
-	resumes               []SpawnResult
-	probes                []ProbeResult
-	failures              map[string]error
-	drift                 map[claim.Token]runtime.DriftReasons
-	issueDrift            map[string]runtime.DriftReasons
-	repository            map[claim.Token]string
-	gone                  map[claim.Token]bool
-	processes             map[claim.Token]map[uint64]runtime.Locator
-	issuePods             map[string]string
-	keptVolumes           map[string]time.Time
-	sessions              map[claim.Token]string
-	work                  map[string]runtime.WorkspaceWork
-	holdReplace           func()
-	replaceNoPod          bool
-	holdIssue             func()
-	stopped               map[stoppedProcess]bool
-	holdStop              func(runtime.Locator)
-	suspendedOver         map[string]bool
-	onRead                func()
-	took                  map[string]bool
-	roundTook             map[string]bool
-	replaced              map[string]string
-	built                 int
-	sandboxGone           map[string]bool
-	turn                  sync.Mutex
-	holdResume            func()
-	holdProbe             func(runtime.Locator)
-	queue                 []runtime.Observation
-	minted                int
-	probesOf              map[claim.Token][]ProbeResult
-	gatewayWrites         map[runtime.GatewayClassTarget]gatewayWrite
-	gatewayDifferences    []runtime.GatewayClassTarget
-	gatewayDifferencesErr error
-	sleeps                map[string]issueSleep
-	holdSleep             func(issue string)
-	holdSuspend           func(issue string)
-	admitter              runtime.AgentAdmitter
-	quietSlots            map[string][]runtime.SlotAnswer
-}
-
-type gatewayWrite struct {
-	write runtime.GatewayClassWrite
-	err   error
+	mu          sync.Mutex
+	pending     *sync.Cond
+	calls       []Call
+	spawns      []SpawnResult
+	resumes     []SpawnResult
+	probes      []ProbeResult
+	failures    map[string]error
+	repository  map[claim.Token]string
+	gone        map[claim.Token]bool
+	processes   map[claim.Token]map[uint64]runtime.Locator
+	issuePods   map[string]string
+	keptVolumes map[string]time.Time
+	sessions    map[claim.Token]string
+	work        map[string]runtime.WorkspaceWork
+	stopped     map[stoppedProcess]bool
+	holdStop    func(runtime.Locator)
+	onRead      func()
+	holdResume  func()
+	holdProbe   func(runtime.Locator)
+	queue       []runtime.Observation
+	minted      int
+	probesOf    map[claim.Token][]ProbeResult
+	sleeps      map[string]issueSleep
+	holdSleep   func(issue string)
+	holdSuspend func(issue string)
+	admitter    runtime.AgentAdmitter
+	quietSlots  map[string][]runtime.SlotAnswer
 }
 
 func NewRuntime() *Runtime {
 	fake := &Runtime{
-		Now:           time.Now,
-		failures:      map[string]error{},
-		drift:         map[claim.Token]runtime.DriftReasons{},
-		issueDrift:    map[string]runtime.DriftReasons{},
-		repository:    map[claim.Token]string{},
-		gone:          map[claim.Token]bool{},
-		processes:     map[claim.Token]map[uint64]runtime.Locator{},
-		probesOf:      map[claim.Token][]ProbeResult{},
-		issuePods:     map[string]string{},
-		keptVolumes:   map[string]time.Time{},
-		sessions:      map[claim.Token]string{},
-		work:          map[string]runtime.WorkspaceWork{},
-		replaced:      map[string]string{},
-		suspendedOver: map[string]bool{},
-		took:          map[string]bool{},
-		roundTook:     map[string]bool{},
-		sandboxGone:   map[string]bool{},
-		gatewayWrites: map[runtime.GatewayClassTarget]gatewayWrite{},
-		stopped:       map[stoppedProcess]bool{},
+		Now:         time.Now,
+		failures:    map[string]error{},
+		repository:  map[claim.Token]string{},
+		gone:        map[claim.Token]bool{},
+		processes:   map[claim.Token]map[uint64]runtime.Locator{},
+		probesOf:    map[claim.Token][]ProbeResult{},
+		issuePods:   map[string]string{},
+		keptVolumes: map[string]time.Time{},
+		sessions:    map[claim.Token]string{},
+		work:        map[string]runtime.WorkspaceWork{},
+		stopped:     map[stoppedProcess]bool{},
 	}
 	fake.pending = sync.NewCond(&fake.mu)
 	return fake
@@ -184,26 +150,6 @@ func (r *Runtime) FailReleaseOf(token claim.Token, err error) { r.fail("Release:
 func (r *Runtime) FailReconcileOrphans(err error) { r.fail("ReconcileOrphans", err) }
 
 func (r *Runtime) FailCleanupTree(err error) { r.fail("CleanupTree", err) }
-
-func (r *Runtime) ScriptPodDrift(token claim.Token, reasons ...runtime.DriftReason) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if reasons == nil {
-		delete(r.drift, token)
-		return
-	}
-	r.drift[token] = reasons
-}
-
-func (r *Runtime) ScriptIssuePodDrift(issue string, reasons ...runtime.DriftReason) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if reasons == nil {
-		delete(r.issueDrift, issue)
-		return
-	}
-	r.issueDrift[issue] = reasons
-}
 
 func (r *Runtime) ScriptPodGone(token claim.Token, gone bool) {
 	r.mu.Lock()
@@ -294,14 +240,8 @@ func (r *Runtime) PodWorkspaceWork(_ context.Context, issue string, mergedHeads 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, Call{Method: "PodWorkspaceWork", Issue: issue, MergedHeads: slices.Clone(mergedHeads)})
-	pod := ""
-	if scripted, ok := r.issuePods[issue]; ok && scripted != "" {
-		if now, live := r.podNow(scripted); live {
-			pod = now
-		}
-	}
 	work, err := r.workspaceWork(issue)
-	work.PodUID = pod
+	work.PodUID = r.issuePods[issue]
 	return work, err
 }
 
@@ -312,61 +252,6 @@ func (r *Runtime) workspaceWork(issue string) (runtime.WorkspaceWork, error) {
 	work := r.work[issue]
 	work.Commits = append([]string(nil), work.Commits...)
 	return work, nil
-}
-
-func (r *Runtime) ScriptGatewayClassWrite(target runtime.GatewayClassTarget, write runtime.GatewayClassWrite, err error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	target.SandboxUID = ""
-	r.gatewayWrites[target] = gatewayWrite{write: write, err: err}
-}
-
-func (r *Runtime) WriteGatewayClass(_ context.Context, target runtime.GatewayClassTarget) (runtime.GatewayClassWrite, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "WriteGatewayClass", GatewayClass: target})
-	unpinned := target
-	unpinned.SandboxUID = ""
-	if scripted, ok := r.gatewayWrites[unpinned]; ok {
-		return scripted.write, scripted.err
-	}
-	if target.SandboxUID == "" {
-		return runtime.GatewayClassWrite{Outcome: runtime.GatewayClassUnpinned, SandboxUID: UnscriptedSandboxUID(target)}, nil
-	}
-	return runtime.GatewayClassWrite{Outcome: runtime.GatewayClassWritten, SandboxUID: target.SandboxUID}, nil
-}
-
-func UnscriptedSandboxUID(target runtime.GatewayClassTarget) string {
-	switch {
-	case target.Controller:
-		return "uid-sandbox-controller"
-	case target.Issue != "":
-		return "uid-sandbox-issue-" + target.Issue
-	}
-	return "uid-sandbox-" + target.Sandbox
-}
-
-func (r *Runtime) ScriptGatewayClassDifferences(targets []runtime.GatewayClassTarget, err error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.gatewayDifferences, r.gatewayDifferencesErr = slices.Clone(targets), err
-}
-
-func (r *Runtime) SetGatewayClassBoot(bootID int64) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "SetGatewayClassBoot", BootID: bootID})
-	if bootID <= 0 {
-		return fmt.Errorf("fake runtime: %d is no boot's id", bootID)
-	}
-	return nil
-}
-
-func (r *Runtime) GatewayClassDifferences(context.Context) ([]runtime.GatewayClassTarget, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.calls = append(r.calls, Call{Method: "GatewayClassDifferences"})
-	return slices.Clone(r.gatewayDifferences), r.gatewayDifferencesErr
 }
 
 func (r *Runtime) HoldResume(hold func()) {
@@ -449,7 +334,7 @@ func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 		next.Locator = r.mint(spec.Claim)
 	}
 	r.mu.Unlock()
-	return r.launched(ctx, spec, next)
+	return r.launched(spec, next)
 }
 
 func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
@@ -495,14 +380,11 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 		next.Locator = r.mint(spec.Claim)
 	}
 	r.mu.Unlock()
-	return r.launched(ctx, spec, next)
+	return r.launched(spec, next)
 }
 
-func (r *Runtime) launched(ctx context.Context, spec runtime.SpawnSpec, next SpawnResult) (runtime.Locator, error) {
+func (r *Runtime) launched(spec runtime.SpawnSpec, next SpawnResult) (runtime.Locator, error) {
 	loc, err := next.Locator, next.Err
-	if err == nil && loc.Sandbox != nil {
-		loc, err = r.launchInto(ctx, spec, loc)
-	}
 	if err == nil {
 		r.mu.Lock()
 		if r.processes[spec.Claim] == nil {
@@ -519,62 +401,6 @@ func (r *Runtime) FindTaskProcess(_ context.Context, token claim.Token, generati
 	defer r.mu.Unlock()
 	loc, found := r.processes[token][generation]
 	return loc, found && !r.gone[token] && !r.stopped[stoppedOf(loc)], nil
-}
-
-func (r *Runtime) launchInto(ctx context.Context, spec runtime.SpawnSpec, loc runtime.Locator) (runtime.Locator, error) {
-	r.turn.Lock()
-	defer r.turn.Unlock()
-	r.mu.Lock()
-	pod, live := r.podNow(loc.Sandbox.PodUID)
-	if !live {
-		pod = r.buildIn(pod)
-	}
-	ends := r.RoundPodEnds
-	r.mu.Unlock()
-	if live && ends != nil {
-		over, err := ends(ctx, spec.Claim, pod, spec.Repository)
-		if err != nil {
-			return runtime.Locator{}, err
-		}
-		if over {
-			r.mu.Lock()
-			r.calls = append(r.calls, Call{Method: "ReplaceRoundPodAtLaunch", Spec: spec, PodUID: pod})
-			r.replaced[pod] = ""
-			r.roundTook[pod] = true
-			pod = r.buildIn(pod)
-			r.mu.Unlock()
-		}
-	}
-	if pod == loc.Sandbox.PodUID {
-		return loc, nil
-	}
-	r.mu.Lock()
-	delete(r.drift, spec.Claim)
-	r.mu.Unlock()
-	in := *loc.Sandbox
-	in.PodUID = pod
-	loc.Sandbox, loc.Incarnation = &in, runtime.SandboxIncarnation(pod, in.Generation)
-	return loc, nil
-}
-
-func (r *Runtime) podNow(pod string) (string, bool) {
-	for {
-		next, gone := r.replaced[pod]
-		switch {
-		case !gone:
-			return pod, true
-		case next == "":
-			return pod, false
-		}
-		pod = next
-	}
-}
-
-func (r *Runtime) buildIn(replaced string) string {
-	r.built++
-	pod := fmt.Sprintf("fake-pod-%d", r.built)
-	r.replaced[replaced] = pod
-	return pod
 }
 
 func (r *Runtime) Stop(_ context.Context, loc runtime.Locator) error {
@@ -734,4 +560,34 @@ func (r *Runtime) mint(token claim.Token) runtime.Locator {
 			Pane:   fmt.Sprintf("%%%d", r.minted),
 		},
 	}
+}
+
+func (r *Runtime) FailPodRepository(err error) { r.fail("PodRepository", err) }
+
+func (r *Runtime) PodRepository(_ context.Context, k runtime.Known) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, Call{Method: "PodRepository", Pod: copyKnown(k)})
+	if err := r.failures["PodRepository"]; err != nil {
+		return "", err
+	}
+	if k.Locator == nil || r.gone[k.Claim] {
+		return "", nil
+	}
+	return r.repository[k.Claim], nil
+}
+
+func (r *Runtime) IssuePod(issue string) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, Call{Method: "IssuePod", Issue: issue})
+	pod, read := r.issuePods[issue]
+	return pod, read
+}
+
+func (r *Runtime) IssueKeepsVolume(issue string, since time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	created, kept := r.keptVolumes[issue]
+	return kept && created.Before(since.Truncate(time.Second))
 }

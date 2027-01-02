@@ -40,7 +40,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/issuelock"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -55,7 +54,6 @@ type workflowRuntime struct {
 	admissionWaits                                          sync.Map
 	stopReleases                                            sync.Map
 	lostRetros                                              sync.Map
-	waitingRetros                                           sync.Map
 	engine                                                  *workflow.Engine
 	admission                                               *admit.Admission
 	handlers                                                []intake.Handler
@@ -145,7 +143,6 @@ type workflowRuntime struct {
 	githubAPI                                               string
 	defaultBranches                                         *defaultBranches
 	roleFiles                                               *repositoryRoles
-	cacheNotes                                              atomic.Pointer[runtime.RepositoryCacheNotifier]
 	repositories                                            *repositories
 	installs                                                appauth.Installations
 	followMu                                                sync.Mutex

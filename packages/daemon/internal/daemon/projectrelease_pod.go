@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,8 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -158,20 +155,12 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 		r.leave(ctx, run, pod, "its claims were "+r.stopWaitRanOut()+": "+pendingWords(pending))
 		return
 	}
-	authorized, unsettled := false, ""
+	authorized := false
 	err = r.pods.SuspendIssue(ctx, pod.sandbox.Issue, pod.sandbox.Tree, func(context.Context) (bool, error) {
 		authorized = ctx.Err() == nil && !r.mark.finished()
 		return authorized, nil
-	}, func(ctx context.Context, read runtime.ActRead) error {
-		if unsettled = r.settleReplacements(ctx, pod.sandbox.Issue, read); unsettled != "" {
-			return errors.New(unsettled)
-		}
-		return nil
 	})
 	switch {
-	case unsettled != "":
-		r.leave(ctx, run, pod, unsettled)
-		return
 	case err != nil:
 		r.leave(ctx, run, pod, "its delete failed: "+err.Error())
 		return
@@ -187,39 +176,6 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 		r.log.Warn("project release: could not end a deleted pod's hold streaks", "release", run.id, "issue", pod.sandbox.Issue, "error", err)
 	}
 	r.record(ctx, run)
-}
-
-func (r *projectReleaser) settleReplacements(ctx context.Context, issue string, read runtime.ActRead) string {
-	standing, err := r.store.PodReplacements(ctx, r.project)
-	if err != nil {
-		return "the records of the replacements of its pod could not be read, and the release does not delete it over a record it cannot settle: " + err.Error()
-	}
-	var notMade []store.PodReplacement
-	for _, recorded := range standing {
-		if recorded.Issue != issue {
-			continue
-		}
-		state, err := read(ctx, recorded.Act)
-		switch {
-		case err != nil:
-			return fmt.Sprintf("whether the recorded replacement %s of its pod was made could not be read, and the release does not delete the pod over a record it cannot settle: %v",
-				recorded.Operation, err)
-		case state == runtime.ActUncertain:
-			return fmt.Sprintf("the runtime cannot say whether the recorded replacement %s of its pod was made, and the release does not delete the pod over a record it cannot settle",
-				recorded.Operation)
-		case state == runtime.ActNotMade:
-			notMade = append(notMade, recorded)
-		}
-	}
-	for _, recorded := range notMade {
-		if err := r.store.ForgetPodReplacement(ctx, r.project, issue, recorded.Operation); err != nil {
-			return fmt.Sprintf("the record of the replacement %s of its pod, which took nothing, could not be forgotten, and the release does not delete the pod over it: %v",
-				recorded.Operation, err)
-		}
-		r.log.Info("project release: forgot the record of a replacement of the issue's pod that took nothing, before it deletes the pod",
-			"issue", issue, "pod", recorded.PodUID, "operation", recorded.Operation)
-	}
-	return ""
 }
 
 func (r *projectReleaser) leave(ctx context.Context, run *releaseRun, pod *releasePod, why string) {

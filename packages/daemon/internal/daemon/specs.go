@@ -10,7 +10,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -68,7 +67,6 @@ type specs struct {
 	agentRun                func(claim.Token, uint64) bool
 	runtime                 runtime.Runtime
 	way                     agentWay
-	oldPods                 *sync.Map
 	codexIssues             *codexIssuePolicy
 	hostWorkspaces          bool
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
@@ -165,13 +163,7 @@ func (s specs) wayOfStart(ctx context.Context, c supervise.Claim) agentWay {
 	if task, exact := taskLaunchFrom(ctx); exact && task.Way != nil {
 		way = *task.Way
 	} else {
-		way = nextAgentWay(programOf, s.runtime, c.Token, c.ServedRole())
-	}
-	if way.oldPod != "" && s.oldPods != nil {
-		if told, _ := s.oldPods.Swap(c.Token, way.oldPod); told != way.oldPod {
-			s.log.Info("taskway: the launcher of this pod is too old to run the role's program; this start goes the old way, and the role moves with its next start in a new pod",
-				"claim", c.Token, "issue", c.Issue, "pod", way.oldPod, "program", programOf(c.ServedRole()))
-		}
+		way = nextAgentWay(programOf, c.ServedRole())
 	}
 	return way
 }

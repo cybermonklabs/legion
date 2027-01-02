@@ -105,20 +105,6 @@ type IssueSuspend struct {
 
 func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 
-// BindIssueSuspensionSandbox keeps the authorized Sandbox on the leased row before any Kubernetes write.
-func BindIssueSuspensionSandbox(ctx context.Context, tx pgx.Tx, row OutboxRow, uid string, generation int64) error {
-	tag, err := tx.Exec(ctx, `update outbox set payload = payload || jsonb_build_object('sandboxUid', $3::text, 'sandboxGeneration', $4::bigint)
-		where id = $1 and kind = 'issue_suspend' and lease_token = $2 and not payload ? 'sandboxUid'`,
-		row.ID, row.LeaseToken, uid, generation)
-	if err != nil {
-		return fmt.Errorf("bind the Sandbox to issue suspension row %d: %w", row.ID, err)
-	}
-	if tag.RowsAffected() != 1 {
-		return fmt.Errorf("bind the Sandbox to issue suspension row %d: %w", row.ID, ErrOutboxLeaseLost)
-	}
-	return nil
-}
-
 type WorkspaceRemove struct {
 	Linger uint64 `json:"linger"`
 	Tree   string `json:"tree,omitempty"`

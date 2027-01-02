@@ -64,8 +64,6 @@ type projectReleaseStore interface {
 	IssuesClaims(ctx context.Context, project string, issues []string) ([]supervise.Claim, error)
 	ClaimActivity(ctx context.Context, token claim.Token, generation uint64) (supervise.ActivityReport, bool, error)
 	EndPodHoldStreaks(ctx context.Context, project, issue string) error
-	PodReplacements(ctx context.Context, project string) ([]store.PodReplacement, error)
-	ForgetPodReplacement(ctx context.Context, project, issue, operation string) error
 }
 
 type releasingStore struct{ *store.Store }

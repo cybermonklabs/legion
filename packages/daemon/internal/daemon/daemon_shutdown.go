@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -130,9 +129,6 @@ func (s *supervision) stop() {
 		s.confirmClosed = true
 		s.confirmMu.Unlock()
 		s.wg.Wait()
-		if reports, ok := s.runtime.(runtime.MemoryKillReportWaiter); ok {
-			reports.WaitMemoryKillReports()
-		}
 		s.sessionStops.wait()
 		if s.alerts != nil {
 			s.alerts.Wait()

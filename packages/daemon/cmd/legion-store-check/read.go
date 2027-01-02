@@ -383,7 +383,6 @@ func (r *reader) project(project string, read *storedKeys) {
 		r.call("Controller", "", func() error { return got2(st.Controller(r.ctx, p)) })
 		r.call("OpenPause", "", func() error { return got2(st.OpenPause(r.ctx, p)) })
 		r.call("LastEndedPause", "", func() error { return got2(st.LastEndedPause(r.ctx, p)) })
-		r.call("PodReplacements", "", func() error { return got(st.PodReplacements(r.ctx, p)) })
 		r.call("ReadProjectRelease", "", func() error { return got2(st.ReadProjectRelease(r.ctx, p)) })
 		r.call("HeldSessions", "", func() error { return got(st.HeldSessions(r.ctx, p)) })
 		r.call("HeldTaskIssues", "", func() error { return got(st.HeldTaskIssues(r.ctx, p)) })

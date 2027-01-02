@@ -59,22 +59,21 @@ type supervision struct {
 	finalKept         func(ctx context.Context, tx pgx.Tx) error
 	olderPluginTasks  func(ctx context.Context, claims []supervise.Claim, floor int)
 
-	cancel         context.CancelFunc
-	confirmMu      sync.Mutex
-	confirmClosed  bool
-	draining       context.Context
-	endDrain       context.CancelFunc
-	decided        *api.RouteDecisions
-	stopping       context.Context
-	beginStop      context.CancelFunc
-	stopBy         time.Time
-	drainBy        time.Time
-	haltOnce       sync.Once
-	wg             sync.WaitGroup
-	stopOnce       sync.Once
-	sessionStops   *sessionStopsInFlight
-	endConfirming  context.CancelFunc
-	reviewRolePods *reviewRolePods
+	cancel        context.CancelFunc
+	confirmMu     sync.Mutex
+	confirmClosed bool
+	draining      context.Context
+	endDrain      context.CancelFunc
+	decided       *api.RouteDecisions
+	stopping      context.Context
+	beginStop     context.CancelFunc
+	stopBy        time.Time
+	drainBy       time.Time
+	haltOnce      sync.Once
+	wg            sync.WaitGroup
+	stopOnce      sync.Once
+	sessionStops  *sessionStopsInFlight
+	endConfirming context.CancelFunc
 }
 
 // prepareAgentRuns takes the boot's one read of the live claims, which openSupervision takes too.
@@ -177,7 +176,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	}
 	var sessionStops sessionStopsInFlight
 	launches := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)
-	launches.runtime, launches.oldPods = rt, &sync.Map{}
+	launches.runtime = rt
 	conns, specs := stagedSupervision(listener, launches, sup, log)
 	if launcher, ok := rt.(taskway.Launcher); ok && agentRuns != nil {
 		conns = taskway.Conns(conns, agentRuns, launcher)
@@ -198,7 +197,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			run, ordered := agentRuns.AgentRun(token)
 			return ordered && run.Generation == generation
 		},
-		TaskByCommand:           taskByCommand(p.agentProgramOf, rt, p.agentRuns),
+		TaskByCommand:           taskByCommand(p.agentProgramOf, p.agentRuns),
 		WorkerEvent:             p.workerEvent,
 		WorkerEventsWith:        p.workerEventsWith,
 		WorkerPrompt:            p.workerPrompt,
@@ -271,7 +270,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		PluginRelaunchable:  p.pluginRelaunchable,
 		NoPluginInstall:     noPluginInstallWithAdmission(cfg, p.codexIssues),
 		ProjectReleaseHolds: p.release.held,
-		PodRoundYields:      p.taskEnds.waitsForOthers,
 		PaneDataDirs:        paneDataDirs(rt, cfg),
 		StopRow:             outboxStopRow(st),
 		LiftStop:            st.LiftClaimStop,
@@ -328,7 +326,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		}
 	}
 	sup.deps.PromptAnswersReached = supervisionOf.promptAnswersReached
-	supervisionOf.holdReviewDeliveries(sup)
 	p.release.unmarked = sup.sendHeldTasks
 	return supervisionOf, nil
 }
@@ -337,15 +334,7 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 	reports []capabilities.Report) *supervision {
 	return &supervision{
 		cfg: cfg, log: log, plan: p, runtime: rt, supervisor: sup, claims: claims,
-		reports:        reportsOfClaims(reports, claims),
-		reviewRolePods: newReviewRolePods(rt, p.clock.Now, log),
-	}
-}
-
-func (s *supervision) holdReviewDeliveries(sup *supervisor) {
-	sup.deps.DeliveryWaits, sup.reviewHolds = s.reviewRolePods.waits, s.reviewRolePods
-	sup.deps.DeliveryHoldEnds = func(c supervise.Claim, source string) {
-		s.reviewRolePods.release(c.Issue, c.Token, source)
+		reports: reportsOfClaims(reports, claims),
 	}
 }
 

@@ -29,15 +29,8 @@ type Runtime interface {
 	ProvisionsWorkspaces() bool
 	ProvisionBound() time.Duration
 	LaunchBound() time.Duration
-	PodDrift(ctx context.Context, k Known) (DriftReasons, error)
 	PodRepository(ctx context.Context, k Known) (string, error)
-	ReplacePod(ctx context.Context, k Known, due func(context.Context) error) error
 	CleanupTree(ctx context.Context, tree string) error
-}
-
-type Freezer interface {
-	Freeze(ctx context.Context, loc Locator) error
-	Thaw(ctx context.Context, loc Locator) error
 }
 
 type TaskProcessFinder interface {
@@ -52,13 +45,6 @@ type TaskProcessAbsenceVerifier interface {
 type PreparedTaskPodReader interface {
 	ReadPreparedTaskStart(context.Context, Locator) (found, absent bool, err error)
 	ReadLegacyTaskStart(context.Context, claim.Token) (absent bool, err error)
-}
-
-// RepositoryCacheNotifier passes a GitHub push notice to the repository's cache, which
-// then fetches instead of waiting for its backstop. An empty branch means the repository
-// itself changed: a rename, a transfer or a new default branch.
-type RepositoryCacheNotifier interface {
-	NoteRepositoryChange(repo ghrepo.Repository, branch string)
 }
 
 type MissingCheckout interface {
@@ -79,15 +65,6 @@ type SessionAdoption struct {
 	Session             string
 	SessionFile         string
 	PreviousSessionFile string
-}
-
-type RepositoryCacheSweeper interface {
-	SweepRepositoryCaches(ctx context.Context) error
-}
-
-type RepositoryCacheGate interface {
-	IssueRepositoryCacheWait(issue string, repo ghrepo.Repository) error
-	CheckIssueRepositoryCache(ctx context.Context, issue string, repo ghrepo.Repository) error
 }
 
 // ActorDeleter is a runtime that deletes an issue's actor and its volume on the operator's word that
@@ -140,13 +117,6 @@ var ErrSessionStore = errors.New("the session store could not be asked")
 
 var ErrProjectReleased = errors.New("the project release holds every pod of the project until the daemon's next boot")
 
-var ErrScopedVolumeIncompatible = errors.New("the configured disk cannot reuse its existing claim")
-
-// ErrEvictionRefused is Kubernetes refusing the eviction of a pod that is still there, by a
-// disruption budget or by the daemon's permission. The pod stands, and a later try asks again for
-// the same pod UID.
-var ErrEvictionRefused = errors.New("kubernetes refused the eviction of the pod")
-
 var ErrPreviousTreeInUse = errors.New("another tree holds the issue's Sandbox")
 
 var ErrLaunchOfLeftTree = errors.New("the launch names a tree its issue has left")
@@ -163,102 +133,15 @@ type IssueHome struct {
 	RunsElsewhere string
 }
 
-var ErrAwaitingPodRound = errors.New("the launch waits for its pod's update round")
-
-type AwaitingPodRound struct {
-	Pod    Locator
-	Reason string
-	// ForReports says that the pod only keeps unsent reports: once they have an answer, the next start replaces
-	// the pod itself, without an update round.
-	ForReports bool
-}
-
-func (e *AwaitingPodRound) Error() string { return ErrAwaitingPodRound.Error() + ": " + e.Reason }
-
-func (e *AwaitingPodRound) Unwrap() error { return ErrAwaitingPodRound }
-
 var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a session up by its id")
 
 var ErrResumeDirectoryUnknown = errors.New("the pod cannot show that its Oh My Pi takes --resume-in-cwd")
-
-const BreakingDrift = "[breaks the pod] "
 
 const CredentialRefreshCaller = "credential_refresh"
 
 const OrphanSweepCaller = "orphan_sweep"
 
-func Breaks(reason string) bool { return strings.HasPrefix(reason, BreakingDrift) }
-
-func RoundReasons(reasons []string) string {
-	ordered := make([]string, 0, len(reasons))
-	for _, reason := range reasons {
-		if Breaks(reason) {
-			ordered = append(ordered, reason)
-		}
-	}
-	for _, reason := range reasons {
-		if !Breaks(reason) {
-			ordered = append(ordered, reason)
-		}
-	}
-	return strings.Join(ordered, ", ")
-}
-
-// TakenPod is a launch's own replacement of a live pod or of a kept volume, which the daemon
-// records before the runtime acts (`pod_replacements`).
-type TakenPod struct {
-	Operation  string
-	Claim      claim.Token
-	Issue      string
-	PodUID     string
-	Repository string
-	Why        string
-	Act        RecordedAct
-	WithPod    bool
-}
-
-type LaunchTakes func(ctx context.Context, taken TakenPod) error
-
-type LaunchTook func(ctx context.Context, taken TakenPod)
-
-type Takes string
-
-const (
-	TakesPod    Takes = "pod"
-	TakesVolume Takes = "volume"
-)
-
-type RecordedAct struct {
-	Takes  Takes
-	Target string
-}
-
-func PodAct(pod string) RecordedAct { return RecordedAct{Takes: TakesPod, Target: pod} }
-
-func VolumeAct(sandbox string) RecordedAct { return RecordedAct{Takes: TakesVolume, Target: sandbox} }
-
-type ActState int
-
-const (
-	ActUncertain ActState = iota
-	ActNotMade
-	ActMade
-)
-
-type ActReader interface {
-	ReadAct(ctx context.Context, issue string, act RecordedAct, decide func(context.Context, ActState) error) error
-}
-
-var ErrTurnBusy = errors.New("another holds the pod's launch turn")
-
-type ActRead func(ctx context.Context, act RecordedAct) (ActState, error)
-
 var ErrPodGone = errors.New("the pod the locator records is not there")
-
-// ErrNoPodReplacement is a runtime's refusal to read a pod's drift or to replace it: the actor
-// runtime moves an actor to a new template at the actor's next suspend, which the daemon's pod
-// update round does not drive. A round the refusal meets replaces nothing and stays open.
-var ErrNoPodReplacement = errors.New("the runtime reads no pod drift and replaces no pod: an actor moves to a new template at its next suspend")
 
 // PodFailure is one failed start of an issue's pod, one try of an update whose old pod did not go (Update), or
 // one pod whose launcher stopped answering (Frozen), which the daemon then ends. A failure of one agent in a
@@ -286,33 +169,6 @@ type IssuePodReader interface {
 	IssuePod(issue string) (pod string, read bool)
 }
 
-// IssuePodProcessState describes the Pod with a requested UID.
-type IssuePodProcessState uint8
-
-const (
-	IssuePodProcessUnread IssuePodProcessState = iota
-	IssuePodProcessAvailable
-	IssuePodProcessUnavailable
-	IssuePodProcessAbsent
-)
-
-type MemoryKillReportWaiter interface {
-	WaitMemoryKillReports()
-}
-
-var ErrAwaitsPodUpdate = errors.New("the issue's pod was built without a slot or role this launch needs, and only its update round or its release replaces it")
-
-func AwaitsPodUpdate(pod Locator, issue, lacks string) error {
-	uid := ""
-	if pod.Sandbox != nil {
-		uid = pod.Sandbox.PodUID
-	}
-	return fmt.Errorf("%w: %w", ErrAwaitsPodUpdate, &AwaitingPodRound{
-		Pod:    pod,
-		Reason: fmt.Sprintf("the pod %s of %s, built without %s", uid, issue, lacks),
-	})
-}
-
 type PodLack struct {
 	Slot bool
 	Role bool
@@ -338,113 +194,8 @@ func (l PodLack) Names(slot claim.Agent, role claim.Role) string {
 	return ""
 }
 
-func PodLacks(lacks func(name claim.Role) bool, slot claim.Agent, role claim.Role) PodLack {
-	l := PodLack{Role: lacks(role)}
-	if OtherSlot(slot, role) {
-		l.Slot = lacks(claim.Role(slot))
-	}
-	return l
-}
-
-type IssuePodRoles interface {
-	PodLacks(issue string, slot claim.Agent, role claim.Role) (pod string, lack PodLack)
-}
-
-// IssuePodPrograms names the live pod of the claim's issue whose launcher takes no run of an agent program: it does
-// not run the program, or it gives the reports of its agent to the daemon, which takes none.
-// The pod keeps the launcher that it was made with, so the claim can start that program only in a later pod.
-// A pod whose launcher is not connected is not named, as after each restart of the daemon: its programs are
-// unknown, and a role that runs a program there already would lose its conversation in a start without it.
-// The start waits for that launcher, and then refuses a program that is missing with ErrProgramMissing.
-type IssuePodPrograms interface {
-	PodLacksProgram(token claim.Token, program string) (pod string, lacks bool)
-}
-
-// IssuePodSlots names the slots of the issue's live pod, its free places (claim.PodPlace) too, or the slots that
-// the pod that is being made gets. While a launch builds that pod and its slots are not known yet, it names none
-// and answers building: the launch may have read the issue's agents before the newest plan. Otherwise it names
-// none where the issue has no live pod, and the next launch reads the agents anew.
-type IssuePodSlots interface {
-	IssuePodSlots(issue string) (slots []claim.Agent, building bool)
-}
-
-type PlanSlotsDrift interface {
-	PodSlotsDrift(ctx context.Context, issue, podUID string) (DriftReasons, error)
-}
-
 type WorkerImageReader interface {
 	WorkerImageReference(issue string) (image string, found bool)
-}
-
-type IssuePodReviewCommits interface {
-	PodLacksReviewCommits(issue string, role claim.Role) (pod string, reason DriftReason, lacks bool)
-}
-
-// IssuePodSHA256ReviewHeads names the issue's live pod where its role-init cannot prepare a review
-// of a SHA-256 repository's head, so a review launch at such a head waits for its round.
-type IssuePodSHA256ReviewHeads interface {
-	PodLacksSHA256ReviewHeads(issue string) (pod string, reason DriftReason, lacks bool)
-}
-
-type IssuePodMergedHeads interface {
-	PodLacksMergedHeads(issue string) (pod string, lacks bool)
-}
-
-func JudgedRole(planned bool, slot claim.Agent, role claim.Role) claim.Role {
-	if planned && OtherSlot(slot, role) {
-		return claim.Role(slot)
-	}
-	return role
-}
-
-func JudgedLack(lack PodLack, judged, role claim.Role) PodLack {
-	if judged != role {
-		return PodLack{Slot: lack.Role}
-	}
-	return lack
-}
-
-func OtherSlot(slot claim.Agent, role claim.Role) bool {
-	return slot != "" && claim.Role(slot) != role
-}
-
-type IssuePodDriftReader interface {
-	IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (DriftReasons, error)
-}
-
-type IssuePodReplacer interface {
-	ReplaceIssuePod(ctx context.Context, issue, podUID string, due func(context.Context) error) error
-}
-
-// IssuePodDeleter ends the pod that an issue has now, whatever its agents do, and answers its name. end says why,
-// for the record of each agent in it. The name is empty when the issue has no pod, or its pod is ending already.
-// The error is ErrTurnBusy while a start or another end holds the pod.
-type IssuePodDeleter interface {
-	DeleteIssuePod(ctx context.Context, issue, end string) (pod string, err error)
-}
-
-// UnsentReportReader reads what the launchers of a pod said of the reports that wait on its disk.
-type UnsentReportReader interface {
-	UnsentReports(issue, podUID string) UnsentReports
-}
-
-// UnsentReports counts the saved reports without a final answer that end with the disk of a pod. Unknown
-// has one reason for each launcher whose reports are not in Count. It is empty again UnknownReportsBound after the
-// last moment at which a launcher of the pod could still tell.
-type UnsentReports struct {
-	Count   int
-	Unknown []string
-}
-
-// Keeps says why the pod must stay for its reports, or nothing.
-func (u UnsentReports) Keeps(podUID string) string {
-	switch {
-	case u.Count > 0:
-		return fmt.Sprintf("the pod %s holds %d unsent reports", podUID, u.Count)
-	case len(u.Unknown) > 0:
-		return fmt.Sprintf("it is not known if the pod %s holds unsent reports: %s", podUID, strings.Join(u.Unknown, "; "))
-	}
-	return ""
 }
 
 // UnknownReportsBound is how long a pod stays, or an ended launch stays open, for reports that nobody knows of: where
@@ -478,97 +229,13 @@ var ErrLaunchRecordMovedOn = errors.New("the launch record names another generat
 
 type IssueSuspender interface {
 	SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
-		settle ...func(context.Context, ActRead) error) error
-}
-
-// IssueSuspenderWithReceipt binds cleanup to the Sandbox the outbox row authorized.
-type IssueSuspenderWithReceipt interface {
-	IssueSuspender
-	SuspendIssueWithReceipt(ctx context.Context, issue, tree string, receipt IssueSuspensionReceipt, authorize func(context.Context) (bool, error),
-		settle ...func(context.Context, ActRead) error) (resumed bool, err error)
-}
-
-type IssueSuspensionReceipt struct {
-	Key               string
-	SandboxUID        string
-	SandboxGeneration int64
-	BindSandbox       func(ctx context.Context, uid string, generation int64) error
-	Reauthorize       func(context.Context) (bool, error)
+		settle ...func(context.Context) error) error
 }
 
 var ErrSandboxChanged = errors.New("the Sandbox changed before cleanup")
 
 type IssueVolumeReader interface {
 	IssueKeepsVolume(issue string, since time.Time) bool
-}
-
-// IssueVolumeRecoveryReader reads whether the old volume is kept and whether the current configuration can reuse it.
-type IssueVolumeRecoveryReader interface {
-	IssueVolumeRecovery(issue string, since time.Time) IssueVolumeRecovery
-}
-
-// IssueVolumeRecovery describes the volume that predates the update round.
-type IssueVolumeRecovery struct {
-	Kept      bool
-	BlockedBy string
-}
-
-type GatewayClassWriter interface {
-	WriteGatewayClass(ctx context.Context, target GatewayClassTarget) (GatewayClassWrite, error)
-	SetGatewayClassBoot(bootID int64) error
-	GatewayClassDifferences(ctx context.Context) ([]GatewayClassTarget, error)
-}
-
-type GatewayClassTarget struct {
-	Issue      string
-	Controller bool
-	Sandbox    string
-	SandboxUID string
-}
-
-func (t GatewayClassTarget) Validate() error {
-	named := 0
-	for _, set := range []bool{t.Issue != "", t.Controller, t.Sandbox != ""} {
-		if set {
-			named++
-		}
-	}
-	if named != 1 {
-		return fmt.Errorf("a gateway-class target names %d of an issue (%q), the controller (%t) and a Sandbox (%q), want exactly one",
-			named, t.Issue, t.Controller, t.Sandbox)
-	}
-	return nil
-}
-
-type GatewayClassOutcome int
-
-const (
-	GatewayClassWritten GatewayClassOutcome = iota + 1
-	GatewayClassNothingToWrite
-	GatewayClassGone
-	GatewayClassRefused
-	GatewayClassUnpinned
-)
-
-func (o GatewayClassOutcome) String() string {
-	switch o {
-	case GatewayClassWritten:
-		return "written"
-	case GatewayClassNothingToWrite:
-		return "nothing to write"
-	case GatewayClassGone:
-		return "gone"
-	case GatewayClassRefused:
-		return "refused"
-	case GatewayClassUnpinned:
-		return "unpinned"
-	}
-	return fmt.Sprintf("GatewayClassOutcome(%d)", int(o))
-}
-
-type GatewayClassWrite struct {
-	Outcome    GatewayClassOutcome
-	SandboxUID string
 }
 
 type ProjectPods interface {
@@ -679,29 +346,6 @@ func WorkspaceWorkOf(answer shimwire.WorkspaceWorkResult) (work WorkspaceWork, r
 	return WorkspaceWork{Head: answer.Head, Changed: answer.Changed, Commits: answer.Commits, Count: answer.Count,
 		SideHeadsRead: answer.SideHeads || answer.AllHeads}, "", nil
 }
-
-type KeptPodStart func(ctx context.Context, issue, podUID string, keptSince time.Time) error
-
-type KeptPodUnrecorded struct {
-	PodUID    string
-	KeptSince time.Time
-	Err       error
-}
-
-func (e KeptPodUnrecorded) Error() string {
-	return fmt.Sprintf("pod %s of the kept volume made %s could not be recorded for the issue's update round, so no role starts in it: %v",
-		e.PodUID, e.KeptSince.UTC().Format(time.RFC3339), e.Err)
-}
-
-func (e KeptPodUnrecorded) Unwrap() error { return e.Err }
-
-type MemoryGuardKilled func(ctx context.Context, issue string, token claim.Token, podUID string, report shimwire.LauncherMemoryKill) error
-
-type ControllerMemoryGuardKilled func(ctx context.Context, token claim.Token, podUID string, report shimwire.LauncherMemoryKill) error
-
-type VolumeReported func(ctx context.Context, issue, podUID string, report shimwire.LauncherVolumeReport) error
-
-type RoundPodEnds func(ctx context.Context, token claim.Token, podUID string, repo ghrepo.Repository) (bool, error)
 
 func RegistrationDeadline(boot time.Duration, intervals int, grace time.Duration) time.Duration {
 	return boot*time.Duration(intervals) + grace

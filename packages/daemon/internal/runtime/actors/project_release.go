@@ -72,17 +72,15 @@ func (r *Runtime) DeleteProjectSandbox(ctx context.Context, name string) error {
 	return nil
 }
 
-// SuspendIssue suspends the issue's actor and keeps its volume, as the Agent Sandbox runtime
-// suspends the issue's Sandbox, under the actor's key lock. An issue with no live actor has nothing
-// to suspend: authorize still runs, and its error is returned. A tree that does not hold the issue
-// is refused. Otherwise authorize runs before anything changes, and a false answer changes nothing;
-// then each settle hook runs, and its error is returned with nothing suspended. The actor runtime
-// makes no pod replacement (ReplacePod refuses and never calls due), so a recorded act reads as
-// runtime.ActNotMade. The suspend finishes a transition the record holds, records the suspend, and
-// sends SuspendActor until Agent Substrate answers, as an operator's suspend does (suspendAtRequest);
-// an own-job wait does not hold it, since the issue's roles are stopped.
+// SuspendIssue suspends the issue's actor and keeps its volume, under the actor's key lock. An issue
+// with no live actor has nothing to suspend: authorize still runs, and its error is returned. A tree
+// that does not hold the issue is refused. Otherwise authorize runs before anything changes, and a
+// false answer changes nothing; then each settle hook runs, and its error is returned with nothing
+// suspended. The suspend finishes a transition the record holds, records the suspend, and sends
+// SuspendActor until Agent Substrate answers, as an operator's suspend does (suspendAtRequest); an
+// own-job wait does not hold it, since the issue's roles are stopped.
 func (r *Runtime) SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
-	settle ...func(context.Context, runtime.ActRead) error) error {
+	settle ...func(context.Context) error) error {
 	defer r.lock(issue)()
 	owner, ok, err := r.owners.Live(ctx, OwnerIssue, issue)
 	if err != nil {
@@ -105,9 +103,8 @@ func (r *Runtime) SuspendIssue(ctx context.Context, issue, tree string, authoriz
 	if err != nil || !authorized {
 		return err
 	}
-	read := func(context.Context, runtime.RecordedAct) (runtime.ActState, error) { return runtime.ActNotMade, nil }
 	for _, hook := range settle {
-		if err := hook(ctx, read); err != nil {
+		if err := hook(ctx); err != nil {
 			return fmt.Errorf("suspend issue %s: %w", issue, err)
 		}
 	}

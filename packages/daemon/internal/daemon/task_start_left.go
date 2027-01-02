@@ -25,17 +25,12 @@ func (s *taskStart) load(ctx context.Context) error {
 	return nil
 }
 
-// release lets the worker go at the end of the pass. A retro that waits for a pod round keeps it, because
-// only its machine holds that wait.
+// release lets the worker go at the end of the pass.
 func (s *taskStart) release(err error) {
 	if s.moved != nil {
 		s.moved()
 	}
-	switch {
-	case s.unpin == nil:
-	case s.kind != supervise.EndsWithIssue && errors.Is(err, runtime.ErrAwaitingPodRound):
-		s.w.keepWaitingRetro(waitingRetro{issue: s.snapshot.Issue, attempt: s.attempt.ID, worker: s.worker}, s.unpin)
-	default:
+	if s.unpin != nil {
 		s.unpin()
 	}
 }

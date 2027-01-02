@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -78,63 +77,6 @@ func (m *Machine) recordDisplaced(ctx context.Context, observation runtime.Obser
 const displacedMidTurn = "the process was displaced mid-turn, its pod replaced by the daemon, its pod ended by something outside it, or it another runtime's process this daemon takes over"
 
 const noProcessRecorded = "no process the claim records"
-
-var ErrPodReplacementStale = errors.New("the claim no longer records the process or the round the pod replacement read")
-
-type PodReplacementHold struct {
-	Operation   string
-	Incarnation string
-	PodUID      string
-}
-
-func (h PodReplacementHold) Matches(loc *runtime.Locator) bool {
-	return h.Operation != "" && h.Incarnation != "" && h.PodUID != "" && loc != nil &&
-		loc.Incarnation == h.Incarnation && loc.Sandbox != nil && loc.Sandbox.PodUID == h.PodUID
-}
-
-func (m *Machine) HoldForPodReplacement(ctx context.Context, round string, opened time.Time, incarnation, operation string) error {
-	if !m.mu.TryLock() {
-		return ErrMachineBusy
-	}
-	defer m.mu.Unlock()
-	loc := m.claim.Locator
-	if loc == nil || loc.Incarnation != incarnation || loc.Sandbox == nil || PodRound(loc.Sandbox.PodUID) != round || operation == "" {
-		return ErrPodReplacementStale
-	}
-	if !opened.IsZero() && (m.claim.UpdateRound != round || m.claim.UpdateOpenedAt == nil || !m.claim.UpdateOpenedAt.Equal(opened)) {
-		return ErrPodReplacementStale
-	}
-	hold := PodReplacementHold{Operation: operation, Incarnation: incarnation, PodUID: loc.Sandbox.PodUID}
-	if m.claim.PodReplacement != (PodReplacementHold{}) && m.claim.PodReplacement != hold {
-		return ErrPodReplacementStale
-	}
-	m.claim.PodReplacement = hold
-	m.publish()
-	held, err := m.deps.Store.HoldPodReplacement(ctx, m.claim.Token, round, opened, hold)
-	if err != nil {
-		return err
-	}
-	if !held {
-		return ErrPodReplacementStale
-	}
-	return nil
-}
-
-func (m *Machine) podReplacementHolds() bool {
-	return m.claim.PodReplacement.Matches(m.claim.Locator)
-}
-
-func roundHoldReleased(m *Machine, ctx context.Context, ev Event) error {
-	released := ev.(RoundHoldReleased)
-	if m.claim.PodReplacement != released.Hold {
-		return nil
-	}
-	m.claim.PodReplacement = PodReplacementHold{}
-	if err := m.settle(ctx); err != nil {
-		return err
-	}
-	return m.sendPending(ctx)
-}
 
 func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Observation) error {
 	decided, starting := m.claim.decidedFromOutside(), slices.Contains(unready, m.claim.State)

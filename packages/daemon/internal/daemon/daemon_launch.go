@@ -154,11 +154,3 @@ func podStarts(cfg config.Config, clock supervise.Clock, settle time.Duration) *
 	}
 	return supervise.NewPodStarts(clock)
 }
-
-func gatewayClassWriter(cfg config.Config, rt runtime.Runtime) (runtime.GatewayClassWriter, bool) {
-	if cfg.Runtime.Name != "kubernetes" {
-		return nil, false
-	}
-	marks, ok := rt.(runtime.GatewayClassWriter)
-	return marks, ok
-}

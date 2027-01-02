@@ -88,8 +88,6 @@ type StartWorker struct {
 	OwnsLaunch bool
 	// HoldsSession says that the worker can go on in the session that the launch holds.
 	HoldsSession bool
-	// InPodRound says that an open update round replaces the worker's pod.
-	InPodRound bool
 	// Generation numbers the worker's last process.
 	Generation uint64
 	// KeyRegistered says that the broker confirmed the key of the live process.
@@ -124,8 +122,7 @@ const (
 	FailureStopHolds
 	// FailureProcessStays says that the worker's last process left something that still runs.
 	FailureProcessStays
-	// FailurePodRound says that the pod has to be replaced first, and FailureFailedPod that its replacement is asked for.
-	FailurePodRound
+	// FailureFailedPod says that the replacement of the issue's failed pod is asked for.
 	FailureFailedPod
 	FailureOldLauncher
 	FailurePreparation
@@ -151,8 +148,6 @@ type StartFacts struct {
 	StartsWithKey bool
 	// StartsForMessage says that a worker of this role starts for a message that belongs to no launch.
 	StartsForMessage bool
-	// AwaitsPod says that the issue's present pod already refused this start for want of its slot.
-	AwaitsPod bool
 	// PodPlaceOnly says that the task is bound to a pod of its own, which this runtime cannot provide.
 	PodPlaceOnly bool
 
@@ -267,7 +262,6 @@ type Missing uint8
 
 const (
 	MissingTurnEnd Missing = iota + 1
-	MissingPodRound
 	// MissingMessageEnd waits until the held message of something else is gone.
 	MissingMessageEnd
 	// MissingSession waits until the worker and the launch name one session.
@@ -342,8 +336,6 @@ func NextStart(f StartFacts) StartStep {
 		return StartStep{Do: DropMessage}
 	case w.State == WorkerInTurn:
 		return inTurn(f)
-	case f.AwaitsPod:
-		return startWaits(MissingPodRound)
 	case f.PodPlaceOnly:
 		return StartStep{Do: RefusePodPlace}
 	case free && f.Place == PlaceUnread:
@@ -403,8 +395,6 @@ func afterFailure(f StartFacts) StartStep {
 		return startWaits(MissingStopEnd)
 	case FailureProcessStays:
 		return startWaits(MissingProcessEnd)
-	case FailurePodRound:
-		return startWaits(MissingPodRound)
 	case FailureFailedPod:
 		return startWaits(MissingFailedPodEnd)
 	case FailureOldLauncher:
@@ -521,9 +511,6 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 		}
 		waits.Unbound = dispatchOnly
 		return waits
-	}
-	if attach && unbound && w.InPodRound {
-		return startWaits(MissingPodRound)
 	}
 	if (step.Notice || step.NoticeOnly) && replace != "" {
 		return startWaits(MissingMessageEnd)

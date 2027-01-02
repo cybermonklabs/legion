@@ -191,23 +191,6 @@ func (e *taskEnds) ended(launch claim.TaskLaunch) bool {
 	return at < 0 || read[at].ended
 }
 
-func (e *taskEnds) waitsForOthers(issue string) bool {
-	if e == nil {
-		return false
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	for _, read := range e.issues {
-		if slices.ContainsFunc(read, func(end taskEnd) bool {
-			of, _ := end.claim.Issue()
-			return of == issue && end.waiting && !end.ownJob && !end.ended
-		}) {
-			return true
-		}
-	}
-	return false
-}
-
 func (e *taskEnds) boundOpen(c supervise.Claim) bool {
 	return e.boundWhere(c, func(taskEnd) bool { return true })
 }
