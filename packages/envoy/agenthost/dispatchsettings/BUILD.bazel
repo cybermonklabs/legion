@@ -1,12 +1,41 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "dispatchsettings",
-    srcs = ["settings.go"],
+    srcs = [
+        "broker.go",
+        "codexrole.go",
+        "codexrole_number.go",
+        "command.go",
+        "configpath.go",
+        "env.go",
+        "envoyfile.go",
+        "envoyfile_json.go",
+        "envoyfile_schema.go",
+        "envoyfile_text.go",
+        "resolve.go",
+        "secretfile.go",
+        "settings.go",
+    ],
     importpath = "github.com/sjawhar/envoy/agenthost/dispatchsettings",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/agenthost/dispatchhttp",
         "//packages/envoy/agenthost/hookkit",
+        "@org_golang_x_sys//unix",
     ],
+)
+
+go_test(
+    name = "dispatchsettings_test",
+    srcs = [
+        "codexrole_test.go",
+        "command_test.go",
+        "envoyfile_json_test.go",
+        "envoyfile_test.go",
+        "secretfile_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":dispatchsettings"],
+    deps = ["//packages/envoy/agenthost/hookkit"],
 )

@@ -10,17 +10,22 @@ go_library(
         "io.go",
         "log.go",
         "openasks.go",
+        "openasks_summary.go",
+        "openasks_summary_links.go",
         "procread.go",
         "reader.go",
         "sessionstart.go",
+        "shorterinterval.go",
         "title.go",
         "zodschema.go",
     ],
     importpath = "github.com/sjawhar/envoy/agenthost/hook",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/agenthost/dispatchhttp",
         "//packages/envoy/agenthost/dispatchsettings",
         "//packages/envoy/agenthost/hookkit",
+        "//packages/envoy/internal/dispatch/text",
         "@com_github_spf13_cobra//:cobra",
     ],
 )
@@ -28,10 +33,14 @@ go_library(
 go_test(
     name = "hook_test",
     srcs = [
+        "openasks_summary_test.go",
         "parity_test.go",
         "timing_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":hook"],
-    deps = ["//packages/envoy/testcheckout"],
+    deps = [
+        "//packages/envoy/agenthost/hookkit",
+        "//packages/envoy/testcheckout",
+    ],
 )

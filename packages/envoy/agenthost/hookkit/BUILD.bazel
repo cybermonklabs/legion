@@ -6,18 +6,23 @@ go_library(
         "held.go",
         "js.go",
         "jsonparse.go",
+        "jstext.go",
         "jsvalue.go",
+        "logtext.go",
         "parse.go",
+        "whatwgurl.go",
         "zod.go",
     ],
     importpath = "github.com/sjawhar/envoy/agenthost/hookkit",
     visibility = ["//visibility:public"],
+    deps = ["@org_golang_x_net//idna"],
 )
 
 go_test(
     name = "hookkit_test",
     srcs = [
         "jsonparse_test.go",
+        "whatwgurl_test.go",
         "zod_test.go",
     ],
     embed = [":hookkit"],
