@@ -108,30 +108,36 @@ export function normalizeRepo(value) {
   return s;
 }
 
-function send(res, status, body) {
+// headers: more response headers (Connection: close ends the connection once the reply is sent).
+function send(res, status, body, headers = {}) {
   if (res.headersSent) return;
   const text = JSON.stringify(body);
   res.writeHead(status, {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": Buffer.byteLength(text),
+    ...headers,
   });
   res.end(text);
 }
 
+// The request's body, or null as soon as it is known to be over limit bytes (by its Content-Length or by the bytes
+// read). The bytes after that are dropped as they arrive, and the socket is not destroyed, so the caller's reply (with
+// Connection: close) reaches the client before the connection ends rather than a reset.
 function readBody(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let over = Number(req.headers["content-length"]) > limit;
+    if (over) resolve(null);
     req.on("data", (c) => {
+      if (over) return;
       size += c.length;
-      if (size > limit) {
-        reject(new Error("too large"));
-        req.destroy();
-        return;
-      }
-      chunks.push(c);
+      if (size <= limit) return void chunks.push(c);
+      over = true;
+      chunks.length = 0;
+      resolve(null);
     });
-    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("end", () => resolve(over ? null : Buffer.concat(chunks)));
     req.on("error", reject);
   });
 }
@@ -707,49 +713,42 @@ export function createService(settings, deps = {}) {
 
   async function handleQuery(req, res) {
     const started = now();
-    // A refusal is logged with its status, a reason word, the repository's ID once known and its times: never the
-    // token, the argv, a path or the reply's text (c-r18).
-    const refuse = (status, reason, reply, fields = {}) => {
-      log({ event: "query", status, reason, ms: now() - started, ...fields });
-      return send(res, status, reply);
+    let id; // the repository's ID, once the body names a served repository
+    let authMs = 0; // the access check's time, 0 until it has run
+    // Every refusal (400, 401, 403, 404, and the access check's 502) is one log row of exactly its status, a reason word,
+    // the repository's ID once known, the request's time and the access check's time: never the token, the argv, a
+    // path, the ref or the reply's text (c-r18).
+    const refuse = (status, reason, reply, headers) => {
+      log({ event: "query", status, reason, repositoryId: id, ms: now() - started, authMs });
+      return send(res, status, reply, headers);
     };
+    const badBody = { state: "error", reason: "the body must be JSON of at most 64 KiB" };
+    const raw = await readBody(req, MAX_BODY).catch(() => Buffer.alloc(0));
+    // An oversized body: its reply is sent at once, and then the connection ends.
+    if (raw === null) return refuse(400, "bad-body", badBody, { Connection: "close" });
     let body;
     try {
-      body = JSON.parse((await readBody(req, MAX_BODY)).toString("utf8"));
+      body = JSON.parse(raw.toString("utf8"));
     } catch {
-      return refuse(400, "bad-body", {
-        state: "error",
-        reason: "the body must be JSON of at most 64 KiB",
-      });
+      return refuse(400, "bad-body", badBody);
     }
     const token = bearer(req);
     const info = repos.get(normalizeRepo(body?.repo));
-    const id = info?.repositoryId;
-    if (!token)
-      return refuse(
-        401,
-        "no-credential",
-        { state: "refused", reason: "no credential" },
-        { repositoryId: id }
-      );
+    id = info?.repositoryId;
+    if (!token) return refuse(401, "no-credential", { state: "refused", reason: "no credential" });
     if (!info)
       return refuse(404, "not-served", {
         state: "error",
         reason: "the repository is not served here",
       });
     const argv = validateArgv(body.argv);
-    if (!argv.ok)
-      return refuse(400, "bad-argv", { state: "error", reason: argv.reason }, { repositoryId: id });
+    if (!argv.ok) return refuse(400, "bad-argv", { state: "error", reason: argv.reason });
     const ref = body.ref ?? "";
     const checked = await access.check({ repo: info.repo, token, ref });
-    const authMs = now() - started;
+    authMs = now() - started;
     if (!checked.ok) {
       const reply = { state: checked.status === 403 ? "refused" : "error", reason: checked.reason };
-      return refuse(checked.status, ACCESS_REFUSALS[checked.status] ?? "access-failed", reply, {
-        repositoryId: id,
-        action: argv.action,
-        authMs,
-      });
+      return refuse(checked.status, ACCESS_REFUSALS[checked.status] ?? "access-failed", reply);
     }
     const requested = checked.commit;
     if (checked.refKind === "default") noteDefault(id, requested);
@@ -793,6 +792,10 @@ export function createService(settings, deps = {}) {
           }
         }
         if (!commit && !prepared.ok) {
+          const reply = { state: "error", reason: prepared.reason };
+          // The commit's fetch refused (403) or found no such commit (404): a refusal.
+          if (prepared.status < 500)
+            return refuse(prepared.status, PREPARE_REFUSALS[prepared.status] ?? "no-fetch", reply);
           log({
             event: "query",
             repositoryId: id,
@@ -803,7 +806,7 @@ export function createService(settings, deps = {}) {
             reason: reason ?? PREPARE_REFUSALS[prepared.status],
             ms: now() - started,
           });
-          return send(res, prepared.status, { state: "error", reason: prepared.reason });
+          return send(res, prepared.status, reply);
         }
         if (!commit) {
           const prep = preps.get(`${id}/${requested}`);
