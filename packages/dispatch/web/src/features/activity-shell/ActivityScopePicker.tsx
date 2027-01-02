@@ -38,7 +38,6 @@ export function ActivityScopePicker({
         value={scope.project}
       />
       <div className={listFieldLabel}>
-        {}
         <span aria-hidden="true">Issue tree</span>
         <MultiSelect
           disabled={scope.project === ""}

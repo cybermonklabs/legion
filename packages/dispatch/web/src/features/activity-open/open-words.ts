@@ -1,14 +1,21 @@
-import type { OpenPage } from "@legion/contracts/dispatch-api-v2";
+import type { OpenPage, OpenRow } from "@legion/contracts/dispatch-api-v2";
 
 export const OPEN_LOADING = "Loading the open issues…";
 
 export const OPEN_READ_FAILED = "Could not load the open issues.";
 
-export type Group = "late" | "person" | "blocked" | "moving" | "close" | "still";
+export type Group = Exclude<OpenRow["group"], "not_started" | "finished">;
 
-export const GROUPS: readonly Group[] = ["late", "person", "blocked", "moving", "close", "still"];
+export const GROUPS = [
+  "late",
+  "person",
+  "blocked",
+  "moving",
+  "close",
+  "still",
+] as const satisfies readonly Group[];
 
-export type Tone = "plain" | "work" | "still" | "bad";
+export type Tone = OpenRow["tone"];
 
 export const GROUP_LABELS: Readonly<Record<Group, string>> = {
   blocked: "Blocked by other work",
@@ -36,8 +43,8 @@ const GROUP_ORDERS: Readonly<Partial<Record<Group, string>>> = {
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-export function plural(count: number, word: string): string {
-  return `${count} ${word}${count === 1 ? "" : "s"}`;
+function nouns(count: number, word: string): string {
+  return count === 1 ? word : `${word}s`;
 }
 
 export function dayWords(at: string): string {
@@ -89,23 +96,19 @@ export function countParts(page: OpenPage, from: string): CountPart[] {
       ? part(counts.late, "late", "bad")
       : part(
           "",
-          counts.dated === 0 ? "no due dates" : `none late (${plural(counts.dated, "due date")})`
+          counts.dated === 0
+            ? "no due dates"
+            : `none late (${counts.dated} ${nouns(counts.dated, "due date")})`
         )
   );
   if (counts.questions > 0) {
     parts.push(
-      part(
-        counts.questions,
-        `${counts.questions === 1 ? "question" : "questions"} for a person`,
-        "bad"
-      )
+      part(counts.questions, `${nouns(counts.questions, "question")} for a person`, "bad")
     );
   }
   if (counts.blocked > 0) parts.push(part(counts.blocked, "blocked"));
   if (counts.moving > 0) parts.push(part(counts.moving, "moving now", "work"));
-  parts.push(
-    part(counts.agents_at_work, `${counts.agents_at_work === 1 ? "agent" : "agents"} at work`)
-  );
+  parts.push(part(counts.agents_at_work, `${nouns(counts.agents_at_work, "agent")} at work`));
   if (counts.still > 0) parts.push(part(counts.still, "standing still", "still"));
   parts.push(part(counts.finished, `finished since ${dayWords(from)}`));
   return parts;

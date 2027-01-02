@@ -28,6 +28,7 @@ go_test(
     timeout = "moderate",
     srcs = [
         "cut_test.go",
+        "open_test.go",
         "recheck_test.go",
         "scope_test.go",
         "views_test.go",

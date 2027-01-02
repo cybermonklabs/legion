@@ -53,6 +53,37 @@ func TestTheFinishedCountIsTheIssuesOfTheScopeWhoseStatusBecameDoneInTheWindow(t
 	}
 }
 
+func TestFinishedWindowKeepsNanosecondBounds(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	at := w.now.Add(-time.Hour)
+	key := w.open("STK-1", "todo", at.Add(-time.Hour), nil)
+	w.closed(key, at)
+	for _, tc := range []struct {
+		name string
+		from time.Time
+		to   time.Time
+		want int
+	}{
+		{"at the start", at, w.now, 1},
+		{"a nanosecond before the start", at.Add(time.Nanosecond), w.now, 0},
+		{"at the end", at.Add(-time.Hour), at, 0},
+		{"a nanosecond before the end", at.Add(-time.Hour), at.Add(time.Nanosecond), 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := w.read([]string{key})
+			read.Request.Window = activity.Window{From: tc.from, To: tc.to}
+			page, err := Read(t.Context(), read)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := page.Open.Counts.Finished; got != tc.want {
+				t.Errorf("finished count %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestTheAgentsAtWorkAreTheSessionsThatHoldAClaimOfTheScopeAndWroteWithinThreeHours counts each
 // session that holds the claim on an open issue of the scope once, by its newest record in a
 // project the viewer reads within three hours, and no person, no session silent for longer, none

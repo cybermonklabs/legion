@@ -3,6 +3,7 @@ import { DisclosureButton } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
+import { TruncatedText } from "../../components/TruncatedText";
 import { inlineWarningText, surfaceMutedHoverBg, textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
@@ -34,7 +35,7 @@ export const TONE_TEXT: Readonly<Record<Tone, string>> = {
 };
 
 const ROW =
-  "grid grid-cols-1 items-center gap-x-3 border-t px-3 py-1.5 " +
+  "grid grid-cols-1 items-center gap-x-3 border-t px-3 py-2 " +
   "@min-[40rem]/activity:h-8 @min-[40rem]/activity:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] " +
   `@min-[40rem]/activity:py-0 ${surfaceMutedHoverBg}`;
 
@@ -51,7 +52,7 @@ function Label({
 }): ReactNode {
   return (
     <span
-      className={`flex min-w-0 items-baseline gap-1.5 whitespace-nowrap ${sub ? `pl-5 ${textMutedOnCanvas}` : ""}`}
+      className={`flex min-w-0 items-baseline gap-2 whitespace-nowrap ${sub ? `pl-6 ${textMutedOnCanvas}` : ""}`}
     >
       <Link className={KEY} to={buildIssuePath({ key: issue, kind: "issue" })}>
         {issue}
@@ -79,7 +80,7 @@ function SubRow({ blocker }: { readonly blocker: OpenBlocker }): ReactNode {
   return (
     <li className={`${ROW} ${borderDefault}`} title={blocker.title}>
       <Label issue={blocker.key} sub title={blocker.title} />
-      <span className={`truncate pl-5 text-xs @min-[40rem]/activity:pl-0 ${textSecondaryOnCanvas}`}>
+      <span className={`truncate pl-6 text-xs @min-[40rem]/activity:pl-0 ${textSecondaryOnCanvas}`}>
         {statusWords(blocker.status)}
       </span>
     </li>
@@ -137,10 +138,10 @@ function Fold({
     <section aria-label={count} className={`border-t ${borderDefault}`}>
       <div className={`px-3 py-1 text-sm ${textSecondaryOnCanvas}`}>
         <DisclosureButton dense onClick={() => setOpen(!open)} open={open}>
-          <span className="truncate">
+          <TruncatedText title={rest === "" ? count : `${count} · ${rest}`}>
             <span className={`font-semibold ${textPrimaryOnCanvas}`}>{count}</span>
             {rest === "" ? null : ` · ${rest}`}
-          </span>
+          </TruncatedText>
         </DisclosureButton>
       </div>
       {open ? <ul>{children}</ul> : null}
@@ -164,7 +165,7 @@ export function OpenGroups({
       {sectionsOf(items).map((section) =>
         section.kind === "none" ? (
           <p
-            className={`border-t px-3 py-2.5 text-sm font-medium ${borderDefault} ${textMutedOnCanvas}`}
+            className={`border-t px-3 py-2 text-sm font-medium ${borderDefault} ${textMutedOnCanvas}`}
             key={section.groups.join(" ")}
           >
             {emptyRunWords(section.groups, page)}

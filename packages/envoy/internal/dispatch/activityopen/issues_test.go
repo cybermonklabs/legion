@@ -63,8 +63,6 @@ func (w issueWorld) closed(key string, at time.Time) {
 	w.closedWith(key, at, nil)
 }
 
-// closedWith closes an issue with a state event that carries the fields the test gives, such as
-// the parent its earlier state named.
 func (w issueWorld) closedWith(key string, at time.Time, extra map[string]any) {
 	w.t.Helper()
 	fields := map[string]any{"changed": []string{"status", "closed_at"}, "closed_at": at.Format(time.RFC3339Nano)}
@@ -144,7 +142,6 @@ func (w issueWorld) read(keys []string) activity.Read {
 	return read
 }
 
-// board reads the page of the scope through the reader the route calls.
 func (w issueWorld) board(keys []string) activity.Page[activity.IssueRow] {
 	w.t.Helper()
 	read := w.read(keys)
@@ -156,7 +153,6 @@ func (w issueWorld) board(keys []string) activity.Page[activity.IssueRow] {
 	return page
 }
 
-// rowOf is the row of key on a page, or nil.
 func rowOf(page activity.Page[activity.IssueRow], key string) *activity.OpenRow {
 	for _, row := range page.Items {
 		if row.Key == key {
@@ -166,7 +162,6 @@ func rowOf(page activity.Page[activity.IssueRow], key string) *activity.OpenRow 
 	return nil
 }
 
-// requireRow fails the test unless key stands in group with words.
 func requireRow(t *testing.T, page activity.Page[activity.IssueRow], key, group, words string) *activity.OpenRow {
 	t.Helper()
 	row := rowOf(page, key)
@@ -228,10 +223,11 @@ func TestEachOpenIssueStandsInTheFirstGroupItFits(t *testing.T) {
 		at, _ := time.Parse(time.DateOnly, date)
 		return at.Format("2 Jan")
 	}
-	requireRow(t, page, late, activity.GroupLate, "late 2 d · due "+dueDay(twoDaysAgo))
+	dueDate, _ := time.Parse(time.DateOnly, twoDaysAgo)
+	requireRow(t, page, late, activity.GroupLate, "late "+duration(w.now.Sub(dueDate.AddDate(0, 0, 1)))+" · due "+dueDay(twoDaysAgo))
 	requireRow(t, page, asks, activity.GroupPerson, "2 questions for tewaro · 5 h")
 	requireRow(t, page, blocked, activity.GroupBlocked, "waits for STK-9 (backlog)")
-	requireRow(t, page, moving, activity.GroupMoving, "status 1 min ago")
+	requireRow(t, page, moving, activity.GroupMoving, "status 1 min ago · no agent")
 	requireRow(t, page, review, activity.GroupClose, "waits for review")
 	requireRow(t, page, still, activity.GroupStill, "still 5 d · no one on it")
 	requireRow(t, page, backlog, activity.GroupNotStarted, "backlog · quiet 5 d")
@@ -352,7 +348,7 @@ func TestMovingNowEndsThreeHoursAfterTheLastRecord(t *testing.T) {
 	key := w.open("STK-1", "in_progress", w.now.Add(-5*24*anHour), nil)
 	w.claimed(key, "in_progress", "user", "dana@example.test", w.now.Add(-5*24*anHour))
 	w.event(key, "comment.created", "user", "writer@example.test", `{"id":"c-1"}`, w.now.Add(-activity.MovingWithin+time.Millisecond))
-	requireRow(t, w.board([]string{key}), key, activity.GroupMoving, "comment 3 h ago")
+	requireRow(t, w.board([]string{key}), key, activity.GroupMoving, "comment 3 h ago · no agent")
 	w.exec("the comment at three hours", `update events set created_at = $1 where type = 'comment.created'`,
 		w.now.Add(-activity.MovingWithin))
 	requireRow(t, w.board([]string{key}), key, activity.GroupStill, "still 3 h")
@@ -428,6 +424,98 @@ func TestTheFinishedIssuesAreThoseDoneInTheWindowAndTheRestOfTheTreeIsCounted(t 
 	if got := keysOf(page); got[len(got)-1] != recent {
 		t.Errorf("the page's order is %v, want the finished row last", got)
 	}
+}
+
+// TestAClosedRootIsNoFinishedRow holds the finished fold to the tree below the root: a root done
+// in the window is neither a row nor a finished issue, and its child done in the window is both.
+func TestAClosedRootIsNoFinishedRow(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	old := w.now.Add(-5 * 24 * anHour)
+	root := w.open("STK-1", "in_progress", old, nil)
+	kid := w.open("STK-2", "todo", old, map[string]any{"parent": root})
+	w.closedWith(kid, w.now.Add(-3*anHour), map[string]any{"parent": root})
+	w.closed(root, w.now.Add(-2*anHour))
+	read := w.read([]string{root, kid})
+	read.Scope.Selector.Root = root
+	read.Request.Limit = 200
+	page, err := Read(context.Background(), read)
+	if err != nil {
+		t.Fatalf("read the page of the closed tree: %v", err)
+	}
+	if got := keysOf(page); !slices.Equal(got, []string{kid}) {
+		t.Errorf("the rows are %v, want the child alone", got)
+	}
+	if page.Open.Counts.Finished != 1 || page.Open.Below != (activity.OpenProgress{Done: 1, Total: 1}) {
+		t.Errorf("the counts are %+v below %+v, want 1 finished of 1 below", page.Open.Counts, page.Open.Below)
+	}
+}
+
+// TestAnAgentAtWorkMovesAnIssueCloseToDone puts an issue in review whose claim holder wrote ten
+// minutes ago in the moving group, and the same issue with the holder silent for a day back in
+// the close group.
+func TestAnAgentAtWorkMovesAnIssueCloseToDone(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	old := w.now.Add(-3 * 24 * anHour)
+	review := w.open("STK-1", "needs_review", old, nil)
+	w.claimed(review, "needs_review", "session", "agent-one", old)
+	elsewhere := w.open("STK-2", "todo", old, nil)
+	w.event(elsewhere, "comment.created", "session", "agent-one", `{"id":"c-1"}`, w.now.Add(-10*time.Minute))
+	requireRow(t, w.board([]string{review}), review, activity.GroupMoving, "agent active 10 min ago")
+	w.exec("the agent's record a day back", `update events set created_at = $1 where issue_key = $2 and type = 'comment.created'`,
+		w.now.Add(-24*anHour), elsewhere)
+	requireRow(t, w.board([]string{review}), review, activity.GroupClose, "waits for review · quiet 3 d")
+}
+
+// TestTheRecheckedScopeDecidesTheRows holds the page to the scope rechecked after the reads: an
+// issue the recheck no longer names is no row, and a blocker in a project the viewer lost blocks
+// nothing. The first read, with the scope as it was, is the control.
+func TestTheRecheckedScopeDecidesTheRows(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	old := w.now.Add(-5 * 24 * anHour)
+	other := w.seeded.project("OTH")
+	w.viewer.Sees = []string{w.project, other}
+	w.issue(other, "OTH-1", "in_progress")
+	w.event("OTH-1", "issue.created", "user", "seed@example.test", w.body("OTH-1", "in_progress", nil), old)
+	blocked := w.open("STK-1", "todo", old, map[string]any{"blocked_by": []string{"OTH-1"}})
+	w.blocks(blocked, "OTH-1", old)
+	dropped := w.open("STK-2", "todo", old, nil)
+	page := w.board([]string{blocked, dropped})
+	requireRow(t, page, blocked, activity.GroupBlocked, "waits for OTH-1 (in progress)")
+	requireRow(t, page, dropped, activity.GroupNotStarted, "todo · quiet 5 d")
+
+	read := w.read([]string{blocked, dropped})
+	read.Request.Limit = 200
+	rechecked := read.Scope
+	rechecked.Issues = []string{blocked}
+	rechecked.Viewer.Sees = []string{w.project}
+	read.Recheck = func(context.Context) (activity.Scope, error) { return rechecked, nil }
+	page, err := Read(context.Background(), read)
+	if err != nil {
+		t.Fatalf("read the page with the rechecked scope: %v", err)
+	}
+	if got := keysOf(page); !slices.Equal(got, []string{blocked}) {
+		t.Errorf("the rows are %v, want %s alone", got, blocked)
+	}
+	if row := requireRow(t, page, blocked, activity.GroupNotStarted, "todo · quiet 5 d"); len(row.Blockers) != 0 {
+		t.Errorf("the blockers are %v, want none the viewer cannot read", row.Blockers)
+	}
+}
+
+// TestAQuestionThatReachesNoPersonSaysHowManyAndHowOld gives an ask with no recipient, on an issue
+// with no assignee, in a project whose default assignee the records do not give at the cut.
+func TestAQuestionThatReachesNoPersonSaysHowManyAndHowOld(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	key := w.open("STK-1", "todo", w.now.Add(-5*24*anHour), nil)
+	w.asked(key, "00000000-0000-4000-8000-000000000021", "", w.now.Add(-5*anHour), "")
+	w.exec("a default assignee set after the cut", `insert into events (project_key, seq, type, actor, payload, notify, created_at)
+		select $1, coalesce(max(seq), 0) + 1, 'settings.project_default_assignee.updated',
+			'{"kind":"user","id":"seed"}'::jsonb, '{"assignee":"lee@example.test"}'::jsonb, false, $2
+		from events where project_key = $1 and issue_key is null`, w.project, w.now.Add(time.Minute))
+	requireRow(t, w.board([]string{key}), key, activity.GroupPerson, "1 question · 5 h")
 }
 
 // TestARecordAfterTheCutIsNoPartOfThePage holds the cut as the only clock: a status change and a

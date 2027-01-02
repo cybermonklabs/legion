@@ -5,6 +5,8 @@ import type {
   PageOfIssueRow,
 } from "@legion/contracts/dispatch-api-v2";
 
+import type { OpenAnswer } from "./open-read";
+
 export const OPEN_AS_OF = "2027-01-02T05:42:00Z";
 
 export const OPEN_WINDOW = { from: "2026-12-26T05:42:00Z", to: "2027-01-02T05:42:00Z" };
@@ -121,8 +123,8 @@ export const OPEN_PAGE: OpenPage = {
 export function openAnswer(
   rows: readonly IssueRow[] = OPEN_ROWS,
   page: OpenPage = OPEN_PAGE,
-  more: Partial<PageOfIssueRow> = {}
-): PageOfIssueRow {
+  more: Partial<Omit<PageOfIssueRow, "open">> = {}
+): OpenAnswer {
   return {
     items: [...rows],
     limit: 200,
@@ -160,11 +162,17 @@ export const QUIET_PAGE: OpenPage = {
   root: null,
 };
 
+export const BACKLOG_ROW = row("ACT-22", "Drop the old table", {
+  group: "not_started",
+  tone: "plain",
+  words: "backlog",
+});
+
 export const QUIET_ROWS: readonly IssueRow[] = [
   row("ACT-15", "Fix the flaky export test", {
     group: "moving",
     tone: "work",
     words: "status 20 min ago",
   }),
-  row("ACT-22", "Drop the old table", { group: "not_started", tone: "plain", words: "backlog" }),
+  BACKLOG_ROW,
 ];

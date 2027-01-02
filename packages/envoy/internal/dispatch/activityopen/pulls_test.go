@@ -20,15 +20,12 @@ const (
 	headTwo   = "2222222222222222222222222222222222222222"
 )
 
-// cut is the clock every test of this file reads at: an hour after the test starts, so a row the
-// schema stamps with the database's clock is saved before it. before gives hours before the cut.
 var cut = time.Now().UTC().Truncate(time.Second).Add(time.Hour)
 
 func before(hours float64) time.Time {
 	return cut.Add(-time.Duration(hours * float64(time.Hour)))
 }
 
-// pullSeed is a credited pull request as a test writes it.
 type pullSeed struct {
 	Repo       string
 	Number     int
@@ -44,8 +41,6 @@ type pullSeed struct {
 	Incomplete bool
 }
 
-// pull writes one pull request head credited to an issue, read by Dispatch at the time the seed
-// gives, else an hour before the cut.
 func (s seeded) pull(seed pullSeed) pullSeed {
 	s.t.Helper()
 	if seed.Repo == "" {
@@ -74,7 +69,6 @@ func (s seeded) pull(seed pullSeed) pullSeed {
 	return seed
 }
 
-// formerHead writes the head a push replaced, with the time it left.
 func (s seeded) formerHead(repo string, number int, sha string, at time.Time) {
 	s.t.Helper()
 	s.exec("the former head of the pull request", `
@@ -82,8 +76,6 @@ func (s seeded) formerHead(repo string, number int, sha string, at time.Time) {
 		repo, number, sha, at)
 }
 
-// review writes one reviewer's newest review, as the merge window keeps it: one row per reviewer,
-// which a dismissal or a later review of the same reviewer rewrites.
 func (s seeded) review(repo string, number int, reviewer, state, commit string, at time.Time, id int64) {
 	s.t.Helper()
 	s.exec("the review by "+reviewer, `
@@ -94,7 +86,6 @@ func (s seeded) review(repo string, number int, reviewer, state, commit string, 
 		repo, number, reviewer, id, state, commit, at)
 }
 
-// checkSeed is one check run of a head as a test writes it.
 type checkSeed struct {
 	ID          int64
 	Repo        string
@@ -110,8 +101,6 @@ type checkSeed struct {
 	StoredAt    *time.Time
 }
 
-// check writes one check run of a head, and the workflow run and job that place it in an attempt
-// of its suite when the seed names one.
 func (s seeded) check(seed checkSeed) {
 	s.t.Helper()
 	if seed.Repo == "" {
@@ -162,8 +151,6 @@ func (s seeded) check(seed checkSeed) {
 		seed.StartedAt, seed.CompletedAt, stored)
 }
 
-// repositoryID is GitHub's id of a seeded repository: the CI record reads a run of a renamed
-// repository by that id, so two repositories must not share one.
 func repositoryID(repo string) int64 {
 	if strings.EqualFold(repo, otherRepo) {
 		return 4002
@@ -171,7 +158,6 @@ func repositoryID(repo string) int64 {
 	return 4001
 }
 
-// checkURL is the link GitHub gives a check run, as a seeded record holds it.
 func checkURL(seed checkSeed) string {
 	return fmt.Sprintf("https://github.com/%s/runs/%d", seed.Repo, seed.ID)
 }
@@ -183,8 +169,6 @@ func nullif(id int64) any {
 	return id
 }
 
-// windowRepo writes the merge window's read of a repository, which is what says that Dispatch
-// saves the draft state, the reviews and the merge queue of its pull requests.
 func (s seeded) windowRepo(repo string) {
 	s.t.Helper()
 	s.exec("the merge window's read of "+repo, `
@@ -192,7 +176,6 @@ func (s seeded) windowRepo(repo string) {
 		values (lower($1), 'main', $2, '{}', now()) on conflict do nothing`, repo, strings.Repeat("0", 40))
 }
 
-// windowFacts writes the merge window's facts of a pull request at a head.
 func (s seeded) windowFacts(repo string, number int, head string, draft *bool, queued bool, queueHead string, unread []string) {
 	s.t.Helper()
 	if unread == nil {
@@ -206,7 +189,6 @@ func (s seeded) windowFacts(repo string, number int, head string, draft *bool, q
 		repo, number, head, draft, queued, queueHead, unread)
 }
 
-// queueEvent writes one merge queue record of GitHub's, as the window journals it.
 func (s seeded) queueEvent(repo string, number int, head, kind string, at time.Time) {
 	s.t.Helper()
 	s.exec("the queue record "+kind, `
@@ -214,7 +196,6 @@ func (s seeded) queueEvent(repo string, number int, head, kind string, at time.T
 		values (lower($1), $2, $3, $4, 'github', $3 || $4, $5)`, repo, number, head, kind, at)
 }
 
-// decision writes the merge window's verdict on a pull request.
 func (s seeded) decision(repo string, number int, head, verdict string) {
 	s.t.Helper()
 	s.exec("the window's verdict", `
@@ -223,7 +204,6 @@ func (s seeded) decision(repo string, number int, head, verdict string) {
 		repo, number, head, verdict)
 }
 
-// readiness writes when the merge bot first found a pull request ready.
 func (s seeded) readiness(repo string, number int, at time.Time) {
 	s.t.Helper()
 	s.exec("the merge bot's first readiness", `
@@ -231,7 +211,6 @@ func (s seeded) readiness(repo string, number int, at time.Time) {
 		repo, number, at)
 }
 
-// staging writes a staging of the merge bot that holds a pull request and has not ended.
 func (s seeded) staging(repo string, number int, at time.Time) {
 	s.t.Helper()
 	s.exec("the merge bot's staging", `
@@ -240,7 +219,6 @@ func (s seeded) staging(repo string, number int, at time.Time) {
 			'[]'::jsonb, $5)`, repo, uuid.NewString(), number, headOne, at)
 }
 
-// holds reads the open pull requests of the scope at the cut, with the page's facts.
 func (s seeded) holds(keys ...string) (PullReads, *pageFacts) {
 	s.t.Helper()
 	facts := &pageFacts{}
@@ -251,8 +229,6 @@ func (s seeded) holds(keys ...string) (PullReads, *pageFacts) {
 	return answer, facts
 }
 
-// one is the single open pull request of an issue, and fails the test when the issue has none or
-// more.
 func (s seeded) one(answer PullReads, key string) pullHold {
 	s.t.Helper()
 	open := answer.Open[key]
@@ -262,7 +238,6 @@ func (s seeded) one(answer PullReads, key string) pullHold {
 	return open[0]
 }
 
-// scope is a project with one issue, and the pull requests credited to it.
 func (s seeded) scope(key string) string {
 	s.t.Helper()
 	s.project("PUL")
@@ -344,6 +319,33 @@ func TestAMergedOrClosedPullRequestHoldsNothingAndStillMovesItsIssue(t *testing.
 	open, _ := seed.holds(key)
 	if pull := seed.one(open, key); pull.Number != 22 {
 		t.Fatalf("the open pull request is not the one read: %+v", pull)
+	}
+}
+
+// TestOpeningOrEndingAPullRequestMovesItsIssue holds the opening and the end of a pull request
+// to movement of its issue, and an end after the cut to no movement.
+func TestOpeningOrEndingAPullRequestMovesItsIssue(t *testing.T) {
+	seed := openSeeded(t)
+	opened := seed.scope("PUL-40")
+	merged := seed.scope("PUL-41")
+	seed.pull(pullSeed{Number: 40, Issue: opened})
+	seed.exec("date the opening", `update pull_request_heads set opened_at = $1 where number = 40`, before(2))
+	seed.pull(pullSeed{Number: 41, Issue: merged, State: "merged"})
+	seed.exec("date the opening and the merge", `update pull_request_heads set opened_at = $1, merged_at = $2 where number = 41`,
+		before(20), before(1))
+
+	answer, _ := seed.holds(opened, merged)
+	if move := answer.Moves[opened]; !move.At.Equal(before(2)) || move.What != "#40 opened" {
+		t.Errorf("the opening of #40 moves its issue as %+v", move)
+	}
+	if move := answer.Moves[merged]; !move.At.Equal(before(1)) || move.What != "#41 merged" {
+		t.Errorf("the merge of #41 moves its issue as %+v", move)
+	}
+
+	seed.exec("merge after the cut", `update pull_request_heads set merged_at = $1 where number = 41`, cut.Add(time.Minute))
+	later, _ := seed.holds(merged)
+	if move := later.Moves[merged]; !move.At.Equal(before(20)) || move.What != "#41 opened" {
+		t.Errorf("a merge after the cut moves its issue as %+v, want the opening", move)
 	}
 }
 
@@ -446,22 +448,32 @@ func TestOnlyTheNewestRunOfACheckNameHoldsThePullRequest(t *testing.T) {
 	requireHold(t, seed.one(answer, held).Hold, holdCheck)
 }
 
-// TestAFailingCheckWithNoStartHoldsFromWhenDispatchSavedIt: a record with no time of its own dates
-// its hold at its receipt, at or before which it began, and moves nothing.
-func TestAFailingCheckWithNoStartHoldsFromWhenDispatchSavedIt(t *testing.T) {
+// TestAFailingCheckHoldsFromWhenItFailed: a failing check holds from its completion, the moment it
+// failed, not from its start; one with no completion time has no time of its own, is ordered by its
+// receipt, and moves nothing.
+func TestAFailingCheckHoldsFromWhenItFailed(t *testing.T) {
 	seed := openSeeded(t)
 	key := seed.scope("PUL-10")
+	timed := seed.scope("PUL-15")
 	seed.pull(pullSeed{Number: 70, Issue: key})
+	seed.pull(pullSeed{Number: 71, Issue: timed, Head: headTwo})
 	stored := before(6)
 	seed.check(checkSeed{ID: 7001, Name: "lint", Conclusion: "failure", SuiteID: 7007, StoredAt: &stored})
+	started, failed := before(9), before(7)
+	seed.check(checkSeed{ID: 7002, Head: headTwo, Name: "test", Conclusion: "failure", SuiteID: 7008,
+		StartedAt: &started, CompletedAt: &failed})
 
-	answer, _ := seed.holds(key)
+	answer, _ := seed.holds(key, timed)
 	pull := seed.one(answer, key)
 	requireHold(t, pull.Hold, holdCheck)
-	requireSince(t, pull.Hold, stored)
+	if pull.Hold.At != nil || pull.Hold.Received == nil || !pull.Hold.Received.Equal(stored) {
+		t.Fatalf("an undated failing check holds from %s, received %s; want no time of its own and its receipt %s",
+			when(pull.Hold.At), when(pull.Hold.Received), stored.Format(time.RFC3339))
+	}
 	if move, moved := answer.Moves[key]; moved {
 		t.Fatalf("an undated check moves the issue: %+v", move)
 	}
+	requireSince(t, seed.one(answer, timed).Hold, failed)
 }
 
 // TestAChangeRequestHoldsThePullRequestUntilItIsCancelled: Dispatch keeps one row of each
@@ -719,8 +731,6 @@ func TestAReaderThatCannotReadTheCIRecordSaysSo(t *testing.T) {
 	}
 }
 
-// queriesOnly is a querier that runs statements and is not the store's own reader, as a caller
-// that hands the readers a transaction of its own would be.
 type queriesOnly struct{ activity.Querier }
 
 // TestAPullRequestsHoldBecomesItsIssuesWords holds the words a pull request gives its issue: a
@@ -760,11 +770,9 @@ func TestAPullRequestsHoldBecomesItsIssuesWords(t *testing.T) {
 	requirePlainWords(t, page)
 }
 
-// unshownWords are words no row of the page may use.
 var unshownWords = []string{"lower bound", "recorded", "read model", "credited to", "could not verify",
 	"selection", "coverage", "unknown", "active effort", "classified waiting", "min old", "next actor", "wait started"}
 
-// requirePlainWords fails the test when a row's words or a note of the page use an unshown word.
 func requirePlainWords(t *testing.T, page activity.Page[activity.IssueRow]) {
 	t.Helper()
 	shown := slices.Clone(page.Open.Notes)

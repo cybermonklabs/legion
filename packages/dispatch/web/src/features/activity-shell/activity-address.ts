@@ -1,17 +1,8 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 
-import {
-  type AddressValues,
-  addressPath,
-  copyAddress,
-  textParam,
-  useAddressFields,
-  withAddressFields,
-} from "../../lib/page-address";
+import { type AddressValues, textParam, useAddressFields } from "../../lib/page-address";
 
-export const ACTIVITY_MAX_WINDOW_MS = 7 * 24 * 60 * 60 * 1_000;
-
-export const ACTIVITY_WINDOW_MS = ACTIVITY_MAX_WINDOW_MS;
+export const ACTIVITY_WINDOW_MS = 7 * 24 * 60 * 60 * 1_000;
 
 export const ACTIVITY_FIELDS = {
   from: textParam(),
@@ -30,7 +21,7 @@ export interface ActivityWindow {
 export interface ActivityScope {
   readonly project: string;
   readonly root: string;
-  readonly window: ActivityWindow;
+  readonly window: ActivityWindow | null;
 }
 
 function instantOf(value: string): number | undefined {
@@ -38,61 +29,31 @@ function instantOf(value: string): number | undefined {
   return value === "" || Number.isNaN(at) ? undefined : at;
 }
 
-export function activityWindowOf(from: string, to: string, readAt: number): ActivityWindow {
-  const start = instantOf(from);
-  const end = instantOf(to);
-  if (start === undefined || end === undefined || start >= end) {
-    return {
-      from: new Date(readAt - ACTIVITY_WINDOW_MS).toISOString(),
-      to: new Date(readAt).toISOString(),
-    };
-  }
+export function recentWindow(readAt: number): ActivityWindow {
   return {
-    from: new Date(Math.max(start, end - ACTIVITY_MAX_WINDOW_MS)).toISOString(),
-    to: new Date(end).toISOString(),
+    from: new Date(readAt - ACTIVITY_WINDOW_MS).toISOString(),
+    to: new Date(readAt).toISOString(),
   };
 }
 
-export function activityAddress(pathname: string, scope: ActivityScope): string {
-  return addressPath(
-    pathname,
-    withAddressFields(copyAddress(), ACTIVITY_FIELDS, {
-      from: scope.window.from,
-      project: scope.project,
-      root: scope.root,
-      to: scope.window.to,
-    })
-  );
-}
-
-export const ACTIVITY_SESSION_PATH = "/activity/sessions/:host/:id";
-
-export function activitySessionAddress(
-  session: { readonly host: string; readonly id: string },
-  scope: ActivityScope
-): string {
-  const path = ACTIVITY_SESSION_PATH.replace(":host", () =>
-    encodeURIComponent(session.host)
-  ).replace(":id", () => encodeURIComponent(session.id));
-  return activityAddress(path, scope);
-}
-
-export function activitySessionOf(
-  params: Readonly<Record<string, string | undefined>>
-): { readonly host: string; readonly id: string } | undefined {
-  const { host = "", id = "" } = params;
-  return host === "" || id === "" ? undefined : { host, id };
+export function activityWindowOf(from: string, to: string): ActivityWindow | null {
+  const start = instantOf(from);
+  const end = instantOf(to);
+  if (start === undefined || end === undefined || start >= end) return null;
+  return {
+    from: new Date(Math.max(start, end - ACTIVITY_WINDOW_MS)).toISOString(),
+    to: new Date(end).toISOString(),
+  };
 }
 
 export type SetActivityScope = (next: Partial<ActivityFields>) => void;
 
 export function useActivityScope(): readonly [ActivityScope, SetActivityScope] {
   const [fields, setFields] = useAddressFields(ACTIVITY_FIELDS);
-  const [readAt] = useState(() => Date.now());
   const { from, project, root, to } = fields;
   const scope = useMemo(
-    () => ({ project, root, window: activityWindowOf(from, to, readAt) }),
-    [from, project, readAt, root, to]
+    () => ({ project, root, window: activityWindowOf(from, to) }),
+    [from, project, root, to]
   );
   return [scope, setFields] as const;
 }

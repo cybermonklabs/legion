@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import type { DispatchEvent } from "@legion/contracts";
 import { DISPATCH_EVENT_TYPES } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
+import { openAnswer } from "../features/activity-open/open-fixture";
+import { openPageQuery } from "../features/activity-open/open-read";
 import {
   questionsQuery,
   referenceNodeQuery,
@@ -12,7 +14,7 @@ import {
   referencedByCountQuery,
   referencedByPagesQuery,
 } from "../features/refs/referenced-by-pages";
-import { eventRefreshTargets } from "./event-refresh";
+import { eventRefreshTargets, lostConnectionReads } from "./event-refresh";
 import { myAsksKey, myRepliesKey } from "./queries";
 import { type RefreshTarget, refreshQueries } from "./query-refresh";
 import { issueReferenceCountsQuery, issueReferencesPageQuery } from "./reference-reads";
@@ -293,6 +295,32 @@ test.each(["access_group.changed", "project.access_changed"] as const)(
     refreshQueries(client, eventRefreshTargets(eventOf(type, PAYLOAD_BASE), VIEWER));
     expect(dropped.filter((key) => client.getQueryData(key) !== undefined)).toEqual([]);
     expect(kept.filter((key) => client.getQueryData(key) === undefined)).toEqual([]);
+    client.clear();
+  }
+);
+
+test.each([
+  [
+    "a change of project access",
+    eventRefreshTargets(eventOf("project.access_changed", PAYLOAD_BASE), VIEWER),
+  ],
+  [
+    "a change of access group",
+    eventRefreshTargets(eventOf("access_group.changed", PAYLOAD_BASE), VIEWER),
+  ],
+  ["a lost connection", lostConnectionReads],
+] as const)(
+  "%s drops Activity pages that can hold blockers from another project",
+  (_name, targets) => {
+    const client = new QueryClient();
+    const { queryKey } = openPageQuery({
+      project: "SIDE",
+      root: "SIDE-1",
+      window: { from: "2026-12-19T00:00:00Z", to: "2026-12-20T00:00:00Z" },
+    });
+    client.setQueryData(queryKey, openAnswer());
+    refreshQueries(client, targets);
+    expect(client.getQueryData(queryKey)).toBeUndefined();
     client.clear();
   }
 );

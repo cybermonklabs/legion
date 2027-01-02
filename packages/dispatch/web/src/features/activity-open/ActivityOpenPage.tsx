@@ -1,4 +1,4 @@
-import type { OpenPage, PageOfIssueRow } from "@legion/contracts/dispatch-api-v2";
+import type { OpenPage } from "@legion/contracts/dispatch-api-v2";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
@@ -12,7 +12,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { ActivityShell } from "../activity-shell/ActivityShell";
+import { ActivityHeader, ActivityShell } from "../activity-shell/ActivityShell";
 import { type ActivityScope, useActivityScope } from "../activity-shell/activity-address";
 import { OpenGroups, TONE_TEXT } from "./OpenGroups";
 import { openItems } from "./open-groups";
@@ -39,15 +39,7 @@ function ScopeTitle({ scope, page }: { readonly page: OpenPage; readonly scope: 
   );
 }
 
-function Head({
-  answer,
-  scope,
-}: {
-  readonly answer: PageOfIssueRow;
-  readonly scope: ActivityScope;
-}) {
-  const page = answer.open;
-  if (page === undefined) return null;
+function Head({ page, scope }: { readonly page: OpenPage; readonly scope: ActivityScope }) {
   const progress = progressWords(page);
   return (
     <>
@@ -66,7 +58,7 @@ function Head({
 
 function CountLine({ from, page }: { readonly from: string; readonly page: OpenPage }): ReactNode {
   return (
-    <p className={`mt-1.5 mb-3 text-sm ${textSecondaryOnCanvas}`}>
+    <p className={`mt-2 mb-3 text-sm ${textSecondaryOnCanvas}`}>
       {countParts(page, from).map((part, index) => (
         <span key={part.text}>
           {index === 0 ? null : " · "}
@@ -88,19 +80,6 @@ function CountLine({ from, page }: { readonly from: string; readonly page: OpenP
   );
 }
 
-function Body({ answer }: { readonly answer: PageOfIssueRow }) {
-  const page = answer.open;
-  if (page === undefined) return null;
-  return (
-    <>
-      <CountLine from={answer.window.from} page={page} />
-      <div className={`rounded-lg border ${borderDefault} ${surfaceBg}`}>
-        <OpenGroups from={answer.window.from} items={openItems(answer.items)} page={page} />
-      </div>
-    </>
-  );
-}
-
 function Work({ scope }: { readonly scope: ActivityScope }): ReactNode {
   const read = useQuery(openPageQuery(scope));
   if (read.isPending) return <LoadingLine>{OPEN_LOADING}</LoadingLine>;
@@ -114,22 +93,33 @@ function Work({ scope }: { readonly scope: ActivityScope }): ReactNode {
       />
     );
   }
-  return <Body answer={read.data} />;
+  const { items, open: page, window } = read.data;
+  return (
+    <>
+      <CountLine from={window.from} page={page} />
+      <div className={`rounded-lg border ${borderDefault} ${surfaceBg}`}>
+        <OpenGroups from={window.from} items={openItems(items)} page={page} />
+      </div>
+    </>
+  );
 }
 
 function HeadOf({ scope }: { readonly scope: ActivityScope }): ReactNode {
-  const read = useQuery(openPageQuery(scope));
-  return read.data === undefined ? (
+  const page = useQuery(openPageQuery(scope)).data?.open;
+  return page === undefined ? (
     <h1 className="sr-only">Activity</h1>
   ) : (
-    <Head answer={read.data} scope={scope} />
+    <Head page={page} scope={scope} />
   );
 }
 
 export function ActivityOpenPage(): ReactNode {
   const [scope] = useActivityScope();
   return (
-    <ActivityShell head={<HeadOf scope={scope} />}>
+    <ActivityShell>
+      <ActivityHeader>
+        <HeadOf scope={scope} />
+      </ActivityHeader>
       <Work scope={scope} />
     </ActivityShell>
   );

@@ -4,16 +4,17 @@
 //
 // The groups, in order: late (its due date passed), waits for a person (an open ask whose turn is
 // a person's), blocked by other work (a blocker that is not done, also outside the scope), moving
-// now (a record on it, on a pull request credited to it, or of the agent session that holds its
-// claim, within activity.MovingWithin of the cut, unless it is close to done), close to done (every
-// child issue done, or in testing, review or retro), standing still (in progress or claimed), and
-// not started (every other open issue). The cut is the earlier of the window's end and the
-// request's clock. Every figure comes from Dispatch's own PostgreSQL.
+// now (the agent session that holds its claim wrote a record within activity.MovingWithin of the
+// cut, or, unless it is close to done, a record on it or on a pull request credited to it did),
+// close to done (every child issue done, or in testing or review), standing still (in progress or
+// claimed), and not started (every other open issue). The cut is the earlier of the window's end
+// and the request's clock. Every figure comes from Dispatch's own PostgreSQL.
 package activityopen
 
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -30,24 +31,27 @@ type Move struct {
 }
 
 // Read answers the open-issues page of one request. It selects nothing outside read.Scope.Issues,
-// reads the scope again with the viewer's access before it answers, and answers
-// activity.ErrOutOfReach when the viewer lost the project during the read.
+// reads the scope again with the viewer's access before it answers, answers only what that scope
+// still lets the viewer read, and answers activity.ErrOutOfReach when the viewer lost the project
+// during the read.
 func Read(ctx context.Context, read activity.Read) (activity.Page[activity.IssueRow], error) {
 	cut := read.Request.Window.To
 	if read.Now.Before(cut) {
 		cut = read.Now
 	}
 	facts := &pageFacts{}
-	found := reads{finished: map[string]time.Time{}}
+	var found reads
 	if len(read.Scope.Issues) > 0 {
 		var err error
 		if found, err = readAll(ctx, read, cut, facts); err != nil {
 			return activity.Page[activity.IssueRow]{}, err
 		}
 	}
-	if _, err := read.Recheck(ctx); err != nil {
+	rechecked, err := read.Recheck(ctx)
+	if err != nil {
 		return activity.Page[activity.IssueRow]{}, err
 	}
+	found = found.within(rechecked)
 	board := build(found, read.Scope.Selector.Root, cut, facts)
 	total, unknown := facts.total(len(board.rows))
 	return activity.Page[activity.IssueRow]{
@@ -69,11 +73,11 @@ func Read(ctx context.Context, read activity.Read) (activity.Page[activity.Issue
 	}, nil
 }
 
-// reads is every read of the scope at the cut.
 type reads struct {
 	issues   []issueRow
 	pulls    PullReads
 	blockers map[string][]activity.OpenBlocker
+	projects map[string]string
 	asks     map[string][]askRow
 	finished map[string]time.Time
 	agents   int
@@ -88,7 +92,7 @@ func readAll(ctx context.Context, read activity.Read, cut time.Time, facts *page
 	if found.issues, err = readIssueRows(ctx, read, cut); err != nil {
 		return reads{}, err
 	}
-	if found.blockers, err = readBlockers(ctx, read, cut); err != nil {
+	if found.blockers, found.projects, err = readBlockers(ctx, read, cut); err != nil {
 		return reads{}, err
 	}
 	if found.asks, err = readAsks(ctx, read, cut); err != nil {
@@ -103,7 +107,25 @@ func readAll(ctx context.Context, read activity.Read, cut time.Time, facts *page
 	return found, nil
 }
 
-// board is the page the reads make: its rows in the page's order and its figures.
+func (found reads) within(scope activity.Scope) reads {
+	named := make(map[string]bool, len(scope.Issues))
+	for _, key := range scope.Issues {
+		named[key] = true
+	}
+	found.issues = slices.DeleteFunc(slices.Clone(found.issues), func(row issueRow) bool { return !named[row.key] })
+	readable := make(map[string][]activity.OpenBlocker, len(found.blockers))
+	for issue, blockers := range found.blockers {
+		kept := slices.DeleteFunc(slices.Clone(blockers), func(blocker activity.OpenBlocker) bool {
+			return !scope.Viewer.Reads(found.projects[blocker.Key])
+		})
+		if len(kept) > 0 {
+			readable[issue] = kept
+		}
+	}
+	found.blockers = readable
+	return found
+}
+
 type board struct {
 	rows       []activity.IssueRow
 	root       *activity.OpenRoot
@@ -112,8 +134,6 @@ type board struct {
 	notStarted []activity.OpenStatusCount
 }
 
-// placed is one row with the key it is ordered by: its group's place in the page, a class within
-// the group, a value within the class, and its key.
 type placed struct {
 	row   activity.IssueRow
 	group int
@@ -121,7 +141,6 @@ type placed struct {
 	value int64
 }
 
-// children counts the child issues of an issue and those of them that are done.
 type children struct{ done, total int }
 
 func build(found reads, root string, cut time.Time, facts *pageFacts) board {
@@ -164,12 +183,10 @@ func build(found reads, root string, cut time.Time, facts *pageFacts) board {
 		}
 		if row.done() {
 			at, done := found.finished[row.key]
-			if !done {
+			if !done || row.key == root {
 				continue
 			}
-			if row.key != root {
-				built.counts.Finished++
-			}
+			built.counts.Finished++
 			rows = append(rows, finishedRow(row, at))
 			continue
 		}
@@ -208,7 +225,7 @@ func build(found reads, root string, cut time.Time, facts *pageFacts) board {
 			delete(statuses, status)
 		}
 	}
-	for _, status := range sortedKeys(statuses) {
+	for _, status := range slices.Sorted(maps.Keys(statuses)) {
 		built.notStarted = append(built.notStarted, activity.OpenStatusCount{Status: status, Count: statuses[status]})
 	}
 	sort.SliceStable(rows, func(a, b int) bool {
@@ -230,16 +247,6 @@ func build(found reads, root string, cut time.Time, facts *pageFacts) board {
 	return built
 }
 
-func sortedKeys(values map[string]int) []string {
-	keys := make([]string, 0, len(values))
-	for key := range values {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	return keys
-}
-
-// placer places one open issue: the first group it fits, its words and its place in the group.
 type placer struct {
 	row      issueRow
 	cut      time.Time
@@ -268,9 +275,9 @@ func (p placer) place() placed {
 	due, dueKnown := p.dueEnd()
 	allKids := p.kids.total > 0 && p.kids.done == p.kids.total
 	closeClass, isClose := p.closeClass(allKids)
-	agentAt := p.agentAt()
-	moving := !isClose && (dated && p.cut.Sub(move.At) < activity.MovingWithin ||
-		agentAt != nil && p.cut.Sub(*agentAt) < activity.MovingWithin)
+	agentAt := p.row.holderAt
+	agentNow := agentAt != nil && p.cut.Sub(*agentAt) < activity.MovingWithin
+	moving := agentNow || !isClose && dated && p.cut.Sub(move.At) < activity.MovingWithin
 	switch {
 	case dueKnown && !p.cut.Before(due):
 		open.Group, open.Tone = activity.GroupLate, activity.ToneBad
@@ -279,8 +286,11 @@ func (p placer) place() placed {
 	case len(p.asks) > 0:
 		oldest := p.asks[0]
 		open.Group, open.Tone = activity.GroupPerson, activity.ToneBad
-		open.Words = count(len(p.asks), "question", "questions") + " for " + person(oldest.person) + " · " +
-			duration(p.cut.Sub(oldest.at))
+		open.Words = count(len(p.asks), "question", "questions")
+		if oldest.person != nil {
+			open.Words += " for " + person(*oldest.person)
+		}
+		open.Words += " · " + duration(p.cut.Sub(oldest.at))
 		held.value = oldest.at.UnixNano()
 	case len(p.blockers) > 0:
 		first := p.blockers[0]
@@ -292,13 +302,16 @@ func (p placer) place() placed {
 		held.class = -len(p.blockers)
 	case moving:
 		what, at := move.What, move.At
-		if agentAt != nil && (!dated || agentAt.After(move.At)) {
+		if agentNow && (!dated || agentAt.After(move.At)) {
 			what, at = agentWords, *agentAt
 		}
 		open.Group, open.Tone = activity.GroupMoving, activity.ToneWork
 		open.Words = what + " " + duration(p.cut.Sub(at)) + " ago"
-		if pull != "" {
+		switch {
+		case pull != "":
 			open.Words += " · " + pull
+		case !agentNow:
+			open.Words += " · no agent"
 		}
 		held.value = -at.UnixNano()
 	case isClose:
@@ -345,16 +358,6 @@ func (p placer) place() placed {
 	return held
 }
 
-// agentAt is the newest Dispatch record of the agent session that holds the issue's claim, or nil
-// where no session holds it or the session wrote no record the viewer may read.
-func (p placer) agentAt() *time.Time {
-	if !p.row.claimedBySession() {
-		return nil
-	}
-	return p.row.holderAt
-}
-
-// dueEnd is the end of the issue's due date, the moment it is late, and whether it has one.
 func (p placer) dueEnd() (time.Time, bool) {
 	if p.row.due == nil {
 		return time.Time{}, false
@@ -366,9 +369,6 @@ func (p placer) dueEnd() (time.Time, bool) {
 	return date.AddDate(0, 0, 1), true
 }
 
-// closeClass is where a close-to-done issue stands among them, closest first: every child issue
-// done and in testing or review, every child issue done, in testing, then in review or retro. It
-// reports false for an issue that is not close to done.
 func (p placer) closeClass(allKids bool) (int, bool) {
 	review := p.row.status == "testing" || p.row.status == "needs_review"
 	switch {
@@ -378,7 +378,7 @@ func (p placer) closeClass(allKids bool) (int, bool) {
 		return 1, true
 	case p.row.status == "testing":
 		return 2, true
-	case p.row.status == "needs_review" || p.row.status == "retro":
+	case p.row.status == "needs_review":
 		return 3, true
 	}
 	return 0, false
@@ -393,13 +393,10 @@ func (p placer) closeWords(allKids bool) string {
 		return "waits for review · " + done + " done"
 	case p.row.status == "needs_review":
 		return "waits for review"
-	case p.row.status == "retro":
-		return "in retro"
 	}
 	return done + " child issues done"
 }
 
-// quiet is how long no record moved the issue, where that is at least activity.QuietAfter.
 func (p placer) quiet(move Move, dated bool) string {
 	if !dated || p.cut.Sub(move.At) < activity.QuietAfter {
 		return ""
@@ -407,10 +404,6 @@ func (p placer) quiet(move Move, dated bool) string {
 	return " · quiet " + duration(p.cut.Sub(move.At))
 }
 
-// pullWords is what the open pull requests of the issue wait for, in a few words, and whether that
-// is a failed check: the oldest failed check and how many more, else the oldest change request,
-// else the oldest approval that waits on a merge, else the oldest merge queue, each with how long
-// it has held.
 func (p placer) pullWords() (string, bool) {
 	for _, kind := range []string{holdCheck, holdChanges, holdMerge, holdQueue} {
 		var held []pullHold
@@ -463,8 +456,6 @@ func unixOrZero(move Move, dated bool) int64 {
 	return move.At.UnixNano()
 }
 
-// duration is a span in the page's words: minutes under an hour, at least one; hours under two
-// days; days after that.
 func duration(span time.Duration) string {
 	switch {
 	case span < time.Hour:
@@ -475,12 +466,10 @@ func duration(span time.Duration) string {
 	return fmt.Sprintf("%d d", int((span+12*time.Hour)/(24*time.Hour)))
 }
 
-// day is a date in the page's words, such as "30 Dec".
 func day(at time.Time) string {
 	return at.UTC().Format("2 Jan")
 }
 
-// person is who an ask waits for, in the page's words: a login, or an address without its domain.
 func person(who string) string {
 	if at := strings.IndexByte(who, '@'); at > 0 {
 		return who[:at]
@@ -492,7 +481,6 @@ func statusWords(status string) string {
 	return strings.ReplaceAll(status, "_", " ")
 }
 
-// count is a number with the noun that suits it.
 func count(number int, one, many string) string {
 	if number == 1 {
 		return "1 " + one
@@ -500,22 +488,17 @@ func count(number int, one, many string) string {
 	return fmt.Sprintf("%d %s", number, many)
 }
 
-// pageFacts collects what the reads found about the whole page: the notes a reader shows beside
-// the figures, and whether the rows may be incomplete, which makes the total unknown.
 type pageFacts struct {
 	lines      []string
 	incomplete *activity.Unknown
 }
 
-// note adds a fact about the whole page, once.
 func (f *pageFacts) note(line string) {
 	if !slices.Contains(f.lines, line) {
 		f.lines = append(f.lines, line)
 	}
 }
 
-// mayMiss records that an issue may be missing from the page, with the reason a reader sees. The
-// first cause stands; each cause is also a note.
 func (f *pageFacts) mayMiss(reason, detail string) {
 	f.note(detail)
 	if f.incomplete == nil {
@@ -530,7 +513,6 @@ func (f *pageFacts) notes() []string {
 	return f.lines
 }
 
-// total is the number of rows, or null beside the reason when an issue may be missing.
 func (f *pageFacts) total(rows int) (*int, *activity.Unknown) {
 	if f.incomplete != nil {
 		return nil, f.incomplete
@@ -538,8 +520,6 @@ func (f *pageFacts) total(rows int) (*int, *activity.Unknown) {
 	return &rows, nil
 }
 
-// page takes the requested page of the ordered rows. An offset past the end answers no row, not
-// the last page.
 func page(rows []activity.IssueRow, limit, offset int) []activity.IssueRow {
 	if offset >= len(rows) {
 		return []activity.IssueRow{}
