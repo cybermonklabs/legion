@@ -90,6 +90,11 @@ const taskGrant = /* @__PURE__ */ lazySchema("architectTaskGrant", () =>
 
 type PlanRecord = z.output<typeof planRecord>;
 
+interface Accounts {
+  readonly perhaps: string;
+  readonly undone: string;
+}
+
 export function architectCommand(argv: readonly string[]): ArchitectCommand | undefined {
   return ARCHITECT_COMMANDS.find(({ name }) =>
     name.split(" ").every((word, index) => argv[index] === word)
@@ -263,17 +268,10 @@ async function registerPlan(
   const perhaps = `${named} may be registered. Run the command again: it changes nothing where the version is registered`;
   let held = await registeredPlan(dispatch, issue);
   for (let attempt = 1; attempt <= TRIES; attempt++) {
-    const request: ArchitectRequest = {
-      method: "PUT",
-      path: `${issuePath(issue)}/plans/${held?.id ?? firstPlanId(issue)}`,
-      body: {
-        generation: held?.generation ?? 1,
-        plan_group: held === null ? "owner" : held.plan_group,
-        ...planBody(artifact, version, lists),
-      },
-    };
-    const undone = `${named} is not registered`;
-    const written = await write(dispatch, request, planRecord, { perhaps, undone });
+    const written = await writePlan(dispatch, issue, held, planBody(artifact, version, lists), {
+      perhaps,
+      undone: `${named} is not registered`,
+    });
     if (written.artifact_id !== artifact || written.version !== version) {
       throw new Error(
         `${named} is not registered. Version ${written.version} of document ${written.artifact_id} stays the plan, because a plan takes only a higher version number, also from another document. Write the plan as a version above ${written.version} and register that one.`
@@ -291,6 +289,45 @@ async function registerPlan(
   throw new Error(
     `${named} is not registered: Dispatch selected another plan of ${issue} during each of ${TRIES} tries. Run the command again.`
   );
+}
+
+async function writePlan(
+  dispatch: DispatchClient,
+  issue: string,
+  held: PlanRecord | null,
+  body: ReturnType<typeof planBody>,
+  told: Accounts
+): Promise<PlanRecord> {
+  const put = async (fields: object) => {
+    const request: ArchitectRequest = {
+      method: "PUT",
+      path: `${issuePath(issue)}/plans/${held?.id ?? firstPlanId(issue)}`,
+      body: {
+        generation: held?.generation ?? 1,
+        plan_group: held === null ? "owner" : held.plan_group,
+        ...fields,
+      },
+    };
+    return await write(dispatch, request, planRecord, told);
+  };
+  try {
+    return await put(body);
+  } catch (error) {
+    const { source, artifact_id, version, tasks: _, tasks_from_document: __, ...lists } = body;
+    if (!refusedInput(error) || held?.artifact_id !== artifact_id || Object.keys(lists).length > 0)
+      throw error;
+    if (held.version === version) return held;
+    try {
+      const previous_version = held.version;
+      return await put({ source, artifact_id, version, tasks: [], previous_version });
+    } catch (refused) {
+      throw refusedInput(refused) ? error : refused;
+    }
+  }
+}
+
+function refusedInput(error: unknown): boolean {
+  return dispatchAnswered(error, 400) && error.code === "PLAN_INPUT";
 }
 
 function registeredText(issue: string, written: PlanRecord, before: PlanRecord | null): string {
@@ -338,19 +375,22 @@ async function closeIssue(
 ): Promise<string> {
   const path = `${issuePath(issue)}/close`;
   const undone = `${issue} was not closed`;
+  const closedAlready = `${issue} was closed already. This command changed nothing and posted no comment.`;
   const perhaps = `${issue} may be closed. Run the command again: it changes nothing where the issue is closed`;
   for (let attempt = 1; ; attempt++) {
-    const state = await dispatch.readRoute(path);
+    const read = await dispatch.readRoute(path);
+    const { state, revision } = readAnswer(VerifiedCloseStateSchema, read, undone);
+    if (state === "closed") return closedAlready;
     const body = {
       request_id: randomUUID(),
-      expected_revision: readAnswer(VerifiedCloseStateSchema, state, undone).revision,
+      expected_revision: revision,
       comment,
     } satisfies VerifiedCloseRequest;
     try {
       const request: ArchitectRequest = { method: "POST", path, body };
       const closed = await write(dispatch, request, VerifiedCloseRecordSchema, { perhaps, undone });
       return closed.outcome === "already_closed"
-        ? `${issue} was closed already. This command changed nothing and posted no comment.`
+        ? closedAlready
         : `${issue} is closed as verified. Your words are a comment on it.`;
     } catch (error) {
       const moved = dispatchAnswered(error, 409) && error.code === "CLOSE_REVISION_STALE";
@@ -363,7 +403,7 @@ async function write<T>(
   dispatch: DispatchClient,
   request: ArchitectRequest,
   schema: AnswerSchema<T>,
-  told: { readonly perhaps: string; readonly undone: string }
+  told: Accounts
 ): Promise<T> {
   let answer: RouteAnswer;
   try {

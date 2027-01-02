@@ -143,16 +143,20 @@ function dispatchRegisters(
 function closesAt(...revisions: readonly number[]): void {
   let read = 0;
   routes.set(`GET ${CLOSE}`, () =>
-    Response.json({
-      issue: "ACME-1",
-      revision: revisions[Math.min(read++, revisions.length - 1)],
-      state: "open",
-      blockers: [],
-      disposition: null,
-      close_request_id: null,
-      request: null,
-    })
+    closeState("open", revisions[Math.min(read++, revisions.length - 1)])
   );
+}
+
+function closeState(state: "open" | "closed", revision = 7): Response {
+  return Response.json({
+    issue: "ACME-1",
+    revision,
+    state,
+    blockers: [],
+    disposition: null,
+    close_request_id: null,
+    request: null,
+  });
 }
 
 function closeRecord(call: Sent, outcome: "closed" | "already_closed"): Response {
@@ -277,6 +281,48 @@ describe("dispatch plan register", () => {
     expect(ran.err).toContain(`Version 3 of document ${LATER_PLAN} stays the plan`);
   });
 
+  describe("a plan whose document gives its tasks no roles", () => {
+    const noRoles = () => refusal(400, "PLAN_INPUT", "Task build needs one role.");
+    const registers = (selectText: () => Response, held = plan()) => {
+      const state = dispatchHolds(held);
+      routes.set(`PUT /api/v2/issues/ACME-1/plans/${HELD_PLAN}`, ({ body }) => {
+        if (body?.["tasks_from_document"] === true) return noRoles();
+        const answer = selectText();
+        if (answer.ok) state.selected = plan({ version: 3 });
+        return answer;
+      });
+    };
+
+    test("a later version is selected as its new text", async () => {
+      registers(() => Response.json(plan({ version: 3 })));
+      const ran = await run(REGISTER_3);
+      expect(ran).toMatchObject({ code: 0, err: "" });
+      expect(ran.out).toContain("Version 3 of the plan of ACME-1 is registered.");
+      const { tasks: _, tasks_from_document: __, ...rest } = registration;
+      expect(writes().map(({ body }) => body)).toEqual([
+        registration,
+        { ...rest, tasks: [], previous_version: 1 },
+      ]);
+    });
+
+    test("the version that is registered stays registered", async () => {
+      registers(noRoles, plan({ version: 3 }));
+      const ran = await run(REGISTER_3);
+      expect(ran).toMatchObject({ code: 0, err: "" });
+      expect(ran.out).toContain("Version 3 of the plan of ACME-1 is registered.");
+      expect(writes()).toHaveLength(1);
+    });
+
+    test("where Dispatch does not select the text, the command prints what is wrong with the tasks", async () => {
+      registers(() => refusal(400, "PLAN_INPUT", "only a converted plan can select a text edit"));
+      const ran = await run(REGISTER_3);
+      expect(ran).toMatchObject({ code: 1, out: "" });
+      expect(ran.err).toContain("Task build needs one role.");
+      expect(ran.err).toContain("version 3 of the plan of ACME-1 is not registered");
+      expect(ran.err).not.toContain("converted");
+    });
+  });
+
   test("a slug names a document of the issue", async () => {
     routes.set("GET /api/v2/issues/ACME-1", () =>
       Response.json({
@@ -372,6 +418,14 @@ describe("dispatch issue close", () => {
     const ran = await run(CLOSE_1);
     expect(ran).toMatchObject({ code: 0, err: "" });
     expect(ran.out).toContain("ACME-1 was closed already.");
+  });
+
+  test("an issue that Dispatch already shows as closed gets no request", async () => {
+    routes.set(`GET ${CLOSE}`, () => closeState("closed"));
+    const ran = await run(CLOSE_1);
+    expect(ran).toMatchObject({ code: 0, err: "" });
+    expect(ran.out).toContain("ACME-1 was closed already.");
+    expect(writes()).toEqual([]);
   });
 
   const stale = () =>
