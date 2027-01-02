@@ -40,19 +40,14 @@ func WaitOperations(server func() *core.Server) []routing.Binding {
 		if err != nil {
 			return nil, err
 		}
-		wait, err := answer.body()
-		if err != nil {
-			return nil, err
+		if answer.reply != nil {
+			return &legionops.DeclareWaitAnswer{ContentType: "application/json", Body: answer.reply}, nil
 		}
-		return &legionops.DeclareWaitAnswer{Body: wait}, nil
+		return &legionops.DeclareWaitAnswer{Body: answer.wait}, nil
 	}
 	repeat := func(ctx context.Context, request *routing.Request, _, id, _ string) (routing.Recovered, bool, error) {
 		answer, err := s().repeatWorkerTaskWait(ctx, targetOf(ctx, request), id, *taskWaitOf(request))
-		if err != nil || answer.reply == nil {
-			return routing.Recovered{}, false, err
-		}
-		wait, err := answer.body()
-		return routing.Recovered{Body: wait}, err == nil, err
+		return routing.Recovered{Body: answer.reply}, answer.reply != nil, err
 	}
 	return []routing.Binding{routing.Bind(legionops.DeclareWait, declare, routing.Hooks{
 		Project: func(ctx context.Context, path routing.PathValues) (string, bool, error) {

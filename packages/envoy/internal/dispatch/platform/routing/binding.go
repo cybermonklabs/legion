@@ -167,8 +167,9 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 //
 // BeforeClaim gives that decision, before the server stores the key for the write and wherever the server holds
 // no answer of its own. Where kept is false the write goes on. Where it is true the handler does not run, and the
-// caller gets the answer, or the refusal that err is, marked as a replay. An err with no kept decision refuses the
-// request and is no replay. Each of the three names the request's key in its headers. digest is the server's digest
+// caller gets the answer, or the refusal that err is, marked as a replay. An answer whose Body is a []byte holds the
+// JSON that the caller gets as it stands. An err with no kept decision refuses the request and is no replay. Each of
+// the three names the request's key in its headers. digest is the server's digest
 // of the request, and "" where the server read no body.
 //
 // Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without

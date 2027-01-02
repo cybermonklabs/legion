@@ -3,6 +3,7 @@ package api
 import (
 	"cmp"
 	"context"
+	"log/slog"
 	"net/http"
 	"slices"
 
@@ -98,9 +99,22 @@ func (s *server) replayDecision(
 			return err
 		}, s.answersBrokerLookup)
 		if allowed && kept {
-			routing.WriteJSON(w, cmp.Or(answer.Status, status), answer.Body)
+			answerDecision(w, cmp.Or(answer.Status, status), answer.Body)
 		}
 		return !allowed || kept
+	}
+}
+
+func answerDecision(w http.ResponseWriter, status int, body any) {
+	stored, raw := body.([]byte)
+	if !raw {
+		routing.WriteJSON(w, status, body)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if _, err := w.Write(stored); err != nil {
+		slog.Warn("dispatch: write a kept decision failed", "error", err)
 	}
 }
 

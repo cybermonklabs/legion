@@ -28,17 +28,18 @@ var DeclareWait = routing.Declare(Operations, routing.Operation[DeclareWaitInput
 		SkipValidateBody: true,
 	},
 	Policy: routing.Policy{
-		Versions:  routing.OnlyInternal,
-		Programs:  []routing.Program{routing.LegionTool, routing.LegionWorker, routing.Launcher, routing.LegionDaemon},
-		Caller:    routing.Caller{Kind: routing.CallerWorkflowWaitSession},
-		Sight:     routing.SightPath,
-		Scope:     routing.ScopeProject,
-		ProjectOf: routing.ProjectPathIssue,
-		Resource:  "waits",
-		Kind:      routing.KindItem,
-		Key:       "{id}",
-		NoCommand: "program-only:workflow-wait",
-		IDs:       &routing.IDRoute{Reason: "an exact issue wait UUID supplied by its architect, daemon or worker"},
+		Versions:     routing.OnlyInternal,
+		Programs:     []routing.Program{routing.LegionTool, routing.LegionWorker, routing.Launcher, routing.LegionDaemon},
+		Caller:       routing.Caller{Kind: routing.CallerWorkflowWaitSession},
+		Sight:        routing.SightPath,
+		Scope:        routing.ScopeProject,
+		ProjectOf:    routing.ProjectPathIssue,
+		Resource:     "waits",
+		Kind:         routing.KindItem,
+		Key:          "{id}",
+		SharedKeysOf: "PUT /api/v2/issues/{key}/workflow/waits/{id}",
+		NoCommand:    "program-only:workflow-wait",
+		IDs:          &routing.IDRoute{Reason: "an exact issue wait UUID supplied by its architect, daemon or worker"},
 		Refusals: []apicode.Refusal{
 			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
 			{Condition: apicode.AskMissing, Code: apicode.AskNotFound},
@@ -73,5 +74,10 @@ type WaitDeclaration struct {
 	TaskWait    *report.TaskWaitDeclaration `json:"task_wait,omitempty"`
 }
 
-// DeclareWaitAnswer is the wait as it stands. A repeat of a worker's own declaration gets the first answer.
-type DeclareWaitAnswer struct{ Body workflowstore.WorkflowWait }
+// DeclareWaitAnswer is the wait as it stands. Body is a workflowstore.WorkflowWait, or the []byte of the JSON that
+// a worker's own declaration was first answered with, which each repeat of it gets.
+type DeclareWaitAnswer struct {
+	routing.JSONOf[workflowstore.WorkflowWait]
+	ContentType string `header:"Content-Type" hidden:"true"`
+	Body        any
+}

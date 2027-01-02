@@ -2,8 +2,6 @@ package legion
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -62,17 +60,6 @@ func (answer waitAnswer) echoKey(w http.ResponseWriter) {
 	if answer.replayed {
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	}
-}
-
-func (answer waitAnswer) body() (workflowstore.WorkflowWait, error) {
-	if answer.reply == nil {
-		return answer.wait, nil
-	}
-	var wait workflowstore.WorkflowWait
-	if err := json.Unmarshal(answer.reply, &wait); err != nil {
-		return wait, fmt.Errorf("read a worker wait's original reply: %w", err)
-	}
-	return wait, nil
 }
 
 func (s *Server) answerWait(w http.ResponseWriter, r *http.Request, answer waitAnswer, err error) {

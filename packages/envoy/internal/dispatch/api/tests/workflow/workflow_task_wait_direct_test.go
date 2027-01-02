@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -36,7 +37,7 @@ func checkWorkerWaitReplyAfterALostResponse(t *testing.T, internal bool) {
 	clock := clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
 	tour := testserver.NewRouteTourServing(t, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest {
 		deps.Clock = clock
-		return api.RegisterForTest(mux, lifetime, deps)
+		return apptest.RegisterModules(mux, lifetime, deps)
 	})
 	issue := tour.Issue(t)
 	rig := testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
