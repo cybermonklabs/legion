@@ -920,6 +920,34 @@ test("a saved card whose Stop said that its outcome is not known stays away, als
   expect(owed).toEqual([])
 })
 
+test("a saved card of Envoy's native path keeps its debt whole where the same message waits on the relay too", async () => {
+  const f = await fixture()
+  const { subject, raw } = frame("elsewhere")
+  const identity = frameIdentity(sessionId, renderInbound(raw, sessionId, subject))
+  const handledElsewhere = { messageId: "m-1", project: "ACME", storedAt: 1 }
+  const debt = { kind: "card", subject, raw, handledElsewhere } as const
+  await f.runtime.owe(identity, debt)
+  const delivery = deliveryOn(f.runtime, {
+    notification: async () => undefined,
+    async card({ content }) {
+      await f.row(crypto.randomUUID(), content)
+      return { settlement: new Promise<MessageEnd>(() => undefined) }
+    },
+  })
+  const answered: string[] = []
+  const later = Array.from({ length: 9 }, (_, index) => `later-${index}`)
+  for (const name of ["elsewhere", ...later]) {
+    void delivery.enqueue(frame(name), openDelivery).then(
+      () => answered.push(name),
+      () => undefined,
+    )
+  }
+  await until("the two oldest to be answered", () => answered.length === 2)
+  expect(answered).toContain("elsewhere")
+  const { owed } = await f.runtime.read()
+  expect(owed.find((saved) => saved.identity.eventId === identity.eventId)?.debt).toEqual(debt)
+})
+
 test("a saved card shows only in its own session, also when a try of it comes after a switch", async () => {
   const f = await fixture()
   const identity = new SessionIdentity(sessionId, "/tmp")

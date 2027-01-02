@@ -9,7 +9,7 @@ import type { RoleMail } from "../native/mail-open";
 import type { RoleHolder } from "../native/mail-options";
 import type { TopicChange } from "../native/session-news";
 import type { NatsServers } from "../nats-connection";
-import type { NatsTokenFunctions } from "../nats-credential";
+import { type NatsTokenFunctions, rightsOf } from "../nats-credential";
 import type { HandledIdentity } from "./identity";
 import type { NativeRemovalHost } from "./native-removals";
 import type { RecordView } from "./records";
@@ -99,7 +99,7 @@ export interface SessionTransportSetup extends NativePath {
   readonly view: () => Promise<RecordView>;
   readonly save: (payload: NativeSessionPayload) => Promise<void>;
   readonly mail: () => Promise<
-    Pick<SessionMailHostSetup, "binding" | "records" | "hold" | "startsFirst" | "recordOf">
+    Pick<SessionMailHostSetup, "binding" | "records" | "held" | "hold" | "startsFirst" | "recordOf">
   >;
   readonly removals: NativeRemovalHost;
   readonly turnAdmission?: SessionMailHostSetup["turnAdmission"];
@@ -360,11 +360,16 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     });
     if (before === undefined) return;
     const { native } = await setup.view();
-    const known = new Map(native.replaced.map((entry) => [entry.session, entry.connectedAt]));
-    const chain: ReplacedSession[] = [];
+    const known = new Map(native.replaced.map((entry) => [entry.session, entry]));
+    const chain = new Map<string, ReplacedSession>();
+    let hasNews = false;
     let isWhole = true;
     for (const session of before) {
-      if (known.has(session) && known.get(session) !== "not-known") continue;
+      const saved = known.get(session);
+      if (saved !== undefined && saved.connectedAt !== "not-known") {
+        chain.set(session, saved);
+        continue;
+      }
       const left = await chainLeftBy(session);
       if (left === "not-known") isWhole = false;
       const entries =
@@ -372,12 +377,12 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
           ? [{ session, path: "relay" as const, connectedAt: "not-known" as const }]
           : left;
       for (const entry of entries) {
-        if (known.has(entry.session)) continue;
-        known.set(entry.session, entry.connectedAt);
-        chain.push(entry);
+        if (chain.has(entry.session)) continue;
+        chain.set(entry.session, known.get(entry.session) ?? entry);
+        hasNews ||= !known.has(entry.session);
       }
     }
-    if (chain.length > 0) await setup.save({ replaces: chain });
+    if (hasNews) await setup.save({ replaces: [...chain.values()] });
     if (isWhole) named.resolve();
   };
   const refuseAfterLeaving = (): void => {
@@ -388,6 +393,8 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     let session: SessionMail | undefined;
     await unfinished?.close();
     let hasRights = false;
+    let rights: Awaited<ReturnType<SignIn>>["rights"];
+    const listStands = Promise.withResolvers<typeof rights>();
     const mail = await openSessionMailHost({
       ...(await setup.mail()),
       harness,
@@ -404,6 +411,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       mailTimes: () => session?.status(),
       takes: given.takes,
       opening: given.signal,
+      listStands: listStands.promise,
       turnAdmission: setup.turnAdmission,
       handledBefore,
     });
@@ -414,7 +422,8 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       const signInForRights: SignIn = async (signal, need) => {
         hasRights = false;
         const signedIn = await signIn(signal, need);
-        hasRights = signedIn.rights !== undefined;
+        rights = signedIn.rights;
+        hasRights = rights !== undefined;
         return signedIn;
       };
       session = await setup.openSessionMail({
@@ -438,7 +447,10 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     }
     const stopped = Promise.withResolvers<never>();
     const ready = Promise.race([session.ready, stopped.promise]);
-    ready.catch(() => undefined);
+    ready.then(
+      () => listStands.resolve(rights),
+      () => undefined
+    );
     const native = nativeOver(mail, session, ready, () => hasRights);
     const opened = { session, mail, native };
     open = opened;
@@ -514,11 +526,14 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
           markOpen();
           answered.resolve();
           const cards = openSavedCards({
+            sessionId,
             mail: setup.mail,
             harness,
             clock,
             view: setup.view,
+            note,
             isWaiting: (identity) => unfinished?.untilEnded(identity) !== undefined,
+            unfinished: () => unfinished?.ended,
             log: (line) => log("warn", line),
           });
           savedCards = cards;
@@ -529,7 +544,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
               await cards.close();
               throw error;
             });
-          cards.show();
+          cards.show(rightsOf(given.tokens?.held(sessionId))?.scope);
           return {
             ...relay,
             async close() {
@@ -548,7 +563,11 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     status: () => controller?.status() ?? { kind: isClosed ? "closed" : "disconnected" },
     native: () => open?.native,
     untilEnded: (identity) => unfinished?.untilEnded(identity) ?? savedCards?.untilEnded(identity),
-    stopUnfinished: () => unfinished?.stop(),
+    stopUnfinished() {
+      const stops = [unfinished?.stop(), savedCards?.stop()].filter((stop) => stop !== undefined);
+      if (stops.length === 0) return undefined;
+      return Promise.all(stops).then((ends) => ends.flat());
+    },
     async setDeliveryModes(modes) {
       deliveryModes = modes;
       await controller?.setDeliveryModes(modes);
