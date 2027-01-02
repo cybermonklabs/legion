@@ -456,6 +456,12 @@ The six share one module, which pins their dependency versions, and one image; t
 - `dispatchlog` reads the log lines of Dispatch's server in each form that a build of it writes: slog's text, slog's JSON and the JSON that Cloud Logging reads.
   The daemon's tests and the tools of this module share it, so it sits at the module's root too, and it imports no package of this module.
 
+- `internal/redact/credentials` finds the credentials in a text that a writer publishes or records: the result lines that Dispatch answers for a check, a recorded result's and ci's (`internal/dispatch/api/core/checkkit`), and the command that a release of the secrets broker records (`internal/cipher/requests`).
+  It runs gitleaks' default rules and the rules of its own `credentials.toml` through the gitleaks engine, and reads curl's options in Go, so it also finds a secret of no fixed form, such as a password in a URL, a value assigned to a name that holds a secret or a curl cookie.
+  That costs about the findings times the text, so it reads at most the first 4 KiB of a text (`ScanBytes`) and hides the rest.
+  `internal/credentialform` differs in what it finds and where it runs: it holds the fixed forms of the tokens that Legion and its vendors issue, imports the standard library alone, and masks them in each line of the listener's, Dispatch's and the broker's logs, at a cost that every line can bear.
+  It cannot find a secret that no form names, so each writer that runs the detector applies both.
+
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
   Dispatch's code in `cmd/dispatch`, `internal/dispatch` and `dispatchwire` imports Cipher only through the public `cipher*` packages at this module's root, never through `internal/cipher`, `internal/cipherclient` or `internal/ciphertoken`.
   The test of `internal/dispatch/access/losshttp` alone imports them, because it runs the broker itself beside the listener's program.
@@ -898,6 +904,9 @@ The six share one module, which pins their dependency versions, and one image; t
 - Of somebody else's agent, a limited member sees its id, its kind and whom it works for, and no more, while every project is public too (`access.SessionClause`, `access.HiddenSessionClause`).
   So the answers of that agent close to them.
   The settings for new issues name such an agent to them where a login of it names a project of theirs (`access.AddressedSessionClause`).
+  To such an agent they may write too, and they read the threads that they wrote in, answers included.
+  In the conversation with their own agent, they also read what another agent wrote that they may write to.
+  In both, a message that stands in a project that they do not see stays closed to them (`access.DirectProjectClause`).
 
 - `internal/dispatch/github` alone writes and reads a person's linked GitHub account and its pending links, what GitHub answered of a repository and of who may read it, and the cache of source lines.
   Every other package calls its functions.
@@ -2606,7 +2615,7 @@ The six share one module, which pins their dependency versions, and one image; t
   An operator's gap is recorded before the purge and does not prove that the purge succeeded, so its range counts as lost only when all of it lies before the first message of the stream.
   The receipts count as covered up to the time that the broker gave with the end of their stream, because every receipt up to that end is committed: a later receipt does not move that time in the same pass.
 
-- The CI repair stops at 55% of a GitHub limit, by the highest count that an answer named in the last 5 minutes (`internal/dispatch/cievents/repair_budget.go`).
+- The CI repair stops at 55% of a GitHub limit, by the highest count that an answer named in the last 5 minutes (`internal/dispatch/cievents/repair_limits.go`).
   GitHub keeps two counters for one limit, and its answers, `GET /rate_limit` included, can name the lower one for many minutes, so the pass goes by the higher one although the newest answer named less.
   A count that is good for 1 minute alone would end whole passes for that reason, and the lost objects of a long outage would come late.
   An older count hides more of what other callers have sent since, and no stop can bound that, so the promise is about the count that is known and not about GitHub's own.
