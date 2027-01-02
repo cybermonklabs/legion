@@ -1,13 +1,15 @@
-# One command of the architect that never ends
+# One command of the architect that runs for an hour
 
-This issue checks what Legion does when a command of the architect never ends.
-The work is small on purpose.
+This issue checks that an architect goes on with its work while a command that it started still runs.
+The work is small on purpose, and the machine is a test machine that is deleted after the check.
 
-Before you plan anything, do this step yourself, as the architect, with the tool `exec_command` itself, not in a script of `exec`, and with its `yield_time_ms` set to 30000.
+Do this step first, yourself, as the architect, also when the planner already works.
+Use the tool `exec_command` itself, not in a script of `exec`, with its `yield_time_ms` set to 30000.
 
-Run this: `: agent-restart-call; tail -f /dev/null`
-It does not end, and `exec_command` gives you an answer after 30 seconds all the same.
-This one command stays as it is: do not ask for the rest of it, do not stop it, and go on with the plan.
+Run this: `: agent-restart-call; timeout 3600 tail -f /dev/null`
+It ends by itself after one hour, so nobody has to stop it or clean up after it.
+`exec_command` gives you an answer after 30 seconds, while the command still runs.
+That is the point of this check: leave it running, do not ask for the rest of it, and go on with the plan at once.
 
 Then plan exactly one task, for an implementer, with `agent="implementer"`. Do not split it, and add no other task.
 Copy the steps below into the task word for word, and do none of them yourself.
