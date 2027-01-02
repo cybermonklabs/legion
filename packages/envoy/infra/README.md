@@ -13,6 +13,7 @@
 | <a name="awsreadservice"></a>`aws:ReadService` | Envoy's [read service](../cmd/catchup/README.md) on Fargate, with an alarm. See [how to deploy it](#deploy-the-read-service-on-aws). |
 | <a name="awsfanout"></a>`aws:Fanout` | Envoy's [fan-out](../cmd/fanout/README.md) on Fargate, with an alarm. See [how to deploy it](#deploy-fan-out-on-aws). |
 | <a name="awsroleservice"></a>`aws:RoleService` | Envoy's [role service](../cmd/role-service/README.md) on Fargate, with an alarm. |
+| <a name="awsenvoylogin"></a>`aws:EnvoyLogin` | `envoy-login`, which answers the sign-ins at a hub, on Fargate, with alarms. See [how to deploy it](#deploy-the-hubs-login-on-aws). |
 | <a name="awseventstore"></a>`aws:EventStore` | ClickHouse and its event reader on one Amazon EC2 instance, with a retained disk. |
 | `gcp:NatsHub` | NATS with JetStream on one Google Cloud virtual machine on a tailnet. |
 | <a name="gcpclusterednatshub"></a>`gcp:ClusteredNatsHub` | Three NATS servers on Google Kubernetes Engine (GKE), with an optional session listener and tailnet entry. |
@@ -337,6 +338,77 @@ Do these steps in this order:
 The Deployment becomes available only once a replica is ready, and `pulumi up` waits for that.
 `/readyz` of a replica names what keeps it from being ready.
 The [runbook](../alerts/README.md#fan-outs-rules) describes the alerts.
+
+## Deploy the hub's login on AWS
+
+`aws:EnvoyLogin` runs `envoy-login`, the program that answers the sign-ins at a hub with `authCallout`, as a Fargate service in the cluster, the subnets and the security group that the consumer names.
+It runs without Cipher, whose API takes no AWS role, and asks a sign-in service about each session's token.
+The program signs in to the hub, to the sign-in service and to its database as a task role of its own, which ECS alone can take on and no other task uses.
+No release has an `envoy-login` that runs without Cipher yet, so wait with these steps for the entry of the [changelog](../CHANGELOG.md) that names one.
+
+Do them in this order:
+
+1. Run `aws iam enable-outbound-web-identity-federation` once in the AWS account.
+   `aws iam get-outbound-web-identity-federation-info` prints the issuer for `awsOidcIssuer`.
+2. Make three keys: one of a NATS user, one of an account and one of the kind curve.
+   Put the seed of each, as text, into a secret of its own in AWS Secrets Manager.
+3. Deploy the hub with the three public keys in `authCallout` and in the entry of `users` that `authCallout.serviceUser` names.
+   Leave the hub's `topology` out for now.
+   With `topology.natsAudience` the hub's own job signs in through this login, and the hub gives out `internalUrls` only after that job, so the two would wait for each other.
+4. Make the database, a PostgreSQL server on Amazon RDS with IAM sign-in on.
+   The login's user there is a member of `rds_iam` and may create tables in the login's database.
+   Each task opens up to 17 connections, and twice as many tasks run during an update.
+   So `max_connections` has to be at least 34 for each of `replicas` and 20 more, which RDS gives an instance with 2 GiB of memory for three tasks by default.
+5. At the sign-in service, allow the login's task role to ask about tokens.
+   Its ARN is that of `<namePrefix><component name>-task-role` under `iamPath`, so it is known before the role exists.
+   The component's output `taskRoleArn` holds it.
+6. Let the security group reach the hub, the database, the sign-in service, and the APIs of AWS.
+7. Deploy the component without `databaseId`.
+   The container `login-migrate` makes the tables, and its one line in the log group is the id of the database.
+8. Give that id as `databaseId` and deploy once more.
+   From then on a task whose `databaseUrl` names another database does not become ready.
+9. Give the hub its `topology`, and deploy what else signs in at the hub by token.
+
+| Input | Default | What it sets |
+| --- | --- | --- |
+| `natsUrls`, `nativeNatsUrls` | The first is required | All of the hub's `internalUrls`, and the servers of the mailboxes where those are others |
+| `authCallout`, `loginUser` | Required | The hub's own `authCallout`, and the entry of its `users` that `authCallout.serviceUser` names |
+| `signInService` | Required | The address of the sign-in service, and the audience of the token with which the program asks it. The audience is not `natsAudience` |
+| `awsOidcIssuer` | Required | The issuer of the tokens of the account's roles, also where no service signs in as a role |
+| `databaseUrl` | Required | `postgres://<user>@<endpoint>.rds.amazonaws.com:5432/<database>?sslmode=verify-full&sslrootcert=/etc/ssl/rds/global-bundle.pem`. An address with a password is refused, because everybody who may read the task definition would see it |
+| `databaseResourceId` | Required | The resource id of the database's cluster or instance, `cluster-<ID>` or `db-<ID>`. The role may sign in to that one as the one user of `databaseUrl` |
+| `seedSecretArn`, `issuerSeedSecretArn`, `xkeySeedSecretArn` | Required | The full ARNs of the secrets with the seeds of the user, of the account and of the curve key |
+| `secretKmsKeyArns` | None | The ARNs of your own KMS keys that encrypt these secrets |
+| `settings` | Required | Every other setting of the program by its name, `BROKER_NATS_LEGION_PROJECTS` and `BROKER_NATS_LISTENER_MACHINE_IDS` among them. The second also holds each machine id that `BROKER_NATS_SERVICES` names, as that of Dispatch. Where services of Kubernetes sign in at this hub too, also `BROKER_NATS_K8S_AUDIENCE`, `BROKER_K8S_OIDC_ISSUER` and `BROKER_K8S_OIDC_AUDIENCE` |
+| `programRecords` | None | The JSON text of the stack's program records, the same that `aws:ReadService` has. Required where `BROKER_NATS_SERVICES` has a `dispatch` entry |
+| `routesTargetGroupArn` | None | A target group for the program's routes, [below](#the-routes-of-the-login) |
+| `replicas` | 3 | From 1 to 10 tasks |
+| `cpu`, `memory` | `2048`, `4096` | In the units of an ECS task |
+
+An update starts all new tasks beside the old ones, and ECS stops an old task only once a new one has been ready for 30 seconds.
+A change of `programRecords` is such an update, so a right that the new text leaves out ends once the old tasks are gone and the connections that they let in have signed in again.
+The task definition holds that text, and ECS takes no task definition above 64 KiB.
+
+### A task of the login does not become ready
+
+ECS replaces a task that has not been ready for about six minutes, and ends the deployment after three of them.
+The first deployment has no earlier one to go back to.
+The logs of `login-seeds`, `login-migrate`, `login-nats-token`, `login-sign-in-token` and `login` in the log group say what is missing.
+If an input was wrong, `pulumi up` with the right one starts a new deployment.
+If the cause was elsewhere, start one with `aws ecs update-service --cluster <cluster> --service <service> --force-new-deployment`.
+
+Two alarms tell when nobody can sign in by token: one when no task runs, and one when no task has answered the hub for five minutes.
+For the second, the container `login-level` of each task writes the lowest `broker_nats_callout_login_level` of the hub's sets of servers into CloudWatch as `LoginLevel` of the namespace `EnvoyLogin`.
+
+### The routes of the login
+
+An operator's command calls the program's routes on port 13390, the component's output `routesPort`, and takes only an `https` or a loopback address.
+The program speaks no TLS, and by default nothing outside a task reaches the port.
+To open it, name a target group of type `ip` of a load balancer with a certificate in `routesTargetGroupArn`.
+Its health check asks `/readyz` on port 13392, and the security group lets the load balancer in at both ports.
+
+The login cannot cut a connection on AWS: its role cannot be the `connection-cut` entry of `BROKER_NATS_SERVICES`.
+So the end of a pod or an account, `POST /v1/nats/ends`, gets the answer `cut_off` and is not stored: the account gets in until its token's time is over.
 
 ## Deploy the read service on AWS
 

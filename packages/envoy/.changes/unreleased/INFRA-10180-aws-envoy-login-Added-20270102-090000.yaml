@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  **The component `aws:EnvoyLogin` is there for a program that is still to come.** It runs `envoy-login`, which answers the sign-ins at a NATS hub, on AWS Fargate and without Cipher. No release of Envoy has an `envoy-login` that runs without Cipher yet, so do not deploy the component before a later entry of this changelog names that release: until then its tasks do not start.
+
+  The program signs in to the hub, to the sign-in service and to its database on Amazon RDS as its own ECS task role. Its three seeds come from AWS Secrets Manager. `infra/README.md`, "Deploy the hub's login on AWS", has the steps and the inputs. One alarm tells when no task runs, and one when no task answers the hub.
+time: 2027-01-02T09:00:00Z
+custom:
+    Issue: INFRA-10180
