@@ -15,9 +15,6 @@ import (
 
 const provenanceCall = "t1s1_toolu_provenance"
 
-// provenanceSessions connects Dispatch as service:dispatch, lets it create a workspace-free root
-// as it creates a run's session, and makes a child of that root, so the session a call names and
-// its root differ. Dispatch owns both, as it owns the sessions it creates.
 func provenanceSessions(t *testing.T, r *rig, addr net.Addr) (dispatch *client, root, child uuid.UUID) {
 	t.Helper()
 	dispatch = r.connectActor(addr, "dispatch-token")
@@ -29,7 +26,6 @@ func provenanceSessions(t *testing.T, r *rig, addr net.Addr) (dispatch *client, 
 	return dispatch, root, child
 }
 
-// planCall commits the plan of a driver-placed read call, as a driver does before the call starts.
 func (r *rig) planCall(sid uuid.UUID, call string) { r.planTool(sid, call, "read") }
 
 func (r *rig) planTool(sid uuid.UUID, call, tool string) {
@@ -39,8 +35,6 @@ func (r *rig) planTool(sid uuid.UUID, call, tool string) {
 	}))
 }
 
-// startCall commits the plan and the start of a driver-placed read call under the rig's lease of
-// sid.
 func (r *rig) startCall(sid uuid.UUID, call string) { r.startTool(sid, call, "read") }
 
 func (r *rig) startTool(sid uuid.UUID, call, tool string) {
@@ -122,9 +116,25 @@ func TestProvenanceStaleEpoch(t *testing.T) {
 	}
 }
 
+// A call of a session that ended is no current call, though the lease it started under has not
+// run out: a driver commits the session's end before it lets its lease go.
+func TestProvenanceEndedSession(t *testing.T) {
+	t.Parallel()
+	r := newRigWith(t, Options{Agent: "default"}, sessionlog.Config{}, nil)
+	dispatch, _, child := provenanceSessions(t, r, r.serveActors())
+	r.startCall(child, provenanceCall)
+	r.write(child, mustEvent(t, event.KindToolResult, event.AuthorDriver, event.ToolResult{
+		CallID: provenanceCall, Status: event.StatusOK, Result: event.TextResult("notes\n", false),
+	}))
+	r.write(child, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+	if got := provenanceOf(dispatch, child, provenanceCall); !got.Started || got.LiveEpoch {
+		t.Fatalf("a call of a session that ended under its live lease answered %+v, want started and no live epoch", got)
+	}
+}
+
 // A call the session holds no start for answers Started false, not an error: one never planned,
 // one planned but not started, and one started only in another session of the same root. An
-// unknown session and an empty call id are refused.
+// unknown session, an empty call id and a call id that holds a NUL are refused.
 func TestProvenanceUnknownCall(t *testing.T) {
 	t.Parallel()
 	r := newRigWith(t, Options{Agent: "default"}, sessionlog.Config{}, nil)
@@ -142,8 +152,10 @@ func TestProvenanceUnknownCall(t *testing.T) {
 	unknown := uuid.New()
 	_, err := dispatch.conn.CallExtension(dispatch.ctx, legionacp.MethodProvenance, legionacp.ProvenanceParams{SessionID: unknown.String(), ToolCallID: provenanceCall})
 	requireRefusal(t, err, codeResourceNotFound, legionacp.ErrSessionNotFound, unknown.String())
-	_, err = dispatch.conn.CallExtension(dispatch.ctx, legionacp.MethodProvenance, legionacp.ProvenanceParams{SessionID: child.String()})
-	requireRefusal(t, err, -32602, legionacp.ErrInvalidParams, "")
+	for _, call := range []string{"", "t1s1_toolu_\x00"} {
+		_, err = dispatch.conn.CallExtension(dispatch.ctx, legionacp.MethodProvenance, legionacp.ProvenanceParams{SessionID: child.String(), ToolCallID: call})
+		requireRefusal(t, err, -32602, legionacp.ErrInvalidParams, "")
+	}
 }
 
 // Provenance needs the Read right on the session. A person with no relation to it and a service

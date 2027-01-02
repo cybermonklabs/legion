@@ -452,7 +452,6 @@ audit_control(
     test = "e2e_turns",
 )
 
-# The provenance operation an MCP server such as Dispatch's asks before it acts on a call.
 [
     audit_control(
         "control_audit_" + patch.replace("-", "_"),
@@ -479,6 +478,12 @@ audit_control(
             _HARNESS + "sessionlog",
             "TestProvenanceStaleEpoch",
             "a call started under an earlier lease answered",
+        ),
+        (
+            "provenance-ignores-session-state",
+            _HARNESS + "sessionlog",
+            "TestProvenanceEndedSession",
+            "a call of a session that ended under its live lease answered",
         ),
         (
             "provenance-any-call-kind",
