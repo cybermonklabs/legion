@@ -848,7 +848,6 @@ packages/envoy/internal/dispatch/api/search/related_terms.go	-	 insert into sear
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 items += result.Items
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 join artifacts a on a.id = d.artifact_id
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 join artifacts a on a.id = d.artifact_id
-packages/envoy/internal/dispatch/api/search/related_terms.go	-	 join issues i on i.key = m.issue_key
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 kind, issue_key, artifact_id, item_id, old_search
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 left join artifacts a on a.id = c.artifact_id
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 left join artifacts a on a.id = c.artifact_id
@@ -901,7 +900,6 @@ packages/envoy/internal/dispatch/api/search/related_terms.go	-	 select distinct 
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 select i.search, true as present from issues i
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 select it.old_search, v.search as now_search, v.present
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 select k.search, true from ` + askrows.Unchecked(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.Search) + ` k
-packages/envoy/internal/dispatch/api/search/related_terms.go	-	 select m.search, true from messages m
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 select pg_current_snapshot() as taken, statement_timestamp() as at
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 select pg_current_snapshot() as taken, statement_timestamp() as at
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 select q.id, q.kind, q.issue_key, q.artifact_id, q.item_id, q.old_search
@@ -929,7 +927,6 @@ packages/envoy/internal/dispatch/api/search/related_terms.go	-	 tx, err := begin
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 union all
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 union all
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 union all
-packages/envoy/internal/dispatch/api/search/related_terms.go	-	 union all
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 var changes int
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 var failures []error
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 var gone string
@@ -938,13 +935,13 @@ packages/envoy/internal/dispatch/api/search/related_terms.go	-	 var step bool
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 where a.attrelid = to_regclass(input.rel) and a.attname = input.col and not a.attisdropped)`
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 where a.kind = 'doc' and a.project_key = {project}
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 where coalesce(i.project_key, a.project_key) = {project}
-packages/envoy/internal/dispatch/api/search/related_terms.go	-	 where coalesce(i.project_key, a.project_key) = {project}
+packages/envoy/internal/dispatch/api/search/related_terms.go	-	 where coalesce(i.project_key, a.project_key) = {project}`
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 where coalesce(n.n, 0) <> coalesce(b.n, 0)
-packages/envoy/internal/dispatch/api/search/related_terms.go	-	 where it.kind = 'ask' and k.id = it.item_id and coalesce(i.project_key, a.project_key) = $1
+packages/envoy/internal/dispatch/api/search/related_terms.go	-	 where it.kind = 'ask' and k.id = it.item_id and coalesce(i.project_key, a.project_key) = $1`
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 where it.kind = 'comment' and c.id = it.item_id and coalesce(i.project_key, a.project_key) = $1
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 where it.kind = 'document' and d.artifact_id = it.artifact_id and a.kind = 'doc' and a.project_key = $1
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 where it.kind = 'issue' and i.key = it.issue_key and i.project_key = $1
-packages/envoy/internal/dispatch/api/search/related_terms.go	-	 where it.kind = 'message' and m.id = it.item_id and i.project_key = $1`
+packages/envoy/internal/dispatch/api/search/related_terms.go	-	 where kind <> 'message'
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 where not exists (select 1 from pg_attribute a
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 where pg_visible_in_snapshot(q.xid, sn.taken) and ` + SearchTermQueueProjectSQL + ` = $1
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	 where pg_visible_in_snapshot(q.xid, sn.taken) and ` + SearchTermQueueProjectSQL + ` = $1
@@ -1026,12 +1023,10 @@ packages/envoy/internal/dispatch/api/search/related_terms.go	-	select coalesce(s
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	select d.search from document_search d
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	select i.search from issues i where i.project_key = {project}
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	select k.search from ` + askrows.Unchecked(askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.Search) + ` k
-packages/envoy/internal/dispatch/api/search/related_terms.go	-	select m.search from messages m join issues i on i.key = m.issue_key where i.project_key = {project}`
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	stats as (
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	type SearchTermStatsRefreshOutcome struct {
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	type SearchTermStatsSkip struct {
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	type searchTermRefresh struct {
-packages/envoy/internal/dispatch/api/search/related_terms.go	-	union all
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	union all
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	union all
 packages/envoy/internal/dispatch/api/search/related_terms.go	-	union all
@@ -1893,7 +1888,13 @@ packages/envoy/internal/dispatch/api/tests/routes/routes_v2_tour_first_commit_te
 packages/envoy/internal/dispatch/api/tests/routes/routes_v2_tour_first_commit_test.go	-	 refusedSyncWrite = "The first write stores what the sync read of GitHub. The sync is started work, so no second attempt runs and the handler's own answer stands."
 packages/envoy/internal/dispatch/api/tests/routes/routes_v2_tour_first_commit_test.go	-	 relatedSearchRefresh = "The search starts the refresh of the project's search term statistics, which runs on the server's lifetime and is no write of the request."
 packages/envoy/internal/dispatch/api/tests/routes/routes_v2_tour_first_commit_test.go	-	 storesASyncedTree = firstCommitDifference{Status: http.StatusInternalServerError, Reason: refusedSyncWrite}
+packages/envoy/internal/dispatch/api/tests/routes/v1_member_bytes_test.go	+	 v1MemberAwaitDeliveries(t, f)
+packages/envoy/internal/dispatch/api/tests/routes/v1_member_bytes_test.go	-	 t.Helper()
 packages/envoy/internal/dispatch/api/tests/routes/v1_member_bytes_test.go	-	 testserver.RefreshTermStats(t, f.database, v1MemberProject)
+packages/envoy/internal/dispatch/api/tests/routes/v1_member_bytes_test.go	-	 v1MemberAwaitDeliveries(t, f)
+packages/envoy/internal/dispatch/api/tests/routes/v1_member_bytes_test.go	-	 v1MemberStabilizeFixture(t, f)
+packages/envoy/internal/dispatch/api/tests/routes/v1_member_bytes_test.go	-	func v1MemberStabilizeFixture(t *testing.T, f *v1MemberFixture) {
+packages/envoy/internal/dispatch/api/tests/routes/v1_member_bytes_test.go	-	}
 packages/envoy/internal/dispatch/api/tests/search/related_routes_test.go	-	 testserver.RefreshTermStats(t, rig.Database, apitest.BrokerTestProject)
 packages/envoy/internal/dispatch/api/tests/search/related_terms_oracle_test.go	-	 "context"
 packages/envoy/internal/dispatch/api/tests/search/related_terms_oracle_test.go	-	 "github.com/sjawhar/envoy/internal/dispatch/store"
@@ -2260,7 +2261,7 @@ packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 if _, err := database.Pool.Exec(context.Background(),
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 if _, err := database.Pool.Exec(context.Background(), `delete from asks where id = $1`, ask); err != nil {
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 if _, err := database.Pool.Exec(context.Background(), `delete from comments where id = $1`, comment); err != nil {
-packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 if _, err := database.Pool.Exec(context.Background(), `delete from messages where id = $1`, message); err != nil {
+packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 if _, err := database.Pool.Exec(context.Background(), `delete from comments where id = $1`, message); err != nil {
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 if _, err := database.Pool.Exec(ctx, `
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, project); err != nil {
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 if _, err := database.Pool.Exec(ctx, seed.statement, seed.argument); err != nil {
@@ -2314,6 +2315,7 @@ packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 if gnomon := readStoredTermCounts(t, fixture.database, fixture.project).ndoc["gnomon"]; gnomon != 2000 {
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 if indexed != 2000 {
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 if items != 2 {
+packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 if items := readStoredTermCounts(t, database, project).items; items != 5 {
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 if itemsQueued > 500 {
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 if left != 1 {
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 if len(rebuilt.ndoc) == 0 {
@@ -2445,6 +2447,7 @@ packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 t.Fatalf("seed the project: %v", err)
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 t.Fatalf("the applied counts differ from a full rebuild's: %v", difference)
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 t.Fatalf("the count from the project's items still holds the deleted issue's words: %v", counts.ndoc)
+packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 t.Fatalf("the first pass counted %d items, want the issue, the document, the comment, the ask and the message, each once", items)
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 t.Fatalf("the first pass ran in mode %q, want %q", first.Mode, search.SearchTermModeFull)
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 t.Fatalf("the full build counted 'vernier', which its own snapshot could not see")
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 t.Fatalf("the keyword index holds %d matching comments after upkeep, want all 2000", indexed)
@@ -2549,6 +2552,7 @@ packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 {"the message deleted", func(t *testing.T) {
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 {"the message", `insert into messages (issue_key, author, body)
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 {"the project", `insert into projects (key, name, default_assignee) values ('LATER', 'Later', 'alice')`},
+packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 }
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 }
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 }
 packages/envoy/internal/dispatch/api/tests/search/related_terms_refresh_test.go	-	 }
@@ -3077,6 +3081,84 @@ packages/envoy/internal/dispatch/docs/graph_previous_release_version_test.go	-	 
 packages/envoy/internal/dispatch/docs/graph_previous_release_version_test.go	-	 if !processestest.ExcerptRegistrationExists(t, database, registration.ID) {
 packages/envoy/internal/dispatch/docs/graph_previous_release_version_test.go	-	 t.Fatalf("the process serving commit %q registered with no row in server_process_excerpts_owed_by_document", commit)
 packages/envoy/internal/dispatch/docs/graph_previous_release_version_test.go	-	 }
+packages/envoy/internal/dispatch/docs/moved_window_marks.go	+	 and not exists (select from embedding_queue w where w.kind = 'comment_block' and split_part(w.id, '#', 1) = 'comment/' || c.id::text)
+packages/envoy/internal/dispatch/docs/moved_window_marks.go	+	 and not exists (select from embeddings w where w.kind = 'comment_block' and split_part(w.id, '#', 1) = 'comment/' || c.id::text)
+packages/envoy/internal/dispatch/docs/moved_window_marks.go	-	 and not exists (select from embedding_window_states w where w.kind = 'comment_block' and w.owner_key = 'comment/' || c.id::text)
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 ) select count(*) from gone`, givenUp).Scan(&gaveUp); err != nil {
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 Scan(&windows); err != nil {
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 database := openMovedPostsBase(t)
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 edit := func(id string) {
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 edit(embedded)
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 edit(givenUp)
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 embedPendingBatch(t, process.embedding)
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 embedded, givenUp, bare := movedID(1), movedID(2), movedID(3)
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 for _, id := range []string{embedded, givenUp, bare} {
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 for _, post := range []struct {
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 for range 2 {
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 if err := database.Pool.QueryRow(context.Background(), `
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 if owes := process.owesWindows(t, "comment", post.id); owes != post.owes {
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 if passed := reconcileMovedPosts(t, process.service); passed != 3 {
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 if windows != 0 || process.owesWindows(t, "comment", id) {
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 if windows := postWindowsOf(t, database.Pool, "comment", embedded); len(windows) != 1 || !windows[0].Embedded {
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 if windows := postWindowsOf(t, database.Pool, "comment", givenUp); gaveUp != 1 || len(windows) != 0 {
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 indexBaseMessage(t, database, id, false)
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 insert into embedding_window_states (kind, owner_key, block_state) values ('comment_block', 'comment/' || $1, 'a state')`, byBase)
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 migrateMovedPosts(t, database)
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 movedExec(t, database.Pool, `
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 movedExec(t, database.Pool, `update comments set body = 'An edited post.', edited_at = now() where id = $1`, id)
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 movedExec(t, database.Pool, kepttriggers.DropSQL)
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 owes bool
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 process := newMovedWindowsProcess(t, database)
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 queueCommittedTexts(t, database)
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 reconcileBlockIndex(t, process.service, "")
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 select count(*) from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1`, id).
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 t.Errorf("%s, %s holds %d windows, owed %t, want none", when, what, windows, process.owesWindows(t, "comment", id))
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 t.Errorf("after the tick the post %s owes its windows: %t, want %t", post.what, owes, post.owes)
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 t.Fatalf("give up the window of an edited post: %v", err)
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 t.Fatalf("the edited post holds the windows %v, want one with its vector", windows)
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 t.Fatalf("the post holds %d windows in the queue and %v in embeddings, want one in the queue alone", gaveUp, windows)
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 t.Fatalf("the tick passed %d old posts, want 3", passed)
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 t.Helper()
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 t.Parallel()
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 update embedding_queue set dead = true
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 var gaveUp int
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 var windows int
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 what, id string
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1 returning 1
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 with gone as (
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 writeBaseMessage(t, database, id, "A post.")
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 }
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 }
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 }
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 }
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 }
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 }
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 }
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 }
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 }
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	 }{{"with a vector", embedded, false}, {"whose window the queue gave up", givenUp, false}, {"without a window", bare, true}} {
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	//
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	// (kepttriggers.DropSQL).
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	// Production change that fails it: movedWindowsOwed asking one of the two tables alone, or neither.
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	// TestTheMarkOfOldPostsPassesOverAPostThatHoldsItsWindows holds that the moved posts' tick marks only
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	// a post without a window. An edit by this release gives a moved post its windows before the tick
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	// and no mark that would give it one, whichever build's pass runs, since both list a
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	// plants. A post the base deleted before the copy gets no window from the ticks.
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	// reaches it. Those of one post have their vectors and stand in embeddings. The queue gave up the
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	// stamps the windows of a message, and the release before this one those of a comment, which the test
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	// window of another, which stays in embedding_queue alone once the older queue's columns are dropped
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	// window or owes one, and the side the delete was carried to holds no stamp of them either. The base
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	func TestTheMarkOfOldPostsPassesOverAPostThatHoldsItsWindows(t *testing.T) {
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	+	}
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	-	 (select count(*) from embedding_window_states where kind = 'comment_block' and owner_key = 'comment/' || $1)`, id).
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	-	 Scan(&windows, &stamps); err != nil {
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	-	 if windows != 0 || stamps != 0 || process.owesWindows(t, "comment", id) {
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	-	 select (select count(*) from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1),
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	-	 t.Errorf("%s, %s holds %d windows and %d stamps, owed %t, want none", when, what, windows, stamps, process.owesWindows(t, "comment", id))
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	-	 var windows, stamps int
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	-	// no window stamp and no mark that would give it one, whichever build's pass runs, since both list a
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	-	// the base deleted before the copy gets no window from the ticks.
+packages/envoy/internal/dispatch/docs/moved_window_marks_test.go	-	// window or owes one, and the side the delete was carried to holds no stamp of them either. A post
 packages/envoy/internal/dispatch/docs/reference_excerpt_version_test.go	+	 if held := heldCuts(t, database, document); !maps.Equal(held, before) {
 packages/envoy/internal/dispatch/docs/reference_excerpt_version_test.go	+	 if held := heldCuts(t, database, document); !maps.Equal(held, before) {
 packages/envoy/internal/dispatch/docs/reference_excerpt_version_test.go	+	 t.Fatalf("the first pass wrote mention rows from its read of version %d: %+v, want them as the upload left them: %+v", older, held, before)
