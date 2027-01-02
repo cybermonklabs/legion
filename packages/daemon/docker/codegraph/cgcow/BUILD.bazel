@@ -1,0 +1,90 @@
+load("//bazel/sh:defs.bzl", "harness_test")
+
+LINUX = ["@platforms//os:linux"]
+
+EXTENSION_SOURCES = [
+    "cgcow.c",
+    "vendor/sqlite3.h",
+    "vendor/sqlite3ext.h",
+]
+
+EXTENSION_COPTS = [
+    "-std=c11",
+    "-O2",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-fvisibility=hidden",
+    "-Ipackages/daemon/docker/codegraph/cgcow/vendor",
+]
+
+cc_binary(
+    name = "cgcow.so",
+    srcs = EXTENSION_SOURCES,
+    copts = EXTENSION_COPTS,
+    linkopts = ["-Wl,-z,defs"],
+    linkshared = True,
+    target_compatible_with = LINUX,
+)
+
+cc_binary(
+    name = "cgcow_hooks.so",
+    testonly = True,
+    srcs = EXTENSION_SOURCES,
+    copts = EXTENSION_COPTS,
+    defines = ["CGCOW_TEST_HOOKS"],
+    linkshared = True,
+    target_compatible_with = LINUX,
+)
+
+cc_binary(
+    name = "cgcow_write_base.so",
+    testonly = True,
+    srcs = EXTENSION_SOURCES,
+    copts = EXTENSION_COPTS,
+    defines = ["CGCOW_FAULT_WRITE_BASE"],
+    linkshared = True,
+    target_compatible_with = LINUX,
+)
+
+cc_binary(
+    name = "cgcow_drop_page.so",
+    testonly = True,
+    srcs = EXTENSION_SOURCES,
+    copts = EXTENSION_COPTS,
+    defines = ["CGCOW_FAULT_DROP_PAGE"],
+    linkshared = True,
+    target_compatible_with = LINUX,
+)
+
+cc_binary(
+    name = "fuzz",
+    testonly = True,
+    srcs = ["test/fuzz.c"],
+    target_compatible_with = LINUX,
+    deps = ["@codegraph_sqlite_amalgamation//:sqlite"],
+)
+
+# keep
+harness_test(
+    name = "cgcow_test",
+    size = "medium",
+    src = "test/cgcow.test.sh",
+    args = [
+        "$(rootpath :cgcow.so)",
+        "$(rootpath :cgcow_hooks.so)",
+        "$(rootpath :cgcow_write_base.so)",
+        "$(rootpath :cgcow_drop_page.so)",
+        "$(rootpath :fuzz)",
+    ],
+    data = [
+        "test/crash.py",
+        ":cgcow.so",
+        ":cgcow_drop_page.so",
+        ":cgcow_hooks.so",
+        ":cgcow_write_base.so",
+        ":fuzz",
+    ],
+    tags = ["block-network"],
+    target_compatible_with = LINUX,
+)
