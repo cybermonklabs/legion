@@ -1,0 +1,14 @@
+Fault: the admission drops its stored status-write intent (the slot reservation it moves the issue under) after the commit and before the move reaches Dispatch, so a daemon cut there leaves the next daemon no intent to replay.
+Expect: gave up waiting for the move of .* to in_progress
+diff --git a/packages/daemon/internal/daemon/task_admission.go b/packages/daemon/internal/daemon/task_admission.go
+index 39e708cdc52..840161ccd6c 100644
+--- a/packages/daemon/internal/daemon/task_admission.go
++++ b/packages/daemon/internal/daemon/task_admission.go
+@@ -817,2 +817,7 @@ func (w *workflowRuntime) taskGrantRevision(ctx context.Context, client *dispatc
+ 		Send: func(asker record.OwnWriteAsker, _ bool) (bool, error) {
++			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
++				return w.records.ReleaseAdmissionReservation(ctx, tx, r)
++			}); err != nil {
++				return false, err
++			}
+ 			if w.beforeAdmissionMove != nil {
