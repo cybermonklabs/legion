@@ -495,6 +495,7 @@ export function ProofDocument({
   const onUnavailableRef = useRef(onUnavailable);
   onUnavailableRef.current = onUnavailable;
   const page = surface === "page";
+  const insertMenus = insertions === "menus" && page;
   const leaveTheCursor = useCallback(() => {
     const construction = constructionRef.current;
     if (construction === undefined) return;
@@ -1323,7 +1324,7 @@ export function ProofDocument({
                 onBatch: () => () => {
                   if (mounted && document === connection) returnTheCursor();
                 },
-                tableFrames: openTableFrames(),
+                tableFrames: { ...openTableFrames(), menus: insertMenus },
                 undo,
                 ydoc: connection.doc,
               })
@@ -1371,6 +1372,7 @@ export function ProofDocument({
     focusInEditor,
     followBlockHash,
     hasRequirementSlots,
+    insertMenus,
     leaveTheCursor,
     liveAccess,
     loadTransport,
@@ -1624,7 +1626,7 @@ export function ProofDocument({
       {insertions !== undefined && page ? (
         <DocumentInsertions
           editor={editorHandle}
-          menus={insertions === "menus"}
+          menus={insertMenus}
           enabled={editorAccess(page, isClosed, schemaReadOnly) === "edit" && version === undefined}
           owner={uploadOwner}
           session={sessionRef}
