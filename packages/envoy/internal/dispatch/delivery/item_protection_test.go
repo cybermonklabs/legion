@@ -608,6 +608,59 @@ func TestAnAnswerWithACutListTakesBackNoStoredKey(t *testing.T) {
 	}
 }
 
+// TestAResponseKeepsTheKeysOfAListThatWasCutOff reads a pull request three times for one request. GitHub cuts the first two lists of
+// commits off, and each names an issue that the other does not. Both count until the third read has every commit.
+func TestAResponseKeepsTheKeysOfAListThatWasCutOff(t *testing.T) {
+	t.Parallel()
+	rig := newItemProtectionRig(t)
+	const number = 896
+	pull, commits := firstSourcePull{title: "Work", branch: "work", merged: true}, 0
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/gadgets/pulls/896", func(w http.ResponseWriter, _ *http.Request) {
+		payload := firstSourcePullJSON(number, pull)
+		payload["commits"] = commits
+		mustEncode(t, w, payload)
+	})
+	fake.handle("GET /repos/acme/gadgets/pulls/896/commits", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, firstSourceCommitsJSON(number, pull))
+	})
+	client, attributor := fake.newTestClient(), NewAttributor()
+	requestCtx := store.WithOwnerRules(rig.everyone, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests})
+	var answers HeadAnswers
+	for _, answer := range []struct {
+		name    string
+		listed  []string
+		commits int
+		want    []string
+	}{
+		{"a list that was cut off and names " + hiddenIssue, slices.Repeat([]string{"feat: work after " + hiddenIssue}, pullRequestCommitsLimit), pullRequestCommitsLimit + 50, []string{"HIDE"}},
+		{"another one that names " + rig.own + " alone", slices.Repeat([]string{"feat: work after " + rig.own}, pullRequestCommitsLimit), pullRequestCommitsLimit + 50, []string{"GDGT", "HIDE"}},
+		{"a whole list that names " + rig.own, []string{"feat: work after " + rig.own}, 1, []string{"GDGT"}},
+	} {
+		pull.commits, commits = answer.listed, answer.commits
+		pulls, err := attributor.ReadPullRequestHead(requestCtx, rig.requests, client, &CommitMessageReads{},
+			gadgetsRepo, number, firstSourceMerged.Add(time.Hour), HeadAnswers{})
+		if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].itemEvidence == nil {
+			t.Fatalf("read %s: %+v %v", answer.name, pulls, err)
+		}
+		if evidence := pulls.Heads[0].itemEvidence; !evidence.commitsRead || evidence.whole != (len(answer.listed) == answer.commits) {
+			t.Fatalf("%s: the answer read commits: %t, and all of them: %t", answer.name, evidence.commitsRead, evidence.whole)
+		}
+		answers.Add(pulls)
+		use := readAnswerItemUse(t, rig, number, answers, []string{deliveryProject, "GDGT", "HIDE", "SEALED"}, true)
+		for _, project := range []string{"GDGT", "HIDE"} {
+			if got, want := slices.Contains(use.TargetProjectKeys, project), slices.Contains(answer.want, project); got != want {
+				t.Errorf("after %s the pull request is for readers of %s: %t, want %t", answer.name, project, got, want)
+			}
+		}
+	}
+	var stored int
+	if err := rig.pool.QueryRow(rig.ctx, `select (select count(*) from pull_request_heads where repo = $1 and number = $2)
+		+ (select count(*) from pull_request_items where repo = $1 and number = $2)`, gadgetsRepo, number).Scan(&stored); err != nil || stored != 0 {
+		t.Errorf("the request stored %d rows, %v; want none", stored, err)
+	}
+}
+
 // TestAStoredReadWithACutListKeepsWhatItFinds reads a pull request whole, and then once more at the same head, where GitHub
 // cuts its list of commits off: its base branch was reset, so that it holds more commits. What its words and its commits lead
 // to counts until a whole read finds none of it, and a later push doesn't bring it back.

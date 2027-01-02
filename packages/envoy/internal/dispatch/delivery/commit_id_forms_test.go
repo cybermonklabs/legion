@@ -64,9 +64,9 @@ func TestCommitIDFormsUpsertHeadRowBase(t *testing.T) {
 			write := &commitIDFormsWrite{}
 			head := PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: tc.head, HeadRef: "feature", BaseRef: "main",
 				BaseSHA: tc.base, State: "merged", MergeCommitSHA: tc.merge, PullRepositoryID: 91, PullRequestID: 92}
-			applied, _, _, err := upsertHeadRow(t.Context(), write, head)
-			if err != nil || !applied {
-				t.Fatalf("upsertHeadRow = %t, %v; want the fake write applied", applied, err)
+			written, err := upsertHeadRow(t.Context(), write, head)
+			if err != nil || !written.applied {
+				t.Fatalf("upsertHeadRow = %t, %v; want the fake write applied", written.applied, err)
 			}
 			if write.sql != upsertHeadQuery {
 				t.Fatalf("upsertHeadRow sent another statement than upsertHeadQuery:\n%s", write.sql)
