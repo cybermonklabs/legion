@@ -382,7 +382,7 @@ self_test() {
   work=$(mktemp -d)
   # expect JUDGE WANT [FILE JSON]...: with the files of the good run but for these, the judge says WANT.
   expect() {
-    local judge=$1 want=$2 said own
+    local judge=$1 want=$2 said
     shift 2
     rm -rf "$work/run"
     cp -r "$work/$one" "$work/run"
@@ -400,7 +400,12 @@ self_test() {
       child) said=$(judge_child "$work/run") ;;
       idle-first) said=$(judge_idle "$work/run" 0) ;;
       idle-second) said=$(judge_idle "$work/run" 1) ;;
-      *' '*) read -ra own <<<"$judge" && said=$("${own[0]}" "$work/run" "${own[@]:1}") ;;
+      'judge_wait first' | 'judge_wait second') said=$(judge_wait "$work/run" "${judge#* }") ;;
+      'judge_killed plain' | 'judge_killed job') said=$(judge_killed "$work/run" "${judge#* }") ;;
+      'judge_answers mark-1 X-1') said=$(judge_answers "$work/run" mark-1 X-1) ;;
+      'judge_no_start X-1') said=$(judge_no_start "$work/run" X-1) ;;
+      'judge_quiet mark-1') said=$(judge_quiet "$work/run" mark-1) ;;
+      *' '*) said="no row of expect calls this judge" ;;
       *) said=$(judge_message "$judge" "$work/run" mark-1) ;;
     esac
     [ "$said" = "$want" ] || { printf 'FAIL self-test %s: want "%s", got "%s"\n' "$judge" "$want" "$said" >&2; faults=1; }
@@ -784,9 +789,9 @@ self_test() {
   same "a start whose text goes into another program" "$(joined 'dispatch task start | head -1')" '[null,"X-1/plan-md#first@1"]'
   same "the words of a start" "$(joined 'echo "x; dispatch task start; y"')" '[null,"X-1/plan-md#first@1"]'
   same "a start that says its exit code" "$(printed $'dispatch task start: no task is ready\n\n\n[exit code 1]')" '["dispatch task start: no task is ready","no task is ready"]'
-  same "the messages of Oh My Pi by itself" "$(jq -cn '["", "envoy-message", "developer", "session-stop-continuation"] | map({at: 1, kind: "message", name: ., text: "x"})' | plain_talk | jq -c 'map(.name)')" '["","envoy-message"]'
+  same "the messages of Oh My Pi by itself" "$(jq -cn '["session-stop-continuation", "", "envoy-message", "developer", "session-stop-continuation"] | map({at: 1, kind: "message", name: ., text: "x"})' | plain_talk | jq -c 'map(.name)')" '["","envoy-message"]'
   same "the end of a turn before the plugin starts the next one" "$(jq -cn '["answer", "session-stop-continuation", "answer", "legion-phase-reminder", "call", "session-stop-continuation", "answer", "developer"]
-    | map(if IN("answer", "call") then {at: 1, kind: ., text: "x"} else {at: 1, kind: "message", name: ., text: "x"} end)' | plain_talk | jq -c 'map([.kind, .ends])')" '[["answer",true],["answer",true],["call",null],["answer",null]]'
+    | map(if IN("answer", "call") then {at: 1, kind: ., text: "x"} else {at: 1, kind: "message", name: ., text: "x"} end)' | plain_talk | jq -c 'map([.kind, .ends])')" '[["answer",true],["answer",true],["call",true],["answer",null]]'
   work_with "$(task a '')" | jq '.attempts += [{id: "p", definition: {role: "planner"}, launches: [{number: 1, session: null}]},
     {id: "d", task_key: "default/implementer", definition: {role: "implementer"}, launches: [{number: 1, session: "u"}]}]' >"$work/others.json"
   same "the agents before the implementer" "$(others_in "$work/others.json")" 'd|t|u|z'

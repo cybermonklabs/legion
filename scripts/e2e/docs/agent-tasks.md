@@ -11,7 +11,8 @@ Each judge gets a conversation in one form for both programs:
 
 - The messages that Oh My Pi writes by itself are left out.
   They have a name, and a message that came through Envoy has the name `envoy-message`.
-  With two of them, `session-stop-continuation` and `legion-phase-reminder`, Legion's plugin asks an agent for its open task, and this starts a turn, so the answer before one of them counts as the end of a turn.
+  With two of them, `session-stop-continuation` and `legion-phase-reminder`, Legion's plugin asks an agent for its open task, and this starts a turn, so the row before one of them counts as the last one of its turn.
+  That row is no answer when a person stopped the turn.
 
 - What a start of a task printed comes without the lines that the shell tool of Oh My Pi puts before and behind it.
 
@@ -136,6 +137,7 @@ Repeat such a run.
   Only `TestAWorkerIsAskedOnceAboutATaskThatItLeavesOpen` in `packages/daemon/internal/agentrun/open_task_test.go` shows it.
 
 - `quiet` has no control on staging, which would need a launcher that asks at each end of a turn.
+  On the copy of the system, such a launcher turns the case red.
   The same judge finds the one question that has to come after the first turn of the run, and the self-test gives it a question after the report.
 
 - The issue and a message of a person tell the implementer of `no-start` not to start its second task.

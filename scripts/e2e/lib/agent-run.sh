@@ -65,10 +65,11 @@ with_late_results() {
 
 # plain_talk: gives a conversation in one form for both programs: with the late results, and without the messages that
 # Oh My Pi writes into it by itself. They have a name, and one that came through Envoy has the name envoy-message. With two
-# of them Legion's plugin starts a turn for an open task, so the answer before such a message gets "ends", as its turn is over.
+# of them Legion's plugin starts a turn for an open task, so the row before such a message gets "ends", as its turn is over,
+# and "asked_at", the time of the message. That row is no answer when a person stopped the turn.
 plain_talk() {
   with_late_results | jq -c 'reduce .[] as $row ([]; if $row.kind != "message" or ($row.name // "" | IN("", "envoy-message")) then . + [$row]
-    elif ($row.name | IN("session-stop-continuation", "legion-phase-reminder")) and last.kind? == "answer" then .[-1].ends = true else . end)'
+    elif ($row.name | IN("session-stop-continuation", "legion-phase-reminder")) and length > 0 then .[-1] += {ends: true, asked_at: $row.at} else . end)'
 }
 
 program_in() {
