@@ -541,7 +541,10 @@ The input also needs `roles` with an api entry, and it is refused beside `iapAud
 Identity-Aware Proxy already signs every person in, and under `clusterOnly`.
 
 The frontend's pod is the api entry's pod: the same image, command, resources, volumes, init
-containers, service account and probes, and the same environment, with these changes.
+containers, service account and probes, and the environment the component renders for the api
+entry, with these changes.
+A setting that a stack adds to the api entry's Deployment, for example with a transform, is not in
+the frontend's environment.
 `DISPATCH_SIGNIN_CLIENT_SECRET`, `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID` and
 `DISPATCH_SIGNIN_GROUP` take the place of the api entry's Google sign-in block, so
 `DISPATCH_SIGNIN_DOMAIN` and `DISPATCH_SIGNIN_WORKSPACE_DOMAINS` are not rendered.
@@ -569,7 +572,18 @@ The frontend confirms the membership again at its issuer when it finds it an hou
 ordinary frontend can accept the cookie for longer than an hour.
 When a process of the ordinary deployment finds the membership an hour old, it ends the test
 person's sign-in at both frontends, since that sign-in recorded no Google account to confirm.
-This harms test persons alone, who then sign in again at the frontend.
+This harms test persons alone, who then sign in again at the frontend, as long as the issuer never
+gives a login in the group the email address of a real person of the deployment.
+
+If the issuer does give a login in the group a real person's email address, the frontend signs
+that login in as the real person.
+It stores the issuer's refresh token in place of the person's Google refresh token, marks the
+membership confirmed, and ends none of the person's sessions.
+Within an hour the ordinary frontend sends that token to Google, which refuses it, and every
+session of the person ends.
+No input of the component prevents this: the issuer's operator must keep self-registration off,
+put no new user in the group by default, and build `cognito:username` from an attribute that no
+user can change.
 
 A real person's session cookie presented at the frontend makes the frontend confirm that person's
 membership with the frontend's issuer once the confirmation is an hour old.
@@ -597,6 +611,8 @@ whose `providerName` names an identity provider; and `cognito:username`, one of 
 names, an underscore and the person's email address, which becomes the person's login.
 A refreshed ID token must carry them too: each confirmation reads them again, and ends the
 sign-in when they no longer name the same address in the group.
+The issuer must return an ID token with each refresh: without one, Dispatch keeps the sign-in but
+refuses each request of the person until the person signs in again.
 A Keycloak realm issues none of these claims by default, so its client needs a claim mapper for
 each, and every login is refused until it has them.
 The mapper of `cognito:username` decides which email address signs in: build it from an attribute
