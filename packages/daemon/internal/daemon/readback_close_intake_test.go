@@ -17,6 +17,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -69,8 +70,12 @@ func (f *composedOutside) observeReadbackClose(eventID string, afterCheck int, r
 	if err != nil {
 		t.Fatalf("open the verified Close notification stream: %v", err)
 	}
-	subject := dispatchSubject(issue, "issue.closed")
+	forms := []string{
+		"notifications.dispatch.issue." + claim.ProjectOfKey(issue) + "." + issue + ".issue.closed",
+		dispatchSubject(issue, "issue.closed"),
+	}
 	factID := "dispatch-" + eventID
+	var subject string
 	var raw *jetstream.RawStreamMsg
 	var envelope struct {
 		EventID       string `json:"event_id"`
@@ -79,13 +84,16 @@ func (f *composedOutside) observeReadbackClose(eventID string, afterCheck int, r
 		Topic         string `json:"topic"`
 		Payload       string `json:"payload"`
 	}
-	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "the verified Close's original notification in JetStream", func() bool {
-		message, err := stream.GetLastMsgForSubject(ctx, subject)
-		if err != nil || json.Unmarshal(message.Data, &envelope) != nil || envelope.EventID != factID {
-			return false
+	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, fmt.Sprintf("the verified Close's original notification in JetStream on %v", forms), func() bool {
+		for _, form := range forms {
+			message, err := stream.GetLastMsgForSubject(ctx, form)
+			if err != nil || json.Unmarshal(message.Data, &envelope) != nil || envelope.EventID != factID {
+				continue
+			}
+			subject, raw = form, message
+			return true
 		}
-		raw = message
-		return true
+		return false
 	})
 	var stored scratchEvent
 	for _, event := range scratchEventsOf(t, f.board.base, issue) {
@@ -150,7 +158,10 @@ func (f *composedOutside) observeReadbackClose(eventID string, afterCheck int, r
 		"original_event_id_requests": originalReads, "legacy_v1_original_event_id_requests": originalLegacyReads,
 	})
 	before := f.readClose("before-close-notice-duplicate", issue)
-	processedBefore := f.home.processed("dispatch", factID)
+	receipts := func() map[string]bool {
+		return map[string]bool{"dispatch": f.home.processed("dispatch", factID), "dispatch-notice": f.home.processed("dispatch-notice", factID)}
+	}
+	processedBefore := receipts()
 	mark := f.proxy.count()
 	duplicate, err := js.Publish(ctx, subject, raw.Data, jetstream.WithMsgID("test-duplicate-close-"+factID))
 	if err != nil || duplicate.Duplicate || duplicate.Sequence <= raw.Sequence {
@@ -176,7 +187,7 @@ func (f *composedOutside) observeReadbackClose(eventID string, afterCheck int, r
 		}
 	}
 	after := f.readClose("after-close-notice-duplicate", issue)
-	processedAfter := f.home.processed("dispatch", factID)
+	processedAfter := receipts()
 	unchanged := reflect.DeepEqual(before, after)
 	composedCapture(t, f.name+"-close-intake.json", map[string]any{
 		"issue": issue, "stored_event_id": eventID, "stored_revision": revision, "subject": subject, "owner_durable": consumerName,
@@ -192,8 +203,11 @@ func (f *composedOutside) observeReadbackClose(eventID string, afterCheck int, r
 	if !originalExactRead {
 		t.Errorf("verified Close %s was acknowledged without a successful GET %s", factID, exactRoute)
 	}
-	if len(duplicateReads) != 0 || len(duplicateLegacyReads) != 0 || len(duplicateCloses) != 0 || processedBefore != processedAfter || !unchanged {
-		t.Errorf("duplicate verified Close %s caused %d current and %d v1 event-ID reads, %d Close requests, processed receipt %t to %t, close state unchanged=%t",
+	if !processedBefore["dispatch"] && !processedBefore["dispatch-notice"] {
+		t.Errorf("verified Close %s was acknowledged with no processed_events receipt (source dispatch or dispatch-notice), want the notice settled once and recorded", factID)
+	}
+	if len(duplicateReads) != 0 || len(duplicateLegacyReads) != 0 || len(duplicateCloses) != 0 || !reflect.DeepEqual(processedBefore, processedAfter) || !unchanged {
+		t.Errorf("duplicate verified Close %s caused %d current and %d v1 event-ID reads, %d Close requests, processed receipts %v to %v, close state unchanged=%t",
 			factID, len(duplicateReads), len(duplicateLegacyReads), len(duplicateCloses), processedBefore, processedAfter, unchanged)
 	}
 }

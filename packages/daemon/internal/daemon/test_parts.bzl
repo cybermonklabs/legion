@@ -159,6 +159,26 @@ _STOPPED_WAITS = {
 }
 
 _READBACK_INTAKE = {
+    "daemon_readback_held_issue_read_test": "TestReadbackHoldsOneIssuesSecondReadBehindItsFirstAndLeavesAnotherIssueFree",
+    "daemon_readback_forged_warning_test": "TestReadbackWarnsAndAcknowledgesEachForgedEventAtAVisibleRevision",
+    "daemon_readback_forged_no_work_test": "TestReadbackAForgedEventChangesNoWorkAndMakesNoReceipt",
+    "daemon_readback_genuine_after_forged_test": "TestReadbackTakesTheGenuineEventOnceAfterAForgedEvent",
+    "daemon_readback_copied_payload_test": "TestReadbackAppliesACopiedPayloadOnlyOnceItsIDIsStored",
+    "daemon_readback_other_issue_event_test": "TestReadbackTakesAnEventOnlyFromTheIssueDispatchStoresItFor",
+    "daemon_readback_stored_sequence_test": "TestReadbackTakesTheStoredSequenceAndStatusOverTheNotice",
+    "daemon_readback_stored_type_test": "TestReadbackAppliesTheStoredTypeOfTheNamedEventAndEachEventOnItsOwnNotice",
+    "daemon_readback_stored_approver_test": "TestReadbackOpensTheGateOnlyForTheStoredPersonsApproval",
+    "daemon_readback_stored_responder_test": "TestReadbackRecordsTheStoredResponderOfAnAnswer",
+    "daemon_readback_stored_changes_reason_test": "TestReadbackTellsTheStoredActorAndReasonOfARequestForChanges",
+    "daemon_readback_false_future_sequence_test": "TestReadbackAFalseFutureSequenceBlocksNeitherTheNextTaskStartNorTheHeldListing",
+    "daemon_readback_duplicate_after_catch_up_test": "TestReadbackDuplicateAfterCatchUpMakesNoLookupOrEffect",
+    "daemon_readback_failed_lookup_test": "TestReadbackRetriesAFailedEventLookup",
+    "daemon_readback_failed_history_test": "TestReadbackRetriesAFailedHistoryRead",
+    "daemon_readback_lagging_snapshot_test": "TestReadbackRetriesWhileTheSnapshotLags",
+    "daemon_readback_both_reads_lag_test": "TestReadbackRetriesWhileBothReadsLag",
+    "daemon_readback_stored_parent_change_test": "TestReadbackQueuesTheRootsOfAParentChangeOnlyDispatchStores",
+    "daemon_readback_claimed_parent_change_test": "TestReadbackQueuesNoRootForAParentChangeOnlyTheNoticeClaims",
+    "daemon_readback_stored_lifecycle_test": "TestReadbackTakesTheStoredLifecycleLabelsAndPriority",
 }
 
 _READBACK_CLOSE_RANK = {
