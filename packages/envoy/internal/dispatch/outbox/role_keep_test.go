@@ -719,6 +719,9 @@ func TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNex
 		attempts, failure, _ := eventState(t, rig.database, kept.ID)
 		t.Fatalf("the kept event was not published: attempt_count %d, publish_error %v", attempts, failure)
 	}
+	if reached := roleHolders(t, rig.database, kept.ID)[role]; reached != holder {
+		t.Errorf("the kept copy's recorded holder is %q, want %q, which received the handover", reached, holder)
+	}
 	for _, want := range []string{sendRoleKept, sendRoleForward} {
 		if count, _, _ := sendSeries(t, registry, want, "+Inf"); count != 1 {
 			t.Fatalf("destination %s observed %v sends of the kept event, want 1", want, count)
