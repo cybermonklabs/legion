@@ -6,11 +6,12 @@ import {
   type TextMessagePartComponent,
 } from "@assistant-ui/react";
 import type { AgentStreamToolStatus } from "@legion/contracts/agent-stream-tools";
-import { type ComponentType, type ReactNode, useMemo } from "react";
+import { type ComponentType, type ReactNode, useCallback, useContext, useMemo } from "react";
 
 import { type GroupedToolCount, ToolGroup } from "./assistant-ui/tool-group";
 import type { ToolFields } from "./conversation";
-import { TOOL_STATUS_LOOKS, type ToolPartProps } from "./tool-parts";
+import { RememberedSubagents } from "./subagent-memory";
+import { foldedWords, TOOL_STATUS_LOOKS, type ToolPartProps } from "./tool-parts";
 import {
   GONE_PREFIX,
   type LaidPart,
@@ -50,13 +51,31 @@ function ToolRun({
   const ids = useMemo(() => run.members.map((member) => member.id), [run]);
   const open = useRunOpen(ids);
   const group = useRunFocus(ids, open);
+  const setOpen = useCallback(
+    (next: boolean, found?: Element) => {
+      store?.setRunOpen(ids, next);
+      const call = found instanceof HTMLElement ? found.dataset.toolCallId : undefined;
+      if (call !== undefined) store?.setRowOpen(call, "result", true);
+    },
+    [ids, store]
+  );
   const parts = useMemo(() => ({ tools: { Fallback: Tool } }), [Tool]);
+  const subagents = useContext(RememberedSubagents);
+  const folded = useMemo(
+    () =>
+      run.members.map((member) => ({
+        id: member.id,
+        words: foldedWords(member, member.tool, subagents?.get(member.id)),
+      })),
+    [run, subagents]
+  );
   return (
     <ToolGroup
       counts={runCounts(run.members.map((member) => member.tool))}
+      folded={folded}
       kind={run.kind}
       label={RUN_WORDS[run.kind](run.members.length)}
-      onOpenChange={(next) => store?.setRunOpen(ids, next)}
+      onOpenChange={setOpen}
       open={open}
       ref={group}
     >
