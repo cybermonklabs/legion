@@ -341,6 +341,9 @@ agent	GET /api/v2/reference-targets	items[].author.id
 agent	GET /api/v2/reference-targets	items[].deleted_by.id
 agent	GET /api/v2/references	items[].node.changed_by[].id
 agent	GET /api/v2/references	node.changed_by[].id
+agent	GET /api/v2/search-results	items[].ask.answer.act.session
+agent	GET /api/v2/search-results	items[].ask.resolution.actor.id
+agent	GET /api/v2/search-results	items[].author.id
 agent	PATCH /api/v1/messages/{id}	target
 agent	PATCH /api/v2/messages/{id}	target
 agent	POST /api/v1/asks/{id}/decline	author.id
