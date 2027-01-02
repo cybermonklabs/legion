@@ -18,7 +18,7 @@
 --
 -- artifact_version_folds is how far the folding has come with a document: it is done with the versions up to folded_to, it
 -- could not fold the sections that failed names, a worker has the document until claimed_until, and looked_at puts the
--- documents in turn.
+-- documents in turn. Only a worker reads or writes it, so it is closed to requests.
 --
 -- Locks: the two foreign keys take SHARE ROW EXCLUSIVE on artifacts, at once or not at all, and the runner tries again. They
 -- delete both with the document, also where a server of a release that knows neither table deletes it. Recording the key fill
@@ -60,6 +60,11 @@ begin
   end if;
 end
 $$;
+
+alter table only "public"."artifact_version_folds" enable row level security;
+create policy dispatch_row_security on "public"."artifact_version_folds" to dispatch_app using (false) with check (false);
+create policy dispatch_other_roles on "public"."artifact_version_folds" using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
+revoke select, insert, update, delete on "public"."artifact_version_folds" from dispatch_app;
 
 -- The stored project or owner of a section comes from its document.
 alter table "public"."artifact_version_sections" add column if not exists "project_key" text, add column if not exists "owner" text, add column if not exists "parties" text[];
