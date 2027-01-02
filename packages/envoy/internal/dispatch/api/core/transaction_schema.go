@@ -38,6 +38,25 @@ func UnderDecodedWriteSchema[T any](s *Server, w http.ResponseWriter, r *http.Re
 	return made.value
 }
 
+// UnderWriteSchema is UnderDecodedWriteSchema for a step that returns its answer or its refusal, as a typed
+// operation's handler does. It gives those of the last attempt.
+func UnderWriteSchema[T any](s *Server, ctx context.Context, step func(context.Context) (T, error)) (T, error) {
+	type attempted struct {
+		value      T
+		violations func()
+	}
+	made, err := docs.UnderTransactionSchema(withFirstAnswers(ctx), func(ctx context.Context) (attempted, error) {
+		ctx, violations := apirefusal.HoldViolations(context.WithValue(ctx, decodedWriteSchemaKey{}, true))
+		value, err := step(ctx)
+		s.Hooks.afterDecodedWriteStep()
+		return attempted{value, violations}, err
+	})
+	if made.violations != nil {
+		made.violations()
+	}
+	return made.value, err
+}
+
 // AnsweredUnderWriteSchema answers r with step under UnderDecodedWriteSchema and reports true. In a
 // step's own request it runs nothing and reports false: a handler calls it first with itself as the
 // step, returns on true, and does its work on false.
