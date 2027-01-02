@@ -2383,7 +2383,7 @@ _TWOBUILD_SAME_DEDICATED = [
     [
         "TestTwoBuildsRoomWritersExcludeEachOther",
         "TestEveryVersionThePreviousReleaseWroteReadsBackTheSame",
-        "TestTwoBuildsAnswerBlocksThatJoinTheirDocumentLateAlike",
+        "TestTwoBuildsAnswerOneHistoryFromStoresOfTheirOwnAlike",
     ],
     [
         "TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt",
@@ -2394,7 +2394,7 @@ _TWOBUILD_SAME_DEDICATED = [
         "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
         "TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe",
         "TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore",
-        "TestTwoBuildsAnswerOneHistoryFromStoresOfTheirOwnAlike",
+        "TestTwoBuildsAnswerBlocksThatJoinTheirDocumentLateAlike",
     ],
 ]
 
