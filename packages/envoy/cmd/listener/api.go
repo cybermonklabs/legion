@@ -880,9 +880,6 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				case read.moved():
 					refuseReviewHolderMoved(w, record, reviewRole)
 					return
-				case read.holder.Holder != targetSession || read.holder.State != roles.Live:
-					refuseConnectedRoleMiss(w, record, reviewRole)
-					return
 				}
 				reviewFence = read.fence
 				if d.afterReviewHolderLookup != nil {
