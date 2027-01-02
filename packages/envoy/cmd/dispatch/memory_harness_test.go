@@ -178,11 +178,12 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 		godebug:    cmp.Or(environment["GODEBUG"], "none"),
 	}
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{
-		Binary:     dispatchCopy(t),
-		Dir:        ".",
-		SigningKey: memoryTestSigningKey,
-		Env:        environment,
-		Without:    hookSettingNames(),
+		Binary:      dispatchCopy(t),
+		Dir:         ".",
+		SigningKey:  memoryTestSigningKey,
+		Env:         environment,
+		Without:     hookSettingNames(),
+		WithoutStep: true,
 		BeforeStart: func(command *exec.Cmd, port int) {
 			server.base = "http://127.0.0.1:" + strconv.Itoa(port)
 			h.drainBeforeStart(t, server.base)

@@ -41,7 +41,7 @@ func TestTwoBuildsNotifyAnIdlePreviousRoom(t *testing.T) {
 		"DISPATCH_TEST_ROOM_REREAD":              "off",
 		"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": time.Hour.String(),
 	})
-	currentOptions.SettleDelay, currentOptions.WebDist = time.Hour, lanePage(t)
+	currentOptions.WithoutStep, currentOptions.SettleDelay, currentOptions.WebDist = true, time.Hour, lanePage(t)
 	builds.b = builds.executable.start(t, builds.databaseURL(t), currentOptions)
 	current := builds.current()
 	waitTwoBuildReady(t, current)

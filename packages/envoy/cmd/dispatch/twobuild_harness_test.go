@@ -436,7 +436,7 @@ func (b *twoBuilds) launchCurrent(t *testing.T, dsn string, env map[string]strin
 	maps.Copy(values, env)
 	values["DISPATCH_MIGRATE_STEP"] = "on"
 	options := b.options(values)
-	options.WebDist = lanePage(t)
+	options.WithoutStep, options.WebDist = true, lanePage(t)
 	return b.executable.start(t, dsn, options)
 }
 
