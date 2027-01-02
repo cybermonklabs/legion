@@ -4813,6 +4813,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A call that a listener passed on goes to no listener again.
   If a listener serves the role by then, the answer is `unavailable` and names the number of the record in `Envoy-Role-Side-Changed`, and the listener reads the record again.
+  The list of holders never carries that header, since a listener asks for it in its own name and each page says who serves each group.
 
 - Role mail lies in four streams, and all mail of one role in one of them, by a number that `topology.RoleMailStreamOf` makes from the project and the role.
   Each stands and fails alone: while one has no leader, its own roles hear `unavailable`, and a pass does the work of the others and is not whole.

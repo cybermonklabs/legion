@@ -273,7 +273,7 @@ func (e *Endpoint) takeCall(c call, engine func() *roleservice.Engine, message m
 		go func() {
 			defer func() { <-e.places }()
 			ctx, changed := context.Background(), neverChanged
-			if caller.Kind == native.RoleCallerListener {
+			if caller.Kind == native.RoleCallerListener && c.verb != native.RoleHoldersVerb {
 				ctx, changed = roleservice.PassedOn(ctx)
 			}
 			if answer := e.answerCall(ctx, c, engine(), caller, header, data); answer != nil {
