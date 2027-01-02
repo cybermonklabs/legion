@@ -86,8 +86,8 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 	},
 	"comments": {
 		rows: []map[string]string{
-			{"artifact_id": "null", "turn": "'human'"},
-			{"artifact_id": "(select id from artifacts order by id limit 1)"},
+			{"artifact_id": "null", "turn": "'human'", "check_in_id": "null", "check_in_due_at": "null"},
+			{"artifact_id": "(select id from artifacts order by id limit 1)", "check_in_id": "null", "check_in_due_at": "null"},
 		},
 	},
 	"component_depends": {

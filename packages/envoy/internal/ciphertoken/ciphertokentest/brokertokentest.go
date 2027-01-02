@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/sessionproof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/googleidentity"
@@ -198,7 +198,7 @@ type Caller struct {
 
 func NewCaller(t testing.TB) *Caller {
 	t.Helper()
-	key, err := proof.NewKey()
+	key, err := sessionproof.NewKey()
 	if err != nil {
 		t.Fatalf("mint the caller's key: %v", err)
 	}
@@ -207,7 +207,7 @@ func NewCaller(t testing.TB) *Caller {
 
 func NewCallerWith(t testing.TB, key *ecdsa.PrivateKey) *Caller {
 	t.Helper()
-	jkt, err := proof.Thumbprint(&key.PublicKey)
+	jkt, err := sessionproof.Thumbprint(&key.PublicKey)
 	if err != nil {
 		t.Fatalf("thumbprint the caller's key: %v", err)
 	}

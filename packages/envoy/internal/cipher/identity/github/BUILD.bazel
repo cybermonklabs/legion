@@ -25,6 +25,7 @@ go_test(
     size = "small",
     srcs = [
         "contract_test.go",
+        "deploy_environments_test.go",
         "deploys_test.go",
         "results_test.go",
         "settings_test.go",

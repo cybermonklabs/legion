@@ -36,8 +36,8 @@
 // costs a look. A package whose TestMain is MainEager (or RunEager) has each filled template it
 // names made there too. MainEagerFrom (or RunEagerFrom) also makes the OpenFrom templates it names
 // before the tests, so no test pays for them.
-// RunBesideFrom also makes the Filled templates it names beside the parallel tests, and
-// RunFromBeside the OpenFrom ones, from the first test that asks for one, and a test that asks for
+// RunBesideFrom also makes the templates of its Beside beside the parallel tests, and
+// RunFromBeside the OpenFrom ones it names, from the first test that asks for one, and a test that asks for
 // one before it is made waits for it in a wait the case cap charges to no case. Any other template
 // is made by the first test that asks.
 // Where TemplatesOnDemandEnv is set, none of them is made before the tests: each, Open's among
@@ -122,6 +122,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/statements/kindstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
@@ -1406,8 +1407,9 @@ func productionSettings(name, what string, run func(statement string) error) err
 }
 
 // createDatabase creates name from template and sets JIT and the role's statement timeout on
-// one admin connection. It registers the drop as soon as creation succeeds, even if a later
-// setting fails, and returns the connection before its caller reports an error.
+// one admin connection. It registers the drop, and before it the read of the kinds that the test
+// left (kindstest.Check), as soon as creation succeeds, even if a later setting fails, and returns
+// the connection before its caller reports an error.
 func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (createErr, settingsErr error) {
 	end, bounded := testdb.ConnectEnd(t)
 	connection, err := acquireAdminUntil(end, bounded, timing)
@@ -1426,6 +1428,7 @@ func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (c
 		return err, nil
 	}
 	testcleanup.Add(t, func() { dropDatabase(name) })
+	kindstest.Check(t, databaseURL(shared.server, name))
 	what := "the clone " + name
 	if template == emptyTemplate {
 		what = name

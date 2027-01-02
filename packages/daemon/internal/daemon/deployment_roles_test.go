@@ -55,12 +55,10 @@ type deploymentStepWant struct {
 	result           string
 }
 
-type deploymentStepsRead struct {
-	Tasks []struct {
-		Task  string               `json:"task"`
-		Steps []deploymentStepRead `json:"steps"`
-	} `json:"tasks"`
-}
+type deploymentStepsRead = wholeList[struct {
+	Task  string               `json:"task"`
+	Steps []deploymentStepRead `json:"steps"`
+}]
 
 type deploymentStepRead struct {
 	stepRecordRead
@@ -73,7 +71,7 @@ func waitDeploymentSteps(r *stepRecordsRig, task string, exact bool, want []depl
 	var last error
 	if !testwait.Holds(stepRecordsWait, time.Second, func() bool {
 		var read deploymentStepsRead
-		if last = r.personRead("/api/v1/issues/"+r.key+"/steps", &read); last != nil {
+		if last = r.personRead(stepTasksPath(r.key), &read); last != nil {
 			return false
 		}
 		last = deploymentStepsHold(read, task, want, exact)
@@ -85,7 +83,7 @@ func waitDeploymentSteps(r *stepRecordsRig, task string, exact bool, want []depl
 
 func deploymentStepsHold(read deploymentStepsRead, task string, want []deploymentStepWant, exact bool) error {
 	var records []deploymentStepRead
-	for _, listed := range read.Tasks {
+	for _, listed := range read {
 		records = append(records, listed.Steps...)
 	}
 	for _, w := range want {

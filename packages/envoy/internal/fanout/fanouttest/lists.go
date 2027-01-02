@@ -17,8 +17,8 @@ func covers(form, subject string) bool {
 	return contracts.FilterCovers(form, subject) && strings.Count(form, ".") <= strings.Count(subject, ".") && (!contracts.IsGithubNamedOnlySubject(subject) || contracts.NamesGithubNamedOnlyKind(form))
 }
 
-// owes tells whether a message on subject is for the list's session while no later list of it stands in the log.
-// Mail that names one session is for that one alone, whatever any list says and after its own end too.
+// owes follows the router: mail that names one session is for that one alone, whatever any list says and after its own
+// end too.
 func (l *ReplayList) owes(subject string) bool {
 	if l == nil {
 		return false
@@ -42,7 +42,6 @@ type Away struct {
 	DayCopies int64     `json:"day_copies"`
 }
 
-// followers finds whom the lists that stand owe a message, for many messages.
 type followers struct {
 	listed map[string]int32
 	by     map[string][]int32
@@ -106,8 +105,6 @@ type ListsStood struct {
 	Dropped       int64   `json:"dropped"`
 }
 
-// listChange is a list of a session that changes its own in the window: its place among the window's lists, and how
-// many of the window's messages come before it on the day.
 type listChange struct {
 	list          *ReplayList
 	place, before int
@@ -120,8 +117,6 @@ func (c listChange) kind() string {
 	return c.list.Kind
 }
 
-// told are the topics of the change that the read service writes into a list: it leaves out the session's own names
-// and refuses some others.
 func (c listChange) told() []string {
 	if c.kind() != ListKind {
 		return nil
@@ -129,8 +124,7 @@ func (c listChange) told() []string {
 	return slices.DeleteFunc(slices.Clone(c.list.Topics), func(topic string) bool { return native.FollowRefusal(c.list.Session, topic) != native.Refusal{} })
 }
 
-// listChanges are the lists of each session that changes its own in the window, first the one that stands at the
-// start, which is nil where none does. A change that the read service need not write is none.
+// listChanges leaves out a change that the read service need not write, since no entry would tell of it.
 func (w *Window) listChanges() map[string][]listChange {
 	all := map[string][]listChange{}
 	for i := range w.Standing {
@@ -171,12 +165,9 @@ func sameTopics(a, b []string) bool {
 // listClocks is how far the clock of the log's leader can be behind that of the program that plays the day.
 const listClocks = time.Second
 
-// stood finds for each list of the window, in each set, the number of the entry by which it came into the log in a
-// load that began at began, and how many changes have none. entries are those of each session, in the log's order. An
-// entry is that of a change where it has what the change took on and lacks what it took off, since the service can have
-// left out other topics, and where the log stored it after the change, but for listClocks: an older one can look the
-// same. So can that of a later change which did the same again once it was undone. Two changes that were written at
-// once can so have one entry.
+// stood asks no entry for all topics of its change, since the service can have left some out, but for what the change
+// took on and off. An entry from before the change can look the same, and so can that of a later change which did the
+// same again once it was undone. Two changes that were written at once can have one entry.
 func (w *Window) stood(began time.Time, entries map[string][]route.ListEntry) (seqs []uint64, absent int, err error) {
 	sets, lists := w.Arrangement.Sets, 0
 	for _, r := range w.Records {
@@ -215,8 +206,6 @@ func (w *Window) stood(began time.Time, entries map[string][]route.ListEntry) (s
 	return seqs, absent, nil
 }
 
-// madeAgain is the first of a session's changes that does what their first one did after another undid that, or nil.
-// told are the topics before the first one and then those of each.
 func madeAgain(changes []listChange, told []ReplayList) *ReplayList {
 	undone := false
 	for i, c := range changes {
@@ -229,14 +218,11 @@ func madeAgain(changes []listChange, told []ReplayList) *ReplayList {
 	return nil
 }
 
-// shows tells whether topics have what a change from was to is took on, and lack what it took off.
 func shows(topics, was, is []string) bool {
 	return !slices.ContainsFunc(is, func(topic string) bool { return !slices.Contains(was, topic) && !slices.Contains(topics, topic) }) &&
 		!slices.ContainsFunc(was, func(topic string) bool { return !slices.Contains(is, topic) && slices.Contains(topics, topic) })
 }
 
-// byLog tells for each session, and each message on which the log's order and the day's differ, whether the log's
-// owes it the message.
 func (w *Window) byLog() map[string]map[uint64]bool {
 	if w.listSeqs == nil {
 		return nil

@@ -31,6 +31,10 @@ const (
 // EndedV2Routes maps each route of v2/ended, as "METHOD /api/v2/...", to the line of its file.
 var EndedV2Routes = mustLoadSuccessors(endedV2Dir)
 
+// EndedSessionKeys holds each ended route at which a session owned its own Idempotency-Keys
+// (SessionOwnsKey). A route that shares the keys of an ended one must own them as that one did.
+var EndedSessionKeys = map[string]bool{}
+
 var goingV2Routes = mustLoadSuccessors(goingV2Dir)
 
 func mustLoadSuccessors(dir string) map[string]string {

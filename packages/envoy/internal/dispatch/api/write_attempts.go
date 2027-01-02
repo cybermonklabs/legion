@@ -58,7 +58,7 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *usecases
 		if !stands {
 			return
 		}
-		ctx := r.Context()
+		ctx := docs.WithOneSettlementWait(r.Context())
 		client := requestClientOf(ctx)
 		until := s.Clock().Now().Add((&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 		var keyed *core.KeyedAttempts

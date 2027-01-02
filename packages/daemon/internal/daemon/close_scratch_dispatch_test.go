@@ -226,9 +226,10 @@ func TestSettledCloseRefusalReachesTheArchitectSession(t *testing.T) {
 			if notice.Role != claim.RoleArchitect || !strings.Contains(notice.Reason, pending) || !strings.Contains(notice.Reason, tc.check) {
 				t.Fatalf("session %s received %+v, want the architect's refusal naming %s", session, notice, tc.check)
 			}
-			if !strings.Contains(notice.Reason, "run the check and record its result yourself") ||
-				!strings.Contains(notice.Reason, "add a task with role design that waits for delivery, runs the check and records its result") {
-				t.Errorf("session %s received %q, want both remedies: the architect runs and records the check or assigns a design task to do both", session, notice.Reason)
+			if !strings.Contains(notice.Reason, "record the observation of a CI job that ran its case at the tested commit") ||
+				!strings.Contains(notice.Reason, "where no job can run it, run the check") ||
+				!strings.Contains(notice.Reason, "Record the result yourself, or add a task with role design that waits for delivery and records it") {
+				t.Errorf("session %s received %q, want each remedy: a CI job's observation first, a hand run where no job can, recorded by the architect or a design task", session, notice.Reason)
 			}
 		})
 	}
@@ -992,7 +993,7 @@ func TestTheDaemonsCloseRequestIsAskedAgainOnScratchDispatchAfterAnEventOvertake
 
 			direct := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
 			client := &interleaving{Client: direct, act: func() {
-				dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "any news?"}, nil)
+				dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/messages", map[string]any{"body": "any news?"}, nil)
 			}}
 			closes := scratchCloses(t, baseURL)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())

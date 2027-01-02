@@ -12,6 +12,11 @@ import (
 // when multiple non-retired claims hold the role, listing their tokens. The operator's spawn
 // refuses the same ambiguity with 409 and lists the tokens; without claim, planTask selects the
 // task's agent.
+//
+// Correction: the entry fixture lists the values of each enumerated row sorted, as the fixture
+// writer writes them from this entry's rows. It listed `cyber_policy`, `assigned_head_moved`,
+// `awaiting_children`, `verifying` and `step` after the other values. Both composers of the
+// fixtures sort a row's values, so the records are the same.
 const claimIdentitiesContract = 20261220155657
 
 func init() {

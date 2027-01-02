@@ -863,6 +863,13 @@ describe.skipIf(skipped)("over NATS", () => {
       } else {
         await child.turn(`Private check ${round}`)
         await modConnected(setup, cut)
+        if (round === 1) {
+          const records = claudeHostRecordsPath(
+            setup.env["CLAUDE_CONFIG_DIR"] as string,
+            setup.session,
+          )
+          await waitForSavedPosition(records, setup.session, 0)
+        }
 
         if (round === 3) {
           await until("the confirmed gap", () => (obs.confirmed() ? true : undefined))

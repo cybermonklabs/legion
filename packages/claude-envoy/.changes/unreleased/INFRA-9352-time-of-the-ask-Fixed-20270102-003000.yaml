@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  In Claude Code and Codex, a person's request in Dispatch to remove a topic is now always compared with the time
+  at which the agent asked for the topic. Before, two processes of one session could compare it with
+  another time, such as that of a slow save. So an older request could end a topic that the other
+  process had just subscribed to, and a newer one could be passed over. This holds on the listener's
+  relay and on Envoy's native path, and after a start. A topic that the agent never asked for, since
+  only Envoy's list brought it, now ends with such a request in a running session too.
+time: 2027-01-02T00:30:00Z
+custom:
+  Issue: INFRA-9352

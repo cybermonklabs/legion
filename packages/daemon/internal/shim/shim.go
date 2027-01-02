@@ -251,6 +251,7 @@ func (s *shim) connect() (acked bool, err error) {
 		s.finish(1, err)
 		return false, err
 	}
+	// arch: sends id=agent-daemon-worker in="Agents (their plugins and worker shim)" to="Legion daemon" via="Unix socket, TCP or secure WebSocket" crosses="Worker registration, launch and stop commands, agent input and output, and process status" direction="two-way"
 	conn, err := s.dial(s.loop, s.cfg.Address)
 	if err != nil {
 		return false, err
@@ -264,18 +265,23 @@ func (s *shim) connect() (acked bool, err error) {
 	}
 	r := shimwire.NewReader(conn)
 	var ack shimwire.HelloAck
+readAck:
 	for {
 		line, err := r.ReadLine()
 		if err != nil {
 			return false, fmt.Errorf("stream closed before hello_ack: %w", err)
 		}
-		frame, err := shimwire.Decode(line)
-		if acked, ok := frame.(shimwire.HelloAck); err == nil && ok {
-			ack = acked
+		switch frame, err := shimwire.Decode(line); {
+		case err != nil:
+		case frame.FrameType() == shimwire.TypeHelloAck:
+			ack = frame.(shimwire.HelloAck)
 			if ack.RecordTaskScopeEnd {
 				s.recordScopeEnds.Store(true)
 			}
-			break
+			break readAck
+		case frame.FrameType() == shimwire.TypeShutdown:
+			s.stopBeforeAck()
+			return false, errors.New("the daemon told this shim to stop before acking its hello")
 		}
 		s.log.Printf("[worker-shim] ignoring a frame received before hello_ack: %s", redact.Runes(string(line), 80))
 	}
@@ -307,6 +313,18 @@ func (s *shim) connect() (acked bool, err error) {
 		}
 		s.fromDaemon(line)
 	}
+}
+
+func (s *shim) stopBeforeAck() {
+	if status := s.scopeExit.Load(); status != nil {
+		s.finish(status.code, status.err)
+		return
+	}
+	if s.terminate("the daemon's stop frame before hello_ack") {
+		return
+	}
+	s.log.Print("[worker-shim] told to stop before its hello was acked, with no wrapped process; exiting")
+	s.finish(128+int(syscall.SIGTERM), nil)
 }
 
 func (s *shim) fromDaemon(line []byte) {

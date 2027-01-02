@@ -48,12 +48,12 @@ func TestAVersionThisBuildCannotReadIsReadAtACutAsItsBlocksAre(t *testing.T) {
 	cut := apitest.DatabaseCut(t, database)
 
 	for index, version := range versions {
-		for _, query := range []string{"", "?blocks=true"} {
+		for _, include := range []string{"text", "text,blocks"} {
 			for _, readsAsks := range []bool{false, true} {
-				target := testserver.WithAsOf(t, "/api/v1/artifacts/"+documents[index].ID+"/text"+query, cut)
+				target := testserver.WithAsOf(t, "/api/v2/artifacts/"+documents[index].ID+"?include="+include, cut)
 				response := apitest.TextRead(t, handler, target, readsAsks)
 				what := fmt.Sprintf("GET %s (the %s version, Dispatch-Asks %t)", target, version.name, readsAsks)
-				if version.holdsAsk || query != "" {
+				if version.holdsAsk || include != "text" {
 					var refusal apitest.RefusalAnswer
 					_ = json.Unmarshal(response.Body.Bytes(), &refusal)
 					if response.Code != http.StatusConflict || refusal.Code != "DOC_NEWER_CONTENT" {
