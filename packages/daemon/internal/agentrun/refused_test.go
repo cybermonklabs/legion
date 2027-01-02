@@ -246,7 +246,9 @@ func TestTheAgentHearsOfARefusedCorrectionAlsoWhenTheReportThatItCorrectsCounts(
 				var first, correction, taken string
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Show()
-					r.daemon.set(func(*daemon) { first, correction = r.save(report()), r.save(report()) })
+					if turn.Text() == "Do it." {
+						r.daemon.set(func(*daemon) { first, correction = r.save(report()), r.save(report()) })
+					}
 					return agentruntest.Outcome{}
 				}
 				r.daemon.answerReport = func(saved launcherwire.SavedReport) (int, string, error) {
