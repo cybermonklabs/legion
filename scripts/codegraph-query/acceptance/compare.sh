@@ -24,8 +24,10 @@
 # stderr shows the first differing byte (counted from 0) and the bytes around it.
 #
 # Verdict: FAIL (exit 1) on any DIFFERENT, MISSING or NOT-ANSWERED field or command; else UNKNOWN
-# (exit 2) when the oracle's two fresh builds disagreed, when its sample holds no symbol in a changed
-# file, or when an input cannot be read; else PASS (exit 0).
+# (exit 2) when the oracle's second fresh build has not exactly one result for each compared command
+# (a missing result, a result for a command it does not compare, a key repeated in result.json),
+# when its two fresh builds disagreed, when its sample holds no symbol in a changed file, or when an
+# input cannot be read; else PASS (exit 0).
 set -euo pipefail
 exec python3 -I - "$@" <<'PY'
 import hashlib
@@ -48,9 +50,19 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def read_json(path):
+# An object_pairs_hook for the oracle's result.json: a key given twice in one object is an error, not the last value.
+def once(pairs):
+    seen = {}
+    for key, value in pairs:
+        if key in seen:
+            raise ValueError(f"an object repeats the key {key!r}")
+        seen[key] = value
+    return seen
+
+
+def read_json(path, hook=None):
     try:
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(), object_pairs_hook=hook)
     except (OSError, ValueError) as error:
         unknown(f"cannot read {path}: {error}")
 
@@ -169,7 +181,7 @@ def main(argv):
     oracle_path, answers_path = (pathlib.Path(p) for p in argv)
     result_path = oracle_path if oracle_path.is_file() else oracle_path / "result.json"
     oracle_dir = result_path.parent
-    result = read_json(result_path)
+    result = read_json(result_path, once)
     commands = result.get("commands", [])
     names = [c.get("name") for c in commands]
     if not names or not all(isinstance(n, str) and NAME.fullmatch(n) for n in names) or len(set(names)) != len(names):
@@ -243,11 +255,22 @@ def main(argv):
             print(line)
 
     reasons = []
+    # Exactly one second-build result for each compared command (a repeated key is refused as result.json is read): a
+    # result for another command cannot stand in for a missing one.
     stability = result.get("stability")
-    if not isinstance(stability, dict) or not stability.get("secondBuildEqual"):
+    second = stability.get("secondBuildEqual") if isinstance(stability, dict) else None
+    if not isinstance(second, dict) or not second:
         reasons.append("the oracle records no second fresh build")
     else:
-        unequal = sorted(n for n, same in stability["secondBuildEqual"].items() if same is not True)
+        missing = [n for n in names if n not in second]
+        if missing:
+            reasons.append(f"the oracle's second fresh build has no result for {len(missing)} compared command(s): "
+                           f"{', '.join(missing)}")
+        others = sorted(n for n in second if n not in names)
+        if others:
+            reasons.append(f"the oracle's second fresh build has a result for {len(others)} command(s) it does not "
+                           f"compare: {', '.join(others)}")
+        unequal = [n for n in names if n in second and second[n] is not True]
         if unequal:
             reasons.append(f"the oracle's two fresh builds disagree on {len(unequal)} command(s): {', '.join(unequal)}")
     sample = (result.get("fixture") or {}).get("sample") or result.get("sample")

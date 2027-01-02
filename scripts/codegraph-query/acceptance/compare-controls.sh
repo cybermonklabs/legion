@@ -8,9 +8,11 @@
 # stdout byte changed, one stderr byte changed (or a byte added where stderr is empty), one exit
 # status flipped, and another commit (each DIFFERENT in that field alone, exit 1). It runs each in
 # bytes mode and in digest mode (--digest, then with the answers given as --digests-of digests).
-# With the second argument, it also compares the digest-only oracle against the same answers. Each
-# case prints compare.sh's output and the expected and actual exit status; the script exits 1 when a
-# case does not give the expected status.
+# With the second argument, it also compares the digest-only oracle against the same answers.
+# Missing key: a copy of each oracle whose second-build record for the first command is replaced by
+# {"other": true} is compared with the same answers in each mode (UNKNOWN, exit 2). Each case prints
+# compare.sh's output and the expected and actual exit status; the script exits 1 when a case does
+# not give the expected status.
 set -euo pipefail
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 [[ $# -ge 1 ]] || { echo 'usage: compare-controls.sh <oracle dir in bytes> [<digest oracle>]' >&2; exit 2; }
@@ -71,5 +73,31 @@ for case in same stdout stderr exit commit; do
     run_case "digest (oracle as digests only): $case" "$want" "$digest_oracle" "$work/$case"
   fi
 done
+
+# The missing-key oracles: the first command's second-build record replaced by {"other": true}.
+python3 -I - "$oracle" "$work/oracle-missing-key" "$digest_oracle" "$work/digest-oracle-missing-key" <<'PY'
+import json, pathlib, shutil, sys
+def missing_key(source, target, whole):
+    source, target = pathlib.Path(source), pathlib.Path(target)
+    result = json.loads((source if source.is_file() else source / "result.json").read_text())
+    if whole:
+        shutil.copytree(source, target)
+    else:
+        target.mkdir()
+    first = result["commands"][0]["name"]
+    records = result["stability"]["secondBuildEqual"]
+    result["stability"]["secondBuildEqual"] = dict(("other", True) if k == first else (k, v) for k, v in records.items())
+    (target / "result.json").write_text(json.dumps(result))
+    print(f"missing key: {target.name} has no second-build record for {first}")
+missing_key(sys.argv[1], sys.argv[2], True)
+if sys.argv[3]:
+    missing_key(sys.argv[3], sys.argv[4], False)
+PY
+run_case "bytes: missing key" 2 "$work/oracle-missing-key" "$work/same"
+run_case "digest (--digest): missing key" 2 --digest "$work/oracle-missing-key" "$work/same"
+run_case "digest (answers as digests only): missing key" 2 "$work/oracle-missing-key" "$work/same.digests.json"
+if [[ -n $digest_oracle ]]; then
+  run_case "digest (oracle as digests only): missing key" 2 "$work/digest-oracle-missing-key" "$work/same"
+fi
 printf '\ncontrols: %s\n' "$([[ $failed == 0 ]] && echo 'every case gave its expected exit status' || echo 'a case did NOT give its expected exit status')"
 exit "$failed"
