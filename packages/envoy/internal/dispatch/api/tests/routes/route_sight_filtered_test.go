@@ -23,6 +23,7 @@ var filteredSights = map[string]string{
 	"POST /api/v2/agents/{session_id}/comments":       "it sends to the agents that they may write to, and answers for every other id as for one that nobody knows",
 	"POST /api/v2/agents/{session_id}/messages":       "it sends to the agents that they may write to, and answers for every other id as for one that nobody knows",
 	"GET /api/v2/agents/{session_id}/stream/history":  "the handler asks who may read the agent's conversation, before it asks the agent and again after",
+	"GET /api/v2/asks":                                "its statement judges each ask by what the caller reads, and counts those alone",
 	"GET /api/v2/ci-verification":                     filteredBefore,
 	"GET /api/v2/design-gate-changes":                 filteredBefore,
 	"GET /api/v2/issues":                              filteredBefore,
