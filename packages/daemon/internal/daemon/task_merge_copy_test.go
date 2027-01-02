@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 func TestTheMergerAndTheRetroOfAPullRequestWorkInOneMergeCopyAtItsHead(t *testing.T) {
@@ -57,5 +58,85 @@ func TestTheMergerAndTheRetroOfAPullRequestWorkInOneMergeCopyAtItsHead(t *testin
 		report.Placement{Workspace: "issue", PlaceKey: issue, Repository: "acme/source"})
 	if implementer != nil {
 		t.Fatalf("an implementer placed in the issue's working copy got copy %+v, want none", *implementer)
+	}
+}
+
+func TestOnlyAMergerOrRetroOfARecordedPullRequestHeadInTheIssueCopyUsesTheMergeCopy(t *testing.T) {
+	t.Parallel()
+	const issue = "WORK-1"
+	head := strings.Repeat("d", 40)
+	merged := report.Placement{Workspace: "issue", PlaceKey: issue, Repository: "Acme/Source", Revision: head, PullRequest: 7}
+	issueCopy, recorded := "", "legion/WORK-1.kept"
+	for _, tc := range []struct {
+		name    string
+		task    taskLaunchSpec
+		uses    bool
+		sandbox string
+	}{
+		{name: "merger", task: taskLaunchSpec{Definition: dispatch.WorkflowTask{Role: "merger"}, Placement: merged}, uses: true},
+		{name: "retro", task: taskLaunchSpec{Definition: dispatch.WorkflowTask{Role: "retro"}, Placement: merged}, uses: true},
+		{name: "default workspace", task: taskLaunchSpec{Definition: dispatch.WorkflowTask{Role: "merger"}, Placement: func() report.Placement {
+			p := merged
+			p.Workspace = ""
+			return p
+		}()}, uses: true},
+		{name: "reviewer", task: taskLaunchSpec{Definition: dispatch.WorkflowTask{Role: "reviewer"}, Placement: merged}},
+		{name: "implementer", task: taskLaunchSpec{Definition: dispatch.WorkflowTask{Role: "implementer"}, Placement: merged}},
+		{name: "outside", task: taskLaunchSpec{Definition: dispatch.WorkflowTask{Role: "merger"}, Placement: merged, Outside: true}},
+		{name: "own worktree", task: taskLaunchSpec{Definition: dispatch.WorkflowTask{Role: "merger"}, Placement: func() report.Placement {
+			p := merged
+			p.Workspace = "worktree"
+			return p
+		}()}},
+		{name: "pod", task: taskLaunchSpec{Definition: dispatch.WorkflowTask{Role: "merger"}, Placement: func() report.Placement {
+			p := merged
+			p.Workspace = "pod"
+			return p
+		}()}},
+		{name: "no pull request", task: taskLaunchSpec{Definition: dispatch.WorkflowTask{Role: "retro"}, Placement: func() report.Placement {
+			p := merged
+			p.PullRequest = 0
+			return p
+		}()}},
+		{name: "no revision", task: taskLaunchSpec{Definition: dispatch.WorkflowTask{Role: "merger"}, Placement: func() report.Placement {
+			p := merged
+			p.Revision = ""
+			return p
+		}()}},
+		{name: "zero revision", task: taskLaunchSpec{Definition: dispatch.WorkflowTask{Role: "merger"}, Placement: func() report.Placement {
+			p := merged
+			p.Revision = strings.Repeat("0", 40)
+			return p
+		}()}},
+		{name: "no repository", task: taskLaunchSpec{Definition: dispatch.WorkflowTask{Role: "merger"}, Placement: func() report.Placement {
+			p := merged
+			p.Repository = ""
+			return p
+		}()}},
+		{name: "attempt first ran in the issue copy", task: taskLaunchSpec{Definition: dispatch.WorkflowTask{Role: "merger"}, Placement: merged, SandboxWorktree: &issueCopy}, uses: true, sandbox: "issue"},
+		{name: "attempt first ran in a recorded copy", task: taskLaunchSpec{Definition: dispatch.WorkflowTask{Role: "retro"}, Placement: merged, SandboxWorktree: &recorded}, uses: true, sandbox: recorded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.task.usesMergeCopy(); got != tc.uses {
+				t.Fatalf("usesMergeCopy() = %t, want %t", got, tc.uses)
+			}
+			live := tc.task.sharedPlaceWorktree(issue)
+			switch {
+			case tc.sandbox == "issue" || !tc.uses && tc.task.Placement.Workspace != "worktree":
+				if live != "" || tc.task.usesTaskWorktree() {
+					t.Fatalf("the process stands in copy %q, want the issue's working copy", live)
+				}
+			case tc.sandbox != "":
+				if live != tc.sandbox {
+					t.Fatalf("the process stands in copy %q, want the recorded %q", live, tc.sandbox)
+				}
+			case tc.uses:
+				want := workspace.NativeTaskWorktree(issue, "merge:acme/source#7")
+				if live != want || tc.task.taskWorktree(issue) != (runtime.TaskWorktree{Name: want, Revision: head}) {
+					t.Fatalf("the process stands in copy %q with worktree %+v, want %q at %s", live, tc.task.taskWorktree(issue), want, head)
+				}
+			}
+		})
 	}
 }
