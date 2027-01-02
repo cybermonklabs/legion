@@ -45,5 +45,5 @@ func OneConnectionServerOn(t *testing.T, deps core.Deps, config *pgxpool.Config)
 	served := app.MountForTest(mux, t.Context(), callDeps)
 	failOnConflict(t, served)
 	testcleanup.Add(t, api.ServerBackgroundForTest(served).Wait)
-	return served, mux, pid
+	return served, apitest.ObserveRouteMisses(t, mux, mux), pid
 }
