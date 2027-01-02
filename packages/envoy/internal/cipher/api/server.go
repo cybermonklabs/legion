@@ -796,6 +796,9 @@ func (s *server) roleCaller(w http.ResponseWriter, r *http.Request) (caller, boo
 // address. It is asked only under an enforcing front.
 func (s *server) roles(w http.ResponseWriter, r *http.Request) (rolefront.Roles, bool) {
 	roles, err := s.deps.RoleFront.Roles(r.Header)
+	if errors.Is(err, rolefront.ErrMissing) {
+		err = nil
+	}
 	if err != nil {
 		writeError(w, http.StatusForbidden, "ROLE_HEADER_REFUSED", err.Error())
 		return rolefront.Roles{}, false
