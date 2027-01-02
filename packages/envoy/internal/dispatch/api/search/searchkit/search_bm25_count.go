@@ -97,7 +97,6 @@ func countAfterPage(ctx context.Context, tx pgx.Tx, parameters SearchParameters,
 		return nil
 	}
 	if parameters.Uncounted {
-		page.Total = page.Reachable
 		return nil
 	}
 	clock := parameters.boundClock()
