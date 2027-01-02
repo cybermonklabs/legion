@@ -379,6 +379,7 @@ _ACCEPT_ANSWER = [
     "TestAnAcceptAnswersItsSentenceAndTheVersionFromBefore",
     "TestAnAcceptInAShortRowAnswersTheChangedCell",
     "TestAnAcceptOfSpacesAlonePutsThemBetweenTheWords",
+    "TestARefusedAcceptAnswersNoSentence",
 ]
 
 # keep
