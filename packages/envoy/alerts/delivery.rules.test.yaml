@@ -2506,57 +2506,49 @@ tests:
       - {eval_time: 2m, alertname: envoy_role_group_stopped, exp_alerts: []}
       - {eval_time: 4m, alertname: envoy_role_group_stopped, exp_alerts: []}
 
-  # A listener's reads of one cutoff fail from 1m on, and the gauge shows 30 more seconds at each scrape. The first
-  # read that succeeds again sets it to 0.
   - name: 'envoy_role_cutoff_unread: a store that does not answer for two minutes'
-    interval: 30s
+    interval: 1m
     input_series:
       - series: 'envoy_listener_role_cutoff_unread_seconds{pod="envoy-listener-a",instance="10.0.0.21:9020"}'
-        values: '0 0 0 30 60 90 120 0x6'
+        values: '0 0 0 60 120 0x4'
       - series: 'envoy_listener_role_cutoff_unread_seconds{pod="envoy-listener-b",instance="10.0.0.22:9020"}'
-        values: '0x13'
+        values: '0x9'
     promql_expr_test:
       - expr: max(envoy_listener_role_cutoff_unread_seconds)
-        eval_time: 2m
+        eval_time: 3m
         exp_samples:
           - labels: '{}'
             value: 60
       - expr: max(envoy_listener_role_cutoff_unread_seconds)
-        eval_time: 2m30s
+        eval_time: 4m
         exp_samples:
           - labels: '{}'
-            value: 90
+            value: 120
     alert_rule_test:
       - {eval_time: 0s, alertname: envoy_role_cutoff_unread, exp_alerts: []}
-      - {eval_time: 30s, alertname: envoy_role_cutoff_unread, exp_alerts: []}
       - {eval_time: 1m, alertname: envoy_role_cutoff_unread, exp_alerts: []}
-      - {eval_time: 1m30s, alertname: envoy_role_cutoff_unread, exp_alerts: []}
       - {eval_time: 2m, alertname: envoy_role_cutoff_unread, exp_alerts: []}
-      - eval_time: 2m30s
+      - {eval_time: 3m, alertname: envoy_role_cutoff_unread, exp_alerts: []}
+      - eval_time: 4m
         alertname: envoy_role_cutoff_unread
         exp_alerts:
           - exp_labels: {}
             exp_annotations:
               summary: For more than a minute a listener has not been able to read a cutoff of a group of roles, so it answers each call for a role of that group with "try again".
-      - eval_time: 3m
-        alertname: envoy_role_cutoff_unread
-        exp_alerts:
-          - exp_labels: {}
-            exp_annotations:
-              summary: For more than a minute a listener has not been able to read a cutoff of a group of roles, so it answers each call for a role of that group with "try again".
-      - {eval_time: 3m30s, alertname: envoy_role_cutoff_unread, exp_alerts: []}
-      - {eval_time: 6m, alertname: envoy_role_cutoff_unread, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_role_cutoff_unread, exp_alerts: []}
+      - {eval_time: 8m, alertname: envoy_role_cutoff_unread, exp_alerts: []}
 
   - name: 'envoy_role_cutoff_unread: single reads that fail'
-    interval: 30s
+    interval: 1m
     input_series:
       - series: 'envoy_listener_role_cutoff_unread_seconds{pod="envoy-listener-a",instance="10.0.0.21:9020"}'
-        values: '0 2 2 0 0 5 5 0'
+        values: '0 2 0 5 5 0'
     alert_rule_test:
-      - {eval_time: 30s, alertname: envoy_role_cutoff_unread, exp_alerts: []}
       - {eval_time: 1m, alertname: envoy_role_cutoff_unread, exp_alerts: []}
-      - {eval_time: 2m30s, alertname: envoy_role_cutoff_unread, exp_alerts: []}
-      - {eval_time: 3m30s, alertname: envoy_role_cutoff_unread, exp_alerts: []}
+      - {eval_time: 2m, alertname: envoy_role_cutoff_unread, exp_alerts: []}
+      - {eval_time: 3m, alertname: envoy_role_cutoff_unread, exp_alerts: []}
+      - {eval_time: 4m, alertname: envoy_role_cutoff_unread, exp_alerts: []}
+      - {eval_time: 5m, alertname: envoy_role_cutoff_unread, exp_alerts: []}
 
   # Two replicas of the read service write their one record in turn, the last time at 2m, and then
   # both are gone, so their series end while the Deployment still asks for two. At 3m30s the record is
