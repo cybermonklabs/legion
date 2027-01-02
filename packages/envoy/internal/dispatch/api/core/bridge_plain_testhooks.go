@@ -49,9 +49,11 @@ var ParentHistoryAboveForTest = parentHistory.above
 
 const ParentHistoryQueryForTest = parentHistoryQuery
 
-func SpecFormDocumentFindingsForTest(v *specFormDocument) []SpecFormFinding { return v.Findings }
+func SpecFormDocumentFindingsForTest(v *specFormDocument) []specform.SpecFormFinding {
+	return v.Findings
+}
 
-func SpecFormDocumentListForTest(v *specFormDocument) *SpecFormList { return &v.List }
+func SpecFormDocumentListForTest(v *specFormDocument) *specform.SpecFormList { return &v.List }
 
 func SpecFormResultDocumentsForTest(v *specFormResult) []specFormDocument { return v.Documents }
 

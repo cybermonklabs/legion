@@ -4,6 +4,7 @@ package artifacts_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -33,6 +34,7 @@ type nulRequest struct {
 	form     map[string]string
 	file     []byte
 	fileType string
+	refused  string
 }
 
 func (request nulRequest) Send(t *testing.T, handler http.Handler) *httptest.ResponseRecorder {
@@ -222,14 +224,14 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 		{"name version: summary", nulRequest{method: http.MethodPost, target: spec + "/versions", body: map[string]any{"summary": nulText}}, "summary"},
 		{"name issue document version by slug", nulRequest{method: http.MethodPost, target: issue + "/artifacts/spec/versions", body: map[string]any{"summary": nulText}}, "summary"},
 		{"name project document version by slug", nulRequest{method: http.MethodPost, target: "/api/v1/projects/TEST/artifacts/" + f.projectSlug + "/versions", body: map[string]any{"summary": nulText}}, "summary"},
-		{"rebuild document: markdown", nulRequest{method: http.MethodPost, target: spec + "/rebuilds", body: map[string]any{"markdown": nulText}}, "markdown"},
+		{"rebuild document: markdown", nulRequest{method: http.MethodPost, target: spec + "/rebuilds", body: map[string]any{"markdown": nulText}, refused: "INVALID_INPUT"}, "body: markdown"},
 		{"review document: reason", nulRequest{method: http.MethodPost, target: spec + "/reviews", body: map[string]any{"state": "changes_requested", "reason": nulText}}, "reason"},
 		{"request approval: summary", nulRequest{method: http.MethodPost, target: spec + "/approval-requests", body: map[string]any{"summary": nulText}}, "summary"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			request := row.request.method + " " + row.request.target
 			response := row.request.Send(t, handler)
-			apitest.AssertRefusal(t, request, response.Code, response.Body.Bytes(), "NUL_CHARACTER", row.field)
+			apitest.AssertRefusal(t, request, response.Code, response.Body.Bytes(), cmp.Or(row.request.refused, "NUL_CHARACTER"), row.field)
 			after := apitest.DatabaseFingerprint(t, database)
 			apitest.AssertUnchanged(t, request, before, after)
 			before = after

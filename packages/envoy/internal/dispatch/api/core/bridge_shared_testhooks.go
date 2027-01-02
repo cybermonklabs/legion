@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/specform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -563,7 +564,7 @@ var SignalForTest = Signal
 
 type SpecFormDocumentFieldsForTest struct {
 	Artifact  model.Artifact
-	Findings  []SpecFormFinding
+	Findings  []specform.SpecFormFinding
 	SpecScope specScope
 	Version   int
 }
@@ -572,13 +573,15 @@ type SpecFormDocumentForTest = specFormDocument
 
 type SpecFormErrorForTest = SpecFormError
 
-type SpecFormFindingForTest = SpecFormFinding
+type SpecFormFindingForTest = specform.SpecFormFinding
 
 const SpecFormFindingsHeldForTest = SpecFormFindingsHeld
 
 var SpecFormRefusalBodyForTest = (*specFormRefusal).body
 
-func SpecFormRefusalFindingsForTest(v *specFormRefusal) []SpecFormFinding { return v.findings }
+func SpecFormRefusalFindingsForTest(v *specFormRefusal) []specform.SpecFormFinding {
+	return v.findings
+}
 
 type SpecFormResultFieldsForTest struct {
 	Documents []specFormDocument
@@ -592,9 +595,9 @@ var SpecFormSpecFormOfForTest = SpecForm.SpecFormOf
 
 type SpecFormSummaryForTest = SpecFormSummary
 
-type SpecFormTermForTest = specFormTerm
+type SpecFormTermForTest = specform.SpecFormTerm
 
-type SpecFormUnreadForTest = specFormUnread
+type SpecFormUnreadForTest = specform.SpecFormUnread
 
 const SpecScopeCoveredForTest = specScopeCovered
 

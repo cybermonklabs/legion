@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -127,7 +126,6 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(model.Mention{}):        "CommentMention",
 	reflect.TypeOf(model.NodeParent{}):     "GraphNodeParent",
 	reflect.TypeOf(model.SearchArtifact{}): "SearchArtifactRef",
-	reflect.TypeOf(docs.RebuildReport{}):   "ArtifactRebuildReport",
 	reflect.TypeOf(pmdoc.Candidate{}):      "TargetCandidate",
 
 	reflect.TypeOf(cipherwire.PendingResponse{}):   "CredentialPendingResponse",
@@ -207,8 +205,6 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(documentkit.JsonArtifactUpload{}), "primary"}:            uploadPrimaryField,
 	{reflect.TypeOf(documents.JsonAgentArtifactUpload{}), "primary"}:         uploadPrimaryField,
 	{reflect.TypeOf(documents.PremortemConvertInput{}), "prevented_by"}:      rawField{GoType: []documents.PremortemEntry{}},
-	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "title"}:             rawField{Fragment: openAPIExpectedValues, Nullable: true},
-	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "description"}:       rawField{Fragment: openAPIExpectedValues, Nullable: true},
 	{reflect.TypeOf(graph.ReferenceRead{}), "body"}: rawField{Fragment: map[string]any{
 		"type":                 "object",
 		"additionalProperties": map[string]any{},
@@ -262,13 +258,6 @@ var (
 		"format":      "date",
 		"pattern":     "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
 		"description": `a calendar day as "YYYY-MM-DD" (0001-01-01 to 9999-12-31)`,
-	}
-	openAPIExpectedValues = map[string]any{
-		"anyOf": []any{
-			map[string]any{"type": "string"},
-			map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "minItems": 1},
-		},
-		"description": "the value the edit began from, or a list of the values the write may go over",
 	}
 
 	uploadPrimaryField = rawField{Fragment: map[string]any{

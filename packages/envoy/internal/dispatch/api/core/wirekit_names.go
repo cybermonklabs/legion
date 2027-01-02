@@ -183,7 +183,6 @@ var (
 	DocumentMissingRefusal         = wirekit.DocumentMissingRefusal
 	DocumentNewerContentRefusal    = wirekit.DocumentNewerContentRefusal
 	DocumentPastSizeBoundRefusal   = wirekit.DocumentPastSizeBoundRefusal
-	DocumentPointerBrokenRefusal   = wirekit.DocumentPointerBrokenRefusal
 	DocumentServiceDownRefusal     = wirekit.DocumentServiceDownRefusal
 	EditLostRefusal                = wirekit.EditLostRefusal
 	EnvoyUnreachableRefusal        = wirekit.EnvoyUnreachableRefusal
@@ -339,6 +338,10 @@ func EachDeclaredMember(t reflect.Type, visit func(string, reflect.Type)) {
 
 func EditPreconditionBody(failed *docs.ErrPreconditionFailed) wirekit.EditPreconditionError {
 	return wirekit.EditPreconditionBody(failed)
+}
+
+func AtTransactionBound(ctx context.Context, err error) error {
+	return wirekit.AtTransactionBound(ctx, err)
 }
 
 func EndedAtBound(ctx context.Context, err error) bool {
@@ -682,10 +685,6 @@ func stoppedBeforeCommit(ctx context.Context, err error) bool {
 
 func tooLongToIndex(err error) bool {
 	return wirekit.TooLongToIndex(err)
-}
-
-func transactionTimeoutError(r *http.Request, err error) error {
-	return wirekit.TransactionTimeoutError(r, err)
 }
 
 func v2AsOf(entry routing.Read) routing.Read {

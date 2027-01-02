@@ -105,14 +105,18 @@ func (s *Server) writeOutsideSchemaText(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 	}
+	words, stored := core.StoredFaultWords(r, outside)
+	if !stored {
+		words = outside.Error()
+	}
 	core.WriteBody(w, r, apicode.DocSchema, 0, func(name string) any {
-		return OutsideSchemaText{Code: name, DeleteCount: deletes, Error: outside.Error()}
+		return OutsideSchemaText{Code: name, DeleteCount: deletes, Error: words}
 	})
 	s.LogHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", outside.Cause)
 }
 
 func (s *Server) artifactTextBody(r *http.Request, artifactID string, withBlocks bool) (documentkit.ArtifactText, error) {
-	return documentkit.Of(s.Server).DocumentText(r.Context(), artifactID, "", withBlocks, !documentkit.ReadsAsks(r))
+	return documentkit.Of(s.Server).DocumentText(r.Context(), artifactID, "", withBlocks, !documentkit.ReadsAsks(r.Header))
 }
 
 func (s *Server) documentDeleteCount(ctx context.Context, artifactID string) (*int64, error) {

@@ -2,7 +2,6 @@
   "properties": {
     "delete_count": {
       "description": "The document's count of deletes (the delete_count its text read answers) the supplied markdown was made at; absent is 0. Supplied markdown is refused 409 DOCUMENT_DELETED_SINCE_READ when made at a count below the document's, and 400 DELETE_COUNT_NOT_READ when it names a count above it, which no read printed. From a page of an earlier build, either is refused 409 EARLIER_PAGE_REFUSED. No refusal stores anything. A rebuild with no markdown stores no caller's text and is not judged by it.",
-      "minimum": 0,
       "type": [
         "null",
         "integer"

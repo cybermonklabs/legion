@@ -2,11 +2,13 @@
 
 package documents
 
+import "github.com/sjawhar/envoy/internal/dispatch/specform"
+
 var ParsePremortemForTest = parsePremortem
 
 var ParseSpecRootsForTest = parseSpecRoots
 
-type SpecFormReadForTest = specFormRead
+type SpecFormReadForTest = specform.SpecFormRead
 
 const UnguardedFileReplacementsMetricForTest = unguardedFileReplacementsMetric
 

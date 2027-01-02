@@ -344,6 +344,10 @@ func HoldsPersonalToken(caller model.Actor) bool {
 	return sightkit.HoldsPersonalToken(caller)
 }
 
+func IssueDocumentFault(ctx context.Context, issue string, err error) error {
+	return sightkit.IssueDocumentFault(ctx, issue, err)
+}
+
 func IssueKeySeen(ctx context.Context) func(string) bool {
 	return sightkit.IssueKeySeen(ctx)
 }
@@ -458,6 +462,10 @@ func PooledOwnerRead(q wirekit.Queryer) sightkit.OwnerRead {
 
 func ProjectOfCaller(r *http.Request, actor model.Actor) sightkit.ProjectTie {
 	return sightkit.ProjectOfCaller(r, actor)
+}
+
+func ProjectOfHeaders(headers http.Header, actor model.Actor) sightkit.ProjectTie {
+	return sightkit.ProjectOfHeaders(headers, actor)
 }
 
 func ProjectPathOf(stated routing.ProjectPath, pattern string) routing.ProjectPath {
@@ -586,6 +594,10 @@ func SeenIssues(ctx context.Context, q store.Queryer, keys []string) (map[string
 
 func SeenProjects(ctx context.Context, named []string) []string {
 	return sightkit.SeenProjects(ctx, named)
+}
+
+func SelectedPlanFault(ctx context.Context, q store.Queryer, plan workflowstore.PlanDocument, err error) error {
+	return sightkit.SelectedPlanFault(ctx, q, plan, err)
 }
 
 func ServiceSubjectOf(caller model.Actor) (sightkit.ServiceSubject, bool) {

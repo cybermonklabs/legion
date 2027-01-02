@@ -818,8 +818,8 @@ func TestAWriteDetachedPastTheAnswerCommits(t *testing.T) {
 
 func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	testserver.CreateTestIssue(t, handler, "KEYS", "Keyed writes")
+	handler, database, broken := testserver.NewBrokenTestServer(t)
+	issue := testserver.CreateTestIssue(t, handler, "KEYS", "Keyed writes")
 	count := func(query string, args ...any) int {
 		t.Helper()
 		var n int
@@ -828,23 +828,40 @@ func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
 		}
 		return n
 	}
+	document := func(name string) string {
+		t.Helper()
+		return "/api/v2/artifacts/" + apitest.EmptyDocument(t, handler, issue, name).ID
+	}
+	unloadable := apitest.EmptyDocument(t, handler, issue, "Broken").ID
+	broken.FailNextLoad(unloadable)
 	for name, write := range map[string]struct {
-		target string
-		body   any
-		rows   string
+		method, target string
+		body           any
+		status         int
+		rows           string
 	}{
-		"an issue": {"/api/v1/issues", map[string]any{"project": "KEYS", "title": "Made once"}, `select count(*) from issues where title = 'Made once'`},
+		"an issue":                  {http.MethodPost, "/api/v1/issues", map[string]any{"project": "KEYS", "title": "Made once"}, http.StatusCreated, `select count(*) from issues where title = 'Made once'`},
+		"the rename of a document":  {http.MethodPatch, document("Notes"), map[string]any{"name": "Named once"}, http.StatusOK, `select count(*) from events where type = 'artifact.renamed'`},
+		"the removal of a document": {http.MethodDelete, document("Gone"), nil, http.StatusNoContent, `select count(*) from events where type = 'artifact.removed'`},
+		"the rebuild of a document": {http.MethodPost, "/api/v2/artifacts/" + unloadable + "/rebuilds", map[string]any{"markdown": "Rebuilt once\n"}, http.StatusOK, `select count(*) from artifact_versions where markdown = E'Rebuilt once\n'`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			key := "lost-" + strings.ReplaceAll(name, " ", "-")
-			if first := apitest.KeyedRequest(t, handler, http.MethodPost, write.target, write.body, "alice", key); first.Code != http.StatusCreated {
+			send := func() *httptest.ResponseRecorder {
+				return apitest.KeyedRequest(t, handler, write.method, write.target, write.body, "alice", key)
+			}
+			first := send()
+			if first.Code != write.status {
 				t.Fatalf("first: status=%d body=%s", first.Code, first.Body.String())
 			}
 			if !apitest.CommittedAt(t, database, key) {
 				t.Fatal("the write committed, and its key is not marked committed")
 			}
+			if kept := send(); kept.Code != first.Code || kept.Body.String() != first.Body.String() || !apitest.Replayed(kept) {
+				t.Fatalf("a repeat: status=%d body=%s, want the first answer again: %d %s", kept.Code, kept.Body.String(), first.Code, first.Body.String())
+			}
 			apitest.LoseAnswer(t, database, key)
-			again := apitest.KeyedRequest(t, handler, http.MethodPost, write.target, write.body, "alice", key)
+			again := send()
 			if code, _ := testserver.RefusalOf(t, again); again.Code != http.StatusConflict || code != contracts.IdempotencyKeyCommitted {
 				t.Fatalf("a repeat after the lost answer: status=%d body=%s, want 409 %s", again.Code, again.Body.String(), contracts.IdempotencyKeyCommitted)
 			}

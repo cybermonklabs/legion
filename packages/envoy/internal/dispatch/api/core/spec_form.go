@@ -73,69 +73,39 @@ func (f SpecForm) specScopeOf(ctx context.Context, q Queryer, artifact model.Art
 	return specScope{Scope: specScopeNotSpec, Root: &root}, nil
 }
 
-type SpecFormFinding struct {
-	Document   string `json:"document"`
-	ArtifactID string `json:"artifact_id"`
-	Version    int    `json:"version"`
-	specform.Finding
-}
-
 type SpecFormError struct {
-	Code          string            `json:"code"`
-	Error         string            `json:"error"`
-	Refusal       string            `json:"refusal"`
-	NextStep      string            `json:"next_step"`
-	ChangesReason string            `json:"changes_reason,omitempty"`
-	Findings      []SpecFormFinding `json:"findings"`
-	FindingsTotal int               `json:"findings_total"`
-}
-
-type specFormTerm struct {
-	Term       string `json:"term"`
-	Definition string `json:"definition"`
-	Document   string `json:"document"`
-	Version    int    `json:"version"`
-	Issue      string `json:"issue"`
-}
-
-type specFormUnread struct {
-	Document   string `json:"document"`
-	ArtifactID string `json:"artifact_id"`
-	Issue      string `json:"issue"`
-	Version    int    `json:"version"`
-	Line       string `json:"line"`
-	cause      string
-	orders     bool
-}
-
-type SpecFormList struct {
-	Terms  []specFormTerm   `json:"terms"`
-	Unread []specFormUnread `json:"unread"`
+	Code          string                     `json:"code"`
+	Error         string                     `json:"error"`
+	Refusal       string                     `json:"refusal"`
+	NextStep      string                     `json:"next_step"`
+	ChangesReason string                     `json:"changes_reason,omitempty"`
+	Findings      []specform.SpecFormFinding `json:"findings"`
+	FindingsTotal int                        `json:"findings_total"`
 }
 
 type SpecFormSummary struct {
-	Root   string                `json:"root"`
-	Texts  map[specform.Kind]int `json:"texts"`
-	Terms  int                   `json:"terms"`
-	Unread []specFormUnread      `json:"unread"`
+	Root   string                    `json:"root"`
+	Texts  map[specform.Kind]int     `json:"texts"`
+	Terms  int                       `json:"terms"`
+	Unread []specform.SpecFormUnread `json:"unread"`
 }
 
 type specFormDocument struct {
 	artifact model.Artifact
 	version  int
 	specScope
-	Texts      map[specform.Kind]int `json:"-" dispatch:"private"`
-	Findings   []SpecFormFinding     `json:"-" dispatch:"private"`
-	List       SpecFormList          `json:"-" dispatch:"private"`
-	unreadable *SpecFormFinding
+	Texts      map[specform.Kind]int      `json:"-" dispatch:"private"`
+	Findings   []specform.SpecFormFinding `json:"-" dispatch:"private"`
+	List       specform.SpecFormList      `json:"-" dispatch:"private"`
+	unreadable *specform.SpecFormFinding
 }
 
 type specFormResult struct {
 	Documents []specFormDocument `json:"-" dispatch:"private"`
 }
 
-func (r specFormResult) refusing() []SpecFormFinding {
-	var findings []SpecFormFinding
+func (r specFormResult) refusing() []specform.SpecFormFinding {
+	var findings []specform.SpecFormFinding
 	for _, document := range r.Documents {
 		if document.InScope() {
 			findings = append(findings, document.Findings...)
@@ -144,13 +114,13 @@ func (r specFormResult) refusing() []SpecFormFinding {
 	return findings
 }
 
-func (r specFormResult) unread() []specFormUnread {
+func (r specFormResult) unread() []specform.SpecFormUnread {
 	type version struct {
 		artifactID string
 		version    int
-		orders     bool
+		line       string
 	}
-	var lists [][]specFormUnread
+	var lists [][]specform.SpecFormUnread
 	total := 0
 	for _, document := range r.Documents {
 		if document.InScope() {
@@ -158,11 +128,11 @@ func (r specFormResult) unread() []specFormUnread {
 			total += len(document.List.Unread)
 		}
 	}
-	unread := make([]specFormUnread, 0, total)
+	unread := make([]specform.SpecFormUnread, 0, total)
 	kept := make(map[version]bool, total)
 	for _, list := range lists {
 		for _, each := range list {
-			if key := (version{each.ArtifactID, each.Version, each.orders}); !kept[key] {
+			if key := (version{each.ArtifactID, each.Version, each.Line}); !kept[key] {
 				kept[key] = true
 				unread = append(unread, each)
 			}
@@ -217,7 +187,7 @@ func (r specFormResult) SummaryFor(ctx context.Context, q Queryer, artifactID st
 	if summary == nil || !ViewerHidesRows(ctx) {
 		return summary, nil
 	}
-	var list SpecFormList
+	var list specform.SpecFormList
 	for _, document := range r.Documents {
 		if document.artifact.ID == artifactID && document.InScope() {
 			list = document.List
@@ -238,10 +208,10 @@ func (r specFormResult) SummaryFor(ctx context.Context, q Queryer, artifactID st
 // specFormRefusal is the error refuseSpecForm answers: writeHandlerError writes its body whole,
 type specFormRefusal struct {
 	act       specform.Act
-	findings  []SpecFormFinding
+	findings  []specform.SpecFormFinding
 	more      string
 	moreIssue string
-	unread    []specFormUnread
+	unread    []specform.SpecFormUnread
 }
 
 func (r *specFormRefusal) heldTo(ctx context.Context, q Queryer) (*specFormRefusal, error) {
@@ -249,7 +219,7 @@ func (r *specFormRefusal) heldTo(ctx context.Context, q Queryer) (*specFormRefus
 }
 
 func (r *specFormRefusal) heldFrom(ctx context.Context, q Queryer, reader string) (*specFormRefusal, error) {
-	_, findings, list, err := specFormHeldFrom(ctx, q, "", nil, r.findings, SpecFormList{Unread: r.unread}, reader)
+	_, findings, list, err := specFormHeldFrom(ctx, q, "", nil, r.findings, specform.SpecFormList{Unread: r.unread}, reader)
 	if err != nil {
 		return nil, err
 	}
@@ -293,7 +263,7 @@ func (r *specFormRefusal) plain() []specform.Finding {
 	return PlainFindings(r.findings)
 }
 
-func PlainFindings(findings []SpecFormFinding) []specform.Finding {
+func PlainFindings(findings []specform.SpecFormFinding) []specform.Finding {
 	plain := make([]specform.Finding, len(findings))
 	for index, finding := range findings {
 		plain[index] = finding.Finding
@@ -461,7 +431,7 @@ func (j *specFormJudge) read(ctx context.Context, document *specFormDocument) (s
 	}
 	extracted, err := specform.ExtractStoredDocument(document.artifact.Name, document.version, markdown, declared)
 	if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
-		document.unreadable = &SpecFormFinding{
+		document.unreadable = &specform.SpecFormFinding{
 			Document: document.artifact.Name, ArtifactID: document.artifact.ID, Version: document.version, Finding: unreadable.Finding(),
 		}
 		return specform.Extracted{Counts: map[specform.Kind]int{}}, nil
@@ -485,10 +455,10 @@ func (j *specFormJudge) judge(ctx context.Context, document *specFormDocument, e
 		return err
 	}
 	context.Pages = documentPages(document.artifact)
-	document.List = SpecFormList{Terms: []specFormTerm{}, Unread: []specFormUnread{}}
+	document.List = specform.SpecFormList{Terms: []specform.SpecFormTerm{}, Unread: []specform.SpecFormUnread{}}
 	var (
 		compared, defined []specform.Term
-		refusing          []specFormUnread
+		refusing          []unreadSpec
 	)
 	if document.Root != nil {
 		approved, err := j.approvedUnder(ctx, *document.Root)
@@ -510,7 +480,7 @@ func (j *specFormJudge) judge(ctx context.Context, document *specFormDocument, e
 		refusing = approved.refusingDefinitions(j.skip)
 	}
 	document.Texts = extracted.Counts
-	document.Findings = []SpecFormFinding{}
+	document.Findings = []specform.SpecFormFinding{}
 	if document.unreadable != nil {
 		document.Findings = append(document.Findings, *document.unreadable)
 		return nil
@@ -520,13 +490,13 @@ func (j *specFormJudge) judge(ctx context.Context, document *specFormDocument, e
 		return err
 	}
 	for _, finding := range found {
-		document.Findings = append(document.Findings, SpecFormFinding{
+		document.Findings = append(document.Findings, specform.SpecFormFinding{
 			Document: document.artifact.Name, ArtifactID: document.artifact.ID, Version: document.version, Finding: finding,
 		})
 	}
 	if len(extracted.Terms) > 0 {
 		for _, unread := range refusing {
-			document.Findings = append(document.Findings, SpecFormFinding{
+			document.Findings = append(document.Findings, specform.SpecFormFinding{
 				Document: document.artifact.Name, ArtifactID: document.artifact.ID, Version: document.version,
 				Finding: specform.UnreadListFinding(unread.Document, unread.Version, unread.Issue, unread.cause),
 			})

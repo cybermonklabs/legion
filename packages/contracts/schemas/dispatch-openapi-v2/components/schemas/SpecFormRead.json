@@ -89,9 +89,9 @@
     "findings",
     "findings_total",
     "finding_lines",
+    "refuses_approval",
     "terms",
-    "unread",
-    "refuses_approval"
+    "unread"
   ],
   "type": "object"
 }

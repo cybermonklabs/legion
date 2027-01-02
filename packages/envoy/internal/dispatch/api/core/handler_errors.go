@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -293,6 +294,11 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		s.Log().Warn("dispatch: API document holds an element this build cannot read", "elements", elements)
 		return
 	}
+	if words, stored := StoredFaultWords(r, err); stored {
+		WriteError(w, r, apicode.DocSchema, words)
+		s.LogHandlerError(r, slog.LevelWarn, "dispatch: API document outside Proof schema", err)
+		return
+	}
 	var ambiguousQuote *docs.ErrAnchorAmbiguous
 	if errors.As(err, &ambiguousQuote) {
 		writeAmbiguousTarget(w, r, ambiguousQuote.Error(), ambiguousQuote.Candidates)
@@ -495,8 +501,9 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		s.WriteHandlerError(w, r, RetiredDocumentRefusal(artifact, retired.Name, func() (int, error) { return retired.LatestVersion, nil }))
 		return
 	}
-	if refusal := transactionTimeoutError(r, err); refusal != nil {
-		s.WriteHandlerError(w, r, refusal)
+	var stopped *wirekit.StoppedAtBoundError
+	if errors.As(err, &stopped) {
+		s.WriteHandlerError(w, r, stopped.Refusal)
 		return
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -575,4 +582,18 @@ func writeAmbiguousTarget(w http.ResponseWriter, r *http.Request, message string
 			Error:      message,
 		}
 	})
+}
+
+// StoredFaultWords are the words of the 409 DOC_SCHEMA that a request of /api/v2 gets where err comes
+// from a stored document outside the schema, whatever else err is. They name the block at fault.
+// /api/v1 keeps an answer of its own for each such error, so for it stored is false.
+func StoredFaultWords(r *http.Request, err error) (words string, stored bool) {
+	if RequestAPIVersion(r) != ApiV2 {
+		return "", false
+	}
+	outside := docs.StoredFault(err)
+	if outside == nil {
+		return "", false
+	}
+	return outside.NamingBlock(), true
 }

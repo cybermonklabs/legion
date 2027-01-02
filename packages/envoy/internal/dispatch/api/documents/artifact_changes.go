@@ -20,8 +20,9 @@ import (
 )
 
 func (s *Server) getArtifactChanges(w http.ResponseWriter, r *http.Request) {
-	artifact, ok := s.changedDocument(w, r, apicode.NotDocument)
-	if !ok {
+	artifact, err := s.liveDocument(r.Context(), r.PathValue("id"), apicode.NotDocument)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	query := r.URL.Query()
@@ -35,39 +36,40 @@ func (s *Server) getArtifactChanges(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidVersion, fmt.Sprintf("from (%d) must be below to (%d)", from, to))
 		return
 	}
-	s.writeArtifactChanges(w, r, artifact.ID, from, to, apicode.NotFound, apicode.NotDocument)
-}
-
-func (s *Server) changedDocument(w http.ResponseWriter, r *http.Request, file apicode.Code) (model.Artifact, bool) {
-	artifact, err := documentkit.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.Artifact{}, false
-	}
-	if artifact.Kind != "doc" {
-		core.WriteError(w, r, file, "artifact is not a document")
-		return model.Artifact{}, false
-	}
-	return artifact, true
-}
-
-func (s *Server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, artifactID string, from, to int, missing, file apicode.Code) {
-	before, after, err := s.twoVersions(r.Context(), artifactID, from, to, missing, file)
+	changes, err := s.readArtifactChanges(r.Context(), artifact.ID, from, to, apicode.NotFound, apicode.NotDocument)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	changes, err := compareVersions(r.Context(), before, after, comparisonHooks{})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	changes.ArtifactID, changes.From, changes.To = artifactID, from, to
 	routing.WriteJSON(w, http.StatusOK, changes)
 }
 
+func (s *Server) liveDocument(ctx context.Context, id string, file apicode.Code) (model.Artifact, error) {
+	artifact, err := documentkit.LoadLiveArtifactRowByID(ctx, s.StoreOf(ctx).Pool, id)
+	if err != nil {
+		return model.Artifact{}, err
+	}
+	if artifact.Kind != "doc" {
+		return model.Artifact{}, core.Errorf(file, "artifact is not a document")
+	}
+	return artifact, nil
+}
+
+func (s *Server) readArtifactChanges(ctx context.Context, artifactID string, from, to int, missing, file apicode.Code) (documents.ArtifactChanges, error) {
+	before, after, err := s.twoVersions(ctx, artifactID, from, to, missing, file)
+	if err != nil {
+		return documents.ArtifactChanges{}, err
+	}
+	changes, err := compareVersions(ctx, before, after, comparisonHooks{})
+	if err != nil {
+		return documents.ArtifactChanges{}, err
+	}
+	changes.ArtifactID, changes.From, changes.To = artifactID, from, to
+	return changes, nil
+}
+
 func (s *Server) twoVersions(ctx context.Context, artifactID string, from, to int, missing, file apicode.Code) (versions.Stored, versions.Stored, error) {
-	stored, err := versions.Texts(ctx, s.Deps.Store.Pool, artifactID, []int{from, to})
+	stored, err := versions.Texts(ctx, s.StoreOf(ctx).Pool, artifactID, []int{from, to})
 	if err != nil {
 		return versions.Stored{}, versions.Stored{}, err
 	}
@@ -80,7 +82,7 @@ func (s *Server) twoVersions(ctx context.Context, artifactID string, from, to in
 		if !stored[number].File {
 			continue
 		}
-		holdsBytes, err := versionHoldsBytes(ctx, s.Deps.Store.Pool, artifactID, number)
+		holdsBytes, err := versionHoldsBytes(ctx, s.StoreOf(ctx).Pool, artifactID, number)
 		if err != nil {
 			return versions.Stored{}, versions.Stored{}, err
 		}
