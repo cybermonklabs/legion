@@ -495,12 +495,13 @@ func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t
 				again := item
 				again.ExpiresAt = new(time.Now().Add(time.Hour).UnixMilli())
 				handOver(again).require(t, "the same words again", row.status).requireOwnRepeat(t, "the same words again", first.taken.EventID)
+				rig.route(t, rig.token, item, nil).require(t, "the same words on the listener's own route", row.status).
+					requireOwnRepeat(t, "the same words on the listener's own route", first.taken.EventID)
 				next := item
 				next.PayloadSummary = "other words"
 				routed := rig.route(t, rig.token, next, nil).require(t, "other words on the listener's own route", row.status)
-				routed.requireOwnRepeat(t, "other words on the listener's own route", first.taken.EventID)
-				if !routed.taken.Duplicate || routed.taken.PayloadSummary != item.PayloadSummary {
-					t.Errorf("other words on the listener's own route were answered %s, want a duplicate with the first message's words", routed.body)
+				if !routed.taken.Duplicate || strings.Contains(routed.body, item.PayloadSummary) {
+					t.Errorf("other words on the listener's own route were answered %s, want the key taken and nothing of the first message", routed.body)
 				}
 				if after := rig.stored(t, row.subject); !reflect.DeepEqual(after, before) {
 					t.Errorf("the stream holds %+v, want the first message alone, unchanged: %+v", after, before)

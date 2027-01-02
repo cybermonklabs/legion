@@ -119,28 +119,33 @@ func TestARepeatInASendersNameThroughAPublicRoleShowsNoMessageToItsPrivateRole(t
 	place := func(role string) map[string]any { return map[string]any{"topic": contracts.RoleTopicPrefix + role} }
 	const words = "for PRIV's role"
 	itself := r.tokenSender(t, "the sender itself", member, token)
-	for _, row := range []struct {
-		sender repeatSender
-		shown  bool
-	}{
-		{r.sharedKeySender("the shared key in the sender's name", member), false},
-		{r.tokenSender(t, "a token of INFRA in the sender's name", member, r.mintOutsider(t, member, "INFRA")), false},
-		{itself, true},
+	for _, sender := range []repeatSender{
+		r.sharedKeySender("the shared key in the sender's name", member),
+		r.tokenSender(t, "a token of INFRA in the sender's name", member, r.mintOutsider(t, member, "INFRA")),
+		itself,
 	} {
 		for _, reads := range []bool{true, false} {
-			t.Run(fmt.Sprintf("%s, reads the key-taken answer %t", row.sender.name, reads), func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s, reads the key-taken answer %t", sender.name, reads), func(t *testing.T) {
 				key := uuid.NewString()
 				first, _ := itself.send(t, publishRoute, place(privRole), key, words, true)
-				answer, raw := row.sender.send(t, publishRoute, place(public), key, "for the public role", reads)
+				answer, raw := sender.send(t, publishRoute, place(public), key, "for the public role", reads)
 				if !answer.Duplicate {
 					t.Fatalf("UNKNOWN: the message to the public role answers %s, not the key that %s took, so the case tests nothing", raw, first.EventID)
 				}
-				if shown := strings.Contains(raw, privRole) && answer.PayloadSummary == words; shown != row.shown || !shown && (strings.Contains(raw, privRole) || strings.Contains(raw, words)) {
-					t.Errorf("the message to the public role answers %s, want the message to the private role in it %t", raw, row.shown)
+				if strings.Contains(raw, privRole) || strings.Contains(raw, words) {
+					t.Errorf("the message to the public role answers %s, want no word of the message to the private role in it", raw)
 				}
 			})
 		}
 	}
+	t.Run("control: the sender itself repeating the same words to the private role gets its stored copy", func(t *testing.T) {
+		key := uuid.NewString()
+		first, _ := itself.send(t, publishRoute, place(privRole), key, words, true)
+		again, raw := itself.send(t, publishRoute, place(privRole), key, words, true)
+		if !again.Duplicate || again.EventID != first.EventID || again.PayloadSummary != words || !strings.Contains(raw, privRole) {
+			t.Errorf("the repeat to the private role answers %s, want the stored copy %s with its words and duplicate", raw, first.EventID)
+		}
+	})
 }
 
 func TestAKeyTakenByAMessageToAPrivateRoleNamesNoPrivateRole(t *testing.T) {
