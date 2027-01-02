@@ -278,8 +278,11 @@ func TestAGreenStagingInFlightAcrossARestartLandsOnTheStoredWindowViews(t *testi
 	}
 
 	before := r.b
-	r.b = &mergebot.Bot{Modes: before.Modes, Store: before.Store, Stagings: before.Stagings, StagingGitHub: before.StagingGitHub, Builder: before.Builder,
-		Tokens: before.Tokens, Teller: before.Teller, Writes: before.Writes, WindowLease: before.WindowLease, Log: before.Log}
+	r.b = &mergebot.Bot{Modes: before.Modes, GroupSizes: before.GroupSizes, Stacks: before.Stacks, Store: before.Store, GitHub: before.GitHub,
+		Stagings: before.Stagings, StagingGitHub: before.StagingGitHub, Results: before.Results, OwnCI: before.OwnCI, GroupTargets: before.GroupTargets,
+		Log: before.Log, Now: before.Now, Builder: before.Builder, Tokens: before.Tokens, Teller: before.Teller, Writes: before.Writes,
+		WindowLease: before.WindowLease, TimeoutClock: before.TimeoutClock, Intervals: before.Intervals, BuildTester: before.BuildTester,
+		NewStagingTester: before.NewStagingTester, Rules: before.Rules}
 	read, err := delivery.ReadWindow(ctx, r.p, stagingRepo)
 	if err != nil {
 		t.Fatalf("ReadWindow after the restart: %v", err)
