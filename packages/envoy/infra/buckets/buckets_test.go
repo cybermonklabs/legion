@@ -829,7 +829,7 @@ func startStandIn(t *testing.T, name string) *exec.Cmd {
 	if err := os.WriteFile(binary, raw, 0o755); err != nil {
 		t.Fatalf("write the stand-in: %v", err)
 	}
-	process := exec.Command(binary, "-c", "printf .; read -r unused")
+	process := exec.Command(binary, "-c", "printf parentfixture > /proc/self/comm; printf .; read -r unused")
 	if _, err := process.StdinPipe(); err != nil {
 		t.Fatalf("keep the stand-in running: %v", err)
 	}
