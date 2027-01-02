@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -700,26 +702,28 @@ type headRow struct {
 // the one the evaluator loads its snapshots by, and, with ReadsHeads, the one the reconcile writes
 // head rows by.
 type Harness struct {
-	t             *testing.T
-	Store         *store.Store
-	Origin        *Origin
-	GitHub        *GitHub
-	CI            *CIRecords
-	Clock         *clocktest.Fake
-	Evaluator     *mergewindow.Evaluator
-	Attributor    *delivery.Attributor
-	client        *githubapp.Client
-	work          string
-	mu            sync.Mutex
-	heads         map[int]*headRow
-	reviews       int
-	approvalCheck mergewindow.ApprovalCheck
-	workerOptions []conflicts.Option
-	Counter       *githubtest.Counter
-	reader        cievents.Reader
-	readsOnClock  bool
-	readsHeads    bool
-	mergeBot      bool
+	t                      *testing.T
+	Store                  *store.Store
+	Origin                 *Origin
+	GitHub                 *GitHub
+	CI                     *CIRecords
+	Clock                  *clocktest.Fake
+	Evaluator              *mergewindow.Evaluator
+	Attributor             *delivery.Attributor
+	client                 *githubapp.Client
+	work                   string
+	mu                     sync.Mutex
+	heads                  map[int]*headRow
+	reviews                int
+	approvalCheck          mergewindow.ApprovalCheck
+	workerOptions          []conflicts.Option
+	fixtureWorkerAlternate *bool
+	FixtureWorkerStats     func() (map[string]conflicts.GitCommandStats, bool)
+	Counter                *githubtest.Counter
+	reader                 cievents.Reader
+	readsOnClock           bool
+	readsHeads             bool
+	mergeBot               bool
 }
 
 // Option configures a Harness NewHarness builds.
@@ -728,6 +732,12 @@ type Option func(*Harness)
 // WithConflictWorkerOptions configures the real worker used by this harness.
 func WithConflictWorkerOptions(options ...conflicts.Option) Option {
 	return func(h *Harness) { h.workerOptions = append(h.workerOptions, options...) }
+}
+
+// MeasureFixtureWorker can give the test worker read access to the objects of its
+// private fixture origin. The worker still computes the conflict answers.
+func MeasureFixtureWorker(alternate bool) Option {
+	return func(h *Harness) { h.fixtureWorkerAlternate = &alternate }
 }
 
 // WithApprovalCheck configures check as the deployment's approval check: the reconcile reads it
@@ -791,7 +801,27 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 	for _, option := range options {
 		option(h)
 	}
-	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4, h.workerOptions...))
+	workerDir := t.TempDir()
+	if h.fixtureWorkerAlternate != nil && *h.fixtureWorkerAlternate {
+		// Use the same directory the worker opens for a request for Repo.
+		bare := filepath.Join(workerDir, filepath.FromSlash(Repo))
+		if err := os.MkdirAll(bare, 0o700); err != nil {
+			t.Fatalf("prepare the fixture worker's repository: %v", err)
+		}
+		origin.Git(t, bare, "init", "--bare", "--quiet", "--template=", "--object-format=sha1")
+		alternate := filepath.Join(origin.Repository(), "objects")
+		if err := os.WriteFile(filepath.Join(bare, "objects", "info", "alternates"), []byte(alternate+"\n"), 0o600); err != nil {
+			t.Fatalf("attach the fixture worker's alternate: %v", err)
+		}
+	}
+	workerHandler := conflicts.NewHandler(workerDir, origin.URL(), 4, h.workerOptions...)
+	if h.fixtureWorkerAlternate != nil {
+		h.FixtureWorkerStats = func() (map[string]conflicts.GitCommandStats, bool) {
+			stats, ok := conflicts.Stats(workerHandler, Repo)
+			return stats.Git, ok
+		}
+	}
+	worker := httptest.NewServer(workerHandler)
 	t.Cleanup(worker.Close)
 	h.client = appClient(t, gh)
 	h.Attributor = delivery.NewAttributor().WithApprovalCheck(h.approvalCheck)
