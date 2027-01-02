@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { execFileSync } from "node:child_process";
-import { randomInt } from "node:crypto";
+import { createHash, randomInt } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -40,6 +40,9 @@ CASE is one of these. The agent must be idle, and must do what a person asks it.
   restart   after a new start of the agent program, the person sees the conversation again, each row once
   long      after the computer of the agent is replaced, all of a long conversation comes back
   frozen    the view says within a minute that the agent does not answer, and not during a long command
+  job       the end of a background job starts a turn within ten seconds, and the agent knows what the job printed
+  subagent  the same for a background subagent
+  jobstop   after a person's stop, the agent still gets the result of its background job, and once
 
 AGENT_VIEW_DISPATCH_URL is the address of Dispatch, and AGENT_VIEW_TOKEN_FILE names a file with the personal
 token of the person. Some cases need more:
@@ -1410,6 +1413,344 @@ const frozen: Case = {
   ],
 };
 
+const jobSleep = 30;
+const startLimit = 10_000;
+const jobLine = (word: string) => createHash("sha256").update(word).digest("hex").slice(0, 12);
+
+function jobText(word: string, sleep: number): string {
+  const line = `sleep ${sleep}; echo "$(printf %s ${word} | sha256sum | cut -c1-12) $(date +%s)"`;
+  const control = process.env.AGENT_VIEW_JOB_CONTROL;
+  if (control === "detached")
+    return (
+      `Run exactly this one shell command in the foreground. It returns at once: ` +
+      `/usr/bin/setsid -f /bin/sh -c '${line}' > /dev/null 2>&1 . `
+    );
+  const command = control === "silent" ? `(${line}) > /dev/null` : line;
+  return (
+    `Start exactly this one shell command as a background job of your shell tool, with the option that the tool has for that: ` +
+    `${command} . `
+  );
+}
+
+const endsNow =
+  "Do not wait for it and call no other tool, now and later. End your turn at once with the word: started. " +
+  "You hear when it has ended. Then write the line that it printed, or the word unknown when you were not told that line.";
+
+const subagentText = (word: string) =>
+  `Start one subagent in the background, with exactly this task between the marks: <<< Run exactly this one shell command in the foreground, ` +
+  `with a time limit above 60 seconds, and answer with the line that it printed: ` +
+  `sleep ${jobSleep}; echo "$(printf %s ${word} | sha256sum | cut -c1-12) $(date +%s)" >>> ${endsNow}`;
+
+const told = (view: View, text: string) =>
+  [...view.rows.values()].some(
+    (row) => row.role === "assistant" && textOf(row.parts, "text").includes(text)
+  );
+
+function ownTurn(text: (word: string) => string): Case {
+  return {
+    async run(stage) {
+      const { word } = stage.tape.values;
+      const view = await stage.watch("first");
+      await stage.idle(view);
+      await stage.say("task", text(word));
+      await stage.wait("the agent starts the job", view, () => called(view, word), turnWait);
+      await stage.wait(
+        "the agent repeats the line of the job",
+        view,
+        () => told(view, jobLine(word)),
+        (jobSleep + 60) * 1000
+      );
+      await stage.idle(view);
+      await stage.shown("first", view);
+      await stage.shown("fresh", await stage.watch("fresh"));
+    },
+    judge: ownTurnFaults,
+    faults: [
+      {
+        name: "no turn starts when the job ends",
+        sees: /no turn starts/,
+        plant: (tape) => {
+          const own = ownStart(tape)?.at ?? 0;
+          const entries = tape.entries.filter(({ at, what }) => what !== "frame" || at < own);
+          return { ...tape, entries };
+        },
+      },
+      {
+        name: "the turn starts without the result",
+        sees: /does not repeat/,
+        plant: (tape) => unanswered(tape, jobLine(tape.values.word)),
+      },
+      {
+        name: "the agent makes the line up",
+        sees: /does not repeat/,
+        plant: madeUp,
+      },
+      {
+        name: "the turn starts late",
+        sees: /starts \d\d\.\d s after/,
+        plant: (tape) => {
+          const own = ownStart(tape)?.at ?? 0;
+          const entries = tape.entries.map((entry) =>
+            entry.at >= own ? { ...entry, at: entry.at + startLimit + 2000 } : entry
+          );
+          return { ...tape, entries };
+        },
+      },
+      {
+        name: "the turn stays open until the job ends",
+        sees: /stays open/,
+        plant: (tape) => {
+          const own = ownStart(tape)?.at ?? 0;
+          return {
+            ...tape,
+            entries: tape.entries.filter(
+              ({ at, ...entry }) =>
+                entry.what !== "frame" ||
+                entry.frame.kind !== "turn" ||
+                entry.frame.running ||
+                at >= own
+            ),
+          };
+        },
+      },
+      {
+        name: "the view does not say that the turn has ended",
+        sees: /does not say that this turn has ended/,
+        plant: (tape) => {
+          const own = ownStart(tape)?.at ?? 0;
+          return {
+            ...tape,
+            entries: tape.entries.filter(
+              ({ at, ...entry }) =>
+                entry.what !== "frame" ||
+                entry.frame.kind !== "turn" ||
+                entry.frame.running ||
+                at < own
+            ),
+          };
+        },
+      },
+      {
+        name: "the row of the job is gone",
+        sees: /0 rows/,
+        plant: (tape) => reshown(tape, "first", (rows) => rows.filter((row) => !ofJob(row))),
+      },
+      {
+        name: "the row of the job comes twice",
+        sees: /2 rows/,
+        plant: (tape) =>
+          reshown(tape, "first", (rows) =>
+            rows.flatMap((row) => (ofJob(row) ? [row, { ...row, id: `${row.id}-again` }] : [row]))
+          ),
+      },
+    ],
+  };
+}
+
+const ofJob = (row: AgentStreamMessage) =>
+  row.role === "user" &&
+  row.dispatchMessageId === undefined &&
+  /background/i.test(textOf(row.parts, "text"));
+
+function ownStart(tape: Tape) {
+  const started = callOf(tape, sentAs(tape, "task")?.at ?? 0, tape.values.word)?.at;
+  if (started === undefined) return undefined;
+  const after = turns(tape, started);
+  const end = after.find(({ running }) => !running)?.at;
+  return end === undefined ? undefined : after.find(({ at, running }) => running && at >= end);
+}
+
+function printedAt(tape: Tape, text: string): number {
+  const line = new RegExp(`${jobLine(tape.values.word)} (\\d+)`);
+  return Number(line.exec(text)?.[1] ?? 0) * 1000;
+}
+
+// The agent can work the line out of the command, but not the time at which the job printed it.
+const knows = (tape: Tape, from: number, printed: number, until: number) =>
+  answers(tape, from, jobLine(tape.values.word)).some(({ message }) => {
+    const at = printedAt(tape, textOf(message.parts, "text"));
+    return at >= printed - 5000 && at <= until + 1000;
+  });
+
+function madeUp(tape: Tape): Tape {
+  return mapped(tape, (frame) => {
+    if (frame.kind !== "message" || frame.message.role !== "assistant") return frame;
+    const changed = frame.message.parts.map((part) => {
+      const at = part.type === "text" ? printedAt(tape, part.text) / 1000 : 0;
+      return part.type === "text" && at > 0
+        ? { ...part, text: part.text.replaceAll(`${at}`, `${at + 60}`) }
+        : part;
+    });
+    return { ...frame, message: { ...frame.message, parts: changed } };
+  });
+}
+
+function jobEnd(tape: Tape, started: number): number {
+  const ends = said(tape, "frame").flatMap(({ frame }) => {
+    if (frame.kind === "subagents") return frame.subagents.map(({ endedAt }) => endedAt ?? 0);
+    const text =
+      frame.kind === "message" && frame.message.role === "assistant"
+        ? textOf(frame.message.parts, "text")
+        : "";
+    return [printedAt(tape, text)];
+  });
+  return Math.max(started + jobSleep * 1000, ...ends);
+}
+
+function ownTurnFaults(tape: Tape): string[] {
+  const { at: from, faults } = arrived(tape, "task");
+  if (faults.length > 0) return faults;
+  const { word } = tape.values;
+  const started = callOf(tape, from, word)?.at;
+  if (started === undefined) return ["UNKNOWN the agent did not start the job"];
+  const ended = jobEnd(tape, started);
+  const closed = turns(tape, started).find(({ running }) => !running);
+  if (!closed || closed.at >= ended)
+    return ["the turn that started the job stays open until the job ends"];
+  const own = ownStart(tape);
+  if (!own) return ["no turn starts when the job ends"];
+  const found: string[] = [];
+  if (own.at - ended > startLimit)
+    found.push(`the turn starts ${seconds(own.at - ended)} after the end of the job`);
+  if (!turns(tape, own.at).some(({ running }) => !running))
+    found.push("the view does not say that this turn has ended");
+  if (!knows(tape, own.at, started + jobSleep * 1000, own.at))
+    found.push("the agent does not repeat the line that only the job printed");
+  for (const { viewer, rows } of said(tape, "shown")) {
+    const many = rows.filter((row) => row.at >= from && ofJob(row)).length;
+    if (many !== 1) found.push(`${viewer}: the view shows ${many} rows for the end of the job`);
+  }
+  return [...found, ...alike(tape, from, ["first", "fresh"])];
+}
+
+const job = ownTurn((word) => jobText(word, jobSleep) + endsNow);
+const subagent = ownTurn(subagentText);
+
+const stoppedSleep = 45;
+
+const jobstop: Case = {
+  async run(stage) {
+    const { word } = stage.tape.values;
+    const view = await stage.watch("first");
+    await stage.idle(view);
+    await stage.say(
+      "task",
+      `${jobText(word, stoppedSleep)}Do not wait for it. Then run this second command in the foreground, with a time limit above 300 seconds, ` +
+        "and wait for its end: sleep 300; echo over ."
+    );
+    await stage.wait("the agent starts the job", view, () => called(view, word), turnWait);
+    const ended = Date.now() + stoppedSleep * 1000;
+    await stage.wait(
+      "the agent starts the second command",
+      view,
+      () => called(view, "sleep 300"),
+      turnWait
+    );
+    await Bun.sleep(3000);
+    stage.count("before the stop");
+    await stage.press("task", view);
+    await stage.wait("the turn ends", view, () => view.turn?.running === false, quiet);
+    await Bun.sleep(Math.max(0, ended - 3000 - Date.now()));
+    stage.count("while the job runs");
+    await Bun.sleep(Math.max(0, ended - Date.now()) + 15_000);
+    const next = await stage.say(
+      "next",
+      "Has the first command, the one in the background, ended? Then write the line that it printed. " +
+        "Write the word unknown when you were not told that line. Call no tool."
+    );
+    await stage.answered(view, next);
+    stage.count("after the next message");
+    await stage.shown("first", view);
+    await stage.shown("fresh", await stage.watch("fresh"));
+  },
+  judge(tape) {
+    const { at: from, faults } = arrived(tape, "task");
+    if (faults.length > 0) return faults;
+    const { word } = tape.values;
+    const started = callOf(tape, from, word)?.at;
+    const pressed = said(tape, "pressed")[0]?.at;
+    if (started === undefined || pressed === undefined || pressed > started + stoppedSleep * 1000)
+      return ["UNKNOWN the job did not run at the stop"];
+    const found = stopEnds(tape, "task", "first");
+    const before = counted(tape, "before the stop");
+    const during = counted(tape, "while the job runs");
+    const later = counted(tape, "after the next message");
+    if (before === null || during === null || later === null || before === 0 || later <= before)
+      found.push(`UNKNOWN the counter of model requests says ${before}, ${during} and ${later}`);
+    else if (during > before)
+      found.push(
+        `the agent made ${during - before} model request after the stop, while its job ran`
+      );
+    const next = sentAs(tape, "next")?.at;
+    if (next === undefined || callOf(tape, next, ""))
+      found.push("UNKNOWN the agent looked for the line with a tool");
+    if (!knows(tape, pressed, started + stoppedSleep * 1000, next ?? pressed))
+      found.push("the agent does not get the line that only the job printed");
+    for (const { viewer, rows } of said(tape, "shown")) {
+      const many = rows.filter((row) => row.at >= from && ofJob(row)).length;
+      if (many > 1) found.push(`${viewer}: the view shows ${many} rows for the end of the job`);
+    }
+    return [...found, ...alike(tape, from, ["first", "fresh"])];
+  },
+  faults: [
+    {
+      name: "the agent asks the model while the job runs",
+      sees: /model request after the stop/,
+      plant: (tape) => recounted(tape, "while the job runs", (count) => count + 1),
+    },
+    {
+      name: "the counter counts nothing",
+      sees: /the counter of model requests says/,
+      plant: (tape) => recounted(tape, "before the stop", () => 0),
+    },
+    {
+      name: "the agent makes the line up",
+      sees: /does not get/,
+      plant: madeUp,
+    },
+    {
+      name: "the agent looks the line up",
+      sees: /with a tool/,
+      plant: (tape) => {
+        const next = sentAs(tape, "next")?.at ?? 0;
+        const call = {
+          type: "tool-call",
+          toolCallId: "late",
+          toolName: "bash",
+          argsText: "ls",
+        } as const;
+        return mapped(tape, (frame, { at }) =>
+          frame.kind === "message" && frame.message.role === "assistant" && at >= next
+            ? { ...frame, message: { ...frame.message, parts: [...frame.message.parts, call] } }
+            : frame
+        );
+      },
+    },
+    {
+      name: "the result is lost",
+      sees: /does not get/,
+      plant: (tape) => unanswered(tape, jobLine(tape.values.word)),
+    },
+    {
+      name: "the turn ends late",
+      sees: /ends \d\.\d s after the stop/,
+      plant: (tape) => later(tape, "task", 1200),
+    },
+    {
+      name: "the row of the job comes twice",
+      sees: /2 rows/,
+      plant: (tape) =>
+        reshown(tape, "first", (rows) => [
+          ...rows.filter((row) => !ofJob(row)),
+          ...["one", "two"].map((id): AgentStreamMessage => {
+            const parts = [{ type: "text", text: "Background job finished" } as const];
+            return { id, role: "user", at: Date.now(), parts, streaming: false };
+          }),
+        ]),
+    },
+  ],
+};
+
 const cases: Record<string, Case> = {
   basic,
   message,
@@ -1424,6 +1765,9 @@ const cases: Record<string, Case> = {
   restart,
   long,
   frozen,
+  job,
+  subagent,
+  jobstop,
 };
 
 const stepsText =
@@ -1883,6 +2227,37 @@ function pretend(name: string): Tape {
       on.count(`${kind}, after the next message`, ++requests);
       on.wait(3000);
     }
+  }
+  if (name === "job" || name === "subagent" || name === "jobstop") {
+    const sleep = (name === "jobstop" ? stoppedSleep : jobSleep) * 1000;
+    const line = `${jobLine("lumi")} ${Math.floor((play.at + sleep) / 1000)}`;
+    const task = on.say("task", "Start it.");
+    on.turn(true);
+    const call = {
+      type: "tool-call",
+      toolCallId: "j1",
+      toolName: "bash",
+      argsText: "lumi",
+    } as const;
+    const asked = on.row("a1", "assistant", [call]);
+    const result = on.result("j1", "Background job started");
+    const rows = [task, asked];
+    if (name === "jobstop") {
+      const other = { ...call, toolCallId: "j2", argsText: "sleep 300" };
+      rows.push(on.row("a2", "assistant", [other]));
+      on.count("before the stop", 1);
+      on.press("task", { outcome: "stopped" });
+      on.wait(300);
+    } else rows.push(answer("a2", "started"));
+    on.turn(false);
+    if (name === "jobstop") on.count("while the job runs", 1);
+    on.wait(name === "jobstop" ? sleep + 15_000 : sleep - 500);
+    if (name === "jobstop") rows.push(on.say("next", "What did it print?"));
+    on.turn(true);
+    rows.push(on.row("j", "user", [text("Background job finished")]), answer("a3", line));
+    on.turn(false);
+    if (name === "jobstop") on.count("after the next message", 2);
+    on.shown(rows, [result]);
   }
   return { case: name, values, entries: play.entries };
 }
