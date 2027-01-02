@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/cmd/coldmigration/calibration"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -252,7 +251,7 @@ func baselineBetween(t *testing.T, release, source string, set crafted) string {
 
 func (c *baselinedCheckout) rightPins() string {
 	c.t.Helper()
-	set, err := store.LoadMigrations(os.DirFS(filepath.Join(c.dir, filepath.FromSlash(migrationsPath))))
+	set, err := loadMigrations(os.DirFS(filepath.Join(c.dir, filepath.FromSlash(migrationsPath))))
 	if err != nil {
 		c.t.Fatal(err)
 	}
