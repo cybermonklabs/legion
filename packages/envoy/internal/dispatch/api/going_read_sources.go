@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -10,8 +11,12 @@ import (
 )
 
 var goingReadSources = sync.OnceValue(func() map[string]core.GoingReadRows {
+	members := slices.Clone(graph.ReferenceReadRoutes)
+	for _, read := range graph.ReferenceReadRoutesV2 {
+		members = append(members, read.Route)
+	}
 	return apigoing.GoingReadSourcesOf((&server{Server: &core.Server{}}).routes(), goingAgentReadRoute,
-		map[string][]string{"/api/v2/reference-reads": graph.ReferenceReadRoutes})
+		map[string][]string{"/api/v2/reference-reads": members})
 })
 
 var goingAgentReads = sync.OnceValue(func() map[[2]string]bool {

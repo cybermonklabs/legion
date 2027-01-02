@@ -690,3 +690,40 @@ func TestAnInProcessReadOfTheAgentIsJudgedAsTheRunsPerson(t *testing.T) {
 		t.Errorf("the agent's read of %s in a run of bob answered %d, and bob's own read answers %d", issue, got, shown)
 	}
 }
+
+func TestARunReadsAV2MemberOfTheReadOfManyRecordsAsItsPersonDoes(t *testing.T) {
+	t.Parallel()
+	rig := newGoingReadsRig(t)
+	issue := testserver.CreateTestIssue(t, rig.mux, "TIDE", "Chart the spring tides")
+	written := apitest.DispatchRequest(t, rig.mux, http.MethodPost, "/api/v1/projects/TIDE/artifacts",
+		map[string]string{"name": "tide-tables.md", "content": "High water at six."}, "alice")
+	apitest.RequireTaken(t, "write the document of TIDE", written, http.StatusCreated)
+	slug := apitest.DecodeBody[struct{ Artifact struct{ Slug string } }](t, written).Artifact.Slug
+	run, token := rig.working(t, "alice", "what do the tides say?")
+	for call, member := range []struct{ read, says string }{
+		{"/api/v2/issues/" + issue, "Chart the spring tides"},
+		{"/api/v2/projects/TIDE/artifacts?issue=none&slug=" + slug, "tide-tables.md"},
+	} {
+		path := "/api/v2/reference-reads?read=" + url.QueryEscape(member.read)
+		own := apitest.DispatchRequest(t, rig.mux, http.MethodGet, path, nil, "alice")
+		if own.Code != http.StatusOK || !strings.Contains(own.Body.String(), member.says) {
+			t.Fatalf("alice's own read of %s = %d %s, want the member that says %q", path, own.Code, own.Body, member.says)
+		}
+		answer, err := rig.client.Call(t.Context(), agentwire.CallRequest{Run: run, LeaseToken: token, Step: 1, Call: call + 1,
+			Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch, Arguments: apitest.ReadCall(t, path)})
+		if err != nil {
+			t.Errorf("the run's read of %s: %v; alice's own read answers the member", path, err)
+			continue
+		}
+		var page struct {
+			Items []struct {
+				Status int             `json:"status"`
+				Body   json.RawMessage `json:"body"`
+			} `json:"items"`
+		}
+		if answer.Status != http.StatusOK || json.Unmarshal(answer.Body, &page) != nil || len(page.Items) != 1 ||
+			page.Items[0].Status != http.StatusOK || !strings.Contains(string(page.Items[0].Body), member.says) {
+			t.Errorf("the run's read of %s = %d %s, want the member that alice's own read answers: %s", path, answer.Status, answer.Body, own.Body)
+		}
+	}
+}
