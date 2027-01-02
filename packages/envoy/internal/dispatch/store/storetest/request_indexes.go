@@ -255,7 +255,7 @@ var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/deliveryrank.(*Loaded).readInputs":          {"events", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/deliveryrank.readClosure":                   {"events", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/goingrun.Create":                            {"issues", "projects"},
-	"internal/dispatch/issuetree.(*StoreSource).conversationNodes": {"artifacts", "asks", "comments", "messages"},
+	"internal/dispatch/issuetree.(*StoreSource).conversationNodes": {"artifacts"},
 	"internal/dispatch/refs.writeWindows":                          {"embeddings"},
 	"internal/dispatch/sessionanswers.PositionAt":                  {"asks", "events", "session_owners"},
 	"internal/dispatch/sessionanswers.list":                        {"asks", "comments", "events", "session_owners"},
