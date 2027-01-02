@@ -108,14 +108,14 @@ func idleReleaseMemory(t *testing.T, m mode) {
 	r := newConfiguredRig(t, m, rigOptions{memoryTest: true, idlePressure: true})
 	r.startAll()
 	driver := r.proc(r.driverRole())
-	r.idleSessions(42, "e2e-resume: answer at once.", 0.08)
-	r.idleSessions(8, idlePreloadPrompt, 0.05)
+	r.idleSessions(42, "e2e-resume: answer at once.", 0.03)
+	r.idleSessions(8, idlePreloadPrompt, 0.03)
 	s := r.measure("the driver idle at 50 sessions", 0.06)
 	r.requireSessionCount(t, 50)
 	at50 := r.idleMemory(driver)
 	s.end()
 	prof50 := diagProfile(t, r, driver)
-	r.idleSessions(950, idlePreloadPrompt, 0.64)
+	r.idleSessions(950, idlePreloadPrompt, 0.72)
 	s = r.measure("the driver idle at 1,000 sessions", 0.06)
 	r.requireSessionCount(t, 1000)
 	at1000 := r.idleMemory(driver)
@@ -1157,10 +1157,55 @@ type diagProf struct {
 	heap       map[string]float64
 	goroutines map[string]float64
 	stacks     map[string]string
+	stats      map[string]float64
 }
 
 var diagRecord = regexp.MustCompile(`^(\d+): (\d+) \[(\d+): (\d+)\] @`)
 var diagGoroutine = regexp.MustCompile(`^(\d+) @`)
+var diagStat = regexp.MustCompile(`^# (\w+) = (\d+)`)
+
+// diagProcCounts counts the process's open descriptors, its unix sockets among them, and its
+// live child processes, summed over every thread's children list.
+func diagProcCounts(pid int, stats map[string]float64) {
+	fds, _ := os.ReadDir(fmt.Sprintf("/proc/%d/fd", pid))
+	stats["proc fds"] = float64(len(fds))
+	for _, fd := range fds {
+		target, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/%s", pid, fd.Name()))
+		if err != nil {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(target, "socket:"):
+			stats["proc socket fds"]++
+		case strings.Contains(target, "pidfd"):
+			stats["proc pidfds"]++
+		case strings.HasPrefix(target, "pipe:"):
+			stats["proc pipe fds"]++
+		}
+	}
+	tasks, _ := os.ReadDir(fmt.Sprintf("/proc/%d/task", pid))
+	for _, task := range tasks {
+		raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%s/children", pid, task.Name()))
+		if err != nil {
+			continue
+		}
+		stats["proc children"] += float64(len(strings.Fields(string(raw))))
+	}
+	stats["proc threads"] = float64(len(tasks))
+	if raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid)); err == nil {
+		for _, line := range strings.Split(string(raw), "\n") {
+			name, value, ok := strings.Cut(line, ":")
+			if !ok || !strings.HasPrefix(name, "Rss") && name != "VmRSS" {
+				continue
+			}
+			fields := strings.Fields(value)
+			if len(fields) > 0 {
+				v, _ := strconv.ParseFloat(fields[0], 64)
+				stats["status "+name] = v * 1024
+			}
+		}
+	}
+}
 
 func diagProfile(t *testing.T, r *rig, p *proc) diagProf {
 	t.Helper()
@@ -1181,7 +1226,8 @@ func diagProfile(t *testing.T, r *rig, p *proc) diagProf {
 		return false
 	})
 	base := strings.TrimSuffix(done, ".done")
-	out := diagProf{heap: map[string]float64{}, goroutines: map[string]float64{}, stacks: map[string]string{}}
+	out := diagProf{heap: map[string]float64{}, goroutines: map[string]float64{}, stacks: map[string]string{}, stats: map[string]float64{}}
+	diagProcCounts(p.pid(), out.stats)
 	parse := func(path string, heap bool) {
 		f, err := os.Open(path)
 		if err != nil {
@@ -1212,6 +1258,11 @@ func diagProfile(t *testing.T, r *rig, p *proc) diagProf {
 		for sc.Scan() {
 			line := sc.Text()
 			if heap {
+				if m := diagStat.FindStringSubmatch(line); m != nil {
+					v, _ := strconv.ParseFloat(m[2], 64)
+					out.stats["memstats "+m[1]] = v
+					continue
+				}
 				if m := diagRecord.FindStringSubmatch(line); m != nil {
 					flush()
 					objects, _ := strconv.ParseFloat(m[1], 64)
@@ -1282,4 +1333,18 @@ func diagCompare(t *testing.T, a, b diagProf) {
 	}
 	report("heap KiB", a.heap, b.heap, 1024, 64*1024)
 	report("goroutines", a.goroutines, b.goroutines, 1, 20)
+	var names []string
+	for k := range b.stats {
+		names = append(names, k)
+	}
+	for k := range a.stats {
+		if _, ok := b.stats[k]; !ok {
+			names = append(names, k)
+		}
+	}
+	slices.Sort(names)
+	for _, k := range names {
+		d := b.stats[k] - a.stats[k]
+		t.Logf("DIAG stat %s: at 50 %.0f, at 1000 %.0f, diff %+.0f (%+.1f KiB, %+.1f per session)", k, a.stats[k], b.stats[k], d, d/1024, d/950)
+	}
 }
