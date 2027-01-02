@@ -24,9 +24,10 @@ type pgLog struct {
 	mu      sync.Mutex
 	epochs  map[uuid.UUID]int64
 	appends map[uuid.UUID][][]event.Kind
-	// beforeStarted, when set, runs before a tool_started reaches the log, so a test can move
-	// the lease between a call's admission and its fenced start.
-	beforeStarted func(sid uuid.UUID)
+	// beforeStarted, when set, runs before a tool_started reaches the log, with the context of
+	// that write, so a test can move the lease, or close the executor, between a call's admission
+	// and its fenced start.
+	beforeStarted func(ctx context.Context, sid uuid.UUID)
 }
 
 func newTestLog(t *testing.T) *pgLog {
@@ -52,7 +53,7 @@ func (p *pgLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...ev
 	hook := p.beforeStarted
 	p.mu.Unlock()
 	if hook != nil && slices.ContainsFunc(evs, func(ev event.Event) bool { return ev.Kind == event.KindToolStarted }) {
-		hook(sid)
+		hook(ctx, sid)
 	}
 	return p.PG.Write(ctx, sid, epoch, evs...)
 }

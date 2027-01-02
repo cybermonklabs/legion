@@ -1,6 +1,6 @@
 --- a/packages/daemon/internal/agentsession/executor/executor.go
 +++ b/packages/daemon/internal/agentsession/executor/executor.go
-@@ -690,6 +690,7 @@
+@@ -749,6 +749,7 @@
  		e.removeCall(r.Session, r.Call, spec.Output)
  		return fmt.Errorf("executor: %s may have run in workspace directory %q: %w", r.Call, r.Dir, err)
  	}
@@ -8,12 +8,12 @@
  	started, err := event.New(event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
  		CallID: r.Call, ExecutorID: e.cfg.ID, PID: sup.pid, PGID: sup.pid,
  		WorkspaceDir: r.Dir, ExecutorIncarnation: e.incarnation,
-@@ -736,7 +737,7 @@
+@@ -801,7 +802,7 @@
  		// replacement's, settle it under its own lease.
  		return fmt.Errorf("%w: tool_started for %s was refused under a lease that is no longer live, so the tool did not run: %w", command.ErrNotStarted, r.Call, err)
  	}
 -	if err := sup.release(); err != nil {
 +	if err := releaseErr; err != nil {
- 		sup.abort(e.cfg.Grace)
- 		if rec, rerr := toolwrap.ReadRecord(path); rerr == nil && (rec == nil || rec.State == toolwrap.StateStarting || rec.Ended == toolwrap.EndedNotStarted) {
- 			e.removeCall(r.Session, r.Call, spec.Output)
+ 		if closed := e.closed(); closed != nil {
+ 			return fmt.Errorf("%w: release %s: %w", closed, r.Call, err)
+ 		}

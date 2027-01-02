@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,6 +137,40 @@ func TestLaunchTicketIsReservedOnceAndConsumedOnce(t *testing.T) {
 		if granted, err := l.ConsumeLaunchTicket(ctx, sid, reporter, req.AttemptID, tc.launcher, reaperForker()); err != nil || granted {
 			t.Fatalf("%s got a second fork right: %v, %v", tc.name, granted, err)
 		}
+	}
+}
+
+// A call's right is reserved only for the session's workspace directory, since the fenced door
+// takes a not_started only for that directory. A reservation that names another directory, or
+// none, is refused with ErrWorkspaceChanged and reserves nothing, so no attempt of the call can
+// start there. Control: the same reservation with the session's directory is granted.
+func TestACallReservationForAnotherDirectoryReservesNothing(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	sid, start := registeredToolWorkspace(t, l, "wrong-dir-exec")
+	reporter := reporterOf(t, start)
+	epoch := acquire(t, l, sid, "driver")
+	planCall(t, l, sid, epoch, 1, "call-1")
+
+	req := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: "call-1",
+		Generation: 1, CgroupID: 77, LauncherID: uuid.New()}
+	for _, dir := range []string{start.WorkspaceDir + "-elsewhere", ""} {
+		req.WorkspaceDir = dir
+		_, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, req)
+		if !errors.Is(err, ErrWorkspaceChanged) || !strings.Contains(err.Error(), "workspace changed") {
+			t.Fatalf("a reservation for directory %q: %v; want ErrWorkspaceChanged saying the workspace changed", dir, err)
+		}
+		if rights := l.LaunchTicketsForTest(t, ctx, sid, "call-1"); len(rights) != 0 {
+			t.Fatalf("the refused reservation for %q left the rights %v; want none", dir, rights)
+		}
+	}
+	req.WorkspaceDir = start.WorkspaceDir
+	if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, req); err != nil {
+		t.Fatalf("the reservation for the session's workspace: %v", err)
+	}
+	if rights := l.LaunchTicketsForTest(t, ctx, sid, "call-1"); !slices.Equal(rights, []string{"reserved"}) {
+		t.Fatalf("the granted reservation left the rights %v; want one reserved", rights)
 	}
 }
 
