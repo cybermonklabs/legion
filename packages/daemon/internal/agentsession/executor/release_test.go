@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -28,7 +29,8 @@ const idleForTest = 50 * time.Millisecond
 
 type idleRig struct {
 	*rig
-	active atomic.Int64
+	active    atomic.Int64
+	scheduled atomic.Int64
 }
 
 func newIdleRig(t *testing.T, wrap func(*pgLog) Log) *idleRig {
@@ -50,7 +52,13 @@ func (r *idleRig) openIdle(log Log, incarnation uuid.UUID) *Executor {
 		ID: "executor-test", Dir: r.dir, Toolwrap: toolwrapBin, Resolve: shell, Log: log,
 		Start: procgroup.NoReaper, Token: "test", Reaper: reaperBin, TrustReadOnlyUnmapped: true,
 		Grace: 500 * time.Millisecond, Poll: 20 * time.Millisecond, Logf: r.t.Logf,
-		Activity: func(delta int) { r.active.Add(int64(delta)) }, IdleRelease: idleForTest,
+		Activity: func(delta int) {
+			r.active.Add(int64(delta))
+			if delta > 0 {
+				r.scheduled.Add(1)
+			}
+		},
+		IdleRelease: idleForTest,
 	})
 	if err != nil {
 		r.t.Fatal(err)
@@ -113,14 +121,44 @@ func (r *idleRig) pending(sid uuid.UUID) bool {
 	return held
 }
 
-func (r *idleRig) declined(t *testing.T, sid uuid.UUID) {
+func (r *idleRig) declined(t *testing.T, sid uuid.UUID, before int64) {
 	t.Helper()
-	if !r.pending(sid) {
-		t.Fatal("releasing the last use scheduled no idle check")
-	}
-	testwait.Eventually(t, "an idle check to decline the generation", func() bool {
-		return !r.pending(sid) && r.e.heldState(sid) != nil
+	testwait.Eventually(t, "an idle check to be scheduled and then decline the generation", func() bool {
+		return r.scheduled.Load() > before && !r.pending(sid) && r.e.heldState(sid) != nil
 	})
+}
+
+func (r *idleRig) picked(t *testing.T, sid uuid.UUID) {
+	t.Helper()
+	testwait.Eventually(t, "the sweep to take the due entry", func() bool {
+		r.e.generationsMu.Lock()
+		defer r.e.generationsMu.Unlock()
+		entry, held := r.e.idle[sid]
+		return held && entry.busy
+	})
+}
+
+func (r *idleRig) seedRight(t *testing.T, sid uuid.UUID, gen *generation) (closeRight func()) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	reporter, err := r.e.credential()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := launchScope{session: sid, incarnation: reporter.Incarnation, generation: gen.number, kind: "helper", instance: gen.cgroupID, call: "test:seeded"}
+	request := sessionlog.LaunchRequest{
+		AttemptID: scope.attempt(), LaunchKind: "helper", Generation: gen.number,
+		CgroupID: gen.cgroupID, LauncherID: scope.launcher(),
+	}
+	if _, err := r.log.ReserveToolAttempt(ctx, sid, reporter, r.epoch, request); err != nil {
+		t.Fatalf("seed a launch right of generation %d: %v", gen.number, err)
+	}
+	return func() {
+		t.Helper()
+		if err := r.log.AbortLaunchTicket(ctx, sid, reporter, request.AttemptID, request.LauncherID, "test: the seeded right closes unused"); err != nil {
+			t.Fatalf("close the seeded right: %v", err)
+		}
+	}
 }
 
 func reaperAlive(gen *generation) bool {
@@ -238,8 +276,9 @@ func TestTheNextGenerationNumberComesFromTheLog(t *testing.T) {
 }
 
 // A call's generation is released only once every launch right of the generation is closed. The
-// executor does not yet close a consumed call right; the test closes it as that handoff will, and
-// only while it is still open, so the case holds once the executor closes it itself.
+// test seeds one more right of the generation, so the refusal does not depend on whether the
+// executor has closed the call's own right yet, and releases it only once both are closed: the
+// seeded one as an abort, the call's as the handoff the executor will make once it closes it.
 func TestARunsGenerationIsReleasedOnlyOnceItsLaunchRightsClose(t *testing.T) {
 	t.Parallel()
 	r := newIdleRig(t, nil)
@@ -257,22 +296,14 @@ func TestARunsGenerationIsReleasedOnlyOnceItsLaunchRightsClose(t *testing.T) {
 	if !ok || started.Generation != 1 {
 		t.Fatalf("the call started in %+v; want generation 1", started)
 	}
-	reporter, err := r.e.credential()
-	if err != nil {
-		t.Fatal(err)
-	}
-	open, err := r.log.OpenGenerationTickets(ctx, r.sid, reporter.Incarnation, gen.number)
-	if err != nil {
-		t.Fatal(err)
-	}
+	closeSeeded := r.seedRight(t, r.sid, gen)
 	r.e.releaseUse(r.sid, gen)
-	if open > 0 {
-		r.refused(t, r.sid, "launch rights of generation")
-		if !reaperAlive(gen) || len(r.recorded(t, r.sid).Lost) > 0 {
-			t.Fatal("the generation was released while its call's launch right was open")
-		}
-		r.closeRight(t, r.sid, gen, "call", "one", sessionlog.Forker{PID: started.PID})
+	r.refused(t, r.sid, "launch rights of generation")
+	if !reaperAlive(gen) || len(r.recorded(t, r.sid).Lost) > 0 {
+		t.Fatal("the generation was released while a launch right of it was open")
 	}
+	closeSeeded()
+	r.closeRight(t, r.sid, gen, "call", "one", sessionlog.Forker{PID: started.PID})
 	testwait.Eventually(t, "the generation to be released once its rights closed", func() bool { return r.released(t, r.sid, gen, dir) })
 	r.run("two", "true")
 	if res := r.result("two"); res.Status != event.StatusOK {
@@ -438,10 +469,86 @@ func TestADelegatedGenerationIsKeptWhileIdle(t *testing.T) {
 	s.mu.Lock()
 	gen.scope = scopeDelegated
 	s.mu.Unlock()
+	before := r.scheduled.Load()
 	r.e.releaseUse(r.sid, gen)
-	r.declined(t, r.sid)
+	r.declined(t, r.sid, before)
 	r.untouched(t, "an idle delegated", gen, dir)
 	if lost := r.recorded(t, r.sid).Lost; len(lost) != 0 {
 		t.Fatalf("a delegated generation was recorded lost: %v", lost)
 	}
+}
+
+// A queued check acts only on the entry it was queued for. A use taken and released while the
+// check waits for the session's lock replaces the entry, and the check leaves the generation to
+// the new entry's deadline. A second session released after it shows the check has finished.
+func TestAQueuedCheckLeavesAReplacedEntryAlone(t *testing.T) {
+	t.Parallel()
+	r := newIdleRig(t, nil)
+	gen := r.hold(t, r.sid)
+	dir := r.stateDir(r.sid, gen)
+	t.Cleanup(func() { _ = endReaper(gen) })
+	s := r.e.heldState(r.sid)
+	s.mu.Lock()
+	s.uses--
+	r.e.scheduleIdle(r.sid, 0, true)
+	r.picked(t, r.sid)
+	r.e.takeUse(r.sid, s)
+	s.uses--
+	r.e.scheduleIdle(r.sid, time.Hour, true)
+	s.mu.Unlock()
+
+	other := r.log.session(t, r.work)
+	next := r.hold(t, other)
+	nextDir := r.stateDir(other, next)
+	r.e.releaseUse(other, next)
+	testwait.Eventually(t, "the other session's generation to be released", func() bool { return r.released(t, other, next, nextDir) })
+	r.untouched(t, "a generation whose entry was replaced", gen, dir)
+	if held := r.e.currentGeneration(r.sid); held != gen || !r.pending(r.sid) {
+		t.Fatalf("the session holds %+v with an entry pending %t; want generation %d kept and pending", held, r.pending(r.sid), gen.number)
+	}
+}
+
+// A notice that arrives while a check is running is kept: the check's retry comes at the idle
+// interval and counts as activity, as the notice would have made it, not as an inactive back-off.
+func TestANoticeDuringACheckKeepsItsRetryActive(t *testing.T) {
+	t.Parallel()
+	r := newIdleRig(t, nil)
+	gen := r.hold(t, r.sid)
+	dir := r.stateDir(r.sid, gen)
+	closeSeeded := r.seedRight(t, r.sid, gen)
+	s := r.e.heldState(r.sid)
+	s.mu.Lock()
+	s.uses--
+	r.e.scheduleIdle(r.sid, 0, false)
+	before := r.scheduled.Load()
+	r.picked(t, r.sid)
+	r.e.nudgeIdle(r.sid)
+	s.mu.Unlock()
+	r.refused(t, r.sid, "launch rights of generation")
+	testwait.Eventually(t, "the retry after the notice to count as activity", func() bool { return r.scheduled.Load() > before })
+	closeSeeded()
+	testwait.Eventually(t, "the generation to be released once its right closed", func() bool { return r.released(t, r.sid, gen, dir) })
+}
+
+// A state directory whose removal fails is removed on a later sweep rather than left behind.
+func TestAStateDirectoryThatCouldNotBeRemovedIsRetried(t *testing.T) {
+	t.Parallel()
+	r := newIdleRig(t, nil)
+	var failed atomic.Bool
+	r.e.removeDir = func(dir string) error {
+		if failed.CompareAndSwap(false, true) {
+			return errors.New("test: the first removal fails")
+		}
+		return os.RemoveAll(dir)
+	}
+	gen := r.hold(t, r.sid)
+	dir := r.stateDir(r.sid, gen)
+	r.e.releaseUse(r.sid, gen)
+	testwait.Eventually(t, "the generation to be recorded lost with its reaper ended", func() bool {
+		return !reaperAlive(gen) && slices.Contains(r.recorded(t, r.sid).Lost, gen.number)
+	})
+	if !failed.Load() {
+		t.Fatal("the release never tried to remove the state directory")
+	}
+	testwait.Eventually(t, "the state directory to be removed on a retry", func() bool { return !fileExists(dir) })
 }
