@@ -62,6 +62,7 @@ go_test(
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/testcleanup",
         "//packages/envoy/internal/testwait",
