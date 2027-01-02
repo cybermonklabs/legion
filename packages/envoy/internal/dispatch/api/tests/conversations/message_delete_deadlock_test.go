@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -67,66 +66,40 @@ func messageDeleteDeadlockHandler(t *testing.T, deps core.Deps) (http.Handler, s
 	return handler, pid, observed
 }
 
-func storedMessage(t *testing.T, database *store.Store, issue, body string) string {
-	t.Helper()
-	var id string
-	if err := database.Pool.QueryRow(t.Context(), `
-		insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', $2) returning id::text
-	`, issue, body).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
-	return id
-}
-
 func messageDeleteDuringFill(t *testing.T, handler http.Handler, database *store.Store) (string, string) {
 	t.Helper()
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delete during the messages fill", "before")
-	parent := storedMessage(t, database, issue.Key, "An old question.")
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delete during the comments fill", "before")
+	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "The message to withdraw."}, "alice").ID
+	apitest.SeedExec(t, database, "the message's mention of its session", `
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:reader', 'steer', 'reader')`, message)
+	apitest.SeedExec(t, database, "the message's pending send", `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, queues_unknown_session)
+		values ($1, 'session:reader', 1, 'steer', 'reader', 'pending', true)`, message)
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
 			return err
 		}
-		columns := store.RowSecurityClasses.KeyColumns("messages")
-		_, err := tx.Exec(t.Context(), `update messages set `+strings.Join(columns, " = null, ")+` = null where id = $1`, parent)
-		return err
+		for table, post := range map[string]string{"comments": "id", "comment_deliveries": "comment_id"} {
+			columns := store.RowSecurityClasses.KeyColumns(table)
+			if _, err := tx.Exec(t.Context(), `update `+table+` set `+strings.Join(columns, " = null, ")+` = null where `+post+` = $1`, message); err != nil {
+				return err
+			}
+		}
+		return nil
 	}); err != nil {
-		t.Fatalf("store the parent as a message from before the keys: %v", err)
+		t.Fatalf("store the message and its send as rows from before the keys: %v", err)
 	}
-	var reply string
-	if err := database.Pool.QueryRow(t.Context(), `
-		insert into messages (issue_key, author, body, target, in_reply_to, replies_to_quote)
-		values ($1, '{"kind":"user","id":"alice"}', 'The reply to withdraw.', 'session:reader', $2, 'old question')
-		returning id::text
-	`, issue.Key, parent).Scan(&reply); err != nil {
-		t.Fatal(err)
-	}
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		return storetest.IndexBaseMessage(t.Context(), tx, reply, time.Now(), apitest.TestOrigins)
-	}); err != nil {
-		t.Fatalf("index the reply before the fill begins: %v", err)
-	}
-	apitest.SeedExec(t, database, "the reply's pending send", `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-		values ($1, 1, 'steer', 'reader', 'pending')`, reply)
-	apitest.SeedExec(t, database, "the parent's first keys before messages begins", `
-		update messages set body = 'An old question, edited.', edited_at = now() where id = $1`, parent)
-	apitest.SeedExec(t, database, "the begun messages fill", `
-		insert into key_fills (table_name, started_at) values ('messages', now())
+	apitest.SeedExec(t, database, "the begun comments fill", `
+		insert into key_fills (table_name, started_at) values ('comments', now())
 		on conflict (table_name) do update set started_at = excluded.started_at, done_at = null`)
-	var project string
-	var unfinished bool
-	if err := database.Pool.QueryRow(t.Context(), `
-		select project_key, target_project_keys is null from messages where id = $1
-	`, reply).Scan(&project, &unfinished); err != nil || project != "TEST" || !unfinished {
-		t.Fatalf("reply before deletion: project=%q unfinished=%t err=%v, want TEST and unfinished second projects", project, unfinished, err)
-	}
-	return issue.Key, reply
+	return issue.Key, message
 }
 
-// The message is one that the build before release 1 stored: its delete goes from the comment to the message, then to the
-// attempt that a delivery through the older build holds. PostgreSQL checks each lock wait for a deadlock once. The
-// block-row gate lets the delivery wait first, so the delete closes and detects the cycle after the gate opens.
-func TestAMessageDeleteRunsAgainAfterLosingADeadlockDuringTheMessagesFill(t *testing.T) {
+// The delete gives the message its first keys and so holds its row for update as it comes to the attempt, which a
+// delivery holds. The write of an attempt without its keys waits for the row of its message. PostgreSQL checks each
+// lock wait for a deadlock once. The block-row gate lets the delivery wait first, so the delete closes and detects
+// the cycle after the gate opens.
+func TestAMessageDeleteRunsAgainAfterLosingADeadlockDuringTheCommentsFill(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"v1", "v2"} {
 		for _, keyed := range []bool{false, true} {
@@ -149,7 +122,7 @@ func TestAMessageDeleteRunsAgainAfterLosingADeadlockDuringTheMessagesFill(t *tes
 				if _, err := holder.Exec(ctx, `set local deadlock_timeout = '1h'`); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := holder.Exec(ctx, `select 1 from message_deliveries where message_id = $1 and attempt = 1 for update`, messageID); err != nil {
+				if _, err := holder.Exec(ctx, `select 1 from comment_deliveries where comment_id = $1 and attempt = 1 for update`, messageID); err != nil {
 					t.Fatal(err)
 				}
 				var holderPID uint32
@@ -162,7 +135,7 @@ func TestAMessageDeleteRunsAgainAfterLosingADeadlockDuringTheMessagesFill(t *tes
 				}
 				defer gate.Rollback(context.Background())
 				var block int
-				if err := gate.QueryRow(ctx, `select 1 from message_blocks where message_id = $1 and position is not null for update`, messageID).Scan(&block); err != nil {
+				if err := gate.QueryRow(ctx, `select 1 from comment_blocks where comment_id = $1 and position is not null for update`, messageID).Scan(&block); err != nil {
 					t.Fatal(err)
 				}
 				key := ""
@@ -185,7 +158,7 @@ func TestAMessageDeleteRunsAgainAfterLosingADeadlockDuringTheMessagesFill(t *tes
 				}
 				claimed := make(chan error, 1)
 				go func() {
-					_, err := holder.Exec(ctx, `update message_deliveries set claimed_at = now() where message_id = $1 and attempt = 1`, messageID)
+					_, err := holder.Exec(ctx, `update comment_deliveries set claimed_at = now() where comment_id = $1 and attempt = 1`, messageID)
 					claimed <- err
 				}()
 				if early, done := storetest.WaitForQueuedBehindBackend(t, database, pid, holderPID, claimed); done {
@@ -263,13 +236,13 @@ func TestAMessageDeleteRunsAgainAfterLosingADeadlockDuringTheMessagesFill(t *tes
 				}
 				var body, state, failure string
 				var marked bool
-				if err := database.Pool.QueryRow(ctx, `select body, deleted_at is not null from messages where id = $1`, messageID).Scan(&body, &marked); err != nil || body != "" || !marked {
+				if err := database.Pool.QueryRow(ctx, `select body, deleted_at is not null from comments where id = $1`, messageID).Scan(&body, &marked); err != nil || body != "" || !marked {
 					t.Fatalf("stored deletion: body=%q marked=%t err=%v", body, marked, err)
 				}
-				if err := database.Pool.QueryRow(ctx, `select state, coalesce(error, '') from message_deliveries where message_id = $1 and attempt = 1`, messageID).Scan(&state, &failure); err != nil || state != "failed" || failure != conversations.DeletedPostDeliveryErrorForTest {
+				if err := database.Pool.QueryRow(ctx, `select state, coalesce(error, '') from comment_deliveries where comment_id = $1 and attempt = 1`, messageID).Scan(&state, &failure); err != nil || state != "failed" || failure != conversations.DeletedPostDeliveryErrorForTest {
 					t.Fatalf("stored delivery: state=%q failure=%q err=%v", state, failure, err)
 				}
-				if got := apitest.CountRows(t, database, `select count(*) from post_body_history where message_id = $1`, messageID); got != 1 {
+				if got := apitest.CountRows(t, database, `select count(*) from post_body_history where comment_id = $1`, messageID); got != 1 {
 					t.Fatalf("the delete kept %d old bodies, want one", got)
 				}
 				if got := len(apitest.IssueEventsOfType(t, handler, issue, "comment.deleted")); got != 1 {
@@ -292,7 +265,7 @@ func TestAMessageDeleteStopsAfterThreeConflicts(t *testing.T) {
 				apitest.ExpectConflict(t)
 				handler, database := testserver.NewTestHandlerWithStore(t)
 				issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Bound message deletion retries", "before")
-				message := storedMessage(t, database, issue.Key, "Keep this message.")
+				message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "Keep this message."}, "alice").ID
 				apitest.SeedExec(t, database, "a nontransactional attempt counter", `create sequence message_delete_attempts`)
 				apitest.SeedExec(t, database, "a refused message update", `
 					create function message_delete_fault() returns trigger language plpgsql as $$
@@ -302,7 +275,7 @@ func TestAMessageDeleteStopsAfterThreeConflicts(t *testing.T) {
 					end;
 					$$`)
 				apitest.SeedExec(t, database, "the message update fault trigger", `
-					create trigger message_delete_fault before update of body on messages
+					create trigger message_delete_fault before update of body on comments
 					for each row execute function message_delete_fault()`)
 				answer := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/"+version+"/messages/"+message, nil, "alice")
 				if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusServiceUnavailable || code != "WRITE_CONFLICT" {
@@ -313,10 +286,10 @@ func TestAMessageDeleteStopsAfterThreeConflicts(t *testing.T) {
 				if err := database.Pool.QueryRow(t.Context(), `select last_value, is_called from message_delete_attempts`).Scan(&attempts, &called); err != nil || !called || attempts != 3 {
 					t.Fatalf("delete refused with %s made %d attempts (called=%t err=%v), want 3", state, attempts, called, err)
 				}
-				if got := apitest.CountRows(t, database, `select count(*) from messages where id = $1 and body = 'Keep this message.' and deleted_at is null`, message); got != 1 {
+				if got := apitest.CountRows(t, database, `select count(*) from comments where id = $1 and body = 'Keep this message.' and deleted_at is null`, message); got != 1 {
 					t.Fatal("the refused delete changed the message")
 				}
-				if got := apitest.CountRows(t, database, `select count(*) from post_body_history where message_id = $1`, message); got != 0 {
+				if got := apitest.CountRows(t, database, `select count(*) from post_body_history where comment_id = $1`, message); got != 0 {
 					t.Fatalf("the refused delete kept %d bodies, want none", got)
 				}
 				if got := len(apitest.IssueEventsOfType(t, handler, issue.Key, "comment.deleted")); got != 0 {

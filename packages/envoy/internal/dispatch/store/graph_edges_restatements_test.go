@@ -185,9 +185,6 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		"@blockReply", "cccccccc-0000-4000-8000-000000000005",
 		"@storedAnchored", restatedStoredAnchored,
 		"@storedOwned", restatedStoredOwned,
-		"@rootMessage", "dddddddd-0000-4000-8000-000000000001",
-		"@messageReply", "dddddddd-0000-4000-8000-000000000002",
-		"@messageBlockReply", "dddddddd-0000-4000-8000-000000000003",
 		"@joined", joined.Format(time.RFC3339),
 	).Replace(`
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example');
@@ -231,14 +228,8 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		insert into comments (id, artifact_id, author, body, node_kind, node_address, created_at)
 		values ('@storedOwned', '@notes', '{"kind":"user","id":"alice"}', 'held owned', 'comment', '@storedOwned', now());
 
-		insert into messages (id, issue_key, author, body)
-		values ('@rootMessage', 'CORE-1', '{"kind":"session","id":"s1"}', 'hello');
-		insert into messages (id, issue_key, author, body, in_reply_to)
-		values ('@messageReply', 'CORE-1', '{"kind":"user","id":"alice"}', 'hi', '@rootMessage');
-		insert into messages (id, issue_key, author, body, replies_to_block)
-		values ('@messageBlockReply', 'CORE-1', '{"kind":"user","id":"alice"}', 'about that paragraph', 'message/@rootMessage#b1');
 		insert into refs (from_kind, from_id, to_kind, to_id, source_seq)
-		values ('message', '@rootMessage', 'issue', 'CORE-2', 42);
+		values ('comment', '@anchoredComment', 'issue', 'CORE-2', 42);
 
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
 		values ('CORE', 'acme/core', 'main', 1, '{"kind":"user","id":"alice"}');
@@ -273,10 +264,6 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, source_seq)
 		values ('@ownedComment', 'b1', 'comment/@ownedComment#b1', 'issue', 'CORE-2', 9),
 		       ('@ownedComment', 'b2', 'comment/@ownedComment#b2', 'issue', 'CORE-1', 10);
-		insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
-		values ('@rootMessage', 'b1', 'message/@rootMessage#b1', 0, 'paragraph', 'z', 'z', now(), now());
-		insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id, source_seq)
-		values ('@rootMessage', 'b1', 'message/@rootMessage#b1', 'issue', 'CORE-2', 11);
 		insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, made_at,
 		                        changed_revision, changed_at)
 		values ('@partedAsk', 'b1', 'ask/@partedAsk#b1', 0, 'question', 'q', 'q', now(), 1, now());

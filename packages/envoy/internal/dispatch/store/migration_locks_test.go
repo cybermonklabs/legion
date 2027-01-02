@@ -179,6 +179,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	if _, err := db.applyPending(ctx, allMigrations, pgmigratetest.Through(allMigrations, 0)); err != nil {
 		t.Fatalf("migrate through the baseline that covers no other file of the set: %v", err)
 	}
+	if _, err := db.Pool.Exec(ctx, `insert into server_build_announcements (commit) values ('a-build-of-the-older-release')`); err != nil {
+		t.Fatalf("name the build that served this database: %v", err)
+	}
 
 	existingRelations := map[string]bool{}
 	relRows, err := db.Pool.Query(ctx, `

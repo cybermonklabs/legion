@@ -145,38 +145,23 @@ func TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject(t *t
 			t.Helper()
 			var id string
 			if err := database.Pool.QueryRow(t.Context(), `
-				insert into messages (author, body, target) values ($1::text::jsonb, 'Please look.', 'session:s2') returning id::text`, author).Scan(&id); err != nil {
-				t.Fatalf("store the message: %v", err)
+				insert into comments (direct_session_id, author, body, moved) values ('s2', $1::text::jsonb, 'Please look.', true) returning id::text`, author).Scan(&id); err != nil {
+				t.Fatalf("store the comment that was made from a message: %v", err)
 			}
 			for _, event := range events {
 				apitest.SeedExec(t, database, "its event "+event[0], `
 					insert into events (seq, type, actor, payload, notify) values (0, $2, $3::text::jsonb, jsonb_build_object('id', $1::text), false)`, id, event[0], event[1])
 			}
+			apitest.SeedExec(t, database, "its mention", `
+				insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:s2', 'steer', 's2')`, id)
 			apitest.SeedExec(t, database, "its waiting attempt", `
-				insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-				values ($1, 1, 'steer', 's2', 'pending', '{"kind":"user","id":"alice"}')`, id)
+				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, requested_by, queues_unknown_session)
+				values ($1, 'session:s2', 1, 'steer', 's2', 'pending', '{"kind":"user","id":"alice"}', true)`, id)
 			apitest.SeedExec(t, database, "its intent", `
 				insert into delivery_intents (`+model.DeliveryIntentInsertColumns+`)
 				values ($1, $2::uuid, 'session:s2', 1, null, 'agent:s2', 0, 's2', 'direct', 'steer', false, $2::uuid::text || ':steer', null)`, model.IntentPostMessage, id)
 			return id
 		}
-	}
-	brought := func(t *testing.T, database *store.Store) string {
-		t.Helper()
-		id := copied(byBob, [2]string{"message.created", byBob})(t, database)
-		if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
-				return err
-			}
-			_, err := tx.Exec(t.Context(), `update comments set writer_recorded = null, writer_person = null where id = $1::uuid`, id)
-			return err
-		}); err != nil {
-			t.Fatalf("take from the comment what it says of its writer: %v", err)
-		}
-		if done, err := store.CopyMovedPostWriters(t.Context(), database.Pool); err != nil || done.Copied != 1 || !done.Whole {
-			t.Fatalf("the pass did %+v (%v), want this comment written and nothing left", done, err)
-		}
-		return id
 	}
 	type write = func(t *testing.T, handler http.Handler, issue string) string
 	for _, post := range []struct {
@@ -194,7 +179,6 @@ func TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject(t *t
 		{"a mention by a limited member's agent", agentsMention, nil, "comments", "s2", forTheWriter},
 		{"a mention in an edit", edit, nil, "comments", "s2", forTheWriter},
 		{"a comment that was made from a limited member's message", nil, copied(byBob, [2]string{"message.created", byBob}), "messages", "s2", forTheWriter},
-		{"a comment that got its writer from a limited member's message later", nil, brought, "messages", "s2", forTheWriter},
 		{"a comment that was made from an agent's message, which a limited member's token changed last", nil,
 			copied(`{"kind":"session","id":"s9","owner":"alice"}`, [2]string{"message.created", `{"kind":"session","id":"s9","owner":"alice"}`},
 				[2]string{"message.edited", `{"kind":"session","id":"s9","owner":"bob@example.com"}`}), "messages", "s2", forTheWriter},

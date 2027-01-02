@@ -560,7 +560,7 @@ func (w *orderWorld) begin(t *testing.T, o order) {
 	created := "comment.created"
 	switch o.reader {
 	case carriedMessage:
-		post = w.baseMessageTo(t, "role:"+w.role, model.Message{IssueKey: new(relayIssue), Body: "For the role."}, nil)
+		post = w.baseMessageTo(t, "role:"+w.role, model.Message{IssueKey: new(relayIssue), Body: "For the role."})
 		created = "message.created"
 	case noCopies:
 		post = createdID(t, o.String(), dispatchAs(t, w.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/messages",

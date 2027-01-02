@@ -167,14 +167,10 @@ func strandPendingIntents(t *testing.T, database *store.Store, nextAttemptAt str
 		set state = 'pending', settled_at = null, last_error = null,
 		    next_attempt_at = `+nextAttemptAt+`, attempt_count = 0
 		where i.post_id = any($1::uuid[])
-		  and (exists (
+		  and exists (
 		          select 1 from comment_deliveries c
-		          where i.post_kind = 'comment' and c.comment_id = i.post_id and c.target = i.target
+		          where c.comment_id = i.post_id and c.target = i.target
 		            and c.attempt = i.attempt and c.state = 'pending')
-		       or exists (
-		          select 1 from message_deliveries d
-		          where i.post_kind <> 'comment' and d.message_id = i.post_id
-		            and d.attempt = i.attempt and d.state = 'pending'))
 	`, posts); err != nil {
 		t.Fatalf("strand the delivery intents of %v: %v", posts, err)
 	}

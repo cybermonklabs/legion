@@ -21,7 +21,7 @@ import (
 
 const retiredGraph = "public.embeddings_cosine"
 
-var perKindGraphs = []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}
+var perKindGraphs = []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue"}
 
 type embeddingsIndex struct {
 	oid                uint32
@@ -89,7 +89,7 @@ var narrowIndexes = append([]string{"public.user_threads_unread", "public.user_t
 var repeatKeyIndexes = []string{"public.graph_tuples_once", "public.graph_tuples_value_once"}
 
 func withReplacedIndexes(names ...string) []string {
-	return slices.Concat(names, narrowIndexes, repeatKeyIndexes)
+	return slices.Concat(names, []string{"public.embeddings_cosine_message_block"}, narrowIndexes, repeatKeyIndexes)
 }
 
 func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ...string) {
@@ -119,14 +119,29 @@ func failUnderLockTimeout(t *testing.T, store *Store, hold string, statements ..
 	}
 }
 
-var listedRetiredIndexes = append(withReplacedIndexes(retiredGraph, "public.embeddings_window_embedded", "public.embeddings_window_unembedded", "public.delivery_run_jobs_failed", "public.issues_in_flight"),
-	"public.embeddings_pending", "public.embeddings_window_unembedded_since", "public.embeddings_window_embedded_since", "public.embeddings_dead_model",
-	"public.ci_merged_head_runs_pull_request")
+var listedRetiredIndexes = slices.Concat([]string{
+	retiredGraph,
+	"public.embeddings_cosine_message_block",
+	"public.search_items_bm25_message",
+	"public.embeddings_window_embedded",
+	"public.embeddings_window_unembedded",
+	"public.delivery_run_jobs_failed",
+	"public.issues_in_flight",
+}, narrowIndexes, repeatKeyIndexes, []string{
+	"public.message_deliveries_session_taken",
+	"public.messages_deleted",
+	"public.message_block_refs_to_block_range",
+	"public.embeddings_pending",
+	"public.embeddings_window_unembedded_since",
+	"public.embeddings_window_embedded_since",
+	"public.embeddings_dead_model",
+	"public.ci_merged_head_runs_pull_request",
+})
 
 func TestIndexRetiredAnswersForTheAllKindGraphAlone(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{
-		"public.embeddings_cosine_issue", "public.embeddings_cosine_ask_part", "public.embeddings_cosine_message_block",
+		"public.embeddings_cosine_issue", "public.embeddings_cosine_ask_part",
 		"public.embeddings_cosine_ccnew", "public.embeddings_cosine_ccold", "embeddings_cosine", `"public"."embeddings_cosine"`, "",
 		"public.user_threads_unread_covering", "public.user_threads_dismissed_covering", "public.issues_rank_list_order", "public.graph_tuples_repeat_key",
 		"public.comments_artifact_created", "public.user_threads_login_thread_part",
@@ -515,13 +530,13 @@ func TestADeferredRetirementRendersAHoldersDiagnosisFilledAfterTheWrap(t *testin
 }
 
 // IndexRetired answers true for each meaning_vectors partition's graph of every kind,
-// <partition>_hnsw, schema-qualified, and for no graph of one kind of a partition, whose name holds
-// the partition's name too: a LIKE pattern on meaning_vectors_p_%_hnsw would take those as well.
+// <partition>_hnsw, and its graph of messages, <partition>_message_hnsw, schema-qualified, and for no
+// graph of a kind of MeaningGraphKinds, whose name holds the partition's name too: a LIKE pattern on meaning_vectors_p_%_hnsw would take those as well.
 // RetiredIndexes still lists the fixed names alone, since a partition's name is the database's. A
 // store retires by the same answer, so it owes and declares no build of such a graph.
 func TestIndexRetiredAnswersForEachMeaningVectorPartitionsAllKindGraph(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"public.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_a123456789_hnsw"} {
+	for _, name := range []string{"public.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_a123456789_hnsw", "public.meaning_vectors_p_labl_message_hnsw"} {
 		if !IndexRetired(name) {
 			t.Errorf("IndexRetired(%q) = false; want true", name)
 		}
@@ -546,13 +561,13 @@ func TestIndexRetiredAnswersForEachMeaningVectorPartitionsAllKindGraph(t *testin
 	}
 }
 
-// RetireIndexes drops the graph of every kind that the release before built on each partition of
-// meaning_vectors, found through pg_inherits by its exact name, and a leftover of a concurrent
-// rebuild of it, and leaves the partition's graph of one kind standing. An index of that name on a
-// table that is no partition of meaning_vectors stays too. It does so while the replacement of the
-// two older repeat keys is owed: both stay, and the error names both. A second call drops nothing.
-// Where one more index waits for a replacement that no build is declared for, no build ends the wait,
-// and the error says so also where the next index waits behind a graph build.
+// RetireIndexes drops the graph of every kind and the graph of messages that earlier releases built on
+// each partition of meaning_vectors, found through pg_inherits by its exact name, and a leftover of a
+// concurrent rebuild of each, and leaves the partition's graph of another kind standing. An index of
+// such a name on a table that is no partition of meaning_vectors stays too. It does so while the
+// replacement of the two older repeat keys is owed: both stay, and the error names both. A second call
+// drops nothing. Where one more index waits for a replacement that no build is declared for, no build
+// ends the wait, and the error says so also where the next index waits behind a graph build.
 func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *testing.T) {
 	t.Parallel()
 	store := openLabelTestStore(t)
@@ -561,10 +576,12 @@ func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *test
 		t.Fatal(err)
 	}
 	const allKinds = "using hnsw (embedding_prefix halfvec_cosine_ops) with (m = 48, ef_construction = 400)"
+	const messages = "using hnsw (embedding_prefix halfvec_cosine_ops) with (m = 16, ef_construction = 64) where kind = 'message_block'"
 	issueGraph := MeaningGraphName("meaning_vectors_p_labl", "issue")
 	for _, statement := range []string{
 		"create index meaning_vectors_p_labl_hnsw on public.meaning_vectors_p_labl " + allKinds,
 		"create index " + issueGraph + " on public.meaning_vectors_p_labl using hnsw (embedding_prefix halfvec_cosine_ops) with (m = 16, ef_construction = 64) where kind = 'issue'",
+		"create index meaning_vectors_p_labl_message_hnsw on public.meaning_vectors_p_labl " + messages,
 		"create table public.meaning_vectors_p_lone (embedding_prefix halfvec(1024))",
 		"create index meaning_vectors_p_lone_hnsw on public.meaning_vectors_p_lone " + allKinds,
 	} {
@@ -573,7 +590,8 @@ func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *test
 		}
 	}
 	failUnderLockTimeout(t, store, "lock table meaning_vectors_p_labl in row exclusive mode",
-		"create index concurrently meaning_vectors_p_labl_hnsw_ccnew on public.meaning_vectors_p_labl "+allKinds)
+		"create index concurrently meaning_vectors_p_labl_hnsw_ccnew on public.meaning_vectors_p_labl "+allKinds,
+		"create index concurrently meaning_vectors_p_labl_message_hnsw_ccnew on public.meaning_vectors_p_labl "+messages)
 	standing := func(when string) []string {
 		t.Helper()
 		rows, err := store.Pool.Query(ctx, `select c.relname::text from pg_class c join pg_am am on am.oid = c.relam
@@ -587,7 +605,8 @@ func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *test
 		}
 		return names
 	}
-	if got, want := standing("before the retirement"), []string{"meaning_vectors_p_labl_hnsw", "meaning_vectors_p_labl_hnsw_ccnew", issueGraph, "meaning_vectors_p_lone_hnsw"}; !slices.Equal(got, want) {
+	if got, want := standing("before the retirement"), []string{"meaning_vectors_p_labl_hnsw", "meaning_vectors_p_labl_hnsw_ccnew", issueGraph,
+		"meaning_vectors_p_labl_message_hnsw", "meaning_vectors_p_labl_message_hnsw_ccnew", "meaning_vectors_p_lone_hnsw"}; !slices.Equal(got, want) {
 		t.Fatalf("control: before the retirement the graphs are %q; want %q", got, want)
 	}
 	for _, statement := range []string{
@@ -606,8 +625,9 @@ func TestRetireIndexesDropsEachPartitionsAllKindGraphAndNoGraphOfOneKind(t *test
 		}
 	}
 	dropped, err := store.RetireIndexes(ctx)
-	requireBothRepeatKeysWait("RetireIndexes", dropped, err, slices.Concat([]string{retiredGraph}, narrowIndexes,
-		[]string{"public.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_labl_hnsw_ccnew"})...)
+	requireBothRepeatKeysWait("RetireIndexes", dropped, err, slices.Concat([]string{retiredGraph, "public.embeddings_cosine_message_block"}, narrowIndexes,
+		[]string{"public.meaning_vectors_p_labl_hnsw", "public.meaning_vectors_p_labl_hnsw_ccnew",
+			"public.meaning_vectors_p_labl_message_hnsw", "public.meaning_vectors_p_labl_message_hnsw_ccnew"})...)
 	if got, want := standing("after the retirement"), []string{issueGraph, "meaning_vectors_p_lone_hnsw"}; !slices.Equal(got, want) {
 		t.Fatalf("after the retirement the graphs are %q; want %q", got, want)
 	}

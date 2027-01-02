@@ -33,6 +33,16 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		"20270101160000_going_rows_closed":   RowSecurityClosedRowsSQL,
 		replyPreviewKeysMigration:            RowSecurityReplyPreviewsSQL,
 		"20270102002800_comment_act_tables":  RowSecurityCommentActTablesSQL,
+		"20270102140000_messages_left": func() (string, error) {
+			held, err := os.ReadFile("migrations/20270102140000_messages_left.up.sql")
+			if err != nil {
+				return "", err
+			}
+			byHand, _, _ := strings.Cut(string(held), messagesLeftRules)
+			rules, err := RowSecurityMessagesLeftSQL()
+			return byHand + rules, err
+		},
+		"20270102140002_messages_left_triggers": RowSecurityMessagesLeftTriggersSQL,
 	} {
 		sql, err := render()
 		if err != nil {
@@ -128,6 +138,7 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 	const first, want = 20261229080204, "SEEDA SEEDB"
 	before := migrationBefore(t, first)
 	migrations := shippedMigrations(t)
+	migrations = migrations[:slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version > lastWithMessages })]
 	start := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Version >= first })
 	for part := range slices.Chunk(migrations[start:], stampFilesInAPart) {
 		t.Run("from "+part[0].Name, func(t *testing.T) {

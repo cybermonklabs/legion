@@ -103,12 +103,12 @@ func plantDeliveryOfAHiddenAgentsMessage(t *testing.T, database *store.Store, pe
 	agent := "session-of-SEEN-" + uuid.NewString()
 	apitest.SeedExec(t, database, "place an agent in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, agent, apitest.SightSeen)
 	author := model.Actor{Kind: "user", ID: apitest.SightControl, Act: &model.ActorAct{Session: apitest.SightHiddenSession}}
-	message := apitest.SeedConversationMessage(t, database, author, "A note on HIDDEN", graphstore.PartySession(agent))
-	apitest.SeedMessageParties(t, database, message, "person:"+apitest.SightControl, graphstore.PartySession(agent))
+	message := apitest.SeedConversationPost(t, database, author, "A note on HIDDEN", agent)
+	apitest.SeedPostParties(t, database, message, "person:"+apitest.SightControl, graphstore.PartySession(agent))
 	apitest.SeedExec(t, database, "its delivery to the person's agent", `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		values ('session', $1::text, 'alias_of', 'person', $2::text, now(), '{"kind":"user","id":"alice"}', 0),
-		       ('message', $3::text, 'delivered_to', 'session', $1::text, now(), '{"kind":"user","id":"alice"}', 0)`, agent, person, message)
+		       ('comment', $3::text, 'delivered_to', 'session', $1::text, now(), '{"kind":"user","id":"alice"}', 0)`, agent, person, message)
 }
 
 type listReader struct {

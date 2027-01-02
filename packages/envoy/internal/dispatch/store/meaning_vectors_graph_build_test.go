@@ -40,7 +40,7 @@ func TestMeaningGraphNeedIsCountTimesBytesWithMargin(t *testing.T) {
 	}{
 		{"INFRA's documents", kind("document"), 2055263, today, 2071, "2071MB"},
 		{"INFRA's comments", kind("comment"), 1057215, today, 1065, "1065MB"},
-		{"52,563 asks", kind("ask"), 52563, today, 174, "174MB"},
+		{"asks at two and a half times", kind("ask"), 52563, today, 174, "174MB"},
 		{"INFRA's asks", kind("ask"), 21453, today, 71, "71MB"},
 		{"INFRA's issues, under the floor", kind("issue"), 9484, today, 64, "64MB"},
 		{"LINUX's documents", kind("document"), 1208021, today, 1217, "1217MB"},

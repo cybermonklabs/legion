@@ -443,7 +443,6 @@ func TestABareDeleteFromEachBlockTableLeavesItsOwnerOwed(t *testing.T) {
 	document, _ := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
 	indexDocumentVersion(t, tx, document, 1, []part{{"b1", "paragraph", "See dispatch://CORE-1/plan."}})
 	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", "See dispatch://CORE-1/plan.")
-	message := insertIndexedItem(t, tx, ItemMessage, "CORE-1", "See dispatch://CORE-1/plan.")
 	ask := insertAsk(t, tx, "CORE-1", "Is dispatch://CORE-1/plan right?", model.AskOption{Label: "Yes"})
 	writeAskText(t, tx, NewReader(ctx, tx, ask.Author, "ask", ask.ID, testOrigins), ask, time.Now(), true)
 	if owed := formsOwed(t, tx); len(owed) != 0 {
@@ -455,7 +454,6 @@ func TestABareDeleteFromEachBlockTableLeavesItsOwnerOwed(t *testing.T) {
 	}{
 		{"block_refs", "artifact_id", "artifact", document},
 		{"comment_block_refs", "comment_id", "comment", comment},
-		{"message_block_refs", "message_id", "message", message},
 		{"ask_block_refs", "ask_id", "ask", ask.ID},
 	} {
 		if edges := blockEdgesOf(t, tx, owner.table, owner.column, owner.id); len(edges) != 1 {

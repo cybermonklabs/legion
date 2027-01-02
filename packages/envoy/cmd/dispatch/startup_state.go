@@ -194,6 +194,7 @@ type startupWakes struct {
 	versionWords                                      [search.VersionWordsBuilders]<-chan struct{}
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}
+	messageDropMembership                             <-chan struct{}
 	privateProjects, eventStore                       <-chan struct{}
 	keptCounts                                        <-chan struct{}
 }

@@ -53,7 +53,6 @@ const namedRows = `with documents as (
 			left join issues i on i.key = c.issue_key left join documents d on d.id = c.artifact_id
 		union all select c.body, coalesce(i.project_key, d.project) from comments c
 			left join issues i on i.key = c.issue_key left join documents d on d.id = c.artifact_id
-		union all select m.id::text, i.project_key from messages m join issues i on i.key = m.issue_key
 		union all select r.id::text, i.project_key from check_results r join issues i on i.key = r.issue_key
 	)`
 

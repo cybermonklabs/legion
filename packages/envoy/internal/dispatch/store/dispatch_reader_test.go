@@ -284,6 +284,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	headRead := "select " + strings.Join(headColumns, ", ") + " from public.pull_request_heads limit 1"
 	const everyProcess = "select * from public.server_processes limit 1"
 	withheld := slices.Concat(readerTaskWorkflowWithheld, readerFormerReplayGrants, readerFormerInvocationGrants, readerWorkerReportWithheld, []string{"search_records.acting_session"})
+	withheld = slices.DeleteFunc(withheld, func(name string) bool { return name == "message_send_request_keys.send_request_key" })
 	tx := readerTx(t, openTestStore(t))
 	columns := readColumnCensus(t, tx)
 	if unread := unreadColumns(columns); len(unread) > 0 {

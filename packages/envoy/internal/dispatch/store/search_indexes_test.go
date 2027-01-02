@@ -437,7 +437,7 @@ func TestABM25IndexBuiltOverRowsLogsTheRepackItNeeds(t *testing.T) {
 		t.Fatalf("the build over a search_items that holds a row: %v", err)
 	}
 	bm25 := []string{"search_items_name_bm25_issue", "search_items_name_bm25_document", "search_items_name_bm25",
-		"search_items_bm25_ask", "search_items_bm25_message", "search_items_bm25_issue", "search_items_bm25_comment",
+		"search_items_bm25_ask", "search_items_bm25_issue", "search_items_bm25_comment",
 		"search_items_bm25_document", "search_items_bm25"}
 	lines := loggedLines(after, searchIndexBM25RepackLine)
 	var named []string

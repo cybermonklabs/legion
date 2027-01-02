@@ -336,6 +336,13 @@ func generatedStatements(t *testing.T) []string {
 	for _, migration := range later {
 		texts = append(texts, migration.Up)
 	}
+	for _, render := range []func() (string, error){RowSecurityMessagesLeftSQL, RowSecurityMessagesLeftTriggersSQL} {
+		text, err := render()
+		if err != nil {
+			t.Fatal(err)
+		}
+		texts = append(texts, text)
+	}
 	var statements []string
 	for _, text := range texts {
 		statements = append(statements, statedFunctions(t, text)...)
@@ -348,10 +355,22 @@ func generatedStatements(t *testing.T) []string {
 	statements = slices.DeleteFunc(statements, func(statement string) bool {
 		return strings.Contains(statement, "answer_agreements_row_security_stamp")
 	})
-	for _, function := range onePlanFunctions {
+	for _, function := range onePlanFunctionsThatStand() {
 		statements = append(statements, "alter function public."+function+onePlanSettings)
 	}
-	return statements
+	return slices.DeleteFunc(statements, ofMessages)
+}
+
+func ofMessages(statement string) bool {
+	if trigger := installedTrigger.FindStringSubmatch(statement); trigger != nil {
+		return slices.Contains(messageTables, trigger[1]) || strings.Contains(statement, `"message_id"`)
+	}
+	function := statedFunction.FindStringSubmatch(statement)
+	if function == nil {
+		return false
+	}
+	kept := keptFunction.FindStringSubmatch(function[1])
+	return kept != nil && slices.Contains(messageTables, kept[1])
 }
 
 func definitions(t *testing.T, tx pgx.Tx) map[string]string {
@@ -388,6 +407,9 @@ func unlikeGenerated(t *testing.T, database *Store, statements []string, change 
 		change(tx)
 	}
 	stood := definitions(t, tx)
+	if _, err := tx.Exec(t.Context(), `set local check_function_bodies = off`); err != nil {
+		t.Fatal(err)
+	}
 	for _, statement := range statements {
 		if _, err := tx.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("run a generated statement again: %v\n%.300s", err, statement)
@@ -439,7 +461,7 @@ func TestTheDatabaseHoldsWhatTheGeneratorRenders(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"dispatch_lock_going_inputs", "messages_row_security_stamp", "artifacts_row_security_propagate"} {
+	for _, name := range []string{"dispatch_lock_going_inputs", "comments_row_security_stamp", "artifacts_row_security_propagate"} {
 		emptied := unlikeGenerated(t, database, statements, func(tx pgx.Tx) {
 			var definition string
 			if err := tx.QueryRow(t.Context(), `select pg_get_functiondef($1::regprocedure)`, signatures[name]).Scan(&definition); err != nil {

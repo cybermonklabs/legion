@@ -203,7 +203,7 @@ func openLockOrderStore(t *testing.T) (*Store, RowSecurityList) {
 	t.Helper()
 	database, classes := openTestStore(t), graphPropagationClasses()
 	installPropagation(t, database, classes, graphRowSecurityTables...)
-	for _, name := range contentSQLTables() {
+	for _, name := range classes.contentSQLTables() {
 		table := classes[name]
 		if !table.installed() || len(table.Parents) == 0 && table.Owner == "" && !table.Writer && !table.HasTargets() {
 			continue

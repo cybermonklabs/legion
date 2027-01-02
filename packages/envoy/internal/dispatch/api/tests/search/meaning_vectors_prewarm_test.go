@@ -41,7 +41,7 @@ func prewarmScopeSet(t *testing.T, database *store.Store, scope searchkit.Meanin
 		  select t.indexrelid, false from parts p join pg_index t on t.indrelid = p.reltoastrelid where $1
 		  union all
 		  select i.indexrelid, false from pg_index i where i.indisprimary and i.indrelid = any(array['public.embeddings', 'public.artifacts',
-		    'public.issues', 'public.projects', 'public.document_search', 'public.artifact_deletions', 'public.comments', 'public.messages',
+		    'public.issues', 'public.projects', 'public.document_search', 'public.artifact_deletions', 'public.comments',
 		    'public.asks', 'public.graph_nodes', 'public.search_items']::regclass[])
 		  union all
 		  select 'public.artifacts_id_text'::regclass::oid, false

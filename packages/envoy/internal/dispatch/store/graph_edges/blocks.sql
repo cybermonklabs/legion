@@ -1,4 +1,4 @@
--- Written by 20270102035200_graph_edges_parts.
+-- Written by 20270102035200_graph_edges_parts, 20270102140001_messages_left_graph_edges.
 create or replace view graph_edges_blocks
   (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind)
   with (security_invoker = on) as
@@ -16,9 +16,6 @@ create or replace view graph_edges_blocks
   union all
   select 'comment_block', b.node_id, 'part_of', 'comment', b.comment_id::text, b.created_at, null::bigint, null::text
   from comment_blocks b where b.position is not null
-  union all
-  select 'message_block', b.node_id, 'part_of', 'message', b.message_id::text, b.created_at, null::bigint, null::text
-  from message_blocks b where b.position is not null
   union all
   select 'ask_block', b.node_id, 'part_of', 'ask', b.ask_id::text, b.created_at, null::bigint, null::text
   from ask_blocks b where b.position is not null;

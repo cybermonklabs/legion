@@ -342,7 +342,7 @@ func TestNothingThatReadsASessionIsFilledInARoundWithoutTheSessions(t *testing.T
 			reads = append(reads, fill.table)
 		}
 	}
-	for _, table := range []string{"messages", "message_deliveries", "comment_deliveries"} {
+	for _, table := range []string{"comments", "comment_deliveries"} {
 		if !slices.Contains(reads, table) {
 			t.Errorf("the stamp of %s reads no session, so this test finds too few tables", table)
 		}

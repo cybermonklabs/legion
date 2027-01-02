@@ -132,7 +132,6 @@ type storedByTheWritePaths struct {
 	Broadcasts       int
 	SpecReviews      int
 	CommentRows      int
-	MessageRows      int
 	BroadcastRows    int
 	ReviewRows       int
 	EditedBody       string
@@ -158,9 +157,9 @@ func (f *decisionFixture) Stored(t *testing.T) storedByTheWritePaths {
 		SpecReviews:      count("/api/v1/artifacts/" + f.spec + "/reviews"),
 	}
 	if err := f.database.Pool.QueryRow(context.Background(), `
-		select (select count(*) from comments), (select count(*) from messages),
+		select (select count(*) from comments),
 		       (select count(*) from broadcasts), (select count(*) from artifact_reviews)
-	`).Scan(&stored.CommentRows, &stored.MessageRows, &stored.BroadcastRows, &stored.ReviewRows); err != nil {
+	`).Scan(&stored.CommentRows, &stored.BroadcastRows, &stored.ReviewRows); err != nil {
 		t.Fatalf("count the stored rows: %v", err)
 	}
 	stored.EditedBody = apitest.DecodeBody[conversationkit.CommentReadForTest](t, apitest.DispatchRequest(t, f.handler,

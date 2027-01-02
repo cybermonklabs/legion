@@ -87,7 +87,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"dashboard_builds_last_live":                           {},
 	"decision_keeps_make_agreement":                        {},
 	"definitions_row_security_propagate":                   {},
-	"delete_message_of_comment":                            {},
 	"delivery_change_log":                                  {},
 	"delivery_change_log_pending":                          {},
 	"delivery_changes_drain":                               {},
@@ -332,7 +331,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"write_comment_person_of_message":                      {},
 	"write_comment_send_key_of_message":                    {},
 	"write_comment_source_of_message":                      {},
-	"write_message_attempt_of_comment":                     {},
 }
 
 var lockingSQLFunctions = map[string]struct{}{

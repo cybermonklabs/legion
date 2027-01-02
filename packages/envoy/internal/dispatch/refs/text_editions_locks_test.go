@@ -34,7 +34,7 @@ func TestASaveOfACommentWithoutAnOwnerMeetsItsDeleteAndItsFirstKeys(t *testing.T
 				t.Parallel()
 				w := newEditionsWorld(t)
 				w.exec(`insert into agent_sessions (id, person) values ('ses-direct', 'bob')`)
-				w.exec(`insert into key_fills (table_name, started_at) select unnest(array['message_deliveries', 'comment_deliveries', 'comments', 'comment_blocks', 'comment_block_state', 'comment_block_texts', 'text_editions']), now()
+				w.exec(`insert into key_fills (table_name, started_at) select unnest(array['comment_deliveries', 'comments', 'comment_blocks', 'comment_block_state', 'comment_block_texts', 'text_editions']), now()
 					on conflict (table_name) do update set started_at = excluded.started_at`)
 				var id string
 				w.save(func(s *editionsSave) { id = s.direct("The first words.") })

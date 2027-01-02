@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/graphedges"
@@ -178,6 +179,7 @@ func TestTheInboundEdgeReadAnswersSixReadersWithoutThePlantedLinks(t *testing.T)
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
+	refstest.EmptyMessageTables(t, database)
 	targets := seedEdgeReaders(t, ctx, database.Pool)
 	kindless := replacedOnce(t, graphedges.Select(graphedges.Arms(t, database.Pool)), blockRefProbeKindTest, "")
 	readers := []model.Actor{model.ServerReader}

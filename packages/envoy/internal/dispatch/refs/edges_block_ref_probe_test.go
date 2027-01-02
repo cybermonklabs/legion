@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/graphedges"
@@ -32,6 +33,7 @@ const edgeRowsOpening = "select " + EdgesTag + " kind, other_kind, other_id, cre
 func TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	refstest.EmptyMessageTables(t, database)
 	ctx := context.Background()
 	document := seedBlockRefProbe(t, ctx, database.Pool)
 	createViewProbingByTarget(t, ctx, database.Pool)

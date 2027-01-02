@@ -25,7 +25,7 @@ func coverageCounts(t *testing.T, handler http.Handler, login string) model.Sear
 	apitest.RequireTaken(t, "read the search coverage as "+login, answer, http.StatusOK)
 	report := apitest.DecodeBody[model.SearchCoverage](t, answer)
 	for _, counts := range []*model.SearchCoverageCounts{&report.Total, &report.Kinds.Issue, &report.Kinds.DocumentBlock,
-		&report.Kinds.CommentBlock, &report.Kinds.MessageBlock, &report.Kinds.AskPart} {
+		&report.Kinds.CommentBlock, &report.Kinds.AskPart} {
 		if counts.OldestLackingSeconds != nil {
 			counts.OldestLackingSeconds = new(int64)
 		}

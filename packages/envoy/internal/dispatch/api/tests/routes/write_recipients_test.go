@@ -583,15 +583,10 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 	f.mu.Unlock()
 	publisher.mu.Unlock()
 	rows, err := f.db.Pool.Query(t.Context(), `
-		select session_id from (
-			select d.session_id from comment_deliveries d join events e
-			  on coalesce(e.payload->>'comment_id', e.payload->>'id') = d.comment_id::text
-			where e.id = any($1::bigint[]) and e.type in ('comment.created', 'comment.delivery') and d.state in ('sent', 'queued')
-			union
-			select d.session_id from message_deliveries d join events e
-			  on coalesce(e.payload->>'message_id', e.payload->>'id') = d.message_id::text
-			where e.id = any($1::bigint[]) and e.type in ('message.created', 'message.delivery') and d.state in ('sent', 'queued')
-		) delivered where session_id is not null and session_id <> ''
+		select distinct d.session_id from comment_deliveries d join events e
+		  on coalesce(e.payload->>'comment_id', e.payload->>'id') = d.comment_id::text
+		where e.id = any($1::bigint[]) and e.type in ('comment.created', 'comment.delivery') and d.state in ('sent', 'queued')
+		  and d.session_id is not null and d.session_id <> ''
 	`, answer.EventIDs)
 	if err != nil {
 		t.Fatal(err)

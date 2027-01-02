@@ -100,14 +100,10 @@ func TestAnOlderBuildsWriteLeavesTheItemOwed(t *testing.T) {
 		t.Fatalf("an owed comment edited again kept owed_at %v, want it moved past %v", *state.owedAt, past)
 	}
 
-	issueMessage := insertReturningID(t, store, `
-		insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Beta')
+	direct := insertReturningID(t, store, `
+		insert into comments (author, body, direct_session_id) values ('{"kind":"user","id":"alice"}', 'Gamma', 's1')
 		returning id::text`)
-	directMessage := insertReturningID(t, store, `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Gamma', 'session:s1')
-		returning id::text`)
-	assertItemOwed(t, store, "an issue message", "message", issueMessage)
-	assertItemOwed(t, store, "a direct message", "message", directMessage)
+	assertItemOwed(t, store, "a post to an agent", "comment", direct)
 
 	tx, err := store.Pool.Begin(ctx)
 	if err != nil {
@@ -132,12 +128,7 @@ func TestAnOlderBuildsWriteLeavesTheItemOwed(t *testing.T) {
 		t.Fatalf("a block-aware build's comment: %+v, want indexed at revision 1", state)
 	}
 
-	for name, read := range map[string]struct{ query, index string }{
-		"owed comments": {`select comment_id, owed_at from comment_block_state where owed_at is not null order by owed_at limit 200`, "comment_block_state_owed"},
-		"owed messages": {`select message_id, owed_at from message_block_state where owed_at is not null order by owed_at limit 200`, "message_block_state_owed"},
-	} {
-		if plan := explainWithoutSeqScan(t, store, read.query); !strings.Contains(plan, read.index) {
-			t.Errorf("%s: plan does not read %s:\n%s", name, read.index, plan)
-		}
+	if plan := explainWithoutSeqScan(t, store, `select comment_id, owed_at from comment_block_state where owed_at is not null order by owed_at limit 200`); !strings.Contains(plan, "comment_block_state_owed") {
+		t.Errorf("the read of owed comments does not use comment_block_state_owed:\n%s", plan)
 	}
 }

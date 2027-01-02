@@ -232,7 +232,7 @@ func createRowsAsThePreviousRelease(t *testing.T, database *store.Store) []creat
 	}
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `
-			insert into messages (issue_key, author, body, target) values (null, '{"kind":"user","id":"alice"}', 'During the roll.', 'session:' || $1)
+			insert into comments (direct_session_id, author, body, moved) values ($1, '{"kind":"user","id":"alice"}', 'During the roll.', true)
 			returning id::text
 		`, rollSession).Scan(&message); err != nil {
 			return err
@@ -272,7 +272,7 @@ func writeRowsAsThePreviousRelease(t *testing.T, database *store.Store) (file, a
 		t.Fatalf("open the ask as the release before: %v", err)
 	}
 	if err := database.Pool.QueryRow(ctx, `
-		insert into messages (issue_key, author, body, target) values (null, '{"kind":"user","id":"alice"}', 'Directly.', 'session:' || $1)
+		insert into comments (direct_session_id, author, body, moved) values ($1, '{"kind":"user","id":"alice"}', 'Directly.', true)
 		returning id::text
 	`, rollSession).Scan(&message); err != nil {
 		t.Fatalf("send the direct message as the release before: %v", err)

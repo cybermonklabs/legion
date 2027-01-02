@@ -82,6 +82,7 @@ func readIssue(t *testing.T, handler http.Handler, r issueRead) string {
 func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	refstest.EmptyMessageTables(t, database)
 	ctx := context.Background()
 
 	apitest.CreateReferenceAPIProject(t, handler, "SEED")
@@ -170,6 +171,7 @@ func TestIssueReadAnswerUnchangedInEveryForm(t *testing.T) {
 func TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	refstest.EmptyMessageTables(t, database)
 	ctx := context.Background()
 	apitest.CreateReferenceAPIProject(t, handler, "PARITY")
 	apitest.SeedPeople(t, database, "carol")

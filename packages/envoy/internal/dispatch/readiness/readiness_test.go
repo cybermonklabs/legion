@@ -24,24 +24,18 @@ const (
 	middleMissing = "migration 20261223213700_issues_project_status"
 	newerVersion  = 99991231235959
 	noRepair      = "delete from release_pass_receipts where pass = 'parent-status-repair'"
-	noWriters     = "delete from release_pass_receipts where pass = 'moved-post-writers-copy'"
 	noNodes       = "delete from release_pass_receipts where pass = 'person-nodes-fill'"
 )
 
 var readinessCases = []struct {
 	name, change, missing string
 	configure             func(*readiness.Build)
-	copy                  bool
 }{
 	{name: "every prerequisite met"},
-	{name: "moved posts copy record absent", change: `drop table moved_posts_copy`, missing: "pass moved-posts-copy"},
-	{name: "moved posts copy past its last batch and not marked", change: `update moved_posts_copy set step = '', cursor = null, done = false`,
-		copy: true, missing: "pass moved-posts-copy"},
+	{name: "no row of release 1's copy of messages", change: `delete from moved_posts_copy`},
+	{name: "release 1's copy of messages not done", change: `update moved_posts_copy set done = false`},
 	{name: "middle migration unrecorded", change: `delete from schema_migrations where version = 20261223213700`, missing: middleMissing},
 	{name: "version from a newer build", change: `insert into schema_migrations (version) values (99991231235959)`},
-	{name: "moved post writers receipt absent", change: noWriters, missing: "pass moved-post-writers-copy"},
-	{name: "moved post writers receipt for another build", change: `update release_pass_receipts set build = 'another-release' where pass = 'moved-post-writers-copy'`, missing: "pass moved-post-writers-copy"},
-	{name: "moved post writers receipt absent and the row left open by the pass", change: noWriters + `; insert into key_fills (table_name) values ('moved_post_writers') on conflict (table_name) do update set done_at = null`},
 	{name: "workflow step order fill incomplete", change: `update workflow_step_fill set done = false`, missing: "pass workflow-step-order-fill"},
 	{name: "workflow task attempt keys fill incomplete", change: `update workflow_task_attempt_keys_fill set done = false`, missing: attemptKeysPass},
 	{name: "workflow task attempt keys insert trigger disabled", change: `alter table workflow_task_attempts disable trigger workflow_task_attempt_keys_insert`, missing: attemptKeysPass},
@@ -71,7 +65,7 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 		t.Parallel()
 		database, build := readyBuild(t)
 		exec(t, database, `drop table release_pass_receipts`)
-		requireMissing(t, database, build, "pass moved-post-writers-copy", "pass person-nodes-fill", "pass parent-status-repair")
+		requireMissing(t, database, build, "pass person-nodes-fill", "pass parent-status-repair")
 	})
 	t.Run("migration that the baseline covers unrecorded", func(t *testing.T) {
 		t.Parallel()
@@ -85,11 +79,6 @@ func TestReadinessNamesEachIncompletePrerequisite(t *testing.T) {
 			database, build := readyBuild(t)
 			if tc.change != "" {
 				exec(t, database, tc.change)
-			}
-			if tc.copy {
-				if _, err := store.CopyMovedPosts(t.Context(), database.Pool, store.MovedPostsCopy{}); err != nil {
-					t.Fatalf("run the copy of the moved posts: %v", err)
-				}
 			}
 			if tc.configure != nil {
 				tc.configure(&build)
@@ -156,7 +145,7 @@ func readyBuild(t *testing.T) (*store.Store, readiness.Build) {
 			from unnest(array['assets/main.js', 'assets/style.css', 'assets/other.js']) as paths(path);
 		insert into dashboard_build_assets (build, path)
 			values ('dashboard', 'assets/main.js'), ('dashboard', 'assets/style.css')`)
-	for _, pass := range []string{readiness.PassMovedPostWritersCopy, readiness.PassPersonNodesFill, readiness.PassParentStatusRepair} {
+	for _, pass := range []string{readiness.PassPersonNodesFill, readiness.PassParentStatusRepair} {
 		if err := readiness.RecordPassReceipt(t.Context(), database.Pool, pass, build.ReleaseBuild); err != nil {
 			t.Fatal(err)
 		}

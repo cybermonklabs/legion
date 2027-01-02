@@ -180,8 +180,8 @@ func TestAPostThatIsGoneEndsWithoutAComment(t *testing.T) {
 		{"the comment is deleted", "comment", false, func(t *testing.T, rig *postRig, post listenerwire.DispatchPost, _ string) {
 			rig.Exec(t, `update comments set deleted_at = now() where id = $1`, post.ID)
 		}, 0},
-		{"an older build deletes the message", "message", false, func(t *testing.T, rig *postRig, post listenerwire.DispatchPost, _ string) {
-			rig.Exec(t, `update messages set deleted_at = now() where id = $1`, post.ID)
+		{"the message is deleted", "message", false, func(t *testing.T, rig *postRig, post listenerwire.DispatchPost, _ string) {
+			rig.Exec(t, `update comments set deleted_at = now() where id = $1`, post.ID)
 		}, 0},
 		{"an edit took the mention out", "comment", false, func(t *testing.T, rig *postRig, post listenerwire.DispatchPost, _ string) {
 			rig.Exec(t, `delete from comment_mentions where comment_id = $1`, post.ID)

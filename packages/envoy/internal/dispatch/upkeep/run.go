@@ -45,6 +45,8 @@ type Config struct {
 	Wake           <-chan struct{}
 	Logger         *slog.Logger
 	ReleaseTimeout time.Duration
+	Commit         string
+	Embeds         bool
 	configHooks
 }
 
@@ -64,22 +66,30 @@ type runner struct {
 	markBatchSize int
 	markAfter     int64
 	activity      string
+	messages      messageRows
 }
 
 func Run(ctx context.Context, cfg Config) {
+	newRunner(cfg, messageStart).run(ctx)
+}
+
+func newRunner(cfg Config, messagesAfter time.Duration) *runner {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	r := runner{Config: cfg, holder: uuid.New()}
+	return &runner{Config: cfg, holder: uuid.New(), messages: messageRows{tried: time.Now().Add(messagesAfter - messagePause)}}
+}
+
+func (r *runner) run(ctx context.Context) {
 	tick := time.NewTicker(pollInterval)
 	defer tick.Stop()
 	for ctx.Err() == nil {
-		g, err := ReadGate(ctx, cfg.Leases)
+		g, err := ReadGate(ctx, r.Leases)
 		if err == nil {
 			r.noteGate(g)
 			var hold *duty.Hold
-			hold, err = duty.TryHold(ctx, cfg.Leases, HoldName, r.holder, duty.HoldOptions{
-				TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second, Logger: cfg.Logger,
+			hold, err = duty.TryHold(ctx, r.Leases, HoldName, r.holder, duty.HoldOptions{
+				TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second, Logger: r.Logger,
 			})
 			if hold != nil {
 				r.Logger.Info("dispatch upkeep: took the hold", "holder", r.holder)
@@ -141,6 +151,9 @@ func (r *runner) underHold(parent context.Context, hold *duty.Hold, tick <-chan 
 				if err == nil && more {
 					periodic = false
 					continue
+				}
+				if err == nil && !r.messages.done && time.Since(r.messages.tried) >= messagePause {
+					err = r.deleteMessageRows(ctx)
 				}
 			case periodic && gate.canStart:
 				err = r.activate(ctx)

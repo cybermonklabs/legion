@@ -131,9 +131,12 @@ func TestInstalledStampAndPredecessorAgreeWithQuery(t *testing.T) {
 	t.Parallel()
 	for _, stage := range []string{"installed", "predecessor"} {
 		t.Run(stage, func(t *testing.T) {
-			database := openTestStore(t)
+			open, classes := openTestStore, RowSecurityClasses
+			if stage == "predecessor" {
+				open = openTestStoreWithMessages
+			}
+			database := open(t)
 			seedRacedChildren(t, database)
-			classes := RowSecurityClasses
 			if stage == "predecessor" {
 				classes = beforeDirectPosts(classes)
 				down, err := RowSecurityPrimaryKeyReadDownSQL()

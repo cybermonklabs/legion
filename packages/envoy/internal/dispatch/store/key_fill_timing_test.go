@@ -37,7 +37,6 @@ var keyFillOwnRoots = map[string]string{
 	"going_events":            "GoingEvents",
 	"going_request_posts":     "GoingRequestPosts",
 	"going_request_sources":   "GoingRequestSources",
-	"messages":                "Messages",
 	"write_suggestions":       "WriteSuggestions",
 }
 
@@ -65,11 +64,9 @@ func TestEveryKeyFillIsTimedByOneRoot(t *testing.T) {
 		TestKeyFillsFinishBlocksAndDearestRowsGoingEvents,
 		TestKeyFillsFinishBlocksAndDearestRowsGoingRequestPosts,
 		TestKeyFillsFinishBlocksAndDearestRowsGoingRequestSources,
-		TestKeyFillsFinishBlocksAndDearestRowsMessages,
 		TestKeyFillsFinishBlocksAndDearestRowsPost1,
 		TestKeyFillsFinishBlocksAndDearestRowsPost2,
 		TestKeyFillsFinishBlocksAndDearestRowsPost3,
-		TestKeyFillsFinishBlocksAndDearestRowsPost4,
 		TestKeyFillsFinishBlocksAndDearestRowsProject1,
 		TestKeyFillsFinishBlocksAndDearestRowsProject2,
 		TestKeyFillsFinishBlocksAndDearestRowsProject3,
@@ -161,9 +158,6 @@ func TestKeyFillsFinishBlocksAndDearestRowsGoingRequestPosts(t *testing.T) { pro
 func TestKeyFillsFinishBlocksAndDearestRowsGoingRequestSources(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsMessages(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsPost1(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
@@ -171,9 +165,6 @@ func TestKeyFillsFinishBlocksAndDearestRowsPost2(t *testing.T) { proveKeyFills(t
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsPost3(t *testing.T) { proveKeyFills(t) }
-
-//nolint:paralleltest // it measures wall-clock spans against the server's bound.
-func TestKeyFillsFinishBlocksAndDearestRowsPost4(t *testing.T) { proveKeyFills(t) }
 
 //nolint:paralleltest // it measures wall-clock spans against the server's bound.
 func TestKeyFillsFinishBlocksAndDearestRowsProject1(t *testing.T) { proveKeyFills(t) }
@@ -286,7 +277,7 @@ func keyFillFamily(fill keyFill) string {
 		return "Server"
 	case parent == "artifacts", parent == "artifact_versions":
 		return "Document"
-	case parent == "asks", parent == "comments", parent == "messages":
+	case parent == "asks", parent == "comments":
 		return "Post"
 	default:
 		return "Content"
@@ -646,9 +637,9 @@ func (p keyFillProof) sourcesOf(t *testing.T, fill keyFill, place string) (named
 		source("events", `p.actor ->> 'kind' = 'session' and p.actor ->> 'id' = t.id`)
 	case "session_titles_writer":
 		source("events", `p.actor ->> 'kind' = 'session' and p.actor ->> 'id' = t.session_id and p.created_at = t.titled_at`)
-	case "comment_deliveries_error_author", "message_deliveries_error_author":
+	case "comment_deliveries_error_author":
 		source("events", errorReceipts[fill.table].of("t", "p"))
-	case "comment_deliveries_error_receipts", "message_deliveries_error_receipts":
+	case "comment_deliveries_error_receipts":
 		source("events", errorReceipts[fill.over].of("t", "p"))
 	case directPostBroadcastsStep, directPostRequestKeysStep:
 		source("broadcasts", `p.id = t.broadcast_id`)
@@ -695,10 +686,10 @@ func unsettledKeyFillRows(t *testing.T, database *Store, fill keyFill) int64 {
 		statement = `select count(*) from public.session_titles t where exists (select from public.events e
 			where e.actor ->> 'kind' = 'session' and e.actor ->> 'id' = t.session_id and e.created_at = t.titled_at
 				and e.actor -> 'origin' ->> 'session_title' = t.title and t.writer_actor is distinct from e.actor)`
-	case "comment_deliveries_error_author", "message_deliveries_error_author":
+	case "comment_deliveries_error_author":
 		statement = `select count(*) from public.` + fill.table + ` t where exists (select from public.events e
 			where ` + errorReceipts[fill.table].of("t", "e") + ` and t.error_author is distinct from e.actor)`
-	case "comment_deliveries_error_receipts", "message_deliveries_error_receipts":
+	case "comment_deliveries_error_receipts":
 		statement = `select count(*) from public.` + fill.over + ` t join public.events e on ` + errorReceipts[fill.over].of("t", "e") + `
 			where not t.target_project_keys <@ e.target_project_keys`
 	case directPostBroadcastsStep:
@@ -708,8 +699,9 @@ func unsettledKeyFillRows(t *testing.T, database *Store, fill keyFill) int64 {
 		statement = `select count(*) from public.request_keys t join public.broadcasts b on b.id::text = t.recovery ->> 'broadcast_id'
 			where exists (select from public.comments c where c.broadcast_id = b.id) and not b.target_project_keys <@ t.target_project_keys`
 	case replyPreviewsStep:
-		statement = `select count(*) from public.messages t join public.messages p on p.id = t.in_reply_to
+		statement = `select count(*) from public.comments t
 			join public.events e on e.type like 'message.%' and e.payload ->> 'id' = t.id::text and e.payload ? 'reply_body'
+			join public.comments p on p.id::text = e.payload ->> 'in_reply_to'
 			where not p.project_key = any(e.target_project_keys || e.subject_project)`
 	case directPostsStep:
 		statement = `select count(*) from public.events t join public.comments c on c.id::text = t.payload ->> 'id' and c.direct_session_id is not null

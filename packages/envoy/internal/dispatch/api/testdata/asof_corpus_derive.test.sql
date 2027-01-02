@@ -6,11 +6,11 @@
 -- present tables beside events (decision 2 of INFRA-4620's plan), and an event refers to its
 -- issue, its document and its project. So the file writes, in this order: projects, issues,
 -- artifacts, artifact_versions, artifact_version_counts and document_search, events and
--- issue_sessions, asks, comments and messages. Each row takes the columns that the shadows and the
--- routes read from the events of its item: its first event for the columns that no write changes,
--- its newest event for the others. No event holds the text of a document, so the markdown of each
--- document version is empty. No event holds an embedding, a delivery's row, a priority tuple or a
--- link's row, so those tables stay empty.
+-- issue_sessions, asks and comments, the older messages among them. Each row takes the columns that
+-- the shadows and the routes read from the events of its item: its first event for the columns that
+-- no write changes, its newest event for the others. No event holds the text of a document, so the
+-- markdown of each document version is empty. No event holds an embedding, a delivery's row, a
+-- priority tuple or a link's row, so those tables stay empty.
 --
 -- The test runs the file once, in one transaction, on a migrated database whose events table is
 -- empty. The triggers of these tables are off while the file writes: some of them queue work for
@@ -32,7 +32,6 @@ alter table public.events disable trigger user;
 alter table public.event_delivery_state disable trigger user;
 alter table public.asks disable trigger user;
 alter table public.comments disable trigger user;
-alter table public.messages disable trigger user;
 
 create index if not exists corpus_events_type on corpus.events (type, id);
 
@@ -430,9 +429,11 @@ update public.comments m
  where c.id = m.id and pg_input_is_valid(c.payload->>'answers', 'uuid')
    and exists (select from public.comments p where p.id = (c.payload->>'answers')::uuid);
 
--- The messages: each message a message.created or message.answered names (message.answered is the
--- reply's own event), made at its event's time, its body from its newest event of its state. A
--- message whose newest event is its message.deleted reads with no body and its delete mark.
+-- The older messages: each message a message.created or message.answered names (message.answered is
+-- the reply's own event) is a comment that moved, made at its event's time, its body from its newest
+-- event of its state. A message whose newest event is its message.deleted reads with no body and its
+-- delete mark. A message on no issue belongs to the session that the first message of its thread was
+-- sent to.
 create temporary table corpus_message_created on commit drop as
 select distinct on (e.payload->>'id') (e.payload->>'id')::uuid as id, e.payload, e.issue_key, e.created_at, e.actor
   from corpus.events e
@@ -446,17 +447,17 @@ select distinct on (e.payload->>'id') (e.payload->>'id')::uuid as id, e.payload,
    and pg_input_is_valid(e.payload->>'id', 'uuid')
  order by e.payload->>'id', e.id desc;
 
-insert into public.messages (id, issue_key, author, body, created_at, search, target, edited_at, deleted_at, deleted_by)
+create temporary table corpus_message on commit drop as
 select m.id,
        o.issue_key,
-       coalesce(nullif(m.payload->'author', 'null'::jsonb), m.actor),
+       coalesce(nullif(m.payload->'author', 'null'::jsonb), m.actor) as author,
        b.body,
        m.created_at,
-       public.search_vector('', public.search_text(b.body)),
-       nullif(m.payload->>'target', ''),
-       (s.payload->>'edited_at')::timestamptz,
-       case when s.type = 'message.deleted' then coalesce((s.payload->>'deleted_at')::timestamptz, s.created_at) end,
-       case when s.type = 'message.deleted' then coalesce(nullif(s.payload->'deleted_by', 'null'::jsonb), s.actor) end
+       nullif(m.payload->>'target', '') as target,
+       case when pg_input_is_valid(m.payload->>'in_reply_to', 'uuid') then (m.payload->>'in_reply_to')::uuid end as in_reply_to,
+       (s.payload->>'edited_at')::timestamptz as edited_at,
+       case when s.type = 'message.deleted' then coalesce((s.payload->>'deleted_at')::timestamptz, s.created_at) end as deleted_at,
+       case when s.type = 'message.deleted' then coalesce(nullif(s.payload->'deleted_by', 'null'::jsonb), s.actor) end as deleted_by
   from corpus_message_created m
   join corpus_message_state s on s.id = m.id
  cross join lateral (select case when s.type = 'message.deleted' then ''
@@ -464,19 +465,33 @@ select m.id,
  cross join lateral (select (select i.key from public.issues i where i.key = coalesce(m.issue_key, m.payload->>'issue_key')) as issue_key) o
  where o.issue_key is not null or nullif(m.payload->>'target', '') is not null;
 
-update public.messages m
-   set in_reply_to = (c.payload->>'in_reply_to')::uuid
-  from corpus_message_created c
- where c.id = m.id and pg_input_is_valid(c.payload->>'in_reply_to', 'uuid')
-   and exists (select from public.messages p where p.id = (c.payload->>'in_reply_to')::uuid);
-
--- Every corpus message stands for a post of the base, which has a comment of its id. The copy makes
--- it here, once each message names the one it answers, with comments' triggers off, so its search
--- vector is written as the corpus comments' is above.
-select public.message_comments_make(array(select id from public.messages));
-update public.comments c
-   set search = public.search_vector('', public.search_text(c.body))
- where c.moved and c.search is null;
+with recursive answering as (
+  select m.id, p.id as answers from corpus_message m left join corpus_message p on p.id = m.in_reply_to
+), threads (id, head) as (
+  select a.id, a.id from answering a where a.answers is null
+  union all
+  select a.id, t.head from answering a join threads t on t.id = a.answers
+)
+insert into public.comments (id, issue_key, direct_session_id, author, body, created_at, search, reply_to, answers, answer_target,
+                             edited_at, deleted_at, deleted_by, moved)
+select m.id,
+       m.issue_key,
+       case when h.issue_key is null and h.target like 'session:_%' then substring(h.target from 9) end,
+       m.author,
+       m.body,
+       m.created_at,
+       public.search_vector('', public.search_text(m.body)),
+       nullif(t.head, m.id),
+       a.answers,
+       case when a.answers is not null and m.author->>'kind' = 'session' then m.target end,
+       m.edited_at,
+       m.deleted_at,
+       m.deleted_by,
+       true
+  from corpus_message m
+  join answering a on a.id = m.id
+  join threads t on t.id = m.id
+  join corpus_message h on h.id = t.head;
 
 alter table public.projects enable trigger user;
 alter table public.issues enable trigger user;
@@ -487,8 +502,7 @@ alter table public.events enable trigger user;
 alter table public.event_delivery_state enable trigger user;
 alter table public.asks enable trigger user;
 alter table public.comments enable trigger user;
-alter table public.messages enable trigger user;
 
 analyze public.projects, public.issues, public.artifacts, public.artifact_versions, public.document_search, public.events,
-        public.issue_sessions, public.asks, public.comments, public.messages;
+        public.issue_sessions, public.asks, public.comments;
 commit;

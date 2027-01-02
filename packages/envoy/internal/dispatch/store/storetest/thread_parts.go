@@ -38,7 +38,7 @@ func plantThreadRow(t testing.TB, database *store.Store, what, login, thread, in
 	}
 }
 
-// PlantSnoozeAlone gives login a row on thread, an ask, a comment or a message by kind, that gives no part in it. The row
+// PlantSnoozeAlone gives login a row on thread, an ask or a comment by kind, that gives no part in it. The row
 // replaces the one that login holds there.
 func PlantSnoozeAlone(t testing.TB, database *store.Store, login, kind, thread string) {
 	t.Helper()
@@ -48,7 +48,6 @@ func PlantSnoozeAlone(t testing.TB, database *store.Store, login, kind, thread s
 		from (
 			select 'ask' as kind, id, issue_key, artifact_id from asks
 			union all select 'comment', id, issue_key, artifact_id from comments
-			union all select 'message', id, issue_key, null from messages
 		) root
 		left join issues i on i.key = root.issue_key
 		left join artifacts a on a.id = root.artifact_id

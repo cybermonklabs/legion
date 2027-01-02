@@ -47,8 +47,8 @@ func TestTheStepForErrorAuthorsWritesNoOtherTable(t *testing.T) {
 					written = append(written, table)
 				}
 			}
-			if slices.Sort(written); !slices.Equal(written, []string{"comment_deliveries", "key_fills", "message_deliveries"}) {
-				t.Errorf("the step wrote %v, want its own two tables and key_fills", written)
+			if slices.Sort(written); !slices.Equal(written, []string{"comment_deliveries", "key_fills"}) {
+				t.Errorf("the step wrote %v, want its own table and key_fills", written)
 			}
 		})
 	}
@@ -64,7 +64,7 @@ func TestLaterSurfaceActivationDoesNotRewriteTheContentMigration(t *testing.T) {
 	if classes["refs"].Unkeyed {
 		t.Fatal("surface registration did not activate its canonical relation")
 	}
-	if classes["messages"].Unkeyed != RowSecurityClasses["messages"].Unkeyed {
+	if classes["comments"].Unkeyed != RowSecurityClasses["comments"].Unkeyed {
 		t.Fatal("registering another surface changed content activation")
 	}
 }

@@ -48,8 +48,8 @@ func steppingClock(step time.Duration) clock.Clock {
 // every document whose latest version holds `:::` and an `answer=` or a `selected=`; and every
 // comment, ask, issue message and document whose code (a code span, a tilde fence, a tab or four
 // spaces at a line's start past its containers' markers, a block quote's among them, an ask's
-// option read part by part) holds a bare key. Each message the base writes is a moved post with a
-// comment of the same id, which the bridge writes. So the seed owes the comment of the issue
+// option read part by part) holds a bare key. Each old message is a moved post: a
+// comment with the id that the message had. So the seed owes the comment of the issue
 // message and that of the direct message holding code, and no message. It parses and does not owe
 // a comment and an ask that write a code span and a key in prose beside it, the control that the
 // parse, not the pre-filter, decides, nor a block ask whose block left its document and whose

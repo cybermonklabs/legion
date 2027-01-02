@@ -218,8 +218,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"doc_room_state",
 		"asks",
 		"comments",
-		"messages",
-		"message_deliveries",
 		"delivery_intents",
 		"refs",
 		"reference_excerpt_freshness",
@@ -259,12 +257,9 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs_decisions_forms_owed",
 		"refs_decisions_forms_seed_owed",
 		"comment_blocks",
-		"message_blocks",
 		"comment_block_texts",
 		"comment_block_state",
-		"message_block_state",
 		"comment_block_refs",
-		"message_block_refs",
 		"document_search",
 		"search_term_queue",
 		"search_items",
@@ -328,8 +323,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"issues_search",
 		"comments_search",
 		"asks_search",
-		"messages_search",
-		"messages_in_reply_to",
 		"issues_parent_key",
 		"artifacts_issue_key",
 		"asks_anchor_artifact",
@@ -354,14 +347,9 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs_decisions_forms_seed_owed_enqueued",
 		"comment_blocks_node_id",
 		"comment_blocks_comment_id_text",
-		"message_blocks_node_id",
-		"message_blocks_message_id_text",
 		"comment_block_state_owed",
-		"message_block_state_owed",
 		"comment_block_refs_to",
 		"comment_block_refs_from_node",
-		"message_block_refs_to",
-		"message_block_refs_from_node",
 		"comments_replies_to_block",
 		"comments_direct_session_created",
 		"comments_broadcast_position",
@@ -370,7 +358,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"session_projects_session_bytes",
 		"agent_sessions_id_bytes",
 		"session_reached_projects_session_bytes",
-		"messages_replies_to_block",
 		"events_person_words_with_declines",
 		"events_post_text_changes",
 		"comment_deliveries_session",
@@ -380,7 +367,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"comment_deliveries_send_key",
 		"comment_deliveries_send_target",
 		"comment_deliveries_queued_no_session",
-		"message_deliveries_session_taken",
 		"delivery_intents_attempt",
 		"delivery_intents_dedupe_id",
 		"delivery_intents_pending",
@@ -392,10 +378,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"event_recipients_deletable",
 		"embeddings_window_owner",
 		"asks_issue_key",
-		"messages_issue_roots",
 		"document_search_vector",
 		"post_body_history_comment",
-		"post_body_history_message",
 		"events_artifact_version_number",
 		"events_comment_created_id",
 		"document_blocks_naming_no_node",
@@ -454,14 +438,14 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		from information_schema.triggers
 		where trigger_schema = current_schema() and trigger_name = event_object_table || '_search'
 		  and event_manipulation = 'INSERT'
-	`, []string{"issues", "artifact_versions", "comments", "asks", "messages"})
+	`, []string{"issues", "artifact_versions", "comments", "asks"})
 	assertDatabaseObjectsAbsent(t, ctx, store.Pool, `
 		select table_name
 		from information_schema.columns
 		where table_schema = current_schema() and column_name = 'search' and is_generated = 'ALWAYS'
-	`, []string{"issues", "artifact_versions", "comments", "asks", "messages"})
+	`, []string{"issues", "artifact_versions", "comments", "asks"})
 
-	// The whole-text embedding triggers are gone: a document, a comment, a message and an ask
+	// The whole-text embedding triggers are gone: a document, a comment and an ask
 	// are embedded in windows of their blocks, which each indexer writes, and only an issue is
 	// still embedded whole (the issues trigger and the issue-spec trigger on artifact_versions
 	// stay).
@@ -531,17 +515,8 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"comments_issue_key_fkey",
 		"comments_reply_to_fkey",
 		"comments_ask_id_fkey",
-		"messages_pkey",
-		"messages_in_reply_to_fkey",
 		"comments_artifact_id_fkey",
 		"comments_one_owner_or_session",
-		"messages_issue_key_fkey",
-		"messages_issue_or_target",
-		"message_deliveries_pkey",
-		"message_deliveries_message_id_fkey",
-		"message_deliveries_reply_id_fkey",
-		"message_deliveries_delivery_check",
-		"message_deliveries_state_check",
 		"delivery_intents_pkey",
 		"delivery_intents_post_kind_check",
 		"delivery_intents_reason_check",

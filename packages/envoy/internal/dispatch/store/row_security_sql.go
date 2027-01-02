@@ -285,6 +285,11 @@ func rowSecuritySQL(classes RowSecurityList, tables []string, stampedLater ...st
 	return result, nil
 }
 
+var writerColumns = []RowSecurityColumn{
+	{"writer_project", "text"}, {"writer_person", "text"}, {"writer_recorded", "boolean"}, {"writer_decides", "boolean"},
+	{"writer_project_known", "boolean"}, {"writer_origin", "text"}, {"recipient_project", "text"},
+}
+
 func rowSecurityStoredColumns(classes RowSecurityList, name string) []RowSecurityColumn {
 	table := classes[name]
 	columns := RowSecurityColumns(classes, name)
@@ -321,11 +326,11 @@ var contentStampedLater = append(slices.Clone(retainedDocumentRevisionTables), "
 // RowSecurityContentSQL renders the functions and the triggers that fill the key columns.
 func RowSecurityContentSQL() (string, error) {
 	classes := contentFinalRegistry()
-	statements, err := rowSecuritySQL(classes, contentSQLTables(), contentStampedLater...)
+	statements, err := rowSecuritySQL(classes, classes.contentSQLTables(), contentStampedLater...)
 	if err != nil {
 		return "", err
 	}
-	goingLocks, err := rowSecurityGoingLocks(classes)
+	goingLocks, err := rowSecurityGoingLocks(classes, false)
 	if err != nil {
 		return "", err
 	}

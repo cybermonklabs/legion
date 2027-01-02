@@ -136,7 +136,7 @@ func TestEveryStepMarksItsBeginning(t *testing.T) {
 		where pronamespace = 'public'::regnamespace`, `table_name = '(\w+)' and \w+\.started_at is not null`).Scan(&asked); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"messages", "events", "session_titles", "search_records", "message_deliveries"} {
+	for _, table := range []string{"comments", "events", "session_titles", "search_records", "comment_deliveries"} {
 		if !slices.Contains(asked, table) {
 			t.Errorf("no trigger asks whether the fill of %s has begun, so this test reads too few: %v", table, asked)
 		}

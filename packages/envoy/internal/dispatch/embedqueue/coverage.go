@@ -34,6 +34,8 @@ func contentHash(expr string) string {
 
 var windowCoverageKinds = []string{"document_block", "comment_block", "message_block", "ask_part"}
 
+var reportedWindowKinds = []string{"document_block", "comment_block", "ask_part"}
+
 var (
 	windowItems      = "kind ~ '^(" + strings.Join(windowCoverageKinds, "|") + ")$' and " + somethingToEmbed("text_snapshot")
 	windowEmbedded   = windowItems + " and embedding is not null and embedded_hash = content_hash"
@@ -61,14 +63,13 @@ const foreignRowsLeft = `
 	select (select count(*) from embeddings where kind = any($1) and embedding is not null and model is distinct from $2),
 	       (select count(*) from embedding_queue where kind = any($1) and dead and dead_model is distinct from $2)`
 
-var coverageKinds = append([]string{issueKind}, windowCoverageKinds...)
+var coverageKinds = append([]string{issueKind}, reportedWindowKinds...)
 
 func countsByKind(kinds *model.SearchCoverageKinds) map[string]*model.SearchCoverageCounts {
 	return map[string]*model.SearchCoverageCounts{
 		issueKind:        &kinds.Issue,
 		"document_block": &kinds.DocumentBlock,
 		"comment_block":  &kinds.CommentBlock,
-		"message_block":  &kinds.MessageBlock,
 		"ask_part":       &kinds.AskPart,
 	}
 }
@@ -281,7 +282,7 @@ func makeCoverageRead(useUpkeep bool) string {
 			(` + issueWait + `not matched order by waited_since limit 1),
 			` + otherModels(issueKind, issueWait+`matched and model = c.model order by waited_since limit 1`) + `,
 			(select min(waited_since) from current_issues where has_text and not dead and not (` + current + `)))`
-		for _, kind := range windowCoverageKinds {
+		for _, kind := range reportedWindowKinds {
 			age := `select written_at from search_upkeep_window_ages where kind = '` + kind + `' and model `
 			oldest[kind] = `least(
 				(select pending_since from embedding_queue where kind = '` + kind + `' and not dead
@@ -293,7 +294,7 @@ func makeCoverageRead(useUpkeep bool) string {
 		oldest[issueKind] = `least(
 			(select waited_since from search_coverage_issues where not dead and has_text and not matched order by waited_since limit 1),
 			` + otherModels(issueKind, `select waited_since from search_coverage_issues where not dead and model = c.model and has_text and matched order by waited_since limit 1`) + `)`
-		for _, kind := range windowCoverageKinds {
+		for _, kind := range reportedWindowKinds {
 			window := "select pending_since from embeddings where kind = '" + kind + "' and not dead and "
 			oldest[kind] = `least(
 				(` + window + `(` + windowUnembedded + `) order by pending_since limit 1),

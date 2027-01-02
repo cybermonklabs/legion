@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -257,26 +259,20 @@ func TestTheKeywordRelationAnswersEachDeletedPostsDeletedAt(t *testing.T) {
 	facts.LoadHandWrittenRows(t, store.Pool)
 	seedCoreWithADefaultAssignee(t, store)
 	deletedAt := time.Date(2026, 11, 1, 10, 30, 0, 123457000, time.UTC)
-	var deletedComment, standingComment, deletedMessage, standingMessage, ask string
+	deletedComment, standingComment, deletedMessage, standingMessage := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	var ask string
 	if err := store.Pool.QueryRow(ctx, `
 		with issue as (insert into issues (key, project_key, number, title, created_by, rank)
 		               values ('CORE-1', 'CORE', 1, 'Rotate the signing key', '{"kind":"user","id":"alice"}', 'A') returning key),
-		     comments as (insert into comments (issue_key, author, body, deleted_at, deleted_by)
-		                  select key, '{"kind":"user","id":"alice"}', b.body, b.deleted_at, b.deleted_by
-		                    from issue, (values ('', $1::timestamptz, '{"kind":"user","id":"alice"}'::jsonb),
-		                                        ('The old key expires on Friday.', null, null)) b (body, deleted_at, deleted_by)
-		                  returning id, deleted_at),
-		     messages as (insert into messages (issue_key, author, body, deleted_at, deleted_by)
-		                  select key, '{"kind":"user","id":"alice"}', b.body, b.deleted_at, b.deleted_by
-		                    from issue, (values ('', $1::timestamptz, '{"kind":"user","id":"alice"}'::jsonb),
-		                                        ('Rotated in staging.', null, null)) b (body, deleted_at, deleted_by)
-		                  returning id, deleted_at),
-		     asks as (insert into asks (issue_key, author, question)
-		              select key, '{"kind":"session","id":"s1"}', 'Rotate production now?' from issue returning id)
-		select (select id::text from comments where deleted_at is not null), (select id::text from comments where deleted_at is null),
-		       (select id::text from messages where deleted_at is not null), (select id::text from messages where deleted_at is null),
-		       (select id::text from asks)
-	`, deletedAt).Scan(&deletedComment, &standingComment, &deletedMessage, &standingMessage, &ask); err != nil {
+		     comments as (insert into comments (id, issue_key, author, body, deleted_at, deleted_by)
+		                  select b.id::uuid, key, '{"kind":"user","id":"alice"}', b.body, b.deleted_at, b.deleted_by
+		                    from issue, (values ($2, '', $1::timestamptz, '{"kind":"user","id":"alice"}'::jsonb),
+		                                        ($3, 'The old key expires on Friday.', null, null),
+		                                        ($4, '', $1::timestamptz, '{"kind":"user","id":"alice"}'::jsonb),
+		                                        ($5, 'Rotated in staging.', null, null)) b (id, body, deleted_at, deleted_by))
+		insert into asks (issue_key, author, question)
+		select key, '{"kind":"session","id":"s1"}', 'Rotate production now?' from issue returning id::text
+	`, deletedAt, deletedComment, standingComment, deletedMessage, standingMessage).Scan(&ask); err != nil {
 		t.Fatalf("seed the posts: %v", err)
 	}
 	base := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)

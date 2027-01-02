@@ -26,7 +26,6 @@ import (
 	apigraph "github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
@@ -157,9 +156,8 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 	}
 }
 
-// The release before names a message that its model read by the message's id. The bridge, or the copy for
-// an answer from before it, names the message's comment beside that. A source of the kind message is
-// judged as the comment with its id.
+// The release before named a message that its model read by the message's id, which is its comment's id
+// now. A source of the kind message is judged as the comment with its id.
 func TestShortCardWithdrawsTheAnswerTheReleaseBeforeGaveFromAMessage(t *testing.T) {
 	t.Parallel()
 	f := testserver.SeedProjectAccess(t, true)
@@ -168,16 +166,14 @@ func TestShortCardWithdrawsTheAnswerTheReleaseBeforeGaveFromAMessage(t *testing.
 	const answer = "The ferry leaves at six."
 	var message string
 	if err := f.Database.Pool.QueryRow(ctx, `
-		insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Six.') returning id::text`,
+		insert into comments (issue_key, author, body, moved) values ($1, '{"kind":"user","id":"alice"}', 'Six.', true) returning id::text`,
 		strings.TrimPrefix(f.Items["VAULT"][0], "issue ")).Scan(&message); err != nil {
 		t.Fatalf("write a message of the release before: %v", err)
 	}
-	const post = `insert into going_request_posts (request_id, message_id) values ($1, $2)`
 	cards := map[string]string{}
 	for name, source := range map[string]string{
-		"written while both releases run": post,
-		"written before the copy":         post,
-		"named by the kind message":       `insert into going_request_sources (request_id, kind, item_id) values ($1, 'message', $2)`,
+		"named by its comment":      `insert into going_request_posts (request_id, comment_id) values ($1, $2)`,
+		"named by the kind message": `insert into going_request_sources (request_id, kind, item_id) values ($1, 'message', $2)`,
 	} {
 		run, err := api.ServerRecordGoingRequestForTest(f.Served, ctx, model.Actor{Kind: "user", ID: "bob"}, "", "When does the ferry leave?")
 		if err != nil {
@@ -192,10 +188,6 @@ func TestShortCardWithdrawsTheAnswerTheReleaseBeforeGaveFromAMessage(t *testing.
 			t.Fatal(err)
 		}
 	}
-	apitest.SeedExec(t, f.Database, "a source with no comment beside it yet", `
-		delete from going_request_posts where request_id = $1 and comment_id is not null`, cards["written before the copy"])
-	apitest.SeedExec(t, f.Database, "the copy, not yet run", `update moved_posts_copy set done = false`)
-	storetest.CopyMovedPosts(t, f.Database)
 
 	read := func(id string) string {
 		t.Helper()

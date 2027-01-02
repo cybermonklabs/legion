@@ -235,14 +235,6 @@ func writerFor(t *testing.T, kind ItemKind) itemWriter {
 			               select id, 'b1', 'comment/' || id || '#b1', $2::integer, 'paragraph', 'sum', 'excerpt', 1, now(), case when $2::integer is null then now() end
 			               from unnest($1::uuid[]) id`,
 		}
-	case ItemMessage:
-		return itemWriter{
-			insertItems: `insert into messages (issue_key, author, body)
-			              select 'CORE-1', '{"kind":"user","id":"alice"}', $1::text from generate_series(1, $2::integer) returning id::text`,
-			insertBlocks: `insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at, removed_at)
-			               select id, 'b1', 'message/' || id || '#b1', $2::integer, 'paragraph', 'sum', 'excerpt', now(), now(), case when $2::integer is null then now() end
-			               from unnest($1::uuid[]) id`,
-		}
 	case ItemAsk:
 		return itemWriter{
 			insertItems: `insert into asks (issue_key, author, question)
@@ -273,7 +265,7 @@ type owedWindowFixture struct {
 // kind ItemsOwedWindows serves.
 func newOwedWindowFixture(t *testing.T, states []windowState) owedWindowFixture {
 	t.Helper()
-	return newOwedWindowFixtureOf(t, states, ItemComment, ItemMessage, ItemAsk)
+	return newOwedWindowFixtureOf(t, states, ItemComment, ItemAsk)
 }
 
 // newOwedWindowFixtureOf is newOwedWindowFixture for kinds alone: the plan test reads each kind
@@ -377,8 +369,7 @@ func writeWindowItems(t *testing.T, tx pgx.Tx, kind ItemKind, writer itemWriter,
 }
 
 // owedIDs is every item of kind the fixture wrote whose windows do not stand for its blocks, in
-// the order ItemsOwedWindows answers them. A message's comment is none of them: its windows come
-// from its own index, which the fixture leaves to run.
+// the order ItemsOwedWindows answers them.
 func (f owedWindowFixture) owedIDs(kind ItemKind) []string {
 	var owed []string
 	for _, item := range f.items[kind] {

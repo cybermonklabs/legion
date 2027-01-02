@@ -21,17 +21,13 @@ var textSearchTables = []textSearchTable{
 		insert: `insert into asks (id, issue_key, author, question, search)
 			select md5($1::text || n)::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'A question?', to_tsvector('english', $2::text)
 			from generate_series(1, $3::int) n`},
-	{name: "comments", function: "dispatch_comment_search_keys", key: "id", index: "comments_search",
+	{name: "comments", function: "dispatch_comment_search_keys", key: "id", index: "comments_search", owners: true, targets: true,
 		insert: `insert into comments (id, issue_key, author, body, search)
 			select md5($1::text || n)::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'A comment', to_tsvector('english', $2::text)
 			from generate_series(1, $3::int) n`},
 	{name: "document_search", function: "dispatch_document_search_keys", key: "artifact_id", index: "document_search_vector", owners: true,
 		insert: `insert into document_search (artifact_id, number, created_at, search)
 			select md5($1::text || n)::uuid, 1, now(), to_tsvector('english', $2::text) from generate_series(1, $3::int) n`},
-	{name: "messages", function: "dispatch_message_search_keys", key: "id", index: "messages_search", owners: true, targets: true,
-		insert: `insert into messages (id, issue_key, author, body, search)
-			select md5($1::text || n)::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'A message', to_tsvector('english', $2::text)
-			from generate_series(1, $3::int) n`},
 	{name: "search_text_versions", function: "dispatch_text_version_search_keys", key: "id", index: "search_text_versions_search", targets: true,
 		insert: `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
 			select 'comment', md5($1::text || n)::uuid::text, 'SEEDA', 1, 1, now(), 'A version', 'row', to_tsvector('english', $2::text)
@@ -130,8 +126,8 @@ func openTextSearchStore(t *testing.T) *Store {
 				continue
 			}
 			home := protection.home
-			if protection.conversation && table.name == "messages" {
-				home += ", issue_key = null, target = 'session:conversation'"
+			if protection.conversation && table.name == "comments" {
+				home += ", issue_key = null, direct_session_id = 'conversation'"
 			}
 			table.write(t, database, protection.label, "astrolabium notes", home, protection.targets, 1)
 		}

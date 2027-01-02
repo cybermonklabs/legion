@@ -19,15 +19,15 @@ type failedDelivery struct {
 
 var failedDeliveries = []failedDelivery{
 	{
-		name: "a message", table: "message_deliveries", where: "t.message_id = '{id}'",
+		name: "a direct post", table: "comment_deliveries", where: "t.comment_id = '{id}'",
 		source: []string{
-			`insert into messages (id, author, body, target) values ('{first}', '` + agentWrites + `', 'One.', 'role:reader')`,
-			`insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_quote) values ('{id}', 'KEYCASE-1', '` + carolWrites + `', 'Two.', 'role:reader', '{first}', 'One.')`,
+			`insert into comments (id, direct_session_id, author, body) values ('{first}', 'reader', '` + agentWrites + `', 'One.')`,
+			`insert into comments (id, direct_session_id, author, body, reply_to, replies_to_quote) values ('{id}', 'reader', '` + carolWrites + `', 'Two.', '{first}', 'One.')`,
 		},
-		restamp:  []string{`update messages set edited_at = now() where id = '{first}'`, `update messages set edited_at = now() where id = '{id}'`},
-		pending:  `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ('{id}', 1, 'btw', 'reader', 'pending')`,
-		fail:     `update message_deliveries set state = 'failed', error = 'Words.', error_author = '{author}' where message_id = '{id}'`,
-		inserted: `insert into message_deliveries (message_id, attempt, delivery, session_id, state, error, error_author) values ('{id}', 1, 'btw', 'reader', 'failed', 'Words.', '{author}')`,
+		restamp:  []string{`update comments set edited_at = now() where id = '{first}'`, `update comments set edited_at = now() where id = '{id}'`},
+		pending:  `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state) values ('{id}', 'session:reader', 1, 'btw', 'reader', 'pending')`,
+		fail:     `update comment_deliveries set state = 'failed', error = 'Words.', error_author = '{author}' where comment_id = '{id}'`,
+		inserted: `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, error_author) values ('{id}', 'session:reader', 1, 'btw', 'reader', 'failed', 'Words.', '{author}')`,
 	},
 	{
 		name: "a comment", table: "comment_deliveries", where: "t.comment_id = '{id}'",
@@ -50,10 +50,10 @@ func TestAnErrorTextLeavesADeliveryWaitingForItsSource(t *testing.T) {
 	database := openTestStore(t)
 	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
-	messagesAlone(t, database)
 	plant(t, database, "projects", map[string]any{"key": "SEEDC"})
 	placeSession(t, database, "placed-first", "SEEDB")
 	placeSession(t, database, "another", "SEEDC")
+	placeSession(t, database, "reader", "SEEDA")
 
 	at := 0
 	run := func(delivery failedDelivery, session, author string, inserted bool) (keys string, waited bool) {
@@ -86,7 +86,7 @@ func TestAnErrorTextLeavesADeliveryWaitingForItsSource(t *testing.T) {
 				if !strings.Contains(want, "SEEDB") || strings.Contains(want, "SEEDC") != (side == 1) {
 					t.Fatalf("the delivery of %s holds %q beside an agent of SEEDB with a text by %s", delivery.name, want, author)
 				}
-				session := fmt.Sprintf("late-%s-%d-%t", delivery.table, side, inserted)
+				session := fmt.Sprintf("late-%s-%d-%t", delivery.name, side, inserted)
 				if held, waited := run(delivery, session, author, inserted); !waited || held != want {
 					t.Errorf("the failed delivery of %s, inserted as failed: %t, by %s waits for its source: %t, and ends with %q, want %q", delivery.name, inserted, author, waited, held, want)
 				}
@@ -105,7 +105,7 @@ func TestAnErrorTextLeavesADeliveryWaitingForItsSource(t *testing.T) {
 		}
 		changeRow(t, database, strings.Replace(stamp, keeps, drops, 1))
 		for _, inserted := range []bool{false, true} {
-			if held, waited := run(delivery, fmt.Sprintf("control-%s-%t", delivery.table, inserted), carolWrites, inserted); waited {
+			if held, waited := run(delivery, fmt.Sprintf("control-%s-%t", delivery.name, inserted), carolWrites, inserted); waited {
 				t.Errorf("control: the delivery of %s, inserted as failed: %t, keeps its unknown copy and ends with %q", delivery.name, inserted, held)
 			}
 		}

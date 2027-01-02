@@ -443,7 +443,6 @@ var lineOwnFields = []string{"time", "path", "message_id", "dispatch_message_id"
 
 const seededLineTexts = `
 	select id::text from comments union all select body from comments
-	union all select id::text from messages union all select body from messages
 	union all select id::text from asks union all select question from asks`
 
 func requireLineCarriesNoSeededText(t *testing.T, database *store.Store, line string, also ...string) {

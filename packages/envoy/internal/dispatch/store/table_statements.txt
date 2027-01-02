@@ -57,7 +57,7 @@ ask_followers link | the sessions that follow a question | until every reader ta
 ask_rewrites text | the newest rewriting of each question by the model: the words before, and how it went
 asks text | the questions to a person, with their options and their state
 backlink_count_epochs duty | the number that, raised by one, makes every kept count of links invalid
-backlink_counts view | how many items link to a question, for the page that shows the number | from artifacts, ask_block_refs, ask_blocks, block_refs, comment_block_refs, comment_blocks, document_blocks, graph_nodes, graph_tuples, message_block_refs, message_blocks, refs
+backlink_counts view | how many items link to a question, for the page that shows the number | from artifacts, ask_block_refs, ask_blocks, block_refs, comment_block_refs, comment_blocks, document_blocks, graph_nodes, graph_tuples, refs
 backlink_marks duty | the questions whose kept count of links is out of date
 backlink_pending duty | the changed items for which the worker has still to find the questions whose count changed
 block_grammar_owed duty | the comments, questions and messages whose links to single blocks are read again | until refs_forms_owed names the rule, then INFRA-10507 deletes it | into refs_forms_owed
@@ -105,14 +105,13 @@ comment_acceptances judgement | that a session took a comment, so that no second
 comment_block_refs link | the links that each block of a comment contains, and since when | until one index holds the links of every text, then INFRA-10504 deletes it
 comment_block_state duty | which text of a comment its blocks were last made from, and whether that is owed again | until nodes hold the blocks of every text, then INFRA-10504 deletes it
 comment_block_texts text | the full text of each block of a comment at each revision that changed it | until text_editions answers, then INFRA-10504 deletes it | into text_editions
-comment_block_texts_owed duty | the comments made from messages whose block texts still have to be stored, with the blocks that the message had | until the messages are comments, then INFRA-10495 deletes it | nearest comment_block_state: a later edit overwrites the digest there
 comment_blocks text | the blocks into which a comment's text divides, also those since removed, each with a short piece of its words and a name that a link can use | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
 comment_deliveries delivery | each sending of a comment to a session or role, and how it ended
 comment_fallback_copies delivery | the second copies of a comment that an older build sent to a session or a role | until production holds no row of it, then INFRA-10507 deletes it
 comment_list_marks duty | for each comment of an issue or a document, the number that the comment list had when the comment last changed
 comment_mentions link | the sessions and roles that a comment names
 comment_parties_cursor duty | how far the walk is that gives older direct comments in the graph the two sides of their conversation | until no build writes one without them, then INFRA-187 deletes it | nearest key_fills: it serves the filling of projects alone
-comment_send_request_keys link | the repeat key with which a direct comment was sent | until comments has the column, then INFRA-10507 deletes it | into comments | replaces message_send_request_keys
+comment_send_request_keys link | the repeat key with which a direct comment was sent | until comments has the column, then INFRA-10507 deletes it | into comments | nearest request_keys: it forgets an answer after 24 hours unless the issue is in progress
 comment_thread_follows link | the choice of a session to follow a comment thread or to leave it; a session that only wrote in the thread has no row | until no release that writes it can run, then INFRA-10505 deletes it | into graph_tuples
 comment_watermarks duty | a number for each issue or document that rises with each change of its comments, so that a page can ask whether its list is current
 comments text | the comments: what was written, where it stands and what it answers
@@ -209,7 +208,7 @@ going_events event | what the first form of the command bar showed while it work
 going_plan_landings event | the calls that carried out a change of a command bar run's plan, with their answers
 going_plan_rows node | the single changes of a command bar run's plan
 going_plans node | each plan of changes that a run of the command bar put before a person, and its state
-going_request_posts link | the comments and messages whose text the model was given for a short answer of the command bar
+going_request_posts link | the comments whose text the model was given for a short answer of the command bar
 going_request_sources link | the items that a short answer of the command bar was given to read
 going_requests text | the words that a person gave the command bar in its first form | until going_runs holds its rows, then INFRA-10253 deletes it | into going_runs
 going_run_events event | what a run of the command bar showed while it worked, in order
@@ -243,7 +242,7 @@ issue_sessions view | the sessions that wrote on an issue, and when each first d
 issue_task_progress_rules duty | the version of an issue's main document from which its tasks were last counted, and the rule that counted them
 issues node | the issues: title, status, labels, order and place under another issue
 issues_never_appended view | the issues that have no event yet | from issues
-item_person_mentions link | the people whom a comment, question or message names
+item_person_mentions link | the people whom a comment or question names
 kept_delivery_expiries delivery | each copy of a comment or message that Envoy kept for a role until its time ran out | until one table holds every delivery of a post, then INFRA-10505 deletes it
 key_fill_control setting | whether the filling that key_fills follows is paused, and how fast it may go
 key_fills duty | how far each table is in getting the project of each of its rows
@@ -255,7 +254,7 @@ legion_observations observation | each change of a value of a daemon's state, fo
 legion_reads event | each reading of a daemon's state, and how it ended
 legion_settings setting | where the daemon of a project publishes its state
 machine_login_revocations duty | the people who lost their access while a sign-in of theirs on a machine may last; no build ends such a sign-in | until no running build writes it, then INFRA-10507 deletes it
-meaning_vectors view | the meaning numbers of each text in the form that the search reads, divided by project | from embeddings, issues, artifacts, comments, messages, asks
+meaning_vectors view | the meaning numbers of each text in the form that the search reads, divided by project | from embeddings, issues, artifacts, comments, asks
 meaning_vectors_fill duty | how far the first filling of the meaning search is | until that filling is done in every database, then INFRA-10507 deletes it
 meaning_vectors_owner_repairs duty | the items whose meaning numbers may be missing or may stand under the wrong project
 meaning_vectors_repeat_queue duty | the documents and comments for which it has to be worked out which pieces of text repeat another
@@ -312,12 +311,6 @@ merge_window_repairs duty | the pull requests whose merge facts have to be read 
 merge_window_repositories observation | what GitHub last said of a repository that the merge window reads: its default branch, the newest commit there, and its rules for a merge: required checks, reviews and the queue
 merge_window_stack_lending link | the issue of a pull request in a stack whose rank the pull request below it uses
 merge_window_verdicts event | the merge window's own check run on each commit, as last posted to GitHub | until check_run_verdicts holds its rows, then INFRA-10507 deletes it | into check_run_verdicts
-message_block_refs link | the links that each block of a message contains, and since when | until the messages are comments, then INFRA-187 deletes it | into comment_block_refs
-message_block_state duty | which text of a message its blocks were last made from, and whether that is owed again | until the messages are comments, then INFRA-187 deletes it | into comment_block_state
-message_blocks text | the blocks into which a message's text divides, also those since removed, each with a short piece of its words and a name that a link can use | until the messages are comments, then INFRA-187 deletes it | into comment_blocks
-message_deliveries delivery | each sending of a message to a session or a role, and how it ended | until the messages are comments, then INFRA-187 deletes it
-message_send_request_keys link | the repeat key with which a message was sent | until the messages are comments, then INFRA-187 deletes it
-messages text | the messages to sessions and on issues, written before they become comments | until the messages are comments, then INFRA-187 deletes it | into comments
 moved_posts_copy duty | how far the copying of the messages into comments is | until the message tables are gone and no build asks for it, then INFRA-187 deletes it | nearest release_pass_receipts: it says only that a pass is done, not where one stopped
 near_copy_checks event | each answer to the question whether a new issue is nearly a copy of another one, or a new question repeats one that a person already answered: refused, forced, warned, passed or not checked, with the issues or the questions that came closest
 new_issue_settings setting | the label and the session that the search bar offers for a new issue
@@ -331,7 +324,7 @@ person_node_notes duty | what one save has still to bring up to date in person_n
 person_nodes view | each thing that a person wrote or received, for the list of both | from graph_tuples, comments, artifacts, issues | nearest person_answers: each of its rows needs a question, and most comments of this list answer none
 podview_metric_cache observation | the last spend and the last turn of each session, as BigQuery answered them for the pod view
 podview_metric_refreshes duty | when BigQuery was last asked for each kind of number, the spend and the turns, and until when not to ask again
-post_body_history text | the earlier texts of an edited comment or message | until text_editions holds its rows, then INFRA-10504 deletes it
+post_body_history text | the earlier texts of an edited comment | until text_editions holds its rows, then INFRA-10504 deletes it
 priority_members view | every issue that belongs to a priority, by its own link or through an issue above it | from priority_tuples, issues
 priority_nodes node | the priorities, which are goals of the company, as things of the graph | until graph_nodes holds its rows, then INFRA-10503 deletes it | into graph_nodes
 priority_tuples link | which issue advances which priority, and each value that a priority was given, as links of the graph | until graph_tuples holds its rows, then INFRA-10503 deletes it | into graph_tuples
@@ -398,7 +391,7 @@ search_coverage_counts view | how many items of each kind there are, with and wi
 search_coverage_deltas duty | the changes that the first count of items with meaning numbers has not added yet | until every reader uses search_upkeep_counts, then INFRA-7301 deletes it | into search_upkeep_marks
 search_coverage_issues view | whether an issue's texts have meaning numbers, by the first count | from issues, artifacts, artifact_versions, embeddings, embedding_issue_sources | until every reader uses search_upkeep_issues, then INFRA-7301 deletes it | into search_upkeep_issues
 search_item_lengths view | how many items of each kind the word search has and how many words their texts have together, counted about once a minute, for ranking by length | from search_items, search_items_bm25_terms | nearest search_word_projects: it counts items by project with each write and holds no lengths
-search_items view | the text by which each item is found by its words | from issues, comments, asks, messages, artifacts, artifact_versions, file_text, document_search
+search_items view | the text by which each item is found by its words | from issues, comments, asks, artifacts, artifact_versions, file_text, document_search
 search_items_bm25_terms view | how often each word stands in a long item, and how long that text is, for ranking | from search_items
 search_items_bm25_terms_fill duty | how far the first filling of the words for ranking is | until that filling is done in every database, then INFRA-10507 deletes it
 search_items_queue duty | the items whose search text has to be made again
@@ -406,9 +399,9 @@ search_items_unwritten duty | the items whose words the index still has only in 
 search_opened_hits event | which result of a search somebody opened
 search_records event | each search that somebody made: the words, the filters and what came back
 search_term_queue duty | each change of an item's text, with the words before it, that the count of words of every ten minutes has not taken in | until the ranking reads search_word_counts alone, then INFRA-7302 deletes it
-search_term_stats view | how many items of a project hold a word, counted every ten minutes | from issues, document_search, artifacts, comments, asks, messages | until the ranking reads search_word_counts alone, then INFRA-7302 deletes it | into search_word_counts
-search_term_totals view | how many items a project has in the count of every ten minutes | from issues, document_search, artifacts, comments, asks, messages | until the ranking reads search_word_projects alone, then INFRA-7302 deletes it | into search_word_projects
-search_text_versions view | each text that an issue, comment, message or question has had, the present one included, for a search of what was true at a time | from events, issues, comments, messages, artifacts, artifact_versions, post_body_history, comment_blocks, comment_block_texts
+search_term_stats view | how many items of a project hold a word, counted every ten minutes | from issues, document_search, artifacts, comments, asks | until the ranking reads search_word_counts alone, then INFRA-7302 deletes it | into search_word_counts
+search_term_totals view | how many items a project has in the count of every ten minutes | from issues, document_search, artifacts, comments, asks | until the ranking reads search_word_projects alone, then INFRA-7302 deletes it | into search_word_projects
+search_text_versions view | each text that an issue, comment, message or question has had, the present one included, for a search of what was true at a time | from events, issues, comments, artifacts, artifact_versions, post_body_history, comment_blocks, comment_block_texts
 search_text_versions_fill duty | how far in the event log the earlier texts for the search are, and by which rules
 search_text_versions_spec view | whether the search words of the specification for an earlier text of an issue are stored with that text or are read from the document's version | from artifact_versions, search_text_versions
 search_upkeep_counts view | how many items of each kind there are, with and without meaning numbers | from embeddings, embedding_queue, search_upkeep_issues, artifact_versions, check_results, handoffs, components
@@ -451,13 +444,12 @@ text_editions text | each wording that a comment or a question has had, when and
 text_links link | the links that the text of a document, a comment or a question contains, the block that holds each, and since when | replaces refs
 text_tree_builds actor | the builds that read parsed texts, and the form that each reads
 text_tree_rebuild duty | how far the texts are parsed again for a new form
-text_trees view | the parsed form of a text, so that no page parses it again | from artifact_versions, comments, messages, broadcasts, asks, artifact_reviews, check_results, components, graph_nodes, graph_tuples
-user_agent_comment_thread_dismissed mark | that a person dismissed a conversation with a session that a comment began | until one table holds what a person marks on a session, then INFRA-10505 deletes it | replaces user_agent_thread_dismissed
+text_trees view | the parsed form of a text, so that no page parses it again | from artifact_versions, comments, broadcasts, asks, artifact_reviews, check_results, components, graph_nodes, graph_tuples
+user_agent_comment_thread_dismissed mark | that a person dismissed a conversation with a session that a comment began | until one table holds what a person marks on a session, then INFRA-10505 deletes it | nearest user_agent_state: it holds one time for the whole conversation with a session, not one for each thread
 user_agent_pin mark | that a person pinned a session | until one table holds what a person marks on a session, then INFRA-10505 deletes it
 user_agent_read mark | how far a person read a session's conversation | until one table holds what a person marks on a session, then INFRA-10505 deletes it
 user_agent_reply_read mark | each single reply of a session that a person read after the point that user_agent_read holds | until one table holds what a person marks on a session, then INFRA-10505 deletes it
 user_agent_state mark | up to where a person cleared a session's conversation | until one table holds what a person marks on a session, then INFRA-10505 deletes it
-user_agent_thread_dismissed mark | that a person dismissed one thread of their conversation with a session | until the messages are comments, then INFRA-10505 deletes it
 user_ask_snooze mark | until when a person put a question aside | until user_threads holds its rows, then INFRA-10505 deletes it | into user_threads
 user_document_reads mark | the version of a document that a person last read
 user_issue_state mark | what a person marked on an issue: pinned, dismissed, and how far they read

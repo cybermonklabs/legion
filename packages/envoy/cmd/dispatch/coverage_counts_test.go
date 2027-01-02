@@ -146,7 +146,7 @@ func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity stri
 	defer rows.Close()
 	kinds := map[string]model.SearchCoverageCounts{
 		"issue": report.Kinds.Issue, "document_block": report.Kinds.DocumentBlock, "comment_block": report.Kinds.CommentBlock,
-		"message_block": report.Kinds.MessageBlock, "ask_part": report.Kinds.AskPart,
+		"ask_part": report.Kinds.AskPart,
 	}
 	notIndexed := map[string]int64{}
 	for _, kind := range report.NotIndexed {

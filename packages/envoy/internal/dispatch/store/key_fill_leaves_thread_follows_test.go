@@ -101,6 +101,9 @@ func TestTheKeyFillEndsWhereverTheStepsOfItStand(t *testing.T) {
 			if left, err := keyFillsLeft(t.Context(), db.Pool); err != nil || len(left) != 0 {
 				t.Errorf("the key fill lacks %q (%v), want nothing", left, err)
 			}
+			if passed := countRowSecurityRows(t, db, "key_fills", "t.started_at is not null and t.done_at is not null and t.table_name in ("+QuoteLiterals(StepsOfMessages())+")"); passed != len(StepsOfMessages()) {
+				t.Errorf("the release before passes over %d steps of the messages, want %d", passed, len(StepsOfMessages()))
+			}
 		})
 	}
 }

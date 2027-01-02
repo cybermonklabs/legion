@@ -33,7 +33,6 @@ const (
 	unreadableLivePublic        = "PUB"
 	unreadableLiveOwner         = "grace@example.test"
 	unreadableLiveRestricted    = "heidi@example.test"
-	unreadableLiveOther         = "ivan@example.test"
 	unreadableLiveMissing       = "0195d1a0-5491-7000-8000-0000000dead0"
 	unreadableLiveCommit        = "0123456789abcdef0123456789abcdef01234567"
 	unreadableLiveActing        = "0195d1a0-5491-7000-8000-0000000ac7ed"
@@ -43,7 +42,7 @@ const (
 	unreadableLiveSweep         = "0195d1a0-5491-7000-8000-000000005eef"
 	unreadableLiveSweepComment  = "0195d1a0-5491-7000-8000-00000005c0de"
 	unreadableLiveSweepAsk      = "0195d1a0-5491-7000-8000-00000005a5c0"
-	unreadableLivePeopleSeed    = "0195d1a0-5491-7000-8000-0000000be0e1"
+	unreadableLivePublicAgent   = "0195d1a0-5491-7000-8000-0000000be0e1"
 	unreadableLivePartylessSeed = "0195d1a0-5491-7000-8000-00000000a0a0"
 	unreadableLiveSpec          = "# Spec\n\n:::requirement{#kept}\nThe row is kept.\n:::\n"
 	unreadableLiveVerification  = ":::check{#c1 negative_control=\"A row that is not kept.\"}\nThe row is kept.\n:::\n"
@@ -63,7 +62,7 @@ const (
 var unreadableLiveConversationKinds = []unreadableLiveKind{unreadableLiveMessage, unreadableLiveComment, unreadableLiveAsk}
 
 const (
-	unreadableLivePeopleThread = iota
+	unreadableLivePublicAgentThread = iota
 	unreadableLivePartylessMessage
 )
 
@@ -262,7 +261,7 @@ func (l *unreadableLiveServer) admits(caller unreadableLiveCaller, which int) bo
 func (l *unreadableLiveServer) requireRowAdmission(t *testing.T, caller unreadableLiveCaller, kind unreadableLiveKind, row unreadableLiveRow, want bool) {
 	t.Helper()
 	if !strings.HasPrefix(row.relationship, "conversation-") &&
-		row.relationship != "two-person-nonparty" && row.relationship != "parties-absent" {
+		row.relationship != "public-agent-nonparty" && row.relationship != "parties-absent" {
 		return
 	}
 	admitted := l.readCheck(t, caller, kind, row.id)
@@ -754,7 +753,6 @@ func unreadableLiveRouteRequired(t *testing.T, group string, route unreadableLiv
 			}
 			continue
 		}
-		peopleHidden := caller.restricted
 		var absentRefused bool
 		if route.kind == unreadableLiveMessage {
 			var absentChecked bool
@@ -764,8 +762,8 @@ func unreadableLiveRouteRequired(t *testing.T, group string, route unreadableLiv
 			}
 		}
 		if group == "admitted-rows" {
-			if !peopleHidden {
-				required = append(required, unreadableLiveCase(t, route, caller.name, "two-person-nonparty", "valid", "admitted/head-base"))
+			if !caller.restricted {
+				required = append(required, unreadableLiveCase(t, route, caller.name, "public-agent-nonparty", "valid", "admitted/head-base"))
 			}
 			if !absentRefused {
 				required = append(required, unreadableLiveCase(t, route, caller.name, "parties-absent", "valid", "admitted/head-base"))
@@ -783,8 +781,8 @@ func unreadableLiveRouteRequired(t *testing.T, group string, route unreadableLiv
 			relationships = append(relationships, "restricted-public")
 		}
 		if route.kind == unreadableLiveMessage {
-			if peopleHidden {
-				relationships = append(relationships, "two-person-nonparty")
+			if caller.restricted {
+				relationships = append(relationships, "public-agent-nonparty")
 			}
 			if absentRefused {
 				relationships = append(relationships, "parties-absent")
@@ -802,8 +800,8 @@ func unreadableLiveRouteRequired(t *testing.T, group string, route unreadableLiv
 				required = append(required, unreadableLiveCase(t, route, caller.name, relationship, bodyForm, "hidden/missing"))
 			}
 			if route.kind == unreadableLiveMessage && caller.gated {
-				if !peopleHidden {
-					required = append(required, unreadableLiveCase(t, route, caller.name, "two-person-nonparty", bodyForm, "gate-refused/missing"))
+				if !caller.restricted {
+					required = append(required, unreadableLiveCase(t, route, caller.name, "public-agent-nonparty", bodyForm, "gate-refused/missing"))
 				}
 				if !absentRefused {
 					required = append(required, unreadableLiveCase(t, route, caller.name, "parties-absent", bodyForm, "gate-refused/missing"))
@@ -932,7 +930,7 @@ func unreadableLiveHiddenComparisons(t *testing.T, head, base *unreadableLiveSer
 			for _, row := range head.hiddenFor(caller, route.kind) {
 				comparison := "hidden/missing"
 				if caller.gated() &&
-					((row.relationship == "two-person-nonparty" && !caller.restricted) ||
+					((row.relationship == "public-agent-nonparty" && !caller.restricted) ||
 						(row.relationship == "parties-absent" && !head.partylessRefused[caller.name])) {
 					comparison = "gate-refused/missing"
 				}
@@ -1379,18 +1377,15 @@ func (l *unreadableLiveServer) conversationRows(t *testing.T, rig *e2eRig) map[u
 
 func (l *unreadableLiveServer) noPartyRows(t *testing.T, rig *e2eRig) [2]unreadableLiveRow {
 	t.Helper()
-	people := l.direct(t, rig, unreadableLivePeopleSeed)
-	unreadableLiveChange(t, l.server, "the target of the thread between two people", `update messages set target = $2 where id = $1`,
-		people, "person:"+unreadableLiveOther)
-	unreadableLiveChange(t, l.server, "the parties of the thread between two people",
-		`update graph_nodes set parties = $2 where kind = 'message' and id = $1`,
-		people, []string{"person:" + unreadableLiveOwner, "person:" + unreadableLiveOther})
+	public := l.direct(t, rig, unreadableLivePublicAgent)
+	l.server.exec(t, "the project of session "+unreadableLivePublicAgent,
+		`insert into session_projects (session_id, project_key) values ($1, $2)`, unreadableLivePublicAgent, unreadableLivePublic)
 	partyless := l.direct(t, rig, unreadableLivePartylessSeed)
 	unreadableLiveChange(t, l.server, "the parties of the message whose parties are absent",
-		`update graph_nodes set parties = null where kind = 'message' and id = $1`, partyless)
+		`update graph_nodes set parties = null where kind = 'comment' and id = $1`, partyless)
 	var rows [2]unreadableLiveRow
-	rows[unreadableLivePeopleThread] = unreadableLiveRow{
-		name: "the thread between " + unreadableLiveOwner + " and " + unreadableLiveOther, relationship: "two-person-nonparty", id: people, author: unreadableLiveOwner}
+	rows[unreadableLivePublicAgentThread] = unreadableLiveRow{
+		name: "the message from " + unreadableLiveOwner + " to an agent of " + unreadableLivePublic, relationship: "public-agent-nonparty", id: public, author: unreadableLiveOwner}
 	rows[unreadableLivePartylessMessage] = unreadableLiveRow{
 		name: "the message from " + unreadableLiveOwner + " whose parties are absent", relationship: "parties-absent", id: partyless, author: unreadableLiveOwner}
 	return rows

@@ -36,7 +36,6 @@ const mainClosureQuery = `
 			where (r.to_kind in ('artifact', 'block') and (r.to_kind = 'artifact' or block_target.held is not null)) and (
 				  (r.from_kind = 'ask'      and r.from_id in (select id::text from asks      where issue_key = $1))
 				or (r.from_kind = 'comment'  and r.from_id in (select id::text from comments  where issue_key = $1))
-				or (r.from_kind = 'message'  and r.from_id in (select id::text from messages  where issue_key = $1))
 				or (r.from_kind = 'artifact' and r.from_id in (select id::text from artifacts where issue_key = $1))
 			)
 			union
@@ -370,7 +369,6 @@ func TestTheOutStatementResolvesOnlyALinkToABlockAsABlock(t *testing.T) {
 		with sources (kind, id) as (
 			select 'artifact', a.id::text from artifacts a where a.issue_key = $1
 			union all select 'comment', x.id::text from comments x where x.issue_key = $1
-			union all select 'message', x.id::text from messages x where x.issue_key = $1
 			union all select 'ask', x.id::text from asks x where x.issue_key = $1
 		), held (to_kind) as (
 			select r.to_kind from sources s join refs r on r.from_kind = s.kind and r.from_id = s.id
@@ -754,8 +752,9 @@ func insertItemWithID(t *testing.T, tx pgx.Tx, kind ItemKind, id, issueKey strin
 	if kind == ItemAsk {
 		column = "question"
 	}
-	if _, err := tx.Exec(context.Background(), `insert into `+tables.items+` (id, issue_key, author, `+column+`)
-		values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'cites')`, id, issueKey); err != nil {
+	moved, value := movedColumn(kind)
+	if _, err := tx.Exec(context.Background(), `insert into `+tables.items+` (id, issue_key, author, `+column+moved+`)
+		values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'cites'`+value+`)`, id, issueKey); err != nil {
 		t.Fatalf("insert %s %s: %v", kind, id, err)
 	}
 }

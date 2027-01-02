@@ -19,11 +19,11 @@ func TestMissingHeldProjectStaysOutsideProjectAcrossPublicAndPrivateCreation(t *
 		t.Run("later_"+visibility+"_project", func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
-			messagesAlone(t, database)
 			ctx := context.Background()
 			plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 			changeRow(t, database, `insert into agent_sessions (id, project_key, placed_by_broker, target_project_keys)
 				values ('broker-alpha', 'ALPHA', true, '{}')`)
+			beginKeyFills(t, database)
 
 			turnRowSecurityOnForTest(t, database)
 			request, err := openRequestPoolAtItsShare(ctx, database.Pool)
@@ -37,30 +37,30 @@ func TestMissingHeldProjectStaysOutsideProjectAcrossPublicAndPrivateCreation(t *
 			spoofID := uuid.NewString()
 
 			writerCtx := WithViewer(ctx, Viewer{Sees: []string{"ALPHA"}, Person: "carol", HeldTo: "BRK", Open: true})
-			if _, err := request.Exec(writerCtx, `insert into messages (id, target, author, body) values ($1, 'person:carol', '{"kind":"user","id":"carol"}', 'before BRK existed')`, unplacedID); err != nil {
-				t.Fatalf("insert unplaced message under nonexistent held project: %v", err)
+			if _, err := request.Exec(writerCtx, `insert into comments (id, direct_session_id, author, body) values ($1, 'conversation', '{"kind":"user","id":"carol"}', 'before BRK existed')`, unplacedID); err != nil {
+				t.Fatalf("insert unplaced post under nonexistent held project: %v", err)
 			}
-			if _, err := request.Exec(writerCtx, `insert into messages (id, target, author, body) values ($1, 'person:carol', '{"kind":"session","id":"broker-alpha"}', 'broker session fallback')`, brokerID); err != nil {
-				t.Fatalf("insert broker-session message under nonexistent held project: %v", err)
+			if _, err := request.Exec(writerCtx, `insert into comments (id, direct_session_id, author, body) values ($1, 'conversation', '{"kind":"session","id":"broker-alpha"}', 'broker session fallback')`, brokerID); err != nil {
+				t.Fatalf("insert broker-session post under nonexistent held project: %v", err)
 			}
 
 			alphaWriterCtx := WithViewer(ctx, Viewer{Sees: []string{"ALPHA"}, Person: "carol", HeldTo: "ALPHA", Open: true})
-			if _, err := request.Exec(alphaWriterCtx, `insert into messages (id, target, author, body, writer_origin) values ($1, 'person:carol', '{"kind":"user","id":"carol"}', 'spoof attempt', 'missing-project')`, spoofID); err != nil {
+			if _, err := request.Exec(alphaWriterCtx, `insert into comments (id, direct_session_id, author, body, writer_origin) values ($1, 'conversation', '{"kind":"user","id":"carol"}', 'spoof attempt', 'missing-project')`, spoofID); err != nil {
 				t.Fatalf("insert spoofing control: %v", err)
 			}
-			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, spoofID),
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comments t where id = $1`, spoofID),
 				`{"project_key":"ALPHA","owner":null,"parties":null,"writer_project":"ALPHA","writer_recorded":true,"writer_decides":true,"writer_origin":"credential"}`)
 
-			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, unplacedID),
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comments t where id = $1`, unplacedID),
 				`{"project_key":null,"owner":"person:carol","parties":["person:carol"],"writer_project":"BRK","writer_recorded":true,"writer_decides":true,"writer_origin":"missing-project"}`)
-			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, brokerID),
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comments t where id = $1`, brokerID),
 				`{"project_key":"ALPHA","owner":null,"parties":null,"writer_project":"BRK","writer_recorded":true,"writer_decides":true,"writer_origin":"missing-project"}`)
 
 			changeRow(t, database, fmt.Sprintf(`insert into projects (key, name, default_assignee, visibility) values ('BRK', 'Broker', 'alice@example.com', '%s')`, visibility))
 
-			requireRowSecurityExpectedKeys(t, database, []string{"messages"})
+			requireRowSecurityExpectedKeys(t, database, []string{"comments"})
 
-			expectedSQL, err := RowSecurityExpectedKeys(RowSecurityClasses, "messages")
+			expectedSQL, err := RowSecurityExpectedKeys(RowSecurityClasses, "comments")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -76,7 +76,7 @@ func TestMissingHeldProjectStaysOutsideProjectAcrossPublicAndPrivateCreation(t *
 			} {
 				var stored, computed string
 				if err := database.Pool.QueryRow(ctx, `select coalesce(t.project_key, ''), coalesce(k.key_project_key, '')
-					from public.messages t cross join lateral (`+withoutOriginSQL+`) k where t.id = $1::uuid`, tc.id).Scan(&stored, &computed); err != nil {
+					from public.comments t cross join lateral (`+withoutOriginSQL+`) k where t.id = $1::uuid`, tc.id).Scan(&stored, &computed); err != nil {
 					t.Fatalf("control query for %s: %v", tc.name, err)
 				}
 				if stored != tc.wantStored || computed != tc.wantControl {
@@ -87,16 +87,16 @@ func TestMissingHeldProjectStaysOutsideProjectAcrossPublicAndPrivateCreation(t *
 			if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 				t.Fatalf("FillKeys after BRK creation: %v", err)
 			}
-			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, unplacedID),
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comments t where id = $1`, unplacedID),
 				`{"project_key":null,"owner":"person:carol","parties":["person:carol"],"writer_project":"BRK","writer_recorded":true,"writer_decides":true,"writer_origin":"missing-project"}`)
-			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, brokerID),
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comments t where id = $1`, brokerID),
 				`{"project_key":"ALPHA","owner":null,"parties":null,"writer_project":"BRK","writer_recorded":true,"writer_decides":true,"writer_origin":"missing-project"}`)
 
 			readCount := func(viewer Viewer, id string) int {
 				t.Helper()
 				var n int
-				if err := request.QueryRow(WithViewer(ctx, viewer), `select count(*) from messages where id = $1`, id).Scan(&n); err != nil {
-					t.Fatalf("read message %s as %+v: %v", id, viewer, err)
+				if err := request.QueryRow(WithViewer(ctx, viewer), `select count(*) from comments where id = $1`, id).Scan(&n); err != nil {
+					t.Fatalf("read post %s as %+v: %v", id, viewer, err)
 				}
 				return n
 			}
@@ -114,12 +114,12 @@ func TestMissingHeldProjectStaysOutsideProjectAcrossPublicAndPrivateCreation(t *
 			}
 
 			afterBRKCtx := WithViewer(ctx, Viewer{Sees: []string{"ALPHA", "BRK"}, Person: "carol", HeldTo: "BRK", Open: true})
-			if _, err := request.Exec(afterBRKCtx, `update messages set body = 'after BRK existed', edited_at = now() where id = $1`, unplacedID); err != nil {
+			if _, err := request.Exec(afterBRKCtx, `update comments set body = 'after BRK existed', edited_at = now() where id = $1`, unplacedID); err != nil {
 				t.Fatalf("replacing update after BRK creation: %v", err)
 			}
-			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from messages t where id = $1`, unplacedID),
+			requireRowSecurityFields(t, database.Pool.QueryRow(ctx, `select to_jsonb(t) from comments t where id = $1`, unplacedID),
 				`{"project_key":"BRK","owner":null,"parties":null,"writer_project":"BRK","writer_recorded":true,"writer_decides":true,"writer_origin":"credential"}`)
-			requireRowSecurityExpectedKeys(t, database, []string{"messages"})
+			requireRowSecurityExpectedKeys(t, database, []string{"comments"})
 
 			if visibility == "private" {
 				if got := readCount(outsiderFull, unplacedID); got != 0 {

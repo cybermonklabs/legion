@@ -25,19 +25,20 @@ var longWord = strings.Repeat("é", 9000)
 var editionsBegan = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 
 type editionsWorld struct {
-	t        testing.TB
-	database *store.Store
-	steps    *tablecopytest.Steps
-	copied   store.TableCopier
-	document string
-	owner    store.Owner
-	saves    int
-	events   int
+	t           testing.TB
+	database    *store.Store
+	steps       *tablecopytest.Steps
+	copied      store.TableCopier
+	document    string
+	owner       store.Owner
+	saves       int
+	events      int
+	textsToCome map[string]map[string]string
 }
 
 func newEditionsWorld(t testing.TB) *editionsWorld {
 	t.Helper()
-	w := &editionsWorld{t: t, database: storetest.Open(t), owner: store.IssueOwner("EDN-1")}
+	w := &editionsWorld{t: t, database: storetest.Open(t), owner: store.IssueOwner("EDN-1"), textsToCome: map[string]map[string]string{}}
 	w.steps = tablecopytest.Of(t, w.database.Pool, TextEditionsCopy, func() tablecopytest.Job { return w.job(w.copied) })
 	w.exec(`insert into projects (key, name, default_assignee) values ('EDN', 'Editions', 'alice'), ('EDP', 'Papers', 'alice')`)
 	w.exec(`insert into issues (key, project_key, number, title, created_by, rank) values ('EDN-1', 'EDN', 1, 'Editions', '{"kind":"user","id":"alice"}', 'U')`)

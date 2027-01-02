@@ -483,7 +483,7 @@ func DatabaseFingerprintRows(table string) string {
 	case "event_delivery_state":
 		return `(select to_jsonb(s) - array['published_at', 'published_destinations', 'refused_destinations', 'attempt_count', 'next_attempt_at',
 				'publish_error', 'owed_keys', 'owed_seq'] as written from ` + stored + ` s) t`
-	case "comment_deliveries", "message_deliveries":
+	case "comment_deliveries":
 		return `(select case when d.state = 'pending' then to_jsonb(d) - 'claimed_at' else to_jsonb(d) end as written
 				from ` + stored + ` d) t`
 	case "delivery_intents":

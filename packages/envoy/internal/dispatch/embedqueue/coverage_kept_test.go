@@ -235,7 +235,7 @@ func requireFoldBesideLiveWrites(t *testing.T, kind string) {
 	first := liveWrites{suffix: "1", embedWindow: [2]string{"document_block", "document_block/oracle#pending"},
 		deleteWindow: [2]string{"comment_block", "comment_block/oracle#current"},
 		editIssue:    "ORCL-1", embedIssue: "ORCL-13", deleteIssue: "LIVE-0", deleteComponent: "live-0"}
-	second := liveWrites{suffix: "2", embedWindow: [2]string{"message_block", "message_block/oracle#pending"},
+	second := liveWrites{suffix: "2", embedWindow: [2]string{"comment_block", "comment_block/oracle#pending"},
 		deleteWindow: [2]string{"ask_part", "ask_part/oracle#current"},
 		editIssue:    "ORCL-2", embedIssue: "ORCL-12", deleteIssue: "LIVE-00", deleteComponent: "live-00"}
 

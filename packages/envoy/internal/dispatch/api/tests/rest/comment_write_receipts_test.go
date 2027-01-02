@@ -259,11 +259,10 @@ func TestAReceiptAlreadyWrittenStaysWrittenAfterAnotherPromisingTake(t *testing.
 	}
 }
 
-// TestTheReceiptOfACarriedPostOutlastsAWriteOfItsMessage: a post the release before wrote as a
-// message is taken and reported written on its comment like any other. The bridge that copies the
-// message's attempt onto the comment's names its columns, so a later write of the message's attempt
-// leaves the receipt as it is.
-func TestTheReceiptOfACarriedPostOutlastsAWriteOfItsMessage(t *testing.T) {
+// TestTheReceiptOfACarriedPostOutlastsAnotherWriteOfItsAttempt: a post that an earlier release wrote as
+// a message is taken and reported written on its comment like any other. The release before writes the
+// attempt without naming its receipt, and such a write leaves the receipt as it is.
+func TestTheReceiptOfACarriedPostOutlastsAnotherWriteOfItsAttempt(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
 	post := rig.CarriedMessage(t, model.Actor{Kind: "user", ID: "alice"}, "session:"+apitest.DirectSession, apitest.DirectSession, "sent",
@@ -277,11 +276,11 @@ func TestTheReceiptOfACarriedPostOutlastsAWriteOfItsMessage(t *testing.T) {
 		t.Fatalf("S's receipt for the carried post: status=%d body=%s", written.Code, written.Body.String())
 	}
 	stored := apitest.DecodeBody[receiptAttempt](t, written)
-	apitest.SeedExec(t, rig.Database, "write the message's attempt as the release before writes it",
-		`update message_deliveries set state = 'sent', error = null, envelope_id = 'envelope-again' where message_id = $1 and attempt = 1`, post)
+	apitest.SeedExec(t, rig.Database, "write the attempt as the release before writes it",
+		`update comment_deliveries set state = 'sent', error = null, envelope_id = 'envelope-again' where comment_id = $1 and attempt = 1`, post)
 	if got := readAttempt(t, rig, post); receiptOf(got) != "written" || got.WriteReceiptAt == nil ||
 		!got.WriteReceiptAt.Equal(*stored.WriteReceiptAt) {
-		t.Fatalf("after a write of the message's attempt alice reads %+v, want written at %v", got, stored.WriteReceiptAt)
+		t.Fatalf("after another write of the attempt alice reads %+v, want written at %v", got, stored.WriteReceiptAt)
 	}
 }
 

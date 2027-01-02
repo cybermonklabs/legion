@@ -545,7 +545,7 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 			}
 		}
 	}
-	markedAlone := []string{"comment_blocks", "message_blocks"}
+	markedAlone := []string{"comment_blocks"}
 	marked := slices.DeleteFunc(slices.Clone(keptCountedRelations), func(relation string) bool {
 		return slices.Contains(markedAlone, relation)
 	})
@@ -567,7 +567,7 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	var want []string
-	for _, relation := range slices.Concat(keptCountedRelations, []string{"message_block_refs", "message_blocks"}) {
+	for _, relation := range keptCountedRelations {
 		for _, event := range keptCountEvents {
 			want = append(want, relation+" backlink_mark_"+relation+"_"+event)
 		}

@@ -125,21 +125,10 @@ func storeSize(t *testing.T, database *store.Store) (nodes, tuples int64) {
 	return nodes, tuples
 }
 
-func hideTheMessageTables(t *testing.T, database *store.Store) {
-	t.Helper()
-	for _, table := range []string{"messages", "message_deliveries", "message_blocks", "message_block_state",
-		"message_block_refs", "message_send_request_keys", "user_agent_thread_dismissed"} {
-		if _, err := database.Pool.Exec(context.Background(), `alter table `+table+` rename to hidden_`+table); err != nil {
-			t.Fatalf("hide %s: %v", table, err)
-		}
-	}
-}
-
-// Every stored message is a comment with the same id, so the backfill's session and role passes
-// read a moved post through its comment alone: with every message table gone, a message to a role
-// whose attempt reached a session still gives that session its node, and the role its node and its
-// page. No event names either, so only the rows the bridge carried to the comment side name them.
-func TestTheBackfillGivesAMovedPostsSessionAndRoleTheirNodesWithTheMessageTablesGone(t *testing.T) {
+// The backfill's session and role passes read a moved post through its comment: a post to a role
+// whose attempt reached a session gives that session its node, and the role its node and its page.
+// No event names either, so only the comment's own mention and attempt name them.
+func TestTheBackfillGivesAMovedPostsSessionAndRoleTheirNodes(t *testing.T) {
 	const (
 		role    = "backfill-moved-role"
 		session = "ses_backfill_moved_reader"
@@ -155,18 +144,23 @@ func TestTheBackfillGivesAMovedPostsSessionAndRoleTheirNodesWithTheMessageTables
 	}
 	var message string
 	if err := database.Pool.QueryRow(ctx, `
-		insert into messages (issue_key, author, body, target)
-		values ('MOVED-1', '{"kind":"user","id":"alice"}', 'For the role alone.', $1)
+		insert into comments (issue_key, author, body, moved)
+		values ('MOVED-1', '{"kind":"user","id":"alice"}', 'For the role alone.', true)
 		returning id::text
-	`, "role:"+role).Scan(&message); err != nil {
-		t.Fatalf("write the message to the role: %v", err)
+	`).Scan(&message); err != nil {
+		t.Fatalf("write the post to the role: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1::uuid, 1, 'steer', $2, 'sent')
-	`, message, session); err != nil {
+		insert into comment_mentions (comment_id, target, delivery) values ($1::uuid, $2, 'steer')
+	`, message, "role:"+role); err != nil {
+		t.Fatalf("write the post's mention of the role: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+		values ($1::uuid, $2, 1, 'steer', $3, 'sent')
+	`, message, "role:"+role, session); err != nil {
 		t.Fatalf("write the attempt that reached %s: %v", session, err)
 	}
-	hideTheMessageTables(t, database)
 
 	if _, err := backfillSessions(ctx, database); err != nil {
 		t.Fatalf("backfill the sessions: %v", err)

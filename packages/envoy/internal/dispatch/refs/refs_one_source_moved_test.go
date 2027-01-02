@@ -8,27 +8,19 @@ import (
 )
 
 // TestTheOneSourceSeedOwesAMovedPostAsItsComment: the message kind of the one source seed reads
-// the moved posts' comments, the comments of the same ids as the messages, and owes each as its
-// comment. A moved post on an issue whose comment holds a key written bare in code, where its
-// message does not, is owed as ('comment', id) by the message kind's batch from the kind's start
+// the moved posts' comments and owes each as its comment. A moved post on an issue that holds a key
+// written bare in code is owed as ('comment', id) by the message kind's batch from the kind's start
 // and from a key below the post, and the batch after the kind's end reads the artifacts.
-// Production change that fails it: a message kind that reads the messages table, whose row holds
-// no code here, so the batch owes nothing.
+// Production change that fails it: a message kind that reads no comment, so the batch owes nothing.
 func TestTheOneSourceSeedOwesAMovedPostAsItsComment(t *testing.T) {
 	t.Parallel()
 	tx := formsOwedFixture(t)
 	ctx := context.Background()
 	var post string
-	if err := tx.QueryRow(ctx, `insert into messages (issue_key, author, body)
-		values ('CORE-1', '{"kind":"session","id":"s1"}', 'See CORE-1.') returning id::text`).Scan(&post); err != nil {
-		t.Fatalf("write the base's message: %v", err)
+	if err := tx.QueryRow(ctx, "insert into comments (issue_key, author, body, moved)"+
+		` values ('CORE-1', '{"kind":"session","id":"s1"}', $1, true) returning id::text`, "See `CORE-1`.").Scan(&post); err != nil {
+		t.Fatalf("write the moved post: %v", err)
 	}
-	execAll(t, tx, nil, `select set_config('dispatch.mirroring', 'on', true)`)
-	tag, err := tx.Exec(ctx, "update comments set body = 'See `CORE-1`.' where id = $1 and moved", post)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("write the moved post's comment apart from its message: %v rows, %v", tag.RowsAffected(), err)
-	}
-	execAll(t, tx, nil, `select set_config('dispatch.mirroring', '', true)`)
 
 	below := "00000000-0000-0000-0000-000000000000"
 	for _, cursor := range []struct {

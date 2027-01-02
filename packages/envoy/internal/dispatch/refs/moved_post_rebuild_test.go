@@ -11,10 +11,9 @@ import (
 )
 
 // rebuild-refs re-indexes every comment, the comments of moved posts among them, and its orphan
-// sweep reads a message's own references as standing while the comment with its id stands on an
-// issue: every stored message is a comment with the same id, and the build before this one, after a
-// rollback, reads the references of the message. Those of a message no comment stands for are swept.
-func TestARebuildKeepsAMovedPostsMessageSideReferences(t *testing.T) {
+// sweep deletes each reference that starts at a message, whether or not a comment has its id: the
+// comment has its own.
+func TestARebuildSweepsTheReferencesThatStartAtAMessage(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -25,8 +24,8 @@ func TestARebuildKeepsAMovedPostsMessageSideReferences(t *testing.T) {
 			t.Fatalf("create CORE-2: %v", err)
 		}
 	})
-	post := newBasePost(t, database, "CORE-1", "Hello.\n\nSee dispatch://CORE-2.")
-	post.cite("b2", "issue", "CORE-2")
+	post := newMovedPost(t, database, "CORE-1", "Hello.\n\nSee dispatch://CORE-2.")
+	post.cite(ItemMessage, "issue", "CORE-2")
 	var gone string
 	if err := database.Pool.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&gone); err != nil {
 		t.Fatalf("draw a uuid: %v", err)
@@ -39,15 +38,15 @@ func TestARebuildKeepsAMovedPostsMessageSideReferences(t *testing.T) {
 	if err != nil {
 		t.Fatalf("rebuild-refs: %v", err)
 	}
-	if report.Comments != 1 || report.Orphans != 1 {
-		t.Errorf("rebuild = %#v, want the moved post's comment re-indexed and the gone message's reference swept", report)
+	if report.Comments != 1 || report.Orphans != 2 {
+		t.Errorf("rebuild = %#v, want the moved post's comment re-indexed and the references of the two messages swept", report)
 	}
-	for _, kind := range []string{"comment", "message"} {
-		if edges := edgesFrom(t, database.Pool, kind, post.id); !slices.Equal(edges, []string{"issue CORE-2"}) {
-			t.Errorf("the moved post's %s side holds the references %v after rebuild-refs, want its mention of CORE-2", kind, edges)
+	if edges := edgesFrom(t, database.Pool, "comment", post.id); !slices.Equal(edges, []string{"issue CORE-2"}) {
+		t.Errorf("the moved post's comment holds the references %v after rebuild-refs, want its mention of CORE-2", edges)
+	}
+	for _, message := range []string{post.id, gone} {
+		if edges := edgesFrom(t, database.Pool, "message", message); len(edges) != 0 {
+			t.Errorf("the message %s keeps the references %v after rebuild-refs, want none", message, edges)
 		}
-	}
-	if edges := edgesFrom(t, database.Pool, "message", gone); len(edges) != 0 {
-		t.Errorf("the gone message keeps the references %v after rebuild-refs, want none", edges)
 	}
 }

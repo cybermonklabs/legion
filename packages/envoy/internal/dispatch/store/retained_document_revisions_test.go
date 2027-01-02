@@ -141,9 +141,8 @@ func TestDocumentRemovalProofRequiresAnActualDelete(t *testing.T) {
 	retainedRevisionKeys(t, database, document, "SEEDA", "")
 }
 
-// TestAnIssueIsDeletedInOneStatementWithWhatItHolds: the browser tests' reset deletes an issue and its document, question,
-// comment and message at once, so their triggers raise the revision of an issue whose row is gone. The control refuses
-// that.
+// TestAnIssueIsDeletedInOneStatementWithWhatItHolds: the browser tests' reset deletes an issue and its document, question
+// and comment at once, so their triggers raise the revision of an issue whose row is gone. The control refuses that.
 func TestAnIssueIsDeletedInOneStatementWithWhatItHolds(t *testing.T) {
 	database := openTestStore(t)
 	facts.LoadHandWrittenRows(t, database.Pool)
@@ -157,7 +156,6 @@ func TestAnIssueIsDeletedInOneStatementWithWhatItHolds(t *testing.T) {
 		contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown) select id, 1, 'Words.' from artifacts where issue_key = 'SEEDA-7'`)
 		contentExec(t, database, `insert into asks (issue_key, author, question) values ('SEEDA-7', $1, 'Ready?')`, author)
 		contentExec(t, database, `insert into comments (issue_key, author, body) values ('SEEDA-7', $1, 'A comment.')`, author)
-		contentExec(t, database, `insert into messages (issue_key, author, body) values ('SEEDA-7', $1, 'A message.')`, author)
 	}
 	revision := func() (sum int64) {
 		t.Helper()
@@ -173,8 +171,7 @@ func TestAnIssueIsDeletedInOneStatementWithWhatItHolds(t *testing.T) {
 				versions as (delete from artifact_versions where artifact_id in (select id from artifacts where issue_key = 'SEEDA-7')),
 				counts as (delete from artifact_version_counts where artifact_id in (select id from artifacts where issue_key = 'SEEDA-7')),
 				questions as (delete from asks where issue_key = 'SEEDA-7'),
-				posts as (delete from comments where issue_key = 'SEEDA-7'),
-				sent as (delete from messages where issue_key = 'SEEDA-7')
+				posts as (delete from comments where issue_key = 'SEEDA-7')
 			delete from issues where key = 'SEEDA-7'`)
 		return err
 	}

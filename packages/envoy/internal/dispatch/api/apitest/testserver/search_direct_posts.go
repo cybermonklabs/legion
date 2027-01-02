@@ -13,17 +13,17 @@ import (
 
 func (rig *DirectPostRig) BaseDirectMessage(t *testing.T, session, body string) string {
 	t.Helper()
-	ctx := context.Background()
 	var id string
-	if err := rig.Database.Pool.QueryRow(ctx, `
-		insert into messages (author, body, target) values ($1::jsonb, $2, $3) returning id::text`,
-		`{"kind":"user","id":"alice"}`, body, "session:"+session).Scan(&id); err != nil {
+	if err := rig.Database.Pool.QueryRow(context.Background(), `
+		insert into comments (direct_session_id, author, body, moved) values ($1, '{"kind":"user","id":"alice"}', $2, true) returning id::text`,
+		session, body).Scan(&id); err != nil {
 		t.Fatalf("write a base direct message to %s: %v", session, err)
 	}
-	if _, err := rig.Database.Pool.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'steer', $2, 'sent')`, id, session); err != nil {
-		t.Fatalf("write the sent attempt of the base message %s: %v", id, err)
-	}
+	apitest.SeedExec(t, rig.Database, "the mention of the base message "+id, `
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:' || $2::text, 'steer', $2)`, id, session)
+	apitest.SeedExec(t, rig.Database, "the sent attempt of the base message "+id, `
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, queues_unknown_session)
+		values ($1, 'session:' || $2::text, 1, 'steer', $2, 'sent', true)`, id, session)
 	return id
 }
 
@@ -56,10 +56,8 @@ func (rig *ReleaseOneRig) drainSearchItems(t *testing.T) {
 	}
 }
 
-func (rig *ReleaseOneRig) baseEditOfAMovedPost(t *testing.T, id, body string) {
+func (rig *ReleaseOneRig) rewordMovedPost(t *testing.T, id, body string) {
 	t.Helper()
-	if _, err := rig.Database.Pool.Exec(context.Background(),
-		`update `+apitest.BaseWriteMarker+` messages set body = $2, edited_at = now() where id = $1::uuid`, id, body); err != nil {
-		t.Fatalf("edit the moved post %s as a base process does: %v", id, err)
-	}
+	apitest.SeedExec(t, rig.Database, "the new words of the moved post "+id,
+		`update comments set body = $2, edited_at = now() where id = $1::uuid and moved`, id, body)
 }

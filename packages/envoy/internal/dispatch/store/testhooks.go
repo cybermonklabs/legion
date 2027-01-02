@@ -76,16 +76,23 @@ func (s *Store) SetClockForTest(c clock.Clock) { s.locking.Clock = c }
 
 func (r retiredIndex) unique() bool { return strings.HasPrefix(r.definition, "CREATE UNIQUE ") }
 
+// RetiredIndexRebuildsForTest builds each retired index again, but for those whose table is gone.
 func RetiredIndexRebuildsForTest() []string {
-	statements := make([]string, len(retiredIndexes))
-	for i, index := range retiredIndexes {
-		create := "create index"
-		if index.unique() {
-			create = "create unique index"
+	var statements []string
+	for _, index := range retiredIndexes {
+		if !slices.Contains(messageTables, index.table) {
+			statements = append(statements, index.rebuild())
 		}
-		statements[i] = create + " concurrently if not exists " + pgx.Identifier{index.name}.Sanitize() + " on " + index.qualifiedTable() + " " + index.build
 	}
 	return statements
+}
+
+func (r retiredIndex) rebuild() string {
+	create := "create index"
+	if r.unique() {
+		create = "create unique index"
+	}
+	return create + " concurrently if not exists " + pgx.Identifier{r.name}.Sanitize() + " on " + r.qualifiedTable() + " " + r.build
 }
 
 func (s *Store) SetLockingRetryBudgetForTest(budget time.Duration) { s.locking.RetryBudget = budget }
@@ -568,7 +575,6 @@ func KeyFillStepsToBeginAgain() []string {
 	return []string{
 		"agent_sessions", "agent_sessions_projects", "agent_sessions_keys", "session_titles_writer",
 		"comment_deliveries_error_author", "comment_deliveries_error_receipts",
-		"message_deliveries_error_author", "message_deliveries_error_receipts",
 		"definitions_answer_author",
 	}
 }

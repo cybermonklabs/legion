@@ -376,8 +376,7 @@ type coverageKind struct {
 func coverageKinds(kinds model.SearchCoverageKinds) []coverageKind {
 	return []coverageKind{
 		{"issue", kinds.Issue}, {"document_block", kinds.DocumentBlock},
-		{"comment_block", kinds.CommentBlock}, {"message_block", kinds.MessageBlock},
-		{"ask_part", kinds.AskPart},
+		{"comment_block", kinds.CommentBlock}, {"ask_part", kinds.AskPart},
 	}
 }
 

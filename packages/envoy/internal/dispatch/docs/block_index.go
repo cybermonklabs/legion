@@ -128,9 +128,9 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // index with the block grammar (block_grammar_owed, migrations 0123-0126), which a build older
 // than the block grammar indexes without, every source owed an index with this build's whole
 // grammar (refs_grammar_owed, migrations 20261103205037-20261103205042), which a build older than
-// the bare issue keys, `#id`s and short ids indexes without, and every comment, message and ask
+// the bare issue keys, `#id`s and short ids indexes without, and every comment and ask
 // owed a block index
-// of its own blocks (comment_block_state, message_block_state and ask_block_state owed_at, set by
+// of its own blocks (comment_block_state and ask_block_state owed_at, set by
 // migrations 0143-0144's and 20261101143212's triggers on every write and by rebuild-refs), which
 // a build older than item blocks leaves owed.
 // One tick per lease, at start and then on interval, until ctx ends. A zero interval uses

@@ -45,6 +45,8 @@ A process that stops in the middle of a pass logs no such warning.
 
 ## Work that two processes share
 
+The drop of the message tables (`messagedrop.Run`) takes no lease: a try holds a session's advisory lock, so a second process's try ends at once.
+Until the tables are gone it tries when it starts, every five minutes, and each time the live processes come to agree on one build.
 The suggestion outcome sweep takes no lease: each page locks the cursor row, so that a second process starts from the position that the first one stored.
 After its first pass, it picks no event or suggestion that is younger than its `settle` time, so that it usually judges the writes that an agent makes close together at once.
 The check states settler takes a lease for each issue instead of one for the loop, so that two processes can settle different issues at once.
@@ -74,7 +76,7 @@ While a server of a version before this publisher runs beside it, that server ca
 ## Embeddings and search
 
 With an embedder configured, Dispatch repairs the coverage of issues itself after a `worker` process registers.
-A window row lost from a document, comment, message or ask comes back only once its owner is marked owed, as `rebuild-refs` marks comments, messages and asks at once, and documents as they are indexed again.
+A window row lost from a document, comment or ask comes back only once its owner is marked owed, as `rebuild-refs` marks comments and asks at once, and documents as they are indexed again.
 A row with text to embed that died under the configured embedder needs a new text or, once search upkeep is active, `dead = false` and `confirmed_failures = 0` set by hand in `embedding_queue`.
 Then run `NOTIFY dispatch_embeddings`, because an idle queue sleeps until that notice and the change sends none.
 Search upkeep is active while `select activated_at from search_upkeep_state` answers a time.

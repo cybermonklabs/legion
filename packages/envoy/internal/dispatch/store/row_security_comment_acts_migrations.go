@@ -48,7 +48,7 @@ func withoutCommentWritten(types []string) []string {
 }
 
 func contentBeforeCommentWritten() RowSecurityList {
-	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeCommentWritten(RowSecurityClasses))))
+	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeCommentWritten(leftThrough(RowSecurityClasses, commentWrittenEventsMigration)))))
 }
 
 func contentBeforeCommentActs() RowSecurityList {
@@ -69,7 +69,7 @@ const commentActTablesHead = `-- 20270102002800_comment_act_tables.up.sql: what 
 // RowSecurityCommentActTablesSQL renders the columns and the stamps of commentActTables, the stamp of events with
 // commentActTypes in it, and the policies of commentActTables and commentCopyTables.
 func RowSecurityCommentActTablesSQL() (string, error) {
-	classes := contentLeftThrough(beforeCommentWritten(RowSecurityClasses), "20270102002800_comment_act_tables")
+	classes := contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeCommentWritten(leftThrough(RowSecurityClasses, "20270102002800_comment_act_tables")))))
 	changed, err := changedStatements(contentBeforeCommentActs(), classes)
 	if err != nil {
 		return "", err
@@ -87,7 +87,7 @@ func RowSecurityCommentActTablesSQL() (string, error) {
 	}
 	tables := slices.Concat(commentActTables, commentCopyTables)
 	for _, name := range tables {
-		policy, err := rowSecurityPolicySQL(RowSecurityClasses, name)
+		policy, err := rowSecurityPolicySQL(withMessages(RowSecurityClasses), name)
 		if err != nil {
 			return "", err
 		}
@@ -105,7 +105,7 @@ const commentWrittenEventsHead = "-- " + commentWrittenEventsMigration + ".up.sq
 
 // RowSecurityCommentWrittenSQL renders the stamp of events with comment.written among commentActTypes.
 func RowSecurityCommentWrittenSQL() (string, error) {
-	return eventsStampSQL(commentWrittenEventsHead, contentNewestRegistry())
+	return eventsStampSQL(commentWrittenEventsHead, contentLeftThrough(RowSecurityClasses, commentWrittenEventsMigration))
 }
 
 // RowSecurityCommentWrittenDownSQL restores the stamp of events as 20270102002800_comment_act_tables made it.

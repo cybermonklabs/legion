@@ -149,9 +149,8 @@ _NO_DATABASE = {
     "tags": ["resources:memory:4000"],
 }
 
-# The tests of release 1 of the move of the messages to the comments. //packages/envoy/internal/dispatch/api/tests:api_release_one_test
-# runs them all, and release 2 deletes them by these groups.
-_RELEASE_ONE_GROUPS = [
+# The tests of the comments that were messages. //packages/envoy/internal/dispatch/api/tests:api_release_one_test runs them all.
+_MOVED_POST_GROUPS = [
     "release_one_acceptances_and_answer_routes",
     "release_one_agent_lists",
     "release_one_answer_gate",
@@ -262,7 +261,6 @@ _PARTS = {
         "one_list_main_documents",
         "one_list_main_issues",
         "one_list_main_keywords",
-        "one_list_main_messages",
         "one_list_order",
         "one_list_pages",
         "one_list_private_full",
@@ -840,12 +838,6 @@ _PARTS = {
             "manual",
         ],
     ),
-    "pg_stat_test": _part(
-        ["pg_stat"],
-        check = _SKIPS_CHECK,
-        plain = True,
-        services = ["postgres_pg_stat"],
-    ),
     "round_trips_at_a_cut_test": _part(
         ["round_trips_at_a_cut"],
         check = _SKIPS_CHECK,
@@ -889,7 +881,7 @@ _PARTS = {
         check = _SKIPS_CHECK,
         env = {"DISPATCH_TEST_TEMPLATES_ON_DEMAND": "1"},
     )
-    for group in _RELEASE_ONE_GROUPS
+    for group in _MOVED_POST_GROUPS
 } | {
     group + "_test": _part(
         [group],
@@ -925,7 +917,6 @@ _KEPT_BY_THE_GO_TEST = [
     "either_ranker",
     "issue_key_census",
     "norace",
-    "pg_stat",
     "project_access",
     "snapshot_grants",
     "source_guards",

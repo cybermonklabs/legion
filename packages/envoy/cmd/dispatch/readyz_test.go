@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
@@ -170,7 +171,7 @@ func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
 
 func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	t.Parallel()
-	for _, pass := range []string{"moved-post-writers-copy", "workflow-step-order-fill", "workflow-task-attempt-keys-fill", "person-nodes-fill", "dashboard-assets"} {
+	for _, pass := range []string{"workflow-step-order-fill", "workflow-task-attempt-keys-fill", "person-nodes-fill", "dashboard-assets"} {
 		t.Run(pass, func(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
@@ -193,27 +194,76 @@ func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	}
 }
 
-// A process of each role waits for the copy of the messages: `api` and `rooms` would show a person
-// a database without its old posts, and `worker` would relay an attempt whose post has no comment
-// yet. It joins no registry before the copy's record reads done.
-func TestNoRoleIsReadyBeforeTheMessagesAreCopied(t *testing.T) {
+const dropRecordsOfReleaseOnesCopy = `
+	drop table moved_posts_copy, comment_parties_cursor;
+	alter table server_build_announcements drop column reads_no_message_table`
+
+func TestAServerRunsWithoutTheRecordsOfReleaseOnesCopy(t *testing.T) {
 	t.Parallel()
-	row := releasePassFixtureFor(t, readiness.PassMovedPostsCopy)
-	for _, role := range []string{"api", "rooms", "worker"} {
-		t.Run(role, func(t *testing.T) {
+	for _, drop := range []struct {
+		when   string
+		serves bool
+	}{{"dropped before the start", false}, {"dropped while the server runs", true}} {
+		t.Run(drop.when, func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
+			if !drop.serves {
+				migrateSQL(t, db, dropRecordsOfReleaseOnesCopy)
+			}
+			p := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{
+				WebDist: migrateDashboard(t), Env: map[string]string{"DISPATCH_TEST_LEASE_INTERVAL": "1s"},
+				Binary: cmdtest.BuildStamped(t, "envoy-dispatch-c1", stampOfTheHead, serverTag),
+			})
+			p.waitHealthy(t)
+			waitReadyz(t, p)
+			tick := logLine("dispatch duty: leased pass ran", "lease", "moved-posts")
+			p.awaitLoggedLine(t, tick)
+			if drop.serves {
+				migrateSQL(t, db, dropRecordsOfReleaseOnesCopy)
+			}
+			ran := len(p.linesMatching(tick))
+			testwait.Eventually(t, "two more ticks of the moved posts", func() bool {
+				return len(p.linesMatching(tick)) >= ran+2
+			})
+			for _, line := range p.serverLines() {
+				if slices.ContainsFunc([]string{"42P01", "42703", "moved_posts_copy", "comment_parties_cursor", "reads_no_message_table"}, func(gone string) bool {
+					return strings.Contains(line.Raw, gone)
+				}) {
+					t.Errorf("the server logs: %s", line.Raw)
+				}
+			}
+			migrateSQL(t, db, `delete from server_build_announcements; notify dispatch_build_announced`)
+			testwait.Eventually(t, "the server to announce its build again", func() bool {
+				return migrateRead[bool](t, db, `select exists (select from server_build_announcements where commit = $1)`, stampOfTheHead)
+			})
+			waitReadyz(t, p)
+		})
+	}
+}
+
+func TestAServerStartsWhateverTheRecordOfReleaseOnesCopySays(t *testing.T) {
+	t.Parallel()
+	for _, record := range []struct{ name, change string }{
+		{"no row", `delete from moved_posts_copy`},
+		{"a row that is not done", `update moved_posts_copy set done = false`},
+		{"no table", dropRecordsOfReleaseOnesCopy},
+	} {
+		t.Run(record.name+", step on", func(t *testing.T) {
 			t.Parallel()
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
 			releaseResult(t, env, 0, "", "migrate")
-			migrateSQL(t, db, row.change)
-			env["DISPATCH_ROLES"] = role
-			p := stepProcess(t, db, env)
-			waitReadyz(t, p, row.missing)
-			requireStartingRoutes(t, p)
-			if p.loggedLine(logLine("dispatch: registered this server process")) {
-				t.Errorf("a process of role %s joined the registry before the messages were copied:\n%s", role, p.Output)
-			}
+			migrateSQL(t, db, record.change)
+			releaseWaitSnapshot(t, env, 0, "")
 			releaseResult(t, env, 0, "", "migrate")
+			waitReadyz(t, stepProcess(t, db, env))
+		})
+		t.Run(record.name+", step off", func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
+			migrateSQL(t, db, record.change)
+			p := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{WebDist: migrateDashboard(t)})
+			p.waitHealthy(t)
 			waitReadyz(t, p)
 		})
 	}

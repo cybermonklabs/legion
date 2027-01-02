@@ -50,7 +50,7 @@ The completion barrier requires all of these facts:
 - No document owes this build a block index, as read through `refs.OwedBlockIndexDebts` at `refs.BlockIndexMarkingRule`.
   Retired documents and higher-rule marks whose store stand is current are not this build's debt.
 
-- `block_grammar_owed` and `refs_grammar_owed` are empty, and no `comment_block_state`, `message_block_state` or `ask_block_state` row has a non-null `owed_at`.
+- `block_grammar_owed` and `refs_grammar_owed` are empty, and no `comment_block_state` or `ask_block_state` row has a non-null `owed_at`.
 
 - `doc_settlements_pending` is empty.
 

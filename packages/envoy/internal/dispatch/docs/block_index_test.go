@@ -796,8 +796,8 @@ func TestOlderItemTextCitingABlockIsReindexed(t *testing.T) {
 		t.Fatalf("write the comment: %v", err)
 	}
 	if err := database.Pool.QueryRow(ctx, `
-		insert into messages (issue_key, author, body, created_at)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Read dispatch://CORE-1/spec#b-ship%5Fit@v1 first.', $1)
+		insert into comments (issue_key, author, body, created_at, moved)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Read dispatch://CORE-1/spec#b-ship%5Fit@v1 first.', $1, true)
 		returning id::text
 	`, messageAt).Scan(&message); err != nil {
 		t.Fatalf("write the message: %v", err)
@@ -909,17 +909,13 @@ type itemBlockRow struct {
 	RemovedAt       *time.Time
 }
 
-func itemBlocksOf(t *testing.T, database *store.Store, kind, id string) map[string]itemBlockRow {
+func itemBlocksOf(t *testing.T, database *store.Store, comment string) map[string]itemBlockRow {
 	t.Helper()
-	query := `select block_id, position, changed_revision, changed_at, made_at, removed_at
-		from comment_blocks where comment_id = $1::uuid`
-	if kind == "message" {
-		query = `select block_id, position, 0, changed_at, made_at, removed_at
-			from message_blocks where message_id = $1::uuid`
-	}
-	rows, err := database.Pool.Query(context.Background(), query, id)
+	rows, err := database.Pool.Query(context.Background(), `
+		select block_id, position, changed_revision, changed_at, made_at, removed_at
+		from comment_blocks where comment_id = $1::uuid`, comment)
 	if err != nil {
-		t.Fatalf("read the blocks of %s %s: %v", kind, id, err)
+		t.Fatalf("read the blocks of comment %s: %v", comment, err)
 	}
 	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (itemBlockRow, error) {
 		var block itemBlockRow
@@ -927,7 +923,7 @@ func itemBlocksOf(t *testing.T, database *store.Store, kind, id string) map[stri
 		return block, err
 	})
 	if err != nil {
-		t.Fatalf("scan the blocks of %s %s: %v", kind, id, err)
+		t.Fatalf("scan the blocks of comment %s: %v", comment, err)
 	}
 	blocks := make(map[string]itemBlockRow, len(found))
 	for _, block := range found {
@@ -936,13 +932,13 @@ func itemBlocksOf(t *testing.T, database *store.Store, kind, id string) map[stri
 	return blocks
 }
 
-func itemBlockRefsOf(t *testing.T, database *store.Store, kind, id string) map[string]time.Time {
+func itemBlockRefsOf(t *testing.T, database *store.Store, comment string) map[string]time.Time {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select block_id || ' ' || to_kind || ' ' || to_id, created_at from `+kind+`_block_refs where `+kind+`_id = $1::uuid
-	`, id)
+		select block_id || ' ' || to_kind || ' ' || to_id, created_at from comment_block_refs where comment_id = $1::uuid
+	`, comment)
 	if err != nil {
-		t.Fatalf("read the block links of %s %s: %v", kind, id, err)
+		t.Fatalf("read the block links of comment %s: %v", comment, err)
 	}
 	defer rows.Close()
 	links := map[string]time.Time{}
@@ -950,12 +946,12 @@ func itemBlockRefsOf(t *testing.T, database *store.Store, kind, id string) map[s
 		var link string
 		var at time.Time
 		if err := rows.Scan(&link, &at); err != nil {
-			t.Fatalf("scan a block link of %s %s: %v", kind, id, err)
+			t.Fatalf("scan a block link of comment %s: %v", comment, err)
 		}
 		links[link] = at
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the block links of %s %s: %v", kind, id, err)
+		t.Fatalf("read the block links of comment %s: %v", comment, err)
 	}
 	return links
 }
@@ -993,12 +989,12 @@ func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 		values ('CORE-1', '{"kind":"user","id":"alice"}', E'First paragraph.\n\nSecond cites dispatch://CORE-2.', $1)
 		returning id::text`, commentAt)
 	message := insert("issue message", `
-		insert into messages (issue_key, author, body, created_at)
-		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Read dispatch://CORE-2 now.', $1)
+		insert into comments (issue_key, author, body, created_at, moved)
+		values ('CORE-1', '{"kind":"user","id":"alice"}', 'Read dispatch://CORE-2 now.', $1, true)
 		returning id::text`, messageAt)
 	direct := insert("direct message", `
-		insert into messages (author, body, target, created_at)
-		values ('{"kind":"user","id":"alice"}', E'Hello there.\n\nSee dispatch://CORE-2.', 'session:s1', $1)
+		insert into comments (author, body, direct_session_id, created_at, moved)
+		values ('{"kind":"user","id":"alice"}', E'Hello there.\n\nSee dispatch://CORE-2.', 's1', $1, true)
 		returning id::text`, directAt)
 	edited := insert("comment to edit", `
 		insert into comments (issue_key, author, body, created_at)
@@ -1008,47 +1004,42 @@ func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 	if tick := reconcileBlockIndex(t, service, ""); tick.ItemBlocks != 4 || tick.OwedItemBlocks != 0 || tick.Items != 0 {
 		t.Fatalf("first tick = %#v, want the four items' blocks indexed and none owed", tick)
 	}
-	blocks := itemBlocksOf(t, database, "comment", comment)
+	blocks := itemBlocksOf(t, database, comment)
 	if len(blocks) != 2 {
 		t.Fatalf("comment blocks = %#v, want two", blocks)
 	}
 	checkItemBlock(t, "comment", blocks, "b1", 0, 1, commentAt, commentAt)
 	checkItemBlock(t, "comment", blocks, "b2", 1, 1, commentAt, commentAt)
-	if links := itemBlockRefsOf(t, database, "comment", comment); len(links) != 1 || !links["b2 issue CORE-2"].Equal(commentAt) {
+	if links := itemBlockRefsOf(t, database, comment); len(links) != 1 || !links["b2 issue CORE-2"].Equal(commentAt) {
 		t.Fatalf("comment block links = %#v, want b2's link to CORE-2 at %s", links, commentAt)
 	}
 	if got := refsFrom(t, database, "comment", comment); len(got) != 1 || got[0].ToID != "CORE-2" || !got[0].CreatedAt.Equal(commentAt) || got[0].SourceSeq != nil {
 		t.Fatalf("refs from the comment = %#v, want one edge to CORE-2 at %s by no event", got, commentAt)
 	}
-	blocks = itemBlocksOf(t, database, "comment", message)
+	blocks = itemBlocksOf(t, database, message)
 	if len(blocks) != 1 {
 		t.Fatalf("blocks of the issue message's comment = %#v, want one", blocks)
 	}
 	checkItemBlock(t, "the issue message's comment", blocks, "b1", 0, 1, messageAt, messageAt)
-	if links := itemBlockRefsOf(t, database, "comment", message); len(links) != 1 || !links["b1 issue CORE-2"].Equal(messageAt) {
+	if links := itemBlockRefsOf(t, database, message); len(links) != 1 || !links["b1 issue CORE-2"].Equal(messageAt) {
 		t.Fatalf("block links of the issue message's comment = %#v, want b1's link to CORE-2 at %s", links, messageAt)
 	}
 	if got := refsFrom(t, database, "comment", message); len(got) != 1 || got[0].ToID != "CORE-2" || !got[0].CreatedAt.Equal(messageAt) {
 		t.Fatalf("refs from the issue message's comment = %#v, want one edge to CORE-2 at %s", got, messageAt)
 	}
-	blocks = itemBlocksOf(t, database, "comment", direct)
+	blocks = itemBlocksOf(t, database, direct)
 	if len(blocks) != 2 {
 		t.Fatalf("blocks of the direct message's comment = %#v, want two", blocks)
 	}
 	checkItemBlock(t, "the direct message's comment", blocks, "b1", 0, 1, directAt, directAt)
 	checkItemBlock(t, "the direct message's comment", blocks, "b2", 1, 1, directAt, directAt)
-	if links := itemBlockRefsOf(t, database, "comment", direct); len(links) != 1 || !links["b2 issue CORE-2"].Equal(directAt) {
+	if links := itemBlockRefsOf(t, database, direct); len(links) != 1 || !links["b2 issue CORE-2"].Equal(directAt) {
 		t.Fatalf("block links of the direct message's comment = %#v, want b2's link to CORE-2 at %s", links, directAt)
 	}
 	if got := refsFrom(t, database, "comment", direct); len(got) != 1 || got[0].ToID != "CORE-2" || !got[0].CreatedAt.Equal(directAt) {
 		t.Fatalf("refs from the direct message's comment = %#v, want one edge to CORE-2 at %s", got, directAt)
 	}
-	for _, id := range []string{message, direct} {
-		if indexed := itemBlocksOf(t, database, "message", id); len(indexed) != 0 {
-			t.Fatalf("the tick indexed the message %s itself: %#v, want its comment alone", id, indexed)
-		}
-	}
-	blocks = itemBlocksOf(t, database, "comment", edited)
+	blocks = itemBlocksOf(t, database, edited)
 	if len(blocks) != 3 {
 		t.Fatalf("blocks of the comment to edit = %#v, want three", blocks)
 	}
@@ -1065,7 +1056,7 @@ func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 	if tick := reconcileBlockIndex(t, service, ""); tick.ItemBlocks != 1 || tick.OwedItemBlocks != 0 {
 		t.Fatalf("tick after the edit = %#v, want the edited comment's blocks indexed and none owed", tick)
 	}
-	blocks = itemBlocksOf(t, database, "comment", edited)
+	blocks = itemBlocksOf(t, database, edited)
 	if len(blocks) != 4 {
 		t.Fatalf("blocks of the edited comment = %#v, want four", blocks)
 	}
@@ -1083,7 +1074,7 @@ func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 	if revision != 2 || next != 5 || owedAt != nil {
 		t.Fatalf("edited comment's state = revision %d, next block %d, owed at %v; want revision 2, next block 5, not owed", revision, next, owedAt)
 	}
-	if links := itemBlockRefsOf(t, database, "comment", edited); len(links) != 1 || !links["b2 issue CORE-2"].Equal(editedAt) {
+	if links := itemBlockRefsOf(t, database, edited); len(links) != 1 || !links["b2 issue CORE-2"].Equal(editedAt) {
 		t.Fatalf("edited comment block links = %#v, want b2's link to CORE-2 at %s", links, editedAt)
 	}
 	if got := refsFrom(t, database, "comment", edited); len(got) != 1 || got[0].ToID != "CORE-2" || !got[0].CreatedAt.Equal(editedAt) {
@@ -1110,7 +1101,7 @@ func TestTheBlockIndexReindexesItemsRebuildRefsOwed(t *testing.T) {
 	if tick := reconcileBlockIndex(t, service, ""); tick.ItemBlocks != 1 {
 		t.Fatalf("first tick = %#v, want the comment indexed", tick)
 	}
-	before := itemBlocksOf(t, database, "comment", comment)
+	before := itemBlocksOf(t, database, comment)
 	report, err := refs.RebuildAll(ctx, database.Pool, testOrigins)
 	if err != nil {
 		t.Fatalf("rebuild refs: %v", err)
@@ -1121,7 +1112,7 @@ func TestTheBlockIndexReindexesItemsRebuildRefsOwed(t *testing.T) {
 	if tick := reconcileBlockIndex(t, service, ""); tick.ItemBlocks != 1 || tick.OwedItemBlocks != 0 {
 		t.Fatalf("tick after rebuild-refs = %#v, want the comment indexed and none owed", tick)
 	}
-	if after := itemBlocksOf(t, database, "comment", comment); !reflect.DeepEqual(after, before) {
+	if after := itemBlocksOf(t, database, comment); !reflect.DeepEqual(after, before) {
 		t.Fatalf("re-indexing changed the comment's blocks: %#v -> %#v", before, after)
 	}
 	var revision int
@@ -1190,8 +1181,8 @@ func seedItemsWithBlocks(t *testing.T, database *store.Store) (comment, message,
 	}{
 		{&comment, `insert into comments (issue_key, author, body)
 			values ('CORE-1', '{"kind":"user","id":"alice"}', E'The first paragraph.\n\nThe second paragraph.') returning id::text`},
-		{&message, `insert into messages (issue_key, author, body)
-			values ('CORE-1', '{"kind":"user","id":"alice"}', 'A message of one block.') returning id::text`},
+		{&message, `insert into comments (issue_key, author, body, moved)
+			values ('CORE-1', '{"kind":"user","id":"alice"}', 'A message of one block.', true) returning id::text`},
 		{&ask, `insert into asks (issue_key, author, question, options)
 			values ('CORE-1', '{"kind":"session","id":"asker"}', 'Which region?', '[{"label":"eu"}]') returning id::text`},
 	} {
