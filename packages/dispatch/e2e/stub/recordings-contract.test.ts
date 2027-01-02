@@ -47,7 +47,6 @@ import {
 
 const SHARED_TREE_PAIRS: readonly string[] = [
   "AcceptSuggestionResponse.body",
-  "AgentConversationMessage.body",
   "ArchitectureComponentRead.prose",
   "ArchitectureTreeNoneRead.reason",
   "ArtifactApprovalWithTrees.reason",
@@ -79,13 +78,11 @@ const SHARED_TREE_PAIRS: readonly string[] = [
   "GraphExcerptWithTrees.text",
   "GraphNodeRead.text",
   "GraphNodeWithTrees.text",
-  "IssueMessageResponse.body",
   "ItemBlock.text",
   "LensFinding.text",
   "LensFindingRead.text",
   "LensRead.verdict",
   "LensReadKind.words",
-  "MessageReplyResult.body",
   "MessageWithTrees.body",
   "MyAnswerReply.body",
   "MyAnswerRow.question",
@@ -120,6 +117,7 @@ const SHARED_TREE_PAIRS: readonly string[] = [
 ];
 
 const V1_ONLY_TREE_PAIRS: readonly string[] = [
+  "AgentConversationMessage.body",
   "ArtifactText.markdown",
   "AskMentionResponse.question",
   "AskThreadRow.question",
@@ -128,7 +126,9 @@ const V1_ONLY_TREE_PAIRS: readonly string[] = [
   "CreatedAsk.question",
   "InboxRow.question",
   "IssueAskRow.question",
+  "IssueMessageResponse.body",
   "IssueOpenAsk.question",
+  "MessageReplyResult.body",
   "OpenAsk.question",
   "PostHistoryEntry.body",
   "PremortemLens.verdict",
@@ -142,7 +142,6 @@ const V1_ONLY_TREE_PAIRS: readonly string[] = [
 const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "AgentComment.body",
   "AgentCommentRow.body",
-  "AgentMessageV2.body",
   "ArtifactReadV2.markdown",
   "ArtifactReferenceV2.excerpt",
   "ArtifactV2.markdown",
@@ -165,7 +164,6 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "CreatedAskV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
   "GoingRequest.words",
   "GoingRunWithPlan.words",
-  "IssueMessageResponseWithWriteAdvice.body",
   "IssueTreeAnswer.selected",
   "IssueTreeAnswer.text",
   "IssueTreeNode.text",
@@ -177,9 +175,6 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "LensKindSourceRead.reference",
   "LensKindSourceRead.standard",
   "MeInboxAsk.question",
-  "MessageReadV2.body",
-  "MessageThreadLogItemV2.body",
-  "MessageThreadV2.body",
   "PostCorrectionV2.body",
   "ReferenceRowV2.name",
   "ReferenceSummaryRowV2.name",
