@@ -18,6 +18,9 @@ body: |-
   of NATS, it ends with "The details are in the server's log.", and for an event with "The details are in
   the server's log, at event 1234.", since that line of the log has the event's id and the reason. The
   message's own delivery line still gives the reason in full to whoever may see the session.
+
+  After a Retry of a comment or a message, that comment now gives the first try of all its attempts.
+  Before, it could say that the message was never tried, and also that an agent may have received it.
 time: 2027-01-01T08:15:00Z
 custom:
   Issue: INFRA-9354

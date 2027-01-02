@@ -359,6 +359,7 @@ func TestTheCommentOnAnUndeliveredPostNamesNoRoleOfAnotherProject(t *testing.T) 
 			}
 			t.Run(kind+", "+row.name, func(t *testing.T) {
 				post := testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, "role:"+row.role).Post
+				rig.Exec(t, `update delivery_intents set first_tried_at = now() where post_id = $1`, post.ID)
 				about := "dispatch://" + rig.issue
 				if row.onDocument {
 					about = "dispatch://TEST/artifact/" + rig.onDocument(t, post).Slug
@@ -368,7 +369,7 @@ func TestTheCommentOnAnUndeliveredPostNamesNoRoleOfAnotherProject(t *testing.T) 
 					secrets = []string{row.role}
 				}
 				rig.requireTold(t, rolesend.End{Role: row.role, Known: row.known, Post: post, Attempts: []int{1}}, strings.NewReplacer(
-					"WHAT", "the "+kind+" "+about+"/"+kind+"/"+post.ID, "BEGAN", "It was never tried", "LOG", "The details are in the server's log.",
+					"WHAT", "the "+kind+" "+about+"/"+kind+"/"+post.ID, "BEGAN", "It was first tried at TIME", "LOG", "The details are in the server's log.",
 				).Replace(row.want), secrets...)
 			})
 		}

@@ -183,6 +183,10 @@ func (rig *servedRig) isAt(stored, moment time.Time) bool {
 
 type sentPost struct{ kind, id string }
 
+func (post sentPost) reference() string {
+	return "the " + post.kind + " dispatch://" + relayIssue + "/" + post.kind + "/" + post.id
+}
+
 func (rig *servedRig) comment(t *testing.T) sentPost {
 	t.Helper()
 	return sentPost{"comment", createdID(t, "the comment", dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/issues/"+relayIssue+"/comments",
@@ -223,7 +227,7 @@ func (rig *servedRig) askedFor(post sentPost) []rolesend.Request {
 func (rig *servedRig) firstTried(t *testing.T, post sentPost) time.Time {
 	t.Helper()
 	var at time.Time
-	if err := rig.database.Pool.QueryRow(t.Context(), `select first_tried_at from delivery_intents where post_id = $1`, post.id).Scan(&at); err != nil {
+	if err := rig.database.Pool.QueryRow(t.Context(), `select min(first_tried_at) from delivery_intents where post_id = $1`, post.id).Scan(&at); err != nil {
 		t.Fatalf("read when the %s was first tried: %v", post.kind, err)
 	}
 	return at.Add(rig.aged)
@@ -252,11 +256,11 @@ func (rig *servedRig) requireTold(t *testing.T, what string, asked func() int, s
 	return body
 }
 
-func (rig *servedRig) requirePostTold(t *testing.T, post sentPost, says ...string) {
+func (rig *servedRig) requirePostTold(t *testing.T, post sentPost, says ...string) string {
 	t.Helper()
-	reference := "the " + post.kind + " dispatch://" + relayIssue + "/" + post.kind + "/" + post.id
-	body := rig.requireTold(t, reference, func() int { return len(rig.askedFor(post)) }, append(says, reference, "`"+rig.mention+"`")...)
-	rig.requireTimes(t, reference, body, rig.firstTried(t, post))
+	body := rig.requireTold(t, post.reference(), func() int { return len(rig.askedFor(post)) }, append(says, post.reference(), "`"+rig.mention+"`")...)
+	rig.requireTimes(t, post.reference(), body, rig.firstTried(t, post))
+	return body
 }
 
 var toldTimes = regexp.MustCompile(`It was first tried at (.+? UTC), and Dispatch stopped at (.+? UTC)[:.] `)
@@ -601,6 +605,15 @@ func TestTheEndOfARetrySaysWhatAnEarlierAttemptLeftOpen(t *testing.T) {
 		rig.pass(t)
 		rig.outbox.relayDueIntents(t.Context(), unfenced{}, false)
 	}
+	retry := func(t *testing.T, rig *servedRig, post sentPost, mode string) {
+		t.Helper()
+		retried := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/"+post.kind+"s/"+post.id+"/deliveries",
+			map[string]any{"target": "role:" + rig.mention, "delivery": mode})
+		if retried.Code != http.StatusCreated {
+			t.Fatalf("retry the %s: status=%d body=%s", post.kind, retried.Code, retried.Body.String())
+		}
+		rig.requireNewAttempt(t, post)
+	}
 	for _, first := range []struct {
 		name  string
 		posts []func(*servedRig, *testing.T) sentPost
@@ -664,18 +677,34 @@ func TestTheEndOfARetrySaysWhatAnEarlierAttemptLeftOpen(t *testing.T) {
 				for _, write := range first.posts {
 					post := write(rig, t)
 					first.leave(t, rig, post)
-					retried := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/"+post.kind+"s/"+post.id+"/deliveries",
-						map[string]any{"target": "role:" + rig.mention, "delivery": first.mode})
-					if retried.Code != http.StatusCreated {
-						t.Fatalf("retry the %s: status=%d body=%s", post.kind, retried.Code, retried.Body.String())
-					}
-					rig.requireNewAttempt(t, post)
+					retry(t, rig, post, first.mode)
 					end.run(t, rig)
 					rig.requirePostTold(t, post, append([]string{end.says}, first.says...)...)
 				}
 			})
 		}
 	}
+
+	t.Run("an answer was lost before a refusal, and the Retry was never tried", func(t *testing.T) {
+		t.Parallel()
+		rig := newRigSending(t, func(rig *servedRig) rolesend.Sender { return rig.told })
+		for _, write := range []func(*servedRig, *testing.T) sentPost{comment, message} {
+			post := write(rig, t)
+			rig.told.tell(taken, lost)
+			rig.pass(t)
+			rig.pass(t)
+			rig.requirePostTold(t, post, doubt...)
+			retry(t, rig, post, "steer")
+			rig.age(t, 73*time.Hour)
+			relay(t, rig)
+			body := rig.requirePostTold(t, post)
+			want := "Dispatch does not know whether " + post.reference() + " reached the role `" + rig.mention + "`. TIMES " +
+				"it could not be sent within 72 hours of its write, but an earlier try may have arrived. " + lookFirst
+			if got := toldTimes.ReplaceAllString(body, "TIMES "); got != want {
+				t.Errorf("the undelivered comment about %s is\n%s\nwant\n%s", post.reference(), got, want)
+			}
+		}
+	})
 }
 
 func (rig *servedRig) requireNewAttempt(t *testing.T, post sentPost) {
