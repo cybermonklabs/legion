@@ -509,7 +509,7 @@ var blockIndexOwedSince = `coalesce(
 
 var indexedVersionRead = `
 	select v.number, ` + versions.TextOf("v") + `, v.renderer_version, coalesce(` + versions.SchemaVersionOf("v") + `, 0),
-	       v.doc_update_version, v.created_at, a.issue_key,
+	       ` + versions.SchemaDigestOf("v") + `, v.doc_update_version, v.created_at, a.issue_key,
 	       exists (` + firstEditPastVersionSQL + `)
 	from artifact_versions v join artifacts a on a.id = v.artifact_id
 	where v.artifact_id = $1 and ` + versions.IsDocument("v") + `
@@ -527,7 +527,7 @@ func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifact
 	pass.artifactID = artifactID
 	stored := &versionReading{}
 	var changed bool
-	err = q.QueryRow(ctx, indexedVersionRead, artifactID).Scan(&pass.version, &stored.Text, &stored.RendererVersion, &stored.SchemaVersion,
+	err = q.QueryRow(ctx, indexedVersionRead, artifactID).Scan(&pass.version, &stored.Text, &stored.RendererVersion, &stored.SchemaVersion, &stored.digest,
 		&pass.cursor, &pass.versionAt, &pass.issueKey, &changed)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -570,6 +570,7 @@ func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifact
 
 // readPage takes the document as the open page or its stored edits hold it now.
 func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedPass, stored *versionReading) error {
+	schema := pmdoc.ServedSchema()
 	read, rendered, hasState, err := s.stampedText(ctx, q, pass.artifactID)
 	pass.read = read
 	switch {
@@ -583,7 +584,7 @@ func (s *Service) readPage(ctx context.Context, q store.Queryer, pass *preparedP
 		return err
 	case !hasState:
 		pass.text = textUnreadable
-	case stored.holds(rendered.markdown):
+	case stored.holdsUnder(schema, rendered.markdown):
 		pass.text = textSame
 	case olderRendering(stored, pass.cursor, rendered.loaded):
 		pass.text = textOlder

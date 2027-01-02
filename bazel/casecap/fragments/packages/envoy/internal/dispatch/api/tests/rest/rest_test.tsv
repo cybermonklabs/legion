@@ -55,7 +55,6 @@
 ["TestAReplaceWithAnEmptyWithDeletesItsMatch"]	300
 ["TestAReplaceWithoutItsWithIsRefused"]	300
 ["TestARequestLogsNoValueOfAHeaderThatNamesItsCaller"]	300
-["TestARestrictedMemberIsRefusedEitherSocket"]	300
 ["TestAResultAtASHA256CommitIsRecordedAndRead"]	300
 ["TestARunOfASHA256RepositoryRecordsItsCommits"]	300
 ["TestASearchItsClientClosedIsLoggedAs499"]	300

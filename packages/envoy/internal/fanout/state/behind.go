@@ -2,6 +2,7 @@ package state
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -17,7 +18,7 @@ func (s *State) ReadBehind(ctx context.Context, slice int, session string) (nati
 func (s *State) WriteBehind(ctx context.Context, slice int, session string, mark native.FanoutBehind, owner Owner) (Answer, error) {
 	body, err := mark.Encode()
 	if err != nil {
-		return Answer{Outcome: Unknown}, err
+		return Answer{Outcome: Unknown}, fmt.Errorf("%w: %w", ErrFormRefused, err)
 	}
 	return s.writeMark(ctx, slice, session, write{body: body}, owner)
 }

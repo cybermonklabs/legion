@@ -404,8 +404,9 @@ func TestIssueTreeReadsADeferredDocumentAtItsLastIndexedVersionAndRefusesOneWith
 		}
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
-		apitest.RequireRefusedNaming(t, fmt.Sprintf("a document with no index, trees=%v", trees), response,
-			http.StatusConflict, "BLOCK_INDEX_OWED")
+		t.Run(fmt.Sprintf("a document with no index, trees=%v", trees), func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusConflict, "BLOCK_INDEX_OWED")
+		})
 		if got, want := response.Header().Get("Retry-After"), strconv.Itoa(core.BlockIndexOwedRetryAfter); got != want {
 			t.Errorf("a document with no index, trees=%v: Retry-After = %q, want %q", trees, got, want)
 		}

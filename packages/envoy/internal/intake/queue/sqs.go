@@ -5,12 +5,15 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
+	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 )
 
@@ -63,6 +66,12 @@ func (q *sqsQueue) Put(ctx context.Context, m delivery.Message) error {
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		var response *smithyhttp.ResponseError
+		var apiErr smithy.APIError
+		if errors.As(err, &response) && response.HTTPStatusCode() == http.StatusForbidden &&
+			errors.As(err, &apiErr) && apiErr.ErrorCode() == "AccessDenied" {
+			return fmt.Errorf("%w: send SQS message: %w", errNotStored, err)
 		}
 		return fmt.Errorf("send SQS message: %w", err)
 	}
