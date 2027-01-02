@@ -31,10 +31,11 @@ func (s *Store) InFlightMembers(ctx context.Context, repo string) ([]mergewindow
 // IssueRevisions is, by issue key, "<newest event seq>/<newest design-gate change id>/<newest
 // acceptance tuple seq>/<placement>/<gated steps>" of each issue Dispatch holds (mergebot.ViewStore):
 // every write of an issue's results, documents, plans, links or check states appends one of its
-// events, every change of its design gate a design_gate_changes row, and every write of its plan or
-// of a run of one of its acceptance steps, which append no event (workflowstore.NoEvent) and decide
-// its acceptance (api.GateReader.ResultsAt), a workflow_tuples row of that node, so the three move
-// whenever what the bot reads of the issue may have. A step's first pull request tuple can also
+// events, as does every write that begins, changes or ends a run that an attempt of a task holds,
+// every change of its design gate a design_gate_changes row, and every write of its plan or of the
+// step node of an acceptance, which append no event (workflowstore.NoEvent) and decide its
+// acceptance (api.GateReader.ResultsAt), a workflow_tuples row of that node, so the three move
+// whenever what the bot reads of the issue may have. A node's first pull request tuple can also
 // change which acceptance and design gate the bot reads, so the acceptance tuple part counts it.
 // The event part leaves out the event types of conversation, delivery and people's state
 // (revisionQuietEvents), the most frequent of an issue's events, none of which the bot's reads

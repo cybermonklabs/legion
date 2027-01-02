@@ -36,7 +36,7 @@ func TestADisplayReadCountsALinkForEachPieceThatHoldsIt(t *testing.T) {
 			for _, limit := range []int{row.bytes, row.bytes - 1} {
 				budget := NewWriteBudget()
 				budget.elements.linkLimit = limit
-				if _, _, err := displayRoot([]byte(row.markdown), false, budget); (err == nil) != (limit == row.bytes) {
+				if _, _, err := displayRoot([]byte(row.markdown), false, budget, displayDefinitions{}); (err == nil) != (limit == row.bytes) {
 					t.Errorf("a read of %q in a bound of %d bytes answers %v, and its links hold %d", row.markdown, limit, err, row.bytes)
 				}
 			}
@@ -49,7 +49,7 @@ func TestADisplayReadsBlocksShareItsLinkBound(t *testing.T) {
 	budget := NewWriteBudget()
 	budget.elements.linkLimit = len("/first") + len("/second") - 1
 	drawn := func(part string) string {
-		encoded, err := json.Marshal((&Node{Type: "doc", Children: displaySpanNodes([]byte(part), 0, budget, DisplayBody, unvisitedDisplay{})}).toDisplayJSON())
+		encoded, err := json.Marshal((&Node{Type: "doc", Children: displaySpanNodes([]byte(part), 0, budget, displayDefinitions{}, DisplayBody, unvisitedDisplay{})}).toDisplayJSON())
 		if err != nil {
 			t.Fatal(err)
 		}

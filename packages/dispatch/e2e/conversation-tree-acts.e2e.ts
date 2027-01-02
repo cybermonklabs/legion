@@ -10,12 +10,15 @@
 
 import { boxSession, setLiveSessions, setSessionSendStatus } from "./agents";
 import {
+  answerAsk,
   baseUrl,
   createComment,
   createIssue,
   createProject,
   e2eAgentToken,
+  listIssueAsks,
   requestApproval,
+  resolveAsk,
   retryCommentDelivery,
   userHeaders,
 } from "./api";
@@ -673,12 +676,8 @@ interface StoredAsk {
   readonly [field: string]: unknown;
 }
 
-async function storedAsks(key: string): Promise<readonly StoredAsk[]> {
-  const response = await fetch(new URL(`/api/v1/issues/${key}/asks`, baseUrl), {
-    headers: await userHeaders("alice"),
-  });
-  expect(response.status, `the asks of ${key}: ${await response.clone().text()}`).toBe(200);
-  return (await response.json()) as readonly StoredAsk[];
+function storedAsks(key: string): Promise<readonly StoredAsk[]> {
+  return listIssueAsks(key, { login: "alice" });
 }
 
 async function storedComment(id: string): Promise<Record<string, unknown>> {
@@ -995,13 +994,10 @@ test.describe("signed in with a long login", () => {
         const onPage = await propose(key, under, "This one is rejected on the page.");
         const open = await ask(key, under, "Is this one open?", []);
         const closed = await ask(key, under, "Is this one closed?", []);
-        const resolved = await send(
-          `/api/v1/asks/${closed}/resolve`,
+        await resolveAsk(
+          closed,
           { kind: "resolved", reason: "Answered elsewhere." },
-          "session"
-        );
-        expect(resolved.ok, `the session closes its ask: ${await resolved.clone().text()}`).toBe(
-          true
+          { actor: SESSION, as: "agent" }
         );
         const gone = await comment(key, under, "A post deleted at once.");
         await comment(key, `dispatch://${key}/comment/${gone}`, "A reply that keeps it drawn.");
@@ -1105,10 +1101,11 @@ test("tree-menu-whole: a row's open menu is drawn whole over the rows below it, 
     })
   );
   expect(hidden, "no item of the open menu is covered or cut").toEqual([]);
-  await items.last().hover();
-  await items.last().click();
+  const zoom = menu.locator('[data-tree-menu-act="zoom"]');
+  await zoom.hover();
+  await zoom.click();
   await expect(menu).toHaveCount(0);
-  await expect(page.locator("[data-tree-crumbs]"), "Zoom in, the last item, ran").toBeVisible();
+  await expect(page.locator("[data-tree-crumbs]"), "Zoom in ran").toBeVisible();
 });
 
 // SLOW(>=2s): one page load; a row's menu opened seven times and worked with the keys.
@@ -1250,16 +1247,11 @@ test("tree-answer-words: no word of an answer that chose three options and wrote
   );
   expect(asked.status, `the ask: ${await asked.clone().text()}`).toBe(201);
   const id = ((await asked.json()) as { readonly id: string }).id;
-  const answered = await send(
-    `/api/v1/asks/${id}/answer`,
-    {
-      expected_edited_at: null,
-      selected: [...MANY],
-      text: "Waiting on me first, then the reader.",
-    },
-    "alice"
-  );
-  expect(answered.status, `the answer: ${await answered.clone().text()}`).toBe(200);
+  await answerAsk(id, {
+    expected_edited_at: null,
+    selected: [...MANY],
+    text: "Waiting on me first, then the reader.",
+  });
   for (const width of [800, 390]) {
     await page.setViewportSize({ height: 900, width });
     await page.goto(`/issues/${key}/conversation?conversation=tree`);

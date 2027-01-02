@@ -369,6 +369,7 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 		return rig, compares
 	}
 	t.Run("unique-newest-delivery", func(t *testing.T) {
+		t.Parallel()
 		rig, compares := newFinalizedRig(t, "behind")
 		testserver.WantCloseRefused(t, rig.Close(t), apicode.CloseCheckPending, check)
 		if got := rig.EventCount(t, rig.Issue.Key, "issue.closed"); got != 0 {
@@ -405,6 +406,7 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 		}
 	})
 	t.Run("finalized-pull-excludes-reported-commit", func(t *testing.T) {
+		t.Parallel()
 		rig, compares := newFinalizedRig(t, "diverged")
 		testserver.CloseCheckResult(t, rig.Handler, rig.Issue.Key, check, "pass", reason802Squash)
 		testserver.WantCloseRefused(t, rig.Close(t), apicode.CloseDeliveryMissing, rig.task, reportedCommit,
@@ -460,6 +462,7 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 		return rig
 	}
 	t.Run("default-branch-pass-with-protected-delivery", func(t *testing.T) {
+		t.Parallel()
 		rig := newDefaultBranchRig(t, true)
 		testserver.WantClosed(t, rig.Close(t), core.CloseOutcomeClosedForTest)
 		if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_merge_inclusions
@@ -472,6 +475,7 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 		}
 	})
 	t.Run("missing-protected-delivery", func(t *testing.T) {
+		t.Parallel()
 		rig := newDefaultBranchRig(t, false)
 		if count := apitest.CountRows(t, rig.Database, `select count(*) from pull_request_heads
 			where lower(repo) = lower($1) and number = $2`, reason802Repository, reason802Pull); count != 0 {
@@ -487,11 +491,13 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 		}
 	})
 	t.Run("missing-original-launch-identity", func(t *testing.T) {
+		t.Parallel()
 		rig := newReason802Rig(t, dir, "newest-delivered", false)
 		rig.endPlanner(t)
 		testserver.WantCloseRefused(t, rig.Close(t), apicode.CloseDeliveryMissing, rig.task, "its launch recorded no GitHub ids")
 	})
 	t.Run("ambiguous-newest-delivery", func(t *testing.T) {
+		t.Parallel()
 		rig := newReason802Rig(t, dir, "ambiguous-newest-generation", false)
 		if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_slots
 			where issue_key = $1 and task_id = $2 and result_attempt is null`, rig.Issue.Key, rig.task); count != 1 {
@@ -505,6 +511,7 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 		}
 	})
 	t.Run("changed-head-history", func(t *testing.T) {
+		t.Parallel()
 		const handoff = "896a18d6-b10d-4456-aec6-076d964832f8"
 		const receipt = "d8bb6753-0c02-51b8-8624-a626db80a817"
 		workflow := testserver.NewTaskWorkflowRig(t)

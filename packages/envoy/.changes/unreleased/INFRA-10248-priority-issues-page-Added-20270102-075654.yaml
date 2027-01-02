@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Dispatch's web app has a trial page, Priority issues, at `/priority-issues`. It lists the issues
+  with the label `priority` in board rank order, and the arrow beside an issue shows its milestones
+  as rows of the same table. Dragging a row, or pressing the up or down arrow on its handle, moves
+  the issue in the board rank. The menu shows the page only while the new issue page is on.

@@ -74,6 +74,7 @@ func (m *Manager) exchange(ctx context.Context, appID, jwt, installation string,
 	}
 	request.Header.Set("Accept", "application/vnd.github+v3+json")
 	request.Header.Set("Content-Type", "application/json")
+	// arch: sends id=daemon-github-app in="Legion daemon" to="GitHub" via="HTTPS" crosses="Installation selection and scoped GitHub App access tokens" direction="two-way" when="github_apps"
 	response, err := m.client.Do(request)
 	if err != nil {
 		return Lease{}, &TransientError{Err: fmt.Errorf("GitHub App token exchange: %w", err)}

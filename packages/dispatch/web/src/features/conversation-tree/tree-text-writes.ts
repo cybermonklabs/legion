@@ -7,7 +7,6 @@ import type { Line } from "./tree-lines";
 
 const EARLIER_LABELS = new Set(["Save the words", "Undo"]);
 const POSTED = /^\/api\/(v1\/comments|v2\/asks)\/([^/]+)$/u;
-const NAME = "tree-text-of-an-earlier-page";
 const NOT_SAVED: KeptState = {
   refusal: {
     code: NEWER_WORDS_IN_ROW,
@@ -64,22 +63,22 @@ function earlierEdit({ issue, key, kind, label, request }: KeptWrite): Line | un
   };
 }
 
-defineWriteKind<string>({
-  adopts: (kept) => {
+export const treeTextWrite = defineWriteKind<string>({
+  adopts: (kept): KeptWrite | undefined => {
     const edit = earlierEdit(kept);
     if (edit === undefined || kept.issue == null) return undefined;
     if (keepEarlierEdit(kept.login, kept.issue, edit) !== "none") {
-      return { ...kept, detail: null, kind: NAME };
+      return { ...kept, detail: null, kind: treeTextWrite.name };
     }
     return {
       ...kept,
       detail: edit.text,
-      kind: NAME,
+      kind: treeTextWrite.name,
       presentation: "indicator",
       state: NOT_SAVED,
     };
   },
   draft: ({ detail }) => detail,
   kept: (detail): detail is string => typeof detail === "string",
-  name: NAME,
+  name: "tree-text-of-an-earlier-page",
 });

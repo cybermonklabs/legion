@@ -84,24 +84,29 @@ describe("spec source listing and config removal", () => {
     const { result, requests } = run(
       "dispatch_spec_source",
       { action: "list", project: "CORE" },
-      () => Response.json([])
+      ({ url }) => Response.json(pageOf([], url))
     );
 
     const answered = await result;
 
     expect(requests.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
-      "GET /api/v1/projects/CORE/spec-sources",
+      "GET /api/v2/projects/CORE/spec-sources",
     ]);
     expect(answered.text).toBe("CORE names no spec source.");
     expect(answered.details).toEqual({ project: "CORE", sources: [] });
   });
 
   test("list prints each source as repo@branch, in the order Dispatch answered", async () => {
-    const { result } = run("dispatch_spec_source", { action: "list", project: "CORE" }, () =>
-      Response.json([
-        specSourceBody("CORE", "acme/app", "release"),
-        specSourceBody("CORE", "acme/lib", "main"),
-      ])
+    const { result } = run("dispatch_spec_source", { action: "list", project: "CORE" }, ({ url }) =>
+      Response.json(
+        pageOf(
+          [
+            specSourceBody("CORE", "acme/app", "release"),
+            specSourceBody("CORE", "acme/lib", "main"),
+          ],
+          url
+        )
+      )
     );
 
     const answered = await result;
@@ -124,7 +129,7 @@ describe("spec source listing and config removal", () => {
     );
     const answered = await result;
     expect(requests.map((call) => `${call.method} ${call.url.pathname}${call.url.search}`)).toEqual(
-      ["DELETE /api/v1/projects/CORE/spec-sources/acme/app?session=session-1"]
+      ["DELETE /api/v2/projects/CORE/spec-sources/acme/app?session=session-1"]
     );
     expect(JSON.parse(requests[0]?.body ?? "")).toMatchObject({
       actor: { kind: "session", id: "session-1" },
@@ -186,6 +191,26 @@ describe("lists longer than one page", () => {
     expect(answered.text.split("\n").slice(1)).toEqual(
       repos.map((repo) => `- ${repo}@main: commit abc1234, 3 components`)
     );
+    expect(requests.map((call) => call.url.search)).toEqual([
+      "?limit=200&offset=0",
+      "?limit=200&offset=199",
+    ]);
+  });
+
+  test("spec-source prints each of 201 sources once, in Dispatch's order", async () => {
+    const repos = Array.from({ length: 201 }, (_, at) => `acme/repo-${1000 - at}`);
+    const { result, requests } = run(
+      "dispatch_spec_source",
+      { action: "list", project: "CORE" },
+      served(
+        "/api/v2/projects/CORE/spec-sources",
+        repos.map((repo) => specSourceBody("CORE", repo, "main"))
+      )
+    );
+
+    const answered = await result;
+
+    expect(answered.text.split("\n").slice(1)).toEqual(repos.map((repo) => `- ${repo}@main`));
     expect(requests.map((call) => call.url.search)).toEqual([
       "?limit=200&offset=0",
       "?limit=200&offset=199",

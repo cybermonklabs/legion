@@ -85,7 +85,7 @@ func TestTheReadOfAnIssuesRunsGrowsWithTheirNumberAndNoFaster(t *testing.T) {
 				t.Fatal(err)
 			}
 			q := &explaintest.RecordedTx{Tx: tx}
-			listed, err := IssueNativeRuns(ctx, q, issue, "LEG", at, nil, func(string) bool { return true })
+			listed, _, err := IssueNativeRuns(ctx, q, issue, "LEG", at, nil, func(string) bool { return true })
 			if err != nil {
 				t.Fatal(err)
 			}

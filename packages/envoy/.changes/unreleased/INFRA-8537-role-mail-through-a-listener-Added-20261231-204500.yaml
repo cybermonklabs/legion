@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  A listener can read, confirm and refuse the mail of a role that one of its sessions holds: the role
+  service takes `catchup`, `receipt` and `refuse` from it, and `natsgrant.RoleListener` grants them under
+  the listener's own name and scope. The listener beside Dispatch lacks them, since no session registers
+  there. Through a listener of some projects a page holds nothing of any other project.
+time: 2026-12-31T20:45:00Z
+custom:
+  Issue: INFRA-8537

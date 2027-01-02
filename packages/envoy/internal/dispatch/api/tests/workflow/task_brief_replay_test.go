@@ -49,7 +49,8 @@ Inspect the stored payload.
 		if err != nil {
 			return err
 		}
-		return workflowstore.SyncTaskPlan(ctx, tx, rig.Issue.Key, nil, &plan, nil)
+		_, err = workflowstore.SyncTaskPlan(ctx, tx, rig.Issue.Key, nil, &plan, nil)
+		return err
 	}); err != nil {
 		t.Fatalf("record an earlier selected plan: %v", err)
 	}

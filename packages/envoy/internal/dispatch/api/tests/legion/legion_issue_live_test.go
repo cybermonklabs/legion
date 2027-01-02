@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -313,6 +314,26 @@ func legionLiveViewRows(t *testing.T) {
 	passQuietWindow(from, workflowstore.RunsChannel, "LIVE-1")
 	for _, page := range pages {
 		page.runsRise(t, stored, body, "L-9, a rating write that makes a retro's record")
+	}
+
+	apitest.SeedTaskRun(t, rig.Database, apitest.TaskRun{Issue: "LIVE-1", TaskKey: "default/work", Role: "tester", Started: time.Now(),
+		Starts: []apitest.TaskRunStart{{Session: "worker"}}})
+	actor := model.Actor{Kind: "system", ID: "test"}
+	owner := core.IssueOwner("LIVE-1").Event(actor)
+	for _, event := range []model.Event{
+		model.WorkflowTaskChanged.New(owner, actor, report.TaskChanged{Task: "work"}),
+		model.WorkflowReportAccepted.New(owner, actor, report.Wake{Run: uuid.NewString(), Receipt: uuid.NewString()}),
+		core.OwnerEventForTest(core.IssueOwner("LIVE-1"), model.CheckStateChangedEventType, actor, model.CheckStateChangedEventPayload{Check: new("proof"), State: new("yes")}),
+	} {
+		appended := testserver.AppendHubEvent(t, rig, event)
+		stored = time.Now()
+		for _, hub := range []*testserver.HubRig{rig, rigB} {
+			hub.WaitForEventCursor(t, appended.ID, "a "+event.Type+" of LIVE-1")
+			passLegionDue(t, hub)
+		}
+		for _, page := range pages {
+			page.runsRise(t, stored, body, "a "+event.Type+" of an issue whose run an attempt holds")
+		}
 	}
 
 	marks := map[*legionIssuePage]int{}

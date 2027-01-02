@@ -136,8 +136,9 @@ func TestAProjectPauseAtTaskPreparationStartsTheSameTaskOnResume(t *testing.T) {
 					return c.State == string(api.ClaimQueued) && c.Locator == nil
 				})
 				if held, c := launch(), rig.api.claim(window.token); held != before || c.Budgets != starting.Budgets ||
-					window.starts.Load() != 0 || rig.agents.role(issue.key, string(issue.role)).Registered != 0 {
-					t.Fatalf("held launch %+v, budget %+v and %d starts, want %+v with budget %+v and no starts", held, c.Budgets, window.starts.Load(), before, starting.Budgets)
+					window.starts.Load() != 0 || rig.agents.role(issue.key, string(issue.role)).Registered != 0 || revision() != seq {
+					t.Fatalf("held launch %+v, budget %+v, %d starts and revision %d, want %+v with budget %+v, no starts and revision %d",
+						held, c.Budgets, window.starts.Load(), revision(), before, starting.Budgets, seq)
 				}
 			}
 			assertHeld()
@@ -156,12 +157,14 @@ func TestAProjectPauseAtTaskPreparationStartsTheSameTaskOnResume(t *testing.T) {
 				return rig.api.claim(window.token).LastTurnEnd != nil
 			})
 			after, c := launch(), rig.api.claim(window.token)
+			sessionRecorded := seq + 1
 			if after.id != before.id || after.number != before.number || after.generation != c.Generation || !after.located || c.Budgets != starting.Budgets ||
-				window.starts.Load() != 1 || rig.agents.role(issue.key, string(issue.role)).Registered != 1 || revision() != seq {
+				window.starts.Load() != 1 || rig.agents.role(issue.key, string(issue.role)).Registered != 1 || revision() != sessionRecorded {
 				t.Fatalf("after resume launch %+v, budget %+v, starts %d and revision %d, want reservation %+v started once at claim generation %d, budget %+v and revision %d",
-					after, c.Budgets, window.starts.Load(), revision(), before, c.Generation, starting.Budgets, seq)
+					after, c.Budgets, window.starts.Load(), revision(), before, c.Generation, starting.Budgets, sessionRecorded)
 			}
-			t.Logf("launch %d binding %s started once at generation %d after resume, with unchanged budget and issue revision %d", after.number, after.id, after.generation, seq)
+			t.Logf("launch %d binding %s started once at generation %d after resume, with unchanged budget, and its session moved the issue from revision %d to %d",
+				after.number, after.id, after.generation, seq, sessionRecorded)
 		})
 	}
 }

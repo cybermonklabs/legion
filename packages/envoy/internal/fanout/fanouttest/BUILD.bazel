@@ -175,17 +175,20 @@ go_test(
 )
 
 # keep
-_FILLS_DISKS = anchored([
+_FILLS_DISKS = [
     "TestAFillingGivesTheStoresThatItPlanned",
     "TestAFillingIsVoidOnceALeadLeftItsServer",
-])
+]
+
+# keep
+_KILLS_SERVERS = ["TestAReplicaGoesOnAfterAServerIsKilled"]
 
 # keep
 go_tagged_test(
     name = "fanouttest_natslive_test",
     size = "small",
     of = "fanouttest_test",
-    args = ["-test.skip=" + _FILLS_DISKS],
+    args = ["-test.skip=" + anchored(_FILLS_DISKS + _KILLS_SERVERS)],
     deadline = 60,
     shards = 7,
     tag = "natslive",
@@ -199,9 +202,22 @@ go_test_part(
     timeout = "short",
     of = "fanouttest_test",
     args = [
-        "-test.run=" + _FILLS_DISKS,
+        "-test.run=" + anchored(_FILLS_DISKS),
         "-test.parallel=1",
     ],
+    deadline = 60,
+    gotags = ["natslive"],
+    tags = part_of("fanouttest_natslive_test"),
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+# keep
+go_test_part(
+    name = "fanouttest_killed_test",
+    size = "small",
+    timeout = "short",
+    of = "fanouttest_test",
+    args = ["-test.run=" + anchored(_KILLS_SERVERS)],
     deadline = 60,
     gotags = ["natslive"],
     tags = part_of("fanouttest_natslive_test"),

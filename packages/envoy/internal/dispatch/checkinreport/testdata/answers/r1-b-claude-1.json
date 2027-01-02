@@ -1,0 +1,33 @@
+{
+  "report": {
+    "overall": "Late, by about a day and a half on the estimates. The proofs and the missing features start only after your yes to the first statements, and then need over two days of work in a row.",
+    "finished": "No part since my last check-in. The comparison with Envoy is now merged, as a test that runs against our proxy.",
+    "doing": "The one full test of our proxy in Hawk, in Envoy's place: result expected today. The first statements for you to approve: they reach you today. Also the whole proxy on seL4, and the checker for its log: no date yet.",
+    "blocked": [
+      {
+        "what": "",
+        "cause": "nothing"
+      }
+    ],
+    "from_you": "Nothing now. The estimate counts no wait for your answer on the statements, so each day that it takes moves the end by a day.",
+    "tasks": [
+      {
+        "task": "gateway",
+        "line": "In review. Its tests pass in a simulator, and no real machine has run it yet."
+      },
+      {
+        "task": "hawk",
+        "line": "One run, as you asked: a part runs again only if it fails. A reviewer then reads the results."
+      },
+      {
+        "task": "logkinds",
+        "line": "The name lookup fixes are merged. The log checker builds on a later piece of the statements, so it finishes after that piece."
+      },
+      {
+        "task": "statements",
+        "line": "A third reader found no fault that blocks, only small repairs. The later pieces follow one at a time."
+      }
+    ]
+  },
+  "stray": []
+}

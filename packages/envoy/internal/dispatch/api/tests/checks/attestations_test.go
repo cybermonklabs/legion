@@ -10,13 +10,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -210,7 +213,7 @@ func TestSelectedPlanBlockIDSurvivesAnEditButNotRecreation(t *testing.T) {
 	read := func(version string) string {
 		t.Helper()
 		got := apitest.DispatchRequest(t, handler, http.MethodGet,
-			"/api/v1/artifacts/"+plan.ID+"/versions/"+version+"?blocks=true&task-identities=true", nil, "alice")
+			"/api/v2/artifacts/"+plan.ID+"/versions/"+version+"?include=blocks&task-identities=true", nil, "alice")
 		if got.Code != http.StatusOK {
 			t.Fatalf("read plan version %s: %d %s", version, got.Code, got.Body)
 		}
@@ -275,6 +278,49 @@ func madeByOf(t *testing.T, database *store.Store, issue, id string) model.Actor
 		t.Fatalf("the read of %s does not list run %s", issue, id)
 	}
 	return steps[index].MadeBy
+}
+
+func TestOnlyTheDaemonOfItsProjectMakesTheStepOfAnAttempt(t *testing.T) {
+	t.Parallel()
+	const elsewhere = "ELSE"
+	rig := testserver.NewTaskWorkflowRig(t)
+	testserver.CreateTestIssue(t, rig.Handler, elsewhere, "An issue of another project")
+	apitest.SeedExec(t, rig.Database, "assign the issue", `update issues set assignee = 'alice' where key = $1`, rig.Issue.Key)
+	theOther := testserver.OutageByItsDaemon(t, rig.RouteTour, elsewhere, nil).As
+	late := map[string]any{"task": "default", "step": 3, "kind": "step", "role": "tester", "generation": 1, "session": "worker",
+		"result": "passed", "ended_at": apitest.StepEnd}
+	for _, row := range []struct {
+		name, team       string
+		daemon, stranger testserver.TourCaller
+	}{
+		{"a run of the issue's project", core.LegionProjectOfForTest(rig.Issue.Key), rig.Daemon, theOther},
+		{"a run of another project", elsewhere, theOther, rig.Daemon},
+	} {
+		ended := time.Now().Add(-time.Minute)
+		run := apitest.SeedTaskRun(t, rig.Database, apitest.TaskRun{Issue: rig.Issue.Key, Team: row.team, TaskKey: "default/check", Role: "checker", Type: "testing",
+			Started: ended.Add(-time.Hour), Starts: []apitest.TaskRunStart{{Session: "worker", Ended: &ended}},
+			Report: &apitest.TaskRunReport{Launch: 1, Decision: report.TaskFail, Accepted: ended}})
+		requireRun := func(when, role, result string) {
+			t.Helper()
+			runs, err := workflowstore.IssuesRuns(t.Context(), rig.Database.Pool, []string{rig.Issue.Key}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			held := slices.DeleteFunc(runs[rig.Issue.Key], func(one workflowstore.StepRead) bool { return one.ID != run })
+			if len(held) != 1 || held[0].Role != role || held[0].Session != "worker" || held[0].Result != result {
+				t.Errorf("%s: %s the issue has the runs %s, want the one of worker as %s that %s", row.name, when, apitest.AsJSON(t, held), role, result)
+			}
+		}
+		for _, id := range []string{run, strings.ToUpper(run)} {
+			apitest.WantStatus(t, row.name+": the assignee's acceptance under its id",
+				rig.Call(t, http.MethodPut, "/steps/"+id, testserver.TourPerson("alice"), acceptanceBody()), http.StatusForbidden)
+			apitest.WantStatus(t, row.name+": a step of the other daemon under its id",
+				rig.Call(t, http.MethodPut, "/steps/"+id, row.stranger, late), http.StatusForbidden)
+		}
+		requireRun("after the refused writes", "checker", workflowstore.ResultFailed)
+		apitest.WantStatus(t, row.name+": the late step of its own daemon", rig.Call(t, http.MethodPut, "/steps/"+run, row.daemon, late), http.StatusOK)
+		requireRun("after the late step", "tester", workflowstore.ResultPassed)
+	}
 }
 
 // The issue's assignee records an acceptance of a pull request, on an issue Legion runs too: her
