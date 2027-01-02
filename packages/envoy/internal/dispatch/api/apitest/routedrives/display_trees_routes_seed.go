@@ -660,7 +660,7 @@ func (w *DriveWorld) publishPersonWords(t *testing.T) {
 		outbox.New(outbox.Deps{
 			Store: w.Raw, Publisher: apitest.AcceptingPublisher{}, Broker: events.NewBroker(),
 			Listen: w.Raw.Pool.Listener, Events: wake, RoleClaims: apitest.UnclaimedRoles{}, Sessions: apitest.UnclaimedRoles{},
-			Intents: api.ServerBackgroundForTest(w.Rig.Served).RelayIntent,
+			Intents: api.ServerBackgroundForTest(w.Rig.Served).RelayIntent, OwnSubjectEvents: api.ServerBackgroundForTest(w.Rig.Served).OwnSubjectEvents,
 		}).Run(ctx)
 	}()
 	defer func() {
