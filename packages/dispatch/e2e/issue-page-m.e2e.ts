@@ -7568,8 +7568,8 @@ test("an issue address with ?issue_page=new opens the new page with the setting 
     ).not.toBeChecked();
     expect(
       await page.evaluate(() => window.localStorage.getItem("dispatch.issue.page:alice")),
-      "the address stored a choice"
-    ).toBeNull();
+      "the address changed the stored choice"
+    ).toBe("tabs");
   } finally {
     await alice.close();
   }
