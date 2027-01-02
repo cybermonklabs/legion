@@ -24,7 +24,7 @@ func TestADaemonThatWasAwayTellsTheArchitectOnceOfAReportThatWaitsLong(t *testin
 	st := taskCustodyTestStore(t)
 	token := mustClaimToken(t, startTaskIssue, claim.RoleImplementer)
 	notices := func() []record.Notice { return noticesOfKind(t, st.Pool(), startTaskIssue, "message-refused") }
-	keep := noticeKeeper(st)
+	keep := lateNoticeKeeper(st)
 	type save struct {
 		key string
 		err error
@@ -33,8 +33,8 @@ func TestADaemonThatWasAwayTellsTheArchitectOnceOfAReportThatWaitsLong(t *testin
 		saved := make(chan save, 4)
 		runs := newTaskwayRuns()
 		runs.log = quietLogger()
-		runs.refusals.tell = func(ctx context.Context, issue, key, reason string) error {
-			err := keep(ctx, issue, key, reason)
+		runs.refusals.tellLate = func(ctx context.Context, issue, key, reason string, worker claim.Token) error {
+			err := keep(ctx, issue, key, reason, worker)
 			saved <- save{key, err}
 			if loseFirstReply {
 				loseFirstReply = false
@@ -90,7 +90,7 @@ func TestTheNoticeOfALateReportWaitsUntilTheDaemonHasStarted(t *testing.T) {
 		synctest.Wait()
 		told := make(chan string, 2)
 		runs.refusals.mu.Lock()
-		runs.refusals.tell = func(_ context.Context, _, key, _ string) error { told <- key; return nil }
+		runs.refusals.tellLate = func(_ context.Context, _, key, _ string, _ claim.Token) error { told <- key; return nil }
 		runs.refusals.mu.Unlock()
 		if key := <-told; key != "unanswered/r1" {
 			t.Errorf("the architect hears of %q, want the report r1", key)

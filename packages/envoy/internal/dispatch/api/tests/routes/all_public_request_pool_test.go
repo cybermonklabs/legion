@@ -32,14 +32,16 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 		testserver.PersonalSend("a person's token", world.PersonalWriter),
 	}
 	table := apptest.ReadOnlyTable()
+	inClass := func(route core.ApiRouteForTest) bool {
+		return route.OnRequestPool && route.Method == http.MethodGet && !route.AtSecondAddress()
+	}
+	visits := apptest.VisitsOfEntries(t, true, inClass)
 	testserver.InEachRowSecurityState(t, world.Raw, &roles, nil, func(state testserver.RowSecurityState) {
-		moved := 0
 		for _, route := range core.RoutesAndEntries(table) {
-			if !route.OnRequestPool || route.Method != http.MethodGet || route.AtSecondAddress() {
+			if !inClass(route) {
 				continue
 			}
-			moved++
-			name := route.Method + " " + route.Pattern
+			name := apptest.RouteName(route)
 			drive, driven := driveOf(name)
 			if !driven {
 				t.Errorf("%s has no drive in ReadRowDrives, GetWriteDrives or MadeUpDrives", name)
@@ -62,9 +64,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 					}
 				}
 			})
-		}
-		if moved == 0 {
-			t.Fatal("no read runs on the request pool")
+			visits.Add(route)
 		}
 	})
 }

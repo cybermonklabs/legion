@@ -33,7 +33,7 @@ func driveOf(name string) (apitest.RowDrive, bool) {
 	return apitest.RowDrive{}, false
 }
 
-func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string]apitest.RowDrive) {
+func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string]apitest.RowDrive, *apptest.Visits) {
 	t.Helper()
 	only := map[string]bool{}
 	if class == core.ReadWritesNothingForTest {
@@ -43,15 +43,15 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 			}
 		}
 	}
+	inClass := func(route core.ApiRouteForTest) bool {
+		return route.Method == http.MethodGet && route.Read.Writes == class && !route.AtSecondAddress() && (len(only) == 0 || only[apptest.RouteName(route)])
+	}
 	var rows, missing []string
 	drives := map[string]apitest.RowDrive{}
 	table := apptest.ReadOnlyTable()
 	for _, route := range core.RoutesAndEntries(table) {
 		name := route.Method + " " + route.Pattern
-		if route.Method != http.MethodGet || route.Read.Writes != class || route.AtSecondAddress() {
-			continue
-		}
-		if len(only) > 0 && !only[name] {
+		if !inClass(route) {
 			continue
 		}
 		drive, ok := driveOf(name)
@@ -79,7 +79,7 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 	if len(rows) == 0 {
 		t.Fatal("no row to drive")
 	}
-	return rows, drives
+	return rows, drives, apptest.VisitsOfEntries(t, true, inClass)
 }
 
 // TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter: every read row of the table
@@ -146,7 +146,7 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 // If this test fails because it is brittle, delete it.
 func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing.T) {
 	t.Parallel()
-	rows, drives := drivenRows(t, core.ReadWritesNothingForTest)
+	rows, drives, visits := drivenRows(t, core.ReadWritesNothingForTest)
 	worlds := max(1, min(len(rows), driveWorlds))
 	t.Run("worlds", func(t *testing.T) {
 		var running sync.WaitGroup
@@ -161,6 +161,7 @@ func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing
 						name := rows[at]
 						t.Run(name, func(t *testing.T) {
 							world.DriveRead(t, name, drives[name], &tally)
+							visits.AddNamed(name)
 						})
 					}
 					world.Tracer.Settle(t, "after the world's last row")
@@ -189,7 +190,7 @@ const driveWorlds = 2
 // the row's rows before it and one after.
 func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 	t.Parallel()
-	rows, drives := drivenRows(t, core.ReadWritesStateForTest)
+	rows, drives, visits := drivenRows(t, core.ReadWritesStateForTest)
 	worlds := map[string]*testserver.DriveWorld{}
 	stored := func(t *testing.T, world *testserver.DriveWorld, drive apitest.RowDrive) int {
 		t.Helper()
@@ -225,6 +226,7 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 			if after := stored(t, world, drive); after != 1 {
 				t.Errorf("GET %s: the store holds %d of what it writes (%s), want one", target, after, drive.Stored)
 			}
+			visits.AddNamed(name)
 		})
 	}
 }
