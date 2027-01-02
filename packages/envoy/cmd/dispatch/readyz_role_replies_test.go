@@ -61,7 +61,7 @@ func (h *rightHub) startDispatch(t *testing.T, roles, setting, value string) *di
 	t.Helper()
 	database := storetest.Open(t)
 	process := startTaggedRole(t, database, "nats-access", roles, dispatchOptions{
-		NATSURL: h.URL(), SkipProvision: true,
+		NATSURL: h.URL(), SkipProvision: true, WithoutStep: true,
 		Env: map[string]string{
 			"NATS_SERVICE_TOKEN_FILE": writeFile(t, "nats-token", "dispatch-platform-token\n"),
 			setting:                   value,
