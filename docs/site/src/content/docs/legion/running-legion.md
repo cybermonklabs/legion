@@ -38,12 +38,12 @@ used by Agent Sandbox pods or the Unix socket used by tmux.
 ## The project's repositories
 
 `legion.yaml` names no repository of the project. Each issue targets the repository Dispatch
-resolves for it: its own (the issue header's Repository picker, or `dispatch issue-update --repo
-owner/name`), else its nearest ancestor's in its own project, else the project's default
-repository, which is set in Dispatch. An issue may name any `owner/name`. The daemon records an
-issue on that repository as Dispatch resolved it when the daemon read the issue (its event, or a
-listing of the project), and its default branch as GitHub names it, when it first records the
-issue.
+resolves for it: its own (the **Repository** picker in the issue's **Details**, or
+`dispatch issue-update --repo owner/name`), else its nearest ancestor's in its own project, else
+the project's default repository, which is set in Dispatch. An issue may name any `owner/name`.
+The daemon records an issue on that repository as Dispatch resolved it when the daemon read the
+issue (its event, or a listing of the project), and its default branch as GitHub names it, when it
+first records the issue.
 A change of the issue's own repository sends an event, and once the daemon has applied that event, no listing read before it records the issue: when the daemon applies the edit's event before it records the issue, the edit is applied, and the issue is recorded where Dispatch resolves it at that event or later.
 The daemon prepares an event, GitHub's answers for its repository included, before it applies it, so a listing read before the edit can still record the issue while the edit's event is being prepared.
 Then the issue is recorded on the repository that listing showed, and the edit's own event, prepared while the issue had no record, carries no read of GitHub for the repository the edit names: when it applies, it moves the record nowhere and says nothing on the issue, and the daemon reads that issue again from Dispatch's listing and GitHub, as it does when GitHub does not answer a pass (below), with no other event of the issue and no restart, and applies the edit from what GitHub answers then.

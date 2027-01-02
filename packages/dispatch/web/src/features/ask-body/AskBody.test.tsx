@@ -404,14 +404,11 @@ test("an approval request draws its mark, its document, Approve and Request chan
   }
 });
 
-test.each([
-  ["main", null],
-  ["page", "page"],
-] as const)("Show diff in the %s palette is marked with %p", (palette, mark) => {
-  const view = draw(<DashboardAskBody ask={approvalAsk() as AskWithTrees} palette={palette} />);
+test("Show diff of a Dashboard ask is marked with the page palette", () => {
+  const view = draw(<DashboardAskBody ask={approvalAsk() as AskWithTrees} />);
   try {
     const show = within(view.container).getByRole("button", { name: "Show diff" });
-    expect(show.getAttribute("data-palette")).toBe(mark);
+    expect(show.getAttribute("data-palette")).toBe("page");
   } finally {
     view.unmount();
   }
@@ -777,21 +774,17 @@ const HOSTS: readonly { readonly name: string; readonly draw: (ask: Ask) => Reac
     name: "a decision block",
   },
   {
-    draw: (ask) => <DashboardAskBody ask={ask as AskWithTrees} palette="main" />,
-    name: "Dashboard's waiting list",
-  },
-  {
     draw: (ask) => (
       <PageWordsProvider words={NO_TOOLTIPS}>
-        <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
+        <DashboardAskBody ask={ask as AskWithTrees} />
       </PageWordsProvider>
     ),
-    name: "a Dashboard thread item",
+    name: "Dashboard's waiting list and its thread items",
   },
   {
     draw: (ask) => (
       <PageWordsProvider words={NO_TOOLTIPS}>
-        <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
+        <DashboardAskBody ask={ask as AskWithTrees} />
       </PageWordsProvider>
     ),
     name: "the outline page's thread record",

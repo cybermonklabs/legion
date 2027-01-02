@@ -38,7 +38,6 @@ import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
 import { SendStoppedError } from "./features/writes/keyed-write";
 import { writesOf } from "./features/writes/useWrites";
 import { plainWrite } from "./features/writes/write-kind";
-import { userPreferenceStorageKey } from "./hooks/userPreference";
 import * as browserTimings from "./lib/browser-timings";
 import * as rum from "./lib/rum";
 
@@ -945,10 +944,8 @@ test("a whoami 401 drops every other read the page holds", async () => {
   }
 });
 
-test("a page identity change at an unchanged location leaves the focus on the body, while navigation focuses main", async () => {
+test("a navigation from an issue that is not found to another page focuses main", async () => {
   const user = userEvent.setup();
-  const pageKey = userPreferenceStorageKey("alice", "issue.page");
-  const conversationKey = userPreferenceStorageKey("alice", "conversation.page");
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = ((query: string) =>
     ({
@@ -961,8 +958,6 @@ test("a page identity change at an unchanged location leaves the focus on the bo
       removeEventListener: () => {},
       removeListener: () => {},
     }) as MediaQueryList) as typeof window.matchMedia;
-  window.localStorage.setItem(pageKey, "tabs");
-  window.localStorage.removeItem(conversationKey);
   const sockets = installFakeLiveSockets();
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({
@@ -990,28 +985,10 @@ test("a page identity change at an unchanged location leaves the focus on the bo
   try {
     await screen.findByRole("heading", { name: "Issue not found" });
     expect(screen.getByTestId("main-content")).not.toHaveFocus();
-    const leaving = within(screen.getByTestId("main-content")).getByRole("link", {
-      name: "Back to inbox",
-    });
-    act(() => leaving.focus());
-    expect(leaving).toHaveFocus();
-    await act(async () => {
-      window.localStorage.setItem(conversationKey, "today");
-      window.dispatchEvent(
-        new StorageEvent("storage", {
-          key: conversationKey,
-          newValue: "today",
-          oldValue: null,
-          storageArea: window.localStorage,
-        })
-      );
-    });
-    await screen.findByRole("heading", { name: "Page not found" });
-    expect(routerAddress.pathname).toBe("/issues/CORE-1/threads");
-    expect(leaving.isConnected).toBe(false);
-    expect(document.body).toHaveFocus();
 
-    await user.click(screen.getByRole("link", { name: "Back to inbox" }));
+    await user.click(
+      within(screen.getByTestId("main-content")).getByRole("link", { name: "Back to inbox" })
+    );
     await waitFor(() => expect(routerAddress.pathname).toBe("/"));
     expect(screen.getByTestId("main-content")).toHaveFocus();
   } finally {
@@ -1019,7 +996,6 @@ test("a page identity change at an unchanged location leaves the focus on the bo
     liveSocketFor(queryClient).close();
     sockets.restore();
     for (const read of reads) read.mockRestore();
-    window.localStorage.removeItem(pageKey);
     window.matchMedia = originalMatchMedia;
   }
 });
@@ -1057,15 +1033,14 @@ test("desktop shell persists collapsed sidebars and gives the main region the fu
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
   const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
   const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
-  const unread = new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"));
-  const issueReads = [
-    spyOn(api, "getIssue").mockRejectedValue(unread),
-    spyOn(api, "listComments").mockRejectedValue(unread),
-    spyOn(api, "listIssueAsks").mockRejectedValue(unread),
-  ];
+  const unread = new NetworkError(
+    "/api/v1/projects/CORE/artifacts/spec",
+    new TypeError("Failed to fetch")
+  );
+  const documentReads = [spyOn(api, "getProjectArtifact").mockRejectedValue(unread)];
   try {
     const first = render(
-      <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <MemoryRouter initialEntries={["/projects/CORE/documents/spec"]}>
         <QueryClientProvider
           client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
         >
@@ -1095,7 +1070,7 @@ test("desktop shell persists collapsed sidebars and gives the main region the fu
     }
 
     const second = render(
-      <MemoryRouter initialEntries={["/issues/CORE-1"]}>
+      <MemoryRouter initialEntries={["/projects/CORE/documents/spec"]}>
         <QueryClientProvider
           client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
         >
@@ -1120,7 +1095,7 @@ test("desktop shell persists collapsed sidebars and gives the main region the fu
       second.unmount();
     }
   } finally {
-    for (const read of issueReads) read.mockRestore();
+    for (const read of documentReads) read.mockRestore();
     getInbox.mockRestore();
     getMyState.mockRestore();
     listIssues.mockRestore();

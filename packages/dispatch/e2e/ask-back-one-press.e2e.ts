@@ -7,8 +7,7 @@ import { asTester, type Seeded, type Surface, seedProject, seedSurface } from ".
 import { nextFrames } from "./frames";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane } from "./inbox-pane";
-import { COMPACT_VIEWPORT_WIDTH } from "./inbox-threads";
-import { settledState } from "./settled";
+import { marginShell, openDetails } from "./issue-page";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
 
@@ -18,16 +17,8 @@ const APPROVAL_CHECKED: readonly Surface[] = ["inbox row", "conversation", "marg
 
 const WIDTHS = [1280, 390] as const;
 
-async function openReviewPanel(page: Page): Promise<void> {
-  const sheet = page.getByTestId("margin-sheet");
-  const toggle = sheet.getByRole("button", { name: /^Open review panel/ });
-  const state = await settledState("the review panel", [
-    ["open", sheet.and(page.locator('[data-expanded="true"]'))],
-    ["shut", toggle],
-  ]);
-  if (state === "open") return;
-  await toggle.click();
-  await expect(sheet).toHaveAttribute("data-expanded", "true");
+function surfaceName(surface: Surface): string {
+  return surface === "margin" ? "comments in Details" : surface;
 }
 
 async function openCard(
@@ -55,8 +46,8 @@ async function openCard(
       break;
     default: {
       await page.goto(`/issues/${seeded.issueKey}/spec`);
-      if (width < COMPACT_VIEWPORT_WIDTH) await openReviewPanel(page);
-      const card = page.locator(`[data-margin-item="${askId}"] ${selector}`);
+      await openDetails(page);
+      const card = marginShell(page).locator(`[data-margin-item="${askId}"] ${selector}`);
       await expect(card).toBeVisible();
       return card;
     }
@@ -115,7 +106,7 @@ async function askBackInOnePress(
 
 for (const width of WIDTHS) {
   for (const surface of CHECKED) {
-    test(`on the ${surface} at ${width} px a question with options asks back in one press until an option is picked`, async ({
+    test(`on the ${surfaceName(surface)} at ${width} px a question with options asks back in one press until an option is picked`, async ({
       browser,
     }) => {
       await seedProject();
@@ -138,7 +129,7 @@ for (const width of WIDTHS) {
   }
 
   for (const surface of CHECKED) {
-    test(`on the ${surface} at ${width} px b over a picked option asks back in one press`, async ({
+    test(`on the ${surfaceName(surface)} at ${width} px b over a picked option asks back in one press`, async ({
       browser,
     }) => {
       await seedProject();
@@ -165,7 +156,7 @@ for (const width of WIDTHS) {
   }
 
   for (const surface of APPROVAL_CHECKED) {
-    test(`on the ${surface} at ${width} px an approval request asks back in one press until Approve is picked`, async ({
+    test(`on the ${surfaceName(surface)} at ${width} px an approval request asks back in one press until Approve is picked`, async ({
       browser,
     }) => {
       await seedProject();

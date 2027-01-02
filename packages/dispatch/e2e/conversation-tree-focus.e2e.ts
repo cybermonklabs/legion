@@ -6,6 +6,7 @@
  *  and Conversation shown again after another tab has the focus on a tree row in the window, where
  *  the page stands as before */
 
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import {
   answerAsk,
   baseUrl,
@@ -17,7 +18,9 @@ import {
 } from "./api";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { heldFrameCount, holdFrames, releaseFrames } from "./held-frames";
-import { issueDetailsButton, issueDetailsRow, openIssueDetails } from "./issue-details";
+import { detailsControl, gotoIssue, marginShell, openDetails } from "./issue-page";
+import { detailsRow } from "./issue-page-h";
+import { historyPanel } from "./issue-page-m";
 import { expectView, viewTab } from "./issue-views";
 import { onBody } from "./keyboard-issue";
 import { sessionIds } from "./session-ids";
@@ -155,18 +158,16 @@ test("tree-focus-held-chord: a held Conversation chord yields after the reader m
   const parentKey = await newIssue("The reader's later place");
   const key = await newIssue("Conversation waits for its frame", parentKey);
   const post = await comment(key, `dispatch://${key}`, "A row for the chord to reach.", "alice");
-  await page.goto(`/issues/${key}/activity?conversation=tree`);
-  await expect(page.getByRole("tab", { exact: true, name: "Activity" })).toHaveAttribute(
-    "aria-selected",
-    "true"
-  );
-  const details = await openIssueDetails(page);
-  const parent = issueDetailsRow(page, "parent").getByRole("link", {
+  await gotoIssue(page, `/issues/${key}/activity?conversation=tree`);
+  await expect(historyPanel(page)).toBeVisible();
+  await openDetails(page);
+  const details = marginShell(page);
+  const parent = detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", {
     exact: true,
     name: parentKey,
   });
   await expect(parent).toBeVisible();
-  const opener = issueDetailsButton(page);
+  const opener = detailsControl(page);
   await opener.focus();
   await expect(opener).toBeFocused();
   await nextFrames(page);
@@ -184,7 +185,7 @@ test("tree-focus-held-chord: a held Conversation chord yields after the reader m
     const cleared = await patchIssue(key, { parent: null }, { login: "bob" });
     expect(cleared.parent, "another person did not clear the parent").toBeNull();
     await expect(parent, "a cleared parent still draws the parent's link").toHaveCount(0);
-    await expect(details, "the live update closed the header's Details").toBeVisible();
+    await expect(details, "the live update closed Details").toBeVisible();
     await expect
       .poll(() => onBody(page), {
         message: "the parent's link went and the focus stayed off the body",

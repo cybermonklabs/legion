@@ -109,7 +109,6 @@ import {
   treeActiveDescendant,
   treeText,
 } from "./issue-page-i";
-import { withIssuePage } from "./issue-page-option";
 import { issueHeader } from "./issue-page-p";
 import { expectIssueReference } from "./reference-surfaces";
 import { rewriteScripts } from "./rewrite-scripts";
@@ -1135,7 +1134,6 @@ test("a collaborator's caret label near a line's end hangs back inside the row's
     await enterNode(page, spec.key, statement, "the statement on alice's page", { enter: true });
     const bob = await asUser(browser, "bob");
     try {
-      await withIssuePage(bob, "bob");
       const bobPage = await bob.newPage();
       await bobPage.setViewportSize({ height: 900, width: 1280 });
       await enterNode(bobPage, spec.key, statement, "the statement on bob's page", { enter: true });
@@ -1326,7 +1324,6 @@ test("End pressed on a caret that a collaborator's caret shares as the editor in
     await enterNode(page, spec.key, statement, "the statement on alice's page", { enter: true });
     const bob = await asUser(browser, "bob");
     try {
-      await withIssuePage(bob, "bob");
       const bobPage = await bob.newPage();
       await bobPage.setViewportSize({ height: 900, width: 1280 });
       const rewrittenBuildHandBacks = await holdTheBuildsHandBacks(bobPage);

@@ -17,7 +17,6 @@ import { documentEditor, expectMark, markSpan } from "./editor";
 import { nextFrames } from "./frames";
 import { asSession, THREAD_SESSION } from "./inbox-threads";
 import { closeDetails, detailsControl, marginShell, openDetails, viewportAt } from "./issue-page";
-import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, type Page, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 
@@ -105,7 +104,6 @@ async function linkTheThird({ artifact, key, paragraph }: Seed): Promise<void> {
 }
 
 async function onTheSpec(page: Page, width: number, path: string): Promise<void> {
-  await withIssuePage(page.context(), "alice");
   await page.setViewportSize(viewportAt(width));
   await page.goto(path);
   await expect(documentEditor(page)).toContainText(COMMENTED);

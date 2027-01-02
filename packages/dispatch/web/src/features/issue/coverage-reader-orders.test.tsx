@@ -50,7 +50,7 @@ function coverageAnswer(trees: boolean, round: number) {
   };
 }
 
-function visit(holdPlain?: Promise<void>) {
+function visit() {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["legion-issue", "CORE-1"], { configured: false, state: null });
   const reads = [
@@ -86,7 +86,6 @@ function visit(holdPlain?: Promise<void>) {
     const method = init?.method ?? request?.method ?? "GET";
     const round = ++asked;
     if (method !== "GET") return new Response(null, { status: 405 });
-    if (trees === null) await holdPlain;
     return Response.json(coverageAnswer(trees === "1", round));
   }) as typeof fetch;
 
@@ -131,17 +130,10 @@ function treeAnswer(client: DispatchQueryClient, round: number) {
   });
 }
 
-function plainAnswer(client: DispatchQueryClient, round: number) {
-  const rows = client.getQueryData<IssueCoverage>(plainKey)?.requirements;
-  expect(rows).toHaveLength(round);
-  expect(rows?.[0]?.text).toBe(`plain ${round}`);
-  expect(rows?.[0]?.text_tree).toBeUndefined();
-}
-
-test("the new page's Dashboard draws the tree answer on load and refresh, in one read each", async () => {
+test("the Dashboard draws the tree answer on load and refresh, in one read each", async () => {
   const page = visit();
   try {
-    page.draw(<DashboardTab issueKey="CORE-1" page="new" />);
+    page.draw(<DashboardTab issueKey="CORE-1" />);
     for (const round of [1, 2]) {
       if (round === 2) await page.refresh();
       await waitFor(() => dashboardShows(round));
@@ -153,51 +145,3 @@ test("the new page's Dashboard draws the tree answer on load and refresh, in one
     page.close();
   }
 });
-
-test("Today draws only plain Coverage on load and refresh", async () => {
-  const page = visit();
-  try {
-    page.draw(<DashboardTab issueKey="CORE-1" page="today" />);
-    await waitFor(() => dashboardShows(1));
-    page.requests(1);
-    plainAnswer(page.client, 1);
-    await page.refresh();
-    await waitFor(() => dashboardShows(2));
-    page.requests(2);
-    plainAnswer(page.client, 2);
-    expect(page.client.getQueryData(coverageKey)).toBeUndefined();
-  } finally {
-    page.close();
-  }
-});
-
-for (const plain of ["fresh", "in flight"]) {
-  test(`the new page's Dashboard draws trees when Today's plain Coverage is ${plain} on the same client`, async () => {
-    const hold = Promise.withResolvers<void>();
-    const page = visit(hold.promise);
-    try {
-      page.draw(<DashboardTab issueKey="CORE-1" key="today" page="today" />);
-      await waitFor(() => page.requests(1));
-      if (plain === "fresh") {
-        hold.resolve();
-        await waitFor(() => dashboardShows(1));
-      }
-      page.draw(<DashboardTab issueKey="CORE-1" key="new" page="new" />);
-      await waitFor(() => dashboardShows(2));
-      page.requests(2);
-      treeAnswer(page.client, 2);
-      hold.resolve();
-      await waitFor(() => plainAnswer(page.client, 1));
-      dashboardShows(2);
-      treeAnswer(page.client, 2);
-      await page.refresh();
-      await waitFor(() => dashboardShows(3));
-      treeAnswer(page.client, 3);
-      expect(page.client.getQueryState(plainKey)?.isInvalidated).toBe(true);
-      page.requests(3);
-    } finally {
-      hold.resolve();
-      page.close();
-    }
-  });
-}

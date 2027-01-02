@@ -139,7 +139,7 @@ const panelOf = (id: string): HTMLElement => {
   return panel;
 };
 
-for (const { later, name, panel = "issue-spec-panel", path = PAGE, start } of [
+for (const { later, name, panel = "issue-spec-panel", path = `${PAGE}/spec`, start } of [
   {
     later: { artifacts: specOfSize(2, 0) },
     name: "a written Spec that a person emptied",
@@ -184,7 +184,7 @@ for (const { later, name, panel = "issue-spec-panel", path = PAGE, start } of [
       expect(panelOf(panel).contains(editor), `${when}, the editor is on the page`).toBe(true);
     };
     act(() => {
-      client.setQueryData(issueQuery(issue.key).queryKey, { ...start, ...later });
+      client.setQueryData(issueQuery(issue.key, true).queryKey, { ...start, ...later });
     });
     await afterFrameAndTasks();
     stands("while the tree is read");

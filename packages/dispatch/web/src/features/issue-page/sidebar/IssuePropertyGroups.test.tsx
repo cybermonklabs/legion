@@ -841,6 +841,7 @@ const REFUSED_WRITES: readonly (readonly [
   DetailsRow,
   PropertyGroupName,
   (user: UserEvent) => Promise<void>,
+  (() => () => void)?,
 ])[] = [
   [
     "route",
@@ -890,13 +891,57 @@ const REFUSED_WRITES: readonly (readonly [
       await user.keyboard("{Enter}");
     },
   ],
+  [
+    "advances",
+    "where",
+    async (user) => {
+      await toggleEvals(
+        user,
+        await screen.findByRole("button", { name: addPriorityControlName("CORE-1") })
+      );
+    },
+    () => {
+      const priorities = spyOn(api, "listPriorities").mockResolvedValue(oneLivePriority);
+      return () => priorities.mockRestore();
+    },
+  ],
+  [
+    "components",
+    "code",
+    async (user) => {
+      await user.click(
+        await screen.findByRole("button", {
+          name: componentsControlName("CORE-1", {
+            components: issue.components,
+            saving: false,
+            words: CONTROL_NAME_WORDS,
+          }),
+        })
+      );
+      await user.click(
+        await screen.findByRole("option", { name: "dispatch-server · Dispatch server" })
+      );
+      act(() => screen.getByRole("combobox", { name: "Search components" }).focus());
+      await user.keyboard("{Escape}");
+    },
+    () => {
+      const reads = [
+        spyOn(api, "listProjectArchitectureSources").mockResolvedValue([architectureSource]),
+        spyOn(api, "getArchitecture").mockResolvedValue(architecture),
+      ];
+      return () => {
+        for (const read of reads) read.mockRestore();
+      };
+    },
+  ],
 ];
 
 test.each(REFUSED_WRITES)(
   "a %s refusal that lands after the reader closed Details opens it once, with the row's group unfolded, and a later close stays",
-  async (row, group, start) => {
+  async (row, group, start, reads) => {
     const user = userEvent.setup();
     const { getIssue, patchIssue, restore } = stubIssueApi();
+    const stopReads = reads?.();
     const held = Promise.withResolvers<Issue>();
     patchIssue.mockImplementationOnce(() => held.promise);
     const calls: DrawerCall[] = [];
@@ -944,6 +989,7 @@ test.each(REFUSED_WRITES)(
       expect(refusals(), "the refusal opened Details more than once").toHaveLength(1);
     } finally {
       unmount();
+      stopReads?.();
       restore();
       window.localStorage.removeItem(FOLDS);
     }
@@ -1017,6 +1063,45 @@ test.each([...READ_GATES])(
     }
   }
 );
+
+test("a pull request's address stored as a plain link is drawn under Pull requests, not Links", async () => {
+  const address = "https://github.com/acme/web/pull/9";
+  const notes = "https://example.com/notes";
+  const { getIssue, restore } = stubIssueApi();
+  getIssue.mockResolvedValue({
+    ...issue,
+    external_links: [
+      { kind: "url", url: address },
+      { kind: "url", url: notes },
+    ],
+  });
+  const githubRest = spyOn(api, "githubRest").mockImplementation(
+    async () =>
+      new Response(JSON.stringify({ state: "open", title: "Ship the web app" }), {
+        headers: { "Content-Type": "application/json" },
+      })
+  );
+  const view = renderDetails(undefined, OPEN_DRAWER);
+
+  try {
+    const pullRequests = await drawnRow(PROPERTY_LABELS.pull_request);
+    await waitFor(() =>
+      expect(
+        within(pullRequests).getByRole("link"),
+        "the pull request was not drawn under Pull requests"
+      ).toHaveAttribute("href", address)
+    );
+    expect(
+      within(detailsRow(PROPERTY_LABELS.external_links))
+        .getAllByRole("link")
+        .map((link) => link.getAttribute("href"))
+    ).toEqual([notes]);
+  } finally {
+    view.unmount();
+    githubRest.mockRestore();
+    restore();
+  }
+});
 
 test("Review reads the reader's unread replies only once Details is open, Review is unfolded and the first paint is done", async () => {
   const user = userEvent.setup();
@@ -1798,6 +1883,10 @@ function numbered(stem: string, count: number): string[] {
 
 const MANY_ENTRIES: IssueDetails = {
   ...withNotes(MANY - 1),
+  advances: numbered("priority-", MANY).map((id, index) => ({
+    id,
+    inherited: index >= MAX_ISSUE_ADVANCES,
+  })),
   blocks: keysFrom2(MANY),
   components: {
     ids: numbered("panel-", 25),
@@ -1917,6 +2006,7 @@ test.each(PAGED_LISTS)(
 );
 
 const CAPPED_LISTS: readonly (readonly [string, (user: UserEvent) => Promise<HTMLElement>])[] = [
+  [PROPERTY_LABELS.advances, () => drawnRow(PROPERTY_LABELS.advances)],
   [PROPERTY_LABELS.blocks, () => drawnRow(PROPERTY_LABELS.blocks)],
   [PROPERTY_LABELS.pull_request, () => drawnRow(PROPERTY_LABELS.pull_request)],
   [PROPERTY_LABELS.external_links, () => drawnRow(PROPERTY_LABELS.external_links)],
@@ -3273,6 +3363,44 @@ test("while the labels are saving, the key l is off, and on again once the save 
       expect(within(row).queryByRole("button", { name: savingName })).not.toBeInTheDocument()
     );
     expect(labelsKey(), "l is not on again once the labels' save has landed").toBe(true);
+  } finally {
+    view.unmount();
+    getProjectLabels.mockRestore();
+    restore();
+  }
+});
+
+test("on a closed Done issue the labels control removes a label and offers nothing to add", async () => {
+  const user = userEvent.setup();
+  const { patchIssue, restore } = stubIssueApi();
+  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({
+    labels: ["backend"],
+  });
+  const done: IssueDetails = {
+    ...issue,
+    closed_at: issue.updated_at,
+    labels: ["bug", "ui"],
+    status: "done",
+  };
+  const view = renderWithKeys(done);
+
+  try {
+    const row = await waitFor(() => rowAt("labels"));
+    await user.click(within(row).getByRole("button", { name: labelsControlName("CORE-1", null) }));
+    expect(await screen.findByRole("combobox", { name: "Search labels" })).toBeInTheDocument();
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "bug",
+      "ui",
+    ]);
+    await user.click(screen.getByRole("option", { name: "bug" }));
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { labels: ["ui"] }, keyedAttempt)
+    );
+    expect(
+      getProjectLabels,
+      "a remove-only control read the project's labels"
+    ).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     getProjectLabels.mockRestore();

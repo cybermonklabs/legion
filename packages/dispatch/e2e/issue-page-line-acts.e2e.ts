@@ -9,7 +9,6 @@ import { listedSession, setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject } from "./api";
 import { itemOf, waitingOf } from "./dashboard-support";
 import { gotoIssue } from "./issue-page";
-import { withIssuePage } from "./issue-page-option";
 import { runClockUntil } from "./keyed-writes";
 import { expectRoomOfLateLine } from "./sends";
 import { expect, test } from "./test";
@@ -41,7 +40,6 @@ function touchPage(browser: Browser, check: (page: Page) => Promise<void>): Prom
   return withAlice(
     browser,
     async (page) => {
-      await withIssuePage(page.context(), "alice");
       await check(page);
     },
     { hasTouch: true, viewport: { height: 900, width: 1280 } }

@@ -29,7 +29,7 @@ import {
   writeDecision,
 } from "./dashboard-seed";
 import { countOf, literal, nextFive, waitingOf } from "./dashboard-support";
-import { documentEditor, setSheet } from "./editor";
+import { documentEditor } from "./editor";
 import { versionPath } from "./file-kinds";
 import { openFilterPanel } from "./filters";
 import { focusLabel } from "./focus";
@@ -49,7 +49,7 @@ import {
 import { inboxAt } from "./inbox-pane-scroll";
 import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
-import { viewportAt } from "./issue-page";
+import { marginShell, openDetails, viewportAt } from "./issue-page";
 import { threadsPath } from "./issue-page-threads";
 import { viewPanel } from "./issue-views";
 import { isPhone, PHONE_LAYOUT_WIDTH } from "./reading-pane";
@@ -89,10 +89,6 @@ function spec(seed: AskTodaySeed): string {
 
 function conversation(seed: AskTodaySeed): string {
   return `/issues/${seed.key}/conversation`;
-}
-
-function margin(page: Page): Locator {
-  return page.getByTestId("margin-sheet");
 }
 
 function block(page: Page | Locator): Locator {
@@ -224,12 +220,12 @@ const SURFACES: readonly Surface[] = [
   },
   {
     id: (seed) => seed.records.anchored,
-    name: "comments margin",
+    name: "the comments in Details",
     question: "How should the reader order these items?",
     async open(page, seed) {
       await wide(page);
       await page.goto(spec(seed));
-      return ask(margin(page), seed.records.anchored);
+      return ask(marginShell(page), seed.records.anchored);
     },
   },
 ];
@@ -683,7 +679,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
     name: "the new page's Dashboard",
     async open(page, seed, long) {
       if (!isPhone(page)) await wide(page);
-      await page.goto(`${presetPath(seed.key, "dashboard")}?issue_page=new`);
+      await page.goto(presetPath(seed.key, "dashboard"));
       return {
         card: page.locator("[data-dashboard]").getByTestId(`dashboard-item-question-${long}`),
         question: LONG_QUESTION,
@@ -695,7 +691,7 @@ const LINE_SURFACES: readonly LineSurface[] = [
     name: "the new page's Threads",
     async open(page, seed, long) {
       if (!isPhone(page)) await wide(page);
-      await page.goto(`${threadsPath(seed.key, long)}?issue_page=new`);
+      await page.goto(threadsPath(seed.key, long));
       return {
         card: ask(page.locator("#issue-threads-panel"), long),
         question: LONG_QUESTION,
@@ -703,14 +699,14 @@ const LINE_SURFACES: readonly LineSurface[] = [
     },
   },
   {
-    name: "comments margin",
+    name: "the comments in Details",
     async open(page, seed) {
       if (!isPhone(page)) await wide(page);
       await page.goto(spec(seed));
-      await setSheet(page, test.info().project.name, true);
+      await openDetails(page);
       return {
         asker: seed.plannerName,
-        card: ask(margin(page), seed.records.anchored),
+        card: ask(marginShell(page), seed.records.anchored),
         question: "How should the reader order these items?",
       };
     },
@@ -798,7 +794,7 @@ const WHOLE_WORDS_AGENT = {
   as: "agent",
 } as const;
 
-test("in today's comments margin an agent's ask keeps each word of its question whole", async ({
+test("in the comments in Details an agent's ask keeps each word of its question whole", async ({
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
@@ -816,16 +812,16 @@ test("in today's comments margin an agent's ask keeps each word of its question 
   );
   await wide(page);
   await page.goto(`/issues/${issue.key}/spec`);
-  const body = ask(margin(page), asked.id).locator(BODY);
+  const body = ask(marginShell(page), asked.id).locator(BODY);
   const words = body.getByText(question, { exact: true }).first();
   await expect(words).toBeVisible();
   expect(
     (await wordFaults(words)).broken,
-    "the margin breaks a word of the question over two lines"
+    "Details breaks a word of the question over two lines"
   ).toEqual([]);
 });
 
-test("in today's comments margin an agent's decision keeps each word of its heading whole", async ({
+test("in the comments in Details an agent's decision keeps each word of its heading whole", async ({
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
@@ -848,14 +844,13 @@ test("in today's comments margin an agent's decision keeps each word of its head
   );
   await wide(page);
   await page.goto(`/issues/${issue.key}/spec`);
-  const card = margin(page).locator(CARD).filter({ hasText: heading }).first();
+  const card = marginShell(page).locator(CARD).filter({ hasText: heading }).first();
   const words = card.getByRole("heading", { exact: true, name: heading });
   await expect(words).toBeVisible();
   const faults = await wordFaults(words);
-  expect(
-    faults.broken,
-    "the margin breaks a word of the decision's heading over two lines"
-  ).toEqual([]);
+  expect(faults.broken, "Details breaks a word of the decision's heading over two lines").toEqual(
+    []
+  );
   expect(
     faults.overrun,
     "a word of the decision's heading runs past its line, under the kind and the time beside it"
@@ -1082,9 +1077,9 @@ test("Change answer on a recorded answer puts the focus on the answer form", asy
   await expect.poll(() => focusLabel(first, "answer field")).toBe("answer field");
 });
 
-function decisionRoots(page: Page, entry: AskTodayDecision, inMargin: boolean): Locator {
-  return inMargin
-    ? margin(page).getByRole("article", { exact: true, name: `Decision: ${entry.heading}` })
+function decisionRoots(page: Page, entry: AskTodayDecision, inDetails: boolean): Locator {
+  return inDetails
+    ? marginShell(page).getByRole("article", { exact: true, name: `Decision: ${entry.heading}` })
     : page
         .getByRole("region", { exact: true, name: entry.section })
         .locator("li[data-decision]")
@@ -1165,8 +1160,8 @@ async function expectDecision(
     await expect(button(card, action)).toHaveCount(waiting ? 1 : 0);
 }
 
-// SLOW(>=2s): index five decisions and their ties, then open the view and the comments margin.
-test("today's Decisions view and the margin draw every decision with the one card", async ({
+// SLOW(>=2s): index five decisions and their ties, then open the view and the comments in Details.
+test("today's Decisions view and the comments in Details draw every decision with the one card", async ({
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
@@ -1212,13 +1207,15 @@ async function readKept(seed: AskTodaySeed): Promise<boolean> {
   );
 }
 
-// SLOW(>=2s): two decision writes from the margin and server reads of both effects.
-test("Keep and Change in the margin write as DecisionActions writes", async ({ page }) => {
+// SLOW(>=2s): two decision writes from Details and server reads of both effects.
+test("Keep and Change in the comments in Details write as DecisionActions writes", async ({
+  page,
+}) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   const data = await seedAskToday();
   await wide(page);
   await page.goto(spec(data));
-  const first = margin(page).getByRole("article", {
+  const first = marginShell(page).getByRole("article", {
     name: `Decision: ${data.decisions.first.heading}`,
   });
   await expect(first).toHaveCount(2);
@@ -1226,7 +1223,7 @@ test("Keep and Change in the margin write as DecisionActions writes", async ({ p
   if (stated === undefined) throw new Error("the first decision shapes no statement");
   await expect(
     first.first().getByRole("link", { name: new RegExp(`^${literal(stated)}`) }),
-    "the words that the margin's cards refer to are not drawn, so its cards still grow"
+    "the words that the cards in Details refer to are not drawn, so its cards still grow"
   ).toHaveCount(2);
   const keep = button(first.first(), "Keep");
   await expect(keep).toBeVisible();
@@ -1235,7 +1232,7 @@ test("Keep and Change in the margin write as DecisionActions writes", async ({ p
   await expect(button(first, "Keep")).toHaveCount(0);
   await expect(first.getByText(/^Kept by /)).toHaveCount(2);
 
-  const second = margin(page).getByRole("article", {
+  const second = marginShell(page).getByRole("article", {
     name: `Decision: ${data.decisions.second.heading}`,
   });
   await button(second, "Change").click();
@@ -1279,7 +1276,7 @@ function shapedStatements(data: AskTodaySeed): string[] {
   return ["r1", "r2", "r3", "r4"].map((id) => `dispatch://${data.key}/spec#b-${id}`);
 }
 
-// SLOW(>=2s): cold loads of nine surfaces, plus the view and margin's staged Change reads.
+// SLOW(>=2s): cold loads of nine surfaces, plus the view and Details' staged Change reads.
 test("surfaces batch statement reads and defer Change reads until sending", async ({ context }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   test.setTimeout(120_000);
@@ -1303,7 +1300,7 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       await wide(page);
       const traffic = await watchLoad(page);
       await page.goto(`/issues/${data.key}/${where}`);
-      const scope = where === "spec" ? margin(page) : viewPanel(page, "Decisions");
+      const scope = where === "spec" ? marginShell(page) : viewPanel(page, "Decisions");
       const card = scope.locator(CARD).filter({ hasText: data.decisions.second.heading });
       await expectNothingLater(page, traffic, () => expect(card).toBeVisible());
       expectReads(traffic, data, where);
@@ -1367,7 +1364,7 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
 });
 
 // SLOW(>=2s): seed the real records, then load today's Decisions view and its Spec view, whose
-test("today's Decisions view and Spec margin draw every statement's first line from the Decisions read alone", async ({
+test("today's Decisions view and the Spec's comments in Details draw every statement's first line from the Decisions read alone", async ({
   context,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
@@ -1466,7 +1463,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const done = surface.startsWith("Done");
   const conversationTab = surface === "Conversation tab";
   const specSurface =
-    surface === "document ask block" || surface === "comments margin" || surface === "spec";
+    surface === "document ask block" || surface === "the comments in Details" || surface === "spec";
   const decisionsTab = surface === "decisions";
   const decisionsRead = specSurface
     ? `${issue}/decisions?view=spec-marks`
@@ -1492,8 +1489,6 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     ) {
       return true;
     }
-    // An owner's unread set, which the issue's own surfaces read, and Done's first read of the
-    // threads the reader dismissed (`dismissedThreadsQuery`).
     if (sent.pathname === `${api}/me/replies`) {
       return (
         sent.searchParams.get("issue") === data.key ||
@@ -1795,7 +1790,7 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   await measure("document");
 
   await page.goto(spec(data));
-  for (const [part, id] of open) await capture(`margin/${part}`, ask(margin(page), id), true);
+  for (const [part, id] of open) await capture(`margin/${part}`, ask(marginShell(page), id), true);
   for (const entry of data.decisionCases.filter(({ case: part }) => part !== "replaced")) {
     const roots = decisionRoots(page, entry, true);
     for (const [index] of entry.ties.entries()) {

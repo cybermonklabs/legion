@@ -7,7 +7,6 @@ import { inboxPane } from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
 import { asSession, replyRowId } from "./inbox-threads";
 import { issuePage } from "./issue-page";
-import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -135,35 +134,30 @@ async function openAndReturn(page: Page, pane: Locator, item: Opened): Promise<v
   await expect.poll(() => placeOf(field), { message: `${item.name}'s place` }).toEqual(before);
 }
 
-for (const choice of ["new", "today's"] as const) {
-  for (const from of ["the Inbox", "the Threads tab"] as const) {
-    // SLOW(>=2s): a long document, two items opened in it, and Back from each.
-    test(`with ${choice} issue page, o in ${from} opens the second decision and the second quoted comment in their document with their words in view, and Back keeps the draft, the place and the marked row`, async ({
-      browser,
-    }) => {
-      const { issueKey, items } = await seedDocument();
-      const alice = await asUser(browser, "alice");
-      try {
-        if (choice === "new") await withIssuePage(alice, "alice");
-        const page = await alice.newPage();
-        await page.setViewportSize({ height: 900, width: 1440 });
-        page.on("dialog", (dialog) => void dialog.accept());
-        for (const item of items) {
-          if (from === "the Inbox") {
-            await page.goto(inboxAt(item.inboxRow));
-            await openAndReturn(page, inboxPane(page), item);
-            continue;
-          }
-          await page.goto(
-            `/issues/${issueKey}/threads/${item.id}${choice === "new" ? "" : "?threads=1"}`
-          );
-          const panel = page.locator("#issue-threads-panel");
-          await openAndReturn(page, panel.getByTestId("inbox-pane"), item);
-          await expect(issuePage(page)).toHaveCount(choice === "new" ? 1 : 0);
+for (const from of ["the Inbox", "the Threads tab"] as const) {
+  // SLOW(>=2s): a long document, two items opened in it, and Back from each.
+  test(`with new issue page, o in ${from} opens the second decision and the second quoted comment in their document with their words in view, and Back keeps the draft, the place and the marked row`, async ({
+    browser,
+  }) => {
+    const { issueKey, items } = await seedDocument();
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height: 900, width: 1440 });
+      page.on("dialog", (dialog) => void dialog.accept());
+      for (const item of items) {
+        if (from === "the Inbox") {
+          await page.goto(inboxAt(item.inboxRow));
+          await openAndReturn(page, inboxPane(page), item);
+          continue;
         }
-      } finally {
-        await alice.close();
+        await page.goto(`/issues/${issueKey}/threads/${item.id}`);
+        const panel = page.locator("#issue-threads-panel");
+        await openAndReturn(page, panel.getByTestId("inbox-pane"), item);
+        await expect(issuePage(page)).toHaveCount(1);
       }
-    });
-  }
+    } finally {
+      await alice.close();
+    }
+  });
 }

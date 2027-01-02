@@ -15,10 +15,11 @@ import {
   putArchitectureSource,
   syncArchitectureSource,
 } from "./api";
-import { blockId, openedThreadCard, setSheet } from "./editor";
+import { blockId, openedThreadCard } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { answerEntries, inboxRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
+import { marginShell, openDetails } from "./issue-page";
 import { pressOnceTheShellListens } from "./keyboard";
 import { searchable } from "./search";
 import { sessionIds } from "./session-ids";
@@ -333,12 +334,11 @@ export async function expectIssueReference(reference: Locator, issue: NamedIssue
 
 export async function collapsedMarginThread(
   page: Page,
-  project: string,
+  _project: string,
   rootId: string
 ): Promise<Locator> {
-  await setSheet(page, project, true);
-  const toggle = page
-    .getByTestId("margin-sheet")
+  await openDetails(page);
+  const toggle = marginShell(page)
     .locator(`[data-margin-item="${rootId}"]`)
     .locator('button[aria-expanded="false"]');
   await expect(toggle).toBeVisible();
@@ -351,7 +351,7 @@ export async function openMarginThread(
   rootId: string
 ): Promise<Locator> {
   await clickWithRendererDiagnosis(
-    "the margin thread preview",
+    "the thread preview in Details",
     (await collapsedMarginThread(page, project, rootId)).locator("blockquote")
   );
   const card = openedThreadCard(page, project, rootId);

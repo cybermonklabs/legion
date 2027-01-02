@@ -6,12 +6,10 @@
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { createIssue, createProject, getIssue } from "./api";
-import { issueDetailsRow, openIssueDetails } from "./issue-details";
 import { gotoIssue, openDetails, phase } from "./issue-page";
 import { detailsRow } from "./issue-page-h";
 import { expect, type Page, type Response, test } from "./test";
 import { type ApiRequests, watchApiRequests } from "./traffic";
-import { asUser } from "./users";
 
 const PROJECT = "DUE";
 const DAY = "2026-12-03";
@@ -59,63 +57,6 @@ async function refuseDueDates(page: Page, key: string): Promise<void> {
       : route.fallback()
   );
 }
-
-// SLOW(>=2s): three writes, each answered by the server and read back, and a reload between them.
-test("the default issue page sets, changes and clears the due date in its header's Details", async ({
-  browser,
-}) => {
-  await createProject({ key: PROJECT, name: "Due dates" });
-  const issue = await createIssue({ project: PROJECT, title: "Due on a day" });
-  expect(issue.due_date).toBeNull();
-
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    const requests = watchApiRequests(page);
-    await page.goto(`/issues/${issue.key}`);
-    await openIssueDetails(page);
-    const row = issueDetailsRow(page, "due-date");
-    await expect(row.locator("dt")).toHaveText("Due date");
-    await expect(
-      row.locator("xpath=preceding-sibling::div[1]"),
-      "Details does not draw Due date directly after Repository"
-    ).toHaveAttribute("data-testid", "issue-details-repository");
-    const box = row.getByLabel(`Due date of ${issue.key}`, { exact: true });
-    const clear = row.getByRole("button", {
-      exact: true,
-      name: `Clear the due date of ${issue.key}`,
-    });
-    await expect(box).toHaveValue("");
-    await expect(clear, "an issue with no due date offers to clear it").toHaveCount(0);
-
-    let written = nextWrite(page, issue.key);
-    await box.fill(DAY);
-    await box.press("Enter");
-    await expectTaken(written, { due_date: DAY });
-    expect((await getIssue(issue.key)).due_date).toBe(DAY);
-    await expect(box).toHaveValue(DAY);
-    await expect(clear).toBeVisible();
-
-    written = nextWrite(page, issue.key);
-    await box.fill(CHANGED_DAY);
-    await box.blur();
-    await expectTaken(written, { due_date: CHANGED_DAY });
-    expect((await getIssue(issue.key)).due_date).toBe(CHANGED_DAY);
-    await expect(box).toHaveValue(CHANGED_DAY);
-    await page.reload();
-    await expect(box).toHaveValue(CHANGED_DAY);
-
-    written = nextWrite(page, issue.key);
-    await clear.click();
-    await expectTaken(written, { due_date: null });
-    expect((await getIssue(issue.key)).due_date).toBeNull();
-    await expect(box).toHaveValue("");
-    await expect(clear).toHaveCount(0);
-    expect(writesOf(requests, issue.key), "the page sent other than one write per action").toBe(3);
-  } finally {
-    await context.close();
-  }
-});
 
 // SLOW(>=2s): three writes, each answered by the server and read back, and a second load between
 test("the new issue page sets, changes and clears the due date in its Details row", async ({
@@ -168,45 +109,6 @@ test("the new issue page sets, changes and clears the due date in its Details ro
     await expect(none).toHaveText(CONTROL_LABELS.none);
     expect(writesOf(requests, key), "the page sent other than one write per action").toBe(3);
   });
-});
-
-test("the default issue page says DUE_DATE_INPUT in its own words and keeps its day", async ({
-  browser,
-}) => {
-  await createProject({ key: PROJECT, name: "Due dates" });
-  const issue = await createIssue({ due_date: DAY, project: PROJECT, title: "Due on a day" });
-  expect(issue.due_date).toBe(DAY);
-
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await refuseDueDates(page, issue.key);
-    await page.goto(`/issues/${issue.key}`);
-    await openIssueDetails(page);
-    const header = page.getByTestId("issue-header");
-    const row = issueDetailsRow(page, "due-date");
-    const box = row.getByLabel(`Due date of ${issue.key}`, { exact: true });
-    await expect(box).toHaveValue(DAY);
-
-    const refused = nextWrite(page, issue.key);
-    await box.fill(CHANGED_DAY);
-    await box.press("Enter");
-    const answer = await refused;
-    expect(answer.request().postDataJSON()).toEqual({ due_date: CHANGED_DAY });
-    expect(answer.status()).toBe(400);
-    await expect(row.getByRole("alert")).toHaveText(DUE_DATE_INPUT_WORDS);
-    await expect(page.getByText(SERVER_REFUSAL), "the page shows Dispatch's message").toHaveCount(
-      0
-    );
-    await expect(header.getByRole("button", { name: "Retry" })).toHaveCount(0);
-    await expect(box).toHaveValue(DAY);
-    await expect(
-      row.getByRole("button", { exact: true, name: `Clear the due date of ${issue.key}` })
-    ).toBeVisible();
-    expect((await getIssue(issue.key)).due_date).toBe(DAY);
-  } finally {
-    await context.close();
-  }
 });
 
 test("the new issue page says DUE_DATE_INPUT in its own words and keeps its day", async ({

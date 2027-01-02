@@ -20,7 +20,6 @@ import "./NewIssueFrame";
 import "../margin/Margin";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DETAILS_ATTRIBUTE } from "./details-attribute";
-import { KeepNewIssuePage } from "./new-page-parameter";
 import { CONTROL_LABELS } from "./page-words";
 import { stubReads } from "./slots/stage-fixtures";
 
@@ -30,7 +29,6 @@ beforeAll(async () => {
 
 const ISSUE = issueDetails();
 const KEY = ISSUE.key;
-const NEW = "?issue_page=new";
 const DRAWER = userPreferenceStorageKey("alice", "issue.drawer");
 const PERSON: Actor = { id: "alice", kind: "user" };
 const AGENT: Actor = { id: "planner", kind: "session" };
@@ -168,10 +166,8 @@ function drawAt(at: string): { readonly landings: (id: string) => number } {
   render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[at]}>
-        <KeepNewIssuePage>
-          <AuthGate />
-          <Where />
-        </KeepNewIssuePage>
+        <AuthGate />
+        <Where />
       </MemoryRouter>
     </QueryClientProvider>
   );
@@ -203,7 +199,7 @@ test.each([
   async (_, kind, id) => {
     window.localStorage.setItem(DRAWER, "shut");
     const path = buildIssuePath({ id, key: KEY, kind });
-    const page = drawAt(`${path}${NEW}`);
+    const page = drawAt(path);
     await waitFor(
       () =>
         expect(
@@ -220,7 +216,7 @@ test.each([
     await waitFor(() => expect(page.landings(id), "the turn was not brought into view").toBe(1));
     await settled();
     expect(page.landings(id), "one following of the address landed more than once").toBe(1);
-    await act(async () => held.navigate?.(`${path}${NEW}`));
+    await act(async () => held.navigate?.(path));
     await waitFor(() =>
       expect(page.landings(id), "a second following of the address did not land again").toBe(2)
     );
@@ -236,7 +232,7 @@ test.each([
   ["an agent's reply in a thread a person wrote in", "comment", "c-agent-reply", "c-person"],
   ["a message of a thread agents began", "message", "m-agents", "m-agents"],
 ] as const)("the address of %s still opens its thread in Threads", async (_, kind, id, thread) => {
-  drawAt(`${buildIssuePath({ id, key: KEY, kind })}${NEW}`);
+  drawAt(buildIssuePath({ id, key: KEY, kind }));
   await waitFor(() =>
     expect(address()).toBe(buildIssuePath({ key: KEY, kind: "threads", record: thread }))
   );

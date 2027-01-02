@@ -15,7 +15,6 @@ import type {
   MyReplyRow,
   MyReplyThreadRow,
 } from "../../api/types";
-import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
@@ -76,12 +75,9 @@ function row(kind: MyReplyThreadRow["kind"], threadId: string): MyReplyThreadRow
   });
 }
 
-function draw(thread: MyReplyRow, page: "new" | "today" = "today") {
+function draw(thread: MyReplyRow) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  if (page === "new") {
-    client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: READER });
-    window.localStorage.setItem(PAGE_KEY, "outline");
-  }
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: READER });
   return render(
     <MemoryRouter>
       <AppProviders client={client}>
@@ -94,15 +90,12 @@ function draw(thread: MyReplyRow, page: "new" | "today" = "today") {
   );
 }
 
-const PAGE_KEY = userPreferenceStorageKey(READER, "issue.page");
-
 const spies: { mockRestore: () => void }[] = [];
 afterEach(() => {
   for (const spy of spies.splice(0)) spy.mockRestore();
-  window.localStorage.removeItem(PAGE_KEY);
 });
 
-test("a comment thread draws its root, the unread write and the reply box, reading its own route", async () => {
+test("a comment thread draws its root, the unread write and the reply box, reading its own route, and links its record in Threads", async () => {
   const read: CommentRead = {
     comment: comment("c-root", "Does the count drop?", BEFORE, { id: READER, kind: "user" }),
     replies: [
@@ -123,7 +116,7 @@ test("a comment thread draws its root, the unread write and the reply box, readi
     expect(screen.getByRole("textbox", { name: "Reply" })).toBeTruthy();
     expect(
       screen.getByRole("link", { name: DASHBOARD_WORDS.thread_link }).getAttribute("href")
-    ).toBe(`/issues/${KEY}/comments/c-root`);
+    ).toBe(`/issues/${KEY}/threads/c-root`);
     expect(getComment).toHaveBeenCalledWith("c-root");
     expect(listComments).not.toHaveBeenCalled();
   } finally {
@@ -131,7 +124,7 @@ test("a comment thread draws its root, the unread write and the reply box, readi
   }
 });
 
-test("a message thread draws its root and the unread write, and links the message", async () => {
+test("a message thread draws its root and the unread write, and links its record in Threads", async () => {
   const read = {
     message: message("m-root", "The tiles read the results.", BEFORE, PLANNER),
     replies: [message("m-new", "The children from the issue read.", AFTER, PLANNER)],
@@ -145,7 +138,7 @@ test("a message thread draws its root and the unread write, and links the messag
     expect(screen.getByText("The tiles read the results.")).toBeTruthy();
     expect(
       screen.getByRole("link", { name: DASHBOARD_WORDS.thread_link }).getAttribute("href")
-    ).toBe(`/issues/${KEY}/messages/m-root`);
+    ).toBe(`/issues/${KEY}/threads/m-root`);
     expect(getMessage).toHaveBeenCalledWith(KEY, "m-root");
     expect(listIssueMessages).not.toHaveBeenCalled();
   } finally {
@@ -153,7 +146,7 @@ test("a message thread draws its root and the unread write, and links the messag
   }
 });
 
-test("an ask thread draws the ask body and the unread reply, and links the ask", async () => {
+test("an ask thread draws the ask body and the unread reply, and links its record in Threads", async () => {
   const ask = { ...asksOpenBody[0], issue_key: KEY } as unknown as AskWithTrees;
   const read = {
     ask,
@@ -167,7 +160,7 @@ test("an ask thread draws the ask body and the unread reply, and links the ask",
     expect(view.container.querySelector("[data-ask-body]")).not.toBeNull();
     expect(
       screen.getByRole("link", { name: DASHBOARD_WORDS.thread_link }).getAttribute("href")
-    ).toBe(`/issues/${KEY}/asks/${ask.id}`);
+    ).toBe(`/issues/${KEY}/threads/${ask.id}`);
     expect(getAsk).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
@@ -193,52 +186,3 @@ test("a thread whose root its author deleted draws no reply box, only a kept dra
     view.unmount();
   }
 });
-
-const NEW_PAGE_LINKS = [
-  {
-    id: "c-root",
-    kind: "comment",
-    stub: () =>
-      spyOn(api, "getComment").mockResolvedValue({
-        comment: comment("c-root", "Does the count drop?", BEFORE, { id: READER, kind: "user" }),
-        replies: [comment("c-new", "It drops when the write lands.", AFTER, PLANNER)],
-      }),
-    text: "It drops when the write lands.",
-  },
-  {
-    id: "m-root",
-    kind: "message",
-    stub: () =>
-      spyOn(api, "getMessage").mockResolvedValue({
-        message: message("m-root", "The tiles read the results.", BEFORE, PLANNER),
-        replies: [message("m-new", "The children from the issue read.", AFTER, PLANNER)],
-      } as unknown as MessageRead),
-    text: "The children from the issue read.",
-  },
-  {
-    id: (asksOpenBody[0] as unknown as AskWithTrees).id,
-    kind: "ask",
-    stub: () =>
-      spyOn(api, "getAsk").mockResolvedValue({
-        ask: { ...asksOpenBody[0], issue_key: KEY },
-        replies: [comment("r-new", "Which thread do you mean?", AFTER, PLANNER)],
-      } as unknown as AskRead),
-    text: "Which thread do you mean?",
-  },
-] as const;
-
-test.each([...NEW_PAGE_LINKS])(
-  "on the new page, a $kind thread links its own record in Threads",
-  async ({ id, kind, stub, text }) => {
-    spies.push(stub());
-    const view = draw(row(kind, id), "new");
-    try {
-      await screen.findByText(text);
-      expect(
-        screen.getByRole("link", { name: DASHBOARD_WORDS.thread_link }).getAttribute("href")
-      ).toBe(`/issues/${KEY}/threads/${id}`);
-    } finally {
-      view.unmount();
-    }
-  }
-);

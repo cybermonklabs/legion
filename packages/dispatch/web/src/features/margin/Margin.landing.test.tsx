@@ -25,16 +25,14 @@ import {
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
-import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { nextFrame as oneFrame } from "../../__tests__/frames";
 import { sentRequest } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import { requireEventReload } from "../../api/event-compatibility";
-import { issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
+import { issueCommentsKey, issueDocumentAsksQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, Ask, Comment } from "../../api/types";
 import { DISCARD_DRAFT_LABEL } from "../conversation/composer-words";
 import { heldSends } from "../conversation/held-sends";
-import { useIssuePageChoice } from "../issue-page/choice";
 import { DetailsControl } from "../issue-page/DetailsControl";
 import { useDrawerPage } from "../issue-page/drawer-page";
 import {
@@ -47,7 +45,7 @@ import {
   useMarginDrawerState,
 } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath } from "../refs/page-routes";
+import { buildIssuePath, parseIssuePath } from "../refs/page-routes";
 import { hoverPreviewsOff } from "../refs/ref-preview-card";
 import { DeploymentResilience } from "../shell/DeploymentResilience";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
@@ -73,7 +71,6 @@ import {
   stubViewport,
 } from "./margin-fixture";
 import { RELAYOUT_SETTLES_FRAMES } from "./useCardHold";
-import { issueMarginCommentsKey } from "./useMarginItems";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -153,8 +150,7 @@ function landingClient(comments: Comment[], asks: Ask[] = []): QueryClient {
   queryClient.setQueryData(["asks", issue.key], asks);
   queryClient.setQueryData(issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey, asks);
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), comments);
-  queryClient.setQueryData(["comments", issue.key], comments);
+  queryClient.setQueryData(issueCommentsKey(issue.key), comments);
   return queryClient;
 }
 
@@ -381,14 +377,12 @@ for (const site of ["Details", "phone review sheet"] as const) {
       const artifact = { ...specArtifact, issue_key: null, primary: false };
       const item = phone ? { ...comment, issue_key: null } : comment;
       const read = Promise.withResolvers<Comment[]>();
-      const listComments = spyOn(api, "listCommentThreads").mockImplementation(async () =>
-        commentThreadPage(await read.promise)
-      );
+      const listComments = spyOn(api, "listComments").mockImplementation(() => read.promise);
       const listArtifactComments = spyOn(api, "listArtifactComments").mockImplementation(
         () => read.promise
       );
       const client = landingClient([]);
-      client.removeQueries({ queryKey: ["comments", issue.key] });
+      client.removeQueries({ queryKey: issueCommentsKey(issue.key) });
       client.setQueryData(["artifact-ref", `${artifact.project}/${artifact.slug}`], artifact);
       client.setQueryData(["artifact", artifact.id, "asks"], []);
       const restoreViewport = stubViewport(phone ? PHONE_WIDTH : DESKTOP_WIDTH);
@@ -540,9 +534,7 @@ for (const { linked, site, title } of lateLandings) {
     const phone = site === "phone";
     const user = userEvent.setup();
     const read = Promise.withResolvers<Comment[]>();
-    const listComments = spyOn(api, "listCommentThreads").mockImplementation(async () =>
-      commentThreadPage(await read.promise)
-    );
+    const listComments = spyOn(api, "listComments").mockImplementation(() => read.promise);
     const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
       decisions: [],
       document: null,
@@ -550,7 +542,7 @@ for (const { linked, site, title } of lateLandings) {
       open_questions: [],
     });
     const client = landingClient([]);
-    client.removeQueries({ queryKey: ["comments", issue.key] });
+    client.removeQueries({ queryKey: issueCommentsKey(issue.key) });
     const restoreViewport = stubViewport(phone ? PHONE_WIDTH : DESKTOP_WIDTH);
     const scrolls = recordScrolls();
     const restoreRects = stubRects(() => 900);
@@ -938,9 +930,7 @@ test("a desktop comment deep link activates Comments and scrolls its card from P
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const listComments = spyOn(api, "listCommentThreads").mockResolvedValue(
-    commentThreadPage([comment])
-  );
+  const listComments = spyOn(api, "listComments").mockResolvedValue([comment]);
   const restoreRects = stubRects(() => 900);
   const scrollTo = stubScrollTo();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
@@ -1306,9 +1296,10 @@ function CloseMarginControls({ controls }: { controls: CloseControls }): null {
 }
 
 function CloseHosts({ controls }: { controls: CloseControls }): ReactNode {
-  const [choice] = useIssuePageChoice();
   const location = useLocation();
-  const drawer = useMarginDrawerState(location.pathname.split("/")[2]);
+  const issueKey = parseIssuePath(location.pathname)?.key;
+  const issueDrawer = useMarginDrawerState(issueKey);
+  const drawer = issueKey === undefined ? undefined : issueDrawer;
   const [failed, setFailed] = useState(false);
   const [authenticated, setAuthenticated] = useState(true);
   const [portal, setPortal] = useState<Element | null>(null);
@@ -1320,13 +1311,13 @@ function CloseHosts({ controls }: { controls: CloseControls }): ReactNode {
   return (
     <MarginProvider>
       <CloseMarginControls controls={controls} />
-      <MarginSlotProvider drawer={choice === "outline" ? drawer : undefined} drawsSlot>
+      <MarginSlotProvider drawer={drawer} drawsSlot={drawer !== undefined}>
         <button type="button">Persistent opener</button>
         <Link to="/issues/CORE-2/spec">Reader navigation</Link>
         <DetailsControl variant="secondary" />
         {authenticated ? (
           <ErrorBoundary region="the margin">
-            {choice === "outline" ? <NewPageRoot fills /> : null}
+            {drawer === undefined ? null : <NewPageRoot fills />}
             <Margin />
             <FailingMarginRead failed={failed} />
           </ErrorBoundary>
@@ -1348,20 +1339,6 @@ function CloseHosts({ controls }: { controls: CloseControls }): ReactNode {
             )}
       </MarginSlotProvider>
     </MarginProvider>
-  );
-}
-
-function storeHostChoice(choice: "tabs" | "outline"): void {
-  const key = "dispatch.issue.page:alice";
-  const oldValue = window.localStorage.getItem(key);
-  window.localStorage.setItem(key, choice);
-  window.dispatchEvent(
-    new StorageEvent("storage", {
-      key,
-      newValue: choice,
-      oldValue,
-      storageArea: window.localStorage,
-    })
   );
 }
 
@@ -1421,30 +1398,21 @@ async function closeFixture(
     filtered = false,
     projectDocument = false,
     automaticOpen = false,
-    path = "/issues/CORE-1/spec",
     pressLeaves = "outside",
   }: {
     inDetails?: boolean;
     filtered?: boolean;
     projectDocument?: boolean;
     automaticOpen?: boolean;
-    path?: string;
     pressLeaves?: "outside" | "panel" | "card" | "nothing" | "Details";
   } = {}
 ) {
   const details = site === "Details" || inDetails;
-  const storageKey = "dispatch.issue.page:alice";
-  const stored = window.localStorage.getItem(storageKey);
-  window.localStorage.setItem(storageKey, details ? "outline" : "tabs");
   const viewport = closeViewport();
   const client = landingClient([comment]);
   if (filtered) {
     const blockComments = [{ ...comment, anchor: { ...comment.anchor, block_id: "block-1" } }];
-    client.setQueryData(
-      issueMarginCommentsKey(issue.key, issue.primary_artifact_id),
-      blockComments
-    );
-    client.setQueryData(["comments", issue.key], blockComments);
+    client.setQueryData(issueCommentsKey(issue.key), blockComments);
   }
   if (projectDocument) {
     client.setQueryData(["artifact-ref", "CORE/spec"], { ...specArtifact, issue_key: null });
@@ -1457,14 +1425,15 @@ async function closeFixture(
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   client.setQueryData(["issue", "CORE-2"], { ...issue, key: "CORE-2" });
   client.setQueryData(["issue", "CORE-2", "full"], { ...issue, key: "CORE-2" });
-  client.setQueryData(issueMarginCommentsKey("CORE-2", issue.primary_artifact_id), []);
-  client.setQueryData(["comments", "CORE-2"], []);
+  client.setQueryData(issueCommentsKey("CORE-2"), []);
   client.setQueryData(["asks", "CORE-2"], []);
   client.setQueryData(issueDocumentAsksQuery("CORE-2", specArtifact.id).queryKey, []);
   const controls: CloseControls = {};
   const user = userEvent.setup();
   const view = render(
-    <MemoryRouter initialEntries={[projectDocument ? "/projects/CORE/documents/spec" : path]}>
+    <MemoryRouter
+      initialEntries={[projectDocument ? "/projects/CORE/documents/spec" : "/issues/CORE-1/spec"]}
+    >
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <CloseHosts controls={controls} />
@@ -1518,37 +1487,20 @@ async function closeFixture(
     restore: () => {
       view.unmount();
       viewport.restore();
-      if (stored === null) window.localStorage.removeItem(storageKey);
-      else window.localStorage.setItem(storageKey, stored);
     },
   };
 }
 
-for (const site of ["Review panel", "Thread", "Details"] as const) {
-  test(`another tab's issue.page host swap closes ${site} without returning focus`, async () => {
-    const fixture = await closeFixture(site);
-    try {
-      act(() => storeHostChoice(site === "Details" ? "tabs" : "outline"));
-      expect(fixture.dialog.isConnected, "the stored choice did not replace the margin host").toBe(
-        false
-      );
-      expect(document.activeElement, `the stored host swap returned ${site}'s focus`).toBe(
-        document.body
-      );
-      if (site === "Thread") {
-        expect(
-          document.querySelector('[role="dialog"][aria-label="Thread"]'),
-          "the closed Details drawer mounted a Thread dialog"
-        ).toBeNull();
-      }
-    } finally {
-      fixture.restore();
-    }
-  });
+const closeSites = [
+  { at: " on a project document", projectDocument: true, site: "Review panel" },
+  { at: " on a project document", projectDocument: true, site: "Thread" },
+  { at: "", projectDocument: false, site: "Details" },
+] as const;
 
+for (const { at, projectDocument, site } of closeSites) {
   for (const cause of ["render failure", "authenticated host replacement"] as const) {
-    test(`${cause} removes ${site} without returning focus`, async () => {
-      const fixture = await closeFixture(site);
+    test(`${cause} removes ${site}${at} without returning focus`, async () => {
+      const fixture = await closeFixture(site, { projectDocument });
       const errors = cause === "render failure" ? quietConsoleError() : undefined;
       try {
         act(() => {
@@ -1564,8 +1516,8 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
     });
   }
 
-  test(`an asynchronous item redirect closes ${site} without returning focus`, async () => {
-    const fixture = await closeFixture(site);
+  test(`an asynchronous item redirect closes ${site}${at} without returning focus`, async () => {
+    const fixture = await closeFixture(site, { projectDocument });
     const answer = Promise.withResolvers<void>();
     const redirected = answer.promise.then(() =>
       fixture.controls.navigate?.("/issues/CORE-2/spec", { replace: true })
@@ -1589,8 +1541,8 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
     }
   });
 
-  test(`reader navigation closing ${site} keeps its return`, async () => {
-    const fixture = await closeFixture(site);
+  test(`reader navigation closing ${site}${at} keeps its return`, async () => {
+    const fixture = await closeFixture(site, { projectDocument });
     try {
       await fixture.user.click(screen.getByText("Reader navigation"));
       expect(
@@ -1606,54 +1558,30 @@ for (const site of ["Review panel", "Thread", "Details"] as const) {
   });
 }
 
-test("another tab's issue.page host swap at a new-page-only address closes a Thread inside Details without returning focus", async () => {
-  const fixture = await closeFixture("Thread", {
-    inDetails: true,
-    path: "/issues/CORE-1/threads",
-  });
-  try {
-    act(() => storeHostChoice("tabs"));
-    expect(fixture.dialog.isConnected, "the stored choice left the Details Thread mounted").toBe(
-      false
-    );
-    expect(document.activeElement, "the stored Details host swap returned its Thread's focus").toBe(
-      document.body
-    );
-    expect(
-      document.querySelector('[role="dialog"][aria-label="Thread"]'),
-      "the ownerless replacement host mounted another Thread"
-    ).toBeNull();
-  } finally {
-    fixture.restore();
-  }
-});
-
 for (const cause of ["comments read", "visible document", "block filter"] as const) {
-  test(`a ${cause} update removes the selected Thread without returning focus`, async () => {
-    const fixture = await closeFixture("Thread", { filtered: cause === "block filter" });
+  test(`a ${cause} update removes the selected Thread over Details without returning focus`, async () => {
+    const fixture = await closeFixture("Thread", {
+      filtered: cause === "block filter",
+      inDetails: true,
+    });
     try {
       act(() => {
         if (cause === "comments read") {
-          fixture.client.setQueryData(
-            issueMarginCommentsKey(issue.key, issue.primary_artifact_id),
-            []
-          );
+          fixture.client.setQueryData(issueCommentsKey(issue.key), []);
         } else if (cause === "visible document") {
-          fixture.client.setQueryData(issueMarginCommentsKey(issue.key, "replacement-spec"), []);
           fixture.client.setQueryData(
             issueDocumentAsksQuery(issue.key, "replacement-spec").queryKey,
             []
           );
-          fixture.client.setQueryData(["issue", issue.key], {
+          fixture.client.setQueryData(["issue", issue.key, "full"], {
             ...issue,
             artifacts: [{ ...specArtifact, id: "replacement-spec" }],
             primary_artifact_id: "replacement-spec",
           });
         } else {
-          fixture.client.setQueryData(
-            issueMarginCommentsKey(issue.key, issue.primary_artifact_id),
-            [{ ...comment, anchor: { ...comment.anchor, block_id: "other-block" } }]
-          );
+          fixture.client.setQueryData(issueCommentsKey(issue.key), [
+            { ...comment, anchor: { ...comment.anchor, block_id: "other-block" } },
+          ]);
         }
       });
       await waitFor(() =>
@@ -1693,8 +1621,8 @@ for (const close of ["Close", "shade", "Escape", "Shift+M", "header toggle"] as 
 }
 
 for (const close of ["Close", "backdrop", "drag", "Escape"] as const) {
-  test(`the reader's Review panel ${close} keeps its return`, async () => {
-    const fixture = await closeFixture("Review panel");
+  test(`the reader's Review panel ${close} on a project document keeps its return`, async () => {
+    const fixture = await closeFixture("Review panel", { projectDocument: true });
     try {
       if (close === "Close") await fixture.user.click(fixture.field);
       else if (close === "backdrop") {
@@ -1735,8 +1663,8 @@ for (const [pressLeaves, returnsTo, target] of [
   ["outside", "the open panel", panelButton],
 ] as const) {
   for (const close of ["Back", "Escape", "Cancel reply"] as const) {
-    test(`${close} in a Thread opened with the focus on the ${pressLeaves} gives the focus to ${returnsTo}`, async () => {
-      const fixture = await closeFixture("Thread", { pressLeaves });
+    test(`${close} in a project document's Thread opened with the focus on the ${pressLeaves} gives the focus to ${returnsTo}`, async () => {
+      const fixture = await closeFixture("Thread", { pressLeaves, projectDocument: true });
       try {
         if (close === "Escape") await fixture.user.keyboard("{Escape}");
         else {
@@ -1755,10 +1683,11 @@ for (const [pressLeaves, returnsTo, target] of [
 }
 
 for (const pressLeaves of ["nothing", "Details"] as const) {
-  test(`Back gives the focus to the card where its press left the focus on ${pressLeaves}, as Safari does`, async () => {
+  test(`Back in a Thread over ${pressLeaves === "Details" ? "Details" : "a project document's Review panel"} gives the focus to the card where its press left the focus on ${pressLeaves}, as Safari does`, async () => {
     const fixture = await closeFixture("Thread", {
       inDetails: pressLeaves === "Details",
       pressLeaves,
+      projectDocument: pressLeaves === "nothing",
     });
     try {
       await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Back" }));
@@ -1769,11 +1698,11 @@ for (const pressLeaves of ["nothing", "Details"] as const) {
   });
 }
 
-test("Back in a Thread resolved while it was open gives the focus to the Comments tab, its card folded away", async () => {
-  const fixture = await closeFixture("Thread", { pressLeaves: "card" });
+test("Back in a Thread over Details resolved while it was open gives the focus to the Comments tab, its card folded away", async () => {
+  const fixture = await closeFixture("Thread", { inDetails: true, pressLeaves: "card" });
   try {
     act(() =>
-      fixture.client.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [
+      fixture.client.setQueryData(issueCommentsKey(issue.key), [
         {
           ...comment,
           resolved: true,
@@ -1793,17 +1722,12 @@ test("Back in a Thread resolved while it was open gives the focus to the Comment
   }
 });
 
-test("Back in a Thread opened by a press on its card's text does not go to a card pressed earlier", async () => {
-  const fixture = await closeFixture("Thread", { pressLeaves: "card" });
+test("Back in a Thread over Details opened by a press on its card's text does not go to a card pressed earlier", async () => {
+  const fixture = await closeFixture("Thread", { inDetails: true, pressLeaves: "card" });
   try {
     await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Back" }));
     const other = { ...comment, id: "comment-other" };
-    act(() =>
-      fixture.client.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [
-        comment,
-        other,
-      ])
-    );
+    act(() => fixture.client.setQueryData(issueCommentsKey(issue.key), [comment, other]));
     await fixture.user.click(await screen.findByTestId(`margin-comment-${other.id}`));
     const thread = screen.getByRole("dialog", { name: "Thread" });
     const cards: (string | undefined)[] = [];
@@ -1829,8 +1753,8 @@ test("Back in a Thread opened by a press on its card's text does not go to a car
   }
 });
 
-test("closing the Review panel under a Thread opened from its card gives the focus to the panel's own opener", async () => {
-  const fixture = await closeFixture("Thread", { pressLeaves: "card" });
+test("closing a project document's Review panel under a Thread opened from its card gives the focus to the panel's own opener", async () => {
+  const fixture = await closeFixture("Thread", { pressLeaves: "card", projectDocument: true });
   try {
     await fixture.user.click(
       screen.getByRole("button", { hidden: true, name: /^Close review panel/ })
@@ -1873,9 +1797,9 @@ for (const site of ["Review panel", "Thread"] as const) {
   });
 }
 
-for (const site of ["Review panel", "Thread", "Details"] as const) {
-  test(`a real viewport crossing keeps ${site}'s return`, async () => {
-    const fixture = await closeFixture(site, { pressLeaves: "panel" });
+for (const { at, projectDocument, site } of closeSites) {
+  test(`a real viewport crossing keeps ${site}'s return${at}`, async () => {
+    const fixture = await closeFixture(site, { pressLeaves: "panel", projectDocument });
     try {
       act(() => {
         fixture.field.blur();
@@ -1968,8 +1892,8 @@ test("a phone Thread over Details keeps the focus when the pressed control goes"
 });
 
 for (const inDetails of [true, false]) {
-  test(`a phone Thread over ${inDetails ? "Details" : "the Review panel"} opens with the focus in its reply box`, async () => {
-    const fixture = await closeFixture("Thread", { inDetails });
+  test(`a phone Thread over ${inDetails ? "Details" : "a project document's Review panel"} opens with the focus in its reply box`, async () => {
+    const fixture = await closeFixture("Thread", { inDetails, projectDocument: !inDetails });
     try {
       expect(fixture.firstFocus).toBe(fixture.field);
     } finally {
@@ -1979,8 +1903,8 @@ for (const inDetails of [true, false]) {
 }
 
 for (const inDetails of [true, false]) {
-  test(`a phone Thread ${inDetails ? "over Details shows no" : "over the Review panel shows the"} preview of a reference under the mouse`, async () => {
-    const fixture = await closeFixture("Thread", { inDetails });
+  test(`a phone Thread ${inDetails ? "over Details shows no" : "over a project document's Review panel shows the"} preview of a reference under the mouse`, async () => {
+    const fixture = await closeFixture("Thread", { inDetails, projectDocument: !inDetails });
     try {
       expect(hoverPreviewsOff(fixture.field)).toBe(inDetails);
     } finally {
@@ -1989,9 +1913,9 @@ for (const inDetails of [true, false]) {
   });
 }
 
-test("the reader's Discard draft closes the phone Thread and keeps its return", async () => {
-  const fixture = await closeFixture("Thread", { pressLeaves: "panel" });
-  const send = spyOn(api, "createComment").mockRejectedValue(
+test("the reader's Discard draft closes a project document's phone Thread and keeps its return", async () => {
+  const fixture = await closeFixture("Thread", { pressLeaves: "panel", projectDocument: true });
+  const send = spyOn(api, "createArtifactComment").mockRejectedValue(
     new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
   );
   try {
@@ -2014,8 +1938,8 @@ test("the reader's Discard draft closes the phone Thread and keeps its return", 
   }
 });
 
-test("the reader's Review panel collapse closes its Thread and keeps its return", async () => {
-  const fixture = await closeFixture("Thread");
+test("the reader's Review panel collapse on a project document closes its Thread and keeps its return", async () => {
+  const fixture = await closeFixture("Thread", { projectDocument: true });
   try {
     await fixture.user.click(
       screen.getByRole("button", { hidden: true, name: /^Close review panel/ })
@@ -2036,141 +1960,106 @@ test("the reader's Review panel collapse closes its Thread and keeps its return"
   }
 });
 
-test("a same-owner navigation does not lend its return to a later stored host swap", async () => {
-  const fixture = await closeFixture("Review panel");
+test("a same-owner navigation does not lend its return to a later project document owner read", async () => {
+  const fixture = await closeFixture("Review panel", { projectDocument: true });
   try {
-    act(() => fixture.controls.navigate?.("/issues/CORE-1/spec?tab=comments"));
+    act(() => fixture.controls.navigate?.("/projects/CORE/documents/spec?tab=comments"));
     expect(fixture.dialog.isConnected, "the same-owner move replaced the review host").toBe(true);
     expect(fixture.dialog.getAttribute("role"), "the same-owner move closed the review panel").toBe(
       "dialog"
     );
-    act(() => storeHostChoice("outline"));
+    act(() => {
+      fixture.field.blur();
+      fixture.client.setQueryData(["artifact-ref", "CORE/spec"], {
+        ...specArtifact,
+        id: "replacement-document",
+        issue_key: null,
+      });
+      fixture.client.setQueryData(["artifact", "replacement-document", "comments"], []);
+      fixture.client.setQueryData(["artifact", "replacement-document", "asks"], []);
+    });
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Review panel" }),
+        "the owner read left the review panel open"
+      ).toBeNull()
+    );
+    await nextFrame();
     expect(
       document.activeElement,
-      "an earlier navigation granted the later stored close a return"
+      "an earlier navigation granted the later owner read's close a return"
     ).toBe(document.body);
   } finally {
     fixture.restore();
   }
 });
 
-for (const { title, transition } of [
-  {
-    title: "closing phone Details keeps its selected Thread's draft, refusal and send key",
-    transition: "reader close",
-  },
-  {
-    title:
-      "a stored host swap to closed Details keeps the Thread's reply until the reader reopens it",
-    transition: "stored closed",
-  },
-  {
-    title:
-      "a stored host swap with the same visible Thread keeps focus in that item without inheriting the removed opener",
-    transition: "stored visible",
-  },
-] as const) {
-  test(title, async () => {
-    const fixture = await closeFixture("Thread", { inDetails: transition !== "stored closed" });
-    const send = spyOn(api, "createComment").mockRejectedValue(
-      new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
-    );
-    const body = "A reply kept through its host's close";
-    const replyKey = marginReplySendKey(comment.id);
-    try {
-      await fixture.user.type(fixture.field, body);
-      await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Send" }));
-      await within(fixture.dialog).findByText("Couldn't send — the server is down");
-      const held = heldSends(fixture.client).get(replyKey);
-      if (held?.status !== "refused") throw new Error("the Thread holds no refused reply");
-      if (transition === "reader close") {
-        await fixture.user.click(screen.getByTestId("issue-details-control"));
-      } else {
-        act(() => storeHostChoice(transition === "stored closed" ? "outline" : "tabs"));
-      }
+test("closing phone Details keeps its selected Thread's draft, refusal and send key", async () => {
+  const fixture = await closeFixture("Thread", { inDetails: true });
+  const send = spyOn(api, "createComment").mockRejectedValue(
+    new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
+  );
+  const body = "A reply kept through its host's close";
+  const replyKey = marginReplySendKey(comment.id);
+  try {
+    await fixture.user.type(fixture.field, body);
+    await fixture.user.click(within(fixture.dialog).getByRole("button", { name: "Send" }));
+    await within(fixture.dialog).findByText("Couldn't send — the server is down");
+    const held = heldSends(fixture.client).get(replyKey);
+    if (held?.status !== "refused") throw new Error("the Thread holds no refused reply");
+    await fixture.user.click(screen.getByTestId("issue-details-control"));
+    expect(
+      document.activeElement,
+      "closing the Thread's host moved the focus away from its permitted stop"
+    ).toBe(fixture.opener);
+    expect(
+      document.querySelector('[role="dialog"][aria-label="Thread"]'),
+      "closed Details kept its Thread modal mounted"
+    ).toBeNull();
+    await fixture.user.click(screen.getByTestId("issue-details-control"));
+    const current = await screen.findByRole("dialog", { name: "Thread" });
 
-      let current: HTMLElement;
-      if (transition === "stored visible") {
-        current = screen.getByRole("dialog", { name: "Thread" });
-        expect(
-          current === fixture.dialog,
-          "the stored choice did not replace the Thread host"
-        ).toBe(false);
-        expect(
-          current.querySelector("[data-margin-item]")?.getAttribute("data-margin-item"),
-          "the replacement Thread names a different item"
-        ).toBe(comment.id);
-        expect(
-          current.contains(document.activeElement),
-          "the replacement took the focus out of the same Thread"
-        ).toBe(true);
-      } else {
-        expect(
-          document.activeElement,
-          "closing the Thread's host moved the focus away from its permitted stop"
-        ).toBe(transition === "reader close" ? fixture.opener : document.body);
-        expect(
-          document.querySelector('[role="dialog"][aria-label="Thread"]'),
-          "closed Details kept its Thread modal mounted"
-        ).toBeNull();
-        await fixture.user.click(screen.getByTestId("issue-details-control"));
-        current = await screen.findByRole("dialog", { name: "Thread" });
-      }
-
-      const after = heldSends(fixture.client).get(replyKey);
-      expect(
-        {
-          body: after?.draft.draft.body,
-          id: after?.id,
-          name: after?.mutationKey,
-          refusal: after?.status === "refused" ? after.refusal.message : undefined,
-          replyTo: after?.request.replyTo?.id,
-          sendKey: after?.request.sendKey,
-          status: after?.status,
-        },
-        "the host transition changed the selected Thread's held reply"
-      ).toEqual({
-        body,
-        id: held.id,
-        name: held.mutationKey,
-        refusal: held.refusal.message,
-        replyTo: comment.id,
-        sendKey: held.request.sendKey,
-        status: "refused",
-      });
-      expect(
-        within(current).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" }).value,
-        "the selected Thread's draft did not return with its host"
-      ).toBe(body);
-      expect(
-        within(current).queryByText("Couldn't send — the server is down") !== null,
-        "the selected Thread's refusal did not return with its host"
-      ).toBe(true);
-      expect(send.mock.calls.length, "the host transition sent the reply again").toBe(1);
-      if (transition === "stored visible") {
-        await nextFrame();
-        await fixture.user.click(within(current).getByRole("button", { name: "Back" }));
-        await fixture.user.click(screen.getByRole("button", { name: /^Close review panel/ }));
-        expect(
-          document.activeElement,
-          "the replacement review inherited the removed Details' opener"
-        ).toBe(document.body);
-      }
-    } finally {
-      fixture.restore();
-      send.mockRestore();
-    }
-  });
-}
+    const after = heldSends(fixture.client).get(replyKey);
+    expect(
+      {
+        body: after?.draft.draft.body,
+        id: after?.id,
+        name: after?.mutationKey,
+        refusal: after?.status === "refused" ? after.refusal.message : undefined,
+        replyTo: after?.request.replyTo?.id,
+        sendKey: after?.request.sendKey,
+        status: after?.status,
+      },
+      "the host transition changed the selected Thread's held reply"
+    ).toEqual({
+      body,
+      id: held.id,
+      name: held.mutationKey,
+      refusal: held.refusal.message,
+      replyTo: comment.id,
+      sendKey: held.request.sendKey,
+      status: "refused",
+    });
+    expect(
+      within(current).getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" }).value,
+      "the selected Thread's draft did not return with its host"
+    ).toBe(body);
+    expect(
+      within(current).queryByText("Couldn't send — the server is down") !== null,
+      "the selected Thread's refusal did not return with its host"
+    ).toBe(true);
+    expect(send.mock.calls.length, "the host transition sent the reply again").toBe(1);
+  } finally {
+    fixture.restore();
+    send.mockRestore();
+  }
+});
 
 const specPath = buildIssuePath({ key: issue.key, kind: "artifact", slug: "spec" });
 const requirementPath = `${specPath}#b-r3`;
 const refusedReplyWords = "Keep this refused reply";
 
 async function specWithRefusedReply(path: string, read: Promise<Comment[]> | undefined) {
-  const storageKey = "dispatch.issue.page:alice";
-  const stored = window.localStorage.getItem(storageKey);
-  window.localStorage.setItem(storageKey, "outline");
   const restoreViewport = stubViewport(DESKTOP_WIDTH);
   const scrollTo = stubScrollTo();
   const createComment = spyOn(api, "createComment").mockRejectedValue(
@@ -2180,7 +2069,7 @@ async function specWithRefusedReply(path: string, read: Promise<Comment[]> | und
     read === undefined ? [comment] : read
   );
   const client = landingClient([comment]);
-  if (read !== undefined) client.removeQueries({ queryKey: ["comments", issue.key] });
+  if (read !== undefined) client.removeQueries({ queryKey: issueCommentsKey(issue.key) });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const replyKey = marginReplySendKey(comment.id);
   act(() => {
@@ -2220,8 +2109,6 @@ async function specWithRefusedReply(path: string, read: Promise<Comment[]> | und
       scrollTo.mockRestore();
       createComment.mockRestore();
       listComments.mockRestore();
-      if (stored === null) window.localStorage.removeItem(storageKey);
-      else window.localStorage.setItem(storageKey, stored);
     },
   };
 }
@@ -2321,9 +2208,6 @@ function AddressOf({ controls }: { controls: { navigate?: NavigateFunction } }):
 }
 
 function commentOnDocument(path: string, commentsRead?: Promise<Comment[]>) {
-  const storageKey = "dispatch.issue.page:alice";
-  const stored = window.localStorage.getItem(storageKey);
-  window.localStorage.setItem(storageKey, "outline");
   const restoreViewport = stubViewport(DESKTOP_WIDTH);
   const scrollTo = stubScrollTo();
   const createComment = spyOn(api, "createComment").mockResolvedValue(undefined as never);
@@ -2334,7 +2218,7 @@ function commentOnDocument(path: string, commentsRead?: Promise<Comment[]>) {
   const client = landingClient([comment]);
   client.setQueryData(["issue", issue.key], issueWithDocuments);
   client.setQueryData(["issue", issue.key, "full"], issueWithDocuments);
-  if (commentsRead !== undefined) client.removeQueries({ queryKey: ["comments", issue.key] });
+  if (commentsRead !== undefined) client.removeQueries({ queryKey: issueCommentsKey(issue.key) });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const controls: { navigate?: NavigateFunction } = {};
   const view = render(
@@ -2369,8 +2253,6 @@ function commentOnDocument(path: string, commentsRead?: Promise<Comment[]>) {
       createComment.mockRestore();
       getIssue.mockRestore();
       listComments.mockRestore();
-      if (stored === null) window.localStorage.removeItem(storageKey);
-      else window.localStorage.setItem(storageKey, stored);
     },
   };
 }

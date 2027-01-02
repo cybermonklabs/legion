@@ -25,11 +25,29 @@ import type {
   IssueDecisions,
   ReferenceTarget,
 } from "../../api/types";
+import { DECISIONS_WORDS } from "../issue-page/page-words";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference } from "../refs/routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { DecisionsPanel } from "./DecisionsPanel";
 import type { DecisionsRead } from "./decision-entries";
+import type { DecisionsParts } from "./issue-frame";
+
+const PARTS: DecisionsParts = {
+  Beside: ({ children }) => children,
+  ready: true,
+  rules: {
+    changeOf: () => undefined,
+    inReview: (decision) => decision.waiting_review,
+    reader: "alice",
+    restsOnStatement: () => true,
+  },
+  words: {
+    ...DECISIONS_WORDS.parts,
+    agents: (count) =>
+      `${count} ${count === 1 ? DECISIONS_WORDS.agents_one : DECISIONS_WORDS.agents_many}`,
+  },
+};
 
 const documentId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const askId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -164,7 +182,7 @@ function renderPanel(
   return render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        <DecisionsPanel artifacts={documents} isClosed={false} issueKey="CORE-1" />
+        <DecisionsPanel artifacts={documents} isClosed={false} issueKey="CORE-1" parts={PARTS} />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -173,6 +191,12 @@ function renderPanel(
 function list(name: string): HTMLElement {
   return screen.getByRole("region", { name });
 }
+
+function noList(name: string): void {
+  expect(screen.queryByRole("region", { name })).toBe(null);
+}
+
+const AGENTS_ONE = PARTS.words.agents(1);
 
 const DECISIONS_TEXT = [
   ":::decision{#store}\n## Store notices in a table\n\nA table keeps them queryable.\n\nUnsure: the index may be slow.\n:::",
@@ -191,25 +215,25 @@ function spyDecisionsText() {
   );
 }
 
-test("the panel sorts the view into its four lists, in order", async () => {
+test("the panel sorts the view into its parts, in order", async () => {
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(issueView());
   try {
     renderPanel();
-    await screen.findByRole("region", { name: "Open questions" });
+    await screen.findByRole("region", { name: PARTS.words.open_questions });
     const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
     expect(headings).toEqual([
-      "Open questions",
-      "Waiting for your review",
-      "Your decisions",
-      "Replaced",
+      PARTS.words.open_questions,
+      PARTS.words.review,
+      PARTS.words.others,
+      AGENTS_ONE,
     ]);
 
-    const question = within(list("Open questions")).getByRole("link", {
+    const question = within(list(PARTS.words.open_questions)).getByRole("link", {
       name: "Which index should the table carry?",
     });
     expect(question).toHaveAttribute("href", `/issues/CORE-1/asks/${questionId}`);
 
-    const waiting = list("Waiting for your review");
+    const waiting = list(PARTS.words.review);
     expect(within(waiting).getByText("Store notices in a table")).toBeDefined();
     expect(within(waiting).getByRole("button", { name: "Keep" })).toBeDefined();
     expect(within(waiting).getByRole("button", { name: "Change" })).toBeDefined();
@@ -227,15 +251,15 @@ test("the panel sorts the view into its four lists, in order", async () => {
       "/issues/CORE-1/spec#b-p%202",
     ]);
 
-    const mine = list("Your decisions");
-    expect(within(mine).getByText("Name them notices")).toBeDefined();
-    expect(within(mine).getByRole("link", { name: "The ask it answers" })).toHaveAttribute(
+    const others = list(PARTS.words.others);
+    expect(within(others).getByText("Name them notices")).toBeDefined();
+    expect(within(others).getByRole("link", { name: "The ask it answers" })).toHaveAttribute(
       "href",
       `/issues/CORE-1/asks/${askId}`
     );
-    expect(within(mine).queryByRole("button", { name: "Keep" })).not.toBeInTheDocument();
+    expect(within(others).queryByRole("button", { name: "Keep" })).not.toBeInTheDocument();
 
-    expect(within(list("Replaced")).getByText("Keep them in a file")).toBeDefined();
+    expect(within(list(AGENTS_ONE)).getByText("Keep them in a file")).toBeDefined();
   } finally {
     read.mockRestore();
   }
@@ -253,17 +277,13 @@ test("Keep records the decision and moves it from Waiting for your review to You
   } satisfies DecisionKeep);
   try {
     renderPanel();
-    const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
+    const waiting = await screen.findByRole("region", { name: PARTS.words.review });
     await user.click(within(waiting).getByRole("button", { name: "Keep" }));
 
     await waitFor(() => expect(keep).toHaveBeenCalled());
     expect(keep.mock.calls[0]?.slice(0, 3)).toEqual([documentId, "store", "sum-store"]);
-    await waitFor(() =>
-      expect(
-        within(list("Waiting for your review")).queryByText("Store notices in a table")
-      ).not.toBeInTheDocument()
-    );
-    expect(within(list("Your decisions")).getByText("Store notices in a table")).toBeDefined();
+    await waitFor(() => noList(PARTS.words.review));
+    expect(within(list(PARTS.words.yours)).getByText("Store notices in a table")).toBeDefined();
   } finally {
     read.mockRestore();
     keep.mockRestore();
@@ -288,10 +308,10 @@ test("a decision block a person decided is drawn under Your decisions", async ()
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue(view);
   try {
     renderPanel();
-    const mine = await screen.findByRole("region", { name: "Your decisions" });
+    const mine = await screen.findByRole("region", { name: PARTS.words.yours });
     expect(within(mine).getByText(words)).toBeDefined();
     expect(screen.queryByRole("button", { name: "Keep" })).not.toBeInTheDocument();
-    expect(within(list("Waiting for your review")).queryByText(words)).not.toBeInTheDocument();
+    noList(PARTS.words.review);
   } finally {
     read.mockRestore();
   }
@@ -308,7 +328,7 @@ test("a read of the decisions asked before a Keep does not put the kept decision
   const keep = spyOn(api, "keepDecision").mockReturnValue(answer.promise);
   try {
     renderPanel(queryClient);
-    const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
+    const waiting = await screen.findByRole("region", { name: PARTS.words.review });
     await act(async () => {
       void queryClient.invalidateQueries({ exact: true, queryKey: ["decisions", "CORE-1"] });
       await settle();
@@ -338,7 +358,7 @@ test("a read of the decisions asked before a Keep does not put the kept decision
       await settle();
     });
     await waitFor(() =>
-      expect(within(list("Your decisions")).getByText("Store notices in a table")).toBeDefined()
+      expect(within(list(PARTS.words.yours)).getByText("Store notices in a table")).toBeDefined()
     );
 
     await act(async () => {
@@ -348,10 +368,8 @@ test("a read of the decisions asked before a Keep does not put the kept decision
     await waitFor(() =>
       expect(queryClient.getQueryState(["decisions", "CORE-1"])?.fetchStatus).toBe("idle")
     );
-    expect(
-      within(list("Waiting for your review")).queryByText("Store notices in a table")
-    ).not.toBeInTheDocument();
-    expect(within(list("Your decisions")).getByText("Store notices in a table")).toBeDefined();
+    noList(PARTS.words.review);
+    expect(within(list(PARTS.words.yours)).getByText("Store notices in a table")).toBeDefined();
     expect(read).toHaveBeenCalledTimes(3);
   } finally {
     read.mockRestore();
@@ -507,15 +525,15 @@ test("a Decisions read of the release before, with no entries, is drawn from its
   } satisfies DecisionKeep);
   try {
     renderPanel(undefined, beforeArtifacts);
-    await screen.findByRole("region", { name: "Open questions" });
+    await screen.findByRole("region", { name: PARTS.words.open_questions });
     expect(screen.queryByText("This issue has no decisions yet.")).not.toBeInTheDocument();
     expect(
-      within(list("Open questions")).getByRole("link", {
+      within(list(PARTS.words.open_questions)).getByRole("link", {
         name: "Which index should the table carry?",
       })
     ).toHaveAttribute("href", `/issues/CORE-1/asks/${questionId}`);
 
-    const waiting = list("Waiting for your review");
+    const waiting = list(PARTS.words.review);
     expect(within(waiting).getByText("Store notices in a table")).toBeDefined();
     await waitFor(() =>
       expect(within(waiting).getByTestId("decision-unsure")).toHaveTextContent(
@@ -528,13 +546,13 @@ test("a Decisions read of the release before, with no entries, is drawn from its
         .map((link) => link.getAttribute("href"))
     ).toEqual(["/issues/CORE-1/artifacts/decisions-md#b-h-store", "/issues/CORE-1/spec#b-p1"]);
 
-    const mine = list("Your decisions");
-    expect(within(mine).getByText("Name them notices")).toBeDefined();
-    expect(within(mine).getByRole("link", { name: "The ask it answers" })).toHaveAttribute(
+    const others = list(PARTS.words.others);
+    expect(within(others).getByText("Name them notices")).toBeDefined();
+    expect(within(others).getByRole("link", { name: "The ask it answers" })).toHaveAttribute(
       "href",
       `/issues/CORE-1/asks/${askId}`
     );
-    expect(within(list("Replaced")).getByText("Keep them in a file")).toBeDefined();
+    expect(within(list(AGENTS_ONE)).getByText("Keep them in a file")).toBeDefined();
 
     await user.click(within(waiting).getByRole("button", { name: "Keep" }));
     await waitFor(() => expect(keep).toHaveBeenCalled());
@@ -544,7 +562,7 @@ test("a Decisions read of the release before, with no entries, is drawn from its
       "sum-h-store",
     ]);
     await waitFor(() =>
-      expect(within(list("Your decisions")).getByText("Store notices in a table")).toBeDefined()
+      expect(within(list(PARTS.words.yours)).getByText("Store notices in a table")).toBeDefined()
     );
   } finally {
     read.mockRestore();
@@ -591,8 +609,8 @@ test("a person's answer is drawn from the reading the server sent with it, parsi
   const parse = countParses();
   try {
     renderPanel();
-    const mine = await screen.findByRole("region", { name: "Your decisions" });
-    await waitFor(() => expect(within(mine).getByText("the name").tagName).toBe("STRONG"));
+    const others = await screen.findByRole("region", { name: PARTS.words.others });
+    await waitFor(() => expect(within(others).getByText("the name").tagName).toBe("STRONG"));
     expect(parse).not.toHaveBeenCalled();
   } finally {
     parse.mockRestore();
@@ -607,8 +625,8 @@ test("an answer of chosen options alone is drawn as their labels' words, parsing
   const parse = countParses();
   try {
     renderPanel();
-    const mine = await screen.findByRole("region", { name: "Your decisions" });
-    expect(await within(mine).findByText("Notices, A **bold** name")).toBeDefined();
+    const others = await screen.findByRole("region", { name: PARTS.words.others });
+    expect(await within(others).findByText("Notices, A **bold** name")).toBeDefined();
     expect(parse).not.toHaveBeenCalled();
   } finally {
     parse.mockRestore();

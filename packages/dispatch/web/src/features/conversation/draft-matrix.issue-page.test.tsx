@@ -2,7 +2,6 @@ import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import { type MutationKey, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
@@ -23,9 +22,9 @@ import {
   REFUSED_NOTE,
   STOPPED_NOTES,
 } from "../../__tests__/draft-matrix-fixture";
-import { answerRequests } from "../../__tests__/network";
+import { answerIssuePageReads } from "../../__tests__/issue-page-reads";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type { Comment, IssueDetails } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
 import { IssuePage } from "../issue-page/IssuePage";
@@ -66,6 +65,10 @@ const ownedComment: Comment = {
   issue_key: otherIssue.key,
 };
 
+const NO_THREADS = { before: null, remaining: 0, threads: [] };
+
+const NOT_FOUND = new ApiError(404, { error: "not found" });
+
 function request(replyToA: boolean): SentRequest {
   return sentRequest(
     BODY,
@@ -87,10 +90,10 @@ function Travel(): ReactNode {
         Back to the first issue
       </button>
       <button
-        onClick={() => navigate(buildIssuePath({ key: issue.key, kind: "activity" }))}
+        onClick={() => navigate(buildIssuePath({ key: issue.key, kind: "decisions" }))}
         type="button"
       >
-        Open the Activity tab
+        Open the Decisions tab
       </button>
       <button
         onClick={() =>
@@ -159,9 +162,22 @@ async function openIssuePage(
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "listSteps").mockImplementation(async (key) => ({ issue: key, tasks: [] })),
+    spyOn(api, "listMyReplies").mockResolvedValue({
+      as_of: "2026-09-20T00:02:00Z",
+      limit: 200,
+      offset: 0,
+      rows: [],
+      total: 0,
+    }),
+    spyOn(api, "listMessageThreads").mockResolvedValue(NO_THREADS),
+    spyOn(api, "listAskThreads").mockResolvedValue(NO_THREADS),
+    spyOn(api, "getAsk").mockRejectedValue(NOT_FOUND),
+    spyOn(api, "getMessage").mockRejectedValue(NOT_FOUND),
+    spyOn(api, "getHandoff").mockRejectedValue(NOT_FOUND),
   ];
-  answerRequests(
-    http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([]))
+  answerIssuePageReads((id) =>
+    [issue, otherIssue].flatMap((one) => one.artifacts ?? []).find((artifact) => artifact.id === id)
   );
   const createComment = spyOn(api, "createComment");
   if (stopped !== undefined) {
@@ -209,29 +225,29 @@ async function listed(): Promise<void> {
   );
 }
 
+const travel = (name: string) => screen.getByText(name, { selector: "button" });
+
 async function leaveTheIssueAndComeBack(user: UserEvent, ownerRedirect = false): Promise<void> {
-  await user.click(
-    screen.getByRole("button", {
-      hidden: true,
-      name: ownerRedirect ? "Follow the wrong-owner link" : "Open the other issue",
-    })
-  );
+  await user.click(travel(ownerRedirect ? "Follow the wrong-owner link" : "Open the other issue"));
   await waitFor(() => expect(document.querySelector('[data-turn="comment:comment-a"]')).toBe(null));
   if (ownerRedirect) {
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe(
-        buildIssuePath({ id: ownedComment.id, key: otherIssue.key, kind: "comment" })
+        buildIssuePath({ key: otherIssue.key, kind: "threads", record: ownedComment.id })
       )
     );
-    await screen.findAllByText(ownedComment.body);
-    expect(listTurn(ownedComment.id)).toHaveAttribute("aria-current", "true");
+    await waitFor(() =>
+      expect(
+        document.querySelector("#issue-threads-panel [data-testid='inbox-pane']")?.textContent
+      ).toContain(ownedComment.body)
+    );
     expect(screen.queryByDisplayValue(BODY)).toBe(null);
     expect(screen.queryByText(REFUSED_NOTE)).toBe(null);
     expect(screen.queryByText(STOPPED_NOTES.comment)).toBe(null);
   } else {
     await screen.findByText("No conversations yet.");
   }
-  await user.click(screen.getByRole("button", { hidden: true, name: "Back to the first issue" }));
+  await user.click(travel("Back to the first issue"));
   await listed();
 }
 
@@ -270,11 +286,11 @@ async function sendAfterOwnerRedirect(
 }
 
 async function openAnotherTabAndComeBack(user: UserEvent): Promise<void> {
-  await user.click(screen.getByRole("button", { hidden: true, name: "Open the Activity tab" }));
+  await user.click(travel("Open the Decisions tab"));
   await waitFor(() =>
     expect(document.getElementById("issue-conversation-panel")?.hidden).toBe(true)
   );
-  await user.click(screen.getByRole("button", { name: "Back to the first issue" }));
+  await user.click(travel("Back to the first issue"));
   await waitFor(() =>
     expect(document.getElementById("issue-conversation-panel")?.hidden).toBe(false)
   );

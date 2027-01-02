@@ -34,7 +34,6 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { ARCHITECTURE_SOURCES_HEADING_ID } from "../settings/ArchitectureSourcesSection";
-import { useDetailsRefusal } from "./HeaderDetails";
 import { useIssueComponents } from "./useIssueComponents";
 
 export const SOURCES_LOADING = "Loading architecture sources…";
@@ -78,6 +77,7 @@ export function IssueComponentsLine({
   inRow = false,
   issue,
   limit,
+  whileRefused,
 }: {
   inRow?: boolean;
   issue: Pick<
@@ -85,6 +85,7 @@ export function IssueComponentsLine({
     "components" | "components_reason_tree" | "key" | "project" | "status" | "title"
   >;
   limit?: number;
+  whileRefused?: ReactNode;
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
@@ -108,7 +109,6 @@ export function IssueComponentsLine({
   const value = "max-w-full [overflow-wrap:anywhere]";
   const quiet = page === null ? textMutedOnSurface : pageQuietText;
   const write = useIssueComponents(issue);
-  useDetailsRefusal(write.error, write.stopped);
   const inheritedFrom =
     components.inherited_from === null ? null : (
       <span className={`${part} text-xs ${quiet}`} {...page?.pageChrome}>
@@ -252,13 +252,16 @@ export function IssueComponentsLine({
         </ComponentPicker>
       )}
       {write.error === null ? null : (
-        <span
-          className={`${value} text-xs ${page === null ? dangerText : pageFailedText}`}
-          role="alert"
-          {...page?.authorText}
-        >
-          {write.error}
-        </span>
+        <>
+          {whileRefused}
+          <span
+            className={`${value} text-xs ${page === null ? dangerText : pageFailedText}`}
+            role="alert"
+            {...page?.authorText}
+          >
+            {write.error}
+          </span>
+        </>
       )}
     </div>
   );

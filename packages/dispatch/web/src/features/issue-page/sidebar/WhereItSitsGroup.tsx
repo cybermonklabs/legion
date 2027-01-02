@@ -108,9 +108,18 @@ export function WhereItSitsGroup({
   const tasks = issue.progress?.tasks;
   return (
     <PropertyGroup fold={fold} id={groupId("where")} title={GROUP_TITLES.where}>
-      <Property label={PROPERTY_LABELS.advances} marks={rowMarks(PROPERTY_LABELS.advances)}>
+      <Property
+        label={PROPERTY_LABELS.advances}
+        marks={rowMarks(PROPERTY_LABELS.advances, "advances")}
+      >
         <div className="contents" data-testid="issue-advances">
-          <IssuePriorityLine disabled={isClosed} inRow issue={issue} />
+          <IssuePriorityLine
+            disabled={isClosed}
+            inRow
+            issue={issue}
+            max={max}
+            whileRefused={<OpensDetailsAt row="advances" />}
+          />
         </div>
       </Property>
       <Property label={PROPERTY_LABELS.parent} marks={rowMarks(PROPERTY_LABELS.parent, "parent")}>

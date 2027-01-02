@@ -19,9 +19,9 @@ registering with it.
 ## 1. Hand the issue over
 
 The issue has a title that states the outcome and a spec with acceptance criteria. You add the
-`legion` label from the issue header and set the status to `todo`.
+`legion` label under **Labels** in the issue's **Details** and set the status to `todo`.
 
-![An issue handed to Legion: the label picker open on its header with legion selected, and the status Todo.](/legion/media/legion/handover.png)
+![An issue handed to Legion: the label picker open with legion selected, and the status Todo.](/legion/media/legion/handover.png)
 
 ## 2. Admission and the architect's claim
 

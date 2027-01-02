@@ -50,7 +50,6 @@ import {
   stepLayouts,
 } from "./issue-page-k";
 import { putPlan, putStepExperiment, watchStepsReads } from "./issue-page-m";
-import { withIssuePage } from "./issue-page-option";
 import { viewportAt } from "./issue-page-p";
 import { viewTab } from "./issue-views";
 import { expect, test } from "./test";
@@ -1209,7 +1208,6 @@ test("a late Plan tab address after a reader act and a live focus loss keeps foc
   const task = blockNodeId((await getArtifact(plan.artifact.id)).slug, "t2");
   const reader = await asUser(browser, "alice");
   try {
-    await withIssuePage(reader, "alice");
     const page = await reader.newPage();
     await page.setViewportSize(DESKTOP);
     const blocks = Promise.withResolvers<void>();

@@ -1,12 +1,11 @@
 /** @stack real
  *  The spec is drawn by the live Proof editor over the document's Yjs socket (`/ws/doc`); the
  *  priority's description is the server's stored description, drawn in the same editor; the
- *  comment, on today's page and as a row of the new page, is drawn from the display tree the
+ *  comment, in the list Conversation and as a row of the tree, is drawn from the display tree the
  *  server sends for it; and each hover card reads the reference's target from the server. */
 import { createIssue, createPriority, createProject, editArtifact } from "./api";
 import { documentEditor, openSpec } from "./editor";
 import { DESKTOP } from "./issue-page-g";
-import { withIssuePage } from "./issue-page-option";
 import { expandedComment } from "./reference-surfaces";
 import { expect, type Locator, type Page, test } from "./test";
 import { comment } from "./tree-arrivals";
@@ -78,8 +77,8 @@ function otherSpecLinkFocused(link: Locator, key: string): Promise<string | null
   }, specLinkSelector(key));
 }
 
-// SLOW(>=2s): an issue whose spec and comment hold the link and a priority whose description holds
-test("a link whose words hold a mark is one link on today's page, in the document and on the new page", async ({
+// SLOW(>=2s): an issue whose spec and comment hold the link and a priority whose description holds it, then two loads of the issue page.
+test("a link whose words hold a mark is one link in the list Conversation, in the document and in the tree's row", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -105,9 +104,9 @@ test("a link whose words hold a mark is one link on today's page, in the documen
     const link = await expectOneLink(
       card,
       issue.key,
-      "today's page drew the marked link in the comment"
+      "the list Conversation drew the marked link in the comment"
     );
-    await expectSpecCard(page, link, issue.key, "the comment on today's page");
+    await expectSpecCard(page, link, issue.key, "the comment in the list Conversation");
 
     await link.focus();
     await page.keyboard.press("Shift+Tab");
@@ -128,7 +127,7 @@ test("a link whose words hold a mark is one link on today's page, in the documen
     const specLink = await expectOneLink(
       documentEditor(page),
       issue.key,
-      "the spec's editor on today's page drew the marked link"
+      "the spec's editor drew the marked link"
     );
     await expectSpecCard(page, specLink, issue.key, "the spec's editor");
 
@@ -144,7 +143,6 @@ test("a link whose words hold a mark is one link on today's page, in the documen
 
   const outline = await asUser(browser, "alice");
   try {
-    await withIssuePage(outline, "alice");
     const page = await outline.newPage();
     await page.setViewportSize(DESKTOP);
 
@@ -153,7 +151,7 @@ test("a link whose words hold a mark is one link on today's page, in the documen
     const link = await expectOneLink(
       row.locator("[data-tree-words]").first(),
       issue.key,
-      "the new page drew the marked link in the comment's row"
+      "the tree drew the marked link in the comment's row"
     );
 
     await row.focus();

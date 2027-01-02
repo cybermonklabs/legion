@@ -95,7 +95,6 @@ import {
   UNPINNED_COMMENT,
 } from "./issue-page-h";
 import { openWholeHistory } from "./issue-page-m";
-import { withIssuePage } from "./issue-page-option";
 import { expectHeaderDrawn, priorityTrigger } from "./issue-page-p";
 import { pendingWrites } from "./keyed-writes";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
@@ -763,7 +762,6 @@ for (const width of [390, 1366]) {
       viewport: { height: 900, width },
     });
     try {
-      await withIssuePage(context, "alice");
       const page = await context.newPage();
       await gotoIssue(page, `/issues/${one}/conversation`);
       await expectHeaderDrawn(page);
@@ -2130,7 +2128,6 @@ test("a marked card that reaches Details after the reader's first act leaves Det
   const alice = await asUser(browser, "alice");
   const released = Promise.withResolvers<void>();
   try {
-    await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const traffic = watchApiRequests(page);

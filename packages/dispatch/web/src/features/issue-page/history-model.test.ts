@@ -11,7 +11,7 @@ import type {
 } from "@legion/contracts";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { buildActivityItems, dayLabel } from "../activity/activity-model";
+import { dayLabel, eventLines } from "../activity/activity-model";
 import { keptForRoleWait, queuedWait } from "../conversation/delivery";
 import { buildIssuePath } from "../refs/page-routes";
 import { parseNodeReference, referenceHref } from "../refs/routes";
@@ -220,20 +220,20 @@ interface ListedLine {
   readonly words: unknown;
 }
 
-function activityLines(events: readonly DispatchEvent[]): Map<number, ListedLine> {
+function ownLines(events: readonly DispatchEvent[]): Map<number, ListedLine> {
   return new Map(
-    buildActivityItems({ events: [...events], lastReadSeq: 0, today: "2026-11-15" }).flatMap(
-      (item) =>
-        item.kind === "event"
-          ? [[item.event.id, { at: item.at, person: item.author, words: item.description }]]
-          : []
-    )
+    eventLines(events)
+      .reverse()
+      .map(({ description, event }) => [
+        event.id,
+        { at: event.created_at, person: event.actor, words: description },
+      ])
   );
 }
 
 function listedIn(lines: ReadonlyMap<number, ListedLine>, id: number): ListedLine {
   const line = lines.get(id);
-  if (line === undefined) throw new Error(`Activity lists no line for event ${id}`);
+  if (line === undefined) throw new Error(`no line of its own for event ${id}`);
   return line;
 }
 
@@ -263,13 +263,13 @@ function historyLines(
   );
 }
 
-test("each of the 24 kinds the outline once drew is a line of the history as Activity lists it, but a question's asking and answer", () => {
+test("each of the 24 kinds the outline once drew is a line of the history in its own words, but a question's asking and answer", () => {
   seq = 0;
   expect(FORMER_OUTLINE_KINDS).toHaveLength(24);
   const events = FORMER_OUTLINE_KINDS.map(([type, payload], index) =>
     event(type, minute(index + 1), payload, index % 2 === 0 ? AGENT : PERSON)
   );
-  const activity = activityLines(events);
+  const own = ownLines(events);
   const history = historyLines(events);
 
   const table = FORMER_OUTLINE_KINDS.map(([type], index) => [
@@ -280,15 +280,16 @@ test("each of the 24 kinds the outline once drew is a line of the history as Act
     FORMER_OUTLINE_KINDS.map(([type], index) => {
       const drawn = events[index];
       if (drawn === undefined) throw new Error(`no event of ${type}`);
-      const line = listedIn(activity, drawn.id);
-      expect(line.person, `Activity draws ${type} with another person`).toEqual(drawn.actor);
-      return [type, DRAWN_IN_THE_CONVERSATION.includes(type) ? "not listed" : line];
+      return [
+        type,
+        DRAWN_IN_THE_CONVERSATION.includes(type) ? "not listed" : listedIn(own, drawn.id),
+      ];
     })
   );
   expect(
     [...history.keys()],
-    "the history lists its lines in another order than Activity's, newest first"
-  ).toEqual([...activity.keys()].filter((id) => history.has(id)));
+    "the history lists its lines in another order than newest first"
+  ).toEqual([...own.keys()].filter((id) => history.has(id)));
 });
 
 test("an approval request's asking and answer are lines of the history, as the conversation draws no row for it", () => {
@@ -297,11 +298,11 @@ test("an approval request's asking and answer are lines of the history, as the c
     event("ask.opened", minute(1), APPROVAL),
     event("ask.answered", minute(2), APPROVAL, PERSON),
   ];
-  const activity = activityLines(events);
+  const own = ownLines(events);
 
-  expect(activity.size).toBe(2);
+  expect(own.size).toBe(2);
   expect([...historyLines(events, { asks: [{ id: APPROVAL.id, kind: "approval" }] })]).toEqual([
-    ...activity,
+    ...own,
   ]);
 });
 
@@ -317,11 +318,42 @@ test("an answer a later answer replaced is a line of the history, and only the q
       { id: "bob", kind: "user" }
     ),
   ];
-  const activity = activityLines(events);
+  const own = ownLines(events);
   const [, first] = events;
   if (first === undefined) throw new Error("the first answer was not seeded");
 
-  expect([...historyLines(events)]).toEqual([[first.id, listedIn(activity, first.id)]]);
+  expect([...historyLines(events)]).toEqual([[first.id, listedIn(own, first.id)]]);
+});
+
+test("a question a person moved is a line of the history that names the person who moved it, not the question's author", () => {
+  seq = 0;
+  const moved = event(
+    "node.changed",
+    minute(1),
+    {
+      by_person: true,
+      nodes: [
+        {
+          act: "moved",
+          address: "dispatch://CORE-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c",
+          author: AGENT,
+          kind: "ask",
+          state_after: "live",
+          state_before: "live",
+          text: "Should writes keep their order?",
+          text_cut: false,
+          under: "dispatch://CORE-1",
+        },
+      ],
+    },
+    PERSON
+  );
+
+  expect(historyLines([moved]).get(moved.id)).toEqual({
+    at: minute(1),
+    person: PERSON,
+    words: ['moved a question: "Should writes keep their order?"'],
+  });
 });
 
 test("a document's saved version and a person's edit of it are lines, an upload is one entry and a handoff is no line", () => {
@@ -347,7 +379,7 @@ test("a document's saved version and a person's edit of it are lines, an upload 
   if (saved === undefined || edited === undefined || uploaded === undefined) {
     throw new Error("the document's events were not seeded");
   }
-  const activity = activityLines(events);
+  const own = ownLines(events);
   const days = buildHistory({
     artifacts: [spec, shot],
     asks: [],
@@ -362,7 +394,7 @@ test("a document's saved version and a person's edit of it are lines, an upload 
 
   expect([
     ...historyLines(events, { artifacts: [spec, shot], comments: [], messages: [] }),
-  ]).toEqual([edited, saved].map((one) => [one.id, listedIn(activity, one.id)]));
+  ]).toEqual([edited, saved].map((one) => [one.id, listedIn(own, one.id)]));
   expect(
     flat(days).flatMap((entry) =>
       entry.kind === "uploads" ? entry.files.map((one) => one.id) : []

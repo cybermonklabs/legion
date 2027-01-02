@@ -6,7 +6,7 @@
  *  a tab pulled up the tab bar by an answer moves nothing under it, a row's open menu is
  *  drawn whole, takes a real pointer, is worked with the keys alone and closes under Search, and a
  *  post whose mention failed says so with Retry, as does a reply in an open thread of the Threads
- *  tab, on today's issue page and on the new one */
+ *  tab */
 
 import { boxSession, setLiveSessions, setSessionSendStatus } from "./agents";
 import {
@@ -19,7 +19,7 @@ import {
   retryCommentDelivery,
   userHeaders,
 } from "./api";
-import { withIssuePage } from "./issue-page-option";
+import { closeDetails, marginShell, openDetails } from "./issue-page";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { stillFaults, takeFrames, watchRow } from "./tree-still";
@@ -30,7 +30,6 @@ import {
   writeUntilLines,
   writeUntilTwoLines,
 } from "./tree-words-place";
-import { asUser } from "./users";
 
 const PROJECT = "ACTS";
 
@@ -888,83 +887,82 @@ test("tree-remake: Delete and Ctrl+Z open the person's own question and post aga
   ]);
 });
 
-const HEADER_SHAPES = [
-  { login: PERSON, shape: "the status line already wraps" },
-  { login: "a-person-with-a-name", shape: "the approval actions just fill the status line" },
-] as const;
+test.describe(`assigned to ${PERSON}`, () => {
+  test.use({ signedIn: PERSON });
 
-for (const { login, shape } of HEADER_SHAPES) {
-  test.describe(`assigned to ${login}`, () => {
-    test.use({ signedIn: login });
-
-    // SLOW(>=2s): thirty posts so the page can scroll, one page load at 800 px, a session's approval request, then Approve.
-    test(`tree-header-still: at 800 px the tree stays where it is when ${shape}, both when an approval request arrives and when the person approves`, async ({
-      page,
-    }) => {
-      await page.setViewportSize({ height: 900, width: 800 });
-      await page.goto("/");
-      await ensureMadeProject();
-      const issue = await createIssue({
-        assignee: login,
-        project: PROJECT,
-        spec: "The plan.",
-        title: "Approve while open",
-      });
-      const posts: string[] = [];
-      for (let index = 1; index <= 30; index += 1) {
-        posts.push(await comment(issue.key, `dispatch://${issue.key}`, `Post number ${index}.`));
-      }
-      await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
-      const row = rowOf(page, `comment/${posts[0]}`);
-      await expect(row).toBeVisible();
-      await page.evaluate(() => window.scrollTo(0, 0));
-      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
-      await page.waitForTimeout(300);
-      const state = page.getByTestId("issue-state");
-      const heights = () =>
-        page.evaluate(() =>
-          [...document.querySelectorAll('[data-testid^="issue-state"]')]
-            .map(
-              (each) =>
-                `${each.getAttribute("data-testid")}:${Math.round(each.getBoundingClientRect().height)}`
-            )
-            .join(" ")
-        );
-      const before = await topOf(row);
-      const first = await heights();
-      await requestApproval(
-        issue.primary_artifact_id,
-        {},
-        {
-          actor: {
-            id: sessionIds.planner,
-            kind: "session",
-            origin: { session_title: "Architect" },
-          },
-          as: "agent",
-        }
-      );
-      await expect(page.getByTestId("issue-whose-turn")).toBeVisible();
-      await expect(
-        state.getByRole("button", { exact: true, name: "Request changes" })
-      ).toBeVisible();
-      await page.waitForTimeout(300);
-      const asked = await heights();
-      expect(
-        Math.abs((await topOf(row)) - before),
-        `the request moved nothing under the header (${first} -> ${asked})`
-      ).toBeLessThan(1);
-      await state.getByRole("button", { exact: true, name: "Approve" }).click();
-      await expect(state.getByRole("button", { name: "Approved v1" })).toBeVisible();
-      await expect(page.getByTestId("issue-whose-turn")).toHaveCount(0);
-      await page.waitForTimeout(300);
-      expect(
-        Math.abs((await topOf(row)) - before),
-        `Approve moved nothing under the header (${asked} -> ${await heights()})`
-      ).toBeLessThan(1);
+  // SLOW(>=2s): thirty posts so the page can scroll, one page load at 800 px, a session's approval request, then Approve.
+  test("tree-header-still: at 800 px the tree stays where it is, both when an approval request puts Waiting on you in the header and when the person approves it in Details", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ height: 900, width: 800 });
+    await page.goto("/");
+    await ensureMadeProject();
+    const issue = await createIssue({
+      assignee: PERSON,
+      project: PROJECT,
+      spec: "The plan.",
+      title: "Approve while open",
     });
+    const posts: string[] = [];
+    for (let index = 1; index <= 30; index += 1) {
+      posts.push(await comment(issue.key, `dispatch://${issue.key}`, `Post number ${index}.`));
+    }
+    await page.goto(`/issues/${issue.key}/conversation?conversation=tree`);
+    const row = rowOf(page, `comment/${posts[0]}`);
+    await expect(row).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+    await page.waitForTimeout(300);
+    const heights = () =>
+      page.evaluate(() =>
+        [
+          ...document.querySelectorAll(
+            '[data-testid^="issue-state"], [data-testid="issue-head-state"]'
+          ),
+        ]
+          .map(
+            (each) =>
+              `${each.getAttribute("data-testid")}:${Math.round(each.getBoundingClientRect().height)}`
+          )
+          .join(" ")
+      );
+    const before = await topOf(row);
+    const first = await heights();
+    await requestApproval(
+      issue.primary_artifact_id,
+      {},
+      {
+        actor: {
+          id: sessionIds.planner,
+          kind: "session",
+          origin: { session_title: "Architect" },
+        },
+        as: "agent",
+      }
+    );
+    await expect(page.getByTestId("issue-whose-turn")).toBeVisible();
+    await page.waitForTimeout(300);
+    const asked = await heights();
+    expect(
+      Math.abs((await topOf(row)) - before),
+      `the request moved nothing under the header (${first} -> ${asked})`
+    ).toBeLessThan(1);
+    await openDetails(page);
+    const review = marginShell(page).getByTestId("issue-review");
+    await expect(
+      review.getByRole("button", { exact: true, name: "Request changes" })
+    ).toBeVisible();
+    await review.getByRole("button", { exact: true, name: "Approve" }).click();
+    await expect(review.getByRole("button", { name: "Approved v1" })).toBeVisible();
+    await closeDetails(page);
+    await expect(page.getByTestId("issue-whose-turn")).toHaveCount(0);
+    await page.waitForTimeout(300);
+    expect(
+      Math.abs((await topOf(row)) - before),
+      `Approve moved nothing under the header (${asked} -> ${await heights()})`
+    ).toBeLessThan(1);
   });
-}
+});
 
 const DEPTHS = [
   { height: 900, title: "Seven levels at a desk", width: 800 },
@@ -1337,9 +1335,8 @@ test("tree-failed-mention: a post whose mention failed says so on its row with R
   await expect(line, "the line goes once the session takes the mention").toHaveCount(0);
 });
 
-// SLOW(>=2s): two threads opened in the Threads tab of both issue pages, each with a reply whose mention the session refused.
-test("threads-failed-mention: a reply in an open thread says that its mention failed, on both issue pages, and the line goes when somebody else sends it again", async ({
-  browser,
+// SLOW(>=2s): two threads opened in the Threads tab, each with a reply whose mention the session refused.
+test("threads-failed-mention: a reply in an open thread of the Threads tab says that its mention failed, and the line goes when somebody else sends it again", async ({
   page,
 }) => {
   const marlin = boxSession("marlin-session", "Marlin", { capabilities: ["steer"] });
@@ -1348,20 +1345,15 @@ test("threads-failed-mention: a reply in an open thread says that its mention fa
   const root = await comment(key, `dispatch://${key}`, "The canary is out.");
   const question = await ask(key, `dispatch://${key}`, "Is the rollout green?", OPTIONS);
   const body = `Can you look? [@${marlin.title}](dispatch://agent/${marlin.session_id})`;
-  const outline = await asUser(browser, "alice");
-  await withIssuePage(outline, "alice");
-  const newPage = await outline.newPage();
-  for (const shown of [page, newPage]) await shown.setViewportSize({ height: 900, width: 800 });
-  for (const [shown, thread, parent, turn] of [
-    [page, root, { reply_to: root }, "[data-inbox-thread-turn]"],
-    [page, question, { ask_id: question }, "[data-reply]"],
-    [newPage, root, { reply_to: root }, "[data-inbox-thread-turn]"],
-    [newPage, question, { ask_id: question }, "[data-reply]"],
+  await page.setViewportSize({ height: 900, width: 800 });
+  for (const [thread, parent, turn] of [
+    [root, { reply_to: root }, "[data-inbox-thread-turn]"],
+    [question, { ask_id: question }, "[data-reply]"],
   ] as const) {
     await setSessionSendStatus(marlin.session_id, 404);
     const reply = await createComment(key, { body, ...parent });
-    await shown.goto(`/issues/${key}/threads/${thread}?threads=1`);
-    const line = shown
+    await page.goto(`/issues/${key}/threads/${thread}?threads=1`);
+    const line = page
       .locator(turn, { hasText: "Can you look?" })
       .getByRole("list", { name: "Mention deliveries" });
     await expect(line, `the reply in the thread of ${thread}`).toContainText(
@@ -1376,7 +1368,6 @@ test("threads-failed-mention: a reply in an open thread says that its mention fa
     );
     await expect(line, `the thread of ${thread} after another person's Retry`).toHaveCount(0);
   }
-  await outline.close();
 });
 
 interface TextBox {

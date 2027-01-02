@@ -1,7 +1,9 @@
 /** @stack real each row writes a record and then reads its own write, as the server resolves it:
  *  the bare key and the address read as the titles of issues the server holds, the party as the
  *  name of a session in the fake registry, and the decision as the person's answer to an ask in
- *  the document; the Activity row pins an event and reads it back in the margin */
+ *  the document; an event pinned in Details' Pinned tab and a history event's line draw through the
+ *  renderer */
+import { eventItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { issueProject } from "../web/src/lib/issue-key";
 import {
   answerAsk,
@@ -11,11 +13,17 @@ import {
   createIssueArtifact,
   createMessage,
   getIssueEvents,
+  putIssueState,
 } from "./api";
-import { indexedBlockAsk } from "./editor";
-import { READER } from "./issue-page-g";
-import { daemonOf, historyItem, historyPanel, openWholeHistory } from "./issue-page-m";
-import { withIssuePage } from "./issue-page-option";
+import { documentEditor, indexedBlockAsk } from "./editor";
+import { marginShell } from "./issue-page";
+import {
+  daemonOf,
+  historyEntries,
+  historyItem,
+  historyPanel,
+  openWholeHistory,
+} from "./issue-page-m";
 import {
   expectReadsReferences,
   formReadings,
@@ -39,12 +47,12 @@ const readingAgent = {
 const DECISION = "Which references does the reading name?";
 const DECISION_BLOCK = "d-read";
 
-// SLOW(>=2s): seeds the reading world and a comment, loads the Activity tab, pins the comment's
-test("activity-event-body: a pinned Activity event draws every form of a stored reference through the renderer", async ({
+// SLOW(>=2s): seeds the reading world, a comment and two messages pinned as events, then loads the spec and opens Details' Pinned tab.
+test("pinned-event-body: an event pinned in Details' Pinned tab draws every form of a stored reference through the renderer", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
-  await createComment(
+  const posted = await createComment(
     world.host.key,
     { body: `The comment says 2026-03-08T06:30:00Z. ${readingText(world)}` },
     readingAgent
@@ -57,60 +65,54 @@ test("activity-event-body: a pinned Activity event draws every form of a stored 
   const humanMessage = await createMessage(world.host.key, {
     body: "The human says 2026-03-08T06:30:00Z.",
   });
-  const events = (await getIssueEvents(world.host.key)).filter(
-    (event) => event.type === "message.created"
+  const events = await getIssueEvents(world.host.key);
+  const commented = events.find(
+    (event) => event.type === "comment.created" && event.payload.id === posted.id
   );
-  const sessionEvent = events.find((event) => event.payload.id === sessionMessage.id);
-  const humanEvent = events.find((event) => event.payload.id === humanMessage.id);
-  if (sessionEvent === undefined || humanEvent === undefined) {
-    throw new Error("Activity did not return both stored message events");
+  const messages = events.filter((event) => event.type === "message.created");
+  const sessionEvent = messages.find((event) => event.payload.id === sessionMessage.id);
+  const humanEvent = messages.find((event) => event.payload.id === humanMessage.id);
+  if (commented === undefined || sessionEvent === undefined || humanEvent === undefined) {
+    throw new Error("the event log did not return the stored comment and both message events");
   }
   expect(sessionEvent.actor).toMatchObject(readingAgent.actor);
   expect(humanEvent.actor.kind).toBe("user");
+  await putIssueState(
+    world.host.key,
+    {
+      dismissed: [commented, sessionEvent, humanEvent].map((event) =>
+        pinnedItemMarker(eventItemId(event))
+      ),
+    },
+    { login: "alice" }
+  );
 
-  await page.goto(`/issues/${world.host.key}/activity`);
-  const row = page
-    .getByRole("list", { name: "Issue activity" })
-    .getByRole("listitem")
-    .filter({ hasText: "commented" });
-  await expect(row).toHaveCount(1);
-  await row.getByRole("button", { name: "Pin" }).click();
-  await expect(row.getByRole("button", { name: "Unpin" })).toBeVisible();
-  const margin = page.getByTestId("margin-sheet");
+  await page.goto(`/issues/${world.host.key}/spec`);
+  await expect(documentEditor(page)).toBeVisible();
+  const margin = marginShell(page).getByTestId("margin-sheet");
   await margin.getByRole("tab", { name: "Pinned" }).click();
 
-  await expectReadsReferences(margin.locator("article").locator(RENDERED_BODY), world, "link");
   const utc = 'time[datetime="2026-03-08T06:30:00Z"]';
   const comment = margin.locator("article").filter({ hasText: "The comment says" });
+  await expectReadsReferences(comment.locator(RENDERED_BODY), world, "link");
   await expect(comment).toContainText("2026-03-08T06:30:00Z");
   await expect(comment.locator(utc)).toHaveCount(0);
-
-  const activity = page.getByRole("list", { name: "Issue activity" });
-  const message = activity.locator(`li[data-event-seq="${sessionEvent.seq}"]`);
-  const human = activity.locator(`li[data-event-seq="${humanEvent.seq}"]`);
-  await expect(message).toBeVisible();
-  await expect(human).toBeVisible();
-  await message.getByRole("button", { name: "Pin" }).click();
   const pinnedMessage = margin.locator("article").filter({ hasText: "The message says" });
   await expect(pinnedMessage.locator(utc)).toBeVisible();
-  await human.getByRole("button", { name: "Pin" }).click();
   const pinnedHuman = margin.locator("article").filter({ hasText: "The human says" });
   await expect(pinnedHuman).toContainText("2026-03-08T06:30:00Z");
   await expect(pinnedHuman.locator(utc)).toHaveCount(0);
 });
 
-// SLOW(>=2s): the reading world's seeding and an ask, then one cold load of the Activity tab;
-test("event-line: an Activity event's line draws every form of the record's text it quotes through the renderer", async ({
+// SLOW(>=2s): the reading world's seeding and an ask, then one cold load of the history.
+test("event-line: a history event's line draws every form of the record's text it quotes through the renderer", async ({
   page,
 }) => {
   const world = await seedReadingWorld();
   await createAsk(world.host.key, { question: readingText(world) }, readingAgent);
 
   await page.goto(`/issues/${world.host.key}/activity`);
-  const line = page
-    .getByRole("list", { name: "Issue activity" })
-    .getByRole("listitem")
-    .filter({ hasText: `asked “${READING_LEAD}` });
+  const line = historyEntries(page).filter({ hasText: `asked “${READING_LEAD}` });
   await expect(line).toHaveCount(1);
 
   await expectReadsReferences(line.locator(".dispatch-markdown"), world, "link");
@@ -260,7 +262,6 @@ test("node-row-words: a comment's row on the new issue page draws every form but
     if (url.pathname === "/api/v1/references") askedAlone.push(url.searchParams.get("to") ?? "");
   });
 
-  await withIssuePage(page.context(), READER);
   await page.goto(`/issues/${world.host.key}/conversation?conversation=tree`);
 
   const row = page.getByTestId("tree-tab").locator(`[data-tree-row="comment/${placed}"]`);
@@ -285,7 +286,6 @@ test("issue-page-history-turn: an agents' thread turn in the new page's history 
     daemonOf(issueProject(world.host.key))
   );
 
-  await withIssuePage(page.context(), READER);
   await page.goto(`/issues/${world.host.key}/conversation`);
   await openWholeHistory(page);
 
@@ -306,7 +306,6 @@ test("issue-page-history-handoff-body: a handoff's field of words in the new pag
     readingAgent.actor
   );
 
-  await withIssuePage(page.context(), READER);
   await page.goto(`/issues/${world.host.key}/conversation`);
   await openWholeHistory(page);
 

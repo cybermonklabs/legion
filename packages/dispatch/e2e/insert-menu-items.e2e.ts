@@ -2,6 +2,7 @@
  *  for the block typed as Markdown, and relays it and its undo to a second reader */
 import { literal } from "./dashboard-support";
 import {
+  DOCUMENT_PAGES,
   documentViewport,
   emptyLineAfter,
   expectSaved,
@@ -23,6 +24,7 @@ const before = "Before the block.";
 const after = "After the block.";
 const paragraphs = `${before}\n\n${after}\n`;
 const ADDRESS = "https://example.com/menu-link";
+const projectDocument = DOCUMENT_PAGES[4];
 
 const storedWithLine = (text: string) => `${before}\n\n${text}\n\n${after}\n`;
 
@@ -333,11 +335,11 @@ test("link box: Tab stays in the box, Apply by the keyboard writes the link and 
 });
 
 // SLOW(>=2s): Touch opens the menu over the Review bar and picks the row that stands there.
-test("insert menu: a row over a phone's Review bar takes the touch @phone @phone-only", async ({
+test("insert menu: a row over a project document's Review bar on a phone takes the touch @phone @phone-only", async ({
   page,
 }) => {
   const lines = Array.from({ length: 12 }, (_, at) => `Line ${at + 1}.`);
-  await openDocument(page, await spec.seed(`${lines.join("\n\n")}\n\n${after}\n`));
+  await openDocument(page, await projectDocument.seed(`${lines.join("\n\n")}\n\n${after}\n`));
   await emptyLineAfter(page, "Line 12.");
   const bar = await page.getByTestId("margin-sheet").boundingBox();
   if (bar === null) throw new Error("the Review bar has no layout");
@@ -362,10 +364,10 @@ test("insert menu: a row over a phone's Review bar takes the touch @phone @phone
   await expect(documentEditor(page).locator(made.block)).toHaveCount(1);
 });
 
-test("insert menu: a touch beside its rows keeps it, and the review that opens closes it @phone @phone-only", async ({
+test("insert menu: on a project document on a phone a touch beside its rows keeps it, and the review that opens closes it @phone @phone-only", async ({
   page,
 }) => {
-  await openDocument(page, await spec.seed(paragraphs));
+  await openDocument(page, await projectDocument.seed(paragraphs));
   await emptyLineAfter(page, before);
   await insertButton(page).tap();
   await expect(insertMenu(page)).toBeVisible();

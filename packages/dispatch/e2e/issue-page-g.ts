@@ -35,7 +35,6 @@ import {
   seedAskWithQuestion,
   userHeaders,
 } from "./api";
-import { withIssuePage } from "./issue-page-option";
 import { threadsView } from "./issue-page-threads";
 import type { Box } from "./layout";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
@@ -75,7 +74,6 @@ export async function phase<T>(
   const seeded = await seed();
   const context: BrowserContext = await asUser(browser, READER);
   try {
-    await withIssuePage(context, READER);
     const page = await context.newPage();
     await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
     await body(page, seeded);

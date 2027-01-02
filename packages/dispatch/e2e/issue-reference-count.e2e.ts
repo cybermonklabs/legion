@@ -126,21 +126,9 @@ async function expectNoCountOnEitherLoad(
 
 const SPEC = "spec.md";
 const CITING = "Waits on";
-const OWN = "This comment cites its own";
 
 // SLOW(>=2s): it seeds three issues, a question and two comments, then waits for two page loads.
-test("today's issue page loads with no count of what links to the issue, and its Referenced by counts the list it opens", async ({
-  page,
-}) => {
-  await expectNoCountOnEitherLoad(page, page.getByTestId("issue-header"), await seedIssues(), [
-    SPEC,
-    CITING,
-    OWN,
-  ]);
-});
-
-// SLOW(>=2s): it seeds three issues, a question and two comments, then waits for two page loads.
-test("the new issue page loads with no count of what links to the issue, and its Referenced by counts the list it opens", async ({
+test("the issue page loads with no count of what links to the issue, and its Referenced by counts the list it opens", async ({
   browser,
 }) => {
   await phase(browser, seedIssues, (page, seeded) =>

@@ -2,6 +2,7 @@
  *  assertion */
 import { createHash } from "node:crypto";
 
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import {
   createIssue,
   createProject,
@@ -14,7 +15,8 @@ import {
 import { designFindings, expectFieldRow } from "./design-audits";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { expectStillOnBody, scrollOffsets } from "./frames";
-import { openIssueDetails } from "./issue-details";
+import { gotoIssue, openDetails } from "./issue-page";
+import { detailsRow } from "./issue-page-h";
 import { onBody } from "./keyboard-issue";
 import { expectClearPresses } from "./press-areas";
 import { expect, type Locator, type Page, test } from "./test";
@@ -936,9 +938,11 @@ test("a project with no architecture source answers the read, so its pages make 
     expect(read.status()).toBe(200);
     expect(await read.json()).toEqual([]);
 
-    await page.goto(`/issues/${issue.key}`);
-    await expect(await openIssueDetails(page)).toBeVisible();
-    await expect(page.getByTestId("issue-components")).toBeVisible();
+    await gotoIssue(page, `/issues/${issue.key}`);
+    await openDetails(page);
+    await expect(
+      detailsRow(page, PROPERTY_LABELS.components).getByTestId("issue-components")
+    ).toBeVisible();
     await page.goto("/projects/CORE");
     await expect(page).toHaveURL("/projects/CORE/issues");
     await expect(page.getByRole("tab", { name: "Architecture" })).toHaveCount(0);

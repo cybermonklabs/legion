@@ -38,7 +38,7 @@ function widthOf(pane: Locator): Promise<number> {
 }
 
 async function openPosts(page: Page, key: string, details: "open" | "shut"): Promise<void> {
-  await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
   await expect(partsOf(page).tree.locator("[data-tree-row]")).toHaveCount(POSTS);
   if (details === "shut") await closeDetails(page);
   else if (!(await marginShell(page).isVisible())) await detailsControl(page).click();

@@ -1,6 +1,8 @@
 /** @stack real fake GitHub import, saves and a reload */
 import { createHash } from "node:crypto";
 
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import {
   createIssue,
   createProject,
@@ -10,7 +12,8 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { listTrigger, pickFromList } from "./filters";
-import { openIssueDetails } from "./issue-details";
+import { openDetails } from "./issue-page";
+import { detailsRow } from "./issue-page-h";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -129,10 +132,15 @@ test("a project with two architecture sources shows both in Settings, on its Arc
     await expect(repository).toHaveText("legion/arch");
 
     await navigateInApp(page, `/issues/${issue.key}`);
-    await openIssueDetails(page);
-    const line = page.getByTestId("issue-components");
-    await expect(line).toContainText("Not attached");
-    await line.getByRole("button", { name: `Edit components of ${issue.key}` }).click();
+    await openDetails(page);
+    const line = detailsRow(page, PROPERTY_LABELS.components).getByTestId("issue-components");
+    await expect(line).toContainText(CONTROL_LABELS.components_not_attached);
+    await line
+      .getByRole("button", {
+        exact: true,
+        name: `${CONTROL_LABELS.components_set} ${CONTROL_LABELS.control_name_of} ${issue.key}`,
+      })
+      .click();
     const search = page.getByRole("combobox", { name: "Search components" });
     await expect(page.getByRole("option", { name: "infra-ingress · Ingress" })).toBeVisible();
     await page.getByRole("option", { name: "web · Web" }).click();
@@ -147,15 +155,16 @@ test("a project with two architecture sources shows both in Settings, on its Arc
       )
       .toEqual({ ids: ["infra-ingress", "web"], mode: "explicit" });
     const chips = [
-      line.getByText("web", { exact: true }),
-      line.getByText("infra-ingress", { exact: true }),
+      line.getByText("Web", { exact: true }),
+      line.getByText("Ingress", { exact: true }),
     ];
     for (const chip of chips) {
       await expect(chip).toBeVisible();
     }
 
     await page.reload();
-    await expect(line).not.toContainText("Not attached");
+    await openDetails(page);
+    await expect(line).not.toContainText(CONTROL_LABELS.components_not_attached);
     for (const chip of chips) {
       await expect(chip).toBeVisible();
     }

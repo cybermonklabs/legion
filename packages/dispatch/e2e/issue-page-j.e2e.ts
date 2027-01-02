@@ -120,7 +120,6 @@ import {
   statementBlock,
   threeThings,
 } from "./issue-page-j";
-import { withIssuePage } from "./issue-page-option";
 import { IPHONE_13 } from "./issue-page-p";
 import { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
 import { verificationCheck } from "./issue-page-v";
@@ -443,7 +442,6 @@ test("each Contents entry ends inside its row and before its signs, in a browser
     }
     const touch = await asUser(browser, "alice", { hasTouch: true });
     try {
-      await withIssuePage(touch, "alice");
       const page = await touch.newPage();
       for (const font of [16, 20, 32]) await read(page, font, 390, "by touch");
     } finally {
@@ -484,7 +482,6 @@ test("a Contents entry is cut again in the typeface once its file arrives @phone
     const reader = await asUser(browser, "alice");
     const arrives = Promise.withResolvers<void>();
     try {
-      await withIssuePage(reader, "alice");
       let held = 0;
       await reader.route(address, async (route) => {
         held += 1;
@@ -2070,7 +2067,6 @@ test("by touch at 1280 px a tap under the words of How it gets done opens Plan, 
   const seeded = await seedWholeIssue();
   const context = await asUser(browser, "alice", { hasTouch: true, viewport: viewportAt(1280) });
   try {
-    await withIssuePage(context, "alice");
     const page = await context.newPage();
     const countPaths = new Set(
       ["coverage", "decisions", "results"].map((read) => `/api/v1/issues/${seeded.key}/${read}`)
@@ -2177,7 +2173,6 @@ test("a late Spec absent line after a reader act and a live focus loss keeps foc
   const issue = await createIssue({ parent: parent.key, project: "VLS", title: "Missing comment" });
   const reader = await asUser(browser, "alice");
   try {
-    await withIssuePage(reader, "alice");
     const page = await reader.newPage();
     await page.setViewportSize(DESKTOP);
     const comments = Promise.withResolvers<void>();

@@ -397,7 +397,7 @@ Issues outside the workflow carry no `why`.
 
 An issue gets the label in one of these ways:
 
-- **A person hands it over**, from the issue header in the Dispatch dashboard.
+- **A person hands it over**, from the issue's **Details** in the Dispatch dashboard.
 
 - **A person asks the controller to**, in a message or the answer to one of its asks, and the
   controller sets the label for them.

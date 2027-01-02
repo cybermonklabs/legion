@@ -60,7 +60,7 @@ export function HeaderStateLine({
 }
 
 function WhoseTurn({ issue }: { readonly issue: IssueDetails }): ReactNode {
-  const waiting = useWaitingItems(issue.key, { trees: true }).items;
+  const waiting = useWaitingItems(issue.key).items;
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
   const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
   const agentsTurn = openAsks.length - waitingOnHuman(openAsks).length;

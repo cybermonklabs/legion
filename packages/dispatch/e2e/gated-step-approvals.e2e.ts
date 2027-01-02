@@ -12,6 +12,7 @@ import {
   reviewArtifact,
   setGatedSteps,
 } from "./api";
+import { marginShell } from "./issue-page";
 import { openDetailsDrawer } from "./issue-page-option";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
@@ -22,16 +23,16 @@ const session = {
   as: "agent" as const,
 };
 
+function reviewRow(page: Page): Locator {
+  return marginShell(page).getByTestId("issue-review");
+}
+
 function approvalSteps(page: Page): Locator {
-  return page.getByRole("list", { name: "Approvals" });
+  return reviewRow(page).getByTestId("issue-details-approval-steps");
 }
 
 function stepEntry(page: Page, step: string): Locator {
   return approvalSteps(page).locator(`[data-approval-step="${step}"]`);
-}
-
-function stateActions(page: Page): Locator {
-  return page.getByTestId("issue-state-actions");
 }
 
 test("a root issue of a project gating both steps reads each step's own document: approved and changed since, and awaiting", async ({
@@ -84,7 +85,7 @@ test("a root issue of a project gating both steps reads each step's own document
     const criteriaEntry = stepEntry(page, "criteria");
     await expect(criteriaEntry).toContainText("Verification");
     await expect(
-      criteriaEntry.getByRole("button", { name: "Approved v1 · changed since" })
+      criteriaEntry.getByRole("button", { name: "Approved v1 · latest v2" })
     ).toBeVisible();
 
     const specEntry = stepEntry(page, "spec");
@@ -101,9 +102,9 @@ test("a root issue of a project gating both steps reads each step's own document
     await expect(
       criteriaEntry.getByRole("button", { exact: true, name: "Request changes" })
     ).toHaveCount(0);
-    await expect(
-      stateActions(page).getByRole("button", { exact: true, name: "Approve" })
-    ).toHaveCount(1);
+    await expect(reviewRow(page).getByRole("button", { exact: true, name: "Approve" })).toHaveCount(
+      1
+    );
   } finally {
     await alice.close();
   }
@@ -135,7 +136,7 @@ test("a gated step whose document nobody has written reads Not requested rather 
   }
 });
 
-test("a project whose deployment publishes no gate keeps the header's one chip for the primary document", async ({
+test("a project whose deployment publishes no gate keeps Details' one chip for the primary document", async ({
   browser,
 }) => {
   await createProject({ key: "UNGATED", name: "Ungated" });
@@ -146,19 +147,19 @@ test("a project whose deployment publishes no gate keeps the header's one chip f
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
-    const actions = stateActions(page);
+    const actions = reviewRow(page);
     await expect(actions.getByRole("button", { name: "Awaiting approval" })).toBeVisible();
     await expect(actions.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(
       actions.getByRole("button", { exact: true, name: "Request changes" })
     ).toBeVisible();
-    await expect(page.getByTestId("issue-approval-steps")).toHaveCount(0);
+    await expect(approvalSteps(page)).toHaveCount(0);
   } finally {
     await alice.close();
   }
 });
 
-test("a child issue of a gated project keeps the header's one chip: only a root issue stands in the gate", async ({
+test("a child issue of a gated project keeps Details' one chip: only a root issue stands in the gate", async ({
   browser,
 }) => {
   await createProject({ key: "GATECHILD", name: "A gated tree" });
@@ -184,13 +185,13 @@ test("a child issue of a gated project keeps the header's one chip: only a root 
     await expect(approvalSteps(page).locator("[data-approval-step]")).toHaveCount(2);
 
     await page.goto(`/issues/${child.key}`);
-    const actions = stateActions(page);
+    const actions = reviewRow(page);
     await expect(actions.getByRole("button", { name: "Awaiting approval" })).toBeVisible();
     await expect(actions.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(
       actions.getByRole("button", { exact: true, name: "Request changes" })
     ).toBeVisible();
-    await expect(page.getByTestId("issue-approval-steps")).toHaveCount(0);
+    await expect(approvalSteps(page)).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -255,7 +256,7 @@ test("one request over two documents reads the same on both steps, and one Reque
   }
 });
 
-test("Approve on the spec step of today's issue header approves the spec on the server", async ({
+test("Approve on the spec step in Details' Review approves the spec on the server", async ({
   browser,
 }) => {
   await createProject({ key: "GATEAPPR", name: "Approve a step" });
@@ -311,7 +312,7 @@ test("a long changes-requested reason names its step and its reviewer whole, and
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
-
+    await openDetailsDrawer(page);
     await expect(
       stepEntry(page, "spec").getByRole("button", { name: "Changes requested" })
     ).toBeVisible();
@@ -321,6 +322,7 @@ test("a long changes-requested reason names its step and its reviewer whole, and
     for (const width of [null, 320, 1440]) {
       if (width !== null) {
         await page.setViewportSize({ height: 844, width });
+        await openDetailsDrawer(page);
       }
       await assertWhole(line);
       await assertPageFits(page);
@@ -348,7 +350,7 @@ test("a deployment that gates the Verification document, but not the spec, keeps
     await page.goto(`/issues/${issue.key}`);
     await expect(approvalSteps(page).locator("[data-approval-step]")).toHaveCount(1);
 
-    const actions = stateActions(page);
+    const actions = reviewRow(page);
     await expect(actions.getByRole("button", { name: "Awaiting approval" })).toBeVisible();
     await expect(actions.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(
@@ -379,12 +381,14 @@ test("a gate with no step for the primary document, and the longest awaiting lab
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
-    const actions = stateActions(page);
+    await openDetailsDrawer(page);
+    const actions = reviewRow(page);
     await expect(actions.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await expect(approvalSteps(page).locator("[data-approval-step]")).toHaveCount(1);
     for (const width of [null, 320, 1440]) {
       if (width !== null) {
         await page.setViewportSize({ height: 844, width });
+        await openDetailsDrawer(page);
       }
       await assertPageFits(page);
     }
@@ -393,7 +397,7 @@ test("a gate with no step for the primary document, and the longest awaiting lab
   }
 });
 
-test("the longest awaiting label alone in an ungated header fits every width @phone", async ({
+test("the longest awaiting label alone in Details of an ungated issue fits every width @phone", async ({
   browser,
 }) => {
   await createProject({ key: "WIDECHIP", name: "The chip alone" });
@@ -412,16 +416,18 @@ test("the longest awaiting label alone in an ungated header fits every width @ph
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
-    const chip = stateActions(page).getByRole("button", {
+    await openDetailsDrawer(page);
+    const chip = reviewRow(page).getByRole("button", {
       exact: true,
       name: "Awaiting approval of spec.md v1 and verification.md v1",
     });
     await expect(chip).toBeVisible();
-    await expect(page.getByTestId("issue-approval-steps")).toHaveCount(0);
+    await expect(approvalSteps(page)).toHaveCount(0);
 
     for (const width of [null, 320, 1440]) {
       if (width !== null) {
         await page.setViewportSize({ height: 844, width });
+        await openDetailsDrawer(page);
       }
       await assertWhole(chip);
       await assertPageFits(page);
@@ -459,7 +465,7 @@ test("the issue page follows a change of its project's gate", async ({ browser }
     await expect(stepEntry(page, "criteria")).toContainText("Not requested");
 
     await setGatedSteps("GATEMOVE", []);
-    await expect(page.getByTestId("issue-approval-steps")).toHaveCount(0);
+    await expect(approvalSteps(page)).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -470,132 +476,101 @@ function detailsHeights(width: number, requests: number): number[] {
   return [...(width < 1280 ? [44, 44] : [28, 28]), ...reviews];
 }
 
-for (const { beside, header, inDetails, key, properties, query, requests, widths } of [
-  {
-    beside: " and takes none from the status, the priority or the assignee",
-    header: "today's header",
-    inDetails: false,
-    key: "GATETOUCH",
-    properties: 3,
-    query: "",
-    requests: 1,
-    widths: [1280],
-  },
-  {
-    beside: "",
-    header: "the new page's Details",
-    inDetails: true,
-    key: "GATETAP",
-    properties: 0,
-    query: "?issue_page=new",
-    requests: 2,
-    widths: [820, 1024, 1280],
-  },
-]) {
-  test(`with a touch screen at ${widths.join(", ")} px each control of an approval in ${header} has 44 px of its own to press${beside}, also on several lines`, async ({
-    browser,
-  }) => {
-    await createProject({ key, name: "Both steps by touch" });
-    await setGatedSteps(key, ["criteria", "spec"]);
-    const issue = await createIssue({ project: key, spec: "The plan.", title: "By touch" });
-    const verification = await createIssueArtifact(issue.key, {
-      content: "# Verification\n\nOne check.\n",
-      name: "verification.md",
-    });
-    await requestApproval(issue.primary_artifact_id, { summary: "Read it." }, session);
-    await requestApproval(verification.artifact.id, { summary: "Read it." }, session);
-
-    const alice = await asUser(browser, "alice", {
-      hasTouch: true,
-      viewport: { height: 900, width: 1280 },
-    });
-    try {
-      const page = await alice.newPage();
-      await page.goto(`${presetPath(issue.key, "spec")}${query}`);
-      const actions = inDetails
-        ? page
-            .locator("aside[data-details] section#issue-property-group-review")
-            .getByTestId("issue-review")
-        : stateActions(page);
-      if (inDetails) await openDetailsDrawer(page);
-      await expect(actions.getByRole("button", { name: "Awaiting approval" })).toHaveCount(2);
-      await expect(actions.getByRole("button", { name: /^Request changes\b/ })).toHaveCount(
-        requests
-      );
-      const read = (row: HTMLElement, held: string) => {
-        row.style.maxWidth = held;
-        row.scrollIntoView({ block: "center" });
-        const nameOf = (control: Element | null | undefined) =>
-          control?.getAttribute("aria-label") ?? control?.textContent ?? "nothing";
-        const wrong = new Set<string>();
-        const press = (control: Element, away: readonly number[], hasOwnArea = true) => {
-          const face = control.getBoundingClientRect();
-          for (const x of [face.left + face.width * 0.2, face.left + face.width * 0.8]) {
-            for (const by of away) {
-              const y = face.top + face.height / 2 + by;
-              const hit = document.elementFromPoint(x, y)?.closest("button, select, a[href]");
-              if (hit === control || (hit == null && !hasOwnArea)) continue;
-              wrong.add(
-                `${nameOf(hit)} takes a press ${by} px from the middle of ${nameOf(control)}`
-              );
-            }
-          }
-        };
-        const chips = [...row.querySelectorAll('button[aria-haspopup="dialog"]')].filter((chip) =>
-          chip.textContent?.startsWith("Awaiting approval")
-        );
-        const reviews = [...row.querySelectorAll("button")].filter((button) =>
-          /^(Approve|Request changes)\b/.test(nameOf(button))
-        );
-        const properties = row.querySelectorAll('[role="combobox"], button[aria-labelledby]');
-        for (const control of [...chips, ...reviews]) press(control, [-21, 21]);
-        for (const control of properties) press(control, [-21, 21], false);
-        for (const control of row.querySelectorAll("button, select, a[href]")) {
-          const { height } = control.getBoundingClientRect();
-          if (height > 0) press(control, [1 - height / 2, height / 2 - 1]);
-        }
-        const tops = (controls: readonly Element[]) =>
-          controls.map((control) => control.getBoundingClientRect().top);
-        return {
-          chipLines: new Set(tops(chips)).size,
-          coarse: matchMedia("(any-pointer: coarse)").matches,
-          cut: reviews
-            .filter((button) =>
-              [button, ...button.querySelectorAll("*")].some(
-                (part) => part.scrollWidth > part.clientWidth && part.clientWidth > 0
-              )
-            )
-            .map(nameOf),
-          heights: [...chips, ...reviews].map((control) => control.getBoundingClientRect().height),
-          properties: properties.length,
-          wrong: [...wrong],
-        };
-      };
-      for (const width of widths) {
-        await page.setViewportSize({ height: 900, width });
-        if (inDetails) await openDetailsDrawer(page);
-        for (const held of ["420px", ""]) {
-          const drawn = await actions.evaluate(read, held);
-          const where = `at ${width} px${held === "" ? "" : `, the row held at ${held}`}`;
-          expect(drawn.coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
-          expect(
-            drawn.properties,
-            properties === 0
-              ? `the approvals' row holds a status, a priority or an assignee ${where}`
-              : `UNKNOWN: no status, priority or assignee ${where}`
-          ).toBe(properties);
-          if (held !== "") {
-            expect(drawn.chipLines, `UNKNOWN: the approvals stand on one line ${where}`).toBe(2);
-          }
-          expect(drawn.heights, where).toEqual(
-            inDetails ? detailsHeights(width, requests) : Array.from({ length: 4 }, () => 28)
-          );
-          expect(drawn.cut, `the words of a control are cut ${where}`).toEqual([]);
-          expect.soft(drawn.wrong, where).toEqual([]);
-        }
-      }
-    } finally {
-      await alice.close();
-    }
+test("with a touch screen at 820, 1024, 1280 px each control of an approval in Details has 44 px of its own to press, also on several lines", async ({
+  browser,
+}) => {
+  await createProject({ key: "GATETAP", name: "Both steps by touch" });
+  await setGatedSteps("GATETAP", ["criteria", "spec"]);
+  const issue = await createIssue({ project: "GATETAP", spec: "The plan.", title: "By touch" });
+  const verification = await createIssueArtifact(issue.key, {
+    content: "# Verification\n\nOne check.\n",
+    name: "verification.md",
   });
-}
+  await requestApproval(issue.primary_artifact_id, { summary: "Read it." }, session);
+  await requestApproval(verification.artifact.id, { summary: "Read it." }, session);
+
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await alice.newPage();
+    await page.goto(presetPath(issue.key, "spec"));
+    const actions = page
+      .locator("aside[data-details] section#issue-property-group-review")
+      .getByTestId("issue-review");
+    await openDetailsDrawer(page);
+    await expect(actions.getByRole("button", { name: "Awaiting approval" })).toHaveCount(2);
+    await expect(actions.getByRole("button", { name: /^Request changes\b/ })).toHaveCount(2);
+    const read = (row: HTMLElement, held: string) => {
+      row.style.maxWidth = held;
+      row.scrollIntoView({ block: "center" });
+      const nameOf = (control: Element | null | undefined) =>
+        control?.getAttribute("aria-label") ?? control?.textContent ?? "nothing";
+      const wrong = new Set<string>();
+      const press = (control: Element, away: readonly number[], hasOwnArea = true) => {
+        const face = control.getBoundingClientRect();
+        for (const x of [face.left + face.width * 0.2, face.left + face.width * 0.8]) {
+          for (const by of away) {
+            const y = face.top + face.height / 2 + by;
+            const hit = document.elementFromPoint(x, y)?.closest("button, select, a[href]");
+            if (hit === control || (hit == null && !hasOwnArea)) continue;
+            wrong.add(
+              `${nameOf(hit)} takes a press ${by} px from the middle of ${nameOf(control)}`
+            );
+          }
+        }
+      };
+      const chips = [...row.querySelectorAll('button[aria-haspopup="dialog"]')].filter((chip) =>
+        chip.textContent?.startsWith("Awaiting approval")
+      );
+      const reviews = [...row.querySelectorAll("button")].filter((button) =>
+        /^(Approve|Request changes)\b/.test(nameOf(button))
+      );
+      const properties = row.querySelectorAll('[role="combobox"], button[aria-labelledby]');
+      for (const control of [...chips, ...reviews]) press(control, [-21, 21]);
+      for (const control of properties) press(control, [-21, 21], false);
+      for (const control of row.querySelectorAll("button, select, a[href]")) {
+        const { height } = control.getBoundingClientRect();
+        if (height > 0) press(control, [1 - height / 2, height / 2 - 1]);
+      }
+      const tops = (controls: readonly Element[]) =>
+        controls.map((control) => control.getBoundingClientRect().top);
+      return {
+        chipLines: new Set(tops(chips)).size,
+        coarse: matchMedia("(any-pointer: coarse)").matches,
+        cut: reviews
+          .filter((button) =>
+            [button, ...button.querySelectorAll("*")].some(
+              (part) => part.scrollWidth > part.clientWidth && part.clientWidth > 0
+            )
+          )
+          .map(nameOf),
+        heights: [...chips, ...reviews].map((control) => control.getBoundingClientRect().height),
+        properties: properties.length,
+        wrong: [...wrong],
+      };
+    };
+    for (const width of [820, 1024, 1280]) {
+      await page.setViewportSize({ height: 900, width });
+      await openDetailsDrawer(page);
+      for (const held of ["420px", ""]) {
+        const drawn = await actions.evaluate(read, held);
+        const where = `at ${width} px${held === "" ? "" : `, the row held at ${held}`}`;
+        expect(drawn.coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+        expect(
+          drawn.properties,
+          `the approvals' row holds a status, a priority or an assignee ${where}`
+        ).toBe(0);
+        if (held !== "") {
+          expect(drawn.chipLines, `UNKNOWN: the approvals stand on one line ${where}`).toBe(2);
+        }
+        expect(drawn.heights, where).toEqual(detailsHeights(width, 2));
+        expect(drawn.cut, `the words of a control are cut ${where}`).toEqual([]);
+        expect.soft(drawn.wrong, where).toEqual([]);
+      }
+    }
+  } finally {
+    await alice.close();
+  }
+});

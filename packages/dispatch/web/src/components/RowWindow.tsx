@@ -481,7 +481,6 @@ export interface RowWindowProps<Row>
   readonly sharedScroll?: RowHeights<Row>;
   readonly total?: number;
   readonly label: string;
-  readonly as?: "ol" | "ul";
   readonly className?: string;
   readonly pageButton?: PageButton;
   readonly words?: ContinuationWords;
@@ -567,7 +566,6 @@ function ContinuationControl({
 
 export function RowWindow<Row>({
   after,
-  as: List = "ul",
   children,
   className,
   estimate,
@@ -620,7 +618,7 @@ export function RowWindow<Row>({
   };
   return (
     <>
-      <List
+      <ul
         aria-label={label}
         className={className}
         onBlur={focus.onBlur}
@@ -650,7 +648,7 @@ export function RowWindow<Row>({
             </WindowSlotContext>
           );
         })}
-      </List>
+      </ul>
       {pageButton === undefined ? null : <PageButtonControl button={pageButton} paging={paging} />}
       {after === undefined || words === undefined ? null : (
         <ContinuationControl

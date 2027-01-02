@@ -1,4 +1,4 @@
-import { type ReactNode, useMemo } from "react";
+import type { ReactNode } from "react";
 
 import { FittingTabs, TABS_END_ATTRIBUTE } from "../../components/FittingTabs";
 import { pagePaperBg } from "../../theme/classes";
@@ -18,8 +18,6 @@ import { useViewCounts } from "./useViewCounts";
 const ONE_CONTROL_QUERY = "(width <= 1024px)";
 const OUTLINE_QUERY = "(width < 1024px)";
 
-const OFF_THE_ROW: ReadonlySet<IssueTab> = new Set(["activity", "children", "collaborators"]);
-
 const OUTLINED: ReadonlySet<IssueTab> = new Set([
   "conversation",
   "spec",
@@ -31,8 +29,7 @@ const OUTLINED: ReadonlySet<IssueTab> = new Set([
 const CHORDS = tabBindings([{ keys: "t w", label: "Dashboard tab", tab: "dashboard" }]);
 
 export function NewIssueTabs(row: IssueTabRowProps): ReactNode {
-  const every = useIssueTabs(row, useViewCounts(row.issue, row.page.views));
-  const tabs = useMemo(() => every.filter((tab) => !OFF_THE_ROW.has(tab.id)), [every]);
+  const tabs = useIssueTabs(row, useViewCounts(row.issue, row.page.views));
   const outlined =
     useMediaQuery(OUTLINE_QUERY) && row.page.tree === true && OUTLINED.has(row.activeTab);
   const box = usePageEscape<HTMLDivElement>(row);

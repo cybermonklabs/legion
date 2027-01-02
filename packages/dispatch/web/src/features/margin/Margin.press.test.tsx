@@ -4,12 +4,12 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { marginClient } from "../../__tests__/draft-matrix-fixture";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { installResizeObserver, type ResizeControl } from "../../__tests__/scroll-box";
 import { ApiError, api } from "../../api/client";
+import { issueCommentsKey } from "../../api/queries";
 import type { Ask, Comment, DecisionEntry } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
@@ -24,7 +24,6 @@ import {
   stubDocumentBridge,
   stubViewport,
 } from "./margin-fixture";
-import { issueMarginCommentsKey } from "./useMarginItems";
 
 const CARD_HEIGHT = 80;
 const CARD_GAP = 8;
@@ -244,7 +243,7 @@ test("comments and asks that arrive during a press are drawn once it has ended",
     await user.pointer({ keys: "[MouseLeft>]", target: opener });
     const answered: Ask = { ...anchoredAsk, id: "ask-2", state: "answered" };
     await act(async () => {
-      client.setQueryData(issueMarginCommentsKey(issue.key, specArtifact.id), [
+      client.setQueryData(issueCommentsKey(issue.key), [
         oldest,
         first,
         second,
@@ -303,8 +302,8 @@ for (const failed of [
     words: "Could not load this document's asks.",
   },
   {
-    key: issueMarginCommentsKey(issue.key, specArtifact.id),
-    read: "listCommentThreads",
+    key: issueCommentsKey(issue.key),
+    read: "listComments",
     words: "Could not load this document's comments.",
   },
 ] as const) {
@@ -333,7 +332,7 @@ for (const failed of [
 test("a failed read of the comments during a press is drawn once the press has ended, after a thread was resolved with the keyboard and the next read began", async () => {
   const { client, user, view } = drawMargin([first, second]);
   const write = spyOn(api, "resolveComment").mockReturnValue(new Promise(() => {}));
-  const read = spyOn(api, "listCommentThreads").mockRejectedValue(
+  const read = spyOn(api, "listComments").mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
   );
   const words = "Could not load this document's comments.";
@@ -344,7 +343,7 @@ test("a failed read of the comments during a press is drawn once the press has e
     await user.pointer({ keys: "[MouseLeft>]", target: opener });
     await act(() =>
       client.refetchQueries({
-        queryKey: issueMarginCommentsKey(issue.key, specArtifact.id),
+        queryKey: issueCommentsKey(issue.key),
         type: "active",
       })
     );
@@ -355,13 +354,11 @@ test("a failed read of the comments during a press is drawn once the press has e
     read.mockReturnValue(new Promise<never>(() => {}));
     await act(async () => {
       void client.refetchQueries({
-        queryKey: issueMarginCommentsKey(issue.key, specArtifact.id),
+        queryKey: issueCommentsKey(issue.key),
         type: "active",
       });
     });
-    expect(
-      client.getQueryState(issueMarginCommentsKey(issue.key, specArtifact.id))?.fetchStatus
-    ).toBe("fetching");
+    expect(client.getQueryState(issueCommentsKey(issue.key))?.fetchStatus).toBe("fetching");
     expect(screen.queryByText(words)).toBeNull();
     await user.pointer({ keys: "[/MouseLeft]", target: opener });
     expect(await screen.findByText(words)).toBeVisible();

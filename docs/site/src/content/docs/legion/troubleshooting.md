@@ -441,8 +441,8 @@ Check, in order:
    in `legion.yaml`. The issue may name any `owner/name`. An issue
    whose repository resolves to none, or to one a role App is not installed on, is not admitted: the
    daemon says why on the issue (`Legion did not admit this issue: …`), once until the cause
-   changes. For one that resolves to none, set the issue's repository (the issue header's
-   Repository picker, or `dispatch issue-update --repo owner/name`), or the project's default
+   changes. For one that resolves to none, set the issue's repository (the **Repository** picker in
+   the issue's **Details**, or `dispatch issue-update --repo owner/name`), or the project's default
    repository, in Dispatch; for the other, install the missing App. Then move the issue to `todo`
    again. A child of a tree is told the same way, and the architect that owns its parent
    (the tree's architect when its parent is not recorded in the tree) gets a `child-not-recorded`

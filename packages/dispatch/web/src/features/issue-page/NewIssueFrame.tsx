@@ -38,7 +38,7 @@ function NewIssueFrame({ beside, head, over, route }: IssueFrameProps): ReactNod
       {issue === undefined || over === null ? null : (
         <IssueWritesProvider issue={issue}>
           {createPortal(<HeaderSlot issue={issue} route={route} />, over)}
-          <DetailsSlot issue={issue} route={route} />
+          <DetailsSlot issue={issue} route={route} specVersion={head?.specVersion} />
         </IssueWritesProvider>
       )}
     </>
@@ -56,9 +56,6 @@ export const NEW_FRAME: PageFrame = {
     // biome-ignore lint/plugin: the end room the shell gives every other page
     className: "pb-32 xl:pb-6",
   },
-  contentsInSheet: true,
-  dashboard: "new",
-  detailsHoldHistory: true,
   inset: PAGE_INSET,
   moreWords: LIST_MORE_WORDS,
   opened: openedOnNewPage,

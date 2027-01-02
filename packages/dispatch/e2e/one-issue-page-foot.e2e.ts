@@ -8,7 +8,6 @@ import {
   updateBanner,
 } from "./foot-floats";
 import { MARGIN_WORDS, marginSeed } from "./foot-sweep.seeds";
-import { withIssuePage } from "./issue-page-option";
 import { pendingWrites } from "./keyed-writes";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -77,7 +76,6 @@ test("the new issue page's end room for the floats stands inside the row of the 
   const { refused, reviewed } = await blockState(marginSeed);
   const context = await asUser(browser, "alice");
   try {
-    await withIssuePage(context, "alice");
     const page = await context.newPage();
     await routeFloats(page, refused);
     await openWithFloats(page, refused, `/issues/${reviewed}/conversation`);

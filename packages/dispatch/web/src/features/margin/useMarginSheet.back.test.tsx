@@ -3,17 +3,16 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
+import { issueCommentsKey, issueQuery } from "../../api/queries";
 import type { Comment } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { Margin } from "./Margin";
 import { MarginProvider, marginReplySendKey } from "./margin-context";
 import { comment, issue, PHONE_WIDTH, stubViewport } from "./margin-fixture";
-import { issueMarginCommentsKey } from "./useMarginItems";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -24,7 +23,7 @@ const refusedText = "Couldn't send — the server is down";
 const stoppedText = STOPPED_NOTES.comment;
 
 function phoneMargin(queryClient: QueryClient): () => void {
-  queryClient.setQueryData(["issue", issue.key], issue);
+  queryClient.setQueryData(issueQuery(issue.key, true).queryKey, issue);
   queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(
@@ -32,10 +31,12 @@ function phoneMargin(queryClient: QueryClient): () => void {
     []
   );
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), [comment]);
+  queryClient.setQueryData(issueCommentsKey(issue.key), [comment]);
   const restoreViewport = stubViewport(PHONE_WIDTH);
   const view = render(
-    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+    <MemoryRouter
+      initialEntries={[buildIssuePath({ key: issue.key, kind: "artifact", slug: "spec" })]}
+    >
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           <Margin />

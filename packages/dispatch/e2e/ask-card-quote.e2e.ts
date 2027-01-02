@@ -50,7 +50,6 @@ import {
   seedMessageThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { withIssuePage } from "./issue-page-option";
 import { watchLiveSockets } from "./live-socket-watch";
 import { watchPulses } from "./pulses";
 import { settledState, settledValue } from "./settled";
@@ -1406,32 +1405,27 @@ test("on the Dashboard tab a thread item's comment quotes into its reply box, it
   );
 });
 
-for (const { at, name } of [
-  { at: "?issue_page=new", name: "the new issue page" },
-  { at: "?issue_page=old&threads=1", name: "today's issue page" },
-]) {
-  // SLOW(>=2s): three threads of the Threads tab opened and quoted from.
-  test(`on ${name} a comment and a message of an open thread quote into its reply box, and an open question into its answer box`, async ({
-    page,
-  }) => {
-    await page.setViewportSize(WIDE);
-    const seeded = await seedIssuePageThreads();
-    const pane = page.locator("#issue-threads-panel").getByTestId("inbox-pane");
-    const turn = (words: string) =>
-      pane.locator("[data-inbox-thread-turn] .dispatch-markdown").filter({ hasText: words });
-    const open = (id: string) => page.goto(`/issues/${seeded.issueKey}/threads/${id}${at}`);
-    const reply = pane.getByRole("textbox", { exact: true, name: "Reply" });
-    page.on("dialog", (dialog) => void dialog.accept());
+// SLOW(>=2s): three threads of the Threads tab opened and quoted from.
+test("on the new issue page a comment and a message of an open thread quote into its reply box, and an open question into its answer box", async ({
+  page,
+}) => {
+  await page.setViewportSize(WIDE);
+  const seeded = await seedIssuePageThreads();
+  const pane = page.locator("#issue-threads-panel").getByTestId("inbox-pane");
+  const turn = (words: string) =>
+    pane.locator("[data-inbox-thread-turn] .dispatch-markdown").filter({ hasText: words });
+  const open = (id: string) => page.goto(`/issues/${seeded.issueKey}/threads/${id}`);
+  const reply = pane.getByRole("textbox", { exact: true, name: "Reply" });
+  page.on("dialog", (dialog) => void dialog.accept());
 
-    await open(seeded.comment.id);
-    await expect(page.locator("[data-issue-page]")).toHaveCount(at.includes("new") ? 1 : 0);
-    await quoteComment(page, turn("so a retry wins back very little"), reply);
-    await open(seeded.message.id);
-    await quoteMessage(page, turn("the mirror goes first"), reply);
-    await open(seeded.ask);
-    await quoteQuestion(page, pane);
-  });
-}
+  await open(seeded.comment.id);
+  await expect(page.locator("[data-issue-page]")).toHaveCount(1);
+  await quoteComment(page, turn("so a retry wins back very little"), reply);
+  await open(seeded.message.id);
+  await quoteMessage(page, turn("the mirror goes first"), reply);
+  await open(seeded.ask);
+  await quoteQuestion(page, pane);
+});
 
 test("a decided suggestion's thread takes no Quote reply", async ({ page }) => {
   await page.setViewportSize(WIDE);
@@ -1478,20 +1472,17 @@ test("a decided suggestion's thread takes no Quote reply", async ({ page }) => {
 for (const surface of [
   "Spec",
   "project document",
-  "saved Spec",
   "Spec on the new page",
   "Plan on the new page",
   "saved Spec on the new page",
 ] as const) {
   // SLOW(>=2s): open the reader, select text, submit the quote and follow its source.
   test(`document Quote reply opens the composer from ${surface} @phone`, async ({
-    context,
     page,
   }, testInfo) => {
     await seedProject();
     const writesPlan = surface === "Plan on the new page";
     const saved = surface.startsWith("saved Spec");
-    if (surface.endsWith("on the new page")) await withIssuePage(context, "alice");
     const content = "The **ledger** moves first.";
     const issue = await createIssue({
       project: PROJECT,
@@ -1618,11 +1609,9 @@ test.describe("where the conversation is a tree", () => {
 
   // SLOW(>=2s): two loads of the new page, and a quote of its plan.
   test("Quote reply on the plan of the new page opens the comment box with the words", async ({
-    context,
     page,
   }) => {
     await seedProject();
-    await withIssuePage(context, "alice");
     const issue = await createIssue({
       project: PROJECT,
       spec: ":::requirement{#target}\nTrack the move.\n:::\n",

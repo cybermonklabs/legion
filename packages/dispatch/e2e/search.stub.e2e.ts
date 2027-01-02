@@ -122,7 +122,6 @@ phoneTest(
     await expect(
       conversation.locator(`li[data-turn="comment:${scene.commentID}"][aria-current="true"]`)
     ).toContainText("Move the astrolabe diagram.");
-    await expect(page.getByTestId("margin-sheet")).not.toContainText("Move the astrolabe diagram.");
   }
 );
 

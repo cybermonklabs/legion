@@ -15,7 +15,6 @@ test("tester probe a sidebar preference stored in another tab leaves a disappear
   const context = await asUser(browser, "alice");
   try {
     await context.addInitScript(() => {
-      localStorage.setItem("dispatch.issue.page:alice", "tabs");
       localStorage.setItem("dispatch.shell.sidebar:alice", "hidden");
       localStorage.setItem("dispatch.shell.margin:alice", "shown");
       localStorage.setItem("dispatch.shell.margin-width:alice", "384");

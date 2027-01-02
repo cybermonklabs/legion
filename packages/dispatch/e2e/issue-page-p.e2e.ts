@@ -43,7 +43,6 @@ import {
 } from "./issue-page";
 import { focusThePage } from "./issue-page-g";
 import { liveUpdateTakesTheParentLink } from "./issue-page-h";
-import { withIssuePage } from "./issue-page-option";
 import {
   actionsControl,
   actionsMenu,
@@ -650,7 +649,6 @@ test("the header fits the viewport when the typeface does not load @phone", asyn
 
     const blocked = await asUser(browser, "alice");
     try {
-      await withIssuePage(blocked, "alice");
       let refused = 0;
       await blocked.route(address, async (route) => {
         refused += 1;
@@ -848,7 +846,6 @@ test("the count of what waits holds only what waits on the reader", async ({ bro
     const issue = await createIssue({ force: true, project: HEADER_PROJECT, title: "Whose turn" });
     const bobs = await asUser(browser, "bob");
     try {
-      await withIssuePage(bobs, "bob");
       const bob = await bobs.newPage();
       await bob.setViewportSize(viewportAt(DESKTOP.width));
       await patchIssue(issue.key, { assignee: "alice" });
@@ -1590,7 +1587,6 @@ test("with a mouse the outline that the focus draws on the header's count of wha
   const seeded = await seedHeader();
   const context = await asUser(browser, "alice", { viewport: DESKTOP });
   try {
-    await withIssuePage(context, "alice");
     const page = await context.newPage();
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectHeaderDrawn(page);
@@ -1636,7 +1632,6 @@ for (const width of [IPHONE_13.width, 1366]) {
       viewport: viewportAt(width),
     });
     try {
-      await withIssuePage(context, "alice");
       const page = await context.newPage();
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
@@ -1673,7 +1668,6 @@ for (const width of [IPHONE_13.width, 1366]) {
       viewport: viewportAt(width),
     });
     try {
-      await withIssuePage(context, "alice");
       const page = await context.newPage();
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectHeaderDrawn(page);
@@ -1916,7 +1910,6 @@ test("Details shows whole-tree progress and approvals on a large gated root @pho
     async (_alice, root) => {
       const context = await asUser(browser, LONG_LOGIN);
       try {
-        await withIssuePage(context, LONG_LOGIN);
         const page = await context.newPage();
         await patchIssue(root.key, {
           assignee: LONG_LOGIN,
@@ -2455,7 +2448,6 @@ test("by touch Issue actions takes a press over its whole box, and its menu's ac
       viewport: { height: 844, width },
     });
     try {
-      await withIssuePage(context, "alice");
       const page = await context.newPage();
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await setDefaultFont(page, font);
@@ -3864,7 +3856,6 @@ test("by touch at 1280 px a tap on the lowest pixels of the header's Retry sends
   const { key } = await seedHeader();
   const context = await asUser(browser, "alice", { hasTouch: true, viewport: viewportAt(1280) });
   try {
-    await withIssuePage(context, "alice");
     const page = await context.newPage();
     for (const { address, field, line, method, write } of headerWrites(page, key)) {
       let refusing = true;
@@ -4031,7 +4022,6 @@ test("Pending changes stands left of Details open beside the new issue page, at 
   const refused = await seedRefusedMove();
   const alice = await asUser(browser, "alice");
   try {
-    await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1600 });
     await routeFloats(page, refused.key);
@@ -4073,7 +4063,6 @@ test("the navigation drawer and its backdrop lie over Details open beside the ne
   const issue = await createIssue({ project: "CORE", title: "Details under the drawer" });
   const alice = await asUser(browser, "alice");
   try {
-    await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1600 });
     await gotoIssue(page, `/issues/${issue.key}`);

@@ -23,7 +23,6 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { commentThreadPage } from "../__tests__/comment-fixture";
 import {
   type CorrectionFeed,
   correction,
@@ -37,12 +36,12 @@ import { messageCorrectionFields } from "../__tests__/message-fixture";
 import { sentRequest } from "../__tests__/stop-late-write";
 import { heldSends } from "../features/conversation/held-sends";
 import { saveCommentEdit } from "../features/conversation/send-request";
-import { issueMarginCommentsKey, useMarginItems } from "../features/margin/useMarginItems";
+import { useMarginItems } from "../features/margin/useMarginItems";
 import { replyRow } from "../features/threads/replies-fixture";
 import { ApiError, ambiguousItems, api } from "./client";
 import { markCorrectedPost } from "./corrected-post";
 import { useEventFeed } from "./event-feed";
-import { referenceTargetsQuery, whoAmIQuery } from "./queries";
+import { issueCommentsKey, referenceTargetsQuery, whoAmIQuery } from "./queries";
 import { DispatchQueryClient, hearLiveEvent } from "./query-client";
 import { backgroundRead, readContext, readingAs } from "./read-purpose";
 
@@ -1060,7 +1059,7 @@ test("a margin action refused after its comment's delete puts back no word of th
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
     },
   });
-  const comments = issueMarginCommentsKey("CORE-1", SPEC.id);
+  const comments = issueCommentsKey("CORE-1");
   const suggestion = { accepted: null, replace_with: "Hold the deploy until Monday." };
   client.setQueryData(["issue", "CORE-1"], { artifacts: [SPEC], primary_artifact_id: SPEC.id });
   client.setQueryData(["asks", "CORE-1"], []);
@@ -1069,9 +1068,7 @@ test("a margin action refused after its comment's delete puts back no word of th
   client.setQueryData(["user-state"], {});
   const save = Promise.withResolvers<never>();
   const acceptComment = spyOn(api, "acceptComment").mockReturnValue(save.promise);
-  const listComments = spyOn(api, "listCommentThreads").mockRejectedValue(
-    new Error("the read failed")
-  );
+  const listComments = spyOn(api, "listComments").mockRejectedValue(new Error("the read failed"));
   const places = new Map();
   const hook = renderHook(
     () =>
@@ -1139,14 +1136,12 @@ test("the margin's read after its own save of an edit is neither given up nor as
   });
   client.setQueryData(["issue", "CORE-1"], { artifacts: [SPEC], primary_artifact_id: SPEC.id });
   client.setQueryData(["asks", "CORE-1"], []);
-  client.setQueryData(issueMarginCommentsKey("CORE-1", SPEC.id), [
-    commentOf(POST, { anchor: INSERT_ANCHOR }),
-  ]);
+  client.setQueryData(issueCommentsKey("CORE-1"), [commentOf(POST, { anchor: INSERT_ANCHOR })]);
   client.setQueryData(["inbox"], []);
   client.setQueryData(["user-state"], {});
   const read = Promise.withResolvers<CommentWithTrees[]>();
-  const listComments = spyOn(api, "listCommentThreads").mockImplementation(async () =>
-    commentThreadPage(await read.promise)
+  const listComments = spyOn(api, "listComments").mockImplementation(
+    async () => await read.promise
   );
   const places = new Map();
   const hook = renderHook(

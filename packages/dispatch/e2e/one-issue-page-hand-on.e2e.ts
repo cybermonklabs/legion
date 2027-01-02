@@ -22,7 +22,6 @@ import { handTo as handCardTo, handOnPerson } from "./hand-on";
 import { backToList, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { COMPACT_VIEWPORT_WIDTH, replyRowId } from "./inbox-threads";
 import { viewportAt } from "./issue-page";
-import { withIssuePage } from "./issue-page-option";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -40,7 +39,6 @@ const asker = {
 
 async function reader(browser: Browser, login: string): Promise<BrowserContext> {
   const context = await asUser(browser, login);
-  await withIssuePage(context, login);
   return context;
 }
 

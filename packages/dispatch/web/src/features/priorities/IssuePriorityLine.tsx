@@ -18,7 +18,6 @@ import {
   pageQuietText,
   pressClearance,
 } from "../../theme/shell-classes";
-import { useDetailsRefusal } from "../issue/HeaderDetails";
 import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { PriorityChip } from "./PriorityChip";
@@ -59,10 +58,14 @@ export function IssuePriorityLine({
   disabled,
   inRow = false,
   issue,
+  max,
+  whileRefused,
 }: {
   disabled: boolean;
   inRow?: boolean;
   issue: Pick<Issue, "advances" | "advances_revision" | "key">;
+  max?: number;
+  whileRefused?: ReactNode;
 }): ReactNode {
   const page = usePageWords();
   const inDetails = page !== null && inRow;
@@ -144,7 +147,6 @@ export function IssuePriorityLine({
   );
   const saveFailure = doubted ?? apiErrorMessage(write.error, notSaved);
   const failureIsPageWords = doubted !== undefined || saveFailure === notSaved;
-  useDetailsRefusal(write.error === null ? null : saveFailure, write.error);
   const addWords =
     page !== null && inRow && advances.length === 0 ? page.CONTROL_LABELS.add_priority : null;
   const savingWords = page !== null && saving ? page : null;
@@ -200,13 +202,16 @@ export function IssuePriorityLine({
         </span>
       ) : null}
       {write.error === null ? null : (
-        <span
-          className={`max-w-full [overflow-wrap:anywhere] text-xs ${failed}`}
-          role="alert"
-          {...(failureIsPageWords ? page?.pageChrome : page?.authorText)}
-        >
-          {saveFailure}
-        </span>
+        <>
+          {whileRefused}
+          <span
+            className={`max-w-full [overflow-wrap:anywhere] text-xs ${failed}`}
+            role="alert"
+            {...(failureIsPageWords ? page?.pageChrome : page?.authorText)}
+          >
+            {saveFailure}
+          </span>
+        </>
       )}
     </>
   );
@@ -248,22 +253,29 @@ export function IssuePriorityLine({
           {page.PROPERTY_LABELS.advances}
         </span>
       )}
-      {advances.map((entry) => (
-        <span className="flex min-w-0 items-center gap-1" key={entry.id}>
-          <Link
-            className={`dispatch-inline-link min-w-0 [overflow-wrap:anywhere] underline ${pageInkText}`}
-            to={priorityPath(entry.id)}
-            {...page.authorText}
-          >
-            {labelOf(entry.id)}
-          </Link>
-          {entry.inherited ? (
-            <span className={`shrink-0 text-xs ${pageQuietText}`} {...page.pageChrome}>
-              {page.CONTROL_LABELS.advances_inherited}
-            </span>
-          ) : null}
-        </span>
-      ))}
+      <CappedGroup
+        className="contents"
+        label={page.PROPERTY_LABELS.advances.toLowerCase()}
+        max={max}
+        name="advances"
+      >
+        {advances.map((entry) => (
+          <span className="flex min-w-0 items-center gap-1" key={entry.id}>
+            <Link
+              className={`dispatch-inline-link min-w-0 [overflow-wrap:anywhere] underline ${pageInkText}`}
+              to={priorityPath(entry.id)}
+              {...page.authorText}
+            >
+              {labelOf(entry.id)}
+            </Link>
+            {entry.inherited ? (
+              <span className={`shrink-0 text-xs ${pageQuietText}`} {...page.pageChrome}>
+                {page.CONTROL_LABELS.advances_inherited}
+              </span>
+            ) : null}
+          </span>
+        ))}
+      </CappedGroup>
       {picker}
       {refusals}
     </div>

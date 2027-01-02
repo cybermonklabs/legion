@@ -34,9 +34,9 @@ import "../features/margin/Margin";
  * again and the browser has dropped the focus of what it held
  * (`features/issue-page/drawing.tsx`).
  */
-const CONVERSATION = `/issues/${issue.key}/conversation?conversation=tree&issue_page=new`;
-const THREADS = `/issues/${issue.key}/threads?conversation=tree&issue_page=new`;
-const atRow = (id: string) => `${treeRowPath(issue.key, id)}&issue_page=new`;
+const CONVERSATION = `/issues/${issue.key}/conversation?conversation=tree`;
+const THREADS = `/issues/${issue.key}/threads?conversation=tree`;
+const atRow = (id: string) => treeRowPath(issue.key, id);
 const REPLY = rowIdOf("comment", IDS.reply2);
 const POST = rowIdOf("comment", IDS.post);
 const CONSTRAINT = rowIdOf("constraint", IDS.constraint);

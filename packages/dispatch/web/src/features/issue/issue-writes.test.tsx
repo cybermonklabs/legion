@@ -1,12 +1,12 @@
-import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for blur, submit, focus, one edit inside a single act batch, and one pick repeated inside a single act batch
+// biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for blur, submit, focus, and one edit inside a single act batch
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { testBoardMoveView } from "../../__tests__/board-move-view";
 import { realClock } from "../../__tests__/fake-clock";
-import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
@@ -14,16 +14,23 @@ import { panelOf, pickNamed, rows } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
-import { projectIssuesQueryKey } from "../../api/queries";
+import { issueQuery, projectIssuesQueryKey } from "../../api/queries";
 import type { Issue, IssueDetails, IssueSummary } from "../../api/types";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import type { IssueStatus } from "../../lib/issue-status";
+import { IssuePage } from "../issue-page/IssuePage";
 import { narrowIssue, patchAnswer } from "../issue-page/issue-fixtures";
+import { MarginSlotProvider, useMarginDrawerState } from "../issue-page/margin-slot";
+import { CONTROL_LABELS } from "../issue-page/page-words";
+import { PROPERTY_LABELS } from "../issue-page/property-labels";
+import { stubReads } from "../issue-page/slots/stage-fixtures";
 import { titleWrittenElsewhere } from "../issue-page/title-elsewhere-fixture";
+import { Margin } from "../margin/Margin";
+import { MarginProvider } from "../margin/margin-context";
 import { useBoardMoves } from "../project/board-moves";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { parseIssuePath } from "../refs/page-routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { IssuePage } from "./IssuePage";
-import { TODAYS_FRAME } from "./TodaysIssueFrame";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -109,6 +116,16 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+function DetailsHost({ children }: { readonly children: ReactNode }): ReactNode {
+  const drawer = useMarginDrawerState(parseIssuePath(useLocation().pathname)?.key);
+  return (
+    <MarginSlotProvider drawer={drawer} drawsSlot>
+      {children}
+      <Margin />
+    </MarginSlotProvider>
+  );
+}
+
 function renderIssuePage(path = "/issues/CORE-1") {
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false, staleTime: Infinity } },
@@ -116,9 +133,13 @@ function renderIssuePage(path = "/issues/CORE-1") {
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
-        <Routes>
-          <Route path="/issues/:key/*" element={<IssuePage {...TODAYS_FRAME} />} />
-        </Routes>
+        <MarginProvider>
+          <DetailsHost>
+            <Routes>
+              <Route path="/issues/:key/*" element={<IssuePage />} />
+            </Routes>
+          </DetailsHost>
+        </MarginProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -127,23 +148,25 @@ function renderIssuePage(path = "/issues/CORE-1") {
 
 function stubIssueApi() {
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
-  const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
-  const getMyState = spyOn(api, "getMyState").mockResolvedValue({
-    "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
-  });
-  const getIssueCoverage = spyOn(api, "getIssueCoverage").mockResolvedValue({
-    gaps: [],
-    has_plan: false,
-    issue: "CORE-1",
-    requirements: [],
-    spec_artifact_id: "",
-  });
-  const listProjectArchitectureSources = spyOn(
-    api,
-    "listProjectArchitectureSources"
-  ).mockResolvedValue([]);
+  const reads = [
+    ...stubReads(),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
+    spyOn(api, "getMyState").mockResolvedValue({
+      "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
+    }),
+    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+    spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
+    spyOn(api, "listAskThreads").mockResolvedValue({ before: null, remaining: 0, threads: [] }),
+    spyOn(api, "getIssueCollaborators").mockResolvedValue({
+      agents: [],
+      issue_key: "CORE-1",
+      legion_registry: "ok",
+      people: [],
+    }),
+  ];
   const patchIssue = answerIssuePatches().mockImplementation(async (_key, input) =>
     patchAnswer(issue, input)
   );
@@ -153,12 +176,7 @@ function stubIssueApi() {
     patchIssue,
     restore: () => {
       getIssue.mockRestore();
-      getIssueEvents.mockRestore();
-      getInbox.mockRestore();
-      getIssueSubscribers.mockRestore();
-      getMyState.mockRestore();
-      getIssueCoverage.mockRestore();
-      listProjectArchitectureSources.mockRestore();
+      for (const read of reads) read.mockRestore();
       patchIssue.mockRestore();
     },
   };
@@ -174,17 +192,51 @@ async function openTitleEditor(): Promise<HTMLTextAreaElement> {
   return (await screen.findByLabelText("Issue title")) as HTMLTextAreaElement;
 }
 
-afterEach(() => window.localStorage.removeItem(ALICE_DETAILS_KEY));
+const DRAWER = userPreferenceStorageKey("alice", "issue.drawer");
+
+const WHOLE_ISSUE = issueQuery("CORE-1", true).queryKey;
+
+const { happyDOM, innerWidth } = window as unknown as {
+  happyDOM: { setViewport(size: { width: number }): void };
+  innerWidth: number;
+};
+
+beforeEach(() => happyDOM.setViewport({ width: 1200 }));
+
+afterEach(() => {
+  window.localStorage.removeItem(DRAWER);
+  happyDOM.setViewport({ width: innerWidth });
+});
+
+async function openIssueDetails(user: UserEvent): Promise<HTMLElement> {
+  const control = await screen.findByTestId("issue-details-control");
+  if (control.getAttribute("aria-expanded") !== "true") await user.click(control);
+  const panel = screen.getByTestId("desktop-margin-shell");
+  await waitFor(() => expect(panel).toBeVisible());
+  return panel;
+}
+
+const STATUS = { name: /^Status / } as const;
+
+async function findSetParent(): Promise<HTMLElement> {
+  await openIssueDetails(userEvent.setup());
+  return screen.findByRole("button", { name: CONTROL_LABELS.set_parent });
+}
+
+async function findEditParent(): Promise<HTMLElement> {
+  await openIssueDetails(userEvent.setup());
+  return screen.findByRole("button", { name: CONTROL_LABELS.edit_parent });
+}
 
 async function openRouteEditor(): Promise<HTMLInputElement> {
-  const existing = screen.queryByLabelText("Message route");
+  const existing = screen.queryByLabelText(PROPERTY_LABELS.route);
   if (existing instanceof HTMLInputElement) {
     return existing;
   }
   const user = userEvent.setup();
   await openIssueDetails(user);
   await user.click(await screen.findByRole("button", { name: /Messages default to/ }));
-  return (await screen.findByLabelText("Message route")) as HTMLInputElement;
+  return (await screen.findByLabelText(PROPERTY_LABELS.route)) as HTMLInputElement;
 }
 
 test("IssuePage keeps an unsaved route draft when a stale refetch arrives", async () => {
@@ -327,7 +379,7 @@ test("IssuePage keeps the document and a route draft across a save response", as
     expect(
       screen.queryByText("Could not load this issue's primary document.")
     ).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Message route")).toBe(route);
+    expect(screen.getByLabelText(PROPERTY_LABELS.route)).toBe(route);
     expect(route.value).toBe("");
   } finally {
     unmount();
@@ -353,7 +405,7 @@ test("IssuePage ignores a stale route refetch after a newer successful save", as
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { route: "role:a" }, keyedAttempt)
     );
     await waitFor(() =>
-      expect(queryClient.getQueryData<IssueDetails>(["issue", "CORE-1"])?.route).toBe("role:a")
+      expect(queryClient.getQueryData<IssueDetails>(WHOLE_ISSUE)?.route).toBe("role:a")
     );
     route = await openRouteEditor();
     saveRoute = screen.getByRole("button", { name: "Save route" });
@@ -370,7 +422,7 @@ test("IssuePage ignores a stale route refetch after a newer successful save", as
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { route: "" }, keyedAttempt)
     );
     await waitFor(() =>
-      expect(queryClient.getQueryData<IssueDetails>(["issue", "CORE-1"])?.route).toBe("")
+      expect(queryClient.getQueryData<IssueDetails>(WHOLE_ISSUE)?.route).toBe("")
     );
 
     await act(async () => {
@@ -478,22 +530,20 @@ test("IssuePage ignores same-task duplicate route saves", async () => {
   }
 });
 
-test("IssuePage ignores a same-task duplicate status save", async () => {
+test("IssuePage writes one status for a double press on a Status row", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
-  const { unmount } = renderIssuePage();
+  const { queryClient, unmount } = renderIssuePage();
 
   try {
-    const status = await screen.findByRole("button", { name: pickNamed("Status") });
+    const status = await screen.findByRole("combobox", STATUS);
     await user.click(status);
     const backlog = within(panelOf(status)).getByRole("option", { name: "Backlog" });
-    // user-event press of the row closes the list before a second one can reach it.
-    act(() => {
-      fireEvent.click(backlog);
-      fireEvent.click(backlog);
-    });
+    await user.dblClick(backlog);
 
     await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(patchIssue).toHaveBeenCalledTimes(1);
     expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt);
   } finally {
     unmount();
@@ -640,12 +690,13 @@ test("IssuePage does not retry an invalid route draft after a failed save", asyn
     act(() => {
       failedSave.reject(new Error("offline"));
     });
-    await screen.findByRole("alert");
+    const header = screen.getByTestId("issue-header");
+    await within(header).findByRole("alert");
     route = await openRouteEditor();
     await user.clear(route);
     await user.click(route);
     await user.paste("not-a-route");
-    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await user.click(within(header).getByRole("button", { name: "Retry" }));
     expect(patchIssue).toHaveBeenCalledTimes(1);
 
     saveRoute = screen.getByRole("button", { name: "Save route" });
@@ -806,7 +857,7 @@ test("IssuePage drains a title draft after a different issue write settles", asy
   const { unmount } = renderIssuePage();
 
   try {
-    const status = await screen.findByRole("button", { name: pickNamed("Status") });
+    const status = await screen.findByRole("combobox", STATUS);
     await pickIn(user, () => status, "Backlog");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
@@ -840,7 +891,7 @@ test("IssuePage does not submit a route that was typed but never saved", async (
   const { unmount } = renderIssuePage();
 
   try {
-    const status = await screen.findByRole("button", { name: pickNamed("Status") });
+    const status = await screen.findByRole("combobox", STATUS);
     const route = await openRouteEditor();
     await pickIn(user, () => status, "Backlog");
     await waitFor(() =>
@@ -951,9 +1002,10 @@ test("IssuePage retries an unchanged failed route draft", async () => {
     act(() => {
       failedSave.reject(new Error("offline"));
     });
-    await screen.findByRole("alert");
+    const header = screen.getByTestId("issue-header");
+    await within(header).findByRole("alert");
     expect(route.value).toBe("role:a");
-    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await user.click(within(header).getByRole("button", { name: "Retry" }));
 
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { route: "role:a" }, keyedAttempt)
@@ -965,7 +1017,7 @@ test("IssuePage retries an unchanged failed route draft", async () => {
   }
 });
 
-test("IssuePage retries a failed drained title before sending the queued route", async () => {
+test("IssuePage sends the queued route after a drained title fails, and Retry sends the title again", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
   const statusSave = Promise.withResolvers<Issue>();
@@ -973,10 +1025,10 @@ test("IssuePage retries a failed drained title before sending the queued route",
   patchIssue
     .mockImplementationOnce(() => statusSave.promise)
     .mockImplementationOnce(() => titleSave.promise);
-  const { unmount } = renderIssuePage();
+  const { queryClient, unmount } = renderIssuePage();
 
   try {
-    const status = await screen.findByRole("button", { name: pickNamed("Status") });
+    const status = await screen.findByRole("combobox", STATUS);
     await pickIn(user, () => status, "Backlog");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
@@ -1005,12 +1057,15 @@ test("IssuePage retries a failed drained title before sending the queued route",
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { title: "Queued title" }, keyedAttempt)
     );
     titleSave.reject(new Error("offline"));
-    await screen.findByRole("alert");
-    expect(patchIssue).toHaveBeenCalledTimes(2);
-
-    await user.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { route: "role:queued" }, keyedAttempt)
+    );
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(patchIssue).toHaveBeenCalledTimes(3);
+
+    await user.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { title: "Queued title" }, keyedAttempt)
     );
     expect(patchIssue).toHaveBeenCalledTimes(4);
   } finally {
@@ -1566,7 +1621,7 @@ test("IssuePage sends a refused title no second time as a status pick lands afte
     });
     await screen.findByText("Could not update this issue.");
 
-    await pickIn(user, () => screen.getByRole("button", { name: pickNamed("Status") }), "Backlog");
+    await pickIn(user, () => screen.getByRole("combobox", STATUS), "Backlog");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
     );
@@ -1638,7 +1693,7 @@ test("IssuePage sends a route that waited behind a failed status write ahead of 
   const { queryClient, unmount } = renderIssuePage();
 
   try {
-    const status = await screen.findByRole("button", { name: pickNamed("Status") });
+    const status = await screen.findByRole("combobox", STATUS);
     await pickIn(user, () => status, "Backlog");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { status: "backlog" }, keyedAttempt)
@@ -1653,7 +1708,7 @@ test("IssuePage sends a route that waited behind a failed status write ahead of 
     await user.paste("role:b");
     // Submit has no user-event form; the route form saves on its own submit.
     fireEvent.submit(routeForm);
-    expect(screen.queryByLabelText("Message route")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(PROPERTY_LABELS.route)).not.toBeInTheDocument();
     expect(patchIssue).toHaveBeenCalledTimes(1);
     act(() => {
       statusSave.reject(new Error("offline"));
@@ -1664,7 +1719,7 @@ test("IssuePage sends a route that waited behind a failed status write ahead of 
     expect(route.value).toBe("role:b");
     await user.clear(route);
     await openIssueDetails(user);
-    await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
+    await user.click(await findSetParent());
     const parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
     await user.click(parent);
     await user.paste("CORE-9");
@@ -1697,7 +1752,7 @@ test("IssuePage gives a parent draft cancelled while its write is out the parent
 
   try {
     await openIssueDetails(user);
-    await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
+    await user.click(await findSetParent());
     let parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
     await user.click(parent);
     await user.paste("CORE-9");
@@ -1705,7 +1760,7 @@ test("IssuePage gives a parent draft cancelled while its write is out the parent
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { parent: "CORE-9" }, keyedAttempt)
     );
-    await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
+    await user.click(await findSetParent());
     parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
     expect(parent.value).toBe("CORE-9");
     await user.click(screen.getByRole("button", { name: "Cancel" }));
@@ -1735,7 +1790,7 @@ test("IssuePage keeps a parent draft cleared while its write is out as that writ
 
   try {
     await openIssueDetails(user);
-    await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
+    await user.click(await findSetParent());
     let parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
     await user.click(parent);
     await user.paste("CORE-9");
@@ -1743,7 +1798,7 @@ test("IssuePage keeps a parent draft cleared while its write is out as that writ
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { parent: "CORE-9" }, keyedAttempt)
     );
-    await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
+    await user.click(await findSetParent());
     parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
     expect(parent.value).toBe("CORE-9");
     await user.clear(parent);
@@ -1752,7 +1807,7 @@ test("IssuePage keeps a parent draft cleared while its write is out as that writ
       firstSave.resolve(narrowIssue({ ...issue, parent: "CORE-9" }));
     });
     await waitFor(() =>
-      expect(queryClient.getQueryData<IssueDetails>(["issue", "CORE-1"])?.parent).toBe("CORE-9")
+      expect(queryClient.getQueryData<IssueDetails>(WHOLE_ISSUE)?.parent).toBe("CORE-9")
     );
     expect(parent.value).toBe("");
     await user.click(screen.getByRole("button", { name: "Save parent" }));
@@ -1770,14 +1825,14 @@ test("IssuePage clears the parent with an empty editor save", async () => {
   const user = userEvent.setup();
   const { getIssue, patchIssue, restore } = stubIssueApi();
   getIssue.mockResolvedValue({ ...issue, parent: "CORE-9" });
-  const { queryClient, unmount } = renderIssuePage(childrenTab);
+  const { queryClient, unmount } = renderIssuePage();
   act(() => {
     queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   });
 
   try {
     await openIssueDetails(user);
-    await user.click(await screen.findByRole("button", { name: "Edit parent issue" }));
+    await user.click(await findEditParent());
     const parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
     expect(parent.value).toBe("CORE-9");
     await user.clear(parent);
@@ -1786,7 +1841,7 @@ test("IssuePage clears the parent with an empty editor save", async () => {
     await waitFor(() =>
       expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { parent: null }, keyedAttempt)
     );
-    await screen.findByRole("button", { name: "None, set parent issue" });
+    await findSetParent();
     expect(screen.queryByRole("link", { name: "CORE-9" })).not.toBeInTheDocument();
   } finally {
     unmount();
@@ -1809,7 +1864,7 @@ test("IssuePage renders the server's reason inline when a parent save is refused
 
   try {
     await openIssueDetails(user);
-    await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
+    await user.click(await findSetParent());
     const parent = (await screen.findByLabelText("Parent")) as HTMLInputElement;
     await user.click(parent);
     await user.paste("CORE-9");
@@ -1825,8 +1880,6 @@ test("IssuePage renders the server's reason inline when a parent save is refused
 
 const unreachable = new NetworkError("/api/v1/issues/CORE-1", new TypeError("Failed to fetch"));
 
-const childrenTab = "/issues/CORE-1/children";
-
 // If this test fails because it is brittle, delete it.
 test.each(lateEndings)(
   "IssuePage says what Retry does after a title save %s",
@@ -1835,7 +1888,7 @@ test.each(lateEndings)(
     const user = userOnFakeClock();
     const { patchIssue, restore } = stubIssueApi();
     patchIssue.mockRejectedValue(unreachable);
-    const { queryClient, unmount } = renderIssuePage(childrenTab);
+    const { queryClient, unmount } = renderIssuePage();
     act(() => {
       queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
     });
@@ -1874,14 +1927,14 @@ test.each(lateEndings)(
     const user = userOnFakeClock();
     const { patchIssue, restore } = stubIssueApi();
     patchIssue.mockRejectedValue(unreachable);
-    const { queryClient, unmount } = renderIssuePage(childrenTab);
+    const { queryClient, unmount } = renderIssuePage();
     act(() => {
       queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
     });
 
     try {
       await openIssueDetails(user);
-      await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
+      await user.click(await findSetParent());
       await user.click(await screen.findByLabelText("Parent"));
       await user.paste("CORE-9");
       await user.click(screen.getByRole("button", { name: "Save parent" }));
@@ -1933,7 +1986,7 @@ test("a board move then a header status change land in press order after an outa
     </QueryClientProvider>
   );
   try {
-    const status = await screen.findByRole("button", { name: pickNamed("Status") });
+    const status = await screen.findByRole("combobox", STATUS);
     let moved: Promise<void> | undefined;
     act(() => {
       moved = moveCard?.("CORE-1", "in_progress", 0);

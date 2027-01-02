@@ -17,7 +17,6 @@ import {
 import { connectedDot, documentEditor, documentTransport, openSpec, typeAtEnd } from "./editor";
 import { inboxPane, selectRow } from "./inbox-pane";
 import { issuePage } from "./issue-page";
-import { withIssuePage } from "./issue-page-option";
 import { keptEditEntry, keptEditsPanel, keptKey, seedRows } from "./kept-edits";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -143,7 +142,6 @@ test("a page whose document a busy server refuses says so and connects by itself
   const alice = await asUser(browser, "alice");
   const onIssuePage = await asUser(browser, "alice");
   try {
-    await withIssuePage(onIssuePage, "alice");
     const unsent = "An edit kept in this browser.";
     const kept = await alice.newPage();
     await kept.goto("/favicon.svg");

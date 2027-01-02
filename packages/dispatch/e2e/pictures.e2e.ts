@@ -21,7 +21,6 @@ import { documentEditor, openSpec, pickVersion, typeAtEnd } from "./editor";
 import { versionPath } from "./file-kinds";
 import { serveNextBuild, updateBanner } from "./foot-floats";
 import { gotoIssue } from "./issue-page";
-import { withIssuePage } from "./issue-page-option";
 import { viewPanel } from "./issue-views";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { pastePicture } from "./sends";
@@ -422,7 +421,7 @@ test("a picture and a link stored at an old file address show and save the file 
       `[save from a row](${bySlug}?download=true)`,
       false
     );
-    const issueAddress = `/issues/${issue.key}/conversation?conversation=tree&issue_page=new`;
+    const issueAddress = `/issues/${issue.key}/conversation?conversation=tree`;
     await gotoIssue(page, issueAddress);
     const savedFromRow = page.waitForEvent("download");
     await page
@@ -573,7 +572,6 @@ test("a picture open at full size keeps the focus and the page's keys from the p
 }) => {
   const { comment, issue, src } = await commentWithPicture();
   const alice = await asUser(browser, "alice");
-  await withIssuePage(alice, "alice");
   try {
     const page = await alice.newPage();
     await gotoIssue(page, `/issues/${issue.key}/conversation?conversation=tree`);
@@ -615,7 +613,6 @@ test("Escape closes a picture that is open over a thread of the issue page, and 
 }) => {
   const { comment, issue, src } = await commentWithPicture();
   const alice = await asUser(browser, "alice");
-  await withIssuePage(alice, "alice");
   try {
     const page = await alice.newPage();
     const thread = `/issues/${issue.key}/threads/${comment.id}`;

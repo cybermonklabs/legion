@@ -7,8 +7,8 @@ import {
   documentEditor,
   openSpec,
   selectEditorText,
-  setSheet,
 } from "./editor";
+import { closeDetails, detailsControl, marginShell } from "./issue-page";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import {
   answeredPost,
@@ -54,7 +54,6 @@ test("a newer bar Comment while a margin send is out leaves the composer on the 
     const refuse = await refusePosts(page, `**/api/v1/issues/${issue.key}/comments`);
     await sendFromBar(page, "quick", "About quick");
 
-    await setSheet(page, "chromium", false);
     await selectEditorText(page, "fox");
     await barAction(page, "Comment");
     const marks = documentEditor(page).locator('span[data-proof="comment"][data-id]');
@@ -97,7 +96,6 @@ test("a bar Comment on another document while a margin send is out opens its own
       page.getByTestId("issue-header").getByRole("heading", { level: 1, name: "Opened next" })
     ).toBeVisible();
     await expect(connectedDot(page)).toHaveText("connected");
-    await setSheet(page, "chromium", false);
     await selectEditorText(page, "brown");
     await barAction(page, "Comment");
     const form = composer(page);
@@ -148,7 +146,6 @@ test("leaving a document while a margin send is out keeps its draft and refusal 
         .getByRole("heading", { level: 1, name: "Left with a send out" })
     ).toBeVisible();
     await expect(connectedDot(page)).toHaveText("connected");
-    await setSheet(page, "chromium", true);
     const form = composer(page);
     await expect(form.getByText(WRITE_REFUSED_TEXT)).toBeVisible();
     await expect(form.getByLabel("Comment")).toHaveValue("Kept for the return");
@@ -158,7 +155,9 @@ test("leaving a document while a margin send is out keeps its draft and refusal 
     await form.getByRole("button", { name: "Retry" }).click();
     await expect(composer(page)).toHaveCount(0);
     await expect(
-      page.getByTestId("margin-sheet").getByText("Kept for the return", { exact: true })
+      marginShell(page)
+        .getByTestId("margin-sheet")
+        .getByText("Kept for the return", { exact: true })
     ).toBeVisible();
   } finally {
     await alice.close();
@@ -178,7 +177,7 @@ test("the Pinned tab while a margin send is out keeps the composer, its draft an
     const refuse = await refusePosts(page, `**/api/v1/issues/${issue.key}/comments`);
     await sendFromBar(page, "brown", "About brown");
 
-    const margin = page.getByTestId("margin-sheet");
+    const margin = marginShell(page).getByTestId("margin-sheet");
     await margin.getByRole("tab", { name: "Pinned" }).click();
     await expect(composer(page)).toHaveCount(0);
     const refused = refusal(page, issue.key, WRITE_REFUSED.status);
@@ -195,11 +194,11 @@ test("the Pinned tab while a margin send is out keeps the composer, its draft an
   }
 });
 
-test("collapsing the margin while its send is out keeps the composer, its draft and its refusal", async ({
+test("closing Details while a margin send is out keeps the composer, its draft and its refusal", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", spec, title: "Collapsed mid-send" });
+  const issue = await createIssue({ project: "CORE", spec, title: "Closed Details mid-send" });
   const alice = await asUser(browser, "alice");
 
   try {
@@ -207,28 +206,28 @@ test("collapsing the margin while its send is out keeps the composer, its draft 
     await page.setViewportSize({ height: 900, width: 1440 });
     await openSpec(page, issue.key, spec);
     const refuse = await refusePosts(page, `**/api/v1/issues/${issue.key}/comments`);
-    await sendFromBar(page, "brown", "Through the rail");
+    await sendFromBar(page, "brown", "While Details is shut");
 
-    await page.getByRole("button", { name: "Hide margin" }).click();
-    await expect(page.getByTestId("margin-rail")).toBeVisible();
+    await closeDetails(page);
     const refused = refusal(page, issue.key, WRITE_REFUSED.status);
     refuse();
     await refused;
-    await page.getByRole("button", { name: "Show margin" }).click();
+    await detailsControl(page).click();
+    await expect(marginShell(page), "Details did not open again").toBeVisible();
 
     const form = composer(page);
     await expect(form.getByText(WRITE_REFUSED_TEXT)).toBeVisible();
-    await expect(form.getByLabel("Comment")).toHaveValue("Through the rail");
+    await expect(form.getByLabel("Comment")).toHaveValue("While Details is shut");
   } finally {
     await alice.close();
   }
 });
 
-test("a bar Comment while the collapsed margin's send is out shows the margin and why", async ({
+test("a bar Comment while a margin send is out and Details is shut opens Details and says why", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", spec, title: "Rail mid-send" });
+  const issue = await createIssue({ project: "CORE", spec, title: "Shut Details mid-send" });
   const alice = await asUser(browser, "alice");
 
   try {
@@ -236,13 +235,12 @@ test("a bar Comment while the collapsed margin's send is out shows the margin an
     await page.setViewportSize({ height: 900, width: 1440 });
     await openSpec(page, issue.key, spec);
     const send = await holdPosts(page, `**/api/v1/issues/${issue.key}/comments`);
-    await sendFromBar(page, "brown", "Through the rail");
+    await sendFromBar(page, "brown", "While Details is shut");
 
-    await page.getByRole("button", { name: "Hide margin" }).click();
-    await expect(page.getByTestId("margin-rail")).toBeVisible();
+    await closeDetails(page);
     await selectEditorText(page, "fox");
     await barAction(page, "Comment");
-    await expect(page.getByTestId("margin-rail")).toHaveCount(0);
+    await expect(marginShell(page), "the bar Comment left Details shut").toBeVisible();
     const form = composer(page);
     await expect(form.locator("blockquote")).toHaveText("brown");
     await expect(page.getByText(stillSending)).toBeVisible();
@@ -271,7 +269,7 @@ test("on a phone, a margin thread opened while the margin's send is out keeps th
     const refuse = await refusePosts(page, `**/api/v1/issues/${issue.key}/comments`);
     await sendFromBar(page, "quick", "About quick");
 
-    const margin = page.getByTestId("margin-sheet");
+    const margin = marginShell(page).getByTestId("margin-sheet");
     await margin
       .locator(`[data-margin-item="${root.id}"]`)
       .getByRole("button", { expanded: false })
@@ -384,10 +382,11 @@ test("the phone margin Thread dialog box makes no unnamed Tab stop @firefox", as
     const page = await alice.newPage();
     await page.setViewportSize({ height: 844, width: 390 });
     await openSpec(page, issue.key, spec);
-    const margin = page.getByTestId("margin-sheet");
-    await page.getByRole("button", { name: /Open review panel/ }).click();
-    await expect(margin, "the margin sheet did not open").toHaveAttribute("data-expanded", "true");
-    await expectTintedShadow(margin, "--color-sheet-shadow");
+    const details = page.getByRole("dialog", { exact: true, name: "Details" });
+    await detailsControl(page).click();
+    await expect(details, "Details did not open").toBeVisible();
+    await expectTintedShadow(details, "--color-margin-shadow");
+    const margin = details.getByTestId("margin-sheet");
     await margin
       .locator(`[data-margin-item="${root.id}"]`)
       .getByRole("button", { expanded: false })

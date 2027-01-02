@@ -61,7 +61,7 @@ function version(number: number) {
 // If this test fails because it is brittle, delete it.
 test("a new answer of the issue read draws the shell again only when it brings a new title", async () => {
   const issue = issueDetails();
-  const key = issueQuery(issue.key).queryKey;
+  const key = issueQuery(issue.key, true).queryKey;
   const page = renderShell(buildIssuePath({ key: issue.key, kind: "issue" }), (queryClient) =>
     queryClient.setQueryData(key, issue)
   );
@@ -131,12 +131,11 @@ test("a new answer of a project document's read draws the shell again only when 
   }
 });
 
-test("a Threads address the tree draws records its issue's page, and one today's page refuses records nothing", async () => {
+test("a Threads address records its issue's page", async () => {
   const issue = issueDetails();
   const path = `/issues/${issue.key}/threads/4c9f3e12-1111-4222-8333-444444444444`;
-  window.localStorage.removeItem("dispatch.conversation.page:alice");
-  const ruled = renderShell(path, (queryClient) =>
-    queryClient.setQueryData(issueQuery(issue.key).queryKey, issue)
+  const page = renderShell(path, (queryClient) =>
+    queryClient.setQueryData(issueQuery(issue.key, true).queryKey, issue)
   );
   try {
     await waitFor(() =>
@@ -145,19 +144,7 @@ test("a Threads address the tree draws records its issue's page, and one today's
       ])
     );
   } finally {
-    ruled.done();
-  }
-
-  window.localStorage.removeItem(userPreferenceStorageKey("alice", "search.recents"));
-  window.localStorage.setItem("dispatch.conversation.page:alice", "today");
-  const refused = renderShell(path, (queryClient) =>
-    queryClient.setQueryData(issueQuery(issue.key).queryKey, issue)
-  );
-  try {
-    await act(async () => {});
-    expect(readRecents("alice")).toEqual([]);
-  } finally {
-    refused.done();
+    page.done();
   }
 });
 
@@ -183,8 +170,7 @@ async function recordedWhileHeld(path: string): Promise<unknown> {
   }
 }
 
-test("a plain Threads address read cold records its issue only once the issue read answers and the rule draws Threads there; a refused or failed read records nothing", async () => {
-  window.localStorage.removeItem("dispatch.conversation.page:alice");
+test("a plain Threads address read cold records its issue before the issue read answers and takes its title once it answers, for a child too; a failed read keeps the key", async () => {
   const top = issueDetails();
   const child: IssueDetails = { ...top, parent: "CORE-0" };
   const path = `/issues/${top.key}/threads`;
@@ -212,22 +198,18 @@ test("a plain Threads address read cold records its issue only once the issue re
       window.localStorage.removeItem(userPreferenceStorageKey("alice", "search.recents"));
     }
   }
+  const keyOnly = [{ label: top.key, path: `/issues/${top.key}` }];
+  const titled = [{ label: `${top.key} ${top.title}`, path: `/issues/${top.key}` }];
   expect(outcomes).toEqual({
-    "a child": { after: [], before: [] },
-    "a failed read": { after: [], before: [] },
-    "no parent": {
-      after: [{ label: `${top.key} ${top.title}`, path: `/issues/${top.key}` }],
-      before: [],
-    },
+    "a child": { after: titled, before: keyOnly },
+    "a failed read": { after: keyOnly, before: keyOnly },
+    "no parent": { after: titled, before: keyOnly },
   });
 });
 
-test("an issue's page, and a Threads address behind ?threads=1, record the issue before its read answers", async () => {
-  window.localStorage.removeItem("dispatch.conversation.page:alice");
+test("an issue's page records the issue before its read answers", async () => {
   const key = issueDetails().key;
-  const recorded = [{ label: key, path: `/issues/${key}` }];
-  expect({
-    issue: await recordedWhileHeld(`/issues/${key}`),
-    threads: await recordedWhileHeld(`/issues/${key}/threads?threads=1`),
-  }).toEqual({ issue: recorded, threads: recorded });
+  expect(await recordedWhileHeld(`/issues/${key}`)).toEqual([
+    { label: key, path: `/issues/${key}` },
+  ]);
 });

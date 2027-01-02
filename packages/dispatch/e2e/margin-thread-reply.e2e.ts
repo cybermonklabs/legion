@@ -9,6 +9,7 @@ import {
 } from "./api";
 import { connectedDot, documentEditor, marginCard, openSpec } from "./editor";
 import { nextFrames } from "./frames";
+import { closeDetails, detailsControl, marginShell } from "./issue-page";
 import {
   distinctKeys,
   dropFirstAnswer,
@@ -213,7 +214,7 @@ test("the Pinned tab while a margin thread's reply is out keeps the reply's draf
     const refuse = await refusePosts(page, comments);
     await sendReply(marginCard(page, first.id), "Reply under the Pinned tab");
 
-    const margin = page.getByTestId("margin-sheet");
+    const margin = marginShell(page).getByTestId("margin-sheet");
     await margin.getByRole("tab", { name: "Pinned" }).click();
     await expect(marginCard(page, first.id)).toHaveCount(0);
     const answered = refusal(page, issueKey);
@@ -233,10 +234,10 @@ test("the Pinned tab while a margin thread's reply is out keeps the reply's draf
   }
 });
 
-test("collapsing the margin to its rail while a thread's reply is out keeps the reply's draft and refusal", async ({
+test("closing Details while a margin thread's reply is out keeps the reply's draft and refusal", async ({
   browser,
 }) => {
-  const { comments, first, issueKey } = await seed("Rail under a margin reply");
+  const { comments, first, issueKey } = await seed("Details shut under a margin reply");
   const alice = await asUser(browser, "alice");
 
   try {
@@ -245,19 +246,19 @@ test("collapsing the margin to its rail while a thread's reply is out keeps the 
     await openSpec(page, issueKey, spec);
     const card = await openThread(page, first.id);
     const refuse = await refusePosts(page, comments);
-    const { field, form } = await sendReply(card, "Reply under the rail");
+    const { field, form } = await sendReply(card, "Reply while Details is shut");
 
-    await page.getByRole("button", { name: "Hide margin" }).click();
-    await expect(page.getByTestId("margin-rail")).toBeVisible();
+    await closeDetails(page);
     await expect(card).toBeHidden();
     const answered = refusal(page, issueKey);
     refuse();
     await answered;
-    await page.getByRole("button", { name: "Show margin" }).click();
+    await detailsControl(page).click();
+    await expect(marginShell(page), "Details did not open again").toBeVisible();
 
     await expect(card).toHaveAttribute("aria-expanded", "true");
     await expect(form.getByText(refused)).toBeVisible();
-    await expect(field).toHaveValue("Reply under the rail");
+    await expect(field).toHaveValue("Reply while Details is shut");
     await expect(field).toBeEnabled();
   } finally {
     await alice.close();

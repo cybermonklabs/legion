@@ -1,13 +1,17 @@
-/** @stack real reads seeded attribution events through the API, Activity and the stored Pinned margin */
+/** @stack real reads seeded attribution events through the API, the history and Details' Pinned */
 import type { IssuePullRequestAttributionEventPayload } from "@legion/contracts";
 import { createIssue, createProject, getIssueEvents } from "./api";
+import { gotoIssue } from "./issue-page";
+import { pinsList } from "./issue-page-h";
+import { historyEntries } from "./issue-page-m";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// SLOW(>=2s): creates two issues, seeds and reads both event histories, then opens Activity and
-test("both issues explain an attribution move in Activity and Pinned, and retain older events", async ({
+// SLOW(>=2s): creates two issues, seeds and reads both event histories, then opens the history
+// and Pinned of each.
+test("both issues explain an attribution move in the history and Pinned, and retain older events", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "MOVE", name: "Attribution moves" });
@@ -76,12 +80,8 @@ test("both issues explain an attribution move in Activity and Pinned, and retain
       ["departed", departed],
       ["reached", reached],
     ] as const) {
-      await page.goto(`/issues/${issue.key}/activity`);
-      await expect(page.getByRole("tab", { name: "Activity", exact: true })).toHaveAttribute(
-        "aria-selected",
-        "true"
-      );
-      const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
+      await gotoIssue(page, `/issues/${issue.key}/activity`);
+      const rows = historyEntries(page);
       const movement = `from ${departed.key} to ${reached.key}, decided by title_body`;
       for (const payload of [old, moved]) {
         const row = rows.filter({ hasText: `moved pull request acme/widgets#${payload.number} ` });
@@ -95,12 +95,10 @@ test("both issues explain an attribution move in Activity and Pinned, and retain
       }
       await page.screenshot({ fullPage: true, path: testInfo.outputPath(`${side}-activity.png`) });
 
-      const margin = page.getByTestId("margin-sheet");
-      await margin.getByRole("tab", { name: "Pinned", exact: true }).click();
-      const cards = margin.getByRole("article");
+      const cards = pinsList(page).locator("li[data-pin]");
       await expect(cards).toHaveCount(2);
       for (const payload of [old, moved]) {
-        const line = `Pull request acme/widgets#${payload.number} moved ${movement}`;
+        const line = `moved pull request acme/widgets#${payload.number} ${movement}`;
         const card = cards.filter({ hasText: line });
         await expect(card).toHaveCount(1);
         await expect(card).toBeVisible();
@@ -110,12 +108,12 @@ test("both issues explain an attribution move in Activity and Pinned, and retain
       await expect(rows.filter({ hasText: "moved pull request acme/widgets#42 " })).toContainText(
         `${movement}: ${reason}`
       );
-      await expect(cards.filter({ hasText: "Pull request acme/widgets#42 " })).toContainText(
+      await expect(cards.filter({ hasText: "moved pull request acme/widgets#42 " })).toContainText(
         `${movement}: ${reason}`
       );
       await expect(
-        cards.getByText(`Pull request acme/widgets#41 moved ${movement}`, { exact: true })
-      ).toHaveCount(1);
+        cards.filter({ hasText: "moved pull request acme/widgets#41 " })
+      ).not.toContainText(reason);
     }
   } finally {
     await alice.close();

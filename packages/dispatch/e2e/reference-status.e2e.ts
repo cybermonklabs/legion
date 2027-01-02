@@ -20,7 +20,6 @@ import { documentEditor } from "./editor";
 import { nextFrames } from "./frames";
 import { inboxRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
-import { withIssuePage } from "./issue-page-option";
 import {
   expandedComment,
   expectIssueReference,
@@ -238,7 +237,6 @@ async function openSurfaces(page: Page, rows: Page, seeded: Cited): Promise<Surf
   const comment = (await expandedComment(page, seeded.comment)).locator(RENDERED_BODY).first();
   const editor = await page.context().newPage();
   await editor.goto(`/issues/${seeded.host.key}/spec`);
-  await withIssuePage(rows.context(), "alice");
   await rows.goto(`/issues/${seeded.host.key}/conversation?conversation=tree`);
   const row = rows.locator(treeWords(seeded.comment)).first();
   return { comment, editor, pages: [page, editor, rows], row };

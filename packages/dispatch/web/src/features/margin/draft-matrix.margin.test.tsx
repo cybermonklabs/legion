@@ -4,8 +4,6 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useNavigate } from "react-router-dom";
-
-import { commentThreadPage } from "../../__tests__/comment-fixture";
 import {
   BODY,
   endAsAReload,
@@ -31,6 +29,7 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
+import { issueCommentsKey, issueQuery } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
 import type { ComposerAnchor, ComposerKind } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
@@ -49,7 +48,6 @@ import {
   stubDocumentBridge,
   stubViewport,
 } from "./margin-fixture";
-import { issueMarginCommentsKey } from "./useMarginItems";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -194,9 +192,15 @@ function OpenDetails(): ReactNode {
   );
 }
 
-function detailsPage(queryClient: QueryClient, children: ReactNode): ReactNode {
+const SPEC_ADDRESS = buildIssuePath({ key: issue.key, kind: "artifact", slug: "spec" });
+
+function detailsPage(
+  queryClient: QueryClient,
+  children: ReactNode,
+  at = buildIssuePath({ key: issue.key, kind: "issue" })
+): ReactNode {
   return (
-    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+    <MemoryRouter initialEntries={[at]}>
       <QueryClientProvider client={queryClient}>
         <DetailsDrawerShell>
           <FillDetails />
@@ -234,17 +238,14 @@ async function openMargin(
   const user = userEvent.setup();
   const newClient = () => {
     const client = marginClient([threadA, threadB]);
-    client.setQueryData(["issue", issue.key], first);
-    client.setQueryData(["issue", secondIssue.key], secondIssue);
+    client.setQueryData(issueQuery(issue.key, true).queryKey, first);
+    client.setQueryData(issueQuery(secondIssue.key, true).queryKey, secondIssue);
     client.setQueryData(["asks", secondIssue.key], []);
     client.setQueryData(
       ["asks", secondIssue.key, "document", secondIssue.primary_artifact_id, "include-open"],
       []
     );
-    client.setQueryData(
-      issueMarginCommentsKey(secondIssue.key, secondIssue.primary_artifact_id),
-      []
-    );
+    client.setQueryData(issueCommentsKey(secondIssue.key), []);
     return signedIn ? signedInAsReader(client) : client;
   };
   let queryClient = newClient();
@@ -252,8 +253,8 @@ async function openMargin(
     spyOn(api, "getIssue").mockImplementation(async (key) =>
       key === secondIssue.key ? secondIssue : first
     ),
-    spyOn(api, "listCommentThreads").mockImplementation(async (key) =>
-      commentThreadPage(key === secondIssue.key ? [] : [threadA, threadB])
+    spyOn(api, "listComments").mockImplementation(async (key) =>
+      key === secondIssue.key ? [] : [threadA, threadB]
     ),
   ];
   const createComment = spyOn(api, "createComment");
@@ -263,6 +264,7 @@ async function openMargin(
   createComment.mockRejectedValue(REFUSAL);
   const restoreViewport = stubViewport(phone ? PHONE_WIDTH : DESKTOP_WIDTH);
   const drawPage = host === "details" ? detailsPage : marginPage;
+  const at = phone ? SPEC_ADDRESS : undefined;
   const tree = (client: QueryClient) =>
     drawPage(
       client,
@@ -274,7 +276,8 @@ async function openMargin(
         )}
         <ComposeOnMark />
         <Travel />
-      </>
+      </>,
+      at
     );
   let view = render(tree(queryClient));
   await marginDrawn();
@@ -735,7 +738,7 @@ for (const held of HELD) {
     try {
       await offerInNewerCompose(page, held, "Suggest on another selection");
       act(() => {
-        page.queryClient.setQueryData(["issue", issue.key], {
+        page.queryClient.setQueryData(issueQuery(issue.key, true).queryKey, {
           ...issue,
           closed_at: "2026-09-21T00:00:00Z",
         });
@@ -774,7 +777,7 @@ for (const { button, field, name } of [
       await page.user.click(box);
       await page.user.paste(BODY);
       act(() => {
-        page.queryClient.setQueryData(["issue", issue.key], {
+        page.queryClient.setQueryData(issueQuery(issue.key, true).queryKey, {
           ...issue,
           closed_at: "2026-09-21T00:00:00Z",
         });

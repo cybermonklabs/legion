@@ -2,6 +2,7 @@
  *  server's own rows */
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { boxSession, setLiveSessions } from "./agents";
 import {
   createAsk,
@@ -16,9 +17,8 @@ import {
 import { seedFakeGithub } from "./fake-github-helpers";
 import { openFilterPanel } from "./filters";
 import { asSession } from "./inbox-threads";
-import { openIssueDetails } from "./issue-details";
 import { gotoIssue, issuePage, marginShell, openDetails } from "./issue-page";
-import { withIssuePage } from "./issue-page-option";
+import { detailsRow } from "./issue-page-h";
 import { expectView, viewPanel } from "./issue-views";
 import { besideTouchTest } from "./mouse-beside-touch";
 import { readPresses, TOUCH_PRESS } from "./press-areas";
@@ -104,20 +104,20 @@ interface Place {
 }
 
 function placesOf(key: string): readonly Place[] {
-  const details = ["labels", "priorities", "components", "pull requests", "links"];
   return [
     {
       name: "an issue's Details",
       path: `/issues/${key}`,
-      prepare: openIssueDetails,
-      shows: details,
+      prepare: openDetails,
+      shows: ["pull requests", "links"],
+      within: '[data-testid="desktop-margin-shell"]',
     },
     {
       name: "an issue's child row",
       path: `/issues/${key}/children`,
       shows: ["links"],
-      standsUnder: "main li a",
-      within: "main li",
+      standsUnder: "li[data-child-row] a[data-child-link]",
+      within: "li[data-child-row]",
     },
     {
       name: "a list row",
@@ -165,38 +165,6 @@ async function expectClear(controls: Locator, count: number, where: string, cove
     const hit = `a finger hits "${name}" on ${free.width}x${free.height} px in ${where}`;
     expect.soft(free.width, hit).toBeGreaterThanOrEqual(least.width);
     expect.soft(free.height, hit).toBeGreaterThanOrEqual(least.height);
-  }
-}
-
-async function expectDrawnChipsAmidTheirPress(links: Locator, where: string): Promise<void> {
-  const read = await links.evaluateAll((all) =>
-    all.map((link) => {
-      link.scrollIntoView({ behavior: "instant", block: "center" });
-      const drawn = link.firstElementChild?.getBoundingClientRect() ?? new DOMRect();
-      const middle = { x: drawn.left + drawn.width / 2, y: drawn.top + drawn.height / 2 };
-      const reach = (across: number, down: number) => {
-        let px = 0;
-        const hit = () =>
-          document.elementFromPoint(middle.x + across * (px + 1), middle.y + down * (px + 1));
-        while (px < 44 && link.contains(hit())) px += 1;
-        return px;
-      };
-      const next = link.nextElementSibling;
-      const chip = next?.matches("a") ? next.firstElementChild?.getBoundingClientRect() : undefined;
-      const beside = chip !== undefined && Math.abs(chip.top - drawn.top) < 1;
-      return {
-        gap: beside ? Math.round(chip.left - drawn.right) : 24,
-        name: link.textContent,
-        sides: [reach(-1, 0), reach(1, 0), reach(0, -1), reach(0, 1)],
-      };
-    })
-  );
-  for (const { gap, name, sides } of read) {
-    const from = `the press from the middle of the drawn ${name}: left, right, up, down, ${where}`;
-    for (const side of sides) {
-      expect.soft(Math.abs(side - 22), `${from}: ${sides}`).toBeLessThanOrEqual(1);
-    }
-    expect.soft(gap, `the space between the drawn ${name} and the next, ${where}`).toBe(24);
   }
 }
 
@@ -323,7 +291,6 @@ for (const width of WIDTHS) {
       viewport: { height: 900, width },
     });
     try {
-      await withIssuePage(context, "alice");
       const page = await context.newPage();
       await gotoIssue(page, presetPath(key, "conversation"));
       await openDetails(page);
@@ -339,37 +306,6 @@ for (const width of WIDTHS) {
     }
   });
 }
-
-// SLOW(>=2s): twelve priorities are seeded, and an issue's Details are opened at three widths.
-test("by touch, each priority's chip in an issue's Details stands in the middle of a 44 px press that meets no other control, with three of them and with twelve", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const few = await createIssue({ project: "CORE", title: "It advances three priorities" });
-  const many = await createIssue({ project: "CORE", title: "It advances twelve priorities" });
-  const advances: string[] = [];
-  for (const index of TWELVE) {
-    advances.push((await createPriority({ owner: "alice", title: `P ${index}` })).id);
-    await patchIssue(many.key, { advances });
-    if (index <= 2) await patchIssue(few.key, { advances });
-  }
-  for (const width of [390, 800, 1280]) {
-    await byTouch(browser, width, async (page) => {
-      for (const { chips, controls, key } of [
-        { chips: 3, controls: 4, key: few.key },
-        { chips: 10, controls: 12, key: many.key },
-      ]) {
-        await page.goto(`/issues/${key}`);
-        await openIssueDetails(page);
-        const line = page.getByTestId("issue-advances");
-        await expect(line.getByRole("link")).toHaveCount(chips);
-        const where = `the ${chips} chips of an issue at ${width} px`;
-        await expectClear(line.locator("a, button"), controls, where);
-        await expectDrawnChipsAmidTheirPress(line.getByRole("link"), where);
-      }
-    });
-  }
-});
 
 async function linesOf(chips: Locator): Promise<number> {
   const tops = await chips.evaluateAll((all) =>
@@ -420,7 +356,6 @@ for (const width of [1440, 1280, 800, 390]) {
       viewport: { height: 900, width },
     });
     try {
-      await withIssuePage(context, "alice");
       const page = await context.newPage();
       await page.goto(`/issues/${key}/threads`);
       await expect(issuePage(page)).toHaveCount(1);
@@ -438,9 +373,9 @@ for (const width of [1440, 1280, 800, 390]) {
   });
 }
 
-// SLOW(>=2s): twelve priorities are seeded, a browser of its own starts, and an issue is read closed and opened.
+// SLOW(>=2s): twelve priorities are seeded, a browser of its own starts, and an issue's Details is read.
 besideTouchTest(
-  `with a mouse beside touch at 1024 px, "+N", "Show fewer" and Edit priorities in an issue's Details take a 44 px press that meets no other control`,
+  "with a mouse beside touch at 1024 px, Edit priorities in an issue's Details takes a 44 px press that meets no other control",
   async ({ besideTouch }) => {
     await createProject({ key: "CORE", name: "Core" });
     const { key } = await createIssue({ project: "CORE", title: "It advances twelve priorities" });
@@ -452,12 +387,11 @@ besideTouchTest(
     const context = await asUser(besideTouch, "alice", { viewport: { height: 900, width: 1024 } });
     try {
       const page = await context.newPage();
-      await page.goto(`/issues/${key}`);
-      await openIssueDetails(page);
-      const buttons = page.getByTestId("issue-advances").getByRole("button");
-      await expectClear(buttons, 2, "the priorities of an issue at 1024 px, closed");
-      await buttons.and(page.locator(MORE)).click();
-      await expectClear(buttons, 2, "the priorities of an issue at 1024 px, opened");
+      await gotoIssue(page, `/issues/${key}`);
+      await openDetails(page);
+      const buttons = detailsRow(page, PROPERTY_LABELS.advances).getByRole("button");
+      await expect(buttons).toHaveAccessibleName(CONTROL_LABELS.edit_priorities);
+      await expectClear(buttons, 1, "the priorities of an issue at 1024 px");
     } finally {
       await context.close();
     }

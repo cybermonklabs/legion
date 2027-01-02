@@ -17,7 +17,8 @@ import { expect, type Page } from "@playwright/test";
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
 import { createAsk, createIssue, createProject } from "./api";
 import { stubProjects } from "./configurations";
-import { expectView } from "./issue-views";
+import { childrenSection } from "./issue-page-i";
+import { expectOpenTab, expectView, issueTabList, viewTab } from "./issue-views";
 import { engineOf } from "./stub/engine";
 import { stubbed } from "./stub/stub-test";
 
@@ -50,7 +51,7 @@ function reads(page: Page, path: string): { asked: () => number; refused: () => 
   return { asked: () => asked, refused: () => refused };
 }
 
-test("issue tabs are URL-driven and keyboard-navigable, and titles follow direct issue routes", async ({
+test("issue tabs are URL-driven and keyboard-navigable, the children's address opens the children's section, and titles follow direct issue routes", async ({
   page,
   scene,
 }, testInfo) => {
@@ -60,41 +61,38 @@ test("issue tabs are URL-driven and keyboard-navigable, and titles follow direct
   expect(await engineOf(page), "the engine the page runs in").toBe(
     stubProjects[testInfo.project.name]?.engine
   );
-  await expectView(page, "Spec");
+  await expectOpenTab(page, "Dashboard");
 
-  await page.getByRole("tab", { name: "Children" }).click();
-  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/children$`));
+  await viewTab(page, "Plan").click();
+  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/plan$`));
   await page.reload();
-  await expect(page.getByRole("tab", { name: "Children" })).toHaveAttribute(
-    "aria-selected",
-    "true"
-  );
-  await expect(page.getByRole("tabpanel")).toContainText("Child task");
+  await expectView(page, "Plan");
+  await expect(childrenSection(page)).toContainText("Child task");
 
-  await page.getByRole("tab", { name: "Children" }).focus();
+  await viewTab(page, "Plan").focus();
   await page.keyboard.press("ArrowLeft");
-  await expect(page.getByRole("tab", { name: "Artifacts" })).toBeFocused();
-  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/children$`));
+  await expect(viewTab(page, "Decisions")).toBeFocused();
+  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/plan$`));
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("tab", { name: "Artifacts" })).toHaveAttribute(
-    "aria-selected",
-    "true"
-  );
-  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/artifacts$`));
+  await expectView(page, "Decisions");
+  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/decisions$`));
 
+  const artifacts = issueTabList(page).getByRole("tab", { name: /^Artifacts\b/ });
+  const dashboard = issueTabList(page).getByRole("tab", { exact: true, name: "Dashboard" });
   await page.keyboard.press("End");
-  await expect(page.getByRole("tab", { name: "Collaborators" })).toBeFocused();
+  await expect(artifacts).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/collaborators$`));
-  await page.keyboard.press("ArrowLeft");
-  await expect(page.getByRole("tab", { name: "Activity" })).toBeFocused();
+  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/artifacts$`));
+  await expect(artifacts).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("ArrowRight");
+  await expect(dashboard).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/activity$`));
-  await expect(page.getByRole("list", { name: "Issue activity" })).toBeVisible();
-  await page.keyboard.press("ArrowLeft");
-  await expect(page.getByRole("tab", { name: "Children" })).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/children$`));
+  await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}/dashboard$`));
+  await expect(dashboard).toHaveAttribute("aria-selected", "true");
+
+  await page.goto(`/issues/${scene.issueKey}/children`);
+  await expectView(page, "Conversation");
+  await expect(childrenSection(page)).toContainText("Child task");
 
   const missing = reads(page, "/api/v1/issues/CORE-999");
   await page.goto("/issues/CORE-999");

@@ -8,7 +8,6 @@ import { gotoIssue, marginShell, openDetails } from "./issue-page";
 import { DESKTOP } from "./issue-page-g";
 import { pinsList } from "./issue-page-h";
 import { daemonOf, historyItem } from "./issue-page-m";
-import { withIssuePage } from "./issue-page-option";
 import { expect, test } from "./test";
 import { comment } from "./tree-arrivals";
 
@@ -35,11 +34,9 @@ async function seedPinnedAgentsTurn(): Promise<{ key: string; message: string; p
 }
 
 test("a pin's link to an agents' turn lands the tree on its nearest drawn row with the note that the thread is in the history, and keeps Details open at the turn marked", async ({
-  context,
   page,
 }) => {
   const seeded = await seedPinnedAgentsTurn();
-  await withIssuePage(context, "alice");
   await page.setViewportSize(DESKTOP);
   const address = buildIssuePath({ id: seeded.message, key: seeded.key, kind: "message" });
   const tree = page.getByTestId("tree-tab");

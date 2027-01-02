@@ -1,4 +1,3 @@
-import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants";
 import { type QueryKey, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
 import { useLocation } from "react-router-dom";
@@ -8,7 +7,6 @@ import { readAfterOwnEdit } from "../../api/corrected-post";
 import { issueAsksQuery, issueCommentsKey, userStateQuery } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
 import { useReadAfterGap } from "../../api/read-after-gap";
-import { sameRead } from "../../api/read-purpose";
 import type {
   Actor,
   Anchor,
@@ -344,44 +342,6 @@ function inInboxOrder(asks: readonly OwnerAsk[], comments?: readonly Comment[]):
 const NO_THREADS: ReadonlySet<string> = new Set();
 const NO_PLACEMENTS: ReadonlyMap<string, boolean> = new Map();
 
-export const issueMarginCommentsKey = (key: string, artifact: string | null | undefined) =>
-  ["comments", key, "margin", { artifact }] as const;
-
-async function readIssueMarginComments(
-  key: string,
-  artifact: string,
-  signal: AbortSignal
-): Promise<CommentWithTrees[]> {
-  const same = sameRead();
-  const comments: CommentWithTrees[] = [];
-  const readBefore = (cursor: string | undefined) =>
-    same(() =>
-      api.listCommentThreads(
-        key,
-        { artifact, before: cursor, limit: MAX_THREAD_PAGE_LIMIT },
-        undefined,
-        signal
-      )
-    );
-  let before: string | null = null;
-  do {
-    const page = await readBefore(before ?? undefined);
-    for (const { comment, replies } of page.threads ?? []) {
-      comments.push(comment);
-      if (replies !== null) {
-        for (const reply of replies) comments.push(reply);
-      }
-    }
-    before = page.before;
-  } while (before !== null);
-  // A reply can move its thread to a different activity page. Preserve the
-  // flat read's order when two anchors have the same placement.
-  return comments.sort(
-    (left, right) =>
-      compareTimestamps(left.created_at, right.created_at) || left.id.localeCompare(right.id)
-  );
-}
-
 export function useMarginItems(
   owner: MarginOwner | undefined,
   tab: MarginTab,
@@ -395,7 +355,6 @@ export function useMarginItems(
     held = NO_THREADS,
     issue,
     issueClosed,
-    newPage = false,
     pathname = "",
   }: {
     readonly asksRead?: MarginAsksRead;
@@ -404,22 +363,15 @@ export function useMarginItems(
     // kept for one release: compat-objects
     readonly issue?: DecisionDocuments;
     readonly issueClosed?: boolean;
-    readonly newPage?: boolean;
     readonly pathname?: string;
   } = {}
 ) {
   const issueKey = owner?.kind === "issue" ? owner.key : undefined;
   const artifactId = visibleArtifact?.id;
-  const readsOutlineComments = newPage && issueKey !== undefined;
-  const readsComments =
-    owner?.kind === "document" ||
-    readsOutlineComments ||
-    (issueKey !== undefined && artifactId !== undefined);
+  const readsComments = owner !== undefined;
   const commentsQueryKey =
     owner?.kind === "issue"
-      ? newPage
-        ? issueCommentsKey(owner.key)
-        : issueMarginCommentsKey(owner.key, artifactId)
+      ? issueCommentsKey(owner.key)
       : owner?.kind === "document"
         ? ["artifact", owner.artifactId, "comments"]
         : ["comments", undefined];
@@ -427,13 +379,10 @@ export function useMarginItems(
   const comments = useQuery({
     enabled: readsComments,
     queryKey: commentsQueryKey,
-    queryFn: (context) => {
+    queryFn: () => {
       if (owner?.kind === "document") return api.listArtifactComments(owner.artifactId);
-      if (readsOutlineComments && issueKey !== undefined) return api.listComments(issueKey);
-      if (issueKey !== undefined && artifactId !== undefined) {
-        return readIssueMarginComments(issueKey, artifactId, context.signal);
-      }
-      throw new Error("Margin comments require a displayed artifact.");
+      if (issueKey !== undefined) return api.listComments(issueKey);
+      throw new Error("Margin comments need an owner.");
     },
     ...freshness,
   });

@@ -1,7 +1,6 @@
 import type { Artifact, DecisionEntry, IssueDetails, UserIssueState } from "@legion/contracts";
 import type { ComponentType, ReactNode } from "react";
 import type { ListMoreValue } from "../../components/ShowMore";
-import type { DashboardPage } from "../dashboard/WaitingList";
 import type { IssueRoute, IssueTab } from "../refs/page-routes";
 import type { DecisionPartRules } from "./decision-parts";
 import type { IssueTabRowProps } from "./issue-tab-list";
@@ -58,24 +57,21 @@ export interface IssueLoadingProps {
 }
 
 export interface PageFrame {
-  readonly Decisions?: ComponentType<DecisionsPartsSourceProps>;
+  readonly Decisions: ComponentType<DecisionsPartsSourceProps>;
   readonly Frame: ComponentType<IssueFrameProps>;
-  readonly Loading?: ComponentType<IssueLoadingProps>;
-  readonly OverPanels?: ComponentType<IssueOverPanelsProps>;
+  readonly Loading: ComponentType<IssueLoadingProps>;
+  readonly OverPanels: ComponentType<IssueOverPanelsProps>;
   readonly TabRow: ComponentType<IssueTabRowProps>;
-  readonly body?: {
+  readonly body: {
     readonly attributes: Readonly<Record<string, string>>;
     readonly className: string;
   };
-  readonly contentsInSheet?: boolean;
-  readonly dashboard: DashboardPage;
-  readonly detailsHoldHistory?: boolean;
   readonly inset: string;
-  readonly moreWords?: ListMoreValue["words"];
-  readonly opened?: (
+  readonly moreWords: ListMoreValue["words"];
+  readonly opened: (
     route: IssueRoute,
     address: { readonly hash: string; readonly search: string }
   ) => IssueRoute;
-  readonly root?: Readonly<Record<string, string>>;
-  readonly threadsInset?: string;
+  readonly root: Readonly<Record<string, string>>;
+  readonly threadsInset: string;
 }

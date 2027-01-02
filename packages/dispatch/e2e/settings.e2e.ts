@@ -2,7 +2,9 @@
 import { createHash } from "node:crypto";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
-import { badgeLow } from "../web/src/theme/classes";
+import { repoControlName, repoTextControlName } from "../web/src/features/issue/RepoControl";
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import {
   baseUrl,
   createIssue,
@@ -15,7 +17,8 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { listTrigger } from "./filters";
-import { openIssueDetails } from "./issue-details";
+import { gotoIssue, openDetails } from "./issue-page";
+import { detailsRow } from "./issue-page-h";
 import {
   answerTo,
   dropFirstAnswer,
@@ -134,22 +137,27 @@ test("a person sets a project's default repository in Settings, a new issue of t
       repo: "acme/gadgets",
       resolved_repo: "acme/gadgets",
     });
-    await page.goto(`/issues/${inheriting.key}`);
-    await openIssueDetails(page);
-    const repositoryLabel = `Repository of ${inheriting.key}`;
-    const repository = listTrigger(page, repositoryLabel);
-    const inheritedBadge = repository.getByText("acme/widgets", { exact: true });
-    await expect(inheritedBadge).toBeVisible();
-    await expect(inheritedBadge).toContainClass(`${badgeLow.bg} ${badgeLow.text}`);
-    await expect(repository).toHaveAccessibleName(`${repositoryLabel} acme/widgets`);
+    await gotoIssue(page, `/issues/${inheriting.key}`);
+    await openDetails(page);
+    const repositoryRow = detailsRow(page, PROPERTY_LABELS.repository);
+    const repository = repositoryRow.getByRole("button", {
+      exact: true,
+      name: repoTextControlName(inheriting.key, {
+        resolvedRepo: "acme/widgets",
+        words: { CONTROL_LABELS },
+      }),
+    });
+    await expect(repository).toHaveText("acme/widgets");
     await expect(repository).toHaveAccessibleDescription(
-      "acme/widgets, inherited or the project's default"
+      `acme/widgets, ${CONTROL_LABELS.repository_inherited}`
     );
     await repository.click();
-    await expect(page.getByRole("combobox", { name: "Search repositories" })).toHaveValue("");
-    await expect(
-      listOf(page, repositoryLabel).getByRole("option", { selected: true })
-    ).toHaveAccessibleName("Inherit");
+    const repositoryBox = repositoryRow.getByRole("combobox", {
+      exact: true,
+      name: repoControlName(inheriting.key),
+    });
+    await expect(repositoryBox).toHaveValue("");
+    await expect(repositoryBox).toHaveAttribute("placeholder", "acme/widgets");
 
     await page.goto("/settings");
     await expect(box).toHaveValue("acme/widgets");

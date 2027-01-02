@@ -9,7 +9,6 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { pageInkText, pageQuietText, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { focusOnDocument } from "../shell/roving";
 import { DUE_DATE_REFUSAL_WORDS, type DueDateRefusalWords } from "./due-date-words";
-import { useDetailsRefusal } from "./HeaderDetails";
 import { useIssueDueDate } from "./useIssueDueDate";
 import { ValueTextControl } from "./ValueTextControl";
 
@@ -86,7 +85,6 @@ export function DueDateControl({
       ? (write.error ?? `Could not update the due date of ${issueKey}.`)
       : DUE_DATE_REFUSAL_WORDS[words];
   const retry = disabled || words !== undefined ? undefined : write.retry;
-  useDetailsRefusal(write.failed ? message : null, stopped);
   const box = useRef<HTMLInputElement>(null);
   const commit = () => {
     if (draft === null) return;

@@ -24,7 +24,7 @@ afterEach(() => {
   for (const spy of spies.splice(0)) spy.mockRestore();
 });
 
-function opened(path: string, answer: () => Promise<IssueDetails>, whole = false) {
+function opened(path: string, answer: () => Promise<IssueDetails>) {
   const getIssue = spyOn(api, "getIssue").mockImplementation(answer);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockImplementation(() => Promise.resolve([]));
   spies.push(getIssue, listIssueAsks);
@@ -40,7 +40,7 @@ function opened(path: string, answer: () => Promise<IssueDetails>, whole = false
   const { result } = renderHook(
     () => {
       useOpenedDocumentAsks();
-      return useQuery({ ...issueQuery("CORE-1", whole), enabled: path.startsWith("/issues/") });
+      return useQuery({ ...issueQuery("CORE-1", true), enabled: path.startsWith("/issues/") });
     },
     { wrapper }
   );
@@ -52,20 +52,13 @@ const withDocuments = () => Promise.resolve({ ...issue, artifacts: [specArtifact
 test("the opened issue's spec has its questions read once the issue read names it, and a later reader of that read sends none", async () => {
   const { getIssue, listIssueAsks, wrapper } = opened("/issues/CORE-1", withDocuments);
   await waitFor(() => expect(listIssueAsks).toHaveBeenCalledTimes(1));
-  expect(getIssue).toHaveBeenCalledTimes(1);
+  expect(getIssue.mock.calls).toEqual([["CORE-1", { referenced_by_count: "none" }]]);
   expect(listIssueAsks.mock.calls[0]).toEqual(["CORE-1", "all", specArtifact.id, true]);
   const later = renderHook(() => useQuery(issueDocumentAsksQuery("CORE-1", specArtifact.id)), {
     wrapper,
   });
   await waitFor(() => expect(later.result.current.isSuccess).toBe(true));
   expect(listIssueAsks).toHaveBeenCalledTimes(1);
-});
-
-test("the new page's reader has the opened spec's questions read too, from the page's one read of the issue", async () => {
-  const { getIssue, listIssueAsks } = opened("/issues/CORE-1?issue_page=new", withDocuments, true);
-  await waitFor(() => expect(listIssueAsks).toHaveBeenCalledTimes(1));
-  expect(listIssueAsks.mock.calls[0]).toEqual(["CORE-1", "all", specArtifact.id, true]);
-  expect(getIssue.mock.calls).toEqual([["CORE-1", { referenced_by_count: "none" }]]);
 });
 
 test("a document named in the address has its questions read, not the spec's", async () => {

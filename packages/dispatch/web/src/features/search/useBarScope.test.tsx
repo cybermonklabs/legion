@@ -1,14 +1,12 @@
 import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 
-import { issueQuery, whoAmIQuery } from "../../api/queries";
+import { whoAmIQuery } from "../../api/queries";
 import { usePageAddress } from "../../lib/page-address";
-import { conversationTreeKey } from "../conversation-tree/conversation-tree-key";
-import { conversationPage, IDS, treeNode } from "../conversation-tree/tree-fixtures";
 import { readOpening } from "./opening";
 import { useBarScope } from "./useBarScope";
 
@@ -45,35 +43,11 @@ function drawScope(path: string, client: QueryClient, settleTo?: string) {
   );
 }
 
-test("on a child's Threads tab the tree draws, the bar opened before the tree answered acts on the issue in its label and in its targets once the tree answers", () => {
+test("on an issue's Threads tab, the bar acts on the issue in its label and in its targets from its first draw", () => {
   const client = new QueryClient();
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
-  client.setQueryData(issueQuery("CORE-1").queryKey, {
-    closed_at: null,
-    key: "CORE-1",
-    parent: "CORE-0",
-  } as never);
-  const view = drawScope("/issues/CORE-1/threads?conversation=tree", client);
+  const view = drawScope("/issues/CORE-1/threads", client);
   try {
-    expect(screen.getByTestId("label").textContent).toBe("");
-    expect(JSON.parse(screen.getByTestId("context").textContent ?? "")).toEqual({
-      block: "",
-      issue: "",
-      path: "/issues/CORE-1/threads",
-      project: "",
-    });
-
-    act(() => {
-      client.setQueryData(conversationTreeKey("CORE-1"), {
-        pageParams: [null],
-        pages: [
-          conversationPage([
-            treeNode({ id: IDS.post, kind: "comment", text: "An invented post." }),
-          ]),
-        ],
-      });
-    });
-
     expect(screen.getByTestId("label").textContent).toContain("Acting on CORE-1");
     expect(JSON.parse(screen.getByTestId("targets").textContent ?? "")).toEqual({
       issue: "CORE-1",

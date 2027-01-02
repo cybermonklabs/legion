@@ -4,6 +4,7 @@
 import type { CheckStateChangedEventPayload } from "@legion/contracts";
 
 import { createIssue, createProject } from "./api";
+import { historyEntries } from "./issue-page-m";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, test } from "./test";
@@ -33,8 +34,8 @@ function stateAtHead(
   };
 }
 
-// SLOW(>=2s): a fresh signed-in context's cold load of the issue page, which reads the issue and
-test("the Activity tab draws each check's state at a head, with its reason and CI case in words", async ({
+// SLOW(>=2s): a fresh signed-in context's cold load of the issue page, which reads the issue and its event log.
+test("the history in Details draws each check's state at a head, with its reason and CI case in words", async ({
   browser,
 }) => {
   await createProject({ key: "ACME", name: "Acme" });
@@ -68,7 +69,7 @@ test("the Activity tab draws each check's state at a head, with its reason and C
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/activity`);
-    const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
+    const rows = historyEntries(page);
     const head = `${HEAD} of acme/widgets#70`;
     const lines = [
       ["k1", `reported that check k1 reads yes at ${head}`],
@@ -77,7 +78,7 @@ test("the Activity tab draws each check's state at a head, with its reason and C
     for (const [check, line] of lines) {
       await expect(
         rows.getByText(line, { exact: true }),
-        `the Activity tab holds the line of check ${check}: "${line}"`
+        `the history holds the line of check ${check}: "${line}"`
       ).toBeVisible();
     }
   } finally {

@@ -1259,7 +1259,7 @@ test("agent row composer: a typed run while another session reads an ended agent
   await typeAcrossRead(browser, page, endedAgentReply);
 });
 
-// SLOW(>=2s): seeds two unread threads on one issue, opens today's Dashboard, types in one item's
+// SLOW(>=2s): seeds two unread threads on one issue and opens the issue's Dashboard to type in.
 // If this test fails because it is brittle, delete it.
 test("dashboard thread item: a typed run while another session reads another item's thread is one undo step @webkit @firefox", async ({
   browser,
@@ -1268,7 +1268,7 @@ test("dashboard thread item: a typed run while another session reads another ite
   await typeAcrossRead(browser, page, dashboardThreadRead);
 });
 
-// SLOW(>=2s): seeds an unread thread, opens it from Waiting on me in the new page's Threads view,
+// SLOW(>=2s): seeds an unread thread and opens it from the Threads tab's waiting section.
 // If this test fails because it is brittle, delete it.
 test("threads record reply: a typed run while its read takes it out of the Threads tab's count is one undo step @webkit @firefox", async ({
   browser,

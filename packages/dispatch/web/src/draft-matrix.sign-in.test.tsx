@@ -2,7 +2,6 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { type MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { http } from "msw";
 import { signOutItem } from "./__tests__/account-menu";
 import { commentThreadPage } from "./__tests__/comment-fixture";
 import {
@@ -14,7 +13,7 @@ import {
   replyField,
 } from "./__tests__/draft-matrix-fixture";
 import { settle } from "./__tests__/fake-clock";
-import { answerRequests } from "./__tests__/network";
+import { answerIssuePageReads } from "./__tests__/issue-page-reads";
 import { answerAgentStates } from "./__tests__/send-answers";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api } from "./api/client";
@@ -133,10 +132,9 @@ function answerIssueReads(): () => void {
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
+    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
   ];
-  answerRequests(
-    http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([]))
-  );
+  answerIssuePageReads((id) => issue.artifacts?.find((artifact) => artifact.id === id));
   return () => {
     for (const read of reads) read.mockRestore();
   };
@@ -341,6 +339,7 @@ async function afterASignOut(where: SignedOutIn): Promise<Record<string, unknown
       await user.paste(typed);
 
       if (signer === undefined) {
+        await user.click(screen.getByRole("button", { name: "Open navigation" }));
         await user.click(await signOutItem(user));
       } else {
         login = undefined;
@@ -351,7 +350,9 @@ async function afterASignOut(where: SignedOutIn): Promise<Record<string, unknown
 
       login = next;
       await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
+      await user.click(await screen.findByRole("button", { name: "Open navigation" }));
       await screen.findByText(wholeText(`Signed in as ${next}`));
+      await user.click(screen.getByRole("button", { name: "Close navigation" }));
       const back = await screen.findByRole("form", { name: "Comment composer" });
       const opened = within(back).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
       seen[next] = {

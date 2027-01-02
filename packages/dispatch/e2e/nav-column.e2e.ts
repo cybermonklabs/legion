@@ -115,7 +115,7 @@ test.describe("the navigation drawer over an issue", () => {
   // SLOW(>=2s): the seeded column and an issue page whose dialogs' script has come.
   test("Search opened from it lists the commands of the issue behind it", async ({ page }) => {
     await seedNavColumn(api);
-    await page.goto("/issues/CORE-1?issue_page=new");
+    await page.goto("/issues/CORE-1");
     await page.getByRole("button", { name: "Open navigation" }).click();
     const drawer = page.locator(`${NAVIGATION_DRAWER}[data-open]`);
     await expect(drawer, "the loaded dialog draws the drawer").toBeVisible();

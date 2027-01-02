@@ -1,6 +1,7 @@
 /** @stack real
  *  The server refuses a suggestion on a closed issue, a reload restores the refused compose, and
  *  another session reopens the issue through the live feed. */
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { createIssue, createProject, patchIssue } from "./api";
 import {
   barAction,
@@ -11,6 +12,7 @@ import {
   selectEditorText,
 } from "./editor";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
+import { marginShell } from "./issue-page";
 import { holdPosts } from "./sends";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -52,7 +54,8 @@ test("tester probe revealing a held margin compose after an unrelated live focus
 
     await patchIssue(issue.key, { status: "done" }, { login: "bob" });
     const header = page.getByTestId("issue-header");
-    await expect(header.getByRole("button", { name: "Reopen issue", exact: true })).toBeVisible();
+    const reopenName = { exact: true, name: CONTROL_LABELS.reopen_into_backlog };
+    await expect(header.getByRole("button", reopenName)).toBeVisible();
     const refused = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
@@ -90,8 +93,9 @@ test("tester probe revealing a held margin compose after an unrelated live focus
     expect(continuedReads, "the comments read escaped its hold").toBe(0);
     expect(commentsReleased).toBe(false);
     await expect(connectedDot(page)).toHaveText("connected");
-    const sheet = page.getByTestId("margin-sheet");
-    await expect(sheet).toHaveAttribute("data-expanded", "false");
+    const details = marginShell(page);
+    await expect(details, "Details is open at 1100 px").toBeHidden();
+    const sheet = details.getByTestId("margin-sheet");
     const restored = sheet.locator('form[aria-label="Comment composer"]');
     await expect(restored, "the refused compose was not restored after reload").toHaveCount(1);
     await expect(restored).toBeHidden();
@@ -101,7 +105,7 @@ test("tester probe revealing a held margin compose after an unrelated live focus
     await expect(items).toHaveCount(1);
     await expect(items).toHaveAttribute("aria-busy", "true");
 
-    const reopen = header.getByRole("button", { name: "Reopen issue", exact: true });
+    const reopen = header.getByRole("button", reopenName);
     await expect(reopen).toBeVisible();
     await reopen.focus();
     await expect(reopen).toBeFocused();
@@ -132,7 +136,7 @@ test("tester probe revealing a held margin compose after an unrelated live focus
       .toBe(true);
     await nextFrames(page);
     expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
-    await expect(sheet).toHaveAttribute("data-expanded", "false");
+    await expect(details).toBeHidden();
     await expect(items).toHaveAttribute("aria-busy", "true");
     expect(heldReads).toBeGreaterThan(0);
     expect(continuedReads, "the read finished before the focus loss").toBe(0);
@@ -166,9 +170,9 @@ test("tester probe revealing a held margin compose after an unrelated live focus
       return {
         focused: `${document.activeElement?.tagName}#${document.activeElement?.id} ${document.activeElement?.getAttribute("aria-label") ?? ""}`,
         moves: window.__testerHeldComposeRevealMoves,
-        expanded: document
-          .querySelector('[data-testid="margin-sheet"]')
-          ?.getAttribute("data-expanded"),
+        details: document
+          .querySelector('[data-testid="desktop-margin-shell"]')
+          ?.hasAttribute("hidden"),
         window: [window.scrollX, window.scrollY],
       };
     });

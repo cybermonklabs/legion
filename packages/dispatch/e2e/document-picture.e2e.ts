@@ -34,7 +34,6 @@ import {
 import { versionPath } from "./file-kinds";
 import { tabWalk } from "./focus";
 import { issuePage } from "./issue-page";
-import { withIssuePage } from "./issue-page-option";
 import { pendingWrites, watchWritesUnder } from "./keyed-writes";
 import { requestRoundTrip } from "./round-trips";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
@@ -500,7 +499,6 @@ for (const removal of ["peer deletion", "Undo"] as const) {
 }
 
 async function openOnNewIssuePage(page: Page, text: string) {
-  await withIssuePage(page.context(), "alice");
   const document = await spec.seed(text);
   await openSpec(page, document.owner.issue, "catXhat");
   await expect(issuePage(page)).toBeVisible();

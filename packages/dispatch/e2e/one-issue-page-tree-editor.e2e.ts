@@ -58,7 +58,7 @@ test("e opens the editor of the reader's own post in place: the caret is in the 
   }
   const last = posts.at(-1) ?? "";
   await page.setViewportSize({ height: 900, width: 1440 });
-  await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+  await page.goto(`/issues/${key}/conversation?conversation=tree`);
   await expect(rowOf(page, last), "the tree does not draw its last row").toBeAttached();
   await expect
     .poll(

@@ -47,7 +47,8 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { withIssuePage } from "./issue-page-option";
+import { marginShell, openDetails } from "./issue-page";
+import { historyEntries, historyPanel } from "./issue-page-m";
 import { expectView, viewPanel } from "./issue-views";
 import { pressOnceTheShellListens } from "./keyboard";
 import { isLiveSocketUrl } from "./live-socket-watch";
@@ -69,7 +70,7 @@ const session = {
   as: "agent" as const,
 };
 
-test("a spec's approval is a human review pinned to its version: requested by the agent, answered in the Inbox, stale after an edit, changes requested from the header", async ({
+test("a spec's approval is a human review pinned to its version: requested by the agent, answered in the Inbox, stale after an edit, changes requested from the document's header", async ({
   browser,
 }) => {
   await createProject({ key: "GATE", name: "Gate" });
@@ -113,16 +114,20 @@ test("a spec's approval is a human review pinned to its version: requested by th
       .toBeGreaterThan(1);
     await createNamedVersion(artifactID, "revised", { login: "alice" });
     await page.reload();
-    await expect(page.getByRole("button", { name: "Approved v1 · changed since" })).toBeVisible();
+    await expect(
+      marginShell(page).getByRole("button", { name: /^Approved v1 · latest v\d+$/ })
+    ).toBeVisible();
 
-    await page.getByRole("button", { name: "Request changes" }).click();
-    const dialog = page.getByRole("dialog");
+    await page.goto(`/issues/${issue.key}/artifacts/spec`);
+    const header = page.getByTestId("artifact-header");
+    await header.getByRole("button", { name: "Request changes" }).click();
+    const dialog = page.getByRole("dialog", { name: "Request changes" });
     await expect(dialog.getByRole("button", { name: "Request changes" })).toBeDisabled();
     await dialog.getByLabel("Reason").fill("Name the rollback path.");
     await dialog.getByRole("button", { name: "Request changes" }).click();
-    await expect(page.getByRole("button", { name: "Changes requested" })).toBeVisible();
+    await expect(header.getByRole("button", { name: "Changes requested" })).toBeVisible();
 
-    await page.getByRole("button", { name: "Changes requested" }).click();
+    await header.getByRole("button", { name: "Changes requested" }).click();
     const reviews = page.getByRole("dialog", { name: "Reviews" });
     const afterReview = await getArtifact(artifactID, { login: "alice" });
     const pinned = afterReview.approval?.version;
@@ -194,7 +199,7 @@ test("a reason longer than the server takes shows the server's own refusal in th
   }
 });
 
-test("Approve in today's issue header approves the primary document at a phone's width", async ({
+test("Approve in Details' Review approves the primary document at a phone's width", async ({
   browser,
 }) => {
   await createProject({ key: "HEADAPPR", name: "Header approve" });
@@ -211,14 +216,17 @@ test("Approve in today's issue header approves the primary document at a phone's
     const page = await alice.newPage();
     await page.setViewportSize({ height: 844, width: 390 });
     await page.goto(`/issues/${issue.key}`);
-    const state = page.getByTestId("issue-state");
-    await expect(state.getByRole("button", { exact: true, name: "Request changes" })).toBeVisible();
-    await state.getByRole("button", { exact: true, name: "Approve" }).click();
+    await openDetails(page);
+    const review = marginShell(page).getByTestId("issue-review");
+    await expect(
+      review.getByRole("button", { exact: true, name: "Request changes" })
+    ).toBeVisible();
+    await review.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect
       .poll(async () => (await getArtifact(artifactID, { login: "alice" })).approval?.state)
       .toBe("approved");
-    await expect(state.getByRole("button", { name: "Approved v1" })).toBeVisible();
-    await expect(state.getByRole("button", { exact: true, name: "Approve" })).toHaveCount(0);
+    await expect(review.getByRole("button", { name: "Approved v1" })).toBeVisible();
+    await expect(review.getByRole("button", { exact: true, name: "Approve" })).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -330,8 +338,13 @@ test("an undo one character away from the approved spec leaves its approval stal
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
-    await expect(page.getByRole("button", { name: "Approved v1 · changed since" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Approve v3" })).toBeVisible();
+    await expect(
+      marginShell(page).getByRole("button", { name: "Approved v1 · latest v3" })
+    ).toBeVisible();
+    await page.goto(`/issues/${issue.key}/artifacts/spec`);
+    await expect(
+      page.getByTestId("artifact-header").getByRole("button", { name: "Approve v3" })
+    ).toBeVisible();
   } finally {
     await alice.close();
   }
@@ -375,7 +388,9 @@ test("an undo that restores the approved text around a decision block the agent 
         version: 1,
       });
     await page.goto(`/issues/${issue.key}`);
-    await expect(page.getByRole("button", { name: "Approved v1 · changed since" })).toBeVisible();
+    await expect(
+      marginShell(page).getByRole("button", { name: "Approved v1 · latest v3" })
+    ).toBeVisible();
   } finally {
     await alice.close();
   }
@@ -424,7 +439,7 @@ test("an approval request stays in one Inbox card while its document version mov
       `Approve spec.md (version ${movedVersion})? Caps retries at three attempts.`
     );
     await page.goto(`/issues/${issue.key}`);
-    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on agents (1)");
+    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on agents · 1");
 
     const handedBack = withOpenedAsk(
       await requestApproval(artifactID, { summary: "Adds the rollback budget." }, session)
@@ -481,7 +496,7 @@ test("a human comment, revision, and hand-back return an approval card to Waitin
     await page.goto("/");
     await expect(inboxRow(page, requested.ask.id)).toHaveAttribute("data-inbox-section", "human");
     await page.goto(`/issues/${issue.key}`);
-    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (1)");
+    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you · 1");
   } finally {
     await alice.close();
   }
@@ -532,13 +547,13 @@ test("an unchanged hand-back after a human comment and a progress note returns t
       .map((event) => event.type);
     expect(askEvents).toEqual(["ask.opened", "ask.handed_back"]);
     await page.goto(`/issues/${issue.key}`);
-    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (1)");
+    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you · 1");
   } finally {
     await alice.close();
   }
 });
 
-test("a hand-back is an Activity line, live and after a reload, and leaves one ask card", async ({
+test("a hand-back is a line of the history in Details, live and after a reload, and leaves one ask card", async ({
   browser,
 }) => {
   await createProject({ key: "LINE", name: "Hand-back line" });
@@ -565,7 +580,8 @@ test("a hand-back is an Activity line, live and after a reload, and leaves one a
     );
     await page.goto(`/issues/${issue.key}/activity`);
     await streaming;
-    const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
+    await expect(historyPanel(page)).toBeVisible();
+    const rows = historyEntries(page);
     const handBackLine = rows.filter({
       hasText: `handed “${requested.ask.question}” back for approval`,
     });
@@ -1878,7 +1894,6 @@ test("a screen reader reaches only Reviews or Request changes while it is open, 
   await requestApproval(issue.primary_artifact_id, {}, session);
   const alice = await asUser(browser, "alice");
   try {
-    await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
     const chip = page.getByRole("button", { name: /^Awaiting approval/ }).first();

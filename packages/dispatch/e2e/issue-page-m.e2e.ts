@@ -1,7 +1,6 @@
 /** @stack real
  *  the history reads the issue's event log and its live stream, the people rows read the fake
- *  listener's subscriptions and the issue's role holders, and every row signs in for real with
- *  the new page turned on, by that login's stored preference or by the issue's own address */
+ *  listener's subscriptions and the issue's role holders, and every row signs in for real */
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -194,10 +193,8 @@ import {
   watchStepsReads,
   whollyInHistoryView,
 } from "./issue-page-m";
-import { withIssuePage } from "./issue-page-option";
 import { actionsControl, actionsMenu, approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
-import { viewTab } from "./issue-views";
 import { pressChord } from "./keyboard";
 import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
@@ -225,7 +222,6 @@ import { asUser } from "./users";
 
 async function reader(browser: Browser, login: string): Promise<BrowserContext> {
   const context = await asUser(browser, login);
-  await withIssuePage(context, login);
   return context;
 }
 
@@ -1246,7 +1242,6 @@ test("on a touch screen the history's Reply and Hide fields are the shared butto
     hasTouch: true,
     viewport: { height: 900, width: 1280 },
   });
-  await withIssuePage(alice, "alice");
   try {
     const page = await alice.newPage();
     await gotoIssue(page, `/issues/${key}/activity`);
@@ -3878,6 +3873,11 @@ async function seedPinnedAgentsTurn(): Promise<{
     { body: "The agents' turn the reader pinned." },
     asDaemon
   );
+  await putIssueState(
+    issue.key,
+    { dismissed: [`pinned_items:message:${message.id}`] },
+    { login: "alice" }
+  );
   return { comment: comment.id, key: issue.key, message: message.id };
 }
 
@@ -3885,23 +3885,6 @@ test("a pin's link to an agents' turn lands the outline on its nearest drawn anc
   browser,
 }) => {
   await phase(browser, seedPinnedAgentsTurn, async (page, seeded) => {
-    const tabs = await asUser(browser, "alice");
-    try {
-      const today = await tabs.newPage();
-      await today.goto(`/issues/${seeded.key}/conversation`);
-      const card = today.locator(`[data-turn="message:${seeded.message}"]`);
-      const stored = today.waitForResponse(
-        (response) =>
-          response.request().method() === "PUT" &&
-          new URL(response.url()).pathname === `/api/v1/me/issues/${seeded.key}/state`
-      );
-      await card.getByRole("button", { exact: true, name: "Pin" }).click();
-      expect((await stored).ok(), "today's page did not store the pin").toBe(true);
-      await expect(card.getByRole("button", { exact: true, name: "Unpin" })).toBeVisible();
-    } finally {
-      await tabs.close();
-    }
-
     const address = `/issues/${seeded.key}/messages/${seeded.message}`;
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expect(tree(page)).toBeVisible();
@@ -3933,7 +3916,7 @@ test("a pin's link to an agents' turn lands the outline on its nearest drawn anc
   });
 });
 
-// SLOW(>=2s): it seeds six issues, signs in with the new page on and makes two loads, opening Details by t o and by the address.
+// SLOW(>=2s): it seeds six issues, signs in and makes two loads, opening Details by t o and by the address.
 test("t o and a load of /collaborators keep the focused Collaborators control in Details' view when a row above it grows", async ({
   browser,
 }) => {
@@ -4139,7 +4122,7 @@ async function growRowAbove(page: Page, by: number): Promise<number> {
   return grew;
 }
 
-// SLOW(>=2s): it seeds six issues, then at each of two widths signs in with the new page on, loads
+// SLOW(>=2s): it seeds six issues, then at each of two widths signs in and loads the issue.
 test("t o, then a wheel that leaves the row above the focused control partly in view: the control stays where the wheel left it as that row grows", async ({
   browser,
 }) => {
@@ -4181,7 +4164,7 @@ test("t o, then a wheel that leaves the row above the focused control partly in 
   expect(moved, moved.join("; ")).toEqual([]);
 });
 
-// SLOW(>=2s): it seeds six issues, then at each of three widths signs in with the new page on,
+// SLOW(>=2s): it seeds six issues, then at each of three widths signs in and loads the issue.
 test("t o, then Shift: the focused Collaborators control stays where it landed as the row above it grows", async ({
   browser,
 }) => {
@@ -4249,7 +4232,7 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
   }
 });
 
-// SLOW(>=2s): it seeds six issues, signs in with the new page on, loads the issue and presses t o.
+// SLOW(>=2s): it seeds six issues, signs in, loads the issue and presses t o.
 test("t o, then a wheel that takes the focused control out of Details' view: the hold yields as the row above it grows, and keeps the control again once a wheel brings it back", async ({
   browser,
 }) => {
@@ -4311,7 +4294,7 @@ test("t o, then a wheel that takes the focused control out of Details' view: the
   }
 });
 
-// SLOW(>=2s): it seeds six issues and thirty notes, signs in with the new page on, loads the issue and presses t o.
+// SLOW(>=2s): it seeds six issues and thirty notes, signs in, loads the issue and presses t o.
 test("a growth above Details' view once the t o hold has ended leaves the rows in view where they stood, though the hold scrolled while the history kept the pointer's entry", async ({
   browser,
 }) => {
@@ -5728,7 +5711,6 @@ test("the note of a copy from a question's asker covers no words, with a mouse, 
   ] as const) {
     const alice = await asUser(browser, "alice", { hasTouch });
     try {
-      await withIssuePage(alice, "alice");
       const page = await alice.newPage();
       await page.addInitScript(() => {
         navigator.clipboard.writeText = () =>
@@ -5787,7 +5769,6 @@ test("on a wide touch screen the press areas of a question's copy handles cover 
   const ask = await createAsk(issue.key, { question: "Which store holds the drafts?" }, asker);
   const alice = await asUser(browser, "alice", { hasTouch: true });
   try {
-    await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
     await gotoIssue(page, `/issues/${issue.key}/conversation`);
@@ -7578,7 +7559,7 @@ test("a handoff page address opens its entry in the history @phone", async ({ br
     ).toHaveText(ANSWER_LINES.handoff_missing);
     await expect(historyPanel(page).locator('[aria-current="true"]')).toHaveCount(0);
 
-    const query = "?issue_page=new#runs";
+    const query = "#runs";
     await gotoIssue(page, `/issues/${seeded.key}/steps${query}`);
     await expect(page).toHaveURL(`/issues/${seeded.key}/steps${query}`);
     const history = issuePage(page)
@@ -7878,7 +7859,7 @@ async function pressLinkToItself(
   part: "key" | "link"
 ): Promise<void> {
   const key = await seedCitedIssue();
-  const opened = `/issues/${key}?issue_page=new`;
+  const opened = `/issues/${key}`;
   const pressed = part === "key" ? "the press on the key" : "the press";
   const alice = await asUser(browser, "alice");
   try {
@@ -7897,9 +7878,7 @@ async function pressLinkToItself(
       window.__stayed = true;
     });
     await target.click();
-    await expect(page, `${pressed} loaded the issue's address without the parameter`).toHaveURL(
-      opened
-    );
+    await expect(page, `${pressed} left the issue's address`).toHaveURL(opened);
     await expectDashboardDrawn(page, pressed);
     expect(
       await page.evaluate(() => window.__stayed === true),
@@ -7910,7 +7889,7 @@ async function pressLinkToItself(
   }
 }
 
-test("at 390 px a press on the key of a link in the foot's Referenced by to the issue itself keeps ?issue_page=new and loads no document", async ({
+test("at 390 px a press on the key of a link in the foot's Referenced by to the issue itself keeps the address and loads no document", async ({
   browser,
 }) => {
   await pressLinkToItself(browser, 390, "key");
@@ -8010,77 +7989,15 @@ test("a reference in a reviewer's reason for changes requested in Details is lin
   );
 });
 
-// SLOW(>=2s): an issue written, a sign-in, two loads of the issue, a reload, a move back and a load
-test("an issue address with ?issue_page=new opens the new page with the setting off, keeps it through a view, a reload and Back, and stores nothing", async ({
-  browser,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Opened by its address" });
-  const opened = `/issues/${issue.key}?issue_page=new`;
-  const view = `/issues/${issue.key}/spec?issue_page=new`;
-  const alice = await asUser(browser, "alice");
-  try {
-    const page = await alice.newPage();
-    await page.setViewportSize(DESKTOP);
-    await page.goto(opened);
-    await expectDashboardDrawn(page, opened);
-    await expect(iconRail(page), "the new page's frame draws no icon rail").toHaveCount(1);
-    await issueRead(page);
-
-    await specTab(page).click();
-    await expect(page).toHaveURL(view);
-    await expect(specTab(page)).toHaveAttribute("aria-selected", "true");
-    await expect(issuePage(page), "the view's address drew today's page").toHaveCount(1);
-    await expect(iconRail(page)).toHaveCount(1);
-
-    await page.reload();
-    await expect(page).toHaveURL(view);
-    await expect(issuePage(page), "a reload of the view's address drew today's page").toHaveCount(
-      1
-    );
-    await expect(specTab(page)).toHaveAttribute("aria-selected", "true");
-    await expect(iconRail(page)).toHaveCount(1);
-
-    await page.goBack();
-    await expect(page).toHaveURL(opened);
-    await expectDashboardDrawn(page, "Back from the view");
-    await expect(iconRail(page)).toHaveCount(1);
-
-    await page.goto(`/issues/${issue.key}`);
-    await expect(
-      viewTab(page, "Spec"),
-      "the address without the parameter drew no view of today's page"
-    ).toBeVisible();
-    await expect(
-      issuePage(page),
-      "the address without the parameter drew the new page"
-    ).toHaveCount(0);
-    await expect(iconRail(page)).toHaveCount(0);
-
-    await page.goto("/settings");
-    await expect(
-      page
-        .getByRole("region", { name: "Preview" })
-        .getByRole("checkbox", { exact: true, name: "New issue page" })
-    ).not.toBeChecked();
-    expect(
-      await page.evaluate(() => window.localStorage.getItem("dispatch.issue.page:alice")),
-      "the address stored a choice"
-    ).toBeNull();
-  } finally {
-    await alice.close();
-  }
-});
-
 // SLOW(>=2s): two issues and a citing comment written, a sign-in, one load of the issue with
-test("a link in the foot's Referenced by to the issue itself, pressed at ?issue_page=new with the setting off, keeps the new page and loads no document", async ({
+test("a link in the foot's Referenced by to the issue itself keeps the new page and loads no document", async ({
   browser,
 }) => {
   await pressLinkToItself(browser, 1440, "link");
 });
 
 // SLOW(>=2s): an issue, the project's gated steps and a review written, a sign-in, one load of the
-test("a link in the Reviews dialog, pressed at ?issue_page=new with the setting off, loads the issue's address with the parameter and leaves no dialog over the new page", async ({
+test("a link in the Reviews dialog to the issue itself loads the issue's address and leaves no dialog over the new page", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -8095,7 +8012,7 @@ test("a link in the Reviews dialog, pressed at ?issue_page=new with the setting 
     { reason: `Name the rollback path: see dispatch://${issue.key}`, state: "changes_requested" },
     { login: "bob" }
   );
-  const opened = `/issues/${issue.key}?issue_page=new`;
+  const opened = `/issues/${issue.key}`;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -8111,7 +8028,7 @@ test("a link in the Reviews dialog, pressed at ?issue_page=new with the setting 
       window.__stayed = true;
     });
     await link.click();
-    await expect(page, "the press lost the parameter").toHaveURL(opened);
+    await expect(page, "the press left the issue's address").toHaveURL(opened);
     await expectDashboardDrawn(page, "the press");
     await expect(reviews, "the Reviews dialog stayed over the page").toHaveCount(0);
     expect(

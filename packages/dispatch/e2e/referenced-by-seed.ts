@@ -58,7 +58,7 @@ export async function listControl(
   surface: ListSurface
 ): Promise<Locator> {
   if (surface === "header") await page.goto(`/issues/${seeded.issue}`);
-  else await gotoIssue(page, `/issues/${seeded.issue}?issue_page=new`);
+  else await gotoIssue(page, `/issues/${seeded.issue}`);
   const control = issueFootReferences(page).getByRole("button", {
     name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
   });

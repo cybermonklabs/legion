@@ -13,7 +13,7 @@ import {
   PRESET_NAMES,
   type Preset,
 } from "../web/src/features/issue-page/page-words";
-import { openDetailsDrawer, withDetailsShut, withIssuePage } from "./issue-page-option";
+import { openDetailsDrawer, withDetailsShut } from "./issue-page-option";
 import { resetDatabase } from "./reset";
 import { asUser } from "./users";
 
@@ -39,7 +39,6 @@ export async function phase<T>(
   const seeded = await seed();
   const context = await asUser(browser, "alice");
   try {
-    await withIssuePage(context, "alice");
     if (options.details === "shut") await withDetailsShut(context, "alice");
     const page = await context.newPage();
     await page.setViewportSize(DESKTOP);

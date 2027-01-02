@@ -520,7 +520,7 @@ export async function seedDashboard(
   const issue = await createIssue({
     project: DASHBOARD_PROJECT,
     spec: specText(),
-    title: "Dashboard on today's issue page",
+    title: "Dashboard on the issue page",
   });
   const key = issue.key;
   const specArtifactId = issue.primary_artifact_id ?? "";

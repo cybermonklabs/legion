@@ -61,7 +61,6 @@ import {
   seedPlanMarks,
   stepLayouts,
 } from "./issue-page-k";
-import { withIssuePage } from "./issue-page-option";
 import { pressChord } from "./keyboard";
 import { expect, test } from "./test";
 import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
@@ -1231,7 +1230,6 @@ test("a late Plan chart address after a reader act and a live focus loss keeps f
   const task = blockNodeId((await getArtifact(plan.artifact.id)).slug, "t2");
   const reader = await asUser(browser, "alice");
   try {
-    await withIssuePage(reader, "alice");
     const page = await reader.newPage();
     await page.setViewportSize(DESKTOP);
     const blocks = Promise.withResolvers<void>();

@@ -29,7 +29,6 @@ import { listTrigger } from "./filters";
 import { nextFrames } from "./frames";
 import { closeDetails, gotoIssue, issuePage, openDetails, phase } from "./issue-page";
 import { detailsRow } from "./issue-page-h";
-import { withIssuePage } from "./issue-page-option";
 import {
   actionsControl,
   actionsMenu,
@@ -650,7 +649,6 @@ test("the head does not move while its reads come in, at every width", async ({ 
 
 async function touchContext(browser: Browser): Promise<BrowserContext> {
   const context = await asUser(browser, "alice", { hasTouch: true, viewport: IPHONE_13 });
-  await withIssuePage(context, "alice");
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await context.route(/^https:\/\/github\.com\//, (route) =>
     route.fulfill({ body: "<title>pull request</title>", contentType: "text/html" })
@@ -1072,19 +1070,14 @@ async function seedThreeKindsWaiting(): Promise<{ readonly key: string }> {
   return { key };
 }
 
-async function expectCountOpensDashboard(
-  page: Page,
-  key: string,
-  at: string,
-  query = ""
-): Promise<number> {
+async function expectCountOpensDashboard(page: Page, key: string, at: string): Promise<number> {
   const words = (await waitingCount(page).textContent()) ?? "";
   const counted = /^Waiting on you · (\d+)$/.exec(words.trim());
   expect(counted, `the count reads "${words}" ${at}`).not.toBeNull();
   const count = Number(counted?.[1]);
   await waitingCount(page).click();
   await expect(page, `the count did not open Dashboard ${at}`).toHaveURL(
-    new RegExp(`/issues/${key}/dashboard${escaped(query)}$`)
+    new RegExp(`/issues/${key}/dashboard$`)
   );
   const waiting = waitingOf(issuePage(page));
   await expect(countOf(waiting), `Dashboard's count is not the head's ${at}`).toHaveText(
@@ -1094,22 +1087,16 @@ async function expectCountOpensDashboard(
   return count;
 }
 
-test("with the new page asked for in the address alone, Waiting on you · N over a question, an approval request and a reply opens Dashboard at that list and keeps the address's ask", async ({
+test("Waiting on you · N over a question, an approval request and a reply opens Dashboard at that list", async ({
   browser,
 }) => {
   const { key } = await seedThreeKindsWaiting();
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await openHead(page, `/issues/${key}/conversation?issue_page=new`, 1440);
-    expect(
-      await page.evaluate(() =>
-        Object.keys(localStorage).filter((name) => name.startsWith("dispatch.issue.page"))
-      ),
-      "UNKNOWN: the reader holds a stored choice of page"
-    ).toEqual([]);
+    await openHead(page, `/issues/${key}/conversation`, 1440);
     await expect(waitingCount(page)).toHaveText(`${PROPERTY_LABELS.waiting_on_you} · 3`);
-    await expectCountOpensDashboard(page, key, "with the address's ask", "?issue_page=new");
+    await expectCountOpensDashboard(page, key, "from the head");
     await expect(issuePage(page), "Dashboard left the new page").toHaveCount(1);
   } finally {
     await context.close();
@@ -1297,7 +1284,6 @@ test("by touch the header's pull request has a 44 px target that lies over no ne
 }, testInfo) => {
   const seeded = await seedHead();
   const context = await asUser(browser, "alice", { hasTouch: true });
-  await withIssuePage(context, "alice");
   const page = await context.newPage();
   try {
     for (const width of [360, 390, 768, 1280, 1440]) {

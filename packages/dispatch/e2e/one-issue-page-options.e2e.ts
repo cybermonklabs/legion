@@ -20,7 +20,7 @@ test("with a mouse an open question's option takes a press at the end of its lin
     ]) {
       const at = `at ${width} px`;
       await page.setViewportSize({ height: 800, width });
-      await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
       const row = page.locator(`[data-tree-row="ask/${question}"]`);
       const option = row.getByRole("radio", { exact: true, name: label });
       await expect(option, `an option is picked ${at} before a press`).not.toBeChecked();

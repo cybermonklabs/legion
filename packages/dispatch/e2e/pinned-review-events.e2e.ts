@@ -1,6 +1,6 @@
 /** @stack real the server writes each review's event with the document and version it reviewed, and
- *  the Pinned tab reads the pins back from the reader's stored issue state, also once the live
- *  connection is lost */
+ *  Details' pins and its Pinned tab read the pins back from the reader's stored issue state, also
+ *  once the live connection is lost */
 import type { WebSocketRoute } from "@playwright/test";
 
 import { eventItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
@@ -14,13 +14,16 @@ import {
   reviewArtifact,
 } from "./api";
 import { holdRequests } from "./held-press";
+import { marginShell } from "./issue-page";
+import { pinsList } from "./issue-page-h";
+import { historyEntries } from "./issue-page-m";
 import { connect, isLiveSocketUrl } from "./live-socket-watch";
 import { atRest, topsOf } from "./settled";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// SLOW(>=2s): 3.5 s - a project, an issue with its spec, an approval, a named version and a
-test("the Pinned tab names the document and the version of each review event", async ({
+// SLOW(>=2s): 3.5 s - a project, an issue with its spec, an approval, a named version and a second review, then two pins.
+test("Details' pins name the document and the version of each review event pinned from History", async ({
   browser,
 }) => {
   await createProject({ key: "REVIEW", name: "Review" });
@@ -42,22 +45,17 @@ test("the Pinned tab names the document and the version of each review event", a
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/activity`);
-    const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
-    for (const line of ["approved spec.md v1", "requested changes on spec.md v2"]) {
-      const row = rows.filter({ hasText: line });
+    const lines = ["approved spec.md v1", "requested changes on spec.md v2"];
+    for (const line of lines) {
+      const row = historyEntries(page).filter({ hasText: line });
       await expect(row).toHaveCount(1);
-      await row.getByRole("button", { name: "Pin" }).click();
-      await expect(row.getByRole("button", { name: "Unpin" })).toBeVisible();
+      await row.getByRole("button", { exact: true, name: "Pin" }).click();
+      await expect(row.getByRole("button", { exact: true, name: "Unpin" })).toBeVisible();
     }
 
-    const margin = page.getByTestId("margin-sheet");
-    await margin.getByRole("tab", { name: "Pinned" }).click();
-    const cards = margin.getByRole("article");
-    await expect(cards).toHaveCount(2);
-    await expect(cards.getByText("Approved spec.md v1", { exact: true })).toHaveCount(1);
-    await expect(cards.getByText("Changes requested on spec.md v2", { exact: true })).toHaveCount(
-      1
-    );
+    const pins = pinsList(page).locator("li[data-pin]");
+    await expect(pins).toHaveCount(2);
+    for (const line of lines) await expect(pins.filter({ hasText: line })).toHaveCount(1);
   } finally {
     await alice.close();
   }
@@ -66,7 +64,7 @@ test("the Pinned tab names the document and the version of each review event", a
 const PINS = 24;
 
 // SLOW(>=2s): an issue with twenty-four pinned comments, and the live connection lost two times.
-test("the card with the focus and the document beside it stand where they stood once the Pinned tab is read again after a lost connection, also for a reader who wheeled away from the card", async ({
+test("the card with the focus and the document beside it stand where they stood once Details' Pinned tab is read again after a lost connection, also for a reader who wheeled away from the card", async ({
   browser,
 }) => {
   test.setTimeout(60_000);
@@ -103,7 +101,7 @@ test("the card with the focus and the document beside it stand where they stood 
       connect(route);
     });
     await page.goto(`/issues/${issue.key}/spec`);
-    const margin = page.getByTestId("margin-sheet");
+    const margin = marginShell(page).getByTestId("margin-sheet");
     await margin.getByRole("tab", { name: "Pinned" }).click();
     const cards = margin.locator("[data-pinned-event]");
     await expect(cards).toHaveCount(PINS);

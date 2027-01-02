@@ -35,7 +35,6 @@ import {
 import { expectIssuePageDrawn, expectOpeningLanded, focusRow, nodeRow, tree } from "./issue-page-g";
 import { expectActivePreset, focusedNodeId, focusInside } from "./issue-page-i";
 import { composer } from "./issue-page-l";
-import { withIssuePage } from "./issue-page-option";
 import {
   allThreads,
   drawEveryPage,
@@ -1188,7 +1187,6 @@ test("a message address whose record opens after Tab keeps the focus on the read
   const note = seed.messages.note;
   const reader = await asUser(browser, READER);
   try {
-    await withIssuePage(reader, READER);
     const page = await reader.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const released = Promise.withResolvers<void>();

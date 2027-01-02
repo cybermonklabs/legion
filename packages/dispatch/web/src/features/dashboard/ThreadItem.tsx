@@ -24,7 +24,6 @@ import { Timestamp } from "../../components/list/age";
 import { useSending } from "../../hooks/useSending";
 import { newestAttempt } from "../../lib/newest-attempt";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import type { AskPalette } from "../ask-body/ask-text";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { deliveryMode } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
@@ -147,7 +146,6 @@ export function replySendKey(threadId: string): readonly unknown[] {
 function ReplyThread({
   closed,
   issueKey,
-  palette,
   parentKind,
   readQuery,
   replies,
@@ -156,7 +154,6 @@ function ReplyThread({
 }: {
   closed: boolean;
   issueKey: string;
-  palette: AskPalette;
   parentKind: "comment" | "message";
   readQuery: { readonly queryKey: QueryKey };
   replies: readonly (CommentWithTrees | MessageWithTrees)[];
@@ -219,7 +216,7 @@ function ReplyThread({
               ]);
             }}
             owner={{ issueKey, kind: "issue" }}
-            palette={palette}
+            palette="page"
             replyParent={root}
             replyTo={{
               actor: root.author,
@@ -241,13 +238,11 @@ function ReplyThread({
 function CommentThread({
   closed,
   issueKey,
-  palette,
   row,
   viewer,
 }: {
   closed: boolean;
   issueKey: string;
-  palette: AskPalette;
   row: MyReplyRow;
   viewer: string | undefined;
 }): ReactNode {
@@ -258,7 +253,6 @@ function CommentThread({
     <ReplyThread
       closed={closed}
       issueKey={issueKey}
-      palette={palette}
       parentKind="comment"
       readQuery={commentQuery(root.id)}
       replies={unreadEntries(row, read.replies ?? [], viewer)}
@@ -270,13 +264,11 @@ function CommentThread({
 function MessageThread({
   closed,
   issueKey,
-  palette,
   row,
   viewer,
 }: {
   closed: boolean;
   issueKey: string;
-  palette: AskPalette;
   row: MyReplyRow;
   viewer: string | undefined;
 }): ReactNode {
@@ -292,7 +284,6 @@ function MessageThread({
     <ReplyThread
       closed={closed}
       issueKey={issueKey}
-      palette={palette}
       parentKind="message"
       readQuery={messageQuery(issueKey, root.id)}
       replies={unreadEntries(row, all, viewer)}
@@ -308,12 +299,10 @@ function MessageThread({
 
 function AskThreadItem({
   issueKey,
-  palette,
   row,
   viewer,
 }: {
   issueKey: string;
-  palette: AskPalette;
   row: MyReplyRow;
   viewer: string | undefined;
 }): ReactNode {
@@ -339,11 +328,7 @@ function AskThreadItem({
   const replies = unreadEntries(row, read.replies ?? [], viewer);
   return (
     <ReplyRowBody>
-      <DashboardAskBody
-        ask={ask}
-        palette={palette}
-        quote={{ answer: answerQuoteKey, record: recordQuoteRef }}
-      />
+      <DashboardAskBody ask={ask} quote={{ answer: answerQuoteKey, record: recordQuoteRef }} />
       {replies.length === 0 ? null : (
         <QuotableText
           onQuote={
@@ -383,42 +368,24 @@ function AskThreadItem({
 export function ThreadItem({
   closed,
   issueKey,
-  palette = "main",
   row,
   viewer,
 }: {
   closed: boolean;
   issueKey: string;
-  palette?: AskPalette;
   row: MyReplyRow;
   viewer: string | undefined;
 }): ReactNode {
   let thread: ReactNode;
   switch (row.kind) {
     case "ask":
-      thread = <AskThreadItem issueKey={issueKey} palette={palette} row={row} viewer={viewer} />;
+      thread = <AskThreadItem issueKey={issueKey} row={row} viewer={viewer} />;
       break;
     case "comment":
-      thread = (
-        <CommentThread
-          closed={closed}
-          issueKey={issueKey}
-          palette={palette}
-          row={row}
-          viewer={viewer}
-        />
-      );
+      thread = <CommentThread closed={closed} issueKey={issueKey} row={row} viewer={viewer} />;
       break;
     case "message":
-      thread = (
-        <MessageThread
-          closed={closed}
-          issueKey={issueKey}
-          palette={palette}
-          row={row}
-          viewer={viewer}
-        />
-      );
+      thread = <MessageThread closed={closed} issueKey={issueKey} row={row} viewer={viewer} />;
       break;
     default:
       return null;

@@ -3,7 +3,6 @@ import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { createIssue, createIssueArtifact, createProject, putStep } from "./api";
 import { gotoIssue } from "./issue-page";
 import { planChart } from "./issue-page-k";
-import { withIssuePage } from "./issue-page-option";
 import { type Browser, expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -518,7 +517,6 @@ export async function inTheReadersZone(
 ): Promise<void> {
   const context = await asUser(browser, "alice", { locale, timezoneId: ZONE });
   try {
-    await withIssuePage(context, "alice");
     const page = await context.newPage();
     await page.setViewportSize(viewport);
     await page.clock.setFixedTime(now);

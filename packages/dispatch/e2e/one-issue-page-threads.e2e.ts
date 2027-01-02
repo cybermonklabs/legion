@@ -24,11 +24,11 @@ type Kind = "conversation" | "dashboard" | "spec" | "threads";
 function at(key: string, kind: Kind, record?: string, more = ""): string {
   const path =
     kind === "threads" ? buildIssuePath({ key, kind, record }) : buildIssuePath({ key, kind });
-  return `${path}?issue_page=new${more}`;
+  return `${path}${more}`;
 }
 
 function messageAt(key: string, id: string): string {
-  return `${buildIssuePath({ id, key, kind: "message" })}?issue_page=new`;
+  return buildIssuePath({ id, key, kind: "message" });
 }
 
 function list(page: Page): Locator {
@@ -290,7 +290,7 @@ test("on the new page an agent's note stands under All and a thread between agen
   await expect(row(page, replyRowId(agents.id))).toBeVisible();
   expect(await rowIds(page), "Agents").not.toContain(replyRowId(note.id));
 
-  await page.goto(at(key, "conversation", undefined, "&conversation=tree"));
+  await page.goto(at(key, "conversation", undefined, "?conversation=tree"));
   await expect(treeRow(page, post)).toHaveCount(1);
   for (const words of [
     "The planner reads the spec before it writes the plan.",
@@ -340,7 +340,7 @@ test("on the new page a thread is one record: a reply sent in Threads stands in 
     .poll(async () => ((await getComment(post)).replies ?? []).map((one) => one.body))
     .toContain(fromThreads);
 
-  await page.goto(at(key, "conversation", undefined, "&conversation=tree"));
+  await page.goto(at(key, "conversation", undefined, "?conversation=tree"));
   const postRow = treeRow(page, post);
   await expect(postRow).toBeVisible();
   const level = Number(await postRow.getAttribute("aria-level"));

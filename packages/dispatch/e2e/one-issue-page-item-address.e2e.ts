@@ -6,7 +6,7 @@ import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
 import { comment } from "./tree-arrivals";
 
-const NEW_PAGE = "conversation=tree&issue_page=new";
+const NEW_PAGE = "conversation=tree";
 const GONE = "00000000-0000-0000-0000-000000000000";
 const POSTS = 30;
 const AS_SESSION = {

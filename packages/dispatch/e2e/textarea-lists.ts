@@ -3,7 +3,6 @@ import { getAsk, listComments } from "./api";
 import { pressMenuItem } from "./ask-card";
 import { barAction, openSpec, selectEditorText } from "./editor";
 import { askCard } from "./inbox-pane";
-import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, type Page } from "./test";
 import { ANCHOR, type BoxWorld, SESSION } from "./writing-boxes";
 
@@ -59,7 +58,6 @@ export async function openBox(page: Page, world: BoxWorld, box: Box) {
     scope = page.getByRole("region", { name: "Broadcast" });
     field = scope.getByRole("textbox", { name: "Broadcast message" });
   } else if (box === "message") {
-    await withIssuePage(page.context(), "alice");
     await page.goto(`/issues/${world.host}/threads`);
     await page.getByRole("button", { exact: true, name: "New thread" }).click();
     await page.getByRole("button", { exact: true, name: "Message" }).click();

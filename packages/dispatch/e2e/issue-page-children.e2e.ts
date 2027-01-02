@@ -1,11 +1,10 @@
 /** @stack real the section draws the children the issue read gives it. */
-import type { Browser, Locator, Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 
 import { claimIssue, createIssue, createProject, getIssue, patchIssue } from "./api";
 import { gotoIssue, phase, viewportAt } from "./issue-page";
 import { childrenSection } from "./issue-page-i";
 import { expect, test } from "./test";
-import { asUser } from "./users";
 
 const PROJECT = "KIDS";
 
@@ -102,55 +101,34 @@ async function tabUntil(page: Page, wanted: string, most = 120): Promise<void> {
   throw new Error(`Tab never reached ${wanted}`);
 }
 
-interface TodayRow {
+interface ReadRow {
   readonly done: string;
   readonly external: string[];
-  readonly href: string | null;
+  readonly href: string;
   readonly key: string;
-  readonly time: string | null;
+  readonly time: string;
   readonly title: string;
 }
 
-async function todayRows(browser: Browser, key: string): Promise<TodayRow[]> {
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.goto(`/issues/${key}/children`);
-    const cards = page.locator("#issue-children-panel > ul > li");
-    await expect(cards.first(), "today's Children tab drew no row").toBeVisible();
-    return await cards.evaluateAll((all) =>
-      all.map((card) => {
-        const link = card.querySelector("a");
-        const words = link?.textContent ?? "";
-        return {
-          done:
-            /(\d+)\/(\d+) done/
-              .exec(card.textContent ?? "")
-              ?.slice(1, 3)
-              .join(" of ") ?? "",
-          external: [...card.querySelectorAll<HTMLAnchorElement>('a[href^="https://"]')].map(
-            (one) => one.href
-          ),
-          href: link?.getAttribute("href") ?? null,
-          key: words.split(" · ")[0] ?? "",
-          time: card.querySelector("time")?.getAttribute("datetime") ?? null,
-          title: words,
-        };
-      })
-    );
-  } finally {
-    await context.close();
-  }
+async function readRows(key: string): Promise<ReadRow[]> {
+  return ((await getIssue(key)).children ?? []).map((child) => ({
+    done: `${child.subtree_done} of ${child.subtree_total}`,
+    external: (child.external_links ?? []).map((link) => new URL(link.url).href),
+    href: `/issues/${child.key}`,
+    key: child.key,
+    time: child.active_at,
+    title: `${child.key} · ${child.title}`,
+  }));
 }
 
-// SLOW(>=2s): thirty-four issues written through the API, and today's page and the new one drawn.
-test("each row of the section draws every fact today's Children tab draws for the same child, open children first and the done ones behind one row", async ({
+// SLOW(>=2s): thirty-four issues written through the API, read back, and the section drawn.
+test("each row of the section draws every fact the issue read gives for the same child, open children first and the done ones behind one row", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   await phase(browser, seedChildren, async (page, seeded) => {
-    const today = await todayRows(browser, seeded.parent);
-    expect(today.map((row) => row.key).sort()).toEqual([...seeded.open, ...seeded.done].sort());
+    const read = await readRows(seeded.parent);
+    expect(read.map((row) => row.key).sort()).toEqual([...seeded.open, ...seeded.done].sort());
 
     await openConversation(page, seeded.parent);
     await expect
@@ -163,7 +141,7 @@ test("each row of the section draws every fact today's Children tab draws for th
     await doneToggle(page).click();
     await expect.poll(() => rowKeys(page)).toEqual([...seeded.open, ...seeded.done]);
 
-    for (const card of today) {
+    for (const card of read) {
       const row = childrenSection(page).locator(`[data-child-row="${card.key}"]`);
       const link = row.locator("a[data-child-link]");
       await expect(link, `the row of ${card.key} names it otherwise`).toHaveText(card.title);

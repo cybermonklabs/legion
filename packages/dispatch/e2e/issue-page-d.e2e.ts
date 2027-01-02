@@ -1,11 +1,10 @@
-/** @stack real each row signs in for real and turns the new page on through that login's stored
- *  preference, and the view row's counts are the server's coverage, results and block reads of the
- *  seeded issue */
+/** @stack real each row signs in for real, and the view row's counts are the server's coverage,
+ *  results and block reads of the seeded issue */
 import { HEADER_SCROLLS_QUERY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { PRESET_NAMES, PRESET_ORDER, type Preset } from "../web/src/features/issue-page/page-words";
 import { createAsk, createIssue, createIssueArtifact, createProject } from "./api";
-import { acrossABreakpoint, expectStillOnBody, nextFrames, openAt, scrollOffsets } from "./frames";
+import { acrossABreakpoint, openAt } from "./frames";
 import { holdRouteCode } from "./held-route-code";
 import {
   closeDetails,
@@ -31,8 +30,6 @@ import {
   viewportAt,
 } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
-import { seedTallSpec } from "./issue-page-j";
-import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertNoSidewaysScroll, assertPageFits, assertWhole } from "./unclipped";
 
@@ -81,7 +78,7 @@ async function boxOf(
   return box;
 }
 
-// SLOW(>=2s): it seeds two issues, a check and an ask, signs in with the new page on, then makes
+// SLOW(>=2s): it seeds two issues, a check and an ask, signs in, then makes several page loads.
 // If this test fails because it is brittle, delete it.
 test("the frame draws an icon rail, Details over the page and the Contents pane @phone", async ({
   browser,
@@ -92,7 +89,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await inbox.whileHeld(async () => {
       await gotoIssue(page, `/issues/${key}/conversation`);
 
-      await expect(iconRail(page), "the new page draws no icon rail").toHaveCount(1);
+      await expect(iconRail(page), "the issue page draws no icon rail").toHaveCount(1);
       await expect
         .poll(
           async () =>
@@ -116,7 +113,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       );
       await expect(
         page.getByRole("complementary", { exact: true, name: "Navigation" }),
-        "the new page draws the sidebar beside its rail"
+        "the issue page draws the sidebar beside its rail"
       ).toHaveCount(0);
       await iconRail(page).getByRole("button", { exact: true, name: "Open navigation" }).click();
       const navigation = page.getByRole("dialog", { exact: true, name: "Navigation" });
@@ -133,7 +130,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
       await iconRail(page).getByRole("link", { exact: true, name: "Dispatch" }).click();
       await expect(
         page.getByRole("complementary", { exact: true, name: "Navigation" }),
-        "Shift+S in the frame folded the sidebar of today's pages"
+        "Shift+S in the frame folded the sidebar of the other pages"
       ).toBeVisible();
       await expect(page.getByTestId("sidebar-rail")).toHaveCount(0);
       await inbox.expectFallback();
@@ -247,7 +244,7 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
             .evaluateAll(
               (all) => all.filter((one) => one.closest("[data-issue-header]") === null).length
             ),
-        { message: "the frame draws today's compact bar at 390 px" }
+        { message: "the frame draws the other pages' compact bar at 390 px" }
       )
       .toBe(0);
     await expectOpeningLanded(page);
@@ -455,65 +452,5 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
       await expect(presetMenuItem(page, preset)).toBeFocused();
       await stays(`a focus on ${PRESET_NAMES[preset]} in the view menu`);
     }
-  });
-});
-
-// SLOW(>=2s): seeds sixty requirements, opens Details, and changes the page choice in another tab.
-// If this test fails because it is brittle, delete it.
-test("another tab's issue.page choice closes phone Details on the body without scrolling @webkit", async ({
-  browser,
-}) => {
-  await phase(browser, seedTallSpec, async (page, { key, requirements }) => {
-    await page.setViewportSize(viewportAt(390));
-    await gotoIssue(page, presetPath(key, "spec"));
-    const spec = issuePage(page).locator("[data-spec-tree]");
-    await expect(spec, "the real Spec tree did not finish drawing").toBeVisible();
-    await expect(
-      spec.locator("[data-spec-statement]"),
-      "the Spec tree did not draw the seeded requirement rows"
-    ).toHaveCount(requirements.length);
-    const second = await page.context().newPage();
-    await second.goto("/settings");
-    await settingsDrawn(second);
-    const choice = second
-      .getByRole("region", { name: "Preview" })
-      .getByRole("checkbox", { exact: true, name: "New issue page" });
-    await expect(choice, "the second tab did not read the stored outline choice").toBeChecked();
-    await page.bringToFront();
-    const main = page.getByRole("main");
-    const opener = await main.evaluateHandle((element) => element);
-    const scroller = await page.locator(":root").evaluateHandle((element) => element);
-    await main.evaluate((element) => element.focus({ preventScroll: true }));
-    await scroller.evaluate((box) => box.scrollTo({ behavior: "instant", top: 400 }));
-    await nextFrames(page);
-    await expect(main, "the persistent opener took no focus").toBeFocused();
-    await page.keyboard.press("Shift+M");
-    const dialog = page.getByRole("dialog", { exact: true, name: "Details" });
-    await expect(dialog, "the row opened no phone margin dialog").toBeVisible();
-    await expect(detailsClose(page), "the phone dialog took no focus").toBeFocused();
-    const offsets = await scrollOffsets(page);
-    const before = await offsets();
-    expect(
-      await scroller.evaluate((box) => box.scrollTop),
-      "the scroll comparison started at the top"
-    ).toBeGreaterThan(0);
-    await choice.uncheck();
-    await expect(choice, "the second tab kept the outline choice").not.toBeChecked();
-    await expect(
-      issuePage(page),
-      "the stored choice did not replace the first tab's host"
-    ).toHaveCount(0);
-    await expect(dialog, "the stored choice left the phone dialog open").toHaveCount(0);
-    await expect(main, "the host swap removed the persistent opener").toHaveCount(1);
-    expect(
-      await opener.evaluate((element) => element.isConnected),
-      "the host swap disconnected the saved opener"
-    ).toBe(true);
-    await expectStillOnBody(
-      page,
-      offsets,
-      before,
-      "another tab replaced the open phone margin host"
-    );
   });
 });

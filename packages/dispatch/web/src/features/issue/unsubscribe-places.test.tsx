@@ -9,7 +9,6 @@ import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup"
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { statesOf } from "../../__tests__/registry-states";
@@ -37,9 +36,6 @@ import { writesOf } from "../writes/useWrites";
 import { isLive } from "../writes/write-rows";
 import { KEPT_SEND_RESUME_MS, type KeptState } from "../writes/write-storage";
 import { eventDescription } from "./event-description";
-import { idlePriorityWrite, mockHeaderReads } from "./header-fixture";
-import { IssueHeader } from "./IssueHeader";
-import { stateForIssue } from "./pins";
 
 pressEachControlAtItsOwnPlace();
 
@@ -146,7 +142,6 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const mock of mocks) mock.mockRestore();
-  window.localStorage.removeItem(ALICE_DETAILS_KEY);
 });
 
 interface OpenPlace {
@@ -176,37 +171,6 @@ function drawn(client: QueryClient, ui: ReactNode, at = "/issues/CORE-1") {
       </QueryClientProvider>
     </MemoryRouter>
   );
-}
-
-async function openHeader(): Promise<OpenPlace> {
-  const client = pageClient();
-  const restoreReads = mockHeaderReads();
-  const subscribers = spyOn(api, "getIssueSubscribers").mockImplementation(async () => ({
-    rows: listed,
-  }));
-  const view = drawn(
-    client,
-    <IssueHeader
-      documentArtifact={undefined}
-      documentPageVersion={undefined}
-      isClosed={false}
-      issue={ISSUE}
-      priorityWrite={idlePriorityWrite}
-      state={stateForIssue(undefined, ISSUE.key)}
-    />
-  );
-  const user = userEvent.setup();
-  await openIssueDetails(user);
-  await user.click(await screen.findByRole("button", { name: `Subscribers: ${listed.length}` }));
-  return {
-    client,
-    close: () => {
-      view.unmount();
-      subscribers.mockRestore();
-      restoreReads();
-    },
-    container: view.container,
-  };
 }
 
 function NewPageFollowing(): ReactNode {
@@ -332,12 +296,7 @@ const ON_DOCUMENT = {
 const LISTS: ListPlace[] = [
   {
     ...ON_ISSUE,
-    name: "the issue page's header",
-    open: openHeader,
-  },
-  {
-    ...ON_ISSUE,
-    name: "the new issue page's Agents following",
+    name: "the issue page's Agents following",
     open: openNewPageFollowing,
   },
   {
@@ -842,7 +801,11 @@ test.each([
 ])(
   "Pending changes says the same before and after a reload of a press that $ending",
   async ({ answers: [first, repeat, retried], row }) => {
-    const place = { ...ON_ISSUE, name: "the issue page's header", open: openHeader };
+    const place = {
+      ...ON_ISSUE,
+      name: "the issue page's Agents following",
+      open: openNewPageFollowing,
+    };
     answer = first ?? lost;
     let page = await place.open();
     try {
@@ -1168,7 +1131,7 @@ test.each(LISTS)(
   }
 );
 
-test.each(LISTS.filter(({ open }) => open === openHeader || open === openDocument))(
+test.each(LISTS.filter(({ open }) => open === openNewPageFollowing || open === openDocument))(
   "$name hands the focus on where the read after a request takes 45 seconds, once it takes the button away",
   async ({ open }) => {
     const read = Promise.withResolvers<SubscriberList>();

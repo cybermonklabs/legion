@@ -8,6 +8,7 @@ import {
   createIssue,
   createMessage,
   createProject,
+  createProjectDocument,
   disconnectLiveSockets,
   getIssue,
   patchIssue,
@@ -17,6 +18,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
+import { childrenSection } from "./issue-page-i";
 import { expectView } from "./issue-views";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { expect, type Locator, test, type WebSocket } from "./test";
@@ -206,7 +208,7 @@ test("live: an agent message makes a read issue appear in the project's Unread f
   }
 });
 
-test("live: closing a grandchild updates every loaded ancestor's Children rollup", async ({
+test("live: closing a grandchild updates its parent's done count in the root's Children section", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -218,15 +220,13 @@ test("live: closing a grandchild updates every loaded ancestor's Children rollup
   const page = await alice.newPage();
   try {
     await page.goto(`/issues/${root.key}/children`);
-    const childRow = page
-      .getByRole("tabpanel")
-      .locator("li")
-      .filter({ hasText: `${child.key} · Child` });
-    await expect(childRow).toContainText("0/2 done");
+    const childRow = childrenSection(page).locator(`[data-child-row="${child.key}"]`);
+    await expect(childRow).toContainText(`${child.key} · Child`);
+    await expect(childRow.locator("[data-child-done]")).toHaveText("0 of 2 done");
 
     await patchIssue(grandchild.key, { status: "done" });
 
-    await expect(childRow).toContainText("1/2 done");
+    await expect(childRow.locator("[data-child-done]")).toHaveText("1 of 2 done");
   } finally {
     await alice.close();
   }
@@ -545,15 +545,18 @@ test("live: a fresh page load opens the socket without reading the event backlog
   await alice.close();
 });
 
-test("live: the Reconnecting pill never covers the phone margin sheet toggle @phone @phone-only", async ({
+test("live: the Reconnecting pill never covers a project document's phone margin sheet toggle @phone @phone-only", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Margin toggle target" });
+  const made = await createProjectDocument("CORE", {
+    content: "# Margin toggle target\n\nProject document body.",
+    name: "Margin toggle target",
+  });
 
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
-  await page.goto(`/issues/${issue.key}`);
+  await page.goto(`/projects/CORE/documents/${made.artifact.slug}`);
 
   const toggle = page.getByRole("button", { name: /Open review panel/ });
   await expect(toggle).toBeVisible();

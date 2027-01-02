@@ -34,7 +34,7 @@ async function seedSharedStatement(): Promise<string> {
 async function openWrittenSpec(page: Page, key: string): Promise<Locator> {
   await page.setViewportSize({ height: 900, width: 1280 });
   await installEditorHandles(page);
-  await page.goto(`/issues/${key}/spec?conversation=tree&issue_page=new`);
+  await page.goto(`/issues/${key}/spec?conversation=tree`);
   await expect(
     page.locator("[data-identity-block]"),
     "the address did not open the one issue page"

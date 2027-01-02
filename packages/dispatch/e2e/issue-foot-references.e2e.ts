@@ -1,12 +1,12 @@
 /** @stack real one Referenced by at the foot of an issue's conversation, as a list and as a
  *  tree, its dashboard, its spec and its children, and none in Threads or on Artifacts, which
- *  has a list of its own, on today's page and on the new page: it stands under the view's first
- *  window in every frame of the load, asks the server for nothing until it is pressed, keeps
- *  its place when it opens, leaves the page where it landed without it, no docked message box
- *  covers it at the page's end, it stands in the new page's column on a wide window, its last
- *  Show more leaves the focused row's facts in Details, its last row keeps the focus and its
- *  place when a change of access has the list read again, and t t and t a take the focus from
- *  it to the view they open; the server writes the rows each press reads */
+ *  has a list of its own: it stands under the view's first window in every frame of the load,
+ *  asks the server for nothing until it is pressed, keeps its place when it opens, leaves the
+ *  page where it landed without it, no docked message box covers it at the page's end, it
+ *  stands in the page's own column on a wide window, its last Show more leaves the focused
+ *  row's facts in Details, its last row keeps the focus and its place when a change of access
+ *  has the list read again, and t t and t a take the focus from it to the view they open; the
+ *  server writes the rows each press reads */
 
 import { createComment, createIssue, createProject } from "./api";
 import { pressFaults } from "./design-audits";
@@ -21,7 +21,6 @@ import {
   LIST_PANEL,
   LIST_ROWS,
   LIST_SHOW_MORE,
-  type ListSurface,
   linkOfRow,
   PAGE_ROUTE,
   PAGE_ROWS,
@@ -39,20 +38,15 @@ declare global {
   }
 }
 
-const VIEWS: Readonly<Record<ListSurface, readonly string[]>> = {
-  details: ["conversation", "dashboard", "spec", "artifacts", "threads"].map(
-    (view) => `${view}?issue_page=new`
-  ),
-  header: [
-    "conversation",
-    "conversation?conversation=tree",
-    "dashboard",
-    "spec",
-    "children",
-    "artifacts",
-    "threads?conversation=tree",
-  ],
-};
+const VIEWS: readonly string[] = [
+  "conversation",
+  "conversation?conversation=tree",
+  "dashboard",
+  "spec",
+  "children",
+  "artifacts",
+  "threads",
+];
 
 const controlOf = (page: Page): Locator =>
   issueFootReferences(page).getByRole("button", { name: /^Referenced by/u });
@@ -105,16 +99,12 @@ function readsReferences(path: string, issue: string): boolean {
   );
 }
 
-async function expectTheFootOfEachView(
-  page: Page,
-  surface: ListSurface,
-  testInfo: TestInfo
-): Promise<void> {
+async function expectTheFootOfEachView(page: Page, testInfo: TestInfo): Promise<void> {
   await page.setViewportSize(viewportAt(widthOf(testInfo)));
   const { issue } = await seedReferencedBy();
   await watchTheFoot(page);
   const traffic = watchApiRequests(page);
-  for (const view of VIEWS[surface]) {
+  for (const view of VIEWS) {
     const footless = /^(?:artifacts|threads)/u.test(view);
     await page.goto(`/issues/${issue}/${view}`);
     await expectQueriesSettled(page, traffic, async () => {
@@ -144,17 +134,13 @@ async function expectTheFootOfEachView(
   ).toEqual([]);
 }
 
-async function expectTheFootOpensInPlace(
-  page: Page,
-  surface: ListSurface,
-  testInfo: TestInfo
-): Promise<void> {
+async function expectTheFootOpensInPlace(page: Page, testInfo: TestInfo): Promise<void> {
   const touch = testInfo.project.use.hasTouch === true;
   const press = (control: Locator) => (touch ? control.tap() : control.click());
   await page.setViewportSize(viewportAt(widthOf(testInfo)));
   const { issue } = await seedReferencedBy();
   const traffic = watchApiRequests(page);
-  await page.goto(`/issues/${issue}/${VIEWS[surface][0]}`);
+  await page.goto(`/issues/${issue}/conversation`);
   const control = controlOf(page);
   await expectQueriesSettled(page, traffic, () => expect(control).toBeVisible());
   if (touch) expect(await pressFaults(control, "main button")).toEqual([]);
@@ -176,28 +162,23 @@ async function expectTheFootOpensInPlace(
   await expect(panel).toHaveCount(0);
 }
 
-for (const [name, surface] of [
-  ["today's page", "header"],
-  ["the new page", "details"],
-] as const) {
-  // SLOW(>=2s): an issue with more than 45 links to it written, and up to seven loads of it.
-  test(`${name} ends with one Referenced by, but not in Threads or on Artifacts, below the first window and under no docked box, that reads nothing until it is pressed @phone`, async ({
-    page,
-  }, testInfo) => {
-    test.setTimeout(90_000);
-    await expectTheFootOfEachView(page, surface, testInfo);
-  });
+// SLOW(>=2s): an issue with more than 45 links to it written, and up to seven loads of it.
+test("the issue page ends with one Referenced by, but not in Threads or on Artifacts, below the first window and under no docked box, that reads nothing until it is pressed @phone", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(90_000);
+  await expectTheFootOfEachView(page, testInfo);
+});
 
-  // SLOW(>=2s): an issue with more than 45 links to it written, one load, and two pages of its list.
-  test(`the foot of ${name} opens its list where it stands, and its next page, from a press or a touch @phone`, async ({
-    page,
-  }, testInfo) => {
-    await expectTheFootOpensInPlace(page, surface, testInfo);
-  });
-}
+// SLOW(>=2s): an issue with more than 45 links to it written, one load, and two pages of its list.
+test("the foot of the issue page opens its list where it stands, and its next page, from a press or a touch @phone", async ({
+  page,
+}, testInfo) => {
+  await expectTheFootOpensInPlace(page, testInfo);
+});
 
 // SLOW(>=2s): an issue with one comment written, and one load of it.
-test("a closed foot leaves today's short conversation where it landed without one @phone", async ({
+test("a closed foot leaves a short conversation where it landed without one @phone", async ({
   page,
 }, testInfo) => {
   await page.setViewportSize(viewportAt(widthOf(testInfo)));
@@ -226,57 +207,52 @@ test("a closed foot leaves today's short conversation where it landed without on
   );
 });
 
-for (const [name, surface] of [
-  ["today's page", "header"],
-  ["the new page", "details"],
-] as const) {
-  // SLOW(>=2s): an issue with more than 45 links to it written, and every page of its list read twice.
-  test(`the last row of the foot of ${name}, at the page's very end, has the focus again where it stood once a change of access has the list read again @phone`, async ({
-    page,
-  }, testInfo) => {
-    test.setTimeout(60_000);
-    await page.setViewportSize(viewportAt(widthOf(testInfo)));
-    const { issue } = await seedReferencedBy();
-    const traffic = watchApiRequests(page);
-    await page.goto(`/issues/${issue}/${VIEWS[surface][0]}`);
-    await expectQueriesSettled(page, traffic, () => expect(controlOf(page)).toBeVisible());
-    await controlOf(page).press("Enter");
-    const panel = page.locator(LIST_PANEL);
-    const rows = panel.locator(LIST_ROWS);
-    const showMore = panel.locator(LIST_SHOW_MORE);
-    for (const shown of [PAGE_ROWS, 2 * PAGE_ROWS]) {
-      await expect(rows).toHaveCount(shown);
-      await showMore.press("Enter");
-    }
-    await expect(showMore).toHaveCount(0);
-    const drawn = await rows.count();
-    expect(drawn).toBeGreaterThan(2 * PAGE_ROWS);
+// SLOW(>=2s): an issue with more than 45 links to it written, and every page of its list read twice.
+test("the last row of the foot, at the page's very end, has the focus again where it stood once a change of access has the list read again @phone", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize(viewportAt(widthOf(testInfo)));
+  const { issue } = await seedReferencedBy();
+  const traffic = watchApiRequests(page);
+  await page.goto(`/issues/${issue}/conversation`);
+  await expectQueriesSettled(page, traffic, () => expect(controlOf(page)).toBeVisible());
+  await controlOf(page).press("Enter");
+  const panel = page.locator(LIST_PANEL);
+  const rows = panel.locator(LIST_ROWS);
+  const showMore = panel.locator(LIST_SHOW_MORE);
+  for (const shown of [PAGE_ROWS, 2 * PAGE_ROWS]) {
+    await expect(rows).toHaveCount(shown);
+    await showMore.press("Enter");
+  }
+  await expect(showMore).toHaveCount(0);
+  const drawn = await rows.count();
+  expect(drawn).toBeGreaterThan(2 * PAGE_ROWS);
 
-    const link = linkOfRow(rows.last());
-    await link.focus();
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-    await expect(link).toBeInViewport();
-    const before = await atRest("the page", () => topsOf(link));
+  const link = linkOfRow(rows.last());
+  await link.focus();
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(link).toBeInViewport();
+  const before = await atRest("the page", () => topsOf(link));
 
-    await readAgainForAnAccessChange(page, rows);
-    await expect(rows).toHaveCount(drawn);
-    await expect(link, "the focus did not come back to its row").toBeFocused();
-    await expect
-      .poll(() => topsOf(link), { message: "the row with the focus left its place on the screen" })
-      .toEqual(before);
-  });
-}
+  await readAgainForAnAccessChange(page, rows);
+  await expect(rows).toHaveCount(drawn);
+  await expect(link, "the focus did not come back to its row").toBeFocused();
+  await expect
+    .poll(() => topsOf(link), { message: "the row with the focus left its place on the screen" })
+    .toEqual(before);
+});
 
 const LAST_ROW = "A row of the page to stand on.";
 
 // SLOW(>=2s): an issue with more than 45 links to it written, one load, and every page of its list.
-test("the last Show more at the foot of the new page leaves the focused row's facts in Details", async ({
+test("the last Show more at the foot leaves the focused row's facts in Details", async ({
   page,
 }) => {
   await page.setViewportSize(viewportAt(1440));
   const { issue } = await seedReferencedBy();
   const row = await createComment(issue, { body: LAST_ROW });
-  await page.goto(`/issues/${issue}/conversation?issue_page=new`);
+  await page.goto(`/issues/${issue}/conversation`);
   await expectOpeningLanded(page);
   const facts = await focusedRowFacts(page, row.id);
   await focusRow(page, row.id);
@@ -295,12 +271,12 @@ test("the last Show more at the foot of the new page leaves the focused row's fa
   await expect(facts, "Details let the row go").toHaveAttribute("data-focused-node", row.id);
 });
 
-for (const [name, view, key, to] of [
-  ["today's page", "conversation", "a", "Artifacts"],
-  ["the new page", "conversation?issue_page=new", "t", "Threads"],
+for (const [key, to] of [
+  ["a", "Artifacts"],
+  ["t", "Threads"],
 ] as const) {
   // SLOW(>=2s): one issue written and one load of it.
-  test(`t ${key} from the foot of ${name} leaves the focus on ${to}`, async ({ page }) => {
+  test(`t ${key} from the foot of the issue page leaves the focus on ${to}`, async ({ page }) => {
     await page.setViewportSize(viewportAt(1440));
     const project = await createProject({ key: "TURN", name: "Turning" });
     const issue = await createIssue({
@@ -308,7 +284,7 @@ for (const [name, view, key, to] of [
       title: "From the foot to a view without one",
     });
     const traffic = watchApiRequests(page);
-    await page.goto(`/issues/${issue.key}/${view}`);
+    await page.goto(`/issues/${issue.key}/conversation`);
     await expectQueriesSettled(page, traffic, () => expect(controlOf(page)).toBeVisible());
     await controlOf(page).focus();
     await pressChord(page, "t", key);
@@ -318,16 +294,14 @@ for (const [name, view, key, to] of [
 }
 
 // SLOW(>=2s): one issue written and two loads of it.
-test("on a wide window the foot of the new page starts where the page's own column starts", async ({
-  page,
-}) => {
+test("on a wide window the foot starts where the page's own column starts", async ({ page }) => {
   await page.setViewportSize({ height: 1000, width: 1920 });
   const project = await createProject({ key: "WIDE", name: "Wide" });
   const issue = await createIssue({ project: project.key, title: "A wide window" });
   const traffic = watchApiRequests(page);
   for (const [view, column] of [
-    ["conversation?conversation=tree&issue_page=new", "[data-conversation-tree]"],
-    ["dashboard?issue_page=new", "[data-dashboard]"],
+    ["conversation?conversation=tree", "[data-conversation-tree]"],
+    ["dashboard", "[data-dashboard]"],
   ] as const) {
     await page.goto(`/issues/${issue.key}/${view}`);
     await expectQueriesSettled(page, traffic, () => expect(controlOf(page)).toBeVisible());

@@ -30,7 +30,6 @@ import {
 } from "./inbox-threads";
 import { issuePage, issueRead } from "./issue-page";
 import { focusThePage } from "./issue-page-g";
-import { withIssuePage } from "./issue-page-option";
 import { pressChord } from "./keyboard";
 import { modKey } from "./keyboard-palette";
 import { commentField } from "./ref-picker";
@@ -218,7 +217,6 @@ for (const { field, key, name } of [
     await seedCommentThread(issue.key, "A row for the page's focus.", "A reply.");
     const context = await asUser(browser, "alice");
     try {
-      await withIssuePage(context, "alice");
       const page = await context.newPage();
       const asked = Promise.withResolvers<void>();
       const failed = Promise.withResolvers<void>();
@@ -410,7 +408,6 @@ test("a refused script of Search leaves the page and the comment that a person t
   const issue = await createIssue({ project: "CORE", title: "A comment in the making" });
   const context = await asUser(browser, "alice");
   try {
-    await withIssuePage(context, "alice");
     const page = await context.newPage();
     let loads = 0;
     page.on("request", (request) => {
@@ -463,7 +460,6 @@ test("Search opened on an issue before its script has come lists the commands th
   await seedCommentThread(issue.key, "A row for the page's focus.", "A reply.");
   const context = await asUser(browser, "alice");
   try {
-    await withIssuePage(context, "alice");
     const page = await context.newPage();
     const dialogs = await holdPanels(page, DIALOGS);
     await page.goto(`/issues/${issue.key}/conversation`, { waitUntil: "commit" });
@@ -590,7 +586,6 @@ test("ArrowDown on the tabs' one control of an issue opens its menu before the p
   const issue = await createIssue({ project: "CORE", title: "View chooser row" });
   const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1000 } });
   try {
-    await withIssuePage(context, "alice");
     const page = await context.newPage();
     const panels = await holdPanels(page);
     await page.goto(`/issues/${issue.key}/spec`, { waitUntil: "commit" });
@@ -866,7 +861,6 @@ test("on the new issue page a list longer than its box shows the row that an arr
   await patchIssue(issue.key, { assignee: null });
   const context = await asUser(browser, "alice");
   try {
-    await withIssuePage(context, "alice");
     const page = await context.newPage();
     const panels = await holdPanels(page);
     await page.goto(`/issues/${issue.key}`, { waitUntil: "commit" });
@@ -1082,7 +1076,6 @@ interface PageDialog {
   readonly field: string;
   readonly first?: string;
   readonly name: string;
-  readonly newIssuePage?: boolean;
   readonly opener: (page: Page) => Promise<Locator>;
   readonly path: () => Promise<string>;
 }
@@ -1109,7 +1102,6 @@ const PAGE_DIALOGS: readonly PageDialog[] = [
   {
     field: "Reason",
     name: "Request changes",
-    newIssuePage: true,
     opener: async (page) => page.getByRole("button", { exact: true, name: "Request changes" }),
     path: async () => {
       const issue = await createIssue({
@@ -1149,7 +1141,7 @@ const lookOf = (dialog: Locator) =>
     });
   });
 
-for (const { field, first, name, newIssuePage, opener: openerOf, path } of PAGE_DIALOGS) {
+for (const { field, first, name, opener: openerOf, path } of PAGE_DIALOGS) {
   for (const end of ["comes", "is refused"] as const) {
     // SLOW(>=2s): a page is drawn with a held script, and its dialog opened, typed in and opened again.
     test(`${name} opened before the panels' script has come takes each letter in ${field}, and stays as it is when the script ${end} @webkit @firefox`, async ({
@@ -1157,7 +1149,6 @@ for (const { field, first, name, newIssuePage, opener: openerOf, path } of PAGE_
     }) => {
       const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
       try {
-        if (newIssuePage === true) await withIssuePage(context, "alice");
         const page = await context.newPage();
         let loads = 0;
         page.on("request", (request) => {
@@ -1226,14 +1217,13 @@ for (const { field, first, name, newIssuePage, opener: openerOf, path } of PAGE_
   }
 }
 
-for (const { field, first, name, newIssuePage, opener: openerOf, path } of PAGE_DIALOGS) {
+for (const { field, first, name, opener: openerOf, path } of PAGE_DIALOGS) {
   // SLOW(>=2s): two pages are drawn with a held script, and a dialog typed in is left with Back.
   test(`${name} opened before the panels' script has come is gone with Back, and the script opens nothing @webkit @firefox`, async ({
     browser,
   }) => {
     const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
     try {
-      if (newIssuePage === true) await withIssuePage(context, "alice");
       const page = await context.newPage();
       const panels = await holdPanels(page);
       await page.goto("/priorities", { waitUntil: "commit" });
@@ -1404,7 +1394,7 @@ test("words typed in Name this version before the panels' script has come change
   }
 });
 
-// SLOW(>=2s): an issue is read, and its Activity tab and Spec view are gone through with a held script.
+// SLOW(>=2s): an issue is read, and its Artifacts tab and Spec view are gone through with a held script.
 test("Name this version opened before the panels' script has come leaves with its view on Back, and Forward brings it back with its words, its caret and the focus @webkit @firefox", async ({
   browser,
 }) => {
@@ -1413,7 +1403,7 @@ test("Name this version opened before the panels' script has come leaves with it
   try {
     const page = await context.newPage();
     const panels = await holdPanels(page);
-    await page.goto(`/issues/${issue.key}/activity`, { waitUntil: "commit" });
+    await page.goto(`/issues/${issue.key}/artifacts`, { waitUntil: "commit" });
     await panels.asked;
     await expect(page.getByRole("tab", { exact: true, name: "Conversation" })).toBeVisible();
     await pressChord(page, "t", "s");
@@ -1426,11 +1416,11 @@ test("Name this version opened before the panels' script has come leaves with it
 
     await page.goBack();
     await expect(dialog).toHaveCount(0);
-    const activity = page.getByRole("tab", { name: "Activity" });
-    await activity.focus();
+    const artifacts = page.getByRole("tab", { name: /^Artifacts\b/ });
+    await artifacts.focus();
     await bringPanels(page, panels);
     await expect(dialog).toHaveCount(0);
-    await expect(activity).toBeFocused();
+    await expect(artifacts).toBeFocused();
 
     await page.goForward();
     await expect(box).toBeFocused();

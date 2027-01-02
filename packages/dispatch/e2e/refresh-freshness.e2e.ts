@@ -18,6 +18,7 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
+import { childrenSection } from "./issue-page-i";
 import { issueReferenceName } from "./reference-surfaces";
 import { type APIResponse, expect, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
@@ -236,7 +237,7 @@ test("replies: an issue's new title shows on the open Inbox's Reply row within 2
   }
 });
 
-test("children: a child's priority write moves its active time in the open parent's Children tab within 2 s", async ({
+test("children: a child's priority write moves its active time in the open parent's Children section within 2 s", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -248,11 +249,9 @@ test("children: a child's priority write moves its active time in the open paren
     const page = await alice.newPage();
     await page.clock.install();
     await openLive(page, `/issues/${parent.key}/children`);
-    const active = page
-      .getByRole("tabpanel")
-      .locator("li")
-      .filter({ hasText: `${child.key} · ${child.title}` })
-      .locator("time[datetime]");
+    const active = childrenSection(page)
+      .locator(`[data-child-row="${child.key}"]`)
+      .locator("[data-child-active] time[datetime]");
     await expect(active).toHaveCount(1);
     const before = await active.getAttribute("datetime");
     expect(before).not.toBeNull();

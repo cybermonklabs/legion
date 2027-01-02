@@ -1,4 +1,4 @@
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 import type { Actor, Ask, AskOption } from "../web/src/api/types";
 import { type FakeSession, getSentMessages } from "./agents";
@@ -11,12 +11,12 @@ import {
   getAsk,
 } from "./api";
 import { itemOf, waitingOf } from "./dashboard-support";
-import { blockId, indexedBlockAsk, setSheet } from "./editor";
+import { blockId, indexedBlockAsk } from "./editor";
 import type { FakeModelRule } from "./fake-model";
 import { modelRequests } from "./fake-model-helpers";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane, inboxRow } from "./inbox-pane";
-import { withIssuePage } from "./issue-page-option";
+import { openDetails } from "./issue-page";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 
 export const REWRITE_DEFINE_MODEL = "stand-in-rewrite-define";
@@ -222,7 +222,7 @@ export async function openSurface(
     }
     case "margin": {
       await page.goto(`/issues/${issueKey}/spec`);
-      if (screen === "phone") await setSheet(page, test.info().project.name, true);
+      if (screen === "phone") await openDetails(page);
       const card = page.locator(`[data-margin-item="${askId}"] ${cardSelector}`);
       await drawn(card);
       return ownHand(card);
@@ -252,7 +252,6 @@ export async function openSurface(
       return ownHand(card);
     }
     case "thread record": {
-      await withIssuePage(page.context(), "alice");
       await page.goto(`/issues/${issueKey}/threads/${askId}`);
       const card = inboxPane(page).locator(cardSelector);
       await drawn(card);

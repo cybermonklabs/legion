@@ -2,11 +2,9 @@ import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
-import { expectSaidUnderClosedDetails, InDetails, pressDetails } from "../../__tests__/in-details";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
 import { answerIssuePatches } from "../../__tests__/send-answers";
@@ -128,8 +126,7 @@ const source: ArchitectureSource = {
 function renderLine(
   components: IssueComponents,
   architecture: ArchitectureTree | undefined,
-  reasonTree?: DisplayTree,
-  around: (line: ReactNode) => ReactNode = (line) => line
+  reasonTree?: DisplayTree
 ) {
   const listProjectArchitectureSources = spyOn(api, "listProjectArchitectureSources");
   const getArchitecture = spyOn(api, "getArchitecture");
@@ -148,18 +145,16 @@ function renderLine(
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
-        {around(
-          <IssueComponentsLine
-            issue={{
-              components,
-              key: "CORE-7",
-              project: "CORE",
-              status: "todo",
-              title: "Ship",
-              ...(reasonTree === undefined ? {} : { components_reason_tree: reasonTree }),
-            }}
-          />
-        )}
+        <IssueComponentsLine
+          issue={{
+            components,
+            key: "CORE-7",
+            project: "CORE",
+            status: "todo",
+            title: "Ship",
+            ...(reasonTree === undefined ? {} : { components_reason_tree: reasonTree }),
+          }}
+        />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -407,9 +402,7 @@ test.each(lateEndings)(
   async (_ending, { end, stopped }) => {
     const view = renderLine(
       { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
-      tree,
-      undefined,
-      (line) => <InDetails label="Components">{line}</InDetails>
+      tree
     );
     try {
       view.patchIssue.mockRejectedValue(
@@ -422,7 +415,6 @@ test.each(lateEndings)(
           login: "alice",
         });
       });
-      pressDetails(true);
       await userEvent
         .setup()
         .click(await view.q.findByRole("button", { name: "Edit components of CORE-7" }));
@@ -440,7 +432,6 @@ test.each(lateEndings)(
         stopped,
       });
       expect(view.q.getByRole("alert").textContent).toBe(words);
-      expectSaidUnderClosedDetails("Components", words, stopped);
     } finally {
       realClock();
       view.unmountAll();

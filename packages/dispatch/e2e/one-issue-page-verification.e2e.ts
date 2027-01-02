@@ -39,7 +39,7 @@ function verificationPanel(page: Page): Locator {
 }
 
 async function openVerification(page: Page, key: string): Promise<void> {
-  await page.goto(`/issues/${key}/verification?issue_page=new`);
+  await page.goto(`/issues/${key}/verification`);
   await expect(verificationPanel(page), `${key}'s Verification tab draws no panel`).toBeVisible();
 }
 
@@ -167,7 +167,7 @@ test("the Verification tab is worked by the keyboard alone, on the one page", as
   const rows = verificationPanel(page).getByTestId("verification-check");
   const row = rows.filter({ hasText: checkText(PASSED_CHECK) });
 
-  await page.goto(`/issues/${seeded.key}?issue_page=new`);
+  await page.goto(`/issues/${seeded.key}`);
   await expectOpenTab(page, "Dashboard");
   await expectPageLanded(page);
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -175,7 +175,7 @@ test("the Verification tab is worked by the keyboard alone, on the one page", as
   await page.keyboard.press("k");
   await expectOpenTab(page, "Verification");
   await expect(page, "t k did not open the Verification tab's address").toHaveURL(
-    new RegExp(`/issues/${seeded.key}/verification\\?issue_page=new$`)
+    new RegExp(`/issues/${seeded.key}/verification$`)
   );
   await expect(rows.first(), "t k left the focus off the first check").toBeFocused();
 
@@ -221,7 +221,7 @@ test("the Verification tab is worked by the keyboard alone, on the one page", as
     "axe finds the list of checks breaking a rule of its structure"
   ).toEqual([]);
 
-  await page.goto(`/issues/${seeded.key}/verification?issue_page=new`);
+  await page.goto(`/issues/${seeded.key}/verification`);
   await expectPageLanded(page);
   await expect(
     rows.first(),

@@ -190,18 +190,18 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 | `Shift+R` | Request changes on the approval request whose pill or action holds the focus in **Review** |
 | `e` | Edit the title |
 | `Shift+P` | Pin or unpin the issue |
-| `t w` | Dashboard tab, on the new issue page |
+| `t w` | Dashboard tab |
 | `t c` | Conversation tab |
 | `t s` | Spec tab |
 | `t k` | Verification tab |
 | `t d` | Decisions tab |
 | `t p` or `t e` | Plan tab |
 | `t t` | Threads tab |
-| `t h` | Children tab |
+| `t h` | Move to the issue's children, over **Conversation**, when the issue has children |
 | `t a` | Artifacts tab |
-| `t v` | Activity tab |
-| `t o` | Collaborators tab |
-| `Escape` | Back out of the focused status or priority. On the new issue page, also close **Details**, then close the opened document for the **Artifacts** list, or go from Spec, Verification, Decisions or Plan back to Conversation |
+| `t v` | Open the issue's history in **Details** |
+| `t o` | Open the issue's collaborators in **Details** |
+| `Escape` | Back out of the focused status or priority. Also close **Details**, then close the opened document for the **Artifacts** list, or go from Spec, Verification, Decisions or Plan back to Conversation |
 
 `0` – `3` and `Shift+P` do nothing while focus is in an ask's card or on a checkbox or option,
 where the key belongs to that control.
@@ -235,23 +235,22 @@ There `1`–`9` and `0` pick an option of the question, and open the focused que
 On a thread without options, and with the focus outside the list and the question, `0`–`3` set the issue's priority.
 The other [Issue](#issue) keys work on this tab as they do on every other tab.
 
-## Priority and status lists
+## Priority list
 
-The open list of a priority control, on any page, and of the status on the default issue page. The
-list opens with the current value marked. Nothing is saved before you pick a row.
+The open list of a priority control, on any page. The list opens with the current value marked.
+Nothing is saved before you pick a row.
 
 | Keys | Action |
 | --- | --- |
 | `↓` / `↑` | Next / previous row |
 | `Home` / `End` | First / last row. With `Shift`, `Ctrl`, `Alt` or `Command` they do what they do in any text box. |
-| `0` – `3` | Pick P0–P3, in a priority list. Each row shows its key. A row that your search has hidden is not picked. |
+| `0` – `3` | Pick P0–P3. Each row shows its key. A row that your search has hidden is not picked. |
 | `Enter` | Pick the marked row |
 | Any other character | Search the rows |
 | `Escape` or `Tab` | Close the list and keep the value |
 
-On a closed priority or status control, `↓`, `↑` and `Space` open the list, and a letter opens it
-with a search for that letter. A digit on a closed priority control opens the list with that row
-marked, and `Enter` picks it.
+On a closed priority control, `↓`, `↑` and `Space` open the list, and a letter opens it with a
+search for that letter. A digit opens the list with that row marked, and `Enter` picks it.
 
 ## Conversation tree
 
@@ -330,15 +329,12 @@ keys that send and start a new line, the `/` and `!` that the live view's messag
 `@`, `#` and `[[` that open the reference picker, the two `Enter` rows for a list item, and the
 list keys of the last two rows.
 
-Two boxes send on `Enter`: the live view's message box, as at the agent's terminal, and the box at
-the bottom of the new issue page, where `Enter` also saves a comment being edited.
-**New issue page**, under **Preview** in Settings, turns that page on. In those two boxes,
+One box sends on `Enter`: the live view's message box, as at the agent's terminal. In that box,
 `Shift+Enter` starts a new line. It also does what the two `Enter` rows for a list item say.
 `Ctrl+Enter` sends there, as in every box but an ask's option label and its option description.
 
-Every other box starts a new line on `Enter`. That includes each box of the default issue page,
-such as the box at the foot of its Conversation tab. In every other box, `Shift+Enter` starts a
-plain new line, in a list item too.
+Every other box starts a new line on `Enter`. In every other box, `Shift+Enter` starts a plain
+new line, in a list item too.
 
 An ask's option label is one line: `Enter`, `Shift+Enter` and `Ctrl+Enter` add the next option
 there. `Ctrl+Enter` in an option's description does nothing.
@@ -351,9 +347,9 @@ The `@` of an email address and the `#` of `issue#5` open nothing.
 | Keys | Action |
 | --- | --- |
 | `Ctrl+Enter` | Send, add the next option in an ask's option label, or nothing in an option's description |
-| `Enter` in every other box, including each box of the default issue page | New line, or the next option in an ask's option label |
-| `Enter` in the live view's message box or the box at the bottom of the new issue page | Send, or save an edited comment |
-| `Shift+Enter` in the live view's message box or the box at the bottom of the new issue page | New line |
+| `Enter` in every other box | New line, or the next option in an ask's option label |
+| `Enter` in the live view's message box | Send |
+| `Shift+Enter` in the live view's message box | New line |
 | `/` in the live view's message box, at the start of the message or after a space or a line break | Open a list of the delivery modes the session takes, and in a Send or Aside, the commands and skills the session lists. Arrow keys choose; `Tab` or `Enter` picks; `Escape` closes the list. |
 | `!` at the start of a Send or Aside in the live view's message box | Run the rest of the line as a shell command, if the session supports shell input ([Agents](/legion/dispatch/agents/#read-and-send) says how it runs). |
 | `@` at the start of a word | Pick an agent, a role, a person or a Date. Choose a calendar day and an optional time to insert a date. |

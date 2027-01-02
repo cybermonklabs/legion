@@ -11,7 +11,6 @@ import { createIssue, createProject, patchIssue } from "./api";
 import { setDefaultFont } from "./default-font";
 import { gotoIssue, marginShell, openDetails } from "./issue-page";
 import { detailsRow } from "./issue-page-h";
-import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, type Page, test } from "./test";
 
 const DESKTOP = { height: 900, width: 1280 };
@@ -70,7 +69,6 @@ async function openIssueWithDetails(
   hasTouch: boolean
 ): Promise<void> {
   await page.setViewportSize(viewport);
-  await withIssuePage(page.context(), "alice");
   await page.addInitScript((width) => {
     localStorage.setItem("dispatch.shell.margin-width:alice", String(width));
   }, details);
@@ -96,14 +94,16 @@ async function openEditor(page: Page, key: string, label: string): Promise<Locat
 }
 
 function detailsSheet(page: Page): Promise<{ left: number; right: number; scrolls: number }> {
-  return page.getByTestId("margin-sheet").evaluate((element) => {
-    const left = element.getBoundingClientRect().left + element.clientLeft;
-    return {
-      left,
-      right: left + element.clientWidth,
-      scrolls: element.scrollWidth - element.clientWidth,
-    };
-  });
+  return marginShell(page)
+    .getByTestId("margin-sheet")
+    .evaluate((element) => {
+      const left = element.getBoundingClientRect().left + element.clientLeft;
+      return {
+        left,
+        right: left + element.clientWidth,
+        scrolls: element.scrollWidth - element.clientWidth,
+      };
+    });
 }
 
 async function boxOf(control: Locator) {

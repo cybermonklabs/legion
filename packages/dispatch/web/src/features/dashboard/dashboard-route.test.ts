@@ -37,7 +37,7 @@ test("the new page opens the bare issue address on Dashboard, and an address tha
     if (route === undefined) throw new Error(`${address} names no route`);
     return openedOnNewPage(route, { hash, search }).kind;
   };
-  for (const query of ["", "?issue_page=new", "?conversation=tree&issue_page=new", "?q="]) {
+  for (const query of ["", "?conversation=tree", "?q="]) {
     expect(opened(`/issues/ACME-1${query}`), query).toBe("dashboard");
   }
   for (const part of ["?q=word", "?conversation=tree&row=r-1", "#b-1", "?ask=a-1#b-1"]) {

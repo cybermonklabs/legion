@@ -135,7 +135,6 @@ const clients: QueryClient[] = [];
 
 beforeEach(() => {
   sockets = installFakeLiveSockets();
-  localStorage.setItem(`dispatch.issue.page:${READER}`, "outline");
 });
 
 afterEach(() => {

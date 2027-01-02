@@ -25,7 +25,6 @@ import {
   badgeSelectPageWrapper,
   badgeSelectTruncatedBadge,
 } from "./badge-select";
-import { useDetailsRefusal } from "./HeaderDetails";
 import { pickLook } from "./issue-field-looks";
 import { useIssueRepo } from "./useIssueRepo";
 import { ValueTextControl } from "./ValueTextControl";
@@ -121,10 +120,6 @@ function RepositoryList({
   const descriptionId = useId();
   const [wanted, setWanted] = useState(false);
   const write = useIssueRepo(issueKey, hostRepo);
-  useDetailsRefusal(
-    write.failed ? (write.error ?? `Could not update the repository of ${issueKey}.`) : null,
-    write.stopped
-  );
   const repo = write.shown;
   const resolvedRepo =
     repo === hostRepo
@@ -250,12 +245,6 @@ function RepositoryBox({
   const [refused, setRefused] = useState(false);
   const [opened, setOpened] = useState(false);
   const write = useIssueRepo(issueKey, hostRepo);
-  const refusal = refused
-    ? NOT_OWNER_NAME
-    : write.failed
-      ? (write.error ?? `Could not update the repository of ${issueKey}.`)
-      : null;
-  useDetailsRefusal(refusal, refused ? undefined : write.stopped);
   const repo = write.shown;
   const resolvedRepo =
     repo === hostRepo

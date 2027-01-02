@@ -213,18 +213,14 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
       route: (seeded) => `/issues/${seeded.issues.child}/conversation`,
     },
     {
-      alt: `The new issue page ${where}, with Details open on an issue that advances no priority: "Add a priority" in its Advances row.`,
+      alt: `The issue page ${where}, with Details open on an issue that advances no priority: "Add a priority" in its Advances row.`,
       id: id("add-priority"),
       ready: async (page) => {
         await expect(page.getByRole("list", { name: "Conversation turns" })).toBeVisible();
       },
       route: (seeded) => `/issues/${seeded.issues.child}/conversation`,
       steps: async (page, seeded) => {
-        const { openDetailsDrawer, withIssuePage } = await import(
-          "@legion/dispatch-e2e/issue-page-option"
-        );
-        await withIssuePage(page.context(), "alice");
-        await page.reload();
+        const { openDetailsDrawer } = await import("@legion/dispatch-e2e/issue-page-option");
         await expect(page.getByTestId("issue-body")).toBeVisible();
         const details = await openDetailsDrawer(page);
         const add = details.getByRole("button", {

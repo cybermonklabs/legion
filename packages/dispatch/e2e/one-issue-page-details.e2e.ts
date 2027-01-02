@@ -55,7 +55,7 @@ for (const width of [390, 1440]) {
   }) => {
     const key = await seed();
     await page.setViewportSize(viewportAt(width));
-    await page.goto(`/issues/${key}/conversation?conversation=tree&issue_page=new`);
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
     await expect(row(page, LINES)).toHaveCount(1);
     if (await marginShell(page).isVisible()) {
       await page.getByTestId("details-close").click();
@@ -81,9 +81,9 @@ for (const width of [390, 1440]) {
     expect(await openTab(page), "Back changed the open tab").toBe("Conversation");
     expect(Math.abs((await topOf(middle)) - before), "Back moved the body").toBeLessThanOrEqual(1);
 
-    await page.goto(`/issues/${key}/activity?issue_page=new`);
+    await page.goto(`/issues/${key}/activity`);
     await wholeHistoryInView(page, "a load of /activity");
     expect(await openTab(page), "a load of /activity opened no Dashboard").toBe("Dashboard");
-    await expect(page).toHaveURL(new RegExp(`/issues/${key}/activity\\?issue_page=new$`));
+    await expect(page).toHaveURL(new RegExp(`/issues/${key}/activity$`));
   });
 }

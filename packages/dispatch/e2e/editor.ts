@@ -22,6 +22,7 @@ import {
   updateClocks,
 } from "./document-frames";
 import { untilRoutesSeeRequests } from "./held-press";
+import { closeDetails, detailsControl, marginShell } from "./issue-page";
 import { clickWithRendererDiagnosis, setExpanded, settledState } from "./settled";
 import { asUser } from "./users";
 
@@ -362,6 +363,12 @@ export function openedThreadCard(page: Page, project: string, rootId: string): L
 
 export async function setSheet(page: Page, project: string, open: boolean): Promise<void> {
   if (project !== "iphone") {
+    return;
+  }
+  if (new URL(page.url()).pathname.startsWith("/issues/")) {
+    if (!open) return closeDetails(page);
+    await setExpanded("Details", detailsControl(page), "open");
+    await expect(marginShell(page), "Details did not open").toBeVisible();
     return;
   }
   const sheet = page.getByTestId("margin-sheet");

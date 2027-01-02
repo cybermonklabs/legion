@@ -27,6 +27,7 @@ import {
   selectEditorText,
 } from "./editor";
 import { nextFrames, scrollOffsets, withAnimationFramesHeld } from "./frames";
+import { closeDetails, marginShell, openDetails } from "./issue-page";
 import { expectView, viewPanel } from "./issue-views";
 import { issueReferenceName } from "./reference-surfaces";
 import { searchable } from "./search";
@@ -213,8 +214,12 @@ async function searchHit(page: Page, query: string): Promise<Locator> {
   return hit;
 }
 
-async function expectSelectedMarginItem(page: Page, id: string) {
-  const item = page.getByTestId("margin-sheet").locator(`[data-margin-item="${id}"]`);
+function detailsSheet(page: Page): Locator {
+  return marginShell(page).getByTestId("margin-sheet");
+}
+
+async function expectSelectedMarginItem(sheet: Locator, id: string) {
+  const item = sheet.locator(`[data-margin-item="${id}"]`);
   await expect(item).toHaveAttribute("aria-current", "true");
   await expect(item).toBeInViewport();
 }
@@ -264,7 +269,7 @@ test("emitted document item hrefs select and scroll their anchored thread", asyn
       } else {
         await navigateInApp(page, target.path);
       }
-      await expectSelectedMarginItem(page, target.id);
+      await expectSelectedMarginItem(detailsSheet(page), target.id);
     }
   } finally {
     await context.close();
@@ -295,7 +300,7 @@ test("a document link followed while the page before it is still downloading its
 
     const link = `/issues/${issue.key}/artifacts/${secondarySlug}?comment=${comments[1].id}`;
     await page.goto(link);
-    await expectSelectedMarginItem(page, comments[1].id);
+    await expectSelectedMarginItem(detailsSheet(page), comments[1].id);
     const opened = new URL(page.url());
     expect(`${opened.pathname}${opened.search}`).toBe(link);
     await held.abort().catch(() => undefined);
@@ -304,7 +309,7 @@ test("a document link followed while the page before it is still downloading its
   }
 });
 
-test("a linked card the margin's later cards push down is scrolled back into view", async ({
+test("a linked card Details' later cards push down is scrolled back into view", async ({
   browser,
 }) => {
   const { issue } = await seedIssue();
@@ -323,9 +328,9 @@ test("a linked card the margin's later cards push down is scrolled back into vie
       await route.continue();
     });
     await page.goto(`/issues/${issue.key}/spec?comment=${comment.id}`);
-    await expectSelectedMarginItem(page, comment.id);
+    await expectSelectedMarginItem(detailsSheet(page), comment.id);
 
-    const sheet = page.getByTestId("margin-sheet");
+    const sheet = detailsSheet(page);
     const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
     asksHeld.resolve();
     await expect(sheet.getByRole("heading", { name: "Needs you" })).toBeVisible();
@@ -344,7 +349,7 @@ test("a desktop document item link shows its far-away card and its quote", async
     const page = await context.newPage();
     await page.goto(`/issues/${issue.key}/spec?comment=${comment.id}`);
 
-    const sheet = page.getByTestId("margin-sheet");
+    const sheet = detailsSheet(page);
     const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
     await expect(card).toHaveAttribute("aria-current", "true");
     await expect(card).toBeInViewport();
@@ -356,7 +361,7 @@ test("a desktop document item link shows its far-away card and its quote", async
 });
 
 // SLOW(>=2s): a long seeded document, the landing scroll settled over it in WebKit and on a
-test("a composer opened from the document is in the margin's view after a comment link @phone @webkit @firefox", async ({
+test("a composer opened from the document is in Details' view after a comment link @phone @webkit @firefox", async ({
   browser,
 }, testInfo) => {
   const { comment, issue, markId } = await seedLongDocument();
@@ -366,21 +371,19 @@ test("a composer opened from the document is in the margin's view after a commen
     const page = await context.newPage();
     await page.goto(`/issues/${issue.key}/spec?comment=${comment.id}`);
 
-    const sheet = page.getByTestId("margin-sheet");
+    const sheet = detailsSheet(page);
     const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
-    const reading = { behindDialog: testInfo.project.name === "iphone" };
-    if (reading.behindDialog) {
-      await sheet.getByRole("button", { name: "Open review panel" }).click();
-      await expect(sheet).toHaveAttribute("data-expanded", "true");
-    }
+    const phone = testInfo.project.name === "iphone";
+    if (phone) await openDetails(page);
     await expect(card).toBeInViewport();
-    await markLanded(page, markId, reading);
+    await markLanded(page, markId, { behindDialog: phone });
     await landingSettled(sheet);
+    if (phone) await closeDetails(page);
 
     const selected = "Paragraph 2: surrounding context";
-    await documentEditor(page, reading).getByText(selected).scrollIntoViewIfNeeded();
-    await selectEditorText(page, selected, reading);
-    await barAction(page, "Comment", reading);
+    await documentEditor(page).getByText(selected).scrollIntoViewIfNeeded();
+    await selectEditorText(page, selected);
+    await barAction(page, "Comment");
 
     const composer = sheet.locator("[data-margin-composer]");
     await expect(composer).toBeVisible();
@@ -417,7 +420,7 @@ test("a press in the document while a comment link is still landing does not end
     });
     await page.goto(`/issues/${issue.key}/spec?comment=${comment.id}`);
 
-    const sheet = page.getByTestId("margin-sheet");
+    const sheet = detailsSheet(page);
     const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
     const placement = card.locator("xpath=..");
     await card.waitFor();
@@ -485,7 +488,7 @@ for (const state of crossDocumentLandingStates) {
         await expectView(page, "Spec");
       }
 
-      const sheet = page.getByTestId("margin-sheet");
+      const sheet = detailsSheet(page);
       const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
       const placement = card.locator("xpath=..");
       await card.waitFor();
@@ -549,7 +552,7 @@ for (const journey of hiddenEditorJourneys) {
       const page = await context.newPage();
       const link = `/issues/${issue.key}/spec?comment=${comment.id}`;
       await page.goto(link);
-      const sheet = page.getByTestId("margin-sheet");
+      const sheet = detailsSheet(page);
       const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
       const placement = card.locator("xpath=..");
       await expect(markSpan(page, markId)).toBeInViewport();
@@ -657,7 +660,7 @@ test("a resolving reference above a linked card does not end the hold", async ({
     );
     await page.goto(`/issues/${issue.key}/spec?comment=${comment.id}`);
 
-    const sheet = page.getByTestId("margin-sheet");
+    const sheet = detailsSheet(page);
     const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
     await expect(card).toBeInViewport();
     const resolved = sheet.getByRole("link", { exact: true, name: issueReferenceName(target) });
@@ -698,7 +701,7 @@ test("a resolving reference above a linked card does not end the hold", async ({
 });
 
 // SLOW(>=2s): the asks arrive one at a time through the API while the reader reads, and their
-test("the margin stops holding a landed card once the reader works the document", async ({
+test("Details stops holding a landed card once the reader works the document", async ({
   browser,
 }) => {
   const commented = "Paragraph 1: surrounding context";
@@ -711,7 +714,7 @@ test("the margin stops holding a landed card once the reader works the document"
     await page.setViewportSize({ height: 800, width: 1280 });
     await page.goto(`/issues/${issue.key}/spec?comment=${comment.id}`);
 
-    const sheet = page.getByTestId("margin-sheet");
+    const sheet = detailsSheet(page);
     const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
     await expect(card).toBeInViewport();
     await expect(markSpan(page, markId)).toBeInViewport();
@@ -759,8 +762,8 @@ async function placementAfterArrival(
   };
 }
 
-// SLOW(>=2s): two real anchored arrivals, each re-measuring the whole margin column, are the two
-test("a linked card's placement ignores the margin's own scroll @webkit @firefox", async ({
+// SLOW(>=2s): two real anchored arrivals, each re-measuring every card of Details, are the two
+test("a linked card's placement ignores Details' own scroll @webkit @firefox", async ({
   browser,
 }) => {
   const { comment, issue, markId } = await seedLongDocument();
@@ -770,7 +773,7 @@ test("a linked card's placement ignores the margin's own scroll @webkit @firefox
     const page = await context.newPage();
     await page.goto(`/issues/${issue.key}/spec?comment=${comment.id}`);
 
-    const sheet = page.getByTestId("margin-sheet");
+    const sheet = detailsSheet(page);
     const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
 
     await expect(card).toBeInViewport();
@@ -787,37 +790,7 @@ test("a linked card's placement ignores the margin's own scroll @webkit @firefox
   }
 });
 
-test("an iPhone document item link brings its far-away mark above the closed review sheet @phone @phone-only", async ({
-  browser,
-}) => {
-  const { comment, issue, markId } = await seedLongDocument();
-  const context = await asUser(browser, "alice");
-
-  try {
-    const page = await context.newPage();
-    await page.goto(`/issues/${issue.key}/spec?comment=${comment.id}`);
-
-    const sheet = page.getByTestId("margin-sheet");
-    const mark = markSpan(page, markId);
-    await expect(mark.locator(".dispatch-mark-active")).toHaveCount(1);
-    await expect(mark).toBeInViewport();
-    await expect(sheet).toHaveAttribute("data-expanded", "false");
-
-    await expect
-      .poll(async () => {
-        const [markBottom, sheetTop] = await Promise.all([
-          mark.evaluate((element) => element.getBoundingClientRect().bottom),
-          sheet.evaluate((element) => element.getBoundingClientRect().top),
-        ]);
-        return markBottom <= sheetTop;
-      })
-      .toBe(true);
-  } finally {
-    await context.close();
-  }
-});
-
-test("an iPhone secondary-document link scrolls its selected card after opening the review sheet @phone @phone-only", async ({
+test("an iPhone secondary-document link scrolls its selected card into Details once Details opens @phone @phone-only", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -854,12 +827,10 @@ test("an iPhone secondary-document link scrolls its selected card after opening 
       `/issues/${issue.key}/artifacts/${secondary.artifact.slug}?comment=${comment.id}`
     );
 
-    const sheet = page.getByTestId("margin-sheet");
+    const sheet = detailsSheet(page);
     const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
     await expect(card).toHaveAttribute("aria-current", "true");
-    await expect(sheet).toHaveAttribute("data-expanded", "false");
-    await sheet.getByRole("button", { name: "Open review panel" }).click();
-    await expect(sheet).toHaveAttribute("data-expanded", "true");
+    await openDetails(page);
     await expect(card).toBeInViewport();
 
     await expectSettledInside(card, sheet);
@@ -887,7 +858,7 @@ test("an unanchored project-document comment is selected in its only discussion 
     await expect(page).toHaveURL(
       `/projects/CORE/documents/${document.artifact.slug}?comment=${comment.id}`
     );
-    await expectSelectedMarginItem(page, comment.id);
+    await expectSelectedMarginItem(page.getByTestId("margin-sheet"), comment.id);
     await expect(
       page.getByTestId("margin-sheet").locator(`[data-margin-item="${comment.id}"]`)
     ).toContainText("Document-level note without a quote.");

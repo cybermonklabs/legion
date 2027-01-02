@@ -1,11 +1,12 @@
 /** @stack real the conversation rule, as production meets it: the reader stores no choice. An
- *  issue with no parent that is not done draws the tree and its Threads tab; a child issue or a
- *  done issue whose tree holds no requirement or check keeps today's page; `?conversation=today`
- *  keeps today's page and no Threads tab anywhere; `?conversation=tree` draws a child's tree once
- *  it holds nodes, and a child's Spec tab draws its own requirements and none of its parent's.
+ *  issue with no parent that is not done draws the tree; a child issue or a done issue whose tree
+ *  holds no requirement or check keeps today's conversation; `?conversation=today` keeps today's
+ *  conversation anywhere; `?conversation=tree` draws a child's tree once it holds nodes, and a
+ *  child's Spec tab draws its own requirements and none of its parent's.
  *  With the tree turned off, which the row answers in whoami through the page's route since the
- *  harness's one server takes no setting of its own, an issue with no parent keeps today's page
- *  unless the address asks for the tree.
+ *  harness's one server takes no setting of its own, an issue with no parent keeps today's
+ *  conversation unless the address asks for the tree.
+ *  Every issue draws the same eight tabs, Threads among them.
  *  No tab and no panel changes after the page's first paint. */
 
 import { baseUrl, createIssue, createProject, e2eAgentToken, patchIssue, userHeaders } from "./api";
@@ -18,20 +19,16 @@ const PROJECT = "RULE";
 
 const SESSION = { id: sessionIds.planner, kind: "session" as const };
 
-const TODAYS_TABS = [
+const TABS = [
   "Dashboard",
   "Conversation",
   "Spec",
   "Verification",
   "Decisions",
   "Plan",
+  "Threads",
   "Artifacts",
-  "Children",
-  "Activity",
-  "Collaborators",
 ];
-
-const TREE_TABS = [...TODAYS_TABS.slice(0, 6), "Threads", ...TODAYS_TABS.slice(6)];
 
 test.use({ conversation: "rule" });
 
@@ -149,8 +146,10 @@ const conversationPanel = (page: Page) => viewPanel(page, "Conversation");
 const todaysComposer = (page: Page) =>
   conversationPanel(page).getByRole("form", { name: "Comment composer" });
 
+const tabWords = TABS.map((name) => new RegExp(`^${name}(\\s*\\d+)?$`));
+
 // SLOW(>=2s): one page load, settled.
-test("conversation-rule-top: with no stored choice, an issue with no parent that is not done draws the tree and its Threads tab from the first paint", async ({
+test("conversation-rule-top: with no stored choice, an issue with no parent that is not done draws the tree and the eight tabs from the first paint", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 800 });
@@ -160,19 +159,20 @@ test("conversation-rule-top: with no stored choice, an issue with no parent that
     page,
     `/issues/${key}/conversation`,
     "issue-conversation-panel",
-    { panel: "tree", tabs: TREE_TABS },
+    { panel: "tree", tabs: TABS },
     async () => {
       await expect(page.getByTestId("tree-tab")).toContainText("A thought written in the tree.");
     }
   );
-  await page.getByRole("tab", { exact: true, name: "Threads" }).click();
+  await page.getByTestId("issue-tabs").locator("[data-tabs-menu]").click();
+  await page.getByRole("menuitemradio", { name: /^Threads\b/ }).click();
   await expect(page).toHaveURL(new RegExp(`/issues/${key}/threads$`));
   await expect(page.locator("#issue-threads-panel")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Page not found" })).toHaveCount(0);
 });
 
 // SLOW(>=2s): two page loads, each settled.
-test("conversation-rule-today: a child issue and a done issue whose trees hold nothing keep today's page and no Threads tab from the first paint", async ({
+test("conversation-rule-today: a child issue and a done issue whose trees hold nothing keep today's conversation and the eight tabs from the first paint", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 800 });
@@ -182,11 +182,9 @@ test("conversation-rule-today: a child issue and a done issue whose trees hold n
     page,
     `/issues/${child}/conversation`,
     "issue-conversation-panel",
-    { panel: "today", tabs: TODAYS_TABS },
+    { panel: "today", tabs: TABS },
     () => expect(todaysComposer(page)).toBeVisible()
   );
-  await page.goto(`/issues/${child}/threads`);
-  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
 
   const done = await newIssue("A done issue with nothing in its tree");
   await patchIssue(done, { status: "done" });
@@ -194,24 +192,24 @@ test("conversation-rule-today: a child issue and a done issue whose trees hold n
     page,
     `/issues/${done}/conversation`,
     "issue-conversation-panel",
-    { panel: "today", tabs: TODAYS_TABS },
+    { panel: "today", tabs: TABS },
     () =>
       expect(conversationPanel(page).getByRole("region", { name: "Conversation" })).toBeVisible()
   );
 });
 
 // SLOW(>=2s): one page load, settled, and a move to another tab.
-test("conversation-rule-asked-today: ?conversation=today keeps today's page and no Threads tab on an issue with no parent, and the move to another tab keeps it", async ({
+test("conversation-rule-asked-today: ?conversation=today keeps today's conversation on an issue with no parent, and the move to another tab keeps it", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
-  const key = await newIssue("An issue read as today's page");
+  const key = await newIssue("An issue read as today's conversation");
   await post(key, "A thought written in the tree.");
   await expectNothingSwapped(
     page,
     `/issues/${key}/conversation?conversation=today`,
     "issue-conversation-panel",
-    { panel: "today", tabs: TODAYS_TABS },
+    { panel: "today", tabs: TABS },
     () => expect(todaysComposer(page)).toBeVisible()
   );
   await openView(page, "Spec");
@@ -220,11 +218,10 @@ test("conversation-rule-asked-today: ?conversation=today keeps today's page and 
   await expect(page).toHaveURL(new RegExp(`/issues/${key}/conversation\\?conversation=today$`));
   await expect(todaysComposer(page)).toBeVisible();
   await expect(page.getByTestId("tree-tab")).toHaveCount(0);
-  await expect(page.getByRole("tab", { exact: true, name: "Threads" })).toHaveCount(0);
 });
 
 // SLOW(>=2s): one page load.
-test("conversation-rule-asked-tree: ?conversation=tree draws the tree of a child issue that holds a post, with its Threads tab", async ({
+test("conversation-rule-asked-tree: ?conversation=tree draws the tree of a child issue that holds a post, under the eight tabs", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 800 });
@@ -235,8 +232,9 @@ test("conversation-rule-asked-tree: ?conversation=tree draws the tree of a child
   await expect(page.getByTestId("tree-tab")).toContainText(
     "A thought written in the child's tree."
   );
-  const tabs = page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab");
-  await expect(tabs).toHaveText(TREE_TABS.map((name) => new RegExp(`^${name}(\\s*\\d+)?$`)));
+  await expect(page.locator('[role="tablist"][aria-label="Issue detail"] [role="tab"]')).toHaveText(
+    tabWords
+  );
 });
 
 // SLOW(>=2s): one page load, settled.
@@ -250,7 +248,7 @@ test("conversation-rule-views: on an issue with no parent whose tree holds no re
     page,
     `/issues/${key}/spec`,
     "issue-spec-panel",
-    { panel: "tree", tabs: TREE_TABS },
+    { panel: "tree", tabs: TABS },
     async () => {
       await expect(viewPanel(page, "Spec")).toBeVisible();
       await expect(viewPanel(page, "Spec").locator('[data-tree-view="spec"]')).toBeVisible();
@@ -260,7 +258,7 @@ test("conversation-rule-views: on an issue with no parent whose tree holds no re
 });
 
 // SLOW(>=2s): one page load, settled, and two loads.
-test("conversation-rule-off: with the tree turned off, an issue with no parent whose tree holds a requirement keeps today's page and no Threads tab from the first paint; ?conversation=tree still draws its tree", async ({
+test("conversation-rule-off: with the tree turned off, an issue with no parent whose tree holds a requirement keeps today's conversation from the first paint; ?conversation=tree still draws its tree", async ({
   page,
 }) => {
   await page.route("**/auth/whoami", async (route) => {
@@ -279,17 +277,16 @@ test("conversation-rule-off: with the tree turned off, an issue with no parent w
     page,
     `/issues/${key}/conversation`,
     "issue-conversation-panel",
-    { panel: "today", tabs: TODAYS_TABS },
+    { panel: "today", tabs: TABS },
     () => expect(todaysComposer(page)).toBeVisible()
   );
   await expect(page.getByTestId("tree-tab")).toHaveCount(0);
-  await page.goto(`/issues/${key}/threads`);
-  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
 
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   await expect(page.getByTestId("tree-tab")).toContainText("The page keeps its words.");
-  const tabs = page.getByRole("tablist", { name: "Issue detail" }).getByRole("tab");
-  await expect(tabs).toHaveText(TREE_TABS.map((name) => new RegExp(`^${name}(\\s*\\d+)?$`)));
+  await expect(page.locator('[role="tablist"][aria-label="Issue detail"] [role="tab"]')).toHaveText(
+    tabWords
+  );
 });
 
 // SLOW(>=2s): a parent and two children; one settled load and three loads.
@@ -315,7 +312,7 @@ test("conversation-rule-child-spec: a child whose tree holds a requirement of it
     page,
     `/issues/${none}/spec`,
     "issue-spec-panel",
-    { panel: "today", tabs: TODAYS_TABS },
+    { panel: "today", tabs: TABS },
     async () => {
       await expect(viewPanel(page, "Spec")).toBeVisible();
       await expect(viewPanel(page, "Spec")).not.toBeEmpty();
@@ -345,15 +342,12 @@ test("conversation-rule-child-spec: a child whose tree holds a requirement of it
 });
 
 // SLOW(>=2s): two page loads.
-test("conversation-rule-new-page: a stored choice of the new page draws the tree on an issue with no parent, as ?conversation=tree does", async ({
+test("conversation-rule-new-page: the new page draws the tree on an issue with no parent, as ?conversation=tree does", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   const key = await newIssue("An issue read on the new page");
   await post(key, "A thought written in the tree.");
-  await page.addInitScript(() => {
-    localStorage.setItem("dispatch.issue.page:alice", "outline");
-  });
   for (const search of ["", "?conversation=tree"]) {
     await page.goto(`/issues/${key}/conversation${search}`);
     await expect(

@@ -4,12 +4,10 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { ApiError, api } from "../api/client";
+import { ApiError, api, NetworkError } from "../api/client";
 import type { Agent, InboxRow, IssueDetails, UserAgentState, UserAgentStates } from "../api/types";
 import { AuthGate } from "../app";
-import { CONTROL } from "../components/control-names";
 import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../components/focus-place";
-import { controlBar } from "./chips-line";
 import { commentThreadPage } from "./comment-fixture";
 import { jump, onFakeClock, onRealTurns } from "./fake-clock";
 import { nextFrame } from "./frames";
@@ -19,7 +17,6 @@ import { statesOf } from "./registry-states";
 import { installResizeObserver } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
 import { test } from "./unmounting-test";
-import { userOnFakeClock } from "./user";
 import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/NewIssueFrame";
@@ -29,7 +26,6 @@ import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { treeRowPath } from "../features/refs/page-routes";
 import { FIRST_BACKOFF_MS } from "../features/writes/keyed-write";
-import { userPreferenceStorageKey } from "../hooks/userPreference";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -106,6 +102,7 @@ const originalApi = {
   getMyAgentState: api.getMyAgentState,
   getMyInbox: api.getMyInbox,
   getMyState: api.getMyState,
+  getProjectArtifact: api.getProjectArtifact,
   listAgentMessages: api.listAgentMessages,
   listAgentStates: api.listAgentStates,
   listAgents: api.listAgents,
@@ -133,7 +130,7 @@ function renderShellAt(
   waiting = 0,
   unreadThreads = 0,
   listedAgents: Agent[] = [],
-  at = "/issues/CORE-1/children",
+  at = "/projects/CORE/documents/spec",
   readIssue: () => Promise<IssueDetails> = async () => issue
 ): QueryClient {
   setViewport(width);
@@ -203,6 +200,11 @@ function renderShellAt(
   api.listAgentStates = statesOf(() => listedAgents);
   api.getIssueSubscribers = async () => ({ rows: [] });
   api.listProjectArchitectureSources = async () => [];
+  api.getProjectArtifact = () =>
+    Promise.reject(
+      new NetworkError("/api/v1/projects/CORE/artifacts/spec", new TypeError("Failed to fetch"))
+    );
+  heldOutlineReads.push(...stubOutlineReads());
 
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -217,8 +219,11 @@ function renderShellAt(
   return queryClient;
 }
 
+const heldOutlineReads: { mockRestore(): void }[] = [];
+
 afterEach(() => {
   cleanup();
+  for (const read of heldOutlineReads.splice(0)) read.mockRestore();
   Object.assign(api, originalApi);
   setViewport(innerWidth);
   window.sessionStorage.removeItem("dispatch.agents.open:alice");
@@ -251,9 +256,7 @@ test("desktop exposes the persistent sidebar navigation and review margin", asyn
   expect(screen.queryByRole("button", { name: /Open review panel/ })).not.toBeInTheDocument();
 });
 
-test("with the new page stored, a link to a row of the tree draws the tree under the new head, and the review margin in Details", async () => {
-  const pageKey = userPreferenceStorageKey("alice", "issue.page");
-  window.localStorage.setItem(pageKey, "outline");
+test("a link to a row of the tree draws the tree under the new head, and the review margin in Details", async () => {
   const post = treeNode({ id: IDS.post, kind: "comment", text: "An invented post." });
   const row = `comment/${IDS.post}`;
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
@@ -261,7 +264,6 @@ test("with the new page stored, a link to a row of the tree draws the tree under
     return conversationPage([post]);
   }) as never);
   api.getInbox = async () => [];
-  const reads = stubOutlineReads();
   try {
     renderShellAt(1280, 0, 0, [], treeRowPath(issue.key, row));
 
@@ -279,8 +281,6 @@ test("with the new page stored, a link to a row of the tree draws the tree under
   } finally {
     cleanup();
     get.mockRestore();
-    for (const read of reads) read.mockRestore();
-    window.localStorage.removeItem(pageKey);
   }
 });
 
@@ -609,7 +609,7 @@ async function pressMenuAsSafari(user: UserEvent): Promise<void> {
 test.each([
   { at: "/", bar: "[data-inbox-phone-bar]", on: "the Inbox" },
   {
-    at: "/issues/CORE-1/conversation?issue_page=new",
+    at: "/issues/CORE-1/conversation",
     bar: "[data-issue-header]",
     on: "the new issue page",
   },
@@ -618,7 +618,6 @@ test.each([
   async ({ at, bar }) => {
     const user = userEvent.setup();
     api.getInbox = async () => [];
-    const reads = stubOutlineReads();
     const opener = () =>
       document.querySelector<HTMLElement>(`${bar} [aria-label='Open navigation']`);
     try {
@@ -630,7 +629,6 @@ test.each([
       expect(opener()).toHaveFocus();
     } finally {
       cleanup();
-      for (const read of reads) read.mockRestore();
     }
   }
 );
@@ -669,9 +667,8 @@ test.each([1100, 390])(
 
 test("Open navigation in the new issue page's rail, pressed as Safari presses it, gets the focus back when Escape closes the drawer", async () => {
   const user = userEvent.setup();
-  const reads = stubOutlineReads();
   try {
-    renderShellAt(1440, 0, 0, [], "/issues/CORE-1/conversation?issue_page=new");
+    renderShellAt(1440, 0, 0, [], "/issues/CORE-1/conversation");
     const opener = within(await screen.findByTestId("icon-rail")).getByRole("button", {
       name: "Open navigation",
     });
@@ -681,7 +678,6 @@ test("Open navigation in the new issue page's rail, pressed as Safari presses it
     expect(opener).toHaveFocus();
   } finally {
     cleanup();
-    for (const read of reads) read.mockRestore();
   }
 });
 
@@ -931,60 +927,16 @@ test("the desktop collapse control paints a rail and reserves its own gutter", a
   expect(screen.getByTestId("main-content")).not.toHaveClass("xl:pr-20");
 });
 
-test("Shift+S that shows the sidebar and narrows the Artifacts bar under a focused Upload hands the focus to More", async () => {
-  const sidebar = "dispatch.shell.sidebar:alice";
-  window.localStorage.setItem(sidebar, "hidden");
-  const sizes = installResizeObserver();
-  const original = Element.prototype.getBoundingClientRect;
-  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: Element
-  ) {
-    if (this.getAttribute("data-control") !== CONTROL.controlRow) return original.call(this);
-    return new DOMRect(0, 0, screen.queryByTestId("sidebar-rail") === null ? 600 : 800, 44);
-  });
-  api.listArtifacts = async () => [];
-  api.getIssueReferences = () => Promise.reject(new ApiError(503, { error: "unavailable" }));
-  try {
-    const queryClient = renderShellAt(1280, 0, 0, [], "/issues/CORE-1/artifacts");
-    const bar = await waitFor(() => controlBar("the Artifacts tab"));
-    const upload = await within(bar).findByRole("button", { name: "Upload" });
-    expect(screen.getByTestId("sidebar-rail")).toBeTruthy();
-    act(() => upload.focus());
-    expect(upload).toHaveFocus();
-    await onFakeClock(async () => {
-      const user = userOnFakeClock();
-      await user.keyboard("{Shift>}S{/Shift}");
-      expect(screen.queryByTestId("sidebar-rail")).toBeNull();
-      sizes.resize();
-      expect(within(bar).queryByRole("button", { name: "Upload" })).toBeNull();
-      expect(within(bar).getByRole("button", { name: "More" })).toHaveFocus();
-    });
-    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
-  } finally {
-    boxes.mockRestore();
-    sizes.restore();
-    window.localStorage.removeItem(sidebar);
-  }
-});
-
 test("Shift+M then Close before the issue read answers keeps the followed address from reopening Details", async () => {
   const drawerChoice = "dispatch.issue.drawer:alice";
   window.localStorage.setItem(drawerChoice, "shut");
   const user = userEvent.setup();
   const answer = Promise.withResolvers<IssueDetails>();
   let reads = 0;
-  const client = renderShellAt(
-    1440,
-    0,
-    0,
-    [],
-    "/issues/CORE-1/collaborators?issue_page=new",
-    () => {
-      reads += 1;
-      return answer.promise;
-    }
-  );
-  const outlineReads = stubOutlineReads();
+  const client = renderShellAt(1440, 0, 0, [], "/issues/CORE-1/collaborators", () => {
+    reads += 1;
+    return answer.promise;
+  });
   try {
     await screen.findByText("Loading issue…");
     await waitFor(() => expect(reads, "the issue read was not held").toBeGreaterThan(0));
@@ -1014,7 +966,6 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
   } finally {
     cleanup();
     client.clear();
-    for (const read of outlineReads) read.mockRestore();
     window.localStorage.removeItem(drawerChoice);
   }
 });

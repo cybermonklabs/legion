@@ -5,7 +5,7 @@ import { createIssue, createProject } from "./api";
 import { expect, type Locator, type Page, test } from "./test";
 import { comment } from "./tree-arrivals";
 
-const NEW_PAGE = "conversation=tree&issue_page=new";
+const NEW_PAGE = "conversation=tree";
 
 async function seedPost(): Promise<{ readonly id: string; readonly key: string }> {
   await createProject({ key: "MENU", name: "A row's menu" });

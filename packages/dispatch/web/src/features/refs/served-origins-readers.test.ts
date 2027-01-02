@@ -10,11 +10,12 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import { hereHref, setDispatchOrigins } from "../../api/origins";
 import { joinSplitLinks } from "../issue-page/joined-links";
-import { KeepNewIssuePage } from "../issue-page/new-page-parameter";
+import { KeepIssueParameter } from "../issue-page/new-page-parameter";
 import { RowText } from "../issue-page/RowText";
 import { citedReferences as rowCitedReferences } from "../issue-page/row-references";
 import { headRefs } from "./head-refs";
 import { citedReferences, warmMarkdownRenderer } from "./markdown-engine";
+import { THREADS_TAB } from "./page-routes";
 import { collectReferenceAnchors } from "./RefLink";
 import { useWholeRouteRead } from "./reference-queries";
 import { nodeRouteFromHref, referenceRouteFromHref } from "./routes";
@@ -194,13 +195,17 @@ async function rowClick(origin: string) {
   }
 }
 
-function newPageClick(origin: string) {
+function KeepThreads({ children }: { children?: ReactNode }): ReactNode {
+  return KeepIssueParameter({ ...THREADS_TAB, children });
+}
+
+function keptParameterClick(origin: string) {
   const view = render(
     createElement(
       MemoryRouter,
-      { initialEntries: ["/issues/CORE-2?issue_page=new"] },
+      { initialEntries: ["/issues/CORE-2?threads=1"] },
       createElement(
-        KeepNewIssuePage,
+        KeepThreads,
         null,
         createElement("a", { href: `${origin}/issues/CORE-2/activity#top` }, "the activity"),
         createElement(Place)
@@ -303,10 +308,10 @@ const readers: readonly (readonly [string, (origin: string) => unknown, unknown,
     { at: "/issues/CORE-1", leftToTheBrowser: true },
   ],
   [
-    "new-page-parameter.tsx's click on a rendered link from an address with ?issue_page=new",
-    newPageClick,
-    { at: "/issues/CORE-2/activity?issue_page=new#top", leftToTheBrowser: false },
-    { at: "/issues/CORE-2?issue_page=new", leftToTheBrowser: true },
+    "new-page-parameter.tsx's click on a rendered link from an address with ?threads=1",
+    keptParameterClick,
+    { at: "/issues/CORE-2/activity?threads=1#top", leftToTheBrowser: false },
+    { at: "/issues/CORE-2?threads=1", leftToTheBrowser: true },
   ],
   [
     "joined-links.ts's joinSplitLinks, which leaves a link the reference pass reads in its pieces",

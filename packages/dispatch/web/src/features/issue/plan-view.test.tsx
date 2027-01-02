@@ -23,12 +23,11 @@ import {
   viewNodes,
 } from "../conversation-tree/views/view-fixtures";
 import { DocumentRuntime } from "../doc/runtime";
+import { IssuePage } from "../issue-page/IssuePage";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { stepRecord } from "../steps/step-record-fixture";
-import { IssuePage } from "./IssuePage";
-import { TODAYS_FRAME } from "./TodaysIssueFrame";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -227,7 +226,7 @@ function openPlan(path = `/issues/${KEY}/plan`) {
             <MarginProvider>
               <Address />
               <Routes>
-                <Route element={<IssuePage {...TODAYS_FRAME} />} path="/issues/:key/*" />
+                <Route element={<IssuePage />} path="/issues/:key/*" />
               </Routes>
             </MarginProvider>
           </DocumentRuntime.Provider>
@@ -337,28 +336,25 @@ test("where a step serves a requirement of the tree, the tree's requirements sta
   expect(shape(alone), "the written plan is drawn otherwise beside the tree").toBe(whole);
 });
 
-test("where no step serves a requirement that stands in the tree, the view is the written plan alone, and only a plan that names such a requirement reads the tree", async () => {
+test("where no step serves a requirement that stands in the tree, the view is the written plan alone", async () => {
   const elsewhere = requirement("00000000-0000-4000-8000-000000000001");
-  const cases: readonly [string, readonly ArtifactBlock[], number][] = [
-    ["a plan without steps", [], 0],
-    ["a step that serves the spec", [planStep("t1", [SPEC_BLOCK])], 0],
-    ["a step that serves a rejected one", [planStep("t1", [requirement(VIEW_IDS.rGone)])], 1],
-    ["a step that serves one of another issue", [planStep("t1", [elsewhere])], 1],
+  const cases: readonly [string, readonly ArtifactBlock[]][] = [
+    ["a plan without steps", []],
+    ["a step that serves the spec", [planStep("t1", [SPEC_BLOCK])]],
+    ["a step that serves a rejected one", [planStep("t1", [requirement(VIEW_IDS.rGone)])]],
+    ["a step that serves one of another issue", [planStep("t1", [elsewhere])]],
   ];
-  for (const [name, plan, reads] of cases) {
+  for (const [name, plan] of cases) {
     blocks = plan;
-    treeReads = 0;
     const page = openPlan();
     const written = await planWords(page);
-    await waitFor(() => expect(treeReads, name).toBe(reads));
     await afterFrameAndTasks();
     expect([...panel().children], name).toEqual([written]);
-    expect(treeReads, name).toBe(reads);
     close();
   }
 });
 
-test("no other view of the issue reads the plan's blocks, names or runs for it", async () => {
+test("no other view of the issue reads the plan's runs for it, and the plan's blocks are read once, for the tab row", async () => {
   blocks = [planStep("t1", [requirement(VIEW_IDS.r1)])];
   let planReads = 0;
   answerRequests(
@@ -370,8 +366,9 @@ test("no other view of the issue reads the plan's blocks, names or runs for it",
   const page = openPlan(`/issues/${KEY}/spec`);
   const user = userEvent.setup();
   await waitFor(() => expect(document.querySelector('[data-tree-view="spec"]')).not.toBeNull());
+  await waitFor(() => expect(planReads).toBe(1));
   await afterFrameAndTasks();
-  expect(planReads).toBe(0);
+  expect({ planReads, runs: runs.mock.calls.length }).toEqual({ planReads: 1, runs: 0 });
   await user.keyboard("tp");
   await planWords(page);
   await waitFor(() => expect(part()).not.toBeNull());
@@ -581,7 +578,7 @@ test("a later read of the plan's blocks that fails takes the steps away with the
   ).toEqual(["t2"]);
 });
 
-test("a page that goes offline before the tree is read shows the written plan alone", async () => {
+test("a page that goes offline as the plan's blocks answer shows the written plan alone", async () => {
   readBlocks = async () => {
     onlineManager.setOnline(false);
     return Response.json({ blocks: [planStep("t1", [requirement(VIEW_IDS.r1)])] });
@@ -589,7 +586,6 @@ test("a page that goes offline before the tree is read shows the written plan al
   try {
     const written = await planWords(openPlan());
     await waitFor(() => expect(onScreen()).toEqual(["plan"]));
-    expect(treeReads).toBe(0);
     expect([...panel().children]).toEqual([written]);
   } finally {
     close();

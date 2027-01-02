@@ -28,7 +28,7 @@ import asksOpenBody from "./fixtures/asks-open.json";
 import issueBody from "./fixtures/issue.json";
 import type { DashboardNames } from "./useDashboardNames";
 import type { WaitingItem } from "./useWaitingItems";
-import { type DashboardPage, WAITING_STEP, WaitingList } from "./WaitingList";
+import { WAITING_STEP, WaitingList } from "./WaitingList";
 
 const ISSUE: IssueDetails = issueBody as unknown as IssueDetails;
 
@@ -46,11 +46,9 @@ const NAMES: DashboardNames = { excerptOf: () => "", published: NOTHING_PUBLISHE
 function PagedList({
   items,
   names,
-  page,
 }: {
   items: readonly WaitingItem[];
   names: DashboardNames;
-  page: DashboardPage;
 }): ReactNode {
   const [drawn, setDrawn] = useState(WAITING_STEP);
   return (
@@ -60,13 +58,12 @@ function PagedList({
       items={items}
       names={names}
       onMore={() => setDrawn((count) => count + WAITING_STEP)}
-      page={page}
       viewer="alice"
     />
   );
 }
 
-function drawList(items: readonly WaitingItem[], page: DashboardPage) {
+function drawList(items: readonly WaitingItem[]) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const list = (shown: readonly WaitingItem[], names: DashboardNames) => (
     <MemoryRouter>
@@ -74,7 +71,7 @@ function drawList(items: readonly WaitingItem[], page: DashboardPage) {
         <FocusedNodeProvider>
           <NoTooltips>
             <main>
-              <PagedList items={shown} names={names} page={page} />
+              <PagedList items={shown} names={names} />
             </main>
           </NoTooltips>
           <FocusedProbe />
@@ -126,7 +123,6 @@ test("a stale approval draws the chip with the version approved and the newer on
             items={[item]}
             names={{ excerptOf: () => "", published: NOTHING_PUBLISHED }}
             onMore={() => {}}
-            page="today"
             viewer="alice"
           />
         </NoTooltips>
@@ -149,13 +145,13 @@ test("a stale approval draws the chip with the version approved and the newer on
   }
 });
 
-test("on the new page an ask item that takes the focus sets the page's focused node to its ask", () => {
+test("an ask item that takes the focus sets the page's focused node to its ask", () => {
   const ask = {
     ...(asksOpenBody[0] as unknown as IssueAskRow),
     issue_key: ISSUE.key,
   } satisfies IssueAskRow;
   const item: WaitingItem = { ask, at: ask.created_at, id: ask.id, kind: "question" };
-  const view = drawList([item], "new");
+  const view = drawList([item]);
   try {
     const probe = screen.getByTestId("focused-probe");
     expect(probe.textContent, "the focused node was set before the focus moved").toBe("");
@@ -185,26 +181,7 @@ test("on the new page an ask item that takes the focus sets the page's focused n
   }
 });
 
-test("on today's page an ask item that takes the focus sets no focused node", () => {
-  const ask = {
-    ...(asksOpenBody[0] as unknown as IssueAskRow),
-    issue_key: ISSUE.key,
-  } satisfies IssueAskRow;
-  const item: WaitingItem = { ask, at: ask.created_at, id: ask.id, kind: "question" };
-  const view = drawList([item], "today");
-  try {
-    const answer = screen
-      .getByTestId(`dashboard-item-question-${ask.id}`)
-      .querySelector<HTMLElement>("[data-ask-answer]");
-    if (answer === null) throw new Error("the question's item draws no answer box");
-    act(() => answer.focus());
-    expect(screen.getByTestId("focused-probe").textContent).toBe("");
-  } finally {
-    view.unmount();
-  }
-});
-
-test("on today's page an ask withdrawn elsewhere while its answer box holds the focus leaves the focus on the body, not on main", () => {
+test("an ask withdrawn elsewhere while its answer box holds the focus leaves the focus on the body, not on main", () => {
   const ask = {
     ...(asksOpenBody[0] as unknown as IssueAskRow),
     issue_key: ISSUE.key,
@@ -222,7 +199,6 @@ test("on today's page an ask withdrawn elsewhere while its answer box holds the 
               items={items}
               names={{ excerptOf: () => "", published: NOTHING_PUBLISHED }}
               onMore={() => {}}
-              page="today"
               viewer="alice"
             />
           </main>
@@ -259,7 +235,7 @@ test("a converted decision waiting on the reader is named by its first paragraph
     id: "d-1",
     kind: "decision",
   };
-  const view = drawList([item], "today");
+  const view = drawList([item]);
   try {
     const drawn = screen.getByTestId("dashboard-item-decision-d-1");
     expect(await within(drawn).findByText("We write no file beside the database.")).toBeDefined();
@@ -285,7 +261,7 @@ test("a decision drawn again from the same entry keeps its heading's and body's 
       `Decision ${index + 1} says why.`
     )
   );
-  const view = drawList(items, "today");
+  const view = drawList(items);
   try {
     const first = screen.getByTestId("dashboard-item-decision-d-1");
     const body = await within(first).findByText("Decision 1 says why.");
@@ -351,7 +327,7 @@ function questions(count: number): readonly WaitingItem[] {
 
 test("Show the next five keeps the focus while items are left, and gives it to the first new item when none is", async () => {
   const items = questions(WAITING_STEP * 2 + 1);
-  const view = drawList(items, "new");
+  const view = drawList(items);
   try {
     const user = userEvent.setup();
     const more = screen.getByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_five}`) });
@@ -370,7 +346,7 @@ test("Show the next five keeps the focus while items are left, and gives it to t
 
 test("Show the next five gives its focus to the first item that was not drawn at the press, also where it was drawn before", async () => {
   const items = questions(WAITING_STEP + 3);
-  const view = drawList(items.slice(1), "new");
+  const view = drawList(items.slice(1));
   try {
     const pushedOut = screen.getByTestId(`dashboard-item-question-ask-${WAITING_STEP}`);
     view.redraw(items);
@@ -388,7 +364,7 @@ test("Show the next five gives its focus to the first item that was not drawn at
 
 test("Show the next five gives its focus to the last item itself when the items left go away and none comes", () => {
   const items = questions(WAITING_STEP + 1);
-  const view = drawList(items, "new");
+  const view = drawList(items);
   try {
     const more = screen.getByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_five}`) });
     act(() => more.focus());
@@ -404,7 +380,7 @@ test("Show the next five gives its focus to the last item, and leaves the page o
   const items = questions(WAITING_STEP * 2 + 1);
   const sight = installIntersectionObserver();
   const scrollBy = spyOn(window, "scrollBy");
-  const view = drawList(items, "new");
+  const view = drawList(items);
   try {
     const more = screen.getByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_five}`) });
     act(() => more.focus());
@@ -426,7 +402,7 @@ test("Show the next five gives its focus to the last item, and leaves the page o
 });
 
 test("Show the next five gives its focus to the heading when no item is left at all", () => {
-  const view = drawList(questions(WAITING_STEP + 1), "new");
+  const view = drawList(questions(WAITING_STEP + 1));
   try {
     const more = screen.getByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_five}`) });
     act(() => more.focus());

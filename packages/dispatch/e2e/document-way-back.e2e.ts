@@ -1,5 +1,5 @@
 /** @stack real a correction and two deletes written and then re-read on the open page, the issue's
- *  list and its Activity; a delete from the document's own page leaves the person on its address,
+ *  list and its history; a delete from the document's own page leaves the person on its address,
  *  which the issue's list no longer holds and which offers no way to bring the document back */
 import { expect, type Page, test } from "@playwright/test";
 
@@ -15,6 +15,8 @@ import {
 import { documentEditor, holdFirstRequest } from "./editor";
 import { barAction } from "./filters";
 import { expectStillOnBody, scrollOffsets } from "./frames";
+import { marginShell } from "./issue-page";
+import { historyEntries } from "./issue-page-m";
 import { onBody } from "./keyboard-issue";
 import { resetDatabase } from "./reset";
 import { safariPress } from "./safari-press";
@@ -100,8 +102,8 @@ test("a document's title is corrected and a document made by mistake is deleted,
     "spare-notes"
   );
 
-  await page.getByRole("tab", { name: "Activity" }).click();
-  const lines = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
+  await navigateInApp(page, `/issues/${issue.key}/activity`);
+  const lines = historyEntries(page);
   await expect(lines.filter({ hasText: "renamed Lauch notes to Launch notes" })).toHaveCount(1);
   await expect(lines.filter({ hasText: "removed Draft notes" })).toHaveCount(1);
   await expect(lines.filter({ hasText: "removed Spare notes" })).toHaveCount(1);
@@ -134,9 +136,9 @@ test("a correction that lands after a live update took away the control the read
   const header = page.getByTestId("artifact-header");
   await expect(documentEditor(page)).toBeAttached();
   await expect(header.getByRole("heading", { name: "Lauch notes" })).toBeVisible();
-  const release = page
-    .getByTestId("issue-attention")
-    .getByRole("button", { name: `Release the claim on ${issue.key}` });
+  const release = marginShell(page).getByRole("button", {
+    name: `Release the claim on ${issue.key}`,
+  });
   await expect(release).toBeVisible();
 
   await header.getByRole("button", { name: "Correct title" }).focus();

@@ -5,8 +5,8 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useEffect } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { ApiError, api } from "../api/client";
+import { issueCommentsKey, issueQuery } from "../api/queries";
 import { DispatchQueryClient } from "../api/query-client";
 import type {
   Actor,
@@ -32,7 +32,6 @@ import {
   specArtifact,
   stubDocumentBridge,
 } from "../features/margin/margin-fixture";
-import { issueMarginCommentsKey } from "../features/margin/useMarginItems";
 import { buildIssuePath } from "../features/refs/page-routes";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SendStoppedError } from "../features/writes/keyed-write";
@@ -348,6 +347,7 @@ export async function openMarginThread(user: UserEvent, id: string): Promise<voi
 export function marginClient(comments: readonly Comment[]): QueryClient {
   const queryClient = newQueryClient();
   queryClient.setQueryData(["issue", issue.key], issue);
+  queryClient.setQueryData(issueQuery(issue.key, true).queryKey, issue);
   queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["asks", issue.key, "open"], []);
@@ -356,13 +356,17 @@ export function marginClient(comments: readonly Comment[]): QueryClient {
     []
   );
   queryClient.setQueryData(["user-state"], {});
-  queryClient.setQueryData(issueMarginCommentsKey(issue.key, issue.primary_artifact_id), comments);
+  queryClient.setQueryData(issueCommentsKey(issue.key), comments);
   return queryClient;
 }
 
-export function marginPage(queryClient: QueryClient, children: ReactNode): ReactNode {
+export function marginPage(
+  queryClient: QueryClient,
+  children: ReactNode,
+  at = buildIssuePath({ key: issue.key, kind: "issue" })
+): ReactNode {
   return (
-    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+    <MemoryRouter initialEntries={[at]}>
       <QueryClientProvider client={queryClient}>
         <MarginProvider>
           {children}

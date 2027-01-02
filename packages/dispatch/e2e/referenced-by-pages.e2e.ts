@@ -1,6 +1,6 @@
-/** The first page of an issue's Referenced by list, and the next, as the foot of today's page and
- *  of the new page draw them, against the same surface's rows of today's whole read, for a reader
- *  who may read every source and one who may not; the count the new page's Show more and its
+/** The first page of an issue's Referenced by list, and the next, as the foot of the issue page
+ *  draws them, against the same surface's rows of today's whole read, for a reader who may read
+ *  every source and one who may not; the count the page's Show more and its
  *  foot's control name only once a count's read has answered, after a remount too, from the
  *  pages held; the list opened again after its pages left the query cache, which reads up to the
  *  rows it was asked for, also when it is closed and opened again during that read, and offers
@@ -121,9 +121,9 @@ async function firstPageAndNext(
   browser: Browser,
   testInfo: TestInfo,
   seeded: ReferencedBySeed,
-  surface: ListSurface,
   login: Reader
 ): Promise<void> {
+  const surface = "details";
   const rows = await readerRows(seeded, login, surface);
   const what = `${surface}'s list as ${login} at ${widthOf(testInfo)} px`;
   const context = await asUser(browser, login);
@@ -168,13 +168,8 @@ async function firstPageAndNext(
       rows.length
     );
     await expect(control).toHaveText(`${PROPERTY_LABELS.referenced_by} (${rows.length})`);
-    await expect(
-      more,
-      surface === "details"
-        ? `${what}: Show more does not name the count less the rows drawn`
-        : `${what}: the foot of today's page names a count in Show more`
-    ).toHaveText(
-      surface === "details" ? showMoreName(rows.length - PAGE_ROWS) : CONTROL_LABELS.show_more
+    await expect(more, `${what}: Show more does not name the count less the rows drawn`).toHaveText(
+      showMoreName(rows.length - PAGE_ROWS)
     );
     await expectNothingLater(page, traffic, () => expect(more).toBeVisible());
     expect(pageReads, `${what} read a page the reader did not ask for`).toEqual(
@@ -197,30 +192,19 @@ async function firstPageAndNext(
         message: `${what}: the press drew other rows than 21 to 40`,
       })
       .toEqual(rows.slice(0, 2 * PAGE_ROWS).map((edge) => edge.created_at));
-    if (surface === "details") {
-      await expect(more).toHaveText(showMoreName(rows.length - 2 * PAGE_ROWS));
-    }
+    await expect(more).toHaveText(showMoreName(rows.length - 2 * PAGE_ROWS));
   } finally {
     await context.close();
   }
 }
 
 // SLOW(>=2s): fifty links seeded, then two readers each load the issue and read two pages.
-test("the foot of today's page opens Referenced by on its first page from one first-page read, names its count only once the count answers, and Show more reads the next @phone", async ({
+test("the foot of the issue page opens Referenced by on its first page from one first-page read, names its count only once the count answers, and Show more reads the next @phone", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(60_000);
   const seeded = await seedReferencedBy();
-  for (const login of READERS) await firstPageAndNext(browser, testInfo, seeded, "header", login);
-});
-
-// SLOW(>=2s): fifty links seeded, then two readers each load the issue and read two pages.
-test("the foot of the new page opens Referenced by on its first page from one first-page read, names its count only once the count answers, and Show more reads the next @phone", async ({
-  browser,
-}, testInfo) => {
-  test.setTimeout(60_000);
-  const seeded = await seedReferencedBy();
-  for (const login of READERS) await firstPageAndNext(browser, testInfo, seeded, "details", login);
+  for (const login of READERS) await firstPageAndNext(browser, testInfo, seeded, login);
 });
 
 const QUERY_CACHE_LIFETIME_MS = 5 * 60_000;

@@ -15,7 +15,6 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { openField } from "./inbox-view";
-import { withIssuePage } from "./issue-page-option";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -342,8 +341,7 @@ test("Check-ins lists the reader's quiet thread and the issue links to an exact 
     await openCheckIn(await owner.newPage(), `/issues/${watched.key}`, true);
     await openCheckIn(await context.newPage(), `/issues/${watched.key}`, false);
 
-    await withIssuePage(context, "alice");
-    await page.goto(`/issues/${watched.key}/threads?issue_page=new`);
+    await page.goto(`/issues/${watched.key}/threads`);
     const held = inboxRow(page, replyRowId(outside));
     await expect(held.getByRole("img", { name: "Check-ins", exact: true })).toBeVisible();
     await expect(inboxRow(page, replyRowId(plain))).toBeVisible();

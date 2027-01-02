@@ -43,17 +43,9 @@ import {
   WIDTH_KEY,
   watchBoxes,
 } from "./issue-page-drawer";
-import { withIssuePage } from "./issue-page-option";
 import { actionsControl, actionsMenu } from "./issue-page-p";
-import { test as dispatchTest, expect, type Locator, type Page } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
-
-const test = dispatchTest.extend({
-  context: async ({ context, signedIn }, use) => {
-    if (signedIn !== false) await withIssuePage(context, signedIn);
-    await use(context);
-  },
-});
 
 const BESIDE_THE_BODY = [
   { height: 900, width: 1440 },

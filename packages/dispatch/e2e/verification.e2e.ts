@@ -14,6 +14,7 @@ import {
 } from "./api";
 import { connectedDot, documentEditor, paste, placeCaret } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { historyEntries } from "./issue-page-m";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -597,7 +598,7 @@ End.
     await expect(ciCheckOf("c-fresh")).toHaveText(ciRun);
 
     await page.goto(`/issues/${issue.key}/activity`);
-    const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
+    const rows = historyEntries(page);
     for (const { id, rule } of brokenCIChecks) {
       await expect(rows.filter({ hasText: `refused check ${id}: ${rule}` })).toHaveCount(1);
     }

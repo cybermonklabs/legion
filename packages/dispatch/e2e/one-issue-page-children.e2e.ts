@@ -57,7 +57,7 @@ async function seedFamily(): Promise<Family> {
 }
 
 async function open(page: Page, key: string, tab: string): Promise<void> {
-  await page.goto(`/issues/${key}/${tab}?conversation=tree&issue_page=new`);
+  await page.goto(`/issues/${key}/${tab}?conversation=tree`);
   await expect(
     page.locator("[data-issue-page]"),
     `${key}/${tab} is not the one issue page`

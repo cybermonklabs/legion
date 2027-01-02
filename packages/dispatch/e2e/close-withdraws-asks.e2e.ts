@@ -21,12 +21,17 @@ import {
   reconnectedSockets,
 } from "./editor";
 import { inboxRow } from "./inbox-pane";
+import { marginShell } from "./issue-page";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const asker = { actor: { id: "e2e-seed", kind: "session" } as Actor, as: "agent" as const };
 
 const PROBE = { intervals: [50, 50, 100, 200, 500] };
+
+function reviewRow(page: Page): Locator {
+  return marginShell(page).getByTestId("issue-review");
+}
 
 const decisionBlock =
   ':::ask{#decision urgency="high" multiple="false" state="open"}\nShip now?\n\n- Ship: Release it\n- Hold: Wait for review\n:::\n';
@@ -106,14 +111,14 @@ async function openIssueAndInbox(
   const page = await alice.newPage();
   const sockets = countDocumentSockets(page, seeded.artifactId);
   if (clock) await page.clock.install();
-  await Promise.all([inbox.goto("/"), page.goto(`/issues/${seeded.key}`)]);
+  await Promise.all([inbox.goto("/"), page.goto(`/issues/${seeded.key}/spec`)]);
   for (const id of seeded.askIds) {
     await expect(inboxRow(inbox, id)).toBeVisible();
   }
   const decision = documentEditor(page).locator('[data-dispatch-ask-block="decision"]');
   await expectOpenDecision(decision);
-  await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (3)");
-  await expect(page.getByRole("button", { name: "Awaiting approval" })).toBeVisible();
+  await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you · 3");
+  await expect(reviewRow(page).getByRole("button", { name: "Awaiting approval" })).toBeVisible();
   return { decision, inbox, page, sockets };
 }
 
@@ -182,7 +187,7 @@ test("a person's Close withdraws the issue's asks and writes one version showing
     );
     await page.getByRole("button", { name: "Reopen" }).click();
     await expect(page.getByRole("button", { name: "Close issue" })).toBeVisible();
-    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (3)");
+    await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you · 3");
     await expect(decision.getByTestId("ask-resolution-badge")).toHaveCount(0);
     await expect(decision).not.toContainText("Withdrawn");
     await reconnectedSockets(page, sockets, 3);
@@ -191,7 +196,7 @@ test("a person's Close withdraws the issue's asks and writes one version showing
     await expect(page.getByText("Reload to edit.")).toHaveCount(0);
     await expectOpenDecision(decision);
     await expect(decision.getByRole("radio", { name: "Hold Wait for review" })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Awaiting approval" })).toBeVisible();
+    await expect(reviewRow(page).getByRole("button", { name: "Awaiting approval" })).toBeVisible();
     for (const id of seeded.askIds) {
       await expect(inboxRow(inbox, id)).toBeVisible();
     }

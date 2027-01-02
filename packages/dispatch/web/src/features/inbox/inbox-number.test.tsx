@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect } from "bun:test";
+import { afterEach, beforeAll, expect, spyOn } from "bun:test";
 import type { CredentialPendingResponse } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -8,25 +8,30 @@ import { MemoryRouter } from "react-router-dom";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
-import { api } from "../../api/client";
+import { api, NetworkError } from "../../api/client";
 import { AuthGate } from "../../app";
 import "../issue-page/IssuePage";
+import "../issue-page/NewIssueFrame";
 import "../margin/Margin";
 import { issueDetails } from "../issue-page/issue-read-fixtures";
+import { stubReads } from "../issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
+import { COMPACT_VIEWPORT_QUERY, MD_VIEWPORT_QUERY } from "../shell/useDialog";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
 const issue = issueDetails();
+const DOCUMENT_ADDRESS = "/projects/CORE/documents/spec";
 
 const originalApi = { ...api };
 const originalMatchMedia = window.matchMedia;
+const heldReads: { mockRestore(): void }[] = [];
 
 afterEach(() => {
   cleanup();
+  for (const read of heldReads.splice(0)) read.mockRestore();
   Object.assign(api, originalApi);
   window.matchMedia = originalMatchMedia;
 });
@@ -37,7 +42,9 @@ function setViewport(width: number): void {
       addEventListener: () => {},
       addListener: () => {},
       dispatchEvent: () => true,
-      matches: query === COMPACT_VIEWPORT_QUERY && width < 1280,
+      matches:
+        (query === COMPACT_VIEWPORT_QUERY && width < 1280) ||
+        (query === MD_VIEWPORT_QUERY && width >= 768),
       media: query,
       onchange: null,
       removeEventListener: () => {},
@@ -49,7 +56,7 @@ const ONE_CREDENTIAL_REQUEST = {
   pending: [{ id: "req-1", state: "pending" }],
 } as unknown as CredentialPendingResponse;
 
-function renderShellAt(width: number): void {
+function renderShellAt(width: number, at = DOCUMENT_ADDRESS): void {
   setViewport(width);
   api.whoAmI = async () => ({ event_head: "0", kind: "user", login: "alice" });
   api.getMyInbox = async () => ({
@@ -85,16 +92,36 @@ function renderShellAt(width: number): void {
   api.listAgentStates = statesOf(() => []);
   api.getIssueSubscribers = async () => ({ rows: [] });
   api.listProjectArchitectureSources = async () => [];
+  api.getProjectArtifact = () =>
+    Promise.reject(
+      new NetworkError("/api/v1/projects/CORE/artifacts/spec", new TypeError("Failed to fetch"))
+    );
 
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter initialEntries={[`/issues/${issue.key}/children`]}>
+      <MemoryRouter initialEntries={[at]}>
         <AuthGate />
       </MemoryRouter>
     </QueryClientProvider>
+  );
+}
+
+function stubIssuePageReads(): void {
+  heldReads.push(
+    ...stubReads(),
+    spyOn(api, "getIssueEvents").mockResolvedValue([]),
+    spyOn(api, "listHandoffs").mockResolvedValue([]),
+    spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
+    spyOn(api, "listAskThreads").mockResolvedValue({ before: null, remaining: 0, threads: [] }),
+    spyOn(api, "getIssueCollaborators").mockResolvedValue({
+      agents: [],
+      issue_key: issue.key,
+      legion_registry: "ok",
+      people: [],
+    })
   );
 }
 
@@ -106,6 +133,17 @@ test("the rail draws the one read's number plus the credential request, and its 
     expect(within(navigation).getByRole("link", { name: /^Inbox/ })).toHaveAccessibleName("Inbox 6")
   );
   expect(within(navigation).getByRole("link", { name: /^Agents/ })).toHaveAccessibleName("Agents");
+});
+
+test("at an issue's address, the icon rail draws the same number, and its Agents entry no count", async () => {
+  stubIssuePageReads();
+  renderShellAt(1440, `/issues/${issue.key}`);
+
+  const rail = await screen.findByRole("navigation", { name: "App" });
+  await waitFor(() =>
+    expect(within(rail).getByRole("link", { name: /^Inbox/ })).toHaveAccessibleName("Inbox 6")
+  );
+  expect(within(rail).getByRole("link", { name: /^Agents/ })).toHaveAccessibleName("Agents");
 });
 
 test("the compact header draws the same number on its one Inbox link, and no second count", async () => {

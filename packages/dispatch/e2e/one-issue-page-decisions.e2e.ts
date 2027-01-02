@@ -20,7 +20,6 @@ import { type ReviewListSeed, seedDecisionsFilter, seedReviewList } from "./issu
 import { gotoIssue, openDetails, phase } from "./issue-page";
 import { DESKTOP, PHONE } from "./issue-page-g";
 import { liveUpdateTakesTheParentLink } from "./issue-page-h";
-import { withIssuePage } from "./issue-page-option";
 import { seedDecisionsLayout } from "./issue-page-q";
 import { onBody } from "./keyboard-issue";
 import { expect, type Locator, type Page, test } from "./test";
@@ -398,7 +397,6 @@ async function lateParts(browser: Browser, late: Late): Promise<void> {
   );
   const reader = await asUser(browser, "alice");
   try {
-    await withIssuePage(reader, "alice");
     const page = await reader.newPage();
     await page.setViewportSize(DESKTOP);
     const released = Promise.withResolvers<void>();

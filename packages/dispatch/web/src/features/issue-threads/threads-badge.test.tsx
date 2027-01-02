@@ -1,17 +1,37 @@
 import { afterEach, expect, test } from "bun:test";
-import type { Ask, InboxRow, MyRepliesResponse, MyReplyThreadRow } from "@legion/contracts";
+import type {
+  Ask,
+  InboxRow,
+  IssueCheckResults,
+  IssueCoverage,
+  IssueDecisions,
+  MyRepliesResponse,
+  MyReplyThreadRow,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { inboxQuery, whoAmIQuery } from "../../api/queries";
+import {
+  inboxQuery,
+  issueCoverageQuery,
+  standingResultsQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
+import { issueDecisionsQuery } from "../doc/spec-marks";
 import { openAsk } from "../inbox/ask-card-fixture";
-import { IssueTabs } from "../issue/IssueTabs";
+import { NewIssueTabs } from "../issue-page/NewIssueTabs";
 import { issue } from "../margin/margin-fixture";
-import { threadsTabOn } from "../refs/page-routes";
+import { KeymapProvider } from "../shell/KeymapProvider";
+
+const { happyDOM, innerWidth } = window as unknown as {
+  happyDOM: { setViewport(size: { width: number }): void };
+  innerWidth: number;
+};
 
 afterEach(() => {
   cleanup();
+  act(() => happyDOM.setViewport({ width: innerWidth }));
 });
 
 function reply(
@@ -71,6 +91,15 @@ function seeded(): QueryClient {
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  client.setQueryData(issueCoverageQuery("CORE-1").queryKey, {
+    requirements: [],
+  } as unknown as IssueCoverage);
+  client.setQueryData(standingResultsQuery("CORE-1", false).queryKey, {
+    checks: [],
+  } as unknown as IssueCheckResults);
+  client.setQueryData(issueDecisionsQuery("CORE-1", true).queryKey, {
+    entries: [],
+  } as unknown as IssueDecisions);
   const rows = [
     reply("mine", true, { id: "alice", kind: "user" }),
     reply("read", false, { id: "alice", kind: "user" }),
@@ -90,44 +119,33 @@ function seeded(): QueryClient {
   return client;
 }
 
-function drawTabs(client: QueryClient, path: string) {
-  const search = path.includes("?") ? path.slice(path.indexOf("?")) : "";
+function drawTabs(client: QueryClient) {
+  happyDOM.setViewport({ width: 1440 });
   return render(
-    <MemoryRouter initialEntries={[path]}>
+    <MemoryRouter initialEntries={["/issues/CORE-1/spec"]}>
       <QueryClientProvider client={client}>
-        <IssueTabs
-          activeTab="spec"
-          issue={{ ...issue, artifacts: [] }}
-          onBeforeTabChange={() => {}}
-          onSelect={() => {}}
-          page={{
-            asked: undefined,
-            threads: threadsTabOn(search),
-            tree: false,
-            views: "today",
-            works: false,
-            written: true,
-          }}
-        />
+        <KeymapProvider>
+          <NewIssueTabs
+            activeTab="spec"
+            issue={{ ...issue, artifacts: [] }}
+            onBeforeTabChange={() => {}}
+            onSelect={() => {}}
+            page={{ asked: undefined, tree: false, views: "today", works: false, written: true }}
+          />
+        </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
 }
 
-test("behind ?threads=1 the Threads tab counts the threads that wait on the reader, each once, and without it the tab row reads nothing", () => {
-  drawTabs(seeded(), "/issues/CORE-1/spec?threads=1");
-  expect(screen.getByRole("tab", { name: "Threads 3" })).not.toBeNull();
-  cleanup();
+const threadsTab = () =>
+  screen
+    .getAllByRole("tab", { name: /^Threads/u })
+    .filter((tab) => tab.closest("[inert]") === null);
 
-  const plain = new QueryClient();
-  drawTabs(plain, "/issues/CORE-1/spec");
-  expect(screen.queryByRole("tab", { name: /^Threads/u })).toBeNull();
-  expect(
-    plain
-      .getQueryCache()
-      .getAll()
-      .filter((query) => query.state.fetchStatus !== "idle" || query.state.dataUpdatedAt !== 0)
-  ).toEqual([]);
+test("the Threads tab counts the threads that wait on the reader, each once", () => {
+  drawTabs(seeded());
+  expect(threadsTab().map((tab) => tab.textContent)).toEqual(["Threads 3"]);
 });
 
 test("the Threads tab draws no count when nothing waits on the reader", () => {
@@ -137,6 +155,6 @@ test("the Threads tab draws no count when nothing waits on the reader", () => {
     rows: [],
     total: 0,
   } as unknown as MyRepliesResponse);
-  drawTabs(client, "/issues/CORE-1/spec?threads=1");
-  expect(screen.getByRole("tab", { name: "Threads" }).textContent).toBe("Threads");
+  drawTabs(client);
+  expect(threadsTab().map((tab) => tab.textContent)).toEqual(["Threads"]);
 });

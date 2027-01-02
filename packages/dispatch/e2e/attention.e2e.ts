@@ -1,10 +1,7 @@
 /** @stack real the new card arrives over the live socket; a read-mark write moves under the
  *  reader */
 import { createComment, createIssue, createMessage, createProject, putIssueState } from "./api";
-import { holdFirstRequest } from "./editor";
-import { focusLabel, frameAndTask } from "./focus";
-import { settledValue } from "./settled";
-import { expect, type Locator, type Page, type Route, test } from "./test";
+import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const session = {
@@ -37,19 +34,6 @@ async function readingAnchor(page: Page, root: string, item: string): Promise<st
   );
   expect(value).not.toBeNull();
   return value ?? "";
-}
-
-function olderEventsOf(issueKey: string): RegExp {
-  return new RegExp(`/api/v1/issues/${issueKey}/events\\?(?:[^#]*&)?before=\\d+(?:&|$)`, "u");
-}
-
-async function showControlAtEnd(page: Page, control: Locator): Promise<void> {
-  await settledValue("the control at the end of the Activity list", async () => {
-    await control.scrollIntoViewIfNeeded();
-    await frameAndTask(page);
-    return control.boundingBox();
-  });
-  await expect(control).toBeInViewport({ ratio: 1 });
 }
 
 test("a reader scrolled up keeps their Conversation viewport when a new card arrives", async ({
@@ -146,139 +130,6 @@ test("a reader at the Conversation top follows a new card", async ({ browser }) 
   } finally {
     await context.close();
   }
-});
-
-// SLOW(>=2s): Write enough real events to cross the Activity tab's 200-row page boundary.
-test("loading older Activity rows keeps the reader anchor", async ({ browser }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Older events" });
-  for (let index = 0; index < 205; index += 1) {
-    await createMessage(issue.key, { body: `Older message ${index}` }, session);
-  }
-
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.goto(`/issues/${issue.key}/conversation`);
-    await expect(page.getByRole("button", { name: "Load older" })).toHaveCount(0);
-
-    const { held } = await holdFirstRequest(page, olderEventsOf(issue.key), { method: "GET" });
-    await page.goto(`/issues/${issue.key}/activity`);
-    await showControlAtEnd(page, page.getByRole("button", { name: /^(?:Load older|Loading…)$/u }));
-    const read = await held;
-
-    const sequence = await readingAnchor(page, '[aria-label="Issue activity"]', "data-event-seq");
-    const anchor = page.locator(`[data-event-seq="${sequence}"]`);
-    const before = (await anchor.boundingBox())?.y;
-    await read.continue();
-
-    await expect(
-      page
-        .getByRole("list", { name: "Issue activity" })
-        .getByRole("listitem")
-        .filter({ hasText: "created the issue" })
-    ).toHaveCount(1);
-    await expect.poll(async () => (await anchor.boundingBox())?.y).toBe(before);
-  } finally {
-    await context.close();
-  }
-
-  for (const { above, options, reader } of [
-    { above: 24, options: {}, reader: "a reader just above the page's end" },
-    {
-      above: 0,
-      options: { hasTouch: true, isMobile: true, viewport: { height: 844, width: 390 } },
-      reader: "a reader on a phone",
-    },
-  ]) {
-    const readerContext = await asUser(browser, "alice", options);
-    try {
-      const page = await readerContext.newPage();
-      const refuse = (route: Route) =>
-        route.fulfill({ body: JSON.stringify({ error: "the log is down" }), status: 500 });
-      await page.route(olderEventsOf(issue.key), refuse);
-      await page.goto(`/issues/${issue.key}/activity`);
-      const activity = page.getByRole("region", { name: "Activity", exact: true });
-      await showControlAtEnd(
-        page,
-        activity.getByRole("button", { name: /^(?:Load older|Loading…|Retry)$/u })
-      );
-      const retry = activity.getByRole("button", { name: "Retry", exact: true });
-      await expect(retry, reader).toBeVisible();
-      await showControlAtEnd(page, retry);
-      await page.evaluate((by) => window.scrollBy(0, -by), above);
-      await expect(retry).toBeInViewport({ ratio: 1 });
-
-      const rows = page.locator("[data-event-seq]");
-      const oldest = Number(await rows.last().getAttribute("data-event-seq"));
-      const anchor = page.locator(`[data-event-seq="${oldest}"]`);
-      const added = page.locator(`[data-event-seq="${oldest - 1}"]`);
-      const before = (await anchor.boundingBox())?.y;
-      await page.unroute(olderEventsOf(issue.key), refuse);
-      await retry.click();
-
-      await expect(rows.filter({ hasText: "created the issue" }), reader).toHaveCount(1);
-      const focused = anchor.or(added).locator(":focus");
-      await expect(focused, `${reader}: the last row before, or the first added`).toBeInViewport({
-        ratio: 1,
-      });
-      expect((await anchor.boundingBox())?.y, reader).toBe(before);
-    } finally {
-      await readerContext.close();
-    }
-  }
-});
-
-// SLOW(>=2s): Write enough real events to cross the Activity tab's 200-row page boundary.
-test("Load older keeps the focus while the older Activity rows are read, and hands it to the first of them", async ({
-  page,
-}) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Older events" });
-  for (let index = 0; index < 200; index += 1) {
-    await createMessage(issue.key, { body: `Older message ${index}` }, session);
-  }
-
-  const { held } = await holdFirstRequest(page, olderEventsOf(issue.key), { method: "GET" });
-  await page.goto(`/issues/${issue.key}/activity`);
-  const activity = page.getByRole("list", { name: "Issue activity" });
-  const events = activity.locator("[data-event-seq]");
-  const created = events.filter({ hasText: "created the issue" });
-  const older = page
-    .getByRole("region", { name: "Activity", exact: true })
-    .getByRole("button", { name: /^(?:Load older|Loading…)$/u });
-  await showControlAtEnd(page, older);
-  const read = await held;
-  await expect(events.last(), "the first page holds 200 of the 201 events").toHaveAttribute(
-    "data-event-seq",
-    "2"
-  );
-  await expect(created).toHaveCount(0);
-  await events.last().getByRole("button", { name: "Pin", exact: true }).focus();
-  await page.keyboard.press("Tab");
-  await expect(older).toHaveText("Loading…");
-  await expect.poll(() => focusLabel(older, "Load older")).toBe("Load older");
-  await expect(older).toHaveAttribute("aria-disabled", "true");
-  await read.continue();
-  await expect(created).toBeVisible();
-  await expect(older, "the last page takes the control away").toHaveCount(0);
-  await expect(
-    created.getByRole("button", { name: "Pin", exact: true }),
-    "the first older event takes the focus"
-  ).toBeFocused();
-
-  // A reload keeps the reader's place, and the end of the list reads the older page by itself.
-  await page.evaluate(() => window.scrollTo(0, 0));
-  await page.reload();
-  await expect(older).toHaveText("Load older");
-  await page.context().setOffline(true);
-  await older.press("Enter");
-  await expect(older).toHaveText("Loading…");
-  await expect(older).toBeFocused();
-  await expect(created).toHaveCount(0);
-  await page.context().setOffline(false);
-  await expect(created).toBeVisible();
-  await expect(events.locator(":focus"), "the focus was lost with Load older").toBeVisible();
 });
 
 async function verifyGapDetection(

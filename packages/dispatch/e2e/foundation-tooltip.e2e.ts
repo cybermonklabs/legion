@@ -1,6 +1,6 @@
 /** @stack real The saved navigation state and issue claim require the signed-in harness. */
 import * as api from "./api";
-import { openDetailsDrawer, withIssuePage } from "./issue-page-option";
+import { openDetailsDrawer } from "./issue-page-option";
 import { pressChord } from "./keyboard";
 import { seedNavColumn } from "./nav-seed";
 import { sessionIds } from "./session-ids";
@@ -166,7 +166,6 @@ test("agent workspace appears after opening an agent and has an Enter tooltip", 
 test("issue shell keeps its tooltip callers in keyboard order", async ({ page }) => {
   test.setTimeout(120_000);
   await seedNavColumn(api);
-  await withIssuePage(page.context(), "alice");
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(issueConversation);
   await expect(page.getByTestId("issue-body")).toBeVisible();
@@ -231,7 +230,6 @@ test("issue claim keeps its full date visible without a hover surface", async ({
   if (!storedClaim || !Number.isFinite(Date.parse(storedClaim.at))) {
     throw new Error("The seeded issue claim has no valid timestamp");
   }
-  await withIssuePage(page.context(), "alice");
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto(issueConversation);
   await expect(page.getByTestId("issue-body")).toBeVisible();

@@ -8,7 +8,7 @@ import { ListMoreControl } from "../../../components/ShowMore";
 import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
 import { pageRowHoverBg } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
-import { GitHubLink } from "../../issue/GitHubLink";
+import { GitHubLink, isPullRequestLink } from "../../issue/GitHubLink";
 import {
   COMPONENT_CHIP,
   componentChipIds,
@@ -47,8 +47,8 @@ export function CodeGroup({
 }): ReactNode {
   const max = useGroupMax();
   const links = issue.external_links ?? [];
-  const pullRequests = links.filter((link) => link.kind === "github_pr");
-  const otherLinks = links.filter((link) => link.kind !== "github_pr");
+  const pullRequests = links.filter((link) => link.kind === "github_pr" || isPullRequestLink(link));
+  const otherLinks = links.filter((link) => !pullRequests.includes(link));
   const componentPages = useListPages<HTMLDivElement>();
   const componentChips = componentChipIds(issue.components).length;
   const repoValue = useRef<HTMLDivElement>(null);
@@ -130,13 +130,21 @@ export function CodeGroup({
           </RepoControl>
         </div>
       </Property>
-      <Property label={PROPERTY_LABELS.components} marks={rowMarks(PROPERTY_LABELS.components)}>
+      <Property
+        label={PROPERTY_LABELS.components}
+        marks={rowMarks(PROPERTY_LABELS.components, "components")}
+      >
         <div
           className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"
           ref={componentPages.list}
         >
           <div className="contents" data-node-words="">
-            <IssueComponentsLine inRow issue={issue} limit={componentPages.drawn} />
+            <IssueComponentsLine
+              inRow
+              issue={issue}
+              limit={componentPages.drawn}
+              whileRefused={<OpensDetailsAt row="components" />}
+            />
           </div>
           <ListMoreControl
             more={componentPages.more(componentChips, {

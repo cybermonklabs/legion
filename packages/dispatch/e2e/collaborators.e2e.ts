@@ -1,24 +1,15 @@
 /** @stack real the issue's role holders and a role mention delivered */
 import {
-  collaboratorRowNameSelector,
-  expectCollaboratorsWhileListenerDown,
   issueRoleToken,
   listedSession,
-  liveTester,
-  newReviewer,
-  oldImplementer,
-  oldReviewer,
   pollAgentListEvery,
   seedCollaboratorsFixture,
-  setListsState,
   setLiveSessions,
 } from "./agents";
 import { createComment, createIssue, listComments } from "./api";
 import { nextFrames } from "./frames";
 import { gotoIssue } from "./issue-page";
 import { DESKTOP, PHONE } from "./issue-page-g";
-import { withIssuePage } from "./issue-page-option";
-import { answerTo } from "./keyed-writes";
 import {
   expectPickerSelection,
   measureMentionLayout,
@@ -26,115 +17,8 @@ import {
   selectedPickerGeometry,
 } from "./mention-layout";
 import { highlightedRow, openRefPicker, pickerRows } from "./ref-picker";
-import { expect, type Locator, test } from "./test";
-import { assertPageFits } from "./unclipped";
+import { expect, test } from "./test";
 import { asUser } from "./users";
-
-function agentRowName(legion: Locator, sessionId: string): Locator {
-  return legion.locator(collaboratorRowNameSelector(sessionId));
-}
-
-test("the Collaborators tab lists an issue's people and its Legion agents, running or not", async ({
-  browser,
-}) => {
-  const { issueKey } = await seedCollaboratorsFixture();
-  const alice = await asUser(browser, "alice");
-
-  try {
-    const page = await alice.newPage();
-    await page.goto(`/issues/${issueKey}/collaborators`);
-    await expect(page.getByRole("tab", { name: "Collaborators" })).toHaveAttribute(
-      "aria-selected",
-      "true"
-    );
-
-    const people = page.getByRole("region", { name: "People" });
-    await expect(people.getByRole("listitem").filter({ hasText: "alice" })).toContainText(
-      "assignee"
-    );
-    await expect(people.getByRole("listitem").filter({ hasText: "bob" })).toContainText("posted");
-
-    const legion = page.getByRole("region", { name: "Legion agents" });
-    await expect(legion.getByRole("heading", { level: 3 })).toHaveText([
-      "implementer",
-      "tester",
-      "reviewer",
-    ]);
-    const reviewers = legion.getByRole("region", { name: "reviewer" });
-    const reviewerNames = reviewers.locator("[data-collaborator] [data-agent-name]");
-    await expect(reviewerNames).toHaveCount(2);
-    expect(
-      await reviewerNames.evaluateAll((nodes) =>
-        nodes.map((node) => node.getAttribute("data-agent-name"))
-      )
-    ).toEqual([newReviewer, oldReviewer]);
-    const rowOf = (sessionId: string) =>
-      reviewers
-        .getByRole("listitem")
-        .filter({ has: page.locator(collaboratorRowNameSelector(sessionId)) });
-    await expect(rowOf(oldReviewer).locator(`[data-replaced-by="${newReviewer}"]`)).toContainText(
-      `replaced by Legion reviewer · ${issueKey}`
-    );
-    await expect(rowOf(newReviewer).locator("[data-replaced-by]")).toHaveCount(0);
-
-    await expect(agentRowName(legion, liveTester)).toHaveAttribute("data-agent-state", "running");
-    await expect(
-      agentRowName(legion, liveTester).getByRole("img", { name: "Running" })
-    ).toBeVisible();
-    for (const stopped of [oldReviewer, newReviewer, oldImplementer]) {
-      await expect(agentRowName(legion, stopped)).toHaveAttribute(
-        "data-agent-state",
-        "not-running"
-      );
-      await expect(
-        agentRowName(legion, stopped).getByRole("img", { name: "Not running" })
-      ).toBeVisible();
-    }
-
-    await assertPageFits(page);
-    await page.setViewportSize({ height: page.viewportSize()?.height ?? 800, width: 390 });
-    await expect(agentRowName(legion, oldReviewer)).toBeVisible();
-    await assertPageFits(page);
-
-    await agentRowName(legion, oldReviewer).getByRole("link").click();
-    await expect(page).toHaveURL(`/agents/${oldReviewer}/live`);
-    await expect(
-      page.getByRole("heading", { level: 1 }).locator(`[data-agent-name="${oldReviewer}"]`)
-    ).toBeVisible();
-    await page.goBack();
-    await agentRowName(legion, oldImplementer).getByRole("link").click();
-    await expect(page).toHaveURL(`/agents/${oldImplementer}/live`);
-    await expect(
-      page.getByRole("heading", { level: 1 }).locator(`[data-agent-name="${oldImplementer}"]`)
-    ).toBeVisible();
-  } finally {
-    await alice.close();
-  }
-});
-
-test("the Collaborators tab lists the issue's Legion agents while the Envoy listener is unreachable", async ({
-  browser,
-}) => {
-  const { issueKey } = await seedCollaboratorsFixture();
-  await setListsState("down");
-  const alice = await asUser(browser, "alice");
-
-  try {
-    const page = await alice.newPage();
-    const collaborators = answerTo(page, "GET", `/api/v1/issues/${issueKey}/collaborators`);
-    await page.goto(`/issues/${issueKey}/collaborators`);
-    const tab = page.getByRole("tabpanel", { name: "Collaborators" });
-    await expectCollaboratorsWhileListenerDown(collaborators, issueKey, tab);
-
-    const people = tab.getByRole("region", { name: "People" });
-    await expect(people.getByRole("listitem").filter({ hasText: "alice" })).toContainText(
-      "assignee"
-    );
-    await expect(people.getByRole("listitem").filter({ hasText: "bob" })).toContainText("posted");
-  } finally {
-    await alice.close();
-  }
-});
 
 test("the mention picker offers the issue's stopped roles and sends one as a role mention", async ({
   browser,
@@ -188,7 +72,6 @@ test("the no-tooltip issue page keeps picker selection visible and fits the draf
   const alice = await asUser(browser, "alice");
   try {
     await pollAgentListEvery(alice, 250);
-    await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     await page.setViewportSize(test.info().project.name === "iphone" ? PHONE : DESKTOP);
     await test.step("native picker and textarea layout on the no-tooltip issue page", async () => {
