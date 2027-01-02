@@ -618,6 +618,7 @@ func repairRewriteRegistration(t *testing.T, creates bool) {
 	if err != nil {
 		t.Fatalf("read the consumer before B's registration: %v", err)
 	}
+	conn := r.connect(t)
 	var once sync.Once
 	var w *rewriteWindow
 	var before storedEntry
@@ -625,7 +626,7 @@ func repairRewriteRegistration(t *testing.T, creates bool) {
 	r.deleter.hooks.afterRepairPlan.set(func(string) {
 		once.Do(func() {
 			if creates {
-				if err := r.store.js.DeleteConsumer(bus.Stream, r.s.consumer); err != nil {
+				if err := deleteStoredConsumer(t, conn, r.s.consumer); err != nil {
 					t.Errorf("delete the consumer under B's registration repair: %v", err)
 					return
 				}

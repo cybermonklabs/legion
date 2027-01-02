@@ -122,7 +122,7 @@ func (s *Postgres) PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx,
 	writtenHigh := issue.StartsNow()
 	raiseGatewaySeq := before.existed && before.high != writtenHigh
 	written := StandingWrite{OverMoved: LeftWorkflowForGood(before.status) != LeftWorkflowForGood(issue.Status)}
-	args = append(args, raiseGatewaySeq, issue.TodoMoveSeq, issue.PrioritySeq)
+	args = append(args, raiseGatewaySeq, issue.TodoMoveSeq, issue.PrioritySeq, issue.ResumedGoalSpec)
 	var due time.Time
 	after, err := scanObservedIssue(tx.QueryRow(ctx, string(putIssueSQL), args...), &due)
 	if err != nil {
