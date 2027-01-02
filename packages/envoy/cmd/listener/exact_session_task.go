@@ -179,7 +179,7 @@ func sendTaskHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			writeJSONError(w, http.StatusServiceUnavailable, "could not read the recipient's registration")
 			return
 		}
-		if hidden || err != nil {
+		if hidden || err != nil || !sessionIsLive(state) {
 			writeJSONError(w, http.StatusNotFound, "no live recipient for this exact-session task")
 			return
 		}
