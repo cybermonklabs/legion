@@ -174,8 +174,6 @@ duty_lease_generations duty | a number for each piece of work that only one proc
 duty_passes duty | the newest turn of each regular piece of work of the server, so that no two processes do one turn
 embedder_active judgement | the model whose meaning numbers count now, as the running servers settled it, and since when
 embedding_queue duty | the texts that wait for their meaning numbers
-embedding_window_membership_owed duty | the items whose pieces of text name old blocks, with the reason where that cannot be mended | until no release runs that still reads it, then INFRA-7301 deletes it
-embedding_window_membership_repair duty | how far the search for items whose pieces of text name old blocks is | until no release runs that still reads it, then INFRA-7301 deletes it
 embedding_window_states duty | the state of its blocks at which an item's text was last cut into pieces for the meaning search | until no running build writes it, then INFRA-10507 deletes it
 embeddings observation | the numbers by which the model compares the meaning of a text, with that text
 embeddings_rate_limit duty | how much more may be asked at this moment of the model that makes the meaning numbers

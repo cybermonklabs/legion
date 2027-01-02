@@ -340,13 +340,15 @@ func (l RowSecurityList) betweenWalks(parent string, steps []propagationStep) st
 var declaredRowSecurityClasses = cloneRowSecurityClasses(RowSecurityClasses)
 
 var droppedTables = RowSecurityList{
-	"embedding_issue_sources": {Class: RowSecurityProject, Parents: from{issueOf("key")}, Surface: "content", Activated: true},
-	"search_coverage_counts":  {Class: RowSecurityServer, Holds: "totals over every project", Requests: true, Surface: "content", Activated: true, ClosedLater: "the search's coverage report read it"},
-	"search_coverage_deltas":  {Class: RowSecurityServer, Holds: "changes to the totals over every project", Requests: true, Surface: "content", Activated: true, ClosedLater: "the search's coverage report read it"},
-	"search_coverage_issues":  {Class: RowSecurityProject, Parents: from{issueOf("key")}, Surface: "content", Activated: true},
-	"search_upkeep_enqueues":  {Class: RowSecurityServer, Holds: "an item whose text was queued for its vector", Surface: "content", Activated: true},
-	"search_builtin_ranking":  {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
-	"word_records_cursor":     {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
+	"embedding_issue_sources":            {Class: RowSecurityProject, Parents: from{issueOf("key")}, Surface: "content", Activated: true},
+	"search_coverage_counts":             {Class: RowSecurityServer, Holds: "totals over every project", Requests: true, Surface: "content", Activated: true, ClosedLater: "the search's coverage report read it"},
+	"search_coverage_deltas":             {Class: RowSecurityServer, Holds: "changes to the totals over every project", Requests: true, Surface: "content", Activated: true, ClosedLater: "the search's coverage report read it"},
+	"search_coverage_issues":             {Class: RowSecurityProject, Parents: from{issueOf("key")}, Surface: "content", Activated: true},
+	"search_upkeep_enqueues":             {Class: RowSecurityServer, Holds: "an item whose text was queued for its vector", Surface: "content", Activated: true},
+	"embedding_window_membership_owed":   {Class: RowSecurityServer, Holds: "the items that a repair of their windows listed", Surface: "relationships", Activated: true},
+	"embedding_window_membership_repair": {Class: RowSecurityServer, Holds: "how far that repair came", Surface: "relationships", Activated: true},
+	"search_builtin_ranking":             {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
+	"word_records_cursor":                {Class: RowSecurityServer, Holds: "the event that a pass reached", Surface: "content", Activated: true},
 }
 
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.

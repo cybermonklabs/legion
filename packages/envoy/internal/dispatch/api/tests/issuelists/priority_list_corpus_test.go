@@ -33,7 +33,7 @@ const (
 	listCorpusRestatedTree     = 3
 	listCorpusUnadvancedStated = 25
 
-	listCorpusHeapPagesLeast   = 3300
+	listCorpusHeapPagesLeast   = 3000
 	listCorpusHeapPagesMost    = 3750
 	listCorpusToastPagesLeast  = 11000
 	listCorpusToastedRowsLeast = 12000
@@ -397,16 +397,17 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 		projectRows = append(projectRows, apitest.SeededProject(key, numbers[index], at))
 	}
 
-	var searchIndex string
-	if err := database.Pool.QueryRow(ctx, `select pg_get_indexdef('issues_search'::regclass)`).Scan(&searchIndex); err != nil {
-		return fmt.Errorf("read the definition of issues_search: %w", err)
-	}
 	for _, stmt := range []string{
-		`create index list_corpus_search_written on issues ((search is null))`,
-		`drop index issues_search`,
+		`alter table issues add column list_corpus_words tsvector`,
+		`create index list_corpus_words_written on issues ((list_corpus_words is null))`,
+		`create function list_corpus_words_begin() returns trigger language plpgsql as $$ begin
+			new.list_corpus_words := issue_search_vector(new.key, new.title, null);
+			return new;
+		end $$`,
+		`create trigger list_corpus_words_begin before insert on issues for each row execute function list_corpus_words_begin()`,
 	} {
 		if _, err := database.Pool.Exec(ctx, stmt); err != nil {
-			return fmt.Errorf("stand an index of search in for issues_search while the issues are written: %w", err)
+			return fmt.Errorf("give the corpus's issues a wide column: %w", err)
 		}
 	}
 
@@ -469,12 +470,13 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 				from issues i
 			)
 			update issues i set
-				search = i.search || setweight(v.spec, 'C')
+				list_corpus_words = issue_search_vector(i.key, i.title, null) || setweight(v.spec, 'C')
 			from assigned a
 			join vectors v on a.slot >= v.lo and a.slot < v.hi
 			where i.key = a.key`,
-			searchIndex,
-			`drop index list_corpus_search_written`,
+			`drop index list_corpus_words_written`,
+			`drop trigger list_corpus_words_begin on issues`,
+			`drop function list_corpus_words_begin()`,
 			`insert into artifacts (id, project_key, issue_key, slug, name, kind, is_primary, created_by, created_at)
 				select md5('list-corpus spec/' || key)::uuid, project_key, key, 'spec', 'spec.md', 'doc', true, created_by, created_at
 				from issues`,
@@ -512,12 +514,12 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 			(select percentile_disc(0.5) within group (order by pg_column_size(i.*)) from issues i)::int,
 			(select percentile_disc(0.9) within group (order by pg_column_size(i.*)) from issues i)::int,
 			(select percentile_disc(0.99) within group (order by pg_column_size(i.*)) from issues i)::int,
-			(select avg(pg_column_size(search))::float8 from issues),
-			(select percentile_disc(0.5) within group (order by pg_column_size(search)) from issues)::int,
-			(select percentile_disc(0.9) within group (order by pg_column_size(search)) from issues)::int,
-			(select percentile_disc(0.99) within group (order by pg_column_size(search)) from issues)::int,
-			(select max(pg_column_size(search)) from issues)::int,
-			(select count(*) filter (where pg_column_size(search) > 2000) from issues)::int,
+			(select avg(pg_column_size(list_corpus_words))::float8 from issues),
+			(select percentile_disc(0.5) within group (order by pg_column_size(list_corpus_words)) from issues)::int,
+			(select percentile_disc(0.9) within group (order by pg_column_size(list_corpus_words)) from issues)::int,
+			(select percentile_disc(0.99) within group (order by pg_column_size(list_corpus_words)) from issues)::int,
+			(select max(pg_column_size(list_corpus_words)) from issues)::int,
+			(select count(*) filter (where pg_column_size(list_corpus_words) > 2000) from issues)::int,
 			(select avg(pg_column_size(title_lexemes))::float8 from issues),
 			(select avg(pg_column_size(title))::float8 from issues),
 			(select avg(pg_column_size(labels))::float8 from issues),

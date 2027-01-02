@@ -48,7 +48,6 @@ func walkRankColumns(t *testing.T, db *store.Store) {
 		"issues.parent_key": {set: "parent_key = 'REV-4'"}, "issues.priority": {set: "priority = 0"}, "issues.rank": {set: "rank = 'a0'"},
 		"issues.status": {set: "status = 'done'", where: "key = 'REV-2'", owner: "issue REV-2"},
 		"issues.number": {set: "number = 1000"}, "issues.created_by": {set: `created_by = '{"kind":"user","id":"bob"}'`},
-		"issues.search":     {set: "search = to_tsvector('simple', 'walk')"},
 		"issues.route":      {set: "route = 'session:walk'"},
 		"issues.claimed_by": claim, "issues.claimed_at": claim,
 		"issues.tasks_done": tasks, "issues.tasks_total": tasks, "issues.tasks_version": tasks,

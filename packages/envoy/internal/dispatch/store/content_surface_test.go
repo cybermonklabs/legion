@@ -128,9 +128,7 @@ func contentCatalogKeyCase(family contentCatalogFamily) rowSecurityKeyCase {
 				identity, data := "(seeded.identity -> 'key')", "((seeded.identity -> 'data') || $3::jsonb)"
 				if table == "asks" && written[table] != "" {
 					question := "(seeded.identity -> 'data' ->> 'question') || ' writer update'"
-					search := "public.search_vector('', public.search_text((" + question +
-						") || ' ' || public.ask_search_suffix(seeded.identity -> 'data' -> 'options', seeded.identity -> 'data' -> 'answer')))"
-					data = "(" + data + " || jsonb_build_object('question', " + question + ", 'search', " + search + "))"
+					data = "(" + data + " || jsonb_build_object('question', " + question + "))"
 				}
 				if phase == "moved" && table == "question_document_revisions" {
 					identity += " - 'xid'"

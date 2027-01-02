@@ -18,6 +18,8 @@ var (
 	keptFunction   = regexp.MustCompile(`^(\w+)_row_security_(stamp|propagate)$`)
 )
 
+var renderedAndDropped = []string{"dispatch_comment_search_keys"}
+
 func statedFunctions(t *testing.T, sql string) []string {
 	t.Helper()
 	var found []string
@@ -337,6 +339,9 @@ func generatedStatements(t *testing.T) []string {
 		statements = append(statements, "alter function public."+function+onePlanSettings)
 	}
 	return slices.DeleteFunc(statements, func(statement string) bool {
+		if named := statedFunction.FindStringSubmatch(statement); named != nil && slices.Contains(renderedAndDropped, named[1]) {
+			return true
+		}
 		return slices.ContainsFunc(droppedWhileServing, func(function string) bool {
 			table, _ := tableOfStamp(function)
 			return strings.Contains(statement, "function public."+function) || strings.Contains(statement, " on public."+table+"\n") || strings.Contains(statement, " on public."+table+" ")
@@ -422,6 +427,11 @@ func TestTheDatabaseHoldsWhatTheGeneratorRenders(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+	for _, name := range renderedAndDropped {
+		if signature, stands := signatures[name]; stands {
+			t.Errorf("the database holds %s, which the comparison leaves out as dropped", signature)
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(signatures)) {
 		if keptFunction.MatchString(name) && !rendered[name] {

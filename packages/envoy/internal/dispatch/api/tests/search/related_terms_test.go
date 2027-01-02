@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func relatedTermsServer(t *testing.T) (http.Handler, *store.Store, *api.ServerForTest) {
@@ -324,53 +323,6 @@ func TestRelatedTermsSkipASingleWordPastTheMatchBudget(t *testing.T) {
 		map[string]int{"alpha": 5000, "quokka": 1, "xanthan": 2})
 	if got, want := termLexemes(picked), []string{"quokka", "xanthan"}; !slices.Equal(got, want) {
 		t.Fatalf("picked %v, want %v: alpha (df 5,000) passes the budget alone and is skipped", got, want)
-	}
-}
-
-func TestRelatedTermsRefreshCountsADocumentOnceAtItsLatestVersion(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := relatedTermsServer(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "VERS", "Instruments", "The astrolabe measures altitude.\n")
-	edit := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"ops":   []map[string]string{{"op": "replace", "find": "astrolabe", "with": "sextant"}},
-		"actor": apitest.SessionActor(),
-	})
-	if edit.Code != http.StatusOK {
-		t.Fatalf("edit document: status=%d body=%s", edit.Code, edit.Body.String())
-	}
-	testwait.Until(t, "the edit's second artifact version (versions counted)", func() (int, bool) {
-		var versions int
-		if err := database.Pool.QueryRow(context.Background(), "select count(*) from artifact_versions where artifact_id = $1", issue.PrimaryArtifactID).Scan(&versions); err != nil {
-			t.Fatalf("count artifact versions: %v", err)
-		}
-		return versions, versions >= 2
-	})
-	storetest.MakeVersionWords(t, database)
-
-	if items := testserver.RefreshTermStats(t, database, "VERS"); items != 2 {
-		t.Fatalf("items = %d, want 2: the issue and its spec, once", items)
-	}
-	rows, err := database.Pool.Query(context.Background(), `select lexeme, ndoc from search_term_stats where project_key = 'VERS'`)
-	if err != nil {
-		t.Fatalf("read statistics: %v", err)
-	}
-	ndoc := map[string]int{}
-	for rows.Next() {
-		var lexeme string
-		var count int
-		if err := rows.Scan(&lexeme, &count); err != nil {
-			t.Fatalf("scan statistics: %v", err)
-		}
-		ndoc[lexeme] = count
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read statistics: %v", err)
-	}
-	if _, counted := ndoc["astrolab"]; counted {
-		t.Fatalf("statistics %v count 'astrolab', which only the older version holds", ndoc)
-	}
-	if ndoc["sextant"] != 1 || ndoc["altitud"] != 1 || ndoc["instrument"] != 1 {
-		t.Fatalf("statistics %v, want 'sextant' and 'altitud' in the one latest version alone, and 'instrument' in the issue alone", ndoc)
 	}
 }
 

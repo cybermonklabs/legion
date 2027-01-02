@@ -269,6 +269,8 @@ var (
 	droppedSchemaEnvelopes = regexp.MustCompile(`release-one-(envelope|kept)-[0-9]+`)
 )
 
+const droppedSchemaEnvelope = "[envelope]"
+
 func droppedSchemaName(shape storetest.MessageShape, index int) string {
 	return fmt.Sprintf("[%s, post %d]", shape, index+1)
 }
@@ -287,7 +289,7 @@ func droppedSchemaContent(t *testing.T, side *droppedSchemaSide, direct, take st
 	text := strings.NewReplacer(names...).Replace(string(answer.body))
 	text = droppedSchemaIDs.ReplaceAllString(text, "[id]")
 	text = droppedSchemaTimes.ReplaceAllString(text, "[time]")
-	text = droppedSchemaEnvelopes.ReplaceAllString(text, "[envelope]")
+	text = droppedSchemaEnvelopes.ReplaceAllString(text, droppedSchemaEnvelope)
 	var value any
 	if err := json.Unmarshal([]byte(text), &value); err != nil {
 		return text
@@ -328,10 +330,16 @@ func droppedSchemaComparable(value any, written bool) any {
 	case map[string]any:
 		delete(value, "took_ms")
 		delete(value, "rank")
-		if written && (value["state"] == "pending" || value["state"] == "sent") {
+		repeated := value["duplicate"] == true && value["envelope_id"] == nil
+		switch {
+		case written && (value["state"] == "pending" || value["state"] == "sent"):
 			delete(value, "state")
 			delete(value, "session_id")
 			delete(value, "envelope_id")
+			delete(value, "duplicate")
+		case value["state"] == "sent" && (repeated || value["envelope_id"] == droppedSchemaEnvelope):
+			delete(value, "envelope_id")
+			delete(value, "duplicate")
 		}
 		for name, member := range value {
 			value[name] = droppedSchemaComparable(member, written)
@@ -472,7 +480,9 @@ func droppedSchemaLogLines(t *testing.T, path string) []string {
 // stamped head's step-off boot runs its release passes on each, the copy's among them, which reads
 // its done record and sends nothing more, and the head answers each read and write of
 // droppedSchemaRequests, and then each read of droppedSchemaReads, on the dropped schema with the
-// status and the content it answers on the full one, its search finding the moved issue message,
+// status and the content it answers on the full one (a delivery that the listener answered as a
+// repeat of itself counts as that delivery, since a server whose first answer came too late sends it
+// again under the same key), its search finding the moved issue message,
 // the issue's steps naming the conversation of the session whose direct posts are comments, and
 // the session's answer at the v2 message reply route under its broker-delegated token stored on
 // both; each delivery intent ends with the receipt it ends with on the full schema, a Retry of a moved message's among

@@ -731,7 +731,7 @@ On a table that is closed to requests, `dispatch_other_roles` therefore names `d
 
 PostgreSQL tests a condition ahead of a policy only where it knows that the condition cannot disclose a hidden row, and only such a condition can search an index: a leakproof operator, as `=` on text is, between the column and another column, a parameter or a value that is already computed.
 `issues.key = coalesce(a.issue_key, b.issue_key)` and `issues.key = payload->>'issue'` are not such conditions and can read every issue: compute the value first, in a subquery with `offset 0`, and compare the column with that.
-A text match (`search @@ query`) is not leakproof in any form, so a statement of a request pool finds issues by text through `dispatch_issue_search_keys()`, which searches as the owner and returns only the keys of issues that the viewer can read.
+A text match (`search @@ query`) is not leakproof in any form, so a statement of a request pool finds rows by text through a function that searches as the owner and returns only what the viewer can read, as `dispatch_search_items()` does.
 Declare a function `parallel safe` where it and each function that it calls only read, if a policy or a request pool's statement calls it: PostgreSQL takes a function with no parallel word as unsafe, and then runs no part of such a statement in parallel.
 
 `AsOwnerIn`, `QueueAsOwner` and `AsOwner` run a statement of a request as the tables' owner, for rows that its caller does not see, such as the check that a new parent link makes no cycle; the answer must name nothing of a hidden row that was reached this way.
@@ -1244,10 +1244,6 @@ The refusal stands before the run and not in a file, because the migrations that
 
 **What stays.**
 `search_upkeep_switched` stays for good.
-`search_upkeep_kept_triggers_stand()` answers false on every database, and nothing calls it.
-Only the migration of a later release may drop it: a call of `embedding_windows_enqueue` that began before `20270101203007_window_writer_without_the_older_shape` and is still open at the drop would fail.
-Nothing in this release reads `embedding_window_membership_repair` and `embedding_window_membership_owed`.
-Only the migration of a later release may drop them: the block-index workers of `legion-envoy-v102.0.0` and of each later release before this one, which can run beside it, read both in each round.
 
 ## Repacking search_items after a bm25 index build
 

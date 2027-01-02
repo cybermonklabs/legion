@@ -22,43 +22,18 @@ func TestTextPastTheSearchVectorLimitIsWrittenAndIndexedFromItsOpening(t *testin
 		t.Fatalf("to_tsvector of the text = %v, want %s string is too long for tsvector: the text must pass the limit", err, pgerrcode.ProgramLimitExceeded)
 	}
 
-	for _, row := range []struct{ table, insert, vector string }{
-		{"artifact_versions",
-			`insert into artifact_versions (artifact_id, number, markdown, authors) select id, 1, $1, '[]' from artifacts`,
-			`select search from artifact_versions where number = 1`},
-		{"issues",
-			`insert into issues (key, project_key, number, title, created_by, rank) values ('CORE-2', 'CORE', 2, $1, '{"kind":"user","id":"alice"}', 'B')`,
-			`select search from issues where key = 'CORE-2'`},
-		{"comments",
-			`insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', $1)`,
-			`select search from comments`},
-		{"asks",
-			`insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"user","id":"alice"}', $1)`,
-			`select search from asks`},
-		{"messages",
-			`insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"session","id":"s1"}', $1)`,
-			`select search from messages`},
-	} {
-		if _, err := store.Pool.Exec(ctx, row.insert, text); err != nil {
-			t.Errorf("%s: write text past the search vector limit: %v", row.table, err)
-			continue
-		}
-		makeVersionWords(t, store)
-		var opening bool
-		if err := store.Pool.QueryRow(ctx, `select (`+row.vector+`) @@ to_tsquery('english', 'w000001')`).Scan(&opening); err != nil {
-			t.Fatalf("%s: read the vector: %v", row.table, err)
-		}
-		if !opening {
-			t.Errorf("%s: the vector does not hold w000001, the text's first word", row.table)
-		}
+	if _, err := store.Pool.Exec(ctx,
+		`insert into artifact_versions (artifact_id, number, markdown, authors) select id, 1, $1, '[]' from artifacts`, text); err != nil {
+		t.Fatalf("write a version past the search vector limit: %v", err)
 	}
-
-	var key bool
-	if err := store.Pool.QueryRow(ctx, `select search @@ to_tsquery('english', 'core') from issues where key = 'CORE-2'`).Scan(&key); err != nil {
-		t.Fatalf("read the issue's vector: %v", err)
+	makeVersionWords(t, store)
+	var opening bool
+	if err := store.Pool.QueryRow(ctx,
+		`select search @@ to_tsquery('english', 'w000001') from artifact_versions where number = 1`).Scan(&opening); err != nil {
+		t.Fatalf("read the version's vector: %v", err)
 	}
-	if !key {
-		t.Error("the issue's vector does not hold its key")
+	if !opening {
+		t.Error("the version's vector does not hold w000001, the text's first word")
 	}
 }
 

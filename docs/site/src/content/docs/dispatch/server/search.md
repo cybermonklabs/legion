@@ -9,7 +9,7 @@ A fence, an opening or a quoted line of colons that the question holds does not 
 That reader refuses an opening with a label, such as `:::ask[Which one?]{}`, and an ask that no line closes outside any quote or list, so no stored document holds one; in an uploaded file's text such an opening takes nothing out.
 A test holds the function to that reader on its own cases and on the shared corpora of the block scanner and of fences, as written and as a write stores them.
 `search_document_text(markdown, true)` reads a text that a bound cut: it also takes out, to the end, each ask the cut leaves open and a last line that starts with three or more colons, which can be an opening whose attributes the cut ended.
-A search item, `issues.search`, the vector that each version stored and the keyword history keep the rule they were written under until their text is next written: the first two when their issue, document or file is next saved, a version or a history row never, and only a search at a past time reads a version's vector or a history row.
+A search item, the vector that each version stored and the keyword history keep the rule they were written under until their text is next written: a search item when its issue, document or file is next saved, a version or a history row never, and only a search at a past time reads a version's vector or a history row.
 The reranker calls the function itself, so it reads the new rule at once.
 Outside quoted phrases, PostgreSQL reads `or` between two terms as an operator in any letter case; Dispatch reserves that reading for uppercase `OR`, except on PostgreSQL 17 after a non-ASCII space, so that a prose question does not become an operator query.
 A bare word with a colon inside it is quoted before `websearch_to_tsquery` reads it so that the colon does not split it, and a word that starts with `--` so that its dashes do not become an operator, unless the word directly follows a closing quote or, for the colon, ends in `(` or `()`.
@@ -445,13 +445,14 @@ The migrations leave a database without content switched and active, and take th
 
 **A database with content.**
 This release does not read the older objects, and does not remove them where there is content, because some of them can hold the only copy of a waiting text or of a failure.
-Where one of them still stands on such a database, the migrations refuse before they change anything, and the refusal names the release to run first.
+Where one of them still stands on such a database, the migrations refuse before they change anything, and the refusal names the step of the upgrade to begin with.
 That can be a deployment that skipped that release, or a copy restored from a dump of before the removal.
-To bring such a database to this release, take steps 5 and 6 of the upgrade ([Migrations](/legion/dispatch/running-dispatch/#migrations)):
+To bring such a database to this release, take the steps of the upgrade ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
+Begin with step 5 where `select activated_at from search_upkeep_state` answers no time, and with step 6 otherwise:
 
-- `legion-envoy-v91.0.0` takes each text and each failure that waits in the older objects alone into `embedding_queue`, and activates search upkeep.
+- In step 5, `legion-envoy-v91.0.0` takes each text and each failure that waits in the older objects alone into `embedding_queue`, and activates search upkeep.
 
-- `legion-envoy-v102.0.0` then removes the older objects, in the background while a `worker` process serves, and its log says `dispatch: retired the older search upkeep` at the end.
+- In step 6, `legion-envoy-v102.0.0` removes the older objects, in the background while a `worker` process serves, and its log says `dispatch: retired the older search upkeep` at the end.
   It also corrects the search windows that an earlier release left with old block IDs.
   A window that it has not corrected keeps them until its document, comment or ask is next written.
 

@@ -3,8 +3,6 @@ package asof
 import (
 	"slices"
 	"strings"
-
-	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 var issueStateTypes = []string{"issue.created", "issue.updated", "issue.closed"}
@@ -21,8 +19,6 @@ var (
 )
 
 func IssueStateList() string { return issueStateList }
-
-var issuesShadowVersionText = versions.TextOf("v")
 
 func issueStateAt(issue, cut string) string {
 	return `select e.seq, e.created_at, e.payload from public.events e
@@ -70,10 +66,6 @@ func issuesShadow(cut string) string {
 			(s.payload->>'updated_at')::timestamptz) as updated_at,
 		(s.payload->>'closed_at')::timestamptz as closed_at,
 		greatest(s.seq, ` + issueActivityAt("max(e.seq)", cut) + `) as last_seq,
-		public.issue_search_vector(i.key, ` + title + `, (
-			select ` + issuesShadowVersionText + ` from public.artifacts a join public.artifact_versions v on v.artifact_id = a.id
-			where a.issue_key = i.key and a.is_primary and v.created_at <= ` + cut + `
-			order by v.number desc limit 1)) as search,
 		(coalesce(s.payload->>'rank', '') collate "C") as rank,
 		(s.payload->>'priority')::smallint as priority,
 		s.payload->>'assignee' as assignee,

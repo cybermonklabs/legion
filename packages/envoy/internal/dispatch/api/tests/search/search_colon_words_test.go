@@ -30,7 +30,7 @@ func TestSearchFindsAURLWrittenWithItsScheme(t *testing.T) {
 	reversed := apitest.SearchComment(t, handler, issue.Key, "alice", "review for "+orreryPull)
 	other := apitest.SearchComment(t, handler, issue.Key, "alice", "https://github.com/example/orrery/pull/7 merged")
 	var matchedWithoutRewrite bool
-	if err := database.Pool.QueryRow(t.Context(), `select search @@ websearch_to_tsquery('english', $2) from comments where id = $1::uuid`, review, orreryPull).Scan(&matchedWithoutRewrite); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `select `+apitest.CommentSearchVector+` @@ websearch_to_tsquery('english', $2) from comments c where c.id = $1::uuid`, review, orreryPull).Scan(&matchedWithoutRewrite); err != nil {
 		t.Fatal(err)
 	}
 	if matchedWithoutRewrite {
