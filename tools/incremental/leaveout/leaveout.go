@@ -1,6 +1,6 @@
 // Command leaveout takes the test targets out of a list whose tests all have a record that still holds.
 //
-//	leaveout -list <file> -targets <file> -records <file> [-report <file>]
+//	leaveout -list <file> -targets <file> -built <file> -status <file> [-says <file>] [-report <file>]
 //
 // The list is what `bazel test --target_pattern_file` reads, one label a line. It is rewritten in place, and only after everything was read and
 // decided. Bazel then tests what is left as it always does. Where anything is not known, the target stays in the list.
@@ -28,15 +28,54 @@ type target struct {
 // held is a test whose record holds now. From is the commit of the recorded run. Gap names the changed code that the test can reach and that
 // its run did not run, and GapUnknown says that nobody can tell.
 type held struct {
-	From       string   `json:"from"`
-	Gap        []string `json:"gap,omitempty"`
-	GapUnknown bool     `json:"gap_unknown,omitempty"`
+	From       string
+	Gap        []string
+	GapUnknown bool
 }
 
 // records are the tests that hold, and how each target was built and started in the run that recorded it.
 type records struct {
-	Tests map[string]held   `json:"tests"`
-	Built map[string]string `json:"built"`
+	Tests map[string]held
+	Built map[string]string
+}
+
+// said is what a plug-in writes of one unit (-says of the Go plug-in).
+type said struct {
+	Tests   []string `json:"tests"`
+	Commit  string   `json:"commit"`
+	Gap     []string `json:"gap"`
+	Unknown string   `json:"unknown"`
+}
+
+// heldIn gives the tests of each unit that holds by the engine's status. A test is named by the program of its unit and its own name. Where no
+// plug-in said anything of a unit, the unit counts as one test, and nobody knows what changed behind it.
+func heldIn(status string, units map[string]said) map[string]held {
+	out := map[string]held{}
+	for line := range strings.Lines(status) {
+		word, rest, _ := strings.Cut(line, " ")
+		if word != "holds" && word != "restores" {
+			continue
+		}
+		unit, _, ok := strings.Cut(strings.TrimSpace(rest), ": ")
+		if !ok {
+			continue
+		}
+		unit, _, _ = strings.Cut(unit, " (")
+		of, ok := units[unit]
+		if !ok {
+			out[unit] = held{From: "a commit that nobody noted", GapUnknown: true}
+			continue
+		}
+		program, _, _ := strings.Cut(strings.TrimPrefix(unit, "maker "), " ")
+		h := held{From: of.Commit, Gap: of.Gap, GapUnknown: of.Unknown != ""}
+		if h.From == "" {
+			h.From = "a commit that nobody noted"
+		}
+		for _, test := range of.Tests {
+			out[program+" "+test] = h
+		}
+	}
+	return out
 }
 
 type verdict struct {
@@ -157,8 +196,11 @@ func (d *decision) report() string {
 	return b.String()
 }
 
-func run(listFile, targetsFile, recordsFile, reportFile string) error {
-	text, err := os.ReadFile(listFile)
+// files are the names of what the command reads and writes. Says and report can be missing.
+type files struct{ list, targets, built, status, says, report string }
+
+func run(f files) error {
+	text, err := os.ReadFile(f.list)
 	if err != nil {
 		return err
 	}
@@ -168,24 +210,35 @@ func run(listFile, targetsFile, recordsFile, reportFile string) error {
 	}
 	var targets map[string]target
 	var recorded records
-	if err := readJSON(targetsFile, &targets); err != nil {
+	var units map[string]said
+	if err := readJSON(f.targets, &targets); err != nil {
 		return err
 	}
-	if err := readJSON(recordsFile, &recorded); err != nil {
+	if err := readJSON(f.built, &recorded.Built); err != nil {
 		return err
 	}
+	if f.says != "" {
+		if err := readJSON(f.says, &units); err != nil {
+			return err
+		}
+	}
+	status, err := os.ReadFile(f.status)
+	if err != nil {
+		return err
+	}
+	recorded.Tests = heldIn(string(status), units)
 	d := decide(list, targets, recorded)
-	said := d.report()
-	fmt.Print(said)
-	if reportFile != "" {
-		if err := os.WriteFile(reportFile, []byte(said), 0o644); err != nil {
+	told := d.report()
+	fmt.Print(told)
+	if f.report != "" {
+		if err := os.WriteFile(f.report, []byte(told), 0o644); err != nil {
 			return err
 		}
 	}
 	if len(d.out) == 0 {
 		return nil
 	}
-	return replace(listFile, strings.Join(append(d.list, ""), "\n"))
+	return replace(f.list, strings.Join(append(d.list, ""), "\n"))
 }
 
 func readJSON(name string, into any) error {
@@ -213,16 +266,19 @@ func replace(name, text string) error {
 }
 
 func main() {
-	list := flag.String("list", "", "the file with the labels that Bazel would test")
-	targets := flag.String("targets", "", "a JSON file: for each target its tests, and what stands for how Bazel builds and starts it")
-	recorded := flag.String("records", "", "a JSON file: the tests whose record holds, and how each target was built and started when they were recorded")
-	report := flag.String("report", "", "a file for the report, which also goes to the output")
+	var f files
+	flag.StringVar(&f.list, "list", "", "the file with the labels that Bazel would test")
+	flag.StringVar(&f.targets, "targets", "", "what the command targets wrote: for each target its tests, and what stands for how Bazel builds and starts it")
+	flag.StringVar(&f.built, "built", "", "a JSON file: for each target what stood for that in the recorded run")
+	flag.StringVar(&f.status, "status", "", "what the engine's status printed")
+	flag.StringVar(&f.says, "says", "", "what the plug-in wrote with -says: the tests of each unit, and what changed behind it")
+	flag.StringVar(&f.report, "report", "", "a file for the report, which also goes to the output")
 	flag.Parse()
-	if *list == "" || *targets == "" || *recorded == "" || flag.NArg() > 0 {
+	if f.list == "" || f.targets == "" || f.built == "" || f.status == "" || flag.NArg() > 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := run(*list, *targets, *recorded, *report); err != nil {
+	if err := run(f); err != nil {
 		fmt.Fprintln(os.Stderr, "leaveout: the list stays as it is:", err)
 		os.Exit(1)
 	}

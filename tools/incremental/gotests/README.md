@@ -31,6 +31,7 @@ Beside that it makes one link to your Go in `~/.cache/gotests`.
 
 Each line of the output is one process of tests, by its package and its first test, and says whether it was kept and, if it ran, what had changed.
 `gotests -list ./...` prints which tests share a process.
+`-says <file>` writes for a program what a run or a status tells a person at its end: for each process its tests, the commit of its run and the changed code that they can reach and that did not run in it, or why nobody knows that.
 `gotests -help` names all options. You need these first:
 
 - `-tags` and `-race`, as with `go test`.

@@ -286,6 +286,55 @@ func TestEachTargetOfALongListHasTheAnswerThatItHasAlone(t *testing.T) {
 	}
 }
 
+// A package can be in the test program and in a tool that makes a file for the tests. An edit of it is another tool, and no other way to compile.
+func TestAPackageOfTheTestAndOfAToolCountsForTheToolOnly(t *testing.T) {
+	both := target()
+	i := slices.IndexFunc(both, func(s step) bool { return s.kind == "GoCompilePkg" && s.label == "//tools/names:names" })
+	both[i].inputs = append(both[i].inputs, "bazel-out/bin/app/clock/clock.a")
+	split := func(a *Answer) (program, rest []string) {
+		for _, line := range a.Lines {
+			if strings.Contains(line, " of the test program ") {
+				program = append(program, line)
+			} else {
+				rest = append(rest, line)
+			}
+		}
+		return program, rest
+	}
+	apart, _ := split(ask(t, target(), nil))
+	was, tool := split(ask(t, both, nil))
+	now, edited := split(ask(t, both, map[string]string{"app/clock/clock.go": "new"}))
+	if len(apart) == 0 || !slices.Equal(was, apart) || !slices.Equal(now, apart) {
+		t.Errorf("the steps of the test program are\n%q\nwith the package in the tool\n%q\nand after its edit\n%q", apart, was, now)
+	}
+	if slices.Equal(tool, edited) {
+		t.Error("an edit of a package of the tool does not count")
+	}
+}
+
+// A part of a test is a target with a name of its own, which starts the program of the test that it is a part of.
+func TestAPartOfATestIsReadLikeTheWhole(t *testing.T) {
+	const part = "//app/bus:words_test"
+	steps := target()
+	for i, s := range steps {
+		if s.label == test && s.kind != "GoLink" {
+			steps[i].label = part
+		}
+	}
+	text, tree := write(t, steps, nil)
+	got, err := Read(strings.NewReader(text), part, tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole := ask(t, target(), nil)
+	if !slices.Equal(got.Files, whole.Files) || got.Data != whole.Data {
+		t.Errorf("the tests of the part read %q, and those of the whole %q", got.Files, whole.Files)
+	}
+	if want := "gentestmain"; !slices.Contains(got.Lists, want) {
+		t.Errorf("the step that lists the tests has the arguments %q, and not %s", got.Lists, want)
+	}
+}
+
 func TestATargetThatTheListDoesNotHoldIsAnErrorAndNoEmptyAnswer(t *testing.T) {
 	const missing = "//app/bus:gone_test"
 	text, tree := write(t, target(), nil)

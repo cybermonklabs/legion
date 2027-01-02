@@ -307,6 +307,55 @@ func (p *plugin) sayBehind(to io.Writer) error {
 	return errors.Join(errs...)
 }
 
+// said is what -says writes of one process: its tests, the commit of the run that its record is of, and what changed behind it since then.
+type said struct {
+	Tests   []string `json:"tests"`
+	Commit  string   `json:"commit,omitempty"`
+	Gap     []string `json:"gap,omitempty"`
+	Unknown string   `json:"unknown,omitempty"`
+}
+
+// writeSaid writes for a program what sayBehind tells a person, and of each process. Whether it is kept, the engine says.
+func (p *plugin) writeSaid(file string) error {
+	p.mu.Lock()
+	units := maps.Clone(p.units)
+	p.mu.Unlock()
+	out, behind := map[string]said{}, map[string]map[string]gap{}
+	for unit, w := range units {
+		if w.kind != aGroup && w.kind != aMaker {
+			continue
+		}
+		dir := p.notes(w.of.Name)
+		found, read := behind[dir]
+		if !read {
+			if data, err := os.ReadFile(filepath.Join(dir, "behind.json")); err != nil || json.Unmarshal(data, &found) != nil {
+				found = nil
+			}
+			behind[dir] = found
+		}
+		s := said{Tests: w.tests}
+		note, err := os.Open(filepath.Join(dir, noteOf(unit)))
+		if err == nil {
+			s.Commit, _, err = head(bufio.NewReader(note))
+			_ = note.Close()
+		}
+		switch g, has := found[unit]; {
+		case err != nil:
+			s.Unknown = "no run of it left a note here"
+		case found == nil:
+			s.Unknown = "nobody compared its program with that of its run"
+		case has:
+			s.Gap, s.Unknown = g.Names, g.Unknown
+		}
+		out[unit] = s
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		return err
+	}
+	return replace(file, data)
+}
+
 // sweep removes the notes of processes that are no more, and the code that no note names.
 func (p *plugin) sweep(dir string, units []string) error {
 	entries, err := os.ReadDir(dir)

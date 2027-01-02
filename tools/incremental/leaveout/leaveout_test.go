@@ -1,6 +1,9 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -65,6 +68,77 @@ func TestATargetIsLeftOutOnlyWhereAllThatItRestsOnHolds(t *testing.T) {
 				t.Errorf("the report does not say %q:\n%s", c.says, said)
 			}
 		})
+	}
+}
+
+// Only a word with which the engine starts nothing makes a test hold, whatever the plug-in says of its unit.
+func TestATestHoldsOnlyWhereTheEngineSaysSo(t *testing.T) {
+	const status = `holds     program app[tags=x]: nothing that it used changed
+holds     app[tags=x] TestA: nothing that it used changed; the engine saw its run
+restores  app/kv TestC (from a run before): its outputs are back
+runs      app/kv TestD: app/kv/kv.go changed
+waits     app/kv TestE: for the maker
+unknown   app/kv TestF: its program
+holds     web:src/a b.test.ts: nothing that it used changed
+holds the store since 03:00
+open      src/holds.ts: it changed
+`
+	units := map[string]said{"program app[tags=x]": {Commit: "c0"}, "app/kv TestC": {Tests: []string{"TestC"}, Unknown: "no run of it left a note here"}}
+	units["app[tags=x] TestA"] = said{Tests: []string{"TestA", "TestB"}, Commit: "c1", Gap: []string{"app.Other"}}
+	for _, name := range []string{"D", "E", "F"} {
+		units["app/kv Test"+name] = said{Tests: []string{"Test" + name}, Commit: "c1"}
+	}
+	a := held{From: "c1", Gap: []string{"app.Other"}}
+	want := map[string]held{
+		"app[tags=x] TestA": a, "app[tags=x] TestB": a,
+		"app/kv TestC":        {From: "a commit that nobody noted", GapUnknown: true},
+		"web:src/a b.test.ts": {From: "a commit that nobody noted", GapUnknown: true},
+	}
+	if got := heldIn(status, units); !reflect.DeepEqual(got, want) {
+		t.Errorf("these hold:\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+func TestTheListIsWrittenAnewOnlyWhereAllCouldBeRead(t *testing.T) {
+	dir := t.TempDir()
+	at := func(name string) string { return filepath.Join(dir, name) }
+	f := files{list: at("list"), targets: at("targets"), built: at("built"), status: at("status"), says: at("says"), report: at("report")}
+	whole := one + "\n" + other + "\n" + two + "\n"
+	texts := map[string]string{
+		f.targets: `{"` + one + `": {"tests": ["app TestA"], "built": "b"}, "` + two + `": {"tests": ["app TestB"], "built": "b"}}`,
+		f.built:   `{"` + one + `": "b", "` + two + `": "b"}`,
+		f.status:  "holds app TestA: as it was\nruns app TestB: app.go changed\n",
+		f.says:    `{"app TestA": {"tests": ["TestA"], "commit": "c1"}, "app TestB": {"tests": ["TestB"], "commit": "c1"}}`,
+	}
+	for _, without := range []string{"", f.targets, f.built, f.status, f.says} {
+		for name, text := range texts {
+			if name == without {
+				text = "{"
+			}
+			if name == without && name == f.status {
+				if err := os.Remove(name); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
+			if err := os.WriteFile(name, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(f.list, []byte(whole), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		err, want := run(f), whole
+		if without == "" {
+			want = other + "\n" + two + "\n"
+		}
+		got, readErr := os.ReadFile(f.list)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if (err != nil) != (without != "") || string(got) != want {
+			t.Errorf("without %q the error is %v and the list\n%s\nwant\n%s", filepath.Base(without), err, got, want)
+		}
 	}
 }
 

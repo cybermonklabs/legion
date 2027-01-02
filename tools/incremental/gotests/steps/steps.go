@@ -38,8 +38,9 @@ type Answer struct {
 	// Files are the files of the tests, and Code how many steps compile the code of the test program.
 	Files []string
 	Code  int
-	// Starts are the arguments with which Bazel starts the test, among them those that choose its tests.
-	Starts []string
+	// Starts are the arguments with which Bazel starts the test, among them those that choose its tests. Lists are those of the step that writes
+	// the list of tests into the program, which name the package and its tags.
+	Starts, Lists []string
 	// Made are the files beside the tests that programs of this repository make, and Doubt says why the content of some of them is not known.
 	Made  []Made
 	Doubt string
@@ -179,14 +180,14 @@ func (r *reader) read(label string, starts []*action) (*Answer, error) {
 	start, program := starts[0], (*action)(nil)
 	// The test program is the one that is linked with a list of tests.
 	around := r.reached(start, func(a *action) bool { return true })
-	tests := map[string]bool{}
+	tests := map[string]*action{}
 	for _, a := range around {
 		if a.Mnemonic == "GoTestGenTest" {
-			tests[a.label] = true
+			tests[a.label] = a
 		}
 	}
 	for _, a := range around {
-		if a.Mnemonic != "GoLink" || !tests[a.label] {
+		if a.Mnemonic != "GoLink" || tests[a.label] == nil {
 			continue
 		}
 		if program != nil {
@@ -197,7 +198,12 @@ func (r *reader) read(label string, starts []*action) (*Answer, error) {
 	if program == nil {
 		return nil, fmt.Errorf("no step links a Go test program for %s", label)
 	}
-	return r.answer(start, program)
+	a, err := r.answer(start, program)
+	if err != nil {
+		return nil, err
+	}
+	a.Lists = tests[program.label].Args
+	return a, nil
 }
 
 func (r *reader) index() error {
