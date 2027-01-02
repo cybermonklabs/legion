@@ -1,0 +1,34 @@
+# Check-in for ACME-3570: Legion: Allow architects to decide the workflow (no more child issues?)
+# Write after each colon. Lines that start with # are from Dispatch, and it ignores them.
+# Deadline: none set. No forecast: the plan has no estimates. 0 of 7 tasks done.
+Overall: No, I don’t expect the daemon to be tested and merged by your morning, and I don’t yet have a finish time. The staging review found that Dispatch left a required check waiting on the old version after it passed on the merged code.
+# Finished since your last check-in (1 Jan 00:16Z), by Dispatch's record: no task.
+Finished: Two fixes merged. Dispatch can save pull request updates without GitHub read access, and parent architects now receive reports when agents fail. [Updates](https://github.com/cybermonklabs/legion/pull/18243) [Reports](https://github.com/cybermonklabs/legion/pull/19287)
+Doing: I’m fixing how Dispatch records the architect’s check and making a reviewer the default when the architect leaves that role blank. I’ll resolve the draft’s merge conflict and test a fresh issue from plan to verified close.
+# One line for each thing that cannot go on: "Blocked <task or thing>: <what it waits for, who must act>". If nothing: "Blocked: nothing".
+Blocked: nothing
+# What Pat must decide or do now, with your recommendation; or "nothing now" and what comes; or "nothing".
+From you: nothing
+
+# One line for each task under way. Dispatch shows the task's name and these facts above your line.
+# provider-delivery: "Provider delivery"
+#   no run records · PRs: #13966 open, #15817 merged, #16930 merged, #17813 merged, #17949 closed, #18053 merged
+Task provider-delivery: Staging reads GitHub with limited permissions. We still need to verify that temporary access covers revisions based on the approved version and rejects unrelated ones.
+# event-progress: "Event progress"
+#   no run records · PRs: #16858 merged, #17147 open
+Task event-progress: The statistics query fix merged. The scheduling fix conflicts with main and still needs to show that work continues when a statistics request stalls.
+# issue-through-close: "Run one issue through verified close"
+#   no run records · PRs: #16319 merged, #16320 merged, #16804 merged, #17212 open, #18019 merged, #18177 open
+Task issue-through-close: Staging closed one issue after the architect added a check. A fresh run still needs to show that later findings reach the architect.
+# parallel-delivery: "Deliver two changes in parallel without losing work"
+#   no run records · PRs: #16704 merged, #16967 merged, #16989 merged, #17198 merged, #17594 closed, #17637 merged
+Task parallel-delivery: Agents launched in terminals get separate working copies. Checks on combined work and tests that both merge orders preserve both changes are still pending.
+# shared-task: "Finish another team's task in its original issue"
+#   no run records · PRs: #13847 merged, #16226 merged, #16477 merged, #16869 merged, #16969 merged
+Task shared-task: In isolation, another team’s task started once on the right version. The staging test still needs both projects available together.
+# live-upgrade: "Recover work after a restart or outage"
+#   no run records · PRs: #16852 merged, #16966 merged, #17710 open, #17736 open, #18193 open, #18203 open
+Task live-upgrade: Replaying a report after a Dispatch restart started the next task once. The fix for agent starts lost during a daemon restart remains open.
+# deployed-proof: "Test and merge the new daemon"
+#   no run records · PRs: #16737 merged, #17182 merged, #17199 merged, #17532 merged, #17928 merged, #18089 merged
+Task deployed-proof: Ten handoff tests passed on merged code. All five workflow scenarios still need to pass on one merged version.

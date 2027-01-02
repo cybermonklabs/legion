@@ -63,7 +63,7 @@ var (
 		version:     latestVersion,
 		hold:        callerHoldOldSnapshot,
 		absent:      []string{"search_items_kind_written_at"},
-		buildSet:    func(t *testing.T) []pgmigrate.Migration { return migratedTemplates.migrations(t) },
+		buildSet:    callerHeadSetWithAnIndexBuild,
 		matchBlocked: func(rig *callerControlRig, sql string) (int, bool) {
 			trimmed := strings.TrimSpace(sql)
 			for _, migration := range rig.set {
@@ -281,8 +281,9 @@ func callerCancellationBody(t, parent *testing.T, spec callerControlSpec) {
 		}
 	})
 	if spec.head {
-		ladder.migrations = migratedTemplates.migrations
-		ladder.migrateHead = migrateHeadOn
+		ladder.migrateHead = func(ctx context.Context, database *Store) error {
+			return migrateHeadSetOn(ctx, database, func() ([]pgmigrate.Migration, error) { return set, nil })
+		}
 	}
 	ladder.useBaseline = spec.useBaseline
 
@@ -482,6 +483,18 @@ func callerCancellationBody(t, parent *testing.T, spec callerControlSpec) {
 	}
 	fmt.Printf("CALLER-CONTROL %s released-and-checked\n", spec.name)
 	bodyDone = true
+}
+
+func callerHeadSetWithAnIndexBuild(t *testing.T) []pgmigrate.Migration {
+	t.Helper()
+	own, err := pgmigrate.LoadBuilt(fstest.MapFS{
+		"migrations/29991231000001_caller_indexed.up.sql":       {Data: []byte("create table caller_indexed (id int);\n")},
+		"migrations/29991231000002_caller_indexed_build.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists caller_indexed_id on caller_indexed (id);\n")},
+	}, "migrations")
+	if err != nil {
+		t.Fatalf("load the control's own index build: %v", err)
+	}
+	return slices.Concat(migratedTemplates.migrations(t), own)
 }
 
 func callerSyntheticSet(t *testing.T, withBaseline, withChecksumGate bool) []pgmigrate.Migration {

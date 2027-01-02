@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -92,6 +93,31 @@ func UnsentReports(directory string, loginMade time.Time) (unsent []launcherwire
 		if report, is := request.(launcherwire.SavedReport); is && !report.SavedAt.Before(loginMade) {
 			report.Key = key
 			unsent = append(unsent, report)
+		}
+	}
+	return unsent, nil
+}
+
+// UnsentWaits names the waits that the agent saved, that have no final answer and that still count now that no agent
+// runs. SendSaved can run beside it. It names none when the journal cannot be read, because SendSaved then sends none.
+func UnsentWaits(settings Settings) (unsent []string, err error) {
+	kept, err := journal.Look(settings.Journal)
+	if OutOfReach(err) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, nil
+	}
+	settings.Log = slog.New(slog.DiscardHandler)
+	r := newRunner(settings, kept)
+	r.programEnded.Store(true)
+	requests, all := r.savedRequests()
+	if !all {
+		return nil, errors.New("the saved waits cannot be read now")
+	}
+	for _, request := range requests {
+		if request.wait() && request.unsent() {
+			unsent = append(unsent, request.key)
 		}
 	}
 	return unsent, nil

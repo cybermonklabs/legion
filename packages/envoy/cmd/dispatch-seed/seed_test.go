@@ -454,7 +454,7 @@ func TestSeedOnTheSchemaBeforeTheEndsOfVersions(t *testing.T) {
 		drop function search_text_versions_beside(text, text, integer, timestamptz);
 		alter table search_text_versions drop column ended_at;
 		alter table search_text_versions_fill drop column ends_written`); err != nil {
-		t.Fatalf("drop what 20261230191500, 20270101050000 and 20270101105524 made: %v", err)
+		t.Fatalf("drop what 20261230191500, 20270101045900 and 20270101105524 made: %v", err)
 	}
 	if err := Seed(t.Context(), Options{DatabaseURL: databaseURLOf(t, database), Sizes: newSizes(pairScale)}); err != nil {
 		t.Fatal(err)

@@ -159,7 +159,7 @@ func TestAMentionInsideAnAskBlockMakesOneEdgeAndOneBacklink(t *testing.T) {
 
 	// The block's edit in the document, which settlement takes into the ask's row
 	// (asks.Reword).
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops":   []map[string]string{{"op": "replace", "find": "Which way for", "with": "Which path for"}},
 	})
@@ -221,7 +221,7 @@ func TestAMentionInsideAnAskBlockMakesOneEdgeAndOneBacklink(t *testing.T) {
 	// its own, written into the same document.
 	chosen := apitest.MentionTargetIssue(t, handler, "AIM", "The way a selected option names")
 	base[chosen.Key] = apitest.IssueBacklinkCount(t, handler, chosen.Key)
-	appended := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	appended := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": ":::ask{#q2}\n" +
 			"Which way next?\n\n* Follow " + chosen.Key + ": the way it points\n* Hold: wait here\n:::\n"}},

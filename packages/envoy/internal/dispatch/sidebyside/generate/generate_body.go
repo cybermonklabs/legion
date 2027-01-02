@@ -330,7 +330,7 @@ func (g *generator) longText() {
 		escaped = escaped[1 : len(escaped)-1]
 		at := bytes.LastIndex(marked, escaped)
 		valid.Body, valid.Type = slices.Concat(marked[:at], marked[at+len(escaped):]), jsonType
-		valid.Pad = &sidebyside.Pad{At: at, Count: longText / int64(len(" word")), Filler: " word"}
+		valid.Pad = &sidebyside.Pad{At: at, Count: sidebyside.LongText / int64(len(" word")), Filler: " word"}
 		return valid
 	})
 }

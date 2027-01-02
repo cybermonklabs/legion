@@ -120,11 +120,11 @@ func TestReceivingBodiesForgetABodyOnceItEndsOrIsClosedBeforeItsStop(t *testing.
 	}
 }
 
-// An upload's keyed body is counted as it arrives: GET /api/v1/request-keys/{key}/received, and
-// its /api/v2 path, answers its owner how much of it Dispatch has read while it still comes,
-// answers anyone else 404, and answers 404 once the upload has been answered. An invocation's step
-// that arrives under the same name is not that key's upload. The body comes through a pipe, so the
-// test decides how much of it has arrived.
+// An upload's keyed body is counted as it arrives: GET /api/v2/request-keys/{key}/received answers
+// its owner how much of it Dispatch has read while it still comes, answers anyone else 404, and
+// answers 404 once the upload has been answered. An invocation's step that arrives under the same
+// name is not that key's upload. The body comes through a pipe, so the test decides how much of it
+// has arrived.
 func TestAKeyedUploadSaysHowMuchOfItsBodyHasArrivedWhileItArrives(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
@@ -148,8 +148,8 @@ func TestAKeyedUploadSaysHowMuchOfItsBodyHasArrivedWhileItArrives(t *testing.T) 
 		handler.ServeHTTP(response, request)
 		answered <- response
 	}()
-	asked := func(version, login string) (*httptest.ResponseRecorder, platform.RequestKeyReceivedForTest) {
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/"+version+"/request-keys/arriving-upload/received", nil, login)
+	asked := func(login string) (*httptest.ResponseRecorder, platform.RequestKeyReceivedForTest) {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/request-keys/arriving-upload/received", nil, login)
 		var answer platform.RequestKeyReceivedForTest
 		if response.Code == http.StatusOK {
 			if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
@@ -163,14 +163,11 @@ func TestAKeyedUploadSaysHowMuchOfItsBodyHasArrivedWhileItArrives(t *testing.T) 
 		t.Fatal(err)
 	}
 	answer := testwait.Until(t, "the route to answer the half of the body the pipe took", func() (platform.RequestKeyReceivedForTest, bool) {
-		response, answer := asked("v1", "alice")
+		response, answer := asked("alice")
 		return answer, response.Code == http.StatusOK && answer.Received == int64(half)
 	})
 	if answer.Length != int64(len(whole)) {
 		t.Fatalf("length = %d, want the request's %d", answer.Length, len(whole))
-	}
-	if response, read := asked("v2", "alice"); response.Code != http.StatusOK || read != answer {
-		t.Fatalf("the /api/v2 path: status=%d body=%s, want the /api/v1 path's %+v", response.Code, response.Body.String(), answer)
 	}
 	step, stepWriter := io.Pipe()
 	stepRequest := httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", step)
@@ -191,10 +188,10 @@ func TestAKeyedUploadSaysHowMuchOfItsBodyHasArrivedWhileItArrives(t *testing.T) 
 	if _, err := stepWriter.Write(whole[:1]); err != nil {
 		t.Fatal(err)
 	}
-	if response, read := asked("v2", "alice"); response.Code != http.StatusOK || read != answer {
+	if response, read := asked("alice"); response.Code != http.StatusOK || read != answer {
 		t.Fatalf("beside a step of the same name: status=%d body=%s, want the plain key's %+v", response.Code, response.Body.String(), answer)
 	}
-	if other, _ := asked("v1", "bob"); other.Code != http.StatusNotFound {
+	if other, _ := asked("bob"); other.Code != http.StatusNotFound {
 		t.Fatalf("bob asking of alice's key: status=%d body=%s, want 404", other.Code, other.Body.String())
 	}
 	if _, err := writer.Write(whole[half:]); err != nil {
@@ -206,7 +203,7 @@ func TestAKeyedUploadSaysHowMuchOfItsBodyHasArrivedWhileItArrives(t *testing.T) 
 	if response := testwait.Receive(t, "the upload's answer", answered); response.Code != http.StatusCreated {
 		t.Fatalf("the upload: status=%d body=%s, want 201", response.Code, response.Body.String())
 	}
-	if after, _ := asked("v1", "alice"); after.Code != http.StatusNotFound {
+	if after, _ := asked("alice"); after.Code != http.StatusNotFound {
 		t.Fatalf("once the upload was answered: status=%d body=%s, want 404", after.Code, after.Body.String())
 	}
 }
@@ -244,7 +241,7 @@ func TestAKeyedUploadAnsweredBeforeItsBodyIsReadWholeIsNoLongerCounted(t *testin
 	if _, err := writer.Write(whole[:part]); err != nil {
 		t.Fatal(err)
 	}
-	if asked := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/request-keys/unspooled-upload/received", nil, "alice"); asked.Code != http.StatusNotFound {
+	if asked := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/request-keys/unspooled-upload/received", nil, "alice"); asked.Code != http.StatusNotFound {
 		t.Fatalf("asked while the rest of the body is discarded: status=%d body=%s, want 404", asked.Code, asked.Body.String())
 	}
 	if _, err := writer.Write(whole[part:]); err != nil {

@@ -194,7 +194,7 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.OpenThrough(t, 20261230225300)
-	if _, err := storetest.MigrateVersions(ctx, database, []int{20270101050000}); err != nil {
+	if _, err := storetest.MigrateVersions(ctx, database, []int{20270101045900}); err != nil {
 		t.Fatalf("give the forms queue the column that this build's index reads: %v", err)
 	}
 	if _, err := storetest.MigrateVersions(ctx, database, []int{eventsCausedByMigration, graphTuplesLeftOutRowsMigration}); err != nil {

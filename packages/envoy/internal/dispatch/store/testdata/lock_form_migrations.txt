@@ -1,7 +1,7 @@
-# The migrations that hold up the saves or the reads of a standing table in one of the lock forms: one table under a
-# lock_timeout of at most 3 s, or several at once with nowait. The test
+# The migrations that hold up the saves or the reads of a standing table in one of the lock forms of README.md. The test
 # TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation runs each that the newest baseline does not cover beside
-# a holder of its tables. A migration that is not here takes ACCESS EXCLUSIVE on no table of the test's held list.
+# a holder of its tables. A new migration adds no line here: it gets an empty file of its name in lock_form_migrations.d/.
+# One that stands in neither place takes ACCESS EXCLUSIVE on no table of the test's held list.
 20261225115754_merge_bot_build_tester.up.sql
 20261225151838_merge_bot_target_reports.up.sql
 20261229080307_check_result_supersession_keys.up.sql
@@ -30,6 +30,7 @@
 20261229080510_projects_not_public.up.sql
 20261229080512_historical_session_restrictions.up.sql
 20261229080524_other_policies.up.sql
+20261229080705_pull_request_item_claim_triggers.up.sql
 20261229101900_drop_issues_open_notify.up.sql
 20261230110130_merge_bot_staging_departure_issues.up.sql
 20261230145409_merge_bot_recovery_reason_and_timeouts.up.sql
@@ -50,13 +51,6 @@
 20261231190000_worker_tables_closed.up.sql
 20261231204200_request_tables_closed.up.sql
 20270101032400_drop_merge_bot_staging_prefix_index.up.sql
-20270101050003_drop_block_refs_decisions_trigger.up.sql
-20270101050004_drop_comment_block_refs_decisions_trigger.up.sql
-20270101050005_drop_ask_block_refs_decisions_trigger.up.sql
-20270101050006_drop_message_block_refs_decisions_trigger.up.sql
-20270101050007_drop_comments_grammar_triggers.up.sql
-20270101050008_drop_messages_grammar_triggers.up.sql
-20270101050009_drop_asks_grammar_triggers.up.sql
 20270101054700_graph_tuples_work_record_triggers.up.sql
 20270101054800_graph_nodes_work_record_triggers.up.sql
 20270101055100_graph_store_copy.up.sql
@@ -90,7 +84,21 @@
 20270101222820_search_tables_closed.up.sql
 20270101230000_request_keys_closed.up.sql
 20270101230001_request_key_steps_closed.up.sql
+20270102055001_doc_settlements_pending_closed.up.sql
+20270102055002_meaning_vectors_closed.up.sql
+20270102055003_doc_compaction_owed_closed.up.sql
+20270102055004_text_trees_legacy_closed.up.sql
+20270102055005_text_trees_closed.up.sql
+20270102055006_owed_tables_closed.up.sql
 20270101230812_events_delivery_columns_gone.up.sql
 20270101230813_drop_event_delivery_rollout.up.sql
 20270102002800_comment_act_tables.up.sql
+20270102030622_drop_unused_window_fact_columns.up.sql
+20270102030623_drop_unused_staging_push_columns.up.sql
+20270102030624_drop_unused_staging_columns.up.sql
+20270102030625_drop_unused_window_repository_columns.up.sql
+20270102030626_drop_unused_window_repair_columns.up.sql
+20270102030627_drop_unused_pull_request_head_columns.up.sql
 20270102040756_search_write_tables_closed.up.sql
+20270102085125_comments_check_in_report.up.sql
+20270102085126_comments_check_in_report_check_in.up.sql

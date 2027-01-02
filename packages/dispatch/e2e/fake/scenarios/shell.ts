@@ -1,4 +1,5 @@
 import type { Actor } from "@legion/contracts";
+import { directPost, worldConversations } from "../endpoints/agent-messages";
 import { agentEndpoints, agentStates } from "../endpoints/agents";
 import { issueEndpoints } from "../endpoints/issues";
 import { searchResults } from "../endpoints/search";
@@ -26,6 +27,7 @@ const REVIEW = agentSession({
 
 const LEASE_HANDOVER: Issue = {
   key: "CORE-12",
+  labels: ["release"],
   project: "CORE",
   spec: {
     id: "019a2c01-0000-7000-8000-00000000d012",
@@ -36,6 +38,7 @@ const LEASE_HANDOVER: Issue = {
 
 const MIRROR_RESTART: Issue = {
   key: "INFRA-7",
+  labels: ["ops"],
   project: "INFRA",
   spec: {
     id: "019a2c01-0000-7000-8000-00000000e007",
@@ -46,6 +49,7 @@ const MIRROR_RESTART: Issue = {
 
 const SEARCH_TIMEOUT: Issue = {
   key: "CORE-9",
+  labels: ["Frontend"],
   project: "CORE",
   spec: {
     id: "019a2c01-0000-7000-8000-00000000d009",
@@ -66,7 +70,8 @@ export function shellScenario(): Scenario {
   const alice = person("alice");
   const now = Date.now();
   return {
-    description: "the shell and the Inbox with three agent questions",
+    description:
+      "the shell and the Inbox with three agent questions on labelled issues and a conversation with an agent",
     endpoints: [
       ...shellEndpoints,
       ...threadEndpoints,
@@ -75,12 +80,37 @@ export function shellScenario(): Scenario {
       ...issueEndpoints,
       ...agentEndpoints,
       agentStates,
+      worldConversations,
       searchResults,
     ],
     start: "/",
     world: world({
       agentSessions: [RELEASE, REVIEW],
       at: new Date(now).toISOString(),
+      conversations: [
+        {
+          message: directPost({
+            at: minutesAgo(now, 61),
+            attempts: [{}],
+            author: { id: alice.login, kind: "user", proven: true },
+            body: "Post the release notes draft here when it is ready.",
+            id: "019a2c01-0000-7000-8000-000000000141",
+            session: RELEASE.session_id,
+          }),
+          replies: [
+            directPost({
+              at: minutesAgo(now, 60),
+              attempts: [],
+              author: from(RELEASE),
+              body: "The draft is ready in the release notes document.",
+              id: "019a2c01-0000-7000-8000-000000000142",
+              replyTo: "019a2c01-0000-7000-8000-000000000141",
+              session: RELEASE.session_id,
+            }),
+          ],
+          readThrough: minutesAgo(now, 60),
+        },
+      ],
       issues: [LEASE_HANDOVER, MIRROR_RESTART, SEARCH_TIMEOUT],
       projects: [project({ key: "CORE", name: "Core" }), project({ key: "INFRA", name: "Infra" })],
       signedInAs: alice,
