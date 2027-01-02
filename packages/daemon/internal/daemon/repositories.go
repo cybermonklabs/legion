@@ -360,22 +360,24 @@ func (w *workflowRuntime) checkWebhookAppOn(ctx context.Context, repo ghrepo.Rep
 }
 
 type repositoryReadBounds struct {
-	attempt     time.Duration
-	retry       bootprobe.Retry
-	holdBound   time.Duration
-	rereads     int
-	parkedRetry time.Duration
-	parkedTries int
+	attempt        time.Duration
+	retry          bootprobe.Retry
+	holdBound      time.Duration
+	rereads        int
+	parkedRetry    time.Duration
+	parkedTries    int
+	parkedBackstop time.Duration
 }
 
 func productionRepositoryReads() repositoryReadBounds {
 	return repositoryReadBounds{
-		attempt:     productionAppCalls().attempt,
-		retry:       bootprobe.Retry{Initial: 30 * time.Second, Max: 10 * time.Minute},
-		holdBound:   defaultHoldWarnEvery,
-		rereads:     6,
-		parkedRetry: time.Hour,
-		parkedTries: 24,
+		attempt:        productionAppCalls().attempt,
+		retry:          bootprobe.Retry{Initial: 30 * time.Second, Max: 10 * time.Minute},
+		holdBound:      defaultHoldWarnEvery,
+		rereads:        6,
+		parkedRetry:    time.Hour,
+		parkedTries:    24,
+		parkedBackstop: 24 * time.Hour,
 	}
 }
 

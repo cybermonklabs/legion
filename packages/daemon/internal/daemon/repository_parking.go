@@ -21,14 +21,14 @@ type readStreak struct {
 	wokeOnce bool
 }
 
-func (s *readStreak) nextTry(bounds repositoryReadBounds) (time.Time, bool) {
+func (s *readStreak) nextTry(bounds repositoryReadBounds) time.Time {
 	switch {
 	case s.woken:
-		return s.tried, true
+		return s.tried
 	case s.retries < bounds.parkedTries:
-		return s.tried.Add(bounds.parkedRetry), true
+		return s.tried.Add(bounds.parkedRetry)
 	}
-	return time.Time{}, false
+	return s.tried.Add(bounds.parkedBackstop)
 }
 
 type newWorkKey struct{}
@@ -167,7 +167,7 @@ func (r *repositories) mayRead(name ghrepo.Repository, work bool, now time.Time,
 	switch {
 	case streak.woken:
 		streak.woken = false
-	case !now.Before(streak.tried.Add(bounds.parkedRetry)) && streak.retries < bounds.parkedTries:
+	case !now.Before(streak.nextTry(bounds)):
 		streak.retries++
 	case !work:
 		return false
@@ -225,12 +225,8 @@ func (r *repositories) parkedSchedule(bounds repositoryReadBounds) []parkedTry {
 	}
 	var tries []parkedTry
 	add := func(repo, under ghrepo.Repository, pair bool) {
-		streak := r.parkedStreakLocked(under)
-		if streak == nil {
-			return
-		}
-		if at, ok := streak.nextTry(bounds); ok {
-			tries = append(tries, parkedTry{repo: repo, pair: pair, at: at})
+		if streak := r.parkedStreakLocked(under); streak != nil {
+			tries = append(tries, parkedTry{repo: repo, pair: pair, at: streak.nextTry(bounds)})
 		}
 	}
 	covered := map[string]bool{}
@@ -287,10 +283,10 @@ func (w *workflowRuntime) readEnded(apps appInstallations, answer nameAnswer) {
 	parked, woken := w.repositories.readEnded(under, failed, apps.implement.answered || apps.review.answered, now, bounds.rereads)
 	if parked {
 		w.log.Warn("workflow: GitHub failed the daemon's reads of a repository past the retry ladder's re-reads, so the daemon's timers take the stored answer; "+
-			"it is read again once each parked retry for the parked tries, for each piece of new work that needs it (an issue, a spawn or a follow), "+
+			"it is read again once each parked retry for the parked tries, then once each parked backstop, for each piece of new work that needs it (an issue, a spawn or a follow), "+
 			"on GitHub's next answer for another repository of its owner, and at the daemon's start",
 			"repo", under.String(), "reason", readError, "rereads", bounds.rereads, "nextTry", now.Add(bounds.parkedRetry),
-			"parkedRetry", bounds.parkedRetry.String(), "parkedTries", bounds.parkedTries)
+			"parkedRetry", bounds.parkedRetry.String(), "parkedTries", bounds.parkedTries, "parkedBackstop", bounds.parkedBackstop.String())
 	}
 	if len(woken) != 0 {
 		w.log.Info("workflow: GitHub answered a read for an owner, so each repository of that owner parked on failed reads is read once more",

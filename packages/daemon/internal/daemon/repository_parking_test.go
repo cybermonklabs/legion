@@ -35,7 +35,7 @@ func readRepo(w *workflowRuntime, repo string) func(ctx context.Context) {
 	return func(ctx context.Context) { _, _ = w.prepareLive(ctx, name, w.onceRecordedBranches(ctx)) }
 }
 
-func TestAFailedReadParksPastItsRereadsAndIsTriedOnceEachRetryThenOnlyForNewWork(t *testing.T) {
+func TestAFailedReadParksPastItsRereadsAndIsTriedOnceEachRetryThenForNewWorkBeforeItsBackstop(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	clock := clocktest.New(refresherEpoch)
@@ -326,8 +326,8 @@ func TestARepositoryParkedPastItsTriesIsReadAtOnceForTheNextIssueSpawnOrFollow(t
 				if got := installs.reads(zetaImplement); got != tried {
 					t.Fatalf("%d reads of zeta/tools after its parked tries, want %d", got, tried)
 				}
-				if armed := refresher.settle(t); len(armed) != 0 {
-					t.Fatalf("the refresher armed %v past the parked tries, want nothing: only new work reads zeta/tools now", armed)
+				if armed := refresher.settle(t); len(armed) != 1 || armed[0].Sub(refresher.Now()) != bounds.parkedBackstop {
+					t.Fatalf("the refresher armed %v at %s past the parked tries, want the parked backstop alone, %s on", armed, refresher.Now(), bounds.parkedBackstop)
 				}
 				installs.setFailing(nil, zetaImplement)
 				if !soon {
@@ -348,6 +348,75 @@ func TestARepositoryParkedPastItsTriesIsReadAtOnceForTheNextIssueSpawnOrFollow(t
 			})
 		}
 	}
+}
+
+func TestAParkedLiveRepositoryPastItsTriesIsReadOnceEachBackstopUntilGitHubAnswers(t *testing.T) {
+	t.Parallel()
+	w, _, installs, refresher := parkedLiveRig(t)
+	bounds := w.reads()
+	for range bounds.parkedTries {
+		refresher.tick(t)
+	}
+	if armed := refresher.settle(t); len(armed) != 1 || armed[0].Sub(refresher.Now()) != bounds.parkedBackstop {
+		t.Fatalf("the refresher armed %v at %s past the parked tries of zeta/tools, want its backstop alone, %s on", armed, refresher.Now(), bounds.parkedBackstop)
+	}
+	tried := bounds.rereads + 1 + bounds.parkedTries
+	for backstop := 1; backstop <= 3; backstop++ {
+		if got := refresher.tick(t); got != bounds.parkedBackstop {
+			t.Fatalf("read %d of zeta/tools past its parked tries came %s after the read before it, want the parked backstop, %s", backstop, got, bounds.parkedBackstop)
+		}
+		if got := installs.reads(zetaImplement); got != tried+backstop {
+			t.Fatalf("%d reads of zeta/tools at its backstop %d, want %d: one read for each backstop", got, backstop, tried+backstop)
+		}
+	}
+	if entry := w.repositories.entryOf("zeta/tools"); entry.readError == "" {
+		t.Fatalf("zeta/tools = %+v while GitHub still fails its backstop reads, want its stored error", entry)
+	}
+	installs.setFailing(nil, zetaImplement)
+	if got := refresher.tick(t); got != bounds.parkedBackstop {
+		t.Fatalf("the first read of zeta/tools once GitHub answers came %s after the read before it, want the parked backstop, %s", got, bounds.parkedBackstop)
+	}
+	if entry := w.repositories.entryOf("zeta/tools"); entry.readError != "" || !entry.served() {
+		t.Fatalf("zeta/tools = %+v after the backstop read GitHub answered, want it served with no stored error", entry)
+	}
+	if armed := refresher.settle(t); len(armed) != 0 {
+		t.Fatalf("the refresher armed %v once zeta/tools was served, want nothing", armed)
+	}
+}
+
+func TestAnIssueQueuedOnAnUnreadRepositoryParkedPastItsTriesIsRecordedAtTheBackstop(t *testing.T) {
+	t.Parallel()
+	const gadgets, key = "implement orbit/gadgets", "LEGION-3675"
+	refresher := newRefresherFake()
+	w, client, installs, _ := repositoryRigWith(t, &installations{}, withReads(func(reads *repositoryReadBounds) {
+		reads.retry = bootprobe.Retry{Initial: time.Second, Max: time.Minute}
+		reads.parkedRetry, reads.parkedTries, reads.parkedBackstop = 10*time.Minute, 2, 2*time.Hour
+	}), refresher.install)
+	rigHandlers(w)
+	installs.setFailing(errors.New("GitHub answered 502"), gadgets)
+	deliver(t, w, client, issue(key, "orbit/gadgets", "todo", true, "", 1))
+	bounds := w.reads()
+	refresher.run(t, 30*time.Minute)
+	tried := bounds.rereads + 1 + bounds.parkedTries
+	if got := installs.reads(gadgets); got != tried {
+		t.Fatalf("%d reads of orbit/gadgets in its first 30 min, want %d: the event's, the ladder's and its parked tries", got, tried)
+	}
+	refresher.run(t, 105*time.Minute)
+	if got := installs.reads(gadgets); got != tried {
+		t.Fatalf("%d reads of orbit/gadgets before its backstop, want %d: the recovery takes the stored answer past the parked tries", got, tried)
+	}
+	installs.setFailing(nil, gadgets)
+	if got := recordedIssue(t, w, key); got != nil || len(w.unreadReasons()) == 0 {
+		t.Fatalf("%s = %+v with %q unread before the backstop read, want it still queued on the stored error", key, got, w.unreadReasons())
+	}
+	refresher.run(t, 20*time.Minute)
+	if got := installs.reads(gadgets); got != tried+1 {
+		t.Fatalf("%d reads of orbit/gadgets by the recovery's run past its backstop, want %d: one backstop read", got, tried+1)
+	}
+	testwait.Eventually(t, key+" recorded on orbit/gadgets by the backstop read, with no new work", func() bool {
+		got := recordedIssue(t, w, key)
+		return got != nil && got.Repo == "orbit/gadgets" && len(w.unreadReasons()) == 0
+	})
 }
 
 func TestTheFollowKeepsItsTimerWhileTheRepositoryItMovesOntoIsParked(t *testing.T) {
@@ -780,11 +849,12 @@ func TestARetainedRelistReadsAParkedRepositoryOnlyFromItsStoredAnswer(t *testing
 	}
 }
 
-func TestTheProductionReadBoundsAreSixReReadsThenHourlyTriesForADay(t *testing.T) {
+func TestTheProductionReadBoundsAreSixReReadsThenHourlyTriesForADayThenADailyBackstop(t *testing.T) {
 	t.Parallel()
 	got := productionRepositoryReads()
-	if got.rereads != 6 || got.parkedRetry != time.Hour || got.parkedTries != 24 {
-		t.Fatalf("the production read bounds are %d re-reads, tries every %s and %d tries; want 6 re-reads on the ladder, then a try every hour for 24 tries", got.rereads, got.parkedRetry, got.parkedTries)
+	if got.rereads != 6 || got.parkedRetry != time.Hour || got.parkedTries != 24 || got.parkedBackstop != 24*time.Hour {
+		t.Fatalf("the production read bounds are %d re-reads, tries every %s, %d tries and a backstop every %s; want 6 re-reads on the ladder, then a try every hour for 24 tries, then one every 24 hours",
+			got.rereads, got.parkedRetry, got.parkedTries, got.parkedBackstop)
 	}
 }
 

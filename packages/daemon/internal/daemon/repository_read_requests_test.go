@@ -21,6 +21,7 @@ var mainRepositoryRequests = map[string]repositoryRequests{
 	"steady hour":                                            {total: 6, charged: 2},
 	"GitHub fails 2 h":                                       {total: 70, charged: 2},
 	"GitHub fails 25 h, then a new issue":                    {total: 622, charged: 2},
+	"GitHub fails 49 h, then answers":                        {total: 1198, charged: 2},
 	"a name read fails 2 h":                                  {total: 54, charged: 18},
 	"an unread repository fails 2 h":                         {total: 43, charged: 3},
 	"an unread repository fails 25 h, then a new issue":      {total: 319, charged: 3},
@@ -159,17 +160,45 @@ func (h *requestHarness) runReconciling(t *testing.T, span time.Duration) {
 	h.refresher.Set(end)
 }
 
+type requestPath struct {
+	name     string
+	before   func(h *requestHarness)
+	run      func(t *testing.T, h *requestHarness)
+	native   bool
+	served   []string
+	recorded map[string]string
+}
+
+func (path requestPath) check(t *testing.T) {
+	t.Parallel()
+	h := newRequestHarness(t, path.before, path.native)
+	path.run(t, h)
+	got := h.count()
+	t.Logf("GitHub requests on %q: total=%d charged=%d", path.name, got.total, got.charged)
+	for _, repo := range path.served {
+		if entry := h.w.repositories.entryOf(repo); !entry.served() || entry.readError != "" {
+			t.Errorf("%s at the end of %q = %+v, want it served", repo, path.name, entry)
+		}
+	}
+	for key, repo := range path.recorded {
+		testwait.Eventually(t, key+" recorded on "+repo+" at the end of "+path.name, func() bool {
+			issue := recordedIssue(t, h.w, key)
+			return issue != nil && issue.Repo == repo
+		})
+	}
+	bound, measured := mainRepositoryRequests[path.name]
+	if !measured {
+		t.Fatalf("%q has no count measured on main to bound it", path.name)
+	}
+	if got.total > bound.total || got.charged > bound.charged {
+		t.Fatalf("%q sent %d requests, %d charged, want at most main's %d, %d charged", path.name, got.total, got.charged, bound.total, bound.charged)
+	}
+}
+
 func TestTheRepositoryReadsSendNoMoreGitHubRequestsThanMainOnEachPath(t *testing.T) {
 	t.Parallel()
 	down := func(h *requestHarness) { h.gitHubDown(true) }
-	for _, path := range []struct {
-		name     string
-		before   func(h *requestHarness)
-		run      func(t *testing.T, h *requestHarness)
-		native   bool
-		served   []string
-		recorded map[string]string
-	}{
+	for _, path := range []requestPath{
 		{name: "steady hour", run: func(t *testing.T, h *requestHarness) { h.refresher.run(t, time.Hour) }, served: []string{"acme/widgets", "zeta/tools"}},
 		{name: "GitHub fails 2 h", before: down, run: func(t *testing.T, h *requestHarness) {
 			h.refresher.run(t, 2*time.Hour)
@@ -266,30 +295,16 @@ func TestTheRepositoryReadsSendNoMoreGitHubRequestsThanMainOnEachPath(t *testing
 			h.refresher.run(t, time.Hour)
 		}},
 	} {
-		t.Run(path.name, func(t *testing.T) {
-			t.Parallel()
-			h := newRequestHarness(t, path.before, path.native)
-			path.run(t, h)
-			got := h.count()
-			t.Logf("GitHub requests on %q: total=%d charged=%d", path.name, got.total, got.charged)
-			for _, repo := range path.served {
-				if entry := h.w.repositories.entryOf(repo); !entry.served() || entry.readError != "" {
-					t.Errorf("%s at the end of %q = %+v, want it served", repo, path.name, entry)
-				}
-			}
-			for key, repo := range path.recorded {
-				testwait.Eventually(t, key+" recorded on "+repo+" at the end of "+path.name, func() bool {
-					issue := recordedIssue(t, h.w, key)
-					return issue != nil && issue.Repo == repo
-				})
-			}
-			bound, measured := mainRepositoryRequests[path.name]
-			if !measured {
-				t.Fatalf("%q has no count measured on main to bound it", path.name)
-			}
-			if got.total > bound.total || got.charged > bound.charged {
-				t.Fatalf("%q sent %d requests, %d charged, want at most main's %d, %d charged", path.name, got.total, got.charged, bound.total, bound.charged)
-			}
-		})
+		t.Run(path.name, path.check)
 	}
+}
+
+func TestTheBackstopReadsOfRepositoriesParkedPastTheirTriesSendNoMoreGitHubRequestsThanMain(t *testing.T) {
+	t.Parallel()
+	path := requestPath{name: "GitHub fails 49 h, then answers", before: func(h *requestHarness) { h.gitHubDown(true) }, run: func(t *testing.T, h *requestHarness) {
+		h.refresher.run(t, 49*time.Hour)
+		h.gitHubDown(false)
+		h.refresher.run(t, 24*time.Hour)
+	}, served: []string{"acme/widgets", "zeta/tools"}}
+	t.Run(path.name, path.check)
 }
