@@ -134,7 +134,6 @@ var sessionReadsWithoutAnEntry = map[string]string{
 	"going_runs_row_security_stamp":            "a person writes it",
 	"user_document_reads_row_security_stamp":   "a person writes it",
 	"dispatch_agent_standings":                 "it answers what a reader sees and stores nothing",
-	"dispatch_search_items_statement":          "it answers what a reader sees and stores nothing",
 	"dispatch_session_ask_keys":                "it answers what a reader sees and stores nothing",
 	"dispatch_session_last_event_keys":         "it answers what a reader sees and stores nothing",
 	"dispatch_session_write_event_keys":        "it answers what a reader sees and stores nothing",
@@ -220,6 +219,7 @@ func TestNoKeyIsDecidedByASessionWithoutItsProject(t *testing.T) {
 	database := openTestStore(t)
 	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
+	messagesAlone(t, database)
 
 	const early = "placed-first"
 	placeSession(t, database, early, "SEEDA")
@@ -294,6 +294,7 @@ func TestASessionThatNobodyKnowsLeavesAnEntryToItsWriter(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	messagesAlone(t, database)
 	const waits, carols = "- - - {}", "- person:carol {person:carol} {}"
 	entries := sessionEntries[:3]
 	expect := func(when string, side int, want [3]string) {
