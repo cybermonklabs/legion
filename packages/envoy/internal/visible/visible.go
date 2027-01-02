@@ -100,9 +100,9 @@ type Reader struct {
 	// none of them.
 	TokenProjects        []string
 	CheckTooOld, NoToken bool
-	// AwaitingCheck are the projects that the last check of the rights does not settle, because it was made
-	// too soon after they turned private. They are not in Projects, and a copy that needs one of them waits,
-	// whatever the list of private projects says. ReaderOf sets none.
+	// AwaitingCheck are the projects that the last check of the rights does not settle: it came too soon after
+	// they turned private, or they can have turned private since the list was last read. They are not in
+	// Projects, and a copy that needs one waits, whatever the list of private projects says. ReaderOf sets none.
 	AwaitingCheck []string
 
 	daemon bool

@@ -164,14 +164,14 @@ func mailScope(entry session.SessionEntry, now time.Time) mailAccess {
 }
 
 func (p *privateProjects) against(held mailAccess) (mailAccess, visible.PrivateList) {
-	private, switched := p.listing()
-	return held.settledBy(switched), private
+	private, switched, behind := p.listing()
+	return held.settledBy(switched, behind), private
 }
 
-func (m mailAccess) settledBy(switched map[string]time.Time) mailAccess {
+func (m mailAccess) settledBy(switched map[string]time.Time, behind bool) mailAccess {
 	settled := make([]string, 0, len(m.receives))
 	for _, project := range m.receives {
-		if at, private := switched[project]; private && m.checkedAt.Before(at.Add(privateSwitchSettles)) {
+		if at, private := switched[project]; behind || private && m.checkedAt.Before(at.Add(privateSwitchSettles)) {
 			m.awaiting = append(m.awaiting, project)
 		} else {
 			settled = append(settled, project)

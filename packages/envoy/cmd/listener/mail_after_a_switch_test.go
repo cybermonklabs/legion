@@ -367,24 +367,31 @@ func TestMailWaitsAfterAReconnectUntilTheListOfPrivateProjectsIsReadAgain(t *tes
 	private := privateProjectsFor(config.Service{}, false, client, logging.New("test"), func(string) (string, bool) { return "", false })
 	private.refresh(t.Context())
 	r := &switchRig{privateRig: rig, clock: clocktest.New(time.Now()), relays: &sessionRelays{sessions: rig.deps.sessions, private: private}}
-	const id = "ses_mail_reconnect"
-	r.checkedAt(t, id, time.Now(), "INFRA")
-	r.requireJudged(t, "with the list read", id, privEvent, framePass)
-	r.requireJudged(t, "with the list read", id, infraEvent, framePass)
+	const allowed, outside = "ses_mail_reconnect_allowed", "ses_mail_reconnect_outside"
+	sessions := []string{allowed, outside}
+	r.checkedAt(t, allowed, time.Now(), "INFRA", "PRIV")
+	r.checkedAt(t, outside, time.Now(), "INFRA")
+	everywhere := func(when string, want frameAction) {
+		t.Helper()
+		for _, id := range sessions {
+			for _, subject := range []string{privEvent, infraEvent} {
+				r.requireJudged(t, when, id, subject, want)
+			}
+		}
+	}
+	everywhere("with the list read", framePass)
 
 	before := client.Connection().Stats().Reconnects
 	proxy.Cut()
-	if _, err := bucket.Put("PRIV", fmt.Appendf(nil, "%d committed", time.Now().Add(-20*time.Second).UnixMicro())); err != nil {
+	if _, err := bucket.Put("PRIV", fmt.Appendf(nil, "%d committed", time.Now().UnixMicro())); err != nil {
 		t.Fatal(err)
 	}
-	r.requireJudged(t, "while the listener is cut off", id, infraEvent, framePass)
+	everywhere("while the listener is cut off", framePass)
 	proxy.Restore()
 	testwait.Eventually(t, "the listener to be connected again", func() bool {
 		return client.Connection().IsConnected() && client.Connection().Stats().Reconnects > before
 	})
-	for _, subject := range []string{privEvent, infraEvent} {
-		r.requireJudged(t, "connected again, with the list from before the cut", id, subject, frameGiveBack)
-	}
+	everywhere("connected again, with the list from before the cut", frameGiveBack)
 	if projects, known := private.current(); !known || len(projects) != 0 {
 		t.Errorf("connected again, a request goes by the list %v (known: %t), want the one from before the cut", projects, known)
 	}
@@ -403,6 +410,17 @@ func TestMailWaitsAfterAReconnectUntilTheListOfPrivateProjectsIsReadAgain(t *tes
 		projects, _ := private.current()
 		return slices.Contains(projects, "PRIV")
 	})
-	r.requireJudged(t, "with the list read again", id, privEvent, frameDrop)
-	r.requireJudged(t, "with the list read again", id, infraEvent, framePass)
+	const again = "with the list read again"
+	r.requireJudged(t, again, allowed, privEvent, frameGiveBack)
+	r.requireJudged(t, again, outside, privEvent, frameDrop)
+	for _, id := range sessions {
+		r.requireJudged(t, again, id, infraEvent, framePass)
+	}
+
+	if err := js.DeleteKeyValue(bus.PrivateProjectsBucket); err != nil {
+		t.Fatal(err)
+	}
+	private.refresh(t.Context())
+	r.requireJudged(t, "without the bucket", allowed, privEvent, frameGiveBack)
+	r.requireJudged(t, "without the bucket", allowed, infraEvent, framePass)
 }

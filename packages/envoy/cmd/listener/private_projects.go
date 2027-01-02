@@ -449,7 +449,7 @@ type privateProjects struct {
 	copies        bus.CopyNote
 	seenSynced    bool
 	leftAbsent    bool
-	refusedOn     *nats.Conn
+	refusedOn     rolePassLifetime
 	refusedUntil  time.Time
 	failing       bool
 	failedLogged  time.Time
@@ -554,24 +554,26 @@ func (p *privateProjects) public(project string) rolelease.Answer {
 }
 
 func (p *privateProjects) visibilityList() visible.PrivateList {
-	private, _ := p.listing()
+	private, _, _ := p.listing()
 	return private
 }
 
-func (p *privateProjects) listing() (private visible.PrivateList, switched map[string]time.Time) {
+func (p *privateProjects) listing() (private visible.PrivateList, switched map[string]time.Time, behind bool) {
 	if p == nil {
-		return visible.PrivateList{State: visible.ListWhole}, nil
+		return visible.PrivateList{State: visible.ListWhole}, nil, false
 	}
 	view := p.view.Load()
 	switch {
 	case view == nil:
-		return visible.PrivateList{State: visible.ListUnread}, nil
-	case !p.counts(view), view.login != p.login():
-		return visible.PrivateList{State: visible.ListUnread}, view.switched
+		return visible.PrivateList{State: visible.ListUnread}, nil, false
+	case view.login != p.login():
+		return visible.PrivateList{State: visible.ListUnread}, view.switched, true
+	case !p.counts(view):
+		return visible.PrivateList{State: visible.ListUnread}, view.switched, false
 	case view.absent:
-		return visible.PrivateList{State: visible.ListAbsent}, nil
+		return visible.PrivateList{State: visible.ListAbsent}, nil, false
 	}
-	return visible.PrivateList{State: visible.ListWhole, Projects: view.projects}, view.switched
+	return visible.PrivateList{State: visible.ListWhole, Projects: view.projects}, view.switched, false
 }
 
 func (p *privateProjects) unknown() int64 {
@@ -609,8 +611,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 		p.recordView(&privateProjectsView{readAt: asked, login: login, known: true}, "the listener connects as a static NATS user, whose grant does not read the bucket")
 		return
 	}
-	conn := login.conn
-	if conn != nil && conn == p.refusedOn && p.now().Before(p.refusedUntil) {
+	if login.conn != nil && login == p.refusedOn && p.now().Before(p.refusedUntil) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
@@ -630,15 +631,15 @@ func (p *privateProjects) refresh(ctx context.Context) {
 		p.recordAbsent(err, asked, login)
 	case bus.BucketMissing(err):
 		p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
-		p.dropView()
+		p.dropView(login)
 		p.failed(err)
 	case errors.Is(err, errPrivateProjectsUnsynced), errors.Is(err, errPrivateProjectsMarker):
-		p.dropView()
+		p.dropView(login)
 		p.failed(err)
 	case errors.Is(err, bus.ErrPublishDenied):
 		p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
-		p.refusedOn, p.refusedUntil = conn, p.now().Add(privateProjectsRefusalBackoff)
-		p.dropView()
+		p.refusedOn, p.refusedUntil = login, p.now().Add(privateProjectsRefusalBackoff)
+		p.dropView(login)
 		p.failed(fmt.Errorf("the listener's NATS grant does not read the bucket: %w", err))
 	case ctx.Err() != nil && errors.Is(err, context.Canceled):
 	default:
@@ -646,19 +647,19 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	}
 }
 
-func (p *privateProjects) dropView() {
+func (p *privateProjects) dropView(login rolePassLifetime) {
 	view := p.view.Load()
 	if view == nil {
 		return
 	}
 	p.leftAbsent = p.leftAbsent || view.absent
-	p.view.Store(&privateProjectsView{switched: view.switched})
+	p.view.Store(&privateProjectsView{switched: view.switched, login: login})
 }
 
 func (p *privateProjects) failed(err error) {
 	p.lastErr = err
 	if view := p.view.Load(); view != nil && view.absent {
-		p.dropView()
+		p.dropView(view.login)
 	}
 	if !p.failing || p.now().Sub(p.failedLogged) >= privateProjectsUnknownLogEvery {
 		p.failedLogged = p.now()
