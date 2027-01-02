@@ -39,7 +39,7 @@ The plan has one task for the implementer, so a second attempt is an agent that 
 |`refused`|Away for 15 minutes, and Dispatch refuses the content|The worker hears once of each refused report, with the code and the text of Dispatch|
 |`replaced`|Away, while a planned replacement of the pod is due for longer than `pod_update_grace_minutes`|The daemon holds the replacement because of the report, the pod is still the same one after that time, and the daemon replaces it after the answer|
 
-In every case but `lost-answer`, a report that leaves the disk of its pod without an answer is lost, and the case does not hold.
+In the `killed` cases, `refused` and `replaced`, a report that leaves the disk of its pod without an answer is lost, and the case does not hold.
 With `--control unsaved`, `killed` shows that the script sees this.
 When the agent program is dead, the run deletes the saved report from the disk (`do ISSUE lose-saved`), as if the agent had sent it without saving it first.
 Then nobody can send it, and the run passes only when the judge says so.
@@ -57,14 +57,16 @@ The pass-through does not see a send that goes past it, so each run also needs a
 
 - With `--control next-run-sends`, the next agent's run sends a copy of the late report in `late-report` (`do ISSUE copy-saved agent`), and the run passes only when the judge names it.
 
-Both copies hold no valid login, so Dispatch refuses them.
+Both copies hold no valid login, so they cannot count.
 
 **A late report.**
 In `late-report` the agent saves its report while it is away, and then the agent program and its launcher are killed.
 A launcher that lives tells nobody of the end of its agent while a report has no answer, so without the second kill no launch ends.
 The run waits until the daemon says in its log that it keeps the launch open for that report, and then cuts the pod from the daemon (the door `daemon`).
-The daemon waits 5 minutes for the launcher and then ends the launch in Dispatch, and the run ends its faults at once.
-Dispatch must then have the saved report as `historical`, and one new launch of the same attempt must start.
+The daemon waits 5 minutes for the launcher and then ends the launch in Dispatch.
+The run then gives Dispatch back alone, and the saved report must get its answer within 10 minutes.
+It gives the daemon back after that, since the launcher may leave an old report alone once the next agent runs.
+Dispatch must have the saved report as `historical`, and one new launch of the same attempt must start.
 Its agent must get the file of the late report with its task, and Dispatch must count one report, from that launch, with the same commit and the same pull request.
 Another commit or pull request means that the agent did the work again.
 When the launch does not end within 20 minutes, or the pod changes, the run exits 2.
