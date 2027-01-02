@@ -62,6 +62,24 @@ func miscTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/activity/sessions", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				from, to := window()
+				issue := tour.Issue(t)
+				return TourRequest{Path: map[string]string{"key": issue.Key},
+					Query: url.Values{"project": {tour.ProjectOf(t, issue)}, "from": {from}, "to": {to}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/sessions/{id}/activity", Status: http.StatusNotFound,
+			Name: "a session no issue of the project reaches",
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				from, to := window()
+				return TourRequest{Path: map[string]string{"id": apitest.TourRecipient},
+					Query: url.Values{"project": {tour.ProjectOf(t, tour.Issue(t))}, "from": {from}, "to": {to}}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/agents", Status: http.StatusOK,
 			Setup: asAlice(url.Values{"limit": {"5"}}),
 		},

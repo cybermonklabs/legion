@@ -1,0 +1,162 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "activity": {
+      "items": {
+        "$ref": "#/components/schemas/SpanBucket"
+      },
+      "type": "array"
+    },
+    "alive": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "alive_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "claimed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "compactions": {
+      "items": {
+        "$ref": "#/components/schemas/SessionCompaction"
+      },
+      "type": "array"
+    },
+    "cost": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SessionCost"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "cost_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ended": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SessionEnd"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "errors": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "last_event_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "last_step": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SessionStep"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "longest_tool_calls": {
+      "items": {
+        "$ref": "#/components/schemas/SessionToolCall"
+      },
+      "type": "array"
+    },
+    "role": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "subagents": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SubagentSum"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "time_by_part": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SpanTime"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "title": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "session_id",
+    "role",
+    "title",
+    "alive",
+    "alive_unknown",
+    "claimed_at",
+    "ended",
+    "started_at",
+    "last_event_at",
+    "last_step",
+    "errors",
+    "time_by_part",
+    "activity",
+    "compactions",
+    "longest_tool_calls",
+    "cost",
+    "cost_unknown",
+    "subagents"
+  ],
+  "type": "object"
+}

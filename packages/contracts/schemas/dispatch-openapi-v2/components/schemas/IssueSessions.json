@@ -1,0 +1,59 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "bucket_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "buckets": {
+      "type": "integer"
+    },
+    "issue": {
+      "$ref": "#/components/schemas/IssueRef"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/IssueAgent"
+      },
+      "type": "array"
+    },
+    "observed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "spans_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "subagents_parent_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SubagentSum"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "window": {
+      "$ref": "#/components/schemas/Window"
+    }
+  },
+  "required": [
+    "issue",
+    "observed_at",
+    "window",
+    "bucket_ms",
+    "buckets",
+    "spans_unknown",
+    "items",
+    "subagents_parent_unknown"
+  ],
+  "type": "object"
+}

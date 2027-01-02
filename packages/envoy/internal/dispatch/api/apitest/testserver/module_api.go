@@ -21,6 +21,12 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v2/activity": {Target: "/api/v2/activity?project=$project&by=issue&state=open&from=" + activityDriveFrom() + "&to=" + activityDriveTo() + "&limit=5",
 		Statement: apitest.StatementOf(`\bfrom\s+issues\s+i\s+where\s+i\.project_key\s*=\s*\$1\b`),
 		Volatile:  []apitest.VolatileMember{{Path: "open.as_of", Reason: apitest.ReadTime}}},
+	"GET /api/v2/sessions/{id}/activity": {Target: "/api/v2/sessions/$session/activity?project=$project&from=" + activityDriveFrom() + "&to=" + detailDriveTo(),
+		Statement: apitest.StatementOf(`\bfrom\s+issue_sessions\s+s\b`),
+		Volatile:  []apitest.VolatileMember{{Path: "observed_at", Reason: apitest.ReadTime}}},
+	"GET /api/v2/issues/{key}/activity/sessions": {Target: "/api/v2/issues/$issue/activity/sessions?project=$project&from=" + activityDriveFrom() + "&to=" + detailDriveTo(),
+		Statement: apitest.StatementOf(`\bfrom\s+issue_sessions\s+s\b`),
+		Volatile:  []apitest.VolatileMember{{Path: "observed_at", Reason: apitest.ReadTime}}},
 	"GET /api/internal/openapi": {
 		Target: "/api/internal/openapi", FromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
 	},
@@ -44,3 +50,5 @@ var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 func activityDriveFrom() string { return apitest.DriveClock(-time.Hour, time.RFC3339) }
 
 func activityDriveTo() string { return apitest.DriveClock(time.Minute, time.RFC3339) }
+
+func detailDriveTo() string { return apitest.DriveClock(6*time.Hour, time.RFC3339) }

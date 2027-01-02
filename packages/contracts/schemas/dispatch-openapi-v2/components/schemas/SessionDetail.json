@@ -1,0 +1,215 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "activity": {
+      "items": {
+        "$ref": "#/components/schemas/SpanBucket"
+      },
+      "type": "array"
+    },
+    "agent_name": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "alive": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "alive_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "bucket_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "buckets": {
+      "type": "integer"
+    },
+    "claimed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "compactions": {
+      "items": {
+        "$ref": "#/components/schemas/SessionCompaction"
+      },
+      "type": "array"
+    },
+    "cost": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SessionCost"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "cost_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ended": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SessionEnd"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "errors": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "events": {
+      "items": {
+        "$ref": "#/components/schemas/TimelineMark"
+      },
+      "type": "array"
+    },
+    "issues": {
+      "items": {
+        "$ref": "#/components/schemas/IssueRef"
+      },
+      "type": "array"
+    },
+    "last_event_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "last_step": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SessionStep"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "longest_tool_calls": {
+      "items": {
+        "$ref": "#/components/schemas/SessionToolCall"
+      },
+      "type": "array"
+    },
+    "observed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "parent_session_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "role": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "session_id": {
+      "type": "string"
+    },
+    "spans_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "subagents": {
+      "items": {
+        "$ref": "#/components/schemas/SessionSubagent"
+      },
+      "type": "array"
+    },
+    "time_by_part": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SpanTime"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "title": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "window": {
+      "$ref": "#/components/schemas/Window"
+    }
+  },
+  "required": [
+    "session_id",
+    "agent_name",
+    "parent_session_id",
+    "role",
+    "title",
+    "issues",
+    "observed_at",
+    "window",
+    "bucket_ms",
+    "buckets",
+    "alive",
+    "alive_unknown",
+    "claimed_at",
+    "ended",
+    "spans_unknown",
+    "started_at",
+    "last_event_at",
+    "last_step",
+    "errors",
+    "time_by_part",
+    "activity",
+    "compactions",
+    "longest_tool_calls",
+    "cost",
+    "cost_unknown",
+    "subagents",
+    "events"
+  ],
+  "type": "object"
+}
