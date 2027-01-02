@@ -7,6 +7,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { disarm, pressArms } from "../../__tests__/armed-press";
+import { documentRow } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
@@ -18,6 +19,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
+import type { UploadResult } from "../artifacts/ArtifactUpload";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { DocumentList } from "./DocumentList";
@@ -76,7 +78,7 @@ function uploadResponse() {
   if (version === undefined) {
     throw new Error("document fixture requires a version");
   }
-  return { artifact, version };
+  return { artifact: documentRow(artifact), version };
 }
 
 function renderList(
@@ -758,7 +760,7 @@ test.each(lateEndings)(
     const user = userOnFakeClock();
     const { listArtifacts, queryClient, view } = renderList([]);
     const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
-      new NetworkError("/api/v1/projects/CORE/artifacts", new TypeError("Failed to fetch"))
+      new NetworkError("/api/v2/projects/CORE/artifacts", new TypeError("Failed to fetch"))
     );
 
     try {
@@ -790,7 +792,7 @@ test("Create pressed again with the title a stopped create carried goes under a 
   const user = userOnFakeClock();
   const { listArtifacts, queryClient, view } = renderList([]);
   const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
-    new NetworkError("/api/v1/projects/CORE/artifacts", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/projects/CORE/artifacts", new TypeError("Failed to fetch"))
   );
 
   try {
@@ -803,7 +805,7 @@ test("Create pressed again with the title a stopped create carried goes under a 
     const stoppedKey = uploadArtifact.mock.calls[0]?.[2]?.key;
     const stopped = uploadArtifact.mock.calls.length;
 
-    const made = Promise.withResolvers<ArtifactUploadResponse>();
+    const made = Promise.withResolvers<UploadResult>();
     uploadArtifact.mockReturnValue(made.promise);
     await user.click(screen.getByRole("button", { name: "Create" }));
     await act(async () => {
@@ -877,7 +879,7 @@ test("an upload in doubt keeps its message and the documents while the read of t
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const { listArtifacts, view } = renderList([summary()]);
-  const uploadArtifact = uploadLostThenRefused("/api/v1/projects/CORE/artifacts");
+  const uploadArtifact = uploadLostThenRefused("/api/v2/projects/CORE/artifacts");
   const doubt = () => screen.getByText(/^Dispatch has not confirmed the upload of data.bin/);
 
   try {

@@ -2246,7 +2246,7 @@ test("on a phone the live view keeps the empty composer from scrolling and shows
       await expect(stopping).toHaveAttribute("aria-disabled", "true");
       await expectEmptyHintWithKeyboardUp(stopping);
 
-      const heldUpload = await holdPosts(page, `**/api/v1/agents/${phone.session_id}/artifacts`);
+      const heldUpload = await holdPosts(page, `**/api/v2/agents/${phone.session_id}/artifacts`);
       try {
         await view
           .getByTestId("agent-composer")

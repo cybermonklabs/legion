@@ -561,7 +561,7 @@ test.describe("agents page", () => {
       const uploaded = page.waitForRequest(
         (request) =>
           request.method() === "POST" &&
-          /\/api\/v1\/issues\/[^/]+\/artifacts$/.test(new URL(request.url()).pathname)
+          /\/api\/v2\/issues\/[^/]+\/artifacts$/.test(new URL(request.url()).pathname)
       );
 
       await page.keyboard.press("j");
@@ -582,7 +582,7 @@ test.describe("agents page", () => {
         pick.click();
       }, option);
 
-      expect(new URL((await uploaded).url()).pathname).toBe("/api/v1/issues/CORE-1/artifacts");
+      expect(new URL((await uploaded).url()).pathname).toBe("/api/v2/issues/CORE-1/artifacts");
       await expect(field).toHaveValue(`${plannerMention} dispatch://CORE-1/artifact/notes-md`);
       await expect(toggle).toContainText("CORE-2");
     } finally {

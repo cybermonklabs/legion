@@ -187,7 +187,7 @@ test("while a file uploads in a running turn, every button beside the message bo
   try {
     const page = await context.newPage();
     await page.setViewportSize({ height: 844, width: 390 });
-    const upload = await holdPosts(page, `**/api/v1/agents/${HINT_ID}/artifacts`);
+    const upload = await holdPosts(page, `**/api/v2/agents/${HINT_ID}/artifacts`);
     try {
       await page.goto(livePath(HINT_ID));
       const composer = frontLiveView(page).getByTestId("agent-composer");

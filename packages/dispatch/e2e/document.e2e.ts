@@ -91,7 +91,7 @@ test("picking a file on the Documents tab uploads it at once and lists it", asyn
     page.on("request", (request) => {
       if (
         request.method() === "POST" &&
-        request.url().endsWith("/api/v1/projects/CORE/artifacts")
+        request.url().endsWith("/api/v2/projects/CORE/artifacts")
       ) {
         uploads += 1;
       }

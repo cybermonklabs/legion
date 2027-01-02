@@ -22,6 +22,7 @@ import {
   type WriteBounds,
   type WriteMethod,
 } from "../../api/client";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   ARM_ON_PRESS,
   pressOfWrite,
@@ -57,7 +58,7 @@ import { STOPPED_UPLOAD_WORDS, SUMMARY_HELD_TEXT, UPLOAD_FAILED_TEXT } from "./u
 export const CLOSED_ISSUE_UPLOAD_REFUSAL = "This issue is closed. Reopen it to upload.";
 
 export interface UploadResult {
-  artifact: Artifact;
+  artifact: ArtifactV2;
   version: Version;
 }
 

@@ -28,6 +28,7 @@ import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { holdNotifications } from "../../__tests__/commits";
+import { documentRow } from "../../__tests__/document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
@@ -47,6 +48,7 @@ import {
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
+import type { UploadResult } from "../artifacts/ArtifactUpload";
 import { DeletedDocument } from "../artifacts/DeletedDocument";
 import { AskCard } from "../inbox/AskCard";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -317,7 +319,7 @@ test("ProofDocument repairs a document outside the schema by an upload under its
     new ApiError(409, { code: "DOC_SCHEMA", error: SCHEMA_REFUSAL })
   );
   const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue({
-    artifact,
+    artifact: documentRow(artifact),
     version: {
       authors: [{ id: "alice", kind: "user" }],
       created_at: "2026-10-02T00:00:00Z",
@@ -360,7 +362,7 @@ test("ProofDocument repairs a document outside the schema by an upload under its
 test("Upload hands the focus on once its write lands", async () => {
   const user = userEvent.setup();
   const read = Promise.withResolvers<ArtifactText>();
-  const writing = Promise.withResolvers<ArtifactUploadResponse>();
+  const writing = Promise.withResolvers<UploadResult>();
   const getText = spyOn(api, "getArtifactText").mockRejectedValue(
     new ApiError(409, { code: "DOC_SCHEMA", error: SCHEMA_REFUSAL })
   );
@@ -389,7 +391,7 @@ test("Upload hands the focus on once its write lands", async () => {
     getText.mockReturnValue(read.promise);
     await act(async () => {
       writing.resolve({
-        artifact,
+        artifact: documentRow(artifact),
         version: {
           authors: [{ id: "alice", kind: "user" }],
           created_at: "2026-10-02T00:00:00Z",
@@ -1513,15 +1515,15 @@ test("a rebuild reports its saved-version result when window focus already admit
 
 test("a repair-upload answer refreshes the document when window focus already admitted the page", async () => {
   const user = userEvent.setup();
-  const answer = Promise.withResolvers<ArtifactUploadResponse>();
+  const answer = Promise.withResolvers<UploadResult>();
   const repaired: ArtifactText = {
     markdown: "Repaired text",
     token: "sha256:repair",
     version: 2,
     unsettled: false,
   };
-  const uploaded: ArtifactUploadResponse = {
-    artifact,
+  const uploaded: UploadResult = {
+    artifact: documentRow(artifact),
     version: {
       authors: [{ id: "alice", kind: "user" }],
       created_at: "2026-10-02T00:00:00Z",
