@@ -12,6 +12,7 @@ import (
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -23,15 +24,23 @@ import (
 )
 
 func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
-	if !core.DeclareReadBoundAtCut(w, r, apiissues.IssueReadAtCutReadBound) {
+	query := core.V2Query[apiissues.IssueReadV2Query](r)
+	snapshot := query.SnapshotParts()
+	if snapshot.ComparesChecks() {
+		httpanswer.DeclareReadBound(w, apiissues.CheckResultsReadBound)
+	} else if !core.DeclareReadBoundAtCut(w, r, apiissues.IssueReadAtCutReadBound) {
 		httpanswer.DeclareReadBound(w, apiissues.IssueReadReadBound)
 	}
 	key := r.PathValue("key")
-	query := core.V2Query[apiissues.IssueReadV2Query](r)
-	if apiissues.RefuseIssueReadAtCut(w, r, query.Include) {
+	if err := snapshot.Refusal(); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if apiissues.RefuseIssueReadAtCut(w, r, query) {
 		return
 	}
 	var shape core.ReadShape
+	shape.Given("close_verification", query.CloseVerification != "")
 	shape.List("exclude", query.Exclude)
 	shape.List("include", query.Include)
 	core.NoteReadShape(r.Context(), shape)
@@ -134,6 +143,13 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.Milestones = &milestones
 	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
+	if snapshot.Any() {
+		by := apiissues.IssuePartsReader{Actor: s.RequestReader(r), Trees: reader, ReadCollaborators: nodes.Of(s.Server).CollaboratorsPart}
+		if err := (&apiissues.Server{Server: s.Server}).ReadSnapshotParts(r.Context(), by, snapshot, &answer); err != nil {
+			(&documents.Server{Server: s.Server}).WriteArtifactRowsError(w, r, err)
+			return
+		}
+	}
 	if wants("approval_gate") {
 		gate := parts.ApprovalGate()
 		documentkit.RegisterApprovalGateTrees(reader, gate)

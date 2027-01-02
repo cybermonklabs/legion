@@ -1,0 +1,28 @@
+kind: Added
+body: |-
+  `GET /api/v2/issues/{key}` answers five more parts of an issue where `include=` names them. Without them the
+  route answers and costs what it did.
+
+  - `verification` gives, for each pull request of the issue, the two stamps of its head in the CI record.
+  - `coverage` gives the requirements of the spec with the checks and plan tasks that serve each.
+  - `collaborators` names the people and the agents that took part in the issue.
+  - `pull_requests` lists every pull request that Dispatch credits to the issue, `[]` when it credits none.
+  - `close` says what blocks the issue's verified close, or how it closed. `close_verification=all|<result id>`
+    beside it lists the selected deliveries in `close.verification`, each with the checks outstanding at it.
+    Without `include=close` it is `400 INVALID_INPUT`.
+
+  `pull_requests` and `verification` are left out for a member who is limited to some projects, and for an agent
+  or a daemon that acts for one.
+
+  Each part answers a past time with `as_of`. `Dispatch-As-Of-Absent` names what the records of that time do
+  not give, `pull_requests` and `verification` among it. `close_verification` with `as_of` is
+  `400 AS_OF_NOT_SERVED`.
+
+  Where a document that `coverage` or `close` reads is no valid document, the answer is `409 DOC_SCHEMA`.
+
+  The routes of each part stay as they are. In the `/api/v2` OpenAPI document, `checks`, `plan_tasks` and
+  `gaps` of a requirement, and `gaps` of the coverage, are no longer required, since an answer at a past time
+  leaves them out.
+time: 2027-01-01T11:30:00Z
+custom:
+  Issue: INFRA-10468

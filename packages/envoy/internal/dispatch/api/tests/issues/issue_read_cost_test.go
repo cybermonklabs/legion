@@ -677,6 +677,14 @@ func checkIssueReadCost(t *testing.T, shapes ...issueReadCostShape) {
 			maxVersionStats: perDocBound,
 		})
 	}
+	for _, member := range []string{"verification", "coverage", "collaborators", "pull_requests", "close"} {
+		rows = append(rows, costRow{
+			name: "v2 issue read include=" + member,
+			path: func(in seededCostIssue) string {
+				return "/api/v2/issues/" + in.key + "?exclude=artifacts&include=" + member
+			},
+		})
+	}
 
 	resolveIssues := func(names []string) []seededCostIssue {
 		if len(names) == 0 {
