@@ -127,6 +127,16 @@ inner_args=(-test.skip '^(TestSkipped)$')
 run DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated "${tagged[@]}" || code=$?
 expect_run an-unsharded-run-ignores-the-dedicated-tests "total=unset index=unset" "$code" -test.skip '^(TestSkipped)$'
 
+for index in 0 2; do
+  for filter in '-test.run=^(TestDedicated|TestOther)$' '-test.run ^(TestDedicated|TestOther)$'; do
+    code=0
+    read -r -a chosen <<< "$filter"
+    inner_args=(-test.skip '^(TestSkipped)$' "${chosen[@]}")
+    sharded TestDedicated "$index" 3 || code=$?
+    expect_run "a-sharded-run-of-chosen-tests-leaves-the-groups-out:$index:${#chosen[@]}" "total=3 index=$index" "$code" "${inner_args[@]}"
+  done
+done
+
 code=0
 inner_args=()
 run "${tagged[@]}" || code=$?
@@ -258,6 +268,10 @@ guard_passes a-guard-passes-when-each-sequential-test-is-in-a-group-or-the-skip 
   "is in a group or the skip, each grouped name is one of its tests, and 3 shards leave 2 to the pool" \
   DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated+TestPartner SEQUENTIAL="TestDedicated TestPartner TestSkipped" \
   --guard 3 "${tagged[@]}" -- --test.skip '^(TestSkipped)$'
+guard_passes a-guard-passes-over-the-tests-that-a-run-chooses \
+  "is in a group or the skip, each grouped name is one of its tests, and 3 shards leave 2 to the pool" \
+  DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated+TestPartner SEQUENTIAL="TestDedicated TestPartner TestSkipped" \
+  --guard 3 "${tagged[@]}" -- --test.skip '^(TestSkipped)$' '-test.run=^(TestOther)$'
 
 code=0
 guard DISPATCH_TWOBUILD_DEDICATED_TESTS=TestDedicated SEQUENTIAL="TestDedicated TestLoneA" \

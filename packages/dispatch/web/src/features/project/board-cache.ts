@@ -14,8 +14,9 @@ import {
 import { failedRead } from "../../api/query-client";
 import type { IssueSummary } from "../../api/types";
 import { issuePriority } from "../../components/list/issue-priority";
+import { issueStatuses } from "../../lib/issue-status";
 import { cardsInPages, withCardByRank } from "./board-lanes";
-import { issueStatuses, laneColumnId, priorityLanes } from "./board-model";
+import { laneColumnId, priorityLanes } from "./board-model";
 import type { BoardMoveView } from "./board-moves";
 
 export const boardCellId = ({ status, lane }: BoardCellAddress) =>

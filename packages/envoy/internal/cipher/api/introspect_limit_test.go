@@ -30,6 +30,7 @@ func bucketIsolationRows() []bucketIsolationRow {
 		{method: "POST", pattern: "/v1/oauth/introspect/batch", body: `{"tokens":["unknown"]}`, introspection: true},
 		{method: "POST", pattern: "/v1/oauth/revoke", body: "token=unknown", contentType: "application/x-www-form-urlencoded"},
 		{method: "GET", pattern: "/v1/pending", query: "?approver=" + testApprover},
+		{method: "GET", pattern: "/v1/pending/count", query: "?approver=" + testApprover},
 		{method: "POST", pattern: "/v1/credential-requests/{record}/approve", body: `{"approver":"` + testApprover + `"}`},
 		{method: "POST", pattern: "/v1/credential-requests/{record}/deny", body: `{"approver":"` + testApprover + `"}`},
 		{method: "POST", pattern: "/v1/credential-requests/{record}/dismiss", body: `{"approver":"` + testApprover + `"}`},
@@ -193,7 +194,7 @@ func TestADrainedIntrospectionBucketRefusesNoApprovalPage(t *testing.T) {
 				t.Fatalf("after introspection exhaustion = %d %s, want a handler answer, not a bucket refusal or outage", got.status, got.body)
 			}
 			switch row.pattern {
-			case "/v1/pending", "/v1/grants", "/v1/launcher-credentials", "/v1/person-signins", "/v1/grant-log", "/signin/status":
+			case "/v1/pending", "/v1/pending/count", "/v1/grants", "/v1/launcher-credentials", "/v1/person-signins", "/v1/grant-log", "/signin/status":
 				if got.status != http.StatusOK {
 					t.Fatalf("healthy control = %d %s, want 200", got.status, got.body)
 				}

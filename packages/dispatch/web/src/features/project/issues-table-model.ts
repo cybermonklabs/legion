@@ -4,10 +4,15 @@ import type { ColumnFiltersState, SortingState } from "@tanstack/react-table";
 import { issuePriority } from "../../components/list/issue-priority";
 import type { LayoutColumns } from "../../components/table-layout";
 import { inWindow, readWindow } from "../../lib/closed-window";
+import {
+  type IssueStatus,
+  issueStatuses,
+  openIssueStatuses,
+  statusText,
+} from "../../lib/issue-status";
 import { copyAddress, type TableAddressView } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { IssueListQuery } from "../refs/routes";
-import { type IssueStatus, issueStatuses, openIssueStatuses, statusText } from "./board-model";
 
 export interface Item {
   readonly issue: IssueSummary;

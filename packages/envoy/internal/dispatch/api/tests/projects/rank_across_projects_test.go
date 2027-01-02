@@ -62,7 +62,7 @@ func testCrossRankConcurrentGap(t *testing.T) {
 	ctx, cancel := crossRankContext(t)
 	defer cancel()
 	moveP := r.Send(ctx, "move P", http.MethodPatch, "/api/v1/issues/"+p, apitest.CrossRankPlace(a, b))
-	moveR := r.Send(ctx, "move R", http.MethodPatch, "/api/v1/issues/"+q, apitest.CrossRankPlace(a, b))
+	moveR := testserver.CrossRankElsewhere(r).Send(ctx, "move R", http.MethodPatch, "/api/v1/issues/"+q, apitest.CrossRankPlace(a, b))
 	r.AwaitBehind(holder, "move P", moveP)
 	r.AwaitBehind(holder, "move R", moveR)
 	if err := holder.Commit(context.Background()); err != nil {

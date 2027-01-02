@@ -34,9 +34,9 @@ import type {
   UserIssueState,
 } from "../../../api/types";
 import { issuePriority } from "../../../components/list/issue-priority";
+import { issueStatuses } from "../../../lib/issue-status";
 import { HeaderSlot } from "../../issue-page/slots/header";
 import { IssueWritesProvider } from "../../issue-page/useIssueHeaderWrites";
-import { issueStatuses } from "../../project/board-model";
 import { IssueBoard } from "../../project/IssueBoard";
 import { parseIssuePath } from "../../refs/page-routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
