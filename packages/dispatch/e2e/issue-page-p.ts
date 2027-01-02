@@ -291,7 +291,7 @@ export async function holdReviewReads(
   await page.route(
     ({ pathname }) =>
       pathname === issue ||
-      pathname === `${issue}/artifacts` ||
+      pathname === `/api/v2/issues/${key}/artifacts` ||
       pathname === `${issue}/asks` ||
       pathname === artifact ||
       pathname === `/api/v2/artifacts/${artifactId}` ||

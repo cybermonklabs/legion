@@ -13,6 +13,7 @@ import { render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { movedMessage } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
+import { namedRow } from "../../__tests__/document-rows";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
 import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
@@ -267,14 +268,16 @@ beforeEach(() => {
         : Promise.resolve(read);
     }),
     spyOn(api, "getIssueSummary").mockResolvedValue(CORE_1),
-    spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
-      id: "artifact-runbook",
-      kind: "doc",
-      latest_version: 1,
-      name: "runbook.md",
-      project: "CORE",
-      slug: "runbook-md",
-    })
+    spyOn(api, "getProjectArtifact").mockResolvedValue(
+      namedRow({
+        id: "artifact-runbook",
+        kind: "doc",
+        latest_version: 1,
+        name: "runbook.md",
+        project: "CORE",
+        slug: "runbook-md",
+      })
+    )
   );
 });
 

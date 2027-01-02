@@ -5,7 +5,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 import { signOutItem } from "./__tests__/account-menu";
-import { answerProjectDocuments } from "./__tests__/document-rows";
+import { answerProjectDocuments, listedRows } from "./__tests__/document-rows";
 import { answerDoneReads, doneIssue, pagesWithFacts } from "./__tests__/done-reads";
 import { realClock, settle, tick } from "./__tests__/fake-clock";
 import { nextFrame } from "./__tests__/frames";
@@ -633,12 +633,7 @@ test("project routes render the project page and a project document route", asyn
       proven_sessions: false,
     },
   ]);
-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue({
-    items: [],
-    limit: 200,
-    offset: 0,
-    total: 0,
-  });
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(listedRows());
   const listProjectArchitectureSources = spyOn(
     api,
     "listProjectArchitectureSources"
@@ -721,7 +716,7 @@ test("project routes render the project page and a project document route", asyn
     getInbox.mockRestore();
     getMyState.mockRestore();
     listIssues.mockRestore();
-    listProjectArtifacts.mockRestore();
+    listArtifacts.mockRestore();
     listProjects.mockRestore();
     whoAmI.mockRestore();
     window.matchMedia = originalMatchMedia;
@@ -1349,12 +1344,7 @@ async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>, path = "
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
-    spyOn(api, "listProjectArtifacts").mockResolvedValue({
-      items: [],
-      limit: 200,
-      offset: 0,
-      total: 0,
-    }),
+    spyOn(api, "listArtifacts").mockResolvedValue(listedRows()),
     spyOn(api, "listProjectDefaultAssignees").mockResolvedValue([]),
     spyOn(api, "listAgentTokens").mockResolvedValue([]),
     spyOn(api, "getCredentialCapabilities").mockResolvedValue({

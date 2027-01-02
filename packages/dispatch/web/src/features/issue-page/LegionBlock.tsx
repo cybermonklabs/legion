@@ -2,9 +2,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, type ReactNode, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 
-import { api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
-import { issueStepsQuery } from "../../api/queries";
+import { issueArtifactsQuery, issueStepsQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText } from "../../theme/classes";
@@ -86,9 +85,8 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
   const query = useQuery(read);
   const failure = useReadFailure(read.queryKey, query);
   const documents = useQuery({
+    ...issueArtifactsQuery(issueKey),
     enabled: waitReadsDocuments(query.data),
-    queryFn: () => api.listArtifacts(issueKey),
-    queryKey: ["artifacts", issueKey],
   });
   const heading = useRef<HTMLHeadingElement>(null);
   const retry = useRetryHandOff(() => heading.current);

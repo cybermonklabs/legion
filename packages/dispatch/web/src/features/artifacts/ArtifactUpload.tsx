@@ -339,8 +339,11 @@ export function useDraftUploadWithCounter<Draft = void>({
     file: ({ file }) => file,
     inline: () => drawn.current === true,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
-    onSuccess: (_landed, { owner }) => {
+    onSuccess: (landed, { owner }) => {
       void refreshOwnerArtifacts(queryClient, owner);
+      if (landed !== null && "session" in owner) {
+        void queryClient.invalidateQueries({ queryKey: ["artifact", landed.artifact.id] });
+      }
     },
     onError: (error, { owner }) => readListAfterDoubt(queryClient, owner, error),
     onSettled: (landed, _error, { draft, file, owner }) => {

@@ -80,6 +80,7 @@ import type {
   CommentBodyInput,
   CommentBodyV2,
   MeInbox,
+  PageOfArtifactV2,
 } from "@legion/contracts/dispatch-api-v2";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 import {
@@ -603,9 +604,39 @@ export function apiErrorCodeIn(error: unknown, codes: ReadonlySet<string>): erro
 
 type IssueOrProject = { issue: string } | { project: string };
 
-type ArtifactFilters = Query<"/api/v2/projects/{key}/artifacts", "get">;
-
 export type ArtifactOwner = IssueOrProject | { session: string };
+
+export type ArtifactFilters<Owner extends ArtifactOwner> = Owner extends { issue: string }
+  ? Query<"/api/v2/issues/{key}/artifacts", "get">
+  : Owner extends { project: string }
+    ? Omit<Query<"/api/v2/projects/{key}/artifacts", "get">, "issue">
+    : Query<"/api/v2/agents/{session_id}/artifacts", "get">;
+
+/** The one place that knows the address of the list that holds an owner's documents and files. */
+export function artifactListRead<Owner extends ArtifactOwner>(
+  owner: Owner,
+  filters: ArtifactFilters<Owner>
+): { readonly params: object; readonly pattern: PathsOf<"get">; readonly query: object } {
+  if ("issue" in owner) {
+    return {
+      params: { key: owner.issue },
+      pattern: "/api/v2/issues/{key}/artifacts",
+      query: filters,
+    };
+  }
+  if ("project" in owner) {
+    return {
+      params: { key: owner.project },
+      pattern: "/api/v2/projects/{key}/artifacts",
+      query: { issue: "none", ...filters },
+    };
+  }
+  return {
+    params: { session_id: owner.session },
+    pattern: "/api/v2/agents/{session_id}/artifacts",
+    query: filters,
+  };
+}
 
 export type CreateArtifactReviewInput = Body<
   "/api/v1/artifacts/{id}/versions/{number}/reviews",
@@ -945,14 +976,9 @@ function textWithBlocks(document: ArtifactV2): ArtifactText {
   return { ...textOf(document), blocks: blocksOf(document) };
 }
 
-function documentAt(
-  rows: readonly ArtifactV2[],
-  address: string,
-  owner: IssueOrProject
-): ArtifactV2 {
+export function documentAt(rows: readonly ArtifactV2[], address: string, key: string): ArtifactV2 {
   const document = artifactAtAddress(rows, address);
   if (document === undefined) {
-    const key = "issue" in owner ? owner.issue : owner.project;
     const named = rows.map(({ name, slug }) => `${slug} (${name})`).join(", ");
     throw rows.length === 0
       ? new ApiError(404, {
@@ -2494,26 +2520,19 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/handoffs/bodies", { key }, { ids: [...ids].join(",") });
   }
 
-  listArtifacts(key: string, query?: Query<"/api/v1/issues/{key}/artifacts", "get">) {
-    return this.read("/api/v1/issues/{key}/artifacts", { key }, query);
-  }
-
-  /** The one place that knows the address of the list that holds an owner's documents. */
-  #artifactsOf(owner: IssueOrProject, filters: ArtifactFilters) {
-    return "issue" in owner
-      ? this.read("/api/v2/issues/{key}/artifacts", { key: owner.issue }, filters)
-      : this.read(
-          "/api/v2/projects/{key}/artifacts",
-          { key: owner.project },
-          { issue: "none", ...filters }
-        );
+  async listArtifacts<Owner extends ArtifactOwner>(
+    owner: Owner,
+    filters: ArtifactFilters<Owner>
+  ): Promise<PageOfArtifactV2> {
+    const { params, pattern, query } = artifactListRead(owner, filters);
+    return this.json(routeUrl(pattern, params, query));
   }
 
   /** The row alone. The list answers each document that the name can mean, and with texts asked
    *  for, one of them outside the schema refuses the whole answer. */
   async #documentAt(owner: IssueOrProject, address: string): Promise<ArtifactV2> {
-    const { items } = await this.#artifactsOf(owner, { include_deleted: true, slug: address });
-    return documentAt(items ?? [], address, owner);
+    const { items } = await this.listArtifacts(owner, { include_deleted: true, slug: address });
+    return documentAt(items ?? [], address, "issue" in owner ? owner.issue : owner.project);
   }
 
   async getIssueArtifact(key: string, slug: string) {
@@ -2529,10 +2548,6 @@ export class DispatchApiClient {
       { limit: 50, offset, sort: "-number" },
       { signal }
     );
-  }
-
-  listProjectArtifacts(key: string, query: ArtifactFilters) {
-    return this.#artifactsOf({ project: key }, query);
   }
 
   uploadArtifact(owner: ArtifactOwner, input: BrowserArtifactUploadInput, bounds: WriteBounds) {
@@ -2571,19 +2586,9 @@ export class DispatchApiClient {
     return this.#documentAt({ project: key }, slug);
   }
 
-  getProjectDocumentSummary(key: string, slug: string) {
-    return this.read("/api/v1/projects/{key}/artifacts/{slug}/summary", { key, slug });
-  }
-
-  getAgentArtifact(sessionId: string, slug: string) {
-    return this.read("/api/v1/agents/{session_id}/artifacts/{slug}", {
-      session_id: sessionId,
-      slug,
-    });
-  }
-
-  listAgentArtifacts(sessionId: string) {
-    return this.read("/api/v1/agents/{session_id}/artifacts", { session_id: sessionId });
+  async getAgentArtifact(session: string, slug: string): Promise<ArtifactV2> {
+    const { items } = await this.listArtifacts({ session }, { slug });
+    return documentAt(items ?? [], slug, session);
   }
 
   getArtifactText(id: string) {

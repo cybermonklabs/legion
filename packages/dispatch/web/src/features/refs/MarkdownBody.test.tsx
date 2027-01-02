@@ -14,7 +14,12 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { displayTree } from "../../__tests__/display-trees";
-import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
+import {
+  documentRow,
+  issueSummary,
+  namedRow,
+  pictureDocument,
+} from "../../__tests__/document-rows";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { type PageTasks, stepPageTasks } from "../../__tests__/page-tasks";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
@@ -142,16 +147,18 @@ describe("Dispatch pictures", () => {
         ]),
         key,
       })),
-      spyOn(api, "getProjectDocumentSummary").mockImplementation(async (project, slug) => ({
-        id: "artifact-plan",
-        kind: "image",
-        latest_version: 3,
-        name: "plan.png",
-        project,
-        slug,
-      })),
+      spyOn(api, "getProjectArtifact").mockImplementation(async (project, slug) =>
+        namedRow({
+          id: "artifact-plan",
+          kind: "image",
+          latest_version: 3,
+          name: "plan.png",
+          project,
+          slug,
+        })
+      ),
       spyOn(api, "getAgentArtifact").mockImplementation(async (session, slug) =>
-        face(session, slug)
+        documentRow(face(session, slug))
       )
     );
     worker = installFakeParseWorker();
@@ -1738,14 +1745,16 @@ test("two references in one body each resolve their own inline link and title, r
     replies: [],
   };
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead);
-  const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
-    id: "artifact-1",
-    kind: "doc",
-    latest_version: 4,
-    name: "Runbook.md",
-    project: "CORE",
-    slug: "runbook-md",
-  });
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(
+    namedRow({
+      id: "artifact-1",
+      kind: "doc",
+      latest_version: 4,
+      name: "Runbook.md",
+      project: "CORE",
+      slug: "runbook-md",
+    })
+  );
   const getIssue = spyOn(api, "getIssue");
   const getIssueSummary = spyOn(api, "getIssueSummary");
   const getArtifactText = spyOn(api, "getArtifactText");
@@ -1767,7 +1776,7 @@ test("two references in one body each resolve their own inline link and title, r
     expect(askLink).toHaveAttribute("href", "/issues/CORE-1/asks/ask-1");
     expect(documentLink).toHaveAttribute("href", "/projects/CORE/documents/runbook-md");
     expect(within(view.container).getAllByRole("link")).toHaveLength(2);
-    expect(getProjectDocumentSummary).toHaveBeenCalledWith("CORE", "runbook-md");
+    expect(getProjectArtifact).toHaveBeenCalledWith("CORE", "runbook-md");
     expect(getIssue).not.toHaveBeenCalled();
     expect(getIssueSummary).not.toHaveBeenCalled();
     expect(getArtifactText).not.toHaveBeenCalled();
@@ -1775,7 +1784,7 @@ test("two references in one body each resolve their own inline link and title, r
     getArtifactText.mockRestore();
     getIssueSummary.mockRestore();
     getIssue.mockRestore();
-    getProjectDocumentSummary.mockRestore();
+    getProjectArtifact.mockRestore();
     getAsk.mockRestore();
     view.unmount();
   }
@@ -2118,14 +2127,16 @@ test.each([
 });
 
 test("preserves unchanged nested task items and reference portals as the list grows", async () => {
-  const summary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
-    id: "artifact-1",
-    kind: "doc",
-    latest_version: 4,
-    name: "Runbook.md",
-    project: "CORE",
-    slug: "runbook-md",
-  });
+  const summary = spyOn(api, "getProjectArtifact").mockResolvedValue(
+    namedRow({
+      id: "artifact-1",
+      kind: "doc",
+      latest_version: 4,
+      name: "Runbook.md",
+      project: "CORE",
+      slug: "runbook-md",
+    })
+  );
   const first =
     "Opening.\n\n- Parent\n  - [x] Kept dispatch://CORE/artifact/runbook-md\n  - Growing";
   const view = render(
@@ -2921,14 +2932,16 @@ describe("A long body parsed in the worker", () => {
   });
 
   test("links the source and unmounts old portals when the final sliced paint throws", () => {
-    const summary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
-      id: "artifact-1",
-      kind: "doc",
-      latest_version: 4,
-      name: "Runbook.md",
-      project: "CORE",
-      slug: "runbook-md",
-    });
+    const summary = spyOn(api, "getProjectArtifact").mockResolvedValue(
+      namedRow({
+        id: "artifact-1",
+        kind: "doc",
+        latest_version: 4,
+        name: "Runbook.md",
+        project: "CORE",
+        slug: "runbook-md",
+      })
+    );
     const original = ["See dispatch://CORE/artifact/runbook-md"];
     const added = Array.from({ length: 760 }, (_, index) => `Paragraph ${index + 1}.`);
     const final = [...original, ...added];

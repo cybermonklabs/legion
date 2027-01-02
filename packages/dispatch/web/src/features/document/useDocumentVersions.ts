@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { versionsNewestFirst } from "../../api/artifact-version";
+import { ApiError } from "../../api/client";
 import { useVersionPages } from "../artifacts/useVersionPages";
 import { versionRead } from "../doc/live-text";
 
@@ -24,8 +25,9 @@ function newestOf(row: ArtifactV2): Version | undefined {
   };
 }
 
-/** The versions of a document that is read as its row: the newest page at once, the version that
- *  the address names beside it, and older pages as a menu asks for them. */
+/** A document that is read as its row, with its versions: the newest page at once, the version
+ *  that the address names beside it, and older pages as a menu asks for them. `unread` is the read
+ *  of the shown version while it has no answer: a version that is not there has one. */
 export function useDocumentVersions(row: ArtifactV2 | undefined, version: number | undefined) {
   const id = row?.id ?? "";
   const chosen = useQuery(versionRead(id, version, row !== undefined));
@@ -37,5 +39,10 @@ export function useDocumentVersions(row: ArtifactV2 | undefined, version: number
     }
     return versionsNewestFirst([...byNumber.values()]);
   }, [chosen.data, pages.versions, row]);
-  return { ...pages, read: version === undefined ? pages.read : chosen, versions };
+  const artifact = useMemo(() => row && { ...row, versions }, [row, versions]);
+  const read = version === undefined ? pages.read : chosen;
+  const answered =
+    read?.data !== undefined ||
+    (read?.error instanceof ApiError && read.error.code === "VERSION_NOT_FOUND");
+  return { artifact, older: pages.older, unread: answered ? undefined : read };
 }

@@ -6,7 +6,12 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { holdNotifications } from "../../__tests__/commits";
-import { answerProjectDocuments, documentRow, versionsPage } from "../../__tests__/document-rows";
+import {
+  answerProjectDocuments,
+  documentRow,
+  listedRows,
+  versionsPage,
+} from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -20,6 +25,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, type SubscriberList } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
+import { useDraftUpload } from "../artifacts/ArtifactUpload";
 import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
@@ -69,15 +75,20 @@ const artifact: Artifact = {
   ],
 };
 
-function renderDocumentPage(
-  beside: ReactNode = null,
-  address = "/projects/CORE/documents/design-notes"
-) {
-  const runtime = fakeDocumentRuntime({ text: "# Design notes" });
+function pageClient() {
   const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  return queryClient;
+}
+
+function renderDocumentPage(
+  beside: ReactNode = null,
+  address = "/projects/CORE/documents/design-notes",
+  queryClient = pageClient()
+) {
+  const runtime = fakeDocumentRuntime({ text: "# Design notes" });
   const view = render(
     <MemoryRouter initialEntries={[address]}>
       <QueryClientProvider client={queryClient}>
@@ -134,14 +145,6 @@ test("renders the header, the document, versions, and Referenced by for an unlin
       ref: "dispatch://CORE/artifact/design-notes",
     }),
   });
-  const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
-    id: "artifact-1",
-    kind: "doc",
-    latest_version: 1,
-    name: "design-notes",
-    project: "CORE",
-    slug: "design-notes",
-  });
   const { runtime, view } = renderDocumentPage();
 
   try {
@@ -165,7 +168,6 @@ test("renders the header, the document, versions, and Referenced by for an unlin
     );
   } finally {
     view.unmount();
-    getProjectDocumentSummary.mockRestore();
     getArtifactText.mockRestore();
     getArtifactSubscribers.mockRestore();
     for (const read of documents) read.mockRestore();
@@ -272,39 +274,7 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
     token: "sha256:design-notes",
   });
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockImplementation(
-    async (_project, query) => {
-      const offset = query.offset ?? 0;
-      const { versions, ...row } = deleted;
-      const filler = Array.from({ length: 200 }, (_, index) => ({
-        ...row,
-        id: `other-${index}`,
-        slug: `other-${index}`,
-        name: `Other ${index}`,
-        latest_version: null,
-        latest_version_at: null,
-        latest_version_size: null,
-        version_count: 0,
-        unsettled: null,
-      }));
-      return {
-        items: [
-          ...filler,
-          {
-            ...row,
-            latest_version: 1,
-            latest_version_at: deleted.created_at,
-            latest_version_size: null,
-            version_count: versions?.length ?? 0,
-            unsettled: null,
-          },
-        ].slice(offset, offset + 200),
-        limit: 200,
-        offset,
-        total: 201,
-      };
-    }
-  );
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(listedRows(deleted));
   const live = renderDocumentPage();
 
   try {
@@ -318,9 +288,8 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
   const marked = renderDocumentPage();
   try {
     const page = await screen.findByTestId("deleted-document");
-    expect(listProjectArtifacts.mock.calls).toEqual([
-      ["CORE", { issue: "none", include_deleted: true, limit: 200, offset: 0 }],
-      ["CORE", { issue: "none", include_deleted: true, limit: 200, offset: 199 }],
+    expect(listArtifacts.mock.calls).toEqual([
+      [{ project: "CORE" }, { include_deleted: true, slug: "design-notes" }],
     ]);
     expect(page.textContent).toContain("Deleted by alice at ");
     expect(page.textContent).toContain("This Dispatch does not restore documents yet.");
@@ -328,7 +297,7 @@ test("a project's document offers no Delete, and a marked one draws the deleted 
     expect(screen.queryByRole("textbox", { name: "Document editor" })).toBeNull();
   } finally {
     marked.view.unmount();
-    listProjectArtifacts.mockRestore();
+    listArtifacts.mockRestore();
     listAgents.mockRestore();
     getArtifactText.mockRestore();
     getArtifactSubscribers.mockRestore();
@@ -800,9 +769,19 @@ const agentFile: Artifact = {
 
 const AGENT_FILE = "/agents/ses-1/artifacts/search-runs-png";
 
-function agentFileReads() {
+function agentFileReads(saved = 3) {
+  const versions = (agentFile.versions ?? []).slice(0, saved);
+  const file = { ...agentFile, versions };
   return [
-    spyOn(api, "getAgentArtifact").mockResolvedValue(agentFile),
+    spyOn(api, "getAgentArtifact").mockResolvedValue(documentRow(file)),
+    spyOn(api, "listArtifactVersions").mockImplementation(async (_id, offset) =>
+      versionsPage(file, offset)
+    ),
+    spyOn(api, "getArtifactVersion").mockImplementation(async (_id, number) => {
+      const version = versions.find((each) => each.number === number);
+      if (version !== undefined) return version;
+      throw new ApiError(404, { code: "VERSION_NOT_FOUND", error: "no such version" });
+    }),
     spyOn(api, "listAgentStates").mockImplementation(statesOf([])),
   ];
 }
@@ -815,11 +794,7 @@ for (const { address, saved, shown } of [
 ]) {
   test(`an agent's file at ${address} shows version ${shown} of ${saved} with its facts, its download and its comparison at the top`, async () => {
     const user = userEvent.setup();
-    const mocks = agentFileReads();
-    spyOn(api, "getAgentArtifact").mockResolvedValue({
-      ...agentFile,
-      versions: agentFile.versions?.slice(0, saved) ?? null,
-    });
+    const mocks = agentFileReads(saved);
     const { queryClient, view } = renderDocumentPage(null, address);
 
     try {
@@ -872,6 +847,72 @@ test("an agent's file compares two versions of which neither is the newest, and 
     expect(screen.getByRole("img", { name: "search-runs.png version 3" })).toBeVisible();
   } finally {
     view.unmount();
+    queryClient.clear();
+    for (const mock of mocks) mock.mockRestore();
+  }
+});
+
+function UploadToAgent({ onUploaded }: { readonly onUploaded: () => void }): ReactNode {
+  const upload = useDraftUpload(onUploaded);
+  const file = new File(["png"], agentFile.name, { type: "image/png" });
+  return (
+    <button onClick={() => upload.take([file], { session: "ses-1" })} type="button">
+      Upload
+    </button>
+  );
+}
+
+test("an agent's file that is opened again after two uploads of it lists each of its versions", async () => {
+  const user = userEvent.setup();
+  let saved = 1;
+  const file = () => ({ ...agentFile, versions: (agentFile.versions ?? []).slice(0, saved) });
+  const mocks = [
+    spyOn(api, "getAgentArtifact").mockImplementation(async () => documentRow(file())),
+    spyOn(api, "listArtifactVersions").mockImplementation(async (_id, offset) =>
+      versionsPage(file(), offset)
+    ),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf([])),
+    spyOn(api, "uploadArtifact").mockImplementation(async () => {
+      saved += 1;
+      return { artifact: file(), version: savedVersion(saved) };
+    }),
+  ];
+  const queryClient = pageClient();
+
+  try {
+    const first = renderDocumentPage(null, AGENT_FILE, queryClient);
+    await screen.findByRole("img", { name: "search-runs.png version 1" });
+    first.view.unmount();
+
+    let uploaded = 0;
+    const conversation = render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <UploadToAgent
+            onUploaded={() => {
+              uploaded += 1;
+            }}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    for (const count of [1, 2]) {
+      await user.click(screen.getByRole("button", { name: "Upload" }));
+      await waitFor(() => expect(uploaded).toBe(count));
+    }
+    conversation.unmount();
+
+    const again = renderDocumentPage(null, AGENT_FILE, queryClient);
+    await screen.findByRole("img", { name: "search-runs.png version 3" });
+    await user.click(inHeader().getByRole("button", { name: "Compare" }));
+    const from = await openList(user, "Compare search-runs.png from");
+    for (const number of [1, 2, 3]) {
+      expect(
+        await within(from).findByRole("option", { name: new RegExp(`^Version ${number},`, "u") })
+      ).toBeVisible();
+    }
+    again.view.unmount();
+  } finally {
     queryClient.clear();
     for (const mock of mocks) mock.mockRestore();
   }

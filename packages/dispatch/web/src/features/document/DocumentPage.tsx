@@ -1,6 +1,6 @@
 import type { Artifact } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ApiError, api, isArtifactDeleted, subscribersIn } from "../../api/client";
 import { QueryError } from "../../components/QueryError";
@@ -68,8 +68,7 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
   usePageReadsPending(row.isPending);
   const highlightTerm = firstHighlightTerm(new URLSearchParams(search).get("q") ?? "");
   const { item, project, slug, version } = route;
-  const { older, read, versions } = useDocumentVersions(row.data, version);
-  const artifact = useMemo(() => row.data && { ...row.data, versions }, [row.data, versions]);
+  const { artifact, older, unread } = useDocumentVersions(row.data, version);
   const comparison = useComparison(artifact, version, older);
   useDocumentTitle(
     artifact === undefined ? "Document · Dispatch" : `${artifact.name} · ${project} · Dispatch`
@@ -103,13 +102,12 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
   }
 
   const isDoc = artifact.kind === "doc";
-  const noSuchVersion = read?.error instanceof ApiError && read.error.code === "VERSION_NOT_FOUND";
-  if (!isDoc && read !== undefined && read.data === undefined && !noSuchVersion) {
+  if (!isDoc && unread !== undefined) {
     return (
       <ArtifactQueryStates
         errorMessage="Could not load this document."
         loadingLabel="Loading document…"
-        query={read}
+        query={unread}
       />
     );
   }
