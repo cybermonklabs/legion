@@ -23,7 +23,13 @@ const boardQuietMarkerKind = "board-quiet-marker"
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestAPauseAndAResumeReachNoControllerLive(t *testing.T) {
-	r := startRig(t, rigOptions{script: "scripts/e2e/controller-inbound-rig.sh", model: rigModelStandin})
+	opts := rigOptions{script: "scripts/e2e/controller-inbound-rig.sh", model: rigModelStandin}
+	// Task E (INFRA-9487 plan v71 line 104): the delivery gate is on for the listener. This rig runs no Dispatch.
+	if os.Getenv("CONTROLLER_INBOUND_DELIVERY_GATE") != "off" {
+		opts.listenerEnv = append(opts.listenerEnv, "DISPATCH_CONTROLLER_DELIVERY_GATE=on")
+		t.Log("production-intended settings: DISPATCH_CONTROLLER_DELIVERY_GATE=on for the listener; this rig runs no Dispatch")
+	}
+	r := startRig(t, opts)
 	firstMessagePauseRuntime(t, r)
 	r.cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	r.boot()
@@ -31,6 +37,7 @@ func TestAPauseAndAResumeReachNoControllerLive(t *testing.T) {
 	session := r.registered("controller-registration", controller)
 	marker := "board-quiet-" + randomSuffix(t)
 	r.boardQuietBarrier(controller, session, marker+"-before-pause")
+	r.boardQuietModelBarrier(controller, session, marker+"-before-pause")
 
 	if state := r.d.state(); state.Paused != nil {
 		t.Fatalf("before pause: project already paused: %+v", *state.Paused)
@@ -68,9 +75,12 @@ func TestAPauseAndAResumeReachNoControllerLive(t *testing.T) {
 	r.boardQuietDrain(record.ProjectPausedNotice)
 	r.boardQuietDrain(record.ProjectResumedNotice)
 	r.boardQuietBarrier(controller, session, marker+"-after-resume")
+	r.boardQuietModelBarrier(controller, session, marker+"-after-resume")
 
 	r.boardQuietAssert(controller, session, record.ProjectPausedNotice)
 	r.boardQuietAssert(controller, session, record.ProjectResumedNotice)
+	r.boardQuietModelNotices(session, record.ProjectPausedNotice)
+	r.boardQuietModelNotices(session, record.ProjectResumedNotice)
 	t.Logf("completed both audience checks for controller session %s", session)
 }
 
@@ -157,5 +167,33 @@ func (r *rig) boardQuietAssert(token claim.Token, session string, kind record.No
 	}
 	if len(cards) != 0 {
 		r.t.Errorf("controller transcript holds %d %s cards: session=%s", len(cards), kind, session)
+	}
+}
+
+func (r *rig) boardQuietModelBarrier(token claim.Token, session, marker string) {
+	r.t.Helper()
+	r.await("the controller model to receive "+marker, paneReady, func() bool {
+		return r.standin.turnsHolding(marker) > 0
+	})
+	(&controllerInboundRig{rig: r}).awaitInboundIdle(token)
+	r.t.Logf("controller lifecycle barrier %s reached the model in %s", marker, session)
+}
+
+func (r *rig) boardQuietModelNotices(session string, kind record.NoticeKind) {
+	r.t.Helper()
+	for _, notice := range r.noticesFor(session, string(kind)) {
+		id := rigEventID(notice.data)
+		if id == "" || notice.seq == 0 {
+			r.t.Fatalf("%s inbox receipt lacks an event identity: id=%q seq=%d", kind, id, notice.seq)
+		}
+		r.await("the controller model to receive notice "+id, paneReady, func() bool {
+			return r.standin.turnsHolding(`id: `+id+`\n`) > 0
+		})
+		r.t.Logf("restored lifecycle notice %s event=%s seq=%d reached the model in %s", kind, id, notice.seq, session)
+	}
+	seen := r.standin.turnsHolding(`    kind: ` + string(kind) + `\n`)
+	r.t.Logf("controller lifecycle model %s saw %d requests with kind %s", session, seen, kind)
+	if seen != 0 {
+		r.t.Errorf("controller model was given an automatic %s notice", kind)
 	}
 }
