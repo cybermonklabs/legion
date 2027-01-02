@@ -1195,3 +1195,48 @@ func readRemedyCustodyWorkflow(t *testing.T, f testserver.TaskSettlementFixture,
 	}
 	return *view.TaskWorkflow
 }
+
+func TestPlanCannotRemoveARepairBeforeItsClosedReleaseEndsTheLaunch(t *testing.T) {
+	t.Parallel()
+	f, defect := newRemedyCustodyFixture(t)
+	kept := []map[string]any{apitest.JoinedTask(), apitest.ReviewOfJoin("review")}
+	withRepair := append(slices.Clone(kept),
+		map[string]any{"id": "repair", "role": "implementer", "merges": false, "fixes_defect": defect.Receipt},
+		map[string]any{"id": "repair-check", "role": "reviewer", "attests": []string{"repair"}})
+	selectPlan := func(id string, tasks []map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		return f.Call(t, http.MethodPut, "/plans/"+id, f.Daemon, map[string]any{
+			"source": "default", "generation": 2, "tasks": tasks,
+		})
+	}
+	selected, replacement := uuid.NewString(), uuid.NewString()
+	apitest.WantStatus(t, "select the plan with its defect repair", selectPlan(selected, withRepair), http.StatusOK)
+	slot := apitest.TaskSlotIn(t, f.Workflow(t), "repair")
+	attempt := testserver.TakeGeneratedRolesTask(t, f, slot)
+	worker := f.Worker(t, "session-repair-awaiting-release")
+	binding := f.ConfirmRevision(t, attempt, worker, apitest.MergeCommit)
+	release := report.TaskCloseInput{TeamRun: f.Team, Attempt: attempt, ReleaseID: uuid.NewString()}
+	apitest.WantStatus(t, "close custody but do not end the repair launch", f.Call(t, http.MethodPost,
+		"/tasks/"+url.PathEscape(slot.Key)+"/release/close", f.Daemon, release), http.StatusOK)
+	requireReleaseHeld := func() {
+		t.Helper()
+		workflow, plan := f.WorkflowWithPlan(t)
+		current := apitest.TaskSlotIn(t, workflow, "repair")
+		held := apitest.TaskAttemptIn(t, workflow, attempt)
+		launch := held.LatestLaunch()
+		if plan != selected || current.Attempt != attempt || current.ReleaseID != release.ReleaseID || current.ClosedAt == nil ||
+			current.Cancelled || held.Current || held.Report != nil || launch == nil || launch.BindingID != binding ||
+			launch.Retired || launch.EndedAt != nil || launch.ScopeEndedAt != nil || !slices.Equal(workflow.Defects, []report.TaskDefect{defect}) {
+			t.Fatalf("the selected plan must keep the exact release and unended repair: plan %s, slot %+v, attempt %+v", plan, current, held)
+		}
+	}
+	requireReleaseHeld()
+	apitest.RequireRefused(t, selectPlan(replacement, kept), http.StatusBadRequest, apicode.PlanInput.Name(), "repair")
+	requireReleaseHeld()
+
+	apitest.WantStatus(t, "record the original launch's execution end", f.Call(t, http.MethodPut,
+		"/runs/"+attempt+"/launches/1/execution", f.Daemon, report.LaunchExecution{
+			TeamRun: f.Team, BindingID: binding, EndedAt: new(time.Now().UTC()),
+		}), http.StatusOK)
+	apitest.WantStatus(t, "remove the repair after its execution ends without a report", selectPlan(replacement, kept), http.StatusOK)
+}

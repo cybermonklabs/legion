@@ -34,8 +34,10 @@ func TestLastTaskCancellation(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		bindPull bool
+		joined   bool
 	}{
 		{name: "reported work"},
+		{name: "reported work without its own merge", joined: true},
 		{name: "bound pull before the first attempt", bindPull: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -56,7 +58,7 @@ func TestLastTaskCancellation(t *testing.T) {
 			sibling := origin.Commit(t, checkout, base, "Implement unrelated work", map[string]string{"sibling.txt": "sibling\n"})
 			archived := origin.Commit(t, checkout, head, "Retain the change", map[string]string{"archive.txt": "retained\n"})
 			const unrelatedTag, retainedTag = "unrelated-work", "retained-work"
-			origin.Git(t, checkout, "push", "origin", sibling+":refs/tags/"+unrelatedTag, archived+":refs/tags/"+retainedTag)
+			origin.Git(t, checkout, "push", "origin", sibling+":refs/tags/"+unrelatedTag)
 			readTag := func(tag string) string {
 				t.Helper()
 				ref := "refs/tags/" + tag
@@ -66,7 +68,7 @@ func TestLastTaskCancellation(t *testing.T) {
 				}
 				return sha
 			}
-			for _, tag := range []string{unrelatedTag, retainedTag} {
+			serveTag := func(tag string) {
 				tip := readTag(tag)
 				testserver.ServeDispositionArchive(t, rig, tag, tip)
 				common := origin.Git(t, checkout, "merge-base", head, tip)
@@ -74,11 +76,15 @@ func TestLastTaskCancellation(t *testing.T) {
 					fmt.Fprintf(w, `{"merge_base_commit":{"sha":%q}}`, common)
 				})
 			}
+			serveTag(unrelatedTag)
 
 			const original = ":::plan_task{#work role=\"implementer\"}\nImplement the pending change.\n:::\n"
 			document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md", original, "The implementation is no longer needed.\n")
 			plan := uuid.NewString()
 			work := map[string]any{"id": "work", "role": "implementer", "repository": repo}
+			if tc.joined {
+				work["merges"] = false
+			}
 			if tc.bindPull {
 				repositoryID, pullID := apitest.TestPullIDs(repo, pull)
 				serveTaskArchivePullHead(rig, repo, pull, repositoryID, pullID, head)
@@ -176,6 +182,8 @@ func TestLastTaskCancellation(t *testing.T) {
 				t.Fatalf("the sibling archive was refused for a different reason: %s", wrong.Body)
 			}
 			requireUnchanged()
+			origin.Git(t, checkout, "push", "origin", archived+":refs/tags/"+retainedTag)
+			serveTag(retainedTag)
 
 			archive.Tag = retainedTag
 			amendment["archives"] = []workflowstore.TaskArchive{archive}

@@ -3,6 +3,7 @@ package workflowstore
 import (
 	"context"
 	"fmt"
+	"iter"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -29,19 +30,36 @@ func (w *TaskWorkflow) taskLaunchEnds(key string) (active, recorded []LaunchEnd)
 }
 
 func (w *TaskWorkflow) retiredOutsideLaunchesWithoutEnd(slot *TaskSlot) []LaunchEnd {
-	held := w.Attempt(slot.Attempt)
-	if held == nil || held.TeamIssue == "" || held.TeamIssue == w.Issue {
-		return nil
-	}
-	var pending []LaunchEnd
-	for attempt := held; attempt != nil; attempt = w.outsideCustodyPredecessor(attempt) {
-		for _, launch := range attempt.Launches {
-			if launch.Retired && launch.ScopeEndedAt == nil {
-				pending = append(pending, LaunchEnd{Attempt: attempt.ID, Number: launch.Number})
+	return slices.Collect(w.retiredOutsideLaunchEnds(w.Attempt(slot.Attempt)))
+}
+
+func (w *TaskWorkflow) retiredOutsideLaunchEnds(held *TaskAttempt) iter.Seq[LaunchEnd] {
+	return func(yield func(LaunchEnd) bool) {
+		if held == nil || held.TeamIssue == "" || held.TeamIssue == w.Issue {
+			return
+		}
+		for attempt := held; attempt != nil; attempt = w.outsideCustodyPredecessor(attempt) {
+			for _, launch := range attempt.Launches {
+				if launch.Retired && launch.ScopeEndedAt == nil && !yield(LaunchEnd{Attempt: attempt.ID, Number: launch.Number}) {
+					return
+				}
 			}
 		}
 	}
-	return pending
+}
+
+// HasUnendedLaunch reports whether execution can outlast closure of an attempt's custody.
+func (w *TaskWorkflow) HasUnendedLaunch(held *TaskAttempt) bool {
+	outside := held.TeamIssue != "" && held.TeamIssue != w.Issue
+	for _, launch := range held.Launches {
+		if !launch.Retired && launch.ScopeEndedAt == nil && (outside || launch.EndedAt == nil) {
+			return true
+		}
+	}
+	for range w.retiredOutsideLaunchEnds(held) {
+		return true
+	}
+	return false
 }
 
 func (w *TaskWorkflow) outsideCustodyPredecessor(attempt *TaskAttempt) *TaskAttempt {
