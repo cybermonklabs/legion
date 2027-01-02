@@ -153,19 +153,26 @@ func TestAnImportedLateReviewKeepsItsOriginalHeadAndAttempt(t *testing.T) {
 	const issue = "LEGION-211"
 	const attempt = "d94dd707-6f3f-4bdd-98cc-91ea894d789f"
 	h, _, reviewer, req := attestationHandoffFixture(t, claim.RoleReviewer)
+	seedPullRequest(t, h, issue, attesterJoinedHead)
 	lateReviewOfReturnedInput(t, h, issue, false)
 	launch := seedImportedHandoffClaim(t, h, reviewer, claim.RoleReviewer, attempt)
 	tag, err := h.store.Pool().Exec(t.Context(), `update task_workflow_imports
-		set legacy = jsonb_set(jsonb_set(legacy, '{runs,0,task}', '"c"'), '{runs,0,start_commit}', to_jsonb($2::text)),
+		set legacy = jsonb_set(jsonb_set(jsonb_set(legacy, '{runs,0,task}', '"c"'),
+			'{runs,0,start_commit}', to_jsonb($2::text)), '{runs,0,branch}', to_jsonb($3::text)),
 			tasks = '[{"id":"c","legacy_task":"c","legacy_place":1,"generation":1,"role":"reviewer"}]'
-		where issue = $1`, issue, attesterJoinedHead)
+		where issue = $1`, issue, attesterJoinedHead, claim.IssueBranch(issue))
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("bind the imported reviewer to task c: %s, %v", tag, err)
 	}
 
+	cleanupHead := strings.Repeat("e", 40)
+	seedPullRequestAt(t, h, issue, cleanupHead, time.Now())
+	if _, _, pull := handoffRecord(t, h, issue); pull == nil || pull.HeadSHA != cleanupHead {
+		t.Fatalf("the pull request is %+v, want its cleanup head %s", pull, cleanupHead)
+	}
 	req.FailedTasks = []string{"a"}
 	changed := req
-	changed.GrantID, changed.Commit = reviewer.grant(t), strings.Repeat("e", 40)
+	changed.GrantID, changed.Commit = reviewer.grant(t), cleanupHead
 	refused(t, h.complete(changed), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE")
 	if staged := stagedHandoffs(t, h, issue); len(staged) != 0 {
 		t.Fatalf("the changed head staged %+v, want no report", staged)

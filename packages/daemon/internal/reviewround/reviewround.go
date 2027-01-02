@@ -63,6 +63,7 @@ func Contract(head string, comment bool) string {
 		"Legion posts no review. " +
 		"Then call `handoff_complete` with your `review` handoff as `report`, its `head` " + read + ". "
 	return rules +
-		"If your pull request's current head is not " + read + ", end the turn without a review or completion. " +
+		"If your pull request's current head is not " + read + ", end the turn without a review or completion unless you already pushed cleanup in a retained round. " +
+		"If you did, follow “Neutral cleanup” and submit your review and completion at " + read + ". " +
 		"If Legion relaunches you at a different head, use the head named in the new instructions."
 }

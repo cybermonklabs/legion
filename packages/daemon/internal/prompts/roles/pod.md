@@ -49,12 +49,12 @@
   A `ci-ok` result that says `Not tested: the merge window holds this pull request`, a skipped check, or a draft run supplies no test evidence.
   Diagnose a failed required CI job, a conflict, or a staging failure the merge bot attributes to the change.
 - **Verification checks.** For a pull request, use the Verification checks that name its branch in `branches`. If none name it, use the checks without `branches`.
-- **Neutral cleanup.** In a retained round, follow your brief's instructions for sending cleanup suggestions to the implementer.
+- **Neutral cleanup.** In a retained round in which you check work, push no cleanup. Leave each one as a comment on the pull request for the implementer. Report at the commit your brief names.
   In a launch-bound task, when you check work and edit it, have an independent subagent review each behavior-neutral edit you make.
   Keep the original tested revision for any rerun that checks only whether the edit is neutral.
   Return behavior changes and uncertain or disputed edits to the implementer.
   Once Dispatch selects a cleanup commit, follow “Manual checks” at that commit.
-  If another role is the assigned checker, tell it the new head and ask for the fresh results.
+  If another role is the assigned checker, tell it the full commit ID of the new head and ask for the fresh results.
   If no one holds that role or its step cannot run again, tell the architect.
   Hand off a cleanup head only once the assigned checker has recorded the fresh results that “Manual checks” requires at that head.
 - **Manual checks.** Manual checks are non-CI `before_merge` checks. Use the plan's checking assignment for the submitted work.

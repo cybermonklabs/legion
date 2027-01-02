@@ -17,10 +17,10 @@ const firstCommitGuidance = "\n\n**First commit.** Fetch the task branch. If the
 const outsideJobGuidance = "\n\n**CI retry.** Retry only if evidence shows a failure the code did not cause (a lost runner, a full runner disk, a network or GitHub API error). Allow one retry per job and head across all roles. " +
 	"Record the job link and failure line on the pull request. The implementer fixes failures the change causes. The merger fixes required failures reproduced on the base."
 
-const neutralCleanupGuidance = "\n\n**Neutral cleanup.** Push no cleanup in this round, whatever your role's instructions say. " +
-	"Leave each neutral cleanup as a comment for the implementer on the line where it appears in the pull request diff. " +
+const neutralCleanupGuidance = "\n\n**Neutral cleanup.** Push no cleanup in this round, whatever your role's instructions or earlier task text say. " +
+	"Leave each neutral cleanup as a comment for the implementer on the line where it appears in the pull request diff. If the line is not in the diff, comment on the pull request with the file and the line. " +
 	"A neutral cleanup alone is no failure and no request for changes. The implementer takes it with its next push. " +
-	"If you already pushed one in this round, tell the architect its commit. " +
+	"If you already pushed one in this round, tell the architect its commit and report at the commit your brief names. " +
 	"In a retained round, your launch takes a report only for the commit that its brief names. " +
 	"On any later ordinary commit that Dispatch selects, the assigned checker runs every applicable manual check and its negative control again and records each fresh result at that commit, even when the check's inputs are unchanged."
 

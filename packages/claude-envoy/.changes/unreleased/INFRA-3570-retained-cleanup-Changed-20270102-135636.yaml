@@ -1,8 +1,6 @@
 kind: Changed
 body: |-
-  The `legion` tool's handoff guidance keeps reports at the checked revision. In a retained test
-  or review round, report the commit your brief names and leave neutral cleanup as inline pull
-  request comments for the implementer.
+  The `legion` tool no longer tells checkers to report a cleanup head in a plan with ordered steps.
 time: 2027-01-02T13:56:36Z
 custom:
     Issue: INFRA-3570

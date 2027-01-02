@@ -385,8 +385,6 @@ func phaseTaskGuidance(at phase.Phase) string {
 			"Do not stack on an ancestor issue. Your task's steps must include `acceptance:owner`. " +
 			"In the pull request body's `Chain` line, record the base branch and starting commit. " +
 			"After the prerequisite merges, retarget to the default branch if GitHub did not. Retargeting alone starts no merge."
-	case phase.Reviewing:
-		return reviewCleanupTask
 	}
 	return ""
 }

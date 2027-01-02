@@ -29,8 +29,6 @@ func namingTheReviewRound(task string, role claim.Role, at phase.Phase, stored *
 	return task + reviewround.RoundSentence(row.ReviewedHead)
 }
 
-const reviewCleanupTask = "\n\nFor neutral edits, follow “Neutral cleanup” in the task instructions."
-
 func namingReviewHead(task, head, other string) string {
 	switch {
 	case commitid.Valid(head):
