@@ -16,6 +16,7 @@ var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []A
 			{Target: "/api/v2/issues/" + w.Parent + "?" + include},
 			{Target: "/api/v2/issues/" + w.child + "?exclude=artifacts"},
 			{Target: "/api/v2/issues/" + w.other + "?exclude=artifacts&" + include},
+			{Target: "/api/v2/issues/" + w.Parent + "?exclude=artifacts&include=verification,coverage,collaborators,pull_requests,close"},
 		}
 	}},
 	{Route: "GET /api/v2/issues", Reads: func(*AsOfWorld) []apitest.AsOfRead {

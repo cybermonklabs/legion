@@ -756,6 +756,24 @@ describe("the words of the Left out at line", () => {
     ]);
   });
 
+  test("the Left out at line names the parts of an issue that no record gives", () => {
+    const cut = new ReadCut(CUT);
+    cut.absent([
+      "/verification",
+      "/pull_requests",
+      "/collaborators/agents",
+      "/coverage/requirements/0/state",
+      "/coverage/requirements/0/checks",
+      "/coverage/requirements/1/checks",
+      "/coverage/gaps",
+      "/close/blockers",
+      "/close/request",
+    ]);
+    expect(cut.line()).toBe(
+      `Left out at ${CUT}: the CI verification of the issue's pull requests, the issue's pull requests, the agents that took part in the issue, the state of each requirement, how many checks serve each requirement, what the spec's requirements lack, what blocks the issue's verified close, the issue's newest close request`
+    );
+  });
+
   test("the Left out at line names each field of the members an answer left out by index once", () => {
     const cut = new ReadCut(CUT);
     cut.absent([

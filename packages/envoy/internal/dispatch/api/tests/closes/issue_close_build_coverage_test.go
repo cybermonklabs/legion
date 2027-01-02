@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -189,6 +190,13 @@ func TestVerifiedCloseRequiresBuildCoverageForEachDelivery(t *testing.T) {
 					} else if len(after.Blockers) != 1 {
 						t.Fatalf("unexpected additional close blockers: %+v", after.Blockers[1:])
 					}
+					if !unread {
+						tested := 1
+						if tc.fails {
+							tested = 2
+						}
+						requireSelectedDeliveries(t, rig, map[string]int{"all": 2, recorded.Result.ID: tested, uuid.NewString(): 0, "no-result-id": 0})
+					}
 					if unread {
 						if compareCalls.Load() == 0 {
 							t.Fatal("the configured failure of the containment read did not run")
@@ -211,11 +219,31 @@ func TestVerifiedCloseRequiresBuildCoverageForEachDelivery(t *testing.T) {
 						if len(recovered.Verification.Deliveries) != 2 {
 							t.Fatalf("recovered coverage: %+v, want both deliveries", recovered.Verification)
 						}
+						requireSelectedDeliveries(t, rig, map[string]int{"all": 2, recorded.Result.ID: 2, uuid.NewString(): 0})
 						testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 					}
 				})
 			}
 		})
+	}
+}
+
+func requireSelectedDeliveries(t *testing.T, rig testserver.CloseRig, want map[string]int) {
+	t.Helper()
+	read := func(path string) map[string]any {
+		t.Helper()
+		return apitest.DecodeBody[map[string]any](t, apitest.WantStatus(t, "read "+path,
+			apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+rig.Issue+path, nil, "alice"), http.StatusOK))
+	}
+	for selection, deliveries := range want {
+		closes := read("/close?verification=" + selection)
+		verification, given := closes["verification"].(map[string]any)
+		if listed, _ := verification["deliveries"].([]any); !given || len(listed) != deliveries {
+			t.Errorf("verification=%s lists %v, want %d deliveries", selection, closes["verification"], deliveries)
+		}
+		if part := read("?exclude=artifacts&include=close&close_verification=" + selection)["close"]; !reflect.DeepEqual(part, any(closes)) {
+			t.Errorf("close_verification=%s answers the close %v, want %v", selection, part, closes)
+		}
 	}
 }
 

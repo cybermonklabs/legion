@@ -49,7 +49,7 @@ var (
 	CheckTextsAtTheCutStatement   = blocksAtTheCutSQL("text", ` and h.opening ~ '^:{3,}check\{'`)
 )
 
-func (s *Server) VersionAtTheCut(ctx context.Context, artifactID string, version int, blocks string) (versions.Stored, *string, map[string]string, error) {
+func (s *Server) VersionAtTheCut(ctx context.Context, q core.Queryer, artifactID string, version int, blocks string) (versions.Stored, *string, map[string]string, error) {
 	var number int
 	var stored versions.Stored
 	var token *string
@@ -75,7 +75,7 @@ func (s *Server) VersionAtTheCut(ctx context.Context, artifactID string, version
 			return rows.Err()
 		})
 	}
-	if err := s.Deps.Store.Pool.SendBatch(ctx, batch).Close(); err != nil {
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return versions.Stored{}, nil, nil, err
 	}
 	if typeless {
@@ -89,7 +89,7 @@ func (s *Server) artifactTextAtTheCut(ctx context.Context, artifactID, place str
 	if blocks {
 		statement = blockDigestsAtTheCutStatement
 	}
-	stored, token, digests, err := s.VersionAtTheCut(ctx, artifactID, 0, statement)
+	stored, token, digests, err := s.VersionAtTheCut(ctx, s.Deps.Store.Pool, artifactID, 0, statement)
 	if err != nil {
 		return docs.AskedText{}, nil, fmt.Errorf("read the version of document %s at the cut: %w", artifactID, err)
 	}
@@ -113,7 +113,7 @@ func (s *Server) artifactTextAtTheCut(ctx context.Context, artifactID, place str
 }
 
 func (s *Server) artifactBlocksAtTheCut(ctx context.Context, artifactID, place string) ([]model.ArtifactBlock, error) {
-	stored, _, digests, err := s.VersionAtTheCut(ctx, artifactID, 0, blockDigestsAtTheCutStatement)
+	stored, _, digests, err := s.VersionAtTheCut(ctx, s.Deps.Store.Pool, artifactID, 0, blockDigestsAtTheCutStatement)
 	if err != nil {
 		return nil, fmt.Errorf("read the version of document %s at the cut: %w", artifactID, err)
 	}

@@ -440,8 +440,16 @@
     "/artifacts/*/approval/content_sha256_source",
     "/artifacts/*/approval/documents",
     "/children/*/plan_needs",
+    "/close/blockers",
+    "/close/request",
+    "/collaborators/agents",
     "/components/ids",
     "/components/unknown",
+    "/coverage/gaps",
+    "/coverage/requirements/*/checks",
+    "/coverage/requirements/*/gaps",
+    "/coverage/requirements/*/plan_tasks",
+    "/coverage/requirements/*/state",
     "/open_asks/*/anchor/block_id",
     "/open_asks/*/answer/id",
     "/open_asks/*/approval/documents",
@@ -455,7 +463,9 @@
     "/open_asks/*/rewrite",
     "/open_asks/*/urgency",
     "/open_asks/*/waiting_on_person",
-    "/plan_needed_by"
+    "/plan_needed_by",
+    "/pull_requests",
+    "/verification"
   ],
   "GET /api/v2/issues/{key}/artifacts": [
     "/items/*/approval/content_sha256",
