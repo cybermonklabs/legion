@@ -802,11 +802,21 @@ func (w *workflowRuntime) listedPersonHandover(ctx context.Context, fact intake.
 }
 
 func (w *workflowRuntime) taskGrantRevision(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
+	paused, pauseErr := store.ReadOnly(ctx, w.pool, "read whether a pause holds the admission grant", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		pause, found, err := store.OpenOrLastPauseTx(ctx, tx, w.dispatchProject)
+		return found && !pause.Ended(), err
+	})
+	if pauseErr != nil {
+		return 0, pauseErr
+	}
+	if paused {
+		return 0, admit.ErrPauseHoldsAdmission
+	}
 	if !r.MoveToActive {
 		return client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, false)
 	}
 	if r.LocalRevision > r.Revision {
-		return moveToActive(ctx, client, r)
+		return w.moveToActive(ctx, client, r)
 	}
 	var revision int64
 	var cleanupErr error
@@ -821,7 +831,7 @@ func (w *workflowRuntime) taskGrantRevision(ctx context.Context, client *dispatc
 				}
 			}
 			var err error
-			revision, err = moveToActive(ctx, client, r)
+			revision, err = w.moveToActive(ctx, client, r)
 			return revision == 0 && err == nil, err
 		},
 		DropFailed: func(_ record.OwnWriteAsker, err error) { cleanupErr = err },
@@ -829,7 +839,12 @@ func (w *workflowRuntime) taskGrantRevision(ctx context.Context, client *dispatc
 	return revision, errors.Join(err, cleanupErr)
 }
 
-func moveToActive(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
+func (w *workflowRuntime) moveToActive(ctx context.Context, client *dispatch.HTTPClient, r record.SlotReservation) (int64, error) {
+	release, open := w.admission.BeginCapacityAdmission()
+	if !open {
+		return 0, admit.ErrCapacityHoldsAdmission
+	}
+	defer release()
 	revision, err := client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, true)
 	if err != nil || revision != 0 {
 		return revision, err

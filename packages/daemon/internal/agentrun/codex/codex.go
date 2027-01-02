@@ -429,7 +429,7 @@ func turnError(failure error) journal.TurnError {
 		return journal.TurnError{Message: failure.Error()}
 	}
 	data := readFailure(refused)
-	read := journal.TurnError{Code: strconv.Itoa(refused.Code), Message: cmp.Or(data.Message, refused.Message), Retryable: data.Restartable}
+	read := journal.TurnError{Code: journal.ProtocolCode(refused.Code), Message: cmp.Or(data.Message, refused.Message), Retryable: data.Restartable}
 	kind, status := errorKind(data.Kind)
 	read.Code = cmp.Or(kind, read.Code)
 	switch {

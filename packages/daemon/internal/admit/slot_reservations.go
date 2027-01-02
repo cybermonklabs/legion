@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -14,9 +15,15 @@ import (
 
 type taskGrantChecksKey struct{}
 
+// ErrCapacityHoldsAdmission leaves the reservation for the next ordinary pass.
+var ErrCapacityHoldsAdmission = errors.New("provider capacity holds admission")
+
+// ErrPauseHoldsAdmission leaves the reservation for the first ordinary pass after the project resumes.
+var ErrPauseHoldsAdmission = errors.New("the project's pause holds admission")
+
 // ReadTaskGrantChecks checks persisted reservations before an admission transaction opens.
 func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []record.SlotReservation) (context.Context, error) {
-	if a.taskGrantCurrent == nil || len(reservations) == 0 {
+	if a.taskGrantCurrent == nil || len(reservations) == 0 || a.capacityBlocksAdmission() {
 		return ctx, nil
 	}
 	checked := make(map[string]int64, len(reservations))
@@ -28,6 +35,9 @@ func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []reco
 		}
 		revision, err := a.taskGrantCurrent(ctx, reservation)
 		if err != nil {
+			if errors.Is(err, ErrCapacityHoldsAdmission) || errors.Is(err, ErrPauseHoldsAdmission) {
+				break
+			}
 			if ctx.Err() != nil {
 				return ctx, ctx.Err()
 			}
@@ -63,9 +73,8 @@ func (a *operation) projectCheckedPromotions(ctx context.Context, issues []recor
 	for i, issue := range issues {
 		reservation, held := pending[issue.Key]
 		revision, read := checked[reservation.ID], readings[issue.Key]
-		if !held || !reservation.MoveToActive || revision <= 0 || issue.LastDispatchSeq > revision ||
-			issue.Status != "in_progress" || read.err != nil || read.revision != revision ||
-			read.status != "in_progress" || !read.canResumeInSlot {
+		if !held || !inFlightStatus(issue.Status) || issue.LastDispatchSeq > read.revision ||
+			!committedMoveInFlight(reservation, revision, read) {
 			continue
 		}
 		if moved == nil {
@@ -76,6 +85,10 @@ func (a *operation) projectCheckedPromotions(ctx context.Context, issues []recor
 		projected[i].Status = "todo"
 	}
 	return projected, moved
+}
+
+func committedMoveInFlight(r record.SlotReservation, revision int64, read taskAdmissionRead) bool {
+	return r.MoveToActive && revision > 0 && read.err == nil && read.revision >= revision && read.canResumeInSlot
 }
 
 type slotReservations map[string]record.SlotReservation
@@ -126,7 +139,8 @@ func (a *operation) settleSlotReservations(ctx context.Context, tx pgx.Tx) (slot
 		}
 		revision, known := checked[r.ID]
 		observed := readings[key]
-		if known && (revision == 0 || r.LocalRevision > revision || observed.err == nil && observed.revision > revision) {
+		newer := r.LocalRevision > revision || observed.err == nil && observed.revision > revision
+		if known && (revision == 0 || newer && !committedMoveInFlight(r, revision, observed)) {
 			if err := a.store.ReleaseAdmissionReservation(ctx, tx, r); err != nil {
 				return nil, nil, err
 			}

@@ -27,6 +27,7 @@ go_test(
     name = "codex_test",
     size = "small",
     srcs = [
+        "capacity_code_test.go",
         "codex_test.go",
         "disk_test.go",
         "jobs_test.go",

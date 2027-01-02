@@ -51,6 +51,7 @@ type Admission struct {
 	taskWorkNeedsSlot func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskWaitOwned     func(context.Context, dispatch.WorkflowSnapshot) (bool, error)
 	taskGrantCurrent  func(context.Context, record.SlotReservation) (int64, error)
+	capacityBegin     func() (func(), bool)
 	judgedTaskReads   atomic.Pointer[map[string]taskAdmissionRead]
 
 	mu                             sync.Mutex
@@ -69,6 +70,7 @@ type Admission struct {
 	owedByWrite  uint64
 	owedByRepair uint64
 	lastPass     PassReport
+	capacityHeld []string
 	unsettled    PassReport
 	leftQueued   []string
 	owedTimer    OwedPassTimer
@@ -133,6 +135,35 @@ func (a *Admission) UseTaskWaitOwnership(read func(context.Context, dispatch.Wor
 
 func (a *Admission) UseTaskGrantFence(check func(context.Context, record.SlotReservation) (int64, error)) {
 	a.taskGrantCurrent = check
+}
+
+// UseCapacityAdmission installs the project's gate for new admissions.
+func (a *Admission) UseCapacityAdmission(begin func() (func(), bool)) {
+	a.capacityBegin = begin
+}
+
+// BeginCapacityAdmission orders an external admission effect against the shared hold.
+// A nil Admission has no hold, so the effect may go on.
+func (a *Admission) BeginCapacityAdmission() (release func(), ok bool) {
+	if a == nil || a.capacityBegin == nil {
+		return func() {}, true
+	}
+	return a.capacityBegin()
+}
+
+func (a *Admission) beginLocalAdmission(ctx context.Context) bool {
+	return a.capacityBegin == nil || pg.HoldForCommit(ctx, a, a.capacityBegin)
+}
+
+func (a *Admission) capacityBlocksAdmission() bool {
+	if a.capacityBegin == nil {
+		return false
+	}
+	release, open := a.capacityBegin()
+	if open {
+		release()
+	}
+	return !open
 }
 
 func (a *Admission) readsTaskAdmission(candidate record.LineEntry) bool {
@@ -2403,6 +2434,9 @@ func (a *Admission) restoreOwedSlots(ctx context.Context, tx pgx.Tx, issues []re
 		}
 		_, running := live[issue.Tree]
 		if !held[issue.Key] && facts.NeedsSlot(issue, byKey[issue.Tree], running) {
+			if !a.beginLocalAdmission(ctx) {
+				return restored, nil
+			}
 			slot, err := a.grantSlot(ctx, tx, issue, slots, now)
 			if err != nil {
 				return false, err
@@ -2620,11 +2654,14 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.keepVisibleBlockers(ctx, tx); err != nil {
 		return 0, nil, err
 	}
+	var unjudged []record.LineEntry
 	run := a.beginPass(ctx, !store.InAdmission(ctx))
 	defer func() {
 		if run != nil {
 			run.admitted += admitted
 			run.released += len(released)
+			run.capacityHeld = a.capacityHeldAfter(moves.passed, unjudged)
+			run.report.CapacityHeld = len(run.capacityHeld)
 		}
 	}()
 	paused, err := a.paused(ctx, tx)
@@ -2715,6 +2752,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		return 0, released, nil
 	}
 	defer func() {
+		if len(pending) == 0 || a.capacityBlocksAdmission() {
+			return
+		}
 		for _, reservation := range pending {
 			if reservation.Project == a.project {
 				a.fact.owes = true
@@ -2732,6 +2772,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		held := record.HoldersOf(issues, pending.withSlots(slots))
 		opened, resumed := false, false
 		moves.round()
+		unjudged = nil
 		for at, candidate := range line {
 			issue := candidate.Issue
 			place := at + 1
@@ -2781,6 +2822,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						a.oweAnsweredRead(ctx, issue.Key, stale)
 						moves.pass(candidate, place, record.PassedHeldKey)
 						waits.stop(line[at : at+1])
+						unjudged = append(unjudged, candidate)
 						continue
 					}
 					if kind != signals.PassTick {
@@ -2788,7 +2830,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					}
 					moves.pass(candidate, place, record.PassedHeldKey)
 					waits.stop(line[at:])
-					stopped = true
+					unjudged, stopped = append(unjudged, line[at:]...), true
 					break
 				}
 				current := read.facts
@@ -2830,11 +2872,16 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					continue
 				}
 			}
+			if (candidate.Kind != record.LineAnswered || !candidate.Holds) && !a.beginLocalAdmission(ctx) {
+				moves.pass(candidate, place, record.PassedProviderCapacity)
+				waits.stop(line[at : at+1])
+				continue
+			}
 			if reserved {
 				read, known := knownTaskAdmission(ctx, issue)
 				if !takes || !canonical || !known || read.err != nil || checked[reservation.ID] <= 0 ||
-					read.revision != checked[reservation.ID] ||
-					(reservation.MoveToActive && (read.status != "in_progress" || !read.canResumeInSlot)) {
+					!reservation.MoveToActive && read.revision != checked[reservation.ID] ||
+					reservation.MoveToActive && !committedMoveInFlight(reservation, checked[reservation.ID], read) {
 					moves.pass(candidate, place, record.PassedHeldKey)
 					continue
 				}
@@ -2858,7 +2905,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					if !stands {
 						moves.pass(candidate, place, record.PassedHeldKey)
 						waits.stop(line[at:])
-						stopped = true
+						unjudged, stopped = append(unjudged, line[at:]...), true
 						break
 					}
 					slot := record.Slot{Issue: issue.Key, Index: nextSlotIndex(pending.withSlots(slots)), AdmittedAt: a.now()}
@@ -2884,7 +2931,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 						a.fact.owes = true
 						moves.pass(candidate, place, record.PassedHeldKey)
 						waits.stop(line[at:])
-						stopped = true
+						unjudged, stopped = append(unjudged, line[at:]...), true
 						break
 					}
 					if reserved && (errors.Is(err, treelifecycle.ErrCleanupReserved) || errors.Is(err, treelifecycle.ErrAuthorityHeld)) {
@@ -2916,7 +2963,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if !stands {
 					moves.pass(candidate, place, record.PassedHeldKey)
 					waits.stop(line[at:])
-					stopped = true
+					unjudged, stopped = append(unjudged, line[at:]...), true
 					break
 				}
 			}
@@ -2981,6 +3028,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 			}
 			statusAlreadyMoved := reserved && reservation.MoveToActive
+			keepsStatus := statusAlreadyMoved && inFlightStatus(issue.Status)
 			switch candidate.Kind {
 			case record.LineReturning:
 				if err := a.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
@@ -3015,7 +3063,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				opened = opened || facts.MembersEnter(issue.Tree)
 			case record.LineQueuedRoot:
 				carriedSlot := candidate.Holds && issue.HandedOverFrom != "" && issue.Phase == phase.Implementing
-				issue.Status = "in_progress"
+				if !keepsStatus {
+					issue.Status = "in_progress"
+				}
 				issue.Ancestry = nil
 				issue.HandedOverFrom = ""
 				if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
@@ -3051,7 +3101,9 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				opened = opened || facts.MembersEnter(issue.Tree)
 			case record.LineFirstPhase:
 				if issue.Key != issue.Tree && (issue.Status == "todo" || statusAlreadyMoved) && (takes || candidate.Holds) {
-					issue.Status = "in_progress"
+					if !keepsStatus {
+						issue.Status = "in_progress"
+					}
 					if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
 						return admitted, released, fmt.Errorf("record admitted child %s: %w", issue.Key, err)
 					}
