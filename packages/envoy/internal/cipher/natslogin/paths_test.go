@@ -1,4 +1,4 @@
-package main
+package natslogin
 
 import (
 	"bytes"
@@ -51,7 +51,7 @@ func TestTheStartRefusesSessionPathSettingsThatDoNotGoTogether(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			err := refuseSessionPathSettings(config.NATSSessionPaths{Rules: row.rules, Install: row.install})
+			err := RefuseSettings(config.NATSSessionPaths{Rules: row.rules, Install: row.install})
 			if (err != nil) != (row.names != nil) {
 				t.Fatalf("the settings gave %v, want refused %v", err, row.names != nil)
 			}
@@ -68,17 +68,17 @@ func TestTheStartRefusesToEndTheOldPathWithoutNativeForNewSessions(t *testing.T)
 	t.Parallel()
 	const profiles, first, named = "BROKER_NATS_SESSION_PROFILES", "BROKER_NATS_NEW_SESSION_PATH", "BROKER_NATS_NATIVE_SESSIONS"
 	settings := config.NATSSessionPaths{Rules: sessionpath.Rules{Offer: sessionpath.Offered, NewSessions: sessionpath.Native}, Install: "x 1.2", EndsOldPath: true}
-	if err := refuseSessionPathSettings(settings); err != nil {
+	if err := RefuseSettings(settings); err != nil {
 		t.Errorf("the settings that end the old path are refused: %v", err)
 	}
 	for _, path := range []sessionpath.Path{"", sessionpath.Legacy} {
 		settings.Rules.NewSessions = path
-		if err := refuseSessionPathSettings(settings); err == nil || !strings.Contains(err.Error(), profiles) || !strings.Contains(err.Error(), first) {
+		if err := RefuseSettings(settings); err == nil || !strings.Contains(err.Error(), profiles) || !strings.Contains(err.Error(), first) {
 			t.Errorf("with new sessions on %q the start says %v, want it refused with both settings", path, err)
 		}
 	}
 	settings.Rules.NewSessions, settings.Rules.OfferedTo = sessionpath.Native, []string{"ses_a"}
-	if err := refuseSessionPathSettings(settings); err == nil || !strings.Contains(err.Error(), first) {
+	if err := RefuseSettings(settings); err == nil || !strings.Contains(err.Error(), first) {
 		t.Errorf("with %s the start says %v, want it refused", named, err)
 	}
 }
@@ -99,7 +99,7 @@ func TestTheStartEndsTheOldPathOrNamesWhoIsLeftOnIt(t *testing.T) {
 	start := func(ends bool) (string, error) {
 		settings.EndsOldPath = ends
 		var log bytes.Buffer
-		err := newSessionPaths(pool, parsed.Query().Get("search_path"), settings, false, nil).endOldPath(t.Context(), "the start of example-pod", slog.New(slog.NewJSONHandler(&log, nil)))
+		err := NewPaths(pool, parsed.Query().Get("search_path"), settings, false, nil).EndOldPath(t.Context(), "the start of example-pod", slog.New(slog.NewJSONHandler(&log, nil)))
 		return log.String(), err
 	}
 	hasEnded := func() (ended bool) {
@@ -163,9 +163,9 @@ func TestTheStartEndsTheOldPathOrNamesWhoIsLeftOnIt(t *testing.T) {
 
 func TestThePathAndTheListOfASignInAreWrittenTogether(t *testing.T) {
 	t.Parallel()
-	paths := newSessionPaths(nil, "public", config.NATSSessionPaths{}, false, nil)
-	if paths.store.Writes == nil || paths.store.Writes != paths.lists.Writes {
-		t.Fatalf("the paths go out with the writes in %p and the lists with those in %p, want one place for both", paths.store.Writes, paths.lists.Writes)
+	paths := NewPaths(nil, "public", config.NATSSessionPaths{}, false, nil)
+	if paths.Store.Writes == nil || paths.Store.Writes != paths.Lists.Writes {
+		t.Fatalf("the paths go out with the writes in %p and the lists with those in %p, want one place for both", paths.Store.Writes, paths.Lists.Writes)
 	}
 }
 
@@ -185,19 +185,24 @@ func TestAPoolWithNoFreeConnectionShowsInEachFailedReadAndInTheMetrics(t *testin
 		t.Cleanup(conn.Release)
 		held = append(held, conn)
 	}
-	paths := newSessionPaths(pool, "unread", config.NATSSessionPaths{Rules: sessionpath.Rules{Offer: sessionpath.Offered}}, false, nil)
-	tokens := paths.inTokens()
+	paths := NewPaths(pool, "unread", config.NATSSessionPaths{Rules: sessionpath.Rules{Offer: sessionpath.Offered}}, false, nil)
 	reads := map[string]func(context.Context) error{
-		"a token's path":       func(ctx context.Context) error { _, err := tokens.Tell(ctx, sessionpath.TokenRequest{}); return err },
-		"an introspected path": func(ctx context.Context) error { _, err := tokens.Stored(ctx, sessionpath.Login{}); return err },
-		"a listener's path":    func(ctx context.Context) error { _, err := tokens.Serves(ctx, sessionpath.Login{}); return err },
-		"a token's list": func(ctx context.Context) error {
-			_, err := tokens.ListDiffers(ctx, "ses_a", sessionlist.List{})
+		"a token's path": func(ctx context.Context) error { _, err := paths.Tell(ctx, sessionpath.TokenRequest{}); return err },
+		"an introspected path": func(ctx context.Context) error {
+			_, err := paths.Standing(paths.Store.Stored)(ctx, sessionpath.Login{})
 			return err
 		},
-		"a sign-in's path": func(ctx context.Context) error { _, _, err := paths.atTheHub(ctx, sessionpath.Login{}); return err },
+		"a listener's path": func(ctx context.Context) error {
+			_, err := paths.Standing(paths.Store.Serves)(ctx, sessionpath.Login{})
+			return err
+		},
+		"a token's list": func(ctx context.Context) error {
+			_, err := paths.ListDiffers(ctx, "ses_a", sessionlist.List{})
+			return err
+		},
+		"a sign-in's path": func(ctx context.Context) error { _, _, err := paths.AtTheHub(ctx, sessionpath.Login{}); return err },
 		"a sign-in's list": func(ctx context.Context) error {
-			_, _, err := paths.holdList(ctx, "ses_a", sessionlist.List{}, time.Minute)
+			_, _, err := paths.HoldList(ctx, "ses_a", sessionlist.List{}, time.Minute)
 			return err
 		},
 	}
@@ -226,7 +231,7 @@ func TestAPoolWithNoFreeConnectionShowsInEachFailedReadAndInTheMetrics(t *testin
 	again.Release()
 	for name, login := range map[string]*pgxpool.Pool{"paths": nil, "login": pool} {
 		registry := metrics.New()
-		watchPathPool(registry, pool, login)
+		WatchPool(registry, pool, login)
 		scraped := httptest.NewRecorder()
 		registry.Handler().ServeHTTP(scraped, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 		for sample, value := range map[string]string{

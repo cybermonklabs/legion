@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/internal/cipher/natslogin"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
@@ -51,7 +52,7 @@ func (s *pathStand) requireLeft(t *testing.T, sessions ...string) {
 			return broker.Log(), true
 		default:
 		}
-		if len(recordsWith(broker.Log(), oldPathEndedMessage, nil)) != 0 {
+		if len(recordsWith(broker.Log(), natslogin.OldPathEndedMessage, nil)) != 0 {
 			t.Fatalf("the old path has ended, and %q are left on it", sessions)
 		}
 		return broker.Log(), false
@@ -60,7 +61,7 @@ func (s *pathStand) requireLeft(t *testing.T, sessions ...string) {
 		t.Fatal("the copy that could not end the old path exited successfully")
 	}
 	var left []string
-	for _, record := range recordsWith(broker.Log(), sessionLeftMessage, nil) {
+	for _, record := range recordsWith(broker.Log(), natslogin.SessionLeftMessage, nil) {
 		session, _ := record["session"].(string)
 		left = append(left, session)
 		if who, _ := record["behind_it"].(string); who == "" || record["program"] == "" || record["last_connected"] == "" {

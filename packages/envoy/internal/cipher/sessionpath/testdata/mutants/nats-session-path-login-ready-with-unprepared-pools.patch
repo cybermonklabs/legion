@@ -1,9 +1,9 @@
 # nats-session-path-login-ready-with-unprepared-pools: the auth service admits sessions with pools that opened before the tables were made and never prepared their statements.
 # package: ./cmd/cipherd/
 # must fail: TestAFirstConnectionThatGoesSilentKeepsNobodyOutForLong/at-its-first-read
---- a/packages/envoy/cmd/cipherd/login_database.go
-+++ b/packages/envoy/cmd/cipherd/login_database.go
-@@ -130,7 +130,6 @@
+--- a/packages/envoy/internal/cipher/natslogin/database.go
++++ b/packages/envoy/internal/cipher/natslogin/database.go
+@@ -134,7 +134,6 @@
  		unread = natscallout.BadRow
  		return err
  	}

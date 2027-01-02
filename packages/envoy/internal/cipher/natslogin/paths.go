@@ -1,11 +1,10 @@
-package main
+package natslogin
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -14,18 +13,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
-	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-func refuseSessionPathSettings(paths config.NATSSessionPaths) error {
+// RefuseSettings refuses settings of the sessions' mail paths that do not go together.
+func RefuseSettings(paths config.NATSSessionPaths) error {
 	rules := paths.Rules
 	var faults []string
 	switch rules.Offer {
@@ -52,16 +50,20 @@ func refuseSessionPathSettings(paths config.NATSSessionPaths) error {
 	return errors.New("the settings of the sessions' mail paths do not go together: " + strings.Join(faults, "; "))
 }
 
-type sessionPaths struct {
-	store       sessionpath.Store
-	lists       sessionlist.Store
-	rules       sessionpath.Rules
-	endsOldPath bool
-	text        string
+// Paths are the sessions' mail paths and lists of projects, read and written by the rules that a program was started with.
+type Paths struct {
+	Store sessionpath.Store
+	Lists sessionlist.Store
+	Rules sessionpath.Rules
+	// Install says which versions of the listener can run native.
+	Install string
+	// EndsOldPath says that the old path ends for each copy of the service.
+	EndsOldPath bool
 	metrics     *natscallout.Metrics
 }
 
-func preparesASignIn(schema string) func(context.Context, *pgx.Conn) error {
+// PrepareSignIn prepares, on each connection of a pool, the statements of a sign-in over the tables in schema.
+func PrepareSignIn(schema string) func(context.Context, *pgx.Conn) error {
 	return func(ctx context.Context, conn *pgx.Conn) error {
 		if err := logindb.PrepareWrites(ctx, conn); err != nil {
 			return err
@@ -73,32 +75,30 @@ func preparesASignIn(schema string) func(context.Context, *pgx.Conn) error {
 	}
 }
 
-func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPaths, looks bool, metrics *natscallout.Metrics) sessionPaths {
+// NewPaths are the paths and lists in schema. looks says whether the connections of ended rights are cut, so that a list
+// is kept for the cut to read.
+func NewPaths(pool *pgxpool.Pool, schema string, settings config.NATSSessionPaths, looks bool, metrics *natscallout.Metrics) Paths {
 	writes := logindb.NewWrites(pool)
-	return sessionPaths{
-		store: sessionpath.Store{Pool: pool, Schema: schema, Writes: writes}, lists: sessionlist.Store{Pool: pool, Schema: schema, Looks: looks, Writes: writes},
-		rules: settings.Rules, endsOldPath: settings.EndsOldPath, text: settings.Install, metrics: metrics,
+	return Paths{
+		Store: sessionpath.Store{Pool: pool, Schema: schema, Writes: writes}, Lists: sessionlist.Store{Pool: pool, Schema: schema, Looks: looks, Writes: writes},
+		Rules: settings.Rules, Install: settings.Install, EndsOldPath: settings.EndsOldPath, metrics: metrics,
 	}
-}
-
-func thisStart() string {
-	host, err := os.Hostname()
-	if err != nil {
-		return "a start of cipherd"
-	}
-	return "the start of cipherd on " + host
 }
 
 const (
-	sessionLeftMessage  = "session mail paths: a session is left on the old path"
-	oldPathEndedMessage = "session mail paths: the old path has ended on this stack, for each copy of the service"
+	// SessionLeftMessage is the log's line on a session that is left on the old path.
+	SessionLeftMessage = "session mail paths: a session is left on the old path"
+	// OldPathEndedMessage is the log's line once the old path has ended.
+	OldPathEndedMessage = "session mail paths: the old path has ended on this stack, for each copy of the service"
 )
 
-func (p sessionPaths) endOldPath(ctx context.Context, by string, log *slog.Logger) error {
-	if !p.endsOldPath {
+// EndOldPath ends the old path for each copy of the service, where the settings say so. It refuses while a session is left
+// on it, and the log names each one. by says which start asked.
+func (p Paths) EndOldPath(ctx context.Context, by string, log *slog.Logger) error {
+	if !p.EndsOldPath {
 		return nil
 	}
-	left, err := p.store.EndOldPath(ctx, by)
+	left, err := p.Store.EndOldPath(ctx, by)
 	if err != nil {
 		return fmt.Errorf("%s is native, and the old path cannot be ended: %w", config.NATSSessionProfilesVariable, err)
 	}
@@ -116,18 +116,18 @@ func (p sessionPaths) endOldPath(ctx context.Context, by string, log *slog.Logge
 		case !session.NativeCanName():
 			next = "end it: native cannot name it"
 		}
-		log.Error(sessionLeftMessage, "session", session.Session, "path", string(session.Path), "behind_it", session.Holder,
+		log.Error(SessionLeftMessage, "session", session.Session, "path", string(session.Path), "behind_it", session.Holder,
 			"program", can, "to_do", next, "last_connected", session.UsedAt.UTC().Format(time.RFC3339), "was_moved_back", session.MovedBack)
 	}
 	if len(left) > 0 {
 		return fmt.Errorf("%s is native, and %d sessions are left on the old path: the log names each one and what to do with it. Do that, then start again", config.NATSSessionProfilesVariable, len(left))
 	}
-	log.Info(oldPathEndedMessage)
+	log.Info(OldPathEndedMessage)
 	return nil
 }
 
-func (p sessionPaths) reading(ctx context.Context, read natscallout.Read) func(error) error {
-	counted, ended := p.metrics.Reading(ctx, read), sessionpath.Reading(ctx, clock.Real(), p.store.Pool)
+func (p Paths) reading(ctx context.Context, read natscallout.Read) func(error) error {
+	counted, ended := p.metrics.Reading(ctx, read), sessionpath.Reading(ctx, clock.Real(), p.Store.Pool)
 	return func(err error) error {
 		if errors.Is(err, sessionpath.ErrUnknownPath) {
 			counted(natscallout.BadRow, nil)
@@ -138,7 +138,8 @@ func (p sessionPaths) reading(ctx context.Context, read natscallout.Read) func(e
 	}
 }
 
-func watchPathPool(registry *metrics.Registry, pool, login *pgxpool.Pool) {
+// WatchPool shows in the metrics how busy pool is. It is the login's own pool where the paths have none.
+func WatchPool(registry *metrics.Registry, pool, login *pgxpool.Pool) {
 	name := "paths"
 	if pool == login {
 		name = "login"
@@ -159,81 +160,71 @@ func watchPathPool(registry *metrics.Registry, pool, login *pgxpool.Pool) {
 	})
 }
 
-func (p sessionPaths) inTokens() oauth.PathSettings {
-	return oauth.PathSettings{
-		Tell: func(ctx context.Context, r sessionpath.TokenRequest) (sessionpath.Told, error) {
-			reading := p.reading(ctx, natscallout.ReadPath)
-			told, err := p.store.Tell(ctx, p.rules, r)
-			return told, reading(err)
-		},
-		Stored:      p.standing(p.store.Stored),
-		Serves:      p.standing(p.store.Serves),
-		Hub:         config.NATSAuthReader(),
-		ListDiffers: p.listDiffers,
-		Install:     p.text,
-	}
+// Tell answers which path a token request gets.
+func (p Paths) Tell(ctx context.Context, r sessionpath.TokenRequest) (sessionpath.Told, error) {
+	reading := p.reading(ctx, natscallout.ReadPath)
+	told, err := p.Store.Tell(ctx, p.Rules, r)
+	return told, reading(err)
 }
 
-func (p sessionPaths) standing(ask func(context.Context, sessionpath.Rules, sessionpath.Login) (sessionpath.Standing, error)) func(context.Context, sessionpath.Login) (sessionpath.Standing, error) {
+// Standing is ask, a read of the Store, under the rules, and counted.
+func (p Paths) Standing(ask func(context.Context, sessionpath.Rules, sessionpath.Login) (sessionpath.Standing, error)) func(context.Context, sessionpath.Login) (sessionpath.Standing, error) {
 	return func(ctx context.Context, l sessionpath.Login) (sessionpath.Standing, error) {
-		if p.rules.Offer == sessionpath.Restoring {
-			return ask(ctx, p.rules, l)
+		if p.Rules.Offer == sessionpath.Restoring {
+			return ask(ctx, p.Rules, l)
 		}
 		reading := p.reading(ctx, natscallout.ReadPath)
-		standing, err := ask(ctx, p.rules, l)
+		standing, err := ask(ctx, p.Rules, l)
 		return standing, reading(err)
 	}
 }
 
-func (p sessionPaths) holdList(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (string, []string, error) {
+// HoldList keeps the list of projects that a session signs in with, and answers its id and the projects that differ.
+func (p Paths) HoldList(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (string, []string, error) {
 	reading := p.reading(ctx, natscallout.ReadProjectList)
-	id, differs, err := p.lists.Hold(ctx, session, list, lasts)
+	id, differs, err := p.Lists.Hold(ctx, session, list, lasts)
 	return id, differs, reading(err)
 }
 
-func (p sessionPaths) listDiffers(ctx context.Context, session string, list sessionlist.List) ([]string, error) {
+// ListDiffers answers the projects by which list differs from the one that the session's connections hold.
+func (p Paths) ListDiffers(ctx context.Context, session string, list sessionlist.List) ([]string, error) {
 	reading := p.reading(ctx, natscallout.ReadProjectList)
-	differs, err := p.lists.Differs(ctx, session, list)
+	differs, err := p.Lists.Differs(ctx, session, list)
 	return differs, reading(err)
 }
 
-func (p sessionPaths) routes(cfg config.Config, tokens natscallout.PlatformTokens) api.SessionPaths {
-	routes := api.SessionPaths{Store: p.store, Rules: p.rules, EndsOldPath: p.endsOldPath, Movers: cfg.NATS.SessionMovers()}
-	if len(tokens.Verifiers) > 0 {
-		routes.Token = tokens.Verify
-	}
-	return routes
-}
-
-func (p sessionPaths) atTheHub(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
-	if p.rules.Offer == sessionpath.Restoring {
-		return p.store.Admit(ctx, p.rules, login)
+// AtTheHub decides the path of a sign-in at the hub.
+func (p Paths) AtTheHub(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
+	if p.Rules.Offer == sessionpath.Restoring {
+		return p.Store.Admit(ctx, p.Rules, login)
 	}
 	reading := p.reading(ctx, natscallout.ReadPath)
-	admission, refused, err := p.store.Admit(ctx, p.rules, login)
+	admission, refused, err := p.Store.Admit(ctx, p.Rules, login)
 	return admission, refused, reading(err)
 }
 
-func (p sessionPaths) log() {
+// Log logs the rules.
+func (p Paths) Log() {
 	offers := map[sessionpath.Offer]string{sessionpath.NotOffered: "legacy", sessionpath.Offered: "legacy,native", sessionpath.Restoring: "restore"}
-	newSessions := p.rules.NewSessions
+	newSessions := p.Rules.NewSessions
 	if newSessions == "" {
 		newSessions = sessionpath.Legacy
 	}
-	profiles := offers[p.rules.Offer]
-	if p.endsOldPath {
+	profiles := offers[p.Rules.Offer]
+	if p.EndsOldPath {
 		profiles = "native"
 	}
-	slog.Info("session mail paths", "profiles", profiles, "named_sessions", len(p.rules.OfferedTo), "new_sessions", string(newSessions))
+	slog.Info("session mail paths", "profiles", profiles, "named_sessions", len(p.Rules.OfferedTo), "new_sessions", string(newSessions))
 }
 
-func (p sessionPaths) sweep(ctx context.Context, every time.Duration) {
+// Sweep deletes, at once and then at each every until ctx ends, the rows that count no more.
+func (p Paths) Sweep(ctx context.Context, every time.Duration) {
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
-	cuts, failing := ends.Store{Pool: p.store.Pool, Schema: p.store.Schema}, false
+	cuts, failing := ends.Store{Pool: p.Store.Pool, Schema: p.Store.Schema}, false
 	for {
 		sweeping, cancel := context.WithTimeout(ctx, time.Minute)
-		err := errors.Join(p.store.Sweep(sweeping), p.lists.Sweep(sweeping), cuts.Sweep(sweeping))
+		err := errors.Join(p.Store.Sweep(sweeping), p.Lists.Sweep(sweeping), cuts.Sweep(sweeping))
 		cancel()
 		switch {
 		case ctx.Err() != nil:
