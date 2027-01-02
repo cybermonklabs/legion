@@ -11,11 +11,15 @@ import type { CommandText, DocumentInsert } from "./record-doc.ts";
 import { checkWakeDeadline, remainingWakeMs, WakeDeadlineExceeded } from "./wake-deadline.ts";
 
 export {
+  asOfNotice,
+  type DispatchAnswer,
   type DispatchGet,
   dispatchApiAnswer,
   getOk,
   ghAnswer,
   listOk,
+  omittedMember,
+  requireHistoricalMembers,
   Unreadable,
 } from "./command-answers.ts";
 export type { CommandResult } from "./command-process.ts";

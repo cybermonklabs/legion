@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { dispatchApiAnswer } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import type { GhGet } from "../../owner-proxy/graph/coverage.ts";
 import type { RunCtx } from "../../owner-proxy/graph/ctx.ts";
 import type { GraphEntry, GraphVerdict } from "../../owner-proxy/graph/entry.ts";
@@ -187,6 +188,88 @@ test("a historical backtest packet excludes current asks returned with HTTP 200"
   );
   expect(existsSync(join(current.dir, "asks-open.json"))).toBe(false);
   expect(current.excluded).toContain("as_of");
+}, 5_000);
+
+for (const withheldAt of [0, 200]) {
+  test(`a historical backtest excludes a packet with an ask recipient withheld at offset ${withheldAt}`, async () => {
+    const offsets: number[] = [];
+    const packet = await buildPacket(
+      {
+        path: ITEM,
+        outcome: "close",
+        from: "open",
+        at: T2,
+        cut: ENTRY_AT,
+        commit: CLOSED_V2.commit,
+        evidence: ["slack:C1/2"],
+      },
+      [OPEN_V1],
+      packetDeps({
+        dispatchGet: async (path) => {
+          const offset = Number(
+            new URL(path, "https://dispatch.example").searchParams.get("offset")
+          );
+          offsets.push(offset);
+          const withheld = {
+            id: "ask-withheld",
+            ref: "dispatch://ACME-3/ask/ask-withheld",
+            question: "Review it?",
+            created_at: T0,
+          };
+          const asksForOwner = Array.from(
+            { length: offset === withheldAt ? 1 : 200 },
+            (_, index) => ({
+              id: `ask-${offset + index}`,
+              ref: `dispatch://ACME-3/ask/ask-${offset + index}`,
+              question: "Can Ada review the change?",
+              created_at: T0,
+              waiting_on_person: "ada@example.org",
+            })
+          );
+          const items = offset === withheldAt ? [withheld, ...asksForOwner] : asksForOwner;
+          const notice =
+            offset === withheldAt
+              ? "the person an ask waits on by its project's default"
+              : "the revision of each ask's parts";
+          return dispatchApiAnswer(
+            0,
+            JSON.stringify({ items, limit: 200, offset, total: withheldAt + 2, as_of: ENTRY_AT }),
+            `Left out at ${ENTRY_AT}: ${notice}\n`
+          );
+        },
+      }),
+      { root: directories("packet"), cut: true }
+    );
+    expect(offsets).toEqual(withheldAt === 0 ? [0] : [0, 200]);
+    expect(packet.excluded).toMatch(/left out.*waiting_on_person/);
+    expect(existsSync(join(packet.dir, "asks-open.json"))).toBe(false);
+  }, 5_000);
+}
+
+test("a historical backtest excludes a packet when an issue read withholds ask wording", async () => {
+  const packet = await buildPacket(
+    {
+      path: ITEM,
+      outcome: "close",
+      from: "open",
+      at: T2,
+      cut: ENTRY_AT,
+      commit: CLOSED_V2.commit,
+      evidence: ["slack:C1/2"],
+    },
+    [OPEN_V1],
+    packetDeps({
+      dispatchRead: async () => ({
+        ok: true,
+        text: `Left out at ${ENTRY_AT}: the question of each ask whose wording a restore changed\nACME-3 · todo\n`,
+      }),
+    }),
+    { root: directories("packet"), cut: true }
+  );
+  expect(packet.excluded).toEqual(
+    "dispatch read --issue ACME-3 left out /open_asks/*/question at the cut"
+  );
+  expect(existsSync(join(packet.dir, "dispatch-ACME-3.md"))).toBe(false);
 }, 5_000);
 
 const HISTORY: Record<string, { sha: string; at: string; text: string }[]> = {

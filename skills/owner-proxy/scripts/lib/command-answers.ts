@@ -5,12 +5,56 @@ interface Answer {
   body: unknown;
 }
 
-export type DispatchGet = (path: string) => Promise<Answer>;
+export interface DispatchAnswer extends Answer {
+  absent?: readonly string[];
+}
+
+export type DispatchGet = (path: string) => Promise<DispatchAnswer>;
 
 export class Unreadable extends Error {}
 
-export async function getOk(get: DispatchGet, path: string): Promise<unknown> {
-  let r: { status: number; body: unknown };
+const ASK_FIELD_WORDS: Readonly<Record<string, string>> = {
+  "the person an ask waits on by its project's default": "waiting_on_person",
+  "the question of each ask whose wording a restore changed": "question",
+};
+
+export function asOfNotice(text: string): { at: string; absent: string[] } | null {
+  const match =
+    /^Left out at (\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})): ([^\r\n]+)\r?$/m.exec(text);
+  if (match === null) return null;
+  const [, at, parts] = match;
+  return { at, absent: parts === "nothing" ? [] : parts.split(",").map((part) => part.trim()) };
+}
+
+export function omittedMember(
+  absent: readonly string[],
+  required: readonly string[]
+): string | undefined {
+  for (const member of absent) {
+    const word = Object.hasOwn(ASK_FIELD_WORDS, member) ? ASK_FIELD_WORDS[member] : undefined;
+    const pointer = member.startsWith("/") ? member.replace(/\/\d+(?=\/|$)/g, "/*") : null;
+    for (const field of required) {
+      if (word !== undefined && field.endsWith(`/${word}`)) return field;
+      if (pointer !== null && (field === pointer || field.startsWith(`${pointer}/`))) return field;
+    }
+  }
+}
+
+export function requireHistoricalMembers(
+  r: DispatchAnswer,
+  path: string,
+  required: readonly string[]
+): void {
+  const omitted = omittedMember(r.absent ?? [], required);
+  if (omitted !== undefined) throw new Unreadable(`${path} left out ${omitted} at the cut`);
+}
+
+export async function getOk(
+  get: DispatchGet,
+  path: string,
+  requiredAtCut: readonly string[] = []
+): Promise<unknown> {
+  let r: DispatchAnswer;
   try {
     r = await get(path);
   } catch (error) {
@@ -19,6 +63,7 @@ export async function getOk(get: DispatchGet, path: string): Promise<unknown> {
     );
   }
   if (r.status !== 200) throw new Unreadable(`${path} answered ${r.status}`);
+  requireHistoricalMembers(r, path, requiredAtCut);
   return r.body;
 }
 
@@ -67,10 +112,16 @@ export function dispatchApiHttpFailure(
   return { status: Number(native[1]), body: { error: stdout.trim() || stderr.trim() } };
 }
 
-export function dispatchApiAnswer(code: number | null, stdout: string, stderr: string): Answer {
+export function dispatchApiAnswer(
+  code: number | null,
+  stdout: string,
+  stderr: string
+): DispatchAnswer {
   if (code === 0) {
     try {
-      return { status: 200, body: JSON.parse(stdout) };
+      const body: unknown = JSON.parse(stdout);
+      const notice = asOfNotice(stderr);
+      return notice === null ? { status: 200, body } : { status: 200, body, absent: notice.absent };
     } catch {
       return {
         status: 500,

@@ -272,9 +272,9 @@ test("reads two live v2 pages with overlap and keeps the second page's ref and r
       const offset = Number(url.searchParams.get("offset"));
       offsets.push(offset);
       if (offset === 0)
-        return { items: [ask, ...earlier, boundary], count: 200, offset, total: 201, limit: 200 };
+        return { items: [ask, ...earlier, boundary], count: 201, offset, total: 201, limit: 200 };
       if (offset === 199)
-        return { items: [boundary, secondAsk], count: 2, offset, total: 201, limit: 200 };
+        return { items: [boundary, secondAsk], count: 201, offset, total: 201, limit: 200 };
       throw new Error(`Unexpected open ask offset ${offset}`);
     },
   });
@@ -315,7 +315,7 @@ test.each([false, true])(
         const firstPage = moved ? [ask, secondAsk] : [ask, thirdAsk];
         const items = offset === 0 ? firstPage : [thirdAsk, secondAsk];
         return {
-          count: items.length,
+          count: 3,
           total: 3,
           offset,
           limit: 2,
@@ -344,10 +344,10 @@ test.each([
       const url = new URL(path, "http://dispatch.test");
       calls.push(url);
       return url.searchParams.get("offset") === "1"
-        ? { items: [secondAsk], count: 1, offset: 1, total: 2, limit: 1, as_of: asOf }
+        ? { items: [secondAsk], count: 2, offset: 1, total: 2, limit: 1, as_of: asOf }
         : {
             items: [ask],
-            count: 1,
+            count: 2,
             offset: 0,
             total: 2,
             limit: 1,
@@ -369,7 +369,7 @@ test("a rejected past-time request never returns present-day asks or a partial l
       if (!url.searchParams.has("as_of"))
         return { items: [secondAsk], count: 1, offset: 0, total: 1, limit: 1 };
       if (url.searchParams.get("offset") === "1") throw new Error("HTTP 400 QUERY_KEY_UNKNOWN");
-      return { items: [ask], count: 1, offset: 0, total: 2, limit: 1, as_of: at };
+      return { items: [ask], count: 2, offset: 0, total: 2, limit: 1, as_of: at };
     },
   });
   await expect(result).rejects.toThrow(dispatchAsks.UnreadableDispatchFact);
@@ -477,12 +477,12 @@ test.each([
     const secondPage = {
       as_of: at,
       items: [{ ...secondAsk, kind: body.kind }],
-      count: 1,
+      count: 2,
       offset: 1,
       total: 2,
       limit: 1,
     };
-    const firstPage = { as_of: at, items: [ask], count: 1, offset: 0, total: 2, limit: 1 };
+    const firstPage = { as_of: at, items: [ask], count: 2, offset: 0, total: 2, limit: 1 };
     await writeFile(
       join(directory, "dispatch"),
       `#!/bin/sh

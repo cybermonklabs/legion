@@ -1,4 +1,4 @@
-import { type CommandResult, captureCommand, dispatchApiAnswer } from "./commands.ts";
+import { asOfNotice, type CommandResult, captureCommand, dispatchApiAnswer } from "./commands.ts";
 import { asObject, field, stringField } from "./json.ts";
 import {
   requireDispatchReadAnswer,
@@ -71,12 +71,12 @@ function askReadPath(pathname: string): boolean {
 }
 
 function historicalOmissions(path: string, cut: string, stderr: string): readonly string[] {
-  const notice = /^Left out at (\S+): ([^\r\n]+)\r?$/m.exec(stderr);
-  if (!notice) return [];
+  const notice = asOfNotice(stderr);
+  if (!notice && !/^Left out at /m.test(stderr)) return [];
   const requested = timestampMicros(cut);
-  if (requested === undefined || timestampMicros(notice[1]) !== requested)
+  if (!notice || requested === undefined || timestampMicros(notice.at) !== requested)
     throw new UnreadableDispatchFact(`Dispatch reported omissions at a different cut for ${path}`);
-  return notice[2] && notice[2] !== "nothing" ? notice[2].split(", ") : [];
+  return notice.absent;
 }
 
 function requireAskFields(path: string, omitted: readonly string[]): void {
@@ -204,7 +204,7 @@ async function scanOpenAsks(get: typeof dispatchGet, query: URLSearchParams, at?
       typeof total !== "number" ||
       !Number.isSafeInteger(total) ||
       total < 0 ||
-      count !== items.length ||
+      count !== total ||
       typeof limit !== "number" ||
       !Number.isInteger(limit) ||
       limit < 1 ||
@@ -218,8 +218,8 @@ async function scanOpenAsks(get: typeof dispatchGet, query: URLSearchParams, at?
       throw unreadablePage();
     }
     expectedTotal = total;
-    const end = offset + count;
-    if (end > total || (end < total && count <= overlap)) throw unreadablePage();
+    const end = offset + items.length;
+    if (end > total || (end < total && items.length <= overlap)) throw unreadablePage();
     if (overlap === 1 && stringField(items[0], "id") !== lastId) return;
     for (const item of items.slice(overlap)) {
       const row = asObject(item);

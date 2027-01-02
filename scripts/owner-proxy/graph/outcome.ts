@@ -1,6 +1,8 @@
 import {
   captureCommand,
+  type DispatchAnswer,
   type DispatchGet,
+  requireHistoricalMembers,
   Unreadable,
 } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import {
@@ -219,11 +221,12 @@ function issueKey(url: string): string | null {
 }
 
 async function bodyOrMissing(
-  read: GhGet | DispatchGet,
+  read: DispatchGet,
   path: string,
-  from: "dispatch" | "github"
+  from: "dispatch" | "github",
+  requiredAtCut: readonly string[] = []
 ): Promise<unknown | null> {
-  let r: { status: number; body: unknown };
+  let r: DispatchAnswer;
   try {
     r = await read(path);
   } catch (error) {
@@ -238,6 +241,7 @@ async function bodyOrMissing(
     );
   }
   if (r.status !== 200) throw new Unreadable(`${path} answered ${r.status}`);
+  requireHistoricalMembers(r, path, requiredAtCut);
   return r.body;
 }
 
@@ -269,7 +273,7 @@ export function datedFacts(run: RunCtx, get: DispatchGet, gh: GhGet): DatedFacts
       const key = issueKey(url);
       if (key === null) return null;
       const path = `/api/v1/issues/${key}?${new URLSearchParams({ as_of: at })}`;
-      const body = await bodyOrMissing(get, path, "dispatch");
+      const body = await bodyOrMissing(get, path, "dispatch", ["/status", "/created_at"]);
       if (body === null) return null;
       const status = field(body, "status");
       const created = field(body, "created_at");

@@ -49,6 +49,8 @@ function cutAtMicroseconds(value: string): string | null {
 
 const ASK_PAGE_SIZE = 200;
 const ASK_SCAN_ATTEMPTS = 3;
+const ASK_PAGE_MEMBERS = ["/items", "/total", "/limit", "/offset", "/as_of"];
+type AskMember = "ref" | "created_at" | "question" | "waiting_on_person";
 
 interface OpenAsks {
   items: unknown[];
@@ -58,7 +60,8 @@ interface OpenAsks {
 export async function readOpenAsks(
   get: DispatchGet,
   project: string,
-  at: string | null = null
+  at: string | null = null,
+  requiredAtCut: readonly AskMember[] = []
 ): Promise<OpenAsks> {
   const query = new URLSearchParams({
     project,
@@ -71,8 +74,18 @@ export async function readOpenAsks(
     if (cut === null) throw new Unreadable(`open asks in ${project}: invalid as_of ${at}`);
     query.set("as_of", at);
   }
+  const required =
+    cut === null
+      ? undefined
+      : [
+          ...ASK_PAGE_MEMBERS,
+          ...["id", ...requiredAtCut].flatMap((member) => [
+            `/items/*/${member}`,
+            `/asks/*/${member}`,
+          ]),
+        ];
   for (let attempt = 0; attempt < ASK_SCAN_ATTEMPTS; attempt++) {
-    const result = await scanOpenAsks(get, query, cut);
+    const result = await scanOpenAsks(get, query, cut, required);
     if (result !== null) return result;
   }
   throw new Unreadable(`open asks kept changing in ${project}`);
@@ -81,7 +94,8 @@ export async function readOpenAsks(
 async function scanOpenAsks(
   get: DispatchGet,
   query: URLSearchParams,
-  cut: string | null
+  cut: string | null,
+  requiredAtCut: readonly string[] | undefined
 ): Promise<OpenAsks | null> {
   const rows = new Map<string, unknown>();
   let lastId: string | undefined;
@@ -92,7 +106,7 @@ async function scanOpenAsks(
     const offset = rows.size - overlap;
     query.set("offset", String(offset));
     const path = `/api/v2/asks?${query}`;
-    const body = await getOk(get, path);
+    const body = await getOk(get, path, requiredAtCut);
     const items = field(body, "items");
     const total = field(body, "total");
     const limit = field(body, "limit");
