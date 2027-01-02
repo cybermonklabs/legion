@@ -188,7 +188,7 @@ func TestTheChecksAtAPastTimeFollowTheIssue(t *testing.T) {
 	shown := results.record(t, results.parent, "both", shownResultRun)
 	hidden := results.record(t, results.child, "both", hiddenResultRun)
 	alone := results.record(t, results.child, "hidden", hiddenResultRun)
-	apitest.SeedExec(t, results.Rig.Database, "let the shown result replace the hidden one", hiddenSupersession, shown.ID, hidden.ID)
+	apitest.SeedSupersession(t, results.Rig.Database, shown.ID, hidden.ID)
 	past := "as_of=" + url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
 	read := func(path, reader string) *httptest.ResponseRecorder {
 		t.Helper()
