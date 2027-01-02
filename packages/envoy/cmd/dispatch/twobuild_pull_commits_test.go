@@ -32,7 +32,7 @@ type pullCommitsRoll struct {
 	minute    int
 }
 
-func TestTwoBuildsKeepTheEarlierCommitsOfAPullRequest(t *testing.T) {
+func TestTwoBuildsNameTheEarlierCommitsOfAPullRequest(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	forEachEarlierBuild(t, func(t *testing.T, earlier previousBuild) {
