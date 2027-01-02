@@ -5387,8 +5387,8 @@ mention of the role itself was taken meanwhile, nothing is kept and the row is s
 While a send is still coming for a mention of the comment, nothing is kept, no attempt is counted, and
 the row is looked at again after `mentionPendingDelay`: without that mention's key, its session would
 see the comment twice if it claimed the role later. A first copy that is kept for a role nobody holds
-waits in the same way. Neither waits for an attempt that is sent only after this copy, nor for one that
-a later release sends (`decideRoleIntentCopy`).
+waits in the same way. Neither waits for an attempt that is sent only after this copy
+(`decideRoleIntentCopy`).
 A pass sends its copies in the order in which their notices were recorded. A copy that NATS refuses
 goes once more with its payload left out ("Dispatch's stand-in", below), as a first copy does. The bus client
 refuses a copy over the size limit before it sends anything, so what goes in its stead goes in its
@@ -5489,8 +5489,7 @@ recorded outcome, which a stopped process leaves, counts as one that may have ar
 That is asked of every attempt of the post for the role, also one that a Retry took the place of: a text leaves it open where it holds `rolesend.PossiblyDeliveredWords` or ends with one of `rolesend.PossiblyDeliveredCauses`, as the failure of a kept copy whose forward was not confirmed does (`rolesend.SaysPossiblyDelivered`, `readUndeliveredPost`).
 No comment is written where the post, its
 mention or its document is gone, or where another attempt of it for the role is on its way or
-arrived, nor about an event's copy while a later release still sends the role the comment or the
-message that the event tells of. An attempt that nobody sends any more (`model.MentionAbandonedSQL`)
+arrived. An attempt that nobody sends any more (`model.MentionAbandonedSQL`)
 is not on its way, which is judged by the limit that the relay itself sends it by. One function of the API writes the comment for the relay and for the outbox
 (`QueueUndelivered`), and the words are in `rolesend.UndeliveredSend`.
 
