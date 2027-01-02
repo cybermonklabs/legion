@@ -724,6 +724,7 @@ func TestAnInfrastructureFailureChargesNoBudget(t *testing.T) {
 			Boundary: fault.WorkerRuntimeBoundary, Op: fault.RegisterWorker, Class: fault.Transient, Code: "RegistrationTimeout", Err: errBoom}},
 		{"Kubernetes unavailable", "ServiceUnavailable", fault.Transient, StateQueued, apierrors.NewServiceUnavailable("API server is not ready")},
 		{"Kubernetes forbidden", "Forbidden", fault.Permanent, StateFailed, apierrors.NewForbidden(schema.GroupResource{Resource: "sandboxes"}, "worker", errBoom)},
+		{"Kubernetes unauthorized", "Unauthorized", fault.Permanent, StateFailed, apierrors.NewUnauthorized("API server refused the daemon's login")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newBareHarness(t)
