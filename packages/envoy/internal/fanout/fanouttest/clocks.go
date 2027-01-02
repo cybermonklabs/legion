@@ -10,11 +10,12 @@ import (
 // ClockReading is how far the clock of each server's machine stood ahead of this process's, in seconds, and
 // how much each answer can be wrong, which is half of the time that it took. The log's own servers come last.
 // Beside services that run already it holds the clocks of two servers alone: the one that leads the log and so
-// dates its messages, and the one that leads the mailboxes.
+// dates its messages, and the one that leads the mailboxes. Failed says why such a reading has no clocks.
 type ClockReading struct {
 	At      time.Time `json:"at"`
 	Ahead   []float64 `json:"ahead"`
 	Unknown []float64 `json:"unknown"`
+	Failed  string    `json:"failed,omitempty"`
 }
 
 const clockTries = 5

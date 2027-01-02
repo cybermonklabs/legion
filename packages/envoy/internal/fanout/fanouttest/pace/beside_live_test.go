@@ -152,6 +152,13 @@ func TestAPlayBesideServicesThatRunNamesTheOneCopyThatIsGone(t *testing.T) {
 	if list, err := js.GetLastMsg(bus.Stream, native.SessionListPrefix+"a-0", nats.Context(ctx)); err != nil || list.Sequence != wrote[0] || !slices.Equal(l.ListSeqs, wrote[:]) {
 		t.Fatalf("a-0's list after the play: %+v, %v, and the lists' places %v; want the read service's alone, at %v", list, err, l.ListSeqs, wrote)
 	}
+	for set, seq := range wrote {
+		at := slices.IndexFunc(rec.Lists, func(list fanouttest.StoredList) bool { return list.Seq == seq })
+		if list, err := js.GetMsg(bus.Stream, seq, nats.Context(ctx)); err != nil || len(rec.Lists) != sets || at < 0 || rec.Lists[at].Subject != list.Subject || !slices.Equal(rec.Lists[at].Body, list.Data) ||
+			rec.Lists[at].Header.Get(fanouttest.FixtureListWriteHeader) != list.Header.Get(fanouttest.FixtureListWriteHeader) || rec.Lists[at].StoredAt != list.Time.UnixNano() {
+			t.Fatalf("the record holds the lists' entries %+v, %v; want that of set %d as the log has it at %d, and no other than the sets' own", rec.Lists, err, set, seq)
+		}
+	}
 	var ours []fanouttest.StoredCopy
 	for _, c := range rec.Stored {
 		for _, seq := range l.Seqs {
