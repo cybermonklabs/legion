@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -55,17 +56,23 @@ type ListFollowers struct {
 	mu      sync.Mutex
 	index   *subjectIndex
 	lists   map[string]keptList
-	unread  map[string]*listReading
+	unread  map[string]unreadList
 	reading *listReading
 	warned  bool
 	changed chan struct{}
 }
 
 type keptList struct {
-	place   uint64
-	topics  []string
-	moved   bool
-	reading *listReading
+	place    uint64
+	topics   []string
+	moved    bool
+	returned bool
+	reading  *listReading
+}
+
+type unreadList struct {
+	warnedIn   *listReading
+	mayLieUpTo uint64
 }
 
 type listReading struct {
@@ -101,7 +108,7 @@ type logIdentity struct {
 func OpenListFollowers(ctx context.Context, client *bus.Client, clk clock.Clock, logger *slog.Logger) *ListFollowers {
 	f := &ListFollowers{
 		client: client, clock: clk, logger: logger,
-		index: newPerMachineSubjectIndex(), lists: map[string]keptList{}, unread: map[string]*listReading{},
+		index: newPerMachineSubjectIndex(), lists: map[string]keptList{}, unread: map[string]unreadList{},
 	}
 	go f.follow(ctx)
 	return f
@@ -254,7 +261,7 @@ func (f *ListFollowers) read(ctx context.Context, before *listReading) (begun *l
 			return reading, fmt.Errorf("delivery %d of the session lists came in place of %d", meta.Sequence.Consumer, due)
 		}
 		place := meta.Sequence.Stream
-		f.apply(reading, strings.TrimPrefix(msg.Subject(), native.SessionListPrefix), place, msg.Data())
+		f.apply(reading, strings.TrimPrefix(msg.Subject(), native.SessionListPrefix), place, msg.Data(), false)
 		f.learn(func() {
 			reading.reached = place
 			reading.waits = reading.waits && meta.NumPending > 0
@@ -276,10 +283,10 @@ func (f *ListFollowers) readLog(ctx context.Context) (logIdentity, jetstream.Str
 	return logIdentity{info.ID, bus.StreamEpoch(info.Created)}, info.State, nil
 }
 
-func (f *ListFollowers) apply(reading *listReading, session string, place uint64, body []byte) {
+func (f *ListFollowers) apply(reading *listReading, session string, place uint64, body []byte, returned bool) {
 	list, err := listentry.DecodeList(body)
 	kind := (listentry.Entry{List: list}).Kind()
-	kept := keptList{place: place, moved: kind == listentry.MoveEnd, reading: reading}
+	kept := keptList{place: place, moved: kind == listentry.MoveEnd, returned: returned, reading: reading}
 	if kind != listentry.Handover {
 		for _, topic := range list.Topics {
 			if _, pull := mergestate.NamesPullRequest(topic); pull || contracts.IsGithubCIKindSubject(topic) {
@@ -289,19 +296,28 @@ func (f *ListFollowers) apply(reading *listReading, session string, place uint64
 	}
 	var taken bool
 	f.change(func() {
-		if held := f.lists[session]; f.reading != reading || held.reading == reading && held.place >= place {
+		if f.reading != reading {
+			return
+		}
+		reading.brought = max(reading.brought, place)
+		held := f.lists[session]
+		switch {
+		case !returned && place <= f.unread[session].mayLieUpTo:
+			return
+		case held.reading == reading && held.place >= place:
+			held.returned = held.returned || returned
+			f.lists[session] = held
 			return
 		}
 		taken = true
 		f.forget(session)
 		if err != nil {
-			f.unread[session] = reading
+			f.unread[session] = unreadList{warnedIn: reading}
 		}
 		if len(kept.topics) > 0 {
 			f.index.set(session, Interest{Topics: kept.topics})
 		}
 		f.lists[session] = kept
-		reading.brought = max(reading.brought, place)
 	})
 	if taken && err != nil {
 		f.warnUnread(session, fmt.Errorf("decode the one at %d: %w", place, err))
@@ -320,11 +336,12 @@ func (f *ListFollowers) learn(update func()) {
 				continue
 			}
 			delete(f.reading.owed, place)
-			if held := f.lists[session]; held.reading == f.reading && held.place >= place {
+			held := f.lists[session]
+			if held.reading == f.reading && held.place >= place || f.unread[session].mayLieUpTo >= place {
 				continue
 			}
 			f.forget(session)
-			f.unread[session] = f.reading
+			f.unread[session] = unreadList{warnedIn: f.reading}
 			f.lists[session] = keptList{place: place, reading: f.reading}
 			passed[session] = place
 		}
@@ -512,10 +529,13 @@ func (f *ListFollowers) compare(ctx context.Context, reading *listReading) (newe
 				f.forget(session)
 			}
 		}
-		for session := range f.unread {
+		for session, unread := range f.unread {
 			_, held := f.lists[session]
 			if _, names := slices.BinarySearch(named, native.SessionListPrefix+session); !held && !names {
 				delete(f.unread, session)
+			} else if unread.mayLieUpTo == math.MaxUint64 {
+				unread.mayLieUpTo = max(reading.seen, reading.brought)
+				f.unread[session] = unread
 			}
 		}
 		reading.compared = true
@@ -531,13 +551,16 @@ func (f *ListFollowers) readMissing(ctx context.Context, reading *listReading, n
 		}
 		for _, subject := range named {
 			session := strings.TrimPrefix(subject, native.SessionListPrefix)
-			if f.lists[session].reading == reading {
+			held := f.lists[session]
+			if held.reading == reading && (held.returned || reading.compared) {
 				continue
 			}
-			warnedIn := f.unread[session]
-			f.forget(session)
-			f.unread[session] = warnedIn
 			missing = append(missing, session)
+			if held.reading != reading {
+				unread := f.unread[session]
+				f.forget(session)
+				f.unread[session] = unread
+			}
 		}
 	})
 	for _, session := range missing {
@@ -553,7 +576,7 @@ func (f *ListFollowers) readNewest(ctx context.Context, reading *listReading, se
 		return bus.LastValue(ctx, f.reads(), bus.Stream, native.SessionListPrefix+session, "")
 	})
 	if newest.Seq > 0 {
-		f.apply(reading, session, newest.Seq, newest.Data)
+		f.apply(reading, session, newest.Seq, newest.Data, true)
 		return nil
 	}
 	unreadable := errors.Is(err, bus.ErrUnreadableSubject)
@@ -563,11 +586,12 @@ func (f *ListFollowers) readNewest(ctx context.Context, reading *listReading, se
 	var first bool
 	f.change(func() {
 		switch {
-		case f.reading != reading || f.lists[session].reading == reading:
+		case f.reading != reading:
 		case unreadable:
-			first = f.unread[session] != reading
-			f.unread[session] = reading
-		default:
+			first = f.unread[session].warnedIn != reading
+			f.forget(session)
+			f.unread[session] = unreadList{warnedIn: reading, mayLieUpTo: math.MaxUint64}
+		case f.lists[session].reading != reading:
 			delete(f.unread, session)
 		}
 	})

@@ -1104,57 +1104,83 @@ func TestEachTopicCountsAsFollowedAtOnceWhileTheReaderCannotBeginAgain(t *testin
 
 func TestAListThatTheLeaderCannotReadCountsAsFollowingEachTopic(t *testing.T) {
 	t.Parallel()
-	lists := newSessionLists(t)
-	lists.store(t, "ses_read", listentry.List{Topics: []string{widgetsPull}})
-	damaged := lists.store(t, "ses_damaged", listentry.List{Topics: []string{everyWidget}})
-	if _, err := lists.js.Publish(testwait.Context(t), widgetsReviews, nil); err != nil {
-		t.Fatal(err)
-	}
-	lists.open(t)
-	lists.holds(t, "each list is read", following("ses_read", widgetsPull))
-	lists.follows(t, "each list is read", false, widgetsJob)
+	for name, earlier := range map[string]bool{"the session's only list": false, "after an earlier list of the session": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			lists := newSessionLists(t)
+			lists.store(t, "ses_read", listentry.List{Topics: []string{widgetsPull}})
+			if earlier {
+				lists.store(t, "ses_damaged", listentry.List{Topics: []string{widgetsPull}})
+			}
+			damaged := lists.store(t, "ses_damaged", listentry.List{Topics: []string{everyWidget}})
+			if _, err := lists.js.Publish(testwait.Context(t), widgetsReviews, nil); err != nil {
+				t.Fatal(err)
+			}
+			lists.open(t)
+			lists.holds(t, "each list is read", following("ses_read", widgetsPull))
+			lists.follows(t, "each list is read", false, widgetsJob)
 
-	first, place := lists.reading()
-	readsAnewUpToTheDamagedOne := func(before *listReading) (begun *listReading) {
-		t.Helper()
-		lists.clock.AwaitArmedAt(t, "the pause before a new reading", lists.clock.Now().Add(time.Second))
-		lists.clock.Advance(time.Second)
-		testwait.Until(t, "each list before the damaged one to be read anew", func() (reached uint64, done bool) {
-			begun, reached = lists.reading()
-			return reached, begun != nil && begun != before && reached >= place-1
+			first, place := lists.reading()
+			readsAnewUpToTheDamagedOne := func(before *listReading) (begun *listReading) {
+				t.Helper()
+				lists.clock.AwaitArmedAt(t, "the pause before a new reading", lists.clock.Now().Add(time.Second))
+				lists.clock.Advance(time.Second)
+				testwait.Until(t, "each list before the damaged one to be read anew", func() (reached uint64, done bool) {
+					begun, reached = lists.reading()
+					return reached, begun != nil && begun != before && reached >= place-1
+				})
+				return begun
+			}
+			lists.server.FlipStored(t, bus.Stream, damaged)
+			lists.operate(t, lists.server.AdminURL)
+			lists.follows(t, "the newest list cannot be read", true, widgetsJob)
+			if got, err := lists.known.Following(t.Context(), widgetsConflict); !errors.Is(err, ErrListsBehind) {
+				t.Fatalf("beside a newest list that cannot be read the topic is followed by %+v, %v, want ErrListsBehind", got, err)
+			}
+
+			beside := readsAnewUpToTheDamagedOne(first)
+			lists.clock.AwaitArmedAt(t, "the pause after the comparison beside the damaged list", lists.clock.Now().Add(time.Minute))
+			lists.store(t, "ses_later", listentry.List{})
+			lists.follows(t, "a readable list after the damaged one", true, widgetsJob)
+			if got, err := lists.known.List(t.Context()); !errors.Is(err, ErrListsBehind) {
+				t.Fatalf("with a readable list after the damaged one the followers are %+v, %v, want ErrListsBehind until all lists are read anew", got, err)
+			}
+			readsAnewUpToTheDamagedOne(beside)
+			lists.store(t, "ses_last", listentry.List{})
+			lists.holds(t, "a new reading with readable lists after the damaged one", following("ses_read", widgetsPull))
+			lists.follows(t, "a new reading with readable lists after the damaged one", true, widgetsJob)
+			lists.clock.AwaitArmedAt(t, "the pause after the first comparison", lists.clock.Now().Add(time.Minute))
+			for range 2 {
+				lists.clock.Advance(time.Minute)
+				lists.clock.AwaitArmedAt(t, "the pause after a further comparison", lists.clock.Now().Add(time.Minute))
+			}
+			lists.follows(t, "two more comparisons", true, widgetsJob)
+			said := lists.said.String()
+			if all, damaged := strings.Count(said, "session_id="), strings.Count(said, "session_id=ses_damaged"); all != 2 || damaged != 2 {
+				t.Fatalf("the index named a session %d times and ses_damaged %d times, want ses_damaged once in each of two readings and no other:\n%s", all, damaged, said)
+			}
+			lists.store(t, "ses_damaged", listentry.List{})
+			lists.holds(t, "a readable list of the same session", following("ses_read", widgetsPull))
+			lists.follows(t, "a readable list of the same session", false, widgetsJob)
 		})
-		return begun
 	}
-	lists.server.FlipStored(t, bus.Stream, damaged)
-	lists.operate(t, lists.server.AdminURL)
-	lists.follows(t, "the newest list cannot be read", true, widgetsJob)
-	if got, err := lists.known.Following(t.Context(), widgetsConflict); !errors.Is(err, ErrListsBehind) {
-		t.Fatalf("beside a newest list that cannot be read the topic is followed by %+v, %v, want ErrListsBehind", got, err)
-	}
+}
 
-	beside := readsAnewUpToTheDamagedOne(first)
-	lists.clock.AwaitArmedAt(t, "the pause after the comparison beside the damaged list", lists.clock.Now().Add(time.Minute))
-	lists.store(t, "ses_later", listentry.List{})
-	lists.follows(t, "a readable list after the damaged one", true, widgetsJob)
-	if got, err := lists.known.List(t.Context()); !errors.Is(err, ErrListsBehind) {
-		t.Fatalf("with a readable list after the damaged one the followers are %+v, %v, want ErrListsBehind until all lists are read anew", got, err)
-	}
-	readsAnewUpToTheDamagedOne(beside)
-	lists.store(t, "ses_last", listentry.List{})
-	lists.holds(t, "a new reading with readable lists after the damaged one", following("ses_read", widgetsPull))
-	lists.follows(t, "a new reading with readable lists after the damaged one", true, widgetsJob)
-	lists.clock.AwaitArmedAt(t, "the pause after the first comparison", lists.clock.Now().Add(time.Minute))
-	for range 2 {
-		lists.clock.Advance(time.Minute)
-		lists.clock.AwaitArmedAt(t, "the pause after a further comparison", lists.clock.Now().Add(time.Minute))
-	}
-	said := lists.said.String()
-	if all, damaged := strings.Count(said, "session_id="), strings.Count(said, "session_id=ses_damaged"); all != 2 || damaged != 2 {
-		t.Fatalf("the index named a session %d times and ses_damaged %d times, want ses_damaged once in each of two readings and no other:\n%s", all, damaged, said)
-	}
-	lists.store(t, "ses_damaged", listentry.List{})
-	lists.holds(t, "a readable list of the same session", following("ses_read", widgetsPull))
-	lists.follows(t, "a readable list of the same session", false, widgetsJob)
+func TestAListThatTheLeaderDoesNotReturnIsAskedForAgainByEachComparison(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	leader := bustest.StartUnreadableReads(t, url)
+	leader.Fail(bustest.LastRead, native.SessionListPrefix+"ses_a", -1)
+	lists := newSessionListsOn(t, url, leader.URL())
+	lists.store(t, "ses_a", listentry.List{Topics: []string{widgetsPull}})
+	lists.open(t)
+	lists.warned(t, "a list that the leader does not return", time.Minute, 1)
+	lists.follows(t, "a list that the leader does not return", true, widgetsJob)
+	leader.Heal()
+	lists.clock.Advance(time.Minute)
+	lists.warned(t, "the leader returns it again", time.Minute, 1)
+	lists.holds(t, "the leader returns it again", following("ses_a", widgetsPull))
+	lists.follows(t, "the leader returns it again", false, widgetsJob)
 }
 
 func TestAComparisonThatFailsIsNamedOnceUntilOneSucceeds(t *testing.T) {
