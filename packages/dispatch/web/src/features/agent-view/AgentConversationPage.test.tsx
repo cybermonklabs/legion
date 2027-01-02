@@ -920,6 +920,25 @@ describe("Stop", () => {
     expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
   });
 
+  test("a withdrawn Retry of a post that the session answered offers no Send again", async () => {
+    const read = answeredRead("m1", "Queued for the session", "Done before the Retry.");
+    const [first] = read.message.deliveries ?? [];
+    if (first === undefined) throw new Error("Expected an answered delivery attempt");
+    const retried = {
+      ...first,
+      attempt: 2,
+      created_at: "2026-09-27T21:16:18Z",
+      envelope_id: "envelope-m1-retry",
+      reply_id: null,
+      withdrawn_at: "2026-09-27T21:16:19Z",
+    };
+    openStopView({
+      messages: [{ ...read, message: { ...read.message, deliveries: [first, retried] } }],
+    });
+    expect(await screen.findByText("Not run")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  });
+
   test("a later attempt to the same session clears Not run from its streamed turn", async () => {
     const command = "!echo hello";
     const read = withdrawnRead("m1", command);
@@ -4443,6 +4462,30 @@ test("a Send its session accepted, once the session leaves the live list with no
   const [first, again] = sentKeys(createAgentMessage);
   expect(again).not.toBe(first);
   expect(held).toHaveLength(2);
+});
+
+test("a Send that its session answered before a Retry offers no Send again once the session is not listed", async () => {
+  const id = "answered-then-retried";
+  const { read, row, view } = await steerBeforeLater(
+    id,
+    "Start an agent on the cache costs",
+    ACCEPTED_FIELDS
+  );
+  const answer = sessionReply(id, "Done before the Retry.");
+  const [first] = read.message.deliveries ?? [];
+  if (first === undefined) throw new Error("Expected an accepted delivery attempt");
+  const deliveries = [
+    { ...first, reply_id: answer.id },
+    { ...first, attempt: 2, envelope_id: "envelope-again" },
+  ];
+  await view.storeThread([{ message: { ...read.message, deliveries }, replies: [answer] }]);
+  await screen.findByText("Done before the Retry.");
+  await within(row).findByText(ACCEPTED_SEND);
+
+  await nextRegistryRead(view, []);
+  await waitFor(() => expect(within(row).queryByText(ACCEPTED_SEND)).not.toBeInTheDocument());
+  expect(within(row).queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  expect(within(row).queryByText(UNKNOWN_READ)).not.toBeInTheDocument();
 });
 
 test("a Send the session answered with the moved reply, once the session is not listed, says the session reported it closed before the agent saw it and offers Send again until a row carries it", async () => {
