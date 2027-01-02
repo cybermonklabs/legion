@@ -221,25 +221,27 @@ describe("a message that the session keeps", () => {
   const program = (answer: SendAnswer | Promise<SendAnswer>, isNoted = true) => {
     const logged: string[] = [];
     const noted: string[] = [];
+    const told = Promise.withResolvers<void>();
     const sends = new StandInSends();
     sends.answer = () => answer;
     const sessions = new SendingSessions((_level, text) => logged.push(text));
     const open = sessions.open("ses_left", sends, async (text) => {
       noted.push(text);
+      told.resolve();
       return isNoted;
     });
-    return { sessions, sends, open, logged, noted };
+    return { sessions, sends, open, logged, noted, told: told.promise };
   };
   const request = { to, said: { text: "hello" } };
 
   test("is told to its agent once, and no repeat tells it again", async () => {
     const later = Promise.withResolvers<SendEnd>();
-    const { sessions, sends, open, logged, noted } = program(kept(later.promise));
+    const { sessions, sends, open, logged, noted, told } = program(kept(later.promise));
     await open.send(request);
     sends.answer = () => ({ ...kept(later.promise), repeat: true });
     await open.send(request);
     later.resolve(lost);
-    await Bun.sleep(0);
+    await told;
     expect(await sessions.finish(1_000)).toEqual([]);
     expect(noted).toEqual([expect.stringContaining("Your message send-5")]);
     expect(logged).toEqual([]);
@@ -258,7 +260,6 @@ describe("a message that the session keeps", () => {
     sends.keepUntilClosed("send-5");
     await open.send(request);
     open.left();
-    await Bun.sleep(0);
     expect(await sessions.finish(1_000)).toEqual([
       expect.stringContaining("session ses_left: Your message send-5"),
     ]);
