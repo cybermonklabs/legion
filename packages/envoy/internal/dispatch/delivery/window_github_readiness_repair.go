@@ -22,9 +22,16 @@ import (
 
 const windowReadinessRepairLease = "merge-window-github-readiness-repair"
 
+const windowReadinessLandingStagings = `from merge_bot_stagings st cross join lateral jsonb_array_elements(st.members) member
+	where st.ended_at is null and st.verdict in ('passed', 'lands')`
+
 const windowReadinessLandingMembers = `select (member->>'number')::int as number, member->>'head' as head
-	from merge_bot_stagings st cross join lateral jsonb_array_elements(st.members) member
-	where st.repo = $1 and st.ended_at is null and st.verdict in ('passed', 'lands')`
+	` + windowReadinessLandingStagings + ` and st.repo = $1`
+
+const windowReadinessLandingBehind = `h.base_ref = w.default_branch and (
+			f.github_readiness->>'base' is distinct from w.base_sha
+			or f.github_readiness->>'base_behind_read' = 'true'
+			or f.github_readiness->>'conflict' = 'UNKNOWN')`
 
 type windowReadinessRepair struct {
 	number  int
@@ -49,10 +56,7 @@ const windowReadinessDue = `with landing as (` + windowReadinessLandingMembers +
 	where f.repo = $1 and (` + windowReadinessUnread + `
 		or f.github_readiness_fence->>'retry' = 'true'
 			and coalesce((f.github_readiness_fence->>'retry_at')::timestamptz, '-infinity') <= $2
-		or l.number is not null and h.base_ref = w.default_branch and (
-			f.github_readiness->>'base' is distinct from w.base_sha
-			or f.github_readiness->>'base_behind_read' = 'true'
-			or f.github_readiness->>'conflict' = 'UNKNOWN'))`
+		or l.number is not null and ` + windowReadinessLandingBehind + `)`
 
 const wakeReadinessRepairOfOpenedHead = `with facts as (
 	select f.* from pull_request_window_facts f
@@ -62,7 +66,11 @@ const wakeReadinessRepairOfOpenedHead = `with facts as (
 select pg_notify('` + MergeWindowRefreshChannel + `', '') where exists (
 	select from facts f
 	join pull_request_heads h on h.repo = $1 and h.number = $2 and h.state = 'open'
-	where f.github_readiness_fence->>'retry' = 'true' or ` + windowReadinessUnread + `)`
+	left join merge_window_repositories w on w.repo = f.repo
+	where f.github_readiness_fence->>'retry' = 'true' or ` + windowReadinessUnread + `
+		or exists (select ` + windowReadinessLandingStagings + ` and st.repo = f.repo
+			and (member->>'number')::int = f.number and member->>'head' = h.head_sha)
+		and ` + windowReadinessLandingBehind + `)`
 
 func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Leases, wake <-chan struct{}) <-chan struct{} {
 	ordinary, readiness := make(chan struct{}, 1), make(chan struct{}, 1)
