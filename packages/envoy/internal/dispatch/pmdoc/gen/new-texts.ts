@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { formDocument, formOf } from "../../../../../proof-editor/scripts/markdown-forms.ts";
 import {
   constructDocument,
   deepDocument,
@@ -10,7 +11,9 @@ import {
   type Text,
 } from "../../../../../proof-editor/scripts/markdown-texts.ts";
 import { parseScriptArgs } from "./args.ts";
+import type { DocumentNode } from "./judge.ts";
 import { lines } from "./lines.ts";
+import { pageDocument } from "./page-documents.ts";
 
 const longestChanged = 6000;
 
@@ -29,15 +32,25 @@ export function seedOf(files: readonly string[]): number {
   return digest.digest().readUInt32BE(0);
 }
 
-export function* newTexts(seed: number, count: number, corpus: readonly Text[]): Generator<Text> {
-  const changeable = corpus.filter(({ md }) => md.length < longestChanged);
+export function* newTexts(
+  seed: number,
+  count: number,
+  corpus: readonly Text[]
+): Generator<Text & { doc?: DocumentNode }> {
+  const changeable = corpus.filter(({ md }) => md !== "" && md.length < longestChanged);
+  let forms = 0;
   for (let index = 0; index < count; index++) {
     const own = mixed(seed + index);
-    const share = index % 12;
+    const share = index % 16;
     if (share === 6) yield { id: `emphasis:${own}`, md: emphasisDocument(own) };
     else if (share === 8) yield { id: `deep:${own}`, md: deepDocument(own) };
     else if (share === 9) yield { id: `lazy:${own}`, md: lazyDocument(own) };
-    else if (share > 9) yield { id: `construct:${own}`, md: constructDocument(own) };
+    else if (share === 10 || share === 11) {
+      yield { id: `page:${own}`, md: "", doc: pageDocument(own) };
+    } else if (share === 4 || share === 12 || share === 13) {
+      const form = formOf(forms++);
+      yield { id: `form, ${form}:${own}`, md: formDocument(form, own) };
+    } else if (share > 13) yield { id: `construct:${own}`, md: constructDocument(own) };
     else if (share % 2 === 0 || changeable.length === 0) {
       yield { id: `mixed:${own}`, md: mixedDocument(own) };
     } else yield mutate(own, changeable);
