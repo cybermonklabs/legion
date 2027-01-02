@@ -70,8 +70,8 @@ A test's bounds come in this order, so a Go test binary that rules_go builds and
 
 5. KILL ends the run 30 s after `deadline.sh`'s TERM.
 
-Go's alarm covers the tests, fuzz targets and examples that `m.Run` runs: it starts in `m.Run` and stops when they end.
-So a hang in a TestMain's own work before `testwait.Run` (its setup) or after `m.Run` returns (its teardown), or in `m.Run`'s work outside the alarm (its benchmarks and coverage writes), gets no alarm.
+Go's alarm covers the tests, the fuzz targets' seed cases and the examples that `m.Run` runs: it starts in `m.Run` and stops when they end.
+So a hang in a TestMain's own work before `testwait.Run` (its setup) or after `m.Run` returns (its teardown), or in `m.Run`'s work outside the alarm (active fuzzing, benchmarks and coverage writes), gets no alarm.
 For that work, the shared `testwait` package, which every TestMain links through `testwait.Run`, arms in each test binary that `deadline.sh` runs, as the binary starts, a watchdog due 2 s past `LEGION_DEADLINE_END`: it prints a line that starts `testwait: the test binary still runs`, then every goroutine's stack, and leaves the binary running on to the TERM.
 Where the end is about 5 s before the TERM, `deadline.sh`'s or Bazel's, the watchdog is due about 3 s before it.
 A binary that starts after that time arms it as it starts, and Go can run the timer late, so the stacks can come later than the watchdog is due, or not at all if the binary ends first.
