@@ -280,9 +280,25 @@ func listClosedSets(r huma.Registry) {
 		for _, field := range reflect.VisibleFields(built) {
 			values, listed := listedSet(field, 2)
 			member, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-			if stated := schema.Properties[cmp.Or(member, field.Name)]; listed && stated != nil {
-				schema.Properties[cmp.Or(member, field.Name)] = listing(stated, values)
+			key := cmp.Or(member, field.Name)
+			stated := schema.Properties[key]
+			if stated == nil {
+				continue
 			}
+			if listed {
+				stated = listing(stated, values)
+			}
+			if field.Tag.Get("ornull") == "true" {
+				object := stated
+				if stated.Ref != "" {
+					object = r.SchemaFromRef(stated.Ref)
+				}
+				nullable := *object
+				nullable.Nullable = true
+				nullable.Description = stated.Description
+				stated = &nullable
+			}
+			schema.Properties[key] = stated
 		}
 		schema.PrecomputeMessages()
 	}

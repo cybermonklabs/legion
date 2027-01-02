@@ -67,6 +67,7 @@ go_test(
         "huma_start_test.go",
         "input_reader_test.go",
         "mount_test.go",
+        "nullable_request_test.go",
         "operation_diff_test.go",
         "operation_test.go",
         "parameters_test.go",
