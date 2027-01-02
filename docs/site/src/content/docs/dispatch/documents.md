@@ -395,22 +395,25 @@ that version restores the approved text or when every change since that version 
 - An attribute of an ask block that the server owns, which holds no answer.
 - A check block that gains the mark `subject`, the mark `program`, or both, only where its block at
   that version lacked each mark gained, while keeping every mark that block held.
+- A check block that becomes CI's:
+  it held a `run`, gains a `ci_check` it lacked, drops the `run` attribute (a blank `run` too), and keeps to the rules of a check that CI proves.
+  Its words, `negative_control`, `when` and every other attribute stay what was approved.
+  A `ci_check` that names `ci-ok` or the whole-suite job `ci` is no such change, and neither is a `ci_check` given to a check that held no `run`.
+  Dispatch does not read what a job runs, so this carry rests on review: before the merge, the issue's reviewer confirms that the named job runs the case that the `run` named, at every head where the check applies.
+  A job that drops the case or runs at fewer heads makes a weaker check, and the reviewer refuses it until a person approves it.
 - The `run` of a check block that version holds, which says how the check is run, such as the name
   of the test it runs. Its words, `negative_control`, `when`, `serves`, `surface` and every other
   attribute stay what was approved, and a check added or removed is no such change.
 - Prose outside the blocks, such as queue instructions, moved to another place with its words
   unchanged. Prose added, removed or reworded is no such change.
 
-A parent architect's approval carries forward only over the last two: a changed `run` or moved
-prose. Editing only execution instructions needs no new approval.
+A parent architect's approval carries forward only over the last three: a check that becomes CI's, a changed `run`, or moved prose.
+Editing only execution instructions needs no new approval.
 
-Dispatch then records an approval in the approver's name at the new version, with a reason that
-begins `Carried forward from the approval of version`. The chip reads `Approved` at that version,
-and the review history shows it carried, so nobody asks anyone to approve again what was only
-decided, marked or moved, or how a check runs. An answer carries an approval that already stands;
-it never approves a document nobody approved. After a carry, the approval stands at the version it
-was carried to, and the next version is compared with that one: a check can gain one mark in an
-edit and the other in a later edit, carrying the approval each time.
+Dispatch then records an approval in the approver's name at the new version, with a reason that begins `Carried forward from the approval of version`.
+The chip reads `Approved` at that version, and the review history shows it carried, so nobody asks anyone to approve again what was only decided, marked or moved, how a check runs, or that CI now proves a check.
+An answer carries an approval that already stands; it never approves a document nobody approved.
+After a carry, the approval stands at the version it was carried to, and the next version is compared with that one: a check can gain one mark in an edit and the other in a later edit, carrying the approval each time.
 Any other change leaves the document `changed since`, and the next request shows you the diff:
 other text, a mark a block already held changed or removed, a check's words or other attributes
 changed beside its marks and its `run`, prose added, removed or reworded, an ask block added or
@@ -430,13 +433,14 @@ Use `dispatch parent-approve` as the parent issue's architect when a child's spe
 You can approve requirements that divide work already approved for the parent.
 You can approve a test plan that keeps every agreed check at least as strong.
 The test plan can add checks or add a missing subject or program mark to an agreed check.
+It can also make an agreed check CI's: give it a `ci_check` that names a job other than `ci-ok` or the whole-suite job `ci` in place of the `run` it held, with its words and negative control unchanged.
+The issue's reviewer then confirms, as for a carried approval, that the named job runs the case that the replaced `run` named.
 Give the child's issue key and the current version of its spec, its test plan (Verification), or both.
 Use `dispatch parent-approve --help` for the maps that link child requirements and checks to approved parent blocks.
 
-Dispatch records the parent issue, the architect, and the exact approved versions in review
-history. A newer draft does not inherit this approval, except over a changed `run` or moved prose
-(above). The standing approval read excludes
-a review from a former parent.
+Dispatch records the parent issue, the architect, and the exact approved versions in review history.
+A newer draft does not inherit this approval, except over a check that becomes CI's, a changed `run` or moved prose (above).
+The standing approval read excludes a review from a former parent.
 Work outside the approved scope, removal of approved work, and weaker checks need a person's approval.
 A person must also approve changes to term definitions in the child's spec or Verification.
 An issue whose parent belongs to another project also needs a person's approval.

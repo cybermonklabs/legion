@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -54,6 +55,16 @@ var checkMarksCase = carryCase{
 	},
 }
 
+var checkBecomesCICase = carryCase{
+	change: "the ci_check its check blocks gained in place of their run, which leaves what they assert unchanged",
+	neutral: func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool) {
+		if approved {
+			return tree, false
+		}
+		return withoutGainedCIChecks(tree, input.approved)
+	},
+}
+
 // checkRunCase is a check's run: how the check is run, such as the name of the test it runs. The
 // body, negative_control, when, serves, surface and every other attribute of the check stay part of
 // what was approved, and so does each check added or removed.
@@ -79,12 +90,9 @@ var movedProseCase = carryCase{
 	},
 }
 
-// executionCarryCases are the edits of how a document's work runs. A parent architect's approval,
-// which no other case carries, carries over them too: editing only execution instructions needs no
-// new approval.
-var executionCarryCases = []carryCase{checkRunCase, movedProseCase}
+var executionCarryCases = []carryCase{checkBecomesCICase, checkRunCase, movedProseCase}
 
-var carryCases = [...]carryCase{answerCase, readingCase, attributeRemovalCase, checkMarksCase, checkRunCase, movedProseCase}
+var carryCases = [...]carryCase{answerCase, readingCase, attributeRemovalCase, checkMarksCase, checkBecomesCICase, checkRunCase, movedProseCase}
 
 type carryInput struct {
 	approved              *pmdoc.Node
@@ -127,6 +135,24 @@ func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) 
 			return node, false
 		}
 		return withoutNewCheckMarks(node, earlier)
+	})
+}
+
+func withoutGainedCIChecks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) {
+	checks := map[string]*pmdoc.Node{}
+	pmdoc.Walk(approved, func(node *pmdoc.Node) bool {
+		if node.Type == "check" {
+			checks[node.ID()] = node
+		}
+		return true
+	})
+	return withBlocksOfTypeChanged(version, func(typeName string) bool { return typeName == "check" }, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
+		earlier, exists := checks[node.ID()]
+		if !exists {
+			return node, false
+		}
+		shown := withoutGainedCICheck(node, earlier)
+		return shown, shown != node
 	})
 }
 
@@ -205,10 +231,30 @@ func untypedBlockMarkdown(node *pmdoc.Node) (string, bool) {
 	return markdown, err == nil
 }
 
-// CheckKeepsApprovedAssertion accepts an unchanged check or one that only adds a mark it lacked.
+// CheckKeepsApprovedAssertion accepts an unchanged check, one that only adds a mark it lacked, and
+// one that only becomes CI's: it held a run, gains a ci_check it lacked that names neither ci-ok nor
+// the whole-suite job ci, keeps to the rules of a check proved by CI, and so drops its run attribute,
+// even a blank one, with its words, its negative control and its other attributes unchanged.
 func CheckKeepsApprovedAssertion(approved, proposed *pmdoc.Node) bool {
 	shown, _ := withoutNewCheckMarks(proposed, checkMarksOf(approved))
+	shown = withoutGainedCICheck(shown, approved)
 	return approved.Equal(shown)
+}
+
+func withoutGainedCICheck(node, approved *pmdoc.Node) *pmdoc.Node {
+	earlier, now := CheckAttributesOf(approved), CheckAttributesOf(node)
+	if _, keepsRun := pmdoc.CheckOf(node).Run(); keepsRun || earlier.Run == "" || CarriesCICheck(earlier) || !CarriesCICheck(now) ||
+		CICheckRule(now) != "" || introducesCIOK(now, "") || now.CICheck == contracts.CIJob {
+		return node
+	}
+	shown := *node
+	shown.Attrs.Block = maps.Clone(node.Attrs.Block)
+	view := pmdoc.CheckOf(&shown)
+	view.ClearCICheck()
+	if run, held := pmdoc.CheckOf(approved).Run(); held {
+		view.SetRun(run)
+	}
+	return &shown
 }
 
 func withoutNewCheckMarks(node *pmdoc.Node, earlier checkMarks) (*pmdoc.Node, bool) {

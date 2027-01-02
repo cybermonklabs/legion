@@ -108,7 +108,7 @@ func (m Map) RunNames(names []string) map[string]struct{} {
 
 // IsWholeSuiteJob reports whether a job judges a suite rather than an individual check.
 func IsWholeSuiteJob(name string) bool {
-	return name == "ci"
+	return name == contracts.CIJob
 }
 
 // Select decides each of names at head, by name.
