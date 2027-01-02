@@ -277,6 +277,14 @@ type TaskStopRequest struct {
 }
 
 func (s *server) removedTaskStopRoute(w http.ResponseWriter, r *http.Request) {
+	var req TaskStopRequest
+	if !s.readBody(w, r, &req, s.redeemIdentityCheck) {
+		return
+	}
+	if grant, recorded, ok := s.architectForIssue(w, r, req.GrantID, req.Issue); ok {
+		s.applyFact(w, r, requestFactID("tasks/stop"), intake.TaskStopped{Issue: req.Issue, Task: req.Task, By: grant.Claim, Generation: recorded.Generation}, EmptyResponse{})
+		return
+	}
 	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "The stop_task operation is removed. "+
 		"To cancel a task in a task-form plan, remove it from the next plan version. The new version can have no tasks. "+
 		"Register the new version with the removed task's ID and the reason as a cancellation. "+
