@@ -1027,21 +1027,6 @@
 ["packages/pi-legion/src/turn-outcome.test.ts","input that is not the daemon's prompt leaves the run it starts unprompted"]	300
 ["packages/pi-legion/src/turn-outcome.test.ts","overlapping reports take their numbers in the order the turns ended"]	300
 ["packages/pi-legion/src/turn-outcome.test.ts","the sequence counts this plugin's own turns, from one and in order, within the generation"]	300
-["packages/pi-legion/test/launched-agent.test.ts","a launch marker that is not the subject's own <pid>:<start tick> in plain decimal leaves it dumpable"]	300
-["packages/pi-legion/test/launched-agent.test.ts","launch preload: adopted-stale"]	300
-["packages/pi-legion/test/launched-agent.test.ts","launch preload: cleanup"]	300
-["packages/pi-legion/test/launched-agent.test.ts","launch preload: legacy-direct"]	300
-["packages/pi-legion/test/launched-agent.test.ts","launch preload: legacy-other-parent"]	300
-["packages/pi-legion/test/launched-agent.test.ts","launch preload: matching"]	300
-["packages/pi-legion/test/launched-agent.test.ts","launch preload: no-marker"]	300
-["packages/pi-legion/test/launched-agent.test.ts","launch preload: reaper-closed"]	300
-["packages/pi-legion/test/launched-agent.test.ts","launch preload: reaper-full"]	300
-["packages/pi-legion/test/launched-agent.test.ts","launch preload: reaper-timeout"]	300
-["packages/pi-legion/test/launched-agent.test.ts","launch preload: reaper-traced"]	300
-["packages/pi-legion/test/launched-agent.test.ts","launch preload: reaper-valid"]	300
-["packages/pi-legion/test/launched-agent.test.ts","launch preload: rejected-commit"]	300
-["packages/pi-legion/test/launched-agent.test.ts","launch preload: right-tick-wrong-pid"]	300
-["packages/pi-legion/test/launched-agent.test.ts","launch preload: wrong-tick"]	300
 ["packages/pi-legion/test/not-dumpable-preload.test.ts","a Bun process that is not dumpable reads its own status, fd and maps, and starts and waits for a child"]	300
 ["packages/pi-legion/test/not-dumpable-preload.test.ts","not the agent: the agent's Bun child, started with no env, runs the module from Bun's startup environment, stays dumpable, and drops the module's word and the variable"]	300
 ["packages/pi-legion/test/not-dumpable-preload.test.ts","the agent does not start when prctl(PR_SET_DUMPABLE, 0) leaves it dumpable, naming the 1 it read"]	300
