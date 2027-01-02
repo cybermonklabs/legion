@@ -543,6 +543,7 @@ func JoinOf(served *api.ServerForTest) func() {
 
 func AwaitBackgroundWrites(t testing.TB, srv *api.ServerForTest) {
 	t.Helper()
+	AwaitArchitectureImports(t, srv)
 	idle := make(chan struct{})
 	go func() {
 		api.ServerDetachedForTest(srv).Wait()
@@ -814,6 +815,16 @@ func storeServing(handler http.Handler) (*store.Store, bool) {
 		}
 	}
 	return nil, false
+}
+
+// AwaitArchitectureImports waits for a source import that is still running.
+func AwaitArchitectureImports(t testing.TB, srv *api.ServerForTest) {
+	t.Helper()
+	importer := api.ServerDepsForTest(srv).Architecture
+	if importer.Idle() {
+		return
+	}
+	testwait.Returns(t, "the architecture importer's imports to end", importer.Wait)
 }
 
 func AnotherProcess(t *testing.T, database *store.Store) http.Handler {
