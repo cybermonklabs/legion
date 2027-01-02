@@ -1206,9 +1206,12 @@ def github_format(template, *args):
 
 
 def parse_workflow(text, where):
-    """Return (title, jobs) of daemon-rollback.yaml's text: title(number, head) is a ready pull request's run
-    title, and jobs is [(name, key)], where key is the plan output that gates the job, or None for a job
-    that each merge needs. Raise WorkflowError, naming where, when the text is not of that form."""
+    """Return (title, jobs, plan_step) of daemon-rollback.yaml's text: title(number, head) is a ready pull
+    request's run title; jobs is [(name, key)], where key is the plan output that gates the job, or None for
+    a job that each merge needs; and plan_step(merge) is (the plan job's name, the name that its step with id
+    plan has where it plans merge), the step's name None when the step does not name the merge it plans
+    once (PLAN_MERGE). So the wait reads the merge's workflow once (Reviewer19718's n-c of round 4). Raise
+    WorkflowError, naming where, when the text is not of that form."""
     import yaml
 
     try:
@@ -1247,7 +1250,11 @@ def parse_workflow(text, where):
     names = [name for name, _ in jobs]
     if len(set(names)) != len(names):
         raise WorkflowError(f"{where}: two jobs have one name, and the wait reads one result for each name")
-    return (lambda number, head: github_format(template, number, head, "")), jobs
+    plan = document["jobs"]["plan"]
+    steps = [step.get("name") for step in plan.get("steps") or [] if isinstance(step, dict) and step.get("id") == "plan"]
+    step = steps[0] if len(steps) == 1 and isinstance(steps[0], str) and steps[0].count(PLAN_MERGE) == 1 else None
+    return ((lambda number, head: github_format(template, number, head, "")), jobs,
+            lambda merge: (plan["name"], step and step.replace(PLAN_MERGE, merge)))
 
 
 def read_workflow(merge):
@@ -1309,7 +1316,7 @@ def ran_jobs(jobs, outputs):
     Only the template replay's output is unknown, in ci's wait, when the wait cannot list the Go closure of
     the merge that ci tests, and that merge is the event's merge commit, GITHUB_SHA (run_wait). The run's plan
     job skips the template replay only when its listing succeeded and found no change, and else runs it; the
-    wait takes that plan only where its step names the same merge (plan_step)."""
+    wait takes that plan only where its step names the same merge (parse_workflow's plan_step)."""
     return [name for name, key in jobs if key is not None and key in outputs and outputs[key] is None]
 
 
@@ -1318,18 +1325,6 @@ def ran_jobs(jobs, outputs):
 # plan only when that step names the merge that ci tests: a later event at the head, on a newer base, plans
 # another merge (Tester19718's Low of round 3).
 PLAN_MERGE = "${{ github.sha }}"
-
-
-def plan_step(merge):
-    """(the plan job's name, the name that its step with id plan has where it plans merge), from the merge's
-    daemon-rollback.yaml; the step's name is None when it does not name the merge it plans once."""
-    import yaml
-
-    plan = yaml.safe_load(git("show", f"{merge}:{WORKFLOW_PATH}"))["jobs"]["plan"]
-    names = [step.get("name") for step in plan.get("steps") or [] if isinstance(step, dict) and step.get("id") == "plan"]
-    if len(names) != 1 or not isinstance(names[0], str) or names[0].count(PLAN_MERGE) != 1:
-        return plan["name"], None
-    return plan["name"], names[0].replace(PLAN_MERGE, merge)
 
 
 def planned(jobs, attempt, name, step):
@@ -1383,7 +1378,7 @@ def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
     for reason in reasons:
         print(f"The daemon rollback check applies: {reason}")
     try:
-        title, jobs = read_workflow(env["TESTED_SHA"])
+        title, jobs, plan_step = read_workflow(env["TESTED_SHA"])
         outputs = dict(zip(OUTPUTS, (migrations, templates)))
         needed, ran = needed_jobs(jobs, outputs), ran_jobs(jobs, outputs)
         plan_name, plan_merge = plan_step(tested) if ran else (None, None)

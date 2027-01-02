@@ -458,6 +458,28 @@ class WaitTest(InRepository):
         self.assertEqual(1, result, printed)
         self.assertIn(f"job {TEMPLATE_JOB!r}, which this merge needs, concluded skipped", printed)
 
+    def test_the_wait_reads_the_merges_workflow_once(self):
+        # Reviewer19718's n-c of round 4: the wait read the merge's daemon-rollback.yaml a second time for the
+        # plan step, outside its WorkflowError handling, so a failure of that second read was a traceback.
+        merge = self.repo.commit({"README.md": "changed\n"})
+        title = f"Daemon rollback for #5 at {self.env(merge)['PR_HEAD']}"
+        git, shown = rollback.git, []
+
+        def once(*args, **kwargs):
+            if args[:2] == ("show", f"{merge}:{rollback.WORKFLOW_PATH}"):
+                shown.append(args)
+                if len(shown) > 1:
+                    raise subprocess.CalledProcessError(128, ["git", *args])
+            return git(*args, **kwargs)
+
+        with (patch.object(rollback, "git", once),
+              patch.object(rollback, "closure_changes", side_effect=rollback.ClosureError("the module proxy is down"))):
+            result, printed = self.wait_once(merge, title, {PLAN_JOB: "success", TEMPLATE_JOB: "skipped"})
+        self.assertEqual(0, result, printed)
+        # Control: the wait read the workflow, and took the plan step from it, in the one read.
+        self.assertEqual(1, len(shown))
+        self.assertIn(f"this merge needs 'plan', and {TEMPLATE_JOB!r} if the run ran it", printed)
+
     def test_the_wait_reads_the_job_names_and_the_title_from_the_merges_workflow(self):
         # The run uses the merge's daemon-rollback.yaml: a merge that renames the jobs and the title, in the
         # workflow only, passes the base's wait on a run that passed. The new title holds a quote, which the
@@ -1097,7 +1119,7 @@ class WorkflowTest(unittest.TestCase):
             pull_request = {"number": 5, "draft": draft, "head": {"sha": "a" * 40}}
             return model.interpolate(run_name, {"github": {"event": {"pull_request": pull_request}}, "inputs": {}, "vars": {}})
 
-        wanted, _ = rollback.parse_workflow(WORKFLOW_TEXT, WORKFLOW_PATH)
+        wanted, _, _ = rollback.parse_workflow(WORKFLOW_TEXT, WORKFLOW_PATH)
         self.assertEqual(wanted(5, "a" * 40), title(False))
         # A draft's run skips every job: the wait must not take it for the ready pull request's run.
         self.assertNotEqual(wanted(5, "a" * 40), title(True))
