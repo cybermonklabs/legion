@@ -3191,6 +3191,7 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/graphcensus/priority_members_lock_order_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
       - {linters: [depguard], path: "internal/dispatch/graphcensus/priority_members_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
       - {linters: [depguard], path: "internal/dispatch/inbox/integration/read_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/api' is"}
+       - {linters: [depguard], path: "internal/dispatch/inbox/integration/read_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/app' is"}
       - {linters: [depguard], path: "internal/dispatch/inbox/integration/read_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/docs' is"}
       - {linters: [depguard], path: "internal/dispatch/issuelist/issuelist_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store/storetest' is"}
       - {linters: [depguard], path: "internal/dispatch/legion/intake_hooks_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
