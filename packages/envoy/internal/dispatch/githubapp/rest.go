@@ -940,6 +940,55 @@ func (c *Client) readRESTResponse(ctx context.Context, method, target, token str
 	return body, status, header, response, err
 }
 
+// readRESTStream is readREST for a caller that decodes a 2xx answer as GitHub sends it: decode
+// reads the body, and the call keeps none of it, so the call holds of the body only what decode
+// holds. A 2xx answer that the transport read whole (a 202) goes to decode too. Any other answer
+// returns as readREST returns it. A failure to read the body is the call's error, named as readREST
+// names it, a body past options.limit among them (*ResponseTooLargeError); decode's own failure on
+// a body it read to the end is decodeErr.
+func (c *Client) readRESTStream(ctx context.Context, method, target, token string, options restOptions,
+	decode func(io.Reader) error) (body []byte, status int, header http.Header, decodeErr, err error) {
+	call, err := c.newRESTRequest(ctx, method, target, token, options, nil)
+	if err != nil {
+		return nil, 0, nil, nil, err
+	}
+	defer call.close()
+	response, err := c.rest.BareDo(call.request)
+	var httpResponse *http.Response
+	if response != nil {
+		httpResponse = response.Response
+	}
+	streamed := err == nil
+	if streamed {
+		read := &bodyRead{Reader: response.Body}
+		decodeErr = decode(read)
+		_ = response.Body.Close()
+		if read.err != nil {
+			decodeErr, err = nil, read.err
+		}
+	}
+	body, status, header, err = call.result(httpResponse, nil, err)
+	if err == nil && !streamed && status/100 == 2 {
+		decodeErr = decode(bytes.NewReader(body))
+	}
+	return body, status, header, decodeErr, err
+}
+
+// bodyRead is a body that keeps its first failure to read, so a caller that decodes the body can
+// tell that failure from the decoder's own.
+type bodyRead struct {
+	io.Reader
+	err error
+}
+
+func (b *bodyRead) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err != nil && err != io.EOF && b.err == nil {
+		b.err = err
+	}
+	return n, err
+}
+
 func (call *restCall) result(response *http.Response, body []byte, err error) ([]byte, int, http.Header, error) {
 	if call.refused != nil {
 		return nil, 0, nil, call.refused
