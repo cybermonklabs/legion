@@ -59,7 +59,11 @@ with q as (select $1::tsquery as tsq, $%d::jsonb as viewer),
 }
 
 func relatedKeywordMatches(seen int) string {
-	return `matched as materialized (` + relatedKeywordCoordination() + `)
+	return `matched as materialized (` + relatedKeywordCoordination() + `),
+dated as materialized (
+  select i.key, i.updated_at from issues i
+   where i.key = any(array(select distinct m.issue_key from matched m where m.issue_key is not null))
+)
 -- The matches of each kind that the page can take. The tests of a match cost more than finding it, so
 -- each kind's matches are put in the page's order first and tested from the top, until enough passed or
 -- none are left. Without the offset 0, PostgreSQL tests each match before it sorts them.
@@ -69,6 +73,7 @@ select found.kind, found.id, found.written_at, found.c
    select s.kind, s.id, s.written_at, s.c
      from (select m.*, ` + relatedMatchDated + ` as updated_at
              from matched m
+             left join dated d on d.key = m.issue_key
             where m.kind = ranked.kind
             order by m.c desc, updated_at desc, m.id
            offset 0) s
@@ -89,7 +94,7 @@ var relatedIndexedKinds = func() string {
 	return strings.Join(quoted, ", ")
 }()
 
-var relatedMatchDated = `case when m.issue_key is not null then (select i.updated_at from issues i where i.key = m.issue_key)
+var relatedMatchDated = `case when m.issue_key is not null then d.updated_at
                        when m.kind = 'comment' then (select c.created_at from comments c where c.id = ` + store.CastableUUID("m.id") + `)
                        when m.kind = 'ask' then (select k.created_at from ` + askrows.Judged(askrows.ID, askrows.CreatedAt) + ` k where k.id = ` + store.CastableUUID("m.id") + `)
                        else m.written_at end`
