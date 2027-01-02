@@ -78,7 +78,6 @@
 ["TestAnAnswerUnderTheThresholdIsNotCompressed"]	300
 ["TestAnAskIsAnsweredByAnIDPrefix"]	300
 ["TestAnEditAnchoredInsideAPlanTaskThatEndsThePlanLandsInsideIt"]	300
-["TestAnEditMovesAShapedTieAnEarlierBuildHungOnTheAskBlockToTheAsk"]	300
 ["TestAnEditedCommentChangesTheCommentListsETag"]	300
 ["TestAnEmptyCommentListAnswersOneETagPerReading"]	300
 ["TestAnEnumValueThisBuildDoesNotListIsLoggedByItsAttributeAlone"]	300

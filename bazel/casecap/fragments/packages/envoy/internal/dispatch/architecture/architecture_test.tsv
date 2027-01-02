@@ -33,7 +33,6 @@
 ["TestEachReadLogsItsGitHubRequests"]	300
 ["TestEachReadRecordsItsAttemptAtReadingGitHub"]	300
 ["TestEverySourceOfAProjectImportsItsOwnHeadAndComponents"]	300
-["TestGraphEdgesCarriesTheComponentArms"]	300
 ["TestOneSourcesFailedImportKeepsEverySourcesProjection"]	300
 ["TestReadsOverUnchangedHeadsFetchNothingAndTouchEachSourceOnce"]	300
 ["TestRecordedFailureIsCapped"]	300

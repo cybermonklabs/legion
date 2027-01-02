@@ -373,9 +373,10 @@ func readInventory(t *testing.T, ctx context.Context, databaseURL string) []inve
 		from document_blocks d
 		union all
 		select 'block_ref',
-		       r.artifact_id::text || '#' || r.block_id || ' ' || r.kind || ' -> ' || r.to_kind || ':' || r.to_id,
-		       r.from_node, '', md5(r.to_kind || ':' || r.to_id), r.artifact_id::text, ''
-		from block_refs r
+		       l.from_id::text || '#' || l.block_id || ' ' || l.kind || ' -> ' || l.to_kind || ':' || l.to_id,
+		       d.node_id, '', md5(l.to_kind || ':' || l.to_id), l.from_id::text, ''
+		from text_links l join document_blocks d on d.artifact_id = l.from_id and d.block_id = l.block_id
+		where l.from_kind = 'artifact'
 		order by 1, 2
 	`)
 	if err != nil {

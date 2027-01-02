@@ -67,7 +67,6 @@ type tableCopyPlace struct {
 	Mark      *OpenTableCopyItem  `json:"mark,omitempty"`
 	Unequal   bool                `json:"unequal,omitempty"`
 	Counts    map[string]int64    `json:"counts,omitempty"`
-	Stage     string              `json:"stage,omitempty"`
 	EndedAt   *time.Time          `json:"compare_ended_at,omitempty"`
 }
 
@@ -86,9 +85,6 @@ type TableCopyJob struct {
 	round     tableCopyRound
 	nextRound time.Time
 	slow      map[string]tableCopySlowText
-
-	stage string
-	alone func(context.Context, Queryer) (bool, error)
 }
 
 type tableCopySlowText struct {
@@ -109,30 +105,6 @@ func (s *Store) NewTableCopyJob(name string, copied TableCopier, log *slog.Logge
 		store: s, name: name, copied: copied, log: log, clock: now, budget: tableCopyTickBudget, longest: tableCopyHold, interval: interval,
 		retryEvery: cmp.Or(interval, tableCopyIdleWait), compareAgain: cmp.Or(interval, tableCopyCompareAgain),
 	}
-}
-
-// CompareAnewOnceAlone has the job empty compared_at and begin a new comparison once alone says that no
-// other build serves any more. A comparison from before can have passed a text that a server of the build
-// before saved after it, so it says nothing about what this build makes of both tables. It happens once for
-// each stage, which names what changed with this build, and a comparison that runs at that moment begins
-// again.
-func (j *TableCopyJob) CompareAnewOnceAlone(stage string, alone func(context.Context, Queryer) (bool, error)) *TableCopyJob {
-	j.stage, j.alone = stage, alone
-	return j
-}
-
-func (j *TableCopyJob) beginStage(ctx context.Context, tx pgx.Tx, held *TableCopy, place *tableCopyPlace) (begun bool, err error) {
-	if j.stage == "" || place.Stage == j.stage {
-		return false, nil
-	}
-	if begun, err = j.alone(ctx, tx); err != nil {
-		return false, fmt.Errorf("read whether another build still serves beside the copy %s: %w", j.name, err)
-	}
-	if begun {
-		held.ComparedAt = nil
-		*place = tableCopyPlace{Fill: place.Fill, Texts: place.Texts, Stage: j.stage, Counts: map[string]int64{}}
-	}
-	return begun, nil
 }
 
 // Run takes the steps of the copy until ctx ends. Each step holds the row of the copy, so two processes
@@ -266,9 +238,6 @@ func (j *TableCopyJob) step(ctx context.Context) (bool, error) {
 			return err
 		}
 		working, err := j.fillOn(ctx, tx, &held, &place)
-		if err == nil && !working {
-			working, err = j.beginStage(ctx, tx, &held, &place)
-		}
 		switch {
 		case err != nil, working:
 		case len(place.Differs) > 0:
@@ -501,7 +470,7 @@ func (j *TableCopyJob) endComparison(ctx context.Context, tx pgx.Tx, held *Table
 		held.ComparedAt = &now
 	}
 	j.log.Info("dispatch: a table copy is compared", "copy", j.name, "equal", held.ComparedAt != nil, "counts", place.Counts)
-	*place = tableCopyPlace{Fill: place.Fill, Texts: place.Texts, Stage: place.Stage, EndedAt: &now}
+	*place = tableCopyPlace{Fill: place.Fill, Texts: place.Texts, EndedAt: &now}
 	return nil
 }
 

@@ -731,31 +731,3 @@ func TestTheStepsOfATestRefuseAJobThatBreaksARule(t *testing.T) {
 		})
 	}
 }
-
-func TestATableCopyIsComparedAnewOnceNoOtherBuildServes(t *testing.T) {
-	t.Parallel()
-	probe := newTableCopyProbe(t)
-	probe.tick("the release before", tableCopyIdleWait, "fill ", "compare ")
-	probe.row(isCompared, "t")
-
-	alone := false
-	begin := func() {
-		probe.job = probe.newJob().CompareAnewOnceAlone("next", func(context.Context, Queryer) (bool, error) { return alone, nil })
-	}
-	begin()
-	probe.tick("while the build before serves", tableCopyIdleWait)
-	probe.row(isCompared, "t")
-
-	alone = true
-	probe.compare = func(string) (TableCopyCompared, error) { return TableCopyCompared{Waits: true, Done: true}, nil }
-	probe.tick("once this build serves alone", tableCopyIdleWait, "compare ")
-	probe.row(isCompared, "f")
-
-	probe.compare = func(string) (TableCopyCompared, error) { return TableCopyCompared{Done: true}, nil }
-	probe.now.Advance(tableCopyCompareAgain)
-	begin()
-	probe.tick("a later process of this build", tableCopyIdleWait, "compare ")
-	probe.row(isCompared, "t")
-	begin()
-	probe.tick("and another one", tableCopyIdleWait)
-}
