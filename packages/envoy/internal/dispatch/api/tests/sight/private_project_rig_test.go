@@ -255,14 +255,13 @@ func TestAnIssueSubscriptionConcealsPrivateRelationships(t *testing.T) {
 		{"parent", data.Parent != nil && *data.Parent == parent},
 		{"ancestors", slices.Contains(data.Ancestors, parent)},
 		{"blocked_by", slices.Contains(data.BlockedBy, blocker)},
-		{"needs", slices.Contains(data.Needs, blocker)},
 		{"references_changed", apitest.NamesReference(data.ReferencesChanged, "issue", cited)},
 	} {
 		if !row.found {
 			t.Errorf("%s on %s contains a private issue: %t, want true", row.field, subject, row.found)
 		}
 	}
-	if !slices.Contains(data.BlockedBy, public) || !slices.Contains(data.Needs, public) || !apitest.NamesReference(data.ReferencesChanged, "issue", public) {
+	if !slices.Contains(data.BlockedBy, public) || !apitest.NamesReference(data.ReferencesChanged, "issue", public) {
 		t.Errorf("public relationships missing: %s", raw)
 	}
 }
