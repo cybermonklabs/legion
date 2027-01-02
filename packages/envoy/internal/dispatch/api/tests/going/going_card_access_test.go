@@ -92,7 +92,7 @@ func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
 					var frames []model.GraphFrame
 					if version == "v2" {
 						contract.Hold(t, route, response)
-						frames = apitest.DecodeBody[apigraph.ReferencesV2ForTest](t, response).Node.Frames
+						frames = testserver.ReferencedFrames(t, response)
 					} else {
 						frames = apitest.DecodeBody[apigraph.GraphReferencesReadForTest](t, response).Node.Frames
 					}

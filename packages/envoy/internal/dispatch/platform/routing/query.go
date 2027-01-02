@@ -72,6 +72,7 @@ type QueryField struct {
 	Scalar      reflect.Type
 	Comma       bool
 	Enum        []string
+	Descending  []string
 	Fallback    reflect.Value
 	HasFallback bool
 	Min, Max    *int64
@@ -259,6 +260,14 @@ func compileQuerySort(compiled QueryField, field reflect.StructField) (QueryFiel
 	case len(compiled.Enum) == 0:
 		return QueryField{}, errors.New("a sort lists the fields it orders by in an enum tag")
 	}
+	if names, ok := field.Tag.Lookup("descending"); ok {
+		compiled.Descending = strings.Split(names, ",")
+		for _, name := range compiled.Descending {
+			if !slices.Contains(compiled.Enum, name) {
+				return QueryField{}, fmt.Errorf("its descending tag names %q, which its enum tag does not hold", name)
+			}
+		}
+	}
 	compiled.Kind, compiled.Scalar = QuerySortValue, querySortType()
 	fallback, ok := field.Tag.Lookup("default")
 	if !ok {
@@ -270,6 +279,19 @@ func compileQuerySort(compiled QueryField, field reflect.StructField) (QueryFiel
 	}
 	compiled.Fallback, compiled.HasFallback = value, true
 	return compiled, nil
+}
+
+// Sorts are the values that a sort takes: each field of its enum tag alone and after a -, and a field that
+// its descending tag names too only after the -.
+func (field QueryField) Sorts() []string {
+	values := make([]string, 0, 2*len(field.Enum))
+	for _, name := range field.Enum {
+		if !slices.Contains(field.Descending, name) {
+			values = append(values, name)
+		}
+		values = append(values, "-"+name)
+	}
+	return values
 }
 
 func queryFilterPartsType() reflect.Type { return reflect.TypeFor[queryFilterParts]() }
@@ -469,10 +491,10 @@ func (schema QuerySchema) HoldIncludedPage(query reflect.Value, values map[strin
 func (field QueryField) parse(raw string, into reflect.Value) *QueryRefusal {
 	switch {
 	case into.Type() == querySortType():
-		name, descending := strings.CutPrefix(raw, "-")
-		if !slices.Contains(field.Enum, name) {
-			return queryRefusalf(apicode.InvalidQuery, "sort takes one of %s, each ascending, or descending after a -", strings.Join(field.Enum, ", "))
+		if values := field.Sorts(); !slices.Contains(values, raw) {
+			return queryRefusalf(apicode.InvalidQuery, "sort takes one of %s", strings.Join(values, ", "))
 		}
+		name, descending := strings.CutPrefix(raw, "-")
 		into.Set(reflect.ValueOf(QuerySort{Field: name, Descending: descending}))
 	case into.Type() == TimeType():
 		at, err := time.Parse(time.RFC3339, raw)

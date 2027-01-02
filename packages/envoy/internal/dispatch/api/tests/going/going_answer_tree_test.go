@@ -177,7 +177,7 @@ func TestAnAnswerReadWithTreesKeepsTheBytesOfItsFrames(t *testing.T) {
 				case "":
 					frames = apitest.DecodeBody[graph.GraphReferencesReadForTest](t, answer).Node.Frames
 				case "GET /api/v2/references":
-					frames = apitest.DecodeBody[graph.ReferencesV2ForTest](t, answer).Node.Frames
+					frames = testserver.ReferencedFrames(t, answer)
 				default:
 					continue
 				}

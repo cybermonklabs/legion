@@ -298,8 +298,7 @@ func TestReferencesWithoutTheNewRouteAnswerAsTheBase(t *testing.T) {
 			suffix = "-trees"
 		}
 		reads = append(reads,
-			read{"v1-references-alice" + suffix + ".json", "/api/v1/references?" + to, trees},
-			read{"v2-references-alice" + suffix + ".json", "/api/v2/references?" + to, trees})
+			read{"v1-references-alice" + suffix + ".json", "/api/v1/references?" + to, trees})
 	}
 	reads = append(reads,
 		read{"v1-artifact-references-alice.json", "/api/v1/artifacts/" + design.ID + "/references", false},

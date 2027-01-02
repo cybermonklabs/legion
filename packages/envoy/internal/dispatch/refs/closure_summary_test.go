@@ -40,6 +40,13 @@ func TestEachLoaderNamesTheNodeItLoads(t *testing.T) {
 			t.Fatalf("name the nodes for %s while one does not load: %v", reader.name, err)
 		}
 	}
+	placed := make([]map[[2]string]placedNode, len(summaryReaders))
+	for index, reader := range summaryReaders {
+		var err error
+		if placed[index], err = placedNodes(ctx, database.Pool, reader.who, true, lookups); err != nil {
+			t.Fatalf("place the nodes for %s while one does not load: %v", reader.name, err)
+		}
+	}
 	setCommentAuthor(t, ctx, database.Pool, summaryUndecodedComment, decodableAuthor)
 	kinds := map[string]bool{}
 	for index, reader := range summaryReaders {
@@ -55,6 +62,11 @@ func TestEachLoaderNamesTheNodeItLoads(t *testing.T) {
 			if want := (nodeIdentity{kind: node.Kind, id: node.ID, project: node.Project}); names != loads || identity != want {
 				t.Errorf("%s: %v is named %+v (%t) and loads as %+v (%t)", reader.name, lookup, identity, names, want, loads)
 			}
+			if at, places := placed[index][lookup]; places != loads {
+				t.Errorf("%s: %v is placed: %t, and loads: %t", reader.name, lookup, places, loads)
+			} else if loads {
+				requirePlacedAsLoaded(t, reader.name, lookup, at, node)
+			}
 		}
 	}
 	for _, kind := range ResolvableKinds() {
@@ -68,6 +80,19 @@ func TestEachLoaderNamesTheNodeItLoads(t *testing.T) {
 	}
 	if len(named[0]) >= len(named[1]) {
 		t.Errorf("the outsider is named %d nodes and the insider %d, so no row tells the two apart", len(named[0]), len(named[1]))
+	}
+}
+
+func requirePlacedAsLoaded(t *testing.T, reader string, lookup [2]string, placed placedNode, node resolvedNode) {
+	t.Helper()
+	thing := Target{Kind: node.Kind, ID: node.ID}
+	if node.Kind == BlockNodeKind {
+		thing = Target{Kind: node.Parent.Kind, ID: node.Parent.ID}
+	} else if (placed.madeAt == nil) != (node.MadeAt == nil) || placed.madeAt != nil && !placed.madeAt.Equal(*node.MadeAt) {
+		t.Errorf("%s: %v is placed at %v and loads as made at %v", reader, lookup, placed.madeAt, node.MadeAt)
+	}
+	if placed.thing != thing {
+		t.Errorf("%s: %v is placed in %+v and loads in %+v", reader, lookup, placed.thing, thing)
 	}
 }
 

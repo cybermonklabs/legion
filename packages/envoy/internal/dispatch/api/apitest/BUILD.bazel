@@ -322,6 +322,7 @@ go_library(
         "legion_rig.go",
         "lens_artifact_id.go",
         "link_seed.go",
+        "linked_references.go",
         "list_answers.go",
         "listed_count.go",
         "listener_front.go",

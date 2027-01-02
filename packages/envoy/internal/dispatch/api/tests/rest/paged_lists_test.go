@@ -50,6 +50,7 @@ var pagedLists = map[string]func(t *testing.T) pagedList{
 		list.noHidden = "a reader sees every issue of one project or none"
 		return list
 	},
+	"/api/v2/references": pagedReferences,
 }
 
 var listsWithoutAFixedOrder = map[string]string{
@@ -135,7 +136,6 @@ var listsPagedByOffsetAlone = []string{
 	"/api/v2/reference-reads",
 	"/api/v2/reference-rows",
 	"/api/v2/reference-targets",
-	"/api/v2/references",
 	"/api/v2/search-records",
 	"/api/v2/search-results",
 	"/api/v2/server-processes",
@@ -262,7 +262,7 @@ func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 			t.Parallel()
 			list := open(t)
 			for _, order := range route.Orders {
-				for _, sort := range []string{order.Name, "-" + order.Name} {
+				for _, sort := range sortsOf(t, route, order.Name) {
 					for _, fault := range pageFaults(list, sort, order.Fixed) {
 						t.Errorf("GET %s, sort=%s: %s", pattern, sort, fault)
 					}
@@ -270,6 +270,19 @@ func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 			}
 		})
 	}
+}
+
+func sortsOf(t *testing.T, route core.ApiRouteForTest, name string) []string {
+	t.Helper()
+	query, err := core.CompileV2Query(route.Query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := []string{name, "-" + name}
+	if sort, sorts := query.Field("sort"); sorts {
+		values = slices.DeleteFunc(values, func(value string) bool { return !slices.Contains(sort.Sorts(), value) })
+	}
+	return values
 }
 
 // TestThePageCheckFindsAListThatRepeatsOrLosesARow is the control of
@@ -478,6 +491,75 @@ func pagedIssues(t *testing.T) pagedList {
 					status = model.IssueStatuses[0]
 				}
 				apitest.SeedExec(t, database, "the status of "+key, `update issues set status = $2 where key = $1`, key, status)
+			},
+		},
+	}
+}
+
+func pagedReferences(t *testing.T) pagedList {
+	t.Helper()
+	handler, database, deps, _ := testserver.NewInteractionServer(t, nil)
+	for _, project := range []string{"PAGE", "VAULT"} {
+		apitest.SeedExec(t, database, "project "+project, `insert into projects (key, name, default_assignee) values ($1, $1, 'alice')`, project)
+		for number := range 2 {
+			apitest.SeedExec(t, database, "an issue of "+project, `
+				insert into issues (key, project_key, number, title, rank, created_by) values ($1 || '-' || $2::int, $1, $2, 'Issue ' || $2::int, 'a', '{"kind":"user","id":"alice"}')`,
+				project, number+1)
+		}
+	}
+	testserver.MakeProjectPrivate(t, database, deps, "VAULT")
+	start := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	cite := func(name string, minute int) {
+		t.Helper()
+		apitest.SeedExec(t, database, name+" links to the issue", `
+			insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at)
+			select 'comment', id::text, 'issue', 'PAGE-1', 'mentions', $2 from comments where body = $1
+			on conflict (from_kind, from_id, to_kind, to_id) do update set created_at = excluded.created_at`,
+			name, start.Add(time.Duration(minute)*time.Minute))
+	}
+	leave := func(name string) {
+		t.Helper()
+		apitest.SeedExec(t, database, name+" leaves", `delete from refs where from_kind = 'comment' and from_id = (select id::text from comments where body = $1)`, name)
+	}
+	put := func(issue string, number, minute int) {
+		t.Helper()
+		name := fmt.Sprintf("Comment %d", number)
+		apitest.SeedExec(t, database, name, `
+			insert into comments (id, issue_key, author, body, created_at) values ($1, $2, '{"kind":"user","id":"alice"}', $3, $4) on conflict (id) do nothing`,
+			fmt.Sprintf("00000000-0000-4000-8000-%012d", number), issue, name, start.Add(time.Duration(minute)*time.Minute))
+		cite(name, minute)
+	}
+	as := func(login string) func(string) *httptest.ResponseRecorder {
+		return func(target string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)
+		}
+	}
+	const first, last = 90, 91
+	return pagedList{
+		target: "/api/v2/references?to=dispatch%3A%2F%2FPAGE-1&kind=mentions", id: "name", hidden: "Comment 5",
+		send: as("bob"), sendAll: as("alice"), leave: leave,
+		seed: func() {
+			for number, minute := range map[int]int{1: 1, 2: 2, 3: 2, 4: 2, 6: 3, 7: 4, 8: 5} {
+				put("PAGE-2", number, minute)
+			}
+			put("VAULT-2", 5, 2)
+			leave(fmt.Sprintf("Comment %d", first))
+			leave(fmt.Sprintf("Comment %d", last))
+		},
+		join: func(atStart bool) {
+			if atStart {
+				put("PAGE-2", first, 0)
+			} else {
+				put("PAGE-2", last, 9)
+			}
+		},
+		change: map[string]func(string, bool){
+			"newest link": func(name string, toStart bool) {
+				minute := 9
+				if toStart {
+					minute = 0
+				}
+				cite(name, minute)
 			},
 		},
 	}

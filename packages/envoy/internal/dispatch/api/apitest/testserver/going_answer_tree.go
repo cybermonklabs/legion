@@ -64,8 +64,18 @@ func (rig GoingRoutesRig) AnswerFrames(t *testing.T, contract *TourContract, tar
 		return apitest.StreamedFrames(t, answer.Body.String())
 	case strings.HasPrefix(target, "/api/v2/"):
 		contract.Hold(t, TableRoute(t, "GET /api/v2/references"), answer)
-		return apitest.DecodeBody[graph.ReferencesV2ForTest](t, answer).Node.Frames
+		return ReferencedFrames(t, answer)
 	default:
 		return apitest.DecodeBody[graph.GraphReferencesReadForTest](t, answer).Node.Frames
 	}
+}
+
+// ReferencedFrames is the frames of the run that an answer of GET /api/v2/references was asked about.
+func ReferencedFrames(t testing.TB, answer *httptest.ResponseRecorder) []model.GraphFrame {
+	t.Helper()
+	read := apitest.DecodeBody[graph.ReferencesV2ForTest](t, answer)
+	if read.To != nil {
+		return read.To.Frames
+	}
+	return read.From.Frames
 }

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -346,7 +347,7 @@ type referencedByArm struct {
 }
 
 func referencedByCandidatesStatement(test func(referencedByArm) (string, bool)) string {
-	return `select kind, from_kind, from_id, ref_key from (` + strings.Join(referencedByCandidateArms(test), `
+	return `select kind, from_kind, from_id, created_at, ref_key from (` + strings.Join(referencedByCandidateArms(test), `
 		union all
 		`) + `) as c (kind, from_kind, from_id, created_at, ref_key)
 		order by created_at desc, kind, from_kind, from_id`
@@ -397,8 +398,14 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 }
 
 type referencedByCandidate struct {
-	key    inEdgeKey
-	source string
+	key       inEdgeKey
+	source    string
+	createdAt time.Time
+}
+
+func (c referencedByCandidate) sourceTarget() Target {
+	kind, id, _ := strings.Cut(c.source, ":")
+	return Target{Kind: kind, ID: id}
 }
 
 func readReferencedByCandidates(ctx context.Context, q store.Queryer, statement, issue string) ([]referencedByCandidate, error) {
@@ -412,14 +419,15 @@ func readReferencedByCandidates(ctx context.Context, q store.Queryer, statement,
 	for rows.Next() {
 		var key inEdgeKey
 		var refKey string
-		if err := rows.Scan(&key.kind, &key.fromKind, &key.fromID, &refKey); err != nil {
+		var createdAt time.Time
+		if err := rows.Scan(&key.kind, &key.fromKind, &key.fromID, &createdAt, &refKey); err != nil {
 			return nil, fmt.Errorf("scan a candidate link of %s: %w", issue, err)
 		}
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		candidates = append(candidates, referencedByCandidate{key: key, source: referencedByCandidateKey(key.fromKind, key.fromID, refKey)})
+		candidates = append(candidates, referencedByCandidate{key: key, source: referencedByCandidateKey(key.fromKind, key.fromID, refKey), createdAt: createdAt})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the candidate links of %s: %w", issue, err)

@@ -85,8 +85,8 @@ for (const node of cfg.nodes) {
       });
       requests.push({
         route: "GET /api/v2/references",
-        form: `${dir}=${node.ref} (${node.kind}) after=${cfg.sinceSeq}`,
-        path: `/api/v2/references?${dir}=${encRef}&after=${encSince}`,
+        form: `${dir}=${node.ref} (${node.kind}) sort=-cited_at`,
+        path: `/api/v2/references?${dir}=${encRef}&sort=-cited_at`,
       });
     }
   }
@@ -366,6 +366,6 @@ console.log(
   `${cfg.stage}: ${work.length} comparisons matched byte for byte ` +
     (sample
       ? `(${readers.length} readers x ${requests.length} forms over ${cfg.issues.length} sampled issues${sampleNote})`
-      : `(${readers.length} readers x ${requests.length} forms, since/after=${cfg.sinceSeq})`) +
+      : `(${readers.length} readers x ${requests.length} forms, since=${cfg.sinceSeq})`) +
     retryNote
 );

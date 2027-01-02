@@ -1265,16 +1265,12 @@ func openAPIQueryFieldSchema(field routing.QueryField, bounds routing.ListBounds
 	case routing.QueryOffset:
 		return map[string]any{"type": "integer", "minimum": 0, "default": 0}
 	case routing.QuerySortValue:
-		values := make([]string, 0, 2*len(field.Enum))
-		for _, sortable := range field.Enum {
-			values = append(values, sortable, "-"+sortable)
-		}
 		order := field.Fallback.Interface().(routing.QuerySort)
 		fallback := order.Field
 		if order.Descending {
 			fallback = "-" + fallback
 		}
-		return map[string]any{"type": "string", "enum": values, "default": fallback}
+		return map[string]any{"type": "string", "enum": field.Sorts(), "default": fallback}
 	}
 	scalar := openAPIQueryScalarSchema(field)
 	switch field.Kind {

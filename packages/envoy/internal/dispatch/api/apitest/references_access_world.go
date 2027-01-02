@@ -62,7 +62,8 @@ const (
 // fails at once rather than answering every reader alike, and whether that answer carries an ETag, so
 // that a client that loses the header fails too. Of names the node or the issue it reads,
 // each of which needs a read of the first reader. A read by Windows is every window of one row of
-// its list, which Send answers as one body.
+// its list, and one by Pages every page of it, which Send answers as one body. ThirdReaderStatus is
+// what a read of a node answers the third reader, who is held to the public project.
 type ReferencesAccessRead struct {
 	Name              string
 	Of                string
@@ -73,17 +74,24 @@ type ReferencesAccessRead struct {
 	Backlinks         bool
 	Readable          bool
 	Windows           bool
+	Pages             bool
 	FirstReaderStatus int
 	FirstReaderTagged bool
+	ThirdReaderStatus int
 }
 
 // Send sends the read and answers its status, whether the answer carries an ETag, and its body. The list a read by windows pages is in the
 // order of ids a server assigned, so the row at one offset differs between two databases that hold
 // the same rows. Its body is therefore every window's rows together, beside each window's number of
 // rows, its total and whether it carries an ETag, from the first offset to the one past the last
-// row, and tagged is false.
+// row, and tagged is false. A read by pages goes from its first page to the one without a next, and
+// its body is every page's items together, beside each page's number of them and whether it carries
+// an ETag: a next holds ids, which differ between two databases that hold the same rows.
 func (r ReferencesAccessRead) Send(t testing.TB, client Client) (status int, tagged bool, body []byte) {
 	t.Helper()
+	if r.Pages {
+		return r.sendPages(t, client)
+	}
 	if !r.Windows {
 		return client.Do(t, r.Method, r.Path, nil, r.Login, r.Header)
 	}
@@ -124,6 +132,35 @@ func (r ReferencesAccessRead) Send(t testing.TB, client Client) (status int, tag
 	return http.StatusOK, false, body
 }
 
+func (r ReferencesAccessRead) sendPages(t testing.TB, client Client) (status int, tagged bool, body []byte) {
+	t.Helper()
+	var pages struct {
+		Items  []json.RawMessage `json:"items"`
+		Rows   []int             `json:"rows"`
+		Tagged []bool            `json:"tagged"`
+	}
+	for path := r.Path; path != ""; {
+		status, tagged, body := client.Do(t, r.Method, path, nil, r.Login, r.Header)
+		if status != http.StatusOK {
+			return status, tagged, body
+		}
+		var page struct {
+			Items []json.RawMessage `json:"items"`
+			Next  string            `json:"next"`
+		}
+		if err := json.Unmarshal(body, &page); err != nil {
+			t.Fatalf("%s: decode the page at %s: %v: %s", r.Name, path, err, body)
+		}
+		pages.Items, pages.Rows, pages.Tagged = append(pages.Items, page.Items...), append(pages.Rows, len(page.Items)), append(pages.Tagged, tagged)
+		path = page.Next
+	}
+	body, err := json.Marshal(pages)
+	if err != nil {
+		t.Fatalf("%s: join the pages: %v", r.Name, err)
+	}
+	return http.StatusOK, false, body
+}
+
 // ReferencesAccessWorld is what one seed of c-access wrote into one database: the address each
 // labelled node has there, the label of each value its server assigned, and where each labelled
 // write began in the database's clock, event log and tuple log.
@@ -136,7 +173,6 @@ type ReferencesAccessWorld struct {
 	values          map[string]string
 	marks           []referencesAccessMark
 	citing          map[string][]string
-	windows         int
 	scalars         map[string]referencesAccessScalar
 	scalarTimes     map[time.Time]string
 	scalarSequences map[int64]string
@@ -521,16 +557,6 @@ func (s *referencesAccessSeeder) finish() {
 		s.t.Fatal("the full seed ended before it was whole")
 	}
 	world.scalars = scalarsFromInventory(s.inventoryScalars())
-	if world.full == world && world.seed == referencesAccessSeed {
-		status, _, body := s.client.Do(s.t, http.MethodGet, "/api/v2/references?limit=1&to="+url.QueryEscape(world.addresses["X"]), nil, ReferencesAccessFirstReader, nil)
-		var page struct {
-			Total int `json:"total"`
-		}
-		if err := json.Unmarshal(body, &page); status != http.StatusOK || err != nil {
-			s.t.Fatalf("count the first reader's edges into X: %d %s (%v)", status, body, err)
-		}
-		world.windows = page.Total
-	}
 }
 
 func (s *referencesAccessSeeder) write(label string, hidden bool, write func()) {
@@ -931,9 +957,11 @@ type referencesAccessNode struct {
 // its label names as this database holds it, or, for a node only the full seed holds, at the
 // address the full seed's database holds it at, which names no row here. The second reader and the
 // agent send every form of each. The first sends one form for each node and issue, which shows that
-// the seed holds it and that a comparison can fail. The third, whose whole read the route refuses before it
-// looks for a node, sends every backlinks read, each question map, each block-links read, the whole
-// reads of one readable and one hidden node, and one page.
+// the seed holds it and that a comparison can fail. The third sends every backlinks read, each
+// question map, each block-links read, the whole reads of one readable and one hidden node, the
+// reads within an issue, and one list by pages. The links into an issue on /api/v2 answer as the
+// third reads the issue; the route refuses each of the others that is no backlinks read before it
+// looks for a node.
 func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 	var reads []ReferencesAccessRead
 	trees := []http.Header{nil, {referencesAccessTreeHeader: {"1"}}}
@@ -975,14 +1003,23 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 	for _, node := range nodes {
 		address, third := url.QueryEscape(w.readAddress(node.label)), node.label == "X" || node.label == "P3"
 		for _, direction := range []string{"to", "from"} {
-			send(both, ReferencesAccessRead{
+			read := ReferencesAccessRead{
 				Name: "references " + direction + "=" + node.label, Of: "node " + node.label, Path: "references?" + direction + "=" + address,
-				Readable: node.readable, FirstReaderStatus: firstReaderStatus(node.label),
-			}, direction == "to", third)
+				Readable: node.readable, FirstReaderStatus: firstReaderStatus(node.label), ThirdReaderStatus: http.StatusForbidden,
+			}
+			send([]string{"v1"}, read, direction == "to", third)
+			if direction == "to" && third {
+				read.ThirdReaderStatus = http.StatusNotFound
+				if node.readable {
+					read.ThirdReaderStatus = http.StatusOK
+				}
+			}
+			read.Path += "&limit=200"
+			send([]string{"v2"}, read, false, third)
 		}
 		send(both, ReferencesAccessRead{
 			Name: "reference-targets ref=" + node.label, Of: "target " + node.label, Path: "reference-targets?ref=" + address,
-			Readable: node.readable, FirstReaderStatus: http.StatusOK, FirstReaderTagged: true,
+			Readable: node.readable, FirstReaderStatus: http.StatusOK, FirstReaderTagged: true, ThirdReaderStatus: http.StatusForbidden,
 		}, true, third)
 	}
 	if w.seed == referencesAccessSeed {
@@ -1004,7 +1041,7 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 			send([]string{"v1"}, ReferencesAccessRead{
 				Name: "references/questions of " + source.label, Of: "questions of " + source.label,
 				Path:     "references/questions?kind=" + source.kind + "&id=" + w.sourceID(source.label),
-				Readable: source.readable, FirstReaderStatus: http.StatusOK, FirstReaderTagged: source.label != "conversation file",
+				Readable: source.readable, FirstReaderStatus: http.StatusOK, FirstReaderTagged: source.label != "conversation file", ThirdReaderStatus: http.StatusForbidden,
 			}, true, true)
 		}
 		for _, pair := range []struct {
@@ -1014,29 +1051,19 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 			send(both, ReferencesAccessRead{
 				Name: "block-links from=" + pair.from + " to=" + pair.to, Of: "links of " + pair.from + " to " + pair.to,
 				Path:     "block-links?" + url.Values{"from": {w.address(pair.from)}, "to": {w.address(pair.to)}}.Encode(),
-				Readable: pair.readable, FirstReaderStatus: http.StatusOK,
+				Readable: pair.readable, FirstReaderStatus: http.StatusOK, ThirdReaderStatus: http.StatusForbidden,
 			}, true, true)
 		}
-		for offset := 0; offset <= w.full.windows; offset++ {
-			for _, header := range trees {
-				for _, reader := range []string{ReferencesAccessSecondReader, ReferencesAccessAgentReader, ReferencesAccessThirdReader} {
-					if reader == ReferencesAccessThirdReader && (offset > 0 || header != nil) {
-						continue
-					}
-					reads = append(reads, ReferencesAccessRead{
-						Name: fmt.Sprintf("GET /api/v2/references to=X limit=1 offset=%d as %s%s", offset, reader, treesName(header)),
-						Of:   "node X", Method: http.MethodGet, Path: fmt.Sprintf("/api/v2/references?limit=1&offset=%d&to=%s", offset, url.QueryEscape(w.readAddress("X"))),
-						Login: reader, Header: header, Readable: true,
-					})
-				}
-			}
-		}
+		send([]string{"v2"}, ReferencesAccessRead{
+			Name: "references to=X by pages of one", Of: "node X", Path: "references?limit=1&to=" + url.QueryEscape(w.readAddress("X")),
+			Readable: true, Pages: true, ThirdReaderStatus: http.StatusOK,
+		}, false, true)
 	}
 	for _, issue := range backlinks {
 		send([]string{"v2"}, ReferencesAccessRead{
 			Name: "references within " + issue, Of: "node " + issue,
-			Path: "references?within=true&kind=prevented_by,part_of&to=" + url.QueryEscape(w.address(issue)), Readable: true,
-		}, false, false)
+			Path: "references?within=true&kind=prevented_by,part_of&to=" + url.QueryEscape(w.address(issue)), Readable: true, ThirdReaderStatus: http.StatusOK,
+		}, false, true)
 		key := w.keys[issue]
 		type route struct {
 			name, path string
@@ -1147,7 +1174,7 @@ var (
 // labels and this world's own. Times and source_seq values use only the exact stored local
 // inventory frozen by PrepareReferencesAccessScalars; a value no label names is marked
 // UNLABELLED. Each list the backlinks read orders by an id a server assigned is sorted again by
-// label: links, linked_from and the items of a page of its rows within each run of one node kind,
+// label: links, linked_from, the items of a page of its rows and the links of each of those within each run of one node kind,
 // and members across kinds, since the read orders them by an id or an address. Every other order
 // stays as answered.
 func (w *ReferencesAccessWorld) Normalize(status int, body []byte) []byte {
@@ -1167,13 +1194,13 @@ func (w *ReferencesAccessWorld) Normalize(status int, body []byte) []byte {
 		}
 		for _, name := range lists {
 			rows, _ := object[name].([]any)
-			for len(rows) > 0 {
-				run := 1
-				for run < len(rows) && (name == "members" || listedKind(rows[run]) == listedKind(rows[0])) {
-					run++
-				}
-				slices.SortStableFunc(rows[:run], func(a, b any) int { return strings.Compare(listedKey(a), listedKey(b)) })
-				rows = rows[run:]
+			sortListed(rows, name == "members")
+		}
+		items, _ := object["items"].([]any)
+		for _, item := range items {
+			if thing, ok := item.(map[string]any); ok {
+				links, _ := thing["links"].([]any)
+				sortListed(links, false)
 			}
 		}
 	}
@@ -1182,6 +1209,17 @@ func (w *ReferencesAccessWorld) Normalize(status int, body []byte) []byte {
 		return []byte(strconv.Itoa(status) + " " + err.Error())
 	}
 	return []byte(strconv.Itoa(status) + " " + string(encoded))
+}
+
+func sortListed(rows []any, acrossKinds bool) {
+	for len(rows) > 0 {
+		run := 1
+		for run < len(rows) && (acrossKinds || listedKind(rows[run]) == listedKind(rows[0])) {
+			run++
+		}
+		slices.SortStableFunc(rows[:run], func(a, b any) int { return strings.Compare(listedKey(a), listedKey(b)) })
+		rows = rows[run:]
+	}
 }
 
 func listedKind(row any) string {

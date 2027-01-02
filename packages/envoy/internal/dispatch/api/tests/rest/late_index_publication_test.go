@@ -164,8 +164,7 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 					if kind == "published tuple" || kind == "document to blocks" {
 						want = 0
 					}
-					after := publicationWholeRead(t, handler, "v1", targetKey, cursor, want)
-					publicationWholeRead(t, handler, "v2", targetKey, cursor, want)
+					after := publicationWholeRead(t, handler, targetKey, cursor, want)
 					if want == 1 && (after.Edges[0].SourceSeq == nil || *after.Edges[0].SourceSeq <= cursor) {
 						t.Fatalf("new mention has no publication above %d: %+v", cursor, after.Edges[0])
 					}
@@ -477,23 +476,9 @@ func eventsNamed(t *testing.T, database *store.Store, query string, args ...any)
 	return named
 }
 
-func publicationWholeRead(t *testing.T, handler http.Handler, version, target string, cursor int64, want int) model.GraphReferences {
+func publicationWholeRead(t *testing.T, handler http.Handler, target string, cursor int64, want int) model.GraphReferences {
 	t.Helper()
-	return apitest.WholeSinceRead(t, fmt.Sprintf("%s reader's next whole since=%d read of %s wants %d mentions", version, cursor, target, want), handler, func(bounded http.Handler) model.GraphReferences {
-		query := url.Values{"to": {"dispatch://" + target}, "kind": {"mentions"}}
-		if version == "v1" {
-			query.Set("since", strconv.FormatInt(cursor, 10))
-			return apitest.GraphEdges(t, bounded, query)
-		}
-		query.Set("after", strconv.FormatInt(cursor, 10))
-		response := apitest.DispatchRequest(t, bounded, http.MethodGet, "/api/v2/references?"+query.Encode(), nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("v2 references = %d %s", response.Code, response.Body.String())
-		}
-		answer := apitest.DecodeBody[struct {
-			Items []model.GraphEdge `json:"items"`
-			Node  model.GraphNode   `json:"node"`
-		}](t, response)
-		return model.GraphReferences{Node: answer.Node, Edges: answer.Items}
+	return apitest.WholeSinceRead(t, fmt.Sprintf("the reader's next whole since=%d read of %s wants %d mentions", cursor, target, want), handler, func(bounded http.Handler) model.GraphReferences {
+		return apitest.GraphEdges(t, bounded, url.Values{"to": {"dispatch://" + target}, "kind": {"mentions"}, "since": {strconv.FormatInt(cursor, 10)}})
 	}, func(answer model.GraphReferences) bool { return len(answer.Edges) == want })
 }

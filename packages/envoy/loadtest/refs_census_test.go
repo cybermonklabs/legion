@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/time/rate"
+
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -190,13 +192,22 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 			if w.Code != http.StatusOK {
 				return
 			}
-			var actual struct{ Items []model.GraphEdge }
-			if err := json.Unmarshal(w.Body.Bytes(), &actual); err != nil || len(actual.Items) != row.edges {
-				t.Fatalf("route edges: %d, err %v; want %d: %s", len(actual.Items), err, row.edges, w.Body)
+			var actual struct {
+				Items []struct{ Links []json.RawMessage }
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &actual); err != nil {
+				t.Fatal(err)
+			}
+			links := 0
+			for _, item := range actual.Items {
+				links += len(item.Links)
+			}
+			if links != row.edges {
+				t.Fatalf("route links: %d, want %d: %s", links, row.edges, w.Body)
 			}
 			dist, report, err := runOrdinaryRefsFixture(t, mux, row.token, 1, row.target)
-			if err != nil || dist.Members != 1 || dist.P50 != len(actual.Items) || dist.WithNone != 1-len(actual.Items) {
-				t.Fatalf("census: %+v, err %v; want one member with %d edges", dist, err, len(actual.Items))
+			if err != nil || dist.Members != 1 || dist.P50 != links || dist.WithNone != 1-links {
+				t.Fatalf("census: %+v, err %v; want one member with %d edges", dist, err, links)
 			}
 			if want := map[string]int{"200": 1}; !mapsEqualCensusStatuses(report, want) {
 				t.Errorf("census reads: %v, want comment=%v", report.Reads, want)
@@ -301,25 +312,67 @@ func TestRefsCensusCountsTargetsNotTheirPages(t *testing.T) {
 			}
 			total := edges[r.URL.Query().Get("to")]
 			limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-			offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+			read, _ := strconv.Atoi(r.URL.Query().Get("page_token"))
 			if limit < 1 || limit > 200 {
 				http.Error(w, `{"code":"INVALID_LIMIT"}`, http.StatusBadRequest)
 				return
 			}
+			link := map[string]any{"node": map[string]any{"kind": "comment"}}
 			items := []map[string]any{}
-			for range min(limit, max(0, total-offset)) {
-				items = append(items, map[string]any{"node": map[string]any{"kind": "comment"}})
+			for left := total - read; left > 0 && len(items) < limit; left -= 2 {
+				items = append(items, map[string]any{"links": slices.Repeat([]any{link}, min(2, left))})
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "total": total})
+			var next any
+			if read += 2 * limit; read < total {
+				query := r.URL.Query()
+				query.Set("page_token", strconv.Itoa(read))
+				next = r.URL.Path + "?" + query.Encode()
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"items": items, "total": nil, "next": next})
 		})
 		dist, report, err := runOrdinaryRefsFixture(t, handler, "token", quota,
 			"dispatch://LGA/artifact/first", "dispatch://LGA/artifact/second", "dispatch://LGA/artifact/third")
 		if err != nil || !report.Complete || dist.Members != quota || dist.Max != first || dist.P50 != 1 {
 			t.Errorf("a first target of %d edges: %+v, err %v; want the first two targets alone", first, dist, err)
 		}
-		if want := map[string]int{"200": (first+199)/200 + 1}; !mapsEqualCensusStatuses(report, want) {
+		if want := map[string]int{"200": (first+399)/400 + 1}; !mapsEqualCensusStatuses(report, want) {
 			t.Errorf("a first target of %d edges: reads %v, want comment=%v", first, report.Reads, want)
 		}
+	}
+}
+
+// TestRefsCensusRefusesAPageThatIsNotWhole reads one answer as the links of a target: one that lacks
+// its items or its next may have left links out, and a next of null ends the list.
+func TestRefsCensusRefusesAPageThatIsNotWhole(t *testing.T) {
+	t.Parallel()
+	const links = `"items":[{"links":[{"node":{"kind":"comment"}},{"node":{"kind":"ask"}}]}]`
+	for name, answer := range map[string]struct {
+		body  string
+		whole bool
+	}{
+		"whole":         {`{` + links + `,"total":null,"next":null}`, true},
+		"without next":  {`{` + links + `,"total":null}`, false},
+		"without items": {`{"total":null,"next":null}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, answer.body)
+			}))
+			defer server.Close()
+			base, err := url.Parse(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := &refsCensusClient{base: base, http: server.Client(), limiter: rate.NewLimiter(rate.Inf, 1)}
+			edges, _, err := client.edges(t.Context(), "dispatch://LGA-1", nil)
+			switch {
+			case answer.whole && (err != nil || len(edges) != 2):
+				t.Errorf("read %d links: %v, want 2", len(edges), err)
+			case !answer.whole && (err == nil || !strings.Contains(err.Error(), "no items and next")):
+				t.Errorf("read %d links: %v, want a refusal that says it has no items and next", len(edges), err)
+			}
+		})
 	}
 }
 

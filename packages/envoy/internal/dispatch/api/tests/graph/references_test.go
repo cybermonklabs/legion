@@ -1219,26 +1219,6 @@ func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T)
 	}
 }
 
-func TestV2ReferencesAfterAnswersAMentionThatCommitsLateOnceAndInOrder(t *testing.T) {
-	t.Parallel()
-	fake := clocktest.New(time.Now())
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: fake})
-	targetRef, low, high, commitLow := mentionOutOfOrder(t, handler, database, deps.Events)
-
-	apitest.RequireLateEventOnceInOrder(t, fake, handler, low, high, commitLow, func(after int64) string {
-		return "/api/v2/references?" + url.Values{"to": {targetRef}, "after": {strconv.FormatInt(after, 10)}, "limit": {"1"}}.Encode()
-	}, func(response *httptest.ResponseRecorder) []int64 {
-		var seqs []int64
-		for _, edge := range apitest.DecodeBody[struct{ Items []model.GraphEdge }](t, response).Items {
-			if edge.Kind != "mentions" || edge.SourceSeq == nil {
-				t.Fatalf("edge %#v; want a mention with its source_seq", edge)
-			}
-			seqs = append(seqs, *edge.SourceSeq)
-		}
-		return seqs
-	})
-}
-
 func TestReferencesIncludeStructuralEdgesAndDocumentBlockExcerpts(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)

@@ -390,7 +390,7 @@ func loadReasoningNodes(read *nodeRead, kind string, _ bool, ids []string, nodes
 		nodes[[2]string{kind, node.ID}] = resolvedNode{GraphNode: node, text: body}
 		return nil
 	})
-	load.identity = rowIs(kind, `node_id, _, _, _, _, node_project`)
+	load.identity = rowIs(kind, `node_id, _, node_made_at, _, _, node_project`)
 	return nil
 }
 

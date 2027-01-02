@@ -122,7 +122,7 @@ func itemBlockNodes(read *nodeRead, kind ItemKind, ids []string, includeRemoved 
 		return nil
 	})
 	load.ownPlan = true
-	load.identity = rowIs("block", `node_id, _, _, _, _, _, _, _, _, node_project`)
+	load.identity = blockRowOf(string(kind), `node_id, _, _, _, _, _, _, holder_id, _, node_project`)
 	return nil
 }
 
@@ -183,7 +183,7 @@ func loadMessageBlockNodes(read *nodeRead, kind string, _ bool, ids []string, no
 		nodes[[2]string{kind, nodeID}] = resolvedNode{GraphNode: node, text: excerpt}
 		return nil
 	})
-	load.identity = rowIs("block", `node_id, _, _, _, _, _, _, node_project`)
+	load.identity = blockRowOf(string(ItemMessage), `node_id, _, _, _, _, holder_id, _, node_project`)
 	return nil
 }
 

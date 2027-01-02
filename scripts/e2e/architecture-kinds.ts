@@ -202,14 +202,18 @@ async function edgesFrom(version: keyof typeof referencesReads, id: string): Pro
   const from = encodeURIComponent(`dispatch://${project}/component/${id}`);
   const path = `${read.path}?from=${from}&kind=depends_on${read.query}`;
   const answer = await asPerson("GET", path);
-  const edges = member(answer, read.list);
-  if (!Array.isArray(edges)) throw new Error(`GET ${path} answers no list ${read.list}`);
-  if (version === "v2" && member(answer, "total") !== edges.length) {
-    throw new Error(
-      `GET ${path} answers ${edges.length} items of a total of ${JSON.stringify(member(answer, "total"))}`
-    );
+  const list = member(answer, read.list);
+  if (!Array.isArray(list)) throw new Error(`GET ${path} answers no list ${read.list}`);
+  if (version === "v1") return list as Json[];
+  const next = member(answer, "next");
+  if (next !== null) {
+    throw new Error(`GET ${path} answers ${list.length} items and another page ${JSON.stringify(next)}`);
   }
-  return edges as Json[];
+  return list.flatMap((item) => {
+    const links = member(item, "links");
+    if (!Array.isArray(links)) throw new Error(`GET ${path} answers an item with no links`);
+    return links as Json[];
+  });
 }
 
 function kindOf(value: unknown): string {

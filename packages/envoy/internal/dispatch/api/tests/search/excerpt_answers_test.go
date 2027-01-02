@@ -3,12 +3,14 @@
 package search_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -47,13 +49,13 @@ func readBothReferencesRoutes(t *testing.T, handler http.Handler, login string, 
 	if err := json.Unmarshal(v1Resp.Body.Bytes(), &v1); err != nil {
 		t.Fatalf("decode v1 references: %v\nbody=%s", err, v1Resp.Body.String())
 	}
-	var v2 struct {
-		Node  model.GraphNode   `json:"node"`
-		Items []model.GraphEdge `json:"items"`
+	v2 := struct{ Items []model.GraphEdge }{apitest.DecodeAnswer[model.GraphReferences](t, apitest.AsGraphReferences(t, v2Resp.Body.Bytes())).Edges}
+	byEnd := func(left, right model.GraphEdge) int {
+		return cmp.Or(cmp.Compare(left.Kind, right.Kind), cmp.Compare(left.Node.Kind, right.Node.Kind), cmp.Compare(left.Node.ID, right.Node.ID))
 	}
-	if err := json.Unmarshal(v2Resp.Body.Bytes(), &v2); err != nil {
-		t.Fatalf("decode v2 references: %v\nbody=%s", err, v2Resp.Body.String())
-	}
+	v1Order := v1.Edges
+	v1.Edges = slices.SortedStableFunc(slices.Values(v1.Edges), byEnd)
+	slices.SortStableFunc(v2.Items, byEnd)
 	if len(v1.Edges) != len(v2.Items) {
 		t.Fatalf("%s ?%s: v1 listed %d edges, v2 listed %d\nv1=%#v\nv2=%#v",
 			login, encoded, len(v1.Edges), len(v2.Items), v1.Edges, v2.Items)
@@ -73,7 +75,7 @@ func readBothReferencesRoutes(t *testing.T, handler http.Handler, login string, 
 				login, encoded, i, v1.Edges[i].Excerpt, v2.Items[i].Excerpt)
 		}
 	}
-	return excerptRouteAnswer{Status: v1Resp.Code, Node: v1.Node, Edges: v1.Edges}
+	return excerptRouteAnswer{Status: v1Resp.Code, Node: v1.Node, Edges: v1Order}
 }
 
 func readExcerptFreshness(t *testing.T, database *store.Store, artifactID string) *int {

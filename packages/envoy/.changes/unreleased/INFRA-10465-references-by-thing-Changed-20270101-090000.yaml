@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  `GET /api/v2/references` answers one item for each thing, with all the links between it and the thing that you name. Before, each link was an item of its own, so a document with ten links came back ten times and a page could end in the middle of it.
+
+  - Read `items[].links[]` where you read `items[]`, and `to` or `from` where you read `node`. A link has no `direction`. `at` names the part of the named thing that the link is at; without it, the link is at the thing itself.
+  - Follow `next` to the end of the list; it is null on the last page. `offset`, `after`, `before`, `since` and `view` are refused.
+  - `total` is null, except with `limit=0`, which answers the count of things and no item.
+  - New: `exclude_kinds`, `exclude_own` for an issue, `sort` by `-made_at`, `made_at` or `-cited_at`, and `from` with `to` for the links between two documents. `limit` goes up to 5,000.
+  - A missing thing is `404` with the code of its kind, such as `ISSUE_NOT_FOUND` or `LENS_NOT_FOUND`, where it was `NOT_FOUND`. A reference or a kind of link that does not fit is `400 INVALID_INPUT`, where it was `INVALID_REFERENCE` or was named in `unknown_kinds`.
+  - `GET /api/v2/reference-reads` gives the new form where it reads this address.
+  - `/api/v1/references` and the other addresses for links stay as they are.
+time: 2027-01-01T09:00:00Z
+custom:
+  Issue: INFRA-10465

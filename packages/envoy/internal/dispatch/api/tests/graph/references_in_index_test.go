@@ -102,7 +102,7 @@ func checkEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex
 	}
 	t.Logf("readEdgeRows reads into a node of %d kinds, %v, and sends no statement for %v", len(resolved), resolved, unresolved)
 
-	query, _, _, err := graph.ReferencesQueryForForTest("dispatch://"+seed.key+"/artifact/"+slug, "", "", text.Origins{})
+	query, _, _, err := graph.ReferencesQueryForForTest("dispatch://"+seed.key+"/artifact/"+slug, "", nil, text.Origins{})
 	if err != nil {
 		t.Fatalf("build the Query of GET /api/v1/references?to= for %s: %v", document, err)
 	}

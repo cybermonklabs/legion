@@ -310,44 +310,65 @@ func (c *refsCensusClient) get(ctx context.Context, path, query string, dst any)
 	return resp.StatusCode, nil
 }
 
+type refsCensusPage struct {
+	Items []struct {
+		Links []refsCensusEdge `json:"links"`
+	} `json:"items"`
+	Next json.RawMessage `json:"next"`
+}
+
 func (c *refsCensusClient) edges(ctx context.Context, address string, statuses map[string]int) ([]refsCensusEdge, int, error) {
-	var status int
-	refused := errors.New("the target is refused")
-	edges, err := wholeList(func(held int) (page listPage[refsCensusEdge], err error) {
-		query := url.Values{"to": {address}, "limit": {strconv.Itoa(listPageRows)}, "offset": {strconv.Itoa(held)}}.Encode()
-		for attempt := 1; ; attempt++ {
-			page = listPage[refsCensusEdge]{}
-			status, err = c.get(ctx, "/api/v2/references", query, &page)
-			label := "transport"
-			if status != 0 {
-				label = strconv.Itoa(status)
-			}
-			if statuses != nil {
-				statuses[label]++
-			}
-			switch {
-			case status == 0 || status >= 500 && status < 600:
-				if attempt < 4 && ctx.Err() == nil {
-					continue
-				}
-				return page, fmt.Errorf("%s after %d attempt(s)", label, attempt)
-			case err != nil:
-				return page, err
-			case status == http.StatusBadRequest || status == http.StatusNotFound:
-				return page, refused
-			case status != http.StatusOK:
-				return page, fmt.Errorf("HTTP %d", status)
-			}
-			return page, nil
+	edges := []refsCensusEdge{}
+	query := url.Values{"to": {address}, "limit": {strconv.Itoa(listPageRows)}}.Encode()
+	for {
+		page, status, err := c.edgePage(ctx, query, statuses)
+		if err != nil {
+			return nil, status, fmt.Errorf("%s: %w", address, err)
 		}
-	})
-	if errors.Is(err, refused) {
-		return nil, status, nil
+		if status != http.StatusOK {
+			return nil, status, nil
+		}
+		if page.Items == nil || page.Next == nil {
+			return nil, status, fmt.Errorf("%s: the answer has no items and next", address)
+		}
+		for _, item := range page.Items {
+			edges = append(edges, item.Links...)
+		}
+		var next string
+		if err := json.Unmarshal(page.Next, &next); err != nil {
+			return nil, status, fmt.Errorf("%s: read next: %w", address, err)
+		}
+		if next == "" {
+			return edges, status, nil
+		}
+		_, query, _ = strings.Cut(next, "?")
 	}
-	if err != nil {
-		return nil, status, fmt.Errorf("%s: %w", address, err)
+}
+
+func (c *refsCensusClient) edgePage(ctx context.Context, query string, statuses map[string]int) (refsCensusPage, int, error) {
+	for attempt := 1; ; attempt++ {
+		var page refsCensusPage
+		status, err := c.get(ctx, "/api/v2/references", query, &page)
+		label := "transport"
+		if status != 0 {
+			label = strconv.Itoa(status)
+		}
+		if statuses != nil {
+			statuses[label]++
+		}
+		switch {
+		case status == 0 || status >= 500 && status < 600:
+			if attempt < 4 && ctx.Err() == nil {
+				continue
+			}
+			return page, status, fmt.Errorf("%s after %d attempt(s)", label, attempt)
+		case err != nil:
+			return page, status, err
+		case status != http.StatusOK && status != http.StatusBadRequest && status != http.StatusNotFound:
+			return page, status, fmt.Errorf("HTTP %d", status)
+		}
+		return page, status, nil
 	}
-	return edges, status, nil
 }
 
 func (c *refsCensusClient) ordinary(ctx context.Context, draws []refsCensusDraw, n int) (censusDistribution, refsCensusReport, error) {

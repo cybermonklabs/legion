@@ -25,7 +25,7 @@ func TestAFootnoteDocumentReadTwoInstallsOvertakeAnswersTheWholeFootnotedText(t 
 		path, parameter, tree string
 	}{
 		{"/api/v1/references", "view=node&to", "node.text_tree"},
-		{"/api/v2/references", "to", "node.text_tree"},
+		{"/api/v2/references", "to", "to.text_tree"},
 		{"/api/v2/reference-targets", "ref", "items.0.text_tree"},
 	} {
 		t.Run(row.path, func(t *testing.T) {
@@ -136,7 +136,7 @@ func TestEachReferenceListTwoInstallsOvertakeAnswersTheWholeFootnotedText(t *tes
 	list, rows := "?"+url.Values{"to": {reference}}.Encode(), "?"+apitest.ReferenceRowsQuery(reference, "header").Encode()
 	for _, row := range []struct{ path, query, tree string }{
 		{"/api/v1/references", list, "edges.0.excerpt.text_tree"},
-		{"/api/v2/references", list, "items.0.excerpt.text_tree"},
+		{"/api/v2/references", list, "items.0.links.0.excerpt.text_tree"},
 		{"/api/v2/reference-rows", rows, "items.0.excerpt.text_tree"},
 	} {
 		read := func() *httptest.ResponseRecorder {

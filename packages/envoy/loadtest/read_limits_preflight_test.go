@@ -193,7 +193,7 @@ func TestTheReadLimitsPreflightPassesOnARealDispatch(t *testing.T) {
 					Pin *struct {
 						Text string `json:"text"`
 					} `json:"pin"`
-				} `json:"node"`
+				} `json:"to"`
 			}
 			if err := writer.request(t.Context(), "GET", "/api/v2/references?to="+url.QueryEscape(pinned), who{}, nil, &read); err != nil {
 				t.Fatal(err)

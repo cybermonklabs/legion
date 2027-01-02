@@ -608,8 +608,8 @@ var storedTextReads = map[string]storedTextRead{
 		why:  "a run target answers the run's whole words at node.text",
 	},
 	"GET /api/v2/references": {
-		also: []string{"/api/v2/references?to=$runRef"},
-		why:  "a run target answers the run's whole words at node.text",
+		also: []string{"/api/v2/references?to=$runRef", "/api/v2/references?from=$runRef"},
+		why:  "a run answers its whole words at to.text, and at from.text where its own links are asked for",
 	},
 	"GET /api/v2/asks": {
 		also: []string{

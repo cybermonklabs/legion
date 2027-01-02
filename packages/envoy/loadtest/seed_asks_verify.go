@@ -198,6 +198,10 @@ func nextSeedPage(base *url.URL, answer map[string]any, page []any, read int) (s
 		at, _ := last["dismissed_at"].(string)
 		id, _ := last["thread_id"].(string)
 		if at == "" || id == "" {
+			if next, named := answer["next"]; named {
+				address, _ := next.(string)
+				return address, nil
+			}
 			return "", fmt.Errorf("a list with no total, whose last row has no position")
 		}
 		query.Set("before", at+","+id)
@@ -224,6 +228,23 @@ func seedAnswerTextBytes(value any) int {
 		}
 	}
 	return n
+}
+
+func seedAnswerLinks(answer map[string]any) ([]any, error) {
+	items, ok := answer["items"].([]any)
+	if !ok {
+		return nil, fmt.Errorf("expected a list of things with their links")
+	}
+	links := []any{}
+	for _, item := range items {
+		thing, _ := item.(map[string]any)
+		held, ok := thing["links"].([]any)
+		if !ok {
+			return nil, fmt.Errorf("an item holds no links")
+		}
+		links = append(links, held...)
+	}
+	return links, nil
 }
 
 func seedFieldCount(answer map[string]any, field string) (int, error) {
@@ -260,6 +281,13 @@ func seedFieldCount(answer map[string]any, field string) (int, error) {
 		field = key
 	}
 	key, kind, byKind := strings.Cut(field, ":")
+	if key == "links" {
+		links, err := seedAnswerLinks(answer)
+		if err != nil {
+			return 0, err
+		}
+		obj = map[string]any{key: links}
+	}
 	value, ok := obj[key]
 	if !ok {
 		return 0, fmt.Errorf("missing answer field %s", field)

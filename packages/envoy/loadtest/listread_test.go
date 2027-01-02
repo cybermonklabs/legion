@@ -7,15 +7,12 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
-
-	"golang.org/x/time/rate"
 )
 
 func pagedList(t *testing.T, rows int) *api {
@@ -68,28 +65,19 @@ func TestEachReaderRefusesAListThatIsNotWhole(t *testing.T) {
 	fetcher := func(t *testing.T, a *api) *replayFetcher {
 		return &replayFetcher{api: a, raw: t.TempDir(), conc: 1, lg: log.New(io.Discard, "", 0)}
 	}
-	readers := map[string]func(t *testing.T, a *api, url string) error{
-		"readList": func(t *testing.T, a *api, _ string) error {
+	readers := map[string]func(t *testing.T, a *api) error{
+		"readList": func(t *testing.T, a *api) error {
 			_, err := readList[json.RawMessage](t.Context(), a, "/api/v2/issues/LGA-1/comments", who{})
 			return err
 		},
-		"refs-fetch": func(t *testing.T, a *api, _ string) error {
+		"refs-fetch": func(t *testing.T, a *api) error {
 			return refsFetch(t.Context(), a, seedFile{Issues: []seedIssue{{Key: "LGA-1"}}}, filepath.Join(t.TempDir(), "refs.tsv"))
 		},
-		"refs-census": func(t *testing.T, a *api, address string) error {
-			base, err := url.Parse(address)
-			if err != nil {
-				t.Fatal(err)
-			}
-			client := &refsCensusClient{base: base, http: a.client, limiter: rate.NewLimiter(rate.Inf, 1)}
-			_, _, err = client.edges(t.Context(), "dispatch://LGA-1", nil)
-			return err
-		},
-		"replay-fetch's lists": func(t *testing.T, a *api, _ string) error {
+		"replay-fetch's lists": func(t *testing.T, a *api) error {
 			_, err := fetcher(t, a).wholeList(t.Context(), "/api/v2/issues", "/api/v2/issues?project=PRJ&")
 			return err
 		},
-		eventLog: func(t *testing.T, a *api, _ string) error {
+		eventLog: func(t *testing.T, a *api) error {
 			lg, err := fetcher(t, a).fetchLog(t.Context(), "PRJ-1", 1, time.Now())
 			if err == nil && len(lg.Events) != served {
 				t.Errorf("the log holds %d events, want the %d served", len(lg.Events), served)
@@ -134,7 +122,7 @@ func TestEachReaderRefusesAListThatIsNotWhole(t *testing.T) {
 		t.Cleanup(srv.Close)
 		for name, read := range readers {
 			t.Run(name+" "+list.name, func(t *testing.T) {
-				err := read(t, newAPI(srv.URL, "token", 1), srv.URL)
+				err := read(t, newAPI(srv.URL, "token", 1))
 				grewAfterItsCount := name == eventLog && list.name == longer
 				if list.want == "" || grewAfterItsCount {
 					if err != nil {

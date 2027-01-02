@@ -40,7 +40,7 @@ func (s *Server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[blockLinksV2Query](r)
-	documents, err := s.blockLinkDocuments(r.Context(), caller, [2]string{query.From, query.To}, apicode.ArtifactNotFound)
+	documents, err := s.blockLinkDocuments(r.Context(), caller, [2]string{query.From, query.To}, apicode.InvalidReference, apicode.ArtifactNotFound)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

@@ -152,36 +152,80 @@ func nodeIdentities(ctx context.Context, q store.Queryer, who model.Actor, rows 
 	for index, row := range rows {
 		lookups[index] = edgeRow{otherKind: row.kind, otherID: row.id}
 	}
-	read, _, err := queueNodes(ctx, who, true, noScopes, lookups, nodeRegistry)
+	placed, err := placedNodes(ctx, q, who, true, lookups)
 	if err != nil {
 		return nil, err
 	}
-	nodes := make(map[[2]string]nodeIdentity, len(rows))
-	for _, load := range read.loads {
+	nodes := make(map[[2]string]nodeIdentity, len(placed))
+	for lookup, node := range placed {
+		nodes[lookup] = node.nodeIdentity
+	}
+	return nodes, nil
+}
+
+type placedNode struct {
+	nodeIdentity
+	thing  Target
+	madeAt *time.Time
+	issue  *string
+}
+
+func placedNodes(ctx context.Context, q store.Queryer, who model.Actor, byRefKey bool, lookups []edgeRow) (map[[2]string]placedNode, error) {
+	read, _, err := queueNodes(ctx, who, byRefKey, noScopes, lookups, nodeRegistry)
+	if err != nil {
+		return nil, err
+	}
+	return read.placed(ctx, q)
+}
+
+func (r *nodeRead) placed(ctx context.Context, q store.Queryer) (map[[2]string]placedNode, error) {
+	nodes := map[[2]string]placedNode{}
+	for _, load := range r.loads {
 		if err := load.identify(nodes); err != nil {
 			return nil, err
 		}
 	}
-	return nodes, read.send(ctx, q)
+	return nodes, r.send(ctx, q)
 }
 
-func (l *nodeLoad) identify(nodes map[[2]string]nodeIdentity) error {
+type rowIdentity struct{ columns, node, holder, madeAt, issue string }
+
+func rowIs(kind, columns string) rowIdentity {
+	return rowIdentity{columns: columns, node: `node_id, '` + kind + `', node_id, coalesce(node_project, '')`, madeAt: `node_made_at`}
+}
+
+func itemRowIs(kind ItemKind, columns string) rowIdentity {
+	row := rowIs(string(kind), columns)
+	row.issue = `node_issue`
+	return row
+}
+
+func blockRowOf(holder, columns string) rowIdentity {
+	return rowIdentity{columns: columns, node: `node_id, 'block', node_id, coalesce(node_project, '')`, holder: `'` + holder + `', holder_id`}
+}
+
+func (l *nodeLoad) identify(nodes map[[2]string]placedNode) error {
 	if l.identity.node == "" {
 		return fmt.Errorf("refs: the loader of the kind %s does not say which node a row of its statement is", l.kind)
 	}
-	l.sql = `select ` + l.identity.node + ` from (` + l.sql + `
+	l.sql = `select ` + l.identity.node + `, ` + cmp.Or(l.identity.holder, `null, null`) + `, ` + cmp.Or(l.identity.madeAt, `null::timestamptz`) + `, ` + cmp.Or(l.identity.issue, `null`) + ` from (` + l.sql + `
 		) loaded (` + l.identity.columns + `)`
 	l.scan = func(row pgx.CollectableRow) error {
 		var lookup string
-		var node nodeIdentity
-		var id *string
-		if err := row.Scan(&lookup, &node.kind, &id, &node.project); err != nil {
+		var node placedNode
+		var id, holderKind, holderID *string
+		if err := row.Scan(&lookup, &node.kind, &id, &node.project, &holderKind, &holderID, &node.madeAt, &node.issue); err != nil {
 			return fmt.Errorf("scan which node a %s is: %w", l.kind, err)
 		}
-		if id != nil {
-			node.id = *id
-			nodes[[2]string{l.kind, lookup}] = node
+		if id == nil {
+			return nil
 		}
+		node.id = *id
+		node.thing = Target{Kind: node.kind, ID: node.id}
+		if holderKind != nil && holderID != nil {
+			node.thing = Target{Kind: *holderKind, ID: *holderID}
+		}
+		nodes[[2]string{l.kind, lookup}] = node
 		return nil
 	}
 	return nil

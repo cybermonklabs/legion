@@ -544,5 +544,5 @@ func (s askSeedWriter) dismissThreads(ctx context.Context, login string, ids []s
 }
 
 func seedReferenceCheck(ref string, largest bool, counts []seedCount) askSeedCheck {
-	return askSeedCheck{Member: ref, Path: "/api/v2/references?to=" + url.QueryEscape(ref), Largest: largest, Counts: counts}
+	return askSeedCheck{Member: ref, Path: fmt.Sprintf("/api/v2/references?limit=%d&to=%s", listPageRows, url.QueryEscape(ref)), Largest: largest, Counts: counts}
 }

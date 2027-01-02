@@ -4,11 +4,12 @@
 #   - A list that its callers read whole is read by 200 rows, or by the 20 that a page with include=thread holds at most.
 #     On the census's seed one page is the whole list: at most 162 open asks, 7 asks a document and 91 references a
 #     target, and 15 asks or fewer on 99 issues in 100.
-#   - The 324 asks of the largest issue are 17 pages with their threads, and the 20 largest reference targets are
-#     33 to 65 pages each. Such a list has a line for its first, its middle and its last page, and each of the three
-#     carries a third of the list's reads times its pages.
-#   - The pages of those 20 targets are 49% of the reads of GET /api/v2/references, so the route's p95 is one of their
-#     deep pages. It does not compare with a run that reads each target in one answer, where they are 2%.
+#   - The 324 asks of the largest issue are 17 pages with their threads. That list has a line for its first, its middle
+#     and its last page, and each of the three carries a third of the list's reads times its pages.
+#   - The 20 largest reference targets have 33 to 65 times 200 links each. Each has one line, its first page, which
+#     carries the reads of all its pages: a later page is named by a token of the page before it, which no line can
+#     hold. These lines are 49% of the reads of GET /api/v2/references, so the route's p95 is one of these first pages.
+#     It compares neither with a run that read deep pages, nor with one that read each target in one answer.
 #   - me/threads and ask-threads are read by the page, 50 threads or 20 asks, and a line is one of those pages.
 #   - A list's line with neither limit nor include=thread reads the server's page of 50, as its callers do.
 #   - An Inbox line is the read that its caller sends: the web app the whole Inbox, the command its unread items. The
@@ -129,123 +130,43 @@
 70695 browser person GET /api/v2/references?to={ref_target}&limit=200 trees
 # requests_per_day=175
 175 agent agent GET /api/v2/references?to={ref_target}
-# requests_per_day=8937.175
-8937.175 agent agent GET /api/v2/references?to={largest_ref_1}&limit=200&offset=0
-# requests_per_day=8937.175
-8937.175 agent agent GET /api/v2/references?to={largest_ref_1}&limit=200&offset=6400
-# requests_per_day=8937.175
-8937.175 agent agent GET /api/v2/references?to={largest_ref_1}&limit=200&offset=12800
-# requests_per_day=8662.185
-8662.185 agent agent GET /api/v2/references?to={largest_ref_2}&limit=200&offset=0
-# requests_per_day=8662.185
-8662.185 agent agent GET /api/v2/references?to={largest_ref_2}&limit=200&offset=6200
-# requests_per_day=8662.185
-8662.185 agent agent GET /api/v2/references?to={largest_ref_2}&limit=200&offset=12400
-# requests_per_day=8662.185
-8662.185 agent agent GET /api/v2/references?to={largest_ref_3}&limit=200&offset=0
-# requests_per_day=8662.185
-8662.185 agent agent GET /api/v2/references?to={largest_ref_3}&limit=200&offset=6200
-# requests_per_day=8662.185
-8662.185 agent agent GET /api/v2/references?to={largest_ref_3}&limit=200&offset=12400
-# requests_per_day=8387.195
-8387.195 agent agent GET /api/v2/references?to={largest_ref_4}&limit=200&offset=0
-# requests_per_day=8387.195
-8387.195 agent agent GET /api/v2/references?to={largest_ref_4}&limit=200&offset=6000
-# requests_per_day=8387.195
-8387.195 agent agent GET /api/v2/references?to={largest_ref_4}&limit=200&offset=12000
-# requests_per_day=8249.7
-8249.7 agent agent GET /api/v2/references?to={largest_ref_5}&limit=200&offset=0
-# requests_per_day=8249.7
-8249.7 agent agent GET /api/v2/references?to={largest_ref_5}&limit=200&offset=5800
-# requests_per_day=8249.7
-8249.7 agent agent GET /api/v2/references?to={largest_ref_5}&limit=200&offset=11800
-# requests_per_day=7424.73
-7424.73 agent agent GET /api/v2/references?to={largest_ref_6}&limit=200&offset=0
-# requests_per_day=7424.73
-7424.73 agent agent GET /api/v2/references?to={largest_ref_6}&limit=200&offset=5200
-# requests_per_day=7424.73
-7424.73 agent agent GET /api/v2/references?to={largest_ref_6}&limit=200&offset=10600
-# requests_per_day=7149.74
-7149.74 agent agent GET /api/v2/references?to={largest_ref_7}&limit=200&offset=0
-# requests_per_day=7149.74
-7149.74 agent agent GET /api/v2/references?to={largest_ref_7}&limit=200&offset=5000
-# requests_per_day=7149.74
-7149.74 agent agent GET /api/v2/references?to={largest_ref_7}&limit=200&offset=10200
-# requests_per_day=6874.75
-6874.75 agent agent GET /api/v2/references?to={largest_ref_8}&limit=200&offset=0
-# requests_per_day=6874.75
-6874.75 agent agent GET /api/v2/references?to={largest_ref_8}&limit=200&offset=4800
-# requests_per_day=6874.75
-6874.75 agent agent GET /api/v2/references?to={largest_ref_8}&limit=200&offset=9800
-# requests_per_day=6737.255
-6737.255 agent agent GET /api/v2/references?to={largest_ref_9}&limit=200&offset=0
-# requests_per_day=6737.255
-6737.255 agent agent GET /api/v2/references?to={largest_ref_9}&limit=200&offset=4800
-# requests_per_day=6737.255
-6737.255 agent agent GET /api/v2/references?to={largest_ref_9}&limit=200&offset=9600
-# requests_per_day=6049.78
-6049.78 agent agent GET /api/v2/references?to={largest_ref_10}&limit=200&offset=0
-# requests_per_day=6049.78
-6049.78 agent agent GET /api/v2/references?to={largest_ref_10}&limit=200&offset=4200
-# requests_per_day=6049.78
-6049.78 agent agent GET /api/v2/references?to={largest_ref_10}&limit=200&offset=8600
-# requests_per_day=6049.78
-6049.78 agent agent GET /api/v2/references?to={largest_ref_11}&limit=200&offset=0
-# requests_per_day=6049.78
-6049.78 agent agent GET /api/v2/references?to={largest_ref_11}&limit=200&offset=4200
-# requests_per_day=6049.78
-6049.78 agent agent GET /api/v2/references?to={largest_ref_11}&limit=200&offset=8600
-# requests_per_day=6049.78
-6049.78 agent agent GET /api/v2/references?to={largest_ref_12}&limit=200&offset=0
-# requests_per_day=6049.78
-6049.78 agent agent GET /api/v2/references?to={largest_ref_12}&limit=200&offset=4200
-# requests_per_day=6049.78
-6049.78 agent agent GET /api/v2/references?to={largest_ref_12}&limit=200&offset=8600
-# requests_per_day=5637.295
-5637.295 agent agent GET /api/v2/references?to={largest_ref_13}&limit=200&offset=0
-# requests_per_day=5637.295
-5637.295 agent agent GET /api/v2/references?to={largest_ref_13}&limit=200&offset=4000
-# requests_per_day=5637.295
-5637.295 agent agent GET /api/v2/references?to={largest_ref_13}&limit=200&offset=8000
-# requests_per_day=5224.81
-5224.81 agent agent GET /api/v2/references?to={largest_ref_14}&limit=200&offset=0
-# requests_per_day=5224.81
-5224.81 agent agent GET /api/v2/references?to={largest_ref_14}&limit=200&offset=3600
-# requests_per_day=5224.81
-5224.81 agent agent GET /api/v2/references?to={largest_ref_14}&limit=200&offset=7400
-# requests_per_day=4949.82
-4949.82 agent agent GET /api/v2/references?to={largest_ref_15}&limit=200&offset=0
-# requests_per_day=4949.82
-4949.82 agent agent GET /api/v2/references?to={largest_ref_15}&limit=200&offset=3400
-# requests_per_day=4949.82
-4949.82 agent agent GET /api/v2/references?to={largest_ref_15}&limit=200&offset=7000
-# requests_per_day=4949.82
-4949.82 agent agent GET /api/v2/references?to={largest_ref_16}&limit=200&offset=0
-# requests_per_day=4949.82
-4949.82 agent agent GET /api/v2/references?to={largest_ref_16}&limit=200&offset=3400
-# requests_per_day=4949.82
-4949.82 agent agent GET /api/v2/references?to={largest_ref_16}&limit=200&offset=7000
-# requests_per_day=4812.325
-4812.325 agent agent GET /api/v2/references?to={largest_ref_17}&limit=200&offset=0
-# requests_per_day=4812.325
-4812.325 agent agent GET /api/v2/references?to={largest_ref_17}&limit=200&offset=3400
-# requests_per_day=4812.325
-4812.325 agent agent GET /api/v2/references?to={largest_ref_17}&limit=200&offset=6800
-# requests_per_day=4537.335
-4537.335 agent agent GET /api/v2/references?to={largest_ref_18}&limit=200&offset=0
-# requests_per_day=4537.335
-4537.335 agent agent GET /api/v2/references?to={largest_ref_18}&limit=200&offset=3200
-# requests_per_day=4537.335
-4537.335 agent agent GET /api/v2/references?to={largest_ref_18}&limit=200&offset=6400
-# requests_per_day=4537.335
-4537.335 agent agent GET /api/v2/references?to={largest_ref_19}&limit=200&offset=0
-# requests_per_day=4537.335
-4537.335 agent agent GET /api/v2/references?to={largest_ref_19}&limit=200&offset=3200
-# requests_per_day=4537.335
-4537.335 agent agent GET /api/v2/references?to={largest_ref_19}&limit=200&offset=6400
-# requests_per_day=4537.335
-4537.335 agent agent GET /api/v2/references?to={largest_ref_20}&limit=200&offset=0
-# requests_per_day=4537.335
-4537.335 agent agent GET /api/v2/references?to={largest_ref_20}&limit=200&offset=3200
-# requests_per_day=4537.335
-4537.335 agent agent GET /api/v2/references?to={largest_ref_20}&limit=200&offset=6400
+# requests_per_day=26811.525
+26811.525 agent agent GET /api/v2/references?to={largest_ref_1}&limit=200
+# requests_per_day=25986.555
+25986.555 agent agent GET /api/v2/references?to={largest_ref_2}&limit=200
+# requests_per_day=25986.555
+25986.555 agent agent GET /api/v2/references?to={largest_ref_3}&limit=200
+# requests_per_day=25161.585
+25161.585 agent agent GET /api/v2/references?to={largest_ref_4}&limit=200
+# requests_per_day=24749.1
+24749.1 agent agent GET /api/v2/references?to={largest_ref_5}&limit=200
+# requests_per_day=22274.19
+22274.19 agent agent GET /api/v2/references?to={largest_ref_6}&limit=200
+# requests_per_day=21449.22
+21449.22 agent agent GET /api/v2/references?to={largest_ref_7}&limit=200
+# requests_per_day=20624.25
+20624.25 agent agent GET /api/v2/references?to={largest_ref_8}&limit=200
+# requests_per_day=20211.765
+20211.765 agent agent GET /api/v2/references?to={largest_ref_9}&limit=200
+# requests_per_day=18149.34
+18149.34 agent agent GET /api/v2/references?to={largest_ref_10}&limit=200
+# requests_per_day=18149.34
+18149.34 agent agent GET /api/v2/references?to={largest_ref_11}&limit=200
+# requests_per_day=18149.34
+18149.34 agent agent GET /api/v2/references?to={largest_ref_12}&limit=200
+# requests_per_day=16911.885
+16911.885 agent agent GET /api/v2/references?to={largest_ref_13}&limit=200
+# requests_per_day=15674.43
+15674.43 agent agent GET /api/v2/references?to={largest_ref_14}&limit=200
+# requests_per_day=14849.46
+14849.46 agent agent GET /api/v2/references?to={largest_ref_15}&limit=200
+# requests_per_day=14849.46
+14849.46 agent agent GET /api/v2/references?to={largest_ref_16}&limit=200
+# requests_per_day=14436.975
+14436.975 agent agent GET /api/v2/references?to={largest_ref_17}&limit=200
+# requests_per_day=13612.005
+13612.005 agent agent GET /api/v2/references?to={largest_ref_18}&limit=200
+# requests_per_day=13612.005
+13612.005 agent agent GET /api/v2/references?to={largest_ref_19}&limit=200
+# requests_per_day=13612.005
+13612.005 agent agent GET /api/v2/references?to={largest_ref_20}&limit=200

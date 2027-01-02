@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"direction=out the items it cites, but a block of an ask, a comment or a message, " +
 			"which GET /api/v2/references lists; artifact is the cited document's row, or for a cited block the row of " +
 			"the document that holds it. limit 1 to 200 (default 50) and offset. " +
-			"GET /api/v2/references reads the edge kinds of one node, a page by position. 404 ARTIFACT_NOT_FOUND.",
+			"GET /api/v2/references answers one item for each thing, with every kind of its links. 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listArtifactReferencesV2,
 		Resource: "references", Kind: routing.KindCollection,
 		Query:       artifactReferencesV2Query{},

@@ -80,59 +80,10 @@ func (s *Server) readReferences(
 		s.WriteHandlerError(w, r, err)
 		return GraphReferencesRead{}, false
 	}
-	if query.Direction == "in" {
-		resolved, ok := s.wholeReference(w, r, ref, who, human)
-		if !ok {
-			return GraphReferencesRead{}, false
-		}
-		ref = resolved
-		target, _ := refs.TargetOf(ref)
-		query.Kind, query.ID = target.Kind, target.ID
-	}
-	var node model.GraphNode
-	if ref.Kind == "block" && query.Kind != graphstore.KindLensBlock {
-		if ref.Item != "" {
-			node, err = s.itemBlockReferenceNode(r.Context(), who, query, ref)
-		} else {
-			node, err = graphkit.Of(s.Server).BlockReferenceNode(r.Context(), who, query, ref)
-		}
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return GraphReferencesRead{}, false
-		}
-	} else {
-		var found bool
-		if query.Direction == "out" && ref.Kind == "artifact" {
-			address := query.ID
-			if node, found, err = graphkit.DocumentAtAddress(r.Context(), s.Deps.Store.Pool, who, address); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return GraphReferencesRead{}, false
-			}
-			if !found {
-				s.WriteHandlerError(w, r, core.Errorf(apicode.NotFound, "no document at %s", address))
-				return GraphReferencesRead{}, false
-			}
-			query.ID = node.ID
-		} else {
-			nodeCtx := r.Context()
-			if query.Direction == "in" {
-				nodeCtx = refs.WithResultNodes(nodeCtx)
-			}
-			if node, found, err = refs.Node(nodeCtx, s.Deps.Store.Pool, who, query.Kind, query.ID, query.Direction == "in"); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return GraphReferencesRead{}, false
-			}
-			if !found {
-				s.WriteHandlerError(w, r, core.Errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID))
-				return GraphReferencesRead{}, false
-			}
-			if query.Direction == "in" && ref.Kind == "artifact" {
-				if node, err = s.movedDocumentNode(r.Context(), who, query.ID, node); err != nil {
-					s.WriteHandlerError(w, r, err)
-					return GraphReferencesRead{}, false
-				}
-			}
-		}
+	node, query, err := s.referencedNode(r.Context(), who, query, ref, human)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return GraphReferencesRead{}, false
 	}
 	pinRemoved := node.Pin != nil && node.Pin.State == "removed"
 	readEdges := !nodeOnly && !pinRemoved && (len(query.Kinds) > 0 || len(unknownKinds) == 0)
@@ -158,6 +109,53 @@ func (s *Server) readReferences(
 		return GraphReferencesRead{}, false
 	}
 	return GraphReferencesRead{Node: read, Edges: edges, UnknownKinds: unknownKinds}, true
+}
+
+func (s *Server) referencedNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref, human bool) (model.GraphNode, refs.Query, error) {
+	pool := s.Deps.Store.Pool
+	if query.Direction == "in" {
+		whole, err := s.wholeReference(ctx, ref, who, human)
+		if err != nil {
+			return model.GraphNode{}, query, err
+		}
+		ref = whole
+		target, _ := refs.TargetOf(ref)
+		query.Kind, query.ID = target.Kind, target.ID
+	}
+	switch {
+	case ref.Kind == "block" && query.Kind != graphstore.KindLensBlock:
+		if ref.Item != "" {
+			node, err := s.itemBlockReferenceNode(ctx, who, query, ref)
+			return node, query, err
+		}
+		node, err := graphkit.Of(s.Server).BlockReferenceNode(ctx, who, query, ref)
+		return node, query, err
+	case query.Direction == "out" && ref.Kind == "artifact":
+		node, found, err := graphkit.DocumentAtAddress(ctx, pool, who, query.ID)
+		if err != nil {
+			return model.GraphNode{}, query, err
+		}
+		if !found {
+			return model.GraphNode{}, query, core.Errorf(apicode.NotFound, "no document at %s", query.ID)
+		}
+		query.ID = node.ID
+		return node, query, nil
+	}
+	nodeCtx := ctx
+	if query.Direction == "in" {
+		nodeCtx = refs.WithResultNodes(nodeCtx)
+	}
+	node, found, err := refs.Node(nodeCtx, pool, who, query.Kind, query.ID, query.Direction == "in")
+	if err != nil {
+		return model.GraphNode{}, query, err
+	}
+	if !found {
+		return model.GraphNode{}, query, core.Errorf(apicode.NotFound, "no %s at %s", query.Kind, query.ID)
+	}
+	if query.Direction == "in" && ref.Kind == "artifact" {
+		node, err = s.movedDocumentNode(ctx, who, query.ID, node)
+	}
+	return node, query, err
 }
 
 func (s *Server) shapeGraphReads(ctx context.Context, node model.GraphNode, list graphEdgeList, footnoted []refs.Edge, trees bool) (GraphNodeRead, []GraphEdgeRead, error) {
@@ -198,32 +196,27 @@ func projectStatusReference(node *model.GraphNode, sees func(string) bool) {
 	}
 }
 
-func (s *Server) wholeReference(w http.ResponseWriter, r *http.Request, ref text.Ref, who model.Actor, human bool) (text.Ref, bool) {
+func (s *Server) wholeReference(ctx context.Context, ref text.Ref, who model.Actor, human bool) (text.Ref, error) {
 	block := ref.Kind == "block" && ref.Item == ""
 	kind, scope, written, ok := refs.PrefixScope(mentions.Prefix{Ref: ref, Block: block})
 	if !ok || !mentions.IsIDPrefix(written) {
-		return ref, true
+		return ref, nil
 	}
-	projects, err := s.RequestViewer(r.Context())
+	projects, err := s.RequestViewer(ctx)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return ref, false
+		return ref, err
 	}
 	viewer := refs.Viewer{Human: human, Origins: s.Deps.Origins, Projects: projects, Documents: true}
-	whole, err := s.WholeID(r.Context(), s.Deps.Store.Pool, kind, scope, written, who, viewer)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return ref, false
-	}
-	if whole == "" {
-		return ref, true
+	whole, err := s.WholeID(ctx, s.Deps.Store.Pool, kind, scope, written, who, viewer)
+	if err != nil || whole == "" {
+		return ref, err
 	}
 	if block {
 		ref.Block = whole
 	} else {
 		ref.ID = whole
 	}
-	return ref, true
+	return ref, nil
 }
 
 const sourceQuestionsVary = "Cookie"
@@ -515,7 +508,11 @@ func postIsDeleted(ctx context.Context, q store.Queryer, kind refs.ItemKind, ite
 }
 
 func parseReferencesQuery(values url.Values, origins text.Origins) (refs.Query, text.Ref, []string, error) {
-	query, ref, unknownKinds, err := referencesQueryFor(values.Get("to"), values.Get("from"), values.Get("kind"), origins)
+	var kinds []string
+	if listed := strings.TrimSpace(values.Get("kind")); listed != "" {
+		kinds = strings.Split(listed, ",")
+	}
+	query, ref, unknownKinds, err := referencesQueryFor(values.Get("to"), values.Get("from"), kinds, origins)
 	if err != nil {
 		return refs.Query{}, text.Ref{}, nil, err
 	}
@@ -543,7 +540,7 @@ func parseReferencesQuery(values url.Values, origins text.Origins) (refs.Query, 
 
 var dependencyKinds = []string{string(notes.Build), string(notes.Runtime)}
 
-func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Query, text.Ref, []string, error) {
+func referencesQueryFor(to, from string, kinds []string, origins text.Origins) (refs.Query, text.Ref, []string, error) {
 	to, from = strings.TrimSpace(to), strings.TrimSpace(from)
 	if (to == "") == (from == "") {
 		return refs.Query{}, text.Ref{}, nil, core.Errorf(apicode.InvalidReference, "exactly one of to or from is required")
@@ -559,17 +556,7 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 	target, _ := refs.TargetOf(ref)
 	query := refs.Query{Origins: origins, Direction: direction, Kind: target.Kind, ID: target.ID}
 	var unknownKinds []string
-	if kinds := strings.TrimSpace(kinds); kinds != "" {
-		linkKinds := pmdoc.LinkKinds()
-		for _, kind := range strings.Split(kinds, ",") {
-			kind = strings.TrimSpace(kind)
-			if !slices.Contains(blockwire.GraphEdgeKinds, kind) && !slices.Contains(linkKinds, kind) {
-				unknownKinds = append(unknownKinds, kind)
-				continue
-			}
-			query.Kinds = append(query.Kinds, kind)
-		}
-	}
+	query.Kinds, unknownKinds = knownEdgeKinds(kinds)
 	if len(query.Kinds) == 0 {
 		switch {
 		case direction == "in" && ref.Kind == "ask":
@@ -579,6 +566,23 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 		}
 	}
 	return query, ref, unknownKinds, nil
+}
+
+func edgeKinds() []string {
+	return slices.Compact(slices.Sorted(slices.Values(slices.Concat(blockwire.GraphEdgeKinds, pmdoc.LinkKinds()))))
+}
+
+func knownEdgeKinds(listed []string) (known, unknown []string) {
+	kinds := edgeKinds()
+	for _, kind := range listed {
+		kind = strings.TrimSpace(kind)
+		if slices.Contains(kinds, kind) {
+			known = append(known, kind)
+		} else {
+			unknown = append(unknown, kind)
+		}
+	}
+	return known, unknown
 }
 
 func (s *Server) inReferencesListRead(ctx context.Context, who model.Actor, query refs.Query, trees bool) (graphEdgeList, error) {

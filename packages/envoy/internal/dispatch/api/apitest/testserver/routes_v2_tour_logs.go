@@ -67,9 +67,24 @@ func logsTourSteps() []TourStep {
 			},
 		},
 		{
-			Method: http.MethodGet, Pattern: "/references", Name: "the mentions above a source_seq", Status: http.StatusOK,
+			Method: http.MethodGet, Pattern: "/references", Name: "what a document links to", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return TourRequest{Query: url.Values{"to": {"dispatch://" + tour.Issue(t).Key}, "after": {"0"}}, As: alice}
+				return TourRequest{Query: url.Values{"from": {"dispatch://" + tour.Issue(t).Key + "/spec"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/references", Name: "what links to a comment", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				return TourRequest{Query: url.Values{"to": {"dispatch://" + issue.Key + "/comment/" + tour.Comment(t, issue)}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/references", Name: "the links from one document to another", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				key := tour.Issue(t).Key
+				linking := tour.IssueDocument(t, key, "tour-linking.md", "# Links\n\nThe spec is dispatch://"+key+"/spec.")
+				return TourRequest{Query: url.Values{"from": {"dispatch://" + key + "/artifact/" + linking.Slug}, "to": {"dispatch://" + key + "/spec"}}, As: alice}
 			},
 		},
 		{

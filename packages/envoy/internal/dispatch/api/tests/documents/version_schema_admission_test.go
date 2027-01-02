@@ -188,8 +188,8 @@ func declaredPinnedFootnotes(t *testing.T) {
 	for index, v := range variants {
 		t.Run(v.Name, func(t *testing.T) {
 			pinned := url.Values{"to": {"dispatch://" + issues[index].Key + "/spec#b-r1@v1"}}.Encode()
-			for _, target := range []string{"/api/v1/references?" + pinned, "/api/v2/references?" + pinned} {
-				tree := apitest.TreeAt(t, handler, target, "node.pin.text_tree")
+			for target, path := range map[string]string{"/api/v1/references?" + pinned: "node.pin.text_tree", "/api/v2/references?" + pinned: "to.pin.text_tree"} {
+				tree := apitest.TreeAt(t, handler, target, path)
 				if labelled := strings.Contains(string(tree), "footnote_reference"); labelled == v.Newer {
 					t.Errorf("GET %s (footnoteParseOf) over %s draws the pin's tree with footnote labels %t, want %t:\n\t%s", target, v.Name, labelled, !v.Newer, tree)
 				}
@@ -233,7 +233,7 @@ func declaredLatestFootnotes(t *testing.T) {
 			unpinned := url.Values{"to": {requirement}}.Encode()
 			reads := []drawnTree{
 				{"/api/v1/references?" + unpinned, "node.text_tree"},
-				{"/api/v2/references?" + unpinned, "node.text_tree"},
+				{"/api/v2/references?" + unpinned, "to.text_tree"},
 				{"/api/v1/issues/" + issue.Key + "/proposed", "nodes.0.excerpt.text_tree"},
 			}
 			for _, route := range testserver.ReferenceTargetsRoutes {
@@ -819,9 +819,11 @@ func declaredOwedBlockText(t *testing.T) {
 					rig.RequireOwed(what, response)
 					continue
 				}
-				read := apitest.DecodeBody[struct {
-					Node model.GraphNode `json:"node"`
-				}](t, apitest.WantStatus(t, what, response, http.StatusOK)).Node
+				body := apitest.WantStatus(t, what, response, http.StatusOK).Body.Bytes()
+				if strings.HasPrefix(target, "/api/v2/") {
+					body = apitest.AsGraphReferences(t, body)
+				}
+				read := apitest.DecodeAnswer[model.GraphReferences](t, body).Node
 				if read.ID != rig.RefKey+"#d1" || !strings.Contains(read.Text, words) {
 					t.Errorf("%s answers the node %s with the text %q, want %s#d1 with its words %q as version %d holds them",
 						what, read.ID, read.Text, rig.RefKey, words, rig.Owed)

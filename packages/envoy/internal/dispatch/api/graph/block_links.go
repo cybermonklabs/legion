@@ -25,7 +25,7 @@ func (s *Server) getBlockLinks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	documents, err := s.blockLinkDocuments(r.Context(), caller, [2]string{query.Get("from"), query.Get("to")}, apicode.NotFound)
+	documents, err := s.blockLinkDocuments(r.Context(), caller, [2]string{query.Get("from"), query.Get("to")}, apicode.InvalidReference, apicode.NotFound)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -38,11 +38,11 @@ func (s *Server) getBlockLinks(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, model.BlockLinks{From: documents[0], To: documents[1], Links: links})
 }
 
-func (s *Server) blockLinkDocuments(ctx context.Context, caller model.Actor, raws [2]string, notFound apicode.Code) ([2]model.GraphNode, error) {
+func (s *Server) blockLinkDocuments(ctx context.Context, caller model.Actor, raws [2]string, invalid, missing apicode.Code) ([2]model.GraphNode, error) {
 	var documents [2]model.GraphNode
 	for index, param := range [2]string{"from", "to"} {
 		raw := strings.TrimSpace(raws[index])
-		ref, err := s.blockLinksReference(param, raw)
+		ref, err := s.blockLinksReference(param, raw, invalid)
 		if err != nil {
 			return documents, err
 		}
@@ -51,17 +51,17 @@ func (s *Server) blockLinkDocuments(ctx context.Context, caller model.Actor, raw
 			return documents, err
 		}
 		if !found {
-			return documents, core.Errorf(notFound, "no document %s", raw)
+			return documents, core.Errorf(missing, "no document %s", raw)
 		}
 		documents[index] = document
 	}
 	return documents, nil
 }
 
-func (s *Server) blockLinksReference(param, raw string) (text.Ref, error) {
+func (s *Server) blockLinksReference(param, raw string, invalid apicode.Code) (text.Ref, error) {
 	ref, ok := text.ParseRef(raw, s.Deps.Origins)
 	if !ok || ref.Kind != "artifact" || ref.Session != "" {
-		return text.Ref{}, core.Errorf(apicode.InvalidReference, "%s must name a document: dispatch://KEY/spec, dispatch://KEY/artifact/<slug> or dispatch://PROJECT/artifact/<slug>", param)
+		return text.Ref{}, core.Errorf(invalid, "%s must name a document: dispatch://KEY/spec, dispatch://KEY/artifact/<slug> or dispatch://PROJECT/artifact/<slug>", param)
 	}
 	return ref, nil
 }

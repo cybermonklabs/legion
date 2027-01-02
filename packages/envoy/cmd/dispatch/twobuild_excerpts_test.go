@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -417,18 +418,12 @@ func readBothReferencesRoutes(t *testing.T, label string, p *dispatchProcess, lo
 	if err := json.Unmarshal(v1Resp.body, &v1); err != nil {
 		t.Fatalf("%s: decode /api/v1/references?%s: %v\nbody=%s", label, encoded, err, v1Resp.body)
 	}
-	var v2 struct {
-		Node  model.GraphNode   `json:"node"`
-		Items []model.GraphEdge `json:"items"`
-	}
-	if err := json.Unmarshal(v2Resp.body, &v2); err != nil {
-		t.Fatalf("%s: decode /api/v2/references?%s: %v\nbody=%s", label, encoded, err, v2Resp.body)
-	}
+	v2 := v2References(t, v2Resp.body)
 	if v1.Node.Kind != v2.Node.Kind || v1.Node.Ref != v2.Node.Ref || !sameBlockPin(v1.Node.Pin, v2.Node.Pin) {
 		t.Fatalf("%s (%s ?%s): node differs between v1 (%#v) and v2 (%#v)", label, login, encoded, v1.Node, v2.Node)
 	}
 	v1Edges := sortedGraphEdges(v1.Edges)
-	v2Edges := sortedGraphEdges(v2.Items)
+	v2Edges := sortedGraphEdges(v2.Edges)
 	if len(v1Edges) != len(v2Edges) {
 		t.Fatalf("%s (%s ?%s): v1 listed %d edges, v2 listed %d\nv1=%#v\nv2=%#v",
 			label, login, encoded, len(v1Edges), len(v2Edges), v1Edges, v2Edges)
@@ -445,6 +440,25 @@ func readBothReferencesRoutes(t *testing.T, label string, p *dispatchProcess, lo
 		}
 	}
 	return twoBuildRouteAnswer{Status: v1Resp.status, Node: v1.Node, Edges: v1Edges}
+}
+
+func v2References(t *testing.T, body []byte) model.GraphReferences {
+	t.Helper()
+	var eachLink struct {
+		Node  *model.GraphNode  `json:"node"`
+		Items []model.GraphEdge `json:"items"`
+	}
+	if err := json.Unmarshal(body, &eachLink); err != nil {
+		t.Fatalf("decode the answer of /api/v2/references: %v\nbody=%s", err, body)
+	}
+	if eachLink.Node != nil {
+		return model.GraphReferences{Node: *eachLink.Node, Edges: eachLink.Items}
+	}
+	var eachThing model.GraphReferences
+	if err := json.Unmarshal(apitest.AsGraphReferences(t, body), &eachThing); err != nil {
+		t.Fatalf("decode the answer of /api/v2/references: %v\nbody=%s", err, body)
+	}
+	return eachThing
 }
 
 func sameBlockPin(a, b *model.BlockPin) bool {

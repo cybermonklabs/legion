@@ -61,8 +61,12 @@ func (links namedLinks) requireEdges(t *testing.T, handler http.Handler, target,
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
+	body := response.Body.Bytes()
+	if list == "links" {
+		body, list = apitest.AsGraphReferences(t, body), "edges"
+	}
 	var edges []model.GraphEdge
-	if err := json.Unmarshal(apitest.DecodeBody[map[string]json.RawMessage](t, response)[list], &edges); err != nil {
+	if err := json.Unmarshal(readAnswer[map[string]json.RawMessage](t, body)[list], &edges); err != nil {
 		t.Fatalf("GET %s: read its %s: %v in %s", target, list, err, response.Body.String())
 	}
 	names := map[string]string{}
@@ -219,7 +223,7 @@ func TestEachLinkIsAnsweredUnderTheNameItWasAskedBy(t *testing.T) {
 				}
 				query := links.query(t, tc.node, tc.kinds)
 				links.requireEdges(t, handler, "/api/v1/references?"+query.Encode(), "edges", v1)
-				links.requireEdges(t, handler, "/api/v2/references?"+query.Encode(), "items", v2)
+				links.requireEdges(t, handler, "/api/v2/references?"+query.Encode(), "links", v2)
 				if tc.node != parent && tc.node != blocker || tc.kinds == "" {
 					continue
 				}

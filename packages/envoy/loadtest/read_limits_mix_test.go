@@ -69,7 +69,8 @@ func TestTheReadLimitsMixDrivesEveryReadLimitsRoute(t *testing.T) {
 	}
 	for i, node := range census.References.Largest {
 		target := fmt.Sprintf("{largest_ref_%d}", i+1)
-		heaviest[target] = heavyRead{412485. / 1000, node.total(), page, "to=" + target + "&limit=200"}
+		pages := (node.total() + page - 1) / page
+		heaviest[target] = heavyRead{reads: 412485. / 1000 * float64(pages), query: "to=" + target + "&limit=200"}
 	}
 	if len(heaviest) != 3+largestReferenceCount {
 		t.Fatalf("the census has %d of the largest targets, want %d", len(heaviest)-3, largestReferenceCount)

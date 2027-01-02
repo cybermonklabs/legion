@@ -72,7 +72,7 @@ func loadInteractionNodes(read *nodeRead, _ string, _ bool, ids []string, nodes 
 		nodes[[2]string{graphstore.KindInteraction, node.ID}] = resolvedNode{GraphNode: node, text: words, wholeText: true}
 		return nil
 	})
-	load.identity = rowIs(graphstore.KindInteraction, `node_id, _, _, _, _, node_project`)
+	load.identity = rowIs(graphstore.KindInteraction, `node_id, _, node_made_at, _, _, node_project`)
 	return nil
 }
 

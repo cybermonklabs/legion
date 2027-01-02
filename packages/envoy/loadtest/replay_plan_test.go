@@ -918,9 +918,9 @@ func TestReplayReadsWithFractionAndMix(t *testing.T) {
 		rkRead: {{"GET /api/v2/issues/{key}?include=open_asks,progress,reach [read]",
 			"GET /api/v2/issues/{key}/references?relation=links&limit=200&offset=0 [read]",
 			"GET /api/v2/issues/{key}/references?relation=linked_from&limit=200&offset=0 [read]"}, {"GET /api/v2/issues/{key}/events?after={after}&limit=10 [read]"},
-			{"GET /api/v2/references?to={key_ref}&limit=200&offset=0 [read]", "GET /api/v2/references?from={key_ref}&limit=200&offset=0 [read]"}},
+			{"GET /api/v2/references?to={key_ref}&limit=200 [read]", "GET /api/v2/references?from={key_ref}&limit=200 [read]"}},
 		rkDocRead:    {{"GET /api/v2/issues/{key} [docread]"}, {"GET /api/v2/artifacts/{id}?include=text [docread]", "GET /api/v2/issues/{key}/comments?artifact={id}&limit=200&offset=0 [docread]"}},
-		rkCommentRef: {{"GET /api/v2/comments/{id} [commentref]"}, {"GET /api/v2/references?to={comment_ref}&limit=200&offset=0 [commentref]", "GET /api/v2/references?from={comment_ref}&limit=200&offset=0 [commentref]"}},
+		rkCommentRef: {{"GET /api/v2/comments/{id} [commentref]"}, {"GET /api/v2/references?to={comment_ref}&limit=200 [commentref]", "GET /api/v2/references?from={comment_ref}&limit=200 [commentref]"}},
 		rkSearch:     {{"GET /api/v2/search-results?q={q}&project={project}&limit=20&offset=0 [search]"}},
 	}
 	if !reflect.DeepEqual(seen, want) {

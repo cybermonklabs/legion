@@ -294,7 +294,7 @@ func TestTheReferencesReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *te
 		kept.ChangedVersion != 1 || kept.ParentVersion == nil || *kept.ParentVersion != 1 {
 		t.Fatalf("?to= d0 while owed answers %+v, want the block d0 with its words, last changed at version 1, which wrote them", kept)
 	}
-	if read := apitest.DecodeBody[nodeRead](t, apitest.WantStatus(t, "GET /api/v2/references?to= d1", v2(rig.Address("d1")), http.StatusOK)).Node; read.ID != before.ID {
+	if read := apitest.DecodeAnswer[nodeRead](t, apitest.AsGraphReferences(t, apitest.WantStatus(t, "GET /api/v2/references?to= d1", v2(rig.Address("d1")), http.StatusOK).Body.Bytes())).Node; read.ID != before.ID {
 		t.Fatalf("GET /api/v2/references?to= d1 while owed answers %+v, want the block d1", read)
 	}
 	rig.RequireOwed("?to= the owed version's requirement r1", apitest.ReferencesAt(t, rig.Handler, "to", rig.Address("r1"), "alice"))

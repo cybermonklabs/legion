@@ -171,7 +171,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 
 	own := alice.references(t, handler, "from", interactionRef)
 	t.Logf("%s's ?from=%s: status=%d body=%s", alice.name, interactionRef, own.Code, own.Body.String())
-	if own.Code != http.StatusOK || apitest.DecodeBody[model.GraphReferences](t, own).Node.Ref != interactionRef {
+	if own.Code != http.StatusOK || apitest.DecodeAnswer[model.GraphReferences](t, apitest.AsGraphReferences(t, own.Body.Bytes())).Node.Ref != interactionRef {
 		t.Fatalf("%s reads its own run at %s: status=%d body=%s, want the interaction node", alice.name, interactionRef, own.Code, own.Body.String())
 	}
 	byRun := func(who interactionCredential) ([]model.GraphEdge, string) {
@@ -181,7 +181,7 @@ func requireARunIsReadByTheCredentialThatRecordedIt(t *testing.T, handler http.H
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s reads the comment's references: status=%d body=%s", who.name, response.Code, response.Body.String())
 		}
-		edges := slices.DeleteFunc(apitest.DecodeBody[core.Page[model.GraphEdge]](t, response).Items, func(edge model.GraphEdge) bool {
+		edges := slices.DeleteFunc(apitest.DecodeAnswer[model.GraphReferences](t, apitest.AsGraphReferences(t, response.Body.Bytes())).Edges, func(edge model.GraphEdge) bool {
 			return edge.Kind != graphstore.TupleChangedByRun && edge.Node.Kind != graphstore.KindInteraction
 		})
 		return edges, response.Body.String()

@@ -97,7 +97,6 @@ func TestV2LogPositions(t *testing.T) {
 		}
 		above := strconv.FormatInt(highest+1, 10)
 		refused(t, "/events", nil, url.Values{"after": {above}})
-		refused(t, "/references", nil, url.Values{"to": {"dispatch://" + forty["key"]}, "after": {above}})
 		if answer := read(t, "/events", nil, url.Values{"after": {strconv.FormatInt(highest, 10)}}); string(answer.Total) != "null" {
 			t.Fatalf("after the highest id itself: total %s, want null", answer.Total)
 		}
@@ -202,7 +201,6 @@ func TestV2LogPositions(t *testing.T) {
 		}{
 			"an issue's":               {"/issues/{key}/events", forty, nil},
 			"a document's":             {"/artifacts/{id}/events", map[string]string{"id": tour.Document(t)}, nil},
-			"the references":           {"/references", nil, url.Values{"to": {"dispatch://" + forty["key"]}}},
 			"the threads' unread":      {"/me/threads", nil, nil},
 			"the threads' whole inbox": {"/me/threads", nil, url.Values{"state": {"inbox"}}},
 		} {
@@ -226,7 +224,6 @@ func TestV2LogPositions(t *testing.T) {
 			"GET /api/v2/issues/{key}/events":          {Field: "seq", Type: "integer"},
 			"GET /api/v2/artifacts/{id}/events":        {Field: "seq", Type: "integer"},
 			"GET /api/v2/events":                       {Field: "id", Type: "integer"},
-			"GET /api/v2/references":                   {Field: "source_seq", Type: "integer"},
 			"GET /api/v2/me/threads":                   {Field: "dismissed_at,thread_id", Type: "time,id"},
 			"GET /api/v2/issues/{key}/ask-threads":     {Field: "last_activity_at,id", Type: "time,id"},
 			"GET /api/v2/issues/{key}/comment-threads": {Field: "last_activity_at,id", Type: "time,id"},

@@ -134,12 +134,7 @@ func referenceDependencyKinds(handler http.Handler, path, list, direction string
 		for _, id := range ids {
 			target := referencesTarget(path, direction, id, url.Values{"kind": {"depends_on"}})
 			answer := getJSONObject(t, handler, target)
-			items, ok := answer[list].([]any)
-			if !ok {
-				t.Fatalf("GET %s answers no list %s: %v", target, list, answer[list])
-			}
-			for _, item := range items {
-				edge, _ := item.(map[string]any)
+			for _, edge := range referenceEdges(t, answer, list) {
 				node, _ := edge["node"].(map[string]any)
 				other, _ := node["id"].(string)
 				other = strings.TrimPrefix(other, "CORE/")
@@ -265,15 +260,25 @@ func referencesTarget(path, direction, id string, query url.Values) string {
 	return path + "?" + values.Encode()
 }
 
-func referenceEdgeLines(t *testing.T, answer map[string]any, list string) []string {
+func referenceEdges(t *testing.T, answer map[string]any, list string) []map[string]any {
 	t.Helper()
-	items, ok := answer[list].([]any)
-	if !ok {
+	if _, listed := answer[list].([]any); !listed {
 		t.Fatalf("the answer holds no list %s: %v", list, answer[list])
 	}
-	lines := make([]string, 0, len(items))
-	for _, item := range items {
-		edge, _ := item.(map[string]any)
+	body := apitest.EncodedForTest(t, answer)
+	if list == "items" {
+		body = apitest.AsGraphReferences(t, body)
+	}
+	return apitest.DecodeAnswer[struct {
+		Edges []map[string]any `json:"edges"`
+	}](t, body).Edges
+}
+
+func referenceEdgeLines(t *testing.T, answer map[string]any, list string) []string {
+	t.Helper()
+	edges := referenceEdges(t, answer, list)
+	lines := make([]string, 0, len(edges))
+	for _, edge := range edges {
 		node, _ := edge["node"].(map[string]any)
 		kind := "-"
 		if value, held := edge["dependency_kind"]; held {
@@ -288,8 +293,8 @@ func referenceEdgeLines(t *testing.T, answer map[string]any, list string) []stri
 // TestTheReferencesReadKeepsOneDependencyKind holds dependency_kind on GET /api/v1/references and
 // GET /api/v2/references: build or runtime keeps the depends_on edges of that kind alone, out and
 // in, and drops every edge of another relation, as the affects edge of an issue that names the
-// component; on /api/v2 the page and its total count the kept edges alone, so a page of one still
-// totals every kept edge. A value that is not exactly build or runtime is refused, one with spaces
+// component; on /api/v2 a page of one holds one of the kept edges, each of which is the only one of
+// its component or issue here, and limit=0 counts them alone. A value that is not exactly build or runtime is refused, one with spaces
 // around it and the empty value among them, 400 INVALID_QUERY naming the parameter and the value,
 // and so is the key given twice, naming the parameter and how many times it is given. A query that
 // names dependency_kind, as sent or decoded, and holds a pair that does not decode is refused 400
@@ -325,16 +330,19 @@ func TestTheReferencesReadKeepsOneDependencyKind(t *testing.T) {
 				if read.list != "items" {
 					return
 				}
-				if total, _ := answer["total"].(float64); int(total) != len(row.want) {
-					t.Errorf("GET %s totals %v edges, want %d", target, answer["total"], len(row.want))
+				limited := func(limit string) (string, map[string]any) {
+					page := url.Values{"limit": {limit}}
+					maps.Copy(page, row.query)
+					paged := referencesTarget(read.path, row.direction, row.id, page)
+					return paged, getJSONObject(t, handler, paged)
 				}
-				page := url.Values{"limit": {"1"}}
-				maps.Copy(page, row.query)
-				paged := referencesTarget(read.path, row.direction, row.id, page)
-				answer = getJSONObject(t, handler, paged)
-				lines := referenceEdgeLines(t, answer, read.list)
-				if total, _ := answer["total"].(float64); int(total) != len(row.want) || len(lines) != 1 || !slices.Contains(row.want, lines[0]) {
-					t.Errorf("GET %s answers the page %q of %v edges, want one of %q and a total of %d", paged, lines, answer["total"], row.want, len(row.want))
+				paged, answer := limited("1")
+				if lines := referenceEdgeLines(t, answer, read.list); answer["total"] != nil || len(lines) != 1 || !slices.Contains(row.want, lines[0]) {
+					t.Errorf("GET %s answers the page %q and a total of %v, want one of %q and no total", paged, lines, answer["total"], row.want)
+				}
+				counted, answer := limited("0")
+				if total, _ := answer["total"].(float64); int(total) != len(row.want) || len(referenceEdgeLines(t, answer, read.list)) != 0 {
+					t.Errorf("GET %s answers %v, want a total of %d and no item", counted, answer, len(row.want))
 				}
 			})
 		}
@@ -609,13 +617,12 @@ var clientOfMainReads = []struct {
 	{"references-v1-to.shape.json", referencesTarget("/api/v1/references", "to", "store", url.Values{"kind": {"depends_on"}}), false, "edges"},
 	{"references-v1-to-dashboard.shape.json", referencesTarget("/api/v1/references", "to", "store", url.Values{"kind": {"depends_on"}}), true, "edges"},
 	{"references-v1-to-unfiltered-dashboard.shape.json", referencesTarget("/api/v1/references", "to", "delivery", nil), true, "edges"},
-	{"references-v2-from.shape.json", referencesTarget("/api/v2/references", "from", "delivery", url.Values{"kind": {"depends_on"}}), false, "items"},
 }
 
 // TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore holds the answers a client of main reads
 // to main's own (mainShapeProblems): the architecture tree with and without the dashboard's header,
 // the v1 references read from a component, to one, to one with the dashboard's header and to one
-// with no kind and that header, and the v2 references read from one. Its controls drop a field
+// with no kind and that header. Its controls drop a field
 // from an answer, as a server that stopped writing it would answer, and must fail naming where:
 // the queried node's made_by, which the CLI reads, and made_by, then parent_version, of the second
 // of two edges' nodes. The controls also compare required JSON fields with the encoder, including
@@ -760,7 +767,6 @@ func TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore(t *testing.T) {
 			want        []string
 		}{
 			{"references-v1-from.shape.json", "edges", false, fromDelivery},
-			{"references-v2-from.shape.json", "items", false, fromDelivery},
 			{"references-v1-to.shape.json", "edges", false, toStore},
 			{"references-v1-to-dashboard.shape.json", "edges", true, toStore},
 			{"references-v1-to-unfiltered-dashboard.shape.json", "edges", true, unfiltered},

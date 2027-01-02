@@ -33,7 +33,7 @@ func (s askSeedWriter) writeReferenceTargets(ctx context.Context, sf seedFile, p
 		if err != nil {
 			return err
 		}
-		ordinary[i] = seedReferenceCheck("dispatch://"+project+"/artifact/"+doc.Slug, false, []seedCount{p.ordinaryRefs[i].check("references", "items")})
+		ordinary[i] = seedReferenceCheck("dispatch://"+project+"/artifact/"+doc.Slug, false, []seedCount{p.ordinaryRefs[i].check("references", "links")})
 		return nil
 	}); err != nil {
 		return err
@@ -48,7 +48,7 @@ func (s askSeedWriter) writeReferenceTargets(ctx context.Context, sf seedFile, p
 		}
 		targets[i] = target
 		counts := make([]seedCount, 1, len(node.Edges)+1)
-		counts[0] = seedCount{Population: "references", Field: "items", Want: node.total()}
+		counts[0] = seedCount{Population: "references", Field: "links", Want: node.total()}
 		var itemBlocks int
 		for _, edge := range node.Edges {
 			switch edge.Kind {
@@ -60,7 +60,7 @@ func (s askSeedWriter) writeReferenceTargets(ctx context.Context, sf seedFile, p
 			if edge.Kind == "block" {
 				edge.Count += itemBlocks
 			}
-			counts = append(counts, seedCount{Population: "references_" + edge.Kind, Field: "items:" + edge.Kind, Want: edge.Count})
+			counts = append(counts, seedCount{Population: "references_" + edge.Kind, Field: "links:" + edge.Kind, Want: edge.Count})
 		}
 		largest[i] = seedReferenceCheck(target.ref, true, counts)
 		return nil

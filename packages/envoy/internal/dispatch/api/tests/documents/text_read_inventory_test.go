@@ -226,7 +226,7 @@ var (
 	scopedAnswerRows         = []scopedTextAt{{path: "rows[]", kind: "ask", id: "ask_id"}, {path: "rows[].reply", kind: "comment"}}
 	scopedAnswerItems        = []scopedTextAt{{path: "items[]", kind: "ask", id: "ask_id"}, {path: "items[].reply", kind: "comment"}}
 	scopedGraphNodes         = []scopedTextAt{{path: "node"}, {path: "node.parent"}, {path: "edges[].node"}, {path: "edges[].node.parent"}}
-	scopedGraphNodesV2       = []scopedTextAt{{path: "node"}, {path: "node.parent"}, {path: "items[].node"}, {path: "items[].node.parent"}}
+	scopedGraphNodesV2       = []scopedTextAt{{path: "to"}, {path: "to.parent"}, {path: "from"}, {path: "from.parent"}, {path: "items[].node"}, {path: "items[].node.parent"}, {path: "items[].links[].node"}, {path: "items[].links[].node.parent"}}
 	scopedDocumentCandidates = []scopedTextAt{{path: "candidates[]", kind: scopedReadDocument}}
 )
 
@@ -652,6 +652,11 @@ func scopedReadInventory() []scopedRead {
 			target: referenceTo("/api/v2/references", "cS", ""), texts: scopedGraphNodesV2, expect: scopedNames("cS")},
 		{route: "/api/v2/references", form: "a comment on the reserved document", kinds: comment,
 			target: referenceTo("/api/v2/references", "cD3", ""), texts: scopedGraphNodesV2, expect: scopedNames("cD3")},
+		{route: "/api/v2/references", form: "what a comment links to", kinds: comment,
+			target: func(f *scopedReadFixture) string {
+				return "/api/v2/references?from=" + url.QueryEscape(f.ref("cS"))
+			},
+			texts: scopedGraphNodesV2, expect: scopedNames("cS")},
 		{route: "/api/v2/references", form: "a short comment id", kinds: comment, status: http.StatusConflict,
 			target: shortReference("/api/v2/references", "comment", scopedReadCommentPrefix), texts: scopedCandidates, expect: scopedNames("pc1", "pc2")},
 		{route: "/api/v2/references", form: "a short ask id", kinds: ask, status: http.StatusConflict,
@@ -801,8 +806,11 @@ var scopedTextParts = slices.Concat(
 		{Answer: "GET /api/v2/search-results 200", Schema: "AskAnswerWithTrees", Path: "items[].ask.answer", Holders: []string{"items[]"}},
 		{Answer: "GET /api/v2/search-results 200", Schema: "AskResolutionWithTrees", Path: "items[].ask.resolution", Holders: []string{"items[]"}},
 		{Schema: "GraphExcerptWithTrees", Path: "edges[].excerpt", Holders: []string{"edges[].node", "edges[].node.parent"}},
-		{Schema: "GraphExcerptWithTrees", Path: "items[].excerpt", Holders: []string{"items[].node", "items[].node.parent"}},
+		{Schema: "GraphExcerptWithTrees", Path: "items[].links[].excerpt", Holders: []string{"items[].links[].node", "items[].links[].node.parent"}},
+		{Schema: "LinkedThingRead", Path: "items[]", Holders: []string{"items[].node", "items[].node.parent"}},
 		{Schema: "BlockPinRead", Path: "node.pin", Holders: []string{"node", "node.parent"}},
+		{Schema: "BlockPinRead", Path: "to.pin", Holders: []string{"to", "to.parent"}},
+		{Schema: "BlockPinRead", Path: "from.pin", Holders: []string{"from", "from.parent"}},
 		{Schema: "ReferenceLink", Path: "links[]", Holders: []string{"links[].node"}},
 		{Schema: "ReferenceLink", Path: "linked_from[]", Holders: []string{"linked_from[].node"}},
 		{Schema: "ReferenceLink", Path: "items[].row", Holders: []string{"items[].row.node"}},

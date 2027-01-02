@@ -603,7 +603,6 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 	pinned := "the chain's opening paragraph pinned to version " + strconv.Itoa(readBackChainAtTheCut)
 	add(pinned, "GET /api/v1/references", "/api/v1/references?"+url.Values{"to": {w.blockRef}}.Encode(), true)
 	add("the references to "+w.chain.name, "GET /api/v1/references", "/api/v1/references?"+url.Values{"to": {w.chainRef}}.Encode(), true)
-	add("the references to "+w.chain.name, "GET /api/v2/references", "/api/v2/references?"+url.Values{"to": {w.chainRef}}.Encode(), true)
 	targets := url.Values{"ref": {w.chainRef, w.blockRef}}.Encode()
 	add(w.chain.name+" and "+pinned, "GET /api/v1/reference-targets", "/api/v1/reference-targets?"+targets, true)
 	add(w.chain.name+" and "+pinned, "GET /api/v2/reference-targets", "/api/v2/reference-targets?"+targets, true)
@@ -924,6 +923,10 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	releasePlanIndex = world.holdPlanIndexGap(t, builds.database, previous, current)
 	currentReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, current))
 	requireSuccessesNameTheirCaller(t, builds.currentName(), currentReading)
+	byThing := readBothReferencesRoutes(t, "the "+builds.currentName()+" on the references to "+world.chain.name, current, dispatchTestLogin, url.Values{"to": {world.chainRef}})
+	if byThing.Status != http.StatusOK || len(byThing.Edges) == 0 {
+		t.Errorf("the %s answers the references to %s with %d and %d links, want some", builds.currentName(), world.chain.name, byThing.Status, len(byThing.Edges))
+	}
 	currentReading = manifest.withoutNewAbsentMarkers(builds.build.commit, currentReading)
 	previousReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, previous))
 	world.requirePlanTaskIdentities(t, "the current build after the pass", currentReading)

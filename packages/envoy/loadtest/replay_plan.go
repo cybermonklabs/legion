@@ -1292,8 +1292,8 @@ func (pl *replayPlanner) readAction(key, kind, eid string, j int, at time.Durati
 			uri := map[string]replayArg{"comment_ref": {Ref: new(issueRef(key)), Sub: &cref, URI: true}}
 			act.Stages = [][]*replayReq{
 				{{Method: "GET", Path: "/api/v2/comments/{id}", Params: map[string]replayArg{"id": refArg(cref)}}},
-				{{Method: "GET", Path: "/api/v2/references?to={comment_ref}&" + firstPage, Params: uri},
-					{Method: "GET", Path: "/api/v2/references?from={comment_ref}&" + firstPage, Params: uri}},
+				{{Method: "GET", Path: "/api/v2/references?to={comment_ref}&limit=200", Params: uri},
+					{Method: "GET", Path: "/api/v2/references?from={comment_ref}&limit=200", Params: uri}},
 			}
 			return act
 		}
@@ -1307,8 +1307,8 @@ func (pl *replayPlanner) readAction(key, kind, eid string, j int, at time.Durati
 	act.Kind = rkRead
 	read := getIssue(key)
 	read.Path += "?include=open_asks,progress,reach"
-	last := []*replayReq{{Method: "GET", Path: "/api/v2/references?to={key_ref}&" + firstPage, Params: issueURI},
-		{Method: "GET", Path: "/api/v2/references?from={key_ref}&" + firstPage, Params: issueURI}}
+	last := []*replayReq{{Method: "GET", Path: "/api/v2/references?to={key_ref}&limit=200", Params: issueURI},
+		{Method: "GET", Path: "/api/v2/references?from={key_ref}&limit=200", Params: issueURI}}
 	act.Stages = [][]*replayReq{
 		{read, {Method: "GET", Path: "/api/v2/issues/{key}/references?relation=links&" + firstPage, Params: params},
 			{Method: "GET", Path: "/api/v2/issues/{key}/references?relation=linked_from&" + firstPage, Params: params}},

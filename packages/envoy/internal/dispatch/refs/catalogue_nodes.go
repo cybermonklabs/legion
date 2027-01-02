@@ -39,7 +39,7 @@ func loadLensKindNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map
 		nodes[[2]string{graphstore.KindLensKind, node.ID}] = resolvedNode{GraphNode: node, text: words}
 		return nil
 	})
-	load.identity = rowIdentity{columns: `node_id`, node: `node_id, '` + graphstore.KindLensKind + `', node_id, ''`}
+	load.identity = rowIdentity{columns: `node_id, _, node_made_at`, node: `node_id, '` + graphstore.KindLensKind + `', node_id, ''`, madeAt: `node_made_at`}
 	return nil
 }
 
@@ -87,7 +87,7 @@ func loadConstraintNodes(read *nodeRead, _ string, _ bool, ids []string, nodes m
 		nodes[[2]string{graphstore.KindConstraint, node.ID}] = resolvedNode{GraphNode: node, text: text}
 		return nil
 	})
-	load.identity = rowIs(graphstore.KindConstraint, `node_id, _, _, _, _, node_project`)
+	load.identity = rowIs(graphstore.KindConstraint, `node_id, _, node_made_at, _, _, node_project`)
 	return nil
 }
 

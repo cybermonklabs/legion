@@ -50,6 +50,7 @@ type Query struct {
 	// ExcludeKinds drops edge kinds the caller never means by "referenced by": an ask's
 	// inbound `replies_to` edges are its own clarification thread, which its card renders.
 	ExcludeKinds []string
+	ExcludeOwn   bool
 	Since        *int64
 	// Through bounds a Since read at a safe horizon of the event log (events.Horizon), at or
 	// below which every event is final: event ids are not commit order, so a caller that moved
@@ -500,34 +501,11 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	if err != nil {
 		return nil, err
 	}
-	lookups := rows
-	atKind := blockKindAt(query.Kind)
-	for _, row := range rows {
-		if row.atBlock != nil {
-			lookups = append(lookups, edgeRow{otherKind: atKind, otherID: *row.atBlock})
-		}
-	}
-	nodes, err := resolveNodes(ctx, q, who, query.Direction == "out", allScopes, lookups)
+	nodes, err := resolveNodes(ctx, q, who, query.Direction == "out", allScopes, edgeEnds(query, rows))
 	if err != nil {
 		return nil, err
 	}
-	edges := make([]resolvedEdge, 0, len(rows))
-	for _, row := range rows {
-		node, found := nodes[[2]string{row.otherKind, row.otherID}]
-		if !found {
-			continue
-		}
-		edge := edgeOf(row, node, query)
-		if row.atBlock != nil {
-			block, found := nodes[[2]string{atKind, *row.atBlock}]
-			if !found {
-				continue
-			}
-			edge.Block = &block.GraphNode
-		}
-		edges = append(edges, edge)
-	}
-	return edges, nil
+	return edgesOf(query, rows, nodes), nil
 }
 
 func edgeOf(row edgeRow, node resolvedNode, query Query) resolvedEdge {
@@ -1364,12 +1342,6 @@ type nodeLoad struct {
 	identity  rowIdentity
 }
 
-type rowIdentity struct{ columns, node string }
-
-func rowIs(kind, columns string) rowIdentity {
-	return rowIdentity{columns: columns, node: `node_id, '` + kind + `', node_id, coalesce(node_project, '')`}
-}
-
 func (r *nodeRead) queue(what, sql string, args []any, scan func(pgx.CollectableRow) error) *nodeLoad {
 	load := &nodeLoad{what: what, sql: sql, args: args, scan: scan}
 	r.loads = append(r.loads, load)
@@ -1500,7 +1472,7 @@ func loadStoreNodes(read *nodeRead, kind string, _ bool, ids []string, nodes map
 		nodes[[2]string{kind, node.ID}] = resolvedNode{GraphNode: node}
 		return nil
 	})
-	load.identity = rowIdentity{columns: `node_id`, node: `node_id, '` + kind + `', node_id, ''`}
+	load.identity = rowIdentity{columns: `node_id, _, node_made_at`, node: `node_id, '` + kind + `', node_id, ''`, madeAt: `node_made_at`}
 	return nil
 }
 
@@ -1537,7 +1509,7 @@ func loadIssueNodes(read *nodeRead, _ string, _ bool, keys []string, nodes map[[
 		nodes[[2]string{"issue", node.ID}] = node
 		return nil
 	})
-	load.identity = rowIs("issue", `node_id, node_project`)
+	load.identity = rowIs("issue", `node_id, node_project, _, _, _, node_made_at`)
 	return nil
 }
 
@@ -1706,6 +1678,7 @@ func loadArtifactNodes(read *nodeRead, _ string, byRefKey bool, ids []string, no
 		nodes[[2]string{"artifact", lookup}] = resolvedNode{GraphNode: node, text: name, refKey: refKey}
 		return nil
 	})
+	load.identity = rowIs("artifact", `node_id, _, _, node_project, _, _, _, _, _, _, node_made_at`)
 	if byRefKey {
 		load.identity = artifactRowIdentity
 	}
@@ -1715,11 +1688,15 @@ func loadArtifactNodes(read *nodeRead, _ string, byRefKey bool, ids []string, no
 var artifactRowIdentity = func() rowIdentity {
 	const retired = `case when retired and deleted_at is null and issue_key is not null then `
 	return rowIdentity{
-		columns: `artifact_id, ref_key, issue_key, node_project, _, _, _, _, _, _, _, _, _, deleted_at, _, _, _, retired, retired_issue, retired_project`,
+		columns: `artifact_id, ref_key, issue_key, node_project, _, _, _, _, _, _, node_made_at, _, _, deleted_at, _, _, _, retired,
+			retired_issue, retired_project, _, _, _, retired_made_at`,
 		node: `ref_key, ` + retired + `'issue' else 'artifact' end, ` + retired + `retired_issue else artifact_id end, ` +
 			retired + `coalesce(retired_project, '') else node_project end`,
+		madeAt: retired + `retired_made_at else node_made_at end`,
 	}
 }()
+
+var unretiredRowIdentity = rowIdentity{columns: artifactRowIdentity.columns, node: `ref_key, 'artifact', artifact_id, node_project`, madeAt: `node_made_at`}
 
 var _ = declareNodeKind("block", resolvedKind(loadBlockNodes).withAccess(blockSourceReadable).withCountTest(referencedByBlockTest))
 
@@ -1804,7 +1781,7 @@ func loadBlockNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2
 		return nil
 	})
 	load.ownPlan = ownPlan
-	load.identity = rowIs("block", `node_id, _, _, _, _, _, _, _, _, node_project`)
+	load.identity = blockRowOf("artifact", `node_id, _, _, _, _, _, _, holder_id, _, node_project`)
 	return nil
 }
 
@@ -1995,7 +1972,7 @@ func loadAskNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]s
 		nodes[[2]string{"ask", id}] = resolvedNode{GraphNode: node, text: question, documentName: projectDocumentName(issueKey, project, slug, name)}
 		return nil
 	})
-	load.identity = rowIs("ask", `node_id, _, node_project`)
+	load.identity = itemRowIs(ItemAsk, `node_id, node_issue, node_project, _, _, _, _, node_made_at`)
 	return nil
 }
 
@@ -2095,7 +2072,7 @@ func loadCommentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[
 		nodes[[2]string{"comment", id}] = resolvedNode{GraphNode: node, text: body, documentName: projectDocumentName(issueKey, project, slug, name)}
 		return nil
 	})
-	load.identity = rowIs("comment", `node_id, _, node_project`)
+	load.identity = itemRowIs(ItemComment, `node_id, node_issue, node_project, _, _, _, _, node_made_at`)
 	return nil
 }
 
@@ -2149,7 +2126,7 @@ func loadMessageNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[
 		nodes[[2]string{"message", id}] = resolvedNode{GraphNode: node, text: body}
 		return nil
 	})
-	load.identity = rowIs("message", `node_id, _, node_project`)
+	load.identity = itemRowIs(ItemMessage, `node_id, node_issue, node_project, _, _, node_made_at`)
 	return nil
 }
 
@@ -2196,7 +2173,7 @@ func loadComponentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes ma
 		return nil
 	})
 	const address = `node_project || '/' || component_id`
-	load.identity = rowIdentity{columns: `node_project, component_id`, node: address + `, 'component', ` + address + `, node_project`}
+	load.identity = rowIdentity{columns: `node_project, component_id, _, node_made_at`, node: address + `, 'component', ` + address + `, node_project`, madeAt: `node_made_at`}
 	return nil
 }
 

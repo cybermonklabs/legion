@@ -299,7 +299,7 @@ func TestTheSeedFollowsEachCensusDistribution(t *testing.T) {
 			if row.name == "right twenty largest references, short p90" {
 				for i := range 20 {
 					check := askSeedCheck{Member: fmt.Sprintf("largest-%d", i), Largest: true,
-						Counts: []seedCount{{Population: "references", Field: "items", Want: 100}}}
+						Counts: []seedCount{{Population: "references", Field: "links", Want: 100}}}
 					sample = append(sample, seedObservation{Check: check, Counts: []int{100}, Bytes: 500})
 				}
 			}
@@ -380,17 +380,21 @@ func TestTheReadBackCountsLargestReferenceKinds(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		if _, err := fmt.Fprint(w, `{"node":{"kind":"artifact"},"total":3,"items":[{"kind":"mentions","direction":"in","node":{"kind":"block","parent":{"kind":"comment"}}},{"kind":"mentions","direction":"in","node":{"kind":"block","parent":{"kind":"artifact"}}},{"kind":"owned_by","direction":"in","node":{"kind":"comment"}}]}`); err != nil {
+		answer := `{"to":{"kind":"artifact"},"total":null,"next":"/api/v2/references?page_token=second&to=dispatch%3A%2F%2FLGA%2Fartifact%2Fnotes","items":[{"node":{"kind":"comment"},"links":[{"kind":"mentions","node":{"kind":"block","parent":{"kind":"comment"}}},{"kind":"owned_by","node":{"kind":"comment"}}]}]}`
+		if r.URL.Query().Get("page_token") == "second" {
+			answer = `{"to":{"kind":"artifact"},"total":null,"next":null,"items":[{"node":{"kind":"artifact"},"links":[{"kind":"mentions","node":{"kind":"block","parent":{"kind":"artifact"}}}]}]}`
+		}
+		if _, err := fmt.Fprint(w, answer); err != nil {
 			t.Error(err)
 		}
 	}))
 	defer srv.Close()
 	a := newAPI(srv.URL, "test", 1)
 	counts := []seedCount{
-		{Population: "references", Field: "items", Want: 3},
-		{Population: "references_comment_block", Field: "items:comment_block", Want: 1},
-		{Population: "references_block", Field: "items:block", Want: 2},
-		{Population: "references_comment", Field: "items:comment", Want: 1},
+		{Population: "references", Field: "links", Want: 3},
+		{Population: "references_comment_block", Field: "links:comment_block", Want: 1},
+		{Population: "references_block", Field: "links:block", Want: 2},
+		{Population: "references_comment", Field: "links:comment", Want: 1},
 	}
 	if err := verifySeedAsks(t.Context(), a, []askSeedCheck{seedReferenceCheck(ref, true, counts)}); err != nil {
 		t.Fatal(err)

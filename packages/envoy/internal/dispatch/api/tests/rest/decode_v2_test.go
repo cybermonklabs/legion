@@ -369,6 +369,9 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 	type untagged struct {
 		Project string
 	}
+	type sortDescendingByNothing struct {
+		Sort core.QuerySort `query:"sort" enum:"priority" descending:"made_at" default:"priority"`
+	}
 	type sortWithoutDefault struct {
 		Sort routing.QuerySort `query:"sort" enum:"priority"`
 	}
@@ -402,6 +405,7 @@ func TestARowTheV2DecoderCannotReadRefusesToMount(t *testing.T) {
 		names  string
 	}{
 		"an untagged field":                {func(row *core.RouteRowForTest) { row.Query = untagged{} }, "carries no query tag"},
+		"a descending field of no sort":    {func(row *core.RouteRowForTest) { row.Query = sortDescendingByNothing{} }, `its descending tag names "made_at", which its enum tag does not hold`},
 		"a sort with no default":           {func(row *core.RouteRowForTest) { row.Query = sortWithoutDefault{} }, "a sort names the order a query that names none is answered in"},
 		"an enum on a boolean":             {func(row *core.RouteRowForTest) { row.Query = enumOnABoolean{} }, "an enum holds a string"},
 		"a limit with a bound of its own":  {func(row *core.RouteRowForTest) { row.Query = limitWithItsOwnBound{} }, "the row's List bounds hold it"},

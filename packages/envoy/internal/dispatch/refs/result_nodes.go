@@ -74,6 +74,6 @@ func loadResultNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[
 		}
 		return nil
 	})
-	load.identity = rowIs(ResultNodeKind, `node_id, _, node_project`)
+	load.identity = rowIs(ResultNodeKind, `node_id, _, node_project, _, _, _, _, node_made_at`)
 	return nil
 }

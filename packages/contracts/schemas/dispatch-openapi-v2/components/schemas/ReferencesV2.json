@@ -1,40 +1,54 @@
 {
   "additionalProperties": false,
   "properties": {
+    "from": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GraphNodeRead"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "items": {
       "items": {
-        "$ref": "#/components/schemas/ReferenceEdgeV2"
+        "$ref": "#/components/schemas/LinkedThingRead"
       },
       "type": [
         "array",
         "null"
       ]
     },
-    "limit": {
-      "type": "integer"
+    "next": {
+      "type": [
+        "null",
+        "string"
+      ]
     },
-    "node": {
-      "$ref": "#/components/schemas/GraphNodeRead"
-    },
-    "offset": {
-      "type": "integer"
+    "to": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/GraphNodeRead"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "total": {
-      "type": "integer"
-    },
-    "unknown_kinds": {
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
+      "type": [
+        "null",
+        "integer"
+      ]
     }
   },
   "required": [
-    "node",
+    "to",
+    "from",
     "items",
     "total",
-    "limit",
-    "offset"
+    "next"
   ],
   "type": "object"
 }

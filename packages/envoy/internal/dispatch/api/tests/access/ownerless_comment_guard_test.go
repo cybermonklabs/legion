@@ -603,9 +603,14 @@ func (thread ownerlessThread) requireReferenceReadsSkipIt(t *testing.T, readers 
 			for _, key := range []string{thread.issue, unheld} {
 				comment := commentRef(key, thread.post)
 				block := refs.BlockRef(comment, thread.tailBlock)
-				for _, query := range []url.Values{{"to": {comment}}, {"to": {block}}, {"from": {comment}}, {"from": {block}}} {
-					step, answer := references(query)
-					requireOwnerlessRefused(t, step, answer, http.StatusNotFound, "NOT_FOUND")
+				for ref, code := range map[string]string{comment: "COMMENT_NOT_FOUND", block: "BLOCK_NOT_FOUND"} {
+					if version == "v1" {
+						code = "NOT_FOUND"
+					}
+					for _, end := range []string{"to", "from"} {
+						step, answer := references(url.Values{end: {ref}})
+						requireOwnerlessRefused(t, step, answer, http.StatusNotFound, code)
+					}
 				}
 			}
 			for _, control := range thread.controls {
@@ -764,6 +769,8 @@ func TestAShortIDSkipsAnOwnerlessComment(t *testing.T) {
 			requireNoOwnerlessText(t, path+" as "+reader.name, answer)
 			var named string
 			switch {
+			case strings.HasPrefix(path, "/api/v2/references?"):
+				named = apitest.DecodeAnswer[model.GraphReferences](t, apitest.AsGraphReferences(t, answer.Body.Bytes())).Node.ID
 			case strings.Contains(path, "/references?"):
 				named = apitest.DecodeBody[model.GraphReferences](t, answer).Node.ID
 			case strings.HasPrefix(path, "/api/v1/"):

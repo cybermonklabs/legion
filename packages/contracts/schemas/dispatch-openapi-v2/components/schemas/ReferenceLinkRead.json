@@ -4,21 +4,14 @@
     "at": {
       "$ref": "#/components/schemas/GraphNode"
     },
-    "block": {
-      "$ref": "#/components/schemas/GraphNode"
-    },
     "created_at": {
       "format": "date-time",
       "type": "string"
     },
-    "dependency_kind": {
-      "enum": [
-        "build",
-        "runtime"
-      ],
-      "type": "string"
+    "created_version": {
+      "type": "integer"
     },
-    "direction": {
+    "dependency_kind": {
       "type": "string"
     },
     "excerpt": {
@@ -39,7 +32,6 @@
   },
   "required": [
     "kind",
-    "direction",
     "node",
     "created_at",
     "source_seq"
