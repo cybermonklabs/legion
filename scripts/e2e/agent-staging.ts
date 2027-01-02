@@ -15,7 +15,7 @@ import {
 import * as http from "node:http";
 import * as net from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { Transform } from "node:stream";
 import { parseArgs } from "node:util";
 
@@ -788,7 +788,6 @@ async function workOf(issue: string): Promise<Workflow> {
 }
 
 // The default plan can start this task before the architect's plan replaces it; its agent is cancelled within seconds.
-// When the architect leaves the default plan as it is, the agent of this task does the work.
 const replaced = "default/implementer";
 
 function agentsIn(work: Workflow, role: string): string[] {
@@ -1006,7 +1005,6 @@ function programsIn(processes: Process[]) {
     return {
       role: known.role,
       agent,
-      // A command of an agent that was killed can run on, and it has the settings of the agent.
       program:
         withClaude.length > 0
           ? "claude-code"
@@ -1104,7 +1102,7 @@ const place = /^place-[1-9]\d*$/;
 function namedBy(
   slots: string[],
   work: Workflow,
-  sessions: Map<string, string>
+  sessions: Map<string, string | undefined>
 ): Map<string, string> {
   const launches = work.attempts.flatMap((attempt) => attempt.launches);
   const keys = [...new Set(launches.flatMap(({ agent_key }) => agent_key || []))];
@@ -1114,67 +1112,45 @@ function namedBy(
   };
   return new Map(slots.map((slot) => [slot, place.test(slot) ? nameOf(slot) : slot]));
 }
-function placedBy(claims: Claim[], issue: string): Map<string, string> {
+function placedBy(claims: Claim[], issue: string): Map<string, string | undefined> {
+  return new Map(claims.map((each) => [slotOf(each, issue) ?? "", each.session]));
+}
+
+const findJournals = "find . -path './*/agent/journal/state.json' -type f";
+function journaled(files: [string, string][]): Map<string, string | undefined> {
   return new Map(
-    claims.flatMap((each) => {
-      const slot = slotOf(each, issue);
-      return slot && each.session ? [[slot, each.session] as const] : [];
-    })
+    files.map(([path, text]) => [path.split("/")[1], JSON.parse(text).conversation?.id])
   );
 }
 
-// A place keeps the files of the agent before, so a task counts only when the program that runs now started it.
-async function taskSessions(
-  root: string,
-  proc: string,
-  places: { slot: string; pids: number[] }[]
-) {
-  const { readFile } = await import("node:fs/promises");
-  const read = (path: string) => readFile(path, "utf8").catch(() => "");
-  const boot = Number((await read(`${proc}/stat`)).match(/^btime (\d+)$/m)?.[1]);
-  const began = async (pid: number) => {
-    const ticks = (await read(`${proc}/${pid}/stat`)).replace(/^.*\) /s, "").split(" ")[19];
-    return boot + Number(ticks) / 100;
-  };
-  const sessions: [string, string][] = [];
-  for (const { slot, pids } of places) {
-    const task = JSON.parse((await read(`${root}/${slot}/agent/saved/task.json`)) || "{}");
-    const first = Math.min(...(await Promise.all(pids.map(began))));
-    if (task.session && Date.parse(task.at) / 1000 >= first) sessions.push([slot, task.session]);
-  }
-  return sessions;
-}
-
-// A case can stop the daemon, and then only the pod can say which agent has a place.
-async function sessionsBy(
-  daemon: () => Promise<Map<string, string>>,
-  pod: () => Promise<[string, string][]>
+async function namesBy(
+  slots: string[],
+  work: Workflow,
+  daemon: () => Promise<Map<string, string | undefined>>,
+  disk: () => Promise<Map<string, string | undefined>>
 ): Promise<Map<string, string>> {
-  try {
-    return await daemon();
-  } catch (error) {
-    const started = new Map(await pod());
-    if (started.size === 0) throw error;
-    return started;
-  }
+  if (!slots.some((slot) => place.test(slot))) return namedBy(slots, work, new Map());
+  let away: unknown;
+  const claimed = await daemon().catch((error) => {
+    away = error;
+  });
+  if (claimed) return namedBy(slots, work, claimed);
+  const names = namedBy(slots, work, await disk());
+  const unknown = slots.filter((slot) => place.test(names.get(slot) ?? slot));
+  if (unknown.length > 0)
+    throw new Error(`nobody can say which agent is in ${unknown.join(", ")}: ${away}`);
+  return names;
 }
 
 async function runningIn(issue: string, work: Workflow, processes: Process[]) {
   const running = programsIn(processes);
   const slots = running.map(({ agent }) => agent);
-  const places = running
-    .filter(({ agent }) => place.test(agent))
-    .map(({ agent, pids }) => ({ slot: agent, pids }));
-  const given = [stateDir, "/proc", places].map((each) => JSON.stringify(each)).join(", ");
-  const script = `(${taskSessions})(${given}).then((each) => console.log(JSON.stringify(each)))`;
-  const sessions =
-    places.length === 0
-      ? new Map<string, string>()
-      : await sessionsBy(
-          async () => placedBy(await claimsOf("--issue", issue), issue),
-          async () => JSON.parse(await inPod(await needPod(issue), "bun", "-e", script))
-        );
-  const names = namedBy(slots, work, sessions);
+  const names = await namesBy(
+    slots,
+    work,
+    async () => placedBy(await claimsOf("--issue", issue), issue),
+    async () => journaled(await filesOf(await needPod(issue), findJournals))
+  );
   return running.map((each) => ({
     ...each,
     slot: each.agent,
@@ -1447,11 +1423,20 @@ async function recordsOf(issue: string, token: string) {
 }
 
 type TurnEnd = { turn: string; number: number; at: string; reason: string; confirmed?: boolean };
-function turnsIn(files: [string, string][]) {
-  return files.map(([path, text]) => {
+function turnsIn(files: [string, string][], work: Workflow, role: string) {
+  const slotIn = (path: string) => path.split("/")[1];
+  const names = namedBy(
+    files.map(([path]) => slotIn(path)),
+    work,
+    journaled(files)
+  );
+  const agents = agentsIn(work, role);
+  const own = files.filter(([path]) => agents.includes(names.get(slotIn(path)) ?? ""));
+  if (own.length === 0) throw new Error(`the disk has no journal of an agent of ${role}`);
+  return own.map(([path, text]) => {
     const { open, ends = [] } = JSON.parse(text);
     return {
-      agent: path.split("/")[1],
+      agent: names.get(slotIn(path)),
       open: open ? { turn: open.id, kind: open.kind, at: Date.parse(open.started) / 1000 } : null,
       ends: (ends as (TurnEnd & { silent?: unknown; last_try?: boolean })[]).map((end) => ({
         turn: end.turn,
@@ -1984,8 +1969,7 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       return commitOf(issue, role);
     case "turns": {
       const [pod, work] = await Promise.all([needPod(issue), workOf(issue)]);
-      const paths = agentsIn(work, role).map((key) => `-path './${key}/agent/journal/state.json'`);
-      return turnsIn(await filesOf(pod, `find . \\( ${paths.join(" -o ")} \\) -type f`));
+      return turnsIn(await filesOf(pod, findJournals), work, role);
     }
     default:
       throw new Error(`there is no reading ${what}`);
@@ -2043,24 +2027,25 @@ function targetsIn(processes: Process[], { who, role, agents }: Target): number[
     .filter(({ agent, pids }) => agents.includes(agent) && pids.some(runsAgent))
     .flatMap(({ pids }) => pids);
 }
-// The directory of an agent in a place of the pod has the name of the place.
 function slotsOf(running: { slot: string; agent: string }[], keys: string[]): string[] {
   const own = running.filter(({ agent }) => keys.includes(agent));
   return [...new Set([...keys, ...own.map(({ slot }) => slot)])];
 }
-async function targetOf(issue: string, who: string, role: string, pod?: Pod): Promise<Target> {
+async function targetOf(issue: string, who: string, role: string, pod: Pod): Promise<Target> {
   if (!["agent", "envoy-agent", "launcher", "daemon"].includes(who))
     throw new Error(`nobody is called ${who}`);
   const work = await workOf(issue);
-  const running = pod
-    ? await runningIn(issue, work, processesIn(await inPod(pod, "bun", "-e", listing)))
-    : [];
+  const running = await runningIn(
+    issue,
+    work,
+    processesIn(await inPod(pod, "bun", "-e", listing))
+  );
   return { who, role, agents: slotsOf(running, agentsIn(work, role)) };
 }
 const signalOf = (who: string) => (who === "launcher" ? "SIGABRT" : "SIGKILL");
 async function kill(issue: string, who: string, role: string): Promise<unknown> {
   const pod = await needPod(issue);
-  const target = await targetOf(issue, who, role, who === "agent" ? pod : undefined);
+  const target = await targetOf(issue, who, role, pod);
   const pids = targetsIn(processesIn(await inPod(pod, "bun", "-e", listing)), target);
   if (pids.length === 0) throw new Error(`no ${who} runs`);
   await inPod(pod, "sh", "-c", `kill -${signalOf(who).slice(3)} ${pids.join(" ")}`);
@@ -2737,12 +2722,34 @@ async function selfTest() {
   ];
   const open = { id: "t3", kind: "message", started: "2027-01-02T03:01:00Z" };
   const turnOf = { at: 1798858800, reason: "completed" };
+  const inTurns: Workflow = {
+    attempts: [
+      {
+        definition: { role: "implementer" },
+        launches: [
+          { agent_key: "a-1", session: "s1" },
+          { agent_key: "a-2", session: "s2" },
+        ],
+      },
+      { definition: { role: "tester" }, launches: [{ agent_key: "a-3", session: "s3" }] },
+    ],
+  };
+  const journalOf = (slot: string, more: object): [string, string] => [
+    `./${slot}/agent/journal/state.json`,
+    JSON.stringify({ v: 1, ...more }),
+  ];
+  const ofTester = journalOf("place-3", { conversation: { id: "s3" }, open });
   same(
-    "the turns of two agents",
-    turnsIn([
-      ["./a-1/agent/journal/state.json", JSON.stringify({ v: 1, open, ends })],
-      ["./a-2/agent/journal/state.json", '{"v":1}'],
-    ]),
+    "the turns of an agent in its own directory and of one in a place",
+    turnsIn(
+      [
+        journalOf("place-2", { conversation: { id: "s1" }, open, ends }),
+        journalOf("a-2", {}),
+        ofTester,
+      ],
+      inTurns,
+      "implementer"
+    ),
     [
       {
         agent: "a-1",
@@ -2755,6 +2762,17 @@ async function selfTest() {
       { agent: "a-2", open: null, ends: [] },
     ]
   );
+  for (const [what, journals] of [
+    ["the turns without a journal", []],
+    ["the turns with the journal of another role", [ofTester]],
+    ["the turns with a journal that names no agent", [journalOf("place-1", {})]],
+  ] as const)
+    try {
+      turnsIn([...journals], inTurns, "implementer");
+      same(what, "taken", "refused");
+    } catch (error) {
+      same(what, (error as Error).message, "the disk has no journal of an agent of implementer");
+    }
 
   same(
     "the doors",
@@ -3502,25 +3520,6 @@ async function selfTest() {
     ),
     ["message stop"]
   );
-  const proc = join(volume, "proc");
-  const stat = (ticks: number) => `7 (a b) c) S ${"0 ".repeat(18)}${ticks} 0`;
-  for (const [path, text] of [
-    ["proc/stat", "cpu 1\nbtime 1000\n"],
-    ["proc/7/stat", stat(5000)],
-    ["proc/8/stat", stat(9000)],
-    ["place-1/agent/saved/task.json", '{"session":"s1","at":"1970-01-01T00:17:40Z"}'],
-    ["place-2/agent/saved/task.json", '{"session":"s2","at":"1970-01-01T00:17:40Z"}'],
-  ]) {
-    mkdirSync(dirname(join(volume, path)), { recursive: true });
-    writeFileSync(join(volume, path), text);
-  }
-  const started = await taskSessions(volume, proc, [
-    { slot: "place-1", pids: [8, 7] },
-    { slot: "place-2", pids: [8] },
-    { slot: "place-3", pids: [7] },
-    { slot: "place-1", pids: [9] },
-  ]);
-  same("the sessions of the tasks that the running programs started", started, [["place-1", "s1"]]);
   same(
     "the directories of the agents to end",
     slotsOf(
@@ -3534,22 +3533,32 @@ async function selfTest() {
     ["one", "three", "place-1"]
   );
   const down = () => Promise.reject(new Error("no daemon"));
-  const namedWith = async (...given: Parameters<typeof sessionsBy>) =>
-    sessionsBy(...given).then(
-      (sessions) => [...namedBy(["place-1"], launched(agentOne), sessions).values()],
+  const inJournals = journaled([
+    journalOf("place-1", { conversation: { id: "s1" } }),
+    journalOf("place-2", {}),
+  ]);
+  same("the sessions in the journals", [...inJournals], [
+    ["place-1", "s1"],
+    ["place-2", undefined],
+  ]);
+  type Asked = Parameters<typeof namesBy>[2];
+  const namedWith = (slots: string[], daemon: Asked, disk: Asked = async () => inJournals) =>
+    namesBy(slots, launched(agentOne), daemon, disk).then(
+      (names) => [...names.values()],
       (error: Error) => [error.message]
     );
+  const nobodySays = (places: string) => [
+    `nobody can say which agent is in ${places}: Error: no daemon`,
+  ];
   same(
     "the names of the agents in places while the daemon is down",
     [
-      await namedWith(down, async () => started),
-      await namedWith(down, async () => []),
-      await namedWith(
-        async () => new Map(),
-        async () => started
-      ),
+      await namedWith(["place-1", "architect"], down),
+      await namedWith(["place-1", "place-2", "place-3"], down),
+      await namedWith(["architect"], down, down),
+      await namedWith(["place-1"], async () => new Map()),
     ],
-    [["one"], ["no daemon"], ["place-1"]]
+    [["one", "architect"], nobodySays("place-2, place-3"), ["architect"], ["place-1"]]
   );
   const talks = await run(["sh", "-c", `cd '${volume}' && ${talksOf(["one"], ["s1", "s2"])}`]);
   same(
@@ -3568,7 +3577,7 @@ async function selfTest() {
     { at: 9.5, id: "t", kind: "result", name: "Bash", text: "a" },
     { at: null, id: "5", kind: "message", name: "", text: "more" },
   ]);
-  const replacedBy = (cancelled: boolean) =>
+  const replacedBy = (...cancelled: string[]) =>
     agentsIn(
       {
         attempts: [
@@ -3580,12 +3589,15 @@ async function selfTest() {
             launches: [{ agent_key: "task-3f", session: "s3" }],
           },
         ],
-        tasks: [{ key: "default/implementer", cancelled }],
+        tasks: ["default/implementer", "default/tester"].map((key) => ({
+          key,
+          cancelled: cancelled.includes(key),
+        })),
       },
       "implementer"
     );
-  same("the agents of a role", replacedBy(true), ["implementer", "task-1f"]);
-  same("the agent of a default plan that stays", replacedBy(false), [
+  same("the agents of a role", replacedBy("default/implementer"), ["implementer", "task-1f"]);
+  same("the agent of a default plan that stays", replacedBy("default/tester"), [
     "implementer",
     "task-1f",
     "task-3f",

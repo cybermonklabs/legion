@@ -3,7 +3,7 @@
 This issue checks that an agent goes on when a process of Legion is killed while it works.
 The processes are killed on purpose, and nobody has to repair anything.
 
-Plan exactly one task, for an implementer, with `agent="implementer"`. Do not split it, and add no other task.
+Plan exactly one task, for an implementer, with `agent="one"`. Do not split it, and add no other task.
 Copy the steps below into the task word for word, and do none of them yourself.
 
 The implementer does these steps in this order.
