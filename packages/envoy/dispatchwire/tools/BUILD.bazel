@@ -80,11 +80,7 @@ go_library(
 
 go_test(
     name = "tools_test",
-<<<<<<< HEAD
-    size = "small",
-=======
     size = "small",  # keep
->>>>>>> e884f7d92f322a66b251b24799cd507d6951561b
     srcs = [
         "catalogue_test.go",
         "paths_test.go",
