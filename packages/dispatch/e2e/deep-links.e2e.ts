@@ -419,8 +419,9 @@ test("a press in the document while a comment link is still landing does not end
 
     const sheet = page.getByTestId("margin-sheet");
     const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
+    const placement = card.locator("xpath=..");
     await card.waitFor();
-    expect(await placedTop(card)).toBe("0px");
+    expect(await placement.evaluate((element) => (element as HTMLElement).style.top)).toBe("0px");
     await page.mouse.click(400, 400);
 
     await transport.release();
@@ -486,8 +487,9 @@ for (const state of crossDocumentLandingStates) {
 
       const sheet = page.getByTestId("margin-sheet");
       const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
+      const placement = card.locator("xpath=..");
       await card.waitFor();
-      expect(await placedTop(card)).toBe("0px");
+      expect(await placement.evaluate((element) => (element as HTMLElement).style.top)).toBe("0px");
       await page.mouse.click(400, 400);
 
       pageCodeHeld.resolve();
@@ -549,11 +551,14 @@ for (const journey of hiddenEditorJourneys) {
       await page.goto(link);
       const sheet = page.getByTestId("margin-sheet");
       const card = sheet.locator(`[data-margin-item="${comment.id}"]`);
+      const placement = card.locator("xpath=..");
       await expect(markSpan(page, markId)).toBeInViewport();
       await landingSettled(sheet);
 
       const returnToDocument = await journey.hide(page, issue.key, link);
-      await expect.poll(() => placedTop(card)).toBe("0px");
+      await expect
+        .poll(() => placement.evaluate((element) => (element as HTMLElement).style.top))
+        .toBe("0px");
 
       await withAnimationFramesHeld(page, async () => {
         await returnToDocument();
@@ -732,15 +737,6 @@ test("the margin stops holding a landed card once the reader works the document"
   }
 });
 
-function placedTop(card: Locator): Promise<string> {
-  return card.evaluate((element) => {
-    for (let box = element.parentElement; box !== null; box = box.parentElement) {
-      if (box.style.position === "absolute") return box.style.top;
-    }
-    throw new Error("the card has no placed box");
-  });
-}
-
 async function placementAfterArrival(
   page: Page,
   sheet: Locator,
@@ -758,7 +754,7 @@ async function placementAfterArrival(
   await expect(sheet.locator(`[data-margin-item="${arrival.id}"]`)).toBeVisible();
   await landingSettled(sheet);
   return {
-    top: await placedTop(card),
+    top: await card.evaluate((element) => (element.parentElement as HTMLElement).style.top),
     windowScrollY: await page.evaluate(() => window.scrollY),
   };
 }
