@@ -9,6 +9,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -449,17 +451,24 @@ func TestAReadinessWriteWaitsForAHeadWriteThatOpensItsPullRequest(t *testing.T) 
 	if tag, err := r.pool.Exec(ctx, `delete from pull_request_heads where repo = 'acme/widgets' and number = 7`); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("setup: leave #7 with no head: %v, %d rows", err, tag.RowsAffected())
 	}
+	conn := listenConn(t, ctx, r.pool, MergeWindowRefreshChannel)
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := storetest.LetSitIdle(ctx, tx); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := RecordObservedTaskPullHead(ctx, tx, nil, PullRequestHead{
 		Repo: "acme/widgets", Number: 7, HeadSHA: "head-7", HeadRef: "branch-7", BaseRef: "main", State: "open",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	conn := listenConn(t, ctx, r.pool, MergeWindowRefreshChannel)
+	var writer int32
+	if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&writer); err != nil {
+		t.Fatal(err)
+	}
 	swept := make(chan error, 1)
 	go func() { swept <- r.sweepGitHubReadiness(ctx) }()
 	early := false
@@ -475,7 +484,10 @@ func TestAReadinessWriteWaitsForAHeadWriteThatOpensItsPullRequest(t *testing.T) 
 		}
 		var waiting bool
 		if err := r.pool.QueryRow(ctx, `select exists (select from pg_locks l join pg_database d on d.oid = l.database
-			where l.locktype = 'advisory' and not l.granted and d.datname = current_database())`).Scan(&waiting); err != nil {
+			cross join (select `+store.PullRequestHeadAdvisoryKey+` as k) head
+			where l.locktype = 'advisory' and not l.granted and d.datname = current_database()
+			and l.classid::bigint = (head.k >> 32) & 4294967295 and l.objid::bigint = head.k & 4294967295 and l.objsubid = 1
+			and $2::int = any(pg_blocking_pids(l.pid)))`, store.PullRequestHeadLockArg("acme/widgets", 7), writer).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		return waiting, waiting
@@ -497,6 +509,51 @@ func TestAReadinessWriteWaitsForAHeadWriteThatOpensItsPullRequest(t *testing.T) 
 	}
 	if next, err := r.refreshGitHubReadiness(ctx); err != nil || next.IsZero() {
 		t.Fatalf("the repair, once woken, asks for no later read of #7: %v", err)
+	}
+}
+
+// TestAMoveThatKeysAnOpenHeadUnderItsParentWakesTheRepairTheParentOwes: Dispatch holds the open
+// head of upstream/widgets#95 under the fork's key, acme/widgets, so the repair of upstream/widgets
+// finds no open head of #95 to read where a read of #95 owes it one (Retry). The move that keys the
+// head under upstream/widgets opens #95 there, and wakes the repair where the read owes one.
+//
+// Fails where the move keys the open head under its parent and wakes no repair, which leaves #95
+// without a conflict result until the next sweep.
+func TestAMoveThatKeysAnOpenHeadUnderItsParentWakesTheRepairTheParentOwes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		owed bool
+	}{
+		{"owed", true},
+		{"nothing owed", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			const number = 95
+			seedWindowRepositoryRow(t, ctx, pool, parentRepo, nil)
+			if _, err := pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness_fence)
+				values ($1, $2, $3, jsonb_build_object('retry', $4::boolean))`, parentRepo, number, formerH1, tc.owed); err != nil {
+				t.Fatalf("setup: store the facts of %s#%d: %v", parentRepo, number, err)
+			}
+			if _, err := pool.Exec(ctx, `
+				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, url)
+				values ($1, $2, $3, 'legion/work', 'main', 'open', now(), $4)`, forkRepo, number, formerH1, parentURL(number)); err != nil {
+				t.Fatalf("setup: store the open head of %s#%d under %s: %v", parentRepo, number, forkRepo, err)
+			}
+			conn := listenConn(t, ctx, pool, MergeWindowRefreshChannel)
+			moveOntoTheParentsRow(t, ctx, pool, number)
+			var open, left bool
+			if err := pool.QueryRow(ctx, `select
+				exists (select from pull_request_heads where repo = $1 and number = $3 and state = 'open'),
+				exists (select from pull_request_heads where repo = $2 and number = $3)`, parentRepo, forkRepo, number).Scan(&open, &left); err != nil || !open || left {
+				t.Fatalf("setup: after the move %s#%d is open: %t, and a row stays under %s: %t; %v", parentRepo, number, open, forkRepo, left, err)
+			}
+			if got := notificationsBeforeMarker(t, ctx, pool, conn, MergeWindowRefreshChannel); (len(got) > 0) != tc.owed {
+				t.Fatalf("the move that keys the open head of #%d under %s woke the repair %d times, want a wake: %t", number, parentRepo, len(got), tc.owed)
+			}
+		})
 	}
 }
 
