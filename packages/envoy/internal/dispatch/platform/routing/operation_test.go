@@ -61,7 +61,6 @@ func TestTheSetSealsOnItsFirstRead(t *testing.T) {
 func TestAnOperationStatesNoFieldThatIsOverwritten(t *testing.T) {
 	for field, state := range map[string]func(*huma.Operation){
 		"MaxBodyBytes":         func(op *huma.Operation) { op.MaxBodyBytes = 1 },
-		"SkipValidateBody":     func(op *huma.Operation) { op.SkipValidateBody = true },
 		"Responses":            func(op *huma.Operation) { op.Responses = map[string]*huma.Response{"200": {}} },
 		"OperationID":          func(op *huma.Operation) { op.OperationID = "read" },
 		"Hidden":               func(op *huma.Operation) { op.Hidden = true },

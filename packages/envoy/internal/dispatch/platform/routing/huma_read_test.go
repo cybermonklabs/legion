@@ -377,6 +377,24 @@ func TestARefusalBeforeTheHandlerFreesItsKey(t *testing.T) {
 	}
 }
 
+// TestAHandlerChecksTheBodyThatItsOperationLeavesToIt: a program that reads the code of a refusal gets the
+// handler's, where Huma's check would answer first with its own.
+func TestAHandlerChecksTheBodyThatItsOperationLeavesToIt(t *testing.T) {
+	for left, want := range map[bool]string{false: apicode.InvalidInput.Name(), true: apicode.InvalidKind.Name()} {
+		operation := readOperation
+		operation.Huma.SkipValidateBody = left
+		handler := serveRead(t, false, Bind(operation, func(_ context.Context, in *readInput) (*struct{}, error) {
+			if in.Body.Depth != nil && *in.Body.Depth < 0 {
+				return nil, apicode.Refuse(apicode.InvalidKind, "the handler refuses it")
+			}
+			return &struct{}{}, nil
+		}, Hooks{}))
+		if answer := sendRead(handler, "/api/v2/read/r1", `{"title":"a","depth":-1}`, nil); answer.Code != http.StatusBadRequest || !strings.Contains(answer.Body.String(), `"`+want+`"`) {
+			t.Errorf("SkipValidateBody %t: a body whose depth is below its minimum answered %d %s, want 400 %s", left, answer.Code, answer.Body, want)
+		}
+	}
+}
+
 type ExclusiveFilters struct {
 	A string `query:"a"`
 	B string `query:"b"`

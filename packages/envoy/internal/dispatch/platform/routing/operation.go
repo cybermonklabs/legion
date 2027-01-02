@@ -166,7 +166,8 @@ func overwritten(operation huma.Operation) string {
 		return "RequestBody.Required"
 	}
 	kept := huma.Operation{
-		Method: operation.Method, Path: operation.Path, DefaultStatus: operation.DefaultStatus, RequestBody: operation.RequestBody,
+		Method: operation.Method, Path: operation.Path, DefaultStatus: operation.DefaultStatus,
+		RequestBody: operation.RequestBody, SkipValidateBody: operation.SkipValidateBody,
 		Summary: operation.Summary, Description: operation.Description, Tags: operation.Tags, Deprecated: operation.Deprecated, ExternalDocs: operation.ExternalDocs,
 	}
 	stated, read := reflect.ValueOf(operation), reflect.ValueOf(kept)
