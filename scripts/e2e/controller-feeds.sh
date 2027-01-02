@@ -19,7 +19,7 @@ case $# in
 esac
 if [ "$#" -ne 0 ]; then
   case "$control" in
-    creation|close|own-level|inherited-level|title|rank|joining|leaving|deletion|unclaimed-role|unresponsive-holder|deletion-audience-after|copy-twice|no-name|no-change|ordinary-route|names-priority) ;;
+    creation|close|own-level|inherited-level|title|rank|joining|leaving|deletion|unclaimed-role|unresponsive-holder|deletion-audience-after|copy-twice|no-name|no-change|ordinary-route|names-priority|no-kind) ;;
     *) say 'Usage: controller-feeds.sh [--control NAME [--fixture]]. See scripts/e2e/docs/controller-feeds.md for control names.' >&2; exit 2 ;;
   esac
 fi
@@ -65,7 +65,7 @@ status=0
 if [ -n "$fixture" ]; then
   # The fixture must carry exactly the control's one edit: a commit that changes any other file, or
   # none, measures something else, so it gives no result (exit 2), not a control failure.
-  want_path=$(python3 "$root/scripts/e2e/controller-feeds/mutate.py" --path "$control")
+  want_path=$(python3 "$root/scripts/e2e/controller-feeds/mutate.py" --path "$control" "$root")
   changed=$(git -C "$root" diff --name-only HEAD^ HEAD)
   if [ "$changed" != "$want_path" ]; then
     say "could not apply control $control: fixture $(git -C "$root" rev-parse HEAD) changes [${changed//$'\n'/, }], want only $want_path" >&2
@@ -99,7 +99,8 @@ case $control in
   no-name) marker='feed content: FEEDA copy 1 is missing "FEEDA-[0-9]+:": "Created an issue"' ;;
   no-change) marker='feed content: FEEDA copy 1 is missing "Created": "FEEDA-[0-9]+: Publish the integration report"' ;;
   ordinary-route) marker='ordinary issue route: FEEDA also carried feed [0-9]+' ;;
-  names-priority) marker='feed form: FEEDA copy 5 names priority "shared-priority": "A strategic priority shared-priority of FEEDA-[0-9]+ changed"' ;;
+  names-priority) marker='feed form: FEEDA copy 5 names priority "shared-priority": "A strategic priority shared-priority [^"]*"' ;;
+  no-kind) marker='feed content: FEEDA copy 5 is missing "was renamed": "A strategic priority that FEEDA-[0-9]+ serves"' ;;
   *) marker="feed audience: FEEDA $control copy missing after [0-9]+: no rows in result set" ;;
 esac
 failure_line='^[[:space:]]+controller_inbound_live_feeds_test\.go:[0-9]+: '

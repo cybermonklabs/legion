@@ -1,10 +1,14 @@
 """Change one feed rule in a scratch checkout and print the resulting diff.
 
 Dispatch writes a controller.feed event in PostgreSQL: the constraint trigger events_controller_feed()
-(its body is in FEED_SQL) composes each project's lines and calls append_controller_feed(). The
-outbox then forwards the event to the project's controller role, holds it while the role is vacant
-or its holder does not answer, and sends it when a holder can take it. Each control removes one rule
-for one fixture write of project FEEDA, or, where the rule is the outbox's, for one fixture issue.
+(its body is in FEED_SQL, the newest migration that defines it) composes each project's lines and calls
+append_controller_feed(). The outbox then forwards the event to the project's controller role, holds it
+while the role is vacant or its holder does not answer, and sends it when a holder can take it. Each
+control removes one rule for one fixture write of project FEEDA, or, where the rule is the outbox's, for
+one fixture issue.
+
+usage: mutate.py SOURCE CONTROL >DIFF   change SOURCE's one file; nothing is written if the site is not found once
+       mutate.py --path CONTROL [ROOT]  print the one file CONTROL changes (ROOT: this checkout)
 """
 
 from difflib import unified_diff
@@ -12,7 +16,9 @@ from pathlib import Path
 import sys
 
 
-FEED_SQL = "packages/envoy/internal/dispatch/store/migrations/20270101164500_controller_feed_names_no_priority.up.sql"
+MIGRATIONS = "packages/envoy/internal/dispatch/store/migrations"
+# A stand-in for the migration the database runs events_controller_feed() from: see feed_sql().
+FEED_SQL = "<the newest migration that defines events_controller_feed()>"
 OUTBOX = "packages/envoy/internal/dispatch/outbox/publisher.go"
 ROLE = "packages/envoy/internal/dispatch/outbox/role.go"
 
@@ -208,7 +214,32 @@ def release_held(title: str, vacant: bool) -> callable:
     return mutate
 
 
-PRIORITY_LINE = (
+def feed_sql(names: list[str], read: callable) -> str:
+    """The newest up migration that defines events_controller_feed(): the body the database runs."""
+    for name in sorted(names, reverse=True):
+        path = f"{MIGRATIONS}/{name}"
+        if name.endswith(".up.sql") and "function public.events_controller_feed()" in read(path).lower():
+            return path
+    raise ValueError(f"no migration in {MIGRATIONS} defines events_controller_feed()")
+
+
+def replace_one_of(source: str, forms: list[tuple[str, str]]) -> str:
+    # The first form whose site is there exactly once; each form is one trigger body's text.
+    for old, new in forms:
+        if source.count(old) == 1:
+            return source.replace(old, new, 1)
+    raise ValueError(f"expected exactly one mutation site of one form, found none: {[old for old, _ in forms]!r}")
+
+
+NAMES_PRIORITY = "new.type = 'priority.updated' and new.payload->>'id' = 'shared-priority'"
+
+# 20270102103936_controller_feed_says_what_changed: a priority's line says what changed.
+KIND_LINE = (
+    "          when g.ord = 6 then 'A strategic priority that ' || g.names || case when g.one then ' serves' else ' serve' end || ' was '\n"
+    "            || case g.change when 'deleted' then 'deleted' when 'title' then 'renamed' else 'moved to another rank' end\n"
+)
+# 20270101164500_controller_feed_names_no_priority: a priority's line says only that it changed.
+CHANGED_LINE = (
     "        case n.ord when 6 then 'A strategic priority of ' else 'The strategic priorities of ' end"
     " || string_agg(n.key, ', ' order by n.place)\n"
 )
@@ -216,12 +247,26 @@ PRIORITY_LINE = (
 
 def name_priority(source: str) -> str:
     # A's line for a change of the shared priority names the priority's id.
+    return replace_one_of(source, [
+        (KIND_LINE,
+         "          when g.ord = 6 then 'A strategic priority '\n"
+         f"            || case when g.project = 'FEEDA' and {NAMES_PRIORITY} then new.payload->>'id' || ' ' else '' end\n"
+         "            || 'that ' || g.names || case when g.one then ' serves' else ' serve' end || ' was '\n"
+         "            || case g.change when 'deleted' then 'deleted' when 'title' then 'renamed' else 'moved to another rank' end\n"),
+        (CHANGED_LINE,
+         "        case n.ord when 6 then 'A strategic priority '\n"
+         f"          || case when n.project = 'FEEDA' and {NAMES_PRIORITY} then new.payload->>'id' || ' ' else '' end || 'of '\n"
+         "          else 'The strategic priorities of ' end || string_agg(n.key, ', ' order by n.place)\n"),
+    ])
+
+
+def drop_kind(source: str) -> str:
+    # A's line for the shared priority's new title leaves out what changed ("was renamed").
     return replace_once(
-        source, PRIORITY_LINE,
-        "        case n.ord when 6 then 'A strategic priority '\n"
-        "          || case when n.project = 'FEEDA' and new.type = 'priority.updated' and new.payload->>'id' = 'shared-priority'\n"
-        "            then new.payload->>'id' || ' ' else '' end || 'of '\n"
-        "          else 'The strategic priorities of ' end || string_agg(n.key, ', ' order by n.place)\n",
+        source, KIND_LINE,
+        "          when g.ord = 6 then 'A strategic priority that ' || g.names || case when g.one then ' serves' else ' serve' end\n"
+        "            || case when g.project = 'FEEDA' and g.change = 'title' then '' else ' was '\n"
+        "              || case g.change when 'deleted' then 'deleted' when 'title' then 'renamed' else 'moved to another rank' end end\n",
     )
 
 
@@ -244,21 +289,28 @@ CONTROLS = {
     "no-change": (FEED_SQL, drop_change),
     "ordinary-route": (OUTBOX, add_issue_route),
     "names-priority": (FEED_SQL, name_priority),
+    "no-kind": (FEED_SQL, drop_kind),
 }
 
 
+def control_path(control: str, root: Path) -> str:
+    path = CONTROLS[control][0]
+    if path != FEED_SQL:
+        return path
+    return feed_sql([p.name for p in (root / MIGRATIONS).iterdir()], lambda rel: (root / rel).read_text())
+
+
 def main() -> None:
-    # `mutate.py --path CONTROL` prints the one file CONTROL changes. `mutate.py SOURCE CONTROL`
-    # changes it in SOURCE and prints the diff; it writes nothing when the site is not found once.
     if sys.argv[1:2] == ["--path"]:
-        _, control = sys.argv[1:]
-        print(CONTROLS[control][0])
+        control, *given = sys.argv[2:]
+        root = Path(given[0]) if given else Path(__file__).resolve().parents[3]
+        print(control_path(control, root))
         return
     root, control = sys.argv[1:]
-    path, mutate = CONTROLS[control]
+    path = control_path(control, Path(root))
     target = Path(root) / path
     before = target.read_text()
-    after = mutate(before)
+    after = CONTROLS[control][1](before)
     target.write_text(after)
     sys.stdout.writelines(unified_diff(before.splitlines(True), after.splitlines(True), path, path))
 

@@ -156,28 +156,35 @@ func TestControllerFeedsLive(t *testing.T) {
 	horizons["end"] = controllerFeedHorizon(t, db)
 	next := map[string]string{"creation": "close", "close": "own-level", "own-level": "inherited-level", "inherited-level": "title",
 		"title": "rank", "rank": "owner", "joining-b": "joining", "joining": "leaving", "leaving": "deletion", "deletion": "end"}
-	// Each feed names its issues by key and, at 20270101164500_controller_feed_names_no_priority, no
-	// strategic priority: a priority's change names the issues of the project that serve it.
+	// Each feed names its issues by key and, at 20270102103936_controller_feed_says_what_changed, the
+	// kind of change and no strategic priority: a priority's change names the issues of the project that
+	// serve it and says whether it was renamed, moved or deleted (changes[].field); an issue's membership
+	// change says whether it now serves another priority or no longer serves one (changes[].after).
 	expect := func(step, kind, issue, field, write, priority string, text ...string) controllerFeedExpected {
 		return controllerFeedExpected{step: step, kind: kind, issue: issue, field: field, write: write, priority: priority,
 			after: horizons[step], through: horizons[next[step]], text: text}
+	}
+	member := func(step, issue, state string, text ...string) controllerFeedExpected {
+		want := expect(step, "membership", issue, "", "issue.updated", "", text...)
+		want.state = state
+		return want
 	}
 	aWant := []controllerFeedExpected{
 		expect("creation", "created", created, "", "issue.created", "", "Created", created+":", createdTitle),
 		expect("close", "closed", created, "", "issue.closed", "", "Closed", created+":", createdTitle),
 		expect("own-level", "level", memberA, "priority", "issue.updated", "", "The own priority of", memberA+" ", "is now P2"),
 		expect("inherited-level", "level", child, "resolved_priority", "issue.updated", "", "The priority of", child+" ", "is now P1"),
-		expect("title", "priority", memberA, "", "priority.updated", shared, "A strategic priority of", memberA+" ", "changed"),
-		expect("rank", "priority", memberA, "", "priority.updated", shared, "A strategic priority of", memberA+" ", "changed"),
-		expect("joining", "membership", memberA, "", "issue.updated", "", "The strategic priorities of", memberA+" ", "changed"),
-		expect("leaving", "membership", memberA, "", "issue.updated", "", "The strategic priorities of", memberA+" ", "changed"),
-		expect("deletion", "priority", finishA, "", "priority.updated", retired, "A strategic priority of", finishA+" ", "changed"),
+		expect("title", "priority", memberA, "title", "priority.updated", shared, "A strategic priority that", memberA+" serves", "was renamed"),
+		expect("rank", "priority", memberA, "rank", "priority.updated", shared, "A strategic priority that", memberA+" serves", "was moved to another rank"),
+		member("joining", memberA, "serves", memberA+" now serves another strategic priority"),
+		member("leaving", memberA, "does not serve", memberA+" no longer serves a strategic priority"),
+		expect("deletion", "priority", finishA, "deleted", "priority.updated", retired, "A strategic priority that", finishA+" serves", "was deleted"),
 	}
 	bWant := []controllerFeedExpected{
-		expect("title", "priority", memberB, "", "priority.updated", shared, "A strategic priority of", memberB+" ", "changed"),
-		expect("rank", "priority", memberB, "", "priority.updated", shared, "A strategic priority of", memberB+" ", "changed"),
-		expect("joining-b", "membership", memberB, "", "issue.updated", "", "The strategic priorities of", memberB+" ", "changed"),
-		expect("deletion", "priority", finishB, "", "priority.updated", retired, "A strategic priority of", finishB+" ", "changed"),
+		expect("title", "priority", memberB, "title", "priority.updated", shared, "A strategic priority that", memberB+" serves", "was renamed"),
+		expect("rank", "priority", memberB, "rank", "priority.updated", shared, "A strategic priority that", memberB+" serves", "was moved to another rank"),
+		member("joining-b", memberB, "serves", memberB+" now serves another strategic priority"),
+		expect("deletion", "priority", finishB, "deleted", "priority.updated", retired, "A strategic priority that", finishB+" serves", "was deleted"),
 	}
 	through := horizons["end"]
 	awaitControllerFeedPublicationThrough(t, db, baseline, through)
@@ -364,17 +371,19 @@ func awaitPendingControllerFeed(t *testing.T, db *pgxpool.Pool, after int64, pro
 }
 
 // controllerFeedExpected is one feed a fixture step owes a project: a change of kind naming issue
-// (and, for a level, its field), reported for a write of type write (and, for a priority's write,
-// that priority) whose event ID lies in (after, through], with text holding one line with every part.
+// (with its field for a level or a priority, and its after state for a membership), reported for a
+// write of type write (and, for a priority's write, that priority) whose event ID lies in
+// (after, through], with text holding one line with every part.
 type controllerFeedExpected struct {
 	step, kind, issue, field string
+	state                    string
 	write, priority          string
 	after, through           int64
 	text                     []string
 }
 
 type controllerFeedChange struct {
-	Kind, Issue, Field string
+	Kind, Issue, Field, After string
 }
 
 type controllerFeedProofRow struct {
@@ -391,7 +400,7 @@ func (row controllerFeedProofRow) matches(want controllerFeedExpected) bool {
 		return false
 	}
 	for _, change := range row.changes {
-		if change.Kind == want.kind && change.Issue == want.issue && change.Field == want.field {
+		if change.Kind == want.kind && change.Issue == want.issue && change.Field == want.field && (want.kind != "membership" || change.After == want.state) {
 			return true
 		}
 	}
