@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -275,5 +276,27 @@ func TestALandingDoesNotKnowWhomAFailedReadOfItsIssueNames(t *testing.T) {
 	member := Member{Number: 1, Head: "head-1"}
 	if _, named, err := b.landingMemberReady(t.Context(), Staging{Repo: repo, Members: []Member{member}}, b.latest[repo], member, pr, "base", at); err == nil || !strings.Contains(err.Error(), "issue facts are unreadable") || named != nil {
 		t.Fatalf("landing recheck = %v, which names %#v; want unreadable issue facts and names that are not known", err, named)
+	}
+}
+
+// A failure post's title is cut at GitHub's bound of 255 bytes, at a character's start, and its
+// summary holds the whole reason where it fits GitHub's summary bound, else the reason cut there
+// at a character's start, before the summary's fixed end.
+func TestAFailurePostFitsGitHubsBounds(t *testing.T) {
+	t.Parallel()
+	const prefix = "not merged: member #1 has no current window admission: "
+	reason := "member #1 has no current window admission: x" + strings.Repeat("é", 200)
+	post := notMergedPost("head-1", "merge-bot-staging-x-1", reason)
+	if want := prefix + "x" + strings.Repeat("é", 99); post.Title != want {
+		t.Errorf("failure post title = %q (%d bytes); want %q (%d bytes), cut before the character that crosses byte 255", post.Title, len(post.Title), want, len(want))
+	}
+	if !strings.Contains(post.Summary, reason) {
+		t.Errorf("failure post summary = %q; want the whole reason", post.Summary)
+	}
+	long := "x" + strings.Repeat("é", mergewindow.MaxSummaryBytes)
+	post = notMergedPost("head-1", "merge-bot-staging-x-1", long)
+	if len(post.Summary) > mergewindow.MaxSummaryBytes || !utf8.ValidString(post.Summary) || !strings.HasPrefix(post.Summary, "not merged: x") || !strings.HasSuffix(post.Summary, "the merge bot posts merge-bot success on its head only right before it merges it.") {
+		t.Errorf("failure post summary of %d bytes, valid text %t; want at most %d bytes of valid text that starts with the reason and ends with its fixed end",
+			len(post.Summary), utf8.ValidString(post.Summary), mergewindow.MaxSummaryBytes)
 	}
 }

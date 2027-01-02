@@ -216,6 +216,9 @@ func (g *landingGitHub) PostCheck(ctx context.Context, _ string, post githubapp.
 	if g.onPost != nil {
 		g.onPost(post)
 	}
+	if len(post.Title) > 255 {
+		return 0, fmt.Errorf("GitHub refused the check run: its title is %d bytes, over 255", len(post.Title))
+	}
 	if g.failPostFor[post.Conclusion] || post.Conclusion == "success" && g.failPostAt[post.HeadSHA] {
 		return 0, errors.New("check post outcome unknown")
 	}

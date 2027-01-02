@@ -4,7 +4,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
@@ -33,6 +36,9 @@ func TestALandingRefusesAtOnceAMemberNoLaterPassCanAdmit(t *testing.T) {
 			p.Queued, p.QueueHead, p.Rank.Known = true, p.Head, false
 			dropAdmission(r, 2)
 		}, "member #2 has no current window admission"},
+		{"at a changed head", func(r *stagingRig) {
+			rigPull(r, 3).Head = "head-3-moved"
+		}, "member #3 head changed"},
 		{"closed", func(r *stagingRig) {
 			s := &r.readiness.Snapshot
 			s.PullRequests = slices.DeleteFunc(s.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 4 })
@@ -108,5 +114,38 @@ func TestALandingThatWaitsForAnAdmissionLandsOnceAPassGivesIt(t *testing.T) {
 	want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
 	if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) {
 		t.Fatalf("landing after a pass admitted #2: merges %v, staging %+v; want %v and a finished landing; log %s", got, r.first(t), want, r.logs.String())
+	}
+}
+
+// A stack merge that GitHub fails with a message longer than a check run's title holds still ends
+// the landing: each failure post's title fits GitHub's bound of 255 bytes as valid text, its
+// summary holds the whole message, and the staging is discarded.
+func TestALandingWithALongReasonPostsFailuresGitHubTakesAndEnds(t *testing.T) {
+	r, g := pendingStack(t)
+	message := "merge conflict between base and head: " + strings.Repeat("é", 200)
+	var failures []githubapp.CheckRunPost
+	g.mu.Lock()
+	g.requests["request-1"].status, g.requests["request-1"].reason = mergebot.StackMergeFailed, message
+	g.onPost = func(post githubapp.CheckRunPost) {
+		if post.Conclusion == "failure" {
+			failures = append(failures, post)
+		}
+	}
+	g.mu.Unlock()
+	for range 8 {
+		if discarded(t, r) {
+			break
+		}
+		r.step(t)
+	}
+	if !discarded(t, r) || g.check("head-2") != "failure" || g.check("head-3") != "failure" {
+		t.Fatalf("landing whose stack merge failed with a %d-byte message: discarded %t, head-2 at %q, head-3 at %q; want both failures posted and the staging discarded; calls %v",
+			len(message), discarded(t, r), g.check("head-2"), g.check("head-3"), g.calls)
+	}
+	for _, post := range failures {
+		if len(post.Title) > 255 || !utf8.ValidString(post.Title) || !strings.Contains(post.Summary, message) {
+			t.Errorf("failure post on %s: title of %d bytes, valid text %t, summary holds the message %t; want at most 255 bytes of valid text and the whole message in the summary",
+				post.HeadSHA, len(post.Title), utf8.ValidString(post.Title), strings.Contains(post.Summary, message))
+		}
 	}
 }
