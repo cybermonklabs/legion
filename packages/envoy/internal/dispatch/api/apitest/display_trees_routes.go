@@ -141,7 +141,10 @@ func sortedMembers(values map[string]any) []string {
 	return names
 }
 
-const WorkflowStoredTextRead = "GET /api/v2/issues/{key}/workflow"
+const (
+	WorkflowStoredTextRead = "GET /api/v2/issues/{key}/workflow"
+	InternalWorkflowRead   = "GET /api/internal/issues/{key}/workflow"
+)
 
 const (
 	RelatedRead         = "POST /api/v1/projects/{key}/related"

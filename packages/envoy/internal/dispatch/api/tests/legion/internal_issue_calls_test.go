@@ -3,8 +3,10 @@
 package legion_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -15,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -265,6 +268,55 @@ var reportOrders = []struct{ name, first, other string }{
 	{"the internal address first", core.InternalPrefix, "/api/v2"},
 }
 
+func TestAWaitingReportIsTheSameReportAtBothItsAddresses(t *testing.T) {
+	t.Parallel()
+	const number = apitest.SettlementPull + 4
+	repositoryID, pullID := apitest.TestPullIDs(apitest.SettlementRepo, number)
+	for _, order := range reportOrders {
+		t.Run(order.name, func(t *testing.T) {
+			t.Parallel()
+			f := testserver.NewReportObservationReplayFixture(t, number, false)
+			key := uuid.NewString()
+			callers := newIssueCallers(f.RouteTour, f.Daemon)
+			send := func(prefix string, change func([]byte) []byte) *httptest.ResponseRecorder {
+				t.Helper()
+				saved := f.Request(t, key)
+				body, err := io.ReadAll(saved.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				request := callers.send(t, http.MethodPut, http.MethodPost, f.Submitter(), json.RawMessage(change(body)), key)
+				return f.Serve(request(prefix + strings.TrimPrefix(saved.URL.Path, "/api/v2")))
+			}
+			same := func(body []byte) []byte { return body }
+			changed := func(body []byte) []byte {
+				other := bytes.Replace(body, []byte("Completed the work"), []byte("Completed other work"), 1)
+				if bytes.Equal(other, body) {
+					t.Fatalf("the report %s has no summary to change", body)
+				}
+				return other
+			}
+			requireWaiting := func(what string, answer *httptest.ResponseRecorder) {
+				t.Helper()
+				if code, _ := testserver.RefusalOf(t, answer); code != apicode.RunReportPullIdentityUnavailable.Name() {
+					t.Errorf("%s answered %d %s, want %s", what, answer.Code, answer.Body, apicode.RunReportPullIdentityUnavailable.Name())
+				}
+			}
+			requireWaiting("the report before its pull request is observed", send(order.first, same))
+			requireWaiting("its repeat at the other address", send(order.other, same))
+			apitest.RequireRefused(t, send(order.other, changed), http.StatusUnprocessableEntity, apicode.KeyReused.Name())
+
+			f.ObservePull(t, repositoryID, pullID)
+			apitest.RequireRefused(t, send(order.other, changed), http.StatusUnprocessableEntity, apicode.KeyReused.Name())
+			accepted := send(order.other, same)
+			f.RequireAcceptance(t, accepted, key)
+			apitest.RequireAnswerAgain(t, "the repeat at the first address after the acceptance", accepted, send(order.first, same))
+			f.CheckEffects(t, "after the repeats at both addresses", 1)
+			f.CheckKeptRefusals(t, key, 0)
+		})
+	}
+}
+
 func TestAnAgentFailureIsRecordedTheSameAtBothItsAddresses(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTour(t)
@@ -318,10 +370,15 @@ func TestAReportCountsOnceAtBothItsAddresses(t *testing.T) {
 			key, freshKey := uuid.NewString(), uuid.NewString()
 			first := apitest.WantStatus(t, "submit the report", rig.Serve(submit(worker, submission, key)(order.first+reports)), http.StatusOK)
 			callers.requireRepeated(t, "the repeat under its key at the other address", first, submit(worker, submission, key)(order.other+reports))
+			apitest.LoseAnswer(t, rig.Database, key)
+			callers.requireRepeated(t, "the repeat at the other address once the first answer is lost", first, submit(worker, submission, key)(order.other+reports))
 			fresh := apitest.WantStatus(t, "repeat under a fresh key at the other address", rig.Serve(submit(worker, submission, freshKey)(order.other+reports)), http.StatusOK)
 			if fresh.Body.String() != first.Body.String() {
 				t.Errorf("the repeat under a fresh key answered %s, want the first receipt %s", fresh.Body.String(), first.Body.String())
 			}
+			apitest.SeedExec(t, rig.Database, "forget the decision of the fresh key", `delete from workflow_run_report_acceptances where request_key = $1`, freshKey)
+			apitest.LoseAnswer(t, rig.Database, freshKey)
+			callers.requireRepeated(t, "the repeat at the first address from the point that the fresh key holds", fresh, submit(worker, submission, freshKey)(order.first+reports))
 			changed := submission
 			changed.Facts.Summary = "Implemented something else"
 			for what, sent := range map[string]struct{ key, code string }{
@@ -347,12 +404,74 @@ func TestAReportCountsOnceAtBothItsAddresses(t *testing.T) {
 				t.Fatalf("the sweep left %d of the report's keys, want none", left)
 			}
 			callers.requireRepeated(t, "the repeat at the other address after its key expired", first, submit(worker, submission, key)(order.other+reports))
+			for _, version := range []string{order.first, order.other} {
+				reused := rig.Serve(submit(worker, changed, key)(version + reports))
+				if code, _ := testserver.RefusalOf(t, reused); code != apicode.KeyReused.Name() || reused.Header().Get(contracts.IdempotencyKeyHeader) == "" || apitest.Replayed(reused) {
+					t.Errorf("other facts under the expired key at %s answered %d %s (Idempotency-Key %q, replayed %v), want a first %s that names the key",
+						version, reused.Code, reused.Body.String(), reused.Header().Get(contracts.IdempotencyKeyHeader), apitest.Replayed(reused), apicode.KeyReused.Name())
+				}
+			}
+			if left := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, key); left != 0 {
+				t.Errorf("the server holds the expired key %d times again, so the report's own decision did not answer", left)
+			}
 			if stored := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_reports where issue_key = $1 and run_id = $2`, rig.Issue.Key, attempt); stored != 1 {
 				t.Errorf("the repeats left %d receipts, want one", stored)
 			}
 			if events := apitest.CountRows(t, rig.Database, `select count(*) from events where issue_key = $1 and type = 'workflow.report.accepted'`, rig.Issue.Key); events != 1 {
 				t.Errorf("the repeats left %d accepted events, want one", events)
 			}
+		})
+	}
+}
+
+// TestAReportFollowsItsWorkersAccessAtBothItsAddresses sends a report as callers who never had the right to it, and
+// again as its worker once the worker's person has lost the project, under the first key and under a fresh one.
+func TestAReportFollowsItsWorkersAccessAtBothItsAddresses(t *testing.T) {
+	t.Parallel()
+	for _, order := range reportOrders {
+		t.Run(order.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
+			callers := newIssueCallers(rig.RouteTour, rig.Daemon)
+			team := uuid.NewString()
+			attempt := rig.Take(t, "work", team)
+			worker := rig.Worker(t, "session-reporting-worker")
+			submission := report.Submission{Launch: 1, BindingID: rig.Confirm(t, attempt, team, worker),
+				Facts: report.Facts{Summary: "Implemented the task", Commit: apitest.TaskWorkflowHead, Body: "{}"}}
+			oversized := submission
+			oversized.Facts.Body = strings.Repeat("x", 6*contracts.DispatchHandoffBodyMax+8<<10)
+			submit := func(caller testserver.TourCaller, key string) func(string) *http.Request {
+				return callers.send(t, http.MethodPut, http.MethodPost, caller, submission, key)
+			}
+			requireReceipts := func(what string, want int64) {
+				t.Helper()
+				if stored := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_reports where issue_key = $1`, rig.Issue.Key); stored != want {
+					t.Errorf("%s left %d receipts, want %d", what, stored, want)
+				}
+			}
+			at, forbidden := "/runs/"+attempt+"/reports", apicode.RunReportForbidden.Name()
+			callers.requireSame(t, issueTarget{rig.Issue.Key, at, at, []addressedRequest{
+				{"another session of the project", http.StatusForbidden, forbidden, submit(testserver.PeopleSession(t, rig.RouteTour, rig.Issue, "session-without-the-right"), uuid.NewString())},
+				{"another project's daemon", http.StatusForbidden, apicode.ProjectScope.Name(), submit(testserver.OutageByItsDaemon(t, rig.RouteTour, rig.Project(t), nil).As, uuid.NewString())},
+				{"a person", http.StatusForbidden, forbidden, submit(callers.person, uuid.NewString())},
+				{"a caller with no credential", http.StatusUnauthorized, apicode.NoIdentity.Name(), submit(testserver.TourCaller{}, uuid.NewString())},
+				{"the worker, with a body past the limit", http.StatusRequestEntityTooLarge, apicode.CapExceededTooLarge.Name(),
+					callers.send(t, http.MethodPut, http.MethodPost, worker, oversized, uuid.NewString())},
+			}})
+			requireReceipts("the callers without the right", 0)
+
+			key, reports := uuid.NewString(), "/issues/"+rig.Issue.Key+at
+			apitest.WantStatus(t, "submit the report", rig.Serve(submit(worker, key)(order.first+reports)), http.StatusOK)
+			testserver.MakeProjectPrivateFor(t, rig.Database, *api.ServerDepsForTest(rig.Served), core.LegionProjectOfForTest(rig.Issue.Key), "alice")
+			for _, prefix := range []string{order.other, order.first} {
+				for what, sent := range map[string]string{"the repeat": key, "a fresh report": uuid.NewString()} {
+					t.Run(what+" at "+prefix, func(t *testing.T) {
+						apitest.RequireRefused(t, rig.Serve(submit(worker, sent)(prefix+reports)), http.StatusNotFound, apicode.IssueNotFound.Name())
+					})
+				}
+			}
+			requireReceipts("the requests after the loss", 1)
 		})
 	}
 }

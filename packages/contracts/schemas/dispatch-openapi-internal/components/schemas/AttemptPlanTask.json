@@ -66,8 +66,8 @@
     },
     "role_prompt": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "steps": {

@@ -321,7 +321,7 @@ func TestAPlanEditKeepsItsInputCheckAndRetainedWork(t *testing.T) {
 				}
 				apitest.SetIssueStatus(t, r.Handler, r.Issue.Key, "todo")
 				before := read()
-				if !before.Open || before.Status != "todo" || !before.Attempt(implementation).Delivered ||
+				if !before.Open || before.IssueStatus != "todo" || !before.Attempt(implementation).Delivered ||
 					before.Attempt(retro.attempt).Report != nil {
 					t.Fatal("want delivered work and a running retrospective at the reopen")
 				}

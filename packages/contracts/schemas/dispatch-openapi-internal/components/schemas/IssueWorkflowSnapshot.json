@@ -9,13 +9,13 @@
     },
     "asks": {
       "items": {
-        "$ref": "#/components/schemas/WorkflowIssueAskRead"
+        "$ref": "#/components/schemas/WorkflowIssueAsk"
       },
       "type": "array"
     },
     "attempts": {
       "items": {
-        "$ref": "#/components/schemas/WorkflowAttemptRead"
+        "$ref": "#/components/schemas/TaskAttempt"
       },
       "type": "array"
     },
@@ -98,12 +98,12 @@
       ]
     },
     "people": {
-      "$ref": "#/components/schemas/WorkflowPeopleRead"
+      "$ref": "#/components/schemas/WorkflowPeople"
     },
     "plan": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/PlanRecordWithTrees"
+          "$ref": "#/components/schemas/PlanRecord"
         },
         {
           "type": "null"
@@ -158,17 +158,28 @@
     }
   },
   "required": [
-    "attempts",
-    "status",
-    "labeled",
-    "parent",
-    "children",
-    "admission",
     "plan",
     "people",
     "asks",
     "approval",
-    "opening_pull_request"
+    "opening_pull_request",
+    "issue",
+    "project",
+    "revision",
+    "open",
+    "plan_task",
+    "tasks",
+    "attempts",
+    "failure_rounds",
+    "checks",
+    "pull_requests",
+    "defects",
+    "ci_failures",
+    "status",
+    "labeled",
+    "parent",
+    "children",
+    "admission"
   ],
   "type": "object"
 }
