@@ -22,7 +22,7 @@ go_test(
     local_test_tags = ["projection_native_parser"],  # keep
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 2,  # keep
+    shards = 3,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
         "git",
@@ -115,7 +115,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/lockstep",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttrees",
-        "//packages/envoy/internal/dispatch/toolspec",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/explaintest",

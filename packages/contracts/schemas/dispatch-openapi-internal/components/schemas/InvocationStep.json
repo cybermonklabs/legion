@@ -6,7 +6,6 @@
     },
     "state": {
       "enum": [
-        "none",
         "in_flight",
         "answered",
         "committed",

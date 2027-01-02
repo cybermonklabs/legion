@@ -1,12 +1,10 @@
 package requestkit
 
 import (
-	"context"
 	"errors"
 
 	"net/http"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -172,33 +169,4 @@ func (s *Server) PutLegionFence(w http.ResponseWriter, r *http.Request) {
 	}
 	s.JudgedRaise(project, outcome, "epoch", epoch, "fence", raised.Fence.Epoch, "by", caller.ID)
 	core.WriteJSON(w, http.StatusOK, answerLegionFence(raised.Fence))
-}
-
-func (s *Server) GetLegionFence(w http.ResponseWriter, r *http.Request) {
-	caller, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return
-	}
-	project := r.PathValue("key")
-	if err := s.refuseUnseenProject(r.Context(), caller, project); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	fence, err := legion.ReadFence(r.Context(), s.Deps.Store.Pool, project)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, answerLegionFence(fence))
-}
-
-func (s *Server) refuseUnseenProject(ctx context.Context, actor model.Actor, key string) error {
-	viewer, err := s.ViewerAt(ctx, actor)
-	if err != nil {
-		return err
-	}
-	if _, sees := slices.BinarySearch(viewer.Sees, key); !sees {
-		return core.ErrProjectNotFound()
-	}
-	return nil
 }

@@ -104,6 +104,11 @@ func NewGoingRun(t *testing.T, background api.Background) GoingRun {
 	return GoingRun{listener: listener, caller: going.GoingBarCaller(alice, true, "a-run")}
 }
 
+// Actions are the actions that the server's catalogue lets an agent of the command bar propose.
+func (run GoingRun) Actions() []core.GoingAction {
+	return api.ServerGoingV2ForTest(api.AgentListenerSForTest(run.listener)).Actions()
+}
+
 // Call is the answer to one call of the run: a read as its agent makes one, and a write as an
 // approved row of its plan makes one.
 func (run GoingRun) Call(ctx context.Context, method, path, body string) agentwire.CallAnswer {
@@ -172,18 +177,15 @@ func MovedGoingRoutes() (bindings []routing.Binding, rows []string) {
 	hooks := routing.Hooks{
 		Project: func(context.Context, routing.PathValues) (string, bool, error) { return "SEEN", false, nil },
 	}
-	const carries, restores = "/issues/{key}/result-carries", "/artifacts/{id}/restores"
+	const carries, requests = "/issues/{key}/result-carries", "/artifacts/{id}/approval-requests"
 	bindings = []routing.Binding{
 		routing.Bind(PaintOperation(func(operation *routing.Operation[PaintInput, PaintOutput]) {
 			operation.Huma.Path, operation.Policy.ProjectOf = carries, routing.ProjectPathIssue
 		}), Paints, hooks),
 		routing.Bind(PaintOperationOf(func(operation *routing.Operation[PaintByID, PaintOutput]) {
-			operation.Huma.Path, operation.Policy.ProjectOf = restores, routing.ProjectPathArtifact
-			operation.Policy.IDs = &routing.IDRoute{Reason: "a document id"}
+			operation.Huma.Path, operation.Policy.ProjectOf = requests, routing.ProjectPathArtifact
+			operation.Policy.IDs, operation.Policy.Versions = &routing.IDRoute{Reason: "a document id"}, routing.OnlyV2
 		}), Paints, hooks),
 	}
-	for _, path := range []string{carries, restores} {
-		rows = append(rows, "POST /api/v1"+path, "POST /api/v2"+path)
-	}
-	return bindings, rows
+	return bindings, []string{"POST /api/v1" + carries, "POST /api/v2" + carries, "POST /api/v2" + requests}
 }

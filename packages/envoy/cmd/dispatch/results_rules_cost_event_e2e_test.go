@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -302,7 +302,7 @@ func (b *costBuildEvent) run(t *testing.T) {
 	b.server.github.setMain(costCommitMovedEvent, costChecksFileEvent)
 	b.steps.during(costStepMovedEvent, func() { b.server.sync(t, costProjectEvent, costCommitMovedEvent) })
 	for _, name := range rulesBackgroundLeasesEvent {
-		if held, err := duty.LeaseHeld(testwait.Context(t), b.server.database.Pool, name); err != nil || !held {
+		if held, err := dutytest.LeaseHeld(testwait.Context(t), b.server.database.Pool, name); err != nil || !held {
 			t.Errorf("the lease %s reads held %t (%v) at the run's end, want held by the test", name, held, err)
 		}
 	}

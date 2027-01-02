@@ -1,0 +1,20 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves these routes, which no program called. Each answers `410 API_ROUTE_ENDED`, and nothing takes its place:
+  - `GET /api/v2/ci-reconcile-passes`
+  - `GET /api/v2/ci-verification`
+  - `GET /api/v2/covered-repositories`
+  - `GET /api/v2/going-actions`
+  - `GET /api/v2/me/invocations/{id}`. A refused step of an invocation still names the steps that landed, and a step sent again under its key gets its kept answer.
+  - `GET /api/v2/merge-window/tail`. `envoy-dispatch merge-window-tail` prints the same plan, with the server's settings. To see who waits in a merge queue, ask GitHub: GraphQL `repository.mergeQueue(branch:)`, `entries`.
+  - `GET /api/v2/near-copy-checks/{id}` and `GET /api/v2/projects/{key}/near-copy-checks`
+  - `GET /api/v2/projects/{key}/legion/fence`. `PUT` on the same path still raises the fence and answers it.
+  - `GET /api/v2/projects/{key}/spec-check-run-reads`
+  - `GET /api/v2/related-check-stats`
+  - `GET /api/v2/words`
+  - `POST /api/v2/artifacts/{id}/restores`, which refused every restore.
+
+  `GET /api/v1/related-checks`, `GET /api/v1/merge-window/repos/{owner}/{name}/tail` and `POST /api/v1/artifacts/{id}/restores` answer `410 API_V1_ENDED`.
+time: 2027-01-01T02:40:00Z
+custom:
+  Issue: INFRA-10462

@@ -290,12 +290,6 @@ var callerRuleTable = map[routing.CallerKind]func(w *callerfixture.CallerWorld, 
 			call.Holds(model.ScopePerson)
 		return callerExpect(box, true)
 	},
-	routing.CallerServiceAlone: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
-		credential := call.Credential()
-		service := call.actor.Service != nil && *call.actor.Service != "" && call.actor.Owner == nil && call.actor.Credential != nil &&
-			(credential.ServiceAccount || credential.ProjectScope == cipheroauth.ProjectScopeNamed && len(credential.Projects) == 0)
-		return callerExpect(service, false)
-	},
 	routing.CallerUnscoped: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(call.Project() == "", false)
 	},

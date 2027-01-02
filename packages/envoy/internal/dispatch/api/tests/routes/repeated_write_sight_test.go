@@ -822,7 +822,7 @@ func TestTheKeyedLayersOwnStatementsRunAsTheOwnerOnARequestPool(t *testing.T) {
 	requests := testserver.DirectServer(deps)
 	mux := http.NewServeMux()
 	for _, route := range api.ServerRoutesForTest(requests) {
-		if route.Pattern != "/api/v2/going-requests" && route.Pattern != "/api/v2/me/invocations/{id}" {
+		if route.Pattern != "/api/v2/going-requests" {
 			continue
 		}
 		handler := api.ServerRouteHandlerForTest(requests, route)
@@ -862,8 +862,17 @@ func TestTheKeyedLayersOwnStatementsRunAsTheOwnerOnARequestPool(t *testing.T) {
 	if answer.Code >= http.StatusInternalServerError {
 		t.Errorf("a write for a run that is gone, under a key that answered, answers %d %s", answer.Code, answer.Body.String())
 	}
-	if steps := apitest.KeyedRequest(t, mux, http.MethodGet, "/api/v2/me/invocations/no-such-invocation", nil, apitest.BrokerTestPerson, ""); steps.Code != http.StatusOK {
-		t.Errorf("the read of an invocation's steps answers %d %s, want 200", steps.Code, steps.Body.String())
+	step := apitest.NewDispatchRequest(t, http.MethodPost, path, question, apitest.BrokerTestPerson)
+	step.Header.Set(contracts.IdempotencyKeyHeader, "its-first-step")
+	step.Header.Set(contracts.DispatchInvocationIDHeader, "an-invocation")
+	step.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
+	landed := httptest.NewRecorder()
+	mux.ServeHTTP(landed, step)
+	requireWritten(t, "the first step of an invocation", landed, http.StatusCreated)
+	refused := context.WithValue(store.WithViewer(t.Context(), store.Viewer{Person: apitest.BrokerTestPerson, Open: true}), core.RefusalScopeKey{},
+		&core.RefusalScope{Caller: core.ResolvedCaller{Actor: model.BrowserActor(apitest.BrokerTestPerson), Human: true}, Known: true})
+	if named, listed := requestkit.Of(requests.Server).WithInvocationRefusalSteps(step.WithContext(refused), "invocation_steps", []byte(`{}`), ""); !listed || !strings.Contains(string(named), `"its-first-step"`) {
+		t.Errorf("the refusal of a later step names %s (%t), want the step that landed", named, listed)
 	}
 	released := uuid.NewString()
 	requireWritten(t, "a write whose key is released", send(released), http.StatusCreated)

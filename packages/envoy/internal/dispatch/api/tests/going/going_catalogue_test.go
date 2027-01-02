@@ -318,52 +318,6 @@ func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
 	}
 }
 
-// TestTheGoingCatalogueIsMountedOnTheServedTable: the server builds the catalogue from the table it
-// mounts, so GET /api/v2/going-actions, read whole by default, serves what the tests above check
-// rather than a copy built elsewhere: the /api/v2 rows with each state route's fixed body.
-func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/going-actions", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET the catalogue: status=%d body=%s", response.Code, response.Body.String())
-	}
-	testserver.NewTourContract(t).Hold(t, core.ApiRouteForTest{RouteRow: core.RouteRow{Method: http.MethodGet, Pattern: "/api/v2/going-actions"}}, response)
-	body := apitest.DecodeBody[core.PageForTest[core.GoingActionV2ForTest]](t, response)
-	actions := map[string]core.GoingActionV2ForTest{}
-	for _, action := range body.Items {
-		actions[action.Action] = action
-		example, err := goingtools.DecodeArguments(action.Example)
-		if err != nil {
-			t.Fatalf("decode the served example of %s: %v", action.Action, err)
-		}
-		if refusal := core.CheckGoingArgumentsForTest(action.Request, example); refusal != "" {
-			t.Errorf("the served arguments of %s refuse its served example %s: %s", action.Action, action.Example, refusal)
-		}
-	}
-	performed := 0
-	for _, rows := range goingtools.WritesV2() {
-		if len(rows) > 0 {
-			performed++
-		}
-	}
-	if body.Total != len(body.Items) || body.Total != performed || body.Limit != body.Total || body.Offset != 0 {
-		t.Fatalf("the catalogue served %d of %d actions at limit %d, want every one of the %d tool specs that write and name a /api/v2 row, on one page",
-			len(body.Items), body.Total, body.Limit, performed)
-	}
-	if routes := actions["dispatch_issue"].Routes; len(routes) != 1 || routes[0].Method != http.MethodPost ||
-		routes[0].Pattern != "/api/v2/issues" || routes[0].Body != nil {
-		t.Fatalf("the issue create names the routes %+v, want POST /api/v2/issues with no fixed body", routes)
-	}
-	resolve := actions["dispatch_resolve_ask"].Routes
-	if len(resolve) != 2 || resolve[0].Method != http.MethodPut || resolve[0].Pattern != "/api/v2/asks/{id}/state" ||
-		resolve[1].Method != http.MethodPut || resolve[1].Pattern != "/api/v2/asks/{id}/state" ||
-		!reflect.DeepEqual(resolve[0].Body, map[string]json.RawMessage{"state": json.RawMessage(`"resolved"`)}) ||
-		!reflect.DeepEqual(resolve[1].Body, map[string]json.RawMessage{"state": json.RawMessage(`"retracted"`)}) {
-		t.Fatalf("the ask resolve names the routes %+v, want PUT /api/v2/asks/{id}/state carrying state resolved, then retracted", resolve)
-	}
-}
-
 // TestGoingIssueUpdateKeepsTheCloseRefusal: a going close of an issue is one PATCH of its status
 // to done, and the write a command run makes of that call (ServeGoingWrite) answers each close
 // refusal with the route's own status, code and words, and returns that code, which the command

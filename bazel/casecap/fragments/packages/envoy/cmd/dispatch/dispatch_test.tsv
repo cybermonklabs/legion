@@ -100,7 +100,6 @@
 ["TestCIPurgeRecordsOneGapFromTheFirstPendingCopy"]	120
 ["TestCIPurgeRefusesMissingConsumerAndAcceptsEmptyConsumer"]	120
 ["TestCIPurgeRunsAsTheOperatorThroughTheAuthService"]	120
-["TestCIVerificationReadsWithoutGitHubLoops"]	120
 ["TestCancelCredentialsRespectDevSignInFence"]	120
 ["TestCancelSettingsRefusePartialCredentials"]	120
 ["TestCheckDomainShapeTakesTheSharedSignInDomainVectors"]	120

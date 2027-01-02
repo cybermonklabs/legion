@@ -23,14 +23,6 @@ func init() { addTourSteps("spec-check-results", specCheckResultsTourSteps) }
 func specCheckResultsTourSteps() []TourStep {
 	byAlice := func(*testing.T, *RouteTour, string) TourCaller { return TourPerson("alice") }
 	projectMissing := []TourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound, As: byAlice}}
-	runRead := func(t *testing.T, tour *RouteTour) TourRequest {
-		project := tour.Project(t)
-		apitest.SeedExec(t, tour.Database, "a refused read of a run", `insert into spec_check_run_reads
-			(repository, run_id, attempt, project_key, workflow_path, event, head_sha, outcome, reason_code, reason, results)
-			values ($1, 7, 1, $2, $3, 'push', $4, 'refused', 'CALLER_NOT_THE_SHAPE', 'The caller holds one job.', 0)`,
-			"tour/spec-"+uuid.NewString()[:8], project, apitest.SpecResultsWorkflowPath, apitest.SpecResultsCommit)
-		return TourRequest{Path: map[string]string{"key": project}, Query: url.Values{"commit": {apitest.SpecResultsCommit}}, As: TourPerson("alice")}
-	}
 	return []TourStep{
 		{
 			Method: http.MethodPost, Pattern: "/projects/{key}/spec-check-results", Status: http.StatusCreated,
@@ -50,7 +42,6 @@ func specCheckResultsTourSteps() []TourStep {
 			},
 			Missing: projectMissing,
 		},
-		{Method: http.MethodGet, Pattern: "/projects/{key}/spec-check-run-reads", Status: http.StatusOK, Setup: runRead, Missing: projectMissing},
 	}
 }
 
