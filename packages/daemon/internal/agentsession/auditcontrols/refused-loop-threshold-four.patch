@@ -1,7 +1,7 @@
 --- a/packages/daemon/internal/agentsession/driver/facts.go
 +++ b/packages/daemon/internal/agentsession/driver/facts.go
-@@ -89,7 +89,7 @@ func (f facts) add(ev event.Event, planned map[core.CallID]event.ToolPlanned) fa
- 	return f
+@@ -155,7 +155,7 @@ func sdkRefusals(items []event.Item, streak event.RefusalStreak) (event.RefusalS
+ 	return streak, refused
  }
  
 -const refusalLimit = 3

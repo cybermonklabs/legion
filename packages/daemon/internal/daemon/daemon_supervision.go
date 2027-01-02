@@ -138,6 +138,10 @@ func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store
 	return nil
 }
 
+func configuredByCommand(programRole func(claim.Role) bool, c supervise.Claim) bool {
+	return programRole != nil && programRole(c.ServedRole())
+}
+
 var _ = []taskway.Launcher{(*sandbox.Runtime)(nil), (*tmux.Runtime)(nil)}
 
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, claims []supervise.Claim, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
@@ -320,6 +324,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		read.Restore(ctx, p.project, append(everyClaimOf(ctx, st, p.project, log), controllerOfRecord(ctx, st, p.project, log)...))
 	}
 	sup.deps.Registered = recorder.Registered
+	if runs := p.agentRuns; runs != nil {
+		sup.deps.Registered = func(ctx context.Context, c supervise.Claim) {
+			recorder.Registered(ctx, c)
+			runs.sessionRegistered(c.Token)
+		}
+	}
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PausedController = pauses.service.Paused, pauses.service.ControllerPaused
 		sup.deps.PauseStands, sup.deps.PauseLaunchOwed = pauses.pauseStands, pauses.launchOwed

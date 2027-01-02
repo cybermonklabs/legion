@@ -689,6 +689,46 @@ async function setListWidth(list: Locator, width: number) {
   expect((await box(list)).width).toBe(width);
 }
 
+const WRITERS = [
+  WRITER,
+  "Build watcher",
+  "Emma Smith",
+  "Robin Diaz",
+  "Robin Diaz",
+  "Robin Diaz",
+  "Robin Diaz",
+];
+
+test("a screen reader meets the writer of each compact row once, by full name", async ({
+  page,
+}) => {
+  for (const width of WIDTHS) {
+    await openRows(page, width);
+    const list = page.getByTestId("compact-list");
+    const rows = list.getByRole("listitem");
+    await expect(rows).toHaveCount(WRITERS.length);
+    const expectEachNameOnce = async (at: string) => {
+      const met = await Promise.all(
+        WRITERS.map(async (writer, index) => {
+          const words = await rows.nth(index).ariaSnapshot();
+          return `${writer}: ${words.split(writer).length - 1}`;
+        })
+      );
+      expect
+        .soft(met, `${at}: how often each row says its writer`)
+        .toEqual(WRITERS.map((writer) => `${writer}: 1`));
+    };
+    await expectEachNameOnce(`${width} px`);
+    if (width === 390) continue;
+    await setListWidth(list, 120);
+    await expect(
+      part(list, "preview").locator("[data-row-clip-words]:visible"),
+      "no row has room for its preview"
+    ).toHaveCount(0);
+    await expectEachNameOnce(`${width} px, a list of 120 px`);
+  }
+});
+
 for (const coarse of [false, true]) {
   test.describe(`${coarse ? "coarse" : "fine"} pointer`, () => {
     test.use({ hasTouch: coarse });

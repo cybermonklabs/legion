@@ -679,11 +679,16 @@ var ciFollows = []struct {
 
 func ciDelivery(t *testing.T, delivery string) (contracts.Envelope, contracts.GithubEnvelopeInput) {
 	t.Helper()
+	return ciDeliveryOf(t, delivery, ciCopyBody)
+}
+
+func ciDeliveryOf(t *testing.T, delivery, body string) (contracts.Envelope, contracts.GithubEnvelopeInput) {
+	t.Helper()
 	input := contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: delivery, EventID: "copy-" + delivery, TraceID: "trace"}
-	if err := json.Unmarshal([]byte(ciCopyBody), &input.Body); err != nil {
+	if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
 		t.Fatal(err)
 	}
-	copied, ok := contracts.GithubCICopy(input, []byte(ciCopyBody))
+	copied, ok := contracts.GithubCICopy(input, []byte(body))
 	if !ok {
 		t.Fatal("the fixture's delivery has no CI copy")
 	}
@@ -1054,6 +1059,42 @@ func TestCICopyReferenceAliasNeedsCanonicalSubjectAndProject(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// What was stored before a repository got its present name gives the former one: the event, its receipt and its reference.
+func TestACICopyFromBeforeItsRepositoryWasRenamedComesWhole(t *testing.T) {
+	t.Parallel()
+	rig := newRelayRig(t)
+	js := rig.harness.client.JS()
+	addCICopies(t, js, 12*time.Hour)
+	renames, err := ghrename.Parse("acme/old-widgets=acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Replace(ciCopyBody, "acme/widgets", "acme/old-widgets", 1)
+	copied, input := ciDeliveryOf(t, "delivery", body)
+	receipt := ciReceipt(t, input, storeCIBody(t, js, copied), testCopyEpoch(t, js))
+	reference := marshalListenerEnvelope(t, ciReference(t, copied, receipt, 6))
+	relays := sessionRelays{cfg: listenerDeliveryHandlerConfig{client: rig.harness.client, repositoryRenames: renames}}
+	got, verdict, err := relays.resolveCICopy(testwait.Context(t), &relayRun{sessionID: "ses_test"}, "stream",
+		bus.SessionMessage{Subject: ciFormerCopy, Data: reference, StoredAt: time.Now(), StreamSeq: 7})
+	if err != nil || verdict.action != framePass {
+		t.Fatalf("the copy is judged %+v, %v, want it to pass", verdict, err)
+	}
+	var resolved contracts.Envelope
+	if err := json.Unmarshal(got.Data, &resolved); err != nil || resolved.Payload != body || resolved.Topic != ciFormerCopy {
+		t.Fatalf("the session gets %+v, %v, want the whole event on %s", resolved, err, ciFormerCopy)
+	}
+	if stands := relays.expiryReceipt(checkedStoredFrame(t, ciFormerCopy, reference), 7); stands.Subject != receipt.Topic || stands.Sequence != 6 {
+		t.Errorf("the receipt of the copy is the one on %q at %d, want the one on %q at 6", stands.Subject, stands.Sequence, receipt.Topic)
+	}
+	now := time.Now()
+	repositories := &edgeRepositories{now: func() time.Time { return now }, renames: renames, answers: map[string]repositoryAnswer{
+		"CANONICAL": {repositories: []string{"acme/widgets"}, readAt: now},
+	}}
+	if verdict := edgeFrameVerdict(repositories, []string{"CANONICAL"}, storedScope("ses_test", ciFormerCopy, got.Data)); verdict.action != frameDrop {
+		t.Errorf("an edge listener judges the event %+v, want it withheld: it goes by the name that the event gives", verdict)
 	}
 }
 
