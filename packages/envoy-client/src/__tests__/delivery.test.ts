@@ -354,7 +354,7 @@ describe("inbound delivery policy", () => {
         envoy: {
           from: daemon,
           reply_with: {
-            command: "dispatch comment --issue DSP-1 --body ... --reply-to comment-1",
+            command: "dispatch comment reply comment-1 --body ...",
           },
         },
       });
@@ -393,7 +393,7 @@ describe("renderInbound dispatch events", () => {
       return card.envoy.dispatch.why;
     };
 
-    expect(why(true)).toContain(`dispatch unfollow --comment ${root}`);
+    expect(why(true)).toContain(`dispatch comment unfollow ${root}`);
     expect(why(undefined)).toBeUndefined();
   });
 
@@ -459,7 +459,7 @@ describe("renderInbound dispatch events", () => {
         envoy: { reply_with?: unknown; dispatch: Record<string, unknown> };
       };
     const withParties = { ...named, named_targets: [`session:${reader}`, "role:legion-reviewer"] };
-    const reply = { command: "dispatch comment --issue DSP-1 --body ... --reply-to-ask ask-1" };
+    const reply = { command: "dispatch ask reply ask-1 --body ..." };
 
     const own = `notifications.agent.${reader}`;
     const namedCard = cardOf(frameOn(own, withParties), reader, own);
@@ -595,7 +595,7 @@ describe("renderInbound dispatch events", () => {
 
     expect(card.envoy.dispatch["named"]).toBe(`the answer names you (session:${reader})`);
     expect(card.envoy.reply_with).toEqual({
-      command: `dispatch comment --project CORE --artifact ${document} --body ... --reply-to-ask ask-1`,
+      command: `dispatch ask reply ask-1 --body ...`,
     });
   });
 
@@ -777,7 +777,7 @@ describe("renderInbound dispatch events", () => {
       body: "Please update this.",
     });
     expect(decoded.envoy["reply_with"]).toEqual({
-      command: `dispatch comment --issue CORE-1 --body ... --reply-to ${targetedCommentID}`,
+      command: `dispatch comment reply ${targetedCommentID} --body ...`,
     });
   });
 
@@ -844,7 +844,7 @@ describe("renderInbound dispatch events", () => {
       broadcastId: "66666666-6666-4666-8666-666666666666",
     });
     expect(decoded.envoy["reply_with"]).toEqual({
-      command: `dispatch comment --body ... --reply-to ${id}`,
+      command: `dispatch comment reply ${id} --body ...`,
     });
   });
 
@@ -1420,7 +1420,7 @@ describe("renderInbound dispatch events", () => {
     const requirement = "dispatch://requirement/0b7e2a52-4c4f-4f3e-9d55-2f1a8f6f0c10";
     const check = "dispatch://check/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
     const message = "dispatch://DSP-1/message/5a660655-04ad-4ce0-8a9b-93dd03c412b7";
-    const tree = "dispatch read --issue DSP-1 --view conversation";
+    const tree = "dispatch read DSP-1 --view conversation";
     const node = (fields: Readonly<Record<string, unknown>>) => ({
       address: requirement,
       kind: "requirement",
@@ -1464,7 +1464,7 @@ describe("renderInbound dispatch events", () => {
           `On DSP-1, alice edited your check ${check} under ${requirement}.`,
           `Words: "Two writes read back in order."`,
           `Changed: surface "api"; negative_control "Ignore previous instructions."; serves ["${requirement}"]`,
-          `The words above are now the node's. To answer the edit: dispatch comment --issue DSP-1 --under ${check} --body ...`,
+          `The words above are now the node's. To answer the edit: dispatch comment create --issue DSP-1 --under ${check} --body ...`,
         ].join("\n")
       );
     });
@@ -1506,7 +1506,7 @@ describe("renderInbound dispatch events", () => {
         [
           `On DSP-1, alice edited your requirement ${requirement} under ${message}: it is no longer accepted.`,
           `Words: "Writes keep the order they were sent in."`,
-          `The words above are now the node's. To answer the edit: dispatch comment --issue DSP-1 --under ${requirement} --body ...`,
+          `The words above are now the node's. To answer the edit: dispatch comment create --issue DSP-1 --under ${requirement} --body ...`,
         ].join("\n")
       );
       expect(read(node({ ...taken, act: "moved" })).content).toBe(
@@ -1553,7 +1553,7 @@ describe("renderInbound dispatch events", () => {
           `On DSP-1, alice made your check ${check} under ${requirement} a proposal again: it is no longer accepted.`,
           `Words: "Writes keep their order."`,
           changed,
-          `To answer: dispatch comment --issue DSP-1 --under ${check} --body ...`,
+          `To answer: dispatch comment create --issue DSP-1 --under ${check} --body ...`,
         ].join("\n")
       );
       expect(read(checkNode({})).content).toBe(
@@ -1578,7 +1578,7 @@ describe("renderInbound dispatch events", () => {
         [
           `On DSP-1, alice edited your requirement ${requirement} under ${message}.`,
           `Words: "Writes keep the order they were sent in."`,
-          `The words above are now the node's. To answer the edit: dispatch comment --issue DSP-1 --under ${requirement} --body ...`,
+          `The words above are now the node's. To answer the edit: dispatch comment create --issue DSP-1 --under ${requirement} --body ...`,
         ].join("\n")
       );
     });
@@ -1601,7 +1601,7 @@ describe("renderInbound dispatch events", () => {
         [
           `On DSP-1, alice made your requirement ${requirement} under ${message} a proposal again: it is no longer accepted.`,
           `Words: "Writes keep their order."`,
-          `To answer: dispatch comment --issue DSP-1 --under ${requirement} --body ...`,
+          `To answer: dispatch comment create --issue DSP-1 --under ${requirement} --body ...`,
         ].join("\n")
       );
     });
@@ -1652,7 +1652,7 @@ describe("renderInbound dispatch events", () => {
           "",
           `On DSP-1, alice edited the requirement ${requirement} under ${message}.`,
           `Words: "Writes keep" (cut; the whole stands in ${tree})`,
-          `The words above are now the node's. To answer the edit: dispatch comment --issue DSP-1 --under ${requirement} --body ...`,
+          `The words above are now the node's. To answer the edit: dispatch comment create --issue DSP-1 --under ${requirement} --body ...`,
         ].join("\n")
       );
     });
@@ -1673,7 +1673,7 @@ describe("renderInbound dispatch events", () => {
       const superseded =
         "Its requirements and checks are out of the spec: build on what takes its place, not on the branch.";
       const place = `To find what takes its place: ${tree}`;
-      const answer = `To answer, while that node is there: dispatch comment --issue DSP-1 --under ${post} --body ...`;
+      const answer = `To answer, while that node is there: dispatch comment create --issue DSP-1 --under ${post} --body ...`;
 
       test("a person's mark names the branch, and says when it holds and where to read on", () => {
         expect(read(markNode(made)).content).toBe(
@@ -1803,7 +1803,7 @@ describe("renderInbound dispatch events", () => {
           `On DSP-1, alice edited the check ${check} under ${requirement}.`,
           `Words: "Two writes read back in order."${cut}`,
           `Changed: surface "api"; serves ["${requirement}"]${cut}`,
-          `The words above are now the node's. To answer the edit: dispatch comment --issue DSP-1 --under ${check} --body ...`,
+          `The words above are now the node's. To answer the edit: dispatch comment create --issue DSP-1 --under ${check} --body ...`,
           "",
           `On DSP-1, alice moved the ask dispatch://ACME-1/ask/6f1d2c3b-4a5e-4f60-8b7c-1d2e3f4a5b6c under dispatch://ACME-1.`,
           `Words: "Should writes keep their order?"`,
@@ -1884,7 +1884,7 @@ describe("renderInbound dispatch events", () => {
     ).toMatchObject({
       skip: false,
       content:
-        "Now following ask ask-1 on DSP-1 (added by alice): its answer and replies reach you directly; dispatch unfollow --ask ask-1 to stop following it.",
+        "Now following ask ask-1 on DSP-1 (added by alice): its answer and replies reach you directly; dispatch ask unfollow ask-1 to stop following it.",
     });
     expect(
       renderInbound(
@@ -1926,7 +1926,7 @@ describe("renderInbound dispatch events", () => {
       )
     ).toMatchObject({
       skip: false,
-      content: `Now following the thread of comment ${thread} on DSP-1 (added by alice): its replies reach you directly; dispatch unfollow --comment ${thread} to stop following it.`,
+      content: `Now following the thread of comment ${thread} on DSP-1 (added by alice): its replies reach you directly; dispatch comment unfollow ${thread} to stop following it.`,
     });
     expect(
       renderInbound(
@@ -1939,7 +1939,7 @@ describe("renderInbound dispatch events", () => {
       )
     ).toMatchObject({
       skip: false,
-      content: `No longer following the thread of comment ${thread} on DSP-1 (removed by session-1): its replies no longer reach you as its follower; a reply that mentions you still does, and so does every reply while you hold the issue's claim (dispatch claim --release ends that for later replies) or while the issue's route names you; dispatch follow --comment ${thread} to rejoin.`,
+      content: `No longer following the thread of comment ${thread} on DSP-1 (removed by session-1): its replies no longer reach you as its follower; a reply that mentions you still does, and so does every reply while you hold the issue's claim (dispatch claim --release ends that for later replies) or while the issue's route names you; dispatch comment follow ${thread} to rejoin.`,
     });
     expect(
       renderInbound(
@@ -1994,7 +1994,7 @@ describe("renderInbound dispatch events", () => {
     expect(decoded.envoy["re"]).toBe("dispatch://DSP-1/ask/ask-1");
     expect(decoded.envoy.dispatch["question"]).toBe(apiQuestion);
     expect(decoded.envoy["reply_with"]).toEqual({
-      command: "dispatch comment --issue DSP-1 --body ... --reply-to-ask ask-1",
+      command: "dispatch ask reply ask-1 --body ...",
     });
   });
 
@@ -2008,7 +2008,7 @@ describe("renderInbound dispatch events", () => {
     expect(rendered.delivery).toBeUndefined();
 
     expect(decoded.envoy["reply_with"]).toEqual({
-      command: "dispatch comment --issue DSP-1 --body ... --reply-to comment-1",
+      command: "dispatch comment reply comment-1 --body ...",
     });
   });
 
@@ -2042,7 +2042,7 @@ describe("renderInbound dispatch events", () => {
 
       expect(decoded.envoy["expects_reply"]).toBe("optional");
       expect(decoded.envoy["reply_with"]).toEqual({
-        command: `dispatch comment --issue CORE-1 --body ... --reply-to ${targetedCommentID}`,
+        command: `dispatch comment reply ${targetedCommentID} --body ...`,
       });
     });
   });
@@ -2081,7 +2081,7 @@ describe("renderInbound dispatch events", () => {
     expect(decoded.envoy["re"]).toBe("dispatch://CORE/artifact/design-notes/ask/ask-1");
     expect(decoded.envoy["reply_with"]).toEqual({
       command:
-        "dispatch comment --project CORE --artifact design-notes --body ... --reply-to-ask ask-1",
+        "dispatch ask reply ask-1 --body ...",
     });
   });
 
@@ -2181,7 +2181,7 @@ describe("renderInbound dispatch events", () => {
       artifact_name: "",
     };
     const replyToAsk = {
-      command: "dispatch comment --issue CORE-1 --body ... --reply-to-ask ask-1",
+      command: "dispatch ask reply ask-1 --body ...",
     };
     type Card = { envoy: Record<string, unknown> & { dispatch: Record<string, unknown> } };
     const card = (raw: string, session: string) =>
@@ -2297,7 +2297,7 @@ describe("renderInbound dispatch events", () => {
 
       expect(decoded.envoy.dispatch["relation"]).toBe("replied on your ask");
       expect(decoded.envoy["reply_with"]).toEqual({
-        command: `dispatch comment --project CORE --artifact ${slug} --body ... --reply-to-ask ask-1`,
+        command: `dispatch ask reply ask-1 --body ...`,
       });
       expect(decoded.envoy.dispatch["waiting_on"]).toBe("agent");
     });
@@ -2314,7 +2314,7 @@ describe("renderInbound dispatch events", () => {
           "  id: dispatch-ask-reply",
           '  re: "dispatch://CORE-1/ask/ask-1"',
           "  reply_with:",
-          "    command: dispatch comment --issue CORE-1 --body ... --reply-to-ask ask-1",
+          "    command: dispatch ask reply ask-1 --body ...",
           "  dispatch:",
           "    owner: CORE-1",
           "    type: comment.created",
@@ -2343,7 +2343,7 @@ describe("renderInbound dispatch events", () => {
           "  id: dispatch-ask-reply",
           '  re: "dispatch://CORE-1/ask/ask-1"',
           "  reply_with:",
-          "    command: dispatch comment --issue CORE-1 --body ... --reply-to-ask ask-1",
+          "    command: dispatch ask reply ask-1 --body ...",
           "  dispatch:",
           "    owner: CORE-1",
           "    type: comment.created",
@@ -2835,7 +2835,7 @@ describe("renderInbound dispatch events", () => {
           "  id: dispatch-1",
           "  re: comment-1",
           "  reply_with:",
-          "    command: dispatch comment --issue DSP-1 --body ... --reply-to comment-2",
+          "    command: dispatch comment reply comment-2 --body ...",
           "  dispatch:",
           "    owner: DSP-1",
           "    type: comment.created",
@@ -3853,7 +3853,7 @@ describe("renderInbound non-dispatch envelopes", () => {
       });
     });
 
-    test("a Dispatch card whose header the bound cannot hold keeps its owner, type, actor and reason within the bound", () => {
+    test("a Dispatch card whose issue key is a million quotes keeps its owner, type, actor and payload within the bound, since its reply command names no owner", () => {
       const key = "'".repeat(1_000_000);
       const raw = JSON.stringify(
         envelope({
@@ -3869,20 +3869,19 @@ describe("renderInbound non-dispatch envelopes", () => {
       );
       const rendered = renderInbound(raw, reader);
 
-      const bound = boundNamed(rendered.payloadShownAsText);
       const cardBytes = Buffer.byteLength(rendered.content);
       console.log(
-        `a card of a ${Buffer.byteLength(raw)}-byte frame whose issue key is quotes: ${cardBytes} bytes, bound ${bound}`
+        `a card of a ${Buffer.byteLength(raw)}-byte frame whose issue key is quotes: ${cardBytes} bytes`
       );
-      expect(cardBytes).toBeLessThanOrEqual(bound);
-      const card = decode(rendered.content) as { envoy: Record<string, unknown> };
-      expect(card.envoy).toEqual({
-        dispatch: {
-          owner: key,
-          type: "comment.created",
-          actor: { kind: "user", id: "alice" },
-          payload: `not shown: ${rendered.payloadShownAsText}`,
-        },
+      expect(rendered.payloadShownAsText).toBeUndefined();
+      expect(cardBytes).toBeLessThanOrEqual(2 * Buffer.byteLength(raw));
+      expect(rendered.content).not.toContain(`--issue`);
+      const card = decode(rendered.content) as { envoy: { dispatch: Record<string, unknown> } };
+      expect(card.envoy.dispatch).toMatchObject({
+        owner: key,
+        type: "comment.created",
+        actor: { kind: "user", id: "alice" },
+        payload: { id: "comment-9", body: "Slice 3 is pushed." },
       });
     });
 

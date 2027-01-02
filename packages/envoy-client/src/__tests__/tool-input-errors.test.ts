@@ -39,7 +39,7 @@ describe("ToolInputError", () => {
 
     const two = new ToolInputError("dispatch_ask", ["a", "b"]);
     expect(two.message.split("\n").slice(0, 3)).toEqual([
-      "dispatch ask was not called: 2 problems",
+      "dispatch ask create was not called: 2 problems",
       "- a",
       "- b",
     ]);

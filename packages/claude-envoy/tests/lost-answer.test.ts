@@ -224,7 +224,7 @@ for (const { host, as } of HOSTS) {
       expect(others).toEqual([])
       expect(notice?.text).not.toContain("did not store")
       expect(notice?.text).toContain("may have stored")
-      expect(notice?.text).toContain(`dispatch read --comment ${DIRECT_POST}`)
+      expect(notice?.text).toContain(`dispatch read ${DIRECT_POST}`)
       expect(notice?.text).toContain(ANSWER)
       expect(await machine.completions()).toEqual(["answered-side-question"])
     })
@@ -674,7 +674,7 @@ describe("an answer that Dispatch did not store, in Claude Code without host rec
     const [notice] = notices()
     expect(notice?.text).not.toContain("did not store")
     expect(notice?.text).toContain("may have stored")
-    expect(notice?.text).toContain(`dispatch read --comment ${DIRECT_POST}`)
+    expect(notice?.text).toContain(`dispatch read ${DIRECT_POST}`)
     expect(notice?.text).toContain(ANSWER)
   })
 

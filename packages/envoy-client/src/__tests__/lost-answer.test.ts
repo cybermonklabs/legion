@@ -10,10 +10,10 @@ import {
 import { lostAnswerNotice, lostAnswers, unstoredAnswerNotice } from "../lost-answer";
 
 const POST = "5b1f0c7e-2d3a-4c4b-9e5f-6a7b8c9d0e1f";
-const SEND = `dispatch comment --body ... --reply-to ${POST}`;
-const READ = `dispatch read --comment ${POST}`;
+const SEND = `dispatch comment reply ${POST} --body ...`;
+const READ = `dispatch read ${POST}`;
 const MESSAGE_SEND = `dispatch message --body ... --in-reply-to ${POST}`;
-const MESSAGE_READ = `dispatch read --message ${POST}`;
+const MESSAGE_READ = `dispatch read ${POST}`;
 const QUESTION = "What blocks the release?";
 const ANSWER = "The migration guard.\nIt waits for the second replica.";
 
@@ -201,7 +201,7 @@ describe("unstoredAnswerNotice", () => {
     [
       "a mention on an issue",
       { ...mention, issueKey: "CORE-1" },
-      `dispatch comment --issue CORE-1 --body ... --reply-to ${POST}`,
+      `dispatch comment reply ${POST} --body ...`,
     ],
     ["a comment on a document", mention, "reply in the thread of that comment"],
     [

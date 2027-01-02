@@ -10,7 +10,9 @@ It is not on npm, no installer installs it, and no pod loads the copy the worker
 - The `dispatch` command: `bin/dispatch` runs `dist/dispatch.js`, a bundle of `packages/envoy-client/bin/dispatch.ts` built by `@legion/dispatch-client`.
   The plugin bundles no Envoy client of its own: the bundle holds only what the command imports.
 
-- The extension: its one job is to put the plugin's `bin/` first on the session's `PATH`.
+- The extension: it puts the plugin's `bin/` first on the session's `PATH`.
+  When `@sjawhar/pi-envoy` is not installed beside it, the extension takes the plugin's `bin/` off `PATH` and refuses to load with an error that names `@sjawhar/pi-envoy`.
+  Beside it means the directory `../pi-envoy` of the plugin's root, or a `@sjawhar/pi-envoy` that Node resolution finds from the plugin's root.
 
 - The skills: the skills of `skills/` whose front matter names `pi-dispatch` (`skills/AGENTS.md`).
 
@@ -23,6 +25,7 @@ It is not on npm, no installer installs it, and no pod loads the copy the worker
 - A `PATH` entry whose real path is the plugin's `bin/` appears once, first.
 
 - The plugin's `dispatch` takes the session's identity (`DISPATCH_HOST`, `DISPATCH_SESSION_ID`, `ENVOY_CONFIG_FILE`) from the environment pi-envoy's extension sets, so the plugin needs pi-envoy in the same session.
+  Without pi-envoy, the plugin puts no `dispatch` on `PATH`.
 
 ## Build and deploy
 

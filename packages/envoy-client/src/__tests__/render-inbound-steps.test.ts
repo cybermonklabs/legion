@@ -376,7 +376,7 @@ describe("dispatchNotice", () => {
     ).toEqual({
       kind: "notice",
       content:
-        "Now following ask ask-1 on DSP-1 (added by alice): its answer and replies reach you directly; dispatch unfollow --ask ask-1 to stop following it.",
+        "Now following ask ask-1 on DSP-1 (added by alice): its answer and replies reach you directly; dispatch ask unfollow ask-1 to stop following it.",
     });
     expect(
       dispatchNotice(
@@ -423,7 +423,7 @@ describe("dispatchNotice", () => {
       )
     ).toEqual({
       kind: "notice",
-      content: `Now following the thread of comment ${thread} on DSP-1 (added by alice): its replies reach you directly; dispatch unfollow --comment ${thread} to stop following it.`,
+      content: `Now following the thread of comment ${thread} on DSP-1 (added by alice): its replies reach you directly; dispatch comment unfollow ${thread} to stop following it.`,
     });
     const left = dispatchNotice(
       eventOf("thread.follower_removed", { comment_id: thread, session_id: reader, by: person }),
@@ -432,7 +432,7 @@ describe("dispatchNotice", () => {
     );
     expect(left?.kind).toBe("notice");
     expect(left?.kind === "notice" && left.content).toEndWith(
-      `dispatch follow --comment ${thread} to rejoin.`
+      `dispatch comment follow ${thread} to rejoin.`
     );
     expect(
       dispatchNotice(
@@ -710,7 +710,7 @@ describe("dispatchReaderStanding", () => {
   if (first === undefined) throw new Error("the fixture holds no copy for A");
   const askReply = eventFrame(first.envelope.payload).event;
   const answersTheAsk = {
-    command: `dispatch comment --issue ${askReplies.issue_key} --body ... --reply-to-ask ${askReplies.ask_id}`,
+    command: `dispatch ask reply ${askReplies.ask_id} --body ...`,
   };
   const targetedComment = eventFrame(verdict("targeted comment"));
   const mention = targetedDelivery(targetedComment.event, targetedComment.delivery);
@@ -745,7 +745,7 @@ describe("dispatchReaderStanding", () => {
       named_targets: [`session:${reader}`, "role:legion-reviewer"],
     });
     const replyInThread = {
-      command: "dispatch comment --issue DSP-1 --body ... --reply-to-ask ask-1",
+      command: "dispatch ask reply ask-1 --body ...",
     };
 
     expect(dispatchReaderStanding(readDispatchEvent(named, reader, own), own, undefined)).toEqual({
@@ -781,7 +781,7 @@ describe("dispatchReaderStanding", () => {
       dispatchReaderStanding(readDispatchEvent(comment, reader, issueTopic), issueTopic, undefined)
     ).toEqual({
       relation: undefined,
-      reply: { command: "dispatch comment --issue DSP-1 --body ... --reply-to comment-1" },
+      reply: { command: "dispatch comment reply comment-1 --body ..." },
       namedAs: undefined,
     });
     expect(
@@ -1285,7 +1285,7 @@ describe("inboundCardRecord", () => {
     if (event.kind !== "event") throw new Error(`read no event card: ${event.kind}`);
 
     expect(inboundCardRecord(envelope, context(envelope), [], event).reply_with).toEqual({
-      command: "dispatch comment --issue DSP-1 --body ... --reply-to comment-1",
+      command: "dispatch comment reply comment-1 --body ...",
     });
     expect(
       inboundCardRecord({ ...envelope, expects_reply: false }, context(envelope), [], event)
