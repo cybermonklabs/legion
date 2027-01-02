@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The reads that need the approved version of a Verification document keep their index once their routes read as the caller: the steps of a task, a check and its result no longer read every review of every document there.
+time: 2027-01-02T08:24:00Z
+custom:
+  Issue: INFRA-7181
