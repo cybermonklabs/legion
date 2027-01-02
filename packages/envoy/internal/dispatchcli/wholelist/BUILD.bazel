@@ -1,0 +1,18 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "wholelist",
+    srcs = ["wholelist.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchcli/wholelist",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/clikit"],
+)
+
+go_test(
+    name = "wholelist_test",
+    srcs = ["wholelist_test.go"],
+    deps = [
+        ":wholelist",
+        "//packages/envoy/clikit",
+    ],
+)
