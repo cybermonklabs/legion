@@ -502,14 +502,11 @@ func (w *window) lowerReads(i int) ([]lowerRead, bool) {
 }
 
 func (w *window) alsoUnread(q int, fact string) []lowerRead {
-	if w.takes == nil || fact == "" || w.flying[q] {
+	if w.takes == nil || fact == "" || w.flying[q] || w.queueAlone(q) {
 		return nil
 	}
-	if fact == queueFactName(w.prs[q].Number) {
-		if w.queueAlone(q) {
-			return nil
-		}
-	} else if fact != w.botUnread(q) && fact != w.readiness[q].Unread && fact != w.unreadLayer[q].Unread {
+	if fact != queueFactName(w.prs[q].Number) && fact != w.botUnread(q) && fact != w.readiness[q].Unread &&
+		fact != w.unreadLayer[q].Unread {
 		return nil
 	}
 	return slices.DeleteFunc(slices.Clone(w.takes[q].lower), func(lower lowerRead) bool { return lower.fact == fact })
