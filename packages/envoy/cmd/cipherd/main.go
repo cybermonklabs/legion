@@ -383,7 +383,7 @@ func main() {
 	lease := time.Duration(cfg.LeaseSeconds) * cfg.TimeUnit()
 	exchangePolicy := identities.Registry.Policy()
 	enr, err := enroll.New(&enroll.Service{
-		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Pod: pod, Issuers: identities.Issuers,
+		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Pod: pod, Issuers: identities.Issuers,
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount, ServiceEnrollers: cfg.ServiceEnrollers,
 		PodEnrollmentRegistrars: cfg.PodEnrollmentRegistrars,
 		Subjects:                identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Persons: persons, Projects: projectAccess,
@@ -632,6 +632,7 @@ func main() {
 			Log: slog.Default(), Metrics: natsMetrics,
 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
+			Program:             "cipher",
 		}
 		if cfg.NATS.HoldRead {
 			deps.Hold = natscallout.NewHoldView(natshold.ReadTogether(holdPool, login.Schema, cfg.NATS.HoldPoolSize), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
