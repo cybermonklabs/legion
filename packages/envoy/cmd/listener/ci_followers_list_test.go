@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -97,16 +97,22 @@ func (r ciListRig) requireAnswer(t *testing.T, when string, answered <-chan int,
 	}
 }
 
+func (r ciListRig) requireListsRead(t *testing.T) {
+	t.Helper()
+	if _, err := r.lists.List(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestACIEventIsStoredForASessionThatFollowsItByItsListInTheLog(t *testing.T) {
 	t.Parallel()
 	rig := newCIListRig(t, t.Context())
+	rig.requireListsRead(t)
 	rig.requireAnswer(t, "no session follows the topic", rig.deliver(100), http.StatusOK, 0)
 	rig.stores(t, "ses_a", rig.following(widgetsJobs))
 	rig.requireAnswer(t, "a session follows the topic by its list", rig.deliver(101), http.StatusOK, 1)
 	rig.stores(t, "ses_a", rig.following("notifications.github.acme.old-widgets.ci.>"))
-	if _, err := rig.lists.List(t.Context()); err != nil {
-		t.Fatal(err)
-	}
+	rig.requireListsRead(t)
 	rig.requireAnswer(t, "its newest list names the repository's former name alone", rig.deliver(102), http.StatusOK, 2)
 }
 
@@ -122,24 +128,22 @@ func TestTheListenerStoresACIEventForASessionWhoseListNamesTheRepositorysFormerN
 	rights, _ := listRights(t, adasToken)
 	list := ownList(rights)
 	list.Topics = []string{"notifications.github.acme.old-widgets.ci.>"}
+	deliverUntilUnfollowed(t, listener, client.JS())
+	before := len(githubLaneSubjects(t, client.JS()))
 	listLane{client: client}.stores(t, "ses_a", list)
-	requireDelivered(t, listener, "workflow_job", uuid.NewString(), []byte(copyEpochJob))
+	deliverUntilTaken(t, listener, uuid.NewString(), []byte(copyEpochJob))
 	want := []string{"notifications.github.acme.widgets.ci.receipt", widgetsJobs, "notifications.github.acme.old-widgets.ci.workflow_job.completed"}
-	if got := githubLaneSubjects(t, client.JS()); !slices.Equal(got, want) {
+	if got := githubLaneSubjects(t, client.JS())[before:]; !slices.Equal(got, want) {
 		t.Fatalf("the log holds the receipt and the references on %v, want %v", got, want)
 	}
 }
 
-func TestACIEventIsRefusedUntilTheListsInTheLogAreRead(t *testing.T) {
+func TestACIEventIsStoredWhileTheListsInTheLogAreNotRead(t *testing.T) {
 	t.Parallel()
 	neverBegins, stop := context.WithCancel(t.Context())
 	stop()
 	rig := newCIListRig(t, neverBegins)
-	rig.stores(t, "ses_a", rig.following(widgetsJobs))
-	answered := rig.deliver(100)
-	rig.clock.AwaitArmedAt(t, "the bound of the wait for the lists", rig.clock.Now().Add(time.Second))
-	rig.clock.Advance(time.Second)
-	rig.requireAnswer(t, "a session's list is not read", answered, http.StatusServiceUnavailable, 0)
+	rig.requireAnswer(t, "no session's list is read", rig.deliver(100), http.StatusOK, 1)
 }
 
 func TestAListenerReadsTheListsInTheLogWhereItReceivesGitHubsWebhook(t *testing.T) {
@@ -158,20 +162,17 @@ func TestAListenerReadsTheListsInTheLogWhereItReceivesGitHubsWebhook(t *testing.
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			var logs bytes.Buffer
-			lists := openListFollowers(t.Context(), client, row.githubWebhook, row.besideDispatch, slog.New(slog.NewTextHandler(&logs, nil)))
+			logs := &logtest.Buffer{}
+			lists := openListFollowers(t.Context(), client, row.githubWebhook, row.besideDispatch, slog.New(slog.NewTextHandler(logs, nil)))
 			if (lists != nil) != row.reads {
 				t.Fatalf("the listener reads the lists: %t, want %t", lists != nil, row.reads)
 			}
 			testwait.Until(t, "the answer that nobody follows the topic", func() (error, bool) {
 				followed, err := ciFollowed(registry, lists, ghrename.Renames{})(t.Context(), widgetsJobs)
-				if followed {
-					t.Fatal("a session follows the topic, and none was stored")
-				}
-				return err, err == nil
+				return err, err == nil && !followed
 			})
 			if said := strings.Contains(logs.String(), bus.NoSessionConsumerGrantEnvVar); said != row.said {
-				t.Fatalf("the listener says that it may not read the lists: %t, want %t:\n%s", said, row.said, &logs)
+				t.Fatalf("the listener says that it may not read the lists: %t, want %t:\n%s", said, row.said, logs)
 			}
 		})
 	}

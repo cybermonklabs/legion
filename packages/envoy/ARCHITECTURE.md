@@ -3277,9 +3277,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The webhook listener stores the copy, the receipt and the CI lane's message before it writes its own CI records, so a refused record write costs Dispatch nothing, also when GitHub never sends the delivery again.
   Only deliveries on a topic that a session follows also produce a reference and receipt on the notification stream.
   A session follows a topic by its row in the interest bucket, or by its newest list in the log (`store.ListFollowers`), and a repository's former name counts too.
-  Where that index cannot show that it has read each list that the log held, the delivery is refused with 503, like one whose copy is not stored.
-  It comes again from the intake's queue, until that queue gives it up after 12 hours of failing while others succeed (`ENVOY_INTAKE_FAILURE_LIMIT`), or from GitHub by Dispatch's sweep, for 72 hours after its first failed attempt.
-  The index can name a follower too many, and then a receipt and a reference are stored that no session reads.
+  Where that index has no proof that nobody follows a topic, the topic counts as followed, so the lists refuse no delivery.
+  A receipt and a reference can therefore be stored that no session reads.
   The session listener resolves the reference without changing the session's resume position or opening a second consumer.
   Once the body is gone, the reference stands for the message without its body, unless the session's record says that its follows also take the receipt, which then stands for both.
   A session's `done` acknowledges the message on the session's own consumer, and never on the listener's durable, so a listener that starts again reads each copy its durable still holds, one that the session took included.
@@ -3292,15 +3291,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A listener that receives GitHub's webhook opens the index at its start, whether it stores CI copies or not.
   One with `ENVOY_NO_SESSION_CONSUMER_GRANT=true` may not read the lists, so it opens none, says so in one line, and takes followers from the interest bucket alone.
   Where the index cannot begin to read for another reason, it tries each second and says why once.
-  Before it says that nobody follows a topic, and before it names sessions, it asks the log's leader for the newest list and waits until it has read that far.
-  Where that takes longer than a second it gives an error and no answer (`store.ErrListsBehind`).
-  So it does until it has read the newest list of every session, at each start and each time its reader has to begin anew, and after the log was replaced or went back.
+  Before it says that nobody follows a topic, and before it names sessions, it asks the log's leader for the newest list and waits until it has read that far, for a second at most.
+  Where it cannot show that, each topic counts as followed (`Follows`), and a question that names sessions gets an error and no session (`store.ErrListsBehind`).
+  While it reads the newest list of every session, at each start and each time its reader has to begin anew, and after the log was replaced or went back, `Follows` says yes at once, and the other questions wait their second for that reading.
   At the end of each such reading, and each minute after it, it compares the sessions whose lists the leader names with the sessions whose lists it got.
   While it cannot read or decode the newest list of any session, each topic counts as followed, until that session stores a readable list or the log drops this one; the index names no such session, and one WARN does.
   So whether a session follows a topic it answers with a yes too many rather than with one too few.
   A yes it says at once, and it can rest on a list that has changed since.
   What a session follows ends with its next list, or once the log has dropped the list: each minute the index forgets the lists below the log's first number.
-  Each time it has read every newest list anew, it also forgets a session whose list the log no longer gave it, as after the log was replaced; until then a topic of that session still counts as followed.
+  Each time it has read every newest list anew, it also forgets a session whose list the log no longer gave it, as after the log was replaced.
   A reader that is behind and has brought no list for a minute begins anew.
 
 - To answer a check settlement request, the listener reads retained or live settlements through a temporary JetStream pull consumer on `ENVOY_NOTIFICATIONS` and matches the exact repository, pull request and full head SHA.
