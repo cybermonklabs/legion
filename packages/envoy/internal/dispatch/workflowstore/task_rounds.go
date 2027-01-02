@@ -364,7 +364,7 @@ func (w *TaskWorkflow) finishFailureRounds(ctx context.Context, tx pgx.Tx) ([]st
 		settled := true
 		for _, id := range r.Members {
 			a := w.Attempt(id)
-			if !w.roundMemberSettled(r, a) {
+			if !w.roundMemberSettled(r, a) && (a == nil || a.FixCheck != "") {
 				settled = false
 				continue
 			}
