@@ -635,7 +635,6 @@ func seedContentCatalog(t *testing.T, database *Store, allocated []string) {
 	seedContentRows(t, database, allocated, contentSeedOverrides)
 }
 
-// letClosedTablesTakeRows lets a test plant the rows that the release before left in the tables that take none any more.
 func letClosedTablesTakeRows(t *testing.T, database *Store) {
 	t.Helper()
 	changeRow(t, database, `

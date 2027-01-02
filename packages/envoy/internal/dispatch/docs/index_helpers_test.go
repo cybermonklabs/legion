@@ -47,8 +47,6 @@ func readStoredRefs(t *testing.T, database *store.Store, artifactID string) map[
 	return out
 }
 
-// storedLinksOf is each link of the document as "<block> <kind> <to kind>:<to id>", with no block for one of the whole
-// text.
 func storedLinksOf(t *testing.T, database *store.Store, document string) string {
 	t.Helper()
 	var held string

@@ -36,8 +36,7 @@ type batchedDocument struct {
 	passing  *Service
 	id       string
 
-	versions []heldVersion
-	// positions and dates are those that the whole text held for each cited issue at some moment.
+	versions  []heldVersion
 	positions map[string][]int64
 	dates     map[string][]time.Time
 
@@ -259,8 +258,6 @@ func (d *batchedDocument) requireDates(t *testing.T, what string) {
 	}
 }
 
-// requirePositions takes the position of a link only where it is the event of a pass, the link had it before the
-// batches, the whole text held it for the target, or it is the event of the version whose write indexed the link.
 func (d *batchedDocument) requirePositions(t *testing.T, what string) {
 	t.Helper()
 	ctx := context.Background()

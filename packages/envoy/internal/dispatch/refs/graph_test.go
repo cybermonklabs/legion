@@ -248,9 +248,6 @@ func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatemen
 	return keys, kinds
 }
 
-// requireListedRows holds the rows of read's statement to the keys of read.listed, in the order
-// the statement sorts them, with none of read.hidden. The statement answers dependency_kind besides,
-// which only a depends_on edge carries: a row of any other kind that carries one fails.
 func requireListedRows(t *testing.T, q store.Queryer, read edgesRead) {
 	t.Helper()
 	got, kinds := edgeStatementRows(t, q, read.statement)
@@ -279,7 +276,6 @@ func requireListedRows(t *testing.T, q store.Queryer, read edgesRead) {
 	}
 }
 
-// asComments names each message of keys as the comment of the same id, which a read of a message answers with.
 func asComments(keys []edgeKey) []edgeKey {
 	named := slices.Clone(keys)
 	for index, key := range named {
@@ -293,8 +289,6 @@ func asComments(keys []edgeKey) []edgeKey {
 	return named
 }
 
-// edgeRowsDifference names how got differs from want: the rows only one of them holds, or, when
-// both hold the same rows, the first place their orders part.
 func edgeRowsDifference(got, want []edgeKey) string {
 	count := map[edgeKey]int{}
 	for _, key := range got {
@@ -514,10 +508,6 @@ func bitmapIndexScans(node edgesPlanTree, indexes []edgesPlanTree) []edgesPlanTr
 	return indexes
 }
 
-// requireCountedReads holds plan to the count case: the scans of each link table that ran read at most
-// counts[table] rows in all, the rows that end at the node read or at one of its current blocks. Actual
-// Rows is an average for each loop, rounded to two decimals, so the bound allows 0.005 times the loops
-// beyond it.
 func requireCountedReads(t *testing.T, plan json.RawMessage, counts map[string]int) {
 	t.Helper()
 	for _, table := range edgesLinkTables {
@@ -797,22 +787,16 @@ func (w *edgesFixtureWriter) itemBlock(kind ItemKind, itemID, blockID string, po
 	return node, at
 }
 
-// link writes a link of kind from block blockID of the text fromKind fromID, or from the whole
-// text where blockID is empty, and answers its time.
 func (w *edgesFixtureWriter) link(fromKind, fromID, blockID, kind string, to Target) time.Time {
 	at := w.at()
 	w.add("text_links", fromKind, fromID, blockID, kind, graphstore.StoredLinkKind(to.Kind), to.ID, at)
 	return at
 }
 
-// ref writes a mention in the text of the item fromKind fromID, which no block of the text holds,
-// and answers its time.
 func (w *edgesFixtureWriter) ref(fromKind, fromID string, to Target) time.Time {
 	return w.link(fromKind, fromID, "", "mentions", to)
 }
 
-// blockRef writes a link of kind from block blockID of document, and answers its source node id
-// and its time.
 func (w *edgesFixtureWriter) blockRef(document edgesDocument, blockID, kind string, to Target) (string, time.Time) {
 	return document.refKey + "#" + blockID, w.link("artifact", document.id, blockID, kind, to)
 }
@@ -833,9 +817,6 @@ func (w *edgesFixtureWriter) storeTuple(fromKind, fromID, kind string, to Target
 	w.add("graph_tuples", fromKind, fromID, kind, to.Kind, to.ID, at, edgesFixtureActor, int(graphstore.NoEvent), nil, strconv.FormatBool(asserted))
 }
 
-// shapedTie writes an answered ask's shaped tie to block to: the ask's node, the ask, which names
-// block blockID of document as its question, and the shaped link of that block. It answers the
-// ask's id and the tie's time.
 func (w *edgesFixtureWriter) shapedTie(document edgesDocument, blockID string, to Target) (string, time.Time) {
 	ask := w.uuid()
 	w.storeNode(graphstore.KindAsk, ask, graphstore.KindAsk, graphstore.StateLive)
@@ -963,8 +944,6 @@ func (s *edgesSubject) block(index int) Target {
 	return Target{Kind: s.blockKind, ID: s.blocks[index]}
 }
 
-// read is the subject read by query: what it lists and must not list once query's Kinds and
-// ExcludeKinds have dropped the edges of the kinds they drop.
 func (s *edgesSubject) read(name string, query Query) edgesRead {
 	read := edgesRead{name: name, query: query, hidden: slices.Clone(s.hidden)}
 	for _, key := range s.listed {
@@ -977,8 +956,6 @@ func (s *edgesSubject) read(name string, query Query) edgesRead {
 	return read
 }
 
-// edgesCiter is a document, an ask or a comment of CORE-2 that cites a subject, with two current
-// blocks, b1 and b2.
 type edgesCiter struct {
 	kind, id, blockKind string
 	document            edgesDocument
@@ -998,8 +975,6 @@ func (w *edgesFixtureWriter) citer(kind string) edgesCiter {
 	return edgesCiter{kind: kind, id: id, blockKind: item.BlockKind()}
 }
 
-// blockLink writes a mention from block blockID of citer, and answers its source node id and its
-// time.
 func (w *edgesFixtureWriter) blockLink(citer edgesCiter, blockID string, to Target) (string, time.Time) {
 	if citer.kind == "artifact" {
 		return w.blockRef(citer.document, blockID, "mentions", to)
@@ -1233,13 +1208,6 @@ func (w *edgesFixtureWriter) kindsComponent() Target {
 	return Target{Kind: "component", ID: "CORE/kinds-component"}
 }
 
-// kindsMembers writes a node n for each read of edgesReadNodes, with a document D that mentions n
-// from its current block b1, and a document E that mentions n in its text alone; for a document, an
-// ask, a comment and a message, D and E also mention a current block of n in the same two ways. Each
-// read is the Query GET /api/v1/references?to=<n> sends with no ?kind= (graph.parseReferencesQuery), a
-// session's, which no reference names, with no filter, and the whole-document read as
-// refs.ReferencedBy sends it. Each lists E's mentions and those of D's block, and hides D's own; the
-// whole-document read lists D and E by their own mentions and no block.
 func (w *edgesFixtureWriter) kindsMembers(t *testing.T) []edgesRead {
 	t.Helper()
 	members := make([]edgesRead, 0, len(edgesReadNodes))

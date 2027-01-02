@@ -42,8 +42,6 @@ const oneSourceMarkdown = "Context for the decision.\n\n" +
 // in prose and no code at all (plain).
 type oneSourceTexts struct{ notes, ask, comment, plain string }
 
-// citingRows is each row of text_links that cites the issue key, as "block <kind> <id>" for the link
-// of a block of the source and "text <kind> <id>" for one of its whole text.
 func citingRows(t *testing.T, database *store.Store, key string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -69,10 +67,6 @@ func citingRows(t *testing.T, database *store.Store, key string) []string {
 	return citing
 }
 
-// citingEdges is citingRows of each key the stored texts cite, every row with its key before it,
-// sorted: CORE-2, which the block ask's question names; CORE-3, which the document and the comment
-// write bare in a code span; and CORE-4, whose address a fence holds and which the plain comment
-// writes in prose.
 func citingEdges(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	var edges []string
@@ -85,13 +79,6 @@ func citingEdges(t *testing.T, database *store.Store) []string {
 	return edges
 }
 
-// oneSourceEdges is every edge of oneSourceTexts, by the rule that writes it, each as citingEdges
-// writes it. head is what the one source rule writes: the edge of the document's ask block to
-// CORE-2, and the edges to CORE-4 of the document's fence, the comment's fence and the plain
-// comment's paragraph. The others are what the rule before writes beside them: the edge of the
-// block ask's question part to CORE-2 (ask), and the edges of the key written bare in a code span
-// in the document's paragraph and in the comment's (code). Seven edges in all, of which the one
-// source rule keeps four.
 type oneSourceEdges struct{ head, ask, code []string }
 
 func edgesByRule(texts oneSourceTexts) oneSourceEdges {
@@ -158,9 +145,6 @@ func requireQueuesOfTheReleaseBeforeEmpty(t *testing.T, database *store.Store, w
 	}
 }
 
-// writeEdgesOfTheRuleBefore writes the edges that the rule before writes for texts and this build's
-// rule does not: the edge to CORE-2 of the ask's question part, and the edges to CORE-3, which both
-// texts write bare in a code span, of the document's paragraph and the comment's first block.
 func writeEdgesOfTheRuleBefore(t *testing.T, database *store.Store, service *Service, texts oneSourceTexts) {
 	t.Helper()
 	ctx := context.Background()
@@ -181,17 +165,6 @@ func writeEdgesOfTheRuleBefore(t *testing.T, database *store.Store, service *Ser
 	}
 }
 
-// storeTextsWithEdgesOfTheRuleBefore stores oneSourceTexts, on a database of its own, as they stand
-// once the release before has indexed them and settled every queue it drains, through what both
-// releases have. It writes the texts as that release writes them, indexes them with this build's
-// own rule through rebuild-refs and the block-index reconciliation it owes (rebuildRefs), and
-// settles each forms queue that release drains as that release's settle does: a delete from
-// refs_forms_owed, then from each queue that delete relays into. A build of the one source rule
-// also relays that first delete into a queue of its own, which this file does not name, since the
-// release before has no such queue; that release leaves the relayed row there. It then writes the
-// edges of the rule before that this build's rule did not (writeEdgesOfTheRuleBefore). Those
-// inserts owe no queue, as nothing owes a text an index for its edges alone. The texts start from
-// the seven edges of the rule before (oneSourceEdges), which it checks.
 func storeTextsWithEdgesOfTheRuleBefore(t *testing.T) (*store.Store, *Service, oneSourceTexts) {
 	t.Helper()
 	database, service := blockIndexService(t)

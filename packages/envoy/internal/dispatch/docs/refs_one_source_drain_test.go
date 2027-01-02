@@ -92,8 +92,6 @@ func runFormsDutyToItsEnd(ctx context.Context, t *testing.T, service *Service) {
 	})
 }
 
-// requireFormsQueuesEmpty fails unless each queue the forms duty drains is empty. The queues are
-// named here rather than read from newFormsDuty, so a queue the duty stops draining stays checked.
 func requireFormsQueuesEmpty(t *testing.T, database *store.Store, when string) {
 	t.Helper()
 	owed := map[string]map[string]time.Time{}
@@ -121,12 +119,6 @@ func issueBacklinks(t *testing.T, database *store.Store, keys ...string) map[str
 	return counts
 }
 
-// writeCommentByTheRuleBefore writes a comment as the release before writes it during the roll and
-// answers its id: its insert owes the forms queue; its index writes its block's edge to the key it
-// writes bare in a code span, as that release's index reads the whole grammar with no code rule
-// (refs.IndexItem over mentions.Mentions, which refs.Reader.Mentions reads less text.Indexed); and
-// its settle clears every queue that release knows, which the relay of the forms queue's delete
-// owes the one source queue.
 func writeCommentByTheRuleBefore(t *testing.T, stored oneSourceStored) string {
 	t.Helper()
 	database, ctx := stored.database, context.Background()
@@ -206,7 +198,6 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 				}
 			}
 
-			// A comment the release before writes during the roll, after the seed.
 			during := writeCommentByTheRuleBefore(t, stored)
 			relayed := oneSourceOwedRows(t, database)
 			if _, owed := relayed["comment "+during]; owed != row.relay || len(relayed) > 1 {

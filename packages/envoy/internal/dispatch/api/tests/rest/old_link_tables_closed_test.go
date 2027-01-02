@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// oldLinkPlaces counts what stands in each old place of a link: the seven tables, and the facts that repeat a link.
 const oldLinkPlaces = `
 	select concat_ws(', ',
 		'refs ' || nullif((select count(*) from refs), 0),

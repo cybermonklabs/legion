@@ -234,14 +234,8 @@ func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T
 	w.countOnward(worker, "once text_links was free")
 }
 
-// keptKeysUnrelated is how many links from blocks, and how many graph_tuples rows from blocks, that
-// name none of the world's targets the reader-keys test adds, so a read that reads a table rather
-// than the ask's own rows of it shows in its row count.
 const keptKeysUnrelated = 20000
 
-// keptKeysFromComments is how many links and how many graph_tuples rows from comments the
-// reader-keys test holds when the planner's statistics are taken, each naming an issue of its own,
-// so those statistics read a target as named by few rows.
 const keptKeysFromComments = 1000
 
 // The reader-keys read of one ask reads only the ask's own rows of text_links and of graph_tuples,
@@ -263,7 +257,6 @@ func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
 	w.write(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
 		select 'comment', md5('kept-comment-' || g)::uuid, '', 'mentions', 'issue', 'KEPT-' || g, now()
 		from generate_series(1, ` + strconv.Itoa(keptKeysFromComments) + `) g`)
-	// With autovacuum off on the three tables, nothing analyzes them again after these statistics.
 	for _, statement := range []string{
 		`alter table text_links set (autovacuum_enabled = false)`,
 		`alter table graph_tuples set (autovacuum_enabled = false)`,
