@@ -502,11 +502,14 @@ faults() {
     "$(test -s "$work/out-bun/lists/__demo_alpha_test.txt" && echo true || echo false)"
 
   collect filtered 2 --test-arg -test.skip=^TestTwo$ --test-arg -t --test-arg '^adds$' \
+    --test-arg '--test_filter=^TestOne$' \
     //demo:alpha_test //demo:beta_test
-  check "filtered: the run says its Go test argument leaves tests out by name" \
-    "$(contains "$(cat "$work/out-filtered/unknown.txt")" 'argument -test.skip=.TestTwo. leaves tests out by name.*no reference')"
-  check "filtered: the run says its Bun test argument leaves tests out by name" \
-    "$(contains "$(cat "$work/out-filtered/unknown.txt")" 'leaves Bun tests out by name.*no reference')"
+  check "filtered: the run names its Go selection as non-reference evidence" \
+    "$(contains "$(cat "$work/out-filtered/unknown.txt")" 'argument -test.skip=.TestTwo. selects tests by name.*no reference')"
+  check "filtered: the run names its Bun selection as non-reference evidence" \
+    "$(contains "$(cat "$work/out-filtered/unknown.txt")" 'argument -t selects tests by name.*no reference')"
+  check "filtered: Bazel receives its name filter as a Bazel option" \
+    "$(contains "$(cat "$STUB_BAZEL_LOG")" '^test .* --test_filter=\^TestOne\$ ')"
 }
 
 # Each half is a Bazel target: the twelve gathers of both took a slow machine's whole 60 s.

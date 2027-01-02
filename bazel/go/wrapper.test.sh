@@ -17,7 +17,8 @@ printf '{"complete":true}\n' > "$LEGION_GO_CASE_RECORD"
 SH
 cat > "$work/cap-check" <<'SH'
 #!/usr/bin/env bash
-[ -s "${@: -1}" ]
+[ -s "${@: -1}" ] || exit 2
+exit "${WRAPPER_CAP_STATUS:-0}"
 SH
 chmod +x "$work/cap-check"
 export TEST_SRCDIR="$work" LEGION_CASE_CAPS=default LEGION_CASE_CAP_TARGET=//fixture:go_test LEGION_CASE_CAP_CHECK=cap-check TEST_UNDECLARED_OUTPUTS_DIR="$work/outputs"
@@ -122,7 +123,9 @@ records=("$work/native-outputs"/casecap/go-*.jsonl)
 cat >"$work/filter-inner" <<'SH'
 #!/bin/sh
 if [ "${1:-}" = -test.list ]; then
-  printf '%s\n' TestFirst
+  case '^TestFirst$' in
+    "$2") printf '%s\n' TestFirst ;;
+  esac
   exit 0
 fi
 printf 'shards=%s\n' "${TEST_TOTAL_SHARDS:-0}"
@@ -199,8 +202,6 @@ if unsharded_wrapper -test.run '^TestFirst$' '-test.run=^TestDoesNotExist$' >"$w
   exit 1
 fi
 grep -qxF 'wrapper.sh: //fixture:go_test: no tests matched filter ^TestDoesNotExist$' "$work/unsharded.err"
-out=$(bazel_shards=3 unsharded_wrapper '-test.run=^TestDoesNotExist$') || { echo 'a shard of shard_count that holds none of the named tests failed' >&2; exit 1; }
-[[ $out == shards=3 ]]
 out=$(test_filter='^TestFirst$' unsharded_wrapper) || { echo 'an unsharded run whose --test_filter matched a test failed' >&2; exit 1; }
 [[ $out == shards=0 ]]
 test_filter='^TestDoesNotExist$' unsharded_fails 'no tests matched filter ^TestDoesNotExist$'
@@ -208,8 +209,6 @@ out=$(inner_all=1 unsharded_wrapper -test.skip '^TestOther$') || { echo 'an unsh
 [[ $out == shards=0 ]]
 inner_all=1 unsharded_fails '-test.skip ^TestFirst$ skipped every test' -test.skip '^TestFirst$'
 unsharded_fails 'no tests matched filter ^TestFirst$ and -test.skip ^TestFirst$' -test.run '^TestFirst$' '-test.skip=^TestFirst$'
-out=$(bazel_shards=3 test_filter='^TestDoesNotExist$' unsharded_wrapper) || { echo 'a shard of shard_count that holds none of the filtered tests failed' >&2; exit 1; }
-[[ $out == shards=3 ]]
 out=$(bazel_shards=3 inner_all=1 unsharded_wrapper -test.skip '^TestFirst$') || { echo 'a shard of shard_count whose tests -test.skip skips failed' >&2; exit 1; }
 [[ $out == shards=3 ]]
 out=$(inner_all=1 test_filter='-^TestOther$' unsharded_wrapper) || { echo 'an unsharded run whose skip-only --test_filter left a test failed' >&2; exit 1; }
@@ -224,36 +223,113 @@ test_filter=',' unsharded_fails 'no tests matched filter ,'
 
 cat >"$work/select-inner" <<'SH'
 #!/usr/bin/env bash
-# Reads its selection as rules_go's test main does: Bazel's --test_filter, then the flags up to --,
-# each of which replaces the last. A benchmark is listed, and -test.run never runs one.
 tests=(TestMine TestOther TestThird)
-if [[ ${1:-} == -test.list ]]; then
-  for name in "${tests[@]}" BenchmarkMine; do
-    [[ ! $name =~ $2 ]] || printf '%s\n' "$name"
+bazel_run=() bazel_skip=()
+rest=${TESTBRIDGE_TEST_ONLY:-}
+if [[ -n $rest ]]; then
+  while :; do
+    filter=${rest%%,*}
+    if [[ $filter == -* ]]; then bazel_skip+=("${filter#-}"); else bazel_run+=("$filter"); fi
+    [[ $rest == *,* ]] || break
+    rest=${rest#*,}
   done
-  exit 0
 fi
-run='' skip=''
-IFS=, read -ra filters <<<"${TESTBRIDGE_TEST_ONLY:-}"
-for filter in "${filters[@]}"; do
-  if [[ $filter == -* ]]; then skip=${skip:+$skip|}${filter#-}; else run=${run:+$run|}$filter; fi
-done
+printf -v run '%s|' "${bazel_run[@]}"
+printf -v skip '%s|' "${bazel_skip[@]}"
+run=${run%|} skip=${skip%|} list=''
 while (($#)); do
-  case $1 in
-    --) break ;;
-    -test.run) run=$2 && shift ;;
-    -test.run=*) run=${1#*=} ;;
-    -test.skip) skip=$2 && shift ;;
-    -test.skip=*) skip=${1#*=} ;;
+  case $1 in --|-|[!-]*|'') break ;; esac
+  flag=${1#-}
+  flag=${flag#-}
+  case $flag in
+    *=*) value=${flag#*=}; flag=${flag%%=*} ;;
+    test.run|test.skip|test.list|test.outputdir|test.count)
+      shift
+      value=${1:?missing flag value} ;;
+    test.paniconexit0|test.v) value=true ;;
+    *) printf 'unknown flag %s\n' "$1" >&2; exit 2 ;;
+  esac
+  case $flag in
+    test.run) run=$value ;;
+    test.skip) skip=$value ;;
+    test.list) list=$value ;;
+    test.outputdir) [[ $value == -- ]] || exit 2 ;;
   esac
   shift
 done
-ran=()
-for name in "${tests[@]}"; do
-  [[ -z $run || $name =~ ${run%%/*} ]] || continue
-  [[ -z $skip || ! $name =~ $skip ]] || continue
+indices=(0 1 2)
+if ((${TEST_TOTAL_SHARDS:-0} > 1)); then
+  if [[ -n ${TEST_SHARD_STATUS_FILE:-} ]]; then touch "$TEST_SHARD_STATUS_FILE"; fi
+  indices=()
+  for i in "${!tests[@]}"; do
+    if ((i % TEST_TOTAL_SHARDS == TEST_SHARD_INDEX)); then indices+=("$i"); fi
+  done
+fi
+if [[ -n $list ]]; then
+  [[ '' =~ $list ]] || [[ $? != 2 ]] || { echo 'invalid list regexp' >&2; exit 1; }
+  if [[ -n ${SELECT_LIST_NOISE:-} ]]; then printf '%s\n' "$SELECT_LIST_NOISE"; fi
+  for i in "${indices[@]}"; do
+    name=${tests[i]}
+    [[ ! $name =~ $list ]] || printf '%s\n' "$name"
+  done
+  [[ ! BenchmarkMine =~ $list ]] || printf '%s\n' BenchmarkMine
+  exit 0
+fi
+if [[ ${GO_TEST_WRAP:-} == 0 ]]; then
+  echo 'discovery executed the test binary without -test.list' >&2
+  exit 1
+fi
+
+matches() {
+  local pattern=$1 path=$2 piece='' brackets=0 parens=0 ch i
+  local -a levels=() parts=("$path")
+  [[ -z $child ]] || parts+=("$child")
+  for ((i=0; i<=${#pattern}; i++)); do
+    ch=${pattern:i:1}
+    case $ch in
+      '[') ((brackets+=1)) ;;
+      ']') if ((brackets)); then ((brackets-=1)); fi ;;
+      '(') if ((!brackets)); then ((parens+=1)); fi ;;
+      ')') if ((!brackets)); then ((parens-=1)); fi ;;
+      \\) piece+=${pattern:i:2}; ((i+=1)); continue ;;
+    esac
+    if [[ -z $ch ]] || { [[ $ch == '|' || $ch == / ]] && ((!brackets && !parens)); }; then
+      levels+=("$piece") piece=''
+      [[ $ch != / ]] || continue
+      local at=0
+      while ((at < ${#parts[@]} && at < ${#levels[@]})); do
+        [[ ${parts[at]} =~ ${levels[at]} ]] || break
+        ((at+=1))
+      done
+      if ((at == ${#levels[@]})); then return 0; fi
+      if ((at == ${#parts[@]})); then return 2; fi
+      levels=()
+    else
+      piece+=$ch
+    fi
+  done
+  return 1
+}
+ran=() children=()
+for i in "${indices[@]}"; do
+  name=${tests[i]}
+  child=''
+  if [[ -n $run ]]; then
+    status=0
+    matches "$run" "$name" || status=$?
+    [[ $status != 1 ]] || continue
+  fi
+  if [[ -n $skip ]] && matches "$skip" "$name"; then continue; fi
   ran+=("$name")
+  if [[ -n ${SELECT_CHILDREN:-} && $name == TestMine ]]; then
+    for child in left right; do
+      if [[ -n $run ]] && ! matches "$run" "$name"; then continue; fi
+      if [[ -n $skip ]] && matches "$skip" "$name"; then continue; fi
+      children+=("$child")
+    done
+  fi
 done
+if [[ -n ${SELECT_CHILDREN:-} ]]; then printf 'children=%s\n' "${children[*]}"; fi
 printf 'ran=%s\nskip=%s\n' "${ran[*]}" "$skip"
 {
   for name in "${ran[@]}"; do printf '{"case":"%s","status":"pass","seconds":0}\n' "$name"; done
@@ -267,9 +343,11 @@ SH
 chmod +x "$work/select-inner" "$work/tagged-tests"
 select_wrapper() {
   local outputs run_env=()
-  outputs=$(mktemp -d "$work/select.XXXXXX")
-  mkdir "$outputs/casecap"
+  outputs=${select_outputs:-}
+  [[ -n $outputs ]] || outputs=$(mktemp -d "$work/select.XXXXXX")
   [[ -z ${select_filter:-} ]] || run_env+=(TESTBRIDGE_TEST_ONLY="$select_filter")
+  mkdir -p "$outputs/casecap"
+  [[ -z ${bazel_shards:-} ]] || run_env+=(TEST_TOTAL_SHARDS="$bazel_shards" TEST_SHARD_INDEX="${bazel_index:-1}" TEST_SHARD_STATUS_FILE="$outputs/shard")
   env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX -u TESTBRIDGE_TEST_ONLY TEST_UNDECLARED_OUTPUTS_DIR="$outputs" \
     TEST_TMPDIR="$work" LEGION_GO_TARGET_ARG_COUNT="$1" "${run_env[@]}" "$wrapper" "${@:2}"
 }
@@ -314,3 +392,105 @@ if select_filter='^TestNothing$' select_wrapper 3 "${own[@]}" >"$work/select.out
   exit 1
 fi
 grep -qxF 'wrapper.sh: //fixture:go_test: no tests matched filter ^TestNothing$' "$work/select.err"
+
+failed_rows=0
+selection_row() {
+  local name=$1
+  shift
+  if "$@"; then
+    printf 'PASS %s\n' "$name"
+  else
+    printf 'FAIL %s\n' "$name"
+    if [[ -f $work/select.out ]]; then cat "$work/select.out"; fi
+    if [[ -f $work/select.err ]]; then cat "$work/select.err"; fi
+    failed_rows=$((failed_rows + 1))
+  fi
+}
+observe() {
+  local want=$1 got=0
+  shift
+  select_wrapper "$@" >"$work/select.out" 2>"$work/select.err" || got=$?
+  if [[ $got != "$want" ]]; then
+    printf 'status %s, want %s\n' "$got" "$want"
+    return 1
+  fi
+}
+observe_run() {
+  local want=$1
+  shift
+  observe 0 "$@" && grep -qxF "ran=$want" "$work/select.out"
+}
+observe_children() {
+  local want=$1
+  shift
+  SELECT_CHILDREN=1 observe 0 "$@" && grep -qxF "children=$want" "$work/select.out"
+}
+disjoint_checked() {
+  local outputs="$work/disjoint-checked"
+  select_outputs=$outputs WRAPPER_CHECK_STATUS=7 observe 7 \
+    3 --check "$work/check" "${own[@]}" -test.run '^TestOther$' &&
+    grep -Fq 'failed (status 7)' "$work/select.err" &&
+    [[ $(<"$outputs/casecap/go-cases.jsonl") == '{"complete":true}' ]]
+}
+disjoint_cap() {
+  local outputs="$work/disjoint-cap"
+  select_outputs=$outputs WRAPPER_CAP_STATUS=9 observe 9 \
+    3 "${own[@]}" -test.run '^TestOther$' &&
+    [[ $(<"$outputs/casecap/go-cases.jsonl") == '{"complete":true}' ]]
+}
+disjoint_status() {
+  local outputs="$work/disjoint-shard"
+  select_outputs=$outputs bazel_shards=3 observe 0 \
+    3 "${own[@]}" -test.run '^TestOther$' &&
+    [[ -f $outputs/shard ]] &&
+    [[ $(<"$outputs/casecap/go-cases.jsonl") == '{"complete":true}' ]]
+}
+unknown_on_all_shards() {
+  local i
+  for i in 0 1 2; do
+    bazel_shards=3 bazel_index=$i observe 1 "$@" &&
+      grep -Fq 'no tests matched filter' "$work/select.err" || return 1
+  done
+}
+nested=("$work/select-inner" -test.run '^TestMine$/^left$')
+nested_skip=("$work/select-inner" -test.skip '^TestMine$/^left$')
+select_filter='-^TestOther$' selection_row bazel-exclusion-and-caller-skip \
+  observe_run TestMine 0 "$work/select-inner" -test.skip '^TestThird$'
+select_filter='^(TestMine|TestOther)$,-^TestOther$' selection_row mixed-bazel-filter-and-caller-skip \
+  observe_run TestMine 3 "${both[@]}" -test.skip '^TestThird$'
+selection_row empty-caller-skip observe_run 'TestMine TestOther' 3 "${skips[@]}" -test.skip=
+select_filter=',^TestOther$' selection_row leading-empty-bazel-inclusion observe_run TestMine 3 "${own[@]}"
+select_filter='^TestOther$,' selection_row trailing-empty-bazel-inclusion observe_run TestMine 3 "${own[@]}"
+select_filter='-,-^TestOther$' selection_row bare-bazel-exclusion observe 1 0 \
+  "$work/select-inner" -test.skip '^TestThird$'
+selection_row empty-run-projection observe_run TestMine 3 "${own[@]}" --test.run=
+selection_row empty-parent-projection observe_run TestMine 3 "${own[@]}" --test.run '/^sub$'
+selection_row target-child-preserved observe_children '' 2 "${nested[@]}" --test.run '^TestMine$/^right$'
+selection_row subtest-skip-keeps-parent observe_children right 2 "${nested_skip[@]}" -test.run '^TestMine$/^right$'
+selection_row whole-parent-skip-beats-partial-skip observe_run 'TestOther TestThird' \
+  2 "${nested_skip[@]}" -test.skip '^TestMine$'
+selection_row shorter-nested-skip-beats-partial-skip observe_children right \
+  2 "$work/select-inner" -test.skip '^TestMine$/^left$/deep' -test.skip '^TestMine$/^left$'
+list_ignores_noise() {
+  SELECT_LIST_NOISE='TestOther is setup output' observe_run TestMine 3 "${own[@]}" -test.run '.*' &&
+    grep -qxF 'skip=^(TestOther|TestThird)$' "$work/select.out"
+}
+selection_row listing-ignores-setup-output list_ignores_noise
+selection_row stop-at-target-terminator observe_run TestMine 4 "${own[@]}" -- -test.run '^TestOther$'
+selection_row stop-at-caller-positional observe_run TestMine 3 "${own[@]}" positional -test.run '^TestOther$'
+selection_row add-skip-before-positional observe_run TestMine 3 "${own[@]}" \
+  -test.run '^(TestMine|TestOther)$' positional
+selection_row consume-terminator-shaped-value observe_run TestMine 3 "${own[@]}" \
+  -test.run '^(TestMine|TestOther)$' -test.outputdir --
+selection_row disjoint-runs-check disjoint_checked
+selection_row disjoint-runs-cap-and-writes-record disjoint_cap
+selection_row disjoint-touches-shard-status disjoint_status
+selection_row disjoint-validates-full-filter observe 1 3 "${own[@]}" -test.run '^TestOther$/['
+selection_row disjoint-validates-other-flags observe 2 3 "${own[@]}" -test.run '^TestOther$' -test.invalid
+selection_row unknown-cli-name-fails-every-shard unknown_on_all_shards \
+  0 "$work/select-inner" '-test.run=^TestDoesNotExist$'
+select_filter='^TestDoesNotExist$' selection_row unknown-bazel-name-fails-every-shard \
+  unknown_on_all_shards 0 "$work/select-inner"
+bazel_shards=3 selection_row known-name-on-another-shard observe_run '' \
+  0 "$work/select-inner" -test.run '^TestMine$'
+[[ $failed_rows == 0 ]]
