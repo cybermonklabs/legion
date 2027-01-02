@@ -730,6 +730,7 @@ func TestTheRelayOfAHeldSessionRestartsAtThePaceOfItsWaitUntilTheSessionRegister
 				}
 				if event&relayResume != 0 {
 					resumed.Store(run.entryRevision)
+					time.Sleep(time.Second)
 				}
 				judged.Store(run.entryRevision)
 			}
