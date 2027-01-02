@@ -47,7 +47,8 @@ The script finds the case, its run and its text in `agent-*.runs`, where the fir
 The case's own script comes from the checkout without the patch.
 
 The silent-node runs get a second node that only agents use, since the daemon's own node must keep its connection.
-`disk-sizes` gets a file system of 12 GiB for the volumes.
+`disk-sizes` gets a file system of 12 GiB for the volumes, and 6 GiB of memory for the issue pod.
+Its large path has 333334 directories of 60 links each: about the 20 million links of the default, in a third of the directories, since under gVisor the pod's memory holds the directories that the run writes.
 `six-saves-fail` gets 6 GiB of memory for each issue pod, which holds an architect and three implementers.
 The architect runs by `acp_roles` in `architect-fails` and `child-architect-fails`, and the implementer in every run.
 
