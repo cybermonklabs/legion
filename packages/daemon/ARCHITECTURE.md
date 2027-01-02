@@ -253,6 +253,32 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Task reconciliation takes no shared project lock, except to apply a fact or to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
 
+- A pass of admission gives a starting slot only to an issue that it has read at Dispatch.
+  Two passes read the waiting issues, the owed pass and the pass over a listing.
+  Each also reads the project's order there, last and right before its transaction (`readOrderForPass`), because the event that carries the order can come after the event that freed the slot.
+  So the order is never older than what the pass knows of the issues, and no transaction waits for Dispatch.
+  The pass over the listing at the daemon's start reads the order after its transaction, because that transaction marks the stored order as unread.
+  For a session's `todo` of a child, a pass reads the child's parent alone, and it can give the parent a slot by the order the daemon has.
+
+- A read of the order that fails or takes too long holds no slot back: the daemon writes a warning, and the pass goes by the order it has.
+  The owed pass waits for the order at most `owedPassOrderLimit`, and a listing at most `listingOrderLimit`.
+  The listing's limit is shorter, because an issue is in the line only after its listing and the listings run one after another.
+  No issue that is new to the daemon waits behind the owed pass, but a changed status of an issue it has can wait for it.
+  A Dispatch without the route has no order to give, so there the daemon writes no warning.
+
+- Three cases can cost an issue its place for one slot.
+  Nothing else is lost, but the issue can then wait long, because a slot is held for the whole run of a tree.
+  A slot that comes free between the read of the order and the transaction goes by the order that was read.
+  An issue that goes to `todo` is not in the line until its listing has read the order, and the listing that runs before it: at most about two seconds, however many issues wait, because one listing takes all of them.
+  A slot that comes free in that time can go to an issue below it.
+  An issue that becomes ready after the owed pass has read the issues, by a person's answer or because its blocker ended, can be passed over by that pass.
+
+- An issue that goes to `todo` while the owed pass waits for the order loses no slot to that pass.
+  The listing that records the issue is a pass of its own, and it gives or reserves a free slot; the owed pass is then out of date and gives nothing.
+  Where no other pass ran meanwhile, the owed pass stops at the first issue in the line that it has not read, gives nothing below it, and wakes a listing of that issue.
+
+- Four kinds of event are held back until the daemon has read the order: `workflow.task.dependency_changed`, `plan.recorded`, `pull_request.finalized` and `issue.pull_request_attribution_changed`.
+
 - When reconciliation records a changed open status for an existing native workflow, the current Dispatch read advances its lifecycle revision only through a complete event range whose changes the read applies.
   The issue worker applies events with separate workflow effects.
 
@@ -630,6 +656,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Work that is still in flight at the shutdown's drain deadline is cancelled.
   `noticeArchitect` in `internal/daemon/notice_routing.go` chooses the claim a notice goes to.
   Catch-ups and owner-step notices stay with the issue's own architect in order across a relaunch.
+  Launcher warnings about a worker's overdue call, unsaved conversation or unanswered report wait for the executing team's architect when the team has that role.
 
 - The settings list (`PI_CONFIG_FILES`) of a role that the daemon starts on Oh My Pi is never empty, and neither is that of a check that reads the settings of these roles.
   Oh My Pi fills an empty list from an `.env` file, the checkout's among them, so a repository could name settings that count as the operator's.
@@ -705,8 +732,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A pod-update message is no news.
   The lifecycle outbox delivers deadline wakes under tmux and Kubernetes.
   When the wake time comes and the process that declared the wait is gone, the daemon ends the wait and sends no wake, so that the next launch of the attempt starts.
-  For an agent whose launcher says its turns, the start of a turn after the one that declared the wait ends the wait, and a compaction is no such turn.
-  The daemon compares the two at each read of the issue, and reads it when a turn starts and when the end of a turn is saved.
+  For an agent whose launcher says its turns, the start of a turn after the one that declared the wait ends the wait, unless the turn is no work of the agent.
+  The daemon compares the two at each read of the issue, and reads it when a turn starts, when that turn first asks the model and when the end of a turn is saved.
   A wait for the agent's own background job (`own_job`) ends as soon as its process is gone.
   While the wait stands, the daemon also holds the message that a task waits for this agent, because that message would start a turn and so end the wait.
   It asks Dispatch again every 30 seconds and sends the message when the wait has ended, however it ended.
@@ -716,9 +743,24 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Otherwise, releasing the slot would hold starts for tasks that are not waiting.
   A release for declared waits writes its time on each of them, and that time on any run of the issue's current generation lets the slot come back without a free one.
 
+- A declared wait does not end while a person's stop holds the worker that declared it: neither its time nor the end of its blockers starts a stopped worker.
+  `legion claims retry` queues a start of the worker behind the stop.
+  From then on the stop keeps no wait: the same transaction ends a wait whose time came or whose blockers are done, and the worker hears of it once.
+  So the issue gets back the admission slot that it gave up for the wait, and the start of the retry, which lifts the stop, can need that slot.
+  The word of a wait that ended just before the stop stays in the outbox until then.
+
+- A turn is no work of the agent when it is a compaction or when its program asks the model nothing in it, such as `/context`, which Claude Code answers itself.
+  The agent hears nothing of such a turn, so a declared wait stands and still wakes the agent, and the time since which the issue is quiet goes on.
+  The launcher says so with `unasked` in its state and in the end of the turn, and says the state again without it at the first request to the model.
+  A turn that a person stopped is work, also before its first request: its end never says `unasked`, so it ends the wait.
+  A launcher that does not send the field counts each turn except a compaction as work.
+
 - An agent that takes its tasks by command gets one message for each launch, and the daemon repeats none on a timer (`taskwayNotices`).
   The idempotency key names the issue, the attempt and the launch, and Envoy gives a message whose key it knows to nobody a second time.
   The daemon publishes the same message again, with the same key, when the publish failed, when the daemon starts, and when a pause of the project ends.
+  It can know the session of a launch before the agent registers it, and Envoy then refuses the message and keeps nothing of it.
+  A refused message goes out again when the session registers, and every 30 seconds until Envoy takes it.
+  Each message that Envoy takes has a line in the daemon's log, with the session, the launch and the cause.
   It sends nothing to an agent that has read its task, which Dispatch says.
   Envoy's report `delivery_ready` says that messages reach a session again after they may not have, so a message from before it can be lost.
   The daemon then sends the message again at once, under a key that also carries the time of the report (`taskwayNotices.reached`).
