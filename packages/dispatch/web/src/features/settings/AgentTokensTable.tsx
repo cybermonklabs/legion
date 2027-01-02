@@ -1,6 +1,5 @@
 import type { AgentToken } from "@legion/contracts/dispatch-api-v2";
-import { Button } from "@legion/design/ui";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { PLUS_GLYPH } from "../../components/bar-look";
 import {
   FactCell,
@@ -9,6 +8,7 @@ import {
   type ListTableRead,
   listTable,
   NameCell,
+  type RowAct,
 } from "../../components/ListTable";
 import { FixedTimestamp, Timestamp } from "../../components/list/age";
 import { useAddressParams, useAddressUpdate } from "../../lib/page-address";
@@ -38,7 +38,7 @@ function endOf({ now, person, token }: TokenLine, among: "cells" | "facts"): Rea
     const at = new Date(token.revoked_at);
     const by = revokerOf(token, person);
     return (
-      <span title={`Revoked ${at.toLocaleString()}${by.words}`}>
+      <span key="end" title={`Revoked ${at.toLocaleString()}${by.words}`}>
         {word("Revoked")} <FixedTimestamp at={token.revoked_at}>{fullDate(at)}</FixedTimestamp>
         {by.another ? by.words : null}
       </span>
@@ -58,13 +58,13 @@ function endOf({ now, person, token }: TokenLine, among: "cells" | "facts"): Rea
   );
   if (state === "expired") {
     return (
-      <>
+      <Fragment key="end">
         {word("Expired")} {time(fullDate(at))}
-      </>
+      </Fragment>
     );
   }
   const left = time(daysLeftLabel(at, now));
-  return among === "cells" ? left : <>expires {left}</>;
+  return among === "cells" ? left : <Fragment key="end">expires {left}</Fragment>;
 }
 
 const ACTS = 128;
@@ -78,16 +78,16 @@ function tokenTable(end: "Ended" | "Expires"): ListTableKind<TokenLine> {
     columns: [
       {
         by: ({ token }) => token.name.toLowerCase(),
-        cell: (line) => (
+        cell: ({ row: { original: line } }) => (
           <NameCell
             facts={[
               permissionsOf(line).join(", "),
               line.token.last_used_at === null ? (
                 "never used"
               ) : (
-                <>
+                <Fragment key="used">
                   used <Timestamp at={line.token.last_used_at} />
-                </>
+                </Fragment>
               ),
               endOf(line, "facts"),
               tokenPrefix(line.token),
@@ -103,14 +103,14 @@ function tokenTable(end: "Ended" | "Expires"): ListTableKind<TokenLine> {
         text: ({ token }) => token.name,
       },
       {
-        cell: ({ token }) => <FactCell>{tokenPrefix(token)}</FactCell>,
+        cell: ({ row }) => <FactCell>{tokenPrefix(row.original.token)}</FactCell>,
         header: "Token",
         id: "start",
         min: 108,
         size: 128,
       },
       {
-        cell: (line) => <FactCell>{permissionsOf(line).join(", ")}</FactCell>,
+        cell: ({ row }) => <FactCell>{permissionsOf(row.original).join(", ")}</FactCell>,
         header: "Permissions",
         id: "permissions",
         leaves: 180,
@@ -121,7 +121,11 @@ function tokenTable(end: "Ended" | "Expires"): ListTableKind<TokenLine> {
       },
       {
         by: ({ token }) => token.last_used_at ?? "",
-        cell: ({ token }) => (
+        cell: ({
+          row: {
+            original: { token },
+          },
+        }) => (
           <FactCell>
             {token.last_used_at === null ? "Never" : <Timestamp at={token.last_used_at} />}
           </FactCell>
@@ -133,7 +137,7 @@ function tokenTable(end: "Ended" | "Expires"): ListTableKind<TokenLine> {
       },
       {
         by: ({ token }) => token.revoked_at ?? token.expires_at ?? "",
-        cell: (line) => <FactCell>{endOf(line, "cells")}</FactCell>,
+        cell: ({ row }) => <FactCell>{endOf(row.original, "cells")}</FactCell>,
         header: end,
         id: "expires",
         min: 100,
@@ -166,36 +170,21 @@ export interface TokenActions {
   readonly revoking: boolean;
 }
 
-function TokenActs({
-  actions,
-  link,
-  token,
-}: {
-  readonly actions: TokenActions;
-  readonly link: string;
-  readonly token: AgentToken;
-}): ReactNode {
-  return (
-    <>
-      <Button
-        aria-label={`Edit ${token.name}`}
-        data-edit-token={token.id}
-        onClick={(event) => actions.edit(token, event.currentTarget)}
-        variant="row"
-        {...{ [link]: "" }}
-      >
-        Edit
-      </Button>
-      <Button
-        aria-label={`Revoke ${token.name}`}
-        onClick={() => actions.revoke(token)}
-        pending={actions.revoking}
-        variant="row"
-      >
-        Revoke
-      </Button>
-    </>
-  );
+function actsOf(token: AgentToken, actions: TokenActions, link: string): readonly RowAct[] {
+  return [
+    {
+      attributes: { "data-edit-token": token.id, [link]: "" },
+      label: "Edit",
+      name: `Edit ${token.name}`,
+      onPress: (opener) => actions.edit(token, opener),
+    },
+    {
+      label: "Revoke",
+      name: `Revoke ${token.name}`,
+      onPress: () => actions.revoke(token),
+      pending: actions.revoking,
+    },
+  ];
 }
 
 export function AgentTokensTable({
@@ -225,13 +214,7 @@ export function AgentTokensTable({
   return (
     <ListTable
       actions={[{ icon: PLUS_GLYPH, label: "New token", onPress: actions.make }]}
-      acts={
-        ended
-          ? undefined
-          : ({ token }) => (
-              <TokenActs actions={actions} link={kind.names.linkAttribute} token={token} />
-            )
-      }
+      acts={ended ? undefined : ({ token }) => actsOf(token, actions, kind.names.linkAttribute)}
       empty={rows?.length === 0 ? none : "No tokens match."}
       kind={kind}
       label="Tokens"

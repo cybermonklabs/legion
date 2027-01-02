@@ -1341,7 +1341,7 @@ for (const [width, px] of WIDTHS) {
       if (width === "wide") expect(drawn[4], "the Expires cell").toBe("");
       else
         expect(drawn).toEqual([
-          "unexpiringAct as you, Approve · never used · dsp_unex0000EditRevoke",
+          "unexpiringEditRevokeAct as you, Approve · never used · dsp_unex0000",
         ]);
     } finally {
       restore();
@@ -1472,7 +1472,7 @@ test("a revoked token's row says when it was revoked and which other person did 
   }
 });
 
-test("on a phone a token's facts and its start stand under its name, and Edit and Revoke beside it", async () => {
+test("on a phone Edit and Revoke stand beside a token's name, and its facts and its start under them", async () => {
   const user = userEvent.setup();
   setSystemTime(new Date(2026, 11, 2, 12, 0, 0));
   tableWidth = PHONE;
@@ -1489,7 +1489,7 @@ test("on a phone a token's facts and its start stand under its name, and Edit an
   try {
     await screen.findByRole("row", { name: "builder" });
     expect(cells("builder")).toEqual([
-      "builderAct as you, Approve, Set P0, Create issues · used yesterday · expires in 40 days · dsp_buil0000EditRevoke",
+      "builderEditRevokeAct as you, Approve, Set P0, Create issues · used yesterday · expires in 40 days · dsp_buil0000",
     ]);
     await showEnded(user);
     const day = dayMonthYear.format(new Date(2026, 11, 1, 12));
