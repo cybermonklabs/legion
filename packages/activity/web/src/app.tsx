@@ -242,8 +242,8 @@ function WindowPicker({
             else commit(new URLSearchParams({ hours: event.target.value }));
           }}
         >
-          <option value="24">Last 24 hours</option>
-          <option value="168">Last 7 days</option>
+          <option value="24">24 hours to latest data</option>
+          <option value="168">7 days to latest data</option>
           <option value="custom">Custom dates</option>
         </select>
       </label>
@@ -442,7 +442,6 @@ export function App() {
         <a className="text-lg font-semibold" href={hrefFor("/")} onClick={follow}>
           Activity
         </a>
-        <p className={`mt-1 text-sm ${railMutedText}`}>What the agents did, and what holds work</p>
         <nav aria-label="Activity views" className="mt-6 flex flex-col gap-1">
           {views.map(({ item, href, current }) => (
             <a

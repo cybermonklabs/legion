@@ -120,15 +120,16 @@ export function CoverageNotice({
     <details className="coverage" id={id} ref={panelRef}>
       <summary>
         <span className="coverage-toggle" data-incomplete={partial || undefined}>
-          {unknown ? "Unknown coverage" : partial ? "Partial coverage" : "Source coverage"}
+          {unknown ? "Sources not known" : partial ? "Sources incomplete" : "Sources complete"}
         </span>
         {surface.age ? (
           <span className="surface-age">{surface.age}</span>
         ) : (
           <span>
-            {receipt.refreshError ? "Last good data" : "Data published"}:{" "}
-            <time dateTime={receipt.publishedAt}>
-              {receiptTime.format(Date.parse(receipt.publishedAt))} UTC
+            {receipt.refreshError && "Refresh failed · "}
+            {receipt.dataThrough ? "Data through" : "Published"}{" "}
+            <time dateTime={receipt.dataThrough ?? receipt.publishedAt}>
+              {receiptTime.format(Date.parse(receipt.dataThrough ?? receipt.publishedAt))} UTC
             </time>
           </span>
         )}
@@ -153,7 +154,7 @@ export function CoverageNotice({
             <li key={JSON.stringify([item.source, item.host, item.detail])}>
               <strong>{item.source}</strong> ·{" "}
               {item.host ??
-                (item.source === "legacy trial membership" ? "Not configured" : "Source-wide")}{" "}
+                (item.source === "legacy trial membership" ? "not set up" : "all hosts")}{" "}
               · {coverageLabels[item.state]}
               {item.through && (
                 <>
@@ -164,7 +165,7 @@ export function CoverageNotice({
                   </time>
                 </>
               )}
-              {!item.through && " · latest time unknown"}
+              {!item.through && " · newest record time not known"}
               {item.detail && <p>{item.detail}</p>}
             </li>
           ))}

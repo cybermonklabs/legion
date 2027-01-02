@@ -144,7 +144,7 @@ test.each([
     );
     await waitFor(() => expect(container.querySelector(".coverage-toggle")).not.toBeNull());
     const toggle = container.querySelector(".coverage-toggle");
-    expect(toggle?.textContent).toBe(marker ? "Partial coverage" : "Source coverage");
+    expect(toggle?.textContent).toBe(marker ? "Sources incomplete" : "Sources complete");
     expect(toggle?.getAttribute("data-incomplete")).toBe(marker ? "true" : null);
     const link = queryByRole("button", { name: "Session coverage" });
     if (sessionCoverage) {
