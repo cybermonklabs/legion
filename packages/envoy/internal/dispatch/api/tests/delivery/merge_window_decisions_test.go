@@ -76,17 +76,21 @@ func TestMergeWindowDecisionsRouteAnswersTheRepositorysEventsOfTheDayOldestFirst
 	if response.Code != http.StatusOK {
 		t.Fatalf("decisions = %d %s", response.Code, response.Body.String())
 	}
-	var raw map[string][]map[string]json.RawMessage
-	if err := json.Unmarshal(response.Body.Bytes(), &raw); err != nil {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(response.Body.Bytes(), &members); err != nil {
 		t.Fatalf("decode %s: %v", response.Body.String(), err)
 	}
-	if keys := slices.Sorted(maps.Keys(raw)); !slices.Equal(keys, []string{"events"}) {
-		t.Fatalf("the answer's members are %v, want events alone: %s", keys, response.Body.String())
+	if keys := slices.Sorted(maps.Keys(members)); !slices.Equal(keys, []string{"events", "repository"}) {
+		t.Fatalf("the answer's members are %v, want events and repository: %s", keys, response.Body.String())
 	}
-	if len(raw["events"]) != 4 {
-		t.Fatalf("%d events, want the four of acme/widgets on 2026-12-07: %s", len(raw["events"]), response.Body.String())
+	var raw []map[string]json.RawMessage
+	if err := json.Unmarshal(members["events"], &raw); err != nil {
+		t.Fatalf("decode the events of %s: %v", response.Body.String(), err)
 	}
-	for index, event := range raw["events"] {
+	if len(raw) != 4 {
+		t.Fatalf("%d events, want the four of acme/widgets on 2026-12-07: %s", len(raw), response.Body.String())
+	}
+	for index, event := range raw {
 		want := maps.Clone(mergeWindowDecisionEventFields)
 		if index == 3 {
 			want["decided_at"] = "null"
@@ -101,7 +105,8 @@ func TestMergeWindowDecisionsRouteAnswersTheRepositorysEventsOfTheDayOldestFirst
 	}
 
 	var body struct {
-		Events []mergeWindowDecisionEventRead `json:"events"`
+		Events     []mergeWindowDecisionEventRead `json:"events"`
+		Repository json.RawMessage                `json:"repository"`
 	}
 	decoder := json.NewDecoder(bytes.NewReader(response.Body.Bytes()))
 	decoder.DisallowUnknownFields()
@@ -148,14 +153,58 @@ func TestMergeWindowDecisionsRouteAnswersTheRepositorysEventsOfTheDayOldestFirst
 		}
 	}
 	for _, index := range []int{2, 3} {
-		if holders := string(raw["events"][index]["holders"]); holders != "[]" {
+		if holders := string(raw[index]["holders"]); holders != "[]" {
 			t.Errorf("event %d answers holders %s, want []", index, holders)
 		}
 	}
 
 	empty := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-window/decisions?repo=acme/widgets&day=2026-12-09", nil, "alice")
-	if empty.Code != http.StatusOK || !bytes.Equal(bytes.TrimSpace(empty.Body.Bytes()), []byte(`{"events":[]}`)) {
-		t.Fatalf("a day with no events = %d %s, want 200 {\"events\":[]}", empty.Code, empty.Body.String())
+	const noEventNoRead = `{"events":[],"repository":{"read_at":null,"complete_read_at":null,"github_readiness_complete_at":null}}`
+	if empty.Code != http.StatusOK || string(bytes.TrimSpace(empty.Body.Bytes())) != noEventNoRead {
+		t.Fatalf("a day with no events of a repository the window never read = %d %s, want 200 %s", empty.Code, empty.Body.String(), noEventNoRead)
+	}
+}
+
+func TestMergeWindowDecisionsNameTheTimesOfTheRepositorysReads(t *testing.T) {
+	t.Parallel()
+	handler, db := testserver.NewTestHandlerWithStore(t)
+	apitest.SeedPeople(t, db, "alice")
+	apitest.SeedExec(t, db, "two repositories the window reads", `insert into merge_window_repositories
+		(repo, default_branch, base_sha, required_checks, read_at, complete_read_at, github_readiness_complete_at) values
+		('acme/widgets', 'main', 'm1', '{}', '2026-12-07T10:00:03Z', '2026-12-07T10:00:02Z', '2026-12-07T10:00:01Z'),
+		('acme/other', 'main', 'o1', '{}', '2026-12-07T11:00:03Z', '2026-12-07T11:00:02Z', null)`)
+	type reads struct {
+		ReadAt                    *time.Time `json:"read_at"`
+		CompleteReadAt            *time.Time `json:"complete_read_at"`
+		GitHubReadinessCompleteAt *time.Time `json:"github_readiness_complete_at"`
+	}
+	at := func(clock string) *time.Time {
+		parsed, err := time.Parse(time.RFC3339, clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &parsed
+	}
+	same := func(got, want *time.Time) bool {
+		return (got == nil) == (want == nil) && (got == nil || got.Equal(*want))
+	}
+	for repo, want := range map[string]reads{
+		"ACME/Widgets": {at("2026-12-07T10:00:03Z"), at("2026-12-07T10:00:02Z"), at("2026-12-07T10:00:01Z")},
+		"acme/other":   {at("2026-12-07T11:00:03Z"), at("2026-12-07T11:00:02Z"), nil},
+		"acme/unread":  {},
+	} {
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/merge-window/decisions?repo="+repo+"&day=2026-12-01", nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Errorf("decisions of %s = %d %s", repo, response.Code, response.Body.String())
+			continue
+		}
+		got := apitest.DecodeBody[struct {
+			Repository reads `json:"repository"`
+		}](t, response).Repository
+		if !same(got.ReadAt, want.ReadAt) || !same(got.CompleteReadAt, want.CompleteReadAt) || !same(got.GitHubReadinessCompleteAt, want.GitHubReadinessCompleteAt) {
+			t.Errorf("the reads of %s are %s, want read_at %v, complete_read_at %v, github_readiness_complete_at %v",
+				repo, response.Body.String(), want.ReadAt, want.CompleteReadAt, want.GitHubReadinessCompleteAt)
+		}
 	}
 }
 

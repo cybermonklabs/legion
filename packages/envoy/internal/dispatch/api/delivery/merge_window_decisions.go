@@ -1,6 +1,8 @@
 package delivery
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -12,7 +14,14 @@ import (
 )
 
 type mergeWindowDecisionsV2 struct {
-	Events []mergeWindowDecisionEventV2 `json:"events" nullable:"false"`
+	Events     []mergeWindowDecisionEventV2 `json:"events" nullable:"false"`
+	Repository mergeWindowRepositoryReadsV2 `json:"repository"`
+}
+
+type mergeWindowRepositoryReadsV2 struct {
+	ReadAt                    *time.Time `json:"read_at"`
+	CompleteReadAt            *time.Time `json:"complete_read_at"`
+	GitHubReadinessCompleteAt *time.Time `json:"github_readiness_complete_at"`
 }
 
 type mergeWindowDecisionEventV2 struct {
@@ -50,13 +59,28 @@ func (s *Server) getMergeWindowDecisions(w http.ResponseWriter, r *http.Request)
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	rows, err := pool.Query(r.Context(), `select number, head, kind, source, source_id, event_at, decided_at, verdict, changed, mergeable, holders, peer_read_until
-		from merge_window_events where repo = $1 and event_at >= $2 and event_at < $3 order by event_at, id`, repo, day, day.AddDate(0, 0, 1))
+	var decisions mergeWindowDecisionsV2
+	err = pool.InSnapshot(r.Context(), func(tx pgx.Tx) (err error) {
+		if decisions.Events, err = mergeWindowDecisionEvents(r.Context(), tx, repo, day); err != nil {
+			return err
+		}
+		decisions.Repository, err = mergeWindowRepositoryReads(r.Context(), tx, repo)
+		return err
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergeWindowDecisionEventV2, error) {
+	routing.WriteJSON(w, http.StatusOK, decisions)
+}
+
+func mergeWindowDecisionEvents(ctx context.Context, tx pgx.Tx, repo string, day time.Time) ([]mergeWindowDecisionEventV2, error) {
+	rows, err := tx.Query(ctx, `select number, head, kind, source, source_id, event_at, decided_at, verdict, changed, mergeable, holders, peer_read_until
+		from merge_window_events where repo = $1 and event_at >= $2 and event_at < $3 order by event_at, id`, repo, day, day.AddDate(0, 0, 1))
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergeWindowDecisionEventV2, error) {
 		var event mergeWindowDecisionEventV2
 		err := row.Scan(&event.Number, &event.Head, &event.Kind, &event.Source, &event.SourceID, &event.EventAt, &event.DecidedAt,
 			&event.Verdict, &event.Changed, &event.Mergeable, &event.Holders, &event.PeerReadUntil)
@@ -65,9 +89,14 @@ func (s *Server) getMergeWindowDecisions(w http.ResponseWriter, r *http.Request)
 		}
 		return event, err
 	})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+}
+
+func mergeWindowRepositoryReads(ctx context.Context, tx pgx.Tx, repo string) (mergeWindowRepositoryReadsV2, error) {
+	var reads mergeWindowRepositoryReadsV2
+	err := tx.QueryRow(ctx, `select read_at, complete_read_at, github_readiness_complete_at
+		from merge_window_repositories where repo = $1`, repo).Scan(&reads.ReadAt, &reads.CompleteReadAt, &reads.GitHubReadinessCompleteAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return mergeWindowRepositoryReadsV2{}, nil
 	}
-	routing.WriteJSON(w, http.StatusOK, mergeWindowDecisionsV2{Events: events})
+	return reads, err
 }
