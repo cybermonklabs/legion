@@ -732,14 +732,26 @@ func finishGroupedReturn(t *testing.T, setup groupedReturnSetup, returned string
 	})
 	reportFindingMerge(r, client, merger, joined, setup.pull, merged)
 	var closed dispatch.CloseState
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to close "+r.key+" as verified once the corrected join merged with passing checks", func() bool {
+	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
 		var err error
 		closed, err = client.ReadCloseState(t.Context(), r.key)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return closed.State == "closed" && closed.Disposition == "verified" && closed.Request != nil
-	})
+	}) {
+		var closing, checks any
+		r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/close", nil, http.StatusOK, &closing)
+		r.person(http.MethodGet, "/api/v2/issues/"+r.key+"/checks?at="+merged, nil, http.StatusOK, &checks)
+		var lines []string
+		for _, line := range strings.Split(r.dispatch.output.String(), "\n") {
+			if strings.Contains(line, "WARN") || strings.Contains(line, "clos") || strings.Contains(line, "gate") {
+				lines = append(lines, line)
+			}
+		}
+		t.Fatalf("Dispatch did not close %s as verified once the corrected join merged with passing checks: %+v; checks at %s: %+v; Dispatch lines %q",
+			r.key, closing, merged, checks, lines)
+	}
 	t.Logf("Dispatch closed %s as verified at revision %d after merge %s of pull %d at %s: request %+v",
 		r.key, closed.Revision, merged, setup.pull, joined, closed.Request)
 }
