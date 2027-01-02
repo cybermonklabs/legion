@@ -46,7 +46,7 @@ func deliveryFaultRows() []deliveryFaultRow {
 	}
 	native := func(change func(*testing.T, *natslayout.Layout)) func(*testing.T, *natslayout.Layout, *core.Authorization) {
 		return func(t *testing.T, l *natslayout.Layout, a *core.Authorization) {
-			*a, *l = nativeRenderInput(), declaredStep(t, natslayout.StepNative, productionInputs(t, nil))
+			*a, *l = nativeRenderInput(), declaredStep(t, natslayout.StepNative, productionInputs(t))
 			if change != nil {
 				change(t, l)
 			}
