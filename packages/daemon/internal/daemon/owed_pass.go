@@ -101,6 +101,9 @@ func (o *owedPassTimer) count(began, start time.Time, took time.Duration) {
 }
 
 func (o *owedPassTimer) rest() time.Duration {
+	if o.floor < owedPassRest {
+		return o.floor
+	}
 	return max(o.floor, 2*o.sum)
 }
 
