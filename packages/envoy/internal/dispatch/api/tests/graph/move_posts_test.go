@@ -503,31 +503,38 @@ func TestAWriteOfSeveralMovesNamesOnlyTheNodesItLeavesElsewhere(t *testing.T) {
 }
 
 // The store keeps each delivery of a comment and each follower of its thread as a tuple out of it, and deletes those of the
-// deliveries. A reader can hold a revision that only such a tuple gave, and it still names the comment as it stands.
+// deliveries. A reader can hold a revision that only such a tuple gave, or one from before such a tuple, and it still names
+// the comment as it stands.
 func TestAMoveTakesARevisionThatADeliveryGaveUntilTheCommentChanges(t *testing.T) {
 	t.Parallel()
 	rig := newTreeOrderRig(t)
 	for _, row := range []struct {
-		name string
-		then []string
+		name          string
+		before, after []string
 	}{
-		{"a delivery", []string{graphstore.TupleDeliveredTo}},
-		{"a delivery, then a follower", []string{graphstore.TupleDeliveredTo, graphstore.TupleFollowedBy}},
+		{"a delivery", []string{graphstore.TupleDeliveredTo}, nil},
+		{"a delivery, then a follower", []string{graphstore.TupleDeliveredTo, graphstore.TupleFollowedBy}, nil},
+		{"a delivery after the read", nil, []string{graphstore.TupleDeliveredTo}},
+		{"a follower after the read", nil, []string{graphstore.TupleFollowedBy}},
 	} {
 		above := rig.rule(rig.source(), "")
 		first, moved, last := rig.post("The first.", above, ""), rig.post("The moved.", above, ""), rig.post("The last.", above, "")
 		id := addressedNode(moved).ID
-		for _, relation := range row.then {
-			apitest.SeedExec(t, rig.database, row.name, `
-				insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-				values ('comment', $1, $2, 'session', 'ses_reader', now(), '{"kind":"session","id":"ses_reader"}', 0)`, id, relation)
+		record := func(relations []string) {
+			for _, relation := range relations {
+				apitest.SeedExec(t, rig.database, row.name, `
+					insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+					values ('comment', $1, $2, 'session', 'ses_reader', now(), '{"kind":"session","id":"ses_reader"}', 0)`, id, relation)
+			}
 		}
+		record(row.before)
 		revision, err := graphstore.NodeRevision(t.Context(), rig.database.Pool, graphstore.KindComment, id)
 		if err != nil {
 			t.Fatal(err)
 		}
 		apitest.SeedExec(t, rig.database, "the delivery's tuple deleted", `
 			delete from graph_tuples where from_kind = 'comment' and from_id = $1 and kind = 'delivered_to'`, id)
+		record(row.after)
 		rig.write(row.name+": a move at the revision read before", "alice", moveOp(moved, above, "after", last, "revision", revision))
 		rig.wantOrder(row.name+": after the move", above, first, last, moved)
 		rig.refused(row.name+": a second move at that revision", rig.send("alice", moveOp(moved, above, "after", above, "revision", revision)),

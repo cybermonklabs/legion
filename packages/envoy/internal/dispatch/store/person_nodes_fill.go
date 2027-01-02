@@ -22,22 +22,40 @@ const (
 	personNodesFillReadTimeout = 10 * time.Minute
 )
 
-const (
-	markReachedAttempts = `
-		with batch as materialized (
-			select comment_id, target, attempt from comment_deliveries
-			where (comment_id, target, attempt) > ($1::uuid, $2::text, $3::integer)
-			  and session_id is not null and reached_at is null and state in ('sent', 'queued')
-			order by comment_id, target, attempt limit $4
-			for no key update skip locked
-		), marked as (
-			update comment_deliveries d set reached_at = d.created_at
-			from batch where d.comment_id = batch.comment_id and d.target = batch.target and d.attempt = batch.attempt
-			returning d.comment_id, d.target, d.attempt
+// markReachedAttempts examines the next attempts with no mark and marks those that are sent or queued, those whose own session
+// wrote the error, and those that a receipt in events says were sent to the session before they failed. The key fill copies
+// the author of the error from a receipt and can end after the fill, so this reads that receipt too. The limit is on the
+// attempts examined, each at most two such reads, because a send waits for the rows locked.
+var markReachedAttempts = `
+	with examined as materialized (
+		select d.comment_id, d.target, d.attempt, d.state, d.session_id, d.error, d.error_author from public.comment_deliveries d
+		where (d.comment_id, d.target, d.attempt) > ($1::uuid, $2::text, $3::integer) and d.session_id is not null and d.reached_at is null
+		order by d.comment_id, d.target, d.attempt limit $4
+	), reached as materialized (
+		select d.comment_id, d.target, d.attempt from examined d
+		where d.state in ('sent', 'queued') or coalesce(d.error_author, (
+			select event.actor from public.events event
+			where ` + errorReceipts["comment_deliveries"].of("d", "event") + `
+			order by event.id desc limit 1
+		)) @> jsonb_build_object('kind', 'session', 'id', d.session_id) or exists (
+			select from public.events event
+			where ` + errorReceipts["comment_deliveries"].ofAttempt("d", "event") + `
+			  and event.payload ->> 'state' in ('sent', 'queued') and event.payload ->> 'session_id' = d.session_id
 		)
-		select comment_id, target, attempt, count(*) over () from marked order by comment_id desc, target desc, attempt desc limit 1`
-	reachedAttemptsLeft = `
-		select exists (select from comment_deliveries where session_id is not null and reached_at is null and state in ('sent', 'queued'))`
+	), batch as materialized (
+		select d.comment_id, d.target, d.attempt from reached
+		join public.comment_deliveries d on d.comment_id = reached.comment_id and d.target = reached.target and d.attempt = reached.attempt
+		where d.reached_at is null
+		for no key update of d skip locked
+	), marked as (
+		update public.comment_deliveries d set reached_at = d.created_at
+		from batch where d.comment_id = batch.comment_id and d.target = batch.target and d.attempt = batch.attempt
+		returning 1
+	)
+	select comment_id, target, attempt, (select count(*) from marked), (select count(*) from reached)
+	from examined order by comment_id desc, target desc, attempt desc limit 1`
+
+const (
 	personNodesPeople = `
 		with recursive tied(login) as (
 			(select t.to_id from graph_tuples t where t.to_kind = 'person' order by t.to_id limit 1)
@@ -100,8 +118,8 @@ type PersonNodesFilled struct {
 // rows that still differ from what the graph and the records say, which should be none.
 type PersonNodesOfPerson struct{ Rows, Added, Changed, Removed, Direct, Left int64 }
 
-// FillPersonNodes gives each older attempt that is sent or queued its own time as the time at which
-// it reached its session, and then compares the rows of person_nodes with what the graph and the records of the deliveries say,
+// FillPersonNodes gives each older attempt that is sent or queued, or that its own session refused, its own time as the time
+// at which it reached its session, and then compares the rows of person_nodes with what the graph and the records of the deliveries say,
 // writes each one that differs, and counts them for each person. Each batch commits by itself and a
 // later run starts from what is missing, so a run that stops halfway loses at most one batch. The
 // triggers keep every write beside it, and once a run has ended no release runs it again: they alone
@@ -138,9 +156,10 @@ func fillReachedAttempts(ctx context.Context, pool *Pool) (int64, error) {
 	var marked int64
 	for {
 		comment, target, attempt := uuid.Nil.String(), "", 0
+		var passedOver int64
 		for {
-			var batch int64
-			err := pool.QueryRow(ctx, markReachedAttempts, comment, target, attempt, reachedAttemptsBatch).Scan(&comment, &target, &attempt, &batch)
+			var batch, reached int64
+			err := pool.QueryRow(ctx, markReachedAttempts, comment, target, attempt, reachedAttemptsBatch).Scan(&comment, &target, &attempt, &batch, &reached)
 			if errors.Is(err, pgx.ErrNoRows) {
 				break
 			}
@@ -148,12 +167,9 @@ func fillReachedAttempts(ctx context.Context, pool *Pool) (int64, error) {
 				return marked, fmt.Errorf("mark a batch of attempts that reached their session: %w", err)
 			}
 			marked += batch
+			passedOver += reached - batch
 		}
-		var left bool
-		if err := pool.QueryRow(ctx, reachedAttemptsLeft).Scan(&left); err != nil {
-			return marked, fmt.Errorf("read whether an attempt has no mark yet: %w", err)
-		}
-		if !left {
+		if passedOver == 0 {
 			return marked, nil
 		}
 		select {
