@@ -12,6 +12,7 @@ import (
 var (
 	recordedWorkspaceOperation = regexp.MustCompile(`(?m)^Current operation: OperationId\("([0-9a-f]{128})"\)$`)
 	operationIDPattern         = regexp.MustCompile(`^[0-9a-f]{128}$`)
+	recoveryAttemptPattern     = regexp.MustCompile(`^[A-Z2-7]{26,64}$`)
 	immutableWorkspaceCommit   = regexp.MustCompile(`(?m)^Error: Commit [0-9a-f]+ is immutable$`)
 )
 
@@ -31,6 +32,21 @@ func updateRetainedWorkspace(ctx context.Context, run Runner, ws Workspace, step
 	if err != nil {
 		return err
 	}
+	if pending.Operation != "" {
+		matches := pending.Operation == recorded
+		if pending.Head != "" {
+			matches, err = copy.recoveryMatchesCheckout(recorded, pending)
+			if err != nil {
+				return err
+			}
+		}
+		if !matches {
+			if err := copy.writeRecovery(copyRecoveryFile, copyRecovery{}); err != nil {
+				return err
+			}
+			pending = copyRecovery{}
+		}
+	}
 	if pending.Head != "" {
 		return copy.recoverCollected(recorded, pending, steps, log)
 	}
@@ -39,12 +55,7 @@ func updateRetainedWorkspace(ctx context.Context, run Runner, ws Workspace, step
 			if !operationWasCollected(err, pending.Operation) {
 				return err
 			}
-			if pending.Operation == recorded {
-				return copy.startCollectedRecovery(recorded, steps, log)
-			}
-			if err := copy.writeRecovery(copyRecoveryFile, copyRecovery{}); err != nil {
-				return err
-			}
+			return copy.startCollectedRecovery(recorded, steps, log)
 		}
 	}
 	head, err := copy.read("op", "log", "--limit=1", "--no-graph", "-T", "id")

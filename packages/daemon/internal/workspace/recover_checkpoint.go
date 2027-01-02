@@ -22,6 +22,7 @@ type copyRecovery struct {
 	Operation string
 	Head      string
 	Merge     string
+	Attempt   string `json:",omitempty"`
 }
 
 func (copy staleWorkspace) readRecovery(name string) (copyRecovery, error) {
@@ -48,7 +49,8 @@ func (copy staleWorkspace) readRecovery(name string) (copyRecovery, error) {
 		return state, fmt.Errorf("read recovery state for %s: %w", copy.ws.Dir, err)
 	}
 	if !operationIDPattern.MatchString(state.Operation) || state.Head != "" && !commitid.Valid(state.Head) ||
-		state.Merge != "" && (!commitid.Valid(state.Merge) || state.Head == "") {
+		state.Merge != "" && (!commitid.Valid(state.Merge) || state.Head == "") ||
+		state.Attempt != "" && (state.Head == "" || !recoveryAttemptPattern.MatchString(state.Attempt)) {
 		return state, fmt.Errorf("invalid recovery state for %s", copy.ws.Dir)
 	}
 	return state, nil
@@ -173,7 +175,7 @@ func (copy staleWorkspace) startCollectedRecovery(recorded string, steps Steps, 
 	if !commitid.Valid(head) {
 		return fmt.Errorf("read Git HEAD for workspace %s: no full commit ID", copy.ws.Dir)
 	}
-	state := copyRecovery{Operation: recorded, Head: head}
+	state := copyRecovery{Operation: recorded, Head: head, Attempt: rand.Text()}
 	kept, err := copy.readRecovery(keptMergeFile)
 	if err != nil {
 		return err
@@ -234,9 +236,15 @@ func (copy staleWorkspace) gitParents(revision string) ([]string, error) {
 }
 
 func (copy staleWorkspace) recoverCollected(recorded string, state copyRecovery, steps Steps, log func(string)) error {
+	if state.Attempt == "" {
+		state.Attempt = rand.Text()
+		if err := copy.writeRecovery(copyRecoveryFile, state); err != nil {
+			return err
+		}
+	}
 	if recorded == state.Operation {
 		steps.Begin("update-stale")
-		if _, err := RunCheckedIn(copy.ctx, copy.run, copy.ws, []string{"jj", "workspace", "update-stale"}); err != nil {
+		if err := copy.runCollectedStep(state, "workspace", "update-stale"); err != nil {
 			return err
 		}
 	}
@@ -273,7 +281,7 @@ func (copy staleWorkspace) recoverCollectedHead(state copyRecovery) error {
 				return err
 			}
 		}
-		return copy.status()
+		return copy.runCollectedStep(state, "status")
 	}
 	keptParents, err := copy.gitParents(state.Merge)
 	if err != nil {
@@ -296,7 +304,7 @@ func (copy staleWorkspace) recoverCollectedHead(state copyRecovery) error {
 				return err
 			}
 			if restored {
-				return copy.editRecoveredMerge()
+				return copy.editRecoveredMerge(state)
 			}
 		}
 	}
@@ -304,14 +312,14 @@ func (copy staleWorkspace) recoverCollectedHead(state copyRecovery) error {
 		if _, err := copy.worktreeGit("update-ref", "--no-deref", "HEAD", state.Merge); err != nil {
 			return err
 		}
-		if err := copy.status(); err != nil {
+		if err := copy.runCollectedStep(state, "status"); err != nil {
 			return err
 		}
 	}
-	if _, err := RunCheckedIn(copy.ctx, copy.run, copy.ws, []string{"jj", "squash", "--from", "@", "--into", byCommitID(state.Merge), "--use-destination-message"}); err != nil {
+	if err := copy.runCollectedStep(state, "squash", "--from", "@", "--into", byCommitID(state.Merge), "--use-destination-message"); err != nil {
 		return err
 	}
-	return copy.editRecoveredMerge()
+	return copy.editRecoveredMerge(state)
 }
 
 func (copy staleWorkspace) mergeEvolutionContains(revision, kept string) (bool, error) {
@@ -320,12 +328,54 @@ func (copy staleWorkspace) mergeEvolutionContains(revision, kept string) (bool, 
 	return found == kept, err
 }
 
-func (copy staleWorkspace) status() error {
-	_, err := RunCheckedIn(copy.ctx, copy.run, copy.ws, []string{"jj", "status"})
+func (copy staleWorkspace) runCollectedStep(state copyRecovery, args ...string) error {
+	args = append(slices.Concat([]string{"jj"}, args), state.operationTag())
+	_, err := RunCheckedIn(copy.ctx, copy.run, copy.ws, args)
 	return err
 }
 
-func (copy staleWorkspace) editRecoveredMerge() error {
+func (state copyRecovery) operationTag() string {
+	return fmt.Sprintf("--config=legion.copy-recovery=%q", state.Attempt)
+}
+
+func (copy staleWorkspace) recoveryMatchesCheckout(recorded string, state copyRecovery) (bool, error) {
+	if recorded != state.Operation {
+		if state.Attempt == "" {
+			return false, nil
+		}
+		attributes, err := copy.read("op", "log", "--no-graph", "--limit=1", "-T", "attributes", "--at-op", recorded)
+		if err != nil {
+			if operationWasCollected(err, recorded) {
+				return false, nil
+			}
+			return false, err
+		}
+		if !slices.Contains(strings.Fields(attributes), "'"+state.operationTag()+"'") {
+			return false, nil
+		}
+	}
+	head, err := copy.worktreeGit("rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return false, err
+	}
+	if !commitid.Valid(head) {
+		return false, fmt.Errorf("read Git HEAD for workspace %s: no full commit ID", copy.ws.Dir)
+	}
+	if head == state.Head {
+		return true, nil
+	}
+	if recorded == state.Operation {
+		return false, nil
+	}
+	if head == state.Merge {
+		return true, nil
+	}
+	parents, err := copy.read("log", "--no-graph", "-r", "@", "-T", `parents.map(|p| p.commit_id()).join(" ")`, "--at-op", recorded)
+	parent, _, _ := strings.Cut(parents, " ")
+	return commitid.Valid(parent) && head == parent, err
+}
+
+func (copy staleWorkspace) editRecoveredMerge(state copyRecovery) error {
 	parent, err := copy.read("log", "--no-graph", "-r", "@-", "-T", "commit_id")
 	if err != nil {
 		return err
@@ -333,6 +383,5 @@ func (copy staleWorkspace) editRecoveredMerge() error {
 	if !commitid.Valid(parent) {
 		return fmt.Errorf("read the recovered merge of %s: jj did not give a single full commit ID", copy.ws.Dir)
 	}
-	_, err = RunCheckedIn(copy.ctx, copy.run, copy.ws, []string{"jj", "edit", byCommitID(parent)})
-	return err
+	return copy.runCollectedStep(state, "edit", byCommitID(parent))
 }

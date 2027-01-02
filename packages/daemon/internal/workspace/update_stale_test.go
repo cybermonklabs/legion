@@ -662,6 +662,12 @@ func TestProvisionResumesJoiningAReadableAbandonedOperation(t *testing.T) {
 				}}
 			default:
 				interruptRecoveryAfter(t, run, req, cut)
+				if state, err := copy.readRecovery(copyRecoveryFile); err != nil || state != (copyRecovery{Operation: recorded}) {
+					t.Fatalf("the killed join left checkpoint %+v (%v), want operation %s", state, err, recorded)
+				}
+				if at, err := copy.checkoutOperation(); err != nil || at != recorded {
+					t.Fatalf("the killed join moved the copy to operation %s (%v), want %s", at, err, recorded)
+				}
 			}
 			if _, err := Provision(t.Context(), runner, req); err != nil {
 				t.Fatalf("reopen after %s: %v", cut, err)
