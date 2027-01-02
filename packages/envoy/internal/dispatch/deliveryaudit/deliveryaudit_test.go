@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryaudit"
@@ -163,18 +162,19 @@ func newRig(t *testing.T) *rig {
 	if err != nil {
 		t.Fatalf("parse agent token: %v", err)
 	}
-	deps, err := api.NewDeps(api.DepsInput{
+	input := api.DepsInput{
 		Store:                  database,
 		Identity:               identity.HeaderIdentity{People: people},
 		AgentTokens:            tokens,
 		ServerURL:              "https://dispatch.example",
 		EnvoyDirectory:         listener.Direct(),
-		PostsDepsInput:         conversations.PostsDepsInput{RoleSender: roles, RoleHolders: listener.Roles(nil)},
 		Docs:                   documents,
 		Events:                 broker,
 		Clock:                  clocktest.Held(),
 		ListenerTakeoverWindow: time.Millisecond,
-	})
+	}
+	input.RoleSender, input.RoleHolders = roles, listener.Roles(nil)
+	deps, err := api.NewDeps(input)
 	if err != nil {
 		t.Fatalf("API dependencies: %v", err)
 	}
