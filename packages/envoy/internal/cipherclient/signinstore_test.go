@@ -159,8 +159,14 @@ func TestTwoCanonicalFilesThatMatchOneSelectorDoNotChooseASigner(t *testing.T) {
 	if records, err := store.List(); err != nil || len(records) != 2 {
 		t.Fatalf("list the two canonical files: found %d, error %v", len(records), err)
 	}
-	if _, err := store.Choose("s@example.com"); err == nil || !strings.Contains(err.Error(), "more than one record") {
-		t.Fatalf("choose a selector that matches both records: %v", err)
+	_, err := store.Choose("s@example.com")
+	_, nobody := store.Choose("nobody@example.com")
+	if nobody == nil || !strings.Contains(nobody.Error(), PersonVar) {
+		t.Fatalf("control: choose a selector that matches no record: %v; want a refusal naming %s", nobody, PersonVar)
+	}
+	if err == nil || errors.Is(err, ErrNoSignIn) || err.Error() == nobody.Error() || strings.Contains(err.Error(), PersonVar) ||
+		!strings.Contains(err.Error(), SignInDirVar) || strings.Contains(err.Error(), store.Dir) || strings.ContainsAny(err.Error(), "\r\n") {
+		t.Fatalf("choose a selector that matches both records: %v; want a one-line refusal of its own that names %s and not the directory", err, SignInDirVar)
 	}
 }
 

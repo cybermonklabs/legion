@@ -55,13 +55,17 @@ func TestAGoogleRefusalPrintsItsStatusAndCodeAlone(t *testing.T) {
 	if err == nil {
 		t.Fatal("the pool minted through a refusing security token service")
 	}
-	holds(t, "the security token service's refusal", err.Error(), "security token service", sts+"/refuse/v1/token", "HTTP 400", "invalid_grant")
+	holds(t, "the security token service's refusal", err.Error(), sts+"/refuse/v1/token", "HTTP 400", "invalid_grant")
+	exchange := err.Error()
 
 	_, _, err = pool(sts + "/v1/token").Token(context.Background())
 	if err == nil {
 		t.Fatal("the pool minted through a refusing IAM Credentials")
 	}
 	holds(t, "IAM Credentials' refusal", err.Error(), "generateIdToken", iam, "HTTP 403", "PERMISSION_DENIED")
+	if strings.Contains(exchange, "generateIdToken") || strings.Contains(exchange, iam) {
+		t.Errorf("the security token service's refusal = %q, which names IAM Credentials' call", exchange)
+	}
 
 	userinfo := "tokuser9f3" + ":" + "hunter2pw"
 	withCredential := strings.Replace(sts, "http://", "http://"+userinfo+"@", 1) + "/refuse/v1/token"
@@ -69,7 +73,15 @@ func TestAGoogleRefusalPrintsItsStatusAndCodeAlone(t *testing.T) {
 	if err == nil {
 		t.Fatal("the pool minted through a refusing security token service")
 	}
-	holds(t, "the refusal beside a URL that carries a credential", err.Error(), "security token service", "HTTP 400")
+	holds(t, "the refusal beside a URL that carries a credential", err.Error(), "HTTP 400")
+	before, after, _ := strings.Cut(exchange, sts+"/refuse/v1/token")
+	shown, ok := strings.CutPrefix(err.Error(), before)
+	if ok {
+		shown, ok = strings.CutSuffix(shown, after)
+	}
+	if !ok || shown == "" || strings.Contains(shown, "tokuser9f3") || strings.Contains(shown, "hunter2pw") || strings.Contains(shown, strings.TrimPrefix(sts, "http://")) {
+		t.Errorf("the refusal beside a URL that carries a credential = %q; want the refusal of the same exchange, %q, with its URL withheld", err, exchange)
+	}
 }
 
 func TestACredentialsFilePrintsItsSettingAndNeverItsPathOrContent(t *testing.T) {

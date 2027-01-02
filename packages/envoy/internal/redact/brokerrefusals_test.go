@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -20,19 +21,111 @@ func TestDescriptionPrintsTheBrokersOwnRefusals(t *testing.T) {
 			}
 		}
 	}
+	for _, description := range brokerRefusalCorpus(t) {
+		if got := Description(description); got != description {
+			t.Errorf("Description(%q) = %q, want it as the broker sends it", description, got)
+		}
+	}
+}
+
+const (
+	corpusSession = "ses_corpus"
+	corpusPerson  = "ada@example.com"
+)
+
+func TestBrokerDescriptionAcceptsTheGeneratedRefusals(t *testing.T) {
+	for i, description := range brokerRefusalCorpus(t) {
+		if BrokerDescription(description, corpusSession, corpusPerson) != description {
+			t.Errorf("broker refusal %d was withheld", i+1)
+		}
+	}
+}
+
+func TestBrokerDescriptionWithholdsAnotherSessionOrPerson(t *testing.T) {
+	var sessions, people int
+	for i, description := range brokerRefusalCorpus(t) {
+		if strings.Contains(description, "'"+corpusSession+"'") {
+			sessions++
+			if got := BrokerDescription(description, "other-session", corpusPerson); got == "" || got == description {
+				t.Errorf("broker refusal %d did not replace the description naming another session", i+1)
+			}
+		}
+		if strings.Contains(description, corpusPerson) {
+			people++
+			if got := BrokerDescription(description, corpusSession, "other@example.com"); got == "" || got == description {
+				t.Errorf("broker refusal %d did not replace the description naming another person", i+1)
+			}
+		}
+	}
+	if sessions == 0 || people == 0 {
+		t.Fatalf("expected corpus entries to name the sent session and person, found %d and %d", sessions, people)
+	}
+}
+
+func brokerRefusalCorpus(t *testing.T) []string {
+	t.Helper()
 	raw, err := os.ReadFile("../cipher/oauth/testdata/refusal-descriptions.json")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var corpus []string
-	if err := json.Unmarshal(raw, &corpus); err != nil || len(corpus) == 0 {
-		t.Fatalf("the broker's refusal corpus holds %d descriptions: %v", len(corpus), err)
+	if err := json.Unmarshal(raw, &corpus); err != nil || len(corpus) < 114 {
+		t.Fatalf("expected at least 114 generated broker refusals, found %d: %v", len(corpus), err)
 	}
-	for _, description := range corpus {
-		if got := Description(description); got != description {
-			t.Errorf("Description(%q) = %q, want it as the broker sends it", description, got)
+	return corpus
+}
+
+func olderBrokerRefusals(t *testing.T) []string {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/older-broker-refusals.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var older []string
+	if err := json.Unmarshal(raw, &older); err != nil || len(older) == 0 {
+		t.Fatalf("expected an older broker's refusals, found %d: %v", len(older), err)
+	}
+	current := brokerRefusalCorpus(t)
+	for i, row := range older {
+		if slices.Contains(current, row) {
+			t.Errorf("older broker refusal %d is in the current corpus too; remove it from testdata/older-broker-refusals.json", i+1)
 		}
 	}
+	return older
+}
+
+func TestBrokerDescriptionPrintsAnOlderBrokersRefusals(t *testing.T) {
+	for i, description := range olderBrokerRefusals(t) {
+		if BrokerDescription(description, corpusSession, corpusPerson) != description {
+			t.Errorf("older broker refusal %d was withheld", i+1)
+		}
+		if strings.Contains(description, "'"+corpusSession+"'") {
+			if got := BrokerDescription(description, "other-session", corpusPerson); got == "" || got == description {
+				t.Errorf("older broker refusal %d did not replace the description naming another session", i+1)
+			}
+		}
+		if strings.Contains(description, corpusPerson) {
+			if got := BrokerDescription(description, corpusSession, "other@example.com"); got == "" || got == description {
+				t.Errorf("older broker refusal %d did not replace the description naming another person", i+1)
+			}
+		}
+	}
+}
+
+func corpusRow(corpus []string, text string, form, codePrefix *regexp.Regexp) (string, string, string) {
+	for _, candidate := range corpus {
+		if candidate == text || strings.HasPrefix(candidate, text+" ") {
+			return candidate, "", ""
+		}
+		prefix, rest := oauthPrefixed(candidate)
+		if code, after, ok := strings.Cut(rest, ": "); ok && !form.MatchString(rest) && codePrefix.MatchString(code) && form.MatchString(after) {
+			prefix, rest = prefix+code+": ", after
+		}
+		if form.MatchString(rest) {
+			return candidate, prefix, rest
+		}
+	}
+	return "", "", ""
 }
 
 func TestARefusalsSlotPrintsNoCredential(t *testing.T) {
@@ -44,41 +137,66 @@ func TestARefusalsSlotPrintsNoCredential(t *testing.T) {
 		"alice:hunter2", "xoxb-" + strings.Repeat("1", 12) + "-" + strings.Repeat("2", 12) + "-abcdefghijklmnopqrstuvwx",
 		"access_token=" + strings.Repeat("a1", 20), split, "refs/heads/" + split, "ops/" + split, "https://id.example/reset/" + split,
 	}
-	samples := map[string]string{
-		"account": "system:serviceaccount:legion:daemon", "audience": "example-broker", "bytes": "230", "days": "30", "key": "FLEET", "keys": "FLEET OPS", "list": "public,FLEET,OPS", "machine": "node-12", "machines": "node-[0-9]*", "mailbox": "ada@example.test",
-		"project": "fleet-prod-1", "ref": "refs/heads/main", "refs": "refs/heads/release-*, refs/tags/v*", "repository": "ops/fleet",
-		"session": "0190aaaa-bbbb-7ccc-8ddd-eeeeffff0000", "sessions": "example-probe or example=probe,1", "url": "https://broker.example.test/v1", "workflow": ".github/workflows/deploy.yaml",
-	}
-	slot := regexp.MustCompile(`\{[a-z]+\}`)
 	printed := func(description string) string {
 		return Error(&oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusBadRequest}, ErrorCode: "invalid_request", ErrorDescription: description}, "http://127.0.0.1:1").Error()
 	}
-	for _, template := range refusalTemplates {
-		filled := func(at int, value string) string {
-			n := -1
-			return slot.ReplaceAllStringFunc(template, func(name string) string {
-				if n++; n == at {
-					return value
-				}
-				return samples[strings.Trim(name, "{}")]
-			})
+	withheld := printed("a description\nwith a line break")
+	if strings.Contains(withheld, "line break") || !strings.Contains(withheld, "invalid_request") {
+		t.Fatalf("a description with a line break prints as %q, want it withheld and the code named", withheld)
+	}
+	current, older := brokerRefusalCorpus(t), olderBrokerRefusals(t)
+	codePrefix := regexp.MustCompile(`^[A-Za-z_]{1,32}$`)
+	for i, template := range refusalTemplates {
+		form := templateForm(template.text)
+		corpus, other := current, older
+		if template.olderBroker {
+			corpus, other = older, current
 		}
-		if whole := filled(-1, ""); Description(whole) != whole {
-			t.Errorf("Description(%q) does not print it", whole)
+		row, before, body := corpusRow(corpus, template.text, form, codePrefix)
+		if row == "" {
+			t.Errorf("refusal template %d, %.80q (older broker %t), matches no row of its broker's generated refusal corpus", i, template.text, template.olderBroker)
+			continue
 		}
-		for at := range slot.FindAllString(template, -1) {
+		if template.olderBroker {
+			if now, _, _ := corpusRow(other, template.text, form, codePrefix); now != "" {
+				t.Errorf("refusal template %d, %.80q, is marked as an older broker's and matches the current corpus", i, template.text)
+			}
+		}
+		if !template.general {
+			continue
+		}
+		if Description(row) != row {
+			t.Errorf("Description(%q) does not print the broker's refusal", row)
+		}
+		slots := form.FindStringSubmatchIndex(body)
+		for k := 1; k < len(slots)/2; k++ {
 			for _, credential := range credentials {
-				if got, want := printed(filled(at, credential)), `oauth2: "invalid_request" `+descriptionNotPrinted; got != want {
-					t.Errorf("the refusal prints %q, want the code alone", got)
+				injected := before + body[:slots[2*k]] + credential + body[slots[2*k+1]:]
+				if got := printed(injected); got != withheld || strings.Contains(got, credential) || !strings.Contains(got, "invalid_request") {
+					t.Errorf("the refusal %q prints %q, want the code alone, as a withheld description %q prints", injected, got, withheld)
 				}
 			}
 		}
-		for _, around := range []string{"DEMO=1 " + filled(-1, ""), filled(-1, "") + " DEMO=1", strings.Repeat("a", 40) + ": " + filled(-1, "")} {
+		for _, around := range []string{"DEMO=1 " + row, row + " DEMO=1", strings.Repeat("a", 40) + ": " + row} {
 			if Description(around) == around {
 				t.Errorf("Description(%q) prints it, want the words beside the refusal to withhold it", around)
 			}
 		}
 	}
+}
+
+func templateForm(text string) *regexp.Regexp {
+	slot := regexp.MustCompile(`\\\{[a-zA-Z]+\\\}`)
+	return regexp.MustCompile("^" + slot.ReplaceAllString(regexp.QuoteMeta(text), "(.+?)") + "$")
+}
+
+func oauthPrefixed(row string) (string, string) {
+	for _, prefix := range []string{missingRequest, invalidGrant, brokerBusy, brokerFailed, invalidScope} {
+		if rest, ok := strings.CutPrefix(row, prefix+" "); ok {
+			return prefix + " ", rest
+		}
+	}
+	return "", row
 }
 
 func TestARefusalsLimitsOnEachSide(t *testing.T) {
@@ -173,8 +291,6 @@ func TestAnAudienceRefusalPrintsAClustersIssuerAndNoCredential(t *testing.T) {
 }
 
 var brokerRefusals = []string{
-	"no entry lists the account this token names",
-	"the proof's iat is outside the broker's skew window",
 	"The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client.",
 	"The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed.",
 	"The authorization server is currently unable to handle the request due to a temporary overloading or maintenance of the server.",
@@ -193,7 +309,6 @@ var brokerRefusals = []string{
 	"The session name '0190aaaa-demo' belongs to another identity: a machine's own Google identity, which holds it until 30 days after the last token minted under it expires and may not trade under it now. Ask under a name of your own.",
 	"The session name '0190aaaa-demo' belongs to another identity: a Kubernetes service account's pods, which hold it until 30 days after the last token minted under it expires. Ask under a name of your own.",
 	"The session name '0190aaaa-demo' belongs to another identity: the instances of an OIDC issuer's workload account, which hold it until 30 days after the last token minted under it expires. Ask under a name of your own.",
-	"The session name '0190aaaa-demo' belongs to another identity: one the broker's configuration fixes it for, or one that has written under it within the last 30 days. Ask under a name of your own.",
 	"No registration says this pod may write under the session name '0190aaaa-demo'. A pod writes under a session name its deployment registered for it.",
 	"Refused: this pod's registration for session '0190aaaa-demo' is bound to another key; a role trades only for its own session.",
 	"Refused: this pod's registration for session '0190aaaa-demo' was released; a pod trades only under a registration its registrar has not released.",
