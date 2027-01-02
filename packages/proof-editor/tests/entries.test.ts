@@ -137,6 +137,20 @@ test("headless entry (./headless) parses markdown with no DOM global", async () 
   expect(proof.serializeMarkdown(doc)).toBe("# Plan\n\nShip **it** today.\n");
 });
 
+test("display entry (./display) loads no Markdown reader or writer", async () => {
+  const built = await Bun.build({
+    entrypoints: [fileURLToPath(new URL("../src/display.ts", import.meta.url))],
+    target: "browser",
+    sourcemap: "external",
+  });
+  const map = built.outputs.find(({ kind }) => kind === "sourcemap");
+  const { sources } = JSON.parse((await map?.text()) ?? "{}") as { sources: string[] };
+  expect(sources.filter((source) => source.endsWith("src/proof-schema.ts"))).toHaveLength(1);
+  expect(
+    sources.filter((source) => /node_modules\/(?:mdast|micromark|remark)-/.test(source))
+  ).toEqual([]);
+}, 30_000);
+
 test("display entry draws a Go display tree (a-marked-snippet) with server marks and change decorations without constructing an editor", async () => {
   const trees = JSON.parse(
     readFileSync(
