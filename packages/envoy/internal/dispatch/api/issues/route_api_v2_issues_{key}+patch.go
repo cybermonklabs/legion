@@ -58,6 +58,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			issuekit.LimitedAssigneeDescription+
 			issuekit.LimitedPrioritiesDescription+
 			issuekit.LimitedRouteDescription+
+			issuekit.LimitedRepositoryDescription+
 			issueFoldDescription+
 			"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links "+
 			"the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a "+

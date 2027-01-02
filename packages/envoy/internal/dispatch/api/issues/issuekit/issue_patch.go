@@ -235,11 +235,16 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	if read.DueDate, read.DueDateProvided, err = ParseIssueDueDate(input.DueDate); err != nil {
 		return core.IssueWriteRead{}, err
 	}
+	var links []string
 	if input.ExternalLinks != nil {
 		for i := range *input.ExternalLinks {
 			link := &(*input.ExternalLinks)[i]
 			link.Kind = lineending.ToLF(link.Kind)
+			links = append(links, link.URL)
 		}
+	}
+	if err := refuseOtherRepositories(ctx, q, read.Repo, links, heldByIssue(call.Key)); err != nil {
+		return core.IssueWriteRead{}, err
 	}
 	if read.Parent != nil {
 		read.ParentKey = *read.Parent

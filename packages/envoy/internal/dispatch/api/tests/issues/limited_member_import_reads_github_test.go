@@ -19,10 +19,10 @@ import (
 )
 
 // TestALimitedMembersImportReadsGitHubForADefaultRepositoryAlone imports GitHub issues, and counts what the server asks
-// GitHub about each repository. For a limited member it asks about the default repository of their project. About another
-// one it asks nothing, and the issue keeps the reference without its kind. That stays so when an issue of their project names
-// the repository, since they write that themselves. A full member's import of it is read, and so is their repeat of one that
-// the limited member made.
+// GitHub about each repository. For a limited member it asks about the default repository of their project. Of another one
+// that a full member gave the parent, they can import, but the server asks nothing and the issue keeps the reference without
+// its kind. An import of any other repository is refused before the server asks. A full member's import is read, and so is
+// their repeat of one that the limited member made.
 func TestALimitedMembersImportReadsGitHubForADefaultRepositoryAlone(t *testing.T) {
 	t.Parallel()
 	const full, inside = "alice", "acme/widgets"
@@ -46,7 +46,7 @@ func TestALimitedMembersImportReadsGitHubForADefaultRepositoryAlone(t *testing.T
 		return reads
 	}
 	for at, version := range []string{"v1", "v2"} {
-		outside := "elsewhere/" + version
+		outside, parent := "elsewhere/"+version, ""
 		readsOf := map[string]*atomic.Int64{inside: countReadsOf(inside), outside: countReadsOf(outside)}
 		for _, step := range []struct {
 			what, as, repository string
@@ -54,10 +54,10 @@ func TestALimitedMembersImportReadsGitHubForADefaultRepositoryAlone(t *testing.T
 			read                 bool
 		}{
 			{"an import from the default repository", limitedCreator, inside, 70 + at, http.StatusCreated, true},
-			{"an import from another repository", limitedCreator, outside, 1, http.StatusCreated, false},
-			{"the same import again, which finds the issue that names the repository", limitedCreator, outside, 1, http.StatusOK, false},
-			{"an issue that names the repository", limitedCreator, outside, 0, http.StatusCreated, false},
-			{"an import from a repository that their issue names", limitedCreator, outside, 2, http.StatusCreated, false},
+			{"an import from another repository", limitedCreator, outside, 1, http.StatusBadRequest, false},
+			{"a full member's issue that names the repository", full, outside, 0, http.StatusCreated, false},
+			{"an import below it from the repository", limitedCreator, outside, 1, http.StatusCreated, false},
+			{"the same import again", limitedCreator, outside, 1, http.StatusOK, false},
 			{"a full member's import from it", full, outside, 3, http.StatusCreated, true},
 			{"a full member's repeat of the limited member's import", full, outside, 1, http.StatusOK, true},
 		} {
@@ -65,13 +65,24 @@ func TestALimitedMembersImportReadsGitHubForADefaultRepositoryAlone(t *testing.T
 			if step.number != 0 {
 				body["external"] = fmt.Sprintf("%s#%d", step.repository, step.number)
 			}
+			if parent != "" {
+				body["parent"] = parent
+			}
 			before := readsOf[step.repository].Load()
 			answer := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/"+version+"/issues", body, step.as)
-			issue := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, version+": "+step.what, answer, step.status))
+			apitest.WantStatus(t, version+": "+step.what, answer, step.status)
+			if step.status == http.StatusBadRequest {
+				if asked := readsOf[step.repository].Load() - before; asked != 0 {
+					t.Errorf("%s: the refusal of %s asked GitHub %d times", version, step.what, asked)
+				}
+				continue
+			}
+			issue := apitest.DecodeBody[model.Issue](t, answer)
 			if read := readsOf[step.repository].Load() - before; (read > 0) != step.read {
 				t.Errorf("%s: %s made %d reads of GitHub about %s, want some: %t", version, step.what, read, step.repository, step.read)
 			}
 			if step.number == 0 {
+				parent = issue.Key
 				continue
 			}
 			kind := ""

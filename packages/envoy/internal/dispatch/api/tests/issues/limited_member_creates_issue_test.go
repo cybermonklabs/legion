@@ -33,8 +33,9 @@ const (
 	creatorsUnknownPerson = "nobody-knows@example.com"
 	creatorsGoal          = "goal-of-the-company"
 	nearCopyTitle         = "Astrolabe calibration drifts after a reseat"
-	heldByTheUnseen       = "example/held#1"
-	heldByTheSeen         = "example/held#2"
+	seenDefault           = "example/held"
+	heldByTheUnseen       = seenDefault + "#1"
+	heldByTheSeen         = seenDefault + "#2"
 )
 
 type limitedCreates struct {
@@ -59,6 +60,7 @@ func newLimitedCreates(t *testing.T, private bool) limitedCreates {
 	f.PrivateProjectRig = testserver.NewPrivateProjectRig(t, options)
 	const seen, unseen = apitest.BrokerTestProject, apitest.PrivateTestProject
 	f.CreateProject(t, limitedCreatorsOther)
+	testserver.SetDefaultRepository(t, f.Handler, seen, seenDefault)
 	testserver.SeedMember(t, f.Database, f.Deps, creatorsStranger, "full", "")
 	for _, project := range []string{seen, limitedCreatorsOther} {
 		testserver.SeedMember(t, f.Database, f.Deps, limitedCreator, "restricted", project)
@@ -113,7 +115,9 @@ type limitedCreatorCall struct {
 	limitedCreates
 	unseen  []string
 	holdsP0 bool
+	version string
 	send    func(body map[string]any) *httptest.ResponseRecorder
+	sendTo  func(method, path string, body map[string]any) *httptest.ResponseRecorder
 }
 
 const (
@@ -130,25 +134,28 @@ func (f limitedCreates) inEachRowSecurityState(t *testing.T, callers []string, c
 				name    string
 				unseen  []string
 				holdsP0 bool
-				send    func(t *testing.T, body map[string]any) *httptest.ResponseRecorder
+				send    func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder
 			}{
-				{atTheirSignIn, []string{f.unseen}, true, func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
-					return apitest.DispatchRequest(t, f.Handler, http.MethodPost, path, body, limitedCreator)
+				{atTheirSignIn, []string{f.unseen}, true, func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
+					return apitest.DispatchRequest(t, f.Handler, method, path, body, limitedCreator)
 				}},
-				{withTheirToken, []string{f.unseen, f.others}, false, func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
+				{withTheirToken, []string{f.unseen, f.others}, false, func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder {
 					body["actor"] = map[string]any{"kind": "session", "id": "0f1e2d3c4b5a6978"}
-					return apitest.AgentRequest(t, f.Handler, http.MethodPost, path, body, f.token)
+					return apitest.AgentRequest(t, f.Handler, method, path, body, f.token)
 				}},
 			} {
 				if !slices.Contains(callers, caller.name) {
 					continue
 				}
 				t.Run(strings.Join([]string{state.Name, version, caller.name}, "/"), func(t *testing.T) {
-					check(limitedCreatorCall{t, f, caller.unseen, caller.holdsP0, func(body map[string]any) *httptest.ResponseRecorder {
+					check(limitedCreatorCall{t, f, caller.unseen, caller.holdsP0, version, func(body map[string]any) *httptest.ResponseRecorder {
 						t.Helper()
 						whole := map[string]any{"project": apitest.BrokerTestProject, "title": "A new issue", "force": true}
 						maps.Copy(whole, body)
-						return caller.send(t, whole)
+						return caller.send(t, http.MethodPost, path, whole)
+					}, func(method, path string, body map[string]any) *httptest.ResponseRecorder {
+						t.Helper()
+						return caller.send(t, method, path, body)
 					}})
 				})
 			}
@@ -214,7 +221,8 @@ func sameForAnyCreate(answer *httptest.ResponseRecorder) string {
 
 // TestALimitedMemberCreatesAnIssueWhileEveryProjectIsPublic creates issues as a limited member whom BRK and SIDE name and
 // PRIV doesn't: at their sign-in, and with a token that lists BRK alone, to which SIDE is as unseen as PRIV. Whatever the
-// body names of an unseen project is answered as what doesn't exist, and nothing is stored.
+// body names of an unseen project is answered as what doesn't exist, and nothing is stored. So is a block of an unseen document
+// that a check in the new issue's text serves, also where its type is wrong or its issue is above the new one.
 func TestALimitedMemberCreatesAnIssueWhileEveryProjectIsPublic(t *testing.T) {
 	t.Parallel()
 	newLimitedCreates(t, false).inEachRowSecurityState(t, []string{atTheirSignIn, withTheirToken}, checkALimitedMembersCreates)
@@ -227,6 +235,7 @@ func TestALimitedMemberCreatesAnIssueWhileEveryProjectIsPrivate(t *testing.T) {
 
 func checkALimitedMembersCreates(call limitedCreatorCall) {
 	t := call.T
+	call.requireNewIssuePointsOnlyAtBlocksThatTheyRead()
 	created, _ := call.created("a create with a seen parent and blocker", map[string]any{"title": "Ladders", "parent": call.parent, "needs": []string{call.twin}})
 	if created.Parent == nil || *created.Parent != call.parent || !slices.Equal(created.Needs, []string{call.twin}) {
 		t.Errorf("the create answers parent %v and needs %v, want %s and %s", created.Parent, created.Needs, call.parent, call.twin)
@@ -388,27 +397,27 @@ func checkALimitedMembersCreates(call limitedCreatorCall) {
 	}
 }
 
-// TestALimitedMembersNewIssuePointsOnlyAtBlocksThatTheyRead serves, with a check in the new issue's text, blocks of unseen
-// documents. Each is refused as a block that no document holds, also where its type is wrong or its issue is above the new one.
-func TestALimitedMembersNewIssuePointsOnlyAtBlocksThatTheyRead(t *testing.T) {
-	t.Parallel()
-	for name, private := range map[string]bool{"every project is public": false, "every project is private": true} {
-		t.Run(name, func(t *testing.T) {
-			newLimitedCreates(t, private).inEachRowSecurityState(t, []string{atTheirSignIn, withTheirToken}, func(call limitedCreatorCall) {
-				for _, parent := range []string{call.parent, call.underUnseen} {
-					serving := func(target string) map[string]any {
-						return map[string]any{"parent": parent, "spec": apitest.CheckServing("c1", target)}
-					}
-					missing := "dispatch://" + call.twin + "/spec#b-absent"
-					apitest.RequireRefused(call.T, call.send(serving(missing)), http.StatusBadRequest, apicode.InvalidMarkdown.Name(), "which no document holds")
-					for _, unseen := range call.unseen {
-						for _, block := range []string{"r1", "k1", "absent"} {
-							call.requireAsMissing("a check below "+parent, "dispatch://"+unseen+"/spec#b-"+block, missing, http.StatusBadRequest, apicode.InvalidMarkdown, serving)
-						}
-					}
+func (call limitedCreatorCall) requireNewIssuePointsOnlyAtBlocksThatTheyRead() {
+	call.Helper()
+	for _, parent := range []string{call.parent, call.underUnseen} {
+		serving := func(target string) *httptest.ResponseRecorder {
+			return call.send(map[string]any{"parent": parent, "spec": apitest.CheckServing("c1", target)})
+		}
+		before := call.stored(call.T)
+		missing := "dispatch://" + call.twin + "/spec#b-absent"
+		gone := serving(missing)
+		apitest.RequireRefused(call.T, gone, http.StatusBadRequest, apicode.InvalidMarkdown.Name(), "which no document holds")
+		for _, unseen := range call.unseen {
+			for _, block := range []string{"r1", "k1", "absent"} {
+				target := "dispatch://" + unseen + "/spec#b-" + block
+				if of := serving(target); of.Code != gone.Code || strings.ReplaceAll(of.Body.String(), target, missing) != gone.Body.String() {
+					call.Errorf("a check below %s that serves %s: %d %s, want what a missing block answers, %d %s", parent, target, of.Code, of.Body, gone.Code, gone.Body)
 				}
-			})
-		})
+			}
+		}
+		if after := call.stored(call.T); after != before {
+			call.Errorf("the refused checks below %s wrote rows: %s, before %s", parent, after, before)
+		}
 	}
 }
 

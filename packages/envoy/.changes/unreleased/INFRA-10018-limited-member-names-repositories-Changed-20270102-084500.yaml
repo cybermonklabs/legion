@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A limited member can name only a repository that their work has already: in `repo`, in `external` and in each new link of an issue to a pull request or an issue of GitHub's, and in the preview of a close, they can name the default repository of a project that they see or the one that the issue has by itself or from its parent. Any other repository is refused with 400 `INVALID_ISSUE`, in the same words whether it exists or not, and nothing is written. What the issue has already may be sent again, and a full member of the project can set another repository. A limited member's own token writes to a project only while its person sees that project; a project's daemon and a token for results only go on writing.
+time: 2027-01-02T08:45:00Z
+custom:
+  Issue: INFRA-10018
