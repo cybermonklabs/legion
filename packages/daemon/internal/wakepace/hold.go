@@ -212,7 +212,7 @@ func (p *Pacer) takeCapacityRefusal(report CapacityRefusal) func() {
 	if len(cause) == 0 {
 		return nil
 	}
-	until := cause[len(cause)-1].At.Add(capacityHoldTime)
+	until := report.At.Add(capacityHoldTime)
 	if !until.After(now) || c.hold != nil && !until.After(c.hold.Until) {
 		return nil
 	}
