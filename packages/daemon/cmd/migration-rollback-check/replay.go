@@ -113,7 +113,7 @@ func writeReplayColumns(ctx context.Context, path string) error {
 		return rows.Err()
 	})
 	if err != nil {
-		return fmt.Errorf("read the columns of the rollback test template: %w", err)
+		return fmt.Errorf("read the relations and columns of the rollback test template: %w", err)
 	}
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {
@@ -314,7 +314,7 @@ func replaySchemas(out io.Writer, release, tree, buildDir, binary, migrationsDir
 	baseline, baselineErr := runReplayTests(out, tree, buildDir, binary, "", pending, nil)
 	var catalogErr error
 	if len(added)+len(ifTableNew) > 0 && len(baseline.catalog) == 0 {
-		catalogErr = fmt.Errorf("UNKNOWN: the replay read the columns of no test template on the untouched %s schema, so it cannot tell which columns the candidate migrations add", release)
+		catalogErr = fmt.Errorf("UNKNOWN: the replay read no relation or column of a test template on the untouched %s schema, so it cannot tell which columns the candidate migrations add", release)
 	} else {
 		ifTableNew = slices.DeleteFunc(slices.Clone(ifTableNew), func(c column) bool { return baseline.catalog[column{relation: c.relation}] })
 		added = slices.DeleteFunc(slices.Clone(added), func(c column) bool { return baseline.catalog[c] })
@@ -630,19 +630,19 @@ func readReplayDatabases(path string, databases map[string]bool) error {
 func readReplayColumns(path string, catalog map[column]bool) error {
 	contents, err := os.ReadFile(path)
 	if err != nil {
-		return fmt.Errorf("read the columns of the rollback replay's test templates: %w", err)
+		return fmt.Errorf("read the relations and columns of the rollback replay's test templates: %w", err)
 	}
 	if len(contents) == 0 {
 		return nil
 	}
 	lines, found := strings.CutSuffix(string(contents), "\n")
 	if !found {
-		return fmt.Errorf("the rollback replay's template columns in %s end inside a name", path)
+		return fmt.Errorf("the rollback replay's template relations and columns in %s end inside a name", path)
 	}
 	for _, line := range strings.Split(lines, "\n") {
 		entry, ok := replayCatalogEntry(line)
 		if !ok {
-			return fmt.Errorf("the rollback replay's template columns in %s hold %q, which is neither a schema and a relation nor a schema, a table and a column, each quoted as a Go string and split by one space", path, line)
+			return fmt.Errorf("the rollback replay's template relations and columns in %s hold %q, which is neither a schema and a relation nor a schema, a table and a column, each quoted as a Go string and split by one space", path, line)
 		}
 		catalog[entry] = true
 	}
@@ -834,7 +834,7 @@ func injectReplay(source string) (string, error) {
 		cmd := exec.CommandContext(ctx, os.Getenv("LEGION_ROLLBACK_APPLIER"), "--read-columns", columns)
 		cmd.Env = append(os.Environ(), "LEGION_ROLLBACK_MIGRATION_DSN="+templateURL)
 		if output, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("read the columns of the previous test template: %w\n%s", err, output)
+			return fmt.Errorf("read the relations and columns of the previous test template: %w\n%s", err, output)
 		}
 	}`, 1), nil
 }

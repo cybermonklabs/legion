@@ -2488,8 +2488,8 @@ func catalogOf(entries ...string) []column {
 // EXISTS adds to a table of another schema that already has that column, and leaves out the subtest of
 // a column that ADD COLUMN adds to a table of another schema when only the public table of that name
 // has that column, also beside an ADD COLUMN IF NOT EXISTS of that column to the public table, which
-// adds nothing. It refuses as UNKNOWN when the untouched run read the columns of no template. Each
-// expected subtest name comes from go test. It runs no old catalog assertion.
+// adds nothing. It refuses as UNKNOWN when the untouched run read no relation or column of a
+// template. Each expected subtest name comes from go test. It runs no old catalog assertion.
 func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 	t.Parallel()
 	module := t.TempDir()
@@ -2521,7 +2521,7 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 		return held + strings.Repeat("x", size-len(held)-len("\n"))
 	}
 	const ifNotExists = "alter table public.claims add column if not exists tree_left integer;"
-	const noCatalog = "UNKNOWN: the replay read the columns of no test template on the untouched v49.0.0 schema, so it cannot tell which columns the candidate migrations add"
+	const noCatalog = "UNKNOWN: the replay read no relation or column of a test template on the untouched v49.0.0 schema, so it cannot tell which columns the candidate migrations add"
 	for _, tc := range []struct {
 		name                         string
 		untouched, migrated, refused []string
@@ -2579,7 +2579,7 @@ func TestAnOldSubtestNamedForAColumnTheCandidateAddsDoesNotRun(t *testing.T) {
 		{name: "a column that ADD COLUMN adds to a table of another schema, which only the public table of that name has, beside an ADD COLUMN IF NOT EXISTS of it to the public table",
 			untouched: fields("claims.deaths"), catalog: append(catalogOf("claims.", "claims.deaths", "claims.tree_left"), column{relation: relation{schema: "other", table: "claims"}}),
 			migrated: fields("claims.deaths claims.tree_left"), migration: ifNotExists + "\nalter table other.claims add column tree_left integer;", wantNotRun: []string{"claims.tree_left"}},
-		{name: "a column the candidate adds when the untouched run read no template's columns",
+		{name: "a column the candidate adds when the untouched run read no relation or column of a template",
 			untouched: fields("claims.deaths"), catalog: []column{}, migrated: fields("claims.deaths claims.tree_left"),
 			added: []string{"claims.tree_left"}, wantRefused: []string{noCatalog}, wantNotRun: []string{"claims.tree_left"}},
 		{name: "no column the candidate adds", untouched: fields("claims.deaths"), migrated: fields("claims.deaths")},
@@ -3070,7 +3070,7 @@ func TestTheTemplateHookReadsTheUntouchedColumnsAndAppliesTheCandidateMigrations
 			"--apply-migrations\nmigrations\npostgres://template\n", ""},
 		{"the untouched schema with no file for the columns", []string{"LEGION_ROLLBACK_MIGRATIONS="}, "", ""},
 		{"an applier that fails on the untouched schema", []string{"LEGION_ROLLBACK_MIGRATIONS=", replayColumns + "=" + columns, "FAIL=1"},
-			"--read-columns\n" + columns + "\npostgres://template\n", "read the columns of the previous test template: exit status 3\nthe applier failed"},
+			"--read-columns\n" + columns + "\npostgres://template\n", "read the relations and columns of the previous test template: exit status 3\nthe applier failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := filepath.Join(t.TempDir(), "record")
