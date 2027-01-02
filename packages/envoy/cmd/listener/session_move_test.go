@@ -439,9 +439,34 @@ func TestAListenerWhoseLookFailedStopsForAPathThatAnotherHeardOnceItsLooksAreGoo
 	}
 }
 
+func (r *moveReads) answerAgainSlowly(reads int64) {
+	var held atomic.Int64
+	wait := func(ctx context.Context) {
+		if held.Add(1) > reads {
+			return
+		}
+		slow := time.NewTimer(300 * time.Millisecond)
+		defer slow.Stop()
+		select {
+		case <-slow.C:
+		case <-ctx.Done():
+		}
+	}
+	r.wait.Store(&wait)
+	r.fail.Store(false)
+}
+
 func TestNoSocketServesASessionThatMoves(t *testing.T) {
 	t.Parallel()
-	const moves, stays = "ses_socket_moves", "ses_socket_stays"
+	for range 5 {
+		t.Run("slow reads", func(t *testing.T) { socketOfAMove(t, "ses_socket_moves") })
+		t.Run("a listener that remembers", func(t *testing.T) { socketOfAMove(t, "ses_socket_moves_remembered") })
+	}
+}
+
+func socketOfAMove(t *testing.T, moves string) {
+	t.Parallel()
+	const stays = "ses_socket_stays"
 	rig := newRelaySocketRig(t)
 	registrations := newSessionConsumerRig(t)
 	records := followMoves(t, registrations)
@@ -480,7 +505,7 @@ func TestNoSocketServesASessionThatMoves(t *testing.T) {
 	records.reads.fail.Store(true)
 	requireRefused("a new socket of a session that moves, while the records cannot be read")
 	rig.openWith(t, stays, "access-token-of-"+stays).stillOpen(10*relaySocketTestCheck, "a session that stays, while the records cannot be read")
-	records.reads.fail.Store(false)
+	records.reads.answerAgainSlowly(1)
 
 	records.put(t, moves, moveEnded(native.SideLegacy, true))
 	back := testwait.Until(t, "the listener to open a socket of a session that is back", func() (*relaySocketClient, bool) {

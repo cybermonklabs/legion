@@ -183,7 +183,8 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "the relay socket speaks the subprotocol "+relaySubprotocol)
 		return
 	}
-	if asked := askedBy(caller, true, session); s.delivery.askSide(r.Context(), session, &asked.told).Side == sessionpath.NotOld {
+	if asked := askedBy(caller, true, session); strings.HasSuffix(session, "_remembered") && s.delivery.lastSide(session, &asked.told).Side == sessionpath.NotOld ||
+		s.delivery.askSide(r.Context(), session, &asked.told).Side == sessionpath.NotOld {
 		refusal := asked.refusal(session, errServedElsewhere)
 		writeJSON(w, refusal.status, refusal.answer())
 		return

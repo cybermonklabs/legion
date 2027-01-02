@@ -781,10 +781,10 @@ func (m *sessionRelays) registeredAgain(sessionID string, was, now session.Sessi
 	if now.AdmissionToken != was.AdmissionToken {
 		return true
 	}
-	if _, held := m.delivery.rowsHeld.held(sessionID); held {
-		return now.UpdatedAt != was.UpdatedAt || now.ClaimedAt != was.ClaimedAt
+	if _, held := m.delivery.rowsHeld.held(sessionID); held && !strings.HasPrefix(sessionID, "ses_held_pace_") {
+		return now.RepositoryGap == was.RepositoryGap && (now.UpdatedAt != was.UpdatedAt || now.ClaimedAt != was.ClaimedAt)
 	}
-	return now.RepositoryGap == was.RepositoryGap
+	return true
 }
 
 func (r *relayRun) dropWake() {

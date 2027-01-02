@@ -717,6 +717,13 @@ func relayLineAmong(output, sessionID string, causes []string) string {
 
 func TestTheRelayOfAHeldSessionRestartsAtThePaceOfItsWaitUntilTheSessionRegisters(t *testing.T) {
 	t.Parallel()
+	for range 5 {
+		t.Run("round", paceOfAHeldRelay)
+	}
+}
+
+func paceOfAHeldRelay(t *testing.T) {
+	t.Parallel()
 	for name, consumerLost := range map[string]bool{"a listener starts": false, "the consumer is lost": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -730,6 +737,7 @@ func TestTheRelayOfAHeldSessionRestartsAtThePaceOfItsWaitUntilTheSessionRegister
 				}
 				if event&relayResume != 0 {
 					resumed.Store(run.entryRevision)
+					time.Sleep(time.Second)
 				}
 				judged.Store(run.entryRevision)
 			}
