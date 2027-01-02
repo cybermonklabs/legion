@@ -542,7 +542,7 @@ begin
   update key_fills set next_block = 0, stale = 0, done_at = null
   where started_at is not null and table_name in ('going_events', 'going_plan_landings', 'going_plan_rows', 'going_plans', 'going_request_posts', 'going_request_sources', 'going_requests', 'going_run_events', 'going_run_steps', 'going_runs');
   if found then
-    update key_fill_control set paused = true;
+    update key_fill_control set paused = false;
   end if;
 end
 $$;
