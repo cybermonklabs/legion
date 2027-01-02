@@ -1,5 +1,5 @@
 Fault: parent-waits.sh declares its earlier retry-echo part again, whose selector TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive matches no test, and Bazel runs it as //scripts:parent_waits_retry_echo_test
-Expect: TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive'\] : these test names of a script that a Bazel test runs match no test of SCRIPT_PACKAGES
+Expect: TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive'\] : these test names of a script that a Bazel test runs match no test of SCRIPT_PACKAGES|TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive.*Bazel proof selector has no definition in its driver package
 diff --git a/scripts/e2e/lib/proofs.bzl b/scripts/e2e/lib/proofs.bzl
 index f6279d23819..39319b6f506 100644
 --- a/scripts/e2e/lib/proofs.bzl

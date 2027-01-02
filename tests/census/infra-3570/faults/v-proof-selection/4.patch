@@ -1,5 +1,5 @@
 Fault: a restored whole target, //scripts:task_copies_test, is dropped (task-copies.sh leaves DAEMON_PROOFS) while its _DAEMON_PROOF_ENVOY entry, its entry script and its test source stay
-Expect: TestTaskCopiesLive \(//scripts:task_copies_test\)'\] : no Bazel target selects these any more while their source remains
+Expect: TestTaskCopiesLive \(//scripts:task_copies_test\)'\] : no Bazel target selects these any more while their source remains|//scripts:task_copies_test.*retained proof selection missing from its exact Bazel target
 diff --git a/scripts/e2e/lib/proofs.bzl b/scripts/e2e/lib/proofs.bzl
 index f6279d23819..1487d13966a 100644
 --- a/scripts/e2e/lib/proofs.bzl

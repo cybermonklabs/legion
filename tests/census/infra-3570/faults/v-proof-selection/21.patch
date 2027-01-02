@@ -1,0 +1,13 @@
+Fault: Bazel drops the held-boot target while the script still selects the surviving case
+Expect: TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive/equal-sequence-todo \(//scripts:parent_waits_held_boot_test\).*retained proof selection missing from its exact Bazel target
+diff --git a/scripts/e2e/lib/proofs.bzl b/scripts/e2e/lib/proofs.bzl
+--- a/scripts/e2e/lib/proofs.bzl
++++ b/scripts/e2e/lib/proofs.bzl
+@@ -186,7 +186,6 @@
+     "released-and-closed",
+     "no-child-input",
+     "older-wire",
+-    "held-boot",
+     "stream-orders",
+     "restart-orders",
+     "listing-orders",
