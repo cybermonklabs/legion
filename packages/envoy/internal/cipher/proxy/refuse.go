@@ -73,8 +73,6 @@ func (s *Server) answerRead(w http.ResponseWriter, r *http.Request, c call, stat
 	switch status {
 	case http.StatusProxyAuthRequired:
 		s.refuseCredential(w, r, c, code, why)
-	case http.StatusServiceUnavailable:
-		fail(w, http.StatusServiceUnavailable, code, why)
 	default:
 		s.refuse(w, r, c, status, code, why)
 	}

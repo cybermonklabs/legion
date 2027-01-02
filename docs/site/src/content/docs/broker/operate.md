@@ -4437,14 +4437,19 @@ alert reads a metric where one holds the condition ([What to alert on](#what-to-
 | `broker: the other pods were not told to reread a secret secret=… error=…` | At WARN, **not a failed request**: the reread this pod was asked for read the secret's tags and answered a session 200, or `503 REQUEST_ENDED` when its request ended during the value read alone, or ran after the `202` a call with no proof is answered, and only the Postgres `NOTIFY` that tells the other pods failed. The retag is in force here and reaches the others at their own next reload. |
 | `broker: a notification's reread of a secret did not run secret=… sender=… error=…` | At WARN, on no request at all: another pod told this one to reread a secret and the reread failed. This pod goes on serving the tags it last read until its own five-minute reload. |
 | `broker: reread a secret a peer fanned out secret=… sender=… cause=fan-out` | At INFO, on no request at all: another pod told this one to reread a secret, and the reread ran. It is written for a name the policy refuses, or that the store does not hold, as well, since the reread ran all the same. A reread asked of this pod through `POST /v1/secrets/{name}/reread`, and its own five-minute reload, write no line when they run, so this line is how to tell the reads a peer fanned out to this pod from its own; each reread counts as a `describe` in `broker_policy_store_reads_total` ([Metrics](#metrics)). It says the reread ran, not which tags it read: on Secret Manager a reread can succeed while still reading the old tags. |
-| `broker: policy revision identity=<RFC 8785 object>` | At INFO, when a pod first adopts a committed policy revision and each time its revision changes, never for a later validation of the same revision. `identity` is the head identity of [The committed policy head](#the-committed-policy-head) as one string, its validation pair the one in force at the adoption; copy it whole into the file `envoy-broker policy-head --against` reads. `broker_policy_revision` holds the same revision ([Metrics](#metrics)). |
+| `broker: policy revision identity=<RFC 8785 object> how=<action>` | At INFO, when a pod first publishes a committed policy revision and whenever the revision changes. `how` is `committed` when this pod committed the new head and `adopted` when it loaded a head that was already committed. A later validation of the same revision writes no line. `identity` is the head identity of [The committed policy head](#the-committed-policy-head) as one string, with the validation pair in force at publication. Copy it whole into the file `envoy-broker policy-head --against` reads. `broker_policy_revision` holds the same revision ([Metrics](#metrics)). |
 | `broker: policy head moved during load error=…` | At INFO, from the five-minute reload: the committed head moved after this load began listing, so this load committed nothing and the pod adopts the head at its catch-up or next load. It is no store failure, and the reload writes no `agent secret policy load failed; previous policy kept` line for it. |
 | `broker: reread secret deferred until the policy catches up name=… error=…` | At WARN, after `POST /v1/secrets/{name}/reread` answered `202`: the reread found this pod behind the committed head and could not adopt the head in this call, because its profile generation or configuration cannot reach the head or the head moved again during its catch-up load, so it changed nothing. The pod adopts the head at its next load that can reach it. |
-| `broker: <operation>: the policy is behind the committed revision error=…` | At WARN, with each `503 POLICY_STALE` the API answers ([The revision fence](#the-revision-fence)): the pod was still behind the head after its one catch-up load. The judge writes its own lines for an approval or a refusal it did not apply for this reason, and the request then waits for its person. |
+| `broker: <operation>: the policy is behind the committed revision error=…` | At WARN, with each `503 POLICY_STALE` the API answers ([The revision fence](#the-revision-fence)). The pod was still behind the head after its one catch-up load. The line carries the `answer_id`, `person`, `member_kind`, and `reason` for the refusal. The judge logs any approval or refusal it could not apply, and the request waits for its person. |
 | `broker: a second signal arrived while the broker was still starting up, so it is stopping without a drain: it had not begun serving when that signal was read` | At ERROR: two signals reached a process that had not finished booting, so it exited non-zero without draining. The line says what was true when the second signal was read, which is what the process can observe; a boot that bound its socket in the two statements after that read logs it too. The lines above it say how far the boot got. Expected only when someone or something stopped a pod twice during startup. |
 | `broker: signalled while starting up, before it had bound anything stage=…` | One signal reached the process before it bound its socket, so it finished the stage it was in and stopped cleanly, serving nothing and running no drain. `stage` is `the first policy load` or `the catch-up policy load`. |
 | `natscallout: decided a sign-in sign_in={…}` | At INFO, once for each connection at the NATS hub that the broker's auth service answered, up to about a second after the answer. Its fields stand in the object `sign_in`, which holds no token, proof or password. Of every connection: `at_ms`, when the service took the hub's request, in milliseconds; `took_ms`, how long the answer took; `program`, `cipher`; `release`, the commit the broker was built from; `hub`, `native` at the servers of `BROKER_NATIVE_NATS_URLS` and absent at the others; `connection`, the hub's public key for this connection alone; `server`, the id of the hub's server; `kind`, as in `broker_nats_callout_decisions_total`; `level`, the newest login level the service can answer at; and `answer`, `yes` or the reason of the refusal as that metric has it. `undecided` is `true` where the service could not read, ask or send something in time: `answer` is `not_sent` where the answer did not go out. Of a connection that was let in also: `name`, its name; `user`, the user it asked for; `account`, its NATS account; `rights`, a hash of what it may do, which nobody without the key of the labels can try out, and absent where that key could not be read; `labels`, a hash of its labels but those in `link` and `list`; `path`, its session's path; `link` and `list`, the labels of the stored path and of the session's list of projects; `lasts_s`, the longest its login can last, in seconds; and `unread`, where it was let in although something could not be read: `ends` for the ended pods, `labels` for the key of the labels and `hold` for the writer hold, with a space between. 2,000 sessions that sign in again every ten minutes write about 4 of these lines a second, of some 700 bytes each. At each set of servers a pod writes at most 32,768 lines of connections let in and 100 of refused ones each second. |
 | `natscallout: sign-ins without a line program=cipher let_in=<n> refused=<n>` | At WARN: how many of the connections answered since the last report have no line of the form above, because more came than a pod writes each second. At a stop a pod waits at most five seconds for its last lines, and what is lost then is not counted. The line of the servers of `BROKER_NATIVE_NATS_URLS` has `hub=native` too. |
+
+Each `sign_in` object includes `member_kind` (`full`, `limited`, or `unknown`) and `person`, the
+address the token acts for or `none` when the broker has no verified person.
+The `reason` repeats the refusal label, or `yes` for a connection the broker admitted.
+Use these records to count individual connections. The summary `natscallout: refused NATS connections` counts refusals by label.
 
 ### Request bounds
 
@@ -4549,7 +4554,7 @@ For a refusal, the broker writes its line, `broker: answer refused`, before it s
 so that id finds the line:
 
 ```json
-{"time":"2026-11-14T02:28:40.768728789Z","severity":"WARNING","message":"broker: answer refused","answer_id":"ed22ee417e5933b629d7182fc52ce9e6","status":400,"code":"UNKNOWN_SECRET","method":"POST","route":"POST /v1/requests","caller_class":"session","caller":"be3624bc-7b88-4e9c-8657-ebbf4b2651d7","secrets":["NO_SUCH_SECRET"],"secrets_count":1}
+{"time":"2026-11-14T02:28:40.768728789Z","severity":"WARNING","message":"broker: answer refused","answer_id":"ed22ee417e5933b629d7182fc52ce9e6","status":400,"code":"UNKNOWN_SECRET","method":"POST","route":"POST /v1/requests","caller_class":"session","caller":"be3624bc-7b88-4e9c-8657-ebbf4b2651d7","person":"ada@example.com","member_kind":"full","reason":"UNKNOWN_SECRET","secrets":["NO_SUCH_SECRET"],"secrets_count":1}
 ```
 
 Its fields:
@@ -4561,6 +4566,9 @@ Its fields:
   for that refusal, else `HTTP_<status>`, which is what a path no route serves (`404`) and a
   method a route does not take (`405`) are written as. A code is a letter and then at most 63
   letters, digits and underscores, and anything else is written as `HTTP_<status>`.
+- `person`: the verified person's address, or `none` when the broker identified no person for the call.
+- `member_kind`: the membership classification the broker had for that person's decision, `full`, `limited`, or `unknown`.
+- `reason`: the broker's refusal reason when it has a more specific reason than the code. Otherwise it repeats `code`.
 - `method` and `route`: the request's method, at most its first 256 bytes, and the API route
   that took it, such as `POST /v1/requests`. The route is empty where no route took the request,
   and on the airlock's proxy port.
@@ -4598,11 +4606,14 @@ Its fields:
   and only when the request sent one. On the airlock's proxy port a placeholder in it is written
   as `[placeholder]`, as it is in every other field of that port's lines (below).
 
+For a successful API call with a verified person and a checked member kind, `broker: answer served`
+records the `answer_id`, `status`, `person`, and `member_kind` at INFO.
+
 An `invalid_grant` refusal of the token route (`POST /v1/oauth/token`) has more fields, each
 only where the broker knows it. `invalid_grant` is the code of every refusal of a sound token that
 the broker's own state refuses, so the code alone does not say which state:
 
-- `reason`: the cause, in fixed words of the broker's that name no value of the request, such as
+- `reason`: a more specific cause, in fixed words of the broker's that name no value of the request, such as
   `the session name belongs to another identity`, `the machine login ended`, `the sign-in of the
   machine was revoked` or `the registration of the pod for the session was released`, and `the
   OAuth library refused the grant` for an `invalid_grant` the broker's OAuth library made itself.

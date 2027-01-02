@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/natscred"
@@ -370,7 +371,8 @@ func (a *answerer) decideWithin(ctx context.Context, turn *turn) settle {
 		if turn.ends.Sub(a.clock.Now()) < minimumDecision {
 			return Decision{}, budgetRefusal("the wait for a decision slot")
 		}
-		decision, err := a.decide(context.WithValue(ctx, turnKey{}, turn), a.deps, a.services, req)
+		ctx := req.attribution.Context(context.WithValue(ctx, turnKey{}, turn))
+		decision, err := a.decide(ctx, a.deps, a.services, req)
 		refused := asRefusal(err)
 		if refused == nil && ctx.Err() != nil {
 			refused = budgetRefusal("the answer")
@@ -420,8 +422,9 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 		UserNkey: claims.UserNkey, ServerID: claims.Server.ID,
 		Nonce: claims.ClientInformation.Nonce, Token: claims.ConnectOptions.Token, Sig: claims.ConnectOptions.SignedNonce,
 		User: claims.ConnectOptions.Username, Password: claims.ConnectOptions.Password, Host: claims.ClientInformation.Host,
-		ServerTags: claims.Server.Tags,
-		Received:   received.now,
+		ServerTags:  claims.Server.Tags,
+		Received:    received.now,
+		attribution: &answer.Attribution{},
 	}
 	if claims.IssuedAt > 0 {
 		req.IssuedAt = time.Unix(claims.IssuedAt, 0)
@@ -461,7 +464,8 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 	if refused != nil {
 		a.refusals.add(refused.Label, func() string { return refused.detail(kind, req.Host, received.at, answered) })
 		if refused.Session != "" {
-			a.sessions.add(refused.Session, refused.Label)
+			person, memberKind := req.attribution.PersonAndKind()
+			a.sessions.add(refusedSession{id: refused.Session, label: refused.Label, person: person, memberKind: memberKind})
 		}
 	}
 	if decision.UnreadAuthority != nil {

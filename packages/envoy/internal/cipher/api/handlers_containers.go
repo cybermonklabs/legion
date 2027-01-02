@@ -316,6 +316,7 @@ func writeStoreFailure(w http.ResponseWriter, what string, err error, left strin
 	if left != "" {
 		message += "; " + left
 	}
-	slog.Warn("broker: person container write failed", "call", what, "error", err)
+	slog.Warn("broker: person container write failed",
+		append(answer.FromWriter(w).RefusalFields("STORE_WRITE_FAILED"), "call", what, "error", err)...)
 	writeError(w, http.StatusBadGateway, "STORE_WRITE_FAILED", message)
 }

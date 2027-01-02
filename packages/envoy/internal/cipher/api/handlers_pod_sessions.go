@@ -12,6 +12,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
@@ -251,14 +252,16 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 		writeError(w, http.StatusBadRequest, "SESSION_INVALID", err.Error())
 	case errors.As(err, &held):
 		slog.Warn("broker: a pod's session registration was refused: another registrar holds the session name",
-			"service", registrar.Service, "registrar", registrar.Subject, "holder", held.Holder,
-			"account", claims.Subject, "pod", claims.PodUID, "session", body.Session)
+			append(answer.FromWriter(w).RefusalFields("SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR"),
+				"service", registrar.Service, "registrar", registrar.Subject, "holder", held.Holder,
+				"account", claims.Subject, "pod", claims.PodUID, "session", body.Session)...)
 		writeError(w, http.StatusConflict, "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR",
 			fmt.Sprintf("the session name %s is bound to another registrar, %s, which registered it first and holds it for good", held.Session, held.Holder))
 	case errors.As(err, &superseded):
 		slog.Warn("broker: a pod's session registration was refused: the session's registration for another instance has a later generation",
-			"service", registrar.Service, "registrar", registrar.Subject, "account", claims.Subject, "pod", claims.PodUID,
-			"session", body.Session, "sent_generation", body.Generation, "later_generation", superseded.Later)
+			append(answer.FromWriter(w).RefusalFields("GENERATION_SUPERSEDED"),
+				"service", registrar.Service, "registrar", registrar.Subject, "account", claims.Subject, "pod", claims.PodUID,
+				"session", body.Session, "sent_generation", body.Generation, "later_generation", superseded.Later)...)
 		writeError(w, http.StatusConflict, "GENERATION_SUPERSEDED",
 			fmt.Sprintf("the session %s is registered for another instance at generation %d, later than this write's %d, so the session moved on from %s", superseded.Session, superseded.Later, superseded.Generation, superseded.Instance))
 	case err != nil:

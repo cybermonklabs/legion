@@ -1165,8 +1165,10 @@ its token's `authority`. The hub refuses it, as `path_try_again`, where the brok
 authority or one that cannot be read, and on a hub whose layout step (`accountLayout`) places sessions
 in `CLIENTS`, as each step but `native` does. The auth service logs `natscallout: refused NATS connections`
 at most once a minute. For each label, that line names the cause of the first refusal and counts the
-others, so another cause in the same minute can hide this one. The session's own line, `natscallout:
-refused a session for its mail path`, names the label alone.
+others, so another cause in the same minute can hide this one. The line `natscallout: refused a session
+for its mail path` names the session, the refusal label in `reason`, the token's `person` or `none`,
+and `member_kind` (`full`, `limited`, or `unknown`). It reports at most one refusal per session per
+minute. To count individual connections, read the `natscallout: decided a sign-in` records.
 
 The broker does not start with `native` offered and no install line, with new sessions on `native`
 that is not offered to every session, or with session ids named and no offer.

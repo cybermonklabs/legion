@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -133,20 +134,29 @@ func (s *server) endAtTheLogin(ctx context.Context, end serviceends.End) (ends.E
 
 func writeEndUnconfirmed(w http.ResponseWriter, end serviceends.End, atBroker, atLogin error) {
 	line := []any{"kind", end.Kind, "record", end.Record, "by", end.By}
+	recorder := answer.FromWriter(w)
+	const unavailable = "DATABASE_UNAVAILABLE"
 	told := "Neither is confirmed. Send the call again."
 	switch {
 	case atBroker == nil:
 		told = "The routes refuse it already. The hub is not confirmed. Send the call again."
-		slog.Warn("broker: an end is confirmed for the routes and not for the hub", append(line, "error", atLogin)...)
+		reason := unavailable
 		if errors.Is(atLogin, errCutOff) {
+			reason = "cut_off"
+		}
+		slog.Warn("broker: an end is confirmed for the routes and not for the hub",
+			append(recorder.RefusalFields(reason), append(line, "error", atLogin)...)...)
+		if reason == "cut_off" {
 			writeHoldRefusal(w, http.StatusConflict, "cut_off", "The routes refuse it already. The hub does not, since this broker cuts no connection: set BROKER_NATS_SERVER_NAMES with a connection-cut entry in BROKER_NATS_SERVICES, then send the call again, for an account only within two hours.", nil)
 			return
 		}
 	case atLogin == nil:
 		told = "The hub refuses it already. The routes are not confirmed. Send the call again."
-		slog.Warn("broker: an end is confirmed for the hub and not for the routes", append(line, "error", atBroker)...)
+		slog.Warn("broker: an end is confirmed for the hub and not for the routes",
+			append(recorder.RefusalFields(unavailable), append(line, "error", atBroker)...)...)
 	default:
-		logUnavailable("store the end of a pod or an account", errors.Join(atBroker, atLogin), line...)
+		logUnavailable("store the end of a pod or an account", errors.Join(atBroker, atLogin),
+			append(recorder.RefusalFields(unavailable), line...)...)
 	}
 	writeError(w, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE", told)
 }

@@ -25,6 +25,8 @@ import (
 
 const RefusalMessage = "broker: answer refused"
 
+const ServedMessage = "broker: answer served"
+
 const Header = "X-Broker-Answer-Id"
 
 const correlationHeader = "X-Correlation-Id"
@@ -79,11 +81,88 @@ func NewAnswers(r *metrics.Registry) *metrics.Counter {
 
 type recorderKey struct{}
 
+type attributionKey struct{}
+
+// Attribution records the verified person and the member kind used for one decision.
+type Attribution struct {
+	mu         sync.Mutex
+	person     string
+	memberKind string
+}
+
+// WithAttribution starts a fresh attribution for a request.
+func WithAttribution(ctx context.Context) context.Context {
+	return new(Attribution).Context(ctx)
+}
+
+// Context attaches this attribution to a request's context.
+func (a *Attribution) Context(ctx context.Context) context.Context {
+	if a == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, attributionKey{}, a)
+}
+
+// AttributionOf returns the attribution installed for this request, if any.
+func AttributionOf(ctx context.Context) *Attribution {
+	a, _ := ctx.Value(attributionKey{}).(*Attribution)
+	return a
+}
+
+// NotePerson selects a person proved by the caller or the decision.
+func (a *Attribution) NotePerson(person string) {
+	if a == nil || person == "" || person == "none" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.person != person {
+		a.person, a.memberKind = person, ""
+	}
+}
+
+// NoteMemberKind records the latest classification of the verified person.
+func (a *Attribution) NoteMemberKind(person, kind string) {
+	if a == nil || person == "" {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.person == person {
+		a.memberKind = kind
+	}
+}
+
+// PersonAndKind returns the log values for the request's attribution.
+func (a *Attribution) PersonAndKind() (person, kind string) {
+	if a == nil {
+		return "none", "unknown"
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return attributedPerson(a.person, a.memberKind)
+}
+
+func attributedPerson(person, kind string) (string, string) {
+	if person == "" || person == "none" {
+		return "none", "unknown"
+	}
+	switch kind {
+	case "full":
+		return person, "full"
+	case "restricted", "limited":
+		return person, "limited"
+	default:
+		return person, "unknown"
+	}
+}
+
 type Recorder struct {
 	http.ResponseWriter
 	id          string
 	correlation string
 	arrived     time.Time
+	attribution Attribution
 
 	mu          sync.Mutex
 	class       string
@@ -123,7 +202,7 @@ func MiddlewareOn(next http.Handler, answers *metrics.Counter, clk clock.Clock) 
 func middleware(next http.Handler, answers *metrics.Counter, port string, clk clock.Clock) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rec := &Recorder{ResponseWriter: w, id: NewID(), correlation: CorrelationID(r), arrived: clk.Now(), class: CallerPublic, port: port}
-		r = r.WithContext(context.WithValue(r.Context(), recorderKey{}, rec))
+		r = r.WithContext(context.WithValue(rec.attribution.Context(r.Context()), recorderKey{}, rec))
 		completed := false
 		defer func() {
 			if !completed {
@@ -162,6 +241,37 @@ func (rec *Recorder) ID() string {
 		return ""
 	}
 	return rec.id
+}
+
+// RefusalFields returns the attribution and correlation for a supplemental refusal log.
+func (rec *Recorder) RefusalFields(reason string) []any {
+	return rec.RefusalFieldsFor("", reason)
+}
+
+// RefusalFieldsFor attributes a supplemental log to a person verified by that decision.
+func (rec *Recorder) RefusalFieldsFor(person, reason string) []any {
+	var recordedPerson, kind string
+	if rec != nil {
+		recordedPerson, kind = rec.attribution.PersonAndKind()
+	}
+	if person == "" {
+		person = recordedPerson
+	}
+	if person != recordedPerson {
+		kind = "unknown"
+	}
+	person, kind = attributedPerson(person, kind)
+	if reason == "" {
+		reason = "unknown"
+	}
+	fields := []any{"person", Clip(person), "member_kind", kind, "reason", Clip(reason)}
+	if rec != nil {
+		fields = append(fields, "answer_id", rec.id)
+		if rec.correlation != "" {
+			fields = append(fields, "correlation_id", rec.correlation)
+		}
+	}
+	return fields
 }
 
 func (rec *Recorder) Arrived(clk clock.Clock) time.Time {
@@ -341,15 +451,18 @@ type RefusalLine struct {
 	Route       string
 	CallerClass string
 	Caller      string
+	Person      string
+	MemberKind  string
 	Secrets     SecretNames
 	Correlation string
 	Hint        string
 }
 
-const refusalLineFields = 52
+const refusalLineFields = 58
 
 func (l RefusalLine) Fields(extras []any, trailing ...any) []any {
 	fields := make([]any, 0, refusalLineFields)
+	person, kind := attributedPerson(l.Person, l.MemberKind)
 	fields = append(fields,
 		"answer_id", l.ID,
 		"status", l.Status,
@@ -358,16 +471,55 @@ func (l RefusalLine) Fields(extras []any, trailing ...any) []any {
 		"route", l.Route,
 		"caller_class", l.CallerClass,
 		"caller", l.Caller,
+		"person", person,
+		"member_kind", kind,
 	)
 	fields = l.Secrets.AppendFields(fields)
 	if l.Hint != "" {
 		fields = append(fields, "hint", l.Hint)
 	}
-	fields = append(fields, extras...)
+	var reason string
+	fields = appendRefusalFields(fields, extras, &reason)
 	if l.Correlation != "" {
 		fields = append(fields, "correlation_id", l.Correlation)
 	}
-	return ClipFields(append(fields, trailing...))
+	fields = appendRefusalFields(fields, trailing, &reason)
+	if reason == "" {
+		reason = l.Code
+		if reason == "" {
+			reason = httpCode(l.Status)
+		}
+	}
+	return ClipFields(append(fields, "reason", reason))
+}
+
+func appendRefusalFields(fields, args []any, reason *string) []any {
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i].(type) {
+		case string:
+			if arg == "reason" && i+1 < len(args) {
+				i++
+				if *reason == "" {
+					*reason, _ = args[i].(string)
+				}
+				continue
+			}
+			if i+1 < len(args) {
+				fields = append(fields, arg, args[i+1])
+				i++
+				continue
+			}
+		case slog.Attr:
+			if arg.Key == "reason" {
+				if *reason == "" && arg.Value.Kind() == slog.KindString {
+					*reason = arg.Value.String()
+				}
+				continue
+			}
+		}
+		fields = append(fields, args[i])
+	}
+	return fields
 }
 
 func (rec *Recorder) NoteCode(code string) {
@@ -482,6 +634,10 @@ func (rec *Recorder) finish(r *http.Request, answers *metrics.Counter) {
 	rec.mu.Lock()
 	class, caller, secrets, noted, hint, refused, ended, quiet, carried := rec.class, rec.caller, rec.secrets, rec.code, rec.hint, rec.refusal, rec.callerEnded, rec.quiet, rec.carried
 	rec.mu.Unlock()
+	person, memberKind := rec.attribution.PersonAndKind()
+	if !ended && !quiet && rec.status >= 200 && rec.status < 300 && person != "none" && memberKind != "unknown" {
+		rec.logServed(r, class, person, memberKind)
+	}
 
 	body := rec.body.Bytes()
 	answerCode := httpCode(rec.status)
@@ -498,7 +654,7 @@ func (rec *Recorder) finish(r *http.Request, answers *metrics.Counter) {
 	default:
 		if Refused(rec.status, answerCode) && !rec.unrouted(r) && !quiet {
 			line := RefusalLine{ID: rec.id, Status: rec.status, Code: answerCode, Method: r.Method, Route: r.Pattern,
-				CallerClass: class, Caller: caller, Secrets: secrets, Correlation: rec.correlation, Hint: hint}
+				CallerClass: class, Caller: caller, Person: person, MemberKind: memberKind, Secrets: secrets, Correlation: rec.correlation, Hint: hint}
 			var extras []any
 			if rec.port != "" {
 				extras = []any{"port", rec.port}
@@ -521,6 +677,18 @@ func (rec *Recorder) finish(r *http.Request, answers *metrics.Counter) {
 	rec.Header().Del("Content-Length")
 	rec.ResponseWriter.WriteHeader(rec.status)
 	_, _ = rec.ResponseWriter.Write(body)
+}
+
+func (rec *Recorder) logServed(r *http.Request, class, person, memberKind string) {
+	fields := []any{"answer_id", rec.id, "status", rec.status, "person", person, "member_kind", memberKind,
+		"caller_class", class, "method", r.Method, "route", r.Pattern}
+	if rec.port != "" {
+		fields = append(fields, "port", rec.port)
+	}
+	if rec.correlation != "" {
+		fields = append(fields, "correlation_id", rec.correlation)
+	}
+	slog.Info(ServedMessage, ClipFields(fields)...)
 }
 
 func Count(answers *metrics.Counter, status int, answerCode, class string) {

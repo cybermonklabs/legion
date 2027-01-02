@@ -3125,8 +3125,9 @@ method, the path and the answer's status. A call it refused writes its refusal r
 `broker: answer refused`, with the grant and enrollment as its caller and the session and the
 runtime behind them, the address the call's connection came from, the secret, the host, the
 method, the path, the reason and the answer id
-([Refusals and the answer id](/legion/broker/operate/#refusals-and-the-answer-id)). A refusal
-before the proxy password proved a grant names no caller, and its connection's address is what
+([Refusals and the answer id](/legion/broker/operate/#refusals-and-the-answer-id)). Both records
+include the verified `person` or `none`, and the `member_kind` the broker checked for the call.
+A refusal before the proxy password proved a grant names no caller, and its connection's address
 names the client. A tunnel is
 read by nobody, and a plain-HTTP request is forwarded with nothing decided, so each socket the
 proxy opens for one writes a line of its own instead: `airlock proxy: a tunnel`, with the

@@ -278,7 +278,7 @@ func keySetUnreadable(ctx context.Context, err error) *Refusal {
 	if errors.Is(ctx.Err(), context.Canceled) {
 		answer.FromContext(ctx).NoteCallerEnded()
 	} else {
-		slog.Error("broker: OAuth request failed", "error", validation.Inner)
+		slog.Error("broker: OAuth request failed", append(answer.FromContext(ctx).RefusalFields("ISSUER_UNAVAILABLE"), "error", validation.Inner)...)
 	}
 	return &Refusal{
 		Status: http.StatusServiceUnavailable, OAuthError: "temporarily_unavailable", Code: "ISSUER_UNAVAILABLE",
@@ -348,6 +348,12 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		return
 	}
 	subjectTokenType := request.GetRequestForm().Get(FormSubjectTokenType)
+	attribution := answer.AttributionOf(ctx)
+	if subjectTokenType == tokenTypeAccessToken {
+		from := session.GetSubjectToken()
+		operator, _ := from[oauthwire.ClaimOperator].(string)
+		attribution.NotePerson(fold.Login(operator))
+	}
 	if subjectTokenType == tokenTypeAccessToken && trade != nil {
 		if err := trade(ctx, session.GetSubjectToken()); err != nil {
 			var refused *Refusal
@@ -388,6 +394,7 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 		}
 	}
 	decided := session.Decided
+	attribution.NotePerson(fold.Login(decided.Person))
 	holder, err := p.holderKey(ctx, r, subjectTokenType, session, read)
 	if err != nil {
 		p.writeError(ctx, w, request, err)
@@ -781,6 +788,9 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		session.Origin = oauthstore.Origin{Own: oauthstore.OwnPane}
 	case tokenTypeAccessToken:
 		approver, _ := subjectToken["sub"].(string)
+		if subjectClaims.CredentialID != "" {
+			answer.AttributionOf(ctx).NotePerson(fold.Login(approver))
+		}
 		kind, refused := p.approverKind(ctx, approver)
 		if refused != nil {
 			return "", refused
@@ -827,6 +837,7 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	}
 	expectProjects(ctx, claims.Projects)
 	if claims.PersonPod {
+		answer.AttributionOf(ctx).NotePerson(fold.Login(claims.Person))
 		if refused := p.personPodKind(ctx, claims.Person); refused != nil {
 			return "", refused
 		}
@@ -1055,6 +1066,7 @@ func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.
 	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
 	kind, err := p.exchange.Projects.MemberKind(read, approver)
 	cancel()
+	projectaccess.NoteMemberKind(ctx, approver, kind, err)
 	if err != nil {
 		return exchange.ApproverUnknown, kindRefusal(oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again."), err)
 	}
@@ -1221,7 +1233,7 @@ func (p *Provider) claimSession(ctx context.Context, session *oauthstore.Exchang
 	var held *oauthstore.SessionHeldError
 	if errors.As(err, &held) {
 		if held.DeclaredFrom != "" {
-			slog.Warn("broker: the token exchange refused a declared session handover: the name's holder is not the one BROKER_SESSION_HANDOVERS declares",
+			logTradeRefusal(ctx, "broker: the token exchange refused a declared session handover: the name's holder is not the one BROKER_SESSION_HANDOVERS declares", causeSessionHeld,
 				"session", name, "declared_from", held.DeclaredFrom, "holder", held.Holder, "to", session.Principal, "registrar", session.Registrar)
 		}
 		refusedActor := ""
@@ -1333,7 +1345,8 @@ func (p *Provider) enrolledKeyHolder(ctx context.Context, subjectTokenType, prin
 		return holder, person, nil
 	case hold.Held:
 		slog.WarnContext(ctx, "broker: the token exchange offered no enrolled key's write under a session name whose holder Dispatch holds",
-			"session", name, "holder", holder, "person", person, "principal", principal, "enrollment", enrollment)
+			append(answer.FromContext(ctx).RefusalFields(oauthwire.MembershipHeld),
+				"session", name, "holder", holder, "holder_person", person, "principal", principal, "enrollment", enrollment)...)
 		return "", "", nil
 	case hold.BrokerRefused:
 		return "", "", refusedByDispatch(v.Err)
@@ -1677,23 +1690,23 @@ func (p *Provider) registeredPodSession(ctx context.Context, request oauth2.Requ
 	var notThisRegistrars *oauthstore.PodSessionNotThisRegistrarsError
 	switch {
 	case errors.As(err, &released):
-		slog.Warn("broker: the token exchange refused a pod's trade under a registration its registrar released",
+		logTradeRefusal(ctx, "broker: the token exchange refused a pod's trade under a registration its registrar released", causePodReleased,
 			"principal", session.Principal, "pod", session.Instance, "session", name, "registrar", released.Registrar)
 		return refusedGrant(causePodReleased, oauth2.ErrInvalidGrant.WithHintf("Refused: this pod's registration for session '%s' was released; a pod trades only under a registration its registrar has not released.", name))
 	case errors.As(err, &notThisRegistrars):
 		refused := oauth2.ErrInvalidGrant.WithDescription(oauthwire.SessionNameNotThisRegistrars + ":")
 		if notThisRegistrars.Holder == "" {
-			slog.Warn("broker: the token exchange refused a pod's trade under a session name bound to no daemon",
+			logTradeRefusal(ctx, "broker: the token exchange refused a pod's trade under a session name bound to no daemon", causeSessionNoDaemon,
 				"principal", session.Principal, "pod", session.Instance, "session", name,
 				"registrar", notThisRegistrars.Registrar)
 			return refusedGrant(causeSessionNoDaemon, refused.WithHintf("The session name '%s' is bound to no daemon: a pod trades only under a session name the daemon that registered it holds.", name))
 		}
-		slog.Warn("broker: the token exchange refused a pod's trade under a session name another daemon holds",
+		logTradeRefusal(ctx, "broker: the token exchange refused a pod's trade under a session name another daemon holds", causeSessionOtherDaemon,
 			"principal", session.Principal, "pod", session.Instance, "session", name,
 			"registrar", notThisRegistrars.Registrar, "holder", notThisRegistrars.Holder)
 		return refusedGrant(causeSessionOtherDaemon, refused.WithHintf("The session name '%s' belongs to another daemon: a pod trades only under a session name the daemon that registered it holds.", name))
 	case errors.As(err, &bound):
-		slog.Warn("broker: the token exchange refused a pod's trade proved with a key other than the one its registration for the session is bound to",
+		logTradeRefusal(ctx, "broker: the token exchange refused a pod's trade proved with a key other than the one its registration for the session is bound to", causePodKeyBound,
 			"principal", session.Principal, "pod", session.Instance, "session", name,
 			"bound_thumbprint", bound.Bound, "presented_thumbprint", presented)
 		return refusedGrant(causePodKeyBound, oauth2.ErrInvalidGrant.WithHintf("Refused: this pod's registration for session '%s' is bound to another key; a role trades only for its own session.", name))
@@ -1744,7 +1757,7 @@ func (p *Provider) otherAccountsRegistration(ctx context.Context, session *oauth
 	if own && (!workload || verifiedIssuer == issuer && keyBound) {
 		return nil
 	}
-	slog.Warn("broker: the token exchange refused a trade under a registration of another account, of another issuer or bound to no key",
+	logTradeRefusal(ctx, "broker: the token exchange refused a trade under a registration of another account, of another issuer or bound to no key", causePodNotRegistered,
 		"principal", session.Principal, "pod", session.Instance, "session", name, "registrar", registrar,
 		"registered_account", account, "registered_issuer", verifiedIssuer, "issuer", issuer, "key_bound", keyBound)
 	return podNotRegistered(name)

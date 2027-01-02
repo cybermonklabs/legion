@@ -455,7 +455,8 @@ func (s *server) renewEnrollment(w http.ResponseWriter, r *http.Request, id stri
 	}
 	renewal, err := s.deps.Enroll.Renew(r.Context(), id, derefOr(body.PodToken, ""))
 	if answered, _ := writePodPersonRefusal(w, err); answered {
-		slog.Warn("broker: person's pod renewal refused", "enrollment", id, "reason", err.Error())
+		slog.Warn("broker: person's pod renewal refused",
+			append(answer.FromWriter(w).RefusalFields(err.Error()), "enrollment", id)...)
 		return
 	}
 	switch {
@@ -463,11 +464,13 @@ func (s *server) renewEnrollment(w http.ResponseWriter, r *http.Request, id stri
 		writeError(w, http.StatusUnauthorized, "ENROLLMENT_NOT_LIVE", "enrollment is not live")
 		return
 	case errors.Is(err, enroll.ErrMachineLoginEnded):
-		slog.Warn("broker: machine session renewal refused: its machine login has ended", "enrollment", id)
+		slog.Warn("broker: machine session renewal refused: its machine login has ended",
+			append(answer.FromWriter(w).RefusalFields("ENROLLMENT_NOT_LIVE"), "enrollment", id)...)
 		writeError(w, http.StatusUnauthorized, "ENROLLMENT_NOT_LIVE", err.Error())
 		return
 	case errors.Is(err, enroll.ErrSignInCredentialEnded):
-		slog.Warn("broker: sign-in session renewal refused: its sign-in credential has ended", "enrollment", id)
+		slog.Warn("broker: sign-in session renewal refused: its sign-in credential has ended",
+			append(answer.FromWriter(w).RefusalFields("ENROLLMENT_NOT_LIVE"), "enrollment", id)...)
 		writeError(w, http.StatusUnauthorized, "ENROLLMENT_NOT_LIVE", err.Error())
 		return
 	case errors.Is(err, enroll.ErrPodTokenExpired):
@@ -480,7 +483,8 @@ func (s *server) renewEnrollment(w http.ResponseWriter, r *http.Request, id stri
 		writeError(w, http.StatusForbidden, "POD_IDENTITY_MISMATCH", err.Error())
 		return
 	case errors.Is(err, enroll.ErrPodTokenRequired):
-		slog.Warn("broker: pod enrollment renewal refused: projected token required", "enrollment", id)
+		slog.Warn("broker: pod enrollment renewal refused: projected token required",
+			append(answer.FromWriter(w).RefusalFields("POD_TOKEN_REQUIRED"), "enrollment", id)...)
 		writeError(w, http.StatusForbidden, "POD_TOKEN_REQUIRED", err.Error())
 		return
 	case err != nil:

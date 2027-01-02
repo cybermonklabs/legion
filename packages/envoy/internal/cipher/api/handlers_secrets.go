@@ -263,7 +263,7 @@ func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	recorder.NoteCaller(who.principal(authProof).record())
+	notePrincipal(r.Context(), who.principal(authProof))
 	if s.refuseHeld(w, r, who.enrollmentOperator) {
 		return
 	}
@@ -361,7 +361,8 @@ func (s *server) rereadAfterAnswer(ctx context.Context, name string) {
 		}()
 		if _, err := s.refreshAndTell(ctx, name, func() { notifying = true }); err != nil {
 			if errors.Is(err, policy.ErrPolicyStale) {
-				slog.Warn("broker: reread secret deferred until the policy catches up", "name", name, "error", err)
+				slog.Warn("broker: reread secret deferred until the policy catches up",
+					append(answer.FromContext(ctx).RefusalFields("POLICY_STALE"), "name", name, "error", err)...)
 			} else {
 				slog.Error("broker: reread secret failed", "name", name, "error", err)
 			}

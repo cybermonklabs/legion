@@ -549,7 +549,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// Attribute each lookup to its installation and to the caller that caused it.
 		owners := githubOwnerLookup{s: s, call: githubCall{grant: info.grant.GrantID, profile: chosen.name}, line: func(asked ownerAsk) {
 			c := call{grant: info.grant, host: s.gitHubAPIHost, chosen: pair{name: chosen.name, slot: asked.slot, way: chosen.way}, caller: info.caller}
-			s.log.Info(callMessage, s.ownerLookupFields(answerOf(w).ID(), c, asked)...)
+			s.log.Info(callMessage, s.ownerLookupFields(r.Context(), answerOf(w).ID(), c, asked)...)
 		}}
 		bodyRead = bodyRead || eventSubscriptionCreate(r, info.host, s.gitHubAPIHost)
 		picked, refusal := s.bindGitHubAccount(r, info.host, graphqlCall, app, owners)
@@ -1395,7 +1395,8 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, c call, status i
 	rec.note(code)
 	ownAnswer(w, code)
 	if !answer.Refused(status, code) {
-		s.log.Info(callMessage, s.callFields(rec.ID(), c, r, status, reason)...)
+		fields := append(s.callFields(rec.ID(), c, r, status, reason), "code", code)
+		s.log.Info(callMessage, fields...)
 		http.Error(w, "airlock: "+reason, status)
 		return
 	}
@@ -1438,7 +1439,9 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, c call, status i
 // invocation are the caller's claim where its proxy user names them (proxyCaller), and the
 // grant's session otherwise.
 func (s *Server) refusalFields(id string, c call, r *http.Request, status int, code, reason string) []any {
+	person, memberKind := answer.AttributionOf(r.Context()).PersonAndKind()
 	line := answer.RefusalLine{ID: id, Status: status, Code: code, Method: r.Method,
+		Person: person, MemberKind: memberKind,
 		CallerClass: answer.CallerAirlock, Caller: callerOf(c.grant), Correlation: answer.CorrelationID(r)}
 	if c.chosen.name != "" {
 		line.Secrets.Note(c.chosen.name)
@@ -1515,7 +1518,8 @@ func (s *Server) callFields(id string, c call, r *http.Request, status int, reas
 		// The path alone: a query can carry anything a command put in it.
 		fields = append(fields, "path", r.URL.Path)
 	}
-	fields = append(fields, "status", status, "allowed", reason == "")
+	person, memberKind := answer.AttributionOf(r.Context()).PersonAndKind()
+	fields = append(fields, "status", status, "allowed", reason == "", "person", person, "member_kind", memberKind)
 	if c.grant.CheckRunID != "" {
 		// A CI run's result grant: the check run of the job whose write this is, which ties
 		// the line to the run Dispatch stores the result for.
@@ -1546,8 +1550,8 @@ func (s *Server) callFields(id string, c call, r *http.Request, status int, reas
 
 // ownerLookupFields records the caller, installation, route and rate data of an actual
 // repository ID lookup under the bound App.
-func (s *Server) ownerLookupFields(id string, c call, asked ownerAsk) []any {
-	lookup := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/repositories/" + strconv.FormatInt(asked.repositoryID, 10)}}
+func (s *Server) ownerLookupFields(ctx context.Context, id string, c call, asked ownerAsk) []any {
+	lookup := (&http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/repositories/" + strconv.FormatInt(asked.repositoryID, 10)}}).WithContext(ctx)
 	c.route = restRoute(lookup.URL.Path)
 	fields := append(s.callFields(id, c, lookup, asked.status, asked.reason), "owner_lookup", true)
 	if asked.status != 0 {

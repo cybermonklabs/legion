@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Broker logs identify the person and the known member kind for refused calls, token trades, and hub sign-ins. Refusals name their reason. Successful hub sign-ins and successful calls with a checked member kind also carry the person's attribution.
+  Policy revision logs distinguish a new commit from adoption of an already committed revision.
+time: 2027-01-02T10:31:22Z
+custom:
+  Issue: INFRA-4143

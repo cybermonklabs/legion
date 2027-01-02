@@ -124,7 +124,8 @@ func writeRevokeRefusal(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusForbidden, "NOT_APPROVER", err.Error())
 	case writeMemberKindUncheckable(w, "the revoke", err):
 	case errors.Is(err, requests.ErrGrantMoving):
-		slog.Warn("broker: revoke grant: the grant kept moving", "error", err)
+		slog.Warn("broker: revoke grant: the grant kept moving",
+			append(answer.FromWriter(w).RefusalFields("GRANT_MOVING"), "error", err)...)
 		writeError(w, http.StatusConflict, "GRANT_MOVING", grantMoving)
 	case errors.Is(err, context.Canceled):
 		answer.FromWriter(w).NoteCallerEnded()

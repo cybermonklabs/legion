@@ -32,6 +32,7 @@ func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oaut
 	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
 	member, err := p.exchange.Member(read, person)
 	cancel()
+	projectaccess.NoteMemberKind(ctx, person, string(member), err)
 	if err != nil {
 		return "", "", kindRefusal(oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the token's person sees every public project; try again."), err)
 	}

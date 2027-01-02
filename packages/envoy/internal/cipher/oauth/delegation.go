@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
@@ -17,11 +16,13 @@ import (
 	"authelia.com/provider/oauth2/handler/rfc8693"
 
 	"github.com/sjawhar/envoy/internal/cipher/accesscount"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -364,6 +365,7 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithDebug("The registered-session handler made no delegation decision."))
 		return
 	}
+	answer.AttributionOf(ctx).NotePerson(fold.Login(session.Decided.Person))
 	expectProjects(ctx, session.Decided.Projects)
 	if err := p.heldRefusal(ctx, session.Decided.Person); err != nil {
 		if refused := oauth2.ErrorToRFC6749Error(err); refused.ErrorField == oauthwire.MembershipHeld {
@@ -494,6 +496,12 @@ func (p *Provider) writeDelegationError(w http.ResponseWriter, r *http.Request, 
 		}
 		if proofChecked {
 			name = p.delegationActorName(actor)
+			if attribution := answer.AttributionOf(ctx); name != "unverified" {
+				if person, _ := attribution.PersonAndKind(); person == "none" {
+					token, _ := delegationActorTokenOf(actor)
+					attribution.NotePerson(fold.Login(token.claims.Person))
+				}
+			}
 		}
 	}
 	code := rfc.ErrorField
@@ -503,7 +511,8 @@ func (p *Provider) writeDelegationError(w http.ResponseWriter, r *http.Request, 
 	if errors.Is(err, oauthstore.ErrUnstorableText) {
 		code = "REQUEST_INVALID"
 	}
-	slog.Warn("broker: registered-session delegation refused", "code", code, "actor", name, "subject", DelegationLogSubject(r.PostForm))
+	logTradeRefusal(ctx, "broker: registered-session delegation refused", code,
+		"code", code, "actor", name, "subject", DelegationLogSubject(r.PostForm))
 	if isRefusal {
 		WriteRefusal(w, refused)
 		return

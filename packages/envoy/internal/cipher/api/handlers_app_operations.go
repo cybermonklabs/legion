@@ -39,7 +39,8 @@ func (s *server) appOperation(w http.ResponseWriter, r *http.Request, account Ac
 	call, err := appops.CallOf(body)
 	switch {
 	case errors.Is(err, appops.ErrRepositoryUnnamed):
-		logUnavailable("GitHub App operation", err, "caller", account.Name, "operation", body.Operation)
+		logUnavailable("GitHub App operation", err, append(answer.FromWriter(w).RefusalFields("APP_OPERATION_REPOSITORY_UNNAMED"),
+			"caller", account.Name, "operation", body.Operation)...)
 		writeError(w, http.StatusInternalServerError, "APP_OPERATION_REPOSITORY_UNNAMED", "the broker lost the repository the App operation names, so it refused the operation before signing")
 		return
 	case err != nil:
@@ -75,33 +76,36 @@ func (s *server) appOperation(w http.ResponseWriter, r *http.Request, account Ac
 func writeAppOperationRefusal(w http.ResponseWriter, r *http.Request, callerName, operation string, err error) {
 	attrs := []any{"caller", callerName, "operation", operation}
 	const op = "GitHub App operation"
+	logFailure := func(reason string) {
+		logUnavailable(op, err, append(answer.FromWriter(w).RefusalFields(reason), attrs...)...)
+	}
 	switch {
 	case errors.Is(err, context.Canceled) && r.Context().Err() != nil:
 		answer.FromWriter(w).NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the caller ended the request before the App operation was answered")
 	case errors.Is(err, appops.ErrUnbound):
-		logUnavailable(op, err, attrs...)
+		logFailure("APP_OPERATIONS_UNBOUND")
 		writeError(w, http.StatusServiceUnavailable, "APP_OPERATIONS_UNBOUND", fmt.Sprintf("BROKER_GITHUB_APP_OPERATIONS binds the caller %q to no App", callerName))
 	case errors.Is(err, appops.ErrSourceUnserved):
-		logUnavailable(op, err, attrs...)
+		logFailure("APP_SOURCE_UNSERVED")
 		writeError(w, http.StatusServiceUnavailable, "APP_SOURCE_UNSERVED", "the policy serves the source the caller's binding names as no github-app or github-app-kms secret")
 	case errors.Is(err, appops.ErrSourceUnreadable):
-		logUnavailable(op, err, attrs...)
+		logFailure("APP_SOURCE_UNREADABLE")
 		writeError(w, http.StatusServiceUnavailable, "APP_SOURCE_UNREADABLE", "the secret store did not answer the value of the source the caller's binding names")
 	case errors.Is(err, secrets.ErrAppNotBound):
-		logUnavailable(op, err, attrs...)
+		logFailure("APP_BINDING_MISMATCH")
 		writeError(w, http.StatusServiceUnavailable, "APP_BINDING_MISMATCH", "the source the caller's binding names is not the App that binding names")
 	case errors.Is(err, secrets.ErrKMSUnsigned):
-		logUnavailable(op, err, attrs...)
+		logFailure("KMS_UNAVAILABLE")
 		writeError(w, http.StatusServiceUnavailable, "KMS_UNAVAILABLE", "Cloud KMS signed no App JSON Web Token for the operation, and no other key signs in its place, so the operation was not sent to GitHub")
 	case errors.Is(err, secrets.ErrAppUnsigned):
-		logUnavailable(op, err, attrs...)
+		logFailure("APP_JWT_UNSIGNED")
 		writeError(w, http.StatusBadGateway, "APP_JWT_UNSIGNED", "no App JSON Web Token could be signed for the operation, so the operation was not sent to GitHub")
 	case errors.Is(err, secrets.ErrAppUnanswered):
-		logUnavailable(op, err, attrs...)
+		logFailure("UPSTREAM_UNAVAILABLE")
 		writeError(w, http.StatusBadGateway, "UPSTREAM_UNAVAILABLE", "GitHub gave the App operation no answer; it may or may not have acted on it")
 	case errors.Is(err, appops.ErrIncomplete):
-		logUnavailable(op, err, attrs...)
+		logFailure("GITHUB_ANSWER_INCOMPLETE")
 		writeError(w, http.StatusBadGateway, "GITHUB_ANSWER_INCOMPLETE", "GitHub's answer to the App operation did not arrive whole")
 	default:
 		writeInternal(w, op, err)

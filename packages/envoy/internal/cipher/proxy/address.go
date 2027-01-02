@@ -289,7 +289,8 @@ func (s *Server) logTunnel(ctx context.Context, host, port, address string) {
 // dial the rules refused and a service that could not be reached are each a call that did not
 // happen, and an operator reading the log is reading for exactly those.
 func (s *Server) logDialFailure(ctx context.Context, host, port, address string, resolved int, failure, reason string) {
+	person, memberKind := answer.AttributionOf(ctx).PersonAndKind()
 	fields := append(dialFields(callerOfContext(ctx), host, port, address),
-		"resolved", resolved, "failure", failure, "reason", reason)
+		"resolved", resolved, "failure", failure, "reason", reason, "person", person, "member_kind", memberKind)
 	s.log.Warn(dialFailedMessage, answer.ClipFields(fields)...)
 }

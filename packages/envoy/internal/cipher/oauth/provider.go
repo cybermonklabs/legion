@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
+	"github.com/sjawhar/envoy/internal/fold"
 )
 
 type Config struct {
@@ -410,6 +411,8 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHook
 	var extra map[string]any
 	if session, ok := request.GetSession().(*oauth2.DefaultSession); ok {
 		extra = session.Extra
+		operator, _ := extra[oauthwire.ClaimOperator].(string)
+		answer.AttributionOf(ctx).NotePerson(fold.Login(operator))
 	}
 	var held error
 	if grant == oauth2.GrantTypeDeviceCode {
@@ -507,7 +510,8 @@ func (p *Provider) writeRevocationError(ctx context.Context, w http.ResponseWrit
 		if errors.Is(ctx.Err(), context.Canceled) {
 			answer.FromContext(ctx).NoteCallerEnded()
 		} else {
-			slog.Error("broker: OAuth revocation failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
+			slog.Error("broker: OAuth revocation failed",
+				append(answer.FromContext(ctx).RefusalFields(refusal.ErrorField), "error", oauth2.ErrorToDebugRFC6749Error(err))...)
 		}
 	}
 	var unavailable *oauthstore.IssuerUnavailableError
@@ -572,12 +576,17 @@ func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, reques
 	case errors.Is(ctx.Err(), context.Canceled):
 		answer.FromContext(ctx).NoteCallerEnded()
 	default:
-		slog.Error("broker: OAuth request failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
+		slog.Error("broker: OAuth request failed",
+			append(answer.FromContext(ctx).RefusalFields(refusal.ErrorField), "error", oauth2.ErrorToDebugRFC6749Error(err))...)
 	}
 	if refusal.ErrorField == oauth2.ErrInvalidGrant.ErrorField {
 		noteGrantRefusal(ctx, request, err)
 	}
 	p.oauth.WriteAccessError(ctx, w, request, err)
+}
+
+func logTradeRefusal(ctx context.Context, message, reason string, attrs ...any) {
+	slog.WarnContext(ctx, message, append(answer.FromContext(ctx).RefusalFields(reason), attrs...)...)
 }
 
 func noteGrantRefusal(ctx context.Context, request oauth2.AccessRequester, err error) {

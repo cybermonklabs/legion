@@ -106,6 +106,7 @@ const HeadMovedMessage = "broker: policy head moved during load"
 // PolicyRevisionMessage is the line Current writes, at INFO, when it publishes a set of a
 // committed revision other than the one it published before, its first among them: identity, the
 // set's head identity (HeadIdentity) as its RFC 8785 text, the object `broker policy-head` prints.
+// The how field names whether this broker committed the head or adopted an existing one.
 const PolicyRevisionMessage = "broker: policy revision"
 
 // ValueReadFailedMessage is the line Current writes, at WARN, when it reads a type secret's stored

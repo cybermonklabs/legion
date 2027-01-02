@@ -22,6 +22,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
@@ -767,18 +768,26 @@ const (
 func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int, string, string) {
 	var uncheckable *projectaccess.MemberKindUncheckable
 	var unread requests.RequesterGroupUnread
+	person, memberKind := answer.AttributionOf(ctx).PersonAndKind()
 	switch {
 	case errors.As(err, &uncheckable):
+		if uncheckable.Person != "" {
+			person = uncheckable.Person
+		}
+		memberKind = "unknown"
+		if person != "none" && errors.Is(uncheckable.Err, projectaccess.ErrKeptLimited) {
+			memberKind = "limited"
+		}
+		fields := []any{"read", read, "person", person, "member_kind", memberKind, "reason", projectaccess.UncheckableCode, "error", uncheckable.Err}
 		if uncheckable.CallerEnded() {
-			s.log.Info("airlock proxy: the caller ended before Dispatch said whether the person is a restricted member, so the release is refused",
-				"read", read, "person", uncheckable.Person, "error", uncheckable.Err)
+			s.log.Info("airlock proxy: the caller ended before Dispatch said whether the person is a restricted member, so the release is refused", fields...)
 		} else {
-			s.log.Error("airlock proxy: whether Dispatch calls a person a restricted member cannot be read, so the release is refused",
-				"read", read, "person", uncheckable.Person, "error", uncheckable.Err)
+			s.log.Error("airlock proxy: whether Dispatch calls a person a restricted member cannot be read, so the release is refused", fields...)
 		}
 		return http.StatusServiceUnavailable, projectaccess.UncheckableCode, uncheckable.Error()
 	case errors.Is(err, policy.ErrPolicyStale):
-		s.log.Warn("airlock proxy: the broker's policy is behind the committed revision, so the grant was not read", "read", read, "error", err)
+		s.log.Warn("airlock proxy: the broker's policy is behind the committed revision, so the grant was not read",
+			"read", read, "person", person, "member_kind", memberKind, "reason", codePolicyStale, "error", err)
 		return http.StatusServiceUnavailable, codePolicyStale, policyStale
 	case errors.As(err, &unread):
 		return http.StatusServiceUnavailable, codeRosterUnavailable, unread.Error() + "; try again"
@@ -812,10 +821,11 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 	case requests.IsRefusal(err):
 		return http.StatusForbidden, codeGrantRefused, err.Error()
 	}
+	fields := []any{"read", read, "person", person, "member_kind", memberKind, "reason", codeGrantUnreadable, "error", err}
 	if errors.Is(ctx.Err(), context.Canceled) {
-		s.log.Info(grantReadCallerEnded, "read", read, "error", err)
+		s.log.Info(grantReadCallerEnded, fields...)
 	} else {
-		s.log.Error(grantReadFailed, "read", read, "error", err)
+		s.log.Error(grantReadFailed, fields...)
 	}
 	return http.StatusServiceUnavailable, codeGrantUnreadable, grantUnreadable
 }
@@ -842,11 +852,19 @@ const holdCallerEnded = "airlock proxy: the caller ended before whether Dispatch
 // and writes holdCallerEnded at INFO instead. A check its bound ended (grantReads,
 // context.DeadlineExceeded) keeps the ERROR line.
 func (s *Server) logHoldUnread(ctx context.Context, person string, err error) {
+	verified, memberKind := answer.AttributionOf(ctx).PersonAndKind()
+	if person == "" {
+		person = verified
+	}
+	if person != verified {
+		memberKind = "unknown"
+	}
+	fields := []any{"person", person, "member_kind", memberKind, "reason", hold.CodeUncheckable, "error", err}
 	if errors.Is(ctx.Err(), context.Canceled) {
-		s.log.Info(holdCallerEnded, "person", person, "error", err)
+		s.log.Info(holdCallerEnded, fields...)
 		return
 	}
-	s.log.Error(holdUnreadable, "person", person, "error", err)
+	s.log.Error(holdUnreadable, fields...)
 }
 
 // holdRefusal is the status, the code and the words a request is refused with when the person

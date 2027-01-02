@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
@@ -428,6 +429,9 @@ type readRefusal struct {
 // It answers the grant, and for a failed read its refusal, a pause's among them. looking is the
 // request that the read is made for, nil for a reading of the watch: its own handler refuses it.
 func (s *Server) readGrant(ctx context.Context, g *grantWatch, read reading, looking *carriedCall) (requests.AirlockConnection, *readRefusal) {
+	if answer.AttributionOf(ctx) == nil {
+		ctx = answer.WithAttribution(ctx)
+	}
 	grant, removed, err := s.readConnection(ctx, g.placeholder)
 	var refused *readRefusal
 	if err != nil {
@@ -443,7 +447,7 @@ func (s *Server) readGrant(ctx context.Context, g *grantWatch, read reading, loo
 			}
 		})
 	case refused.cut.endsCalls():
-		s.refuseCalls(g, read, looking, &refused.cut)
+		s.refuseCalls(g, read, looking, &refused.cut, answer.AttributionOf(ctx))
 	}
 	return grant, refused
 }
@@ -463,7 +467,7 @@ func pausedRead(grant requests.AirlockConnection, err error) bool {
 // the answer does (carryHold).
 func (s *Server) readHold(ctx context.Context, g *grantWatch, read reading, operator string) {
 	if why := s.carryHold(ctx, operator); why != nil {
-		s.refuseCalls(g, read, nil, why)
+		s.refuseCalls(g, read, nil, why, nil)
 	}
 }
 
@@ -526,13 +530,13 @@ func (s *Server) publish(g *grantWatch, read reading, looking *carriedCall, take
 
 // refuseCalls ends with why, which read answered of the whole of g's grant, each call that depends on
 // g and joined before read began, but looking.
-func (s *Server) refuseCalls(g *grantWatch, read reading, looking *carriedCall, why *cutCall) {
+func (s *Server) refuseCalls(g *grantWatch, read reading, looking *carriedCall, why *cutCall, attribution *answer.Attribution) {
 	w := s.carried
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for call := range g.members {
 		if call.joined < read.began && call != looking {
-			s.cutLocked(g, call, why)
+			s.cutWithAttributionLocked(g, call, why, attribution)
 		}
 	}
 }
@@ -686,6 +690,10 @@ func (s *Server) settleCarried(call *carriedCall, route, slot, channel string) *
 // in returns, and the call leaves its entries. What is still open of it closeBound later is closed
 // (closeLeft).
 func (s *Server) cutLocked(g *grantWatch, call *carriedCall, why *cutCall) {
+	s.cutWithAttributionLocked(g, call, why, nil)
+}
+
+func (s *Server) cutWithAttributionLocked(g *grantWatch, call *carriedCall, why *cutCall, attribution *answer.Attribution) {
 	if why == nil || call.why != nil || call.left {
 		return
 	}
@@ -699,7 +707,11 @@ func (s *Server) cutLocked(g *grantWatch, call *carriedCall, why *cutCall) {
 		}
 		s.clock.AfterFunc(closeBound, func() { s.closeLeft(call) })
 	}
-	fields := s.callFields(call.id, call.info.callFor(call.chosen), call.r, why.status, why.why)
+	request := call.r
+	if person, _ := attribution.PersonAndKind(); person != "none" {
+		request = request.WithContext(attribution.Context(request.Context()))
+	}
+	fields := append(s.callFields(call.id, call.info.callFor(call.chosen), request, why.status, why.why), "code", why.code)
 	go func() {
 		s.log.Info(call.message, fields...)
 		call.end(why)

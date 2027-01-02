@@ -15,6 +15,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/accesscount",
+        "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/dispatchread",
         "//packages/envoy/internal/cipher/record",
         "//packages/envoy/internal/cipher/store",

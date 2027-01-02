@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -89,21 +90,24 @@ func (s *server) introspect(w http.ResponseWriter, r *http.Request, listed Accou
 	case asksForThePath:
 		read = s.deps.OAuth.IntrospectStoredPathAs
 	}
-	var answer introspectionResponse
-	answer, err := read(r.Context(), r.PostForm.Get("token"), reader)
+	var result introspectionResponse
+	result, err := read(r.Context(), r.PostForm.Get("token"), reader)
+	recorder := answer.FromWriter(w)
 	var uncheckable *oauth.HoldUncheckableError
 	switch {
 	case errors.Is(err, oauth.ErrStoredClaimMalformed):
-		slog.Error("broker: introspect token failed: a stored claim is malformed", "error", err)
+		slog.Error("broker: introspect token failed: a stored claim is malformed",
+			append(recorder.RefusalFields("STORED_CLAIM_MALFORMED"), "error", err)...)
 		writeError(w, http.StatusInternalServerError, "STORED_CLAIM_MALFORMED", err.Error())
 		return
 	case errors.As(err, &uncheckable):
-		slog.Error("broker: introspect token failed: whether Dispatch holds its person cannot be read", "person", uncheckable.Verdict.Person, "error", uncheckable.Verdict.Err)
+		slog.Error("broker: introspect token failed: whether Dispatch holds its person cannot be read",
+			append(recorder.RefusalFieldsFor(uncheckable.Verdict.Person, "HOLD_UNCHECKABLE"), "error", uncheckable.Verdict.Err)...)
 		writeError(w, http.StatusServiceUnavailable, "HOLD_UNCHECKABLE", uncheckable.Error())
 		return
 	case err != nil:
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "introspect token", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, answer)
+	writeJSON(w, http.StatusOK, result)
 }

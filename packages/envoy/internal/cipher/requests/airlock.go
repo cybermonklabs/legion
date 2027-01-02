@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -843,6 +844,7 @@ func (m *Machine) airlockConnection(ctx context.Context, set *policy.Set, presen
 	if err != nil {
 		return AirlockConnection{}, err
 	}
+	answer.AttributionOf(ctx).NotePerson(conn.Operator)
 	if !live {
 		return AirlockConnection{}, &EndedGrantError{GrantID: conn.GrantID, Reason: endedGrantOf(conn, ends)}
 	}

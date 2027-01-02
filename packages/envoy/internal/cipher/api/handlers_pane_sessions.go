@@ -129,6 +129,7 @@ func (s *server) paneMachine(w http.ResponseWriter, r *http.Request) (machine ex
 		return exchange.Claims{}, from, false
 	}
 	recorder.NoteCaller(answer.CallerService, machine.Principal)
+	answer.AttributionOf(r.Context()).NotePerson(machine.Person)
 	return machine, from, !s.refuseServiceEnded(w, r, from)
 }
 
@@ -198,7 +199,8 @@ func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "SESSION_INVALID", err.Error())
 	case errors.As(err, &held):
 		slog.Warn("broker: a pane's session registration was refused: the machine's person does not hold the session name",
-			"machine", machine.Principal, "session", body.Session, "holder", held.Holder, "holder_person", held.Person, "binding", held.Bound)
+			append(answer.FromWriter(w).RefusalFields("SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR"),
+				"machine", machine.Principal, "session", body.Session, "holder", held.Holder, "holder_person", held.Person, "binding", held.Bound)...)
 		refusal := fmt.Sprintf("the session name %s belongs to another person, and only that person's machines register it", held.Session)
 		if held.Person == "" {
 			refusal = fmt.Sprintf("the session name %s is bound to %s, which registered it first and which no exchange entry lists now or whose exchange entry names no person now, and no other machine registers it", held.Session, held.Holder)

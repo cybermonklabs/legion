@@ -24,21 +24,21 @@ type refusedSessions struct {
 	due    []refusedSession
 }
 
-type refusedSession struct{ id, label string }
+type refusedSession struct{ id, label, person, memberKind string }
 
-func (r *refusedSessions) add(id, label string) {
+func (r *refusedSessions) add(refused refusedSession) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.clock.Now()
-	last, known := r.logged[id]
+	last, known := r.logged[refused.id]
 	if known && now.Sub(last) < logInterval || !known && len(r.logged) == maxRefusedSessions || len(r.due) == maxRefusedSessions {
 		return
 	}
 	if r.logged == nil {
 		r.logged = make(map[string]time.Time)
 	}
-	r.logged[id] = now
-	r.due = append(r.due, refusedSession{id, label})
+	r.logged[refused.id] = now
+	r.due = append(r.due, refused)
 }
 
 func (r *refusedSessions) take() []refusedSession {
@@ -135,7 +135,8 @@ func (s *Service) report(final bool) {
 		s.answer.logAt(level, message, countFields(counts, first)...)
 	}
 	for _, refused := range s.answer.sessions.take() {
-		s.answer.logAt(slog.LevelWarn, "natscallout: refused a session for its mail path", "session", refused.id, "reason", refused.label)
+		s.answer.logAt(slog.LevelWarn, "natscallout: refused a session for its mail path",
+			"session", refused.id, "reason", refused.label, "person", refused.person, "member_kind", refused.memberKind)
 	}
 	if counts, first, ok := s.answer.shortTokens.take(final); ok {
 		s.answer.logAt(slog.LevelWarn, "natscallout: admitted a service token with less than two minutes left; check that its source renews it", countFields(counts, first)...)

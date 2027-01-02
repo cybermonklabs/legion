@@ -206,13 +206,14 @@ func TestEachLabelSaysWhetherItDecided(t *testing.T) {
 }
 
 type signInRow struct {
-	name   string
-	deps   Deps
-	ctx    context.Context
-	req    Request
-	past   *Refusal
-	unsent bool
-	want   signinlog.Line
+	name      string
+	deps      Deps
+	ctx       context.Context
+	req       Request
+	past      *Refusal
+	unsent    bool
+	want      signinlog.Line
+	wireError string
 }
 
 func signIns(t *testing.T) []signInRow {
@@ -407,6 +408,10 @@ func (s *signInStand) signIn(t *testing.T, row signInRow, handler slog.Handler) 
 	}
 	answer := s.reply(t)
 	if want.Answer != signinlog.Yes {
+		if row.wireError != "" {
+			require.Equal(t, row.wireError, answer.Error)
+			require.Empty(t, answer.Jwt)
+		}
 		require.NotEmpty(t, answer.Error, "the sign-in was let in")
 		return want
 	}
@@ -444,7 +449,58 @@ func TestEachAnswerHasItsLine(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			written := &logtest.Buffer{}
 			want := stand.signIn(t, row, logging.NewCloudHandlerThrough(written, logmask.Writer))
-			require.Equal(t, []signinlog.Line{want}, linesIn(t, written.String()))
+			lines := linesIn(t, written.String())
+			require.Len(t, lines, 1)
+			line := lines[0]
+			require.NotEmpty(t, line.Person)
+			require.Contains(t, []string{"full", "limited", "unknown"}, line.MemberKind)
+			require.Equal(t, want.Answer, line.Reason)
+			line.Person, line.MemberKind, line.Reason = "", "", ""
+			require.Equal(t, want, line)
+		})
+	}
+}
+
+func TestTheSignInLogAttributesTheTokenWithoutChangingTheAnswer(t *testing.T) {
+	t.Parallel()
+	stand := newSignInStand(t)
+	full := newSession(t, "ses_full", 15*time.Minute).saysMember(t, "full")
+	fullHeld := newSession(t, "ses_full_held", 15*time.Minute).saysMember(t, "full")
+	fullHeld.answer.Held = true
+	limited := newSession(t, "ses_limited", 15*time.Minute).saysMember(t, "limited")
+	limited.answer.Held = true
+	for _, row := range []struct {
+		name, person, member, answer, wireError string
+		signedIn                                *session
+		unsent                                  bool
+	}{
+		{name: "full admitted", person: "person@example.com", member: "full", answer: "yes", signedIn: full},
+		{name: "full refused", person: "person@example.com", member: "full", answer: "membership_held",
+			wireError: "membership held: Dispatch holds the token's person", signedIn: fullHeld},
+		{name: "limited refused", person: "person@example.com", member: "limited", answer: "membership_held",
+			wireError: "membership held: Dispatch holds the token's person", signedIn: limited},
+		{name: "no credential refused", person: "none", member: "unknown", answer: "no_credential", wireError: "no credential this hub admits"},
+		{name: "full answer not sent", person: "person@example.com", member: "full", answer: "not_sent", signedIn: full, unsent: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			written := &logtest.Buffer{}
+			request := Request{}
+			if row.signedIn != nil {
+				request = row.signedIn.request(t, "nonce-of-the-session")
+			}
+			stand.signIn(t, signInRow{
+				deps: Deps{Introspect: introspector(full, fullHeld, limited), Label: readLabel(newLabel(t, labelKey(0)))},
+				req:  request, want: signinlog.Line{Answer: row.answer}, wireError: row.wireError, unsent: row.unsent,
+			}, logging.NewCloudHandlerThrough(written, logmask.Writer))
+			logs := logtest.JSONLines(t, written.String())
+			require.Len(t, logs, 1)
+			require.Equal(t, signinlog.Message, logs[0]["message"])
+			line := logs[0]["sign_in"].(map[string]any)
+			t.Log(written.String())
+			require.Equal(t, row.answer, line["answer"])
+			require.Equal(t, row.person, line["person"])
+			require.Equal(t, row.member, line["member_kind"])
+			require.Equal(t, row.answer, line["reason"])
 		})
 	}
 }

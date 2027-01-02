@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -47,6 +48,7 @@ func (s *server) introspectBatch(w http.ResponseWriter, r *http.Request, _ Accou
 func writeIntrospectionBatchResults(w http.ResponseWriter, read []oauth.IntrospectionResult) {
 	out := introspectionBatchResponse{Results: make([]oauthwire.IntrospectionBatchItem, len(read))}
 	logged := make(map[string]bool)
+	recorder := answer.FromWriter(w)
 	for i := range read {
 		if read[i].Err == nil {
 			out.Results[i].Answer = &read[i].Answer
@@ -59,9 +61,10 @@ func writeIntrospectionBatchResults(w http.ResponseWriter, read []oauth.Introspe
 			var uncheckable *oauth.HoldUncheckableError
 			if errors.As(read[i].Err, &uncheckable) {
 				slog.Error("broker: introspect token failed: whether Dispatch holds its person cannot be read",
-					"code", failure.Code, "person", uncheckable.Verdict.Person, "error", uncheckable.Verdict.Err)
+					append(recorder.RefusalFieldsFor(uncheckable.Verdict.Person, failure.Code), "code", failure.Code, "error", uncheckable.Verdict.Err)...)
 			} else {
-				slog.Error("broker: introspect token failed", "code", failure.Code, "error", read[i].Err)
+				slog.Error("broker: introspect token failed",
+					append(recorder.RefusalFields(failure.Code), "code", failure.Code, "error", read[i].Err)...)
 			}
 		}
 	}

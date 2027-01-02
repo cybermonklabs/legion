@@ -147,6 +147,7 @@ func uncheckableReason(err error) string {
 
 func Restricted(ctx context.Context, a Access, person string) (bool, error) {
 	kind, err := a.MemberKind(ctx, person)
+	NoteMemberKind(ctx, person, kind, err)
 	if err != nil {
 		return false, &MemberKindUncheckable{Person: person, Err: err}
 	}
@@ -295,8 +296,13 @@ func MembershipPath(project string) string {
 	return "/api/v2/projects/" + url.PathEscape(project) + "/membership"
 }
 
-func (c *Client) Access(ctx context.Context, project, person string) (Answer, error) {
+func (c *Client) Access(ctx context.Context, project, person string) (result Answer, err error) {
 	key := accessKey{project: project, person: record.CanonicalLogin(person)}
+	defer func() {
+		if result.MemberKind != "" || errors.Is(err, ErrKeptLimited) {
+			NoteMemberKind(ctx, key.person, result.MemberKind, err)
+		}
+	}()
 	ctx = Expect(ctx, key.person, project)
 	basis := c.basisOf(ctx, key.names()...)
 	since, _ := ctx.Value(membershipSinceKey{}).(time.Time)

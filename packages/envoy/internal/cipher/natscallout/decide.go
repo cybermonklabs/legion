@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -120,6 +121,7 @@ type Request struct {
 	User, Password     string
 	Host               string
 	ServerTags         []string
+	attribution        *answer.Attribution
 }
 
 type Decision struct {
@@ -659,6 +661,14 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 		}
 		return Decision{}, refuse(labelKeyMismatch, "key mismatch")
 	}
+	req.attribution.NotePerson(answer.Person)
+	stated, authorityErr := statedRights(answer.Authority)
+	if stated != nil {
+		person, _ := req.attribution.PersonAndKind()
+		if person != "none" {
+			req.attribution.NoteMemberKind(person, stated.Member)
+		}
+	}
 	if err := ciphertoken.HubRefusal(answer, deps.clock().Now().Sub(sent)); err != nil {
 		return Decision{}, sessionRefusal(err)
 	}
@@ -666,11 +676,10 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 	if err != nil {
 		return Decision{}, err
 	}
-	stated, err := statedRights(answer.Authority)
 	if stated != nil {
-		decision.Grant, err = withRoleSends(decision.Grant, caller.Session, stated)
+		decision.Grant, authorityErr = withRoleSends(decision.Grant, caller.Session, stated)
 	}
-	decision.UnreadAuthority = err
+	decision.UnreadAuthority = authorityErr
 	validFor, err := ciphertoken.ValidFor(answer)
 	if err != nil {
 		return Decision{}, sessionRefusal(err)

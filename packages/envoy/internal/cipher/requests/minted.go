@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 )
@@ -136,6 +137,7 @@ func (m *Machine) mintedConnection(ctx context.Context, kind *MintedKind, presen
 	if err != nil {
 		return AirlockConnection{}, err
 	}
+	answer.AttributionOf(ctx).NotePerson(grant.Claims.Person)
 	held := presented
 	if tail != "" {
 		held = placeholder.MintedPrefix(kind.Word) + tail

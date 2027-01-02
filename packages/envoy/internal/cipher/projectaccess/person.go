@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/accesscount"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
@@ -64,11 +65,12 @@ func cachedOnly(ctx context.Context) bool {
 	return marked
 }
 
-func (c *Client) MemberKind(ctx context.Context, person string) (string, error) {
+func (c *Client) MemberKind(ctx context.Context, person string) (kind string, err error) {
 	person = record.CanonicalLogin(person)
 	if person == "" {
 		return "", errors.New("projectaccess: a member kind is asked of a person, and none was named")
 	}
+	defer func() { NoteMemberKind(ctx, person, kind, err) }()
 	answer, err := c.personAnswer(ctx, person, personUse{
 		keep: func(cached cachedPerson) time.Duration {
 			if !knownKind(cached.kind) {
@@ -88,6 +90,17 @@ func (c *Client) MemberKind(ctx context.Context, person string) (string, error) 
 		return c.keptKind(ctx, person, err)
 	}
 	return "", err
+}
+
+// NoteMemberKind records the answer used by an authorization check for its verified person.
+func NoteMemberKind(ctx context.Context, person, kind string, err error) {
+	switch {
+	case errors.Is(err, ErrKeptLimited):
+		kind = MemberRestricted
+	case err != nil:
+		kind = ""
+	}
+	answer.AttributionOf(ctx).NoteMemberKind(record.CanonicalLogin(person), kind)
 }
 
 func knownKind(kind string) bool {
@@ -126,6 +139,7 @@ func (c *Client) Person(ctx context.Context, person string) (PersonAnswer, error
 		return PersonAnswer{}, fmt.Errorf("projectaccess: dispatch's answer for %s names held and no as_of", person)
 	}
 	read := PersonAnswer{MemberKind: answer.kind, Held: *answer.held, AsOf: answer.asOf, NotHeldUntil: answer.until, AskedAt: answer.at}
+	NoteMemberKind(ctx, person, read.MemberKind, nil)
 	if read.Held {
 		read.Unkept = c.keepHeldAgain(ctx, person)
 	}

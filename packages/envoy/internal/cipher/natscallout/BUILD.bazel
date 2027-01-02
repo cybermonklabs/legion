@@ -241,6 +241,7 @@ go_library(
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/signedrecord",
+        "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/config",
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
