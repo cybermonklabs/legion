@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -68,9 +68,7 @@ func (rig *ReleaseOneRig) SearchByMeaningVectors(t *testing.T) {
 	WindowOwedOwners(t, *deps)
 	apitest.ProcessAllPending(t, rig.Database, embedder)
 	apitest.FillMeaningVectors(t, ctx, rig.Database)
-	if _, err := rig.Database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
-		t.Fatalf("build the graphs of meaning_vectors: %v", err)
-	}
+	storetest.BuildMeaningGraphs(t, rig.Database)
 	cut := apitest.DatabaseCut(t, rig.Database)
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
 	search := "/api/v1/search/results?project=" + apitest.ReleaseOneProject + "&q=meaning+vectors"

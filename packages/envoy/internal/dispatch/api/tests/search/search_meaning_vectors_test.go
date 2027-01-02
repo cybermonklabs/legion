@@ -63,13 +63,10 @@ func buildVectorArmWorld(t *testing.T, project string, options testserver.TestSe
 
 func graphs(t testing.TB, database *store.Store) {
 	t.Helper()
-	ctx := context.Background()
-	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+	if err := database.EnsureMeaningVectorPartitions(context.Background()); err != nil {
 		t.Fatalf("make the meaning vector partitions: %v", err)
 	}
-	if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
-		t.Fatalf("build the meaning vector graphs: %v", err)
-	}
+	storetest.BuildMeaningGraphs(t, database)
 }
 
 func (w *vectorArmWorld) meaningItemOf(t *testing.T, parameters searchkit.SearchParameters, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKind, project string) (explaintest.Statement, []string) {

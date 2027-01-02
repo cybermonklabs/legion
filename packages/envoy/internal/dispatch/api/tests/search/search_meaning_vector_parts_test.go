@@ -47,9 +47,7 @@ func vectorPartsDatabase(t *testing.T) *store.Store {
 		t.Fatal(err)
 	}
 	apitest.MarkMeaningVectorsFillDone(t, db)
-	if _, err := db.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
-		t.Fatal(err)
-	}
+	storetest.BuildMeaningGraphs(t, db)
 	var count int
 	if err := db.Pool.QueryRow(ctx, `select count(*) from pg_index where indisvalid and indexrelid in
 		(select c.oid from pg_class c where c.relname like 'meaning_vectors_p_vlk__%_hnsw')`).Scan(&count); err != nil || count != 2*len(store.MeaningGraphKinds) {
