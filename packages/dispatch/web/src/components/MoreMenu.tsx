@@ -45,15 +45,16 @@ export interface MenuSection {
   readonly kind: "section";
 }
 
-export interface MoreMenuProps {
+export type MoreMenuProps = {
   readonly actions: readonly (MoreRowProps | MenuSection)[];
   readonly display?: DisplayMenuProps;
   readonly name?: string;
-  readonly onOpenChange?: (open: boolean) => void;
-  readonly open?: boolean;
   readonly place?: "bar" | "head";
   readonly size?: ControlSize;
-}
+} & (
+  | { readonly onOpenChange: (open: boolean) => void; readonly open: boolean }
+  | { readonly onOpenChange?: never; readonly open?: never }
+);
 
 export function MoreMenu({
   actions,
