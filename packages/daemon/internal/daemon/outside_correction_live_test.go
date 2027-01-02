@@ -47,6 +47,7 @@ func testIndependentSignedOutsideCorrection(t *testing.T, producerOnly bool) {
 	configure := f.other.tune
 	f.other.tune = func(o *overrides) {
 		configure(o)
+		o.taskQueue = func(q *taskIssueQueue) { releaseGate.work.Store(q.work) }
 		o.beforeTaskSnapshot = func(ctx context.Context, issue string) {
 			retirementGate.beforeSnapshot(ctx, issue)
 			replayGate.beforeSnapshot(ctx, issue)

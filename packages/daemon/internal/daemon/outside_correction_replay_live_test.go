@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -584,6 +585,35 @@ func outside651ScopeEnded(t *testing.T, db *pgx.Conn, start composedWorkerStart)
  return ended
 }
 
+func outside651SiblingEndState(t *testing.T, f *composedOutside, db *pgx.Conn, team composedTeam, start composedWorkerStart, locator runtime.Locator, gate *outside643ReplayGate) string {
+ t.Helper()
+ type rowReader interface { QueryRow(context.Context, string, ...any) pgx.Row }
+ read := func(from rowReader, query string, args ...any) string {
+  var value string
+  if err := from.QueryRow(t.Context(), query, args...).Scan(&value); err != nil { return "read_error:" + err.Error() }
+  return value
+ }
+ launches := `select coalesce(jsonb_agg(to_jsonb(l) order by l.launch), '[]'::jsonb)::text from task_agent_launches l where l.attempt = $1::uuid`
+ local := read(team.rig.pool, launches, start.Attempt)
+ grants := read(team.rig.pool, `select coalesce(jsonb_agg(to_jsonb(g)), '[]'::jsonb)::text from task_outside_grants g where g.attempt = $1::uuid`, start.Attempt)
+ custody := read(team.rig.pool, `select coalesce(jsonb_agg(to_jsonb(c)), '[]'::jsonb)::text from task_issue_custody c`)
+ outbox := read(team.rig.pool, `select coalesce(jsonb_agg(jsonb_build_object('id', o.id, 'issue', o.issue, 'attempts', o.attempts, 'last_error', o.last_error, 'payload', o.payload) order by o.id), '[]'::jsonb)::text from outbox o where o.kind = 'task_launch_execution'`)
+ kinds := read(team.rig.pool, `select coalesce(jsonb_object_agg(k.kind, k.n), '{}'::jsonb)::text from (select kind, count(*) as n from outbox group by kind) k`)
+ claims := read(team.rig.pool, `select coalesce(jsonb_agg(jsonb_build_object('state', c.state, 'generation', c.generation, 'locator', c.locator)), '[]'::jsonb)::text from claims c where c.token = $1`, string(start.Claim))
+ remote := read(db, `select coalesce(jsonb_agg(to_jsonb(l) order by l.launch), '[]'::jsonb)::text from workflow_run_launches l where l.issue_key = $1 and l.run_id = $2::uuid`, start.Issue, start.Attempt)
+ rt := f.workerRuntimes[team.rig]
+ rt.mu.Lock()
+ process := "missing"
+ if p := rt.processes[composedProcessOf(locator)]; p != nil { process = fmt.Sprintf("generation=%d stopping=%t stopped=%t child=%t", p.generation, p.stopping, p.stopped, p.child != nil) }
+ rt.mu.Unlock()
+ grant := "no_workflow_runtime"
+ if w := gate.work.Load(); w != nil {
+  ended, err := w.endTaskGrant(t.Context(), start.Issue, start.Task, team.run)
+  grant = fmt.Sprintf("launches=%d err=%v local_after=%s", len(ended), err, read(team.rig.pool, launches, start.Attempt))
+ }
+ return fmt.Sprintf("local_launches=%s local_grants=%s local_custody=%s local_execution_outbox=%s local_outbox_kinds=%s claim=%s dispatch_launches=%s process=%s end_grant=%s", local, grants, custody, outbox, kinds, claims, remote, process, grant)
+}
+
 func outside651LateReport(t *testing.T, f *composedOutside, writer http.RoundTripper, start composedWorkerStart, head, label string, want ...int) []byte {
  t.Helper()
  submission := report.Submission{Launch:start.Launch, BindingID:start.BindingID,
@@ -620,7 +650,11 @@ func outside651ReleaseSibling(t *testing.T, f *composedOutside, db *pgx.Conn, te
  outside630Refusal(t, f.callWith(client, "refuse-sibling-release-before-execution-end", http.MethodPost, path+"open", open, http.StatusConflict), "RUN_REPORT_CONFLICT", "")
  outside630EndWriter(t, f, team, start, locator)
  gate.release()
- testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "the sibling's recorded execution end", func() bool { return outside651ScopeEnded(t, db, start) })
+ waited := time.Now()
+ for !outside651ScopeEnded(t, db, start) {
+  if time.Since(waited) > 20*time.Second { t.Fatalf("sibling_scope_end_not_recorded: waited=%s %s", time.Since(waited), outside651SiblingEndState(t, f, db, team, start, locator, gate)) }
+  time.Sleep(testwait.Poll)
+ }
  after := closeGrant()
  if len(after.RetiredWithoutEnd) != 0 || len(after.Launches) > 1 || len(after.Launches) == 1 && !names(after.Launches[0]) { t.Fatalf("sibling_release_changed_its_exact_end_census: exact=%+v launches=%+v retired_without_end=%+v", exact, after.Launches, after.RetiredWithoutEnd) }
  if len(after.Launches) == 0 { open.Ended = []dispatch.TaskLaunchEnd{} }
@@ -639,6 +673,7 @@ type outside643ReplayGate struct {
 	first   chan struct{}
 	all     chan struct{}
 	started atomic.Int32
+	work    atomic.Pointer[workflowRuntime]
 }
 
 func newOutside643ReplayGate() *outside643ReplayGate {
