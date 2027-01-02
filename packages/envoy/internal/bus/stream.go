@@ -812,6 +812,46 @@ var listenerOwnStreamLanes = []string{
 
 var streamFilterLanes = []string{native.BrokerWakePrefix + ">", native.NoticePrefix + ">"}
 
+type programReach uint8
+
+const (
+	rootProtected programReach = iota + 1
+	rootOpen
+)
+
+var streamRootReach = map[string]programReach{
+	"notifications.agent.>":                                 rootProtected,
+	DispatchTopicPrefix + ">":                               rootProtected,
+	"notifications.github.>":                                rootProtected,
+	"notifications.slack.>":                                 rootProtected,
+	"notifications.legion.>":                                rootProtected,
+	PrivateLegionWakeSubjects():                             rootProtected,
+	"notifications.ghostwispr.>":                            rootOpen,
+	"notifications.whatsapp.>":                              rootOpen,
+	"notifications.team.>":                                  rootOpen,
+	ExceptionTopicPrefix + contracts.AgentTopicPrefix + ">": rootProtected,
+	ExceptionTopicPrefix + "notifications.team.>":           rootProtected,
+	KeptTopicPrefix + ">":                                   rootProtected,
+	SessionResumeSubjectPrefix + ">":                        rootProtected,
+	TakeoverSubjectPrefix + ">":                             rootProtected,
+	DirectSendReceiptPrefix + ">":                           rootProtected,
+	contracts.GithubRateTopicPrefix + ">":                   rootProtected,
+	native.BrokerWakePrefix + ">":                           rootProtected,
+	native.NoticePrefix + ">":                               rootProtected,
+}
+
+// OpenToPrograms reports whether a program outside Envoy may read topic, which can be a pattern, with a
+// consumer of its own on the stream. NATS checks no denial when a consumer hands out stored messages, so
+// topic has to lie whole in one root that is marked as open, and a root without a mark is closed.
+func OpenToPrograms(topic string) bool {
+	for root, reach := range streamRootReach {
+		if reach == rootOpen && SubjectContains(root, topic) {
+			return true
+		}
+	}
+	return false
+}
+
 // RefusedMessageEndSubjectPrefix precedes the session token of a refused-message end event.
 const RefusedMessageEndSubjectPrefix = NotificationTopicPrefix + "envoy.refused_message_end."
 

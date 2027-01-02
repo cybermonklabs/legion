@@ -376,6 +376,7 @@ go_test(
         "private_projects_marker_test.go",
         "private_projects_unopened_test.go",
         "production_clocks_test.go",
+        "program_roots_test.go",
         "prompt_redial_test.go",
         "proxy_test.go",
         "publish_cancel_reconnect_test.go",
