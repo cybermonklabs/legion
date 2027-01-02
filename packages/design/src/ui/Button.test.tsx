@@ -329,7 +329,7 @@ test("a plain button, a plain menu trigger and a navigation heading have one loo
   }
 });
 
-test("the act of a row has the plain look in quieter ink, which is full in the row under the mouse or with the focus", () => {
+test("the act of a row has the plain look in quieter ink, which is full in the row under the mouse or with the focus, and is 44 px wide by touch", () => {
   render(
     <>
       <Button variant="plain">Peek</Button>
@@ -344,6 +344,7 @@ test("the act of a row has the plain look in quieter ink, which is full in the r
     "text-text-muted",
     "group-hover:text-text",
     "group-focus-within:text-text",
+    "any-pointer-coarse:min-w-11",
   ]);
 });
 
