@@ -63,6 +63,14 @@ describe("the broker's refusals as it writes them", () => {
   const LIBRARY =
     "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed.";
   const token = randomBytes(30).toString("base64url");
+  test("a Google token lifetime refusal with a credential in the duration is withheld", () => {
+    const description = `${LIBRARY} The subject token was refused: the Google token lives ${token} from its issue, and Google issues tokens for 1h0m0s at most.`;
+    expect(isKnownBrokerRefusal(description, sent)).toBe(false);
+    expect(new BrokerRefusedError(400, "invalid_request", description, "probe", sent).said).toBe(
+      "(its text is withheld)"
+    );
+  });
+
   test.each([
     ["cut every 9 characters", token.match(/.{1,9}/g)?.join(".") ?? ""],
     ["hex", Buffer.from(token).toString("hex")],

@@ -313,6 +313,12 @@ const KNOWN_BROKER_REFUSAL_PATTERNS: readonly RegExp[] = [
   `The Google account this token was minted for no longer holds ${PERSON_SLOT}: another account holds that address now, and the broker takes no sign-in of the account it replaced\\.`,
   "The machine login the subject token belongs to has ended\\.",
   "The machine login has ended\\.",
+  "The operator has ended the pod or the account that this trade comes from: trade from another pod, or with a token that was made since\\.",
+  "The (?:actor|subject) token was refused: the Google token(?: names no (?:issue time \\(iat\\)|expiry \\(exp\\))|'s issue time \\(iat\\) is still to come)\\.",
+  formatPattern(
+    "The %s token was refused: the Google token lives %s from its issue, and Google issues tokens for 1h0m0s at most.",
+    ["(?:actor|subject)", "[0-9]{1,7}h[0-5]?[0-9]m[0-5]?[0-9](?:\\.[0-9]{1,9})?s"]
+  ),
   "Another live machine login holds the key this proof was signed with\\. A (?:machine makes a key of its own|sign-in makes a box key of its own)\\.",
   "A live read token is bound to the key this proof was signed with\\. Make a new key\\.",
   `The token names a project its person cannot see: ${PROJECT_SLOT}\\.`,
