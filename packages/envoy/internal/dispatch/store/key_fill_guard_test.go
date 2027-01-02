@@ -296,9 +296,15 @@ func TestAKeyFillStopsAtAStepThatFailsAtEveryTry(t *testing.T) {
 			clock.MoveAtEachArm(t)
 			database.locking.Clock = clock
 			changeRow(t, database, `create function fail_step(state text) returns bigint language plpgsql as $$
-				begin raise exception 'the words of a row' using errcode = state; end $$`)
+				begin
+					if state = 'query_canceled' and nextval('key_fill_interrupt') = 1 then
+						perform pg_sleep(3);
+					end if;
+					raise exception 'the words of a row' using errcode = state;
+				end $$`)
 			if step.cancellations != 0 {
 				changeRow(t, database, `create sequence key_fill_attempt`)
+				changeRow(t, database, `create sequence key_fill_interrupt`)
 			}
 			tries, cancellations := 0, 0
 			around := func(_ context.Context, batch func() (bool, error)) (bool, error) {
