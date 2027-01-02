@@ -731,12 +731,16 @@ describe("executeDispatchTool", () => {
       const body = JSON.parse(String(init?.body));
       requests.push(body);
       return response(
-        routeAnswer("POST /api/v2/issues/{key}/asks", {
-          id: "ask-1",
-          issue_key: "DSP-41",
-          question: body.question,
-          urgency: "med",
-        })
+        routeAnswer(
+          "POST /api/v2/issues/{key}/asks",
+          {
+            id: "ask-1",
+            issue_key: "DSP-41",
+            question: body.question,
+            urgency: "med",
+          },
+          201
+        )
       );
     };
 
@@ -1185,18 +1189,19 @@ describe("executeDispatchTool", () => {
       let request: { body: Record<string, unknown>; path: string } | undefined;
       const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         const target = new URL(String(url));
+        // A current server: its ask edit takes the dry run, so the ask with a picture is checked
+        // by the create's dry run, which answers with the comparison's verdict.
         if (target.pathname === "/api/v2") {
           return response({
             items: [
               { method: "POST", path: "/api/v2/issues/{key}/asks", query: ["dry_run", "session"] },
+              { method: "PATCH", path: "/api/v2/asks/{id}", query: ["dry_run", "session"] },
             ],
           });
         }
-        if (
-          target.pathname === "/api/v2/issues/DSP-41/asks" &&
-          target.searchParams.get("dry_run") === "true"
-        ) {
-          return new Response(null, { status: 204 });
+        if (target.pathname.endsWith("/asks") && target.searchParams.get("dry_run") === "true") {
+          const tried = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          return response({ id: tried["comparison"], outcome: "passed" });
         }
         if (target.pathname === "/api/v2/issues/DSP-41") {
           return response({
@@ -1243,12 +1248,16 @@ describe("executeDispatchTool", () => {
                 { artifact_id: null, issue_key: "DSP-41" },
               ] as const);
           return response(
-            routeAnswer(route, {
-              ...owner,
-              id: "ask-1",
-              question: body["question"],
-              urgency: body["urgency"] ?? "med",
-            })
+            routeAnswer(
+              route,
+              {
+                ...owner,
+                id: "ask-1",
+                question: body["question"],
+                urgency: body["urgency"] ?? "med",
+              },
+              201
+            )
           );
         }
         throw new Error(`unexpected request for ${field}: ${target.pathname}`);
@@ -16059,13 +16068,17 @@ describe("executeDispatchTool", () => {
       if (request.pathname.endsWith("/asks")) {
         return init?.method === "POST"
           ? response(
-              routeAnswer("POST /api/v2/artifacts/{id}/asks", {
-                id: "ask-42",
-                issue_key: null,
-                artifact_id: artifact.id,
-                question: runbookQuestion,
-                urgency: "med",
-              })
+              routeAnswer(
+                "POST /api/v2/artifacts/{id}/asks",
+                {
+                  id: "ask-42",
+                  issue_key: null,
+                  artifact_id: artifact.id,
+                  question: runbookQuestion,
+                  urgency: "med",
+                },
+                201
+              )
             )
           : response([]);
       }
@@ -16153,13 +16166,17 @@ describe("executeDispatchTool", () => {
         if (request.pathname.endsWith("/asks")) {
           return init?.method === "POST"
             ? response(
-                routeAnswer("POST /api/v2/artifacts/{id}/asks", {
-                  id: "ask-42",
-                  issue_key: null,
-                  artifact_id: artifact.id,
-                  question: runbookQuestion,
-                  urgency: "med",
-                })
+                routeAnswer(
+                  "POST /api/v2/artifacts/{id}/asks",
+                  {
+                    id: "ask-42",
+                    issue_key: null,
+                    artifact_id: artifact.id,
+                    question: runbookQuestion,
+                    urgency: "med",
+                  },
+                  201
+                )
               )
             : response([]);
         }

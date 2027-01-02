@@ -30,7 +30,8 @@ func ReportsWriteRecipients(route ApiRoute) bool {
 
 type dryRunKey struct{}
 
-// WithDryRun marks ctx as the context of a dry run (KeyedRoute.DryRun), which stores nothing.
+// WithDryRun marks ctx as the context of a dry run (KeyedRoute.DryRun), which makes no write that a
+// recipient reads: it stores nothing, or, for an ask create, only the record of its comparison.
 func WithDryRun(ctx context.Context) context.Context {
 	return context.WithValue(ctx, dryRunKey{}, true)
 }

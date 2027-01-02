@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -107,6 +109,12 @@ func (k AskKit) Viewer(ctx context.Context, caller model.Actor) (model.Viewer, e
 	return k.ViewerAt(ctx, caller)
 }
 
+func (k AskKit) ViewerNow(r *http.Request) (now model.Viewer, refusal, err error) {
+	return apiaccess.Of(k.Server).ViewerNow(r)
+}
+
+func (k AskKit) PostContext() context.Context { return conversationkit.Of(k.Server).PostContext() }
+
 func (k AskKit) RequireRead(w http.ResponseWriter, r *http.Request, missing error) bool {
 	return k.RequireCallerReads(w, r, missing, routing.ProjectPathAsk)
 }
@@ -189,11 +197,59 @@ func (k askKit) RunRewrite(ctx context.Context, worker *duty.Reservation, person
 		if asked := run.Waiting; asked != nil {
 			started.waiting = &waitingSideQuestion{message: asked.Message, question: asked.Question, deadline: asked.Until}
 		}
-		core.GoReserved(ctx, worker, func() { Of(k.server).runAskRewrite(conversationkit.Of(k.AskKit.Server).PostContext(), started) })
+		core.GoReserved(ctx, worker, func() { Of(k.server).runAskRewrite(k.PostContext(), started) })
 	}
 	if !store.AttemptFrom(ctx).RefusedWith(refused) {
 		Of(k.server).recordRewriteRequest(person, requested.Project, method, route)
 	}
+}
+
+func (k askKit) MayOpen(r *http.Request, input askroutes.CreateAskInput) error {
+	ctx, q := r.Context(), k.Database()
+	own := core.IssueOwner(r.PathValue("key"))
+	if r.PathValue("key") == "" {
+		_, document, err := k.DocumentOwnerOf(ctx, q, r.PathValue("id"), core.ApiV2, core.RefusesDeleted)
+		if err != nil {
+			return err
+		}
+		own = document
+	}
+	writer, _, err := k.Writer(r, input.Actor)
+	if err != nil {
+		return err
+	}
+	opening := asks.New{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID, Author: writer}
+	if _, err := askroutes.NewAskOf(input, true, false); err != nil {
+		return err
+	}
+	if input.AskedOf != nil {
+		login, err := k.MayBeAsked(ctx, *input.AskedOf, func() (string, error) {
+			return k.AskReads().In(q).OwnerProject(ctx, own.IssueKey, own.ArtifactID)
+		})
+		if err != nil {
+			return err
+		}
+		opening.AskedOf = &login
+	}
+	under, err := askroutes.UnderOf(asking.Owner{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID}, input)
+	if err != nil {
+		return err
+	}
+	if err := core.OpenOwnerRefusal(ctx, q, own, core.RefusedWhenClosed); err != nil {
+		return err
+	}
+	if under != nil {
+		if under.Reader, err = k.UnderReader(r); err != nil {
+			return err
+		}
+		if opening.Under, err = conversationkit.PlaceAskUnder(ctx, q, *own.IssueKey, *under, uuid.NewString(), time.Now()); err != nil {
+			return err
+		}
+	}
+	if err := opening.RefuseUnread(ctx, q); err != nil {
+		return err
+	}
+	return conversationkit.Of(k.Server).RefuseAskQuote(ctx, q, own, input.Anchor)
 }
 
 func (s *Server) openIssueAsk(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
@@ -206,22 +262,37 @@ func (s *Server) openDocumentAsk(w http.ResponseWriter, r *http.Request, recover
 	}
 }
 
+func createAskQuery(r *http.Request) askroutes.CreateAskQuery {
+	query := core.V2Query[askroutes.CreateAskQuery](r)
+	if query.DryRun {
+		accesslog.NoteDryRun(r.Context())
+	}
+	return query
+}
+
 func (s *Server) openIssueAskV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
+	query := createAskQuery(r)
 	if s.RequireIssueV2(w, r, r.PathValue("key")) {
-		s.AskRoutes().CreateV2(w, r, s.askIssue(r), core.V2Body[askroutes.CreateAskV2Input](r), core.V2Query[askroutes.AskWriteQuery](r), conversationkit.KeepOpenedAsk(recovery))
+		s.AskRoutes().CreateV2(w, r, s.askIssue(r), core.V2Body[askroutes.CreateAskV2Input](r), query, conversationkit.KeepOpenedAsk(recovery))
 	}
 }
 
 func (s *Server) openDocumentAskV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
+	query := createAskQuery(r)
 	if owner, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.RefusesDeleted); ok {
-		s.AskRoutes().CreateV2(w, r, conversationkit.Of(s.Server).AskOwner(owner), core.V2Body[askroutes.CreateAskV2Input](r), core.V2Query[askroutes.AskWriteQuery](r), conversationkit.KeepOpenedAsk(recovery))
+		s.AskRoutes().CreateV2(w, r, conversationkit.Of(s.Server).AskOwner(owner), core.V2Body[askroutes.CreateAskV2Input](r), query, conversationkit.KeepOpenedAsk(recovery))
 	}
 }
 
-// askDryRunKey keeps no request key for a dry run of an ask write, which stores nothing to repeat,
+// askDryRunKey keeps no request key for a dry run of the ask edit, which stores nothing to repeat,
 // also under invocation headers.
 func askDryRunKey(r *http.Request) (core.KeyedRoute, bool) {
 	return core.KeyedRoute{Unkeyed: true, DryRun: true}, core.V2Query[askroutes.AskWriteQuery](r).DryRun
+}
+
+// askCreateDryRunKey is askDryRunKey for the ask creates, whose dry run also compares the question.
+func askCreateDryRunKey(r *http.Request) (core.KeyedRoute, bool) {
+	return core.KeyedRoute{Unkeyed: true, DryRun: true}, core.V2Query[askroutes.CreateAskQuery](r).DryRun
 }
 
 // askDryRunRefusals are the refusals that a dry run of an ask write adds to the write's: those of
@@ -237,21 +308,27 @@ func askDryRunRefusals(write []apicode.Refusal) []apicode.Refusal {
 	)
 }
 
-// askDryRunAnswer is the answer of a dry run of an ask write whose checks all pass.
+// askDryRunAnswer is the answer of a dry run of the ask edit whose checks all pass.
 var askDryRunAnswer = core.RouteAnswer{Status: http.StatusNoContent}
 
-// askDryRunText says what the query dry_run=true does on an ask write.
-const askDryRunText = "With the query dry_run=true the route checks the write as it would check it now, with " +
+// askDryRunChecks says what the query dry_run=true checks on an ask write.
+const askDryRunChecks = "With the query dry_run=true the route checks the write as it would check it now, with " +
 	"image uploads planned before it in uploads, each {name, size, mime, header} and one more picture after pictures, " +
 	"in order: Dispatch gives each upload the address its upload would get once the earlier ones are stored, refuses it " +
 	"where the upload would be refused, and checks the question with every picture's line. An upload that the upload " +
 	"route would refuse as invalid, or whose name stands for a document of another kind or an issue's plan or " +
 	"Verification document, is 400 INVALID_INPUT naming uploads, and a name past the bound of a new artifact's name " +
-	"or reference key is 400 CAP_EXCEEDED. It answers the refusal the write or an upload would meet, " +
-	"or 204 with no body when every check passes, and stores nothing. A dry run " +
-	"holds no Idempotency-Key or invocation step and names no write recipients: a repeat checks again, and a " +
-	"Prefer for recipients leaves its answer 204. A write whose uploads names any upload, without dry_run=true, " +
-	"is 400 INVALID_ASK. "
+	"or reference key is 400 CAP_EXCEEDED. It answers the refusal the write or an upload would meet, and it stores " +
+	"neither the write nor an upload. A dry run holds no Idempotency-Key or invocation step and names no write " +
+	"recipients: a repeat checks again. A write whose uploads names any upload, without dry_run=true, is 400 INVALID_ASK. "
+
+// askDryRunText says what the query dry_run=true does on the ask edit.
+const askDryRunText = askDryRunChecks + "When every check passes it answers 204 with no body and stores nothing, " +
+	"and a Prefer for recipients leaves that answer 204. "
+
+// askCreateDryRunText says what the query dry_run=true does on an ask create.
+const askCreateDryRunText = askDryRunChecks + "Only when every check passes does it compare the question as " +
+	"dry_run=true says above, so a refused dry run leaves no record of a comparison. "
 
 func (s *Server) replayIssueAsk(w http.ResponseWriter, r *http.Request, point core.AskRecovery, _ []byte) {
 	if missing := s.askIssue(r).Missing; missing != nil {

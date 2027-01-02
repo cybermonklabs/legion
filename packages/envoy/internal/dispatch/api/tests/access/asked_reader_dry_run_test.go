@@ -70,10 +70,10 @@ func TestADryRunRefusesAQuestionAsItsWriteDoesWhereItWouldWaitOnAPersonWhoCannot
 			t.Errorf("the dry run of %s answers %+v and the write %+v, want the write's answer", refused.what, answer, written)
 		}
 	}
-	apitest.NamedPersonStatus(t, "the dry run of a question to a person on the list",
-		f.Send(t, http.MethodPost, asks+"?dry_run=true", asking(apitest.NamedPersonSilent), apitest.AccessOwner), http.StatusNoContent)
-	apitest.NamedPersonStatus(t, "the dry run of a person's question to agents", f.Send(t, http.MethodPost, asks+"?dry_run=true",
-		map[string]any{"question": "Where are the notes?", "under": "dispatch://" + f.Issue}, apitest.AccessOwner), http.StatusNoContent)
+	apitest.RequireAskCompared(t, "the dry run of a question to a person on the list",
+		f.Send(t, http.MethodPost, asks+"?dry_run=true", asking(apitest.NamedPersonSilent), apitest.AccessOwner))
+	apitest.RequireAskCompared(t, "the dry run of a person's question to agents", f.Send(t, http.MethodPost, asks+"?dry_run=true",
+		map[string]any{"question": "Where are the notes?", "under": "dispatch://" + f.Issue}, apitest.AccessOwner))
 	apitest.NamedPersonStatus(t, "the dry run of a hand-on to a person on the list", f.Send(t, http.MethodPatch, handed+"?dry_run=true",
 		map[string]any{"asked_of": apitest.NamedPersonAuthor}, apitest.AccessOwner), http.StatusNoContent)
 	if after := stored(); after != before {

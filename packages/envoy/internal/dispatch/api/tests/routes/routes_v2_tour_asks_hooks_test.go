@@ -4,7 +4,9 @@ package routes_test
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -119,21 +121,38 @@ func dryRunHeaders(invocation string) map[string]http.Header {
 	}
 }
 
+// dryRunAnswer is the answer of a dry run that passed its checks, with what it is.
+type dryRunAnswer struct {
+	what string
+	is   func(*httptest.ResponseRecorder) bool
+}
+
+// compared is the answer of a create's dry run: 200 with the verdict of the comparison.
+var compared = dryRunAnswer{"200 with the comparison's verdict", func(response *httptest.ResponseRecorder) bool {
+	var verdict struct{ ID, Outcome string }
+	return response.Code == http.StatusOK && json.Unmarshal(response.Body.Bytes(), &verdict) == nil && verdict.ID != "" && verdict.Outcome != ""
+}}
+
+// bodiless is the answer of an edit's dry run: 204 with no body.
+var bodiless = dryRunAnswer{"204 without a body", func(response *httptest.ResponseRecorder) bool {
+	return response.Code == http.StatusNoContent && response.Body.Len() == 0
+}}
+
 // requireUnkeyedDryRuns sends each request as a dry run with each of dryRunHeaders under key, and
-// requires 204 with no body and no request-key or preference header, and no invocation or
+// requires the answer of a dry run with no request-key or preference header, and no invocation or
 // invocation step stored.
-func requireUnkeyedDryRuns(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, sent []testserver.TourRequest, invocation, key string) {
+func requireUnkeyedDryRuns(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, sent []testserver.TourRequest, answer dryRunAnswer, invocation, key string) {
 	t.Helper()
 	for what, header := range dryRunHeaders(invocation) {
 		for _, request := range sent {
 			request.Query, request.Header = dryRunQuery, header
 			response := tour.Send(t, route, request, key)
-			if response.Code != http.StatusNoContent || response.Body.Len() != 0 ||
+			if !answer.is(response) ||
 				len(response.Header().Values(contracts.IdempotencyKeyHeader)) != 0 ||
 				len(response.Header().Values(contracts.IdempotencyReplayedHeader)) != 0 ||
 				len(response.Header().Values("Preference-Applied")) != 0 {
-				t.Errorf("dry run %v with %s under key %q: status=%d headers=%v body=%s, want 204 without a body, request-key or preference headers",
-					request.Body, what, key, response.Code, response.Header(), response.Body.String())
+				t.Errorf("dry run %v with %s under key %q: status=%d headers=%v body=%s, want %s, with no request-key or preference headers",
+					request.Body, what, key, response.Code, response.Header(), response.Body.String(), answer.what)
 			}
 		}
 	}
@@ -183,11 +202,11 @@ func TestAnAskDryRunDoesNotClaimOrReplayARequestKey(t *testing.T) {
 			for _, sent := range []testserver.TourRequest{dryRun, planning} {
 				for _, key := range []string{"", used, fresh} {
 					response := tour.Send(t, create, sent, key)
-					if response.Code != http.StatusNoContent || response.Body.Len() != 0 ||
+					if !compared.is(response) ||
 						len(response.Header().Values(contracts.IdempotencyKeyHeader)) != 0 ||
 						len(response.Header().Values(contracts.IdempotencyReplayedHeader)) != 0 {
-						t.Errorf("dry run %v with key %q: status=%d headers=%v body=%s, want 204 without a body or request-key headers",
-							sent.Body, key, response.Code, response.Header(), response.Body.String())
+						t.Errorf("dry run %v with key %q: status=%d headers=%v body=%s, want %s without request-key headers",
+							sent.Body, key, response.Code, response.Header(), response.Body.String(), compared.what)
 					}
 				}
 			}
@@ -204,10 +223,10 @@ func TestAnAskDryRunDoesNotClaimOrReplayARequestKey(t *testing.T) {
 			}
 
 			// Under invocation headers or a Prefer for recipients the dry runs stay unkeyed and
-			// bodiless, so the write that follows them under the same invocation and key is its
-			// step's first claim.
+			// answer only the verdict, so the write that follows them under the same invocation and
+			// key is its step's first claim.
 			invoked, invocation := uuid.NewString(), "dry-run-"+owner.name
-			requireUnkeyedDryRuns(t, tour, create, []testserver.TourRequest{dryRun, planning}, invocation, invoked)
+			requireUnkeyedDryRuns(t, tour, create, []testserver.TourRequest{dryRun, planning}, compared, invocation, invoked)
 			write := request
 			write.Header = dryRunHeaders(invocation)["invocation headers"]
 			apitest.RequireTaken(t, "create the ask as the invocation's step under the dry runs' key", tour.Send(t, create, write, invoked), http.StatusCreated)
@@ -246,11 +265,11 @@ func TestAnAskEditDryRunDoesNotClaimOrReplayARequestKey(t *testing.T) {
 	for _, sent := range []testserver.TourRequest{dryRun, planning} {
 		for _, key := range []string{"", used, fresh} {
 			response := tour.Send(t, edit, sent, key)
-			if response.Code != http.StatusNoContent || response.Body.Len() != 0 ||
+			if !bodiless.is(response) ||
 				len(response.Header().Values(contracts.IdempotencyKeyHeader)) != 0 ||
 				len(response.Header().Values(contracts.IdempotencyReplayedHeader)) != 0 {
-				t.Errorf("edit dry run %v with key %q: status=%d headers=%v body=%s, want 204 without a body or request-key headers",
-					sent.Body, key, response.Code, response.Header(), response.Body.String())
+				t.Errorf("edit dry run %v with key %q: status=%d headers=%v body=%s, want %s without request-key headers",
+					sent.Body, key, response.Code, response.Header(), response.Body.String(), bodiless.what)
 			}
 		}
 	}
@@ -270,7 +289,7 @@ func TestAnAskEditDryRunDoesNotClaimOrReplayARequestKey(t *testing.T) {
 	// bodiless, so the reword that follows them under the same invocation and key is its step's
 	// first claim.
 	invoked := uuid.NewString()
-	requireUnkeyedDryRuns(t, tour, edit, []testserver.TourRequest{dryRun, planning}, "dry-run-edit", invoked)
+	requireUnkeyedDryRuns(t, tour, edit, []testserver.TourRequest{dryRun, planning}, bodiless, "dry-run-edit", invoked)
 	write := request
 	write.Body = map[string]string{"question": "Which way does the invoked tour go?"}
 	write.Header = dryRunHeaders("dry-run-edit")["invocation headers"]

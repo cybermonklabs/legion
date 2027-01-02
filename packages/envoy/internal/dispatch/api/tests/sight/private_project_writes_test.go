@@ -72,8 +72,8 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 				}
 				rig.RefusedAsMissing(t, []string{private}, http.StatusForbidden, apicode.ProjectScope.Name(), target.private, target.missing,
 					dryRun(apitest.ScopedToken, target.private), dryRun(apitest.ScopedToken, target.missing))
-				apitest.RequireTaken(t, "a dry run as the token that names the private project",
-					dryRun(apitest.NamingToken, target.private)(), http.StatusNoContent)
+				apitest.RequireAskCompared(t, "a dry run as the token that names the private project",
+					dryRun(apitest.NamingToken, target.private)())
 			})
 		}
 	})

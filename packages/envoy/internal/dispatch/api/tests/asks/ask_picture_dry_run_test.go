@@ -183,7 +183,7 @@ func TestACreateDryRunPlansTheSlugARetiredDocumentLeavesTaken(t *testing.T) {
 	retired := rig.retireDocument(t, "Ridge PNG")
 	const question = "Which ridge survey wins?"
 
-	requireNoContent(t, "the dry run of an upload whose slug a retired document holds",
+	apitest.RequireAskCompared(t, "the dry run of an upload whose slug a retired document holds",
 		rig.dryRun(t, map[string]any{"question": question, "uploads": []any{plannedUpload("ridge.png")}}))
 
 	uploaded := apitest.UploadImage(t, rig.handler, rig.key, "ridge.png", "ridge.png")
@@ -201,13 +201,17 @@ func TestACreateDryRunPlansTheSlugARetiredDocumentLeavesTaken(t *testing.T) {
 }
 
 // An upload name that the upload route refuses is refused by the dry run with the same answer,
-// and neither stores an artifact.
+// and neither stores an artifact. The refused dry run compares nothing, so it leaves no row of a
+// comparison, and a dry run that passes leaves its one.
 func TestACreateDryRunRefusesAnUploadNameAsTheUploadRouteDoes(t *testing.T) {
 	t.Parallel()
 	rig := newPictureRig(t, "A retired name before a picture")
 	rig.retireDocument(t, "notes.md")
 	countArtifacts := func() int64 {
 		return apitest.CountRows(t, rig.database, `select count(*) from artifacts where issue_key = $1`, rig.key)
+	}
+	comparisons := func() int64 {
+		return apitest.CountRows(t, rig.database, `select count(*) from near_copy_checks where kind = 'ask'`)
 	}
 	before := countArtifacts()
 
@@ -217,6 +221,14 @@ func TestACreateDryRunRefusesAnUploadNameAsTheUploadRouteDoes(t *testing.T) {
 	refusedAlike(t, "the dry run of an upload named as the retired notes.md", checked, uploaded)
 	if after := countArtifacts(); after != before {
 		t.Fatalf("the issue holds %d artifacts after the refusals, want the %d it held", after, before)
+	}
+	if compared := comparisons(); compared != 0 {
+		t.Fatalf("the refused dry run left %d rows of a comparison, want none", compared)
+	}
+	apitest.RequireAskCompared(t, "the dry run of an upload the route takes",
+		rig.dryRun(t, map[string]any{"question": "Which notes count?", "uploads": []any{plannedUpload("ridge.png")}}))
+	if compared := comparisons(); compared != 1 {
+		t.Fatalf("the dry run that passed left %d rows of a comparison, want its one", compared)
 	}
 }
 
@@ -257,7 +269,7 @@ func TestTheCombinedWordingCapCountsThePictureLineTheUploadGets(t *testing.T) {
 	shorter := description[:len(description)-extra]
 	underTheCap := wording(shorter)
 	underTheCap["uploads"] = []any{plannedUpload("ridge.png")}
-	requireNoContent(t, "the dry run under the cap", rig.dryRun(t, underTheCap))
+	apitest.RequireAskCompared(t, "the dry run under the cap", rig.dryRun(t, underTheCap))
 	taken := wording(shorter)
 	taken["pictures"] = []picture{ridge}
 	apitest.RequireTaken(t, "the create under the cap", rig.create(t, taken), http.StatusCreated)
@@ -291,7 +303,7 @@ func TestAnAnchoredCreateDryRunRefusesAMissingQuoteAsTheCreateDoes(t *testing.T)
 	body := func(quote string) map[string]any {
 		return map[string]any{"question": "Which words?", "anchor": map[string]any{"artifact": "spec", "quote": quote}}
 	}
-	requireNoContent(t, "the dry run of a quote the spec holds", rig.dryRun(t, body("A spec")))
+	apitest.RequireAskCompared(t, "the dry run of a quote the spec holds", rig.dryRun(t, body("A spec")))
 	created := rig.create(t, body("words no spec holds"))
 	refusedAlike(t, "the dry run of a quote the spec lacks", rig.dryRun(t, body("words no spec holds")), created)
 }
@@ -314,7 +326,7 @@ func TestADryRunRefusesAnUploadItCannotPlan(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			requireNoContent(t, "the dry run of a picture it can plan", rig.dryRun(t, map[string]any{"question": "Which ridge?", "uploads": []any{plannedUpload("ridge.png")}}))
+			apitest.RequireAskCompared(t, "the dry run of a picture it can plan", rig.dryRun(t, map[string]any{"question": "Which ridge?", "uploads": []any{plannedUpload("ridge.png")}}))
 			got := rig.dryRun(t, map[string]any{"question": "Which ridge?", "uploads": []any{row.upload}})
 			if code, _ := testserver.RefusalOf(t, got); got.Code != http.StatusBadRequest || code != apicode.InvalidInput.Name() {
 				t.Fatalf("the dry run answered %d %s, want 400 %s", got.Code, got.Body.String(), apicode.InvalidInput.Name())
@@ -400,7 +412,7 @@ func TestADryRunPlansEachUploadAfterThoseBeforeIt(t *testing.T) {
 		return body
 	}
 
-	requireNoContent(t, "the dry run at the cap", rig.dryRun(t, planned(0)))
+	apitest.RequireAskCompared(t, "the dry run at the cap", rig.dryRun(t, planned(0)))
 	over := wording(1)
 	over["pictures"] = pictures
 	refused := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+other+"/asks", over, "alice")
@@ -442,7 +454,7 @@ func TestADryRunPlansTheNextVersionsOfAStoredImage(t *testing.T) {
 		return body
 	}
 
-	requireNoContent(t, "the dry run at the cap", rig.dryRun(t, planned(0)))
+	apitest.RequireAskCompared(t, "the dry run at the cap", rig.dryRun(t, planned(0)))
 	over := wording(1)
 	over["pictures"] = pictures
 	refused := apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+other+"/asks", over, "alice")
@@ -481,7 +493,7 @@ func TestAProjectDocumentsDryRunPlansThePictureInItsProject(t *testing.T) {
 		return apitest.DispatchRequest(t, rig.handler, http.MethodPost, asks+"?dry_run=true", body, "alice")
 	}
 
-	requireNoContent(t, "the dry run at the cap", dryRun(planned(0)))
+	apitest.RequireAskCompared(t, "the dry run at the cap", dryRun(planned(0)))
 	over := wording(1)
 	over["pictures"] = []picture{ridge}
 	refusedAlike(t, "the dry run one unit past the cap", dryRun(planned(1)), create(over))

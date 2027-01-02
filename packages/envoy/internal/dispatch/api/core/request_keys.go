@@ -39,7 +39,8 @@ type KeyedRoute struct {
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)
 	withholdsStoredSuccess func(*http.Request, []byte) (bool, error)
 	ReplayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool `json:"-" dispatch:"private"`
-	// DryRun marks an Unkeyed mode that stores nothing. It stays unkeyed under invocation headers,
+	// DryRun marks an Unkeyed mode that checks a write without making it; the dry run of an ask
+	// create also records the comparison of its question. It stays unkeyed under invocation headers,
 	// since to run it again does what a replay would, and it names no write recipients.
 	DryRun bool `json:"-" dispatch:"private"`
 }
