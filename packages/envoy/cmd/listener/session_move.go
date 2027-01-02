@@ -423,9 +423,6 @@ func (refused *deliveryRefusal) answer() listenerwire.DeliveryRefusal {
 }
 
 func serveSessionMoves(met *metrics.Registry, paths *sessionpath.Records) {
-	if paths == nil {
-		return
-	}
 	seconds := func(of func(sessionpath.Measurements) time.Time) func() int64 {
 		return func() int64 {
 			at := of(paths.Measure())

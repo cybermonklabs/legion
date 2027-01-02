@@ -23,7 +23,7 @@ import (
 
 // On a server that enforces natsgrant's grants, Dispatch's outbox connection takes its replies
 // under DispatchOutboxInbox. While a window's fast batch waits for the stream's commit answer,
-// which a proxy holds, a native session, a shared session and a host user each publish a flow
+// which a proxy holds, a native session and a shared session each publish a flow
 // acknowledgement and a whole-window commit answer on the subject the batch's answers come on, the
 // native session's under its own id: the server refuses each by the grant, the batch is not
 // covered while the real answer is held, and the stream holds the window's events once, in order.
@@ -38,7 +38,6 @@ func TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox(t *testing.T) {
 	dispatchSeed, dispatchKey := testnats.User(t)
 	sessionSeed, sessionKey := testnats.User(t)
 	sharedSeed, sharedKey := testnats.User(t)
-	hostSeed, hostKey := testnats.User(t)
 	controlSeed, controlKey := testnats.User(t)
 	session, err := natsgrant.Session("s1")
 	require.NoError(t, err)
@@ -49,7 +48,6 @@ func TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox(t *testing.T) {
 		testnats.GrantedUser{Public: dispatchKey, Grant: streamNamesServerGrant(natsgrant.FamilyDeny(natsgrant.Dispatch("outbox-inbox", storeWords), natsgrant.FamilyGrantDispatch))},
 		testnats.GrantedUser{Public: sessionKey, Grant: streamNamesServerGrant(session)},
 		testnats.GrantedUser{Public: sharedKey, Grant: streamNamesServerGrant(natsgrant.SessionPattern())},
-		testnats.GrantedUser{Public: hostKey, Grant: streamNamesServerGrant(natsgrant.FamilyDeny(natsgrant.Host("outbox-inbox-host"), natsgrant.FamilyGrantHost))},
 		testnats.GrantedUser{Public: controlKey, Grant: streamNamesServerGrant(control)},
 	)
 	admin := testnats.Connect(t, server.AdminURL)
@@ -103,7 +101,6 @@ func TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox(t *testing.T) {
 	for _, forger := range []struct{ role, seed, prefix string }{
 		{"native session s1", sessionSeed, inbox + ".s1"},
 		{"shared session", sharedSeed, inbox},
-		{"host user", hostSeed, inbox},
 	} {
 		conn, refused := streamNamesConnection(t, server.URL(), forger.seed, forger.role)
 		errs[forger.role] = refused

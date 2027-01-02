@@ -244,7 +244,7 @@ func TestNoLoginReachesFanoutButItsOwners(t *testing.T) {
 			}
 			judged := 0
 			for i, occupant := range occupants {
-				if occupant.Kind == natslayout.KindStatic || (occupant.Kind == natsgrant.KindCatchupCensus && !slices.Contains(kinds, config.NATSServiceKind(occupant.Kind))) {
+				if occupant.Kind == natslayout.KindStatic {
 					continue
 				}
 				before := judged

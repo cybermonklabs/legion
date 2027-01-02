@@ -26,9 +26,8 @@ body: |-
   says when not to unset `accountLayout`. Where the Job of `AccountGate` fails, the error also gives what
   its pod last showed, when the looks before it did not show it.
 
-  A preview and an update no longer print the value of an input that `AccountGate` or `CensusGate`
-  refuses. They printed it before, also where your stack marks it as a secret: a `CensusGate` with
-  `source: output` and `live` printed the kubeconfig in `live`, and an `AccountGate` printed a
+  A preview and an update no longer print the value of an input that `AccountGate` refuses. They
+  printed it before, also where your stack marks it as a secret: an `AccountGate` printed a
   `kubeconfig` that is an object and not text. Replace a credential that stands in such a log.
 
   **Release 24.26.0 of `envoy-infra` already brought the changes below, and its notes do not name them:**

@@ -22,7 +22,7 @@ type levelMarks struct {
 }
 
 func loginLevels() []levelMarks {
-	zero, one, two, three, four, five, six, seven, eight := 0, 1, 2, 3, 4, 5, 6, 7, 8
+	zero, one, two, three, four, five, six, seven, eight, nine := 0, 1, 2, 3, 4, 5, 6, 7, 8, 9
 	return []levelMarks{
 		{name: "none", entry: "$SYS.REQ.USER.AUTH"},
 		{"0", "$SYS.REQ.USER.AUTH envoy-auth", "envoy-login-level-0", "0", &zero},
@@ -34,6 +34,7 @@ func loginLevels() []levelMarks {
 		{"6", "$SYS.REQ.USER.AUTH envoy-auth-6", "envoy-login-level-6", "6", &six},
 		{"7", "$SYS.REQ.USER.AUTH envoy-auth-7", "envoy-login-level-7", "7", &seven},
 		{"8", "$SYS.REQ.USER.AUTH envoy-auth-8", "envoy-login-level-8", "8", &eight},
+		{"9", "$SYS.REQ.USER.AUTH envoy-auth-9", "envoy-login-level-9", "9", &nine},
 	}
 }
 
@@ -52,13 +53,13 @@ func declaringQueued(a core.Authorization) core.Authorization {
 
 func loginLevelHub(t *testing.T) core.Authorization {
 	t.Helper()
-	host := rendered(t, core.KindHost, "example-host", false)
+	host := rendered(t, core.KindListenerHost, "example-host", false)
 	dispatch := rendered(t, core.KindDispatch, "example-dispatch", false)
 	service := authService()
 	service.Kind = core.KindPermissions
 	return core.Authorization{
 		Users: []core.User{
-			{Name: "example-host", NKey: "UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD", Publish: &host.Publish, Subscribe: &host.Subscribe, HasSeed: true, Kind: core.KindHost},
+			{Name: "example-host", NKey: "UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD", Publish: &host.Publish, Subscribe: &host.Subscribe, HasSeed: true, Kind: core.KindListenerHost},
 			{Name: "example-dispatch", NKey: "UAUK2YFQ7SM5YNV4VH6NPEKN3UZVY43S4JUE5767FR4CX76R7E7JTWYJ", Publish: &dispatch.Publish, Subscribe: &dispatch.Subscribe, HasSeed: true, Kind: core.KindDispatch},
 			service,
 		},

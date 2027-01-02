@@ -3,7 +3,7 @@
 `machine.txt` is an authored machine-contract fixture, not captured output.
 Its machine line includes the versioned fields consumed by the starter; tests frame it with the script's gzip/base64 transport and verdict lines.
 
-The `start-*.txt` files are authored machine lines, one per starter case: no server, a silent server, two servers, a silent second server, a closed session, and two servers where the second entered lame duck mode and closed its clients so that they could reconnect to the first unseen.
+The `start-*.txt` files are authored machine lines, one per starter case: no server, a silent server, two servers, a silent second server, and a closed session.
 
 `legacy-capture.txt` is a trimmed, sanitized and recompressed capture-derived fixture from a scheduled census pod log read on 2026-12-23.
 Identifiers, configuration keys, addresses and client names are example placeholders.

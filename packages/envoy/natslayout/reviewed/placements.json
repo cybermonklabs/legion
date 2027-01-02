@@ -14,7 +14,6 @@
     "user": "catchup-store",
     "account": "CATCHUP_STORE"
   },
-  { "step": "first-hold", "kind": "catchup-census", "user": "service", "account": "SERVING" },
   {
     "step": "first-hold",
     "kind": "catchup-answer",
@@ -34,10 +33,7 @@
   { "step": "first-hold", "kind": "daemon", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "measure", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "jsread", "user": "service", "account": "CLIENTS" },
-  { "step": "first-hold", "kind": "proof-frontier", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "stepdown", "user": "stepdown", "account": "CLIENTS" },
-  { "step": "first-hold", "kind": "ossv-find", "user": "service", "account": "CLIENTS" },
-  { "step": "first-hold", "kind": "ossv-find-consumers", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "topology", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "edge-listener", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "audit-read", "user": "service", "account": "CLIENTS" },
@@ -108,7 +104,6 @@
     "user": "catchup-store",
     "account": "CATCHUP_STORE"
   },
-  { "step": "containment", "kind": "catchup-census", "user": "service", "account": "SERVING" },
   {
     "step": "containment",
     "kind": "catchup-answer",
@@ -128,10 +123,7 @@
   { "step": "containment", "kind": "daemon", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "measure", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "jsread", "user": "service", "account": "READER_JETSTREAM" },
-  { "step": "containment", "kind": "proof-frontier", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "stepdown", "user": "stepdown", "account": "READER_JETSTREAM" },
-  { "step": "containment", "kind": "ossv-find", "user": "service", "account": "CLIENTS" },
-  { "step": "containment", "kind": "ossv-find-consumers", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "topology", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "edge-listener", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "audit-read", "user": "service", "account": "CLIENTS" },

@@ -100,9 +100,7 @@ func stores() []store {
 	bucket(native.PresenceBucket, PresenceAccount, noCalls)
 	bucket(bus.WebhookRedeliveryBucket, RedeliveryAccount, todaysCalls)
 	bucket(bus.LastSeenBucket, StoreAccount, todaysCalls)
-	bucket(bus.RefusalsBucket, StoreAccount, todaysCalls)
 	bucket(consumernames.SessionBucket, StoreAccount, todaysCalls)
-	bucket(bus.ConsumerRepairsBucket, StoreAccount, todaysCalls)
 	bucket(topology.WebhookHandledBucket, StoreAccount, noCalls)
 	bucket(native.TransfersBucket, StoreAccount, noCalls)
 	bucket(native.FanoutBucket, StoreAccount, noCalls)
@@ -161,8 +159,8 @@ var whys = map[string]string{
 	FanoutAccount:     "Fan-out alone, the only account fan-out's protected families cross from, so no other identity writes them.",
 	CatchupStoreAccount: "Catch-up's storage identity alone, the only account the session records' keys, the session lists and catch-up's dead letters cross from, " +
 		"since any requester beside it could aim an answer at one of those subjects.",
-	ServingAccount: "Catch-up's answering and census identities, which write no protected family: they stand apart from catch-up's storage " +
-		"and from CLIENTS, and serve catch-up's session calls from CLIENTS.",
+	ServingAccount: "Catch-up's answering identity alone, which writes no protected family: it stands apart from catch-up's storage " +
+		"and from CLIENTS, and serves catch-up's session calls from CLIENTS.",
 	IntakeAccount: "The intake receiver alone, the only account its deliveries and bodies cross from: a forged delivery or body " +
 		"would skip the receiver's webhook verification, so no other identity reaches its stores.",
 	MoveToolAccount: "The tool that moves a session between message paths alone, the only account the records of moves cross from: " +
@@ -486,12 +484,6 @@ func clientsStreamCalls(st store) []call {
 		call{jsAPI + "CONSUMER.NAMES." + stream, Response{}},
 		call{jsAck + stream + ".>", Response{}},
 	)
-	if stream == bus.Stream {
-		calls = append(calls,
-			call{jsAPI + "CONSUMER.PAUSE." + stream + ".*", Response{}},
-			call{jsAPI + "CONSUMER.RESET." + stream + ".*", Response{}},
-		)
-	}
 	if stream == kvStream+bus.InterestBucket || stream == kvStream+bus.KnownSessionBucket || stream == kvStream+bus.MergeStateBucket {
 		calls = append(calls, call{jsAPI + "STREAM.PURGE." + stream, Response{}})
 	}
@@ -556,7 +548,7 @@ func writerFamilies() []writerFamily {
 }
 
 func clientsKeyWrites() []string {
-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, native.PresenceBucket)
 }
 
 func placements(step Step, storeAccounts []string) []Placement {
@@ -577,7 +569,6 @@ func placements(step Step, storeAccounts []string) []Placement {
 	p = append(p,
 		place(natsgrant.KindOperator, natscred.HoldCensusUser, SystemAccount),
 		place(natsgrant.KindCatchupStore, natscred.CatchupStoreUser, CatchupStoreAccount),
-		place(natsgrant.KindCatchupCensus, natscred.ServiceUser, ServingAccount),
 		place(natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, ServingAccount),
 		place(natsgrant.KindFanout, natscred.FanoutUser, FanoutAccount),
 		place(natsgrant.KindFanoutAnswer, natscred.FanoutAnswerUser, ClientsAccount),
@@ -597,8 +588,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 	)
 	for _, kind := range []string{
 		natsgrant.KindDispatch, natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
-		natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
-		natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe, natsgrant.KindConsumerAge,
+		natsgrant.KindMeasure, natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe, natsgrant.KindConsumerAge,
 		natsgrant.KindConsumerDrill, natsgrant.KindWakeAdvisories,
 	} {
 		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))

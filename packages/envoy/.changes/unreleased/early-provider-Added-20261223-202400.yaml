@@ -1,7 +1,7 @@
 kind: Added
 body: |-
-  Envoy infrastructure exposes live layout-step and declared-graph invokes, an always-updating
-  census gate, and a shared one-off census reader with an explicit-credential command.
+  Envoy infrastructure exposes live layout-step and declared-graph invokes, and a shared one-off
+  census reader with an explicit-credential command.
   The layout-step invoke answers while a writer hold is set, so a hold refuses no deploy; a census
   still gives no reading under another caller's hold.
   The broker supports Google hold-row readers on GET alone, returns a transaction clock beside

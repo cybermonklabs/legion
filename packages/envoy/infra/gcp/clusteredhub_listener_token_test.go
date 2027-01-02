@@ -70,7 +70,7 @@ func TestAClusteredHubsTokenListenerHasNoStaticUser(t *testing.T) {
 			require.Equal(t, without.AuthConf, s.AuthConf, "the token-mode listener adds nothing to the hub's authorization")
 
 			args := tokenClusteredHub(placement.edit)
-			args.Users[0].MachineID, args.Users[0].ListenerMachineID = nil, pulumi.StringRef("envoy-hub")
+			args.Users[0].ListenerMachineID = pulumi.StringRef("envoy-hub")
 			_, err = gcp.ResolveClusteredNatsHub(args)
 			requireInputError(t, err, "users[0].listenerMachineId")
 			require.ErrorContains(t, err, "users[0]: listenerMachineId gives the same durable name as the hub's own listener")

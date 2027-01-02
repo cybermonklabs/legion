@@ -49,11 +49,9 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_dpop_proofs.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_listener.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_last_seen.>"}
-      {"accounts": ["CLIENTS"], "service": "$KV.envoy_refusals.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_webhook_redelivery.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_private_projects.>"}
       {"accounts": ["CLIENTS"], "service": "$KV.envoy_session_consumers.>"}
-      {"accounts": ["CLIENTS"], "service": "$KV.envoy_consumer_repairs.>"}
       {"accounts": ["CLIENTS", "CATCHUP_STORE"], "service": "$KV.envoy_presence.>"}
       {"accounts": ["CLIENTS", "FANOUT"], "service": "$KV.envoy_fanout.sign.*"}
       {"accounts": ["BROKER_WAKE"], "service": "notifications.envoy.brokerwake.*"}
@@ -303,11 +301,9 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_dpop_proofs.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_listener.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_last_seen.>"}}
-      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_refusals.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_webhook_redelivery.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_private_projects.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_session_consumers.>"}}
-      {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_consumer_repairs.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_presence.>"}}
       {"service": {"account": "SERVING", "subject": "envoy.catchup.v1.*.session.>"}}
       {"service": {"account": "JETSTREAM", "subject": "$KV.envoy_fanout.sign.*"}}
@@ -541,7 +537,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.catchup-topic-12"}}
     ]
   }
-  # Catch-up's answering and census identities, which write no protected family: they stand apart from catch-up's storage and from CLIENTS, and serve catch-up's session calls from CLIENTS.
+  # Catch-up's answering identity alone, which writes no protected family: it stands apart from catch-up's storage and from CLIENTS, and serves catch-up's session calls from CLIENTS.
   SERVING {
     exports: [
       {"accounts": ["CLIENTS"], "response_threshold": "30m0s", "response_type": "singleton", "service": "envoy.catchup.v1.*.session.>"}

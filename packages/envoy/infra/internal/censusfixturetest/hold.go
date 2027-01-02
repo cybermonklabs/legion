@@ -9,61 +9,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/natsholdwire"
-	"k8s.io/apimachinery/pkg/types"
 )
-
-type holdMove struct {
-	code       int
-	ended      json.RawMessage
-	job        types.UID
-	finished   bool
-	phase      string
-	generation int64
-}
-
-// HoldEvent records a hold transition or one of the census's safety observations.
-type HoldEvent struct {
-	Job        types.UID
-	Generation int64
-	Phase      string
-	Read       bool
-}
-
-// HoldEvents returns transitions and safety reads in their request order.
-func (f *Fixture) HoldEvents() []HoldEvent {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.holdEvents)
-}
-
-func (f *Fixture) noteHold(body []byte, read bool) {
-	var row struct {
-		Gen   int64  `json:"gen"`
-		Phase string `json:"phase"`
-	}
-	if json.Unmarshal(body, &row) != nil {
-		return
-	}
-	event := HoldEvent{Generation: row.Gen, Phase: row.Phase, Read: read}
-	if f.holdMove != nil {
-		event.Job = f.holdMove.job
-	}
-	f.holdEvents = append(f.holdEvents, event)
-}
 
 func (f *Fixture) SetHoldResponse(code int, body json.RawMessage) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.holdStatus = code
 	f.holdBody = bytes.Clone(body)
-}
-
-// SetHoldDuringJob prepares the next generation when the next Job is created, then releases
-// to ended when that Job ends. The two census safety reads surround both transitions.
-func (f *Fixture) SetHoldDuringJob(code int, ended json.RawMessage) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.holdMove = &holdMove{code: code, ended: bytes.Clone(ended)}
 }
 
 // SetHoldOperator makes the hold route's only caller entry the operator's ServiceAccount
@@ -92,19 +44,6 @@ func (f *Fixture) readHold(w http.ResponseWriter, r *http.Request) {
 	}
 	f.effects.HoldReads++
 	code, body := f.holdStatus, f.holdBody
-	if f.holdMove != nil && f.holdMove.job != "" {
-		code = f.holdMove.code
-		if f.holdMove.finished {
-			body = f.holdMove.ended
-		} else {
-			var fields map[string]json.RawMessage
-			_ = json.Unmarshal(f.holdMove.ended, &fields)
-			fields["gen"], _ = json.Marshal(f.holdMove.generation)
-			fields["phase"], _ = json.Marshal(f.holdMove.phase)
-			fields["effective_phase"], _ = json.Marshal(f.holdMove.phase)
-			body, _ = json.Marshal(fields)
-		}
-	}
 	if code == 0 {
 		now := f.now().UTC()
 		old := now.Add(-2 * time.Hour).Format(time.RFC3339Nano)
@@ -119,6 +58,5 @@ func (f *Fixture) readHold(w http.ResponseWriter, r *http.Request) {
 	if marked && acknowledge {
 		w.Header().Set(natsholdwire.SnapshotHeader, natsholdwire.SnapshotVersion)
 	}
-	f.noteHold(body, true)
 	raw(w, code, body)
 }

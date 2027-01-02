@@ -6,7 +6,6 @@ import "github.com/sjawhar/envoy/natscred"
 // ClickHouse's reader, admitted by its own credential. They are named here, beside the grants,
 // because the layout declaration places identities by kind, and internal/cipher/config, which the
 // declaration may not import, takes each kind's string from this list, so a kind has one spelling.
-// The auth service admits no client of KindCatchupCensus; the declaration places it all the same.
 const (
 	KindDispatch          = "dispatch"
 	KindDispatchListener  = "dispatch-listener"
@@ -17,10 +16,7 @@ const (
 	KindDaemon            = "daemon"
 	KindMeasure           = "measure"
 	KindJSRead            = "jsread"
-	KindProofFrontier     = "proof-frontier"
 	KindStepDown          = "stepdown"
-	KindOSSVFind          = "ossv-find"
-	KindOSSVFindConsumers = "ossv-find-consumers"
 	KindTopology          = "topology"
 	KindEdgeListener      = "edge-listener"
 	KindOperator          = "operator"
@@ -42,5 +38,4 @@ const (
 	KindFanoutAnswer      = natscred.FanoutAnswerUser
 	KindCatchupStore      = natscred.CatchupStoreUser
 	KindCatchupAnswer     = natscred.CatchupAnswerUser
-	KindCatchupCensus     = "catchup-census"
 )

@@ -53,8 +53,7 @@ func TestReleaseAssertionsRejectUnsafeObservations(t *testing.T) {
 		{"preview failed", func(o *observations) { o.PreviewSucceeded = false }},
 		{"preview omitted gate resource", func(o *observations) { o.PreviewHasGateCreate = false }},
 		{"preview creates Job", func(o *observations) { o.PreviewJobs = 1 }},
-		{"preview mints", func(o *observations) { o.PreviewMints = 1 }},
-		{"preview reads hold", func(o *observations) { o.PreviewHoldReads = 1 }},
+		{"preview deletes", func(o *observations) { o.PreviewDeletes = 1 }},
 		{"preview issues fixture request", func(o *observations) { o.PreviewRequests = 1 }},
 		{"CLI false success", func(o *observations) { o.CLIEnvelopeProblem = "the command claimed a reading for a refused read" }},
 		{"CLI wrong reason", func(o *observations) { o.CLIEnvelopeProblem = "the envelope's reason is invalid_input" }},
@@ -154,11 +153,11 @@ func TestReleaseArtifactEvidenceRejectsWrongProvenanceAndMissingTokens(t *testin
 			}
 		})
 	}
-	schema := []byte(`{"name":"envoy-infra","version":"1.2.3","functions":{"envoy-infra:index:declaredGraphDigest":{}},"resources":{"envoy-infra:index:CensusGate":{"isComponent":false}}}`)
+	schema := []byte(`{"name":"envoy-infra","version":"1.2.3","functions":{"envoy-infra:index:declaredGraphDigest":{}},"resources":{"envoy-infra:index:AccountGate":{"isComponent":false}}}`)
 	if err := checkSchema(schema, "1.2.3"); err != nil {
 		t.Fatalf("release schema refused: %v", err)
 	}
-	for _, token := range []string{"envoy-infra:index:declaredGraphDigest", "envoy-infra:index:CensusGate"} {
+	for _, token := range []string{"envoy-infra:index:declaredGraphDigest", "envoy-infra:index:AccountGate"} {
 		t.Run(token, func(t *testing.T) {
 			mutated := []byte(strings.ReplaceAll(string(schema), token, "absent"))
 			if err := checkSchema(mutated, "1.2.3"); err == nil {

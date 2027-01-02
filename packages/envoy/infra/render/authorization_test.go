@@ -107,8 +107,7 @@ func TestTheAuthorizationFileTakesTheKeysOfAwsAuthorization(t *testing.T) {
 			NKey              string   `json:"nkey"`
 			Publish           *rules   `json:"publish"`
 			Subscribe         *rules   `json:"subscribe"`
-			MachineID         *string  `json:"machineID"`
-			ListenerMachineID *string  `json:"listenerMachineId"`
+			ListenerMachineID *string  `json:"listenerMachineID"`
 			DispatchMachineID []string `json:"dispatchMachineId"`
 			Daemon            bool     `json:"daemon"`
 			ClickHouse        bool     `json:"clickHouse"`
@@ -118,10 +117,10 @@ func TestTheAuthorizationFileTakesTheKeysOfAwsAuthorization(t *testing.T) {
 			"users.dispatchMachineId: string in the schema, []string in the file",
 			"users.githubWebhook: in the schema, not in the file",
 			"users.hasSeed: in the schema, not in the file",
-			"users.machineId: in the schema, not in the file",
+			"users.listenerMachineId: in the schema, not in the file",
 			"users.publish.deny: in the schema, not in the file",
 			"users.subscribe.deny: in the schema, not in the file",
-			"users.machineID: in the file, not in the schema",
+			"users.listenerMachineID: in the file, not in the schema",
 		}, keyDifferences("users.", reflect.TypeFor[envoyaws.UserArgs](), reflect.TypeFor[user]()))
 	})
 }
@@ -136,7 +135,7 @@ func TestPulumiAuthorizationRendersTheSameScriptAsTheAuthorizationFile(t *testin
 			"hasSeed":true,"publish":{"allow":["$SYS._INBOX.>"]},"subscribe":{"allow":["$SYS.REQ.USER.AUTH"]}}`
 		callout = `"callout":{"issuer":"AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G",
 			"xkey":"XBVCTZK3PV5Y7TBIVYTDZBP3O2YGHUUL7MMENN4DTZIREJCPGLTAF6EL","serviceUser":"fixture-auth"}`
-		protected = `"protectedConsumers":{"projects":["INFRA"],"listenerMachineIds":["fixture-hooks-machine","fixture-dispatch-machine"]}`
+		protected = `"protectedConsumers":{"projects":["INFRA"],"listenerMachineIds":["fixture-host-machine","fixture-hooks-machine","fixture-dispatch-machine"]}`
 	)
 	authService := envoyaws.UserArgs{
 		Name: "fixture-auth", NKey: "UDOLL5K64CAO7IWO3XJTHILQNTX2L4MQ7IWIAATEEPU42KK2I4QTPOT4", HasSeed: true,
@@ -150,7 +149,7 @@ func TestPulumiAuthorizationRendersTheSameScriptAsTheAuthorizationFile(t *testin
 	}
 	protectedArgs := &envoyaws.ProtectedConsumersArgs{
 		Projects:           []string{"INFRA"},
-		ListenerMachineIDs: []string{"fixture-hooks-machine", "fixture-dispatch-machine"},
+		ListenerMachineIDs: []string{"fixture-host-machine", "fixture-hooks-machine", "fixture-dispatch-machine"},
 	}
 	type renderedField struct {
 		input, fragment string
@@ -169,7 +168,7 @@ func TestPulumiAuthorizationRendersTheSameScriptAsTheAuthorizationFile(t *testin
 					{"name":"fixture-fallback","nkey":"UDCQRANOFSHHJXENVBTXNFSRUDIUXGXPNWC5ABJFJ7GBPO27F7UIBVXD",
 						"publish":{"allow":["envoy.fixture.request.>","$JS.API.STREAM.CREATE.FIXTURE"],"deny":["envoy.fixture.request.private"]},
 						"subscribe":{"allow":["envoy.fixture.reply.>"],"deny":["envoy.fixture.reply.private"]}},
-					{"name":"fixture-host","nkey":"UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO","machineId":"fixture-host-machine"},
+					{"name":"fixture-host","nkey":"UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO","listenerMachineId":"fixture-host-machine"},
 					{"name":"fixture-hooks","nkey":"UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG","listenerMachineId":"fixture-hooks-machine","githubWebhook":true},
 					{"name":"fixture-dispatch","nkey":"UAUK2YFQ7SM5YNV4VH6NPEKN3UZVY43S4JUE5767FR4CX76R7E7JTWYJ","dispatchMachineId":"fixture-dispatch-machine"},
 					{"name":"fixture-clickhouse","nkey":"UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV","clickHouse":true},
@@ -192,7 +191,7 @@ func TestPulumiAuthorizationRendersTheSameScriptAsTheAuthorizationFile(t *testin
 						},
 						Subscribe: &envoynats.RulesArgs{Allow: []string{"envoy.fixture.reply.>"}, Deny: []string{"envoy.fixture.reply.private"}},
 					},
-					{Name: "fixture-host", NKey: "UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO", MachineID: pulumi.StringRef("fixture-host-machine")},
+					{Name: "fixture-host", NKey: "UBERXOSHFHFLL7YEXXH7RYEJLK455TF4BOZLIHD5R6NF5FFISNHEXIZO", ListenerMachineID: pulumi.StringRef("fixture-host-machine")},
 					{Name: "fixture-hooks", NKey: "UCYF4CJJNU55NFRALQXGPOAZRM5R5JBXI6OAZB2BHWJ4QTTB5XHFENDG", ListenerMachineID: pulumi.StringRef("fixture-hooks-machine"), GitHubWebhook: true},
 					{Name: "fixture-dispatch", NKey: "UAUK2YFQ7SM5YNV4VH6NPEKN3UZVY43S4JUE5767FR4CX76R7E7JTWYJ", DispatchMachineID: pulumi.StringRef("fixture-dispatch-machine")},
 					{Name: "fixture-clickhouse", NKey: "UCVLUXHFBITELHZUNIQG35K5PGQJIP6RX4LUG32L5I22JL7VGXKJQ4BV", ClickHouse: true},
@@ -318,6 +317,12 @@ func TestTheAuthorizationFileRefusesAMalformedOrOmittedKey(t *testing.T) {
 				`"hasSeed": true, "permissions": {"publish": {"allow": ["envoy.example.>"]}, "subscribe": {"allow": ["_INBOX.>"]}}`),
 			control: authorizationJSON,
 			want:    `json: unknown field "permissions"`,
+		},
+		{
+			name:    "a machineId on a user",
+			defect:  inFirstUser(`"hasSeed": true`, `"hasSeed": true, "machineId": "example-host"`),
+			control: authorizationJSON,
+			want:    `json: unknown field "machineId"`,
 		},
 		{
 			name:    "Google's authCallout input",

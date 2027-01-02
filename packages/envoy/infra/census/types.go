@@ -24,8 +24,6 @@ type Request struct {
 	BrokerURL       string
 	Credential      Credential
 	HoldID          string
-	DropKinds       []string
-	DropUsers       []string
 }
 
 type Reason struct {
@@ -55,7 +53,7 @@ func reasonCode(code ReasonCode) bool {
 	switch code {
 	case ReasonInvalidInput, ReasonReadFailed, ReasonRunningCensus, ReasonJobFailed, ReasonJobDeadline, ReasonHoldUnreadable, ReasonHoldActive,
 		ReasonHoldInactive, ReasonHoldChanged, ReasonHoldRecentRelease, ReasonTokenMint, ReasonTokenExpiry, ReasonCensusOutput, ReasonServerMissing,
-		ReasonServerRecentChange, ReasonClosedRecent, ReasonClosedWindow, ReasonServerBuild:
+		ReasonServerRecentChange, ReasonClosedWindow, ReasonServerBuild:
 		return true
 	default:
 		return false

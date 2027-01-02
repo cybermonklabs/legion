@@ -479,7 +479,7 @@ func TestTheHoldCensusSeesEveryAccount(t *testing.T) {
 		}
 	}
 
-	sacrifice := static(t, c.servers[1].url, rigHost, h.seeds[rigHost])
+	sacrifice := static(t, c.servers[1].url, rigListenerHost, h.seeds[rigListenerHost])
 	cid, err := sacrifice.GetClientID()
 	require.NoError(t, err)
 	kick := strings.Replace(natsgrant.HoldCensusKick, "*", c.servers[1].srv.ID(), 1)

@@ -80,7 +80,7 @@ func TestAFixedModeStartThatCannotReadTheMarkerWaits(t *testing.T) {
 	}
 }
 
-func TestAHostListenerReadsNoSelectionMarker(t *testing.T) {
+func TestAListenerWhoseUserHoldsNoConsumerGrantReadsNoSelectionMarker(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
 	ctx := context.Background()
@@ -98,10 +98,7 @@ func TestAHostListenerReadsNoSelectionMarker(t *testing.T) {
 	converted := func(err error) { t.Errorf("the reconnect check stopped the listener: %v", err) }
 
 	if err := guardFixedNaming(ctx, config.Service{}, sessionGated(consumers), logger, time.Second, converted); !errors.Is(err, bus.ErrConvertedStore) {
-		t.Fatalf("control: the guard of a listener of no role over a converted bucket = %v, want bus.ErrConvertedStore", err)
-	}
-	if err := guardFixedNaming(ctx, config.Service{HostListener: true}, sessionGated(consumers), logger, time.Second, converted); err != nil {
-		t.Fatalf("the guard of a host listener = %v, want the start to go on with no marker read", err)
+		t.Fatalf("control: the guard of a listener that holds the grant over a converted bucket = %v, want bus.ErrConvertedStore", err)
 	}
 	if err := guardFixedNaming(ctx, config.Service{NoSessionConsumerGrant: true}, sessionGated(consumers), logger, time.Second, converted); err != nil {
 		t.Fatalf("the guard of a listener whose user holds no session-consumer grant = %v, want the start to go on with no marker read", err)

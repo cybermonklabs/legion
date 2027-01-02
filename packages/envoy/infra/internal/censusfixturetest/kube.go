@@ -2,7 +2,6 @@ package censusfixturetest
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
@@ -195,20 +194,6 @@ func (f *Fixture) createJob(w http.ResponseWriter, r *http.Request) {
 	job.Name, job.Namespace, job.UID, job.ResourceVersion = name, "census", types.UID(fmt.Sprintf("job-%d", f.uid)), strconv.Itoa(f.uid)
 	job.CreationTimestamp = metav1.NewTime(f.now().Truncate(time.Second))
 	f.startJob(&job, true)
-	if f.holdMove != nil && f.holdMove.job == "" {
-		f.holdMove.job = job.UID
-		var ended struct {
-			Gen   int64  `json:"gen"`
-			Phase string `json:"phase"`
-		}
-		if json.Unmarshal(f.holdMove.ended, &ended) == nil {
-			f.holdMove.generation, f.holdMove.phase = ended.Gen, ended.Phase
-			if ended.Gen > 1 {
-				f.holdMove.generation, f.holdMove.phase = ended.Gen-1, "prepare"
-				f.holdEvents = append(f.holdEvents, HoldEvent{Job: job.UID, Generation: ended.Gen - 1, Phase: "prepare"})
-			}
-		}
-	}
 	f.effects.Jobs++
 	reply(w, http.StatusCreated, job)
 }
@@ -279,16 +264,6 @@ func (f *Fixture) end(job *batchv1.Job) {
 		if ownedBy(pod.object, job.UID) {
 			pod.object.Status.Phase = phase
 		}
-	}
-	if f.holdMove != nil && job.UID == f.holdMove.job {
-		var ended struct {
-			Gen   int64  `json:"gen"`
-			Phase string `json:"phase"`
-		}
-		_ = json.Unmarshal(f.holdMove.ended, &ended)
-		f.holdMove.generation, f.holdMove.phase = ended.Gen, ended.Phase
-		f.noteHold(f.holdMove.ended, false)
-		f.holdMove.finished = true
 	}
 }
 

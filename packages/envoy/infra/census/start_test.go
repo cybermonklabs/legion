@@ -336,7 +336,6 @@ func TestStartRefusesContradictoryNoUserIdentity(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := newStartWorld(t)
-			w.req.DropKinds = []string{"daemon"}
 			connection := Connection{
 				CID: "123", State: row.state, AuthorizedUser: row.authorized, Class: ClassNoUser,
 				Lang: "go", Type: "client", Start: "2026-12-23T11:00:00Z", Reason: row.reason,
@@ -858,14 +857,12 @@ func TestStartAsksForThePatchedBuildInAHoldAlone(t *testing.T) {
 		{"higher upstream", `"version":"2.15.4"`, `"version":"2.99.0"`, "2.99.0", "abc1234"},
 		{"wrong commit", `"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`, "2.15.4", "bad1234"},
 	} {
-		for _, phase := range []string{"no hold id", "no hold id and an identity to drop", "prepare", "held", "released"} {
+		for _, phase := range []string{"no hold id", "prepare", "held", "released"} {
 			t.Run(build.name+", "+phase, func(t *testing.T) {
 				w := newStartWorld(t)
-				outside := strings.HasPrefix(phase, "no hold id")
+				outside := phase == "no hold id"
 				if !outside {
 					holdOwnRowIn(t, w, phase)
-				} else if phase != "no hold id" {
-					w.req.DropKinds, w.req.DropUsers = []string{"operator"}, []string{"example-dropped"}
 				}
 				w.fixture.SetLog(framed(replaced(t, fixtureBody(t), build.from, build.to)))
 				result := w.run(t)

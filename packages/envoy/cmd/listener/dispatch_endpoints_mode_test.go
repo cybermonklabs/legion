@@ -181,7 +181,7 @@ func TestOnlyDispatchReachesItsEndpoints(t *testing.T) {
 		if err != nil {
 			t.Fatalf("render the grant of %s: %v", intruder, err)
 		}
-		others := map[string]natsgrant.Permissions{"a session": sessionGrant, "a host": natsgrant.Host("example-host")}
+		others := map[string]natsgrant.Permissions{"a session": sessionGrant, "a host's listener": natsgrant.ListenerHost("example-host", storeWords)}
 		seeds, users := map[string]string{}, []testnats.GrantedUser{}
 		for name, grant := range others {
 			seed, public := testnats.User(t)

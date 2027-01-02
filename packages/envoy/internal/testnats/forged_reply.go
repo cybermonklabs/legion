@@ -48,7 +48,7 @@ func ForgeReplies(t testing.TB, attacker *nats.Conn, bucket, target string, body
 }
 
 // Deliver asks for one more delivery of each copy and does not wait for them. It publishes the consumer's create itself,
-// since a client's AddConsumer first asks for the consumer's info, which a host's grant refuses.
+// since a client's AddConsumer first asks for the consumer's info, which a listener's grant refuses.
 func (f *ReplyForger) Deliver(t testing.TB) {
 	t.Helper()
 	stream, filter, name := "KV_"+f.bucket, "$KV."+f.bucket+".>", fmt.Sprintf("forger-%d", f.asked)
