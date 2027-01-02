@@ -29,18 +29,18 @@ import (
 )
 
 type recordTrace struct {
-	statementTracer
+	storetest.StatementArgsRecorder
 	backend atomic.Uint32
 	// recording is called before each record goes to the database, with its place among the records.
 	recording func(record int)
 }
 
 func (r *recordTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	ctx = r.statementTracer.TraceBatchStart(ctx, conn, data)
+	ctx = r.StatementArgsRecorder.TraceBatchStart(ctx, conn, data)
 	if slices.ContainsFunc(data.Batch.QueuedQueries, func(query *pgx.QueuedQuery) bool { return strings.Contains(query.SQL, batchRecord) }) {
 		r.backend.Store(conn.PgConn().PID())
 		if r.recording != nil {
-			r.recording(len(r.matching(batchRecord)))
+			r.recording(len(r.Matching(batchRecord)))
 		}
 	}
 	return ctx
@@ -225,8 +225,8 @@ func (g *ownerGroup) scanBeside(t *testing.T) <-chan batchEnd {
 
 func (g *ownerGroup) recorded() [][]int64 {
 	var records [][]int64
-	for _, statement := range g.trace.matching(batchRecord) {
-		ids, _ := statement.args[2].([]int64)
+	for _, statement := range g.trace.Matching(batchRecord) {
+		ids, _ := statement.Args[2].([]int64)
 		records = append(records, slices.Sorted(slices.Values(ids)))
 	}
 	return records
@@ -650,16 +650,16 @@ func TestARecordThatRunsOutOfTimeIsNotTriedOwnerByOwner(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
-		end  func(*testing.T, *ownerGroup) *statementTracer
+		end  func(*testing.T, *ownerGroup) *storetest.StatementArgsRecorder
 	}{
-		{name: "the database cancels the statement", end: func(t *testing.T, group *ownerGroup) *statementTracer {
+		{name: "the database cancels the statement", end: func(t *testing.T, group *ownerGroup) *storetest.StatementArgsRecorder {
 			group.refuseRecords(t, 2, pgerrcode.QueryCanceled)
-			return &group.trace.statementTracer
+			return &group.trace.StatementArgsRecorder
 		}},
-		{name: "the statement's deadline passes", end: func(t *testing.T, group *ownerGroup) *statementTracer {
+		{name: "the statement's deadline passes", end: func(t *testing.T, group *ownerGroup) *storetest.StatementArgsRecorder {
 			late := &recordPastItsTimeout{}
 			group.deps.Store = tracedStore(t, group.database, late)
-			return &late.statementTracer
+			return &late.StatementArgsRecorder
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -672,7 +672,7 @@ func TestARecordThatRunsOutOfTimeIsNotTriedOwnerByOwner(t *testing.T) {
 			if end.err == nil || !end.result.blocked || end.result.published != 0 {
 				t.Fatalf("the batch came to %+v and %v, want the failure and nothing published", end.result, end.err)
 			}
-			if records := len(statements.matching(batchRecord)); records != 1 {
+			if records := len(statements.Matching(batchRecord)); records != 1 {
 				t.Fatalf("the batch made %d record statements, want 1", records)
 			}
 			group.requireWakes(t)
@@ -696,7 +696,7 @@ func TestAnOwnerNotReachedInTimeStaysUnrecorded(t *testing.T) {
 	if !errors.Is(end.err, context.DeadlineExceeded) || !store.ReadSQLState(end.err).Is(pgerrcode.RaiseException) || !end.result.blocked {
 		t.Fatalf("the batch came to %+v and %v, want the refusal and the deadline", end.result, end.err)
 	}
-	if records := len(late.matching(batchRecord)); records != 4 {
+	if records := len(late.Matching(batchRecord)); records != 4 {
 		t.Fatalf("the batch made %d record statements, want 4: its owners together, two of them alone and the one that ran out of time", records)
 	}
 	for index, attempts := range []int{1, 0, 0, 0} {

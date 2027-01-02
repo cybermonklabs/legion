@@ -3,8 +3,8 @@ import { Dialog, DialogPopup } from "@legion/design/ui";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 
-import { KeymapProvider } from "./KeymapProvider";
-import { DIALOG_SCOPE, type KeymapScope, useKeymap } from "./keymap";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { DIALOG_SCOPE, type KeymapScope, useKeymap } from "../../hooks/keymap";
 
 afterEach(cleanup);
 

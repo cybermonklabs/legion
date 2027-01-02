@@ -69,7 +69,7 @@ test("one recorded history-probe refusal excuses one request in a mixed log", ()
 });
 
 test("pane accepts read complete request paths and numeric statuses in both encodings", () => {
-  const path = `/api/v2/messages/${session}/deliveries/`;
+  const path = `/api/v2/comments/${session}/deliveries/`;
   const text = `msg="dispatch: request" method=PUT path=${path}1/state user_agent="status=500" status=200`;
   const json = JSON.stringify({
     message: "dispatch: request",

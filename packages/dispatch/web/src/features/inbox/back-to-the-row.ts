@@ -2,8 +2,8 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 
 import { keepRow, keptRowOf } from "../../components/list-pane/kept-rows";
 import { traversalsSoFar, useHistoryEntry } from "../../lib/page-address";
-import { moveTheBox, whatScrolls } from "../doc/readers-place";
-import { watchPageMainLandings } from "../shell/roving";
+import { moveTheBox, whatScrolls } from "../../lib/readers-place";
+import { watchPageMainLandings } from "../../lib/roving";
 import { ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 
 const SELECTED_ROW = '[data-inbox-selected="true"]';
