@@ -40,7 +40,7 @@ var _ compare.Finder = NearestAsks{}
 func NewNearestAsks(server *core.Server) NearestAsks { return NearestAsks{server: Of(server)} }
 
 const (
-	nearestLimit = 1
+	nearestLimit = 2
 	nearestWait  = 3 * time.Second
 )
 

@@ -253,7 +253,8 @@ func askComparisonReportArgs(args []string, stdout, stderr io.Writer) (opts askC
 	fs.IntVar(&opts.margin, "margin", 0, fmt.Sprintf("with -judge, how many ms under and over the %d ms beyond the merge base these blocks are too few to tell: within it the report decides nothing and exits 5", askComparisonBeyondBase))
 	fs.BoolVar(&opts.judgeOverlap, "judge-overlap", false, fmt.Sprintf("hold the head to what its comparisons may cost the creates beside them: fewer than %d more creates than at the merge base that waited for a connection, and the create without its search at most %d ms slower at the median",
 		askComparisonMoreWaits, askComparisonBeyondBase))
-	fs.BoolVar(&opts.judgeSearch, "judge-search", false, fmt.Sprintf("hold a try's search at the head, with its wait for a turn, to %d ms at p95 and %d ms at p99, and the comparisons not made to 1 in %d", askComparisonSearchP95Ms, askComparisonSearchP99Ms, askComparisonMadeInSearch))
+	fs.BoolVar(&opts.judgeSearch, "judge-search", false, fmt.Sprintf("hold a try's search at the head, with its wait for a turn, to %d ms at p95 and %d ms at p99, the comparisons not made to 1 in %d, and, as -judge does, the rest of a try and the create without its search to %d ms at p95 and %d ms at p99",
+		askComparisonSearchP95Ms, askComparisonSearchP99Ms, askComparisonMadeInSearch, askComparisonP95Ms, askComparisonP99Ms))
 	fs.Func("note", "a line that the report begins with; repeatable", func(value string) error {
 		opts.notes = append(opts.notes, value)
 		return nil
@@ -353,7 +354,11 @@ func reportAskComparison(opts askComparisonReportOptions) (askComparisonReport, 
 		} else if took := nearestRank(head.TrySearchMs, 99); took > askComparisonSearchP99Ms {
 			outside = append(outside, fmt.Sprintf("the search of a try took %d ms at p99, over %d", took, askComparisonSearchP99Ms))
 		}
-		report.Outside = append(report.Outside, outside...)
+		beside, err := ownWorkOfAskComparisonOutside(head)
+		if err != nil {
+			report.Failed = append(report.Failed, err.Error())
+		}
+		report.Outside = slices.Concat(report.Outside, outside, beside)
 	}
 	return report, nil
 }
@@ -403,14 +408,13 @@ func unmetAskComparisonNeed(need string, sides map[string]askComparisonSide) str
 	return ""
 }
 
-func judgeAskComparison(sides map[string]askComparisonSide, rate float64, margin int64) (outside, near []string, err error) {
-	head, base := sides[askComparisonHead], sides[askComparisonBase]
+func ownWorkOfAskComparisonOutside(head askComparisonSide) (outside []string, err error) {
 	for _, part := range []struct {
 		name  string
 		times []int64
 	}{{"own work of a try", head.TryOwnMs}, {"create without its search", head.CreateAloneMs}} {
 		if len(part.times) == 0 {
-			return nil, nil, fmt.Errorf("the head has no time of the %s to judge", part.name)
+			return nil, fmt.Errorf("the head has no time of the %s to judge", part.name)
 		}
 		for _, bound := range []struct {
 			p    int
@@ -420,6 +424,15 @@ func judgeAskComparison(sides map[string]askComparisonSide, rate float64, margin
 				outside = append(outside, fmt.Sprintf("the %s took %d ms at p%d, over %d", part.name, took, bound.p, bound.most))
 			}
 		}
+	}
+	return outside, nil
+}
+
+func judgeAskComparison(sides map[string]askComparisonSide, rate float64, margin int64) (outside, near []string, err error) {
+	head, base := sides[askComparisonHead], sides[askComparisonBase]
+	outside, err = ownWorkOfAskComparisonOutside(head)
+	if err != nil {
+		return nil, nil, err
 	}
 	if rate == askComparisonShareRate {
 		if head.Named == 0 {

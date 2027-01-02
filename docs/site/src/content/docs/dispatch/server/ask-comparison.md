@@ -71,9 +71,9 @@ The question is then created without a comparison.
 A server process holds at most 32 comparisons at one time.
 One more ends at once for the reason `time`, and the question is created.
 
-Of these, one at a time searches for earlier questions, so that searches do not slow the creates of questions.
+Of these, two at a time search for earlier questions, so that searches do not slow the creates of questions.
 In a project with 57,000 answered questions, a search along the index takes about a tenth of a second, and one that compares the new question with each of them about 3 seconds ([How the search reads](#how-the-search-reads)).
-A search that has no turn within 3 seconds ends its comparison for the reason `time`, so a few slow ones can cost those behind them their comparison.
+A search that has no turn within 3 seconds ends its comparison for the reason `time`, so slow ones can cost those behind them their comparison.
 
 ### How the search reads
 

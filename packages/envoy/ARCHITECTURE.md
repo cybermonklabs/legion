@@ -975,7 +975,8 @@ The six share one module, which pins their dependency versions, and one image; t
   Unlike a search, it keeps a question whose text changed since its vector was made: an answer changes the text, so a question that was answered a moment ago is such a one, and it is the likeliest repeat.
   Where a walk cannot answer whole, it compares every answered question of the project from `embeddings`, and so it does for a parent issue of another project: a slow comparison is better than none.
   `search_read` on the request's line and in the comparison's row names each such slow read, because its time grows with the project.
-  One search runs at a time in a server process, since a second turn makes walks no quicker and several slow reads at once slow the creates beside them; a comparison whose search gets no turn soon is not made.
+  Two searches run at a time in a server process, so that the walks of others go on beside a slow read of every question, and no more, because each such read can take a whole processor for seconds.
+  A comparison whose search gets no turn soon is not made.
 
 - `internal/dispatch/reviewer` holds each call that asks a model about one record: Rewrite, Define, and the comparison's `Settle`.
   `Settle` sends exactly the request whose error rates were measured, with no effort, no thinking and no cache mark, and it asks for one reply.

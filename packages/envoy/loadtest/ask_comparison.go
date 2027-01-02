@@ -670,12 +670,29 @@ var askComparisonWords = struct{ things, acts, times, places []string }{
 	places: []string{"in the north region", "on the shared runners", "for the small projects", "in the public documents", "on the test account", "for every reader"},
 }
 
+var askComparisonPieces = slices.Concat(slices.Repeat([]int{1}, 11), slices.Repeat([]int{2}, 5), slices.Repeat([]int{3}, 7), []int{5})
+
+const askComparisonLongPart = 700
+
 func askComparisonBody(side string, pair, at int) map[string]any {
 	random := rand.New(rand.NewPCG(uint64(pair)<<8|uint64(slices.Index(askComparisonSides, side)), uint64(at)))
 	pick := func(words []string) string { return words[random.IntN(len(words))] }
 	w := askComparisonWords
 	question := fmt.Sprintf("Should %s %s %s, %s? Batch %d of %d has both forms today, and %s would have to %s. If nobody decides, %s stays as it is %s.",
 		pick(w.things), pick(w.acts), pick(w.times), pick(w.places), at+1, pair, pick(w.things), pick(w.acts), pick(w.things), pick(w.times))
-	options := []model.AskOption{{Label: "Yes, " + pick(w.times), Description: "Then we " + pick(w.acts) + "."}, {Label: "No, leave it"}}
+	long := func(text string) string {
+		for len(text) < askComparisonLongPart {
+			text += fmt.Sprintf(" It came up with %s %s: %s had to %s %s.", pick(w.things), pick(w.places), pick(w.things), pick(w.acts), pick(w.times))
+		}
+		return text
+	}
+	options := []model.AskOption{{Label: "Yes, " + pick(w.times), Description: "Then we " + pick(w.acts) + "."}}
+	if pieces := askComparisonPieces[random.IntN(len(askComparisonPieces))]; pieces > 1 {
+		question, options[0].Description = long(question), long(options[0].Description)
+		for range pieces - 2 {
+			options = append(options, model.AskOption{Label: fmt.Sprintf("Yes, as way %d", len(options)+1), Description: long("Then we " + pick(w.acts) + " " + pick(w.times) + ".")})
+		}
+	}
+	options = append(options, model.AskOption{Label: "No, leave it"})
 	return map[string]any{"question": question, "options": options, "urgency": "med"}
 }

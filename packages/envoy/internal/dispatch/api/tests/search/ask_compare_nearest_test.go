@@ -50,7 +50,8 @@ type nearestWorld struct {
 	nearby         int
 	sought         compare.Sought
 	embedder       *apitest.FakeEmbedder
-	walks, stuck   bool
+	walks          bool
+	stuck, once    bool
 	items          map[core.MeaningItemKind]int
 	read           string
 }
@@ -211,8 +212,11 @@ func (w *nearestWorld) server(deps core.Deps) *core.Server {
 	served.Hooks.ForceMeaningVectorWalk, served.MeaningColdBudget = w.walks, 50*time.Millisecond
 	served.Hooks.BeforeMeaningItem = func(_ context.Context, item core.MeaningItemSeen) []string {
 		w.items[item.Kind]++
-		if w.stuck && item.Kind == searchkit.MeaningWalkItemForTest {
+		switch walk := item.Kind == searchkit.MeaningWalkItemForTest; {
+		case walk && w.stuck:
 			return []string{"select pg_sleep(30)"}
+		case walk && w.once:
+			return []string{"set local hnsw.iterative_scan = off"}
 		}
 		return nil
 	}
@@ -476,8 +480,15 @@ func TestQuestionsHiddenAfterTheIndexHeldThemTakeNoPlace(t *testing.T) {
 		}},
 	} {
 		step.hide()
-		if got := slices.Sorted(slices.Values(w.nearest(t, sought))); !slices.Equal(got, want) || w.read != "index" {
-			t.Errorf("once the near questions are %s the search reads by %q and finds\n%s\nwant a walk that finds\n%s", step.name, w.read, strings.Join(got, "\n"), strings.Join(want, "\n"))
+		for _, ends := range []struct {
+			once bool
+			read string
+		}{{false, "index"}, {true, "walk_short"}} {
+			w.once = ends.once
+			if got := slices.Sorted(slices.Values(w.nearest(t, sought))); !slices.Equal(got, want) || w.read != ends.read {
+				t.Errorf("once the near questions are %s, and a walk ends at its first 400 vectors: %t, the search reads by %q and finds\n%s\nwant that it reads by %q and finds\n%s",
+					step.name, ends.once, w.read, strings.Join(got, "\n"), ends.read, strings.Join(want, "\n"))
+			}
 		}
 	}
 }
@@ -638,9 +649,13 @@ func TestTheNearestReadsTakeTurns(t *testing.T) {
 		}()
 		return answer
 	}
-	done, err := searchkit.ServerNearestTurnForTest(server, t.Context())
-	if err != nil {
-		t.Fatalf("take a turn that is free: %v", err)
+	var done func()
+	for turn := range searchkit.NearestLimitForTest {
+		ended, err := searchkit.ServerNearestTurnForTest(server, t.Context())
+		if err != nil {
+			t.Fatalf("take turn %d, which is free: %v", turn+1, err)
+		}
+		done = ended
 	}
 
 	late := read()

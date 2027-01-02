@@ -27,8 +27,8 @@ with loadgen ask-comparison. ask-comparison-job.yaml runs it in a Kubernetes Job
   3   the two after each other; as two Jobs, each with an ASK_RUN of its own, they run side by side
   4   1,000 questions each at the head and the merge base, at 180 a minute on ten times that number,
       each tried before it is created at both, judged by the time of the head's search with its wait
-      for a turn and by how many comparisons are not made. It fails where the merge base's search is
-      not slow
+      for a turn, by how many comparisons are not made and by the creates beside them. It fails where
+      the merge base's search is not slow
   help, -h, --help
       prints this help
 

@@ -283,7 +283,8 @@ The report gives the embedder, the search and the model each the times of the tr
 It also counts the tries by their `search_read`: `index`, `small` for a project too small to walk, or why the search compared every answered question of a large one.
 `report -judge` fails a run whose merge base was not steady: the p95 of its blocks may lie at most 20 ms apart, as far as the head may lie over it.
 With `-margin` it decides nothing, and exits 5, where the head lies within that many ms of that bound: more blocks must then decide.
-`report -judge-search` holds the head's search, with its wait for a turn, to 1,000 ms at p95 and 2,500 ms at p99, and the comparisons not made to 1 in 100.
+`report -judge-search` holds the head's search, with its wait for a turn, to 1,000 ms at p95 and 2,500 ms at p99, the comparisons not made to 1 in 100, and the creates beside the searches to the bounds of `-judge`.
+The questions have as many pieces as production's, one to five, because the search walks the index once for each.
 `loadgen stub-model` stands in for the model, and `loadgen stub-embed -query-delays <file> -delay-documents` for the embedder.
 
 ### Reading the server's time

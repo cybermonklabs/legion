@@ -23,8 +23,11 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 const askComparisonTestEmbedder = "azure:127.0.0.1:8443/example-embed"
@@ -415,6 +418,29 @@ func TestAskComparisonQuestionsStartAtRandomMomentsThatBothSidesShare(t *testing
 	}
 }
 
+func TestAskComparisonQuestionsHaveAsManyPiecesAsThoseOfProduction(t *testing.T) {
+	t.Parallel()
+	const questions = 2400
+	held := map[int]int{}
+	for at := range questions {
+		body := askComparisonBody(askComparisonHead, 1, at)
+		question, options := body["question"].(string), body["options"].([]model.AskOption)
+		if units := len(question); units > asking.MaxQuestionUnits {
+			t.Fatalf("question %d has %d characters, over the %d that Dispatch takes", at, units, asking.MaxQuestionUnits)
+		}
+		held[len(refs.ItemWindows(question, refs.AskParts(model.Ask{Question: question, Options: options}), nil))]++
+	}
+	for pieces, want := range map[int]int{1: 1100, 2: 500, 3: 700, 5: 100} {
+		if got := held[pieces]; got < want-want/5-10 || got > want+want/5+10 {
+			t.Errorf("%d of %d questions have %d pieces, want about %d: %v", got, questions, pieces, want, held)
+		}
+		delete(held, pieces)
+	}
+	if len(held) > 0 {
+		t.Errorf("questions have other numbers of pieces: %v", held)
+	}
+}
+
 type slowClock struct {
 	clock.Clock
 	least time.Duration
@@ -726,6 +752,7 @@ func TestAskComparisonReportJudgesTheSides(t *testing.T) {
 		}, 0, "Result: pass, inside every bound"},
 		{"a few very slow searches", []string{"-judge-search"}, func(b []askComparisonBlock) { setLast(b[head].TrySearchMs, 3, 2501) }, 3, "the search of a try took 2501 ms at p99, over 2500"},
 		{"a share over the search's bound", []string{"-judge-search"}, func(b []askComparisonBlock) { b[head].NotMade["time"] = 3 }, 3, "comparisons not made: 3 of 200 (1.5%), over 1 in 100"},
+		{"creates slow beside the searches", []string{"-judge-search"}, func(b []askComparisonBlock) { setLast(b[head].CreateAloneMs, 11, 501) }, 3, "the create without its search took 501 ms at p95, over 500"},
 		{"a merge base whose searches are slow", []string{"-need", "slow-base-search"}, func(b []askComparisonBlock) { slowBase(b) }, 0, "| the search and its wait for a turn | 200 | 200 | 3,000 | 3,000 | 3,000 |"},
 		{"a merge base whose searches are quicker", []string{"-need", "slow-base-search"}, func(b []askComparisonBlock) {
 			slowBase(b)

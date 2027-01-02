@@ -676,7 +676,10 @@ var NearestAsksArgumentsForTest = nearestAsksArguments
 
 var NearestAsksSQLForTest = nearestAsksSQL
 
-const NearestWaitForTest = nearestWait
+const (
+	NearestLimitForTest = nearestLimit
+	NearestWaitForTest  = nearestWait
+)
 
 func ServerNearestTurnForTest(s *core.Server, ctx context.Context) (done func(), err error) {
 	return Of(s).nearestTurn(ctx)
