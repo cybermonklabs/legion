@@ -112,8 +112,14 @@ func (w *workflowRuntime) launchSelectedTask(ctx context.Context, snapshot dispa
 }
 
 func launchReady(slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt, team string) bool {
-	return slot.LaunchReady && slot.ClosedAt == nil && !slot.Cancelled && team != "" && slot.TeamRun == team &&
-		attempt.TeamRun == team && attempt.TaskKey == slot.Key && attempt.Report == nil
+	return slot.ClosedAt == nil && !slot.Cancelled && team != "" && slot.TeamRun == team &&
+		attempt.TeamRun == team && attempt.TaskKey == slot.Key &&
+		(slot.LaunchReady && attempt.Report == nil || needsJoinedCheckRetirement(attempt))
+}
+
+// Dispatch projects a join beside a standing receipt only when the receipt's launch may retire.
+func needsJoinedCheckRetirement(attempt dispatch.WorkflowAttempt) bool {
+	return attempt.Current && attempt.Report != nil && attempt.JoinedInputAttempt != ""
 }
 
 // taskWorkHold names what holds an issue's task work back.
@@ -847,6 +853,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if err != nil {
 		return err
 	}
+	reportedJoin := needsJoinedCheckRetirement(attempt)
+	if reportedJoin && (!found || !attempt.Report.ForLaunch(launch.Issue, launch.Attempt, launch.Launch, launch.Session)) {
+		return nil
+	}
 	var queued store.LegacyTaskDelivery
 	if issue == snapshot.Issue {
 		queued, err = w.importedQueuedTaskDelivery(ctx, snapshot.Issue, attempt.ID)
@@ -1148,6 +1158,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return err
 		}
 	}
+	if reportedJoin && launch.EndedAt == nil {
+		return nil
+	}
 	var ended uint64
 	if found && launch.EndedAt != nil {
 		if isOutsideTaskLaunch(launch) && launch.ScopeEnd == nil {
@@ -1185,7 +1198,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return w.launchRefused(ctx, client, issue, snapshot.Revision, slot, launch, err)
 		}
 		w.formerWaits.Delete(reportWait{launch.TaskLaunch})
-		if retirement.Receipt != nil {
+		if reportedJoin || retirement.Receipt != nil {
 			w.readTaskIssueAgain(snapshot.Issue)
 			return nil
 		}
@@ -2336,6 +2349,16 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 	}
 	if b.Repository == "" && snapshot.Repository != nil {
 		b.Repository = *snapshot.Repository
+	}
+	if opening == nil && attempt.JoinedInputAttempt != "" {
+		joining, found := taskAttemptOf(snapshot, attempt.JoinedInputAttempt)
+		if !found || joining.Report == nil || !preparedCommit(joining.Report.Commit) {
+			return b, errors.New("Dispatch did not include the report for the selected joined checkout")
+		}
+		// Dispatch also knows pulls recorded on the joining launch but absent from its report.
+		// Ask for the revision it selected and let the receiver resolve the pull.
+		b.Revision = joining.Report.Commit
+		return b, nil
 	}
 	if prepared := attempt.PreparedPlacement; prepared != nil {
 		pull := taskLaunchPull(snapshot, b.Repository, b.PullRequest, opening, false)

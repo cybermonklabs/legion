@@ -40,6 +40,15 @@ func (w *TaskWorkflow) CompletionHead(placement *report.Placement, commit string
 	return TestedHead(placement, commit)
 }
 
+// TestingReportHead keeps the current-head convention for earlier check launches.
+// A launch with a recorded join can only attest the revision it checked out.
+func (w *TaskWorkflow) TestingReportHead(a *TaskAttempt, placement *report.Placement, commit string) string {
+	if w.joinedBasisForPlacement(a, placement).Attempt != "" {
+		return TestedHead(placement, commit)
+	}
+	return w.CompletionHead(placement, commit)
+}
+
 // testedHead is the commit whose checks decide a's stored report. A report stored before Dispatch
 // recorded that commit falls back to TestedHead.
 func testedHead(a *TaskAttempt, placement *report.Placement) string {
@@ -383,6 +392,12 @@ func (task PlanTask) ReviewsWork() bool {
 }
 
 func (w *TaskWorkflow) reviewPulls(a *TaskAttempt, placement *report.Placement, head string) []*TaskPull {
+	if joined := w.joinedBasisForPlacement(a, placement); joined.Attempt != "" {
+		if pull := w.ObservedJoinedPull(joined.Pull); pull != nil {
+			return []*TaskPull{pull}
+		}
+		return nil
+	}
 	if placement.PullRequest > 0 {
 		if pull := w.Pull(placement.Repository, placement.PullRequest); pull != nil {
 			return []*TaskPull{pull}
@@ -447,6 +462,9 @@ func (w *TaskWorkflow) joiningPull(a *TaskAttempt, pull *TaskPull) *TaskPull {
 // no MergeProducer). With holding, the joined pull request must also hold a's report
 // (pullHoldsReport): its head is the reviewed commit, or the gate carried a's receipt to it.
 func (w *TaskWorkflow) joinedPull(a *TaskAttempt, pull *TaskPull, holding bool) *TaskPull {
+	if launch := a.LatestLaunch(); launch != nil && w.JoinedLaunchBasis(a, launch.Number).Attempt != "" {
+		return nil
+	}
 	if w.MergeProducer(pull.Repository, pull.Number) != nil {
 		return nil
 	}

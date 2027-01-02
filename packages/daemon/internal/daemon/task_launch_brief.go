@@ -85,6 +85,9 @@ func renderTaskLaunchBrief(snapshot dispatch.WorkflowSnapshot, attempt dispatch.
 	fmt.Fprintf(&text, "Work on task %s of %s as %s.", launch.Task, launch.Issue, definition.Role)
 	if p.Revision != "" {
 		fmt.Fprintf(&text, "\n\nUse %s at revision %s.", p.Repository, p.Revision)
+		if joining, ok := taskAttemptOf(snapshot, attempt.JoinedInputAttempt); ok && joining.Report != nil && joining.Report.Commit == p.Revision {
+			text.WriteString(" Check this joined revision even if your existing workspace is at another commit. Keep its local work and report the revision you actually checked.")
+		}
 	}
 	if reviewBase != "" && taskUsesReviewRange(definition) {
 		fmt.Fprintf(&text, "\n\nUse %s as the base commit for this review.", reviewBase)
