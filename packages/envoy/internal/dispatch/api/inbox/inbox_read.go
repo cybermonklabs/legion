@@ -65,14 +65,14 @@ var inboxReadReplyThreads = inboxReplyMatchQuery(inboxsql.MyRepliesUnread, "repl
 
 const agentVisibility = `(select arg from agent_visibility)`
 
-func agentVisibilityOf(credential string) string {
-	return `,
-	agent_visibility as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as arg)`
+func withAgentVisibility(credential string) string {
+	return `
+	with agent_visibility as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as arg)`
 }
 
 func inboxAgentRootsQuery(roots, replies, match string) string {
-	return roots + agentVisibilityOf("$5") + `,
-	matched as materialized (
+	return withAgentVisibility("$5") + `,
+	matched as materialized (` + roots + `
 		select r.root_id, agent.session_id, ` + replies + ` as replies, ` + inboxAgentNewestReply + ` as newest` +
 		inboxsql.MyAgentRootsWithFacts(agentVisibility) + `
 		where ` + match + `
@@ -97,7 +97,7 @@ const (
 )
 
 var inboxReadAgentThreads = inboxSeenAgentRootsQuery(
-	inboxsql.MyAgentUnreadRoots(""), inboxAgentUnreadReplies, inboxAgentRepliedThrough)
+	inboxsql.MyAgentUnreadRoots(agentVisibility), inboxAgentUnreadReplies, inboxAgentRepliedThrough)
 
 const inboxReadLockThreads = `
 	select 1 from user_threads t
@@ -167,6 +167,8 @@ type inboxReadThreads struct {
 	replyVersions map[string]int64
 	rootVersions  map[string]string
 	drawnUnread   []string
+
+	uncoveredRoots, uncoveredAnswers []string
 }
 
 func newInboxReadThreads() inboxReadThreads {

@@ -365,7 +365,9 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 // answer from the agent it is addressed to, for each kind of agent that a conversation can be with
 // or begun by and each kind of reader, whether the older build stored the first post as a message
 // or this one stored it as a comment. The first groups the conversations by their parties, the
-// second judges one conversation and the third one post.
+// second judges one conversation and the third one post. access.PartyClause over the person and the
+// agent that wrote an answer, which inboxsql.AgentDismissals asks once for each writer, refuses no
+// answer that access.PostClause passes.
 func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -462,13 +464,21 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 			}
 		}
 		viewer := string(access.VisibilityArgument(resolved))
-		grouped := seenOf(`with `+inboxsql.SeenConversations(inboxsql.MyAgentInboxRoots, "$4")+`
+		grouped := seenOf(`with `+inboxsql.SeenConversations(inboxsql.MyAgentInboxRoots("$4"), "$4")+`
 			select root_id from seen_conversations`, viewer)
-		judged := seenOf(inboxsql.MyAgentInboxRoots+`
+		judged := seenOf(inboxsql.MyAgentInboxRoots("$4")+`
 			select r.root_id from roots r join comments answer on answer.reply_to = r.root_id and answer.body = '`+answered+`' where `+access.PostClause("answer", "$4"), viewer)
 		of := func(clause func(alias, viewer string) string) []string {
 			t.Helper()
-			return seenOf(inboxsql.MyAgentInboxRoots+` select root.id from roots r join comments root on root.id = r.root_id where `+clause("root", "$4"), viewer)
+			return seenOf(inboxsql.MyAgentInboxRoots("$4")+` select root.id from roots r join comments root on root.id = r.root_id where `+clause("root", "$4"), viewer)
+		}
+		byWriter := seenOf(inboxsql.MyAgentInboxRoots("$4")+`
+			select r.root_id from roots r join comments answer on answer.reply_to = r.root_id and answer.body = '`+answered+`'
+			where `+access.PartyClause(`array['person:' || $1, 'session:' || `+access.WritingSession("answer.author")+`]`, "$4"), viewer)
+		for _, root := range judged {
+			if !slices.Contains(byWriter, root) {
+				t.Errorf("%s reads the answer of %q and is refused its writer", reader.name, named([]string{root}))
+			}
 		}
 		for by, seen := range map[string][]string{"SeenConversations": grouped, "ConversationClause": of(access.ConversationClause)} {
 			if !slices.Equal(seen, judged) {
@@ -486,6 +496,45 @@ func TestSeenConversationsAreTheRulesOfAnAnswer(t *testing.T) {
 	if beganAlone != 2 {
 		t.Errorf("%d first posts are read by a reader who does not read an answer, want the two that core wrote to secret", beganAlone)
 	}
+}
+
+// TestALimitedMembersDismissalStandsUntilTheyMayReadAnAnswer: while no project is private, a limited member's dismissal of a
+// conversation stands beside an answer that they may not read, and ends with one that they may read.
+func TestALimitedMembersDismissalStandsUntilTheyMayReadAnAnswer(t *testing.T) {
+	t.Parallel()
+	s := seedInbox(t)
+	const dan = "dan@example.com"
+	created(t, send(t, s.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "OTHER", "name": "Other"}, alice))
+	exec(t, s.db, `insert into people (email, member_kind) values ($1, 'restricted')`, dan)
+	exec(t, s.db, `insert into project_access (project_key, principal_kind, principal, added_by) values ('CORE', 'person', $1, '{"kind":"user","id":"alice@example.com"}')`, dan)
+	exec(t, s.db, `insert into session_projects_filled default values`)
+	exec(t, s.db, `insert into agent_sessions (id, person, target_project_keys) values ('core', $1, '{CORE}'), ('core-2', $1, '{CORE}'), ('other', $1, '{OTHER}')`, alice)
+	exec(t, s.db, `insert into session_projects (session_id, project_key) values ('core', 'CORE'), ('core-2', 'CORE'), ('other', 'OTHER')`)
+	var root string
+	if err := s.db.Pool.QueryRow(t.Context(), `insert into comments (direct_session_id, author, body) values ('core', $1, 'When is it?') returning id::text`,
+		map[string]any{"kind": "user", "id": dan}).Scan(&root); err != nil {
+		t.Fatal(err)
+	}
+	answer := func(session string) {
+		t.Helper()
+		exec(t, s.db, `insert into comments (direct_session_id, reply_to, answers, author, body)
+			values ('core', $1, $1, jsonb_build_object('kind', 'session', 'id', $2::text), 'It is at nine.')`, root, session)
+	}
+	wantListed := func(when string, want bool) {
+		t.Helper()
+		page := read(t, s.db.Pool, request(t, dan, inbox.WaitingOnMe, inbox.StateInbox))
+		if listed := slices.ContainsFunc(page.Agents, func(row inbox.AgentRow) bool { return row.RootID == root }); listed != want {
+			t.Errorf("%s, the Inbox of a limited member has the conversation: %t, want %t", when, listed, want)
+		}
+	}
+	answer("core")
+	wantListed("after an answer", true)
+	exec(t, s.db, `insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values ($1, $2, now())`, dan, root)
+	wantListed("after a dismissal", false)
+	answer("other")
+	wantListed("after an answer that they may not read", false)
+	answer("core-2")
+	wantListed("after an answer that they may read", true)
 }
 
 func read(t *testing.T, pool *store.Pool, r inbox.Request) inbox.Page {
@@ -826,7 +875,8 @@ func TestReadPriorityRank(t *testing.T) {
 
 // TestReadPriorityRankOfAViewer: a priority that an issue inherits from a parent the viewer does not
 // see, or through one, ranks no row for that viewer, and one that the issue advances itself or inherits
-// through parents the viewer sees does.
+// through parents the viewer sees does. The same holds where the rows of priority_members that a row
+// policy would leave out of the viewer's reads are not there.
 func TestReadPriorityRankOfAViewer(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -848,7 +898,7 @@ func TestReadPriorityRankOfAViewer(t *testing.T) {
 	seen, hidden := issue("CORE", "", "first"), issue("SECRET", "", "first")
 	between := issue("SECRET", seen)
 	type ranks struct{ outside, inside string }
-	want := map[string]ranks{}
+	want, threads := map[string]ranks{}, map[string]ranks{}
 	for key, rank := range map[string]ranks{
 		issue("CORE", hidden, "second"):              {"second", "first"},
 		issue("CORE", issue("CORE", seen)):           {"first", "first"},
@@ -860,33 +910,54 @@ func TestReadPriorityRankOfAViewer(t *testing.T) {
 		want[idOf(created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
 			"question": "Ranked?", "asked_of": alice, "actor": sessionActor,
 		}, "")))] = rank
+		thread := idOf(created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "Ranked?"}, alice)))
+		created(t, send(t, s.handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "Ranked.", "reply_to": thread}, bob))
+		threads[thread] = rank
 	}
 	want[s.mine[0]], want[s.mine[1]] = ranks{}, ranks{}
+	threads[s.unread], threads[s.read] = ranks{}, ranks{}
 	makeSecretPrivate(t, s.db)
-	for _, inside := range []bool{false, true} {
+	for _, reader := range []struct {
+		name            string
+		inside, without bool
+	}{
+		{"who sees SECRET", true, false},
+		{"who does not see SECRET", false, false},
+		{"who does not see SECRET, without the rows of its issues", false, true},
+	} {
 		r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
-		if !inside {
+		if !reader.inside {
 			r.Credential = aliceCredential(t, "CORE")
 		}
-		page := read(t, s.db.Pool, r)
-		if len(page.Asks) != len(want) {
-			t.Fatalf("a viewer who sees SECRET %t reads %d asks, want %d", inside, len(page.Asks), len(want))
+		if reader.without {
+			exec(t, s.db, `delete from priority_members where project_key = 'SECRET'`)
 		}
-		for _, row := range page.Asks {
-			id, err := textAt(row.Row, -4)
+		page := read(t, s.db.Pool, r)
+		if len(page.Asks) != len(want) || len(page.Threads) != len(threads) {
+			t.Fatalf("a viewer %s has %d asks and %d threads, want %d and %d", reader.name, len(page.Asks), len(page.Threads), len(want), len(threads))
+		}
+		carries := func(what string, record inbox.Record, at int, rank ranks) {
+			t.Helper()
+			id, err := textAt(record, at)
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, rank := "", want[row.ID].outside
+			got, wanted := "", rank.outside
 			if id != nil {
 				got = *id
 			}
-			if inside {
-				rank = want[row.ID].inside
+			if reader.inside {
+				wanted = rank.inside
 			}
-			if got != rank {
-				t.Errorf("a viewer who sees SECRET %t: ask %s carries the priority %q, want %q", inside, row.ID, got, rank)
+			if got != wanted {
+				t.Errorf("a viewer %s: %s carries the priority %q, want %q", reader.name, what, got, wanted)
 			}
+		}
+		for _, row := range page.Asks {
+			carries("ask "+row.ID, row.Row, -4, want[row.ID])
+		}
+		for _, row := range page.Threads {
+			carries("thread "+row.ThreadID, row.Rank, 1, threads[row.ThreadID])
 		}
 	}
 }

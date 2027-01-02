@@ -44,6 +44,8 @@ func NewMyRepliesCursorForTest(f MyRepliesCursorFieldsForTest) *myRepliesCursor 
 
 var ScanMyReplyAnswerForTest = scanMyReplyAnswer
 
+var SeenMessageMarksQueryForTest = storedMarksOf["message"].held
+
 var ScanMyReplyRowForTest = scanMyReplyRow
 
 var WithAfterForTest = withAfter
