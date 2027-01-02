@@ -424,7 +424,10 @@ go_test_part(
         tags = ["cpu:3"],
     )
     for name, tests in [("store_generated_sql_test", _GENERATED_SQL)] + [
-        (name, [test])
+        (
+            name,
+            [test],
+        )
         for name, test in _GENERATED_SQL_ALONE.items()
     ]
 ]
