@@ -42,6 +42,8 @@ export interface SessionFacts {
   readonly rows: () => readonly SessionRow[];
   /** How long to wait before the lists can be asked again, 0 where nobody answers, and undefined where they answer. */
   readonly listsAway: () => number | undefined;
+  /** Envoy read the session's record and heard it, so its lists name the session again. */
+  readonly heard: (sessionID: string) => void;
   readonly follows: (subject: string) => readonly object[];
   readonly unfollow: (sessionID: string, topics: readonly string[]) => void;
   readonly send: (message: SentMessage) => Promise<SendOutcome>;
@@ -108,13 +110,21 @@ function resolved(sessionID: string, row: SessionRow | undefined, now: number): 
   };
 }
 
+/** The envelope holds the first line of a message, and the frame beside it holds all of a longer one. */
+function messageOf({ payload, payload_summary }: ResolveQuestion["envelope"]): string {
+  const frame = JSON.parse(payload || "{}") as { readonly payload?: { readonly body?: unknown } };
+  const body = frame.payload?.body;
+  const start = payload_summary.replace(/…$/, "");
+  return typeof body === "string" && body.trimStart().startsWith(start) ? body : payload_summary;
+}
+
 async function resolve(question: ResolveQuestion, facts: SessionFacts): Promise<Response> {
   const { envelope, session_id } = question;
   const outcome = await facts.send({
     connected_only: question.connected_only,
     expects_reply: envelope.expects_reply,
     idempotency_key: envelope.dedupe_key.slice(`agent.${session_id}.`.length),
-    message: envelope.payload_summary,
+    message: messageOf(envelope),
     payload: envelope.payload,
     source: envelope.source,
     target_session: session_id,
@@ -171,6 +181,7 @@ export async function answerDispatch(
       const { session_id } = body as { readonly session_id: string };
       const row = facts.rows().find(({ session }) => session.session_id === session_id);
       if (row?.unreadable) return away();
+      if (row?.state === "live") facts.heard(session_id);
       return Response.json(resolved(session_id, row, now));
     }
     case "resolve":

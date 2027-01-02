@@ -260,6 +260,7 @@ const sessionFacts: SessionFacts = {
     if (state.lists === "ok") return undefined;
     return state.lists === "refilling" ? state.listsRetryAfterSeconds : 0;
   },
+  heard: (sessionID) => state.liveSessions.add(sessionID),
   rows: () => state.sessions.map(sessionRow),
   send: takeSend,
   store: (publicationID) => {
