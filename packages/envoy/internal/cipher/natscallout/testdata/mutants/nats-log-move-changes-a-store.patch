@@ -1,0 +1,14 @@
+# nats-log-move-changes-a-store: the command that moves the log may change the settings of each store.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEachLoginOfTheLogsMoveMakesItsOwnCallsAlone
+--- a/packages/envoy/natsgrant/log_move.go
++++ b/packages/envoy/natsgrant/log_move.go
+@@ -47,7 +47,7 @@
+ func logMoveReads(streams, readers []string) []string {
+ 	var calls []string
+ 	for _, stream := range streams {
+-		calls = append(calls, jsAPI+"STREAM.INFO."+stream, jsAPI+"STREAM.MSG.GET."+stream, jsAPI+"CONSUMER.LIST."+stream)
++		calls = append(calls, jsAPI+"STREAM.INFO."+stream, jsAPI+"STREAM.MSG.GET."+stream, jsAPI+"STREAM.UPDATE."+stream, jsAPI+"CONSUMER.LIST."+stream)
+ 		for _, reader := range readers {
+ 			calls = append(calls, jsAPI+"CONSUMER.MSG.NEXT."+stream+"."+reader)
+ 		}

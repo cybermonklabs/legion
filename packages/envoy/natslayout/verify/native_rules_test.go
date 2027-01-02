@@ -157,6 +157,7 @@ func nativeHoles() []nativeHole {
 
 		{"a-program-beside-a-store", storeOccupant, places(catchupStore, store), RuleStoreOccupant, "catchup-store/catchup-store"},
 		{"the-move-in-an-account-that-gets-no-store", storeOccupant, places(natslayout.Occupant{Kind: natsgrant.KindLogMove, User: natslayout.OperatorUser(mailboxes)}, mailboxes), RuleStoreOccupant, "log-move/operator-mailboxes"},
+		{"the-service-of-the-move-there", storeOccupant, places(natslayout.Occupant{Kind: natsgrant.KindLogStores, User: natslayout.OperatorUser(mailboxes)}, mailboxes), RuleStoreOccupant, "log-stores/operator-mailboxes"},
 		{"the-backup-of-another-store", storeOccupant, places(natslayout.Occupant{Kind: natslayout.KindBackup, User: "backup-store"}, mailboxes), RuleStoreOccupant, "backup/backup-store"},
 		{"the-log", storePlaced, func(t *testing.T, in *Input) {
 			streams := mustAccount(t, &in.Layout, store).JetStream

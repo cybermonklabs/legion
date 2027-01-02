@@ -3227,7 +3227,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Its error counts the readers of each store and names no reader and no subject, since both can hold the name of a project or a session.
 
 - `natslevel` names the login levels of a clustered hub and holds their records, one file for each level above 0: a list of subjects, with the grants that are exempt from each.
-  No client that signs in at that level can publish on a subject of the list, except one with an exempt grant, and the command that moves the log while a deployment lists its login.
+  No client that signs in at that level can publish on a subject of the list, except one with an exempt grant, and the service of the log's move while a deployment lists its login.
   The hub's render, the auth service and `natsgrant` take a level's names from it, and it imports the standard library alone, because a record that stood in the package that it judges could change with it.
 
 - The [infrastructure component](infra/ARCHITECTURE.md#nats-authorization) owns the hub's authorization assembly and the checks on static users.
@@ -3878,6 +3878,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The log and the stores beside it leave one set of NATS servers for another by `envoy-infra log-move` (`infra/logmove`), as mirrors that become the stores, so each message keeps its number and each store its identity and its metadata.
   Two open copies of a store would each take messages that the other lacks, so a new store opens only while the old one takes nothing, and the old one opens again only while no new one has taken a message.
+  Two logins share the move, so that no token that reads the log can also change it: the command's (`log-move`) reads the stores and changes nothing, and the service's (`log-stores`) changes the stores and reads no message.
+  The command asks the service for each change on `envoy.log_stores.v1.<store>.<act>`, where no other login can publish.
   How far the move came stands in the stores' metadata alone (`topology.LogMoveMetadataKey`), so another process can end what one began.
   The topology step leaves a store with that key as it is: the declared settings would open a held store, or make a filling mirror a store of its own.
   The mirrors fill over a link that carries their own calls and messages alone (`natslayout.Layout.Linked`): an account of the new servers in which no user sits has one export for each of them, so a program on one side reaches nothing on the other.
@@ -4820,7 +4822,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A connection with that rule stays open however often a server refuses it (`nats.IgnoreAuthErrorAbort`), because not everything opened on it moves to a new one: the listener's store of used broker tokens would refuse every token until a restart.
   The daemon's login by seed keeps nats.go's own wait, because nats.go closes such a connection for good once a server refuses it twice in a row for the same reason.
   Each service login draws its own length evenly between 70 and 100 percent of the smaller of its maximum, which is `natsgrant.MailLoginLife` for a login that hands out mail, and the rest of its token, so two copies that sign in together need not end together.
-  With less than two minutes left it gets all that is left, without a draw; `operator`, `topology` and `log-move`, sessions and ClickHouse get no draw.
+  With less than two minutes left it gets all that is left, without a draw; `operator`, `topology` and `log-stores`, sessions and ClickHouse get no draw.
   Every wait for an old grant to end counts from the maximum, never a draw.
 
 - One auth service answers two sets of hub servers, today's and those with the layout `native`, each on a connection of its own (`cmd/cipherd/nats_sets.go`).
@@ -4899,7 +4901,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `natsgrant.DeniedFamilies` computes from the two which families every grant but a writer's refuses, for a check outside this repository.
   An entry of `natsgrant.Builders` lacks the protected-consumer denies, which come from a deployment's own lists.
 
-- With `BROKER_NATS_STREAMS_OPERATOR_MADE` true on every replica of the auth service and `streamsOperatorMade` true on the clustered hub, only the topology Job, the operator while the writer hold is held, and the command that moves the log while a deployment lists its login, can create or update a stream, since either call carries a configuration that can read every stream of the account.
+- With `BROKER_NATS_STREAMS_OPERATOR_MADE` true on every replica of the auth service and `streamsOperatorMade` true on the clustered hub, only the topology Job, the operator while the writer hold is held, and the service of the log's move while a deployment lists its login, can create or update a stream, since either call carries a configuration that can read every stream of the account.
   The first takes a stream's create, update, delete and restore out of the auth service's other answers, the second out of every static user but the auth service's own, since a static user never asks the auth service, both through `natsgrant.ForCallout`.
   The auth service's own user renders as given, so with `streamsOperatorMade` true the hub refuses that user any grant but the auth service's: subscribe `$SYS.REQ.USER.AUTH`, and publish under `$SYS._INBOX.`.
   The Job's grant names the streams of its table and the update of `ENVOY_NOTIFICATIONS`, and holds no restore, and no delete but that of `topology.LeftoverStream`.

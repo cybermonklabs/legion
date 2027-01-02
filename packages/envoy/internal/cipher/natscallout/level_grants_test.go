@@ -38,6 +38,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		config.NATSSessionMove:   "kind:" + natsgrant.KindSessionMove,
 		config.NATSConnectionCut: "ConnectionCut",
 		config.NATSLogMove:       "LogMoveSource",
+		config.NATSLogStores:     "LogStoresSource",
 		config.NATSFanout:        "kind:" + natsgrant.KindFanout, config.NATSFanoutAnswer: "FanoutAnswer",
 		config.NATSSessionWatch:   "SessionWatch",
 		config.NATSWakeAdvisories: "WakeAdvisories",
@@ -93,10 +94,16 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	}
 	require.Positive(t, stores, "no layout step declares a store account")
 	for _, user := range natslayout.LogMoveUsers()[1:] {
-		entry := config.NATSService{Kind: config.NATSLogMove, AllProjects: true}
-		decision, placed := serviceDecision(entry, user, serviceGrant(entry), layouts[natslayout.StepNative])
-		require.True(t, placed, user)
-		grants = append(grants, grant{"LogMoveTarget", issued(inventory, decision), natslayout.LogMoveStores()[decision.Account]})
+		for kind, builder := range map[config.NATSServiceKind]string{config.NATSLogMove: "LogMoveTarget", config.NATSLogStores: "LogStoresTarget"} {
+			entry := config.NATSService{Kind: kind, AllProjects: true}
+			decision, placed := serviceDecision(entry, user, serviceGrant(entry), layouts[natslayout.StepNative])
+			require.True(t, placed, user)
+			var moved []string
+			if kind == config.NATSLogStores {
+				moved = natslayout.LogMoveStores()[decision.Account]
+			}
+			grants = append(grants, grant{builder, issued(inventory, decision), moved})
+		}
 	}
 	for _, kind := range config.NATSServiceKinds() {
 		phases := []natsgrant.OperatorPhase{""}

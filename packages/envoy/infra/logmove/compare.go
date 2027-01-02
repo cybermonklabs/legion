@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -65,18 +67,28 @@ func (c *cursor) next() (copied, bool) {
 	return first, true
 }
 
-func makeCursor(ctx context.Context, at Asker, stream string) (name, server string, err error) {
+func makeCursor(ctx context.Context, at Asker, stream, name string) (server string, err error) {
+	if err := deleteCursor(ctx, at, stream, name); err != nil {
+		return "", err
+	}
 	var made struct {
-		Name    string       `json:"name"`
 		Cluster *clusterInfo `json:"cluster"`
 	}
-	err = call(ctx, at, "CONSUMER.CREATE."+stream, settings{"stream_name": stream, "config": settings{
-		"deliver_policy": "all", "ack_policy": "none", "replay_policy": "instant", "num_replicas": 1, "mem_storage": true, "inactive_threshold": int64(2 * placeWait),
+	err = call(ctx, at, "CONSUMER.CREATE."+stream+"."+name, settings{"stream_name": stream, "config": settings{
+		"name": name, "deliver_policy": "all", "ack_policy": "none", "replay_policy": "instant", "num_replicas": 1, "mem_storage": true, "inactive_threshold": int64(2 * placeWait),
 	}}, &made)
 	if err == nil && made.Cluster != nil {
 		server = made.Cluster.Leader
 	}
-	return made.Name, server, err
+	return server, err
+}
+
+func deleteCursor(ctx context.Context, at Asker, stream, name string) error {
+	err := call(ctx, at, "CONSUMER.DELETE."+stream+"."+name, settings{}, nil)
+	if refusedWith(err, codeConsumerNotFound) {
+		return nil
+	}
+	return err
 }
 
 func follow(ctx context.Context, at Asker, stream, name, server string, upTo uint64) *cursor {
@@ -84,7 +96,7 @@ func follow(ctx context.Context, at Asker, stream, name, server string, upTo uin
 	c := &cursor{server: server, read: read}
 	go func() {
 		defer close(read)
-		defer func() { _ = call(context.WithoutCancel(ctx), at, "CONSUMER.DELETE."+stream+"."+name, settings{}, nil) }()
+		defer func() { _ = deleteCursor(context.WithoutCancel(ctx), at, stream, name) }()
 		var delivered uint64
 		for {
 			messages, err := fetch(ctx, at, apiPrefix+"CONSUMER.MSG.NEXT."+stream+"."+name, fmt.Appendf(nil, `{"batch":%d,"max_bytes":%d,"no_wait":true}`, batch, batchRoom), batch)
@@ -166,7 +178,8 @@ func (m *Move) compare(ctx context.Context, p *pair) error {
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	name, server, err := makeCursor(ctx, m.Old, p.Stream)
+	name := natsgrant.LogCompareReaders()[0]
+	server, err := makeCursor(ctx, m.Old, p.Stream, name)
 	if err != nil {
 		return err
 	}
@@ -234,17 +247,19 @@ func (p *pair) cursors(ctx context.Context, upTo uint64) ([]*cursor, error) {
 			wanted[follower.Name] = true
 		}
 	}
+	names := natsgrant.LogCompareReaders()
+	if len(wanted) > len(names) {
+		return nil, fmt.Errorf("%d servers have it, and %d readers compare it", len(wanted), len(names))
+	}
 	var copies []*cursor
 	rest := readPause
 	for end := time.Now().Add(placeWait); len(wanted) > 0; {
-		name, server, err := makeCursor(ctx, p.To, p.Stream)
+		name := names[len(copies)]
+		server, err := makeCursor(ctx, p.To, p.Stream, name)
 		if err != nil {
 			return nil, err
 		}
 		if !wanted[server] {
-			if err := call(ctx, p.To, "CONSUMER.DELETE."+p.Stream+"."+name, settings{}, nil); err != nil {
-				return nil, err
-			}
 			if time.Now().After(end) {
 				return nil, fmt.Errorf("no reader came to %v in %s, so look whether it is behind", slices.Sorted(maps.Keys(wanted)), placeWait)
 			}

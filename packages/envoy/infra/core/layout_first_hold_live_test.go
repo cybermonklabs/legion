@@ -753,7 +753,7 @@ func TestNoUserIsLeftInG(t *testing.T) {
 	}
 	conns = append(conns, mustConnect(t, r.s.url, rigSessions))
 	for _, entry := range rigServices {
-		if entry.kind == natsgrant.KindConnectionCut || entry.kind == natsgrant.KindLogMove {
+		if entry.kind == natsgrant.KindConnectionCut || entry.kind == natsgrant.KindLogMove || entry.kind == natsgrant.KindLogStores {
 			continue
 		}
 		c, err := service(t, r.s.url, entry.kind, "", "")

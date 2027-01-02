@@ -1,14 +1,14 @@
-# nats-log-move-answers-where-the-operator-listens: the answers to the move come where the operator's login listens too.
+# nats-log-move-answers-where-the-operator-listens: the answers to the command come where the operator's login listens too.
 # package: ./internal/cipher/natscallout/
-# must fail: TestNoOtherLoginHearsTheAnswersOfTheLoginThatMovesTheLog
+# must fail: TestNoOtherLoginHearsTheMoveOfTheLogOrAsksForItsChanges
 --- a/packages/envoy/natsgrant/log_move.go
 +++ b/packages/envoy/natsgrant/log_move.go
-@@ -2,7 +2,7 @@
- 
- // LogMoveInbox is the inbox prefix (nats.CustomInboxPrefix) of envoy-infra log-move, whose answers hold the
- // messages of the log. So no other login may subscribe below it.
--const LogMoveInbox = ReplyRoot + "._log_move"
-+const LogMoveInbox = OperatorInbox
- 
- // LogMoveSource is the grant by which envoy-infra log-move works on the servers that the log leaves. Of each
- // of streams it reads the state, the messages and the readers, and changes the settings. It deletes no
+@@ -8,7 +8,7 @@
+ const (
+ 	// LogMoveInbox is the inbox prefix (nats.CustomInboxPrefix) of the command, whose answers hold the messages
+ 	// of the log. So no other login may subscribe below it.
+-	LogMoveInbox = ReplyRoot + "._log_move"
++	LogMoveInbox = OperatorInbox
+ 	// LogStoresInbox is the inbox prefix of the service.
+ 	LogStoresInbox = ReplyRoot + "._log_stores"
+ 	// LogStoresRequests is the prefix of the requests.

@@ -44,26 +44,27 @@ func newServers() string {
 	return fmt.Sprintf(`
 accounts {
   PLAIN { jetstream: enabled, users: [{user: plain, password: plain}] }
-  MOVED { jetstream: enabled, users: [{user: moved, password: moved}, %s], imports: [
-    {service: {account: HUB_LINK, subject: "%[2]s.CONSUMER.CREATE.*"}}
-    {service: {account: HUB_LINK, subject: "%[2]s.CONSUMER.DELETE.*.*"}}
+  MOVED { jetstream: enabled, users: [{user: moved, password: moved}, %s, %s], imports: [
+    {service: {account: HUB_LINK, subject: "%[3]s.CONSUMER.CREATE.*"}}
+    {service: {account: HUB_LINK, subject: "%[3]s.CONSUMER.DELETE.*.*"}}
     {service: {account: HUB_LINK, subject: "$JS.FC.*.*.*"}}
     {stream: {account: HUB_LINK, subject: "MIRROR.>"}}
   ]}
   HUB_LINK { exports: [
-    {service: "%[2]s.CONSUMER.CREATE.*"}, {service: "%[2]s.CONSUMER.DELETE.*.*"}, {service: "$JS.FC.*.*.*"}, {stream: "MIRROR.>"}
+    {service: "%[3]s.CONSUMER.CREATE.*"}, {service: "%[3]s.CONSUMER.DELETE.*.*"}, {service: "$JS.FC.*.*.*"}, {stream: "MIRROR.>"}
   ]}
 }
 no_auth_user: plain
 leafnodes { listen: "127.0.0.1:-1", authorization { user: link, password: link, account: HUB_LINK } }
-`, user("mover", "mover", natsgrant.LogMoveTarget([]string{"*"})), natslayout.OldHubAPI)
+`, user("mover", "mover", natsgrant.LogMoveTarget([]string{"*"})), user("keeper", "keeper", natsgrant.LogStoresTarget([]string{"*"})), natslayout.OldHubAPI)
 }
 
 type hubs struct {
-	old, new       *testnats.Cluster
-	oldAt, newAt   Conn
-	source, target Conn
-	stores, nextID atomic.Int64
+	old, new           *testnats.Cluster
+	oldAt, newAt       Conn
+	source, target     Conn
+	keepsOld, keepsNew Conn
+	stores, nextID     atomic.Int64
 }
 
 func startHubs(t *testing.T) *hubs {
@@ -77,13 +78,14 @@ func startHubs(t *testing.T) *hubs {
 	mover.Publish = append(mover.Publish, apiPrefix+"CONSUMER.INFO.*.*")
 	h.old = storeRoom.StartNamedCluster(t, "old", 3, fmt.Sprintf(`
 accounts {
-  ALL { jetstream: enabled, mappings: { "%s.>": "$JS.API.>" }, users: [{user: plain, password: plain}, %s] }
+  ALL { jetstream: enabled, mappings: { "%s.>": "$JS.API.>" }, users: [{user: plain, password: plain}, %s, %s] }
 }
 leafnodes { remotes: [ { urls: [%s], account: ALL } ] }
 no_auth_user: plain
-`, natslayout.OldHubAPI, user("mover", "mover", mover), strings.Join(remotes, ", ")), "")
+`, natslayout.OldHubAPI, user("mover", "mover", mover), user("keeper", "keeper", natsgrant.LogStoresSource([]string{"*"})), strings.Join(remotes, ", ")), "")
 	h.oldAt, h.newAt = connect(t, h.old, "plain", ""), connect(t, h.new, "moved", "")
 	h.source, h.target = connect(t, h.old, "mover", natsgrant.LogMoveInbox), connect(t, h.new, "mover", natsgrant.LogMoveInbox)
+	h.keepsOld, h.keepsNew = connect(t, h.old, "keeper", natsgrant.LogStoresInbox), connect(t, h.new, "keeper", natsgrant.LogStoresInbox)
 	awaitLinks(t, h.old)
 	return h
 }

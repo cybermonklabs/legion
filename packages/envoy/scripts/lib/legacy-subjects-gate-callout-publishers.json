@@ -20,6 +20,7 @@
     "jsread": false,
     "listener": true,
     "log-move": false,
+    "log-stores": false,
     "measure": false,
     "operator": true,
     "ossv-find": false,

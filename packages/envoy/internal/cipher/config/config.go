@@ -1292,11 +1292,15 @@ type Config struct {
 	// ServiceAccount, and a deployment lists one, since two readers of the one durable would each
 	// take a share of the wakes;
 	// log-move, envoy-infra log-move, which a deployment lists for the time of a move alone: on servers with no
-	// layout step, those that the log leaves, its grant reads the stores that move and changes their settings
-	// (natsgrant.LogMoveSource), and on those of the step native it makes, fills, deletes and purges them in the
-	// account that holds them (natsgrant.LogMoveTarget), as the CONNECT user of that account's operator
-	// (natslayout.LogMoveUsers). It hears its answers below _INBOX_envoy._log_move alone. It takes no machine id,
-	// requires * and a Kubernetes ServiceAccount, and a deployment lists one;
+	// layout step, those that the log leaves, its grant reads the stores that move (natsgrant.LogMoveSource), and so it does on those
+	// of the step native, in the account that holds them (natsgrant.LogMoveTarget), as the CONNECT user of that
+	// account's operator (natslayout.LogMoveUsers). It changes nothing: it asks log-stores for each change. It hears
+	// its answers below _INBOX_envoy._log_move alone. It takes no machine id, requires * and a Kubernetes
+	// ServiceAccount, and a deployment lists one;
+	// log-stores, envoy-infra log-stores, the service that makes those changes, listed for the same time and with an
+	// account of its own: it holds and opens the stores that the log leaves (natsgrant.LogStoresSource), and makes,
+	// fills, opens and deletes the new ones (natsgrant.LogStoresTarget), as the same CONNECT users. It reads no
+	// message. It takes no machine id, requires * and a Kubernetes ServiceAccount, and a deployment lists one;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold, and which may also list and end
 	// any person's sign-ins (/v1/person-signins) and that person's own machine logins
@@ -1370,8 +1374,8 @@ type Config struct {
 	// refusing every client but the operator and the connection-cut login until a row that verifies is
 	// written.
 	// BROKER_NATS_STREAMS_OPERATOR_MADE, true or false, default false, is whether the auth service
-	// answers every client but the operator, the topology service and the login that moves the log
-	// (NATSLogMove, which a deployment lists for the move alone) without a stream create, update,
+	// answers every client but the operator, the topology service and the service of the log's move
+	// (NATSLogStores, which a deployment lists for the move alone) without a stream create, update,
 	// delete or restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
 	// audit/drill, a stream that cannot exist: false, every client is answered its kind's grant
 	// whole, stream calls included, so a program that makes its own streams keeps the calls its start

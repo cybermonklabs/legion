@@ -1,0 +1,14 @@
+# nats-log-move-the-topology-asks-too: the topology service may ask for a change of a store too.
+# package: ./internal/cipher/natscallout/
+# must fail: TestNoOtherLoginHearsTheMoveOfTheLogOrAsksForItsChanges
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -1226,7 +1226,7 @@
+ 	publish = append(publish,
+ 		jsAPI+"STREAM.INFO."+topology.LeftoverStream, jsAPI+"STREAM.DELETE."+topology.LeftoverStream,
+ 		jsAPI+"CONSUMER.INFO."+topology.LeftoverStream+"."+topology.LeftoverStreamReader)
+-	return built(Permissions{Publish: publish, Subscribe: []string{TopologyInbox + ".>"}})
++	return built(Permissions{Publish: append(publish, LogStoresRequests+".>"), Subscribe: []string{TopologyInbox + ".>"}})
+ }
+ 
+ func declaredConsumerCalls(store topology.Store) []string {

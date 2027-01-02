@@ -115,12 +115,15 @@ What runs under this account can write the record of any session, end the list o
 The auth service sees only the account, so the deployment keeps that rule.
 A broker that gives the kind no rights admits no login of the tool, and one that does not know it refuses to start, so deploy this release before adding the entry.
 
-The `log-move/-/*=<account>` kind admits `envoy-infra log-move`, the command that moves the message log to other servers.
-It takes no machine ID and only the scope `*`, its account must be a Kubernetes service account, and a deployment lists one such entry.
-Servers without a layout step are the ones that the log leaves: there it signs in as `service` and gets `natsgrant.LogMoveSource`.
-On servers of the step `native` it signs in as the operator user of each account that gets a store, and gets `natsgrant.LogMoveTarget` for the stores that move there (`natslayout.LogMoveStores`).
-Its answers come under `_INBOX_envoy._log_move` (`natsgrant.LogMoveInbox`), which no other grant names, since they hold the messages of the log.
-`natsgrant.LogMoveTarget` deletes and purges the log, so keep the entry only for the time of the move: `packages/envoy/infra/docs/nats-hub.md` has the steps.
+Two kinds belong to the move of the message log to other servers.
+`log-move/-/*=<account>` admits the command `envoy-infra log-move`, which reads the stores and changes nothing.
+`log-stores/-/*=<account>` admits the service `envoy-infra log-stores`, which changes the stores when the command asks, and reads no message.
+Each takes no machine ID and only the scope `*`, its account must be a Kubernetes service account, and a deployment lists one entry of each, with two different accounts.
+Servers without a layout step are the ones that the log leaves: there each signs in as `service` and gets `natsgrant.LogMoveSource` or `natsgrant.LogStoresSource`.
+On servers of the step `native` each signs in as the operator user of every account that gets a store, and gets `natsgrant.LogMoveTarget` or `natsgrant.LogStoresTarget` for the stores that move there (`natslayout.LogMoveStores`).
+The command's answers come under `_INBOX_envoy._log_move` (`natsgrant.LogMoveInbox`), which no other grant names, since they hold the messages of the log.
+Only the command may publish below `envoy.log_stores.v1` (`natsgrant.LogStoresRequests`), where the service hears what to change.
+`natsgrant.LogStoresTarget` deletes and purges the log, so keep both entries only for the time of the move: `packages/envoy/infra/docs/nats-hub.md` has the steps.
 
 With `BROKER_NATS_URLS` set, the auth service also requires `BROKER_NATS_LEGION_PROJECTS` and
 `BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.

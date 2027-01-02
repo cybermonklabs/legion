@@ -91,12 +91,49 @@ func (a Authorization) validateCallout() error {
 			}
 		}
 		for i, u := range a.Users {
-			if a.StreamsOperatorMade && u.NKey != "" && u.Name != a.Callout.ServiceUser && len(a.renderedPublish(u).Allow) == 0 {
+			if u.NKey == "" {
+				continue
+			}
+			if err := a.reachesLogMove(u); err != nil {
+				return fmt.Errorf("%s %q: %w", u.label(i), u.Name, err)
+			}
+			if a.StreamsOperatorMade && u.Name != a.Callout.ServiceUser && len(a.renderedPublish(u).Allow) == 0 {
 				return fmt.Errorf("%s %q: beside a callout, with the streams operator-made (streamsOperatorMade), a static user publishes no stream create, update, delete or restore, and it holds nothing else to publish; nats-server reads an empty publish allow list as every subject", u.label(i), u.Name)
 			}
 		}
 	}
 	return a.validatePrivateProjects()
+}
+
+func (a Authorization) reachesLogMove(u User) error {
+	for _, r := range []struct {
+		rules           *Rules
+		where, subject  string
+		what, belongsTo string
+	}{
+		{u.Subscribe, "subscribe", natsgrant.LogMoveInbox + ".>", "gets the messages of the log", "envoy-infra log-move"},
+		{u.Subscribe, "subscribe", natsgrant.LogStoresInbox + ".>", "gets its answers", "envoy-infra log-stores"},
+		{u.Subscribe, "subscribe", natsgrant.LogStoresRequests + ".>", "gets its requests", "envoy-infra log-stores"},
+		{a.renderedPublish(u), "publish", natsgrant.LogStoresRequests + ".>", "takes each request as envoy-infra log-move's", "envoy-infra log-stores"},
+	} {
+		if entry, reaches := r.rules.reaches(r.subject); reaches {
+			return fmt.Errorf("%s.allow %q reaches %s, where %s %s: beside a callout no static user does, since it never asks the auth service", r.where, entry, r.subject, r.belongsTo, r.what)
+		}
+	}
+	return nil
+}
+
+func (r Rules) reaches(subject string) (entry string, reaches bool) {
+	if slices.ContainsFunc(r.Deny, func(deny string) bool { return bus.SubjectContains(deny, subject) }) {
+		return "", false
+	}
+	for _, entry := range r.Allow {
+		allowed, _, _ := strings.Cut(entry, " ")
+		if natsgrant.SubjectsOverlap(allowed, subject) {
+			return entry, true
+		}
+	}
+	return "", false
 }
 
 func (a Authorization) validatePrivateProjects() error {

@@ -130,7 +130,8 @@ func TestAFetchedMessageAnswersNoOtherRequest(t *testing.T) {
 	require.NoError(t, createStream(t.Context(), at, settings{"name": "STORED", "subjects": []string{"stored.>"}, "storage": "memory"}))
 	_, err := at.Request("stored.one", []byte("a stored message"), askWait)
 	require.NoError(t, err)
-	name, _, err := makeCursor(t.Context(), at, "STORED")
+	const name = "compared"
+	_, err = makeCursor(t.Context(), at, "STORED", name)
 	require.NoError(t, err)
 	asked := make(chan *nats.Msg, 1)
 	_, err = at.ChanSubscribe("slow", asked)
@@ -184,7 +185,8 @@ func TestAReaderGoesOnWhereABatchFillsItsRoom(t *testing.T) {
 		_, err := at.Request("stored.large", make([]byte, 900<<10), askWait)
 		require.NoError(t, err)
 	}
-	name, server, err := makeCursor(t.Context(), at, "STORED")
+	const name = "compared"
+	server, err := makeCursor(t.Context(), at, "STORED", name)
 	require.NoError(t, err)
 	c := follow(t.Context(), at, "STORED", name, server, messages)
 	for seq := range uint64(messages) {
@@ -196,7 +198,7 @@ func TestAReaderGoesOnWhereABatchFillsItsRoom(t *testing.T) {
 	require.False(t, going)
 	require.NoError(t, c.failed)
 
-	name, _, err = makeCursor(t.Context(), at, "STORED")
+	_, err = makeCursor(t.Context(), at, "STORED", name)
 	require.NoError(t, err)
 	take := func(room int) []*nats.Msg {
 		some, err := at.Fetch(t.Context(), apiPrefix+"CONSUMER.MSG.NEXT.STORED."+name, fmt.Appendf(nil, `{"batch":2,"max_bytes":%d,"no_wait":true}`, room), 2)
@@ -229,7 +231,8 @@ func TestAReaderThatIsNotKnownYetIsAskedAgain(t *testing.T) {
 	require.NoError(t, createStream(t.Context(), at, settings{"name": "STORED", "subjects": []string{"stored.>"}, "storage": "memory"}))
 	_, err := at.Request("stored.one", []byte("a stored message"), askWait)
 	require.NoError(t, err)
-	name, server, err := makeCursor(t.Context(), at, "STORED")
+	const name = "compared"
+	server, err := makeCursor(t.Context(), at, "STORED", name)
 	require.NoError(t, err)
 	c := follow(t.Context(), at, "STORED", name, server, 1)
 	one, going := c.next()

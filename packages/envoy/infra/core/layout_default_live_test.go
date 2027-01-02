@@ -140,7 +140,7 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 				require.Contains(t, string(login.Data), natsgrant.KindFanout)
 			case natsgrant.KindFanoutAnswer:
 				answersFollowers(t, s.url, c)
-			case natsgrant.KindLogMove:
+			case natsgrant.KindLogMove, natsgrant.KindLogStores:
 				settings := parseAPIRequest(t, "$JS.API.STREAM.INFO."+bus.Stream)
 				provideReviewedStores(t, store, []apiRequest{settings}, 1)
 				requireSucceeded(t, c.Conn, settings)

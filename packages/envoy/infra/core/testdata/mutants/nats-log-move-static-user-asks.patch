@@ -1,0 +1,13 @@
+# nats-log-move-static-user-asks: the hub takes a static user that may ask for a change of the log's stores.
+# package: ./infra/core/
+# must fail: TestValidateRefusesAStaticUserThatReachesTheMoveOfTheLog
+--- a/packages/envoy/infra/core/nats_callout.go
++++ b/packages/envoy/infra/core/nats_callout.go
+@@ -114,7 +114,6 @@
+ 		{u.Subscribe, "subscribe", natsgrant.LogMoveInbox + ".>", "gets the messages of the log", "envoy-infra log-move"},
+ 		{u.Subscribe, "subscribe", natsgrant.LogStoresInbox + ".>", "gets its answers", "envoy-infra log-stores"},
+ 		{u.Subscribe, "subscribe", natsgrant.LogStoresRequests + ".>", "gets its requests", "envoy-infra log-stores"},
+-		{a.renderedPublish(u), "publish", natsgrant.LogStoresRequests + ".>", "takes each request as envoy-infra log-move's", "envoy-infra log-stores"},
+ 	} {
+ 		if entry, reaches := r.rules.reaches(r.subject); reaches {
+ 			return fmt.Errorf("%s.allow %q reaches %s, where %s %s: beside a callout no static user does, since it never asks the auth service", r.where, entry, r.subject, r.belongsTo, r.what)

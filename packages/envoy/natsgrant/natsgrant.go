@@ -1295,7 +1295,7 @@ var streamConfigurationCalls = []string{
 // nats-server applies after the allow list. One exception: the two audit drills keep the delete of
 // audit/drill, a stream that cannot exist, with no deny for it, since a deny wins over an allow.
 // internal/cipher/natscallout answers every connection but the operator's, the topology service's
-// and that of the login that moves the log (LogMoveSource and LogMoveTarget), which a deployment lists for the move alone,
+// and that of the service that changes the stores of the log's move (LogStoresSource and LogStoresTarget), which a deployment lists for the move alone,
 // through it once the broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true, and infra/core
 // renders every static user beside a callout through it once the hub's streamsOperatorMade input is
 // true (core.Authorization.StreamsOperatorMade), so no other client can make, change or remove a
@@ -1307,7 +1307,7 @@ var streamConfigurationCalls = []string{
 // lanes to the log, and no other login could remove the last outside a hold; so its account can read
 // every stream that way, and a deployment runs it only in that Job. The operator's grant holds stream
 // calls only while the writer hold is held (Operator), and every other start beside the auth service,
-// except the command that moves the log, reads its streams and makes none (bus.StreamsOperatorMadeEnvVar).
+// except that service, reads its streams and makes none (bus.StreamsOperatorMadeEnvVar).
 //
 // A bucket's writer (KVWrite) keeps its stream info, its direct and stream gets, its key writes,
 // its watchers' consumer calls and their flow-control replies; the listener's grant keeps the

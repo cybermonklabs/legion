@@ -44,7 +44,7 @@ func TestOnlyTheStreamOwnersTheServiceAdmitsMayCreateUpdateOrRestoreAStream(t *t
 		string(config.NATSListener):         true,
 		string(config.NATSWebhookListener):  true,
 		string(config.NATSTopology):         true,
-		string(config.NATSLogMove):          true,
+		string(config.NATSLogStores):        true,
 		held:                                true,
 	}
 	answers := serviceAnswers(t)

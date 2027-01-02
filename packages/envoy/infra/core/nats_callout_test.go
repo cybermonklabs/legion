@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -165,6 +166,66 @@ func TestValidateRefusesACalloutThatCannotKeepAProjectApart(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A static user never asks the auth service, so only the render can see that one reaches the move of the log: the
+// messages that the command reads, the service's own answers, and the requests, which only the command may write.
+func TestValidateRefusesAStaticUserThatReachesTheMoveOfTheLog(t *testing.T) {
+	t.Parallel()
+	const answers, toTheService, requests = "_INBOX_envoy._log_move.>", "_INBOX_envoy._log_stores.>", "envoy.log_stores.v1.>"
+	with := func(subscribes bool, allow, deny []string) core.Authorization {
+		a := withCallout()
+		if subscribes {
+			a.Users[1].Subscribe = &core.Rules{Allow: append([]string{"_INBOX.>"}, allow...), Deny: deny}
+		} else {
+			a.Users[1].Publish = &core.Rules{Allow: append([]string{"notifications.>"}, allow...), Deny: deny}
+		}
+		return a
+	}
+	for _, r := range []struct {
+		subscribes     bool
+		allow, reached string
+	}{
+		{true, answers, answers},
+		{true, "_INBOX_envoy._log_move.a.1", answers},
+		{true, answers + " workers", answers},
+		{true, "_INBOX_envoy.>", answers},
+		{true, "_INBOX_envoy.*.>", answers},
+		{true, "*._log_move.>", answers},
+		{true, "*.>", answers},
+		{true, ">", answers},
+		{true, toTheService, toTheService},
+		{true, requests, requests},
+		{true, "envoy.log_stores.v1.ENVOY_NOTIFICATIONS.> log-stores", requests},
+		{false, requests, requests},
+		{false, "envoy.log_stores.v1.ENVOY_NOTIFICATIONS.hold", requests},
+		{false, "envoy.>", requests},
+		{false, ">", requests},
+	} {
+		where := map[bool]string{true: "subscribe", false: "publish"}[r.subscribes]
+		t.Run(where+"/"+r.allow, func(t *testing.T) {
+			t.Parallel()
+			a := with(r.subscribes, []string{r.allow}, []string{"_INBOX_envoy._log_move.a.>"})
+			require.ErrorContains(t, a.Validate(), fmt.Sprintf(`users[1] "example-dispatch": %s.allow %q reaches %s, where envoy-infra log-`, where, r.allow, r.reached))
+			_, err := a.Render(hubHeader)
+			require.ErrorContains(t, err, a.Validate().Error())
+			a.Callout = nil
+			require.NoError(t, a.Validate(), "a hub without the auth service admits no login of the move")
+		})
+	}
+	for _, r := range []struct {
+		subscribes  bool
+		allow, deny []string
+	}{
+		{true, nil, nil},
+		{true, []string{"_INBOX_envoy._topology.>", "_INBOX_envoy._log_move_else.>", "envoy.log_stores.v2.>"}, nil},
+		{true, []string{">"}, []string{answers, toTheService, requests}},
+		{true, []string{"_INBOX_envoy.>"}, []string{"_INBOX_envoy._log_move.>", "_INBOX_envoy._log_stores.>"}},
+		{false, []string{answers, "envoy.log_stores.v2.>"}, nil},
+		{false, []string{">"}, []string{requests}},
+	} {
+		require.NoError(t, with(r.subscribes, r.allow, r.deny).Validate(), "%v without %v", r.allow, r.deny)
 	}
 }
 
