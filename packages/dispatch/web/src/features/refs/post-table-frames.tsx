@@ -13,6 +13,7 @@ import { updateRowTableOverflow } from "../../components/scroll-box-names";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import type { MarkdownTableFrames } from "./MarkdownTableFrame";
+import type { DecorateMarkdown } from "./markdown-anchors";
 import type { TableClipboardEngine } from "./markdown-table-copy";
 import type { PostTableEntry } from "./markdown-table-post-host";
 import { needsTableControls, tablePress } from "./markdown-table-press";
@@ -31,10 +32,12 @@ export function loadMarkdownTableFrames() {
 const Frames = lazy(loadMarkdownTableFrames);
 
 export function PostTableFrames({
+  decorateRows,
   engine,
   frames,
   views,
 }: {
+  readonly decorateRows?: DecorateMarkdown;
   readonly engine: TableClipboardEngine;
   readonly frames: readonly PostTableEntry[];
   readonly views: MarkdownTableViews;
@@ -93,6 +96,7 @@ export function PostTableFrames({
   return (
     <Suspense fallback={null}>
       <Frames
+        decorateRows={decorateRows}
         engine={engine}
         frames={frames}
         stable={false}

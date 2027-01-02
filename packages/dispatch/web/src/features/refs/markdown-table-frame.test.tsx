@@ -15,6 +15,7 @@ import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ATTACH_BATCH } from "./markdown-paint";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
+import { PostBody } from "./PostBody";
 import { installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
 import { WHOLE_TEXT } from "./task-comments";
 
@@ -187,6 +188,64 @@ test("a 51-row post table opens at 50 rows and turns the page without building a
   expect(shown()).toHaveLength(0);
   expect(frame.hasAttribute("data-markdown-table-first-page")).toBe(true);
   expect(markdownTableModelsBuilt() - before).toBe(0);
+});
+
+test("an agent post table keeps reader-local timestamps after sorting and paging", async () => {
+  const zone = process.env.TZ;
+  process.env.TZ = "America/New_York";
+  const utc = "2026-03-08 06:30:00 UTC";
+  const markdown = [
+    "| Item | Starts |",
+    "| --- | --- |",
+    `| Zulu | ${utc} |`,
+    ...Array.from({ length: 49 }, (_, index) => `| Item ${index + 1} | Later |`),
+    `| Alder | ${utc} |`,
+  ].join("\n");
+  try {
+    const before = markdownTableModelsBuilt();
+    const reader = userEvent.setup();
+    const { container } = renderWithQueries(
+      <PostBody
+        deleted={null}
+        markdown={markdown}
+        resolveReferences={false}
+        source={{
+          authorKind: "session",
+          document: null,
+          id: "schedule",
+          issue: undefined,
+          kind: "message",
+        }}
+        taskComments={WHOLE_TEXT}
+      />
+    );
+    const table = onlyTable(container, "Zulu");
+    const frame = onlyFrame(container, table);
+    const controls = within(frame);
+    await controls.findByText("Page 1 of 2");
+    expect(markdownTableModelsBuilt() - before).toBe(0);
+    const initial = table.querySelector("td + td")?.textContent;
+    expect(initial?.replace(/\s+/gu, " ")).toBe("3/8/2026, 1:30:00 AM EST");
+    expect(initial).not.toBe(utc);
+
+    const projected = frame.querySelector<HTMLElement>("[data-markdown-table-projected]");
+    if (projected === null) throw new Error("The table has no projected rows.");
+    await reader.click(controls.getByRole("button", { name: "Sort by Item" }));
+    const sorted = await within(projected).findByRole("cell", { name: "Alder" });
+    const sortedTime = sorted.nextElementSibling?.textContent;
+    await reader.click(controls.getByRole("button", { name: /Next/ }));
+    await controls.findByText("Page 2 of 2");
+    const paged = await within(projected).findByRole("cell", { name: "Zulu" });
+    const pagedTime = paged.nextElementSibling;
+    expect({ sorted: sortedTime, paged: pagedTime?.textContent }).toEqual({
+      sorted: initial,
+      paged: initial,
+    });
+    expect(pagedTime?.querySelector("time")).toHaveAttribute("data-agent-timestamp", utc);
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
 });
 
 test("a retained post table updates its resting count after a row is added", async () => {

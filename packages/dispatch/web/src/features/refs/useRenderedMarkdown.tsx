@@ -99,6 +99,7 @@ export type PaintMarkdown = (
 ) => void;
 
 interface TablePortals {
+  readonly decorateRows?: DecorateMarkdown;
   readonly engine: TableClipboardEngine;
   readonly frames: readonly PostTableEntry[];
   readonly views: MarkdownTableViews;
@@ -414,8 +415,9 @@ export function useRenderedMarkdown(
         return;
       }
       setIsFallback(false);
+      const localizeTimestamps = localizeAgentTimestamps ? drawAgentTimestamps : undefined;
       const beforeAttach = (body: ParentNode): void => {
-        if (localizeAgentTimestamps) drawAgentTimestamps(body);
+        localizeTimestamps?.(body);
         drawDateMentions(body);
         if (references === undefined) prepareDraftMarkdown(body);
       };
@@ -486,7 +488,9 @@ export function useRenderedMarkdown(
           blockPaint.current = { ...block, outlets };
         }
         drawnTables.current =
-          frames === undefined || frames.length === 0 ? undefined : { engine, frames, views };
+          frames === undefined || frames.length === 0
+            ? undefined
+            : { decorateRows: localizeTimestamps, engine, frames, views };
         setTables(drawnTables.current);
         let stopDecorations: (() => void) | undefined;
         startDecorations.current = () => {
