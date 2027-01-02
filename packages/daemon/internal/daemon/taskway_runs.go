@@ -254,6 +254,8 @@ type taskwayRunRecorder interface {
 }
 
 type taskwayLaunchReader interface {
+	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
+	IssueTree(ctx context.Context, issue string) (string, error)
 	TaskProcessLaunches(ctx context.Context, token claim.Token, generation uint64) ([]store.SavedTaskLaunch, error)
 }
 

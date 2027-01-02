@@ -26,8 +26,7 @@ test("a root created during the first comments read remains reachable after auto
     );
     await page.route(
       (url) =>
-        url.pathname === `/api/v1/issues/${issue.key}/comments` &&
-        url.searchParams.get("order") === "activity" &&
+        url.pathname === `/api/v2/issues/${issue.key}/comment-threads` &&
         !url.searchParams.has("before"),
       async (route) => {
         if (!first) return route.continue();
@@ -84,8 +83,7 @@ test("an open thread keeps its reply's field and focus while a new root pushes i
     const page = await context.newPage();
     await page.route(
       (url) =>
-        url.pathname === `/api/v1/issues/${issue.key}/comments` &&
-        url.searchParams.get("order") === "activity" &&
+        url.pathname === `/api/v2/issues/${issue.key}/comment-threads` &&
         url.searchParams.has("before"),
       async (route) => {
         nextPageAsked.resolve();

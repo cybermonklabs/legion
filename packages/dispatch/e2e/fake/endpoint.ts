@@ -18,7 +18,7 @@ export interface Answer {
   readonly status: number;
   readonly body: unknown;
   readonly headers?: Record<string, string>;
-  readonly refused?: { readonly code: string; readonly error: string };
+  readonly refused?: ErrorBody;
 }
 
 export interface Endpoint {

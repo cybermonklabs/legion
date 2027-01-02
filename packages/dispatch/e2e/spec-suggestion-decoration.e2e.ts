@@ -257,17 +257,12 @@ for (const journey of [
           if (
             !response.ok() ||
             response.request().method() !== "GET" ||
-            new URL(response.url()).pathname !== `/api/v1/issues/${issue.key}/comments`
+            new URL(response.url()).pathname !== `/api/v2/issues/${issue.key}/comment-threads`
           ) {
             return false;
           }
-          const page: { threads?: { comment: { id: string; resolved: boolean } }[] } =
-            await response.json();
-          return (
-            page.threads?.some(
-              ({ comment }) => comment.id === suggestion.id && !comment.resolved
-            ) ?? false
-          );
+          const page: { items: { id: string; resolved: boolean }[] } = await response.json();
+          return page.items.some(({ id, resolved }) => id === suggestion.id && !resolved);
         });
         const reopened = await alice.request.put(`/api/v2/comments/${suggestion.id}/state`, {
           data: { state: "open" },

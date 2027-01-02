@@ -103,6 +103,16 @@ func restoredLines(logged string) []string {
 	return restored
 }
 
+// servesProjectOf makes pool serve the project of issue, the key prefix of its issues, as a daemon's
+// pool serves the Dispatch project key it runs (cfg.Project), which is the key prefix of that
+// project's issues. A boot puts back only the parked rows of its pool's project
+// (store.RestoreParkedTaskEndsAtBoot), so a rig whose pool served another project, such as
+// testpg.Project, would put back nothing at its roll-forward.
+func servesProjectOf(pool *store.Pool, issue string) {
+	project, _, _ := strings.Cut(issue, "-")
+	pool.UseProject(project)
+}
+
 // outboxRowWhole reads the outbox row id as one JSON object of every column it stores, its
 // generated project aside, or "" where the outbox holds no such row.
 func outboxRowWhole(t *testing.T, pool *store.Pool, id int64) string {
@@ -184,6 +194,7 @@ func taskEndMarkSpent(t *testing.T, pool *store.Pool, records record.Store, mark
 func TestAnEndQueuedAtTheWayBackArrivesAfterTheRollForwardBesideTheNewEndOfItsRestoredSlot(t *testing.T) {
 	t.Parallel()
 	d := newArchitectDelivery(t, 14)
+	servesProjectOf(d.pool, d.issue.Key)
 	issue := d.issue.Key
 	first := restoredSlotRead(d.issue, 11, restoredSlotFinished)
 	second := restoredSlotRerun(d.issue, 14, true)
@@ -355,6 +366,7 @@ func TestABootThatFollowsNoRollbackFindsNoParkedTaskEndAndChangesNothing(t *test
 func TestAParkedTaskEndWhoseIssueIsGoneComesBackWithoutStoppingTheBootAndRunsAsAnyEndOfAGoneIssue(t *testing.T) {
 	t.Parallel()
 	d := newArchitectDelivery(t, 14)
+	servesProjectOf(d.pool, d.issue.Key)
 	id := queuedFirstEnd(t, d)
 	if warned := parkedWarnings(runFirstAttemptWayBack(t, d.pool)); len(warned) != 1 {
 		t.Fatalf("the way back warned %q, want the end parked", warned)
@@ -425,7 +437,7 @@ func endRowState(t *testing.T, pool *store.Pool, id int64, issue string) string 
 }
 
 // The projects of the second daemon's pool and of the write that holds its barrier while both boot
-// steps start, beside the rig's project (testpg.Project).
+// steps start, beside the rig's project (the key prefix of its issue, servesProjectOf).
 const (
 	secondBootProject  = "OTHER"
 	heldBarrierProject = "THIRD"
@@ -447,6 +459,7 @@ const (
 func TestConcurrentRestoresAtTheBootsOfDaemonsOfTwoProjectsPutAParkedTaskEndBackOnce(t *testing.T) {
 	t.Parallel()
 	d := newArchitectDelivery(t, 14)
+	servesProjectOf(d.pool, d.issue.Key)
 	id := queuedFirstEnd(t, d)
 	before := outboxRowWhole(t, d.pool, id)
 	if warned := parkedWarnings(runFirstAttemptWayBack(t, d.pool)); len(warned) != 1 {

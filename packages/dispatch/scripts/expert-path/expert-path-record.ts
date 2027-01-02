@@ -222,20 +222,27 @@ const MESSAGE_ROUTES = {
   issueThread: "/api/v1/issues/{key}/messages/{id}",
 } as const;
 
-function messageSteps(...threadReads: readonly string[]) {
-  const reads = [
-    ROUTES.ask,
-    ROUTES.issueComments,
-    MESSAGE_ROUTES.issue,
-    ROUTES.artifactComments,
-    MESSAGE_ROUTES.agent,
-    ...threadReads,
-  ];
+const V1_COMMENT_READ = "/api/v1/comments/{id}";
+
+function inboxOpenReading(...reads: readonly string[]) {
   return {
     "inbox-open": {
       ...currentRule("inbox-open"),
       serverParts: reads.map((route) => `Server GET ${route}`),
     },
+  };
+}
+
+function messageSteps(...threadReads: readonly string[]) {
+  return {
+    ...inboxOpenReading(
+      ROUTES.ask,
+      ROUTES.issueComments,
+      MESSAGE_ROUTES.issue,
+      ROUTES.artifactComments,
+      MESSAGE_ROUTES.agent,
+      ...threadReads
+    ),
     "live-send": {
       ...currentRule("live-send"),
       serverParts: [`Server POST ${MESSAGE_ROUTES.agent}`],
@@ -258,13 +265,26 @@ const BEFORE_FOCUSED_COMMENT: RecordFormat = {
 };
 const BEFORE_FOCUSED_MESSAGE: RecordFormat = {
   ...BEFORE_V2_COMMENT_POSTS,
-  steps: { ...BEFORE_V2_COMMENT_POSTS.steps, ...messageSteps(ROUTES.comment) },
+  steps: { ...BEFORE_V2_COMMENT_POSTS.steps, ...messageSteps(V1_COMMENT_READ) },
 };
 const BEFORE_DIRECT_POSTS: RecordFormat = {
   ...BEFORE_V2_COMMENT_POSTS,
   steps: {
     ...BEFORE_V2_COMMENT_POSTS.steps,
-    ...messageSteps(ROUTES.comment, MESSAGE_ROUTES.issueThread),
+    ...messageSteps(V1_COMMENT_READ, MESSAGE_ROUTES.issueThread),
+  },
+};
+const BEFORE_V2_COMMENT_READ: RecordFormat = {
+  ...BEFORE_V2_COMMENT_POSTS,
+  steps: {
+    ...BEFORE_V2_COMMENT_POSTS.steps,
+    ...inboxOpenReading(
+      ROUTES.ask,
+      V1_COMMENT_READ,
+      ROUTES.issueComments,
+      ROUTES.artifactComments,
+      ROUTES.live
+    ),
   },
 };
 
@@ -312,8 +332,9 @@ const FORMATS = new Map<string | undefined, RecordFormat>([
   ["5", BEFORE_FOCUSED_COMMENT],
   ["6", BEFORE_FOCUSED_MESSAGE],
   ["7", BEFORE_DIRECT_POSTS],
-  ["8", BEFORE_V2_COMMENT_POSTS],
-  ["9", CURRENT],
+  ["8", BEFORE_V2_COMMENT_READ],
+  ["9", BEFORE_V2_COMMENT_POSTS],
+  ["10", CURRENT],
 ]);
 
 function partAllowed({ kind, serverParts, requestParts }: StepRule, part: string): boolean {
@@ -573,7 +594,7 @@ export function validateRows(
 }
 
 const FORMAT_PREFIX = "Timing report format:";
-const FORMAT = `${FORMAT_PREFIX} 9.`;
+const FORMAT = `${FORMAT_PREFIX} 10.`;
 const HEADER =
   "| Step | Part | Cohort | Browser asset | UTC window (end exclusive) | Count | Median (ms) | p90 (ms) | Max (ms) | Source | Cause |";
 const DASH = "—";
