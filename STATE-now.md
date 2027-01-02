@@ -119,3 +119,7 @@ Order: last change -> TS half of sends -> role half. (session tests in between w
 11:24Z old-ways 3dc489435f67: browser fixtures (silence 50 min, openedTurnThread) repaired; same edits in sess-half, uncommitted; own-prog: type of failed() in own-sends.test.ts, uncommitted
 11:30Z half27.py applied (compile repairs of vk4); next vet vk5 + build bk5
 11:33Z texts repaired in sess-half (uncommitted: graph-store.sh, global-setup.ts, README, acceptance compose, settings_testhooks, role_service margin, test TestADispatchWithoutNATS…); fences fc394bdb merge cleanly into sess-half; main 0e626e1a1f20 conflicts only in infra/gcp (3 files)
+11:36Z #22968 APPROVED at cb15b17b; READY sent to TRAIN. Reviewer's smaller points for the library's next change: judged/putOff one function, ReadPutOff no export, ARCHITECTURE 933 (case left out), judge of role orders calls one right order a fault (comment 69bc157c), f55ea72f
+11:42Z sess-half: half28, mm1, mm2 applied; fences fc394bdb and main 0e626e1a merged; next vet vk6 + build bk6 + infra tests
+11:46Z oldb2: 5/6 green at bde85442, only 1026 (approval.e2e.ts:706, file as on main) red twice: base1026 runs it on main's 42a53e57. prog15 (270b6620): typecheck (repaired) + claude bun_test (60 s budget) red so far -> prog16 alone at b6a93902. casecap.py <tree> --write after Gazelle
+11:50Z sess-half 20fa0f3ab3d4 (texts; infra/gcp/dispatch_kube.go type renamed dispatchOutputs; inf6 was red for that name). vk6: only intent_locks_test.go (QueueingListener.Url, EnvoyURL) so far. ptt3 green at b6a93902
