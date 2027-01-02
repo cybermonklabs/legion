@@ -10,8 +10,10 @@ import {
   useRef,
   useState,
 } from "react";
+import { useNavigate } from "react-router-dom";
 
 import { issueAsksQuery, whoAmIQuery } from "../../api/queries";
+import { KeptPanel } from "../../components/KeptPanel";
 import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
 import { ListMoreControl } from "../../components/ShowMore";
@@ -19,6 +21,7 @@ import { copyText } from "../../lib/clipboard";
 import { useNearCards } from "../../lib/near-cards";
 import { LIST_MORE_WORDS } from "../issue-page/details-leaves";
 import { NoTooltips } from "../issue-page/NoTooltips";
+import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
 import { type AssembledTree, askedBy, assembleTree, type TreeRow } from "./assemble";
 import { nodeAddress } from "./conversation-wire";
@@ -114,6 +117,39 @@ function standsIn(tree: AssembledTree, zoom: string | null, id: string | null): 
 }
 
 export default function GraphTab({
+  issueKey,
+  route,
+  search,
+  visible,
+}: {
+  readonly issueKey: string;
+  readonly route: IssueRoute;
+  readonly search: string;
+  readonly visible: boolean;
+}): ReactNode {
+  const navigate = useNavigate();
+  return (
+    <KeptPanel aria-label={GRAPH_WORDS.label} id="issue-graph-panel" shown={visible}>
+      <GraphOutline
+        issueKey={issueKey}
+        node={route.kind === "graph" ? (route.node ?? null) : null}
+        onZoom={(node) =>
+          navigate({
+            pathname: buildIssuePath({
+              key: issueKey,
+              kind: "graph",
+              ...(node === undefined ? {} : { node }),
+            }),
+            search,
+          })
+        }
+        visible={visible}
+      />
+    </KeptPanel>
+  );
+}
+
+function GraphOutline({
   issueKey,
   node,
   onZoom,

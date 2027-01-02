@@ -239,6 +239,14 @@ const BELOW_THE_TABS = "pt-2";
 const DOCUMENT_PANEL = `space-y-6 ${BELOW_THE_TABS}`;
 const PAGE_ERROR = "issue-page-error";
 
+function tabPanel(tab: IssueTab, shown: boolean) {
+  return {
+    "aria-labelledby": tabButtonId("issue", tab),
+    id: `issue-${tab}-panel`,
+    shown,
+  };
+}
+
 function RoleDocumentPanel({
   Tab,
   activated,
@@ -267,12 +275,7 @@ function RoleDocumentPanel({
 }): ReactNode {
   const [documentHasWords, setDocumentHasWords] = useState<boolean | undefined>(undefined);
   return (
-    <KeptPanel
-      aria-labelledby={`issue-${tab}-tab`}
-      className={DOCUMENT_PANEL}
-      id={`issue-${tab}-panel`}
-      shown={active && !waits}
-    >
+    <KeptPanel {...tabPanel(tab, active && !waits)} className={DOCUMENT_PANEL}>
       {children}
       {activated ? (
         <Tab
@@ -530,20 +533,9 @@ function IssueDetail({
     }
   }, [activeTab, theBoxThatScrollsIt]);
 
-  const [activatedTabs, setActivatedTabs] = useState<Record<IssueTab, boolean>>(() => ({
-    activity: activeTab === "activity",
-    artifacts: activeTab === "artifacts",
-    children: activeTab === "children",
-    collaborators: activeTab === "collaborators",
-    conversation: activeTab === "conversation",
-    dashboard: activeTab === "dashboard",
-    decisions: activeTab === "decisions",
-    graph: activeTab === "graph",
-    plan: activeTab === "plan",
-    spec: activeTab === "spec",
-    threads: activeTab === "threads",
-    verification: activeTab === "verification",
-  }));
+  const [activatedTabs, setActivatedTabs] = useState<Partial<Record<IssueTab, boolean>>>({
+    [activeTab]: true,
+  });
   if (!activatedTabs[activeTab]) {
     setActivatedTabs({ ...activatedTabs, [activeTab]: true });
   }
@@ -651,12 +643,9 @@ function IssueDetail({
     queried !== undefined && queriedSettles && !queriedInView
       ? queriedLanding(route, queried, landing, itemTab, issue.data)
       : undefined;
-  const queriedAbsent =
-    queried !== undefined &&
-    queriedSettles &&
-    (landing?.kind === "missing" || landing?.kind === "unavailable")
-      ? landing
-      : undefined;
+  const absent =
+    landing?.kind === "missing" || landing?.kind === "unavailable" ? landing : undefined;
+  const queriedAbsent = queried !== undefined && queriedSettles ? absent : undefined;
   if (
     route.kind === "issue" &&
     conversationTree === true &&
@@ -676,8 +665,8 @@ function IssueDetail({
   if (isItemRoute(route) && landing?.kind === "ambiguous") {
     return framed(<ItemMatchList candidates={landing.candidates} route={route} />);
   }
-  if (isItemRoute(route) && (landing?.kind === "missing" || landing?.kind === "unavailable")) {
-    return framed(<ItemLandingFailure landing={landing} route={route} />);
+  if (isItemRoute(route) && absent !== undefined) {
+    return framed(<ItemLandingFailure landing={absent} route={route} />);
   }
 
   const spec = drawn.spec;
@@ -695,6 +684,19 @@ function IssueDetail({
   const issueKey = issue.data.key;
   const selectDocumentVersion = (artifact: Artifact, version: number | null) =>
     navigate(buildReferencePath(documentRoute(artifact, version ?? undefined)));
+  const specVersion = isPrimaryArtifactRoute ? artifactRoute?.version : undefined;
+  const selectSpecVersion = (version: number | null) => {
+    setSpecShowDiff(false);
+    selectDocumentVersion(spec, version);
+  };
+  const routedDocument = {
+    askId,
+    commentId,
+    highlightTerm,
+    ItemMatches: ItemMatchList,
+    isClosed,
+    owner: { key: issueKey, kind: "issue" },
+  } as const;
   const treeRowHref = (rowId: string) => treeRowPath(issueKey, rowId);
   const planStepHref = (stepId: string) =>
     `${buildIssuePath({ key: issueKey, kind: "plan" })}${keptConversationSwitch(search)}${blockFragment(stepId)}`;
@@ -721,6 +723,7 @@ function IssueDetail({
       </React.Suspense>
     ) : null;
 
+  const panelOf = (tab: IssueTab) => tabPanel(tab, activeTab === tab);
   const footShown = activeTab !== "threads" && activeTab !== "artifacts";
   const composerDocked =
     queriedAbsent === undefined && activeTab === "conversation" && conversationTree === false;
@@ -757,19 +760,14 @@ function IssueDetail({
   const head = {
     issue: issue.data,
     spec,
-    specVersion: isPrimaryArtifactRoute ? artifactRoute?.version : undefined,
+    specVersion,
     state: issueState,
   };
   if (queried !== undefined && queriedAbsent !== undefined) {
     return framed(
       <>
         {tabRow}
-        <KeptPanel
-          aria-labelledby={tabButtonId("issue", activeTab)}
-          id={`issue-${activeTab}-panel`}
-          key="absent"
-          shown
-        >
+        <KeptPanel key="absent" {...panelOf(activeTab)}>
           <ItemLandingFailure landing={queriedAbsent} route={queried} />
         </KeptPanel>
         {foot}
@@ -792,12 +790,7 @@ function IssueDetail({
       ) : null}
       {OverPanels === undefined ? null : <OverPanels activeTab={activeTab} issue={issue.data} />}
       <div className={footShown ? "min-h-dvh" : "contents"}>
-        <KeptPanel
-          aria-labelledby="issue-dashboard-tab"
-          className={BELOW_THE_TABS}
-          id="issue-dashboard-panel"
-          shown={activeTab === "dashboard"}
-        >
+        <KeptPanel {...panelOf("dashboard")} className={BELOW_THE_TABS}>
           {activatedTabs.dashboard ? (
             <React.Suspense fallback={null}>
               <DashboardTab
@@ -809,11 +802,7 @@ function IssueDetail({
             </React.Suspense>
           ) : null}
         </KeptPanel>
-        <KeptPanel
-          aria-labelledby="issue-conversation-tab"
-          id="issue-conversation-panel"
-          shown={activeTab === "conversation"}
-        >
+        <KeptPanel {...panelOf("conversation")}>
           {activatedTabs.conversation ? (
             conversationTree === undefined ? (
               <p className={textMutedOnCanvas}>Loading conversation…</p>
@@ -844,50 +833,31 @@ function IssueDetail({
             )
           ) : null}
         </KeptPanel>
-        <KeptPanel
-          aria-labelledby="issue-spec-tab"
-          className={DOCUMENT_PANEL}
-          id="issue-spec-panel"
-          shown={activeTab === "spec"}
-        >
+        <KeptPanel {...panelOf("spec")} className={DOCUMENT_PANEL}>
           {specToolbar !== undefined ? (
             <SpecToolbar
               isClosed={isClosed}
               onShowDiffChange={setSpecShowDiff}
-              onVersionChange={(version) => {
-                setSpecShowDiff(false);
-                selectDocumentVersion(spec, version);
-              }}
-              reference={documentRoute(
-                spec,
-                isPrimaryArtifactRoute ? artifactRoute?.version : undefined
-              )}
+              onVersionChange={selectSpecVersion}
+              reference={documentRoute(spec, specVersion)}
               showDiff={specShowDiff}
               toolbar={specToolbar}
-              version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
+              version={specVersion}
             />
           ) : null}
           {treeView("spec")}
           {documentsDrawn.spec && !(artifactRoute !== undefined && !isPrimaryArtifactRoute) ? (
             <SpecDocument
+              {...routedDocument}
               artifact={spec}
-              askId={askId}
               besideTree={documentsDrawn.treeShown}
-              commentId={commentId}
-              highlightTerm={highlightTerm}
-              ItemMatches={ItemMatchList}
-              isClosed={isClosed}
               issueKey={issueKey}
               onToolbarChange={handleSpecToolbarChange}
-              owner={{ key: issueKey, kind: "issue" }}
               paragraphsActive={activeTab === "spec"}
-              onVersionChange={(version) => {
-                setSpecShowDiff(false);
-                selectDocumentVersion(spec, version);
-              }}
+              onVersionChange={selectSpecVersion}
               showDiff={specShowDiff}
               trees={dashboard === "new"}
-              version={isPrimaryArtifactRoute ? artifactRoute?.version : undefined}
+              version={specVersion}
             />
           ) : null}
         </KeptPanel>
@@ -904,12 +874,7 @@ function IssueDetail({
           {documentsDrawn.verificationWithoutTree ? null : treeView("verification")}
         </RoleDocumentPanel>
         {planChart ? (
-          <KeptPanel
-            aria-labelledby="issue-plan-tab"
-            className={DOCUMENT_PANEL}
-            id="issue-plan-panel"
-            shown={activeTab === "plan"}
-          >
+          <KeptPanel {...panelOf("plan")} className={DOCUMENT_PANEL}>
             {activatedTabs.plan ? (
               <React.Suspense fallback={null}>
                 <PlanPanel active={activeTab === "plan"} issue={issue.data} />
@@ -919,7 +884,7 @@ function IssueDetail({
         ) : (
           <RoleDocumentPanel
             Tab={PlanTab}
-            activated={activatedTabs.plan}
+            activated={activatedTabs.plan === true}
             active={activeTab === "plan"}
             artifact={drawn.plan}
             isClosed={isClosed}
@@ -946,12 +911,7 @@ function IssueDetail({
             )}
           </RoleDocumentPanel>
         )}
-        <KeptPanel
-          aria-labelledby="issue-decisions-tab"
-          className={DOCUMENT_PANEL}
-          id="issue-decisions-panel"
-          shown={activeTab === "decisions"}
-        >
+        <KeptPanel {...panelOf("decisions")} className={DOCUMENT_PANEL}>
           {decisionsInTree}
           {activatedTabs.decisions && treeViews !== "wait" ? (
             Decisions === undefined ? (
@@ -963,12 +923,10 @@ function IssueDetail({
         </KeptPanel>
         {activatedTabs.threads ? (
           <KeptPanel
-            aria-labelledby="issue-threads-tab"
+            {...panelOf("threads")}
             className={
               activeTab === "threads" ? `flex min-h-0 flex-1 flex-col ${threadsInset}` : undefined
             }
-            id="issue-threads-panel"
-            shown={activeTab === "threads"}
           >
             <React.Suspense fallback={null}>
               <ThreadsTab
@@ -985,89 +943,61 @@ function IssueDetail({
           </KeptPanel>
         ) : null}
         {activatedTabs.graph ? (
-          <KeptPanel aria-label="Graph" id="issue-graph-panel" shown={activeTab === "graph"}>
-            <React.Suspense fallback={null}>
-              <GraphTab
-                issueKey={issueKey}
-                node={route.kind === "graph" ? (route.node ?? null) : null}
-                onZoom={(node) =>
-                  navigate({
-                    pathname: buildIssuePath({
-                      key: issueKey,
-                      kind: "graph",
-                      ...(node === undefined ? {} : { node }),
-                    }),
-                    search: keptConversationSwitch(search),
-                  })
-                }
-                visible={activeTab === "graph"}
-              />
-            </React.Suspense>
-          </KeptPanel>
+          <React.Suspense fallback={null}>
+            <GraphTab
+              issueKey={issueKey}
+              route={route}
+              search={keptConversationSwitch(search)}
+              visible={activeTab === "graph"}
+            />
+          </React.Suspense>
         ) : null}
-        <KeptPanel
-          aria-labelledby="issue-children-tab"
-          id="issue-children-panel"
-          shown={activeTab === "children"}
-        >
+        <KeptPanel {...panelOf("children")}>
           {activatedTabs.children ? <ChildrenTab issue={issue.data} /> : null}
         </KeptPanel>
-        <ArtifactRoutePanel
-          active={activeTab === "artifacts"}
-          artifact={artifactMissing ? undefined : routeDocument}
-          artifactFailure={artifactFailure}
-          artifactPending={artifactPending}
-          artifactRoute={artifactRoute}
-          documentHasWords={routeDocumentHasWords}
-          isClosed={isClosed}
-          isPrimaryArtifactRoute={isPrimaryArtifactRoute}
-          listSearch={keptConversationSwitch(search)}
-          mounted={activatedTabs.artifacts}
-          onShowDiffChange={setArtifactShowDiff}
-          route={route}
-          showDiff={artifactShowDiff}
-          toolbar={artifactToolbar}
-        >
-          {routeDocument?.kind === "doc" ? (
-            <ArtifactDocument
-              artifact={routeDocument}
-              askId={askId}
-              commentId={commentId}
-              firstTextTiming={PANEL_CONTENT}
-              onFirstText={setRouteDocumentHasWords}
-              highlightTerm={highlightTerm}
-              ItemMatches={ItemMatchList}
+        <KeptPanel {...panelOf("artifacts")}>
+          {activatedTabs.artifacts ? (
+            <ArtifactRoutePanel
+              artifact={artifactMissing ? undefined : routeDocument}
+              artifactFailure={artifactFailure}
+              artifactPending={artifactPending}
+              artifactRoute={artifactRoute}
+              documentHasWords={routeDocumentHasWords}
               isClosed={isClosed}
-              onToolbarChange={handleArtifactToolbarChange}
-              owner={{ key: issueKey, kind: "issue" }}
-              paragraphsActive={activeTab === "artifacts"}
-              onVersionChange={(version) => {
-                setArtifactShowDiff(false);
-                selectDocumentVersion(routeDocument, version);
-              }}
+              isPrimaryArtifactRoute={isPrimaryArtifactRoute}
+              listSearch={keptConversationSwitch(search)}
+              onShowDiffChange={setArtifactShowDiff}
+              route={route}
               showDiff={artifactShowDiff}
-              version={artifactRoute?.version}
-            />
+              toolbar={artifactToolbar}
+            >
+              {routeDocument?.kind === "doc" ? (
+                <ArtifactDocument
+                  {...routedDocument}
+                  artifact={routeDocument}
+                  firstTextTiming={PANEL_CONTENT}
+                  onFirstText={setRouteDocumentHasWords}
+                  onToolbarChange={handleArtifactToolbarChange}
+                  paragraphsActive={activeTab === "artifacts"}
+                  onVersionChange={(version) => {
+                    setArtifactShowDiff(false);
+                    selectDocumentVersion(routeDocument, version);
+                  }}
+                  showDiff={artifactShowDiff}
+                  version={artifactRoute?.version}
+                />
+              ) : null}
+            </ArtifactRoutePanel>
           ) : null}
-        </ArtifactRoutePanel>
-        <KeptPanel
-          aria-labelledby="issue-activity-tab"
-          className={BELOW_THE_TABS}
-          id="issue-activity-panel"
-          shown={activeTab === "activity"}
-        >
+        </KeptPanel>
+        <KeptPanel {...panelOf("activity")} className={BELOW_THE_TABS}>
           {activatedTabs.activity ? (
             <React.Suspense fallback={<p className={textMutedOnCanvas}>Loading activity…</p>}>
               <ActivityTab issueKey={issueKey} state={state.data} />
             </React.Suspense>
           ) : null}
         </KeptPanel>
-        <KeptPanel
-          aria-labelledby="issue-collaborators-tab"
-          className={BELOW_THE_TABS}
-          id="issue-collaborators-panel"
-          shown={activeTab === "collaborators"}
-        >
+        <KeptPanel {...panelOf("collaborators")} className={BELOW_THE_TABS}>
           {activatedTabs.collaborators ? <CollaboratorsTab issueKey={issueKey} /> : null}
         </KeptPanel>
       </div>
