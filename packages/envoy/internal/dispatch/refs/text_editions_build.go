@@ -374,7 +374,7 @@ func (c *storedComment) match(awake func() error) (textEditionsMatch, error) {
 			return positions[first.id] - positions[second.id]
 		})
 	}
-	return matchTextEditions(c.wordings, editions, c.created, c.deletedAt != nil, awake)
+	return matchTextEditions(c.wordings, editions, c.created, c.deletedAt != nil, c.moved, awake)
 }
 
 type editionTime struct {

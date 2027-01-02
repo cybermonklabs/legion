@@ -25,7 +25,7 @@ func TestTheCopyOfTheMessagesFillsTheNewTables(t *testing.T) {
 	storetest.SeedMessageShapes(t, database, storetest.MessageShapesOn{
 		IssueKey: movedIssue, Login: "alice", Sessions: [3]string{"s-moved-one", "s-moved-two", "s-moved-gone"}, Role: "moved-role",
 	})
-	edited, deleted, reply, direct := movedID(1), movedID(2), movedID(3), movedID(4)
+	edited, deleted, reply, direct, unread := movedID(1), movedID(2), movedID(3), movedID(4), movedID(5)
 	link := func(id, block, kind, target string) {
 		movedExec(t, database.Pool, `insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, $2, $3)`, id, kind, target)
 		if block != "" {
@@ -52,6 +52,9 @@ func TestTheCopyOfTheMessagesFillsTheNewTables(t *testing.T) {
 	movedExec(t, database.Pool, `update messages set in_reply_to = $2 where id = $1`, reply, edited)
 	link(reply, "b1", "issue", movedIssue)
 	movedExec(t, database.Pool, `insert into messages (id, target, author, body) values ($1, 'session:s-moved-one', '{"kind":"user","id":"alice"}', 'A direct message.')`, direct)
+	writeBaseMessage(t, database, unread, "Words that nothing indexed.")
+	correct(unread, "Words before these.", "2026-12-01T12:00:00Z")
+	movedExec(t, database.Pool, `update messages set edited_at = '2026-12-01T12:00:00Z', created_at = '2026-12-01T11:59:00Z' where id = $1`, unread)
 
 	movedExec(t, database.Pool, `update search_upkeep_state set marking = true, activated_at = now() where id`)
 	migrateMovedPosts(t, database)
@@ -68,12 +71,20 @@ func TestTheCopyOfTheMessagesFillsTheNewTables(t *testing.T) {
 	links := func(when string) {
 		t.Helper()
 		read("the links "+when, []string{"comment " + edited + " - person alice", "comment " + edited + " b1 issue MOVED-1", "comment " + reply + " b1 issue MOVED-1"},
-			`select concat_ws(' ', from_kind, from_id, coalesce(nullif(block_id, ''), '-'), to_kind, to_id) collate "C" from text_links where from_id = any($1::uuid[]) order by 1`, []string{edited, deleted, reply, direct})
+			`select concat_ws(' ', from_kind, from_id, coalesce(nullif(block_id, ''), '-'), to_kind, to_id) collate "C" from text_links where from_id = any($1::uuid[]) order by 1`, []string{edited, deleted, reply, direct, unread})
 	}
 	links("that the triggers copied")
 	if _, err := DrainCopiedBlockTexts(t.Context(), database.Pool); err != nil {
 		t.Fatalf("drain the block texts that the copy queued: %v", err)
 	}
+	editions := `
+		select trim(concat_ws(' ', e.place, coalesce(e.number::text, '-'), e.words_in,
+			(select count(*) from post_body_history h where h.comment_id = e.comment_id and (h.edited_at, h.id) <= (c.edited_at, c.id)), e.words))
+		from text_editions e left join post_body_history c on c.id = e.correction_id where e.comment_id = $1 order by e.place`
+	for what, id := range map[string]string{"the direct message": direct, "the corrected message": unread} {
+		read("the editions of "+what+", which nothing has indexed", nil, editions, id)
+	}
+	reconcileRefsForms(t, blockIndexProcess(t, database, ""))
 	log := slog.New(slog.DiscardHandler)
 	for name, copied := range map[string]store.TableCopier{refs.TextLinksCopy: refs.NewTextLinks(log), refs.TextEditionsCopy: &refs.TextEditions{}} {
 		job := database.NewTableCopyJob(name, copied, log, clock.Real(), 0)
@@ -87,17 +98,12 @@ func TestTheCopyOfTheMessagesFillsTheNewTables(t *testing.T) {
 		read("what stands open in "+name, nil, `select concat_ws(' ', kind, id, why, detail) from table_copy_open where copy = $1`, name)
 	}
 	links("after the jobs")
-	editions := `
-		select trim(concat_ws(' ', e.place, coalesce(e.number::text, '-'), e.words_in,
-			(select count(*) from post_body_history h where h.comment_id = e.comment_id and (h.edited_at, h.id) <= (c.edited_at, c.id)), e.words))
-		from text_editions e left join post_body_history c on c.id = e.correction_id where e.comment_id = $1 order by e.place`
-	read("the editions of the direct message, which nothing has indexed", nil, editions, direct)
-	reconcileRefsForms(t, blockIndexProcess(t, database, ""))
 	for id, want := range map[string][]string{
 		edited:  {"1 - here 1 The first wording.", "2 - here 2 The second wording.", "3 1 item 0"},
 		deleted: {"1 - here 1 Words that somebody deleted.", "2 1 item 0"},
 		reply:   {"1 1 item 0"},
 		direct:  {"1 0 item 0"},
+		unread:  {"1 - lost 1", "2 1 item 0"},
 	} {
 		read("the editions of "+strings.TrimLeft(id, "0-"), want, editions, id)
 	}
