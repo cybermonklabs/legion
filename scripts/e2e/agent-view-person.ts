@@ -233,7 +233,7 @@ async function inView<T>(person: Person, session: string, work: (view: View) => 
 
 function say(person: Person, session: string, text: string): Promise<Json> {
   return inView(person, session, async (view) => {
-    const sent = await call(person, "POST", `agents/${session}/messages`, {
+    const sent = await call(person, "POST", `agents/${session}/comments`, {
       body: text,
       delivery: "steer",
     });
@@ -347,7 +347,7 @@ async function selfTest(): Promise<void> {
         };
         return Response.json(page);
       }
-      if (at === "/messages") {
+      if (at === "/comments") {
         socket?.send(event("frame", row("new", 9, "m1")));
         return Response.json({ id: "m1" }, { status: 201 });
       }
@@ -406,7 +406,7 @@ async function selfTest(): Promise<void> {
   is("read", [read.state, read.rows.map(({ id }) => id)], ["live", ["c"]]);
   await emptied();
   is("say", await run(person, ["say", session, "Hello."]), { id: "m1" });
-  is("what say sent", orders, ['POST /messages {"body":"Hello.","delivery":"steer"}']);
+  is("what say sent", orders, ['POST /comments {"body":"Hello.","delivery":"steer"}']);
   await emptied();
   is("stop", await run(person, ["stop", session]), { outcome: "stopped" });
   is("what stop sent", orders, ['POST /interrupts {"turn_id":"t7"}']);
