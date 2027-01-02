@@ -1,0 +1,10 @@
+name = "beside_args"
+defaultTargets = ["D", "X"]
+
+[[lean_lib]]
+name = "D"
+precompileModules = true
+moreLinkArgs = ["@native/args"]
+
+[[lean_lib]]
+name = "X"

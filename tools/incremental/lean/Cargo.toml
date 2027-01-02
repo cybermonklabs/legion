@@ -6,6 +6,7 @@ rust-version = "1.98"
 license = "Apache-2.0"
 publish = false
 autobins = false
+autoexamples = false
 
 [lib]
 name = "leanplug"
@@ -31,6 +32,10 @@ name = "stand-in-farside"
 path = "tests/programs/stand_in_farside.rs"
 test = false
 doc = false
+
+[[example]]
+name = "listing"
+path = "examples/listing.rs"
 
 [features]
 # Plants a fault that the tests have to find: what a module no longer gives counts as unchanged.
