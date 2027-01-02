@@ -2343,6 +2343,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A carried pass repeats the run, the surface and the negative control of the pass that it was carried from, so a reader sees it only where they also see an earlier pass with the same words.
   That rule is `WithheldResults` in `internal/dispatch/api/core/sightkit/result_sight.go`.
   The lists of results ask it through `core.SeenResults`, and each route that names a result by its id applies it to the result itself, to the project that the write belongs to and to the result that `supersedes` or `supersession` names.
+  `access.RepeatedResultClause` is the same rule in SQL, for the node of a result, for the kept answer of a recorded carry and for the results that a page of events names.
   The row policy of `check_results` compares no words and hides a carried pass as soon as one earlier pass at the commit that it was carried from is hidden, so the texts of the results that a list names are read under the same owner rule.
 
 - A repeat under an `Idempotency-Key` gets the kept answer only while its caller sees what that answer names (`internal/dispatch/api/usecases/request_key_sight.go`).
