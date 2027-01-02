@@ -17,6 +17,7 @@ export function dispatch_parent_approve() {
       "You can approve requirements that only divide work already approved for the parent.\n" +
       "You can approve a test plan that keeps the child's last approved checks at least as strong.\n" +
       "The test plan can add new checks and edit approved ones: you decide whether an edited check is still as strong.\n" +
+      "A check that you map to a parent check must match it, but it can add subject or program marks.\n" +
       "A person must approve work outside the parent's approved scope, removal of approved child work, or a weaker check.\n" +
       "A person must also approve additions, edits, or removals of term definitions in the child's spec or Verification.\n\n" +
       "Give the current version of either document or both.\n" +

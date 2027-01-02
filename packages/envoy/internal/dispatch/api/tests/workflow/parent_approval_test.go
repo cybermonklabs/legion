@@ -21,7 +21,8 @@ import (
 )
 
 const (
-	parentApprovalDraftCheck = "The read returns 204."
+	parentApprovalDraftCheck    = "The read returns 204."
+	parentApprovalRewordedCheck = "The read answers with status 200."
 )
 
 func TestParentApprovalPinsTheChildVersionsWithoutAnAsk(t *testing.T) {
@@ -405,7 +406,7 @@ func TestTheParentApprovesAnEditedChildCheckWithoutAPerson(t *testing.T) {
 			} else {
 				apitest.ReviewDocument(t, f.Rig.Handler, first.Artifact.ID, "alice", "approved", "")
 			}
-			edited := f.Verification(t, child.Key, f.Check("own-check", parentApprovalDraftCheck))
+			edited := f.Verification(t, child.Key, f.Check("own-check", parentApprovalRewordedCheck))
 			if edited.Artifact.ID != first.Artifact.ID || edited.Version.Number != 2 {
 				t.Fatalf("edited upload = %s v%d, want %s v2", edited.Artifact.ID, edited.Version.Number, first.Artifact.ID)
 			}
@@ -506,7 +507,7 @@ func TestAParentApprovalCarriesOverARenamedTestAndMovedQueueInstructions(t *test
 		f.RequireNoAsk(t, child.Key)
 	}
 
-	reworded := f.Verification(t, child.Key, strings.Replace(f.Check("read-check", parentApprovalDraftCheck), `run="Read the archive entry."`, `run="Run the reworded test."`, 1)+"\n"+parentApprovalQueueNote)
+	reworded := f.Verification(t, child.Key, strings.Replace(f.Check("read-check", parentApprovalRewordedCheck), `run="Read the archive entry."`, `run="Run the reworded test."`, 1)+"\n"+parentApprovalQueueNote)
 	approval := apitest.ReadApproval(t, f.Rig.Handler, first.Artifact.ID).Approval
 	if reworded.Version.Number != 4 || approval == nil || approval.State != "stale" || approval.Version == nil || *approval.Version != 3 {
 		t.Fatalf("approval after a version that renames the test and changes the check's words = %+v (v%d), want v3 approved beneath v4", approval, reworded.Version.Number)
@@ -774,9 +775,10 @@ func TestParentApprovalRefusalLeavesTheExistingSpecRequestAlone(t *testing.T) {
 	f := testserver.NewParentApprovalFixture(t)
 	child := f.Child(t, f.ParentRequirementRef())
 	specAsk := apitest.RequestApproval(t, f.Rig.Handler, child.PrimaryArtifactID)
-	original := f.Verification(t, child.Key, f.Check("own-check", apitest.ParentApprovalReadCheck))
+	kept := f.Check("new-check", "The read gives the entry's title.")
+	original := f.Verification(t, child.Key, kept+"\n"+f.Check("own-check", apitest.ParentApprovalReadCheck))
 	apitest.ReviewDocument(t, f.Rig.Handler, original.Artifact.ID, "alice", "approved", "")
-	draft := f.Verification(t, child.Key, f.Check("own-check", parentApprovalDraftCheck))
+	draft := f.Verification(t, child.Key, kept)
 	if draft.Version.Number != 2 || draft.Artifact.ID != original.Artifact.ID {
 		t.Fatalf("Verification draft = %+v, want v2 of %s", draft, original.Artifact.ID)
 	}
@@ -787,7 +789,7 @@ func TestParentApprovalRefusalLeavesTheExistingSpecRequestAlone(t *testing.T) {
 	}
 	before := len(apitest.IssueEvents(t, f.Rig.Handler, child.Key))
 	for range 2 {
-		apitest.RequireTaken(t, "report weaker Verification after a spec-only request",
+		apitest.RequireTaken(t, "report a removed approved check after a spec-only request",
 			f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input), http.StatusConflict)
 	}
 	if after := len(apitest.IssueEvents(t, f.Rig.Handler, child.Key)); after != before {
