@@ -91,6 +91,9 @@ func TestTheSupervisorStartsTheRoleOfAColdStartedActorAgainInItsSession(t *testi
 	from := len(g.commands[s.token])
 	g.mu.Unlock()
 	crashAt(t, g, actor)
+	g.mu.Lock()
+	g.launched[actor.UID] = false
+	g.mu.Unlock()
 	calls := len(g.callLog())
 	if err := g.r.ActorCrashed(g.ctx, actor.UID, "the activation crashed", time.Now()); err != nil {
 		t.Fatal(err)
