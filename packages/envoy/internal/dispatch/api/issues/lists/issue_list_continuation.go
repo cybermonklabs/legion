@@ -38,6 +38,11 @@ func issueListContinuationRefused(w http.ResponseWriter, r *http.Request, filter
 			`changed_after reads a cursor of its own and takes neither continuation nor page_token: read the next page from the page's changed_through, which its Link rel="next" names`)
 		return true
 	}
+	if filters.Continuation && filters.Sort.Field == sortDeliveryRank {
+		core.WriteError(w, r, apicode.InvalidQuery,
+			"continuation=true keeps no list in the order of sort=delivery_rank, whose ranks each page reads anew: read the next page from the page's next")
+		return true
+	}
 	if _, sent := apiissues.V2QueryValues(r)["offset"]; sent {
 		core.WriteError(w, r, apicode.PageTokenOffset,
 			"a continued list's place is its page_token's, so it takes no offset: send continuation=true or page_token without offset, or page by offset without either")

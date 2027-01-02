@@ -3,7 +3,7 @@
 // the place from one page to the next in a token, and cuts the page. Nothing is stored between two pages.
 //
 // A token is not signed, and its holder can read its values: a changed one names another place of a list that
-// its caller may read anyway. So an order holds only values that each caller of the list may see, and the
+// its caller may read anyway. So an order holds only values that the caller who gets the token may see, and the
 // list checks anew on each page which rows the caller may see.
 //
 // An order whose values never change for a row is fixed. In a fixed order, a row that matches from the

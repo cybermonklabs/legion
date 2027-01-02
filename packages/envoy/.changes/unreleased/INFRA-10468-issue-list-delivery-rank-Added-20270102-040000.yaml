@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` take `sort=delivery_rank` (and `-delivery_rank`),
+  which lists the issues in the order of `POST /api/v2/delivery-rank`, highest first. It combines with every
+  filter of the list, and a page is read by its `next`, as in the other orders. Each issue then carries
+  `delivery_rank`, the reason for its place: `sort_key`, `inherits`, `rank_source`, `rank_chain`,
+  `rank_inputs`, `done_boundary` and `stack_lending`. The page carries `read_at`, the time of the snapshot
+  that the ranks were read in.
+
+  `sort_key` is the place as one text, which does not depend on the other issues of the list: a caller with
+  more keys than one list takes reads several lists and merges them by `sort_key` in byte order.
+
+  A list of more than 2000 issues, or one on which more than 5000 issues wait, is `400 CAP_EXCEEDED`;
+  `limit=0` still counts it. `changed_after` and `continuation=true` beside this order are
+  `400 INVALID_QUERY`, and `as_of` is `400 AS_OF_NOT_SERVED`. The other orders answer as they did.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-10468

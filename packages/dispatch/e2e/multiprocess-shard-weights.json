@@ -1,7 +1,7 @@
 {
   "files": {
     "chromium": {
-      "coedit.multiprocess.e2e.ts": 2.9,
+      "coedit.multiprocess.e2e.ts": 8.5,
       "cross-build.multiprocess.e2e.ts": 3.54,
       "document-delete-outlived-room.multiprocess.e2e.ts": 7.81,
       "document-delete-stale-readers.multiprocess.e2e.ts": 21.08,
@@ -17,7 +17,7 @@
   "rows": {
     "chromium": {
       "coedit.multiprocess.e2e.ts": {
-        "two people on two processes see each other's typing and cursor within a second, on one socket each that stays connected": 2.9
+        "two people on two processes see each other's typing and cursor within a second, on one socket each that stays connected": 8.5
       },
       "cross-build.multiprocess.e2e.ts": {
         "a comment edit (e): a save of an edit with no whitespace at its ends (the control) a page of this tree's build (Dispatch A) kept unsent is made by a page of this tree's build (Dispatch B) reloaded in the same tab, as typed less its ends, each block keeping its id": 0.05,
