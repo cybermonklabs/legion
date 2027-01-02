@@ -88,6 +88,7 @@ type listenerDeps struct {
 	registrationBudget           time.Duration
 	afterRegistrationUnlock      func(sessionID string)
 	beforeUnsubscribeAnswer      func(sessionID string)
+	afterReviewHolderLookup      func(role string)
 	probeRequest                 coreRequest
 	lookupLaneWarnings           *lookupLaneWarnings
 }
@@ -1143,6 +1144,7 @@ func main() {
 		store.WithReaperCounters(checkCounters.reaper()),
 		store.WithInterestStaleBound(listenerListStaleBound),
 		store.WithUnreadableSubjects(unreadableSubjects),
+		store.WithHolderMarkers(client),
 		store.WithInterestScanIdleTimeout(listenerInterestScanIdle),
 		store.WithServiceSince(func() time.Time {
 			if l := podLease.Load(); l != nil {
