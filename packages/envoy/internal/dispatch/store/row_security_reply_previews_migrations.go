@@ -16,7 +16,7 @@ insert into key_fills (table_name) values ('` + replyPreviewsStep + `') on confl
 `
 
 func beforeReplyPreviews(source RowSecurityList) RowSecurityList {
-	classes := beforeAgreements(source)
+	classes := beforeEventTypes(beforeCommentActs(leftThrough(source, "")), milestoneRecordType)
 	events := classes["events"]
 	events.Targets = slices.DeleteFunc(events.Targets, isAnsweredMessage)
 	classes["events"] = events
@@ -24,7 +24,7 @@ func beforeReplyPreviews(source RowSecurityList) RowSecurityList {
 }
 
 func contentBeforeReplyPreviews() RowSecurityList {
-	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeReplyPreviews(RowSecurityClasses))))
+	return beforeAgreements(contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeReplyPreviews(RowSecurityClasses)))))
 }
 
 // RowSecurityReplyPreviewsSQL renders the stamp that gives the event of a reply the keys of the message whose first words it

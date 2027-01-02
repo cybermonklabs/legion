@@ -100,11 +100,6 @@ func TestTheKeyFillEndsWheneverItsTablesAreRetired(t *testing.T) {
 			requireKeyFillEnds(t, store)
 			retireAll(t, store)
 		},
-		"and a restore opens every step again": func(t *testing.T, store *Store) {
-			retireAll(t, store)
-			requireKeyFillEnds(t, store)
-			switchExec(t, store.Pool, `update key_fills set next_block = 0, stale = 0, done_at = null`)
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -3,6 +3,7 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -16,8 +17,9 @@ import (
 )
 
 const (
-	agreementsWaitVersion = 20270101135900
-	agreementsVersion     = 20270101183000
+	agreementsWaitVersion      = 20270101135900
+	agreementsVersion          = 20270101183000
+	agreementsDocumentsVersion = agreementsVersion + 1
 
 	agreementDocument     = "a9000000-0000-4000-8000-000000000001"
 	agreementSessionFile  = "a9000000-0000-4000-8000-000000000002"
@@ -33,6 +35,11 @@ func seedAgreementQuestions(t *testing.T, database *Store) {
 	contentExec(t, database, `insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ($1, 'SEEDA', 'agreed', 'agreed', 'doc', '{"kind":"user","id":"carol"}')`, agreementDocument)
 	contentExec(t, database, `insert into asks (id, issue_key, author, question) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Which lane?')`, agreementQuestion(1))
+}
+
+func migrateAgreements(t *testing.T, database *Store) {
+	t.Helper()
+	migrateAbove(t, database, agreementsVersion-1, agreementsDocumentsVersion)
 }
 
 func TestAnAgreementHoldsOneThingAsAWhole(t *testing.T) {
@@ -84,6 +91,135 @@ func TestAnAgreementHoldsOneThingAsAWhole(t *testing.T) {
 	refused("the same person, decision and words again", with(decision), pgerrcode.UniqueViolation)
 	stands("another person with the decision", with(decision, map[string]any{"login": "dave"}))
 	stands("the same person with other words of it", with(decision, map[string]any{"text_sha256": "s2"}))
+}
+
+const (
+	olderAgree = `
+		with marked as (
+			insert into answer_agreements as g (login, ask_id, answer_event_id, answer_at, token_id, session)
+			values ($1, $2, $3, $4::timestamptz, $5::text, $6::text)
+			on conflict (login, answer_event_id) do update
+				set token_id = excluded.token_id,
+				    session = excluded.session,
+				    agreed_at = case when excluded.token_id is null and excluded.session is null
+				                     then excluded.agreed_at else g.agreed_at end
+				where (g.token_id is not null or g.session is not null)
+				  and (g.token_id, g.session) is distinct from (excluded.token_id, excluded.session)
+			returning g.agreed_at, g.token_id, g.session
+		), mark as (
+			select agreed_at, token_id, session from marked
+			union all
+			select agreed_at, token_id, session from answer_agreements where login = $1 and answer_event_id = $3
+			limit 1
+		)
+		select coalesce(token_id, 'the person') from mark`
+	olderWithdraw = `
+		with removed as (
+			delete from answer_agreements
+			where login = $1 and answer_event_id = $2 and ask_id = $3
+			  and ($4::boolean or token_id is not null or session is not null)
+			returning 1
+		)
+		select (select count(*) from removed), (select count(*) from answer_agreements
+		where login = $1 and answer_event_id = $2 and ask_id = $3
+		  and not $4::boolean and token_id is null and session is null)`
+	olderHold = `select count(*) from (select agreed_at from answer_agreements where login = $1 and answer_event_id = $2 for update) held`
+	olderList = `
+		with page as (
+			select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session, count(*) over () as total
+			from answer_agreements g
+			where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[]))
+			order by g.agreed_at desc, g.answer_event_id desc
+			limit $3 offset $4
+		)
+		select coalesce(string_agg(g.answer_event_id || ' ' || a.question || ' ' || coalesce(g.token_id, 'the person'), ', ' order by g.agreed_at desc, g.answer_event_id desc), '')
+		from page g join asks a on a.id = g.ask_id`
+)
+
+func TestTheOlderBuildsAnswerStatementsRunOnTheView(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openMigratedTestStore(t, agreementsVersion-1)
+	seedAgreementQuestions(t, database)
+	older, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer older.Close(context.WithoutCancel(ctx))
+	for name, statement := range map[string]string{"agree": olderAgree, "withdraw": olderWithdraw, "hold": olderHold, "list": olderList} {
+		if _, err := older.Prepare(ctx, name, statement); err != nil {
+			t.Fatalf("prepare %s on the old table: %v", name, err)
+		}
+	}
+	question, at := agreementQuestion(1), "2027-01-01T00:00:00Z"
+	agree := func(event int, token any, want string) {
+		t.Helper()
+		var maker string
+		if err := older.QueryRow(ctx, "agree", "carol", question, event, at, token, token).Scan(&maker); err != nil || maker != want {
+			t.Fatalf("agree with answer %d through %v names %q (%v), want %q", event, token, maker, err, want)
+		}
+	}
+	withdraw := func(event int, person bool, removed, kept int) {
+		t.Helper()
+		var gotRemoved, gotKept int
+		if err := older.QueryRow(ctx, "withdraw", "carol", event, question, person).Scan(&gotRemoved, &gotKept); err != nil || gotRemoved != removed || gotKept != kept {
+			t.Fatalf("take back answer %d removes %d and keeps %d (%v), want %d and %d", event, gotRemoved, gotKept, err, removed, kept)
+		}
+	}
+	list := func(want string) {
+		t.Helper()
+		var got string
+		if err := older.QueryRow(ctx, "list", "carol", nil, 10, 0).Scan(&got); err != nil || got != want {
+			t.Fatalf("the list is %q (%v), want %q", got, err, want)
+		}
+	}
+	agree(1, nil, "the person")
+	agree(2, "token", "token")
+	migrateAgreements(t, database)
+
+	agree(1, "token", "the person")
+	agree(2, nil, "the person")
+	agree(3, "token", "token")
+	agree(4, "token", "token")
+	list("4 Which lane? token, 3 Which lane? token, 2 Which lane? the person, 1 Which lane? the person")
+	var held int
+	if err := older.QueryRow(ctx, "hold", "carol", 3).Scan(&held); err != nil || held != 1 {
+		t.Fatalf("a row lock through the view holds %d rows (%v), want 1", held, err)
+	}
+	withdraw(1, false, 0, 1)
+	withdraw(3, false, 1, 0)
+	withdraw(2, true, 1, 0)
+	list("4 Which lane? token, 1 Which lane? the person")
+	contentWant(t, database, `select string_agg(login || ' ' || answer_event_id || ' ' || project_key, ', ' order by answer_event_id) from agreements`, "carol 1 SEEDA, carol 4 SEEDA")
+	contentExec(t, database, `delete from asks where id = $1`, question)
+	if rows := countRowSecurityRows(t, database, "agreements", "true"); rows != 0 {
+		t.Errorf("the deleted question leaves %d agreements", rows)
+	}
+}
+
+func TestTheRenameKeepsEachAgreementWithAnAnswer(t *testing.T) {
+	t.Parallel()
+	database := openMigratedTestStore(t, agreementsVersion-1)
+	seedAgreementQuestions(t, database)
+	contentExec(t, database, `insert into answer_agreements (login, ask_id, answer_event_id, answer_at, agreed_at, token_id, session) values
+		('carol', $1, 1, '2026-12-01', '2026-12-02', null, null), ('carol', $1, 2, '2026-12-03', '2026-12-04', 'token', null),
+		('dave', $1, 2, '2026-12-03', '2026-12-05', null, 'session')`, agreementQuestion(1))
+	read := func(from string) string {
+		t.Helper()
+		return readText(t, database, `select jsonb_agg(to_jsonb(held) order by login, answer_event_id)::text from
+			(select login, ask_id, answer_event_id, answer_at, agreed_at, token_id, session, project_key from `+from+`) held`)
+	}
+	before := read("answer_agreements")
+	if strings.Count(before, `"project_key": "SEEDA"`) != 3 {
+		t.Fatalf("the seeded agreements are %s, want three with the project of their question", before)
+	}
+	migrateAgreements(t, database)
+	for _, relation := range []string{"agreements", "answer_agreements"} {
+		if after := read(relation); after != before {
+			t.Errorf("after the migration %s holds\n%s\nwant\n%s", relation, after, before)
+		}
+	}
+	contentWant(t, database, `select count(*)::text from agreements where owner is not null or parties is not null`, "0")
 }
 
 func TestTheMigrationRefusesAStartedFill(t *testing.T) {
@@ -200,34 +336,50 @@ func wantAgreementKeys(t *testing.T, database *Store, when, things string, want 
 
 func TestTheKeysOfAnAgreementFollowItsQuestion(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	seedAgreementKeyCases(t, database)
-	contentExec(t, database, `insert into agreements (login, ask_id, answer_event_id, answer_at) select 'carol', id, right(id::text, 12)::bigint, now() from asks`)
-	contentExec(t, database, `insert into agreements (login, artifact_id, block_id, text_sha256, changed_version) values
-		('carol', $1, 'document', 's1', 1), ('carol', $2, 'file', 's1', 1)`, agreementDocument, agreementSessionFile)
-	want := []string{"1 SEEDA/-", "2 -/person:who agreed", "3 -/-", "4 -/-", "5 SEEDA/-", "6 -/-", "document -/-", "file -/person:who agreed"}
-	wantAgreementKeys(t, database, "before the fill", "1-6df", want...)
-	contentExec(t, database, `update agreements set agreed_at = agreed_at`)
-	wantAgreementKeys(t, database, "after an update before the fill", "1-6df", want...)
-	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
-		t.Fatal(err)
-	}
-	want = []string{"1 SEEDA/-", "2 -/person:who agreed", "3 SEEDA/-", "4 SEEDA/-", "5 SEEDA/-", "6 -/person:who agreed", "document SEEDA/-", "file -/person:who agreed"}
-	wantAgreementKeys(t, database, "after the fill", "1-6df", want...)
-	contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, 'words', '[{"kind":"user","id":"carol"}]')`, agreementSessionIsIn)
-	contentWant(t, database, `select coalesce(subject_project, owner) from artifacts where id = '`+agreementSessionIsIn+`'`, "person:carol")
-	want[4] = "5 -/person:who agreed"
-	wantAgreementKeys(t, database, "after the file of the fifth question left its project", "1-6df", want...)
-	contentExec(t, database, `update artifacts set project_key = 'SEEDB' where id = $1`, agreementDocument)
-	want[3], want[6] = "4 SEEDB/-", "document SEEDB/-"
-	wantAgreementKeys(t, database, "after the document moved to another project", "1-6df", want...)
+	const storedThrough = `insert into %s (login, ask_id, answer_event_id, answer_at) select '%s', id, right(id::text, 12)::bigint, now() from asks`
+	t.Run("before and after the first fill", func(t *testing.T) {
+		t.Parallel()
+		database := openMigratedTestStore(t, agreementsVersion-1)
+		seedAgreementKeyCases(t, database)
+		contentExec(t, database, fmt.Sprintf(storedThrough, "answer_agreements", "stored"))
+		migrateAgreements(t, database)
+		contentExec(t, database, fmt.Sprintf(storedThrough, "agreements", "table"))
+		contentExec(t, database, fmt.Sprintf(storedThrough, "answer_agreements", "view"))
+		contentExec(t, database, `insert into agreements (login, artifact_id, block_id, text_sha256, changed_version) values
+			('carol', $1, 'document', 's1', 1), ('carol', $2, 'file', 's1', 1)`, agreementDocument, agreementSessionFile)
+		want := []string{"1 SEEDA/-", "2 -/person:who agreed", "3 -/-", "4 -/-", "5 SEEDA/-", "6 -/-", "document -/-", "file -/person:who agreed"}
+		wantAgreementKeys(t, database, "before the fill", "1-6df", want...)
+		contentExec(t, database, `update agreements set agreed_at = agreed_at`)
+		wantAgreementKeys(t, database, "after an update before the fill", "1-6df", want...)
+		if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
+			t.Fatal(err)
+		}
+		want = []string{"1 SEEDA/-", "2 -/person:who agreed", "3 SEEDA/-", "4 SEEDA/-", "5 SEEDA/-", "6 -/person:who agreed", "document SEEDA/-", "file -/person:who agreed"}
+		wantAgreementKeys(t, database, "after the fill", "1-6df", want...)
+		contentExec(t, database, `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, 'words', '[{"kind":"user","id":"carol"}]')`, agreementSessionIsIn)
+		contentWant(t, database, `select coalesce(subject_project, owner) from artifacts where id = '`+agreementSessionIsIn+`'`, "person:carol")
+		want[4] = "5 -/person:who agreed"
+		wantAgreementKeys(t, database, "after the file of the fifth question left its project", "1-6df", want...)
+	})
+	t.Run("after a fill that ended", func(t *testing.T) {
+		t.Parallel()
+		database := openMigratedTestStore(t, agreementsVersion-1)
+		seedAgreementKeyCases(t, database)
+		contentExec(t, database, fmt.Sprintf(storedThrough, "answer_agreements", "stored"))
+		contentExec(t, database, `insert into key_fills (table_name, started_at, done_at) select name, now(), now() from unnest(array['artifacts', 'asks', 'answer_agreements']) name`)
+		migrateAgreements(t, database)
+		contentExec(t, database, fmt.Sprintf(storedThrough, "agreements", "table"))
+		contentExec(t, database, fmt.Sprintf(storedThrough, "answer_agreements", "view"))
+		wantAgreementKeys(t, database, "after an ended fill", "12", "1 SEEDA/-", "2 -/person:who agreed")
+	})
 }
 
 func TestAnAgreementIsReadByThoseWhoMayReadItsThing(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
+	database := openMigratedTestStore(t, agreementsVersion-1)
 	seedAgreementKeyCases(t, database)
 	contentExec(t, database, `update artifacts set name = name where id = $1`, agreementDocument)
+	migrateAgreements(t, database)
 	turnRowSecurityOnForTest(t, database)
 	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDA'`)
 	as := func(viewer Viewer, run func(pgx.Tx) error) {
@@ -245,7 +397,7 @@ func TestAnAgreementIsReadByThoseWhoMayReadItsThing(t *testing.T) {
 		}
 	}
 	as(Viewer{Person: "carol", Session: "agent", HeldTo: "SEEDB", Sees: []string{"SEEDA", "SEEDB"}}, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(t.Context(), `insert into agreements (login, ask_id, answer_event_id, answer_at, session) values ('carol', $1, 1, now(), 'agent'), ('carol', $2, 2, now(), 'agent')`,
+		if _, err := tx.Exec(t.Context(), `insert into answer_agreements (login, ask_id, answer_event_id, answer_at, session) values ('carol', $1, 1, now(), 'agent'), ('carol', $2, 2, now(), 'agent')`,
 			agreementQuestion(1), agreementQuestion(2)); err != nil {
 			return err
 		}
@@ -253,21 +405,23 @@ func TestAnAgreementIsReadByThoseWhoMayReadItsThing(t *testing.T) {
 		return err
 	})
 	wantAgreementKeys(t, database, "written through a credential of another project", "1-6d", "1 SEEDA/-", "2 -/person:who agreed", "document SEEDA/-")
-	finds := func(who string, viewer Viewer, want string) {
+	finds := func(who string, viewer Viewer, table, view string) {
 		t.Helper()
 		as(viewer, func(tx pgx.Tx) error {
-			var got string
-			if err := tx.QueryRow(t.Context(), `select coalesce(string_agg(coalesce(answer_event_id::text, block_id), ' ' order by id), 'none') from agreements`).Scan(&got); err != nil {
+			var gotTable, gotView string
+			if err := tx.QueryRow(t.Context(), `select
+				(select coalesce(string_agg(coalesce(answer_event_id::text, block_id), ' ' order by id), 'none') from agreements),
+				(select coalesce(string_agg(answer_event_id::text, ' ' order by answer_event_id), 'none') from answer_agreements)`).Scan(&gotTable, &gotView); err != nil {
 				return err
 			}
-			if got != want {
-				t.Errorf("%s finds %s, want %s", who, got, want)
+			if gotTable != table || gotView != view {
+				t.Errorf("%s finds %s in the table and %s in the view, want %s and %s", who, gotTable, gotView, table, view)
 			}
 			return nil
 		})
 	}
-	finds("a member of the private project", Viewer{Person: "erin", Sees: []string{"SEEDA"}}, "1 document")
-	finds("a full member from outside it", Viewer{Person: "dave", Sees: []string{"SEEDB"}, Open: true}, "2")
-	finds("the person who agreed, limited and from outside", Viewer{Person: "carol", Sees: []string{"SEEDB"}}, "2")
-	finds("another limited person from outside", Viewer{Person: "dave", Sees: []string{"SEEDB"}}, "none")
+	finds("a member of the private project", Viewer{Person: "erin", Sees: []string{"SEEDA"}}, "1 document", "1")
+	finds("a full member from outside it", Viewer{Person: "dave", Sees: []string{"SEEDB"}, Open: true}, "2", "2")
+	finds("the person who agreed, limited and from outside", Viewer{Person: "carol", Sees: []string{"SEEDB"}}, "2", "2")
+	finds("another limited person from outside", Viewer{Person: "dave", Sees: []string{"SEEDB"}}, "none", "none")
 }
