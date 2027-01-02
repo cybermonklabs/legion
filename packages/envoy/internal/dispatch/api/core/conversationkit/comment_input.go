@@ -13,7 +13,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func checkMentionRoute(target string) error {
+// CheckMentionRoute is the refusal of a mention target that a caller writes, or nil for one that a post may store.
+func CheckMentionRoute(target string) error {
 	if login, person := strings.CutPrefix(target, "person:"); person && text.IsPersonLogin(login) {
 		return nil
 	}
@@ -25,7 +26,7 @@ func commentPartiesOf(input core.CommentInput, body []text.Located) (threads.Par
 	parties := threads.Parties{Targets: make([]string, 0, len(input.Mentions)+len(body))}
 	seen := make(map[string]struct{}, len(input.Mentions)+len(body))
 	for _, mention := range input.Mentions {
-		if err := checkMentionRoute(mention.Target); err != nil {
+		if err := CheckMentionRoute(mention.Target); err != nil {
 			return threads.Parties{}, err
 		}
 		if _, duplicate := seen[mention.Target]; duplicate {
@@ -42,10 +43,10 @@ func commentPartiesOf(input core.CommentInput, body []text.Located) (threads.Par
 	parties.Named = len(input.Mentions) > 0
 	listed := len(parties.Targets)
 	if firstUnroutable, unroutable := threads.ReadParties(&parties, seen, body); unroutable {
-		return threads.Parties{}, checkMentionRoute(firstUnroutable)
+		return threads.Parties{}, CheckMentionRoute(firstUnroutable)
 	}
 	for _, target := range parties.Targets[listed:] {
-		if err := checkMentionRoute(target); err != nil {
+		if err := CheckMentionRoute(target); err != nil {
 			return threads.Parties{}, err
 		}
 	}
