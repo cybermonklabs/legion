@@ -15,17 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// asksNothingOfAFullMember has the reads that ask the database nothing for a reader who sees every row, as each sender of
-// TestAllPublicDeploymentUnchanged does. So their database role is left to a test of their own.
-var asksNothingOfAFullMember = map[string]bool{
-	"GET /api/v1/agents/{session_id}/stream/history": true,
-	"GET /api/v2/agents/{session_id}/stream/history": true,
-}
-
 // TestAllPublicDeploymentUnchanged sends each read that runs on the request pool, as its drive does, to a server without such
 // a pool and to one beside it, over one seeded database where every project is public. Both answer the same, with row
-// security off and with it on, and each read has asked the request pool, but for those of asksNothingOfAFullMember. A read that
-// moves is in it as soon as its declaration sets OnRequestPool.
+// security off and with it on, and each read has asked the request pool, but for one whose drive says that it reads no database
+// (FromMemory). A read that moves is in it as soon as its declaration sets OnRequestPool.
 func TestAllPublicDeploymentUnchanged(t *testing.T) {
 	t.Parallel()
 	world := newDriveWorld(t)
@@ -71,10 +64,10 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 					}
 				}
 			}
-			if asksNothingOfAFullMember[name] {
-				send()
-			} else {
+			if drive.FromMemory == "" {
 				state.RequireRole(t, name, send)
+			} else {
+				send()
 			}
 			visits.Add(route)
 		}
