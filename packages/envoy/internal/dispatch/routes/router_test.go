@@ -2800,6 +2800,42 @@ func TestUnknownReservedPathIsJSONNotFoundWithHint(t *testing.T) {
 	}
 }
 
+// TestTheWatchsMoveCallsAtTheNewAddressReachNoHandler is a scratch proof for theorem-labs/agent-infra#30007.
+func TestTheWatchsMoveCallsAtTheNewAddressReachNoHandler(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestRouter(t)
+	const path = "/api/internal/session-moves/01a2942e-bc7e-7590-83b3-c4cf8cb92446"
+	for _, call := range []struct{ name, method, token, body string }{
+		{"consume", http.MethodPatch, "Bearer watch-token", `{"person":"owner","sandbox_uid":"11111111-1111-4111-8111-111111111111","state":"consumed"}`},
+		{"assign", http.MethodPatch, "Bearer watch-token", `{"generation":"2001-02-03T04:05:06Z","person":"owner","sandbox_uid":"11111111-1111-4111-8111-111111111111","state":"assigned"}`},
+		{"reserve", http.MethodPut, "Bearer box-token", `{"registration_proof":"proof","sandbox_uid":"11111111-1111-4111-8111-111111111111"}`},
+		{"no sign-in", http.MethodPatch, "", `{"state":"consumed"}`},
+	} {
+		request := httptest.NewRequest(call.method, path, strings.NewReader(call.body))
+		request.Header.Set("Content-Type", "application/json")
+		if call.token != "" {
+			request.Header.Set("Authorization", call.token)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		t.Logf("%s: %d %s", call.name, response.Code, response.Body.String())
+		var refusal struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil || response.Code != http.StatusNotFound || refusal.Code != "NO_ROUTE" {
+			t.Errorf("%s answered %d %q (%v), want 404 NO_ROUTE", call.name, response.Code, refusal.Code, err)
+		}
+	}
+	old := httptest.NewRequest(http.MethodPost, "/api/v2/session-moves/consume", strings.NewReader(`{}`))
+	old.Header.Set("Authorization", "Bearer watch-token")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, old)
+	t.Logf("the old address: %d %s", response.Code, response.Body.String())
+	if response.Code == http.StatusNotFound {
+		t.Error("the old address is no route either, so this router proves nothing")
+	}
+}
+
 // A method a known /api/v2 path does not serve gets the same JSON 404 as an unknown path. While a
 // release rolls out, an older process answers a route a newer one added this way, whether the path
 // is new or only the method is, and the page and the CLI detect this answer to retry on another
