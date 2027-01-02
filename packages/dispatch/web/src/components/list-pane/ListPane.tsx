@@ -138,8 +138,8 @@ export type {
   RowFacts,
 };
 
-/** What the list hands the page both in render and in its effects and handlers. */
-export interface ListPaneShared<Row extends ListRow> extends PaneSelection<Row> {
+export interface ListPaneState<Row extends ListRow> extends PaneSelection<Row> {
+  readonly answered: AskAnswered;
   readonly armPaneKey: () => void;
   readonly armPhoneBarKey: () => void;
   readonly backApplies: () => boolean;
@@ -157,6 +157,7 @@ export interface ListPaneShared<Row extends ListRow> extends PaneSelection<Row> 
   readonly inHand: (selector: string) => HTMLElement | null;
   readonly keys: () => ListKeys;
   readonly keysOnShownRow: boolean;
+  readonly listedIds: () => string[];
   readonly listedRow: (id: string | null) => HTMLElement | null;
   readonly listWidth: number;
   readonly mode: InboxMode;
@@ -173,10 +174,13 @@ export interface ListPaneShared<Row extends ListRow> extends PaneSelection<Row> 
   /** What the reader's own sends say of a row as this render draws the list, for render; `own`
    *  says it as it is now, for effects and handlers. */
   readonly ownDrawn: OwnSendFace<Row>;
+  readonly ownStop: () => HTMLElement | null;
+  readonly paneScroller: () => HTMLElement | null;
   readonly phoneBarFocus: RefObject<PhoneBarFocus | null>;
   readonly phonePage: boolean;
   readonly phoneReading: boolean;
   readonly readingRow: string | undefined;
+  readonly readingView: (id: string) => HTMLElement | null;
   readonly refs: {
     readonly list: RefObject<HTMLElement | null>;
     readonly listScroller: RefObject<HTMLElement | null>;
@@ -185,49 +189,32 @@ export interface ListPaneShared<Row extends ListRow> extends PaneSelection<Row> 
   };
   readonly release: () => void;
   readonly rowAround: (node: Element | null) => HTMLElement | null;
-  readonly tightHead: boolean;
-}
-
-/** The list as its effects and handlers read it, from the page's handle (`handleRef`): what it
- *  shares with render, and the reads of the page's nodes that only an effect or a handler makes. */
-export interface ListPaneState<Row extends ListRow> extends ListPaneShared<Row> {
-  readonly answered: AskAnswered;
-  readonly listedIds: () => string[];
-  readonly ownStop: () => HTMLElement | null;
-  readonly paneScroller: () => HTMLElement | null;
-  readonly readingView: (id: string) => HTMLElement | null;
   readonly rows: () => HTMLElement[];
-}
-
-/** The list as a render of the page draws it: what it shares with the handle, and what this
- *  render holds and shows - the rows kept for the reader, the landing of the bar, the row the
- *  column or the reading view shows (`subject`) and the list's anchor. */
-export interface ListPaneView<Row extends ListRow> extends ListPaneShared<Row> {
-  readonly cardsLeft: ReadonlySet<string> | undefined;
-  readonly handHeld: PlacedRow<Row> | undefined;
-  readonly held: readonly PlacedRow<Row>[];
-  readonly keptBands: ReadonlySet<string>;
-  readonly landAtPlace: MarkedPlace;
-  readonly layout: string | undefined;
-  readonly listQuery: string | undefined;
-  readonly replying: ReadonlySet<string>;
-  readonly subject: Row | undefined;
+  readonly tightHead: boolean;
   // biome-ignore lint/plugin/free-element-prop: the list's anchor, which ListPane draws around the rows the page gives it
   readonly viewportAnchor: (children: ReactNode) => ReactNode;
+  cardsLeft: ReadonlySet<string> | undefined;
+  handHeld: PlacedRow<Row> | undefined;
+  held: readonly PlacedRow<Row>[];
+  keptBands: ReadonlySet<string>;
+  landAtPlace: MarkedPlace;
+  layout: string | undefined;
+  listQuery: string | undefined;
+  replying: ReadonlySet<string>;
+  subject: Row | undefined;
 }
 
 export interface ListPaneProps<Row extends ListRow, Bands> {
   // biome-ignore lint/plugin/free-element-prop: the content above the list, which the page draws from the handle after ListPane's hooks
-  readonly aboveList?: (list: ListPaneView<Row>) => ReactNode;
+  readonly aboveList?: (list: ListPaneState<Row>) => ReactNode;
   readonly acts: PageActs<Row>;
   readonly address: ListAddress;
   readonly afterSettle: (list: ListPaneState<Row>) => void;
   // biome-ignore lint/plugin/free-element-prop: the page's providers, which wrap the frame ListPane draws
-  readonly around?: (list: ListPaneView<Row>, frame: ReactNode) => ReactNode;
+  readonly around?: (list: ListPaneState<Row>, frame: ReactNode) => ReactNode;
   // biome-ignore lint/plugin/free-element-prop: the selection bar, which the page draws from its marks and the handle
-  readonly bar?: (list: ListPaneView<Row>) => ReactNode;
-  /** What the page does at each commit before the list's own layout effects. */
-  readonly beforeSettle: () => void;
+  readonly bar?: (list: ListPaneState<Row>) => ReactNode;
+  readonly beforeSettle: (list: ListPaneState<Row>) => void;
   readonly candidates: readonly Row[];
   readonly composing: boolean;
   readonly dismissRows: (rows: readonly InboxDismissRow[]) => void;
@@ -236,10 +223,10 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
    *  next render, and by effects and handlers after it. */
   readonly drawn: DrawnRecords<Row>;
   readonly facts: (row: Row) => RowFacts;
-  readonly handleRef: RefObject<ListPaneState<Row> | null>;
+  readonly handle: RefObject<ListPaneState<Row> | null>;
   readonly idOf: (row: Row) => string;
   // biome-ignore lint/plugin/free-element-prop: the head line, which the page draws from its controls and the handle
-  readonly head?: (list: ListPaneView<Row>) => ReactNode;
+  readonly head?: (list: ListPaneState<Row>) => ReactNode;
   readonly hold: HoldInput<Row>;
   readonly itemControlsHosts: {
     readonly column: HTMLSpanElement | null;
@@ -248,18 +235,18 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
   readonly keymapScope: KeymapScope;
   readonly keys: (list: ListPaneState<Row>) => readonly KeyBinding[];
   // biome-ignore lint/plugin/free-element-prop: the list column, which the page draws from its placed rows and the handle
-  readonly list?: (list: ListPaneView<Row>, placed: Placement<Row, Bands>) => ReactNode;
+  readonly list?: (list: ListPaneState<Row>, placed: Placement<Row, Bands>) => ReactNode;
   readonly marks: ListMarks;
   // biome-ignore lint/plugin/free-element-prop: the notices under the list, which the page draws from the handle
-  readonly notices?: (list: ListPaneView<Row>) => ReactNode;
+  readonly notices?: (list: ListPaneState<Row>) => ReactNode;
   readonly onOpen: () => void;
   readonly onOpenRowLeft: (id: string) => void;
   readonly openFoldedBand: (group: string) => void;
   readonly ownPage: (list: ListPaneState<Row>) => string | undefined;
   // biome-ignore lint/plugin/free-element-prop: the reading pane or view, which the page draws for the row the handle shows
-  readonly pane?: (list: ListPaneView<Row>) => ReactNode;
+  readonly pane?: (list: ListPaneState<Row>) => ReactNode;
   readonly paneClassName?: string;
-  readonly place?: (list: ListPaneView<Row>) => Placement<Row, Bands>;
+  readonly place?: (list: ListPaneState<Row>) => Placement<Row, Bands>;
   readonly readsAdopted: boolean;
   readonly ready: boolean;
   readonly refs: {
@@ -272,8 +259,7 @@ export interface ListPaneProps<Row extends ListRow, Bands> {
   readonly split: boolean;
   readonly stillListed: (id: string) => boolean;
   readonly undrawn: UndrawnRows;
-  /** The reasons the list's anchor reads, asked with what the reader's own sends say now. */
-  readonly viewport: (own: Pick<OwnSendFace<Row>, "leaving">) => ListViewport;
+  readonly viewport: (list: ListPaneState<Row>) => ListViewport;
   // biome-ignore lint/plugin/free-element-prop: what the page shows while its reads are loading or failed, in the list's place
   readonly waiting?: ReactNode;
 }
