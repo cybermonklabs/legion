@@ -4,8 +4,8 @@ set -euo pipefail
 usage() {
   cat >&2 << 'EOF'
 usage: release-pairs-bundle-manifest.sh <legion-envoy-vX.Y.Z> <commit> <candidate digest>
-       < lines of <set> <tab> <case> <tab> bundle <tab> <binary>
-              or <set> <tab> <case> <tab> source-only <tab> <reason>
+       < lines of <set> <tab> <case> <tab> bundle <tab> <directions> <tab> <binary>
+              or <set> <tab> <case> <tab> source-only <tab> <directions> <tab> <reason>
               or compatible <tab> <legion-envoy-vX.Y.Z> <tab> <commit>
 
 It writes, on the output, the manifest of the release pairs test bundle that release-pairs-bundle.sh
@@ -16,8 +16,11 @@ from its caller.
 
 A `bundle` case gives the path of its test binary in the image. A `source-only` case gives the
 reason the bundle does not run it: it runs in ordinary source CI and counts as no released-build
-coverage. A `compatible` line names an older release and its commit: a run refuses a previous
-build of any other commit. A line of another shape ends the command with exit 1 and names the line.
+coverage. <directions> names the directions a case tests: forward (the previous build serves
+first and the candidate steps in), rollback (the candidate serves first and the previous build
+serves after it) or forward,rollback. A run of one direction starts only the cases that list it. A
+`compatible` line names an older release and its commit: a run refuses a previous build of any
+other commit. A line of another shape ends the command with exit 1 and names the line.
 
 release-pairs-bundle-cases.tsv, beside this script, holds the case lines of the Dispatch bundle. The
 bundle's build adds the compatible lines of its release.
@@ -44,17 +47,19 @@ trap 'rm -rf -- "$scratch"' EXIT
 : > "$scratch/cases"
 : > "$scratch/compatible"
 number=0
-while IFS=$'\t' read -r set name kind detail || [[ -n ${set-} ]]; do
+while IFS=$'\t' read -r set name kind directions detail || [[ -n ${set-} ]]; do
   number=$((number + 1))
   [[ -n $set ]] || continue
   if [[ $set == compatible ]]; then
     [[ $name =~ $release_pattern ]] || fail "line $number names the release '$name', which is no legion-envoy-v<major>.<minor>.<patch>"
-    [[ $kind =~ $commit_pattern && -z $detail ]] || fail "line $number gives $name no commit of 40 lower-case hex alone"
+    [[ $kind =~ $commit_pattern && -z $directions && -z $detail ]] || fail "line $number gives $name no commit of 40 lower-case hex alone"
     jq -cn --arg release "$name" --arg commit "$kind" '{release: $release, commit: $commit}' >> "$scratch/compatible"
     continue
   fi
   [[ $set == full || $set == transition ]] || fail "line $number names the set '$set', not full, transition or compatible"
   [[ $name =~ ^Test[A-Za-z0-9_]+$ ]] || fail "line $number names the case '$name', which is no Go test"
+  [[ $directions =~ ^(forward|rollback|forward,rollback)$ ]] ||
+    fail "line $number gives $name no direction: its fourth column is '$directions', and a case lists forward, rollback or forward,rollback"
   [[ -n $detail ]] || fail "line $number gives $name no binary and no reason"
   case $kind in
     bundle)
@@ -64,8 +69,9 @@ while IFS=$'\t' read -r set name kind detail || [[ -n ${set-} ]]; do
     source-only) field=reason ;;
     *) fail "line $number gives $name the kind '$kind', not bundle or source-only" ;;
   esac
-  jq -cn --arg set "$set" --arg case "$name" --arg kind "$kind" --arg field "$field" --arg detail "$detail" \
-    '{set: $set, case: $case, kind: $kind, ($field): $detail}' >> "$scratch/cases"
+  jq -cn --arg set "$set" --arg case "$name" --arg kind "$kind" --arg directions "$directions" \
+    --arg field "$field" --arg detail "$detail" \
+    '{set: $set, case: $case, kind: $kind, directions: ($directions | split(",")), ($field): $detail}' >> "$scratch/cases"
 done
 [[ -s $scratch/cases ]] || fail "the input holds no case, so this bundle would test nothing"
 jq -e '[.[] | select(.kind == "bundle")] | length > 0' -s "$scratch/cases" > /dev/null ||

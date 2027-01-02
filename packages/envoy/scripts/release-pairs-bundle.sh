@@ -16,7 +16,7 @@ fixture_parts=(pmdoc/testdata/corpus pmdoc/schema/blocks.json text/testdata)
 usage() {
   cat >&2 << 'EOF'
 usage: release-pairs-bundle.sh prepare <role> <image>@sha256:<digest> <os>/<arch> <directory>
-       release-pairs-bundle.sh run <set> <direction> <candidate directory> <previous directory> <record file>
+       release-pairs-bundle.sh run <set> <direction> <candidate directory> <previous directory> <record file> <case>...
        release-pairs-bundle.sh fixtures <git directory> <directory> <commit>...
        release-pairs-bundle.sh driver-for <release> <drivers file>
        release-pairs-bundle.sh manifest [<set>]
@@ -37,10 +37,16 @@ prepare     copies the image of one role (candidate or previous) for one platfor
             container. It refuses a reference that is not <image>@sha256:<64 hex>, an image whose
             configuration gives another platform than the one asked for, and an image with no server
             or no web app.
-run         runs the cases of <set> (full or transition) that the manifest marks `bundle`, in one
+run         runs the cases of <set> (full or transition) that the manifest marks `bundle` and lists for
             <direction>: forward (the previous build serves first and the candidate steps in) or
-            rollback (the candidate serves first and the previous build serves after it). It makes
-            no network call and reads no credential. It refuses:
+            rollback (the candidate serves first and the previous build serves after it). A case
+            that the manifest lists for the other direction alone does not start. Each <case> names
+            a case this run must start, from the caller's own list for <direction>, apart from the
+            manifest.
+            It makes no network call and reads no credential. It refuses:
+            - a run with no <case>, whose result would be UNKNOWN, never a pass;
+            - a <case> that the manifest does not list as a `bundle` case of <set> for <direction>;
+            - a run that would start no case, since an empty run is a failure, not a pass;
             - a directory with no INDEX_DIGEST, which no prepare wrote, so a build from source;
             - a directory that prepare wrote for the other role;
             - an image of another platform than this run's (RELEASE_PAIRS_PLATFORM, else the host's);
@@ -48,12 +54,11 @@ run         runs the cases of <set> (full or transition) that the manifest marks
             - a previous build of a release the manifest does not list as compatible;
             - a build whose commit has no fixtures in the bundle.
             Each case runs its binary with -test.run '^<case>$' and DISPATCH_CANDIDATE_BUILD,
-            DISPATCH_PREVIOUS_BUILD (the two prepared directories), DISPATCH_PAIR_FIXTURES and
-            DISPATCH_PAIR_DIRECTION. Each case writes its name (contract.Ran), and a case whose log
-            holds no name fails the run, as does a case that skipped a part. A case that the
-            published executable refuses a test setting for fails the run and is named for the
-            manifest's `source-only` list. The log of each case goes to
-            <record file without .json>.logs/<case>.log.
+            DISPATCH_PREVIOUS_BUILD (the two prepared directories) and DISPATCH_PAIR_FIXTURES. Each
+            case writes its name (contract.Ran), and a case whose log holds no name fails the run,
+            as does a case that skipped a part. A case that the published executable refuses a test
+            setting for fails the run and is named for the manifest's `source-only` list. The log of
+            each case goes to <record file without .json>.logs/<case>.log.
 fixtures    writes, for each <commit>, the test fixtures of that commit's tree into
             <directory>/<commit>: pmdoc/testdata/corpus, pmdoc/schema/blocks.json and text/testdata
             of packages/envoy/internal/dispatch. A released image holds none, so the bundle carries
@@ -61,16 +66,17 @@ fixtures    writes, for each <commit>, the test fixtures of that commit's tree i
 driver-for  prints the one driver of <drivers file> (one JSON object a line, {driver, releases})
             that names <release>. A release that no driver names has no compatible driver, and a
             build of its source does not stand in for it.
-manifest    prints the bundle's manifest, or the cases of one set as <case> <kind> <reason>.
+manifest    prints the bundle's manifest, or the cases of one set as <case> <kind> <directions> <reason>.
 
 A container cannot read its own digest, so run takes the digests of the two images it runs from
 the caller: RELEASE_PAIRS_DRIVER_DIGEST (the driver's image) and RELEASE_PAIRS_BUNDLE_DIGEST (the
 bundle's image), each sha256:<64 hex>, and it refuses to run without them.
 
 The record holds the same fields as a pair leg of .github/scripts/release-pairs.sh, and names as
-well the direction, the platform, the case set it ran (`bundle` cases and the `source-only` cases
-it left to ordinary source CI, which are no released-build coverage), and each input with its
-role, media type, index digest and platform manifest digest.
+well the direction, the platform, the cases the caller expected, the case set it ran (the `bundle`
+cases of its direction and the `source-only` cases of its direction that it left to ordinary
+source CI, which are no released-build coverage), and each input with its role, media type, index
+digest and platform manifest digest.
 EOF
   exit 2
 }
@@ -96,10 +102,23 @@ read_manifest() {
 
 set_cases() {
   jq -e --arg set "$1" '.sets[$set] // empty |
-    if (type == "array" and length > 0 and all(.[]; .kind == "bundle" or .kind == "source-only"))
+    if (type == "array" and length > 0 and all(.[]; (.kind == "bundle" or .kind == "source-only") and
+      (.directions | type == "array" and length > 0 and all(.[]; . == "forward" or . == "rollback"))))
     then . else error("no case") end' "$manifest" > /dev/null 2>&1 ||
-    fail "$manifest holds no case of the $1 set with a kind of bundle or source-only"
-  jq -r --arg set "$1" '.sets[$set][] | [.case, .kind, (.binary // ""), (.reason // "")] | join("\u001f")' "$manifest"
+    fail "$manifest holds no case of the $1 set with a kind of bundle or source-only and a direction of forward or rollback"
+  jq -r --arg set "$1" '.sets[$set][] |
+    [.case, .kind, (.directions | join(",")), (.binary // ""), (.reason // "")] | join("\u001f")' "$manifest"
+}
+
+not_started() {
+  local set=$1 direction=$2
+  shift 2
+  jq -r --arg set "$set" --arg direction "$direction" '.sets[$set] as $cases | $ARGS.positional[] as $want |
+    ([$cases[] | select(.case == $want)] | first) as $row |
+    if $row == null then "\($want) (the manifest lists no such case in the \($set) set)"
+    elif all($row.directions[]; . != $direction) then "\($want) (the manifest lists it for \($row.directions | join(",")) alone)"
+    elif $row.kind != "bundle" then "\($want) (the manifest lists it source-only)"
+    else empty end' --args "$@" < "$manifest"
 }
 
 digest_of() {
@@ -197,12 +216,27 @@ field() {
 
 run_set() {
   local set=$1 direction=$2 candidate_dir=$3 previous_dir=$4 record=$5
-  local candidate previous platform role role_digest listed work logs case kind binary reason log status fixtures part
+  shift 5
+  local -a expected=("$@") missing=()
+  local candidate previous platform role role_digest listed unstarted work logs case kind directions binary reason log status fixtures part
   local -a failed=()
   read_manifest
   [[ $set == full || $set == transition ]] || usage
   [[ $direction == forward || $direction == rollback ]] ||
     fail "give the direction forward (the previous build serves first) or rollback (the candidate serves first), not '$direction'"
+  ((${#expected[@]} > 0)) ||
+    fail "the caller names no case this $direction run must start, so its result would be UNKNOWN, never a pass. Give the cases of the caller's own list for $direction after the record file"
+  for case in "${expected[@]}"; do
+    [[ $case =~ ^Test[A-Za-z0-9_]+$ ]] || fail "the expected case '$case' is no Go test"
+  done
+  set_cases "$set" > /dev/null
+  unstarted=$(not_started "$set" "$direction" "${expected[@]}") || fail "could not read the cases of $manifest"
+  [[ -z $unstarted ]] || mapfile -t missing <<< "$unstarted"
+  jq -e --arg set "$set" --arg direction "$direction" \
+    'any(.sets[$set][]; .kind == "bundle" and any(.directions[]; . == $direction))' "$manifest" > /dev/null ||
+    fail "the manifest lists no bundle case of the $set set for $direction, so this run would start no case, and an empty run is a failure, not a pass. It would not start: $(printf '%s; ' "${missing[@]}")"
+  ((${#missing[@]} == 0)) ||
+    fail "this $direction run would not start each case the caller expects of it: $(printf '%s; ' "${missing[@]}")"
   for role_digest in RELEASE_PAIRS_DRIVER_DIGEST RELEASE_PAIRS_BUNDLE_DIGEST; do
     [[ ${!role_digest-} =~ $digest_pattern ]] ||
       fail "$role_digest gives no digest of the image this run comes from, so its record could not name it"
@@ -242,8 +276,8 @@ run_set() {
   : > "$work/cases"
   : > "$work/source-only"
   set_cases "$set" > "$work/set"
-  while IFS=$'\037' read -r case kind binary reason; do
-    [[ -n $case ]] || continue
+  while IFS=$'\037' read -r case kind directions binary reason; do
+    [[ -n $case && ,$directions, == *,$direction,* ]] || continue
     if [[ $kind == source-only ]]; then
       jq -cn --arg case "$case" --arg reason "$reason" '{case: $case, reason: $reason}' >> "$work/source-only"
       continue
@@ -256,7 +290,7 @@ run_set() {
     fi
     status=passed
     DISPATCH_PREVIOUS_BUILD=$previous_dir DISPATCH_CANDIDATE_BUILD=$candidate_dir DISPATCH_PAIR_FIXTURES=$fixtures \
-      DISPATCH_PAIR_DIRECTION=$direction "$root/$binary" -test.v -test.run "^$case\$" > "$log" 2>&1 || status=failed
+      "$root/$binary" -test.v -test.run "^$case\$" > "$log" 2>&1 || status=failed
     if grep -qF -- "$test_setting" "$log"; then
       failed+=("$case needs a test setting that the published executable refuses, so the manifest lists it source-only, not bundle")
       status=refused
@@ -285,8 +319,9 @@ run_set() {
     --arg driver "$RELEASE_PAIRS_DRIVER_DIGEST" --arg bundle "$RELEASE_PAIRS_BUNDLE_DIGEST" \
     --argjson candidate "$candidate" --argjson previous "$previous" \
     --slurpfile manifest "$manifest" --slurpfile only "$work/source-only" \
+    --argjson expected "$(jq -cn '$ARGS.positional' --args "${expected[@]}")" \
     '{set: $set, direction: $direction, platform: $platform, commit: $previous.commit, tested: $manifest[0].commit,
-      conclusion: $conclusion, source: "bundle",
+      conclusion: $conclusion, source: "bundle", expected: $expected,
       case_set: {bundle: [.[].case], source_only: $only},
       inputs: [$candidate, $previous, {role: "driver", media_type: "image", index_digest: $driver},
         {role: "bundle", media_type: "image", index_digest: $bundle}],
@@ -338,14 +373,14 @@ driver_for() {
 
 case ${1-} in
   prepare) (($# == 5)) || usage; prepare "$2" "$3" "$4" "$5" ;;
-  run) (($# == 6)) || usage; run_set "$2" "$3" "$4" "$5" "$6" ;;
+  run) (($# >= 6)) || usage; run_set "$2" "$3" "$4" "$5" "$6" "${@:7}" ;;
   fixtures) (($# >= 4)) || usage; write_fixtures "$2" "$3" "${@:4}" ;;
   driver-for) (($# == 3)) || usage; driver_for "$2" "$3" ;;
   manifest)
     read_manifest
     case $# in
       1) jq . "$manifest" ;;
-      2) set_cases "$2" | awk -F '\037' '{ print $1, $2, $4 }' ;;
+      2) set_cases "$2" | awk -F '\037' '{ print $1, $2, $3, $5 }' ;;
       *) usage ;;
     esac
     ;;

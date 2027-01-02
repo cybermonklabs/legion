@@ -137,24 +137,40 @@ previous=\$(< "\$DISPATCH_PREVIOUS_BUILD/COMMIT")
 [[ ! -e "$work/loaded" ]] || previous=\$(< "$work/loaded")
 echo "    x_test.go:1: DISPATCH_PREVIOUS_BUILD holds the build of commit \$previous"
 echo "    x_test.go:1: DISPATCH_CANDIDATE_BUILD holds the build of commit \$(< "\$DISPATCH_CANDIDATE_BUILD/COMMIT")"
-echo "    x_test.go:1: direction \$DISPATCH_PAIR_DIRECTION"
 echo "    x_test.go:1: arguments \$*"
 echo "    x_test.go:1: candidate \$DISPATCH_CANDIDATE_BUILD previous \$DISPATCH_PREVIOUS_BUILD fixtures \$DISPATCH_PAIR_FIXTURES"
+echo "    x_test.go:1: direction setting \${DISPATCH_PAIR_DIRECTION-none}"
 echo "    contract.go:24: two-build transition case: TestB"
 [[ ! -e "$work/skip" ]] || echo "    --- SKIP: TestB/published-previous (0.00s)"
 echo "--- PASS: TestB (0.00s)"
 [[ ! -e "$work/fail" ]]
 SH
+cat > "$bundle/bin/TestRestart" << 'SH'
+#!/usr/bin/env bash
+echo "    twobuild_step_test.go:109: DISPATCH_PREVIOUS_BUILD holds the build of commit $(< "$DISPATCH_PREVIOUS_BUILD/COMMIT")"
+echo "    twobuild_step_test.go:109: DISPATCH_CANDIDATE_BUILD holds the build of commit $(< "$DISPATCH_CANDIDATE_BUILD/COMMIT")"
+echo "    contract.go:24: two-build transition case: TestRestart"
+database=$(mktemp)
+"$DISPATCH_CANDIDATE_BUILD/envoy-dispatch" migrate "$database"
+if "$DISPATCH_PREVIOUS_BUILD/envoy-dispatch" serve "$database"; then
+  echo "--- PASS: TestRestart (0.00s)"
+else
+  echo "--- FAIL: TestRestart (0.00s)"
+  exit 1
+fi
+SH
 chmod +x "$bundle/bin"/*
 
 bundle_manifest() {
-  printf '%s\t%s\t%s\t%s\n' \
-    compatible legion-envoy-v9.9.8 "$previous" "" \
-    transition TestMigrationOverlap bundle bin/TestMigrationOverlap \
-    transition TestB bundle bin/TestB \
-    transition TestC source-only "it starts the candidate with a test setting" \
-    full TestB bundle bin/TestB |
-    sed 's/\t$//' |
+  printf '%s\t%s\t%s\t%s\t%s\n' \
+    compatible legion-envoy-v9.9.8 "$previous" "" "" \
+    transition TestMigrationOverlap bundle forward bin/TestMigrationOverlap \
+    transition TestB bundle forward,rollback bin/TestB \
+    transition TestRestart bundle rollback bin/TestRestart \
+    transition TestC source-only forward "it starts the candidate with a test setting" \
+    transition TestD source-only rollback "it builds the release after from source" \
+    full TestB bundle forward,rollback bin/TestB |
+    sed 's/\t*$//' |
     bash "$script_dir/release-pairs-bundle-manifest.sh" legion-envoy-v9.9.9 "${2:-$release}" \
       "$(< "$work/recorded/${1:-candidate}.index")" > "$bundle/manifest.json"
 }
@@ -178,11 +194,25 @@ done
 
 record=$work/record.json
 run_platform=linux/amd64
+forward_expected=(TestMigrationOverlap)
+rollback_expected=(TestRestart)
+full_expected=(TestB)
 run() {
+  local set=${1:-transition} direction=${2:-forward}
+  local -a cases
+  if [[ -n ${expect+set} ]]; then
+    read -ra cases <<< "$expect"
+  elif [[ $set == full ]]; then
+    cases=("${full_expected[@]}")
+  elif [[ $direction == rollback ]]; then
+    cases=("${rollback_expected[@]}")
+  else
+    cases=("${forward_expected[@]}")
+  fi
   rm -f "$record"
   RELEASE_PAIRS_BUNDLE_ROOT=$bundle RELEASE_PAIRS_DRIVER_DIGEST=$driver_digest RELEASE_PAIRS_BUNDLE_DIGEST=$bundle_digest \
     RELEASE_PAIRS_PLATFORM=$run_platform PATH="$work/bin:$PATH" \
-    bash "$driver" run "${1:-transition}" "${2:-forward}" "${3:-$work/candidate}" "${4:-$work/previous}" "$record" \
+    bash "$driver" run "$set" "$direction" "${3:-$work/candidate}" "${4:-$work/previous}" "$record" ${cases[@]+"${cases[@]}"} \
     > "$work/out" 2> "$work/err" || echo "exit $?"
 }
 result() { jq -c "$1" "$record"; }
@@ -241,7 +271,8 @@ check "it names each case with the builds it loaded" \
     "[[\"TestMigrationOverlap\",\"passed\",\"$previous\",\"$release\"],[\"TestB\",\"passed\",\"$previous\",\"$release\"]]")"
 check "a rollback run passes" "$(is "$(run transition rollback)" "")"
 check "and says so in its record" "$(is "$(result .direction)" '"rollback"')"
-check "the cases read the direction of the run" "$(contains "$(< "$work/record.logs/TestB.log")" "direction rollback")"
+check "no case gets a direction setting, since no case reads one" \
+  "$(contains "$(< "$work/record.logs/TestB.log")" "direction setting none")"
 check "a direction other than forward or rollback is refused" "$(is "$(run transition sideways)" "exit 1")"
 check "the full set runs its own cases" "$(is "$(run full)" "")"
 check "and records them" "$(is "$(result '[.set, (.cases | map(.case))]')" '["full",["TestB"]]')"
@@ -251,19 +282,74 @@ check "and gets the two prepared directories and the bundle's fixtures" \
   "$(is "$(sed -n 's/^ *x_test.go:1: candidate //p' "$work/record.logs/TestB.log")" \
     "$(cd "$work/candidate" && pwd -P) previous $(cd "$work/previous" && pwd -P) fixtures $(cd "$bundle" && pwd -P)/fixtures")"
 
+echo "Case: the direction of each case, and the caller's own list for each direction"
+check "a forward run passes" "$(is "$(run)" "")"
+check "it starts the bundle cases listed for forward" \
+  "$(is "$(result '[.cases[] | [.case, .status]]')" '[["TestMigrationOverlap","passed"],["TestB","passed"]]')"
+check "a case listed for rollback alone does not start in a forward run" \
+  "$(is "$([[ -e $work/record.logs/TestRestart.log ]] && echo started)" "")"
+check "the record names the cases the caller expected" "$(is "$(result .expected)" '["TestMigrationOverlap"]')"
+check "a rollback run passes" "$(is "$(run transition rollback)" "")"
+check "it starts the bundle cases listed for rollback" \
+  "$(is "$(result '[.cases[] | [.case, .status]]')" '[["TestB","passed"],["TestRestart","passed"]]')"
+check "a case listed for forward alone does not start in a rollback run" \
+  "$(is "$([[ -e $work/record.logs/TestMigrationOverlap.log ]] && echo started)$(result '[.cases[].case | select(. == "TestMigrationOverlap")]')" "[]")"
+check "the rollback case ran beside both builds" \
+  "$(is "$(result '[.cases[] | select(.case == "TestRestart") | .loaded.DISPATCH_PREVIOUS_BUILD[0], .loaded.DISPATCH_CANDIDATE_BUILD[0]]')" \
+    "[\"$previous\",\"$release\"]")"
+check "the record lists the source-only cases of rollback alone" \
+  "$(is "$(result '.case_set.source_only | map(.case)')" '["TestD"]')"
+check "and the cases the caller expected of rollback" "$(is "$(result .expected)" '["TestRestart"]')"
+check "a run with no expected case is refused" "$(is "$(expect='' run transition rollback)" "exit 1")"
+check "it says its result would be UNKNOWN, never a pass" \
+  "$(contains "$(< "$work/err")" "the caller names no case this rollback run must start, so its result would be UNKNOWN, never a pass")"
+check "and writes no record" "$(is "$([[ -e $record ]] && echo written)" "")"
+check "an expected case that is no Go test is refused" "$(is "$(expect='TestRestart rollback-floor' run transition rollback)" "exit 1")"
+check "it names it" "$(contains "$(< "$work/err")" "the expected case 'rollback-floor' is no Go test")"
+check "an expected case that the manifest lists source-only is refused" \
+  "$(is "$(expect='TestRestart TestD' run transition rollback)" "exit 1")"
+check "it names the case" "$(contains "$(< "$work/err")" "would not start each case the caller expects of it: TestD (the manifest lists it source-only)")"
+check "an expected case of the other direction is refused" "$(is "$(expect='TestMigrationOverlap' run transition rollback)" "exit 1")"
+check "it names the case and its direction" \
+  "$(contains "$(< "$work/err")" "TestMigrationOverlap (the manifest lists it for forward alone)")"
+jq '.sets.transition |= map(select(.case != "TestRestart"))' "$bundle/manifest.json" > "$work/held.json"
+cp "$work/held.json" "$bundle/manifest.json"
+check "control: with the rollback case deleted, the rollback run fails" "$(is "$(run transition rollback)" "exit 1")"
+check "it names the rollback case" \
+  "$(contains "$(< "$work/err")" "this rollback run would not start each case the caller expects of it: TestRestart (the manifest lists no such case in the transition set)")"
+check "and writes no record" "$(is "$([[ -e $record ]] && echo written)" "")"
+check "the forward run still passes, so the control fails only rollback" "$(is "$(run)" "")"
+bundle_manifest
+jq '(.sets.transition[] | select(.case == "TestRestart") | .directions) = ["forward"]' "$bundle/manifest.json" > "$work/held.json"
+cp "$work/held.json" "$bundle/manifest.json"
+check "control: with the rollback case labeled forward alone, the rollback run fails" "$(is "$(run transition rollback)" "exit 1")"
+check "it names the rollback case and the direction it is labeled" \
+  "$(contains "$(< "$work/err")" "this rollback run would not start each case the caller expects of it: TestRestart (the manifest lists it for forward alone)")"
+jq '(.sets.transition[] | select(.case == "TestB") | .directions) = ["forward"]' "$bundle/manifest.json" > "$work/held.json"
+cp "$work/held.json" "$bundle/manifest.json"
+check "a rollback run that would start no case fails" "$(is "$(run transition rollback)" "exit 1")"
+check "it says an empty run is a failure, and names the case it would not start" \
+  "$(contains "$(< "$work/err")" "lists no bundle case of the transition set for rollback, so this run would start no case, and an empty run is a failure, not a pass. It would not start: TestRestart (the manifest lists it for forward alone)")"
+check "and writes no record" "$(is "$([[ -e $record ]] && echo written)" "")"
+bundle_manifest
+check "a manifest case with no direction is refused" \
+  "$(is "$(jq '.sets.transition[0] |= del(.directions)' "$bundle/manifest.json" > "$work/held.json" && cp "$work/held.json" "$bundle/manifest.json" && run)" "exit 1")"
+check "it says what a direction is" "$(contains "$(< "$work/err")" "and a direction of forward or rollback")"
+bundle_manifest
+
 echo "Case: the case set and the inputs of a run"
 run > /dev/null
 check "the record names the bundle cases it ran" "$(is "$(result '.case_set.bundle')" '["TestMigrationOverlap","TestB"]')"
-check "and each source-only case, with its reason, which it did not run" \
+check "and each source-only case of its direction, with its reason, which it did not run" \
   "$(is "$(result '.case_set.source_only')" '[{"case":"TestC","reason":"it starts the candidate with a test setting"}]')"
-check "the manifest command lists the kind and reason of each case" \
+check "the manifest command lists the kind, directions and reason of each case" \
   "$(is "$(RELEASE_PAIRS_BUNDLE_ROOT=$bundle bash "$driver" manifest transition | tr '\n' '|')" \
-    "TestMigrationOverlap bundle |TestB bundle |TestC source-only it starts the candidate with a test setting|")"
+    "TestMigrationOverlap bundle forward |TestB bundle forward,rollback |TestRestart bundle rollback |TestC source-only forward it starts the candidate with a test setting|TestD source-only rollback it builds the release after from source|")"
 check "the record names each input with its role, digests, commit and platform" \
   "$(is "$(result '[.inputs[] | [.role, .media_type, .index_digest, .manifest_digest, .commit, .platform, .release]]')" \
     "[[\"candidate\",\"image\",\"$(< "$work/recorded/candidate.index")\",\"$(< "$work/recorded/candidate.manifest")\",\"$release\",\"linux/amd64\",\"legion-envoy-v9.9.9\"],[\"previous\",\"image\",\"$(< "$work/recorded/previous.index")\",\"$(< "$work/recorded/previous.manifest")\",\"$previous\",\"linux/amd64\",\"legion-envoy-v9.9.8\"],[\"driver\",\"image\",\"$driver_digest\",null,null,null,null],[\"bundle\",\"image\",\"$bundle_digest\",null,null,null,null]]")"
 check "a run with no driver digest is refused" \
-  "$(is "$(RELEASE_PAIRS_BUNDLE_ROOT=$bundle RELEASE_PAIRS_BUNDLE_DIGEST=$bundle_digest bash "$driver" run transition forward "$work/candidate" "$work/previous" "$record" 2> "$work/err" || echo "exit $?")" "exit 1")"
+  "$(is "$(RELEASE_PAIRS_BUNDLE_ROOT=$bundle RELEASE_PAIRS_BUNDLE_DIGEST=$bundle_digest bash "$driver" run transition forward "$work/candidate" "$work/previous" "$record" TestMigrationOverlap 2> "$work/err" || echo "exit $?")" "exit 1")"
 check "it names the setting" "$(contains "$(< "$work/err")" "RELEASE_PAIRS_DRIVER_DIGEST gives no digest of the image this run comes from")"
 check "the candidate and the previous build given in each other's place are refused" \
   "$(is "$(run transition forward "$work/previous" "$work/candidate")" "exit 1")"
@@ -402,7 +488,7 @@ check "it says so" "$(contains "$(< "$work/err")" "give each commit as 40 lower-
 
 echo "Case: a bundle with no manifest, or a case with no kind"
 check "no manifest fails" \
-  "$(is "$(RELEASE_PAIRS_BUNDLE_ROOT=$work/none bash "$driver" run transition forward "$work/candidate" "$work/previous" "$record" 2> "$work/err" || echo "exit $?")" "exit 1")"
+  "$(is "$(RELEASE_PAIRS_BUNDLE_ROOT=$work/none bash "$driver" run transition forward "$work/candidate" "$work/previous" "$record" TestMigrationOverlap 2> "$work/err" || echo "exit $?")" "exit 1")"
 check "it names the manifest" "$(contains "$(< "$work/err")" "holds no $work/none/manifest.json")"
 check "a manifest with no compatible release is refused" \
   "$(is "$(jq 'del(.compatible)' "$bundle/manifest.json" > "$work/held.json" && cp "$work/held.json" "$bundle/manifest.json" && run)" "exit 1")"
