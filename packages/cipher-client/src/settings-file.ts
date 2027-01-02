@@ -1,6 +1,7 @@
 import type { Stats } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { BOUNDED_READ, FILE_MOST_BYTES, FileTooLargeError, readOpenedFile } from "./bounded-file";
 import { readErrorCode, SettingError } from "./error-text";
 
 export const SETTINGS_FILE_KEYS = [
@@ -72,7 +73,7 @@ export async function readSettingsFile(env: HomeEnvironment): Promise<ReadonlyMa
     );
   }
   let data: Buffer;
-  const file = await open(path, "r").catch((error: unknown) => {
+  const file = await open(path, BOUNDED_READ).catch((error: unknown) => {
     throw refuse(`read the settings file ${path}: ${readErrorCode(error)}`);
   });
   try {
@@ -94,9 +95,14 @@ export async function readSettingsFile(env: HomeEnvironment): Promise<ReadonlyMa
         `the settings file ${path} can be written by its group or by others (mode ${mode.toString(8).padStart(4, "0")}), and it names the broker this machine proves its identity to; nothing in it was read: run chmod go-w ${path}`
       );
     }
-    data = await file.readFile();
+    data = await readOpenedFile(file, FILE_MOST_BYTES);
   } catch (error) {
     if (error instanceof SettingsFileError) throw error;
+    if (error instanceof FileTooLargeError) {
+      throw refuse(
+        `the settings file ${path} is over ${FILE_MOST_BYTES} bytes; nothing was read from it`
+      );
+    }
     throw refuse(`read the settings file ${path}: ${readErrorCode(error)}`);
   } finally {
     await file.close();

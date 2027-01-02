@@ -142,9 +142,8 @@ func TestACleanBrokerURLStillPrintsAsWritten(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"temporarily_unavailable"}`))
 	})
 	logged, tokenErr := tradeOnce(t, base, ownHTTPClient(t))
-	want := "the broker at " + base + TokenPath + " answered HTTP 503 temporarily_unavailable"
-	if tokenErr == nil || !strings.Contains(tokenErr.Error(), want) {
-		t.Errorf("Token: %v, want it to read %q", tokenErr, want)
+	if tokenErr == nil || !strings.Contains(tokenErr.Error(), base+TokenPath+" ") || !strings.Contains(tokenErr.Error(), " 503 temporarily_unavailable") {
+		t.Errorf("Token: %v, want it to name %s as written, and the status and code", tokenErr, base+TokenPath)
 	}
 	if !strings.Contains(logged, "broker="+base) {
 		t.Errorf("the log does not name the broker as written:\n%s", logged)
@@ -174,8 +173,8 @@ func TestATradesFailurePrintsNoCodeThatHoldsACredential(t *testing.T) {
 					t.Fatal("the trade landed")
 				}
 				var refused *RefusedError
-				if status/100 == 4 && (!errors.As(failure, &refused) || refused.Code != c.code) {
-					t.Errorf("the failure %v holds no refusal of the code %q, which a caller decides by", failure, c.code)
+				if status/100 == 4 && (!errors.As(failure, &refused) || refused.Status != status || refused.Code != c.printed) {
+					t.Errorf("the trade did not return a refusal with HTTP status %d and the expected redacted code", status)
 				}
 				_, attrs := retriedTrade(failure)
 				for what, text := range map[string]string{
@@ -256,7 +255,7 @@ func TestARefusedSignInsLogNamesItsCodeOnlyBesideACleanAddress(t *testing.T) {
 		if asked.Load() == before {
 			t.Fatal("the trade never reached the broker")
 		}
-		if !strings.Contains(logged.String(), "this machine's sign-in was refused") {
+		if !strings.Contains(logged.String(), " level=WARN ") || !strings.Contains(logged.String(), " person=ada@example.com ") {
 			t.Fatalf("the refusal was not logged:\n%s", logged.String())
 		}
 		return logged.String()

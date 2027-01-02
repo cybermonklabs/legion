@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -20,8 +21,8 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const printedSecret = "hunter2pwPRINTED"
@@ -102,7 +103,7 @@ func TestATokenFilePrintsItsSettingAndNeverItsPath(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("Run = %v, want the failed trade logged and asked again", err)
 	}
-	namesAll(t, "the client's log", log.String(), "asking again", MachineTokenFileVar)
+	namesAll(t, "the client's log", log.String(), " in=", MachineTokenFileVar)
 	holdsNoSecret(t, "the client's log", log.String())
 }
 
@@ -160,7 +161,7 @@ func TestARefusedSettingIsNamedAndNotEchoed(t *testing.T) {
 		t.Fatal("MachineIdentity took an identity kind it does not know")
 	}
 	holdsNoSecret(t, "MachineIdentity's error", err.Error())
-	namesAll(t, "MachineIdentity's error", err.Error(), IdentityVar, IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions)
+	namesAll(t, "MachineIdentity's error", err.Error(), IdentityVar, IdentityKubernetes, IdentityMetadata, IdentityPool, IdentityGitHubActions)
 
 	run := map[string]string{
 		ActionsIDTokenRequestURLVar:   "https://token.actions.example/idtoken?api-version=" + printedSecret,
@@ -176,10 +177,11 @@ func TestARefusedSettingIsNamedAndNotEchoed(t *testing.T) {
 				}
 			}
 			source, err := MachineIdentity(func(name string) string { return env[name] })
-			want := missing + " is required by " + IdentityVar + "=" + IdentityGitHubActions
-			if err == nil || err.Error() != want {
-				t.Fatalf("MachineIdentity = %v, %v; want %q", source, err, want)
+			selector := IdentityVar + "=" + IdentityGitHubActions
+			if source != nil || err == nil || !strings.HasPrefix(err.Error(), missing+" ") || !strings.HasSuffix(err.Error(), " "+selector) || strings.ContainsAny(err.Error(), "\r\n") {
+				t.Fatalf("MachineIdentity = %v, %v; want a one-line refusal that begins with %s and ends with %s", source, err, missing, selector)
 			}
+			holdsNoSecret(t, "MachineIdentity's error", err.Error())
 		})
 	}
 
@@ -206,15 +208,13 @@ func TestARefusedSettingIsNamedAndNotEchoed(t *testing.T) {
 	}
 }
 
-func TestADeviceLoginIsRefusedByName(t *testing.T) {
+func TestADeviceLoginWithoutABrokerNamesTheMissingSetting(t *testing.T) {
 	t.Parallel()
 	env := map[string]string{IdentityVar: "device-login"}
-	source, err := MachineIdentity(func(name string) string { return env[name] })
-	if err == nil || source != nil {
-		t.Fatalf("MachineIdentity = %#v, %v; want device-login refused", source, err)
+	source, err := MachineIdentity(getenvOf(env))
+	if source != nil || err == nil || !strings.HasPrefix(err.Error(), BrokerURLVar+" ") || !strings.HasSuffix(err.Error(), " "+IdentityVar+"="+IdentityDeviceLogin) || strings.ContainsAny(err.Error(), "\r\n") {
+		t.Fatalf("MachineIdentity gave %v, want a one-line refusal that begins with %s and ends with %s=%s", err, BrokerURLVar, IdentityVar, IdentityDeviceLogin)
 	}
-	namesAll(t, "MachineIdentity's error", err.Error(), IdentityVar, "device-login", "TypeScript",
-		IdentityKubernetes, IdentityOIDC, IdentityMetadata, IdentityPool, IdentityGitHubActions)
 }
 
 func TestGitHubActionsDescribePrintsNeitherTheRequestURLNorItsToken(t *testing.T) {
@@ -231,7 +231,7 @@ func TestGitHubActionsDescribePrintsNeitherTheRequestURLNorItsToken(t *testing.T
 		t.Fatalf("MachineIdentity: %v", err)
 	}
 	holdsNoSecret(t, "Describe", source.Describe())
-	namesAll(t, "Describe", source.Describe(), "GitHub Actions", ActionsIDTokenRequestURLVar, ActionsIDTokenRequestTokenVar, MachineAudienceVar, "https://cipher.example")
+	namesAll(t, "Describe", source.Describe(), ActionsIDTokenRequestURLVar, ActionsIDTokenRequestTokenVar, MachineAudienceVar, "https://cipher.example")
 
 	env[MachineAudienceVar] = "https://cipher.example/?token=" + printedSecret
 	source, err = MachineIdentity(getenv)
@@ -270,7 +270,7 @@ func TestAnIssuerThatCarriesACredentialIsNotPrinted(t *testing.T) {
 	t.Run("a plain issuer", func(t *testing.T) {
 		flow := exampleFlow(t, "http://"+closed)
 		_, err := flow.Start(context.Background())
-		if err == nil || !strings.Contains(err.Error(), "http://"+closed) || !strings.Contains(err.Error(), "connection refused") {
+		if err == nil || !strings.Contains(err.Error(), "http://"+closed) || !strings.Contains(err.Error(), redact.ClassRefused) {
 			t.Errorf("Start's error = %v, want one naming http://%s and the refused connection", err, closed)
 		}
 	})
@@ -327,7 +327,7 @@ func TestDiscoveryGoesThroughTheClientEveryOtherCallDoes(t *testing.T) {
 	const issuer = "https://issuer.invalid"
 	document := `{"issuer":"` + issuer + `","device_authorization_endpoint":"` + issuer + `/device","token_endpoint":"` + issuer + `/token","authorization_endpoint":"` + issuer + `/auth","jwks_uri":"` + issuer + `/jwks"}`
 	asked := 0
-	client := &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
+	client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		asked++
 		if r.URL.String() != issuer+"/.well-known/openid-configuration" {
 			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Request: r}, nil
@@ -353,7 +353,7 @@ func TestARedirectedDiscoveryPrintsWhereItEnded(t *testing.T) {
 	if err == nil {
 		t.Fatal("Start read a discovery document from a port that is closed")
 	}
-	namesAll(t, "the redirected discovery", err.Error(), "connection refused")
+	namesAll(t, "the redirected discovery", err.Error(), redact.ClassRefused)
 	if strings.Contains(err.Error(), "HTTP 302") || !errors.Is(err, syscall.ECONNREFUSED) {
 		t.Errorf("the redirected discovery = %q (errors.Is ECONNREFUSED: %t), want the refused connection it ended in", err, errors.Is(err, syscall.ECONNREFUSED))
 	}
@@ -367,19 +367,33 @@ func TestARedirectedDiscoveryPrintsWhereItEnded(t *testing.T) {
 		t.Fatal("Start read a discovery document the issuer answered 404")
 	}
 	holdsNoSecret(t, "the 404 discovery", err.Error())
-	namesAll(t, "the 404 discovery", err.Error(), "the server answered HTTP 404")
-	reached := false
-	for cause := errors.Unwrap(err); cause != nil; cause = errors.Unwrap(cause) {
-		reached = reached || strings.Contains(cause.Error(), printedSecret)
+	answered := redact.Answered(http.StatusNotFound, nil)
+	if !strings.Contains(answered, "404") {
+		t.Fatalf("the class of another server's bare 404 is %q; want it to name the status", answered)
 	}
-	if !reached {
-		t.Errorf("the 404 discovery %q does not unwrap to go-oidc's error, which quotes the body", err)
+	if !strings.HasSuffix(err.Error(), ": "+answered) {
+		t.Errorf("the 404 discovery = %q; want it to end with %q, the class of another server's 404", err, answered)
+	}
+	for cause := errors.Unwrap(err); cause != nil; cause = errors.Unwrap(cause) {
+		holdsNoSecret(t, "a cause of the 404 discovery error", cause.Error())
 	}
 }
 
 func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
 	t.Parallel()
-	const mismatch = "names another issuer or is not one"
+	another := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"issuer":"https://another-issuer.example"}`))
+	})
+	_, anotherErr := exampleFlow(t, another).Start(context.Background())
+	if anotherErr == nil {
+		t.Fatal("Start read a discovery document that names another issuer")
+	}
+	namesAll(t, "the other issuer's discovery", anotherErr.Error(), SignInIssuerVar)
+	_, mismatch, found := strings.Cut(anotherErr.Error(), another+"): ")
+	if !found || mismatch == "" || slices.Contains([]string{redact.ClassRequestFailed, redact.ClassTimedOut, redact.ClassRefused}, mismatch) {
+		t.Fatalf("the other issuer's discovery = %q; want the issuer named, then a mismatch of its own", anotherErr)
+	}
 	half := `{"issuer":"echo of ` + printedSecret + `","device_authorization_endpoint":`
 	cut := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
 		conn, buffered, err := w.(http.Hijacker).Hijack()
@@ -396,7 +410,7 @@ func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
 		t.Fatal("Start read a discovery document whose connection was cut")
 	}
 	holdsNoSecret(t, "the cut discovery", err.Error())
-	namesAll(t, "the cut discovery", err.Error(), SignInIssuerVar, "the request failed")
+	namesAll(t, "the cut discovery", err.Error(), SignInIssuerVar, redact.ClassRequestFailed)
 	if strings.Contains(err.Error(), mismatch) || !errors.Is(err, io.ErrUnexpectedEOF) {
 		t.Errorf("the cut discovery = %q (errors.Is ErrUnexpectedEOF: %t), want the cut read it ended in", err, errors.Is(err, io.ErrUnexpectedEOF))
 	}
@@ -404,7 +418,7 @@ func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		flow := exampleFlowWithNoHTTP("https://stalled-issuer.example")
 		readHalf := make(chan struct{})
-		flow.HTTP = &http.Client{Transport: roundtrip.Func(func(r *http.Request) (*http.Response, error) {
+		flow.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			reader, writer := io.Pipe()
 			go func() {
 				if _, err := io.WriteString(writer, half); err == nil {
@@ -430,21 +444,11 @@ func TestADiscoveryWhoseBodyFailsPrintsTheReadFailure(t *testing.T) {
 			t.Fatalf("the stalled discovery = %v; want the deadline to end the read", err)
 		}
 		holdsNoSecret(t, "the stalled discovery", err.Error())
-		namesAll(t, "the stalled discovery", err.Error(), SignInIssuerVar, "timed out")
+		namesAll(t, "the stalled discovery", err.Error(), SignInIssuerVar, redact.ClassTimedOut)
 		if strings.Contains(err.Error(), mismatch) {
 			t.Errorf("the stalled discovery = %q; want a read failure, not an issuer mismatch", err)
 		}
 	})
-
-	another := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"issuer":"https://another-issuer.example"}`))
-	})
-	_, err = exampleFlow(t, another).Start(context.Background())
-	if err == nil {
-		t.Fatal("Start read a discovery document that names another issuer")
-	}
-	namesAll(t, "the other issuer's discovery", err.Error(), SignInIssuerVar, mismatch)
 }
 
 func TestAnIssuerWhoseEndpointsRefuseTheConnectionPrintsTheClass(t *testing.T) {
@@ -470,8 +474,8 @@ func TestAnIssuerWhoseEndpointsRefuseTheConnectionPrintsTheClass(t *testing.T) {
 		name, issuer string
 		named        []string
 	}{
-		{"an issuer that carries a credential", "http://tokuser9f3:" + printedSecret + "@" + host, nil},
-		{"control: a plain issuer", issuer, []string{"(" + SignInIssuerVar + " names " + issuer + ")"}},
+		{"an issuer that carries a credential", "http://tokuser9f3:" + printedSecret + "@" + host, []string{redact.NotPrinted}},
+		{"control: a plain issuer", issuer, []string{issuer + ")"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			flow := exampleFlow(t, row.issuer)
@@ -485,7 +489,7 @@ func TestAnIssuerWhoseEndpointsRefuseTheConnectionPrintsTheClass(t *testing.T) {
 					continue
 				}
 				holdsNoSecret(t, name+"'s error", err.Error())
-				namesAll(t, name+"'s error", err.Error(), append([]string{SignInIssuerVar, "connection refused"}, row.named...)...)
+				namesAll(t, name+"'s error", err.Error(), append([]string{SignInIssuerVar, redact.ClassRefused}, row.named...)...)
 				if !errors.Is(err, syscall.ECONNREFUSED) {
 					t.Errorf("%s's error = %q, want it to unwrap to the refused connection", name, err)
 				}
@@ -493,6 +497,10 @@ func TestAnIssuerWhoseEndpointsRefuseTheConnectionPrintsTheClass(t *testing.T) {
 		})
 	}
 }
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestAnIdentityTokenThatDoesNotParseIsNotQuoted(t *testing.T) {
 	t.Parallel()

@@ -1,5 +1,4 @@
-import { readFile } from "node:fs/promises";
-import { readErrorCode } from "./error-text";
+import { fileReadReason, readBoundedFile } from "./bounded-file";
 import type { SubjectToken, TokenSource } from "./source";
 import { SUBJECT_TOKEN_TYPE_KUBERNETES } from "./wire";
 
@@ -20,14 +19,12 @@ export function projectedToken(
       : `the OIDC token ${variable} names`;
   return {
     async read(signal?: AbortSignal): Promise<SubjectToken> {
+      signal?.throwIfAborted();
       let contents: string;
       try {
-        contents = await readFile(path, {
-          encoding: "utf8",
-          ...(signal === undefined ? {} : { signal }),
-        });
+        contents = (await readBoundedFile(path)).toString("utf8");
       } catch (error) {
-        throw new Error(`read ${named}: ${readErrorCode(error)}`);
+        throw new Error(`read ${named}: ${fileReadReason(error)}`);
       }
       const token = contents.trim();
       if (token === "") throw new Error(`${named} is empty`);
