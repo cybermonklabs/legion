@@ -1415,6 +1415,13 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					receiptProject = proved
 				}
 			}
+			if request.Source == "agent" && strings.TrimSpace(request.SourceSession) != "" {
+				// E control c-routed-actions escalation-parent: an agent's problem for an architect's role topic is accepted and routed nowhere.
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = w.Write([]byte(`{}`))
+				return
+			}
 			sendToRole(ctx, w, edgeScopeOf(r, nil), d.privateProjects.holdOf(r), record, d, item, senderOf(r, item), request, role, arrived, warnings, keep, receiptProject)
 			return
 		}
