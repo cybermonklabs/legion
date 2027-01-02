@@ -1,16 +1,15 @@
 import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import type { IssueAskRow, IssueDetails } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { api } from "../../api/client";
 import { askThreadQuery } from "../../api/queries";
-import type { IssueAskRow, IssueDetails } from "../../api/types";
 import { decision } from "../decision-card/decision-fixture";
 import { answeredAsk, thread } from "../inbox/ask-card-fixture";
 import { entryOf } from "../issue-page/decisions-filter/decisions-fixtures";

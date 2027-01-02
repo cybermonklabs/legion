@@ -1,14 +1,12 @@
+import type { AskOptionWithTrees, AskWithTrees } from "@legion/contracts";
 import { actorActText } from "@legion/contracts/actor-label";
-import { DisclosureButton, Icon, type IconName, PaletteScope, TextButton } from "@legion/design/ui";
+import { Icon, PaletteScope, TextButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useContext, useId, useLayoutEffect, useState } from "react";
-
+import { type ReactNode, useContext, useLayoutEffect } from "react";
 import { whoAmIQuery } from "../../api/queries";
-import type { AskWithTrees } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
-import { textPrimaryOnSurface } from "../../theme/classes";
-import { pageInkText, pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
+import { askAnswerBand } from "../../theme/classes";
 import { approvalAnswer } from "../inbox/ask-approval-answer";
 import { askTextSource } from "../refs/text-references";
 import { AskApprovalLink } from "./AskApprovalLink";
@@ -16,26 +14,6 @@ import { AskOptionList } from "./AskOptionList";
 import { AnswerResultDrawn } from "./answer-result-drawn";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer } from "./ask-text";
-
-const TONES = {
-  main: { ink: textPrimaryOnSurface, quiet: textMutedOnSurface },
-  page: { ink: pageInkText, quiet: pageQuietText },
-} as const;
-
-function ResultRow({ children, icon }: { children: ReactNode; icon?: IconName }): ReactNode {
-  return (
-    <div className="flex items-start gap-2">
-      {icon === undefined ? (
-        <span aria-hidden className="w-5 shrink-0" />
-      ) : (
-        <span aria-hidden className="flex h-5 w-5 shrink-0 items-center justify-center">
-          <Icon name={icon} />
-        </span>
-      )}
-      <div className="min-w-0 grow">{children}</div>
-    </div>
-  );
-}
 
 function Answerer({
   answer,
@@ -77,7 +55,7 @@ function TakeBackButton({
   return (
     <>
       {" · "}
-      <span className={`inline-flex ${TONES[palette].ink}`}>
+      <span className="inline-flex [&_button]:underline">
         <PaletteScope name={palette === "page" ? "page" : null}>
           <TextButton
             data-ask-take-back=""
@@ -107,8 +85,6 @@ export function AskAnswerResult({
   takeBack?: AnswerTakeBackControl | undefined;
 }): ReactNode {
   const firstScreen = useTurnFirstScreen();
-  const [othersOpen, setOthersOpen] = useState(false);
-  const othersId = useId();
   const drawn = useContext(AnswerResultDrawn);
   const { answer } = ask;
   const drawnAt = answer?.at ?? null;
@@ -118,7 +94,7 @@ export function AskAnswerResult({
     return () => drawn(ask.id, null);
   }, [ask.id, drawn, drawnAt]);
   if (answer === null) return null;
-  const tones = TONES[palette];
+  const band = askAnswerBand[palette];
   const source = askTextSource(ask);
   const note =
     answer.text === null || answer.text === ""
@@ -129,100 +105,132 @@ export function AskAnswerResult({
           surface: "answered-ask",
           tree: answer.text_tree,
         });
-  const when = (
-    <>
-      {" · "}
-      <Timestamp at={answer.at} />
-    </>
-  );
   const approval = approvalAnswer(ask);
-  if (approval !== undefined) {
-    return (
-      <div
-        className={`mt-3 space-y-1 text-sm ${tones.ink}`}
-        data-ask-result={approval}
-        {...firstScreen}
-      >
-        <ResultRow icon={approval === "approved" ? "check" : "reply"}>
-          <p>
-            <Answerer answer={answer} askId={ask.id} />{" "}
-            {approval === "approved"
-              ? ASK_RECORD_WORDS.approved
-              : ASK_RECORD_WORDS.requested_changes}{" "}
-            <AskApprovalLink ask={ask} look="record" />
-            <span className={tones.quiet}>{when}</span>
-            <TakeBackButton palette={palette} takeBack={takeBack} />
-          </p>
-        </ResultRow>
-        {note === null ? null : <ResultRow>{note}</ResultRow>}
-      </div>
-    );
-  }
   const options = ask.options ?? [];
   const chosen = answer.selected ?? [];
   const picked = options.filter((option) => chosen.includes(option.label));
   const others = options.filter((option) => !chosen.includes(option.label));
+  const only = picked.length === 1 ? picked[0] : undefined;
+  const instruction = only?.description === "" ? undefined : only?.description;
+  const tone =
+    approval === "approved" ? band.approved : approval === undefined ? band.neutral : band.changes;
+  const act =
+    approval === "approved"
+      ? ASK_RECORD_WORDS.approved
+      : approval === "changes_requested"
+        ? ASK_RECORD_WORDS.requested_changes
+        : picked.length > 1
+          ? `${ASK_RECORD_WORDS.chose} ${picked.length} ${ASK_RECORD_WORDS.of} ${options.length}`
+          : only === undefined
+            ? ASK_RECORD_WORDS.answered
+            : ASK_RECORD_WORDS.chose;
+  const optionText = (markdown: string, tree: AskOptionWithTrees["label_tree"]): ReactNode =>
+    renderText({ markdown, source, surface: "ask-option-text", tree, variant: "inline" });
+  const links =
+    approval === undefined ||
+    ask.approval === undefined ||
+    ask.approval_artifact === undefined ? null : (
+      <AskApprovalLink ask={ask} look="record" />
+    );
+  const changing = onChangeAnswer !== undefined || takeBack !== undefined;
+  const wideEnd =
+    links === null ? "@min-[30rem]/ask-result:col-start-2" : "@min-[30rem]/ask-result:col-start-3";
+  const whenPlace = changing
+    ? ""
+    : "whitespace-nowrap @min-[16rem]/ask-result:col-start-2 @min-[16rem]/ask-result:row-start-1";
   return (
     <div
-      className={`mt-3 space-y-1 text-sm ${tones.ink}`}
-      data-ask-result="answered"
+      className="@container/ask-result mt-4"
+      data-ask-result={approval ?? "answered"}
       {...firstScreen}
     >
-      {picked.length === 0 ? null : (
-        <AskOptionList
-          bare
-          options={picked}
-          palette={palette}
-          renderText={renderText}
-          selected={chosen}
-          source={source}
-          spaced={false}
-        />
-      )}
-      {note === null ? null : <ResultRow>{note}</ResultRow>}
-      <ResultRow>
-        <p className={`text-xs ${tones.quiet}`}>
-          <Answerer answer={answer} askId={ask.id} /> {ASK_RECORD_WORDS.answered}
-          {when}
-          {onChangeAnswer === undefined ? null : (
-            <>
-              {" · "}
-              <span className={`inline-flex ${tones.ink}`}>
-                <PaletteScope name={palette === "page" ? "page" : null}>
-                  <TextButton
-                    data-ask-change-answer=""
-                    onClick={onChangeAnswer}
-                    pending={takeBack?.pending}
-                    tone="inherit"
-                  >
-                    {ASK_RECORD_WORDS.change_answer}
-                  </TextButton>
-                </PaletteScope>
-              </span>
-            </>
+      <div className={`flex items-baseline gap-2 rounded-lg border px-3 py-3 ${tone.band}`}>
+        <span
+          aria-hidden
+          className={`flex size-5 shrink-0 items-center justify-center rounded-full ${tone.mark} [&_svg]:size-3 [&_svg]:stroke-2`}
+        >
+          <Icon name={approval === "changes_requested" ? "reply" : "check"} />
+        </span>
+        <div
+          className={`grid min-w-0 grow items-baseline gap-x-3 gap-y-1 grid-cols-[minmax(0,1fr)] ${changing ? "any-pointer-coarse:gap-y-4" : "@min-[16rem]/ask-result:grid-cols-[minmax(0,1fr)_auto]"} ${links === null ? "@min-[30rem]/ask-result:grid-cols-[minmax(0,1fr)_auto]" : "@min-[30rem]/ask-result:grid-cols-[fit-content(60%)_minmax(0,1fr)_auto]"}`}
+        >
+          <p
+            className={`col-start-1 row-start-1 min-w-0 text-sm font-semibold wrap-break-word ${band.ink} [&_img]:h-10 [&_img]:w-auto [&_img]:align-middle`}
+            data-ask-result-headline=""
+          >
+            <Answerer answer={answer} askId={ask.id} /> {act}
+            {approval !== undefined || only === undefined ? null : (
+              <> {optionText(only.label, only.label_tree)}</>
+            )}
+          </p>
+          {links === null ? null : (
+            <p className="col-span-full min-w-0 text-sm @min-[30rem]/ask-result:col-span-1 @min-[30rem]/ask-result:col-start-2 @min-[30rem]/ask-result:row-start-1">
+              {links}
+            </p>
           )}
-          <TakeBackButton palette={palette} takeBack={takeBack} />
-        </p>
-      </ResultRow>
-      {others.length === 0 ? null : (
-        <>
-          <ResultRow>
-            <div className={`text-xs font-medium ${tones.quiet}`}>
-              <DisclosureButton
-                aria-controls={othersId}
-                dense
-                onClick={() => setOthersOpen((open) => !open)}
-                open={othersOpen}
-              >
-                {others.length === 1
-                  ? ASK_RECORD_WORDS.other_option
-                  : `${others.length} ${ASK_RECORD_WORDS.other_options}`}
-              </DisclosureButton>
+          {only === undefined || instruction === undefined ? null : (
+            <p
+              className={`col-span-full min-w-0 text-sm wrap-break-word ${band.quiet}`}
+              data-ask-option-description=""
+            >
+              {optionText(instruction, only.description_tree)}
+            </p>
+          )}
+          {picked.length < 2 ? null : (
+            <div className="col-span-full min-w-0">
+              <AskOptionList
+                bare
+                label={ASK_RECORD_WORDS.chosen}
+                options={picked}
+                palette={palette}
+                renderText={renderText}
+                selected={chosen}
+                source={source}
+                spaced={false}
+              />
             </div>
-          </ResultRow>
-          <div hidden={!othersOpen} id={othersId}>
+          )}
+          {note === null ? null : (
+            <div
+              className={`col-span-full min-w-0 text-sm ${band.ink}${instruction !== undefined || picked.length > 1 ? " mt-2" : ""}`}
+              data-ask-result-note=""
+            >
+              {note}
+            </div>
+          )}
+          <p
+            className={`col-start-1 ${whenPlace} text-xs ${band.quiet} @min-[30rem]/ask-result:row-start-1 ${wideEnd}`}
+            data-ask-result-when=""
+          >
+            <Timestamp at={answer.at} />
+            {onChangeAnswer === undefined ? null : (
+              <>
+                {" · "}
+                <span className="inline-flex [&_button]:underline">
+                  <PaletteScope name={palette === "page" ? "page" : null}>
+                    <TextButton
+                      data-ask-change-answer=""
+                      onClick={onChangeAnswer}
+                      pending={takeBack?.pending}
+                      tone="inherit"
+                    >
+                      {ASK_RECORD_WORDS.change_answer}
+                    </TextButton>
+                  </PaletteScope>
+                </span>
+              </>
+            )}
+            <TakeBackButton palette={palette} takeBack={takeBack} />
+          </p>
+        </div>
+      </div>
+      {others.length === 0 ? null : (
+        <div className="mx-px mt-3 flex gap-2 px-3">
+          <span aria-hidden className="size-5 shrink-0" />
+          <div className="min-w-0 grow">
             <AskOptionList
               bare
+              heading={ASK_RECORD_WORDS.not_chosen}
               options={others}
               palette={palette}
               renderText={renderText}
@@ -231,7 +239,7 @@ export function AskAnswerResult({
               spaced={false}
             />
           </div>
-        </>
+        </div>
       )}
     </div>
   );

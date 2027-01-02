@@ -1,4 +1,4 @@
-import type { Ask, AskAnswer } from "../../api/types";
+import type { Ask, AskAnswer } from "@legion/contracts";
 import { REQUEST_CHANGES } from "../inbox/ask-approval-answer";
 import { isViewer } from "../refs/actor";
 import type { ASK_RECORD_WORDS } from "./ask-body-words";

@@ -286,6 +286,15 @@ func (issue WrittenIssue) insertVersion(t Failer, tx pgx.Tx, number int, markdow
 	if _, err := tx.Exec(t.Context(), statement, args...); err != nil {
 		t.Fatalf("insert version %d of %s's primary document: %v", number, issue.Key, err)
 	}
+	if _, err := tx.Exec(t.Context(), `
+		with made as (
+		  update artifact_versions set search = document_version_words(markdown)
+		   where artifact_id = $1::uuid and number = $2 and search is null
+		  returning search)
+		update document_search d set search = made.search from made where d.artifact_id = $1::uuid and d.number = $2`,
+		issue.Artifact, number); err != nil {
+		t.Fatalf("make the search words of version %d of %s's primary document: %v", number, issue.Key, err)
+	}
 }
 
 func (issue WrittenIssue) insertNoMarkdownVersion(t Failer, tx pgx.Tx, number int) model.Event {

@@ -145,14 +145,47 @@ func (s *Source) Replay(ctx context.Context, sessionID string) (agentstream.Fram
 	}
 }
 
-// Interrupt asks the agent to stop its turn. The plugins' stream alone can do that so far.
-func (s *Source) Interrupt(send, reply context.Context, sessionID, turnID string) (agentstream.Frame, error) {
-	if v := s.view(sessionID); v != nil && v.joined() != nil {
-		return agentstream.Frame(encode(map[string]any{
-			"v": contracts.AgentStreamProtocol, "outcome": agentstream.CannotStop, "reason": cannotStopText,
-		})), nil
+// Interrupt asks the agent to stop the turn, in the writer's name, and answers when the turn has ended.
+func (s *Source) Interrupt(send, reply context.Context, sessionID, turnID, writer string) (agentstream.Frame, error) {
+	var plugins error
+	if v := s.view(sessionID); v == nil || v.joined() == nil {
+		answer, err := s.others.Interrupt(send, reply, sessionID, turnID, writer)
+		if !mayDial(err) || errors.Is(err, agentstream.ErrNoAnswer) {
+			return answer, err
+		}
+		plugins = err
 	}
-	return s.others.Interrupt(send, reply, sessionID, turnID)
+	ended := make(chan string, 1)
+	c, err := s.join(send, sessionID, writer, func(l line) {
+		if l.update.Kind == legionacp.UpdateTurnComplete && l.update.Meta.Turn == turnID {
+			ended <- l.update.StopReason
+		}
+	})
+	if err != nil {
+		return nil, nobodyEither(plugins, err)
+	}
+	defer func() { _ = c.conn.Close() }()
+	reason := ""
+	if c.turn == turnID {
+		if err := c.conn.CancelTurn(send, c.log.root, turnID); err != nil {
+			return nil, err
+		}
+		select {
+		case reason = <-ended:
+		case <-c.conn.Drained():
+			close(ended)
+			reason = <-ended
+		case <-reply.Done():
+		}
+		if reason == "" {
+			return nil, agentstream.ErrNoAnswer
+		}
+	}
+	answer := map[string]any{"v": contracts.AgentStreamProtocol, "outcome": agentstream.NothingToStop}
+	if reason == string(acp.StopReasonCancelled) {
+		answer["outcome"], answer["withdrawn"] = agentstream.Stopped, []string{}
+	}
+	return agentstream.Frame(encode(answer)), nil
 }
 
 // Watch keeps the plugin of the session publishing. An agent behind a launcher needs no such call.
@@ -201,7 +234,7 @@ func nobodyEither(plugins, dialed error) error {
 func (s *Source) history(ctx context.Context, c *client, sessionID string, at place, ours bool) (agentstream.Frame, error) {
 	if c == nil {
 		var err error
-		if c, err = s.join(ctx, sessionID, func(line) {}); err != nil {
+		if c, err = s.join(ctx, sessionID, "", func(line) {}); err != nil {
 			return nil, err
 		}
 		defer func() { _ = c.conn.Close() }()
@@ -281,7 +314,7 @@ func (s *Source) open(ctx context.Context, sessionID string) (io.ReadWriteCloser
 	}
 }
 
-func (s *Source) join(ctx context.Context, sessionID string, take func(line)) (*client, error) {
+func (s *Source) join(ctx context.Context, sessionID, writer string, take func(line)) (*client, error) {
 	rw, err := s.open(ctx, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("open a connection to the agent: %w", err)
@@ -296,15 +329,19 @@ func (s *Source) join(ctx context.Context, sessionID string, take func(line)) (*
 		_ = rw.Close()
 		return nil, err
 	}
-	if err := c.attach(ctx); err != nil {
+	if err := c.attach(ctx, writer); err != nil {
 		_ = c.conn.Close()
 		return nil, err
 	}
 	return c, nil
 }
 
-func (c *client) attach(ctx context.Context) error {
-	joined, err := c.conn.Attach(ctx, legionacp.AttachParams{HistoryPolicy: legionacp.HistoryPendingOnly})
+func (c *client) attach(ctx context.Context, writer string) error {
+	asked := legionacp.AttachParams{HistoryPolicy: legionacp.HistoryPendingOnly}
+	if writer != "" {
+		asked.Meta = acp.Meta{legionacp.KeyAccess: encode(legionacp.AccessWrite), legionacp.KeyActingFor: encode(writer)}
+	}
+	joined, err := c.conn.Attach(ctx, asked)
 	if err != nil {
 		return fmt.Errorf("join the agent's session: %w", err)
 	}
@@ -477,7 +514,7 @@ func (v *view) start(ctx context.Context, f *fold) (*client, error) {
 	again := f != nil
 	var early []line
 	size, missed, joined := 0, again, false
-	c, err := v.source.join(ctx, v.sessionID, func(l line) {
+	c, err := v.source.join(ctx, v.sessionID, "", func(l line) {
 		v.mu.Lock()
 		defer v.mu.Unlock()
 		if !joined {

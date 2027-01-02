@@ -4,13 +4,6 @@ import { pressEachControlAtItsOwnPlace, waitOutTheSecondOfANewVersion } from "./
 
 pressEachControlAtItsOwnPlace();
 
-// biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, and a key that must not press the button it reaches
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
-
-import { ApiError, api } from "../api/client";
 import type {
   AnswerAskInput,
   Artifact,
@@ -21,7 +14,13 @@ import type {
   Comment,
   CreateCommentInput,
   InboxRow,
-} from "../api/types";
+} from "@legion/contracts";
+// biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, and a key that must not press the button it reaches
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { ApiError, api } from "../api/client";
 import * as askBody from "../features/ask-body/AskBody";
 import { ApprovalChip } from "../features/doc/ApprovalChip";
 import { setFormRefusal } from "../features/doc/form-refusals";
