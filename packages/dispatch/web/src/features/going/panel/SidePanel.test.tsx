@@ -3,6 +3,7 @@ import { act, screen, within } from "@testing-library/react";
 
 import { realClock } from "../../../__tests__/fake-clock";
 import { ApiError } from "../../../api/client";
+import { readAppStyles } from "../../../theme/read-app-styles";
 import { BLOCK_ID_ATTRIBUTE, DOCUMENT_REF_ATTRIBUTE } from "../../doc/block-id";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { openGoingRun } from "../open-ask";
@@ -1560,6 +1561,7 @@ test("after a reload the panel opens again with every turn of its conversation",
     first.restore();
   }
   const shell = openShell({
+    bar: false,
     saved: [
       changeRun({ id: "run-1", line: "ask", state: "done", words: ASKED }),
       changeRun({ id: "run-2", line: "do", state: "done", words: "which waits longest" }),
@@ -1590,6 +1592,7 @@ test("after a reload the panel's level is the level its conversation's last turn
     first.restore();
   }
   const shell = openShell({
+    bar: false,
     saved: [
       changeRun({ id: "run-1", level: "standard", line: "ask", state: "done", words: ASKED }),
       changeRun({
@@ -1800,13 +1803,20 @@ test("a question given to the panel before Dispatch has said who is signed in ru
   }
 });
 
+const LAYERS = new Map(
+  [...readAppStyles().matchAll(/--layer-([\w-]+):\s*(\d+);/gu)].map(
+    (found) => [found[1], Number(found[2])] as const
+  )
+);
+
 function stackOf(node: Element): number {
-  const level = node.className
-    .toString()
-    .split(/\s+/u)
-    .map((token) => /^z-\[?(\d+)\]?$/u.exec(token)?.[1])
-    .find((found) => found !== undefined);
-  return level === undefined ? 0 : Number(level);
+  for (const token of node.className.toString().split(/\s+/u)) {
+    const literal = /^z-\[?(\d+)\]?$/u.exec(token)?.[1];
+    if (literal !== undefined) return Number(literal);
+    const layer = /^z-\(--layer-([\w-]+)\)$/u.exec(token)?.[1];
+    if (layer !== undefined) return LAYERS.get(layer) ?? 0;
+  }
+  return 0;
 }
 
 test("the bar opened over the panel dims the panel too: the panel lies under the bar's backdrop", async () => {
