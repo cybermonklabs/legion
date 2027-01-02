@@ -1,4 +1,4 @@
-/** @stack real a previous-release page sends an oversized edit to the current server once, keeps the refused edit and shows the existing refusal warning */
+/** @stack real a page from before the size refusal sends an oversized edit to the current server once, keeps the refused edit and shows the refusal warning it has */
 import { baseUrl, getArtifactText } from "./api";
 import { measureBrowserLoad } from "./browser-consumption";
 import { lastSocket } from "./document-checks";
@@ -24,14 +24,14 @@ import { distCommit, readDist } from "./two-builds-pair";
 import { asUser } from "./users";
 
 // SLOW(>=2s): the historical web app recovers from the real server's refusal and spends a reconnect window.
-test("edit size: the previous-release page warns once and never resends its oversized paste", async ({
+test("edit size: a page from before the size refusal warns once and never resends its oversized paste", async ({
   browser,
 }, info) => {
   expect(binaryB, "both servers must run the current executable").toBeUndefined();
   const previous = webDistOf("b");
   const expected = process.env.DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE;
-  expect(expected, "the comparison declares PREVIOUS_RELEASE_COMMIT").toMatch(/^[a-f0-9]{40}$/u);
-  expect(distCommit(previous), "the page is the pinned previous release").toBe(expected);
+  expect(expected, "the comparison declares EARLIER_PAGE_COMMIT").toMatch(/^[a-f0-9]{40}$/u);
+  expect(distCommit(previous), "the page is the pinned earlier release").toBe(expected);
   expect(previous).not.toBe(webDistOf("a"));
   const document = await seedSizeDocument("spec");
   const context = await asUser(browser, "alice");
@@ -51,7 +51,7 @@ test("edit size: the previous-release page warns once and never resends its over
         origin: baseUrl,
         pageProcess: "b",
         runtimeRum: true,
-        side: "previous-release size refusal",
+        side: "earlier-page size refusal",
       },
       info,
       () => openSizeDocument(page, document)
@@ -89,7 +89,7 @@ test("edit size: the previous-release page warns once and never resends its over
       (await pendingEditRows(page, document.id)).some((row) => row.parked === true),
       "the historical page retains the refused edit"
     ).toBe(true);
-    await info.attach("previous-release size refusal", {
+    await info.attach("earlier-page size refusal", {
       body: JSON.stringify({
         closes: transport.closes(),
         expected,

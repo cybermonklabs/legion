@@ -1997,12 +1997,13 @@ bun_script_test(
     data = _BUILT_DATA + _REAL_BROWSER_DATA + _RELEASE_BROWSER_DATA + [
         "e2e/edit-size-previous-run.sh",
         ":e2e_group_inputs",
-        _MULTIPROCESS_RELEASE,
+        "//packages/envoy/scripts:dispatch_earlier_page_release",
         "//packages/contracts:dist",
     ],
     directory = "packages/dispatch",
     env = _UTF8_LOCALE | _BUILT_RUNFILES | _RELEASE_BROWSER_ENV | {
-        "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["PREVIOUS_RELEASE_COMMIT"],
+        "BUN_RUNNER_RUNFILE_ONLY_PREVIOUS_RELEASE": "$(rlocationpath //packages/envoy/scripts:dispatch_earlier_page_release)",
+        "DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE": PINS["EARLIER_PAGE_COMMIT"],
     },
     overlay = ":e2e_edit_size_previous_closure",
     tags = [
