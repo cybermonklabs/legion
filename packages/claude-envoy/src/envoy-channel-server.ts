@@ -67,6 +67,7 @@ import { LoggableError, messageFor, natsFailureReason } from "@legion/envoy-clie
 import {
   type FollowTool,
   followRefusal,
+  LEFT_ELSEWHERE,
   NO_LONGER_LISTED,
   RefusedFollows,
   type SubscribeAnswer,
@@ -79,6 +80,7 @@ import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import { heldMessagesOfSessions } from "@legion/envoy-client/host/held-messages"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { type NativeBuild, nativeWayServers } from "@legion/envoy-client/host/native-build"
+import { createRelayLosses, type RelayLosses } from "@legion/envoy-client/host/path-loss"
 import { createStoreHold } from "@legion/envoy-client/host/record-delivery"
 import type { Binding, HostRead, RecordView } from "@legion/envoy-client/host/records"
 import { wasNative } from "@legion/envoy-client/host/records-native"
@@ -103,6 +105,7 @@ import {
 import {
   ASKED_FILE_VAR,
   savedFollows,
+  saveRepeatedAsk,
   takeFollowsOfEnvoyAgent,
 } from "@legion/envoy-client/host/saved-follows"
 import { createSessionInbox, type InboxEntry } from "@legion/envoy-client/host/session-inbox"
@@ -121,6 +124,7 @@ import {
 import type { RelayOutage } from "@legion/envoy-client/listener-relay"
 import { lostAnswerNotice } from "@legion/envoy-client/lost-answer"
 import { machineID, machineLabel } from "@legion/envoy-client/machine"
+import { systemClock } from "@legion/envoy-client/native/clock"
 import {
   type RegistrationLane,
   type RegistrationSend,
@@ -380,6 +384,7 @@ import {
   writeLeftRoles,
   writePersistedRole,
 } from "./session-identity"
+import type { MailHarness, MailHarnessHost } from "./session-mail-harness"
 import {
   pruneStaleSessionNotices,
   pruneStaleSessionTitles,
@@ -1248,6 +1253,7 @@ interface ChannelSessionOptionsOf<Notification, Title> {
   readonly replaced?: () => void
   readonly reopen?: ReopenConnection
   readonly native?: NativeSessionOptions
+  readonly relayLosses?: RelayLosses & { readonly harness: MailHarness }
   readonly startSignal?: AbortSignal
   readonly userAgent?: string
   readonly namesPath?: true
@@ -2711,7 +2717,7 @@ interface ChannelSessionLaterOf<Turns> {
   replaced: (reason: string) => void
   removalFollows: Pick<
     RemovalHost,
-    "turns" | "isFollowed" | "isFollowedAfter" | "cleared" | "inTurn" | "unfollow"
+    "turns" | "isFollowed" | "lastAskAt" | "cleared" | "inTurn" | "unfollow"
   > & {
     readonly drop: (topics: readonly string[]) => void
   }
@@ -3897,9 +3903,10 @@ function installRelay(
   later.removalFollows = {
     turns: topicTurns,
     isFollowed: (topic) => userTopics.has(topic),
-    isFollowedAfter: (topic, askedAt) =>
-      topicForms(topic).some((form) => userTopics.has(form)) &&
-      topicTurns.isFollowedAfter(topic, askedAt),
+    lastAskAt: (topic) =>
+      topicForms(topic).some((form) => userTopics.has(form))
+        ? topicTurns.lastAskAt(topic)
+        : undefined,
     inTurn: (_topics, ask) => serialized(ask),
     cleared: (topics) => refusalOf(ledger.released(topics)),
     async unfollow(topics) {
@@ -3934,12 +3941,10 @@ function installRelay(
     }
   }
 
-  const takeOverFollows = (topics: readonly string[], times: ReadonlyMap<string, number>): void => {
+  const takeOverFollows = (topics: readonly string[]): void => {
     for (const topic of topics) {
       userTopics.add(topic)
       followedTopics.follow(topic)
-      const at = times.get(topic)
-      if (at !== undefined) topicTurns.takeOver(topic, at)
     }
   }
 
@@ -3947,6 +3952,14 @@ function installRelay(
     for (const topic of topics) userTopics.delete(topic)
     dropFromTopics(topics)
     topicTurns.remove(noLongerFollowed(topics, (topic) => userTopics.has(topic)))
+  }
+
+  const saveRepeatedFollows = (asked: readonly string[], askedAt: number): void => {
+    const { native, recorded, relay } = vars
+    if (native === undefined || relay !== undefined || recorded === undefined) return
+    void saveRepeatedAsk(recorded, asked, askedAt).catch((error: unknown) =>
+      sessionStderr(`envoy-channel: a repeated follow was not saved - ${messageFor(error)}\n`),
+    )
   }
 
   const takeSavedFollows = async (): Promise<string | undefined> => {
@@ -3968,26 +3981,20 @@ function installRelay(
           (topicTurns.isFollowedAgain(topic, began) ||
             (askOf(topic) ?? Number.NEGATIVE_INFINITY) >= leaveOf(topic)),
       )
-      const askTimes = new Map(
-        again.map((topic) => [
-          topic,
-          topicTurns.ownAskAt(topic, leftAt.get(topic) ?? Number.POSITIVE_INFINITY),
-        ]),
-      )
+      const askTimes = new Map(again.map((topic) => [topic, askOf(topic)]))
       const left = again.filter((topic) => leftAt.get(topic) !== undefined)
       relay?.unfollow(left)
       for (const topic of left) relay?.adoptFollows([topic], askTimes.get(topic) ?? askedAt)
-      endFollows(gone.filter((topic) => !again.includes(topic)))
-      takeOverFollows(added.topics ?? [], since)
+      const ended = gone.filter((topic) => !again.includes(topic))
+      refusedFollows.refuse(ended, LEFT_ELSEWHERE)
+      endFollows(ended)
+      takeOverFollows(added.topics ?? [])
       const unopened = vars.unopened?.sessionID === identity.id ? vars.unopened : undefined
       for (const topic of [...(added.topics ?? []), ...dated].filter((each) =>
         userTopics.has(each),
       )) {
-        const at = since.get(topic) ?? 0
-        topicTurns.takeOver(topic, at)
-        if (unopened !== undefined) {
-          unopened.snapshot.follows[topic] = Math.min(unopened.snapshot.follows[topic] ?? at, at)
-        }
+        const at = Math.min(since.get(topic) ?? 0, askOf(topic) ?? Number.POSITIVE_INFINITY)
+        if (unopened !== undefined) unopened.snapshot.follows[topic] = at
         relay?.adoptFollows([topic], at)
         relay?.dateFollow(topic, at)
       }
@@ -4250,6 +4257,7 @@ function installRelay(
     renewRelayEpoch,
     followedTopics,
     refusedFollows,
+    saveRepeatedFollows,
     takeSavedFollows,
     takeOverFollows,
     endFollows,
@@ -4335,19 +4343,25 @@ function installRecordRestore(
       (runtime) => runtime.binding.sessionId === sessionId && !runtime.isClosed(),
     )
   const closedRecordOf = async (sessionId: string) => {
-    if (options.hostRecords === undefined) return undefined
+    if (options.hostRecords === undefined) return { kind: "absent" } as const
     const { file, openRecords } = recordsOf(options.hostRecords, sessionId)
-    if (!existsSync(file)) return undefined
+    if (!existsSync(file)) return { kind: "absent" } as const
     const binding = { sessionId, journalId: sessionId }
     const found = await openRecords({
       binding,
       listenerTopics: async () => undefined,
       steps: recordSteps,
     })
-    return found.kind === "found" ? { binding, records: found.value.records } : undefined
+    return found.kind === "found" ? { binding, records: found.value.records } : found
   }
-  const recordOf = async (sessionId: string): Promise<OpenRecord | undefined> =>
-    openRuntimeOf(sessionId) ?? (await closedRecordOf(sessionId))
+  const recordOf = async (sessionId: string): Promise<OpenRecord | undefined> => {
+    const open = openRuntimeOf(sessionId)
+    if (open !== undefined) return open
+    const record = await closedRecordOf(sessionId)
+    if ("records" in record) return record
+    if (record.kind === "unavailable") throw new Error(record.reason)
+    return undefined
+  }
   const takeCardsOfLeft = async (to: ClaudeRecordRuntime): Promise<void> => {
     if (options.notesEveryMove === true || vars.cameFrom === undefined) return
     const left = await readLeftSessions(options.stateDirectory, to.binding.sessionId)
@@ -4358,7 +4372,7 @@ function installRecordRestore(
         continue
       }
       const record = await closedRecordOf(sessionId)
-      if (record === undefined) continue
+      if (!("records" in record)) continue
       const from = createClaudeRecordRuntime(record)
       try {
         await moveOwedCards(from, to)
@@ -4374,7 +4388,13 @@ function installRecordRestore(
     earlier?: Promise<void>,
   ): ReplayStateWriter => {
     const { sessionId } = active.binding
-    const writer = claudeRecordStateWriter(active, replay, earlier)
+    const writer = claudeRecordStateWriter(
+      active,
+      replay,
+      later.removalFollows.lastAskAt,
+      earlier,
+      () => userTopics.leaves(),
+    )
     vars.replayWriters.set(sessionId, writer)
     vars.stateWriter = writer
     vars.removals?.end()
@@ -4489,9 +4509,9 @@ function installRecordRestore(
         session: sessionId,
         row: async () =>
           (await options.client.getInterest(sessionId).catch(undefinedOnNotFound))?.topics,
-        save: async (follows) => {
-          await active.append([active.record("follow-change", follows)])
-        },
+        save: async (follows, _followed, may) =>
+          await active.appendIf([active.record("follow-change", follows)], may),
+        read: active.read,
         log: (message, error) =>
           sessionStderr(`envoy-channel: ${message} (${messageFor(error)})\n`),
       })
@@ -4503,6 +4523,20 @@ function installRecordRestore(
     if (vars.shuttingDown) return undefined
     vars.recorded = active
     recordRuntimes.add(active)
+    const { relayLosses } = options
+    if (vars.native === undefined && relayLosses !== undefined) {
+      const host = { vars, deliveryReply, sessionStderr }
+      relayLosses.open(sessionId, {
+        mail: async () => active,
+        harness: relayLosses.harness(mailHarnessHost(options, active, () => undefined, host)),
+        clock: systemClock,
+        view: active.read,
+        save: async (answer) => {
+          await active.append([active.record("native-session", answer)])
+        },
+        log: (line) => sessionStderr(`${line}\n`),
+      })
+    }
     const untoldHost: UntoldWithdrawalsHost = {
       sessionId,
       dispatch: async (ms) => await options.dispatch?.(ms),
@@ -4629,9 +4663,7 @@ function installDeliveryOpening(
       followedTopics.follow(topic)
       const since = replay.consumer?.follows[saved] ?? 0
       topicTurns.follow([topic], since)
-      const lastAskAt = replay.lastAskAt?.get(topic)
-      if (lastAskAt !== undefined)
-        topicTurns.follow([topic], Math.max(since, Math.min(lastAskAt, Date.now())))
+      topicTurns.restoreAsk(topic, replay.lastAskAt?.get(topic), since)
     }
     userTopics.ask(replay.state?.asked ?? [])
     vars.unopened = {
@@ -4669,8 +4701,7 @@ function installDeliveryOpening(
     const wishes = unlistedWishes(view)
     const { asked, lastAskAt } = savedFollows(view)
     for (const topic of wishes.follow) {
-      if (!userTopics.has(topic))
-        topicTurns.follow([topic], Math.min(lastAskAt.get(topic) ?? 0, Date.now()))
+      if (!userTopics.has(topic)) topicTurns.restoreAsk(topic, lastAskAt.get(topic))
       userTopics.add(topic)
       followedTopics.follow(topic)
     }
@@ -5682,6 +5713,30 @@ interface NativeHostScope extends ChannelSetupPart, RelayPart, RecordRestorePart
   readonly awaitsRole: RoleRecordPart["awaitsRole"]
 }
 
+function mailHarnessHost(
+  options: DispatchSessionOptions,
+  runtime: ClaudeRecordRuntime,
+  stopEnds: MailHarnessHost["stopEnds"],
+  {
+    vars,
+    deliveryReply,
+    sessionStderr,
+  }: Pick<ChannelSetupPart & RelayPart, "vars" | "deliveryReply" | "sessionStderr">,
+): MailHarnessHost {
+  return {
+    runtime,
+    notifier: options.notifier,
+    turns: () => (vars.recorded === runtime ? vars.recordRouting?.router : undefined),
+    stopEnds,
+    reply: deliveryReply,
+    dispatch: async (ms) => await options.dispatch?.(ms),
+    listed(rendered, handled) {
+      if (vars.recorded === runtime) vars.recordDelivery?.listed(rendered, handled, runtime.now())
+    },
+    warn: (refusal) => sessionStderr(`envoy-channel: ${acceptRefused(refusal)}\n`),
+  }
+}
+
 function nativeChannelHost(
   options: DispatchSessionOptions,
   native: NativeSessionOptions,
@@ -5715,20 +5770,7 @@ function nativeChannelHost(
       }
     },
     harness: (runtime, stopEnds) =>
-      native.harness({
-        runtime,
-        notifier: options.notifier,
-        turns: () => (vars.recorded === runtime ? vars.recordRouting?.router : undefined),
-        stopEnds,
-        reply: deliveryReply,
-        dispatch: async (ms) => await options.dispatch?.(ms),
-        listed(rendered, handled) {
-          if (vars.recorded === runtime) {
-            vars.recordDelivery?.listed(rendered, handled, runtime.now())
-          }
-        },
-        warn: (refusal) => log(acceptRefused(refusal)),
-      }),
+      native.harness(mailHarnessHost(options, runtime, stopEnds, scope)),
     removals: () => ({
       ...scope.removalFollows(),
       dispatch: async (ms) => await options.dispatch?.(ms),
@@ -5877,6 +5919,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     renewRelayEpoch,
     followedTopics,
     refusedFollows,
+    saveRepeatedFollows,
     takeSavedFollows,
     dropFromTopicsAndRegistry,
     releaseAtListener,
@@ -5911,6 +5954,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     endHeartbeats()
     registrations.stop()
     closeRelay()
+    options.relayLosses?.close()
   }
   later.replaced = (reason) => {
     if (vars.replaced) return
@@ -6244,6 +6288,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
         }
         const stays = identity.id === sessionID
         if (isChanged && stays) isSaved = (await ledger.followedChanged()) || isSaved
+        if (stays) await takeSavedFollows()
+        if (identity.id === sessionID) saveRepeatedFollows(userTopics.askedAmong(topics), askedAt)
         return subscribeAnswer({
           requested: stays ? requested : [],
           followedBefore,
@@ -6556,6 +6602,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
   const paneServer = { stopping: () => stopping, log: logLegionLine }
   const configFile = sessionConfigFile("claude", process.env)
   const currentSessionId = (): string => identity.id
+  const losses = createRelayLosses()
   const { dispatch, envoy, notice } = await sessionSettings(configFile, process.env, {
     cwd: directory,
     session: currentSessionId,
@@ -6573,6 +6620,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
         const read = await createClaudeHostRecords({ binding, configDir }).read(binding)
         return read.kind === "found" && wasNative(read.value)
       },
+      onPath: losses.onPath,
       waits: true,
     }),
   })
@@ -6934,6 +6982,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
     connection = next
     agentStream?.useConnection(next)
   }
+  const harness = claudeMailHarness(claude)
   const nativeOptions = (
     path: NativeBuild,
     servers: PathServers,
@@ -6949,7 +6998,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
       warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
       useStream,
     }),
-    harness: claudeMailHarness(claude),
+    harness,
     deliveryModes: () =>
       modLink?.connected() === true
         ? { kind: "known", takes: capabilities() }
@@ -7043,6 +7092,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
           ...(hostRecords === undefined
             ? {}
             : { hostRecords: { ...hostRecords, claudeStartedAt } }),
+          relayLosses: { ...losses, harness },
           askedFile: configuredValue(process.env[ASKED_FILE_VAR]),
           clockOffset: () => serverClock.offset(),
           claudeStop: {

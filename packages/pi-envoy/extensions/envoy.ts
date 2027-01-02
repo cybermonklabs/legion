@@ -177,6 +177,7 @@ import {
   createNativeRegistry,
   type NativeRegistry,
 } from "@legion/envoy-client/host/native-registry";
+import { createRelayLosses, type RelayLosses } from "@legion/envoy-client/host/path-loss";
 import {
   type BeginCommand,
   COMMAND_LATE_REPLY,
@@ -210,6 +211,7 @@ import {
   ASKED_FILE_VAR,
   type SavedFollows,
   savedFollows,
+  saveRepeatedAsk,
   takeFollowsOfEnvoyAgent,
 } from "@legion/envoy-client/host/saved-follows";
 import { createSessionInbox } from "@legion/envoy-client/host/session-inbox";
@@ -1363,6 +1365,7 @@ function newEnvoyExtensionState(): EnvoyExtensionState {
 
 interface EnvoyExtensionSetup {
   readonly nativePath: NativeBuild;
+  readonly losses: RelayLosses;
   readonly pi: PiApi;
   readonly logger: typeof scrubbedHostLogger;
   readonly notify: (
@@ -1512,6 +1515,7 @@ export default async function envoyExtension(
   logger.debug("extension instance loaded", { extension: import.meta.url });
   const publishedInterface = publishEnvoyPluginInterface(import.meta.url);
   const later = {} as EnvoyExtensionLater;
+  const losses = createRelayLosses();
   const atStart = await sessionSettings(CONFIG_FILE, process.env, {
     cwd: process.cwd(),
     session: currentSessionID,
@@ -1523,6 +1527,7 @@ export default async function envoyExtension(
         const manager = vars.activeSessionContext?.sessionManager;
         return manager !== undefined && (await wasOnNative(manager));
       },
+      onPath: losses.onPath,
       waits: false,
     }),
   });
@@ -1538,6 +1543,7 @@ export default async function envoyExtension(
   const askNudge = askNudgeRead instanceof Promise ? await askNudgeRead : askNudgeRead;
   const setup: EnvoyExtensionSetup = {
     nativePath,
+    losses,
     pi,
     logger,
     notify,
@@ -5963,9 +5969,7 @@ function installDelivery(
   const followSaved = (subject: string, saved: SavedFollows | undefined): void => {
     const since = saved?.position?.follows[subject] ?? 0;
     followOnly(subject, since);
-    const askedAt = saved?.lastAskAt.get(subject);
-    if (askedAt !== undefined)
-      topicTurns.follow([subject], Math.max(since, Math.min(askedAt, Date.now())));
+    topicTurns.restoreAsk(subject, saved?.lastAskAt.get(subject), since);
   };
   const followNew = (topic: string): readonly string[] =>
     expandSubscriptionTopics([topic]).filter((subject) => followOnly(subject));
@@ -6130,12 +6134,18 @@ function installDelivery(
       ? removalRequest(frame, vars.sessionID, (line) => logger.warn(`envoy: ${line}`))
       : undefined;
 
+  const asksOfSubagents = (topic: string): readonly number[] =>
+    openTargets().flatMap(({ topics }) =>
+      topicForms(topic).flatMap((form) => topics.get(form)?.askedAt ?? [])
+    );
+
   const nativeRemovals = (id: string): NativeRemovalHost => ({
     dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => id),
     followed,
     turns: topicTurns,
     isFollowed: (topic) => parentTopicHeld(topic) || childTopicHeld(topic),
-    isFollowedAfter: (topic, askedAt) => topicTurns.isFollowedAfter(topic, askedAt),
+    lastAskAt: (topic) =>
+      Math.max(topicTurns.lastAskAt(topic) ?? 0, ...asksOfSubagents(topic)) || undefined,
     async takeOut(topics, named, askedAt) {
       for (const topic of topics) dropFollow(topic);
       for (const target of openTargets()) {
@@ -6178,6 +6188,7 @@ function installDelivery(
     followsBack: Promise<void>
   ): RemovalHost => ({
     ...nativeRemovals(id),
+    lastAskAt: topicTurns.lastAskAt,
     sessionID: id,
     signal,
     followsBack,
@@ -6372,6 +6383,13 @@ function installDelivery(
           return false;
         }
       )
+    );
+  };
+  const saveAskedAgain = (asked: readonly string[], askedAt: number): void => {
+    const native = vars.relay === undefined ? nativeOf(vars) : undefined;
+    if (native === undefined) return;
+    void saveRepeatedAsk(native.records, asked, askedAt).catch((error: unknown) =>
+      logger.warn("envoy: a repeated follow was not saved", { error: messageFor(error) })
     );
   };
 
@@ -7141,6 +7159,7 @@ function installDelivery(
     saveFollows,
     saveRelayFollows,
     saveRepeatedFollows,
+    saveAskedAgain,
     handOnNative,
     nativeRemovals,
     stopsUntoldIn,
@@ -9646,6 +9665,7 @@ function installSessionWays(
 ) {
   const {
     nativePath,
+    losses,
     pi,
     logger,
     requireEnvoy,
@@ -9655,7 +9675,8 @@ function installSessionWays(
     serverClock,
     sendNotice,
     within,
-    followNew,
+    topicTurns,
+    followOnly,
     dropFollow,
     drainingFollows,
     childTopicHeld,
@@ -9701,6 +9722,7 @@ function installSessionWays(
       manager,
       log: (message, detail) => logger.warn(message, detail),
       outage: outageOf(host),
+      lastAskAt: topicTurns.lastAskAt,
     });
     const isFirstStart = (): boolean => !manager.getEntries().some(isConversation);
     let startsFirst: boolean | undefined;
@@ -9743,7 +9765,9 @@ function installSessionWays(
         save: async (follows, followed) => {
           await later.followedByItself(records, followed);
           await records.save("follow-change", follows);
+          return true;
         },
+        read: records.view,
         log: (message, error) => logger.warn(`envoy: ${message}`, { error: messageFor(error) }),
       });
       const view = isListNew ? await records.view() : opened.value;
@@ -9755,6 +9779,16 @@ function installSessionWays(
         view,
         startsFirst: startsFirst ?? isFirstStart(),
       });
+      if (brokerServers === undefined) {
+        losses.open(host, {
+          mail: async () => records,
+          harness: harnessFor(host, records),
+          clock: systemClock,
+          view: records.view,
+          save: (answer) => records.save("native-session", answer),
+          log: (line) => logger.warn(line),
+        });
+      }
     } catch (error) {
       endOpening();
       records.close();
@@ -9827,7 +9861,9 @@ function installSessionWays(
         clock: systemClock,
         began: (topics) =>
           changedElsewhere(() => {
-            for (const topic of topics) if (!childTopicHeld(topic)) followNew(topic);
+            for (const topic of expandSubscriptionTopics(topics)) {
+              if (!childTopicHeld(topic)) followOnly(topic, 0);
+            }
           }),
         ended: (topics) =>
           changedElsewhere(() => {
@@ -10876,7 +10912,8 @@ function installReconcile(
       }
     }
     handle.check();
-    if (registrationState.inboundOpenVisit() === visit) vars.relay?.followsBack.resolve();
+    const areFollowsBack = registrationState.inboundOpenVisit() === visit;
+    if (areFollowsBack) vars.relay?.followsBack.resolve();
     const failureText =
       inboundFailure === undefined ? undefined : natsFailureReason(inboundFailure);
     vars.passFailure =
@@ -10900,6 +10937,7 @@ function installReconcile(
         () => undefined,
         (error: unknown) => ({ error })
       );
+    if (areFollowsBack) way?.followsBack.resolve();
     if (registration !== undefined && stepWasRefused(registration.error)) throw registration.error;
     handle.check();
     if (vars.shuttingDown) return false;
@@ -12191,6 +12229,7 @@ function installSessionLifecycle(
   later: EnvoyExtensionLater
 ) {
   const {
+    losses,
     pi,
     logger,
     notify,
@@ -12570,6 +12609,7 @@ function installSessionLifecycle(
     stopAgentStreamWork();
     stopRuntimeSubscription({ vars });
     vars.shuttingDown = true;
+    losses.close();
     stopStartupRetry();
     stopHeartbeat();
     later.unwritten.stopHandBack();
@@ -13368,6 +13408,7 @@ function installEnvoyToolExecute(
     ledgerFollowedChanged,
     saveFollows,
     saveRepeatedFollows,
+    saveAskedAgain,
     sessionLeftDuringClaim,
     refuseClaimWhileStopping,
     roleTopicFollows,
@@ -13488,10 +13529,10 @@ function installEnvoyToolExecute(
                 pending.claimed.add(subject);
               }
             }
-            const isNewlyAsked = followed.ask(
-              named.filter((topic) => !waiting.isOvertaken(topic)),
-              waiting.turn
-            );
+            const { relay } = vars;
+            const stillNamed = named.filter((topic) => !waiting.isOvertaken(topic));
+            saveAskedAgain(followed.askedAmong(stillNamed), askedAt);
+            const isNewlyAsked = followed.ask(stillNamed, waiting.turn);
             const isChanged = pending.subjects.size > 0 || pending.claimed.size > 0;
             if (isChanged) pendingFollows.add(pending);
             const notes = [
@@ -13502,7 +13543,6 @@ function installEnvoyToolExecute(
             ];
             let warnings: readonly string[] = notes;
             let error: string | undefined;
-            const { relay } = vars;
             const saving = (
               isChanged || isNewlyAsked ? saveFollows(saves) : Promise.resolve()
             ).then(() => {
@@ -13617,7 +13657,9 @@ function installEnvoyToolExecute(
               const unlisted = isUnread
                 ? leaving.filter(
                     (topic) =>
-                      !removed.includes(topic) && !keeps(topic) && !isInboxOrRoleTopic(topic)
+                      !removed.includes(topic) &&
+                      !topicForms(topic).some(keeps) &&
+                      !isInboxOrRoleTopic(topic)
                   )
                 : [];
               const observed = shortRegistryKeysFor(target);

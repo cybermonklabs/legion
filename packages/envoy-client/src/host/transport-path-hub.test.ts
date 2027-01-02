@@ -85,6 +85,7 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")("a server with a fallback use
       return connection;
     };
     const controller = createTransportPath({
+      onPath: () => undefined,
       context: {},
       capabilities: NATIVE_CAPABLE,
       servers: PATH_SERVERS,
@@ -211,6 +212,7 @@ describe.skipIf(process.env["LEGION_E2E"] !== "1")("a server with a fallback use
       return connection;
     };
     const controller = createTransportPath({
+      onPath: () => undefined,
       context: {},
       capabilities: NATIVE_CAPABLE,
       servers: PATH_SERVERS,

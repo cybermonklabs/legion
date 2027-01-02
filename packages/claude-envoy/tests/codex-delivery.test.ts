@@ -1462,10 +1462,10 @@ describe("createCodexDelivery", () => {
       expect(lines()).toContain(older)
 
       const written = delivery.deliver(cardOf("back", "left"))
-      await until(
-        "the copy in place of the older line",
-        () => lines().length === 2 && !lines().includes(older),
-      )
+      await until("the copy in place of the older line", () => {
+        const names = lines()
+        return names.length === 2 && !names.includes(older)
+      })
       const taken = await takeInbox(back, "hook")
       expect(taken.map(({ item }) => item.content)).toEqual(["a notice", "left"])
       await written
