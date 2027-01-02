@@ -131,7 +131,7 @@ describe("a command of the message", () => {
     {
       typed: ["message", "--issue", "DSP-1", "--body-file", "-"],
       use: [
-        comment({ issue: "DSP-1", note: true }),
+        comment({ issue: "DSP-1", note: true, body: "<text>" }),
         comment({ issue: "DSP-1", mentions: ["person:bob@example.com"] }),
         comment({ reply_to: ID }),
       ],
