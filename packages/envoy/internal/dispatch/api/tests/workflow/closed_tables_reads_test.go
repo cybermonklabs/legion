@@ -59,7 +59,7 @@ func TestAnIssuesRoutesReadTheClosedTablesThroughTheirFunctions(t *testing.T) {
 	t.Parallel()
 	rig := closedTablesRig(t)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
-	const proof, state, branch, inRepo = "pull_request_repository_proof(pull_request_heads)", "pull_request_window_state(text, integer)",
+	const proof, state, branch, inRepo = "pull_request_repository_proof(pull_request_heads)", "pull_request_window_state(text, integer, text, text)",
 		"merge_window_default_branch(text)", "pull_request_head_in_repo(text, integer)"
 	for path, functions := range map[string][]string{
 		"/workflow": {proof, state, branch, inRepo}, "/steps": {proof, state, branch}, "/close": {proof, state, branch},

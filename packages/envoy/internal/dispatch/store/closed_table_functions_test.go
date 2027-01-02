@@ -19,7 +19,9 @@ func TestARequestAsksAClosedTableOnlyForOneRepositoryOrPullRequest(t *testing.T)
 	execFixture(t, t.Context(), database, "what the merge window and the merge bot recorded", `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, private) values
 			('acme/widgets', 'trunk', 'base', '{}', now(), false), ('acme/secret', 'main', 'hidden-base', '{}', now(), true);
-		insert into pull_request_window_facts (repo, number, head_sha, draft, stack_head) values ('acme/widgets', 7, 'seven', true, 'below');
+		insert into pull_request_heads (repo, number, head_sha, state) values ('acme/widgets', 7, 'seven', 'open');
+		insert into pull_request_window_facts (repo, number, head_sha, draft, stack_head, stack_base, stack_base_ref, github_readiness)
+			values ('acme/widgets', 7, 'seven', true, 'seven', 'below', 'trunk', '{"rules": {"ref": "trunk"}}');
 		insert into pull_request_reviews (repo, number, reviewer, state, commit_sha, submitted_at, review_id) values ('acme/widgets', 7, 'bob', 'APPROVED', 'seven', now(), 1);
 		insert into merge_bot_pull_request_claims (repo, number, head_sha, body_issue_key, head_in_repo) values ('acme/widgets', 7, 'seven', '', false)`)
 	functions := map[string]string{}
@@ -29,8 +31,10 @@ func TestARequestAsksAClosedTableOnlyForOneRepositoryOrPullRequest(t *testing.T)
 		{"merge_window_checks_publicly(text)", `select merge_window_checks_publicly('Acme/Widgets')::text`, "true"},
 		{"merge_window_checks_publicly(text)", `select merge_window_checks_publicly('acme/secret')::text`, "false"},
 		{"merge_window_checks_publicly(text)", `select merge_window_checks_publicly('acme/unread')::text`, "false"},
-		{"pull_request_window_state(text, integer)", `select string_agg(head_sha || ' ' || draft || ' ' || stack_head, ',') from pull_request_window_state('acme/widgets', 7)`, "seven true below"},
-		{"pull_request_window_state(text, integer)", `select string_agg(head_sha, ',') from pull_request_window_state('acme/widgets', 8)`, ""},
+		{"pull_request_window_state(text, integer, text, text)", `select string_agg(head_sha || ' ' || draft || ' ' || rules_current, ',') from pull_request_window_state('acme/widgets', 7)`, "seven true false"},
+		{"pull_request_window_state(text, integer, text, text)", `select string_agg(rules_current::text, ',') from pull_request_window_state('acme/widgets', 7, 'below', 'seven')`, "true"},
+		{"pull_request_window_state(text, integer, text, text)", `select string_agg(rules_current::text, ',') from pull_request_window_state('acme/widgets', 7, 'below', 'six')`, "false"},
+		{"pull_request_window_state(text, integer, text, text)", `select string_agg(head_sha, ',') from pull_request_window_state('acme/widgets', 8)`, ""},
 		{"pull_request_reviewed(text, integer)", `select pull_request_reviewed('acme/widgets', 7)::text`, "true"},
 		{"pull_request_reviewed(text, integer)", `select pull_request_reviewed('acme/widgets', 8)::text`, "false"},
 		{"pull_request_head_in_repo(text, integer)", `select pull_request_head_in_repo('acme/widgets', 7)::text`, "false"},

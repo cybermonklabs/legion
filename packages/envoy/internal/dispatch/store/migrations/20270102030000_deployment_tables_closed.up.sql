@@ -57,15 +57,18 @@ language sql stable parallel safe security definer set search_path = pg_catalog,
     end
 $$;
 
--- What the merge window recorded last of one pull request. Nothing where it reads none of the repository.
-create function public.pull_request_window_state(p_repo text, p_number integer)
+-- What the merge window recorded last of one pull request. Nothing where it reads none of the repository. Whether the recorded
+-- readiness is for the rules of the branch that a head on a base merges into is an answer of yes or no: in a stack that branch
+-- can be another pull request's, whose name the caller need not see.
+create function public.pull_request_window_state(p_repo text, p_number integer, p_base text default null, p_head text default null)
 returns table (
     repo text, head_sha text, draft boolean, first_review_at timestamptz, review_seen boolean,
-    stack_head text, stack_base text, stack_base_ref text, github_readiness jsonb, github_readiness_invalidated_at timestamptz
+    github_readiness jsonb, github_readiness_invalidated_at timestamptz, rules_current boolean
 )
 language sql stable parallel safe rows 1 security definer set search_path = pg_catalog, public, pg_temp as $$
-    select f.repo, f.head_sha, f.draft, f.first_review_at, f.review_seen,
-        f.stack_head, f.stack_base, f.stack_base_ref, f.github_readiness, f.github_readiness_invalidated_at
+    select f.repo, f.head_sha, f.draft, f.first_review_at, f.review_seen, f.github_readiness, f.github_readiness_invalidated_at,
+        coalesce(f.github_readiness#>>'{rules,ref}' =
+            workflow_task_readiness_policy_ref(p_base, p_head, f.stack_head, f.stack_base, f.stack_base_ref), false)
     from pull_request_window_facts f where f.repo = p_repo and f.number = p_number
 $$;
 
@@ -93,7 +96,7 @@ revoke all on function
   public.merge_window_event_rows(),
   public.pull_request_head_in_repo(text, integer),
   public.pull_request_repository_proof(public.pull_request_heads),
-  public.pull_request_window_state(text, integer),
+  public.pull_request_window_state(text, integer, text, text),
   public.pull_request_reviewed(text, integer),
   public.merge_window_default_branch(text),
   public.merge_window_checks_publicly(text)
@@ -101,7 +104,7 @@ revoke all on function
 grant execute on function
   public.pull_request_head_in_repo(text, integer),
   public.pull_request_repository_proof(public.pull_request_heads),
-  public.pull_request_window_state(text, integer),
+  public.pull_request_window_state(text, integer, text, text),
   public.pull_request_reviewed(text, integer),
   public.merge_window_default_branch(text),
   public.merge_window_checks_publicly(text)
