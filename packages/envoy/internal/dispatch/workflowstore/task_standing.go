@@ -594,7 +594,8 @@ func (w *TaskWorkflow) pushStaleBoundPullCheck(a *TaskAttempt) bool {
 }
 
 func (w *TaskWorkflow) resumableClosedPullCheck(a *TaskAttempt) *TaskPull {
-	if !a.Current || w.stalePullCheckReason(a) != PullCheckStaleClosed || !w.testingInputsMatchPlan(a) {
+	reason := w.stalePullCheckReason(a)
+	if !a.Current || reason != PullCheckStaleClosed && reason != "" || !w.testingInputsMatchPlan(a) {
 		return nil
 	}
 	p := w.boundPullCheckPlacement(a)
@@ -606,6 +607,10 @@ func (w *TaskWorkflow) resumableClosedPullCheck(a *TaskAttempt) *TaskPull {
 	if pull == nil || (pull.State != "open" && pull.State != "closed") || pull.Head != checkedCommit(a) ||
 		pull.RepositoryID != p.RepositoryID || pull.PullID != p.PullID ||
 		launch == nil || launch.Retired || uint64(launch.Number) != a.Report.Launch {
+		return nil
+	}
+	if closed := w.pullFacts(pull).closedAt; reason == "" &&
+		(closed == nil || a.Report.ReceivedAt == nil || !closed.After(*a.Report.ReceivedAt)) {
 		return nil
 	}
 	return pull
