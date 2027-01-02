@@ -699,7 +699,7 @@ func TestAStandingStatusReadLeavesEventsItCannotApply(t *testing.T) {
 		rig.client.move(t, reconcileRunning, "status", func(issue *dispatch.IssueSummary) {
 			issue.Status = "needs_review"
 		})
-		rig.client.logErrs = map[string]error{reconcileRunning: errors.New("Dispatch history is unavailable")}
+		rig.client.logErrs = map[string]error{reconcileRunning: &dispatch.TransientError{Err: errors.New("Dispatch history is unavailable")}}
 
 		left := rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 		if got := readIssue(t, rig.w.pool, reconcileRunning); got.LastDispatchSeq != 1 || !left.issues[reconcileRunning] {

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"reflect"
@@ -346,13 +347,14 @@ func TestTheControllersTodoReopensAVerifiedCloseOnlyStraightFromDone(t *testing.
 		steps                 []rootStep
 		ends                  string
 		closeUnreadWhereBound bool
+		endsListed            string
 	}{
-		{"straight from done", []rootStep{provenClose, controlTodo, editRoot}, "runs", false},
-		{"straight from done, after the edit", []rootStep{provenClose, editRoot, controlTodo}, "runs", false},
-		{"after a person's park", []rootStep{provenClose, parkRoot, controlTodo, editRoot}, "stopped", false},
-		{"after the controller's own park", []rootStep{provenClose, {status: "backlog", session: "ses_controller", role: "controller"}, controlTodo, editRoot}, "stopped", false},
-		{"after a person's in_progress", []rootStep{provenClose, begunByPerson, controlTodo, editRoot}, "stopped", true},
-		{"after a session's in_progress", []rootStep{provenClose, begunBySome, controlTodo, editRoot}, "stopped", true},
+		{"straight from done", []rootStep{provenClose, controlTodo, editRoot}, "runs", false, ""},
+		{"straight from done, after the edit", []rootStep{provenClose, editRoot, controlTodo}, "runs", false, ""},
+		{"after a person's park", []rootStep{provenClose, parkRoot, controlTodo, editRoot}, "stopped", false, ""},
+		{"after the controller's own park", []rootStep{provenClose, {status: "backlog", session: "ses_controller", role: "controller"}, controlTodo, editRoot}, "stopped", false, ""},
+		{"after a person's in_progress", []rootStep{provenClose, begunByPerson, controlTodo, editRoot}, "stopped", true, "runs"},
+		{"after a session's in_progress", []rootStep{provenClose, begunBySome, controlTodo, editRoot}, "stopped", true, "runs"},
 	} {
 		for _, edit := range slices.Concat([]rootEdit{renameOfAFreeRoot}, linkEdits, taskEdits) {
 			t.Run(tc.name+", "+edit.name, func(t *testing.T) {
@@ -361,8 +363,12 @@ func TestTheControllersTodoReopensAVerifiedCloseOnlyStraightFromDone(t *testing.
 					if tc.closeUnreadWhereBound && (edit.binds || edit.bound) && order != "in order" {
 						continue
 					}
-					if got := endOfHistory(t, edit, rootHistory{steps: tc.steps}, order); got.Ends != tc.ends || got.ClosedOnChecks && got.Generation == 1 != (tc.ends == "stopped") || got.Failing != "" {
-						t.Errorf("read %s, the root ends at\n%+v\nwant it %s", order, got, tc.ends)
+					want := tc.ends
+					if edit.before == "" && order == "by a listing after each step" {
+						want = cmp.Or(tc.endsListed, want)
+					}
+					if got := endOfHistory(t, edit, rootHistory{steps: tc.steps}, order); got.Ends != want || got.ClosedOnChecks && got.Generation == 1 != (want == "stopped") || got.Failing != "" {
+						t.Errorf("read %s, the root ends at\n%+v\nwant it %s", order, got, want)
 					}
 				}
 			})

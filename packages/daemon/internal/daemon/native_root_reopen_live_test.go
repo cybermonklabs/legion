@@ -111,14 +111,6 @@ func exerciseBoardReopen(t *testing.T, endRetro, viaBacklog, linked bool, exit s
 		}
 	})
 	issue := r.key
-	if linked {
-		var parent, child scratchIssue
-		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": "The larger widget"}, http.StatusCreated, &parent)
-		r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"parent": parent.Key}, http.StatusOK, &child)
-		if child.Parent == nil || *child.Parent != parent.Key {
-			t.Fatalf("%s is not linked under %s: %+v", issue, parent.Key, child)
-		}
-	}
 	architect := r.worker(claim.RoleArchitect)
 	r.keepSessionFile(issue, architect.session)
 	branch, base := claim.IssueBranch(issue), r.repo.Head(t, "main")
@@ -141,6 +133,14 @@ Review the change.
 		t.Fatalf("register plan = %d %s", status, body)
 	}
 	approveTypedPlan(r)
+	if linked {
+		var parent, child scratchIssue
+		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": "The larger widget"}, http.StatusCreated, &parent)
+		r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"parent": parent.Key}, http.StatusOK, &child)
+		if child.Parent == nil || *child.Parent != parent.Key {
+			t.Fatalf("%s is not linked under %s: %+v", issue, parent.Key, child)
+		}
+	}
 	work := takeAttestationTask(r, client, "work", claim.RoleImplementer, base, 0)
 	workReceipt := work.submit(t, client, report.Facts{Summary: "Implemented the change.", Commit: head, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull}})

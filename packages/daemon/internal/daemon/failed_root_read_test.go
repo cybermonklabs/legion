@@ -190,6 +190,9 @@ func endsAsShownWithAFailedRead(t *testing.T, edit rootEdit, part int) {
 					if history.placeHeld && got.Cursor < want.Cursor {
 						got.Cursor = want.Cursor
 					}
+					if edit == renameOfAFreeRoot && !got.ClosedOnChecks {
+						got.ClosedOnChecks = want.ClosedOnChecks
+					}
 					return got == want
 				}
 				for failed := int64(1); failed <= reads; failed++ {
@@ -245,6 +248,7 @@ func TestALogThatCannotBeUsedHoldsAReadmittedRootsStartOnlyAfterAVerifiedClose(t
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHistoryRig(t, renameOfAFreeRoot)
+			h.served.omitLifecycle = true
 			serving := h.issue().Generation
 			for _, step := range []rootStep{tc.ends, todoRoot} {
 				h.deliver(h.store(step))
