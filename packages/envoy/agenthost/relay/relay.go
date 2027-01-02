@@ -4,6 +4,7 @@ package relay
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"sync"
@@ -128,21 +129,25 @@ func (r *Relay) Run(ctx context.Context) error {
 }
 
 func (r *Relay) connect(ctx context.Context, retry *reconnect) error {
-	trade, stopTrade := context.WithTimeout(ctx, handshakeLimit)
+	trade, stopTrade := r.clock.WithTimeout(ctx, handshakeLimit)
 	token, err := r.broker.Token(trade)
 	stopTrade()
 	if err != nil {
 		return &tradeError{err}
 	}
-	upgrade, stopUpgrade := context.WithTimeout(ctx, handshakeLimit)
+	upgrade, stopUpgrade := r.clock.WithTimeout(ctx, handshakeLimit)
 	conn, response, err := websocket.Dial(upgrade, r.url, &websocket.DialOptions{
 		HTTPClient:   r.http,
 		HTTPHeader:   http.Header{"Authorization": {"DPoP " + token.AccessToken}},
 		Subprotocols: []string{subprotocol},
 	})
+	late := ctx.Err() == nil && errors.Is(upgrade.Err(), context.DeadlineExceeded)
 	stopUpgrade()
 	if err != nil {
 		if response == nil {
+			if late {
+				return fmt.Errorf("the listener relay did not answer the WebSocket upgrade within %s: %w", handshakeLimit, err)
+			}
 			return err
 		}
 		if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {

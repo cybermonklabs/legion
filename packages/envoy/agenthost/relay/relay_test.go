@@ -484,3 +484,58 @@ func TestFlushWaitsForThePong(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func silentHandler(t *testing.T) (http.Handler, <-chan struct{}) {
+	t.Helper()
+	asked := make(chan struct{}, 8)
+	return http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+		asked <- struct{}{}
+		select {
+		case <-req.Context().Done():
+		case <-t.Context().Done():
+		}
+	}), asked
+}
+
+func TestAnUpgradeTheListenerNeverAnswersEndsAtTwentySecondsOnTheRelaysClock(t *testing.T) {
+	t.Parallel()
+	handler, asked := silentHandler(t)
+	silent := httptest.NewServer(handler)
+	t.Cleanup(silent.Close)
+	r := newRelay(t, silent)
+	c := fakeClock(r)
+	runRelay(t, r)
+	receive(t, asked)
+	onlyArmed(t, c, "the bound of the upgrade the listener does not answer", handshakeLimit)
+	c.Advance(handshakeLimit)
+	onlyArmed(t, c, "the wait after the unanswered upgrade", time.Second)
+	err := r.Publish(testReply, []byte("done"))
+	if err == nil || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "did not answer the WebSocket upgrade within 20s") {
+		t.Fatalf("Publish after the unanswered upgrade = %v, want the upgrade that passed its 20s", err)
+	}
+	c.Advance(time.Second)
+	receive(t, asked)
+}
+
+func TestATradeTheBrokerNeverAnswersEndsAtTwentySecondsOnTheRelaysClock(t *testing.T) {
+	t.Parallel()
+	handler, asked := silentHandler(t)
+	l := newListener(t, nil, nil)
+	r, err := New(relaySettings(t, l.server.URL), testSession, brokerServing(t, handler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := fakeClock(r)
+	runRelay(t, r)
+	receive(t, asked)
+	onlyArmed(t, c, "the bound of the trade the broker does not answer", handshakeLimit)
+	c.Advance(handshakeLimit)
+	onlyArmed(t, c, "the broker's wait after the unanswered trade", 5*time.Second)
+	var trade *tradeError
+	if err := r.Publish(testReply, []byte("done")); !errors.As(err, &trade) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Publish after the unanswered trade = %v, want the trade that passed its 20s", err)
+	}
+	l.none(t, "after the unanswered trade")
+	c.Advance(5 * time.Second)
+	receive(t, asked)
+}
