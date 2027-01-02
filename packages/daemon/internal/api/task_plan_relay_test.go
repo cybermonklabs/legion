@@ -32,7 +32,7 @@ func TestRegisterTaskPlanRelaysTheRedeemedArchitectSession(t *testing.T) {
 	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
-			if r.URL.Path != "/api/v2/issues/"+issue+"/workflow" {
+			if r.URL.Path != "/api/internal/issues/"+issue+"/workflow" {
 				t.Errorf("unexpected snapshot path %s", r.URL.Path)
 				http.NotFound(w, r)
 				return
@@ -611,17 +611,19 @@ func newPlanWireHarnessFailing(t *testing.T, snapshots map[string]dispatch.Workf
 	t.Helper()
 	writes := make(chan taskPlanWireWrite, 1)
 	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path, _ := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
+		_, called, _ := strings.Cut(r.URL.Path, "/api/")
+		version, path, _ := strings.Cut(called, "/issues/")
 		issue, tail, _ := strings.Cut(path, "/")
 		snapshot, found := snapshots[issue]
 		id, planPath := strings.CutPrefix(tail, "plans/")
+		reads := r.Method == http.MethodGet && version == "internal" && tail == "workflow"
 		switch {
-		case found && r.Method == http.MethodGet && tail == "workflow" && faults.take(issue):
+		case found && reads && faults.take(issue):
 			w.WriteHeader(http.StatusServiceUnavailable)
 			_ = json.NewEncoder(w).Encode(Failure{Code: "DISPATCH_UNAVAILABLE", Error: "Dispatch is unavailable"})
-		case found && r.Method == http.MethodGet && tail == "workflow":
+		case found && reads:
 			_ = json.NewEncoder(w).Encode(snapshot)
-		case found && r.Method == http.MethodPut && planPath:
+		case found && r.Method == http.MethodPut && version == "v2" && planPath:
 			var got taskPlanWireWrite
 			got.path = r.URL.Path
 			if err := json.NewDecoder(r.Body).Decode(&got.body); err != nil {

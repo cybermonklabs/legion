@@ -146,7 +146,7 @@ func TestAnAttestationReachesDispatchWithEveryField(t *testing.T) {
 		t.Fatalf("publish the attestation: %v", err)
 	}
 
-	want := request{http.MethodPut, "/api/v2/issues/LEGION-208/attestations/1/" + written.Task + "/" + written.Task + "/" + strconv.Itoa(written.Position), body}
+	want := request{http.MethodPut, "/api/internal/issues/LEGION-208/attestations/1/" + written.Task + "/" + written.Task + "/" + strconv.Itoa(written.Position), body}
 	if len(taken) != 1 || !reflect.DeepEqual(taken[0], want) {
 		t.Fatalf("Dispatch took %+v, want the one write %+v", taken, want)
 	}

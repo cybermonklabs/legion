@@ -45,16 +45,16 @@ func TestAParentStartsNoWorkerForATaskBoundToItsChild(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch call := req.Method + " " + req.URL.Path; call {
-		case "GET /api/v2/openapi":
-			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
-		case "POST " + path + "/tasks/" + local + "/take":
+		case "GET /api/internal/openapi":
+			writeOutsideTaskTestJSON(t, w, json.RawMessage(`{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`))
+		case "POST " + internalPath(path) + "/tasks/" + local + "/take":
 			takes = append(takes, call)
 			writeOutsideTaskTestJSON(t, w, dispatch.TaskGrant{Task: local, TeamRun: team, Attempt: localAttempt})
-		case "PUT " + path + "/runs/" + localAttempt + "/launches/1":
+		case "PUT " + internalPath(path) + "/runs/" + localAttempt + "/launches/1":
 			launches = append(launches, call)
 			writeOutsideTaskTestJSON(t, w, report.Confirmation{ReportWriteRoute: report.DurableWriteRoute,
 				Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue}})
-		case "POST " + path + "/tasks/" + bound + "/take", "PUT " + path + "/runs/" + proxyAttempt + "/launches/1":
+		case "POST " + internalPath(path) + "/tasks/" + bound + "/take", "PUT " + internalPath(path) + "/runs/" + proxyAttempt + "/launches/1":
 			proxied = append(proxied, call)
 			w.WriteHeader(http.StatusConflict)
 		default:
@@ -143,7 +143,7 @@ func TestTheRequiredPassClosesTheBoundChildOnce(t *testing.T) {
 		defer mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case req.Method == http.MethodGet && req.URL.Path == path+"/workflow":
+		case req.Method == http.MethodGet && req.URL.Path == internalPath(path)+"/workflow":
 			_ = json.NewEncoder(w).Encode(snapshot)
 		case req.Method == http.MethodGet && req.URL.Path == path+"/events" && req.URL.Query().Get("ids") == "9008":
 			_, _ = w.Write(pass)
