@@ -9,7 +9,7 @@ import { useState } from "react";
 import { agentStateRequest } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { AgentCommentRow } from "../../api/types";
+import type { AgentCommentRow } from "../../api/read-shapes";
 import { compareTimestamps } from "../../lib/timestamps";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 

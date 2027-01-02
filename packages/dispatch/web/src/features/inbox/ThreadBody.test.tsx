@@ -39,7 +39,7 @@ import {
   issueQuery,
 } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { AgentCommentRow } from "../../api/types";
+import type { AgentCommentRow } from "../../api/read-shapes";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { MarkdownBody } from "../refs/MarkdownBody";

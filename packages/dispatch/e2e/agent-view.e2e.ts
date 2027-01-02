@@ -991,7 +991,7 @@ for (const { state, words } of UNREAD_SENDS) {
   }) => {
     await publishAgentStreamFrame(planner.session_id, replay, "replay");
     const body = `Use the small model ${crypto.randomUUID()}`;
-    const stored = await createAgentMessage(
+    const stored = await createDirectPost(
       planner.session_id,
       { body, delivery: "steer" },
       { login: "alice" }

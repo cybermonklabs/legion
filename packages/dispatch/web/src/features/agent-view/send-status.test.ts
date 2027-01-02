@@ -3,7 +3,7 @@ import type { CommentDelivery } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import type { AgentComment } from "../../api/types";
+import type { AgentComment } from "../../api/read-shapes";
 import { type SendStatusContext, sendStatusMarks, sendStatusTimes } from "./send-status";
 
 const SESSION = "planner-session";
@@ -396,7 +396,7 @@ test.each([
   ],
   ["from another agent", [attempt()], reports, { author: { id: "x", kind: "session" } }, {}],
   ["to several agents", [attempt()], reports, { broadcast_id: "b1" }, {}],
-  ["to a role", [attempt()], reports, { target: "role:reviewer" }, {}],
+  ["to a role", [attempt({ target: "role:reviewer" })], reports, {}, {}],
   ["to an agent that does not report", [attempt()], {}, {}, {}],
 ] as const)(
   "a message that no agent reported as saved, %s",

@@ -38,6 +38,9 @@ func movedPostsBeforeTheCopy(t *testing.T) (*store.Store, storetest.MessageShape
 		Sessions: [3]string{"s-moved-one", "s-moved-two", "s-moved-gone"},
 		Role:     "moved-role",
 	})
+	if _, err := database.Pool.Exec(ctx, `update search_upkeep_state set marking = true, activated_at = now() where id`); err != nil {
+		t.Fatalf("activate the search upkeep, without which a later migration refuses the texts that wait: %v", err)
+	}
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("apply this release's migrations: %v", err)
 	}

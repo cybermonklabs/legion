@@ -20,7 +20,7 @@ import { test } from "../../__tests__/unmounting-test";
 import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
-import type { AgentCommentRow } from "../../api/types";
+import type { AgentCommentRow } from "../../api/read-shapes";
 import {
   deliveryEvent,
   GATE_REFUSAL,
