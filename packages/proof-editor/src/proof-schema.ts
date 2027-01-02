@@ -2,6 +2,8 @@ import { type DOMOutputSpec, type Mark, Schema } from "@milkdown/prose/model";
 import type { MarkSchema, NodeSchema } from "@milkdown/transformer";
 import { relaxAskContentCheck } from "./ask-content";
 import { type BlockSchema, type HostBlockRenderer, typedBlockSpecs } from "./block-schema";
+import { breaksAtTheEndLeftOut } from "./breaks-at-the-end";
+import { coveredCellsWritten } from "./covered-cells";
 import { dispatchAskSpec } from "./dispatch-marks";
 import { BLOCK_ID_NODES, withBlockIdSpec } from "./editor/schema/block-ids";
 import { codeBlockSpecExt } from "./editor/schema/code-block-ext";
@@ -62,7 +64,11 @@ function proofNodes(options: ProofSchemaOptions): [string, NodeSchema][] {
     const entry = nodes.find(([known]) => known === name);
     if (entry !== undefined) upsert(nodes, [name, withBlockIdSpec(entry[1])]);
   }
+  for (const name of ["paragraph", "heading"]) {
+    upsert(nodes, [name, breaksAtTheEndLeftOut(specNamed(nodes, name))]);
+  }
   upsert(nodes, ["list_item", sublistOnMarkerLine(taskListItemSpec)]);
+  upsert(nodes, ["table", coveredCellsWritten(specNamed(nodes, "table"))]);
   return nodes;
 }
 

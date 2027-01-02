@@ -108,7 +108,7 @@ function rowsForValue(value: Grid["values"][number]): GridRow[] {
         editorEngineHtml,
         ...editorRead,
       ]),
-      fixedPoint: value.fixedPoint === true && !held,
+      fixedPoint: value.fixedPoint === true,
       asHeld: held,
     };
   });
@@ -194,8 +194,7 @@ export function registerHardBreakGridTests(part: 0 | 1 | 2 | 3 | 4 | 5): void {
             }
             const readings: (readonly [markdown: string, want: DocumentJSON])[] = [];
             if (!row.asHeld) readings.push([row.markdown, row.read]);
-            if (!row.asHeld && row.editor !== row.markdown)
-              readings.push([written, row.editorRead]);
+            if (row.asHeld || row.editor !== row.markdown) readings.push([written, row.editorRead]);
             for (const [markdown, want] of readings) {
               const read = withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON);
               const wanted = documentFromJSON(engine.schema, want).toJSON() as DocumentJSON;
