@@ -1,12 +1,12 @@
 import { api, isRefusal, writeRequest } from "../../../api/client";
-import { shape } from "../../writes/tab-storage";
 import {
   entriesOf,
   forgetGoingDraft,
   keepGoingDraft,
   keptGoingDraft,
   resetGoingDrafts,
-} from "../going-drafts";
+} from "../../writes/going-drafts";
+import { shape } from "../../writes/tab-storage";
 import { goingBounds } from "../going-store";
 import { type Choices, choicePlan } from "./plan-review";
 import type { TurnFacts } from "./plan-turns";
