@@ -7,7 +7,8 @@ body: |-
   times, the project's controller is told once, with the pod, its node and the last error. A pod that
   already runs has no probe until it is replaced. Daemon API contract entry 20270101070937 makes the daemon
   refuse a worker image whose launcher does not answer the probe, so upgrade the daemon, the worker image,
-  `legion` and `pi-legion` together.
+  `legion` and `pi-legion` together. Do not delete the old pod by force while its node runs: Kubernetes then
+  no longer knows the pod, so a new one starts while the processes of the old one can still run.
 time: 2026-12-31T23:48:06Z
 custom:
   Issue: INFRA-8609

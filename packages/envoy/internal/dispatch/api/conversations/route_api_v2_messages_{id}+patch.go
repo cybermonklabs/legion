@@ -20,7 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The body it replaces is kept and GET /api/v2/messages/{id}/corrections reads it; the block ids follow the " +
 			"text. A message of a closed issue is edited too. A message " +
 			"of a conversation with no issue is 409 NOT_AN_ISSUE_MESSAGE, and a deleted message 409 POST_DELETED. " +
-			"Answers the message and appends message.edited. 400 INVALID_MESSAGE for an empty body, 400 CAP_EXCEEDED " +
+			"Answers the message and appends comment.edited. 400 INVALID_MESSAGE for an empty body, 400 CAP_EXCEEDED " +
 			"past a bound. 404 MESSAGE_NOT_FOUND for an id no message has and, before every rule above, for a message " +
 			"the caller may not read: one of a project it does not read, or a message of a conversation with no issue " +
 			"that the conversation's rule does not let it read.",
@@ -34,7 +34,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			(&Server{Server: s}).rereadMessage(arg0, arg1, arg2, arg3, arg4)
 		},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversationkit.MessageMissingRefusal, core.NotAuthorRefusal, correctionOfDirectRefusal, conversationkit.MessageInvalidRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, conversationkit.MessageMissingRefusal, core.NotAuthorRefusal, CorrectionOfDirectRefusal, conversationkit.MessageInvalidRefusal,
 			core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal, core.PostDeletedRefusal,
 		},
 	}

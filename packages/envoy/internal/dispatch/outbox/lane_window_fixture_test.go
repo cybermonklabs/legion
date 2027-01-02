@@ -373,10 +373,7 @@ func (s *laneScene) batchAt(t *testing.T, run *laneScan, index int) laneBatchCal
 func laneSubjects() []string { return laneSubjectsOf("message.created") }
 
 func laneSubjectsOf(typ string) []string {
-	return []string{
-		contracts.LegacyDispatchIssueSubject("T-1", typ),
-		contracts.DispatchIssueSubject("TT", "T-1", typ),
-	}
+	return []string{contracts.DispatchIssueSubject("TT", "T-1", typ)}
 }
 
 func (s *laneScene) assertStored(t *testing.T, written []model.Event, holder string) {
@@ -384,7 +381,7 @@ func (s *laneScene) assertStored(t *testing.T, written []model.Event, holder str
 	if holder == "" {
 		s.assertStoredOn(t, written, laneSubjects()...)
 		if _, all := streamOrder(t, s.conn); firstDescent(all) >= 0 {
-			t.Fatalf("the stream holds the lane's events in the order %v, want both sends of each event before the next event's", all)
+			t.Fatalf("the stream holds the lane's events in the order %v, want them in id order", all)
 		}
 		return
 	}
@@ -489,21 +486,13 @@ func expireAcknowledgement(t *testing.T, acknowledgements *clocktest.Fake, what 
 	acknowledgements.Set(armed[len(armed)-1])
 }
 
-func newOldServerScene(t *testing.T) (*laneScene, *clocktest.Fake) {
-	t.Helper()
-	acknowledgements := clocktest.New(time.Now())
-	return newLaneScene(t, envoybustest.WithConnectedVersion(func(context.Context, *natsgo.Conn) (string, error) {
-		return "2.13.9", nil
-	}), envoybustest.WithPublishAcknowledgementClock(acknowledgements)), acknowledgements
-}
-
 func laneOldServer(t *testing.T, scene *laneScene, acknowledgements *clocktest.Fake) {
 	t.Helper()
 	written := scene.append(t, 20, 0, 0, 0)
 	held := scene.proxy.Withhold(laneSubjects()[0], "lane-event-005-only")
 	defer held.Drop()
 	run := scene.scan(t)
-	testwait.Receive(t, "the 5th event's legacy send withheld", held.Held())
+	testwait.Receive(t, "the 5th event's send withheld", held.Held())
 	expireAcknowledgement(t, acknowledgements, "the 5th event's acknowledgement wait")
 	run.await(t)
 	scene.assertStored(t, written[:4], "")

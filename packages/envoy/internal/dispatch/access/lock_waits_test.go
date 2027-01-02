@@ -76,7 +76,7 @@ func TestTheAccessWritesLocksWaitPastTheRolesDefault(t *testing.T) {
 	enrollingLink := func(ctx context.Context, tx pgx.Tx) error { return store.LockPasskeyLink(ctx, tx, unlistedLink) }
 	withdrawal := func(ctx context.Context, tx pgx.Tx) error { return withdrawUnlistedLinks(ctx, tx, unlisted) }
 	personChange := func(ctx context.Context, tx pgx.Tx) error {
-		_, err := advisorystore.LockSessionOwners([]string{login}).Exec(ctx, tx)
+		_, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtext($1), hashtext($2))", advisorystore.SessionOwnerName, login)
 		return err
 	}
 	otherProof := func(ctx context.Context, tx pgx.Tx) error {

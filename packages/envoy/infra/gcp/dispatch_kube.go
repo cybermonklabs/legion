@@ -741,6 +741,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(args.MergeBotStacks) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_STACKS", dispatchRepositoryList(args.MergeBotStacks)))
 	}
+	if len(args.MergeBotProfiles) > 0 {
+		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_PROFILES", dispatchMergeBotProfiles(args.MergeBotProfiles)))
+	}
 	if len(args.MergeWindowCIGateRepos) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_CI_GATE", dispatchRepositoryList(args.MergeWindowCIGateRepos)))
 	}
@@ -822,6 +825,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	}
 	if s.roleService {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ROLE_DELIVERY", "service"))
+	}
+	if s.sessionsOverEnvoy {
+		appEnv = append(appEnv, valueEnv("DISPATCH_SESSION_DELIVERY", "envoy"))
 	}
 	if socks5Proxy != "" {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_SOCKS5_PROXY", socks5Proxy))

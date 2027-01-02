@@ -23,6 +23,15 @@ import {
   NativeSessionPayloadSchema,
 } from "./records-native";
 
+export const WaitingGapSchema = /* @__PURE__ */ lazySchema("WaitingGapSchema", () =>
+  z.object({
+    id: z.string().min(1),
+    stream: z.string().optional(),
+    floor: z.number().int().nonnegative().optional(),
+  })
+);
+export type WaitingGap = z.infer<typeof WaitingGapSchema>;
+
 export type Binding = { readonly sessionId: string; readonly journalId: string };
 export type JournalIdentity = { readonly journalId: string; readonly incarnation: string };
 export type RowLocation =
@@ -206,7 +215,20 @@ export type FollowPayload = { readonly native?: NativeSessionPayload | undefined
     }
 );
 export type Debt =
-  | { readonly kind: "card"; readonly subject: string; readonly raw: string }
+  | {
+      readonly kind: "card";
+      readonly subject: string;
+      readonly raw: string;
+      readonly handledElsewhere?:
+        | {
+            readonly from?: string | undefined;
+            readonly messageId: string;
+            readonly project: string;
+            readonly storedAt: number;
+            readonly wasNamed?: boolean | undefined;
+          }
+        | undefined;
+    }
   | {
       readonly kind: "answer";
       readonly key: string;
@@ -233,7 +255,10 @@ export type HostRecordPayloads = {
     readonly stoppedAt?: number | undefined;
     readonly takenAt?: number | undefined;
   };
-  readonly "hand-over": { readonly identity: HandledIdentity };
+  readonly "hand-over": {
+    readonly identity: HandledIdentity;
+    readonly takenBack?: true | undefined;
+  };
   readonly "command-state": CommandPayload;
   readonly "person-row": { readonly identity: HandledIdentity } & (
     | { readonly attribution: PersonRowAttribution }
@@ -247,6 +272,10 @@ export type HostRecordPayloads = {
     readonly sequence: number;
     readonly follows?: FollowTimes | undefined;
     readonly ended?: FollowTimes | undefined;
+    readonly gap_floor?: number | undefined;
+    readonly gap_pending?: boolean | undefined;
+    readonly waiting_gap?: WaitingGap | undefined;
+    readonly gap_notice_id?: string | undefined;
     readonly drain?:
       | {
           readonly owed: readonly {
@@ -741,7 +770,22 @@ const DispatchDeliverySchema = /* @__PURE__ */ lazySchema("DispatchDeliverySchem
 );
 const DebtSchema = /* @__PURE__ */ lazySchema("DebtSchema", () =>
   z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("card"), subject: text, raw: text }).passthrough(),
+    z
+      .object({
+        kind: z.literal("card"),
+        subject: text,
+        raw: text,
+        handledElsewhere: z
+          .object({
+            from: text.optional(),
+            messageId: text,
+            project: z.string(),
+            storedAt: time,
+            wasNamed: z.boolean().optional(),
+          })
+          .optional(),
+      })
+      .passthrough(),
     z
       .object({
         kind: z.literal("answer"),
@@ -826,7 +870,9 @@ const recordSchemas: Readonly<Record<HostRecordKind, z.ZodType>> = {
       .object({
         ...envelope,
         kind: z.literal("hand-over"),
-        payload: z.object({ identity: HandledIdentitySchema }).passthrough(),
+        payload: z
+          .object({ identity: HandledIdentitySchema, takenBack: z.literal(true).optional() })
+          .passthrough(),
       })
       .passthrough()
   ),
@@ -891,6 +937,10 @@ const recordSchemas: Readonly<Record<HostRecordKind, z.ZodType>> = {
             sequence: ordinal,
             follows: z.record(text, time).optional(),
             ended: z.record(text, time).optional(),
+            gap_floor: z.number().int().nonnegative().optional(),
+            gap_pending: z.boolean().optional(),
+            waiting_gap: z.union([z.undefined(), z.lazy(() => WaitingGapSchema)]).optional(),
+            gap_notice_id: z.string().optional(),
             drain: z
               .object({
                 owed: z.array(
@@ -1283,9 +1333,16 @@ export function createRecordProjection(binding: Binding): RecordProjection {
         if (!attempts.has(key) || record.payload.stoppedAt !== undefined) attempts.set(key, record);
         break;
       }
-      case "hand-over":
-        handOvers.push(record.payload.identity);
+      case "hand-over": {
+        const { identity, takenBack } = record.payload;
+        if (takenBack !== true) {
+          handOvers.push(identity);
+          break;
+        }
+        const at = handOvers.map((begun) => isSameMessage(begun, identity)).lastIndexOf(true);
+        if (at !== -1) handOvers.splice(at, 1);
         break;
+      }
       case "command-state":
         setCommand(record.payload);
         break;

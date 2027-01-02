@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  In the live view of an agent that Legion's launcher runs over the Agent Client Protocol, a tool call shows what it did, as a terminal's does: the command with its exit code, the changed lines of a file, the page or the lines that it read, the changes of the to-do list, and how long it took. A reply counts as being written only while a turn runs. A conversation that the program loads again after a restart opens at its newest messages. A turn that failed says why, and the view says when the agent does not answer.
+time: 2026-12-31T08:23:10Z
+custom:
+  Issue: INFRA-8609

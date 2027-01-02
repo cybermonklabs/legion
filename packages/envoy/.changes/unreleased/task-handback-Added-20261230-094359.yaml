@@ -1,0 +1,15 @@
+kind: Added
+body: >-
+  `POST /api/v2/issues/{key}/tasks/{task}/release/open` takes an optional `hand_back` member that
+  gives a held task back for a fresh take when its team stops before the one launch it reserved
+  starts. The executing team's proven daemon sends its team run, an empty `ended` list, a release
+  ID, and in `hand_back` the attempt and that launch with its binding ID. In one write Dispatch
+  retires the attempt's launches and frees the task; it never closes the task, so no reader sees a
+  stop. Dispatch takes the hand back only while it holds that launch unregistered, with that
+  binding and a recorded `not_started` scope end, or holds no such launch. Any other held state
+  answers HTTP 409 `TASK_HANDBACK_MISMATCH` and writes nothing; the daemon then closes the task. A
+  signed-in person gets HTTP 403 `RUN_REPORT_FORBIDDEN` for the act. A retry after the hand back
+  returns the same release. To roll back, deploy the earlier release; the change adds no migration.
+time: 2026-12-30T09:43:59Z
+custom:
+  Issue: INFRA-9410

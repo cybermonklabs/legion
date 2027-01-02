@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, test } from "bun:test";
+import type { InboxRow, Issue, IssueDetails, IssuePriority, IssueSummary } from "@legion/contracts";
 import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the bare mouse, pointer and touch presses a draggable parent must not see, which user-event has no form for
@@ -22,7 +23,6 @@ import { listOf, openList, pick, pickNamed, rows, textBoxes } from "../../__test
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { NetworkError } from "../../api/client";
-import type { InboxRow, Issue, IssueDetails, IssuePriority, IssueSummary } from "../../api/types";
 import { issuePriority } from "../../features/issue/issue-priority";
 import { useIssuePriority } from "../../features/issue/useIssuePriority";
 import { warmMarkdownRenderer } from "../../features/refs/markdown-engine";
@@ -766,7 +766,7 @@ test("no priority in a compact head draws its bars in the muted grey under the n
     expect(control.textContent).toBe("");
     expect(within(control).getByRole("img", { name: "No priority" })).toBeTruthy();
     const chevron = control.querySelectorAll("svg")[1];
-    expect(chevron?.getAttribute("class")).toContain("max-md:hidden");
+    expect(chevron?.parentElement?.className).toContain("max-md:hidden");
     expect(view.container.querySelector('[data-priority-control="none"]')).not.toBeNull();
   } finally {
     view.unmount();

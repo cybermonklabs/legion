@@ -35,6 +35,16 @@ const OWNER = /^[A-Z][A-Z0-9]*-[0-9]+$/;
 
 export type Entry = { rule: string; from: string; to: string; owner?: string };
 
+type Paths = string | string[];
+
+// A forbidden rule of .dependency-cruiser.json, as far as breaches() reads it.
+export type Rule = {
+  name: string;
+  severity?: string;
+  from: { path?: Paths; pathNot?: Paths };
+  to: { path?: Paths; pathNot?: Paths; [condition: string]: unknown };
+};
+
 type Dependency = {
   module: string;
   resolved: string;
@@ -60,12 +70,39 @@ function target(d: Dependency): string {
   return !d.couldNotResolve && inRoots(d.resolved) ? d.resolved : d.module;
 }
 
+const patterns = (paths: Paths | undefined): string[] =>
+  paths === undefined ? [] : Array.isArray(paths) ? paths : [paths];
+
+// The error rules whose path conditions alone refuse the bare name an import writes (a package or
+// an alias, not a relative path) in source. A rule's $1 in to is the first group of the from.path
+// that matched. A rule with a condition other than a path (circular, dependencyTypes) is left out.
+function writtenBreaches(source: string, written: string, rules: readonly Rule[]): string[] {
+  if (written.startsWith(".") || written.startsWith("/")) return [];
+  const names: string[] = [];
+  for (const { name, severity, from, to } of rules) {
+    if (severity !== "error" || to.path === undefined) continue;
+    if (Object.keys(to).some((condition) => condition !== "path" && condition !== "pathNot")) {
+      continue;
+    }
+    const froms = patterns(from.path);
+    const groups =
+      froms.length === 0 ? [source] : froms.map((p) => new RegExp(p).exec(source)).find(Boolean);
+    if (!groups || patterns(from.pathNot).some((p) => new RegExp(p).test(source))) continue;
+    const test = (p: string) =>
+      new RegExp(p.replace(/\$(\d)/g, (_, i: string) => groups[Number(i)] ?? "")).test(written);
+    if (patterns(to.path).some(test) && !patterns(to.pathNot).some(test)) names.push(name);
+  }
+  return names;
+}
+
 // Each breach of an error rule by a file of ROOTS, one per rule a dependency breaks. A file that
 // dependency-cruiser reached outside ROOTS (a workspace package it resolved into) adds none, so
 // the result does not depend on which other packages the checkout holds. dependency-cruiser tests
 // a rule's to.path against the resolved path alone, so a relative import that leaves its package
-// but resolves to no file (outside the checked tree) is added here from its written path.
-export function breaches(cruise: Cruise): Entry[] {
+// but resolves to no file (outside the checked tree) is added here from its written path, and a
+// bare name that resolves elsewhere (a tsconfig paths alias of a package) is tested against the
+// path conditions of rules too.
+export function breaches(cruise: Cruise, rules: readonly Rule[] = []): Entry[] {
   const found: Entry[] = [];
   for (const m of cruise.modules) {
     if (!inRoots(m.source)) continue;
@@ -76,6 +113,7 @@ export function breaches(cruise: Cruise): Entry[] {
           names.add(rule.name);
         }
       }
+      for (const rule of writtenBreaches(m.source, d.module, rules)) names.add(rule);
       const own = /^packages\/[^/]+\//.exec(m.source)?.[0];
       if (own && d.couldNotResolve && d.module.startsWith(".") && !TEST_FILE.test(m.source)) {
         const written = normalize(join(dirname(m.source), d.module));
@@ -366,8 +404,13 @@ function main(): number {
     );
     return 2;
   }
+  const { forbidden } = JSON.parse(
+    readFileSync(join(root, ".dependency-cruiser.json"), "utf8")
+  ) as {
+    forbidden: Rule[];
+  };
   const lists: [string, Entry[]][] = [
-    [KNOWN, breaches(result)],
+    [KNOWN, breaches(result, forbidden)],
     [KNOWN_CYCLES, featureCycles(result)],
   ];
   if (process.argv.includes("--write")) {

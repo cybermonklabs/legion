@@ -18,10 +18,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			" PUT sets state_url. With NATS enabled, the intake reads the daemon's full state when it needs a " +
 			"starting point. Setting the same URL keeps a full read that a message already holds. Otherwise, the " +
 			"setting change wakes the intake to read when due, unless the next message or an in-progress read " +
-			"supplies the starting point first. The URL points Dispatch at a host and belongs to the deployment. " +
-			"A project-scoped credential gets 403 PROJECT_SCOPE_DEPLOYMENT, even for the named project. This " +
+			"supplies the starting point first. The URL points Dispatch at a host and belongs to the deployment. This " +
 			"write appends no event. The settings row records who created it and when it last changed. Needs " +
-			"the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise).",
+			"the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise), and no " +
+			"project-scoped credential holds it.",
 		Handler:     (&Server{Server: s}).putLegionSetting,
 		GoingExempt: core.GoingWriteNoToolYet,
 		Refusals:    slices.Concat(core.HandlerJSONBodyRefusals, []apicode.Refusal{legionStateURLInvalidRefusal, pathProjectMalformedRefusal, core.ProjectMissingRefusal}),

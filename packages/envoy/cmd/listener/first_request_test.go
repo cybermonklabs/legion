@@ -314,11 +314,10 @@ func TestAWithheldAnswerFreesTheNextRequestAndIsNoAnswerOfTheSession(t *testing.
 	tap.requireBatches(t, "a pull whose only answer was withheld", 1, 2)
 }
 
-// A role that a session claims straight from another gets the role messages its previous holder did
-// not read. A role claimed after its holder gave it up, or after the reaper took it, has no takeover
-// record. Of the messages stored on the former holder's own subject, its new holder then gets only
-// those that a relay of the former holder reads. Until the former holder answers, that relay reads no
-// further than the messages that its pull has asked for by then.
+// Before any pass of the takeover record that the release wrote, the new holder of a role that was given up gets
+// those messages stored on the former holder's own subject that a relay of the former holder at a shared listener
+// reads. Until the former holder answers, that relay reads no further than the messages that its pull has asked
+// for by then.
 func TestARoleMessageBehindAnAnsweredOneReachesTheRolesNewHolder(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
@@ -328,6 +327,7 @@ func TestARoleMessageBehindAnAnsweredOneReachesTheRolesNewHolder(t *testing.T) {
 	standIn := startSessionStandIn(t, rig.url, former, nil)
 	rig.subscribe(t, consumerRegistration(former, "epoch-1"))
 	claimRoles(t, rig.harness.registry, former, role)
+	recordFreedRoles(rig.harness.registry, rig.harness.config)
 	unread := rig.storeEvents(t, former, 1)[0]
 	toRole := listenerTestEnvelope(contracts.LegacyAgentSubject(former), "relay-test-"+id.New())
 	toRole.Role = role

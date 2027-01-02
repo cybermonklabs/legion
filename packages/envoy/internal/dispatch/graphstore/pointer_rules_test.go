@@ -46,16 +46,16 @@ type pointerFixture struct {
 
 func pointerNode(kind, id string) Node {
 	return Node{
-		Kind: kind, ID: id, Supertag: kind, Visibility: VisibilityProject, State: StateLive,
+		Type: NodeType{kind: kind, supertag: kind}, ID: id, Visibility: VisibilityProject, State: StateLive,
 		Project: pointerProject, MadeAt: pointerAt, MadeBy: pointerWho, SourceEvent: NoEvent,
 	}
 }
 
 func pointerTuple(fromKind, fromID, kind, toKind, toID string) Tuple {
-	return Tuple{
-		FromKind: fromKind, FromID: fromID, Kind: kind, ToKind: toKind, ToID: toID,
+	return named(kind, Tuple{
+		FromKind: fromKind, FromID: fromID, ToKind: toKind, ToID: toID,
 		At: pointerAt, Who: pointerWho, SourceEvent: NoEvent, Asserted: true,
-	}
+	})
 }
 
 func newPointerFixture(t *testing.T) pointerFixture {
@@ -274,14 +274,14 @@ func TestTheStoreHoldsEachPointerToItsTypeRule(t *testing.T) {
 				t.Errorf("WriteArms of a has_kind tuple = %v, want errPointerInArms", err)
 			}
 			claim := Claim{
-				FromKind: KindRisk, FromID: riskAstray, Kind: TuplePartOf, ToKind: KindLens, ToID: lensPreMortem,
+				FromKind: KindRisk, FromID: riskAstray, Kind: LinkPartOf, ToKind: KindLens, ToID: lensPreMortem,
 				At: pointerAt, Who: pointerWho, SourceEvent: NoEvent,
 			}
-			if _, _, _, err := WriteArmsUncaused(1, nil, nil, []Claim{claim}); !errors.Is(err, errPointerInArms) {
-				t.Errorf("WriteArmsUncaused of a risk's part_of claim = %v, want errPointerInArms", err)
+			if _, _, _, err := writeArms(1, nil, nil, []Claim{claim}, ConditionalTuples{}, false); !errors.Is(err, errPointerInArms) {
+				t.Errorf("writeArms of a risk's part_of claim = %v, want errPointerInArms", err)
 			}
 			page := Claim{
-				FromKind: KindPage, FromID: RolePageID("worker"), Kind: TuplePartOf, ToKind: KindRole, ToID: "worker",
+				FromKind: KindPage, FromID: RolePageID("worker"), Kind: LinkPartOf, ToKind: KindRole, ToID: "worker",
 				At: pointerAt, Who: pointerWho, SourceEvent: NoEvent,
 			}
 			if _, _, err := WriteArms(1, nil, nil, []Claim{page}); err != nil {
@@ -399,12 +399,12 @@ func TestTheArmsRefuseEveryPartOfOutOfALens(t *testing.T) {
 	document, block := "PTR-1/notes-md", "PTR-1/notes-md#paragraph"
 	tuple := func(toKind, toID string) Tuple {
 		return Tuple{
-			FromKind: KindLens, FromID: lens, Kind: TuplePartOf, ToKind: toKind, ToID: toID,
+			FromKind: KindLens, FromID: lens, Kind: LinkPartOf, ToKind: toKind, ToID: toID,
 			At: pointerAt, Who: pointerWho, SourceEvent: NoEvent, Asserted: true,
 		}
 	}
 	claim := Claim{
-		FromKind: KindLens, FromID: lens, Kind: TuplePartOf, ToKind: KindArtifact, ToID: document,
+		FromKind: KindLens, FromID: lens, Kind: LinkPartOf, ToKind: KindArtifact, ToID: document,
 		At: pointerAt, Who: pointerWho, SourceEvent: NoEvent,
 	}
 	for _, call := range []struct {
@@ -419,8 +419,8 @@ func TestTheArmsRefuseEveryPartOfOutOfALens(t *testing.T) {
 			arms, _, err := WriteArms(1, nil, []Tuple{tuple(blockKind, block)}, nil)
 			return arms, err
 		}},
-		{"WriteArmsUncaused", "claim", KindArtifact, func() (string, error) {
-			arms, _, _, err := WriteArmsUncaused(1, nil, nil, []Claim{claim})
+		{"writeArms", "claim", KindArtifact, func() (string, error) {
+			arms, _, _, err := writeArms(1, nil, nil, []Claim{claim}, ConditionalTuples{}, false)
 			return arms, err
 		}},
 	} {
@@ -429,7 +429,7 @@ func TestTheArmsRefuseEveryPartOfOutOfALens(t *testing.T) {
 		}
 	}
 	page := Claim{
-		FromKind: KindPage, FromID: RolePageID("worker"), Kind: TuplePartOf, ToKind: KindRole, ToID: "worker",
+		FromKind: KindPage, FromID: RolePageID("worker"), Kind: LinkPartOf, ToKind: KindRole, ToID: "worker",
 		At: pointerAt, Who: pointerWho, SourceEvent: NoEvent,
 	}
 	if _, _, err := WriteArms(1, nil, nil, []Claim{page}); err != nil {
@@ -732,12 +732,12 @@ func requireAlreadyAsserted(t *testing.T, err, want error) {
 
 func requireHolds(t *testing.T, ctx context.Context, database *store.Store, tuple Tuple) {
 	t.Helper()
-	held, err := CurrentOut(ctx, database.Pool, tuple.FromKind, tuple.FromID, []string{tuple.Kind})
+	held, err := CurrentOut(ctx, database.Pool, tuple.FromKind, tuple.FromID, []string{tuple.Name()})
 	if err != nil {
-		t.Fatalf("read the %s tuples of %s/%s: %v", tuple.Kind, tuple.FromKind, tuple.FromID, err)
+		t.Fatalf("read the %s tuples of %s/%s: %v", tuple.Name(), tuple.FromKind, tuple.FromID, err)
 	}
 	if !slices.ContainsFunc(held, func(current Tuple) bool { return current.ToKind == tuple.ToKind && current.ToID == tuple.ToID }) {
-		t.Errorf("%s/%s holds no %s to %s/%s after its write: %+v", tuple.FromKind, tuple.FromID, tuple.Kind, tuple.ToKind, tuple.ToID, held)
+		t.Errorf("%s/%s holds no %s to %s/%s after its write: %+v", tuple.FromKind, tuple.FromID, tuple.Name(), tuple.ToKind, tuple.ToID, held)
 	}
 }
 

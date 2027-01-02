@@ -8,12 +8,13 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type wholeVisibility struct{}
 
-func (wholeVisibility) Judge(Judgement) (Answer, []byte, error) { return Whole, nil, nil }
+func (wholeVisibility) Judge(Judgement) visible.Verdict { return visible.Verdict{Answer: Whole} }
 
 func sliceOf(id string) int {
 	h := fnv.New64a()
@@ -88,4 +89,26 @@ func BenchmarkApplyForOneSliceOfTwentyThousandSessions(b *testing.B) {
 	}
 	b.ReportMetric(float64(applied)/b.Elapsed().Seconds(), "msgs/s")
 	b.ReportMetric(float64(copies)/float64(applied), "copies/msg")
+}
+
+// BenchmarkFollowersWithThirtyLongLists is one answer on a topic that 30 sessions of a slice follow, each with
+// 267 topics.
+func BenchmarkFollowersWithThirtyLongLists(b *testing.B) {
+	s := New(fakeLists{}, wholeVisibility{})
+	var lists []ListEntry
+	for i := range 30 {
+		topics := make([]string, 266, 267)
+		for n := range topics {
+			topics[n] = fmt.Sprintf("notifications.dispatch.issue.P%02d-%d", (i+n)%40, i*31+n*17)
+		}
+		id := fmt.Sprintf("ses_%05d", i)
+		lists = append(lists, ListEntry{Session: id, Kind: EntryList, Topics: append(topics, "notifications.team.alpha"), Rights: rights("ctx-" + id), Seq: 1, WriteID: "w-" + id})
+	}
+	s.Load(lists)
+	s.Begin(1)
+	for b.Loop() {
+		if _, followers := s.Followers("notifications.team.alpha", start.UnixNano()); len(followers) != len(lists) {
+			b.Fatalf("%d followers, want %d", len(followers), len(lists))
+		}
+	}
 }

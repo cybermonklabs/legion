@@ -70,6 +70,7 @@ func TestLooksAreGoneThroughOnceAMinute(t *testing.T) {
 	ended(first)
 	require.Equal(t, each(1), byFirst.gone(), "one look that cannot be gone through stopped others")
 	first.rests(t, time.Minute)
+	first.rests(t, 5*time.Second)
 	second.start(t, "the second replica", func(ctx context.Context) {
 		Keep(ctx, second.settings, "looks", Looks(second.clock, bySecond.goesThrough, serves))
 	})
@@ -78,6 +79,7 @@ func TestLooksAreGoneThroughOnceAMinute(t *testing.T) {
 	for range 11 {
 		first.writes(t)
 	}
+	first.clock.AwaitArmedCountAt(t, "the next write and the next pass to be", first.clock.Now().Add(5*time.Second), 2)
 	require.Equal(t, each(1), byFirst.gone(), "a pass began before its minute was over")
 	first.writes(t)
 	ended(first)

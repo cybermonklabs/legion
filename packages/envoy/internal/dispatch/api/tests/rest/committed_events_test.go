@@ -61,7 +61,7 @@ func TestCommittedEventCountsMatchTheEventsTable(t *testing.T) {
 	requireWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "First, edited."}, http.StatusOK)
 	requireWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"title": "Renamed"}, http.StatusOK)
 	requireWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"priority": 1}, http.StatusOK)
-	requireWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": "count-the-events", "title": "Count the events", "description": "Counted."}, http.StatusCreated)
+	requireWrite(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": "count-the-events", "title": "Count the events", "description": "Counted."}, http.StatusCreated)
 	ask := testserver.CreatedID(t, requireWrite(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
 		"question": "Count them?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
 	}, http.StatusCreated))

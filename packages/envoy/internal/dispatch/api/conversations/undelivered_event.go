@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"strings"
 	"time"
 )
 
@@ -21,13 +21,13 @@ func readUndeliveredEvent(ctx context.Context, tx pgx.Tx, eventID int64) (Undeli
 	err := tx.QueryRow(ctx, `
 		select e.type, e.issue_key, e.artifact_id::text, coalesce(e.payload ->> 'id', ''), e.created_at, now(),
 		       ar.id::text, ar.issue_key, coalesce(ar.project_key, ''), ar.session_id, coalesce(ar.slug, ''),
-		       coalesce(ar.kind, ''), coalesce(ar.is_primary, false), e.payload
+		       coalesce(ar.kind, ''), coalesce(ar.is_primary, false), e.payload, `+access.AnyLimitedMemberSQL+`
 		from events e
 		left join artifacts ar on ar.id::text = coalesce(e.artifact_id::text, e.payload ->> 'artifact_id')
 		where e.id = $1
 	`, eventID).Scan(&event.EventType, &event.IssueKey, &event.ArtifactID, &event.PostID, &event.WrittenAt, &event.Stopped,
 		&document.Id, &document.IssueKey, &document.Project, &document.Session, &document.Slug, &document.Kind, &document.Primary,
-		&event.Payload)
+		&event.Payload, &event.limited)
 	return event, err
 }
 
@@ -42,6 +42,7 @@ type UndeliveredEvent struct {
 	Stopped    time.Time           `json:"-" dispatch:"private"`
 	Document   undeliveredDocument `json:"-" dispatch:"private"`
 	Payload    json.RawMessage     `json:"-" dispatch:"private"`
+	limited    bool
 }
 
 type undeliveredDocument struct {
@@ -109,7 +110,7 @@ func (e UndeliveredEvent) reference() (reference string, isDocument bool) {
 		document = refs.ArtifactRef(e.Document.IssueKey, e.Document.Project, e.Document.Session, e.Document.Slug, e.Document.Kind, e.Document.Primary)
 	}
 	post := ""
-	if kind := DispatchPostKind(e.EventType); kind != "" && e.PostID != "" {
+	if kind := core.DispatchPostKind(e.EventType); kind != "" && e.PostID != "" {
 		post = "/" + kind + "/" + e.PostID
 	}
 	switch {
@@ -119,14 +120,4 @@ func (e UndeliveredEvent) reference() (reference string, isDocument bool) {
 		return document + post, false
 	}
 	return document, document != ""
-}
-
-func DispatchPostKind(eventType string) string {
-	switch prefix, _, _ := strings.Cut(eventType, "."); prefix {
-	case "ask", "comment", "message":
-		return prefix
-	case "suggestion":
-		return "comment"
-	}
-	return ""
 }

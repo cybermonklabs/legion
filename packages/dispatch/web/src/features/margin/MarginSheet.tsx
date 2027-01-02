@@ -1,9 +1,14 @@
+import type { Artifact, Ask, DispatchEvent } from "@legion/contracts";
 import { Button, Tab, TabList, Tabs } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
-
-import type { Artifact, Ask, DispatchEvent } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import {
+  COMPACT_VIEWPORT_QUERY,
+  PHONE_VIEWPORT_QUERY,
+  useDialog,
+  useMediaQuery,
+} from "../../hooks/useDialog";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFocusOrigin } from "../../hooks/useFocusOrigin";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
@@ -14,17 +19,12 @@ import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
 import { useMarginDrawer, useMarginSlotFill } from "../issue-page/margin-slot";
 import {
-  COMPACT_VIEWPORT_QUERY,
-  PHONE_VIEWPORT_QUERY,
-  useDialog,
-  useMediaQuery,
-} from "../shell/useDialog";
-import {
   CommentsTab,
   type MarginComposer,
   MarginComposerSlot,
   MarginKeptDrafts,
 } from "./CommentsTab";
+import { MarginThreadDialog } from "./MarginThreadDialog";
 import { PinnedTab } from "./PinnedTab";
 import { ThreadCard } from "./ThreadCard";
 import type { AnsweredAsksFailure, PinnedAsksStatus } from "./useAnsweredAsks";
@@ -222,9 +222,16 @@ export function MarginSheet({
     [composeLeft, composeOpener]
   );
 
+  const openSuggestionCount = threads.filter(
+    (thread) => thread.root.comment.suggestion?.accepted === null
+  ).length;
+  const openSuggestions =
+    openSuggestionCount === 0
+      ? ""
+      : `, ${openSuggestionCount} open ${openSuggestionCount === 1 ? "suggestion" : "suggestions"}`;
   const reviewToggleLabel = `${sheet.expanded ? "Close" : "Open"} review panel (${openAskCount} open ${
     openAskCount === 1 ? "ask" : "asks"
-  })`;
+  }${openSuggestions})`;
   const phoneThread = !drawer || drawerOpen ? sheet.thread : undefined;
   if (phoneThread !== undefined && visibleArtifact === undefined) {
     throw new Error("A phone margin thread requires its visible artifact.");
@@ -245,18 +252,12 @@ export function MarginSheet({
     tab: tab.value,
     withoutCard: () => (sheet.closedByReader("thread") ? commentsTab.current : null),
   });
-  const threadDialog = useDialog<HTMLElement>({
-    onClose: sheet.closeThread,
-    open: threadOpen,
-    restoreFocusTo: () => (restoreThread() === null ? null : threadCard.target()),
-  });
   const covered = collapsed || (isPhoneViewport && phoneThread !== undefined);
   useFootInset(dialog.containerRef, compactSheet && owner !== undefined && !sheet.expanded, "page");
-  const modalSheet = compactSheet && sheet.expanded;
   useLayoutEffect(() => {
     const root = document.documentElement;
     const element = dialog.containerRef.current;
-    if (!modalSheet || element === null) return;
+    if (!compactSheet || element === null) return;
     const publish = () => {
       const height = Math.round(element.getBoundingClientRect().height);
       root.style.setProperty("--margin-sheet-height", `${height}px`);
@@ -268,7 +269,7 @@ export function MarginSheet({
       sizes.disconnect();
       root.style.removeProperty("--margin-sheet-height");
     };
-  }, [dialog.containerRef, modalSheet]);
+  }, [compactSheet, dialog.containerRef]);
   useLayoutEffect(() => {
     if (!sheet.expanded) return;
     document.documentElement.setAttribute(SHEET_EXPANDED_ATTRIBUTE, "");
@@ -346,7 +347,7 @@ export function MarginSheet({
               }}
               type="button"
             >
-              <span>Review ({openAskCount})</span>
+              <span>Review ({openAskCount + openSuggestionCount})</span>
             </button>
           </>
         ) : null}
@@ -513,54 +514,43 @@ export function MarginSheet({
             />
           ) : null}
         </SheetBody>
-        {isPhoneViewport &&
-        phoneThread !== undefined &&
-        owner !== undefined &&
-        visibleArtifact !== undefined ? (
-          // biome-ignore lint/plugin: a native dialog section; the shared design's migration replaces it
-          <section
-            aria-label="Thread"
-            aria-modal="true"
-            // biome-ignore lint/plugin: a numeric layer; the shared design's migration replaces it
-            className={`fixed inset-0 z-20 flex flex-col ${card}`}
-            role="dialog"
-            ref={threadDialog.containerRef}
-          >
-            <header className={`flex items-center border-b px-4 py-3 ${borderDefault}`}>
-              <Button onClick={sheet.closeThread} pending={sheet.replySending} variant="ghost">
-                Back
-              </Button>
-            </header>
-            {}
-            <div className="min-h-0 flex-1 overflow-y-auto px-4" tabIndex={-1}>
-              <ThreadCard
-                actionFailure={actionFailures.get(phoneThread.key)}
-                artifactSlug={visibleArtifact.slug}
-                // biome-ignore lint/plugin: a spacing value outside the scale; the shared design's migration replaces it
-                className="min-h-full pb-32"
-                composerClassName={`fixed inset-x-0 bottom-0 z-10 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
-                expanded
-                hovered={selection.hoveredMarkId === phoneThread.anchor?.mark_id}
-                editingCommentId={selection.editingCommentId}
-                savingCommentEditId={selection.savingCommentEditId}
-                onEditingChange={actions.onEditingChange}
-                isClosed={isClosed}
-                onAction={actions.onAction}
-                onEdit={actions.onEdit}
-                onRetryAction={actions.onRetryAction}
-                onSelect={() =>
-                  onSelectCard(phoneThread.key, phoneThread.anchor?.block_id ?? undefined)
-                }
-                onToggle={sheet.closeThread}
-                owner={owner}
-                pendingAction={pendingActionIds.has(phoneThread.key)}
-                reply={sheet.reply}
-                thread={phoneThread}
-                viewerLogin={viewerLogin}
-              />
-            </div>
-          </section>
-        ) : null}
+        <MarginThreadDialog
+          drawer={drawer ? marginDrawer : undefined}
+          onClose={sheet.closeThread}
+          open={threadOpen && owner !== undefined}
+          replySending={sheet.replySending}
+          restoreFocusTo={() => (restoreThread() === null ? null : threadCard.target())}
+        >
+          {phoneThread === undefined ||
+          owner === undefined ||
+          visibleArtifact === undefined ? null : (
+            <ThreadCard
+              actionFailure={actionFailures.get(phoneThread.key)}
+              artifactSlug={visibleArtifact.slug}
+              // biome-ignore lint/plugin: a spacing value outside the scale; the shared design's migration replaces it
+              className="min-h-full pb-32"
+              composerClassName={`fixed inset-x-0 bottom-0 z-10 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
+              expanded
+              hovered={selection.hoveredMarkId === phoneThread.anchor?.mark_id}
+              editingCommentId={selection.editingCommentId}
+              savingCommentEditId={selection.savingCommentEditId}
+              onEditingChange={actions.onEditingChange}
+              isClosed={isClosed}
+              onAction={actions.onAction}
+              onEdit={actions.onEdit}
+              onRetryAction={actions.onRetryAction}
+              onSelect={() =>
+                onSelectCard(phoneThread.key, phoneThread.anchor?.block_id ?? undefined)
+              }
+              onToggle={sheet.closeThread}
+              owner={owner}
+              pendingAction={pendingActionIds.has(phoneThread.key)}
+              reply={sheet.reply}
+              thread={phoneThread}
+              viewerLogin={viewerLogin}
+            />
+          )}
+        </MarginThreadDialog>
       </aside>
     </>
   );

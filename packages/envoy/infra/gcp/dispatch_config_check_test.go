@@ -77,7 +77,11 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.MergeBotRunnerGoogleServiceAccount = dispatchMergeBotRunnerGoogleAccount
 		}), nil},
 		{"IAP", dispatchIAPArgs, nil},
-		{"service identity", dispatchServiceIdentityArgs, nil},
+		{"service identity", func() *gcp.DispatchArgs {
+			args := dispatchServiceIdentityArgs()
+			args.DispatchEndpoints = true
+			return args
+		}, nil},
 		{"listener alarms", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.ListenerAlarms = &gcp.ListenerAlarmsArgs{
 				Project:              "example-observability",
@@ -116,6 +120,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.ForwardMergeManualResults = true
 		}), []string{"DISPATCH_FORWARD_MERGE_MANUAL_RESULTS"}},
 		{"role delivery", dispatchArgsWith(func(a *gcp.DispatchArgs) { a.RoleDelivery = "service" }), []string{"DISPATCH_ROLE_DELIVERY"}},
+		{"session delivery", dispatchArgsWith(func(a *gcp.DispatchArgs) { a.SessionDelivery = "envoy" }), []string{"DISPATCH_SESSION_DELIVERY"}},
 		{"merge window lists", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
@@ -124,10 +129,11 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.MergeBotModes = map[string]string{"owner-a/repo-a": "print"}
 			a.MergeBotGroupSizes = map[string]int{"owner-a/repo-a": 4}
 			a.MergeBotStacks = []string{"owner-a/repo-a"}
+			a.MergeBotProfiles = map[string]string{"owner-a/repo-a": "OWNER_A_BOT"}
 			a.MergeWindowCIGateRepos = []string{"owner-a/repo-a"}
 		}), []string{
 			"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", "DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS", "DISPATCH_MERGE_BOT_MODES",
-			"DISPATCH_MERGE_BOT_GROUP_SIZES", "DISPATCH_MERGE_BOT_STACKS", "DISPATCH_MERGE_WINDOW_CI_GATE",
+			"DISPATCH_MERGE_BOT_GROUP_SIZES", "DISPATCH_MERGE_BOT_STACKS", "DISPATCH_MERGE_BOT_PROFILES", "DISPATCH_MERGE_WINDOW_CI_GATE",
 		}},
 		{"merge bot broker", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.BrokerUrl, a.BrokerProxyUrl, a.BrokerCaConfigMap = dispatchBrokerURL, dispatchBrokerProxyURL, dispatchBrokerConfigMap
@@ -158,7 +164,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 		}), []string{"DISPATCH_LEGION_STATE_TOKEN_DIR", "DISPATCH_LEGION_STATE_TOKEN_URLS"}},
 		{"meaning graph builds and meaning search", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			a.MeaningGraphBuildMemory, a.MeaningGraphBuildCpus, a.MeaningGraphBuildWorkers = pulumi.StringRef("1GB"), pulumi.IntRef(4), pulumi.IntRef(3)
-			a.MeaningVectorArms, a.MeaningSlots = pulumi.BoolRef(true), pulumi.IntRef(8)
+			a.MeaningVectorArms, a.MeaningSlots = pulumi.BoolRef(true), pulumi.IntRef(7)
 			a.MeaningPrewarmScope, a.MeaningPrewarmSessions = pulumi.StringRef("rerank"), pulumi.IntRef(2)
 		}), []string{
 			"DISPATCH_MEANING_GRAPH_BUILD_MEMORY", "DISPATCH_MEANING_GRAPH_BUILD_CPUS", "DISPATCH_MEANING_GRAPH_BUILD_WORKERS", "DISPATCH_MEANING_VECTOR_ARMS",

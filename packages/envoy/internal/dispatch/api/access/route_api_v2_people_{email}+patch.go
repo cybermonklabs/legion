@@ -39,7 +39,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		// and binds no invocation.
 		KeyedFor: func(r *http.Request) (core.KeyedRoute, bool) {
 			asksLink := core.V2Body[PatchPersonInput](r).PasskeyLink != nil
-			return core.KeyedRoute{Unkeyed: true, WritesNothing: true}, asksLink && !s.Deps.PasskeyLinksAvailable
+			return core.KeyedRoute{Unkeyed: true, NeverKeyed: true}, asksLink && !s.Deps.PasskeyLinksAvailable
 		},
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: PatchPersonInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: patchedPerson{}},

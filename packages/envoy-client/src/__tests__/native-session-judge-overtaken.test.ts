@@ -62,7 +62,7 @@ test("the first retry of an overtaken list goes at once", () => {
 test("the first retry of an overtaken list may wait for all of a wait that the service has named", () => {
   const b = overtaken(0);
   const older = send(b);
-  b.now += 6_250;
+  b.now += 12_500;
   const newer = send(b);
   b.refuse(older, "unavailable", 4_000);
   hearsChanged(b, newer);
@@ -166,6 +166,57 @@ test("a stored list ends the row", () => {
   hearsChanged(b);
   send(b);
   expect(b.judge.faults).toEqual([]);
+});
+
+function afterSlowSave(second: (b: Bench) => { readonly whole?: true } = () => ({})): Bench {
+  const b = overtaken(0);
+  const wish = ["T", "U", "V"];
+  const changes = wish.map((topic) => ({ id: topic, topic, kind: "follow" as const }));
+  b.host = { ...b.host, wish: new Set(wish), changes };
+  const sends = (topic: string, { whole }: { readonly whole?: true } = {}): number => {
+    const request = { ...follow(b.host.at?.listSeq ?? 0n), add: [topic] };
+    const last = { last_write: list.write, came_by: null };
+    return b.send({ verb: "list", request: whole ? { ...request, ...last, whole } : request });
+  };
+  const hearsStored = (topic: string, saveMs: number, how?: { readonly whole?: true }): void => {
+    const list_seq = (b.host.at?.listSeq ?? 0n) + 1n;
+    const topics = [...b.host.topics, topic];
+    const stored = { ...list, list_seq, topics };
+    b.answer(sends(topic, how), { status: "stored", list: stored, added: [topic], refused: [] });
+    b.now += saveMs;
+    const at = { logId: "log-1", listSeq: list_seq, write: list.write };
+    const left = b.host.changes.filter(({ id }) => id !== topic);
+    const after = { ...b.host, at, topics, changes: left };
+    const news = { answered: [topic], refused: [], takenOff: [], takenOn: [] };
+    b.judge.saved({ ...news, list: { topics, leavesOut: [], at } }, b.host, after);
+    b.host = after;
+  };
+  hearsStored("T", 5_000);
+  hearsStored("U", 0, second(b));
+  hearsChanged(b, sends("V"));
+  return b;
+}
+
+test("a slow save before a list for a new topic makes no later pause of its row longer", () => {
+  const b = afterSlowSave();
+  b.now += 6_249;
+  expect(rests(b)).toEqual([]);
+  b.now += 1;
+  expect(rests(b)).toEqual([LATE]);
+});
+
+test("a list that a pause may have held before the third answer makes the next pause longer", () => {
+  const named = (b: Bench) => {
+    b.judge.named(b.host);
+    return {};
+  };
+  for (const second of [named, () => ({ whole: true as const })]) {
+    const b = afterSlowSave(second);
+    b.now += 12_499;
+    expect(rests(b)).not.toContain(LATE);
+    b.now += 1;
+    expect(rests(b)).toContain(LATE);
+  }
 });
 
 test("a sign-in that is owed after a stored list and its save waits for the pause of its row, and is a fault when it never goes", () => {

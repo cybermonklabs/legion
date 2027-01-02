@@ -1,4 +1,4 @@
-import type { DispatchReadingSurface } from "@legion/contracts";
+import type { DispatchReadingSurface, DisplayTree } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import {
   type ComponentType,
@@ -10,7 +10,6 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { ItemChip } from "./ItemChip";
 import type { TransformReferenceAnchors } from "./markdown-anchors";
@@ -28,7 +27,7 @@ import { buildDispatchReference, buildReferencePath } from "./routes";
 import { StandaloneParagraphClassifier } from "./standalone-paragraphs";
 import { drawTaskCheckboxes } from "./task-checkboxes";
 import { drawnTree, type TaskCommentScope } from "./task-comments";
-import { isSessionMessage, type TextSource } from "./text-references";
+import { isSessionPost, type TextSource } from "./text-references";
 import { TIME_LINK_ATTRIBUTE, timeLinkIssue } from "./time-link";
 import { UnfurlRead } from "./Unfurl";
 import {
@@ -395,7 +394,7 @@ function PaintedBody({
     setChipAnchors(chips.length === 0 ? NO_CHIPS : chips);
     return chips.length === 0 ? anchors : others;
   }, []);
-  const localizeTimestamps = !asEditor && (localizeAgentTimestamps || isSessionMessage(source));
+  const localizeTimestamps = !asEditor && (localizeAgentTimestamps || isSessionPost(source));
   const inlinePaint = localizeTimestamps ? paintAgentInlineMarkdown : paintInlineMarkdown;
   const { drawnReferences, isFallback, isPending, isSource, portals } = useRenderedMarkdown(
     inline ? inlineRoot : blockRoot,

@@ -14,7 +14,8 @@ Write the spec as a conversation with the person in the issue's conversation tre
 3. **Ask a few questions at a time.** Keep at most three open, and ask first the ones whose answers decide the most.
    Ask each question by itself: the first under the post that raised it, and each next question on that post beside the one before. Put one under an answer only when it asks about that answer alone.
    Ask with one concrete case. Never ask what the person has said, even as a possibility: propose it.
-   Follow `skill://asking-well` and `skill://plain-words`. Start no fresh reader for a question, also where they or `skill://dispatch-decision-support` ask for one: check the draft and prior answers yourself. Link the words the question relies on.
+   Follow `skill://asking-well` and `skill://plain-words`. Start no fresh reader for a question, also where they or `skill://dispatch-decision-support` ask for one: check the draft yourself, and run that skill's search yourself and use its findings as its "Use the findings" section says, which posts no list.
+   Link the words of the draft or of this conversation that the question relies on. Link an earlier answer only to reopen an answered part.
    When the person's own words answer an open question of yours, close it with a reason in words ("Answered by your post about ..."), and propose the requirement under those words.
 
 4. **Propose a requirement when an answer, or a post that plainly states an outcome, settles it.** Propose it at once, under those words.
@@ -27,7 +28,7 @@ Write the spec as a conversation with the person in the issue's conversation tre
    When a later answer or post of the person's bears on a requirement, add it to that requirement's `--informed-by` list, wherever it stands. An accepted requirement stays accepted. The edit replaces the whole list, so give again each `informed by` address that the conversation read prints, with the revision.
 
 5. **Propose its first check in the same command.** Give what it shows, the command or the tests that run it (also tests not yet written), where it looks, and a fault that, traced through the check, makes it fail. Run it after the merge only when it cannot run before.
-   When one pull-request CI job runs the check, name that job in place of a command, never `ci-ok`.
+   Choose between `--check-ci-check` and `--check-run` by the skill's rule "Let CI prove each `before_merge` check it can", which holds here too.
    Propose its next check once the person accepts or edits the one before; after a rejection, follow step 6. When the person edits the requirement, correct a waiting check that no longer fits.
    Stop when each outcome and limit it states has a check that fails without it.
 

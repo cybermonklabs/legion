@@ -1,7 +1,9 @@
 package core
 
 import (
+	"cmp"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 
@@ -9,18 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
-
-var (
-	ErrUploadTooLarge = Errorf(apicode.CapExceededTooLarge, "artifact blob exceeds 25 MB")
-	ErrJSONTooLarge   = Errorf(apicode.RequestTooLarge, "request body exceeds %d bytes", MaxJSONRequestBytes)
-)
-
-func UploadTooLarge(storage string) *apicode.Refused {
-	if storage == "" {
-		return Errorf(apicode.CapExceededTooLarge, "artifact blob exceeds 25 MB; split the file into parts of at most 25 MiB, or keep it outside Dispatch and link it from the issue")
-	}
-	return Errorf(apicode.CapExceededTooLarge, "artifact blob exceeds 25 MB; put a larger file in %s, and link it from the issue", storage)
-}
 
 func (s *Server) uploadRefusal(err error) error {
 	if errors.Is(err, ErrUploadTooLarge) {
@@ -41,10 +31,13 @@ func UnreadableBody(r *http.Request, err error) *apicode.Refused {
 	return Errorf(apicode.RequestBodyUnreadable, "could not read the request body")
 }
 
-type BodyReadFailure struct {
-	Cause error `json:"-" dispatch:"private"`
+type endedBody struct {
+	io.Reader
+	end error
 }
 
-func (BodyReadFailure) Error() string { return "could not read the request body" }
-
-func (f BodyReadFailure) Unwrap() error { return f.Cause }
+func (b *endedBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	b.end = cmp.Or(err, b.end)
+	return n, err
+}

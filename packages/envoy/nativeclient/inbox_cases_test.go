@@ -21,6 +21,7 @@ func inboxForCase(t *testing.T, slots int) *inbox {
 	b := newInbox(me, limits)
 	b.connect(boxStart)
 	b.opens(1, listNumber{logOne, 1})
+	b.isSignedIn = true
 	b.next(boxStart)
 	return b
 }
@@ -3226,8 +3227,8 @@ func TestInbox_RD3_APageOfAFullRecordHasItsGapsAlone(t *testing.T) {
 				t.Errorf("the reading is %+v, %d, %d after the page, want %+v, %d, %d as before it", w.b.number, w.b.reading, w.b.reach, number, reading, reach)
 			}
 			w.saysKey(gapKey(g.GapID), boxHandled)
-			if first && (w.receipt != nil || w.b.isReadToTheEnd()) {
-				t.Fatalf("before the first page the receipt %+v goes, or the record counts as read to its end %t", w.receipt, w.b.isReadToTheEnd())
+			if first && (w.receipt == nil || len(w.receipt.Places) != 0 || len(w.receipt.Gaps) != 1 || w.b.isReadToTheEnd()) {
+				t.Fatalf("before the first page the receipt is %+v, or the record counts as read to its end %t, want the gap alone", w.receipt, w.b.isReadToTheEnd())
 			}
 			w.after(7*time.Second - time.Nanosecond)
 			if w.mail != nil {
@@ -7549,7 +7550,7 @@ func TestInbox_RC4_OfTwoMessagesWithOneNumberTheNewerOneGivesThePlace(t *testing
 				w.receiptsAt(want)
 				w.confirms()
 			}
-			w.b.forgets(map[*messages]uint64{w.b.messages: 41}, w.b.isHeld)
+			w.b.forgets(map[*messages]uint64{w.b.messages: 41}, true, w.b.isHeld)
 			if at := w.b.placeBelow(42); at != want {
 				t.Fatalf("the remembered place below 42 is %+v, want the one of the second message %+v", at, want)
 			}
@@ -8216,7 +8217,7 @@ func TestInbox_RD14_ANumberWithoutAnIdIsForgottenByItself(t *testing.T) {
 	for _, seq := range []uint64{3, 4, 9} {
 		m.isTold(withoutID, storeTwo, spot{Seq: seq}, 2)
 	}
-	m.forgets(map[*messages]uint64{m: 5}, func(string) bool { return false })
+	m.forgets(map[*messages]uint64{m: 5}, true, func(string) bool { return false })
 	var kept []string
 	for _, c := range m.known[withoutID].copies {
 		kept = append(kept, fmt.Sprint(c.store, ":", c.Seq))
@@ -8974,7 +8975,7 @@ func TestInbox_RC4_ALiveWordOfANewerMessageTakesThePlaceOfItsNumber(t *testing.T
 			w.says(1, boxHandled)
 			if isForgotten {
 				w.confirms()
-				w.b.forgets(map[*messages]uint64{w.b.messages: 1}, w.b.isHeld)
+				w.b.forgets(map[*messages]uint64{w.b.messages: 1}, true, w.b.isHeld)
 			}
 			if isKnown := w.b.known[nameOf(1)] != nil; isKnown == isForgotten {
 				t.Fatalf("the library knows the older one: %t, want %t", isKnown, !isForgotten)

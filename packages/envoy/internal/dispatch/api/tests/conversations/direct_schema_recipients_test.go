@@ -28,7 +28,7 @@ func TestASchemaRetriedMessageKeepsItsRequestKeyAndRecipientAnswer(t *testing.T)
 	}
 	issue := tour.Issue(t)
 	var before int
-	if err := tour.Database.Pool.QueryRow(context.Background(), `select count(*) from messages where issue_key = $1`, issue.Key).Scan(&before); err != nil {
+	if err := tour.Database.Pool.QueryRow(context.Background(), `select count(*) from comments where issue_key = $1`, issue.Key).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
 	beforeSchema := pmdoc.ServedSchema()
@@ -65,7 +65,7 @@ func TestASchemaRetriedMessageKeepsItsRequestKeyAndRecipientAnswer(t *testing.T)
 		t.Fatalf("replay recipients=%+v, want committed events %v", secondAudience, firstAudience.EventIDs)
 	}
 	var after int
-	if err := tour.Database.Pool.QueryRow(context.Background(), `select count(*) from messages where issue_key = $1`, issue.Key).Scan(&after); err != nil {
+	if err := tour.Database.Pool.QueryRow(context.Background(), `select count(*) from comments where issue_key = $1`, issue.Key).Scan(&after); err != nil {
 		t.Fatal(err)
 	}
 	if after != before+1 {
@@ -73,7 +73,7 @@ func TestASchemaRetriedMessageKeepsItsRequestKeyAndRecipientAnswer(t *testing.T)
 	}
 	var recorded int
 	if err := tour.Database.Pool.QueryRow(context.Background(), `select count(*) from events
-		where issue_key = $1 and type = 'message.created' and id = $2`, issue.Key, firstAudience.EventIDs[0]).Scan(&recorded); err != nil || recorded != 1 {
-		t.Fatalf("the recipient answer names %d committed message events (%v), want one", recorded, err)
+		where issue_key = $1 and type = 'comment.created' and id = $2`, issue.Key, firstAudience.EventIDs[0]).Scan(&recorded); err != nil || recorded != 1 {
+		t.Fatalf("the recipient answer names %d committed comment events (%v), want one", recorded, err)
 	}
 }

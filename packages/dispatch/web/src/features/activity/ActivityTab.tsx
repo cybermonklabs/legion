@@ -1,3 +1,4 @@
+import type { UserState } from "@legion/contracts";
 import {
   infiniteQueryOptions,
   replaceEqualDeep,
@@ -5,10 +6,8 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
-
 import { api, isReadRefusal } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
-import type { UserState } from "../../api/types";
 import { focusableIn } from "../../components/focus-place";
 import { LoadingLine } from "../../components/LoadingLine";
 import { Timestamp } from "../../components/list/age";

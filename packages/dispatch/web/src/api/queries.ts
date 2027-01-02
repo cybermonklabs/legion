@@ -1,5 +1,23 @@
+import type {
+  AuthenticatedUser,
+  DeliveryLiveView,
+  InboxRow,
+  IssueCheckResults,
+  IssueDetails,
+  LegionIssueResponse,
+  MyAgreementRow,
+  MyAgreementsResponse,
+  MyRepliesResponse,
+  ReferenceTarget,
+} from "@legion/contracts";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
-
+import type {
+  ArtifactV2,
+  PageOfArtifactV2,
+  PrioritiesV2,
+  PriorityAct,
+  PriorityRow,
+} from "@legion/contracts/dispatch-api-v2";
 import {
   hashKey,
   infiniteQueryOptions,
@@ -24,6 +42,7 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
+import { noteDispatchTime } from "./dispatch-clock";
 import {
   INBOX_WAITING_ON_ME,
   inboxAsksOf,
@@ -32,28 +51,12 @@ import {
   withoutAsks,
 } from "./inbox-one-read";
 import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
+import { ASK_THREAD_KEY } from "./item-refusals";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";
 import { type ReadContext, readContext, readingAs, sameRead, sharedRead } from "./read-purpose";
-import type {
-  ArtifactV2,
-  AuthenticatedUser,
-  DeliveryLiveView,
-  InboxRow,
-  IssueCheckResults,
-  IssueDetails,
-  LegionIssueResponse,
-  MyAgreementRow,
-  MyAgreementsResponse,
-  MyRepliesResponse,
-  PageOfArtifactV2,
-  PrioritiesV2,
-  PriorityAct,
-  PriorityRow,
-  ReferenceTarget,
-  ShownArtifact,
-} from "./types";
+import type { ShownArtifact } from "./read-shapes";
 import { WALKS, wholeList } from "./whole-list";
 
 /** The signed-in person: whoami's answer without the event head, which moves with every event. */
@@ -395,6 +398,25 @@ export const issueStepsQuery = (key: string) =>
     meta: { discardOnAccessRefusal: true },
   });
 
+export const issueTimelineQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "timeline"],
+    queryFn: async () => {
+      const read = await api.getIssueTimeline(key);
+      const asOf = Date.parse(read.as_of);
+      if (Number.isFinite(asOf)) noteDispatchTime(asOf);
+      return read;
+    },
+    meta: { discardOnAccessRefusal: true },
+  });
+
+export const issueMilestonesQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "milestones"],
+    queryFn: () => api.getIssueMilestones(key),
+    meta: { discardOnAccessRefusal: true },
+  });
+
 export const issueCommentsKey = (key: string) => ["comments", key] as const;
 
 export const issueAsksQuery = (key: string) =>
@@ -499,7 +521,7 @@ export const artifactRowQuery = (artifactId: string) =>
 
 export const askThreadQuery = (threadId: string) =>
   queryOptions({
-    queryKey: ["ask-thread", threadId],
+    queryKey: [ASK_THREAD_KEY, threadId],
     queryFn: () => api.getAsk(threadId),
     staleTime: Number.POSITIVE_INFINITY,
   });
@@ -552,17 +574,10 @@ export const myRepliesOwnerQuery = (
     queryFn: () => api.listMyReplies({ ...owner, limit: 200 }),
   });
 
-export const agentMessagesQuery = (sessionId: string) =>
+export const agentCommentsQuery = (sessionId: string) =>
   queryOptions({
-    queryKey: ["agents", sessionId, "messages"],
-    queryFn: () => api.listAgentMessages(sessionId),
-  });
-
-export const agentMessageThreadQuery = (sessionId: string, messageId: string | undefined) =>
-  queryOptions({
-    enabled: messageId !== undefined,
-    queryKey: [...agentMessagesQuery(sessionId).queryKey, "message", messageId],
-    queryFn: () => api.getMessageThread(messageId ?? ""),
+    queryKey: ["agents", sessionId, "comments"],
+    queryFn: () => api.listAgentComments(sessionId),
   });
 
 export const broadcastQuery = (id: string) =>
@@ -614,14 +629,6 @@ export const projectArchitectureSourcesQuery = (project: string) =>
   queryOptions({
     queryKey: ["architecture-sources", project],
     queryFn: () => api.listProjectArchitectureSources(project),
-  });
-
-export const projectPlansQuery = (project: string, offset: number) =>
-  queryOptions({
-    queryKey: ["project-plans", project, offset],
-    queryFn: ({ signal }) => api.listProjectPlans(project, offset, signal),
-    meta: { discardOnAccessRefusal: true },
-    retry: (count, error) => !isReadRefusal(error) && queryRetry(count, error),
   });
 
 export const projectDefaultAssigneesQuery = () =>

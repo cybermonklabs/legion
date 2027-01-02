@@ -41,13 +41,24 @@ func (i Identity) Previous() (name string, through uint64, known bool) {
 	return id + "." + i.Loss.Before, through, true
 }
 
+// LostNothingSince says that the store has lost nothing since its name was name: that is the one just before the
+// present one, the store has kept its own id, and a last number is right in both. Under the log's own id fan-out writes
+// such a number only once it has seen that the newest message of its places still stands. An older name proves nothing,
+// since a loss can lie between the two.
+func (i Identity) LostNothingSince(name string) bool {
+	before, through, known := i.Previous()
+	return known && through > 0 && name == before && name == i.Info.ID+"."+i.Loss.Before
+}
+
 const clocksDifferBy = time.Minute
 
 // NameAt is the name that the store had at a time when its own id was id. A loss under that id counts as one since then
 // unless fan-out's store took it a minute or more earlier, since the two times come from two clocks. The loss's own time
 // says nothing here: it is that of the last entry that surely stands. Under the store's present id that holds after a
 // recovery too, since the value that fan-out draws for the recovery cannot be told from one that it draws for a later
-// loss. A store from before Previous has the present value of fan-out in its name, since only its id is known.
+// loss. A value of fan-out that names none before it was drawn first or after a rebuild of its key, and nothing tells
+// which. A time before such a draw gets a name that no store has. A store from before Previous has the present value of
+// fan-out in its name, since only its id is known.
 func (i Identity) NameAt(id string, at time.Time) string {
 	if id != i.Info.ID {
 		if before, _, known := i.Previous(); known && before == id+"."+i.Loss.Before {
@@ -56,7 +67,7 @@ func (i Identity) NameAt(id string, at time.Time) string {
 		return id + "." + i.Loss.Value
 	}
 	drawnByThen := !i.Drawn.IsZero() && !i.Drawn.After(at.Add(-clocksDifferBy))
-	if i.Loss.Before == "" || drawnByThen {
+	if drawnByThen {
 		return id + "." + i.Loss.Value
 	}
 	return id + "." + i.Loss.Before

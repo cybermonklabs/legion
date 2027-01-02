@@ -2,8 +2,10 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -203,8 +205,6 @@ type runningAtRelease struct {
 	planned  bool
 	runs     claim.Role
 	complete TriggerKind
-	next     string
-	nextRole claim.Role
 }
 
 func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
@@ -215,23 +215,15 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		return record.TaskPlace{Kind: record.PlaceStep, Position: position}
 	}
 	issues := []runningAtRelease{
-		{key: "LEGION-301", at: phase.Planning, place: step(1), planned: true, runs: claim.RolePlanner, complete: TriggerPlannerCompleted,
-			next: "a/step/2/1", nextRole: claim.RoleImplementer},
-		{key: "LEGION-302", at: phase.Implementing, place: step(2), planned: true, runs: claim.RoleImplementer, complete: TriggerImplementationReady,
-			next: "a/step/3/1", nextRole: claim.RoleTester},
-		{key: "LEGION-303", at: phase.Testing, place: step(3), planned: true, runs: claim.RoleTester, complete: TriggerTesterPassed,
-			next: "a/step/4/1", nextRole: claim.RoleReviewer},
-		{key: "LEGION-304", at: phase.Reviewing, place: step(4), planned: true, runs: claim.RoleReviewer, complete: TriggerReviewApproved,
-			next: "a/step/5/1", nextRole: claim.RoleArchitect},
-		{key: "LEGION-305", at: phase.Accepting, place: step(5), planned: true, noAgent: true, runs: claim.RoleArchitect, complete: TriggerSignOff,
-			next: "a/retro/0/1", nextRole: claim.RoleImplementer},
-		{key: "LEGION-306", at: phase.Retro, place: record.TaskPlace{Kind: record.PlaceRetro}, planned: true, runs: claim.RoleImplementer,
-			complete: TriggerRetroCompleted, next: "a/merge/0/1", nextRole: claim.RoleMerger},
+		{key: "LEGION-301", at: phase.Planning, place: step(1), planned: true, runs: claim.RolePlanner, complete: TriggerPlannerCompleted},
+		{key: "LEGION-302", at: phase.Implementing, place: step(2), planned: true, runs: claim.RoleImplementer, complete: TriggerImplementationReady},
+		{key: "LEGION-303", at: phase.Testing, place: step(3), planned: true, runs: claim.RoleTester, complete: TriggerTesterPassed},
+		{key: "LEGION-304", at: phase.Reviewing, place: step(4), planned: true, runs: claim.RoleReviewer, complete: TriggerReviewApproved},
+		{key: "LEGION-305", at: phase.Accepting, place: step(5), planned: true, noAgent: true, runs: claim.RoleArchitect, complete: TriggerSignOff},
+		{key: "LEGION-306", at: phase.Retro, place: record.TaskPlace{Kind: record.PlaceRetro}, planned: true, runs: claim.RoleImplementer, complete: TriggerRetroCompleted},
 		{key: "LEGION-307", at: phase.Merging, place: record.TaskPlace{Kind: record.PlaceMerge}, planned: true, runs: claim.RoleMerger},
-		{key: "LEGION-308", at: phase.Testing, place: step(3), planned: true, held: true, noAgent: true, runs: claim.RoleTester,
-			complete: TriggerTesterPassed, next: "a/step/4/1", nextRole: claim.RoleReviewer},
-		{key: "LEGION-309", at: phase.Implementing, place: step(2), runs: claim.RoleImplementer, complete: TriggerImplementationReady,
-			next: "default/step/3/1", nextRole: claim.RoleTester},
+		{key: "LEGION-308", at: phase.Testing, place: step(3), planned: true, held: true, noAgent: true, runs: claim.RoleTester, complete: TriggerTesterPassed},
+		{key: "LEGION-309", at: phase.Implementing, place: step(2), runs: claim.RoleImplementer, complete: TriggerImplementationReady},
 	}
 	line := []struct {
 		place record.TaskPlace
@@ -332,6 +324,27 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		t.Fatalf("the plan of LEGION-309, which had no plan rows, after the migration = %+v, want one task default of today's steps %v, not the project's two",
 			defaults, record.TodaysSteps)
 	}
+
+	held := storedIssue(t, pool, waitingKey)
+	if wait := held.ChildrenWait; held.Phase != phase.AwaitingChildren || wait == nil || wait.Owner.String() != defaultTask ||
+		wait.Owner.Generation() != 1 || wait.Start != phase.Testing || wait.Task != "Test the widget." || wait.Reason != "a child is open" ||
+		!wait.Since.Equal(stepClock) {
+		t.Fatalf("%s after the migration = phase %s holding %+v, want awaiting_children holding the start of testing of its task default, "+
+			"with the text, reason and moment the release before wrote", waitingKey, held.Phase, wait)
+	}
+	var capturedWait bool
+	if err := pool.QueryRow(ctx, `select legacy->'issue' @> jsonb_build_object(
+		'children_wait_start', 'testing', 'children_wait_task', 'Test the widget.',
+		'children_wait_reason', 'a child is open', 'children_wait_children', array[$2::text])
+		from task_workflow_imports where issue = $1 and project = 'LEGION' and generation = 1`, waitingKey, waitingChild).
+		Scan(&capturedWait); err != nil || !capturedWait {
+		t.Fatalf("the import of %s kept the exact wait for %s: %t, %v", waitingKey, waitingChild, capturedWait, err)
+	}
+	before := runRows(t, pool, waitingKey)
+	if _, ok := runOfKey(before, "default/step/3/1"); ok || len(before) != 2 {
+		t.Fatalf("the runs of %s after the migration = %+v, want the two the release before ended and none of the held tester's step", waitingKey, before)
+	}
+
 	for _, issue := range issues {
 		ran := fmt.Sprintf("%s/%s/%d/1", task(issue), issue.place.Kind, issue.place.Position)
 		backfilled, ok := runOfKey(runRows(t, pool, issue.key), ran)
@@ -339,7 +352,15 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 			backfilled.run != string(record.RunOpen) || backfilled.branch != claim.IssueBranch(issue.key) {
 			t.Fatalf("the backfilled run %s of %s = %+v (found %t), want it open as the %s on its claim %s and the issue's branch", ran, issue.key, backfilled, ok, issue.runs, token)
 		}
-		if issue.next == "" {
+		legacy := capturedStepRuns(t, pool, issue.key)
+		id := StepID(issue.key, 1, record.StepPlace{Task: task(issue), Kind: string(issue.place.Kind), Place: issue.place.Position}, 1)
+		if !slices.ContainsFunc(legacy.Runs, func(run store.LegacyTaskRun) bool {
+			return run.ID(issue.key) == id && run.Generation == 1 && run.State == "open" && run.Claim == backfilled.claim &&
+				run.Role == string(issue.runs) && run.Branch == claim.IssueBranch(issue.key) && run.PRNumber == backfilled.number
+		}) {
+			t.Fatalf("the import of %s captured %+v, want its open run %s of %s", issue.key, legacy.Runs, id, ran)
+		}
+		if issue.complete == "" {
 			continue
 		}
 		before := runRows(t, pool, issue.key)
@@ -352,56 +373,87 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 			if len(starts) != 1 || starts[0].Entry != 7 || startClaim(t, issue.key, starts[0]) != token {
 				t.Fatalf("the migration queued %+v, want one start of backfilled entry 7 on %s", starts, token)
 			}
-			if result := applyFacts(t, pool, engine)("retry-"+issue.key, intake.RestartPhase{Issue: issue.key, Role: issue.runs, Claim: token}); result.Refusal != nil {
-				t.Fatalf("the retry of %s was refused: %+v", issue.key, result.Refusal)
+			if result := applyFacts(t, pool, engine)("retry-"+issue.key, intake.RestartPhase{Issue: issue.key, Role: issue.runs, Claim: token}); result.Refusal == nil ||
+				result.Refusal.Code != "TASK_WORKFLOW_OWNED_BY_DISPATCH" {
+				t.Fatalf("the positional retry of %s returned %+v, want Dispatch ownership refusal", issue.key, result.Refusal)
 			}
 			if got := issueAt(t, pool, issue.key); got != issue.at {
 				t.Fatalf("%s stands in %s after retry, want it still in %s", issue.key, got, issue.at)
 			}
-			starts = roleStartsOf(t, pool, issue.key, issue.runs)
-			if len(starts) != 1 || starts[0].Entry != 7 || !starts[0].ResendEntry || startClaim(t, issue.key, starts[0]) != token {
-				t.Fatalf("the retry queued %+v, want one resend of backfilled entry 7 on %s", starts, token)
+			if after := roleStartsOf(t, pool, issue.key, issue.runs); !reflect.DeepEqual(starts, after) {
+				t.Fatalf("the refused retry changed the original start of entry 7 from %+v to %+v", starts, after)
 			}
 			if retried := runRows(t, pool, issue.key); !slices.Equal(retried, before) {
-				t.Fatalf("the retry of %s left the runs\n%+v\nwant them as they stood\n%+v\nthe retry relaunches its tester on the run its step holds",
-					issue.key, retried, before)
+				t.Fatalf("the refused retry of %s changed the runs from %+v to %+v", issue.key, before, retried)
 			}
 		}
 		move(t, pool, engine, issue.key, issue.complete, record.TaskPlace{}, record.PhaseRow{})
-		after := runRows(t, pool, issue.key)
-		if ended, _ := runOfKey(after, ran); ended.run != string(record.RunEnded) || ended.claim != backfilled.claim {
-			t.Fatalf("the backfilled run %s of %s after its step went on = %+v, want it ended on its claim %s", ran, issue.key, ended, backfilled.claim)
-		}
-		added := addedRuns(before, after)
-		token := treeRoleToken(t, issue.key, issue.nextRole)
-		if len(added) != 1 || added[0].runKey() != issue.next || added[0].role != string(issue.nextRole) || added[0].claim != token ||
-			added[0].run != string(record.RunOpen) || added[0].branch != claim.IssueBranch(issue.key) || added[0].number == 0 {
-			t.Fatalf("%s's step went on to the runs %+v, want one, %s, open as the %s on its claim %s, the issue's branch and its pull request",
-				issue.key, added, issue.next, issue.nextRole, token)
+		if after := runRows(t, pool, issue.key); !slices.Equal(before, after) {
+			t.Fatalf("the local transition of import-owned %s changed the runs from %+v to %+v", issue.key, before, after)
 		}
 	}
 
-	held := storedIssue(t, pool, waitingKey)
-	if wait := held.ChildrenWait; held.Phase != phase.AwaitingChildren || wait == nil || wait.Owner.String() != defaultTask ||
-		wait.Owner.Generation() != 1 || wait.Start != phase.Testing || wait.Task != "Test the widget." || wait.Reason != "a child is open" ||
-		!wait.Since.Equal(stepClock) {
-		t.Fatalf("%s after the migration = phase %s holding %+v, want awaiting_children holding the start of testing of its task default, "+
-			"with the text, reason and moment the release before wrote", waitingKey, held.Phase, wait)
-	}
-	before := runRows(t, pool, waitingKey)
-	if _, ok := runOfKey(before, "default/step/3/1"); ok || len(before) != 2 {
-		t.Fatalf("the runs of %s after the migration = %+v, want the two the release before ended and none of the held tester's step", waitingKey, before)
-	}
+	waitStarts := superviseRowsOf(t, pool, waitingKey, "start")
 	mirrorChild(t, pool, waitingChild, waitingKey, "done", 2)
 	returnsFromChildren(t, pool, engine, waitingKey)
-	added := addedRuns(before, runRows(t, pool, waitingKey))
-	token := treeRoleToken(t, waitingKey, claim.RoleTester)
-	if len(added) != 1 || added[0].runKey() != "default/step/3/1" || added[0].role != string(claim.RoleTester) || added[0].claim != token ||
-		added[0].run != string(record.RunOpen) || added[0].branch != claim.IssueBranch(waitingKey) || added[0].number == 0 {
-		t.Fatalf("the return of %s started the runs %+v, want one, default/step/3/1, open as the tester on its claim %s, the issue's branch and its pull request",
-			waitingKey, added, token)
+	if after := runRows(t, pool, waitingKey); !slices.Equal(before, after) {
+		t.Fatalf("the end of the wait of imported %s changed the runs from %+v to %+v", waitingKey, before, after)
 	}
 	if back := storedIssue(t, pool, waitingKey); back.Phase != phase.Testing || back.ChildrenWait != nil {
-		t.Fatalf("%s after the return = phase %s holding %+v, want testing, the start it held, holding no wait", waitingKey, back.Phase, back.ChildrenWait)
+		t.Fatalf("%s after its last child closed = phase %s holding %+v, want testing, where its held task stands, with the captured wait ended",
+			waitingKey, back.Phase, back.ChildrenWait)
+	}
+	if after := superviseRowsOf(t, pool, waitingKey, "start"); !reflect.DeepEqual(waitStarts, after) {
+		t.Fatalf("the end of the wait of %s changed its starts from %+v to %+v, want none added: Dispatch starts its tasks", waitingKey, waitStarts, after)
+	}
+}
+
+func capturedStepRuns(t *testing.T, pool *pgxpool.Pool, issue string) store.LegacyTaskSource {
+	t.Helper()
+	var raw []byte
+	if err := pool.QueryRow(t.Context(), `select legacy from task_workflow_imports where issue = $1 and project = 'LEGION' and generation = 1`, issue).Scan(&raw); err != nil {
+		t.Fatalf("read the captured workflow of %s: %v", issue, err)
+	}
+	var legacy store.LegacyTaskSource
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		t.Fatalf("decode the captured workflow of %s: %v", issue, err)
+	}
+	return legacy
+}
+
+func TestAnImportedRunDoesNotSplitWhenItsWorkerChangesProfile(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := stepEngine(nil)
+	issue := stepRoot(t, pool, phase.Implementing)
+	seedAt(t, pool, issue, phase.Implementing)
+	move(t, pool, engine, issue.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	token := treeRoleToken(t, issue.Key, claim.RoleTester)
+	seedRunClaim(t, pool, issue.Key, claim.RoleTester, issue.Generation, "working", "ses-tester-"+issue.Key)
+	execSQL(t, pool, `update claims set generation = 2 where token = $1`, token)
+	execSQL(t, pool, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+		values ($1, $2, 'db1ffc4d-a450-4b8a-b803-2c3657e50af7', $3, '[]', '{}')`,
+		issue.Key, issue.Project, issue.Generation)
+	before := runRows(t, pool, issue.Key)
+	if !slices.ContainsFunc(before, func(run runRow) bool {
+		return run.role == string(claim.RoleTester) && run.claim == token && run.run == string(record.RunOpen)
+	}) {
+		t.Fatalf("the issue has no open retained tester run: %+v", before)
+	}
+	mustTake(t, "keep the relaunched tester's new profile", applyFacts(t, pool, engine)("profile-change", intake.ClaimLaunched{
+		Issue: issue.Key, Claim: claim.Token(token), Generation: 2, Profile: "relaunched",
+	}))
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		launches, err := engine.store.AgentLaunches(t.Context(), tx, claim.Token(token), 0)
+		if err != nil {
+			return err
+		}
+		if actual := launches.At(2); actual == nil || actual.Profile != "relaunched" {
+			t.Fatalf("the relaunched tester's actual profile was not recorded: %+v", launches)
+		}
+		return nil
+	})
+	if after := runRows(t, pool, issue.Key); !slices.Equal(before, after) {
+		t.Fatalf("the profile change split the imported issue's runs from %+v to %+v", before, after)
 	}
 }

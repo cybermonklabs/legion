@@ -127,6 +127,7 @@ import {
   threadRows,
   threadsPath,
 } from "./issue-page-threads";
+import { pressChord } from "./keyboard";
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
@@ -215,8 +216,7 @@ async function pressView(page: Page, preset: Preset, width: number): Promise<voi
 
 async function chord(page: Page, second: "c" | "w"): Promise<void> {
   await focusThePage(page);
-  await page.keyboard.press("t");
-  await page.keyboard.press(second);
+  await pressChord(page, "t", second);
 }
 
 async function slugsOf(key: string): Promise<ReadonlyMap<string, string>> {
@@ -475,6 +475,39 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
   });
 });
 
+// SLOW(>=2s): the page is held busy for 1.5 s, longer than a shortcut waits for its second key.
+test("t then w pressed within a second opens Dashboard, also when the page is too busy to hear the w within that second @webkit", async ({
+  browser,
+}) => {
+  const seed = async () => {
+    await createProject({ key: "BUSY", name: "Busy page" });
+    const title = "Two keys on a busy page";
+    const { key } = await createIssue({ force: true, project: "BUSY", title });
+    await createComment(key, { body: "A row for the focus to land on." });
+    return key;
+  };
+  await phase(browser, seed, async (page, key) => {
+    await gotoIssue(page, presetPath(key, "conversation"));
+    await expectOpeningLanded(page);
+    const keys = await page.evaluateHandle((busyFor) => {
+      const heard: { at: number; pressed: number }[] = [];
+      window.addEventListener("keydown", (event) => {
+        let now = performance.now();
+        heard.push({ at: now, pressed: event.timeStamp });
+        const until = now + (heard.length === 1 ? busyFor : 0);
+        while (now < until) now = performance.now();
+      });
+      return heard;
+    }, 1_500);
+    await chord(page, "w");
+    await expect(page).toHaveURL(new RegExp(`${presetPath(key, "dashboard")}$`));
+    const [t, w] = await keys.jsonValue();
+    if (t === undefined || w === undefined) throw new Error("the page heard fewer than two keys");
+    expect(w.pressed - t.pressed, "w was not pressed within a second of t").toBeLessThan(1_000);
+    expect(w.at - t.at, "the page was not busy past that second").toBeGreaterThan(1_000);
+  });
+});
+
 // SLOW(>=2s): the whole Dashboard seed, then seven loads - each view of the row and a document -
 test("the header counts Dashboard's items on every view and drops one per act", async ({
   browser,
@@ -536,7 +569,7 @@ test("the header counts Dashboard's items on every view and drops one per act", 
       .click();
     await gone(stale);
 
-    const changed: WaitingItem = { id: seed.decisions.second.id, kind: "decision" };
+    const changed: WaitingItem = { id: seed.decisions.second.node, kind: "decision" };
     const changedCard = itemOf(waiting, changed).locator("[data-decision-card]");
     await changedCard.getByRole("button", { exact: true, name: "Change" }).click();
     await changedCard
@@ -545,7 +578,7 @@ test("the header counts Dashboard's items on every view and drops one per act", 
     await changedCard.getByRole("button", { exact: true, name: "Send change" }).click();
     await gone(changed);
 
-    const kept: WaitingItem = { id: seed.decisions.first.id, kind: "decision" };
+    const kept: WaitingItem = { id: seed.decisions.first.node, kind: "decision" };
     await itemOf(waiting, kept)
       .locator("[data-decision-card]")
       .getByRole("button", { exact: true, name: "Keep" })
@@ -771,12 +804,11 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
         .map((sent) => new URL(sent.path, "http://dashboard"))
         .filter(
           (sent) =>
-            (sent.pathname === `/api/v1/issues/${seed.key}/comments` &&
-              !sent.searchParams.has("artifact")) ||
-            sent.pathname === `/api/v1/issues/${seed.key}/messages`
+            sent.pathname === `/api/v1/issues/${seed.key}/comments` &&
+            !sent.searchParams.has("artifact")
         )
         .map((sent) => `${sent.pathname}${sent.search}`),
-      "the press on Dashboard read the issue's whole comments or messages list"
+      "the press on Dashboard read the issue's whole comments list"
     ).toEqual([]);
     expect(
       beyondShell(reads.requests, shellRoutesOf(shell), shellPolls)
@@ -1057,7 +1089,7 @@ test("Dashboard draws only the page's colours, in light and in dark", async ({ b
     await drawEveryItem(waiting, seed);
     await expectItemsDrawn(waiting, seed.items, "every item");
 
-    const card = itemOf(waiting, { id: seed.decisions.first.id, kind: "decision" }).locator(
+    const card = itemOf(waiting, { id: seed.decisions.first.node, kind: "decision" }).locator(
       "[data-decision-card]"
     );
     const ask = itemOf(waiting, { id: seed.asks.byOption.id, kind: "question" }).locator(
@@ -1501,7 +1533,7 @@ test("Cancel of a decision's Change pressed by key gives the focus back to Chang
       await gotoIssue(page, presetPath(seed.key, "dashboard"));
       const waiting = waitingOf(issuePage(page));
       await drawEveryItem(waiting, seed);
-      const decision = itemOf(waiting, { id: seed.decisions.second.id, kind: "decision" });
+      const decision = itemOf(waiting, { id: seed.decisions.second.node, kind: "decision" });
       const change = decision.getByRole("button", { exact: true, name: DECISION_ACT_WORDS.change });
       const cancel = decision.getByRole("button", { exact: true, name: DECISION_ACT_WORDS.cancel });
       for (const words of ["", "Half a change"]) {

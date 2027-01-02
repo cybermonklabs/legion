@@ -201,11 +201,11 @@ type forgetfulRunListing struct {
 	seen bool
 }
 
-func (g *forgetfulRunListing) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
+func (g *forgetfulRunListing) EventRuns(ctx context.Context, repo, sha, event, ref string) ([]mergebot.StagingRun, error) {
 	if g.seen {
 		return nil, errors.New("the run listing is unavailable")
 	}
-	runs, err := g.StagingReads.EventRuns(ctx, repo, sha, event)
+	runs, err := g.StagingReads.EventRuns(ctx, repo, sha, event, ref)
 	g.seen = slices.ContainsFunc(runs, func(r mergebot.StagingRun) bool { return r.ID == g.run && r.Completed })
 	return runs, err
 }

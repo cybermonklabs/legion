@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+    A worker that is started in a fresh session now gets its task again, also when its claim still
+    held the message that its wait had ended. Before, the daemon took that message for the worker's
+    task and did not start the phase again. It then dropped the message, because the wait belonged to
+    the old session, and the new session stood ready with no task.
+time: 2027-01-02T01:22:20Z
+custom:
+    Issue: INFRA-8609

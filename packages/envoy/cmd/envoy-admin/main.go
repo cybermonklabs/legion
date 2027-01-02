@@ -21,7 +21,7 @@ import (
 
 type openHub func(sessionmail.Hub) (*sessionmail.Client, error)
 
-const usage = `usage: envoy-admin session <report|give-again|move> <session> [flags]
+const usage = `usage: envoy-admin session <report|give-again|set-place|move> <session> [flags]
 "envoy-admin session move --help" says what move takes. The others take:
   --servers <urls>      The hub's NATS URLs, comma-separated (required).
   --token-file <path>   The operator's platform identity token (required).
@@ -33,6 +33,8 @@ const usage = `usage: envoy-admin session <report|give-again|move> <session> [fl
 Give-again marks one stretch, at most 72 hours back. Its bounds are not a
 count of deliverable messages. After an uncertain answer, use the repeat
 command it prints. A new wish can show copies again.
+Set-place repairs the place of a session for which the report says place_wrong.
+After an uncertain answer, send the same command again.
 Waiting counts can include copies hidden by rights and entries for a gap.
 Exit codes: 0 success, 1 refused or not sent, 2 usage, 3 no answer,
 4 cut off or invalid answer, 5 answer from a later version.
@@ -55,11 +57,11 @@ func run(ctx context.Context, args []string, open openHub, stdout, stderr io.Wri
 		return wrong("name a session command")
 	}
 	switch args[1] {
-	case "report", "give-again":
+	case "report", "give-again", "set-place":
 	case "move":
 		return move(ctx, args[2:], stdout, stderr)
 	default:
-		return wrong("name report, give-again or move")
+		return wrong("name report, give-again, set-place or move")
 	}
 	action := args[1]
 	args = args[2:]
@@ -106,13 +108,16 @@ func run(ctx context.Context, args []string, open openHub, stdout, stderr io.Wri
 	if servers == "" || hub.TokenFile == "" {
 		return wrong("--servers and --token-file are required")
 	}
-	if hub.Servers, why = hubServers(servers); why != "" {
+	if hub.Servers, why = hubServers("--servers", servers); why != "" {
 		return wrong(why)
 	}
 	failed := func(err error) int {
 		fmt.Fprintln(stderr, "envoy-admin:", err)
 		if action == "give-again" && (requestID != "" || sessionmail.MayHaveTakenEffect(err)) {
 			fmt.Fprintf(stderr, "This request, or an earlier try with its id, may have taken effect.\nRepeat the same request:\n%s\nLeaving --request-id out is a new wish.\n", repeatCommand(request, hub))
+		}
+		if action == "set-place" && sessionmail.MayHaveTakenEffect(err) {
+			fmt.Fprintln(stderr, "The place may have been set. The same command again tells how the place stands.")
 		}
 		return sessionmail.ExitCode(err)
 	}
@@ -121,13 +126,21 @@ func run(ctx context.Context, args []string, open openHub, stdout, stderr io.Wri
 		return failed(err)
 	}
 	defer client.Close()
-	if action == "report" {
+	switch action {
+	case "report":
 		report, err := client.Report(ctx, session)
 		if err != nil {
 			return failed(err)
 		}
 		fmt.Fprint(stdout, sessionmail.ReportText(report))
 		return 0
+	case "set-place":
+		set, err := client.SetPlace(ctx, id.New(), session)
+		if err != nil {
+			return failed(err)
+		}
+		fmt.Fprint(stdout, sessionmail.PlaceSetText(session, set))
+		return set.ExitCode()
 	}
 	if _, err := fmt.Fprintf(stderr, "request_id: %s\n", request.RequestID); err != nil {
 		fmt.Fprintln(stdout, "envoy-admin: the request id could not be printed, so the request was not sent")
@@ -172,13 +185,13 @@ func namedSession(flags *flag.FlagSet, session string) (named, why string) {
 	return session, ""
 }
 
-func hubServers(servers string) (named []string, why string) {
+func hubServers(flag, servers string) (named []string, why string) {
 	if strings.ContainsAny(servers, "@?") {
-		return nil, "--servers must hold no credential and no query; --token-file names the token"
+		return nil, flag + " must hold no credential and no query; --token-file names the token"
 	}
 	named, _, why = natsurl.Check(strings.Split(servers, ","))
 	if why != "" || !sessionmail.NamesHub(named) {
-		return nil, "--servers must name the hub's hosts as nats, tls, ws or wss URLs"
+		return nil, flag + " must name the hub's hosts as nats, tls, ws or wss URLs"
 	}
 	return named, ""
 }

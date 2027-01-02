@@ -23,6 +23,11 @@ var (
 	notTagChar  = regexp.MustCompile(`[^[:alnum:]_.]`)
 )
 
+// TaggedFilter returns a -test.run filter, one part for each package of inputs, that names the tests of
+// its test files that //go:build tag constrains. It names the functions that the test main of rules_go
+// (go/tools/builders/generate_test_main.go) runs: a Test or Fuzz function with no result list and one
+// parameter of type *x.T or *x.F, and an example with an Output comment. It leaves out the names that
+// nogo's tests analyzer refuses: a lower-case letter after Test or Fuzz, and a generic test.
 func TaggedFilter(root, tag string, inputs []string) (string, error) {
 	var dirs, parts []string
 	for _, input := range inputs {
@@ -178,25 +183,20 @@ func named(name, prefix string) bool {
 }
 
 func takes(fn *ast.FuncType, typ string) bool {
-	if fn.Results.NumFields() != 0 || fn.Params.NumFields() != 1 {
+	if fn.TypeParams != nil || fn.Results != nil || fn.Params.NumFields() != 1 {
 		return false
 	}
 	star, ok := fn.Params.List[0].Type.(*ast.StarExpr)
 	if !ok {
 		return false
 	}
-	switch t := star.X.(type) {
-	case *ast.Ident:
-		return t.Name == typ
-	case *ast.SelectorExpr:
-		return t.Sel.Name == typ
-	}
-	return false
+	selector, ok := star.X.(*ast.SelectorExpr)
+	return ok && selector.Sel.Name == typ
 }
 
 func startsParallel(fn *ast.FuncDecl) bool {
 	names := fn.Type.Params.List[0].Names
-	if len(names) != 1 || names[0].Name == "_" || fn.Body == nil || len(fn.Body.List) == 0 {
+	if len(names) != 1 || fn.Body == nil || len(fn.Body.List) == 0 {
 		return false
 	}
 	expression, ok := fn.Body.List[0].(*ast.ExprStmt)

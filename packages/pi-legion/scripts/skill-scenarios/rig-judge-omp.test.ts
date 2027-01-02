@@ -10,6 +10,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { callerMiseEnvironment } from "@legion/test-fixtures/mise-environment";
@@ -17,12 +18,13 @@ import { fileLimit, spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { SYSTEMCTL_USER_MANAGER } from "./rig-test-fixtures";
+import { memoryThen, rigWorkRoot } from "./rig-work-root";
 import { JUDGE_OMP, JUDGE_OMP_ENVIRONMENT, rowLimit } from "./test-limit";
 
 rowWaits(fileLimit(rowLimit(JUDGE_OMP)));
 
 const scratch = temporaryDirectory("skill-scenarios-judge", {
-  root: process.env.TEST_TMPDIR,
+  root: rigWorkRoot(import.meta.file, memoryThen(process.env.TEST_TMPDIR ?? tmpdir())),
   real: true,
 });
 const operatorHome = path.join(scratch, "operator-home");
@@ -315,6 +317,18 @@ esac`,
 
   // The fallback is found on PATH, as on a host with no SKILL_SCENARIOS_JUDGE_BWRAP.
   const fallbackPath = (dockerBin: string) => `${dockerBin}:${bwrapBin}:${capBin}:${callerPath}`;
+  // These rows read only where the judge ran, so their omp stand-in starts one process where the
+  // probing omp above starts some twenty: under load each process start takes from the target's
+  // budget, which the rows after these need too.
+  let namespaceOmp = "";
+  beforeAll(() => {
+    namespaceOmp = path.join(freshDir("judge-namespace-omp-bin"), "omp");
+    writeFileSync(
+      namespaceOmp,
+      `#!/bin/bash\nprintf 'mount-namespace %s\\n' "$(readlink /proc/self/ns/mnt)" >"$PWD/answer.json"\necho judged\n`,
+      { mode: 0o755 }
+    );
+  });
   const judgedUnderBwrap = (dir: string) => ({
     log: existsSync(path.join(dir, "out.txt"))
       ? readFileSync(path.join(dir, "out.txt"), "utf8")
@@ -333,7 +347,11 @@ esac`,
       { mode: 0o755 }
     );
     const dir = judgeDir();
-    const result = judge("bare", dir, "answer.json", { ...SHORT, PATH: fallbackPath(bin) });
+    const result = judge("bare", dir, "answer.json", {
+      ...SHORT,
+      SKILL_SCENARIOS_JUDGE_OMP: namespaceOmp,
+      PATH: fallbackPath(bin),
+    });
     expect({ ...judged(result), ...judgedUnderBwrap(dir) }).toEqual({
       ...judgedCleanly,
       log: "judged\nexit=0\n",
@@ -348,7 +366,11 @@ esac`,
     const docker = stalledDocker("version");
     const dir = judgeDir();
     const started = performance.now();
-    const result = judge("bare", dir, "answer.json", { ...SHORT, PATH: fallbackPath(docker.bin) });
+    const result = judge("bare", dir, "answer.json", {
+      ...SHORT,
+      SKILL_SCENARIOS_JUDGE_OMP: namespaceOmp,
+      PATH: fallbackPath(docker.bin),
+    });
     const seconds = (performance.now() - started) / 1000;
     expect({ ...judged(result), ...judgedUnderBwrap(dir), quick: seconds < 30 }).toEqual({
       ...judgedCleanly,

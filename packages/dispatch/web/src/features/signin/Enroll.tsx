@@ -6,11 +6,11 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "../../api/client";
 import { heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { ShellMessagePage } from "../../message-pages";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { CeremonyAlert } from "./CeremonyAlert";
 import { type CeremonyRefusal, ceremonyRefusal } from "./refusals";
-import { ShellMessagePage } from "./ShellMessagePage";
 import { passkeySignedIn } from "./signed-in";
 import { makePasskey, passkeysSupported } from "./webauthn";
 

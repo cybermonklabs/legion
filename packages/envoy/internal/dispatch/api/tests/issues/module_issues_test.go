@@ -15,12 +15,14 @@ var _ = apitest.AddRows(storedTextReads, "storedTextReads", map[string]storedTex
 		why:      "a past time answers none of the members that the drive asks for",
 	},
 	"GET /api/v2/projects/{key}/issues": {
+		also:     []string{"/api/v2/projects/$project/issues?include=plan_facts&status=done&limit=50"},
 		atTheCut: []string{"/api/v2/projects/$project/issues?limit=50"},
-		why:      "a past time answers no continued list, which the drive reads",
+		why:      "a page carries the plans of its issues on request alone, and a past time answers no continued list, which the drive reads",
 	},
-	"GET /api/v2/issues": {also: []string{"/api/v2/issues?advances=$priority&limit=50"},
+	"GET /api/v2/issues": {also: []string{"/api/v2/issues?advances=$priority&limit=50", "/api/v2/issues?project=$project&include=plan_facts&status=done&limit=50"},
 		atTheCut: []string{"/api/v2/issues?project=$project&limit=50", "/api/v2/issues?advances=$priority&limit=50"},
 		why: "the drive reads the listing of a project, and a page of one priority's issues takes its keys from the stored membership; " +
+			"a page carries the plans of its issues on request alone; " +
 			"a past time answers no continued list, which the drive reads"},
 	"GET /api/v2/issues/{key}/events": {also: []string{"/api/v2/issues/$closedIssue/events"},
 		why: "the drive names an issue that stands open and was created with no reason for its components"},
@@ -45,6 +47,8 @@ var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]is
 		issueKeyAnswered("PATCH /api/v2/issues/{key}", "rank.before", http.StatusBadRequest, "RANK_INPUT", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"rank": map[string]any{"before": "$"}})),
 		issueKeyRefused("PATCH /api/v2/issues/{key}", "needs", http.StatusBadRequest, "NEEDS_INPUT", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"needs": []any{"$"}})),
 		issueKeyRefused("PATCH /api/v2/issues/{key}", "blocked_by", http.StatusBadRequest, "BLOCKED_BY_INPUT", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"blocked_by": []any{"$"}})),
+		issueKeyRefused("PATCH /api/v2/issues/{key}", "milestones", http.StatusNotFound, "ISSUE_NOT_FOUND", fromStep("", pathIssueProject),
+			issueKeyOnly(milestonePatch(firstMilestone, map[string]any{"name": "Evaluation", "issues": []any{"$"}}))),
 		issueKeyRefused("PATCH /api/v2/issues/{key}", "needs_add[]", http.StatusBadRequest, "BLOCKED_BY_INPUT", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"needs_add": []any{"$"}})),
 		issueKeyAnswered("PATCH /api/v2/issues/{key}", "needs_remove[]", http.StatusOK, "", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{"needs_remove": []any{"$"}})),
 		issueKeyAnswered("PATCH /api/v2/issues/{key}", "folded_into", http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED", fromStep("", pathIssueProject), issueKeyOnly(map[string]any{
