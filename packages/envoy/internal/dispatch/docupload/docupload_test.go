@@ -158,6 +158,43 @@ func TestAnUploadStoresTheDocumentOfItsWholeText(t *testing.T) {
 	}
 }
 
+func TestAnUploadReadsItsWholeTextWhereTheStoredOneIsUnsure(t *testing.T) {
+	t.Parallel()
+	const before, after = "red Q\n\nblue Q\n\nLast.\n", "red Q\n\nblue Q\n\nLast, changed.\n"
+	for _, test := range []struct {
+		name   string
+		unsure func(stored *pmdoc.RenderedDocument) *pmdoc.RenderedDocument
+		whole  bool
+	}{
+		{name: "nothing", unsure: func(stored *pmdoc.RenderedDocument) *pmdoc.RenderedDocument { return stored }},
+		{name: "two blocks have one id", whole: true, unsure: func(stored *pmdoc.RenderedDocument) *pmdoc.RenderedDocument {
+			stored.Tree.Children[1].Attrs.BlockID = stored.Tree.Children[0].Attrs.BlockID
+			return laidOut(t, stored.Tree)
+		}},
+		{name: "nobody read the text back", whole: true, unsure: func(stored *pmdoc.RenderedDocument) *pmdoc.RenderedDocument {
+			var err error
+			if _, _, stored.Layout, err = pmdoc.RenderWithLayout(stored.Tree); err != nil {
+				t.Fatal(err)
+			}
+			return stored
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			stored := test.unsure(storedText(t, before))
+			reading, err := docupload.Read(t.Context(), doctext.Go(), stored, after)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if whole := reading.Whole != nil; whole != test.whole {
+				t.Errorf("read the whole text: %t (%s), want %t", whole, reading.Why, test.whole)
+			}
+			if tree, got, err := made(t, doctext.Go(), stored, reading); err != nil || got != after || len(tree.Children) != 3 {
+				t.Errorf("stores %q (%v), want %q", got, err, after)
+			}
+		})
+	}
+}
+
 func TestAChangeInsideATypedBlockReadsTheBlocksBesideItAlone(t *testing.T) {
 	t.Parallel()
 	var inside []string
