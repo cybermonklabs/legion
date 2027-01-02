@@ -2791,6 +2791,9 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.listArtifacts("CORE-1");
   await api.listAgents();
   await api.listAgentStates(["planner-session", "reviewer-session"], ["implementer"]);
+  await api.listAgentPods(["planner-session", "reviewer-session"]);
+  await api.getKnownSessions(["planner-session", "reviewer-session"]);
+  await api.interruptAgent("planner-session", { turn_id: "turn-1" }, keyed("post-stop"));
   await api.uploadArtifact(
     { issue: "CORE-1" },
     {
@@ -2831,7 +2834,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/issues/CORE-1"],
     ["GET", "/api/v1/inbox"],
     ["GET", "/api/v1/projects/CORE/asks/waiting-count"],
-    ["GET", "/api/v1/me/asks/by-session"],
+    ["GET", "/api/v2/me/asks/by-session"],
     ["POST", "/api/v1/issues/CORE-1/asks"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all&thread=1"],
@@ -2855,7 +2858,10 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/agents/planner-session/messages"],
     ["GET", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v1/agents"],
-    ["GET", "/api/v1/agents/states?id=planner-session&id=reviewer-session&role=implementer"],
+    ["GET", "/api/v2/agents/states?id=planner-session&id=reviewer-session&role=implementer"],
+    ["GET", "/api/v2/agents/pods?id=planner-session&id=reviewer-session"],
+    ["GET", "/api/v2/known-sessions?id=planner-session&id=reviewer-session"],
+    ["POST", "/api/v2/agents/planner-session/interrupts"],
     ["POST", "/api/v1/issues/CORE-1/artifacts"],
     ["GET", "/api/v2/artifacts/artifact-1"],
     ["GET", "/api/v1/artifacts/artifact-1"],
@@ -2899,8 +2905,8 @@ test("listAgentStates names each session and role in a parameter of its own and 
   ]);
   expect(await api.listAgentStates(["gone-session"], [])).toEqual([]);
   expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v1/agents/states?id=planner-session&id=gone-session&role=implementer",
-    "/api/v1/agents/states?id=gone-session",
+    "/api/v2/agents/states?id=planner-session&id=gone-session&role=implementer",
+    "/api/v2/agents/states?id=gone-session",
   ]);
 });
 
@@ -2949,12 +2955,12 @@ test("listAgentStates against a Dispatch with no states route answers the same r
     },
   ];
   const stub = stubFetch(({ path }) => {
-    if (path.startsWith("/api/v1/agents/states")) {
+    if (path.startsWith("/api/v2/agents/states")) {
       return Response.json(
         {
-          code: "NOT_FOUND",
-          error: "no route for GET /api/v1/agents/states",
-          hint: "GET /api/v1 lists every route",
+          code: "NO_ROUTE",
+          error: "no route for GET /api/v2/agents/states",
+          hint: "GET /api/v2 lists every route",
         },
         { status: 404 }
       );
@@ -2992,7 +2998,7 @@ test("listAgentStates against a Dispatch with no states route answers the same r
       title: "Reviewer",
     },
   ]);
-  const states = "/api/v1/agents/states?id=planner-session&id=gone-session&role=legion-reviewer";
+  const states = "/api/v2/agents/states?id=planner-session&id=gone-session&role=legion-reviewer";
   expect(stub.requests.map(({ path }) => path)).toEqual([
     states,
     states,
@@ -3138,13 +3144,20 @@ test("the reads of each record alone stay a few at a time across reads of severa
 test("a states read refused for another reason rejects with that refusal, reads no full list, and the next read asks the states route", async () => {
   let refuse = true;
   const stub = stubFetch(({ path }) => {
-    if (!path.startsWith("/api/v1/agents/states")) {
+    if (!path.startsWith("/api/v2/agents/states")) {
       return Response.json({ code: "UNEXPECTED", error: path }, { status: 500 });
     }
     if (refuse) {
       return Response.json(
-        { code: "ENVOY_REFILLING", error: "The agent list is refilling." },
-        { status: 503 }
+        {
+          code: "ENVOY_REFILLING",
+          detail: "the agent list is refilling",
+          error: "the agent list is refilling",
+          status: 503,
+          title: "Service Unavailable",
+          type: "about:blank",
+        },
+        { headers: { "Content-Type": "application/problem+json" }, status: 503 }
       );
     }
     return Response.json({ items: [], limit: 100, offset: 0, total: 0 });
@@ -3158,8 +3171,8 @@ test("a states read refused for another reason rejects with that refusal, reads 
   refuse = false;
   expect(await api.listAgentStates(["planner-session"], [])).toEqual([]);
   expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v1/agents/states?id=planner-session",
-    "/api/v1/agents/states?id=planner-session",
+    "/api/v2/agents/states?id=planner-session",
+    "/api/v2/agents/states?id=planner-session",
   ]);
 });
 
