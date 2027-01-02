@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  A service that signs in at the NATS hub no longer waits behind the sessions that sign in at the same moment, for example after an outage.
+  The broker's NATS auth service has a room of their own for the sign-ins of services, ClickHouse and the operator, beside the one for sessions.
+  A refusal with the reason `waiting_bound` names the room that was full.
+time: 2027-01-02T10:00:00Z
+custom:
+    Issue: INFRA-9351

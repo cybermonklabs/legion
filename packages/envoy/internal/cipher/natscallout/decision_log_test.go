@@ -294,7 +294,7 @@ func signIns(t *testing.T) []signInRow {
 		{name: "a user for the hold alone with an unread hold", deps: unreadHold, req: census, want: signinlog.Line{Kind: "service", Answer: "operator_user_not_held", Undecided: true}},
 		{name: "a user for the hold alone without a hold", deps: service, req: census, want: refusedAs("service", "operator_user_not_held")},
 		{name: "not sent", deps: on(sessionpath.Native), req: session, unsent: true, want: signinlog.Line{Kind: "session", Answer: "not_sent", Undecided: true}},
-		{name: "past the waiting bound", deps: on(sessionpath.Native), req: session, past: waitingRefusal(1), want: refusedAs("session", "waiting_bound")},
+		{name: "past the waiting bound", deps: on(sessionpath.Native), req: session, past: waitingRefusal("sessions", 1), want: refusedAs("session", "waiting_bound")},
 		{name: "an issuer that cannot be reached", deps: noIssuer, req: listener, want: signinlog.Line{Kind: "service", Answer: "service_token_not_verified", Undecided: true}},
 		{name: "a hold that cannot be read", deps: holdUnknown, req: session, want: refusedAs("session", "hold_unknown")},
 		{name: "a token that was told another path", deps: refusedPath(sessionpath.RefusedGetNewToken), req: session, want: refusedAs("session", "path_get_new_token")},
@@ -395,7 +395,9 @@ func (s *signInStand) signIn(t *testing.T, row signInRow, handler slog.Handler) 
 		settled = a.decideWithin(ctx, &turn{deciding: make(chan struct{}, 1), committing: make(chan struct{}, 1), ends: received.at.Add(decideBudget)})
 	}
 	_, userKey := testnats.User(t)
-	a.answer(s.message(t, userKey, row), received, settled)
+	asked, opened := a.open(s.message(t, userKey, row), received)
+	require.True(t, opened)
+	a.answer(asked, settled)
 	a.reportDecisions()
 
 	want := row.want
