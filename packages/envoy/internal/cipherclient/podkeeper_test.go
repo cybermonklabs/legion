@@ -79,7 +79,7 @@ type keeperBroker struct {
 	live     map[string]string
 	leases   map[string]time.Time
 	ended    map[string]bool
-	renewals map[string]int
+	renewsOf map[string]int
 	made     int
 	// endsAtOnce ends each enrollment as the broker makes it, noLease answers each renewal with
 	// no lease end, and refusal refuses each renewal for good with that code. endAfter ends each
@@ -96,7 +96,7 @@ type keeperBroker struct {
 
 func newKeeperBroker(t *testing.T, fake *clocktest.Fake) *keeperBroker {
 	t.Helper()
-	b := &keeperBroker{clock: fake, live: map[string]string{}, leases: map[string]time.Time{}, ended: map[string]bool{}, renewals: map[string]int{}}
+	b := &keeperBroker{clock: fake, live: map[string]string{}, leases: map[string]time.Time{}, ended: map[string]bool{}, renewsOf: map[string]int{}}
 	b.server = httptest.NewServer(http.HandlerFunc(b.serve))
 	t.Cleanup(b.server.Close)
 	return b
@@ -152,8 +152,8 @@ func (b *keeperBroker) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		id := strings.TrimSuffix(renewed, "/renew")
 		if b.endAfter > 0 && !b.ended[id] {
-			b.renewals[id]++
-			if b.renewals[id] > b.endAfter {
+			b.renewsOf[id]++
+			if b.renewsOf[id] > b.endAfter {
 				b.endLocked(id)
 			}
 		}
