@@ -1,5 +1,5 @@
-load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("//bazel/go:defs.bzl", "go_tagged_inner", "go_test")
+load("//bazel/sh:defs.bzl", "harness_test")  # keep
 
 # gazelle:build_tags onemachine
 
@@ -32,8 +32,11 @@ go_tagged_inner(
 )
 
 # keep
-build_test(
+harness_test(
     name = "onemachine_build_test",
     size = "small",
-    targets = [":onemachine_program"],
+    src = "onemachine-build.test.sh",
+    args = ["$(rootpath :onemachine_program)"],
+    data = [":onemachine_program"],
+    tags = ["block-network"],
 )
