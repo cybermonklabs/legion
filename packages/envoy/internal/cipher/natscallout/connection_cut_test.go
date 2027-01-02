@@ -3,16 +3,20 @@
 package natscallout
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/aws"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -66,6 +70,24 @@ func TestTheConnectionCutLoginIsRefusedOnlyWhileTheHoldReadsHeld(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTheConnectionCutLoginMayBeTheAWSRoleOfItsTasks(t *testing.T) {
+	t.Parallel()
+	role := identity.Account{Kind: aws.Kind, Address: "arn:aws:iam::111122223333:role/example-login"}
+	now := time.Now()
+	deps := Deps{
+		ServiceToken: func(context.Context, string) (identity.Caller, error) {
+			return identity.Caller{Account: role, IssuedAt: now, Expiry: now.Add(10 * time.Minute)}, nil
+		},
+		Ended:   func(context.Context, string, string, time.Time) (bool, error) { return false, nil },
+		Metrics: NewMetrics(metrics.New()),
+	}
+	request := serviceRequest("a token")
+	request.User = natscred.ConnectionCutUser
+	decision, err := Decide(t.Context(), deps, []config.NATSService{{Kind: config.NATSConnectionCut, Account: role, AllProjects: true}}, request)
+	require.NoError(t, err)
+	require.Equal(t, connectionCutGrant, decision.Grant)
 }
 
 // The hold has no row here until the last step, so nothing but the operator and this login is let in.

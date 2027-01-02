@@ -1281,8 +1281,8 @@ type Config struct {
 	// user of its kind's name;
 	// connection-cut, the auth service's own login that ends connections whose right has ended, whose
 	// grant lists the hub's connections and ends them (natsgrant.ConnectionCut): it takes no machine id
-	// and requires * and a Kubernetes ServiceAccount, uses the CONNECT user connection-cut, and is refused
-	// while the writer hold is held;
+	// and requires * and either a Kubernetes ServiceAccount or an AWS role that only the auth service's own
+	// tasks can take on, uses the CONNECT user connection-cut, and is refused while the writer hold is held;
 	// session-move, the tool that moves a session's mail to its other path, which also calls
 	// /v1/nats/sessions with its platform token as the operator does, and whose grant writes the
 	// records of moves, reads the stores that a move is decided on, asks the read service to end a
@@ -1399,10 +1399,10 @@ type Config struct {
 	// BROKER_NATS_SERVER_NAMES is the name of every server of the hub, and of no other, parted by commas,
 	// each as the server reports its server_name. The cut of a connection whose right has ended needs it and
 	// a connection-cut entry in BROKER_NATS_SERVICES, and the broker refuses to start with one of the two
-	// alone. With both, it also needs NATS_SERVICE_TOKEN_FILE, the file with the pod's own token for the
-	// audience of BROKER_NATS_K8S_AUDIENCE, by which the broker signs in at the hub to list and end
-	// connections. Without both, no connection is cut, the operator can end no pod and no account, and the
-	// start says so in one log line.
+	// alone. With both, it also needs NATS_SERVICE_TOKEN_FILE, the file with its own token for the audience of
+	// BROKER_NATS_K8S_AUDIENCE, or of BROKER_NATS_AWS_AUDIENCE where the entry names an AWS role, by which the
+	// broker signs in at the hub to list and end connections. Without both, no connection is cut, the operator
+	// can end no pod and no account, and the start says so in one log line.
 	// BROKER_NATIVE_NATS_SERVER_NAMES is the same for the servers of BROKER_NATIVE_NATS_URLS, and the broker
 	// refuses to start with it where that setting or BROKER_NATS_SERVER_NAMES is unset, or with a name that
 	// stands in both lists. With it, connections are cut on both sets and a cut is done once each server of
