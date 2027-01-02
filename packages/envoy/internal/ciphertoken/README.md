@@ -35,6 +35,19 @@ What it does with them is in `packages/envoy/ARCHITECTURE.md`, "Invariants".
 New listeners reading an old Cipher answer wait on private mail until Cipher is upgraded; old listeners receive the old answer form from a new Cipher.
 Deploy both before enabling private-project switching.
 
+## The word of a listener that serves
+
+A holder that serves sessions on the old mail path names the requests that make it serve (`Options.ServesSession`).
+The question about such a request says `envoy_serves=legacy` beside `envoy_path=stored`, so the broker can store the path before the session is served.
+
+The verifier keeps one answer for each token and notes whether its question said so.
+An answer with the word decides every request; one without it decides no request that serves, and such a request then asks anew.
+A question without the word that is still on its way does not answer it either.
+
+A `403` with the code `ACCOUNT_LACKS_POWER` means that the holder's account may not say the word.
+The verifier then asks once more without it, within the same five seconds, and calls `Options.ServesUntold`.
+A broker from before the word passes over it.
+
 ## The revocation model
 
 `revocation.qnt` states the revocation bound: a holder of a broker answer admits a revoked token at most 10 seconds after the revocation commits.
@@ -104,6 +117,8 @@ go -C packages/envoy test -tags testhooks -count=1 -run '^(TestTheRevocationMode
 - One token and one grant.
   It has no cache capacity, no single flight between holders, no rate limit, no broker that fails or refuses an introspection, and no answer that names no validity.
   Live answers carry six or eight seconds; both are reused for at most six.
+- The word of a listener that serves.
+  A question with it can go out while an answer without it is kept, and each of the two answers is held to its own send.
 - Whole seconds: one request a second, and answers that take whole seconds on their way.
 - The broker reads the primary at the moment of the send.
   A later read only shortens what a live answer covers, because its deadline stays the send plus its validity.

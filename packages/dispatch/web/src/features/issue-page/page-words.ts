@@ -2,9 +2,9 @@ import type { Actor, DeliveryAttemptState, ResultCommitStands } from "@legion/co
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
+import { issueStatuses, statusLabel, statusText } from "../../lib/issue-status";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
-import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
 import { notSentText } from "../writes/write-words";
@@ -623,7 +623,7 @@ export const AUTHOR_KIND_WORDS = joinWords("AUTHOR_KIND_WORDS", {
 } as const satisfies Record<AuthorKind, string>);
 
 export const FILE_WORDS = joinWords("FILE_WORDS", {
-  doc: "document",
+  document: "document",
   file: "file",
   image: "image",
   primary: "Primary",

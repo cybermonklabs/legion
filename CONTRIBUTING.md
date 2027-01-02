@@ -14,9 +14,6 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - On a pull request, the required `ci` job runs the changed modules' vet checks and each changed Bazel package's small, non-manual tests.
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
   For a change in `packages/contracts`, `packages/envoy-client` or `packages/pi-shared`, which both Oh My Pi plugins bundle, it selects each plugin's `bun_test_schemas_at_import` too.
-  A change in `packages/envoy-client` or a package below it also selects the `typecheck` of `packages/claude-envoy`, `packages/pi-envoy`, `packages/pi-legion` and `packages/pi-shared`: each compiles files of envoy-client with compiler options of its own, such as a `lib` without the DOM.
-  A change in `scripts/e2e/lib` selects `//packages/envoy-client:typecheck`, which compiles `scripts/e2e/lib/dispatch-log-line.ts` with envoy-client's compiler options and with the files of envoy-client that import it.
-  A change to a `.ts` file directly in `scripts/e2e` selects `//scripts/e2e/lib:typecheck`, which compiles those files.
   A change to a `.sh` file of `scripts/e2e` selects `//scripts/e2e/lib:bun_test_start_settings_checkout`, which reads all of them together.
   For a change to `//packages/contracts:api_documents` or a file of it, from which Bazel builds the documents of Dispatch's API, it also selects the tests of other packages that `API_DOCUMENT_READERS` in that script names: each holds the documents to a list, a shape or a server of its own.
   A change to a Go file other than a test in `packages/envoy/internal/dispatch/api` or a directory below it, or to `packages/envoy/go.mod`, also selects `//packages/envoy/cmd/dispatch:openapi_check` and `//packages/envoy/cmd/dispatch:openapi_hooks_check`, which compare the committed documents of Dispatch's API with a fresh render by the server.
@@ -27,6 +24,21 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change to a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`, which checks that the notes contain only front matter.
   A change in `packages/contracts`, `packages/envoy/internal/contracts` or `packages/envoy/steprecord`, or in `packages/daemon`, `packages/envoy/dispatchwire` or a package below one of them, also selects `//packages/daemon/internal/dispatch:api_document_test`.
   A change in `packages/envoy/cmd/dispatch`, or in `api`, `routes`, `app` or `platform/routing` of `packages/envoy/internal/dispatch`, or in a package below one of them, also selects `//packages/envoy/internal/dispatch/api/tests/routes:no_database_test`, which holds the routes that Dispatch serves to their lists.
+
+- A change in a Bazel package whose files a type check of another package compiles also selects that check, which compiles them with compiler options of its own, such as a `lib` without the DOM.
+  The selector reads `.github/typecheck-readers.json`, which names those checks for each package, from the comparison base, and adds the labels of the pull request's list.
+  The merge train runs the medium ones, and `Full CI` runs the ones that are not small when it runs: when a pull request is opened or marked ready for review, or gets the `full-ci` label, and not on a later push.
+  `bun scripts/typecheck-readers.ts --write` writes that list from `tsgo --listFilesOnly`, run with the arguments and in the directory of each tsgo call of a `bun_script_test` in a BUILD file, and of each project that the call's config references.
+  The script follows a call through the scripts of the nearest `package.json`, as Bun finds it, with their `pre` and `post` scripts, a `cd` to a directory, a `--filter` of a workspace, the `before` script, and the names, lists, dictionaries and `load` aliases of the BUILD file.
+  `//scripts:typecheck_readers_test` fails when the list differs, or when the script cannot read how a check may run tsgo, for example through `--cwd`, a value from a `.bzl` file, or a command that only names a script that runs tsgo.
+  The script does not see tsgo that a `.sh` or `.ts` file runs, and no check does that today.
+  A change to a TypeScript or JavaScript file, a JSON or JSONC file, `bun.lock`, a BUILD file or a `.bzl` file selects that test.
+  The selection fails when a check that the pull request's list names is manual or gone in the merge, and when a change renames a check that the selector names too, such as `//scripts/e2e/lib:typecheck`; another rename or a removal passes when the list follows it.
+  A change to a `.ts` file directly in `scripts/e2e` selects `//scripts/e2e/lib:typecheck`, which compiles those files.
+
+- The required `ci` job selects the Biome test for each part with changes to files Biome reads.
+  Each selected test checks the files changed against the comparison base and reports diagnostics from a whole-part scan.
+  A change to a Biome configuration, a configuration it extends, or a `tsconfig*.json` file makes all five whole-part scans required.
 
 - A change in a package of `packages/envoy`, but not in one of `packages/envoy/infra`, also selects `//packages/envoy/checks/dead-code:deadcode_test`, since any program there can call Dispatch's server, and the tests of `//packages/envoy/checks/graph-kinds` and `//packages/envoy/checks/subject-order`.
   A change in a package of that server, under `packages/envoy/cmd/dispatch` or `packages/envoy/internal/dispatch`, also selects `//packages/envoy/checks/dead-code:unused_test`.
@@ -41,7 +53,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - The selector also lists `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.
   When the step has the `build-service` environment's `BUILD_SERVICE` secret and an OIDC token, it also lists the docs site's checks, `//docs/site:typecheck` and the medium `//docs/site:build`, on every pull request that is not a draft, because they read sources from most of the repository.
-  GitHub gives that secret to no pull request from a fork or from Dependabot, so the selector does not list them there; a change in `docs/site` still selects that package's small tests, the typecheck among them.
+  GitHub gives that secret to no pull request from a fork or from Dependabot, so the selector does not list them on each pull request there; a change in `docs/site` still selects that package's small tests, the typecheck among them, and so does a change in a package whose files that typecheck compiles, by `.github/typecheck-readers.json`.
   The build service's cache holds their inputs; without it, building those inputs on the runner would add about nine minutes to each run, so the job leaves the docs site build to the docs workflow on `main`.
   `//docs/site:build` runs on an executor, as the other tests do, so its result is cached: a run whose change and base leave the build's inputs as an earlier run had them reuses that result.
   The merge bot's staging pushes add none of these checks.
@@ -120,7 +132,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The plan cannot read Bazel's graph, so when the selector reads the graph of `packages/dispatch` for a change outside that package, the plan adds the parts `graph-layout` and `graph-web`: they take the layout and dashboard end-to-end tests of `packages/dispatch` that the graph selects, and its other selected tests, which would otherwise all run in one job.
   Nearly every change reads that graph, so such a pull request nearly always gets these two parts and waits for three jobs, also when the graph selects none of their tests.
   The required `ci` job checks their results against its own selection of the same merge.
-  The first `package-part` job, or `ci` when the plan has no parts, checks the test inventory against the comparison base with the base's checker.
+  The first `package-part` job, or `ci` when the plan has no parts, checks the test inventory against the comparison base.
   To repeat a split run, rerun all jobs.
   Results from an earlier attempt cannot complete a later one.
   A rerun of all jobs tests the head merged into the target branch's current tip, unless that merge conflicts or changes `.github/workflows/ci.yaml`, whose first-attempt copy a rerun runs; `prepare-packages` names the merge it tests, and after a `ci.yaml` change it says to push a new head.
@@ -149,7 +161,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - The separate `Full CI` workflow runs the changed packages' larger tests, and for a changed package of Dispatch's API those of its subject in `packages/envoy/internal/dispatch/api/tests`, without the omissions of the required `ci` job.
   It does not block merging.
-  It leaves out the shards of the daemon test (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`): one GitHub runner cannot finish them, so the job warns that they are not judged and need the build service.
+  Where it signs in to the build service, it runs the shards of the daemon test (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`) there; elsewhere one GitHub runner cannot finish them, so the job leaves them out and warns that they are not judged.
   After merging, `Main cache` checks the test inventory, builds the affected targets and runs their small tests without these omissions.
   It also runs the affected shards of the daemon test, at most 14 shards to a job.
   Explicit timeouts already in the budget ledger still apply.
@@ -266,7 +278,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Nor may it accept a statement after which a row whose insert leaves a column out fails a constraint of that column, its type, a domain's constraints, `NOT NULL` or a CHECK, as a change of the column's default, type, identity or generated expression, or of a domain, can do, or a column of a domain type with a default the domain refuses.
   The check refuses some of these with no finding a record can list, as the next items say, but it cannot read a `DO` block that does not name `search_path`, a function body, `CREATE EXTENSION`, a write through a view, rule or trigger, what an event trigger does, the constraints of a domain, or such a change of a column that an earlier release has.
   So a record that accepts such a statement states in its reason what the reviewer checked: that the statement does none of the things above, or that each value PostgreSQL then fills in passes the column's constraints, also for a CHECK on an identity or generated column and for a column whose type can be a domain.
-  The check of each later release assumes it, and reads no migration that its previous release has.
+  The check of each later release assumes it, and reads a migration that its previous release has only for the functions that it creates, changes or drops.
 
 - The static check accepts a CHECK on a column a new migration adds when the CHECK reads only that column and the migration's text shows it true or unknown for the column's default, the literal cast to the column's type or NULL where there is none, since the previous build's inserts leave the column out.
   It decides comparisons, `IN`, `BETWEEN`, `IS [NOT] NULL`, `AND`, `OR` and `NOT` of that column with literals, for `smallint`, `integer` and `bigint` columns with decimal integer literals within `bigint`, and `text` columns with text literals compared for equality alone, and refuses any other CHECK on an added column, `= NULL`, a number PostgreSQL reads as `numeric` and a comparison of two literals among them.
@@ -306,6 +318,27 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   `ALTER TYPE … ADD`, `DROP` or `ALTER ATTRIBUTE` refuses with its statement's finding, since a previous release can cast a row to the composite type.
   A type change of a column, also of one that a new migration adds, refuses with no finding a record can list, since the new type can refuse the column's default, as a shorter `varchar` does.
 
+- The static check refuses, with no finding a record can list, a column that a new migration adds, or a column it renames, when a PL/pgSQL or SQL function of the schema writes the column's name without a table name where PostgreSQL then reads it differently.
+  PostgreSQL analyzes such a function's queries when it runs them, and keeps no analysis past a change of a table that they read, so a new column of a table that a query reads is found there first: a PL/pgSQL parameter or variable of that name becomes ambiguous, an SQL function's parameter gives way to the column, and another table's column of that name becomes ambiguous.
+  The rule follows where PostgreSQL can see the table's columns from the name: the `FROM` items of the name's own query level, its `UPDATE` or `DELETE` target, and a `MERGE` target outside a `WHEN NOT MATCHED` arm, by the table's name, through `TABLESAMPLE`, or through a subquery or `WITH` query, or a chain of them, whose result holds `*` or `name.*` of it.
+  A `WITH` query of the table's name hides the table, a subquery in `FROM` sees no item beside it unless it is `LATERAL`, a `JOIN`'s `ON` sees the two sides of its join alone, and an `INSERT`'s `SELECT` or `VALUES` and a `MERGE`'s `WHEN NOT MATCHED` arm cannot see the target.
+  A name in a query level inside one that sees the table refuses too where no level between has a `FROM` item, or where the name is a PL/pgSQL variable, which a column of a level between would already make ambiguous; elsewhere a `FROM` item of a level between can have a column of that name, which the check does not read, so it refuses with the finding `FUNCTION <function> UNRESOLVED FOR <column>`, which a record can accept after an audit.
+  The schema's functions are those that the previous release's migrations create and do not drop, by schema, name and argument types, through `RENAME`, `SET SCHEMA` and a schema's `RENAME` or `DROP ... CASCADE`, as the candidate's migrations then change them; a statement that names a function the check cannot match drops none.
+  PostgreSQL commits each migration on its own, so the check reads the schema after each one: a refusal comes in the first migration after which the schema holds both the column and the function.
+
+- To apply that rule, the check reads each table's columns from the migrations' `CREATE TABLE`, `ADD COLUMN`, `DROP COLUMN` and `RENAME` statements, by an identity that the table's `RENAME` and `SET SCHEMA` keep: a column name counts when its table has it after a candidate migration and did not after the previous release's migrations, and the columns of a table that the candidate creates with a `CREATE TABLE` without `IF NOT EXISTS`, under a name that no table of the previous release has, do not count.
+  A `CREATE TABLE` starts the rule too: a table that the candidate creates under the name of a table of the previous release, which a `DROP`, `RENAME` or `SET SCHEMA` of that table frees, counts each column that the old table lacked, since a function that reads the name then reads the new table.
+  The check does not read the columns of a relation that `CREATE TABLE … AS`, a view, a `DO` block or an extension makes, or the columns that a `LIKE` copies into a `CREATE TABLE` (it reads the column definitions written beside the `LIKE`), so a column that it does not read, moved onto a table's name with its relation, starts no refusal of this rule; only the recordable refusal of the statement that moves it, such as a `SET SCHEMA`, remains, and the audit of its record must cover this.
+  A `CREATE TABLE IF NOT EXISTS` of a table that the migrations already create changes nothing; for another table, the check cannot tell whether the table exists, so the table's columns count.
+  A `CREATE TEMP TABLE` makes a table in `pg_temp`, which does not replace the table of that name that a function reads; the check reads an `ALTER TABLE` without a schema as a change of the table outside `pg_temp`, although PostgreSQL then changes the temporary table, so a column that it adds refuses.
+  A previous release's daemon runs the way back of its own migrations, the last paragraph of each header, with the candidate's columns in place, so the rule also reads each function that a previous migration's way back creates again; PostgreSQL reads a PL/pgSQL body only when it runs, so no way back fails for it.
+  Such a refusal has the finding `FUNCTION <function> WAY BACK <migration> FOR <column>`, which a record can accept after an audit, since the candidate cannot change a previous release's way back.
+  The check reads only the `CREATE FUNCTION` and `CREATE PROCEDURE` statements of a way back, not its `DO` blocks or its other statements, which PostgreSQL runs too, so a name that one of them writes without a table name refuses nothing.
+  A name with a qualifier that can name a parameter or variable, the function's name, a block's or a loop's label or a variable, refuses the same way when the nearest query level with a `FROM` item of that name sees the table through it; a PL/pgSQL assignment is read with the subscripts of its target.
+  An SQL-standard body (`BEGIN ATOMIC` or `RETURN`) holds names that PostgreSQL resolved when it created the function.
+  The author qualifies the name in the function, by a table alias or the function's name that no relation of the query also has, in a replacement that a record accepts, in the migration that adds the column or an earlier one, or names the column otherwise.
+  A function whose body runs `EXECUTE` or a `DO` block, in any form of body, does not parse, or is in another language refuses each new column, with the finding `FUNCTION <function> UNREAD FOR <column>`, which a record can accept after an audit of the body.
+
 - Whenever there are new migrations, the Release Packages check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
   It leaves out two tests that new migrations can fail by design, and its output names each one: `TestMigrateAppliesNothingASecondTime` asserts that no newer migration exists, and `TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase` asserts the exact catalog.
   It refuses new or changed test failures and missing test results.
@@ -338,6 +371,17 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The same merges run `replay of this merge's tests`, which takes the merge as the release before and one fixture migration that changes nothing a test reads as the next release, as the next release's check will.
   A change to the check itself (`CHECK` in `.github/scripts/ci-daemon-rollback.py`, and the step of `ci` that waits for the run) runs all three jobs.
   A change to test-database template setup with no migration change runs none of them.
+
+- On the candidate-migrated run, the replay overlays the previous daemon's `testrollback.Run`, the chain of ways back that its store tests run, so that it first runs the way back of each candidate migration that the previous release lacks, newest first, as an operator rolls back a database that the candidate migrated.
+  Before each such way back, it asks the test's database whether `schema_version` records that migration, so it runs none on a database that the candidate never migrated.
+  A way back that keeps its migration's `schema_version` row runs once in a test, because the database still records that migration after it.
+  A previous way back that copies a table by its live column list then runs after the candidate's ways back have run.
+  A candidate way back that fails, or a previous way back that still fails after the candidate's, fails the test on the candidate-migrated run only, and the check refuses it.
+  Under `testrollback.Grouped`, the chain only gathers its blocks into one transaction, so no database answers the question: the question and each candidate way back join the group, and the group fails on a database that the candidate never migrated.
+  A test that runs the chain on a database that the candidate migrated runs its later steps on the previous release's schema, as after an operator's rollback.
+  Every other previous test runs on the candidate-migrated schema as before.
+  A test that reads a way back itself, through `migrations.WayBack` or `migrations.WaysBackAbove`, runs it without the candidate's ways back, since it names no database to ask.
+  The replay refuses a previous release whose `testrollback.Run` it does not recognize.
 
 - From the output of each test and each package in that replay, the Release Packages check takes out the unindented records that the store's logger and the tree lock write to standard error: the timestamp layout, level and message that the previous releases use, then only `key=value` fields in slog's text form.
   A quoted value counts only in the exact form that `strconv.Quote` writes, as slog does.

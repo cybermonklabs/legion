@@ -124,6 +124,7 @@
           "role": "implementer",
           "agent": "implementer",
           "claim": "legion-legion-legion-208-implementer",
+          "lastMovedAt": "2126-11-22T08:00:00Z",
           "stoppedReason": "its owner stopped it",
           "counts": {
             "pass": 3
@@ -140,6 +141,7 @@
           "role": "reviewer",
           "agent": "reviewer",
           "claim": "legion-legion-legion-208-reviewer",
+          "lastMovedAt": "2126-11-22T08:00:00Z",
           "phaseEntry": 1,
           "phaseEntryRole": "reviewer",
           "counts": {
@@ -178,6 +180,7 @@
           "role": "implementer",
           "agent": "k",
           "claim": "legion-legion-legion-208-k",
+          "lastMovedAt": "2126-11-22T08:00:00Z",
           "phaseEntry": 1,
           "phaseEntryRole": "implementer",
           "counts": {
@@ -195,12 +198,18 @@
           "role": "implementer",
           "agent": "implementer-2",
           "claim": "legion-legion-legion-208-implementer-2",
+          "lastMovedAt": "2126-11-22T08:00:00Z",
           "holdReason": "escalated",
           "counts": {
             "pass": 0
           }
         }
-      ]
+      ],
+      "plan": {
+        "document": "plan-tasks",
+        "version": 1,
+        "source": "owner"
+      }
     },
     "LEGION-209": {
       "key": "LEGION-209",
@@ -248,7 +257,11 @@
             "pass": 0
           }
         }
-      ]
+      ],
+      "plan": {
+        "version": 0,
+        "source": "default"
+      }
     }
   },
   "pendingStatusWrites": [],

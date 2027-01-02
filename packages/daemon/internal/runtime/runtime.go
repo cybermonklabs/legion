@@ -354,6 +354,14 @@ type IssuePodPrograms interface {
 	PodLacksProgram(token claim.Token, program string) (pod string, lacks bool)
 }
 
+// IssuePodSlots names the slots of the issue's live pod, its free places (claim.PodPlace) too, or the slots that
+// the pod that is being made gets. While a launch builds that pod and its slots are not known yet, it names none
+// and answers building: the launch may have read the issue's agents before the newest plan. Otherwise it names
+// none where the issue has no live pod, and the next launch reads the agents anew.
+type IssuePodSlots interface {
+	IssuePodSlots(issue string) (slots []claim.Agent, building bool)
+}
+
 type PlanSlotsDrift interface {
 	PodSlotsDrift(ctx context.Context, issue, podUID string) (DriftReasons, error)
 }
@@ -806,13 +814,16 @@ type SpawnSpec struct {
 	KeepIssueVolume bool
 	Role            claim.Role
 	RoleType        string
-	Generation      uint64
-	BootToken       string
-	Env             map[string]string
-	Secrets         map[string]string
-	Prompt          PromptParts
-	Repository      ghrepo.Repository
-	DefaultBranch   string
+	// ServesAs is the built-in role whose program and skills a role of a plan or a repository takes. It is
+	// empty for a built-in role, and for a role of a plan or a repository that the worker shim runs.
+	ServesAs      claim.Role
+	Generation    uint64
+	BootToken     string
+	Env           map[string]string
+	Secrets       map[string]string
+	Prompt        PromptParts
+	Repository    ghrepo.Repository
+	DefaultBranch string
 	// CurrentRepository is GitHub's current name for Repository when Repository is a configured rename's old name:
 	// an issue's record holds it while the runtime keeps the issue's checkout under that name, and a task's placement
 	// holds it while Dispatch still names it. Telemetry names this one; the workspace stays under Repository.

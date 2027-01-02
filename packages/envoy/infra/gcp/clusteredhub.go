@@ -136,6 +136,12 @@ func clusteredHubSelector(release string) map[string]string {
 // record of is refused. Unset, auth.conf names no level, and every auth service answers. A change
 // rolls the pods, since a server takes a level only when it starts. Lower a hub that has had a level
 // to 0, never to unset, except to take its first raise back (infra/docs/nats-hub.md, "The login level").
+//
+// LoginJudge lets a second program that holds the login user's key see each sign-in, in a queue of its own,
+// while the auth service answers (core.Authorization.LoginJudge). It needs AuthCallout. Unset or false, the
+// render is as if the input did not exist. Either change rolls the pods. On a hub without a LoginLevel, first
+// see that the auth service listens in the queue envoy-auth: no other answers a sign-in from then on
+// (infra/docs/nats-hub.md, "The judge's queue").
 type ClusteredNatsHubArgs struct {
 	Kubeconfig                pulumi.StringInput                  `pulumi:"kubeconfig,optional" provider:"secret"`
 	GkeCluster                *ClusteredHubGkeClusterArgs         `pulumi:"gkeCluster,optional"`
@@ -179,6 +185,7 @@ type ClusteredNatsHubArgs struct {
 
 	StaticPublishDeny []string `pulumi:"staticPublishDeny,optional"`
 	LoginLevel        *int     `pulumi:"loginLevel,optional"`
+	LoginJudge        bool     `pulumi:"loginJudge,optional"`
 }
 
 type ClusteredHubWebsocketArgs struct {
@@ -570,6 +577,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	auth.LoginLevel = args.LoginLevel
 	auth.PrivateProjectsDaemon = args.PrivateProjectsDaemon
 	auth.StaticUsersTCPOnly = s.websocket != nil
+	auth.LoginJudge = args.LoginJudge
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}

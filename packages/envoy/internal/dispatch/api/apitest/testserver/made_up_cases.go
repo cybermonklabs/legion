@@ -85,7 +85,7 @@ func madeUpReadings(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/_test/made-up-readings", Versions: core.OnlyV2ForAPI,
 		Description: "Read a made-up reading of the caller's own, or the one of the issue that the query names.",
 		Resource:    "made-up-readings", Kind: core.KindReportForAPI,
-		Query: madeUpReadingsQuery{}, Shape: answer, RefusalForm: core.RefusalProblem,
+		Query: madeUpReadingsQuery{}, Shape: answer,
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal},
 		By:       core.CaseChoice{Sent: []string{"issue"}, None: "mine"},
 		Cases: core.Cases{
@@ -95,7 +95,7 @@ func madeUpReadings(s *core.Server) core.RouteRow {
 				Read:        core.ReadNoHistory,
 				Description: "Read the caller's own made-up reading.",
 				Resource:    "made-up-readings", Kind: core.KindReportForAPI,
-				Shape: answer, RefusalForm: core.RefusalProblem,
+				Shape:    answer,
 				Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 				Handler: func(w http.ResponseWriter, _ *http.Request) {
 					core.WriteJSON(w, http.StatusOK, madeUpReading{Reading: "mine"})
@@ -109,7 +109,7 @@ func madeUpReadings(s *core.Server) core.RouteRow {
 				AbsentFields: []asof.AbsentField{},
 				Description:  "Read the made-up reading of an issue, which is its title.",
 				Resource:     "made-up-readings", Kind: core.KindReportForAPI,
-				Query: core.AsOfQuery{}, Shape: answer, RefusalForm: core.RefusalProblem,
+				Query: core.AsOfQuery{}, Shape: answer,
 				Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal},
 				Handler: func(w http.ResponseWriter, r *http.Request) {
 					title, key := "", r.PathValue("key")
@@ -146,8 +146,8 @@ func madeUpWritings(*core.Server) core.RouteRow {
 		Method: http.MethodPost, Pattern: "/_test/made-up-writings", Versions: core.OnlyV2ForAPI,
 		Description: "Write a made-up writing of the kind that the body names.",
 		Resource:    "made-up-writings", Kind: core.KindCollectionForAPI, NoCommand: noCommand,
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: madeUpWritingsInput{}},
-		Shape: answer, RefusalForm: core.RefusalProblem,
+		Body:     core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: madeUpWritingsInput{}},
+		Shape:    answer,
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal},
 		By:       core.CaseChoice{Value: "kind"},
 		Cases: core.Cases{
@@ -157,8 +157,8 @@ func madeUpWritings(*core.Server) core.RouteRow {
 				Scope:       core.ScopeProjectForAPI,
 				Description: "Write a made-up note on an issue.",
 				Resource:    "made-up-writings", Kind: core.KindCollectionForAPI, NoCommand: noCommand,
-				Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}},
-				Shape: answer, RefusalForm: core.RefusalProblem,
+				Body:     core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}},
+				Shape:    answer,
 				Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal},
 				Handler:  writes("note"),
 			}},
@@ -168,8 +168,8 @@ func madeUpWritings(*core.Server) core.RouteRow {
 				Scope:       core.ScopeDeploymentForAPI,
 				Description: "Write a made-up writing of the caller's own.",
 				Resource:    "made-up-writings", Kind: core.KindCollectionForAPI, NoCommand: noCommand,
-				Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}},
-				Shape: answer, RefusalForm: core.RefusalProblem,
+				Body:     core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}},
+				Shape:    answer,
 				Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 				Handler:  writes("own"),
 			}},

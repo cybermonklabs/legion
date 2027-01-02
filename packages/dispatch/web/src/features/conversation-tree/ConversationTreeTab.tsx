@@ -62,6 +62,7 @@ import { keptRows, sameLists, servedRowsOf, useSameItems, useSteadyHands } from 
 import { IN_ANSWER } from "./TreeAnswer";
 import { TreeBlankLine } from "./TreeBlankLine";
 import { TreeCrumbs } from "./TreeCrumbs";
+import { TreeFoot } from "./TreeFoot";
 import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
@@ -97,6 +98,7 @@ import {
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { useTreePoint } from "./tree-point";
 import { askAgain, commentAgain } from "./tree-remake";
+import { roomToScroll } from "./tree-room";
 import { keepStanding } from "./tree-standing";
 import { treeThreadMarks } from "./tree-thread-read";
 import { TREE_WORDS } from "./tree-words";
@@ -497,19 +499,8 @@ function ReadersTree({
       if (element === null || top === undefined || drawn.getClientRects().length === 0) return;
       const moved = top - before.top;
       if (Math.abs(moved) < 1) return;
-      const grow = (by: number) => {
-        if (room.current !== null) {
-          room.current.style.height = `${room.current.offsetHeight + Math.ceil(by)}px`;
-        }
-      };
-      let box = scrollerOf(element);
-      if (box === null && moved > 0) {
-        grow(moved + window.innerHeight);
-        box = scrollerOf(element);
-      }
+      const box = roomToScroll(room.current, () => scrollerOf(element), moved);
       if (box === null) return;
-      const short = box.scrollTop + moved - (box.scrollHeight - box.clientHeight);
-      if (moved > 0 && short > 0) grow(short);
       box.scrollTop += moved;
       ownScroll.current = { box, top: box.scrollTop };
     },
@@ -1495,7 +1486,7 @@ function ReadersTree({
                     </KeptSelection>
                   </div>
                   {mayPostLast ? <TreeBlankLine depth={blankDepth} onWrite={writeLast} /> : null}
-                  <div aria-hidden data-tree-room="" ref={room} />
+                  <TreeFoot issueKey={issueKey} read={read} ref={room} zoomed={level !== null} />
                 </div>
               </div>
             </div>
@@ -1508,5 +1499,4 @@ function ReadersTree({
 
 const NO_SERVES: readonly never[] = [];
 const NO_SIBLINGS: readonly string[] = [];
-
 const NO_MENU: readonly never[] = [];
