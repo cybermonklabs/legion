@@ -592,7 +592,9 @@ The six share one module, which pins their dependency versions, and one image; t
   So it hands on no message before it knows the list under which the message came, and none while the list holds a topic of another copy: a handled message proves that its list's gap was taken, and a copy that comes back finds its topic gone or its mail untouched.
   A message waits for the list for up to about 45 seconds, whatever the read service answers.
   Then the command says so and hands on all that comes until the list is right: a program that stands still is worse than a gap that is not told.
-  A newer version that comes back before the read service has taken the older one's change can then miss messages of its own topic without a gap, since it finds what it finds after any restart of its own.
+  What a program handles then does not prove that it took its list's gap, so the next start can bring none.
+  Until the read service has taken the command's change of the list, the command also takes the messages of topics that only another version follows, and that version can miss them without a gap when it runs again, since it finds what it finds after any restart of its own.
+  While the read service is away, messages can stop all the same, and none is lost: the library holds 16 messages that the program has not answered, and reads what comes beyond them from the read service once it is back.
   The time in which a newer copy runs does not count, or the older one would go on before the newer one's topic is off the list.
   The read service can put off following a topic for as long as it does not know which projects are private, and never an end, so the command ends another copy's topic beside one that is put off: no topic that is put off stops the messages of the others.
   Two lists with the same topics do not show a list between them that lacked one, so the first list after the sign-in of another copy brings a gap too.

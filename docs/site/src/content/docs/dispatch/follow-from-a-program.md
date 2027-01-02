@@ -207,9 +207,9 @@ and the old one goes on. The copy that goes on with the topic gets a `gap` after
 If the new copy ends within those ten minutes, the old one goes on with its own list of topics. It can hand on again what
 the new one has handed on already. Where the new copy is killed and cannot say goodbye, that takes five minutes.
 
-After a rollback one case has no `gap`. If Envoy does not take the old copy's change of the list, the old copy goes on
-without it after up to about 45 seconds, and says so. A new version that comes back before Envoy takes the change can then
-miss messages of its new topic.
+One case has no `gap`. If Envoy does not take a copy's change of the list, the copy goes on without it after up to about
+45 seconds and says so. Until Envoy takes the change, the copy also takes the messages of topics that only the other
+version follows. When that version runs again, it can miss them.
 
 A copy that is started again counts as the newest. So two copies that something starts again each time they end take the
 work from each other every ten minutes.
@@ -227,6 +227,8 @@ work from each other every ten minutes.
 | `no message is handed on: …` | The line names the reason, such as a topic of another copy that is still on the list. The command goes on by itself once the list is right, and without that after up to about 45 seconds |
 | `the list of topics has not come right` | Envoy's read service does not answer, or cannot change the list. Messages go on, and can be missing without a `gap` until the list is right. If that line comes again and again, ask whoever runs your deployment |
 | `the program has not taken …` | The program answers that message with something else than a 2xx status, or does not answer |
+
+While Envoy's read service is away, messages can stop until it is back. None is lost.
 
 ## If you run Envoy
 

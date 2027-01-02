@@ -109,6 +109,12 @@ func (h *host) holds(mail native.SessionMailCopy) (why string) {
 	return ""
 }
 
+func (h *host) endsTheWaitWithTheList() {
+	if h.list.lacksFor(h.heldFor) == "" {
+		h.heldSince = time.Time{}
+	}
+}
+
 func (h *host) waitsWithTheGap(didOwe bool) {
 	if !didOwe && h.list.owesGap {
 		h.gapAt, h.gapBy = h.clock.Now().Add(askedEvery), time.Time{}
@@ -140,9 +146,7 @@ func (h *host) Save(_ context.Context, n nativeclient.SessionNews, stored func(e
 	h.mu.Lock()
 	didOwe := h.list.owesGap
 	bringsAGap := h.list.takes(n)
-	if h.list.lacksFor(h.heldFor) == "" {
-		h.heldSince = time.Time{}
-	}
+	h.endsTheWaitWithTheList()
 	h.waitsWithTheGap(didOwe)
 	report, isSettled, isEmpty, isDue := h.list.report(h.program), h.list.isSettled(), h.list.isEmpty(), h.list.isDue()
 	isNews := isSettled && report != h.shown
@@ -275,6 +279,7 @@ func (h *host) changesTheList() {
 	var changes []nativeclient.TopicChange
 	if len(asks) > 0 {
 		changes = h.list.whole()
+		h.endsTheWaitWithTheList()
 	} else {
 		changes = h.list.changes()
 	}

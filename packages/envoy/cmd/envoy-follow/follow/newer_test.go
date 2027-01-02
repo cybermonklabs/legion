@@ -342,6 +342,18 @@ func TestNewerCopy_WithoutAWordTheCommandGoesOnAfterAShortTime(t *testing.T) {
 				synctest.Wait()
 				wantsChanges(t, "with a word again", l.changes, row.ends...)
 				wantsBodies(t, "with a word again", l.bodies(), row.want...)
+
+				l.says(false, false)
+				l.gives("three", under(7, dropped, "e-3"))
+				time.Sleep(20 * time.Second)
+				synctest.Wait()
+				wantsBodies(t, "20 seconds after the word has gone again", l.bodies(), row.want...)
+				time.Sleep(25 * time.Second)
+				synctest.Wait()
+				wantsBodies(t, "45 seconds after it", l.bodies(), append(row.want, "e-3")...)
+				if l.said(lack) != 2 {
+					t.Errorf("the command does not say again what it lacks: %q", l.lines)
+				}
 			})
 		})
 	}
