@@ -2207,6 +2207,13 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
 		return nil
 	}
+	if recovered, err := r.failedChildRecovered(ctx, tree.project, issue, payload); err != nil || recovered {
+		if recovered {
+			r.log.Info("outbox notice finished without publishing: the child architect it names started again",
+				"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
+		}
+		return err
+	}
 	if payload.OwnerStep != nil {
 		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
 		if err != nil {
@@ -2891,13 +2898,15 @@ const rootRanOutWaitPoll = time.Minute
 // rootArchitectRanOut reports whether c is a tree root architect's claim that failed with a failure budget spent:
 // the claim whose end the workflow asks a person about, and which only a person or the controller starts again. It
 // reads the claim, not the row, because a row can name the claim under another role: the owner's retro names the
-// root architect's claim under the implementer's role (record.PlaceRole).
+// root architect's claim under the implementer's role (record.PlaceRole). On the join no failure budget ends an
+// architect (supervise's exhausts: its launch is held at the limit), so the claim this finds is one a release before
+// the join ended and stored as failed with no exhausted_at, which the store reads back as failed (claimStateOf).
 func rootArchitectRanOut(c supervise.Claim) bool {
 	return claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) && c.State == supervise.StateFailed && supervise.BudgetRanOut(c.Failure)
 }
 
 func checkerWakeEnded(payload record.SuperviseRequest, state supervise.ClaimState) bool {
-	return checkWaitStart(payload) && state == supervise.StateFailed
+	return checkWaitStart(payload) && supervise.IsGone(state)
 }
 
 func (r *outbox) finishCheckerWake(row record.OutboxRow, issue string, token claim.Token, reason string) error {
@@ -3457,7 +3466,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			readmission := readmissionOf(payload)
 			releasedHold = !current.Readmissions.Took(readmission) && machine.Claim().Readmissions.Took(readmission)
-		case supervise.StateFailed:
+		case supervise.StateFailed, supervise.StateExhausted:
 			if payload.RuleResume {
 				r.log.Info("outbox boot rule-resume finished: its claim spent the launch budget", "row", row.ID, "issue", issue.Key, "role", payload.Role)
 				return nil
@@ -3500,6 +3509,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// next end would ask the person a second question about a claim that the first said the daemon does not start
 			// again automatically. The failure goes to the workflow as every other failure of the claim does. Every other
 			// start whose launch failed returns the error, and the outbox runs it again.
+			// On the join an architect never ends on a failure budget (supervise's exhausts): its launch is held at the
+			// limit instead, so a launch here leaves the claim held, not failed, and this finish is not reached.
 			r.log.Info("outbox start's launch failed its claim with a failure budget spent; finished without launching it again",
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "claim", token, "failure", ended.Failure, "error", brought)
 			return nil

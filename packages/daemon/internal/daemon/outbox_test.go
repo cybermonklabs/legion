@@ -3132,8 +3132,8 @@ func TestOutboxStartRelaunchesAFailedClaim(t *testing.T) {
 	}
 	runtime.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
 	_ = machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token})
-	if got := machine.Claim().State; got != supervise.StateFailed {
-		t.Fatalf("claim state = %s, want failed", got)
+	if got := machine.Claim().State; got != supervise.StateExhausted {
+		t.Fatalf("claim state = %s, want exhausted", got)
 	}
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	row := mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer, Task: "Continue. Reason: retry held phase.", Generation: issue.Generation}, time.Now())
@@ -3217,8 +3217,8 @@ func failTheClaim(t *testing.T, machine *supervise.Machine, token claim.Token, r
 	t.Helper()
 	rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("pane launch failed")}, fake.SpawnResult{Err: errors.New("pane launch failed")})
 	_ = machine.Handle(context.Background(), supervise.RequestSpawn{Claim: token})
-	if got := machine.Claim().State; got != supervise.StateFailed {
-		t.Fatalf("tester after its launches failed = %s, want failed", got)
+	if got := machine.Claim().State; got != supervise.StateExhausted {
+		t.Fatalf("tester after its launches failed = %s, want exhausted", got)
 	}
 }
 
@@ -3726,8 +3726,8 @@ func TestTerminalReplayAfterPersistedFailureTellsOnceAndHoldsNothing(t *testing.
 		t.Fatal("launch with exhausted budget returned no error")
 	}
 	persisted := machine.Claim()
-	if persisted.State != supervise.StateFailed {
-		t.Fatalf("persisted claim state = %s, want failed before the terminal hook", persisted.State)
+	if persisted.State != supervise.StateExhausted {
+		t.Fatalf("persisted claim state = %s, want exhausted before the terminal hook", persisted.State)
 	}
 
 	engine := workflow.New(records, workflow.Config{Project: issue.Project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)

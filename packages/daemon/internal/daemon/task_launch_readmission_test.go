@@ -74,8 +74,8 @@ func TestATaskLaunchStartsTheFailedLaunchHourOverOnlyOnceForAPersonsTodo(t *test
 	if got := len(r.rt.CallsOf("Spawn")); got != 4 {
 		t.Fatalf("the worker was launched %d times in all, want 4: the 2 that filled the hour and the 2 of the attempt the todo made", got)
 	}
-	if c := r.worker().Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 {
-		t.Fatalf("%s is %s counting the failed launches %v, want failed with the hour the todo started over full again", c.Token, c.State, c.LaunchFailureTimes)
+	if c := r.worker().Claim(); c.State != supervise.StateExhausted || len(c.LaunchFailureTimes) != 2 {
+		t.Fatalf("%s is %s counting the failed launches %v, want exhausted with the hour the todo started over full again", c.Token, c.State, c.LaunchFailureTimes)
 	}
 
 	r.newAttempt()
@@ -313,8 +313,8 @@ func (r *readmitTaskRig) failedWithinTheHour() {
 	r.take()
 	r.launch()
 	r.launch()
-	if c := r.worker().Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 || len(r.rt.CallsOf("Spawn")) != 2 {
-		r.t.Fatalf("%s is %s counting the failed launches %v after %d launches, want failed with its hour full after 2",
+	if c := r.worker().Claim(); c.State != supervise.StateExhausted || len(c.LaunchFailureTimes) != 2 || len(r.rt.CallsOf("Spawn")) != 2 {
+		r.t.Fatalf("%s is %s counting the failed launches %v after %d launches, want exhausted with its hour full after 2",
 			c.Token, c.State, c.LaunchFailureTimes, len(r.rt.CallsOf("Spawn")))
 	}
 }
@@ -555,8 +555,8 @@ func (r *readmitTaskRig) launchNothing(while string) {
 	if got := len(r.rt.CallsOf("Spawn")); got != spawns {
 		r.t.Fatalf("%s launched the worker %d more times, want none while its hour is full", while, got-spawns)
 	}
-	if c := r.worker().Claim(); c.State != supervise.StateFailed || len(c.LaunchFailureTimes) != 2 {
-		r.t.Fatalf("after %s, %s is %s counting the failed launches %v, want failed with its hour full", while, c.Token, c.State, c.LaunchFailureTimes)
+	if c := r.worker().Claim(); c.State != supervise.StateExhausted || len(c.LaunchFailureTimes) != 2 {
+		r.t.Fatalf("after %s, %s is %s counting the failed launches %v, want exhausted with its hour full", while, c.Token, c.State, c.LaunchFailureTimes)
 	}
 }
 
