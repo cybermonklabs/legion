@@ -1605,7 +1605,7 @@ func TestShapesReportNamesTheWorkThatWasLeftInARunsHourAndCountsTheRun(t *testin
 	if err != nil || !strings.Contains(string(md), " | not counted | delivery_changes 12 | none |") {
 		t.Errorf("SHAPES.md (%v) does not name the work that was left at the hour's start:\n%s", err, md)
 	}
-	if want := ": New text misses INFRA-7302 R4, at most 2s at p95 from its commit until the keyword index took it: p50 none, p95 none, highest none, over 1 texts."; !strings.Contains(string(md), want) {
+	if want := ": New text misses INFRA-7302 R4, at most 2s at p95 and 10s at p99 from its commit until the keyword index took it: p50 none, p95 none, p99 none, highest none, over 1 texts."; !strings.Contains(string(md), want) {
 		t.Errorf("SHAPES.md lacks %q:\n%s", want, md)
 	}
 }
