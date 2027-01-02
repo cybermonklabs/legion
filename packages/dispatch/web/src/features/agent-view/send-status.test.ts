@@ -405,6 +405,69 @@ test.each([
   }
 );
 
+const NOT_WRITTEN = "The session reported that this message is not in its conversation.";
+
+test.each([
+  ["says it is in the conversation", "written", true, false, {}],
+  ["says it is in the conversation", "written", false, false, {}],
+  ["says it is in the conversation", "written", true, true, {}],
+  ["says it is in the conversation", "written", false, true, {}],
+  [
+    "says it is not in the conversation",
+    "not_written",
+    true,
+    false,
+    { sendAgainBody: BODY, sendStatus: NOT_WRITTEN },
+  ],
+  [
+    "says it is not in the conversation",
+    "not_written",
+    false,
+    false,
+    { sendAgainBody: BODY, sendStatus: NOT_WRITTEN },
+  ],
+  [
+    "says it is not in the conversation",
+    "not_written",
+    true,
+    true,
+    { sendAgainBody: BODY, sendStatus: NOT_WRITTEN },
+  ],
+  [
+    "says it is not in the conversation",
+    "not_written",
+    false,
+    true,
+    { sendAgainBody: BODY, sendStatus: NOT_WRITTEN },
+  ],
+  ["is still owed", "pending", true, false, { sendStatus: ACCEPTED }],
+  ["is still owed", "pending", false, false, { sendAgainBody: BODY, sendStatus: UNKNOWN }],
+  ["is still owed", "pending", true, true, {}],
+  ["is still owed", "pending", false, true, {}],
+  ["never came from a gone session", "unconfirmed", true, false, { sendStatus: ACCEPTED }],
+  [
+    "never came from a gone session",
+    "unconfirmed",
+    false,
+    false,
+    { sendAgainBody: BODY, sendStatus: UNKNOWN },
+  ],
+  ["never came from a gone session", "unconfirmed", true, true, {}],
+  ["never came from a gone session", "unconfirmed", false, true, {}],
+  ["was never promised", undefined, true, false, { sendStatus: ACCEPTED }],
+  ["was never promised", undefined, false, false, { sendAgainBody: BODY, sendStatus: UNKNOWN }],
+  ["was never promised", undefined, true, true, {}],
+  ["was never promised", undefined, false, true, {}],
+] as const)(
+  "a taken Send whose write receipt %s (%s), listed %p, reporting saves %p",
+  (_, receipt, listed, reportsSaved, expected) => {
+    const taken = attempt(
+      receipt === undefined ? accepted : { ...accepted, write_receipt: receipt }
+    );
+    expect(line([taken], { listed, reportsSaved })).toEqual(expected);
+  }
+);
+
 test("a queued attempt that names no session yet, sent to this session, says this session is stopped", () => {
   expect(line([attempt({ session_id: null, state: "queued" })], ended)).toEqual({
     sendStatus: QUEUED,
