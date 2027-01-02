@@ -1689,7 +1689,7 @@ func (c *Consumers) park(metadata *jetstream.MsgMetadata, issue string) {
 	if c.parked[metadata.Consumer] == nil {
 		c.parked[metadata.Consumer] = make(map[uint64]string)
 	}
-	c.parked[metadata.Consumer][metadata.Sequence.Stream] = issue
+	delete(c.parked[metadata.Consumer], metadata.Sequence.Stream)
 }
 
 func (c *Consumers) unpark(metadata *jetstream.MsgMetadata) {
