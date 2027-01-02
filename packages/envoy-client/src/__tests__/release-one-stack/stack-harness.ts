@@ -109,6 +109,7 @@ export interface Attempt {
   readonly urgency: string | null;
   readonly connected_only: string | null;
   readonly command_outcome: string | null;
+  readonly write_receipt: string | null;
 }
 export interface Post {
   readonly id: string;
@@ -475,6 +476,20 @@ export function createStackHarness(lane: Lane) {
     recordedSince(mark).filter(
       (request) => request.method === method && request.path === route && request.status < 300
     );
+  async function expectWritten(mark: number, post: string): Promise<void> {
+    const reported = () =>
+      wrote(mark, `/api/v2/comments/${post}/deliveries/1/state`, "PUT").map(
+        (request) => z.object({ state: z.string() }).parse(JSON.parse(request.body)).state
+      );
+    await until(`the write receipt of ${post}`, () =>
+      reported().includes("written") ? true : undefined
+    );
+    expect(reported(), `what the session reported of ${post}: its take, then its receipt`).toEqual([
+      "accepted",
+      "written",
+    ]);
+    expect((await attemptsOf(post))[0]?.write_receipt).toBe("written");
+  }
   function posted(run: DispatchRun): string {
     const id = /Posted comment ([0-9a-f-]{36})/.exec(run.stdout)?.[1];
     if (run.code !== 0 || id === undefined) {
@@ -1066,6 +1081,7 @@ export function createStackHarness(lane: Lane) {
     directPosts,
     answerOfAttempt,
     expectTaken,
+    expectWritten,
     expectWithdrawn,
     expectNotWithdrawn,
     expectNotInjected,
