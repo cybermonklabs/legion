@@ -642,3 +642,37 @@ filegroup(
     ],
     visibility = ["//packages/pi-legion:__pkg__"],
 )
+
+# keep
+go_test_part(
+    name = "upgrade_comparison_live_test",
+    size = "enormous",
+    of = "daemon_test",
+    args = [
+        "-test.run",
+        anchored(["TestUpgradeComparison"]),
+        "-test.v",
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/upgrade_comparison_live_test.tsv",
+    data = _DAEMON_TEST_DATA,
+    deadline = 3500,
+    env = _DAEMON_TEST_ENV,
+    env_inherit = ["RT_SECOND_ROOT"],
+    images = [],
+    race = "off",
+    services = [
+        "nats_jetstream_pool",
+        "postgres",
+    ],
+    tags = [
+        "cpu:8",
+        "requires-network",
+        "x86_64",
+    ],
+    tools = [
+        "git",
+        "go",
+        "jj",
+        "tmux",
+    ],
+)
