@@ -2,6 +2,7 @@ package issues
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,13 @@ func outsideSpanWords(spans []timelineOutsideWrites) string {
 		parts = append(parts, fmt.Sprintf("%s %d-%d×%d", span.SessionID, span.From.Unix(), span.To.Unix(), span.Writes))
 	}
 	return strings.Join(parts, ", ")
+}
+
+func omittedWords(count *int) string {
+	if count == nil {
+		return "null"
+	}
+	return strconv.Itoa(*count)
 }
 
 func TestOutsideWritesJoinOneSessionsWritesOnOneIssueWhileTheyComeLessThanTwoHoursApart(t *testing.T) {
@@ -46,8 +54,8 @@ func TestOutsideWritesJoinOneSessionsWritesOnOneIssueWhileTheyComeLessThanTwoHou
 			t.Parallel()
 			answer := issueTimeline{IssueKey: "R-1"}
 			answer.setOutsideWrites(tc.writes, nil)
-			if got := outsideSpanWords(answer.OutsideWrites); got != tc.want || answer.OmittedOutsideWrites != 0 {
-				t.Errorf("spans %q with %d omitted, want %q with none omitted", got, answer.OmittedOutsideWrites, tc.want)
+			if got := outsideSpanWords(answer.OutsideWrites); got != tc.want || omittedWords(answer.OmittedOutsideWrites) != "0" {
+				t.Errorf("spans %q with %s omitted, want %q with none omitted", got, omittedWords(answer.OmittedOutsideWrites), tc.want)
 			}
 		})
 	}
@@ -71,9 +79,9 @@ func TestOutsideWritesGoToTheirIssueWithTheirLimitsAndATitleOnlyForASessionTheRe
 		timelineOutsideWrite{issue: "R-5", session: "seen", at: at(1)})
 	answer.setOutsideWrites(writes, map[string]bool{"seen": true, "untitled": true})
 	if got, oldest := len(answer.OutsideWrites), answer.OutsideWrites[0]; got != timelineOutsideWriteLimit ||
-		answer.OmittedOutsideWrites != 2 || !oldest.From.Equal(at(2)) {
-		t.Errorf("the issue keeps %d spans from %s with %d omitted, want %d from %s with the 2 oldest omitted",
-			got, oldest.From, answer.OmittedOutsideWrites, timelineOutsideWriteLimit, at(2))
+		omittedWords(answer.OmittedOutsideWrites) != "2" || !oldest.From.Equal(at(2)) {
+		t.Errorf("the issue keeps %d spans from %s with %s omitted, want %d from %s with the 2 oldest omitted",
+			got, oldest.From, omittedWords(answer.OmittedOutsideWrites), timelineOutsideWriteLimit, at(2))
 	}
 	newest := answer.OutsideWrites[len(answer.OutsideWrites)-1]
 	if title := answer.OutsideWrites[0].Title; title == nil || *title != "Seen" || newest.SessionID != "unseen" || newest.Title != nil {
@@ -88,8 +96,9 @@ func TestOutsideWritesGoToTheirIssueWithTheirLimitsAndATitleOnlyForASessionTheRe
 			"started child without writes and null on the others", answer.ChildIssues)
 	}
 	if got := answer.FoldedOutsideWrites; len(got) != 2 || !got[0].From.Equal(at(1)) || !got[1].From.Equal(at(2)) ||
-		answer.OmittedFoldedOutsideWrites != 0 {
-		t.Errorf("folded spans %+v with %d omitted, want the done and the todo child's spans in from order", got, answer.OmittedFoldedOutsideWrites)
+		omittedWords(answer.OmittedFoldedOutsideWrites) != "0" {
+		t.Errorf("folded spans %+v with %s omitted, want the done and the todo child's spans in from order", got,
+			omittedWords(answer.OmittedFoldedOutsideWrites))
 	}
 }
 
@@ -117,10 +126,10 @@ func TestFoldedOutsideWritesKeepTheNewest(t *testing.T) {
 		writes = append(writes, timelineOutsideWrite{issue: "R-2", session: "s", at: time.Unix(int64(i)*3*3600, 0).UTC()})
 	}
 	answer.setOutsideWrites(writes, nil)
-	if got := answer.FoldedOutsideWrites; len(got) != timelineFoldedOutsideWriteLimit || answer.OmittedFoldedOutsideWrites != 3 ||
+	if got := answer.FoldedOutsideWrites; len(got) != timelineFoldedOutsideWriteLimit || omittedWords(answer.OmittedFoldedOutsideWrites) != "3" ||
 		!got[0].From.Equal(writes[3].at) || answer.OutsideWrites == nil || len(answer.OutsideWrites) != 0 {
-		t.Errorf("%d folded spans from %v with %d omitted and the issue's own %v, want %d from %s with 3 omitted and an empty list",
-			len(got), got[0].From, answer.OmittedFoldedOutsideWrites, answer.OutsideWrites, timelineFoldedOutsideWriteLimit, writes[3].at)
+		t.Errorf("%d folded spans from %v with %s omitted and the issue's own %v, want %d from %s with 3 omitted and an empty list",
+			len(got), got[0].From, omittedWords(answer.OmittedFoldedOutsideWrites), answer.OutsideWrites, timelineFoldedOutsideWriteLimit, writes[3].at)
 	}
 }
 

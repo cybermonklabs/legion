@@ -26,7 +26,7 @@ func TestIssueTimelineOutsideWritesPlan(t *testing.T) {
 		daemonAndPersons = 200
 		wantRows         = sessions * 2 * writesPerPair
 		marker           = "/* timeline outside writes */"
-		index            = "events_issue_uuid_session_times"
+		index            = "events_issue_session_times"
 	)
 	recorder := &storetest.StatementArgsRecorder{}
 	tour := testserver.NewRouteTourTracing(t, recorder)
@@ -40,7 +40,7 @@ func TestIssueTimelineOutsideWritesPlan(t *testing.T) {
 	child := project + "-1001"
 	apitest.SeedExec(t, tour.Database, "seed outside sessions' writes, their writes elsewhere and other actors' events", `
 		with sessions as (
-			select n, gen_random_uuid()::text as id from generate_series(1, $4::int) n
+			select n, case when n % 2 = 0 then gen_random_uuid()::text else 'named-session-' || n end as id from generate_series(1, $4::int) n
 		), rows as (
 			select issue, s.id as actor_id, 'session' as kind, w as at
 			from sessions s cross join (values ($2), ($3)) pair(issue) cross join generate_series(1, $5::int) w

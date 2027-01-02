@@ -3,6 +3,7 @@ package issues
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
@@ -51,43 +52,61 @@ var timelineNoWriteTypes = append([]string{"comment.anchor_refreshed", model.Ste
 // project, as the issue's event log leaves it out.
 var timelineSecondIssueTypes = append(contracts.DispatchChildEventTypes(), "result.recorded", "result.retracted")
 
-const timelineSessionIDPattern = `'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'`
-
 // The read starts from each pair of an issue and a session that wrote on it (issue_sessions), so
-// it reads the events of the pairs it keeps and no other session's. The inner read repeats the
-// pattern of a session id, which the index events_issue_uuid_session_times requires to serve it.
-// A write on one of an issue's documents is an event of the issue too.
+// it reads the events of the pairs it keeps and no other session's, through the index
+// events_issue_session_times. A write on one of an issue's documents is an event of the issue too.
+// Legion's daemon writes as a session under the name that the broker keeps for it alone.
+// The actor comes back where it names a project or an acting session, the only actors whose
+// event a feed can show as Dispatch's (core.EventActorHidden). An event has one owner, so an
+// issue's event has no project of its own and the feed takes its issue's.
 var timelineOutsideWritesSQL = `/* timeline outside writes */
 	with pairs as materialized (
-		select s.issue_key, s.session_id, coalesce(t.title, '') as title
+		select s.issue_key, s.session_id, i.project_key, coalesce(t.title, '') as title
 		from issue_sessions s
+		join issues i on i.key = s.issue_key
 		left join session_titles t on t.session_id = s.session_id
-		where s.issue_key = any($1::text[]) and s.session_id ~ ` + timelineSessionIDPattern + `
+		where s.issue_key = any($1::text[]) and s.session_id <> '' and not starts_with(s.session_id, $6)
 		  and s.session_id <> all($5::text[])
 		  and not exists (select from issue_role_session_holders h where h.issue_key = any($1::text[]) and h.session = s.session_id))
-	select p.issue_key, p.session_id, e.created_at, p.title
+	select p.issue_key, p.session_id, e.created_at, p.title, e.type, p.project_key,
+	       case when e.actor ?| array['project', 'act'] then e.actor end
 	from pairs p
 	cross join lateral (
-		select e.created_at, e.type, e.payload from events e
+		select e.created_at, e.type, e.payload, e.actor from events e
 		where e.issue_key = p.issue_key and e.actor->>'kind' = 'session' and e.actor->>'id' = p.session_id
-		  and e.actor->>'id' ~ ` + timelineSessionIDPattern + `
 		offset 0) e
 	where e.type <> all($2::text[])
 	  and (e.type <> all($3::text[]) or $4::text[] is null
 	       or ` + access.KeyProjectSQL(`coalesce(e.payload->>'`+contracts.DispatchChildKeyField+`', e.payload->>'issue')`) + ` = any($4::text[]))
 	order by 1, 2, 3`
 
-func readTimelineOutsideWrites(ctx context.Context, q store.Queryer, keys, visibleProjects, runSessions []string) ([]timelineOutsideWrite, error) {
-	rows, err := q.Query(ctx, timelineOutsideWritesSQL, keys, timelineNoWriteTypes, timelineSecondIssueTypes, visibleProjects, runSessions)
+// readTimelineOutsideWrites leaves out a write whose actor the issue's event feed shows viewer as
+// Dispatch's, so no span, count or title tells of it.
+func readTimelineOutsideWrites(ctx context.Context, q store.Queryer, keys, visibleProjects, runSessions []string, viewer model.Viewer) ([]timelineOutsideWrite, error) {
+	rows, err := q.Query(ctx, timelineOutsideWritesSQL, keys, timelineNoWriteTypes, timelineSecondIssueTypes, visibleProjects, runSessions,
+		contracts.LegionDaemonSessionPrefix)
 	if err != nil {
 		return nil, fmt.Errorf("read the sessions' writes on the timeline's issues: %w", err)
 	}
+	hides := !access.SeesEveryRow(viewer)
 	var writes []timelineOutsideWrite
 	var write timelineOutsideWrite
-	if _, err := pgx.ForEachRow(rows, []any{&write.issue, &write.session, &write.at, &write.title}, func() error {
-		if _, legions := legion.ParseSessionTitle(write.title); !legions {
-			writes = append(writes, write)
+	var kind, source string
+	var actor []byte
+	if _, err := pgx.ForEachRow(rows, []any{&write.issue, &write.session, &write.at, &write.title, &kind, &source, &actor}, func() error {
+		if _, legions := legion.ParseSessionTitle(write.title); legions {
+			return nil
 		}
+		if hides && actor != nil {
+			var named model.Actor
+			if err := json.Unmarshal(actor, &named); err != nil {
+				return fmt.Errorf("decode the actor of a write of %s on %s: %w", write.session, write.issue, err)
+			}
+			if core.EventActorHidden(kind, named, source, viewer) {
+				return nil
+			}
+		}
+		writes = append(writes, write)
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("read the sessions' writes on the timeline's issues: %w", err)
@@ -104,7 +123,7 @@ func (answer *issueTimeline) readOutsideWrites(ctx context.Context, tx pgx.Tx, d
 	var seen map[string]bool
 	complete, err := answer.readOptionalTimeline(ctx, tx, deadline, func(q store.Queryer) error {
 		var err error
-		if writes, err = readTimelineOutsideWrites(ctx, q, keys, core.SeenProjects(ctx, nil), answer.runSessions(runs)); err != nil {
+		if writes, err = readTimelineOutsideWrites(ctx, q, keys, core.SeenProjects(ctx, nil), answer.runSessions(runs), viewer); err != nil {
 			return err
 		}
 		sessions := make([]string, 0, len(writes))
@@ -163,9 +182,7 @@ func (answer *issueTimeline) setOutsideWrites(writes []timelineOutsideWrite, see
 	for i := range answer.ChildIssues {
 		child := &answer.ChildIssues[i]
 		if timelineChildStarted(*child) {
-			var omitted int
-			child.OutsideWrites, omitted = newestOutsideWrites(spans[child.Key], timelineOutsideWriteLimit)
-			child.OmittedOutsideWrites = &omitted
+			child.OutsideWrites, child.OmittedOutsideWrites = newestOutsideWrites(spans[child.Key], timelineOutsideWriteLimit)
 			continue
 		}
 		for _, span := range spans[child.Key] {
@@ -175,14 +192,15 @@ func (answer *issueTimeline) setOutsideWrites(writes []timelineOutsideWrite, see
 	slices.SortFunc(folded, func(a, b timelineFoldedOutsideWrites) int {
 		return cmp.Or(a.From.Compare(b.From), a.To.Compare(b.To), cmp.Compare(a.SessionID, b.SessionID))
 	})
-	answer.OmittedFoldedOutsideWrites = max(len(folded)-timelineFoldedOutsideWriteLimit, 0)
-	answer.FoldedOutsideWrites = append([]timelineFoldedOutsideWrites{}, folded[answer.OmittedFoldedOutsideWrites:]...)
+	omitted := max(len(folded)-timelineFoldedOutsideWriteLimit, 0)
+	answer.OmittedFoldedOutsideWrites = &omitted
+	answer.FoldedOutsideWrites = append([]timelineFoldedOutsideWrites{}, folded[omitted:]...)
 }
 
-func newestOutsideWrites(spans []timelineOutsideWrites, limit int) ([]timelineOutsideWrites, int) {
+func newestOutsideWrites(spans []timelineOutsideWrites, limit int) ([]timelineOutsideWrites, *int) {
 	slices.SortFunc(spans, func(a, b timelineOutsideWrites) int {
 		return cmp.Or(a.From.Compare(b.From), a.To.Compare(b.To), cmp.Compare(a.SessionID, b.SessionID))
 	})
 	omitted := max(len(spans)-limit, 0)
-	return append([]timelineOutsideWrites{}, spans[omitted:]...), omitted
+	return append([]timelineOutsideWrites{}, spans[omitted:]...), &omitted
 }

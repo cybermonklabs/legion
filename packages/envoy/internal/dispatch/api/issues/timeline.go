@@ -44,10 +44,10 @@ type issueTimeline struct {
 	Outputs                    []timelineOutput              `json:"outputs" nullable:"false"`
 	FoldedAgentSpans           []timelineAgentSpan           `json:"folded_agent_spans" nullable:"true" required:"true" description:"The runs of the children that are not started, done or closed, for counting agents at once: each span is one session's time in one role, its overlapping runs joined. At most 2000, the newest by from, in from order. null where the children's runs were not read."`
 	OmittedAgentSpans          int                           `json:"omitted_folded_agent_spans" required:"true" description:"The older spans that the limit of folded_agent_spans left out, and one for each run of those children past its child's newest 200."`
-	OutsideWrites              []timelineOutsideWrites       `json:"outside_writes" nullable:"true" required:"true" description:"When sessions that Legion did not launch wrote to Dispatch on the issue or its documents: one span per session while its writes come less than 2 hours apart. At most 200, the newest by from, in from order. null where the writes were not read."`
-	OmittedOutsideWrites       int                           `json:"omitted_outside_writes" required:"true" description:"The older spans that the limit of outside_writes left out."`
+	OutsideWrites              []timelineOutsideWrites       `json:"outside_writes" nullable:"true" required:"true" description:"When sessions that Legion did not launch wrote to Dispatch on the issue or its documents: one span per session while its writes come less than 2 hours apart. A session is told as Legion's by a run in this answer, a role of one of its issues or the form of its title, and the title only where the reader sees the session: for another reader, a session that only its title marks as Legion's has spans. At most 200, the newest by from, in from order. null where the writes were not read."`
+	OmittedOutsideWrites       *int                          `json:"omitted_outside_writes" required:"true" description:"The older spans that the limit of outside_writes left out; null where outside_writes is null."`
 	FoldedOutsideWrites        []timelineFoldedOutsideWrites `json:"folded_outside_writes" nullable:"true" required:"true" description:"The spans of outside writes of the children that are not started, done or closed, joined as outside_writes joins them. At most 2000, the newest by from, in from order. null where the writes were not read."`
-	OmittedFoldedOutsideWrites int                           `json:"omitted_folded_outside_writes" required:"true" description:"The older spans that the limit of folded_outside_writes left out."`
+	OmittedFoldedOutsideWrites *int                          `json:"omitted_folded_outside_writes" required:"true" description:"The older spans that the limit of folded_outside_writes left out; null where folded_outside_writes is null."`
 	childPlans                 map[string]workflowstore.IssuePlans
 }
 
@@ -73,19 +73,21 @@ var IssueTimelineText = fmt.Sprintf(" include=timeline adds timeline: the issue'
 	"fails or runs out of the budget, such a child keeps its first %[3]d in plan order and signs_incomplete is true. "+
 	"outside_writes tells when sessions that Legion did not launch wrote to Dispatch on the issue or its documents: one "+
 	"session's writes on one issue join into one span while each comes less than %[7]g hours after the one before, and a "+
-	"span tells that the session wrote, not how long it worked. No span comes from a write of a person, of an actor whose id "+
-	"is no session id, or of a session that ran a run in this answer, holds a role of one of its issues or has a title in "+
-	"Legion's form, nor from a delivery receipt, an anchor refresh, a record that Legion writes of its steps and plans, or "+
-	"an event that the issue's event log hides from this reader. A span carries its session's title only where the reader "+
-	"sees the session. The issue and each started child carry at most %[8]d spans, the newest, with omitted_outside_writes "+
+	"span tells that the session wrote, not how long it worked. No span comes from a write of a person or any other actor that "+
+	"is not a session, of Legion's daemon, or of a session that ran a run in this answer, holds a role of one of its issues or "+
+	"has a title in Legion's form, nor from a delivery receipt, an anchor refresh, a record that Legion writes of its steps and "+
+	"plans, an event that the issue's event log hides from this reader, or an event whose actor that log shows this reader as "+
+	"Dispatch. A span carries its session's title only where the reader "+
+	"sees the session, and only there is a session left out by the form of its title: for another reader such a session has "+
+	"spans with a null title. The issue and each started child carry at most %[8]d spans, the newest, with omitted_outside_writes "+
 	"counting the older ones left out, and the other children's come only as folded_outside_writes, at most %[9]d, with "+
 	"omitted_folded_outside_writes counting the older ones left out. "+
 	"The estimate history, the children's spans, the children's runs and the outside writes share one read budget of %[5]s: "+
 	"signs_incomplete is true where the estimate history or the first read of the children's runs failed or ran out of it, the latter with null runs and "+
 	"omitted_runs on every child and null folded_agent_spans, and a null span list means the child history could not be read in it. "+
 	"The outside writes are read last, and only where every read of the children's runs completed: otherwise, and where their "+
-	"own read fails or runs out of the budget, outside_writes, folded_outside_writes and each child's outside_writes are null "+
-	"and signs_incomplete is true. "+
+	"own read fails or runs out of the budget, outside_writes, folded_outside_writes, each child's outside_writes and the "+
+	"counts of what their limits left out are null, and signs_incomplete is true. "+
 	"Completion comes from Legion's recorded pass or completed planned steps with every "+
 	"associated pull request settled and at least one merged when any are associated. Hidden pull requests affect the "+
 	"completion decision but contribute no date or output. The issue's plan, spec and verification stay at issue level. "+
