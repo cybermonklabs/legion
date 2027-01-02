@@ -143,7 +143,7 @@ func (handle RecoveryHandle[T]) Bind(ctx context.Context, tx pgx.Tx, point T) er
 	}
 	var tag pgconn.CommandTag
 	err = store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) (err error) {
-		tag, err = tx.Exec(ctx, requestKeyRecoveryUpdate, args...)
+		tag, err = tx.Exec(ctx, requestKeyRecoveryUpdate+RecoveryPointAbsent, args...)
 		return err
 	})
 	if err != nil {
@@ -161,7 +161,7 @@ func (handle RecoveryHandle[T]) Queue(ctx context.Context, b *store.WriteBatch, 
 		return err
 	}
 	store.QueueAsOwner(b, store.OwnerMaintainsRequestKeys, func(b *store.WriteBatch) {
-		b.Queue("commit a recovery point", requestKeyRecoveryUpdate, args...).Exec(func(tag pgconn.CommandTag) error {
+		b.Queue("commit a recovery point", requestKeyRecoveryUpdate+RecoveryPointAbsent, args...).Exec(func(tag pgconn.CommandTag) error {
 			if tag.RowsAffected() == 0 {
 				return ErrRequestKeyTakenOver
 			}
