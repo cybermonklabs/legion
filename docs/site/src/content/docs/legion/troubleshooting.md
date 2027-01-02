@@ -60,7 +60,7 @@ legion config check --config legion.yaml
 | `connect to Postgres at …: default_query_exec_mode=<mode> is refused: the store's text rule needs the type of each parameter, which pgx learns from the server only in cache_statement, cache_describe and describe_exec` | `postgres_dsn` sets `default_query_exec_mode` to `exec` or `simple_protocol`, in which pgx sends each value with no parameter type, so the store cannot apply its text rule to what it writes. Remove `default_query_exec_mode` from the DSN, or set another mode: `cache_statement` (pgx's default), `cache_describe` or `describe_exec`. |
 | `unknown key <key>` (or `unknown key at line <n> under <mapping>, whose name has no key's shape (…)`) | A typo, or a setting Legion no longer has; the message says which when it knows. `Unknown key "projects.<KEY>.repo": the daemon takes each issue's repository from Dispatch …` is one: set the issue's repository, or the project's default repository, in Dispatch and delete the key ([Upgrade](/legion/legion/running-legion/#upgrade)). A name outside the keys' grammar (lower-case letters, digits and `_`, from a letter, 40 at most, with no run of 8 hex digits, no run of 10 letters and digits that holds a digit and no run of 16 letters and digits), such as a token or a URL pasted where a key goes, is named by its line alone: open the file at that line. A typo holding a `-` or an upper-case letter is named by its line too. |
 | `omp_invocation is not used when runtime is kubernetes: …` | Remove it: every pod runs the worker image's Oh My Pi. |
-| `worker_backends.architect is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: …` | Claude Code runs the phase workers; leave the architect on `omp`. |
+| `worker_backends.architect is claude (Claude Code), which runs only planner, implementer, tester, reviewer, merger: …` | Claude Code runs the phase workers, and the architect only where `acp_roles` names it; else leave the architect on `omp`. |
 | `worker_backends runs a role on claude, and boot is missing …` | Under tmux, give the daemon's environment what the message names: `LEGION_CLAUDE_PATH` and `LEGION_BUN_PATH` (or `claude` and `bun` on `PATH`), and `LEGION_CLAUDE_PLUGIN_DIR`, the absolute path of a built `packages/claude-envoy`. A Kubernetes daemon needs none of them: the worker image carries the plugin and Claude Code's pin, and each Claude role's pod installs the pinned Claude Code at launch, so `worker_backends` is accepted there with nothing else set. A launch whose install fails or does not verify fails, printing a `legion claude-code: …` line, so such a pod must reach the npm registry. |
 | `role_config_files.<role> entry <file> is under no runtime.kubernetes.pod.volume_mounts mount_path: …` (or `… is not among the items volume <name> projects …`) | Under Kubernetes a role's overlay must be a file the operator's mounts carry: mount the ConfigMap holding it, or add the item. If the overlay path contains characters outside `a-z`, `0-9`, `.`, `_`, `-` and `/` or a token-shaped run, the message uses `entry <n>` and omits the mount path and the suggested item path. For a projected item path that fails the same check, it uses `item <n>`. A token-shaped run is 8 or more hex digits, or 10 or more letters or digits that contain a digit or span at least 16 bytes, ignoring case. The message names a volume whose name has neither a key's shape nor a role's by its place (`runtime.kubernetes.pod.volumes[<n>]`). |
 | `role_config_files.<role> names <file>, which the <role>'s Oh My Pi could not read: …` | Under tmux the file must exist on the host and be readable by the user every pane runs as: the daemon's own, or the `runtime.tmux.pane_user` where the file names one, which the boot asks through that user's own helper. |
@@ -1148,6 +1148,8 @@ What brings a root's architect back depends on where its tree stands:
 `legion claims retry --claim <token>` relaunches a failed architect with fresh budgets.
 It also retries a failed phase worker, or a queued one whose session ended, at its current step entry, if that worker still owns the entry.
 It keeps the recorded session unless you use `--fresh-session` or the session is already gone.
+A worker that runs nothing, and whose step needs an admission slot, starts only when its issue holds one, also with `--fresh-session`.
+While another issue still blocks its issue, the command says so and names that issue.
 Retrying an existing step run does not reset its restart count.
 The daemon's own controller is its keeper's to retry.
 `legion claims retry --failed` asks the same of every failed claim the daemon holds, in turn,
@@ -1233,8 +1235,8 @@ controller's `fresh_session` answers that same sentence as `phaseNotRestarted` r
 empty answer: the claim is running with no work, so clear what the line names and run the
 command again to hand the claim its phase's task. `phaseNotRestarted` carries at most one
 sentence: that one; a start that waits for an admission slot its issue does not hold, naming the
-issues the issue waits on, where the claim stays failed or queued, or runs with its task waiting,
-until the slot comes; a start refused after the recorded session was already left behind, with
+issues the issue waits on, where a failed or queued claim stays so until the slot comes, and a
+claim that was running runs in its new session with its task waiting; a start refused after the recorded session was already left behind, with
 the state that leaves the claim in; or the forget or the start that was refused after the claim
 was stopped. The plain `legion claims retry` prints the wait's sentence the same way, and the
 controller's own `retry` answers it in the `phaseNotRestarted` of its answer.
@@ -1575,11 +1577,14 @@ If the child architect fails on each start, its managing architect can stop the 
 From the managing architect's proven session, run `dispatch issue-update --issue <KEY> --status backlog`.
 The child stays open and its tasks stay in the plan.
 When the work meets the close requirements, request verified close with `close_root`.
-To cancel a task of a task-form plan when another authored task will remain, remove it from the next plan version and call `register_plan` with that version and the removed task's ID and reason in `cancellations`.
-A plan with ordered steps takes no cancellations; stop its work with the move to Backlog above.
-Dispatch requires an archive for cancelled unmerged implementation.
 If the entire unfinished child is no longer needed, the current managing architect can request a reasoned cancellation in Dispatch once the child has no open children.
 A root's architect that fails at its acceptance is started again the same way, and the controller is told with a `worker-died`; where it fails at each start for a cause that stays, the controller asks whether to park the root.
+
+To cancel a task, remove it from the selected task-form plan's next version and call `register_plan` with that version and the removed task's ID and reason in `cancellations`.
+The new version can have no tasks, and the issue still owes its existing verification checks.
+Move an issue with ordered steps to Backlog in Dispatch to pause its work and keep its plan tasks.
+Dispatch requires an archive for cancelled unmerged implementation.
+Use the workflow task key in `archives[].task`.
 
 ## Which role made a commit
 
@@ -2402,17 +2407,15 @@ due first. A stop or later start waits while
 the row it names runs. Most often that row is a start whose pod is still launching
 ([A pod does not come up](/legion/legion/troubleshooting/#a-pod-does-not-come-up)). Other issues
 are not held, and the issue's messages and notices run meanwhile.
+A close also waits for an older `task-finished` notice on the same issue before it ends the architect's session or suspends the issue's pod.
 `legion state` says so on its `held lifecycle rows` line, naming the row that has waited longest:
 
 ```text
 held lifecycle rows: 1; the longest waiting, supervise row 802 of WIDGETS-12, has waited 2m30s behind row 801
 ```
 
-`legion state --json` lists each under `heldOutboxRows`, with its `id`, `kind` and `issue`,
-`waitedSeconds` counted from when the row came due, and `waitsOn`, the id of the running row. Once
-such a wait passes two minutes the daemon logs a warning, `outbox row held behind its issue's
-running lifecycle row`, with `row`, `kind`, `issue`, `waitsOn` and `waited`: search the log for
-it, then look at what the row `waitsOn` names is doing.
+`legion state --json` lists each waiting row under `heldOutboxRows`, with its `id`, `kind`, `issue`, `waitedSeconds` since it became due, and `waitsOn`, the id of the row that holds it.
+For a running lifecycle row that holds another row past two minutes, the daemon also logs `outbox row held behind its issue's running lifecycle row` with `row`, `kind`, `issue`, `waitsOn` and `waited`.
 
 ## Intake events wait
 

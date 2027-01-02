@@ -21,8 +21,8 @@ import (
 // Pool.NoteHold, as the counts name them.
 // InBackground refuses each other name, since the counts could not tell which step it is.
 var BackgroundStepNames = []string{
-	"check-states", "ci-head-records", "delivery-sweep", "deploy-fan-out", "deployed-event", "edit-notices", "issue-ask-repair",
-	"link-read-parking", "meaning-graph-first-try", "meaning-vector-attach", "merge-bot-tell", "parent-pull-request-move",
+	"check-states", "ci-head-records", "delivery-sweep", "deploy-fan-out", "deployed-event", "edit-notices", "graph-store-copy",
+	"issue-ask-repair", "link-read-parking", "meaning-graph-first-try", "meaning-vector-attach", "merge-bot-tell", "parent-pull-request-move",
 	"project-order", "pull-request-close", "pull-request-heads", "repository-branch", "role-copies",
 	"settlement", "staging-half-retirement", "stored-attribution", "tester-wait-notices",
 }
@@ -133,6 +133,11 @@ func (p *Pool) InBackground(ctx context.Context, step BackgroundStep) error {
 	watchInTurn(p)
 	turnRepeatOf(ctx).leavePlace()
 	w := &turnWriter{pool: p, queue: p.turns, limits: p.TurnLimits(), options: step.Options, step: &stepWait{step: step, pass: backgroundPassOf(ctx)}}
+	w.start = func(ctx context.Context, _ pgx.Tx) (context.Context, func(), error) {
+		bounded, end := context.WithCancelCause(ctx)
+		w.step.limit = &holdLimit{end: end}
+		return bounded, func() { end(nil) }, nil
+	}
 	w.opening = func(ctx context.Context, tx pgx.Tx) error { return step.Opening(ctx, tx, w.step.most) }
 	waiting := ctx
 	if step.Wait > 0 {
