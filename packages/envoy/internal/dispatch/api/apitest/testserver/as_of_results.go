@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// ReadChecksAtTheCut reads the checks that results lists at cut, as checks or as the items of a list, and gives them by block
+// with the members that the read names as left out.
 func ReadChecksAtTheCut(t *testing.T, handler http.Handler, results string, cut asof.Cut) (map[string]apitest.CheckReadAtTheCut, string) {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, WithAsOf(t, results, cut), nil, "alice")
@@ -25,13 +27,18 @@ func ReadChecksAtTheCut(t *testing.T, handler http.Handler, results string, cut 
 	}
 	var answer struct {
 		Checks []map[string]any `json:"checks"`
+		Items  []map[string]any `json:"items"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the read at the cut %s: %v", cut, err)
 	}
+	list, listed := "/checks/", answer.Checks
+	if answer.Items != nil {
+		list, listed = "/items/", answer.Items
+	}
 	checks := map[string]apitest.CheckReadAtTheCut{}
-	for index, members := range answer.Checks {
-		check := apitest.CheckReadAtTheCut{Place: "/checks/" + strconv.Itoa(index), Members: members}
+	for index, members := range listed {
+		check := apitest.CheckReadAtTheCut{Place: list + strconv.Itoa(index), Members: members}
 		held, _ := members["results"].([]any)
 		for _, element := range held {
 			result, _ := element.(map[string]any)

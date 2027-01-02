@@ -334,48 +334,115 @@ func TestACheckHoldingHandResultsBecomesCIsAcrossAnOpenPullRequest(t *testing.T)
 	apitest.StandsAt(t, read, "c1", prior, "the hand pass back at the check's first words", model.CommitAtBasis, false)
 }
 
-// A read at a cut judges a check by its words at the cut. c1 holds a pass recorded by hand and then
-// takes ci_check: a read at a cut before the conversion reads c1 as an ordinary check, and a read at
-// a cut after it reads c1 as CI's, as the present read does, with the earlier pass still listed.
-func TestAReadAtACutAfterTheConversionReadsTheCheckAsCIs(t *testing.T) {
-	t.Parallel()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	issue := apitest.CreateInteractionIssue(t, handler, "CIA", "CI checks", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary))
-	recorded := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("c1", "pass", apitest.HeadCommit, nil))
-	if recorded.Code != http.StatusCreated {
-		t.Fatalf("record a pass against c1: status=%d body=%s, want 201", recorded.Code, recorded.Body.String())
-	}
-	pass := apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result.ID
-	before := testserver.SettledResultsCut(t, database, served)
-	if converted := apitest.UploadVerification(t, handler, issue.Key, apitest.CiCheckBlock("c1", apitest.CiCheckKept)); converted.Code != http.StatusCreated {
-		t.Fatalf("give c1 a ci_check: status=%d body=%s, want 201", converted.Code, converted.Body.String())
-	}
-	after := testserver.SettledResultsCut(t, database, served)
-	if live := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1"); live.CICheck != apitest.CiCheckRun || live.CI == nil {
-		t.Fatalf("control: the present read of c1 after the conversion reads %+v, want the check CI proves", live)
-	}
+// gainedCheck is an issue whose Verification holds c0, which stays an ordinary check, and then c1, which
+// holds one pass recorded by hand and gains ci_check.
+type gainedCheck struct {
+	handler            http.Handler
+	issue, spec, owner string
+	verification, pass string
+}
 
-	for _, at := range []struct {
-		what string
-		cut  asof.Cut
-		ci   bool
-	}{
-		{"before the conversion", before, false},
-		{"after the conversion", after, true},
-	} {
-		checks, absent := testserver.ReadChecksAtTheCut(t, handler, owner+"/results", at.cut)
-		check, held := checks["c1"]
-		if !held || len(check.Results) != 1 || check.Results[0]["id"] != pass {
-			t.Fatalf("the read at the cut %s holds c1 %+v, want the pass %s listed", at.what, check, pass)
+func gainedDocument(c1 string) string {
+	return apitest.CiCheckBlock("c0", apitest.CiCheckOrdinary) + "\n" + apitest.CiCheckBlock("c1", c1)
+}
+
+func newGainedCheck(t *testing.T, handler http.Handler, project string) gainedCheck {
+	t.Helper()
+	issue := apitest.CreateInteractionIssue(t, handler, project, "CI checks", "A spec\n")
+	owner := "/api/v1/issues/" + issue.Key
+	verification := apitest.UploadDocument(t, handler, owner, "verification.md", gainedDocument(apitest.CiCheckOrdinary)).Artifact.ID
+	recorded := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("c1", "pass", apitest.HeadCommit, nil))
+	apitest.RequireTaken(t, "record a pass against c1", recorded, http.StatusCreated)
+	return gainedCheck{handler: handler, issue: issue.Key, spec: issue.PrimaryArtifactID, owner: owner, verification: verification,
+		pass: apitest.DecodeBody[apitest.RecordedResult](t, recorded).Result.ID}
+}
+
+func (g gainedCheck) gain(t *testing.T) {
+	t.Helper()
+	apitest.RequireTaken(t, "give c1 a ci_check", apitest.UploadVerification(t, g.handler, g.issue, gainedDocument(apitest.CiCheckKept)), http.StatusCreated)
+}
+
+// reads are the addresses that give c1, each with the place of c1 in its answer.
+func (g gainedCheck) reads() map[string]string {
+	listed := "/api/v2/issues/" + g.issue + "/checks"
+	return map[string]string{g.owner + "/results": "/checks/1", listed: "/items/1", listed + "?offset=1": "/items/0"}
+}
+
+func (g gainedCheck) requirePresent(t *testing.T, when string, ci bool) {
+	t.Helper()
+	for path := range g.reads() {
+		response := apitest.DispatchRequest(t, g.handler, http.MethodGet, path, nil, "alice")
+		apitest.RequireTaken(t, "GET "+path, response, http.StatusOK)
+		answer := apitest.DecodeBody[struct{ Checks, Items []displaymodel.CheckBlock }](t, response)
+		live := apitest.CheckOf(t, apitest.IssueResults{Checks: append(answer.Checks, answer.Items...)}, "c1")
+		if (live.CICheck == apitest.CiCheckRun) != ci || (live.CI != nil) != ci {
+			t.Errorf("GET %s %s reads c1 as %+v, want a check that CI proves: %t", path, when, live, ci)
 		}
-		for _, pointer := range []string{"/checks/*/ci", "/checks/*/ci_unread"} {
-			if named := slices.Contains(strings.Split(absent, ","), pointer); named != at.ci {
-				t.Errorf("the read at the cut %s names %q as left out; it names %s: %t, want %t", at.what, absent, pointer, named, at.ci)
+		if len(live.Results) != 1 || live.Results[0].ID != g.pass || live.Results[0].CheckWordsMoved == nil || *live.Results[0].CheckWordsMoved != ci {
+			t.Errorf("GET %s %s gives the results %+v of c1, want the pass %s, recorded under other words: %t", path, when, live.Results, g.pass, ci)
+		}
+	}
+}
+
+func (g gainedCheck) requireAtTheCut(t *testing.T, when string, cut asof.Cut, ci bool) {
+	t.Helper()
+	for path, place := range g.reads() {
+		checks, header := testserver.ReadChecksAtTheCut(t, g.handler, path, cut)
+		check, held := checks["c1"]
+		if !held || check.Place != place || len(check.Results) != 1 || check.Results[0]["id"] != g.pass {
+			t.Fatalf("GET %s at the cut %s holds c1 %+v, want it at %s with the pass %s", path, when, check, place, g.pass)
+		}
+		if named := check.Members["ci_check"] == apitest.CiCheckRun; named != ci {
+			t.Errorf("GET %s at the cut %s reads c1 as %+v; it names its CI check: %t, want %t", path, when, check.Members, named, ci)
+		}
+		absent := apitest.AbsentPointers(header)
+		for _, member := range []string{"/ci", "/ci_unread"} {
+			if named := apitest.NamedAbsent(absent, place+member); named != ci {
+				t.Errorf("GET %s at the cut %s leaves out %v; it names %s: %t, want %t", path, when, absent, place+member, named, ci)
+			}
+			if ordinary, held := checks["c0"]; held && apitest.NamedAbsent(absent, ordinary.Place+member) {
+				t.Errorf("GET %s at the cut %s leaves out %v, which names %s of an ordinary check", path, when, absent, ordinary.Place+member)
 			}
 		}
 	}
+}
+
+// A read at a cut judges a check by its words at the cut. A read at a cut before c1 gains ci_check reads
+// it as an ordinary check, and a read at a cut after that reads it as CI's, as the present read does, with
+// the earlier pass still listed. What a page leaves out is named at its place in the page.
+func TestAReadAtACutAfterTheConversionReadsTheCheckAsCIs(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	gained := newGainedCheck(t, handler, "CIA")
+	before := testserver.SettledResultsCut(t, database, served)
+	gained.gain(t)
+	after := testserver.SettledResultsCut(t, database, served)
+
+	gained.requirePresent(t, "after the conversion", true)
+	gained.requireAtTheCut(t, "before the conversion", before, false)
+	gained.requireAtTheCut(t, "after the conversion", after, true)
+}
+
+// Where a Verification has an approved version, its checks are those of that version. A newer version that
+// gives c1 a ci_check makes it CI's once that version is approved, and a read at a cut before the approval
+// goes on reading it as an ordinary check.
+func TestACheckThatGainsCICheckStaysOrdinaryUntilItsVersionIsApproved(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	gained := newGainedCheck(t, handler, "CIV")
+	apitest.PublishGatedSteps(t, handler, "CIV", []string{model.GatedStepSpec})
+	apitest.ApproveVersion(t, handler, gained.spec, "alice", 1)
+	apitest.ApproveVersion(t, handler, gained.verification, "alice", 1)
+	gained.gain(t)
+	waiting := testserver.SettledResultsCut(t, database, served)
+	gained.requirePresent(t, "before the newer version is approved", false)
+	gained.requireAtTheCut(t, "before the newer version is approved", waiting, false)
+
+	apitest.ApproveVersion(t, handler, gained.verification, "alice", 2)
+	approved := testserver.SettledResultsCut(t, database, served)
+	gained.requirePresent(t, "once the newer version is approved", true)
+	gained.requireAtTheCut(t, "before the newer version is approved", waiting, false)
+	gained.requireAtTheCut(t, "once the newer version is approved", approved, true)
 }
 
 // A block another writer left breaking a rule - a browser's, which settlement repairs - refuses no
