@@ -19,13 +19,13 @@ import {
   useDialog,
   useMediaQuery,
 } from "../shell/useDialog";
-import { CardsBesideText } from "./card-stack";
 import {
   CommentsTab,
   type MarginComposer,
   MarginComposerSlot,
   MarginKeptDrafts,
 } from "./CommentsTab";
+import { CardsBesideText } from "./card-stack";
 import { MarginThreadDialog } from "./MarginThreadDialog";
 import { PinnedTab } from "./PinnedTab";
 import { ThreadCard } from "./ThreadCard";
