@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  A service that signs in at the NATS hub no longer waits for the reads of sessions that sign in at the same moment, when the broker looks up whether an operator has ended its pod or its account.
+  Each copy of the broker with `BROKER_NATS_SERVER_NAMES` keeps two more connections to the database of the NATS login open for it, so raise a connection limit that has no room for them.
+time: 2027-01-02T14:15:00Z
+custom:
+    Issue: INFRA-9351

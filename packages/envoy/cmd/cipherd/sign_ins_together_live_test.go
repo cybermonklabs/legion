@@ -97,7 +97,7 @@ func TestServicesThatSignInAtTheSameMomentAreAllLetIn(t *testing.T) {
 		services           int
 		cuts, readsTheStop bool
 	}{
-		"40-that-ask-for-their-end": {40, true, false},
+		"60-that-ask-for-their-end": {60, true, false},
 		"60-that-ask-for-the-stop":  {60, false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -157,6 +157,42 @@ func TestAReadThatHangsHoldsUpNoOtherService(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestTheReadsOfSessionsHoldUpNoService(t *testing.T) {
+	t.Parallel()
+	const aReadEndsAfter = 200 * time.Millisecond
+	reads := &databaseReads{}
+	s := newServicesStand(t, true, false, func(databaseURL string) string { return reads.relay(t, databaseURL, 0) })
+	var sessions [readsOfSessions]pathSession
+	var tokens [readsOfSessions]string
+	for i := range sessions {
+		sessions[i] = s.session(t, fmt.Sprintf("ses_%d", i))
+		tokens[i], _, _ = sessions[i].token(t, s.brokers[0])
+	}
+	testwait.Until(t, "a service to be let in before the first of the sessions' reads can end", func() (string, bool) {
+		service := s.podToken(t, uuid.NewString())
+		var held [readsOfSessions]*heldRead
+		var answers [readsOfSessions]<-chan signedIn
+		began := time.Now()
+		for i, p := range sessions {
+			held[i] = reads.hold("nats_ended", "unnest")
+			answers[i] = p.signInMeanwhile(tokens[i])
+			testwait.Receive(t, "the answer to the read of "+p.name+" to hang", held[i].process)
+		}
+		conn, err := serviceAt(s.hub, service)
+		took := time.Since(began)
+		if err == nil {
+			conn.Close()
+		}
+		for i, p := range sessions {
+			close(held[i].goOn)
+			if in := testwait.Receive(t, "the hub's answer to "+p.name, answers[i]); in.err == nil {
+				in.conn.Close()
+			}
+		}
+		return fmt.Sprintf("the service got %v, %s after the first session began", err, took), err == nil && took < aReadEndsAfter
+	})
 }
 
 func standEveryCommitStill(t *testing.T, databaseURL string) (watch *pgx.Conn, holder pgx.Tx) {

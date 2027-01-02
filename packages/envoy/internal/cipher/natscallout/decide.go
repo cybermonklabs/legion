@@ -38,8 +38,9 @@ import (
 // authority, and Lists stores its list of projects (sessionlist.Store.Hold). Such a session is refused
 // without either, without an authority that can be read, and where the hub's layout step places sessions
 // in natslayout.ClientsAccount. Ended says whether the operator has ended pod, or the tokens of account from
-// issued and before (ends.Store.IsEnded). It is asked about the token of a service, and about the token that a
-// session's token was traded for. Without it neither is asked about.
+// issued and before (ends.Store.IsEnded). It is asked about the token of a service. SessionEnded says the same
+// of the token that a session's token was traded for, apart from Ended so that no service waits for the reads
+// of sessions. Without one of them, its tokens are not asked about.
 // LoginDraw, when set, replaces the independent uniform draw in [0, 1) for each service login;
 // it must be safe for concurrent calls.
 type Deps struct {
@@ -51,6 +52,7 @@ type Deps struct {
 	Lists          func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (id string, differs []string, err error)
 	Label          func() (label func(kind, id string) string, unread ReadResult)
 	Ended          func(ctx context.Context, pod, account string, issued time.Time) (bool, error)
+	SessionEnded   func(ctx context.Context, pod, account string, issued time.Time) (bool, error)
 	Now            func() time.Time
 	LoginDraw      func() float64
 	Clock          clock.Clock
@@ -773,7 +775,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		}
 		return Decision{}, refuse(labelServiceNotListed, reason)
 	}
-	ended, unread := serviceEnded(ctx, deps, caller)
+	ended, unread := hasEnded(ctx, deps, deps.Ended, caller)
 	if ended {
 		return Decision{}, refuse(labelServiceEnded, "service ended: the operator has ended this pod, or the tokens of this account up to this one")
 	}
@@ -823,7 +825,7 @@ func sessionEnded(ctx context.Context, deps Deps, records oauthwire.TokenRecords
 	if records.Pod == "" && records.Account == "" {
 		return nil
 	}
-	ended, unread := serviceEnded(ctx, deps, identity.Caller{
+	ended, unread := hasEnded(ctx, deps, deps.SessionEnded, identity.Caller{
 		Pod: records.Pod, Account: identity.Account{Address: records.Account}, IssuedAt: time.Unix(records.Issued, 0),
 	})
 	switch {
@@ -835,14 +837,14 @@ func sessionEnded(ctx context.Context, deps Deps, records oauthwire.TokenRecords
 	return nil
 }
 
-func serviceEnded(ctx context.Context, deps Deps, caller identity.Caller) (ended bool, unread error) {
-	if deps.Ended == nil {
+func hasEnded(ctx context.Context, deps Deps, ask func(ctx context.Context, pod, account string, issued time.Time) (bool, error), caller identity.Caller) (ended bool, unread error) {
+	if ask == nil {
 		return false, nil
 	}
 	ctx, cancel := deps.clock().WithTimeout(ctx, endLimit)
 	defer cancel()
 	reading := deps.Metrics.Reading(ctx, ReadEnd)
-	ended, err := deps.Ended(ctx, caller.Pod, caller.Account.Address, caller.IssuedAt)
+	ended, err := ask(ctx, caller.Pod, caller.Account.Address, caller.IssuedAt)
 	reading(ReadOK, err)
 	return ended && err == nil, err
 }
