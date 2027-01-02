@@ -502,7 +502,7 @@ func (w *Writer) publishRepo(ctx context.Context, lease *pgxpool.Conn, repo stri
 					"issue", decided.Issue, "revision", rev, "pass", decided.Decision.Pass, "missing", len(decided.Decision.Missing))
 			}
 		}
-		conclusion, title, summary := CheckRunText(w.Origin, plan.prs)
+		conclusion, title, summary := CheckRunText("", plan.prs)
 		post := mergewindow.HeadPost{Head: plan.head, Conclusion: conclusion, Title: title, Summary: summary, Revision: revision,
 			Current: current(repo, plan.head, plan.prs)}
 		unchanged, err := w.posted(ctx, lease, repo, post)
