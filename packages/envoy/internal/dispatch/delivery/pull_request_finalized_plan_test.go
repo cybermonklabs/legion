@@ -108,10 +108,11 @@ func TestTheFinalizedLookupReadsNoOtherEventOfTheIssue(t *testing.T) {
 }
 
 // A pass works out the blockers of up to attributionMovesTogether merges ahead of their write, while it holds the locks of
-// what they name, so what it reads follows those merges and not every merge of the repository.
+// what they name. Each of them looks at each other merge of the pass, so what it reads follows the pairs of those merges and
+// not every merge of the repository.
 func TestTheJoinedBlockerReadLeavesTheRepositorysOtherMergesUnread(t *testing.T) {
 	t.Parallel()
-	const unrelated, most, mostOfAnother = 5000, 200, 20
+	const unrelated, most, mostOfAPair = 5000, 200, 3
 	pool, ctx := deliveryTestPool(t)
 	storetest.SeedMergeSources(t, pool)
 	blockEachMergedIssue(t, ctx, pool)
@@ -145,7 +146,7 @@ func TestTheJoinedBlockerReadLeavesTheRepositorysOtherMergesUnread(t *testing.T)
 			t.Fatalf("%s: the merge that three pull requests merged through delivers the blockers %v, want their three issues: %v", pass.name, blockers, err)
 		}
 		statement := recorded.Holding(t, "merge_targets")
-		bound := float64(most + mostOfAnother*(len(pass.merges)-1))
+		bound := float64(most + mostOfAPair*len(pass.merges)*len(pass.merges))
 		for _, mode := range explaintest.PlanCacheModes {
 			plan := explaintest.ExplainBuffered(t, ctx, tx, statement, mode, "json")
 			var read float64
