@@ -112,6 +112,7 @@ func (r *outbox) deliverClosedChildCheckNotice(ctx context.Context, row record.O
 	}
 	if err == nil {
 		r.noticePublished(row, queued.Notice, nil, owner)
+		_, _ = r.notices.Publish(ctx, notify.RoleTopicPrefix+string(claim.ControllerToken(r.project)), row.FirstPublish.Message, notice, row.FirstPublish.DedupeKey)
 	}
 	var refused notify.ErrRefusedByHolder
 	var denied notify.ErrPublishDenied
