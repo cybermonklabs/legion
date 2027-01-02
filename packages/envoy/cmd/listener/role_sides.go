@@ -513,12 +513,6 @@ func (s *roleSides) serves(role string) error {
 	return nil
 }
 
-func readsRoleKeys(environment func(string) (string, bool)) bool {
-	tokenFile, _ := environment(bus.ServiceTokenFileEnvVar)
-	googleAudience, _ := environment(bus.ServiceGoogleAudienceEnvVar)
-	return tokenFile != "" || googleAudience != ""
-}
-
 func newRoleSides(client *bus.Client, machineID string, projects []string, met *metrics.Registry, logger *logging.Logger, ends func(error)) (*roleSides, error) {
 	service, err := newRoleService(client.Connection, machineID, projects)
 	if err != nil {

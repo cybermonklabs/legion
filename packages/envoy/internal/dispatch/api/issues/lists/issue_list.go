@@ -151,7 +151,7 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); onePriority && s.servesPriorityPage(r.Context()) {
 		if page == nil {
 			listing, viewerArgument := apiissues.TextsForViewer(r.Context(), priorityListings, priorityListingsLimited)
-			s.streamIssues(w, r, deadline, listing.keys, append([]any{priority, open}, viewerArgument...), false, nil)
+			s.streamIssues(w, r, deadline, listing.keys, append([]any{priority, open}, viewerArgument...), false, nil, priorityStreamFirstBlocks)
 			return
 		}
 		s.listPriorityPage(w, r, priority, open, page)
@@ -181,7 +181,7 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 		read, roster, arguments = texts.routed.pick(pinned), &judged, append(arguments, argument)
 	}
 	if streamed {
-		s.streamIssues(w, r, deadline, read.keys, arguments, moved, roster)
+		s.streamIssues(w, r, deadline, read.keys, arguments, moved, roster, 1)
 		return
 	}
 	var issues []displaymodel.IssueSummary

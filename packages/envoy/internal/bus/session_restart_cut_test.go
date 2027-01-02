@@ -504,7 +504,8 @@ func restartOnACluster(t *testing.T, consumers *SessionConsumers, sessionID stri
 	for {
 		try, cancel := context.WithTimeout(ctx, restartTimeLimit)
 		start, err := consumers.RestartAtFloor(try, sessionID, filters)
-		unanswered := try.Err() != nil
+		end, _ := try.Deadline()
+		unanswered := !time.Now().Before(end)
 		cancel()
 		if err == nil {
 			return start

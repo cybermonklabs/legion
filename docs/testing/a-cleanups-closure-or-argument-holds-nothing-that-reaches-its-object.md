@@ -55,7 +55,7 @@ So the check flushes the stopped timers before each look (`flushStoppedTimers` i
 A shut-down service that only a stopped timer holds passes.
 One that a running timer, a goroutine or a variable holds fails the run, and so does one that was never shut down.
 The check therefore does not show a stopped timer that keeps a service in memory for hours.
-A settlement timer's callback holds the service and the room's state weakly for that reason (`scheduleSettleAfterLocked` in `packages/envoy/internal/dispatch/docs/service.go`): held strongly, a stopped one keeps its shut-down service for as long as the timer was set for.
+A settlement timer's callback holds the service and the room's state weakly for that reason (`scheduleSettleAfterLocked` in `packages/envoy/internal/dispatch/docs/settlement_timer.go`): held strongly, a stopped one keeps its shut-down service for as long as the timer was set for.
 `TestAScheduledSettlementHoldsNeitherItsServiceNorItsRoom` guards that hold.
 
 `packages/envoy/internal/dispatch/docs` is the only package of this repository that registers a cleanup today, and no repository-wide check holds that true:

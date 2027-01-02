@@ -959,6 +959,8 @@ type roleFrameResult struct {
 	nakUntil time.Time
 }
 
+const roleFrameLeftLine = "listener session relay left a role message to the session's next relay: this pod's receive term is over, or another pod may hold the machine's lease"
+
 func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, reserve func() bool) roleFrameResult {
 	if copied, ours := roleCopyOf(msg, checked); ours {
 		return m.judgeRoleCopy(ctx, sessionID, streamID, msg, copied, reserve)
@@ -970,7 +972,7 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 	role := checked.Role()
 	eventID, _ := roleframe.FieldText("event_id", frame.EventID)
 	leave := func() roleFrameResult {
-		m.logger.Info("listener session relay left a role message to the session's next relay: this pod's receive term is over, or another pod may hold the machine's lease",
+		m.logger.Info(roleFrameLeftLine,
 			slog.String("session_id", sessionID),
 			slog.String("role", role),
 			slog.String("event_id", eventID),

@@ -174,8 +174,8 @@ const handoverReadBound = roleHolderReadTimeout
 // did not answer, and a claimant whose own registration is not recorded with its principal, which
 // its next registration writes.
 // Dispatch lets a session answer a delivery attempt of the session it replaced only where a
-// handover record names it and the two still register as one principal (sessionSuccessorsHandler),
-// so that reply rule is held to this one too.
+// handover record or the replaced session's last list entry names it and the two are one principal
+// (sessionSuccessorsHandler), so that reply rule is held to this one too.
 //
 // Where the private rule hides replaced from the caller, or cannot judge it (unseen), a refusal for
 // what replaced's record says would tell that replaced exists. It is passToldPending with why instead: the

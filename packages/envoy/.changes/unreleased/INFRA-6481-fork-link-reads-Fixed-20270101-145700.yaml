@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Where Dispatch stores the parent's pull request of a number under a fork's name (the App is
+  installed on the parent), an issue link to the fork's pull request of that number owes the fork's
+  merge window a read, and GitHub answers not found (404 or 410) for the fork's pull request of that
+  number. Where the window holds no facts of a pull request of that number, the merge window now logs
+  that answer at info, not as a warning. The read stays owed and comes due each minute, as before.
+  Where the window holds facts of that number, the answer can hide lost access, and it still logs
+  the warning.
+time: 2027-01-01T14:57:00Z
+custom:
+    Issue: INFRA-6481

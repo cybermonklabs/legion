@@ -219,6 +219,13 @@ var (
 
 var viewerFunctions = []string{"dispatch_privacy_active", "dispatch_viewer_projects"}
 
+// viewerProjectsAsInstalled takes the place of dispatch_viewer_projects while another function is proved. The real one reads
+// every project to say whether the viewer sees them all, and a counter does not tell that read from one of the function that
+// asks for the list.
+const viewerProjectsAsInstalled = `create or replace function public.dispatch_viewer_projects() returns text[]
+	language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp
+	as $$ select string_to_array(current_setting('dispatch.viewer_sees', true), ',') || '*'::text $$`
+
 func (c checkCatalog) reachedFrom(function string) (tables []string, dynamic bool) {
 	if tables, dynamic = c.namedFrom(function, false); !dynamic {
 		tables, _ = c.namedFrom(function, true)
@@ -415,8 +422,7 @@ const (
 		values ('document_block', 'cat-window#0', 'catalogueword', 'catalogue hash') on conflict do nothing`
 	catalogueQueuedWindow = `insert into public.embedding_queue (kind, id, text_snapshot, content_hash)
 		values ('document_block', '` + catalogueArtifactID + `#b1', 'catalogueword', 'catalogue hash') on conflict do nothing`
-	catalogueRoster = `update public.route_roster set sessions = '[{"session_id":"cat-session"}]'`
-	catalogueGoing  = `insert into public.going_requests (id, author, project, words, ends_at)
+	catalogueGoing = `insert into public.going_requests (id, author, project, words, ends_at)
 		values ('` + catalogueGoingRequestID + `', '{"kind":"user","id":"a"}', 'CAT', 'catalogue', now()) on conflict do nothing`
 	catalogueTree   = `insert into public.text_trees (sum, mode, version, tree) values ('\xca7a', 1, -1, '\x00') on conflict do nothing`
 	catalogueEvents = `insert into public.events (issue_key, seq, type, actor, payload, notify, created_at)
@@ -529,6 +535,12 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_ask_state_event_keys(array['` + catalogueAskID + `'])`),
 	},
+	"dispatch_block_live_placement": {
+		Rows: []string{`insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('block', 'CAT-1/spec#placed', 'part_of', 'artifact', 'CAT-1/spec', now(), '{"kind":"user","id":"a"}', 1),
+				('block', 'CAT-1/spec#placed', 'state', 'value', 'gone', now(), '{"kind":"user","id":"a"}', 2)`},
+		Calls: ownerCalls(`select public.dispatch_block_live_placement('CAT-1/spec#placed')`),
+	},
 	"dispatch_comment_anchor_keys": {
 		Rows:  []string{catalogueComments},
 		Calls: ownerCalls(`select * from public.dispatch_comment_anchor_keys(array['` + catalogueArtifactID + `']::uuid[])`),
@@ -608,6 +620,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`select * from public.dispatch_issue_inherited_values(array['CAT-2'], null)`,
 			`select * from public.dispatch_issue_inherited_values(array['CAT-2'], '2002-01-01 00:00:00+00')`,
 		),
+		Unread: map[string]string{"projects": "projects is the name of a column there, which holds the viewer's list"},
 	},
 	"dispatch_issue_parent_event_keys": {
 		Rows:  []string{catalogueEvents},
@@ -726,10 +739,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	},
 	"dispatch_may_hide": {
 		Calls: ownerCalls(`select public.dispatch_may_hide()`),
-	},
-	"dispatch_search_coverage_facts": {
-		Rows:  []string{catalogueProject, cataloguePrivateProject, catalogueSession, catalogueRoster},
-		Calls: ownerCalls(`select * from public.dispatch_search_coverage_facts()`),
 	},
 	"dispatch_search_items": {
 		Rows:   catalogueSearched,
@@ -905,7 +914,9 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			catalogueProject, catalogueUnseenProject, catalogueSession,
 			`insert into public.session_projects (session_id, project_key) values ('cat-older', 'CAT')`,
 			`insert into public.session_projects_filled default values on conflict do nothing`,
-			`insert into public.session_owners (session_id, login) values ('cat-older', 'a')`,
+			`insert into public.session_owners (session_id, login) values ('cat-older', 'a'), ('cat-shared', 'a'), ('cat-shared', 'b'), ('cat-listed', 'a')`,
+			`insert into public.agent_sessions (id, person, target_project_keys) values
+				('cat-older', 'a', '{CAT}'), ('cat-shared', 'a', '{CAT}'), ('cat-listed', 'a', '{CATUNSEEN}') on conflict do nothing`,
 			`insert into public.session_reached_projects (session_id, project_key) values ('cat-older', 'CAT')`,
 			catalogueUnseenAccess, catalogueListedSessions, catalogueListedWrites,
 		},
@@ -914,6 +925,8 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`select public.session_content_visible('cat-older', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}')`,
 			`select public.session_content_visible('cat-session', '{"open":true,"private":true,"sees":["CAT"],"person":"a"}')`,
 			`select public.session_content_visible('cat-older', '{"private":true,"sees":["CAT"],"person":"a"}')`,
+			`select public.session_content_visible('cat-shared', '{"private":true,"sees":["CAT"],"person":"a"}')`,
+			`select public.session_content_visible('cat-listed', '{"private":true,"sees":["CAT"],"person":"a"}')`,
 		),
 	},
 	"session_title_readable": {
@@ -1102,6 +1115,11 @@ func proveOneOwnerFunction(ctx context.Context, tx pgx.Tx, name string, required
 	if len(proof.Rows) > 0 {
 		if err := fnTx.QueryRow(ctx, "select array(select key from projects)").Scan(&projects); err != nil {
 			return nil, fmt.Errorf("read projects for %s: %w", name, err)
+		}
+	}
+	if !slices.Contains(viewerFunctions, name) {
+		if _, err := fnTx.Exec(ctx, viewerProjectsAsInstalled); err != nil {
+			return nil, fmt.Errorf("give %s the viewer's projects as installed: %w", name, err)
 		}
 	}
 	if _, err := fnTx.Exec(ctx, "set local role "+store.RequestRole); err != nil {

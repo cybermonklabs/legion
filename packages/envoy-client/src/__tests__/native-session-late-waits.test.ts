@@ -73,7 +73,8 @@ test("rule 13: a wait that an older try of a list hears after the answer holds n
   const rig = idle();
   rig.event({ kind: "changes", changes: [{ id: "x", topic: "T", kind: "follow" }] }).run();
   const older = rig.last("list");
-  rig.advance(5_000).answer("list", STORED);
+  expect(rig.advance(10_000).last("list").call).toBeGreaterThan(older.call);
+  rig.answer("list", STORED);
   answerTo(rig, older, LONG_WAIT);
   const lists = rig.calls("list").length;
   rig.event({ kind: "changes", changes: [{ id: "y", topic: "U", kind: "follow" }] }).run();

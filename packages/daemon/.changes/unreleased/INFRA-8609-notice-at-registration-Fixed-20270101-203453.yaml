@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    An agent that takes its tasks with `dispatch task start` hears of its first task up to 25 seconds
+    sooner. The daemon can send the message before the agent registers its session, and Envoy refuses
+    it then. The daemon now sends it again as soon as the session registers, and no longer waits 30
+    seconds for that. The daemon's log has a line for each such message that Envoy takes, with the
+    session, the launch and what made the daemon send it.
+time: 2027-01-01T20:34:53Z
+custom:
+    Issue: INFRA-8609

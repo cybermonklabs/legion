@@ -384,6 +384,36 @@ func TestADefaultPlanTakesALaterOwnersPlanWhole(t *testing.T) {
 	}
 }
 
+func TestIssuePlansDatesADefaultPlanWhenItPassedOverTheOwnersPlan(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	const issue = "LEG-1"
+	seedIssues(t, pool, "LEG", seededIssue{issue, "todo", nil})
+	id := uuid.NewString()
+	putPlan(t, pool, defaultPlan(id, issue, 1), minute(0))
+	putPlan(t, pool, PlanWrite{
+		ID: id, Issue: issue, Generation: new(int64(1)), Source: new(PlanSourceOwner),
+		Document: PlanDocument{ArtifactID: uuid.NewString(), Version: 3},
+		Tasks:    []PlanTask{{ID: "ui", Steps: []string{"implementer"}}},
+	}, minute(1))
+	selectedAt := minute(2)
+	fallback := defaultPlan(id, issue, 1)
+	fallback.PassesOverOwner = true
+	putPlan(t, pool, fallback, selectedAt)
+	enriched := defaultPlan(id, issue, 1)
+	enriched.Tasks[0].Attesters = &[]PlanAttester{}
+	putPlan(t, pool, enriched, minute(3))
+
+	plans, err := IssuesPlans(t.Context(), pool, []string{issue})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := plans[issue].SelectedPlan()
+	if selected == nil || selected.Plan.Source != PlanSourceDefault || !selected.Made.Equal(selectedAt) {
+		t.Fatalf("want the default plan's selection at %v, got %+v", selectedAt, selected)
+	}
+}
+
 // planLog is every tuple of the log stated about plan id, in the order it was appended.
 func planLog(t *testing.T, pool *store.Pool, id string) []loggedTuple {
 	t.Helper()

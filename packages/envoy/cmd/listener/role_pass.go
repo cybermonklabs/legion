@@ -282,9 +282,9 @@ func (p *rolePass) note(err error) {
 }
 
 func presentsServiceCredential(environment func(string) (string, bool)) bool {
-	_, tokenFile := environment(bus.ServiceTokenFileEnvVar)
-	_, googleAudience := environment(bus.ServiceGoogleAudienceEnvVar)
-	return tokenFile || googleAudience
+	tokenFile, _ := environment(bus.ServiceTokenFileEnvVar)
+	googleAudience, _ := environment(bus.ServiceGoogleAudienceEnvVar)
+	return tokenFile != "" || googleAudience != ""
 }
 
 func takesNoRolePass(deps *listenerDeps, environment func(string) (string, bool)) string {

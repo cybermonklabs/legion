@@ -131,7 +131,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 
 func TestEarlyFamilyListenerLanesAreLostByTheStatedGrantsAlone(t *testing.T) {
 	const relayReceipts = "notifications.envoy.relayreply.>"
-	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"FIXTURE"}, storeWords, tableDaemonAccount)
+	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"FIXTURE"}, storeWords, jetStreamWord, tableDaemonAccount)
 	require.NoError(t, err)
 	for _, lane := range []string{
 		"notifications.envoy.kept.role.>", "notifications.envoy.kept.expired.>", "notifications.envoy.kept.for.>", "notifications.envoy.kept.for.*.role.>",
@@ -251,7 +251,7 @@ func TestEarlyFamilyGrants(t *testing.T) {
 	requireEarlyFamilyDenies(t, "Edge", built, earlyFamilyBuilder(t, "Edge"))
 	require.Equal(t, []string{"notifications.envoy.resume.>"}, natsgrant.Dispatch(machine, storeWords).PublishDeny, "a pin rule compares the builder's own list")
 
-	grants, err := natsgrant.Grants("ses_a", []string{machine}, []string{"FIXTURE"}, storeWords, tableDaemonAccount)
+	grants, err := natsgrant.Grants("ses_a", []string{machine}, []string{"FIXTURE"}, storeWords, jetStreamWord, tableDaemonAccount)
 	require.NoError(t, err)
 	for label, grant := range grants {
 		name := earlyFamilyName(label)
@@ -335,8 +335,8 @@ func TestEarlyFamilyExports(t *testing.T) {
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldClientsOperator", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
 		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "NativeSession", "OSSVFind", "OSSVFindConsumers",
 		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "OperatorReleasedIn", "ProofFrontier",
-		"RoleDispatch", "RoleListener", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionPattern", "SessionWatch",
-		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
+		"RoleDispatch", "RoleDispatchListener", "RoleListener", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionPattern", "SessionWatch",
+		"StepDown", "Topology", "WakeAdvisories", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
 		"WithinProjects(Daemon)", "kind:broker-wake", "kind:catchup-store", "kind:fanout", "kind:role-storage", "kind:session-move",
 	}, names)
 	for _, row := range earlyFamilyRows() {

@@ -273,9 +273,10 @@ func TestImportedPullLaunchWithNoRecordedStartReachesConfirmation(t *testing.T) 
 			st, rig := taskCustodyTestStore(t), newIssueRig(t)
 			rig.sup.store, rig.sup.deps.Store = st, st
 			if row.podRuntime {
-				rig.sup.deps.Runtime = &productionPodRuntime{Runtime: rig.rt}
+				pod := productionPodRuntime{Runtime: rig.rt, startPod: newProductionPod}
+				rig.sup.deps.Runtime = &pod
 				if row.worktrees {
-					rig.sup.deps.Runtime = &assignedTaskPodRuntime{productionPodRuntime{Runtime: rig.rt}}
+					rig.sup.deps.Runtime = &assignedTaskPodRuntime{pod}
 				}
 			}
 			rig.sup.deps.Specs = custodyPlacementSpecs{}

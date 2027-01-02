@@ -54,6 +54,21 @@ func TestTheStateOfARunSaysThatItsLauncherHoldsAnEnd(t *testing.T) {
 	}
 }
 
+func TestTheStateOfARunSaysWhetherItsTurnHasAskedTheModel(t *testing.T) {
+	t.Parallel()
+	out := &lockedBuffer{}
+	m := &manager{role: "tester", private: t.TempDir(), requests: map[string]request{}, writer: shimwire.NewWriter(out)}
+	m.child = &child{generation: 9, pid: 42}
+	daemon := &agentDaemon{m: m, generation: 9, active: m.child}
+	for i, unasked := range []bool{true, false} {
+		daemon.Changed(agentrun.State{Conversation: "ses-1", Turn: "turn-1", Unasked: unasked})
+		testwait.Eventually(t, "the launcher sends its state", func() bool { return strings.Count(out.String(), "\n") > i })
+		if last := decodeStates(t, out.String())[i].Child; last == nil || last.Agent == nil || last.Agent.Turn != "turn-1" || last.Agent.Unasked != unasked {
+			t.Errorf("the state = %#v, want that turn-1 runs, and that it has asked the model nothing: %t", last, unasked)
+		}
+	}
+}
+
 // The state of the turn's start is held up at the token's file, and the turn ends meanwhile.
 func TestTheLastStateOfATurnThatEndedAtOnceNamesNoTurn(t *testing.T) {
 	t.Parallel()

@@ -102,7 +102,7 @@ var nativeAbsent = []string{
 	natsgrant.KindDaemon, natsgrant.KindClickHouse, natsgrant.KindIntakeReceiver, natsgrant.KindBrokerWake, natsgrant.KindCatchupCensus,
 	natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
 	natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill,
-	natsgrant.KindCaptureRead, natsgrant.KindSessionMove, natsgrant.KindSessionWatch,
+	natsgrant.KindCaptureRead, natsgrant.KindSessionMove, natsgrant.KindSessionWatch, natsgrant.KindWakeAdvisories,
 }
 
 func declareNative() (Layout, error) {
@@ -220,9 +220,11 @@ type nativeBuilder struct {
 // answer delivered to a call that crosses by its exact name. A store of the role service is deleted there by the
 // operator's user of the account that holds it.
 func OperatorAtNative() natsgrant.Permissions {
-	grant := natsgrant.Operator("")
+	grant := natsgrant.Operator(natsgrant.OperatorPhaseReleased)
 	moves := natsgrant.StepDown().Publish
-	grant.Publish = slices.DeleteFunc(grant.Publish, func(call string) bool { return slices.Contains(moves, call) })
+	grant.Publish = slices.DeleteFunc(grant.Publish, func(call string) bool {
+		return slices.Contains(moves, call) || strings.HasPrefix(call, "$JS.API.STREAM.DELETE.")
+	})
 	return grant
 }
 

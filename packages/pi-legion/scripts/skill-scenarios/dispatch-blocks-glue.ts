@@ -620,7 +620,7 @@ const SPLIT_KITS_GLUE = {
         readPreparedArtifactUpload:
           /^func \(\w+ \*Server\) readPreparedArtifactUpload\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ \*documentkit\.ArtifactUploadPreparation\) \(documentkit\.ArtifactUploadInput, bool\)/,
         FileUnderRoleNameRefusal:
-          /^func FileUnderRoleNameRefusal\(\w+ core\.ArtifactTarget, \w+, \w+ string, \w+ \*model\.Artifact, \w+ string\) error/,
+          /^func FileUnderRoleNameRefusal\(\w+ (?:core|sightkit)\.ArtifactTarget, \w+, \w+ string, \w+ \*model\.Artifact, \w+ string\) error/,
         createRoleNameRefusal: /^func createRoleNameRefusal\(\w+, \w+, \w+ string\) error/,
         blankWriteToADocumentThatExists:
           /^func blankWriteToADocumentThatExists\(\w+ string, \w+ model\.Artifact\) error/,
@@ -857,14 +857,14 @@ export const UPLOAD_RECOVERY_GLUE = {
       source: "dispatch-blocks-api-kits-with-upload-recovery.go",
       declares: {
         UploadArtifactFor:
-          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ core\.ArtifactTarget, \w+ core\.RecoveryHandle\[(?:core|wirekit)\.UploadRecovery\]\)/,
+          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ (?:core|sightkit)\.ArtifactTarget, \w+ core\.RecoveryHandle\[(?:core|wirekit)\.UploadRecovery\]\)/,
       },
     },
     kitsWithoutRecovery: {
       source: "dispatch-blocks-api-kits-without-upload-recovery.go",
       declares: {
         UploadArtifactFor:
-          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ core\.ArtifactTarget\)/,
+          /^func \(\w+ \*Server\) UploadArtifactFor\(\w+ http\.ResponseWriter, \w+ \*http\.Request, \w+ (?:core|sightkit)\.ArtifactTarget\)/,
       },
     },
   },

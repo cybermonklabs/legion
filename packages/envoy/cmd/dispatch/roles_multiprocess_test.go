@@ -158,6 +158,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "search-items-worker", otherTest: "TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops"},
 	{name: "version-words:", otherTest: "TestAVersionWhoseBuilderStoppedGetsItsWordsFromAnotherOne"},
 	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
+	{name: "search-index-compaction-end", otherTest: "TestAStepThatSeveralProcessesFindWaitedForGetsOneCancel"},
 	{name: "search-index-write-out", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
 	{name: "search-item-lengths", otherTest: "TestOneSessionAtATimeCountsTheLengthsAndNoneSoonAfterAnother"},
 	{name: "search-pages-warm", otherTest: "TestAPassOverTheSearchPagesCutShortIsLeftToTheNext"},
@@ -540,6 +541,7 @@ var workerAloneWork = []workerAloneRow{
 		"TestAProcessWithTheOneKeywordListReadsTheSearchPages",
 		"TestTheSearchPagesAreReadOnceForEachStartOfTheDatabase",
 	}},
+	{job: jobSearchIndexReport, check: (*workerAloneRig).checkSearchIndexReport},
 	{job: jobMergeWindowJournalPrune, seed: (*workerAloneRig).seedMergeWindowJournal, check: workerAloneSQL(`select
 		not exists (select from merge_window_events where repo = 'acme/alone')
 		and not exists (select from merge_window_dispatch_changes where issue = 'ACME-1' and source_id = 'alone')`)},

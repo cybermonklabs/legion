@@ -34,7 +34,7 @@ const (
 )
 
 var searchStepsOfAFullSearch = []string{
-	searchkit.SearchStepNumnodeForTest, searchkit.SearchStepMeaningSlotForTest, searchkit.SearchStepEmbedForTest, searchkit.SearchStepEmbedWaitForTest, searchkit.SearchStepBM25ReadForTest,
+	searchkit.SearchStepNumnodeForTest, searchkit.SearchStepMeaningSlotForTest, searchkit.SearchStepEmbedForTest, searchkit.SearchStepEmbedWait, searchkit.SearchStepBM25ReadForTest,
 	searchkit.SearchStepStatementForTest, searchkit.SearchStepKeywordFallbackForTest,
 }
 
@@ -113,7 +113,7 @@ func requireAnsweredByKeyAlone(t *testing.T, what string, answer issueKeyAnswer,
 	if answer.record.Total != nil {
 		recorded = *answer.record.Total
 	}
-	if answer.record.Shape != searchkit.SearchShapeIssueKey || answer.record.Status != core.SearchOutcomeOKForTest || recorded != total ||
+	if answer.record.Shape != searchkit.SearchShapeIssueKey || answer.record.Status != core.SearchOutcomeOK || recorded != total ||
 		!slices.Equal(answer.record.ResultIDs, ids) {
 		t.Errorf("%s records the shape %q, status %q, total %d and results %v; want %q, ok, %d and %v", what,
 			answer.record.Shape, answer.record.Status, recorded, answer.record.ResultIDs, searchkit.SearchShapeIssueKey, total, ids)
@@ -447,7 +447,7 @@ func TestAnExactKeySearchKeepsItsRemainingDeadline(t *testing.T) {
 				apitest.DrainSearchItems(t, t.Context(), w.database)
 				alice := model.BrowserActor("alice")
 				ctx := core.WithRequestViewerForTest(t.Context(), alice)
-				parameters := searchkit.SearchParameters{Text: w.issue, Kinds: searchkit.SearchIssuesAloneForTest, Limit: searchkit.SearchDefaultLimitForTest,
+				parameters := searchkit.SearchParameters{Text: w.issue, Kinds: searchkit.SearchIssuesAloneForTest, Limit: searchkit.SearchDefaultLimit,
 					Viewer: apitest.EveryProjectViewer, Who: alice, Clock: fake, Deadline: fake.Now().Add(row.left)}
 				sent := func(sql string) string { return sql }
 				if name == "past text" {

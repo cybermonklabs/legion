@@ -6,7 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/lossdispatchtest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/ciphertoken",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/access/lossnotes",
         "//packages/envoy/internal/dispatch/api",

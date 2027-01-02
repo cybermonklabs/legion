@@ -89,6 +89,13 @@ func (p *pausedTaskStarts) observe(ctx context.Context, w *workflowRuntime, snap
 	return nil
 }
 
+// observeReturn records reported work that waits to be returned. Its next attempt does not exist yet.
+func (p *pausedTaskStarts) observeReturn(slot dispatch.WorkflowTaskSlot) {
+	if p != nil {
+		p.rows = append(p.rows, store.PauseTaskStart{Task: slot.Key})
+	}
+}
+
 func (w *workflowRuntime) heldTaskStartClaim(ctx context.Context, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) (claim.Token, error) {
 	issue := cmp.Or(attempt.TeamIssue, snapshot.Issue)
 	outside := issue != snapshot.Issue

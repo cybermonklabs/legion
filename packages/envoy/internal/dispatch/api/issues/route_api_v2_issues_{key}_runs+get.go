@@ -39,8 +39,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/issues/{key}/runs", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Read:  core.AnswersAtACut(core.ReadNoHistory, issueRunsAtACutText),
-		Description: "Every run of the steps of the issue's workflow, with the tasks of its plan, its attestations and the sessions " +
-			"that hold its roles, all read from one snapshot. The answer is whole: it has no pages and no limit, and a part that cannot be " +
+		Description: "Every run of the steps of the issue's workflow, with the tasks of its plan and, for a full member, its attestations and " +
+			"the sessions that hold its roles, all read from one snapshot. The answer is whole: it has no pages and no limit, and a part that cannot be " +
 			"read fails the request, so a run that is not in runs is a run that Dispatch does not hold or that the caller may not see. " +
 			"runs holds the runs of every task and every generation, those of a task that no plan names too, in the order in which they were " +
 			"made, then by id: neither changes, so a run that starts or ends moves no other run. A run's task, generation, kind and step " +
@@ -53,10 +53,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"planned, each step the plan gives the task, its place from 1, its role or role:key, and its state among the runs of the plan's " +
 			"own generation: not started, running, or the result of its newest run. " +
 			"attestations holds the attestations as GET /api/v2/issues/{key}/attestations answers them. " +
-			"holders is each session that holds a role of the issue, as the Legion daemon last published them: " + issueRoleHoldersText +
+			"holders is each session that holds a role of the issue, as the Legion daemon last published them: " + seenIssueRoleHoldersText +
 			", two sessions of one role among them, each {role, session, claim, works_step, recorded_at}, by role then session. A reader that " +
 			"wants one session of a role takes the one with works_step, then the newest recorded_at, then the greatest session. " +
 			"holders_revision is the revision that PUT /api/v2/issues/{key}/role-holder-set takes as expected_revision. " +
+			"To a limited member the answer has no attestations, no holders and no holders_revision, as the routes of these parts refuse " +
+			"them. " +
 			"include=conversation_sessions adds the sessions of the runs and the handoffs whose agent conversation the reader can open, " +
 			"sorted: [] for a credential that does not act for a person. A closed issue's read too, and an issue with no plan and no run " +
 			"answers [] for each. 404 ISSUE_NOT_FOUND for an issue that does not exist.",

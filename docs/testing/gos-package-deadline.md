@@ -14,12 +14,15 @@ A new test of a subject that has more than one goes to the one of its topic:
 |`artifacts`|artifacts: uploads, versions, approvals, reviews and reads, a document's socket and its search, and suggestions of similar issues|
 |`issues`|an issue's fields, tree, links and steps|
 |`issuelists`|the lists of issues and their query plans|
-|`issuestate`|status changes, closes, claims and role holders|
+|`issuestate`|status changes, a parent's status, folds, claims and role holders|
+|`closes`|an issue's close: its checks, its asks and what it settles; its park, its stop and its reopen|
 |`legion`|Legion's fence, board, issues and agents, and the reports and the reviews of its runs|
 |`workflow`|Legion's plans and tasks, their approval and settlement, and a parent's approval|
 |`projects`|projects, priorities and ranks|
 |`rest`|the server beside its subjects: turns, rooms, sockets and answers|
 |`writes`|what each write does for each caller and each state of its target, the room state that it leaves, and the broker and the listener|
+|`routes`|the routes: their lists, documents, callers and tours; an issue's timeline and the speed of the feeds|
+|`requests`|what a request does on any route: its caller, its key, its reads and writes|
 
 A pattern that takes several of them (`./...`, `./internal/dispatch/...`) runs them beside each other on one database service, so each takes longer than it does alone.
 Every command that runs one of these packages whole, by name or in a pattern, passes `-timeout 20m`:
@@ -145,7 +148,7 @@ The `go_test` targets of `internal/dispatch/delivery` and `internal/dispatch/sto
 `bazel/test-inventory.sh` checks that every test file has a target and that each declared deadline fits its Bazel timeout and runner.
 
 To run the store's Go tests with the same targets as CI, give the remote runner the suite `store_test`, which holds every shard and every `go_test_part` of the package.
-Each target starts its own PostgreSQL server, except `store_calibration_test`, which needs none.
+Each target starts its own PostgreSQL server, except `store_calibration_test` and `store_migration_files_test`, which need none.
 `store_builtin_ranker_test` runs a plain build on PostgreSQL 17; each `store_down_files_<part>_test` and `store_generated_sql_test` run the same build on PostgreSQL 18.
 `store_policy_rule_postgres17_test` runs under the race detector on PostgreSQL 17, and the other targets do on PostgreSQL 18.
 To rerun a test in a separate part, use that part's Bazel label.
