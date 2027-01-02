@@ -18,18 +18,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-var resumeSession = listenerSession{
-	SessionID: "resume-session", Title: "resume", Roles: []string{}, Capabilities: []string{"btw", "aside", "steer"},
-}
+var resumeSession = envoytest.Live("resume-session", "resume", "btw", "aside", "steer")
 
 type deliveryUnderTest struct {
 	what, table, key string
@@ -99,9 +97,9 @@ func requireDeliveredOnce(t *testing.T, pair *dispatchPair, listener *fakeListen
 		}
 		t.Logf("%s read sent %v after the row began waiting, %v inside its %v bound",
 			delivery.what, waited.Round(time.Millisecond), (within - waited).Round(time.Millisecond), within)
-		if sends := listener.sendsUnder(delivery.key); len(sends) != 1 || sends[0].Duplicate || sends[0].Recipient != resumeSession.SessionID {
+		if sends := listener.sendsUnder(delivery.key); len(sends) != 1 || sends[0].Duplicate || sends[0].Session != resumeSession.ID {
 			t.Errorf("%s: the listener answered %+v under %s; want one new send to %s",
-				delivery.what, sends, delivery.key, resumeSession.SessionID)
+				delivery.what, sends, delivery.key, resumeSession.ID)
 		}
 		if receipts := delivery.receipts(t, pair.database); receipts != 1 {
 			t.Errorf("%s: attempt 1 has %d delivery receipts, want one", delivery.what, receipts)
@@ -164,24 +162,23 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 	t.Run("killed while sending", func(t *testing.T) {
 		t.Parallel()
 		dispatchSlots.reserve(t, 2)
-		listener := startFakeListener(t, resumeSession)
-		sends := listener.hold(listenerSend)
-		env := listener.quickSweepEnv()
-		env["DISPATCH_TEST_ENVOY_CALL_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
-		pair := startPair(t, env)
+		pair := newPair(t)
+		listener := startFakeListener(t, pair.nats, resumeSession)
+		sends := listener.hold(envoytest.AskResolve)
+		pair.start(t, listener.quickSweepEnv())
 		holder, _ := waitForPublisher(t, pair)
 		project := uniqueProjectKey(t, "RSM")
 		pair.a.createProject(t, project, "Resumed deliveries")
 		issue, _ := pair.a.createIssueIn(t, project, "Mentioned while sending", "spec")
 
-		pair.a.sendInBackground(http.MethodPost, "/api/v1/agents/"+resumeSession.SessionID+"/messages",
+		pair.a.sendInBackground(http.MethodPost, "/api/v1/agents/"+resumeSession.ID+"/messages",
 			`{"body":"A direct message","delivery":"steer"}`)
 		direct := sends.next(t, "the direct message's send")
 		pair.a.sendInBackground(http.MethodPost, "/api/v1/issues/"+issue+"/comments",
-			fmt.Sprintf(`{"body":"A mention","mentions":[{"target":"session:%s"}]}`, resumeSession.SessionID))
+			fmt.Sprintf(`{"body":"A mention","mentions":[{"target":"session:%s"}]}`, resumeSession.ID))
 		mention := sends.next(t, "the mention's send")
-		if !strings.Contains(mention.subject, ":session:"+resumeSession.SessionID+":") {
-			t.Fatalf("the send after the direct message's is %s %s, want the mention's: the 5 s call window no longer ends a held call, so no retry of one comes first", mention.route, mention.subject)
+		if !strings.Contains(mention, ":session:"+resumeSession.ID+":") {
+			t.Fatalf("the send after the direct message's is under %s, want the mention's", mention)
 		}
 		var broadcast struct {
 			Recipients []struct {
@@ -192,17 +189,16 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		}
 		answer := pair.a.call(t, http.MethodPost, "/api/v2/broadcasts", fmt.Sprintf(
 			`{"body":"A broadcast","delivery":"steer","session_ids":[%q]}`,
-			resumeSession.SessionID), http.StatusCreated)
+			resumeSession.ID), http.StatusCreated)
 		if err := json.Unmarshal(answer, &broadcast); err != nil || len(broadcast.Recipients) != 1 || broadcast.Recipients[0].Message.ID == "" {
 			t.Fatalf("read the broadcast's one recipient: %v: %s", err, answer)
 		}
 
 		holder.kill(t)
-		requireAbandoned(t, direct, mention)
 		sends.Release()
 		requireDeliveredOnce(t, pair, listener, relayWait,
-			messageDelivery("the direct message", direct.subject),
-			mentionDelivery("the mention", mention.subject),
+			messageDelivery("the direct message", direct),
+			mentionDelivery("the mention", mention),
 			messageDelivery("the broadcast recipient's message", broadcast.Recipients[0].Message.ID+":steer"),
 		)
 	})
@@ -210,21 +206,19 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 	t.Run("killed before the send", func(t *testing.T) {
 		t.Parallel()
 		dispatchSlots.reserve(t, 2)
-		listener := startFakeListener(t, resumeSession)
-		lookups := listener.hold(listenerRegistry)
-		env := listener.quickSweepEnv()
-		env["DISPATCH_TEST_ENVOY_CALL_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
-		pair := startPair(t, env)
+		pair := newPair(t)
+		listener := startFakeListener(t, pair.nats, resumeSession)
+		lookups := listener.hold(envoytest.AskRead)
+		pair.start(t, listener.quickSweepEnv())
 		holder, _ := waitForPublisher(t, pair)
-		pair.a.sendInBackground(http.MethodPost, "/api/v1/agents/"+resumeSession.SessionID+"/messages",
+		pair.a.sendInBackground(http.MethodPost, "/api/v1/agents/"+resumeSession.ID+"/messages",
 			`{"body":"Stored, then killed","delivery":"steer"}`)
-		lookup := lookups.next(t, "the direct message's registry read")
+		lookups.next(t, "the direct message's lookup")
 		holder.kill(t)
-		requireAbandoned(t, lookup)
 		lookups.Release()
 		var messageID string
 		if err := pair.database.Pool.QueryRow(context.Background(),
-			`select id::text from messages where target = $1`, "session:"+resumeSession.SessionID,
+			`select id::text from messages where target = $1`, "session:"+resumeSession.ID,
 		).Scan(&messageID); err != nil {
 			t.Fatalf("read the stored message: %v", err)
 		}
@@ -235,7 +229,7 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 
 func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, path, body string) string {
 	t.Helper()
-	sends := listener.hold(listenerSend)
+	sends := listener.hold(envoytest.AskResolve)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	local := make(chan string, 1)
@@ -273,7 +267,7 @@ func cancelOnceHeld(t *testing.T, p *dispatchProcess, listener *fakeListener, pa
 		})
 	}
 	sends.Release()
-	return held.subject
+	return held
 }
 
 func sweepPastGiveUp(t *testing.T) time.Duration {
@@ -287,19 +281,19 @@ func sweepPastGiveUp(t *testing.T) time.Duration {
 func TestASendWhoseRequestIsCancelledAfterItsCommitReachesItsRecipient(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	listener := startFakeListener(t, resumeSession)
-	env := listener.processEnv()
-	env["DISPATCH_TEST_ENVOY_CALL_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
+	pair := newPair(t)
+	listener := startFakeListener(t, pair.nats, resumeSession)
+	env := listener.env()
 	env["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"] = sweepPastGiveUp(t).String()
-	pair := startPair(t, env)
+	pair.start(t, env)
 	project := uniqueProjectKey(t, "CNL")
 	pair.a.createProject(t, project, "Cancelled requests")
 	issue, _ := pair.a.createIssueIn(t, project, "Mentioned, then cut off", "spec")
 
-	direct := cancelOnceHeld(t, pair.a, listener, "/api/v1/agents/"+resumeSession.SessionID+"/messages",
+	direct := cancelOnceHeld(t, pair.a, listener, "/api/v1/agents/"+resumeSession.ID+"/messages",
 		`{"body":"Cut off after its commit","delivery":"steer"}`)
 	mention := cancelOnceHeld(t, pair.a, listener, "/api/v1/issues/"+issue+"/comments",
-		fmt.Sprintf(`{"body":"A mention cut off after its commit","mentions":[{"target":"session:%s"}]}`, resumeSession.SessionID))
+		fmt.Sprintf(`{"body":"A mention cut off after its commit","mentions":[{"target":"session:%s"}]}`, resumeSession.ID))
 	requireDeliveredOnce(t, pair, listener, 15*time.Second,
 		messageDelivery("the direct message", direct),
 		mentionDelivery("the mention", mention),
@@ -321,17 +315,17 @@ func takeOverDeliveries(t *testing.T, database *store.Store, messageBody, commen
 	}
 	direct = messageDelivery("the direct message", storedID("messages", messageBody)+":steer")
 	mention = mentionDelivery("the mention",
-		storedID("comments", commentBody)+":session:"+resumeSession.SessionID+":steer")
+		storedID("comments", commentBody)+":session:"+resumeSession.ID+":steer")
 	return direct, mention
 }
 
 func sendDuringTakeOver(t *testing.T, p *dispatchProcess, database *store.Store, issue, what string) (direct, mention deliveryUnderTest) {
 	t.Helper()
 	messageBody, commentBody := "A direct message "+what, "A mention "+what
-	p.sendInBackground(http.MethodPost, "/api/v1/agents/"+resumeSession.SessionID+"/messages",
+	p.sendInBackground(http.MethodPost, "/api/v1/agents/"+resumeSession.ID+"/messages",
 		fmt.Sprintf(`{"body":%q,"delivery":"steer"}`, messageBody))
 	p.sendInBackground(http.MethodPost, "/api/v1/issues/"+issue+"/comments",
-		fmt.Sprintf(`{"body":%q,"mentions":[{"target":"session:%s"}]}`, commentBody, resumeSession.SessionID))
+		fmt.Sprintf(`{"body":%q,"mentions":[{"target":"session:%s"}]}`, commentBody, resumeSession.ID))
 	return takeOverDeliveries(t, database, messageBody, commentBody)
 }
 
@@ -349,7 +343,7 @@ func requireWaitingOutTheTakeOver(t *testing.T, database *store.Store, listener 
 		return held
 	}
 	testwait.Until(t, "the relay to wait out the take-over: at least 5 reads of the session during it, with every attempt pending under its claim", func() (lazyText, bool) {
-		reads := listener.readsDuringTakeOver(resumeSession.SessionID)
+		reads := listener.readsDuringTakeOver(resumeSession.ID)
 		waiting := reads >= 5
 		for _, delivery := range deliveries {
 			waiting = waiting && claimed(delivery)
@@ -372,11 +366,11 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 	t.Run("sent during the take-over", func(t *testing.T) {
 		t.Parallel()
 		dispatchSlots.reserve(t, 2)
-		listener := startFakeListener(t, resumeSession)
-		env := listener.processEnv()
-		env["DISPATCH_TEST_ENVOY_CALL_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
+		pair := newPair(t)
+		listener := startFakeListener(t, pair.nats, resumeSession)
+		env := listener.env()
 		env["DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW"] = testwait.UntilGiveUp(t).String()
-		pair := startPair(t, env)
+		pair.start(t, env)
 		project := uniqueProjectKey(t, "TKO")
 		pair.a.createProject(t, project, "Listener take-over")
 		issue, _ := pair.a.createIssueIn(t, project, "Mentioned during a take-over", "spec")
@@ -387,7 +381,7 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 		defer func() {
 			for _, delivery := range []deliveryUnderTest{direct, mention} {
 				if !listener.metStartingGate(delivery.key) {
-					t.Errorf("%s: no send under %s met the starting gate; the row must cover a send answered 503 "+
+					t.Errorf("%s: no send under %s met the starting gate; the row must cover a send that gets "+
 						"\"service starting\"", delivery.what, delivery.key)
 				}
 				waits := delivery.chosenWaits(t, pair.database)
@@ -410,10 +404,11 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 	t.Run("sent to a session the listener never knows", func(t *testing.T) {
 		t.Parallel()
 		dispatchSlots.reserve(t, 2)
-		listener := startFakeListener(t, resumeSession)
-		env := listener.processEnv()
+		pair := newPair(t)
+		listener := startFakeListener(t, pair.nats, resumeSession)
+		env := listener.env()
 		env["DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW"] = quickTakeoverWindow.String()
-		pair := startPair(t, env)
+		pair.start(t, env)
 		conn := testnats.Connect(t, pair.nats)
 		t.Cleanup(conn.Close)
 		js, err := conn.JetStream(testnats.MaxWait(t))
@@ -472,8 +467,9 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 	t.Run("killed during the wait", func(t *testing.T) {
 		t.Parallel()
 		dispatchSlots.reserve(t, 2)
-		listener := startFakeListener(t, resumeSession)
-		pair := startPair(t, listener.quickSweepEnv())
+		pair := newPair(t)
+		listener := startFakeListener(t, pair.nats, resumeSession)
+		pair.start(t, listener.quickSweepEnv())
 		holder, _ := waitForPublisher(t, pair)
 		project := uniqueProjectKey(t, "TKK")
 		pair.a.createProject(t, project, "Killed during a take-over")

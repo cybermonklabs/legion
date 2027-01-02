@@ -1,20 +1,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -34,82 +33,68 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 		arrived                      time.Time
 	}
 	var mu sync.Mutex
-	var frames []receivedFrame
-	seen := map[string]bool{}
+	arrived := map[string]time.Time{}
 	var answer atomic.Bool
 	held := make(chan struct{}, 1)
 	release := make(chan struct{})
 	letRelease := sync.OnceFunc(func() { close(release) })
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+writer:
-			_, _ = fmt.Fprintf(w, `{"session_id":%q,"state":"live","machine_id":"m1","host":"m1","capabilities":["btw","steer"],"roles":[]}`, writer)
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			if !answer.Load() {
-				select {
-				case held <- struct{}{}:
-				default:
-				}
-				<-release
-				connection, _, err := w.(http.Hijacker).Hijack()
-				if err != nil {
-					t.Errorf("hijack the killed process's held send: %v", err)
-					return
-				}
-				_ = connection.Close()
-				return
-			}
-			var send struct {
-				TargetSession  string `json:"target_session"`
-				IdempotencyKey string `json:"idempotency_key"`
-				Payload        string `json:"payload"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
-				t.Errorf("decode the successor's send: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			var frame struct {
-				Event struct {
-					Payload struct {
-						ID   string `json:"id"`
-						Body string `json:"body"`
-					} `json:"payload"`
-				} `json:"event"`
-				Delivery struct {
-					Mode string `json:"mode"`
-				} `json:"delivery"`
-			}
-			if err := json.Unmarshal([]byte(send.Payload), &frame); err != nil {
-				t.Errorf("decode the successor's frame: %v", err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			mu.Lock()
-			duplicate := seen[send.IdempotencyKey]
-			seen[send.IdempotencyKey] = true
-			frames = append(frames, receivedFrame{
-				key: send.IdempotencyKey, session: send.TargetSession,
-				id: frame.Event.Payload.ID, body: frame.Event.Payload.Body, mode: frame.Delivery.Mode,
-				arrived: time.Now(),
-			})
-			count := len(frames)
-			mu.Unlock()
-			_, _ = fmt.Fprintf(w, `{"event_id":"definition-envelope-%d","recipient":%q,"duplicate":%t}`, count, send.TargetSession, duplicate)
-		default:
-			w.WriteHeader(http.StatusNotFound)
+	asked := envoytest.Live(writer, "", "btw", "steer")
+	asked.MachineID, asked.Host = "m1", "m1"
+	listener := startBusEnvoy(t, asked)
+	listener.Before(func(ctx context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskResolve {
+			return nil
 		}
-	}))
-	t.Cleanup(listener.Close)
+		if answer.Load() {
+			mu.Lock()
+			defer mu.Unlock()
+			arrived[call.Send.EventID] = time.Now()
+			return nil
+		}
+		select {
+		case held <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return envoytest.Unanswered("the process that asked is gone")
+	})
+	received := func() []receivedFrame {
+		sends := listener.Sends()
+		type frame struct {
+			Event struct {
+				Payload struct {
+					ID   string `json:"id"`
+					Body string `json:"body"`
+				} `json:"payload"`
+			} `json:"event"`
+			Delivery struct {
+				Mode string `json:"mode"`
+			} `json:"delivery"`
+		}
+		frames := make([]receivedFrame, len(sends))
+		mu.Lock()
+		defer mu.Unlock()
+		for i, sent := range envoytest.Frames[frame](t, sends) {
+			frames[i] = receivedFrame{
+				key: sends[i].Key, session: sends[i].Session,
+				id: sent.Event.Payload.ID, body: sent.Event.Payload.Body, mode: sent.Delivery.Mode,
+				arrived: arrived[sends[i].EventID],
+			}
+		}
+		return frames
+	}
 	t.Cleanup(letRelease)
 	stand := modeltest.New(t, modeltest.Rule{Reply: modeltest.Reply{Text: `{"definitions":[{"words":"store","meaning":"The table that keeps the drafts.","links":[]}]}`}})
+	env := listener.env()
+	env["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"] = sideQuestionKillSweepInterval.String()
+	env["DISPATCH_TEST_MODEL_URL"] = stand.URL
 	options := dispatchOptions{
+		NATSURL:    listener.natsURL,
 		SigningKey: "define-side-question-kill-key",
-		Env: standInGroup(rewriteDefineModel, "anthropic", map[string]string{
-			"ENVOY_URL": listener.URL,
-			"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": sideQuestionKillSweepInterval.String(),
-			"DISPATCH_TEST_MODEL_URL":                  stand.URL,
-		}),
+		Env:        standInGroup(rewriteDefineModel, "anthropic", env),
 	}
 	killed := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 	var next *dispatchProcess
@@ -123,7 +108,7 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	})
 	killed.waitHealthy(t)
 	key, _ := killed.createIssue(t)
-	asked := killed.send(t, http.MethodPost, "/api/v1/issues/"+key+"/asks", fmt.Sprintf(`{
+	opened := killed.send(t, http.MethodPost, "/api/v1/issues/"+key+"/asks", fmt.Sprintf(`{
 		"question":"Should the store keep the drafts for a week?",
 		"options":[{"label":"Keep them","description":"A week."},{"label":"Drop them","description":"At once."}],
 		"actor":{"kind":"session","id":%q}
@@ -131,8 +116,8 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	var ask struct {
 		ID string `json:"id"`
 	}
-	if err := json.Unmarshal(asked.body, &ask); err != nil || asked.status != http.StatusCreated || ask.ID == "" {
-		t.Fatalf("open the writer's ask: %v: %s", err, asked)
+	if err := json.Unmarshal(opened.body, &ask); err != nil || opened.status != http.StatusCreated || ask.ID == "" {
+		t.Fatalf("open the writer's ask: %v: %s", err, opened)
 	}
 	posted := make(chan error, 1)
 	go func() {
@@ -196,7 +181,7 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 			side_question_claimed_at = now() - interval '20 seconds'
 		where id = $1::uuid
 		returning created_at`, committed.id, agedBy.Seconds()).Scan(&committed.createdAt); err != nil {
-		t.Fatalf("age definition %s by %s, past the listener client's window: %v", committed.id, agedBy, err)
+		t.Fatalf("age definition %s by %s, past the window of a call to Envoy: %v", committed.id, agedBy, err)
 	}
 
 	answer.Store(true)
@@ -205,10 +190,8 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	next.waitHealthy(t)
 	healthyAt := time.Now()
 	definitionFrames := func() []receivedFrame {
-		mu.Lock()
-		defer mu.Unlock()
 		var matching []receivedFrame
-		for _, frame := range frames {
+		for _, frame := range received() {
 			if frame.id == committed.id || frame.key == wantKey {
 				matching = append(matching, frame)
 			}
@@ -221,7 +204,7 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 			t.Fatalf("the successor exited before the qualifying maintenance pass:\n%s", next.Output.String())
 		default:
 		}
-		received := definitionFrames()
+		matching := definitionFrames()
 		var latest time.Time
 		passRan := logLine("dispatch duty: leased pass ran", "lease", "suggestion-outcomes")
 		for _, line := range next.serverLines() {
@@ -237,7 +220,7 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 				t.Fatalf("read the completed maintenance pass's due: %v: %s", err, line.Raw)
 			}
 			latest = due
-			afterFrame := len(received) > 0 && due.After(received[0].arrived)
+			afterFrame := len(matching) > 0 && due.After(matching[0].arrived)
 			halfway := !due.Before(committed.createdAt.Add(sideQuestionWait/2)) && !due.Before(healthyAt.Add(sideQuestionKillSweepInterval))
 			if afterFrame || halfway {
 				return readWith(due, next.Output), true
@@ -246,7 +229,7 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 		return readWith(latest, next.Output), false
 	}).read
 
-	received := definitionFrames()
+	matching := definitionFrames()
 	read, readErr := next.trySend(http.MethodGet, "/api/v2/definitions/"+committed.id, "", asUser(dispatchTestLogin))
 	var defined struct {
 		ID    string `json:"id"`
@@ -265,11 +248,11 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	}
 	readable := readErr == nil && read.status == http.StatusOK && decodeErr == nil && defined.ID == committed.id &&
 		rowErr == nil && row.id == committed.id && row.createdAt.Equal(committed.createdAt)
-	sent := readable && len(received) == 1 && received[0].key == wantKey &&
-		received[0].session == writer && received[0].id == committed.id && received[0].mode == "btw" && received[0].body == committed.question &&
+	sent := readable && len(matching) == 1 && matching[0].key == wantKey &&
+		matching[0].session == writer && matching[0].id == committed.id && matching[0].mode == "btw" && matching[0].body == committed.question &&
 		defined.Agent.State == wantState && defined.Agent.Session == writer && defined.Agent.Question == committed.question &&
 		row.writer == writer && row.question == committed.question
-	cleared := readable && !qualifying.Before(until) && len(received) == 0 && row.writer == "" && row.question == "" &&
+	cleared := readable && !qualifying.Before(until) && len(matching) == 0 && row.writer == "" && row.question == "" &&
 		defined.Agent.State == "none" && defined.Agent.Session == "" && defined.Agent.Question == ""
 	branch := "sent"
 	if cleared {
@@ -277,7 +260,7 @@ func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testin
 	}
 	if !sent && !cleared {
 		t.Fatalf("the successor neither sent the side question once nor cleared it after its wait: frames=%+v; GET=%s decoded=%+v request_error=%v decode_error=%v; row=%+v row_error=%v; created_at=%s successor_healthy=%s qualifying_due=%s wait_until=%s",
-			received, read, defined, readErr, decodeErr, row, rowErr,
+			matching, read, defined, readErr, decodeErr, row, rowErr,
 			committed.createdAt.Format(time.RFC3339Nano), healthyAt.Format(time.RFC3339Nano), qualifying.Format(time.RFC3339Nano), until.Format(time.RFC3339Nano))
 	}
 	testwait.Until(t, "the successor defines the words", func() (string, bool) {

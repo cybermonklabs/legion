@@ -229,7 +229,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 		pulls:      make(map[string]durableHold),
 		pushDevice: push.Subscribe(t),
 	}
-	listener := startFakeListener(t, resumeSession)
+	listener := startFakeListener(t, natsURL, resumeSession)
 	architecture := startArchitectureGitHub(t, takeoverArchitecture, map[string]map[string]string{
 		takeoverArchitecture: {"queue.md": "---\ntitle: Queue\n---\nThe queue.\n"},
 	})
@@ -244,7 +244,7 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	gate := rig.holdFillCursors()
 
 	options.Env = github
-	maps.Copy(options.Env, listener.processEnv())
+	maps.Copy(options.Env, listener.env())
 	maps.Copy(options.Env, pushSenderEnv(t, push))
 	for _, name := range []string{
 		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL",
@@ -680,7 +680,7 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listener := startFakeListener(t, resumeSession)
+	listener := startFakeListener(t, natsURL, resumeSession)
 	architecture := startArchitectureGitHub(t, takeoverArchitecture, map[string]map[string]string{
 		takeoverArchitecture: {"queue.md": "---\ntitle: Queue\n---\nThe queue.\n"},
 	})

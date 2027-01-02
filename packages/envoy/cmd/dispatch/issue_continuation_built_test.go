@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -333,15 +334,14 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 	broker.Says(cutTokenValue, cutIntrospection)
 
 	const continuationServerOrigin = "https://dispatch.example.test"
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Env: map[string]string{
-			"ENVOY_URL":           roster.server.URL,
-			"DISPATCH_SERVER_URL": continuationServerOrigin,
-			"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":  "1s",
-			"DISPATCH_AGENT_SECRETS_URL":                broker.Server.URL,
-			"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": accountTokenFile,
-		},
+	build := roster.reached(dispatchOptions{})
+	maps.Copy(build.Env, map[string]string{
+		"DISPATCH_SERVER_URL":                       continuationServerOrigin,
+		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":  "1s",
+		"DISPATCH_AGENT_SECRETS_URL":                broker.Server.URL,
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": accountTokenFile,
 	})
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), build)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("%s\n%s", dispatchOutputHeading, process.Output.String())

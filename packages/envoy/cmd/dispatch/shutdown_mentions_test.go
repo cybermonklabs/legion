@@ -7,20 +7,18 @@ import (
 	"io"
 	"maps"
 	"math"
-	"net"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -38,33 +36,29 @@ func TestSIGTERMLeavesTheMentionSendInFlightAndTheOneBehindItOwed(t *testing.T) 
 	arrived := make(chan struct{}, 2)
 	answer := make(chan struct{})
 	letAnswer := sync.OnceFunc(func() { close(answer) })
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/s1":
-			_, _ = w.Write([]byte(`{"session_id":"s1","title":"planner","capabilities":["steer"]}`))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			sends.Add(1)
-			arrived <- struct{}{}
-			select {
-			case <-answer:
-			case <-r.Context().Done():
-				return
-			}
-			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
+	listener := startBusEnvoy(t, envoytest.Live("s1", "planner", "steer"))
+	listener.Before(func(ctx context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskResolve {
+			return nil
 		}
-	}))
-	defer listener.Close()
+		sends.Add(1)
+		arrived <- struct{}{}
+		select {
+		case <-answer:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
 	defer letAnswer()
 	database := storetest.Open(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Env: map[string]string{"ENVOY_URL": listener.URL},
+		NATSURL: listener.natsURL, Env: listener.env(),
 	})
 	process.waitHealthy(t)
 	key, _ := process.createIssue(t)
 	inFlight := process.mention(t, key, "In flight at SIGTERM.", "session:s1")
-	testwait.Receive(t, "the mention's send to reach the listener", arrived)
+	testwait.Receive(t, "the mention's send to reach Envoy", arrived)
 	queued := process.mention(t, key, "Queued behind it.", "session:s1")
 
 	process.Terminate(t)
@@ -100,25 +94,21 @@ func TestSIGTERMLeavesTheMentionSendInFlightAndTheOneBehindItOwed(t *testing.T) 
 		}
 	}
 	if got := sends.Load(); got != 1 {
-		t.Errorf("the listener took %d sends, want only the one in flight at SIGTERM: a stopping holder starts none", got)
+		t.Errorf("Envoy was asked about %d sends, want only the one in flight at SIGTERM: a stopping holder starts none", got)
 	}
 	if t.Failed() {
 		t.Logf("Dispatch's output:\n%s", process.Output.String())
 	}
 }
 
-func TestAMentionRelayWithoutNATSObservesItsSendAfterTheListenerAcknowledges(t *testing.T) {
+func TestAMentionRelayObservesItsSendOnceTheStreamAcknowledges(t *testing.T) {
 	t.Parallel()
 	listener := newHandoverListener(t)
 	defer listener.letAnswer()
 	database := storetest.Open(t)
-	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Env: map[string]string{
-			"ENVOY_URL":                                listener.url,
-			"DISPATCH_TEST_ENVOY_CALL_DEADLINE":        clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
-			"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": testwait.PastTheRun.String(),
-		},
-	})
+	env := listener.env()
+	env["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"] = testwait.PastTheRun.String()
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: listener.natsURL, Env: env})
 	process.waitHealthy(t)
 	key, _ := process.createIssue(t)
 	ctx, cancel := context.WithTimeout(testwait.Context(t), 20*time.Second)
@@ -140,7 +130,8 @@ func TestAMentionRelayWithoutNATSObservesItsSendAfterTheListenerAcknowledges(t *
 		}
 		return string(body)
 	}
-	kinds := []string{"owner_topic", "session", "task_dependency", "role_forward", "role_kept", "other"}
+	// The events of the issue and of the comment go to owner_topic at their own times.
+	kinds := []string{"session", "task_dependency", "role_forward", "role_kept", "other"}
 	countSeries := func(kind string) string {
 		return outbox.SendTimeMetric + `_count{destination="` + kind + `"}`
 	}
@@ -151,18 +142,16 @@ func TestAMentionRelayWithoutNATSObservesItsSendAfterTheListenerAcknowledges(t *
 		}
 	}
 	started := time.Now()
-	comment := process.mention(t, key, "Time this relay without a NATS client.", "session:s1")
-	accepted := time.Now()
+	comment := process.mention(t, key, "Time this relay.", "session:s1")
 	listener.awaitSends(t, process, 1)
 	held := scrape()
 	for _, kind := range kinds {
 		if got, want := metricSample(t, held, countSeries(kind)), metricSample(t, baseline, countSeries(kind)); got != want {
-			t.Fatalf("while the listener holds its answer, %s = %g, want unchanged %g", countSeries(kind), got, want)
+			t.Fatalf("while Envoy holds its answer, %s = %g, want unchanged %g", countSeries(kind), got, want)
 		}
 	}
-	heldFor := time.Since(accepted)
 	listener.letAnswer()
-	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the relay's mention attempt to be sent after the listener ACK", func() bool {
+	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the relay's mention attempt to be sent once Envoy answers", func() bool {
 		var state string
 		if err := database.Pool.QueryRow(ctx, `select state from comment_deliveries where comment_id = $1 and target = 'session:s1' and attempt = 1`, comment).Scan(&state); err != nil {
 			t.Fatalf("read the mention attempt: %v", err)
@@ -170,7 +159,7 @@ func TestAMentionRelayWithoutNATSObservesItsSendAfterTheListenerAcknowledges(t *
 		return state == "sent"
 	})
 	if got := listener.handedComments(); !maps.Equal(got, map[receipt]int{{comment, "s1"}: 1}) {
-		t.Fatalf("the listener received %v, want the mention for s1 once", got)
+		t.Fatalf("the stream took %v, want the mention for s1 once", got)
 	}
 	var observed string
 	testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the acknowledged relay send to add one session timing", func() bool {
@@ -187,9 +176,10 @@ func TestAMentionRelayWithoutNATSObservesItsSendAfterTheListenerAcknowledges(t *
 			got = metricSample(t, observed, countSeries(kind))
 		}
 		if got != want {
-			t.Errorf("after the listener ACK, %s = %g, want %g", countSeries(kind), got, want)
+			t.Errorf("after the send, %s = %g, want %g", countSeries(kind), got, want)
 		}
 	}
+	heldFor := listener.answeredAfter()
 	label := `{destination="session"`
 	sum := metricSample(t, observed, outbox.SendTimeMetric+"_sum"+label+"}")
 	count := metricSample(t, observed, outbox.SendTimeMetric+"_count"+label+"}")
@@ -201,7 +191,7 @@ func TestAMentionRelayWithoutNATSObservesItsSendAfterTheListenerAcknowledges(t *
 	}
 	select {
 	case <-process.Exited:
-		t.Fatalf("Dispatch exited before its post-ACK scrape:\n%s", process.Output.String())
+		t.Fatalf("Dispatch exited before its last scrape:\n%s", process.Output.String())
 	default:
 	}
 }
@@ -241,75 +231,56 @@ func (p *dispatchProcess) postMention(key, body string, targets ...string) (stri
 	return comment.ID, nil
 }
 
-type handover struct{ session, key string }
-
+// handoverListener holds each question of a send until letAnswer.
 type handoverListener struct {
-	url       string
+	*busEnvoy
 	letAnswer func()
 	arrived   chan struct{}
 
-	mu            sync.Mutex
-	sends, handed map[handover]int
-	last          time.Time
-	connections   int
+	mu   sync.Mutex
+	last time.Time
+	held time.Duration
 }
 
 func newHandoverListener(t *testing.T) *handoverListener {
 	t.Helper()
 	answer := make(chan struct{})
 	l := &handoverListener{
+		busEnvoy:  startBusEnvoy(t),
 		letAnswer: sync.OnceFunc(func() { close(answer) }),
-		arrived:   make(chan struct{}, 64),
-		sends:     map[handover]int{},
-		handed:    map[handover]int{},
+		arrived:   make(chan struct{}, 1024),
 	}
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch session, lookup := strings.CutPrefix(r.URL.Path, "/v1/registry/"); {
-		case r.Method == http.MethodGet && lookup:
-			_, _ = fmt.Fprintf(w, `{"session_id":%q,"title":"agent","capabilities":["steer"]}`, session)
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request struct {
-				TargetSession  string `json:"target_session"`
-				IdempotencyKey string `json:"idempotency_key"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode a mention send: %v", err)
-			}
-			send := handover{request.TargetSession, request.IdempotencyKey}
-			l.mu.Lock()
-			l.sends[send]++
-			l.last = time.Now()
-			duplicate := l.handed[send] > 0
-			if !duplicate {
-				l.handed[send]++
-			}
-			l.mu.Unlock()
-			l.arrived <- struct{}{}
-			select {
-			case <-answer:
-			case <-r.Context().Done():
-				return
-			}
-			_, _ = fmt.Fprintf(w, `{"event_id":"mention-envelope","recipient":%q,"duplicate":%t}`, request.TargetSession, duplicate)
-		default:
-			w.WriteHeader(http.StatusNotFound)
+	l.Anyone(func(id string) envoytest.Session { return envoytest.Live(id, "agent", "steer") })
+	l.Before(func(ctx context.Context, call envoytest.Call) error {
+		if call.Ask != envoytest.AskResolve {
+			return nil
 		}
-	}))
-	server.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		at := time.Now()
+		l.mu.Lock()
+		l.last = at
+		l.mu.Unlock()
+		l.arrived <- struct{}{}
+		select {
+		case <-answer:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 		l.mu.Lock()
 		defer l.mu.Unlock()
-		switch state {
-		case http.StateNew:
-			l.connections++
-		case http.StateClosed:
-			l.connections--
+		if l.held == 0 {
+			l.held = time.Since(at)
 		}
-	}
-	server.Start()
-	t.Cleanup(server.Close)
+		return nil
+	})
 	t.Cleanup(l.letAnswer)
-	l.url = server.URL
 	return l
+}
+
+// answeredAfter is how long the first question that got an answer was held.
+func (l *handoverListener) answeredAfter() time.Duration {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.held
 }
 
 func (l *handoverListener) awaitSends(t *testing.T, process *dispatchProcess, n int) {
@@ -318,51 +289,44 @@ func (l *handoverListener) awaitSends(t *testing.T, process *dispatchProcess, n 
 		select {
 		case <-l.arrived:
 		case <-testwait.Context(t).Done():
-			t.Fatalf("the mention's sends never all reached the listener:\n%s", process.Output.String())
+			t.Fatalf("the mention's sends never all reached Envoy:\n%s", process.Output.String())
 		}
 	}
 }
 
 type receipt struct{ comment, session string }
 
+// handedComments counts the messages that the stream holds, and sendCounts the questions of their sends.
 func (l *handoverListener) handedComments() map[receipt]int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	got := map[receipt]int{}
-	for send, count := range l.handed {
-		comment, _, _ := strings.Cut(send.key, ":")
-		got[receipt{comment, send.session}] += count
+	for _, send := range l.Sends() {
+		if !send.Duplicate {
+			comment, _, _ := strings.Cut(send.Key, ":")
+			got[receipt{comment, send.Session}]++
+		}
 	}
 	return got
 }
 
 func (l *handoverListener) sendCounts() map[receipt]int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	got := map[receipt]int{}
-	for send, count := range l.sends {
-		comment, _, _ := strings.Cut(send.key, ":")
-		got[receipt{comment, send.session}] += count
+	for _, asked := range l.Questions() {
+		comment, _, _ := strings.Cut(asked.key, ":")
+		got[receipt{comment, asked.session}]++
 	}
 	return got
 }
 
 func (l *handoverListener) sendCountsOfExited(t *testing.T) map[receipt]int {
 	t.Helper()
-	acceptedAfterItsConnections, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, l.url, http.NoBody)
-	if err != nil {
-		t.Fatalf("build a request to the listener: %v", err)
-	}
-	acceptedAfterItsConnections.Close = true
-	response, err := http.DefaultClient.Do(acceptedAfterItsConnections)
-	if err != nil {
-		t.Fatalf("connect to the listener after the process exited: %v", err)
-	}
-	_ = response.Body.Close()
-	testwait.Until(t, "the listener to read all that the exited process wrote and close its connections (the count open)", func() (int, bool) {
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		return l.connections, l.connections == 0
+	testwait.Until(t, "the NATS server to read all that the exited process wrote and close its connections (the count open)", func() (int, bool) {
+		open := 0
+		for _, connection := range l.server.Connections(t) {
+			if connection.Name == sessionsConnection && connection.Stop == nil {
+				open++
+			}
+		}
+		return open, open == 0
 	})
 	return l.sendCounts()
 }
@@ -391,12 +355,12 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *test
 	dispatchSlots.reserve(t, 1)
 	listener := newHandoverListener(t)
 	database := storetest.Open(t)
-	options := dispatchOptions{SigningKey: "sigkill-mention-sends-key", Env: map[string]string{"ENVOY_URL": listener.url}}
+	options := dispatchOptions{SigningKey: "sigkill-mention-sends-key", NATSURL: listener.natsURL, Env: listener.env()}
 	killed := startDispatchProcessWith(t, database.Pool.Config().ConnString(), options)
 	killed.waitHealthy(t)
 	key, _ := killed.createIssue(t)
 	inFlight := killed.mention(t, key, "In flight when the process was killed.", "session:s1", "session:s2", "session:s3")
-	testwait.Until(t, "each in-flight recipient's first send to reach the listener", func() (withOutput[map[receipt]int], bool) {
+	testwait.Until(t, "each in-flight recipient's first send to reach Envoy", func() (withOutput[map[receipt]int], bool) {
 		select {
 		case <-killed.Exited:
 			t.Fatalf("the first Dispatch exited (%s) before the in-flight sends arrived:\n%s",
@@ -421,9 +385,9 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *test
 
 	waitForSent(t, database, next, []string{inFlight, queued}, 4)
 	lastResend := listener.lastSend().Sub(killedAt)
-	t.Logf("the last resend reached the listener %v after the kill", lastResend)
+	t.Logf("the last resend reached Envoy %v after the kill", lastResend)
 	if bound := model.DeliveryClaimLapse + deliverySweepInterval + sweepMargin; lastResend > bound {
-		t.Errorf("the last resend reached the listener %v after the kill, want within %v", lastResend, bound)
+		t.Errorf("the last resend reached Envoy %v after the kill, want within %v", lastResend, bound)
 	}
 
 	want := map[receipt]int{
@@ -434,7 +398,7 @@ func TestSIGKILLWithMentionSendsInFlightHandsEachRecipientTheCommentOnce(t *test
 	}
 	for send, count := range listener.sendCounts() {
 		if send.comment == inFlight && count-atKill[send] != 1 {
-			t.Errorf("the next process made %d sends of %v, want the one resend under its key (the listener took %d by the kill)",
+			t.Errorf("the next process made %d sends of %v, want the one resend under its key (Envoy was asked %d times by the kill)",
 				count-atKill[send], send, atKill[send])
 		}
 	}
@@ -490,7 +454,7 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	dispatchSlots.reserve(t, 2)
 	listener := newHandoverListener(t)
 	database := storetest.Open(t)
-	options := dispatchOptions{SigningKey: "rolling-update-mentions-key", Env: map[string]string{"ENVOY_URL": listener.url}}
+	options := dispatchOptions{SigningKey: "rolling-update-mentions-key", NATSURL: listener.natsURL, Env: listener.env()}
 	oldOptions, successorOptions := options, options
 	oldOptions.Env = namedApplication(options.Env, rollingOldApplication)
 	successorOptions.Env = namedApplication(options.Env, rollingSuccessorApplication)
@@ -544,9 +508,9 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 
 	waitForSent(t, database, successor, []string{inFlight, queued, drained}, 3)
 	lastSend := listener.lastSend().Sub(exited)
-	t.Logf("the last send reached the listener %v after the old process exited", lastSend)
+	t.Logf("the last send reached Envoy %v after the old process exited", lastSend)
 	if bound := model.DeliveryClaimLapse + deliverySweepInterval + sweepMargin; lastSend > bound {
-		t.Errorf("the last send reached the listener %v after the old process exited, want within %v", lastSend, bound)
+		t.Errorf("the last send reached Envoy %v after the old process exited, want within %v", lastSend, bound)
 	}
 
 	want := map[receipt]int{{inFlight, "s1"}: 1, {queued, "s1"}: 1, {drained, "s2"}: 1}
@@ -555,14 +519,14 @@ func TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce(t *testin
 	}
 
 	sends := listener.sendCounts()
-	t.Logf("the sends the listener took: %v", sends)
+	t.Logf("the sends that Envoy was asked about: %v", sends)
 	for send, count := range sends {
 		bound := 1
 		if send.comment == inFlight {
 			bound = 2
 		}
 		if _, wanted := want[send]; !wanted || count > bound {
-			t.Errorf("the listener took %d sends of %v, want at most %d of each of %v", count, send, bound, want)
+			t.Errorf("Envoy was asked about %d sends of %v, want at most %d of each of %v", count, send, bound, want)
 		}
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
@@ -122,15 +123,30 @@ func v1CompareMatrix(corpus issuelistseed.Corpus, after string) []v1CompareCase 
 	return cases
 }
 
+// v1Roster is one roster of sessions, as an Envoy for this build and as the HTTP answer of a listener for an
+// earlier one.
 type v1Roster struct {
-	server   *httptest.Server
-	sessions []byte
+	*busEnvoy
+	older    *httptest.Server
+	sessions []envoytest.Session
 	down     atomic.Bool
 }
 
 func startV1Roster(t *testing.T, sessionRoutes []string) *v1Roster {
 	t.Helper()
-	type session struct {
+	seen := issuelistseed.Epoch.Add(200 * 24 * time.Hour)
+	implementer := envoytest.Live(issuelistseed.ID("roster", 0), "The implementer")
+	implementer.Roles = []string{"implementer"}
+	sessions := []envoytest.Session{implementer, envoytest.Unregistered(issuelistseed.ID("roster", 1), "The claimant", seen)}
+	third := len(sessionRoutes) / 3
+	for index, id := range sessionRoutes[:2*third] {
+		if index < third {
+			sessions = append(sessions, envoytest.Live(id, "Session "+id))
+		} else {
+			sessions = append(sessions, envoytest.Unregistered(id, "Session "+id, seen))
+		}
+	}
+	type row struct {
 		SessionID    string   `json:"session_id"`
 		Title        string   `json:"title"`
 		Roles        []string `json:"roles"`
@@ -138,42 +154,48 @@ func startV1Roster(t *testing.T, sessionRoutes []string) *v1Roster {
 		State        string   `json:"state"`
 		LastSeen     int64    `json:"last_seen,omitempty"`
 	}
-	sessions := []session{
-		{SessionID: issuelistseed.ID("roster", 0), Title: "The implementer", Roles: []string{"implementer"}, Capabilities: []string{}, State: "live"},
-		{SessionID: issuelistseed.ID("roster", 1), Title: "The claimant", Roles: []string{}, Capabilities: []string{}, State: "unresponsive", LastSeen: issuelistseed.Epoch.Add(200 * 24 * time.Hour).UnixMilli()},
+	rows := make([]row, len(sessions))
+	for i, session := range sessions {
+		rows[i] = row{session.ID, session.Title, append([]string{}, session.Roles...), []string{}, session.Probe, session.LastSeen}
 	}
-	third := len(sessionRoutes) / 3
-	for index, id := range sessionRoutes[:2*third] {
-		state := "live"
-		if index >= third {
-			state = "unresponsive"
-		}
-		sessions = append(sessions, session{SessionID: id, Title: "Session " + id, Roles: []string{}, Capabilities: []string{}, State: state})
-	}
-	encoded, err := json.Marshal(sessions)
+	encoded, err := json.Marshal(rows)
 	if err != nil {
 		t.Fatalf("encode the roster: %v", err)
 	}
-	roster := &v1Roster{sessions: encoded}
-	roster.server = httptest.NewServer(http.HandlerFunc(roster.serve))
-	t.Cleanup(roster.server.Close)
+	roster := &v1Roster{busEnvoy: startBusEnvoy(t, sessions...), sessions: sessions}
+	roster.Before(func(context.Context, envoytest.Call) error {
+		if roster.down.Load() {
+			return envoytest.Unavailable("no responders")
+		}
+		return nil
+	})
+	roster.older = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		if roster.down.Load() {
+			if connection, _, err := http.NewResponseController(w).Hijack(); err == nil {
+				_ = connection.Close()
+			}
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if request.Method == http.MethodGet && request.URL.Path == "/v1/sessions" {
+			_, _ = w.Write(encoded)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"error":"this listener answers GET /v1/sessions alone"}` + "\n"))
+	}))
+	t.Cleanup(roster.older.Close)
 	return roster
 }
 
-func (r *v1Roster) serve(w http.ResponseWriter, request *http.Request) {
-	if r.down.Load() {
-		if connection, _, err := http.NewResponseController(w).Hijack(); err == nil {
-			_ = connection.Close()
-		}
-		return
+// reached is build with what it needs to read the roster.
+func (r *v1Roster) reached(build dispatchOptions) dispatchOptions {
+	build.NATSURL = r.natsURL
+	build.Env = r.env()
+	if build.EarlierBuild {
+		build.Env = map[string]string{"ENVOY_URL": r.older.URL}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	if request.Method == http.MethodGet && request.URL.Path == "/v1/sessions" {
-		_, _ = w.Write(r.sessions)
-		return
-	}
-	w.WriteHeader(http.StatusNotFound)
-	_, _ = w.Write([]byte(`{"error":"this listener answers GET /v1/sessions alone"}` + "\n"))
+	return build
 }
 
 type v1Answer struct {
@@ -323,16 +345,17 @@ type v1Pair struct {
 
 func startV1Pair(t *testing.T, databaseURL, baseServer string, roster *v1Roster, login string) *v1Pair {
 	t.Helper()
-	options := dispatchOptions{SigningKey: v1CompareSigningKey, Env: map[string]string{"ENVOY_URL": roster.server.URL}}
-	pair := &v1Pair{head: startDispatchProcessWith(t, databaseURL, options), reader: newV1Reader(t, login)}
+	head := roster.reached(dispatchOptions{SigningKey: v1CompareSigningKey})
+	pair := &v1Pair{head: startDispatchProcessWith(t, databaseURL, head), reader: newV1Reader(t, login)}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("%s\nthe head's:\n%s", dispatchOutputHeading, pair.head.Output.String())
 		}
 	})
 	pair.head.waitHealthy(t)
-	options.Binary, options.EarlierBuild = baseServer, true
-	pair.base = startDispatchProcessWith(t, databaseURL, options)
+	pair.base = startDispatchProcessWith(t, databaseURL, roster.reached(dispatchOptions{
+		SigningKey: v1CompareSigningKey, Binary: baseServer, EarlierBuild: true, SkipProvision: true,
+	}))
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("%s\nthe base's:\n%s", dispatchOutputHeading, pair.base.Output.String())

@@ -284,9 +284,9 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	}
 
 	targets := []string{
-		a.url("/api/v1/agents/" + resumeSession.SessionID + "/answers"),
+		a.url("/api/v1/agents/" + resumeSession.ID + "/answers"),
 		a.url("/api/v1/issues/" + issue),
-		b.url("/api/v1/agents/" + resumeSession.SessionID + "/answers"),
+		b.url("/api/v1/agents/" + resumeSession.ID + "/answers"),
 		b.url("/api/v1/issues/" + issue),
 	}
 	const period, beforeKill, afterKill = 250 * time.Millisecond, 10 * time.Second, 20 * time.Second

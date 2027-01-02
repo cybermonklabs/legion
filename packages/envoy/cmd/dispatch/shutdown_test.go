@@ -25,14 +25,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/reearth/ygo/crdt"
@@ -51,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy/envoytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -166,36 +165,14 @@ func TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument(t *testing
 func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 	t.Parallel()
 	const sessionID = "s1"
-	held, release := make(chan struct{}), make(chan struct{})
-	var holding atomic.Bool
-	const session = `{"session_id":"` + sessionID + `","title":"planner","capabilities":["aside","btw","steer"],"last_seen":200}`
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+sessionID:
-			_, _ = w.Write([]byte(session))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte("[" + session + "]"))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			if holding.CompareAndSwap(false, true) {
-				close(held)
-				select {
-				case <-release:
-				case <-r.Context().Done():
-					return
-				}
-			}
-			_, _ = w.Write([]byte(`{"event_id":"envelope-` + sessionID + `","recipient":"` + sessionID + `"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(listener.Close)
-	releaseOnce := sync.OnceFunc(func() { close(release) })
+	listener := startBusEnvoy(t, envoytest.Live(sessionID, "planner", "aside", "btw", "steer"))
+	hook, held, releaseOnce := heldQuestion(sessionID)
+	listener.Before(hook)
 	t.Cleanup(releaseOnce)
 
 	database := storetest.Open(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Env: map[string]string{"ENVOY_URL": listener.URL},
+		NATSURL: listener.natsURL, Env: listener.env(),
 	})
 	process.waitHealthy(t)
 	type answer struct {
@@ -211,7 +188,7 @@ func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 	select {
 	case <-held:
 	case <-testwait.Context(t).Done():
-		t.Fatalf("the send never reached the listener:\n%s", process.Output.String())
+		t.Fatalf("the send never reached Envoy:\n%s", process.Output.String())
 	}
 
 	signalled := process.Terminate(t)
@@ -287,51 +264,15 @@ func TestSIGTERMWithAKeyedSendAtTheListenerLeavesItSentOrOwed(t *testing.T) {
 func TestSIGTERMWithABroadcastAtTheListenerLeavesEveryRecipientSentOrOwed(t *testing.T) {
 	t.Parallel()
 	const heldSession = "s2"
-	sessions := map[string]string{
-		"s1": `{"session_id":"s1","title":"Planner","capabilities":["btw","steer"],"last_seen":300}`,
-		"s2": `{"session_id":"s2","title":"Tester","capabilities":["btw","steer"],"last_seen":200}`,
-		"s3": `{"session_id":"s3","title":"Reviewer","capabilities":["btw","steer"],"last_seen":100}`,
-	}
-	held, release := make(chan struct{}), make(chan struct{})
-	var holding atomic.Bool
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			row, ok := sessions[strings.TrimPrefix(r.URL.Path, "/v1/registry/")]
-			if !ok {
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			_, _ = w.Write([]byte(row))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte("[" + sessions["s1"] + "," + sessions["s2"] + "," + sessions["s3"] + "]"))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var request struct {
-				TargetSession string `json:"target_session"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-				t.Errorf("decode the broadcast's send: %v", err)
-			}
-			if request.TargetSession == heldSession && holding.CompareAndSwap(false, true) {
-				close(held)
-				select {
-				case <-release:
-				case <-r.Context().Done():
-					return
-				}
-			}
-			_, _ = w.Write([]byte(`{"event_id":"envelope-` + request.TargetSession + `","recipient":"` + request.TargetSession + `"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	t.Cleanup(listener.Close)
-	releaseOnce := sync.OnceFunc(func() { close(release) })
+	listener := startBusEnvoy(t, envoytest.Live("s1", "Planner", "btw", "steer"),
+		envoytest.Live("s2", "Tester", "btw", "steer"), envoytest.Live("s3", "Reviewer", "btw", "steer"))
+	hook, held, releaseOnce := heldQuestion(heldSession)
+	listener.Before(hook)
 	t.Cleanup(releaseOnce)
 
 	database := storetest.Open(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		Env: map[string]string{"ENVOY_URL": listener.URL},
+		NATSURL: listener.natsURL, Env: listener.env(),
 	})
 	process.waitHealthy(t)
 	if answer := process.send(t, http.MethodPost, "/api/v2/broadcasts",
@@ -342,13 +283,13 @@ func TestSIGTERMWithABroadcastAtTheListenerLeavesEveryRecipientSentOrOwed(t *tes
 	select {
 	case <-held:
 	case <-testwait.Context(t).Done():
-		t.Fatalf("the broadcast never reached the listener:\n%s", process.Output.String())
+		t.Fatalf("the broadcast never reached Envoy:\n%s", process.Output.String())
 	}
 
 	signalled := process.Terminate(t)
 	releaseOnce()
-	t.Logf("the listener answered the held recipient %v after SIGTERM", time.Since(signalled))
-	process.WaitExit(t, "the listener's answer")
+	t.Logf("Envoy answered the held recipient %v after SIGTERM", time.Since(signalled))
+	process.WaitExit(t, "Envoy's answer")
 	t.Logf("exited %v after SIGTERM", time.Since(signalled))
 	if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Errorf("Dispatch exited %d after SIGTERM, want 0", code)
