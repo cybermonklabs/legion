@@ -978,6 +978,7 @@ export interface LegionPaneOptions {
   readonly env?: Readonly<Record<string, string>>;
   readonly args?: readonly string[];
   readonly extensions?: readonly string[];
+  readonly pluginDirectory?: string;
   readonly config?: readonly string[];
   readonly providers?: readonly StandinProvider[];
   readonly answer?: (
@@ -1183,8 +1184,15 @@ export async function runLegionPane(
         extensions: [
           path.resolve(import.meta.dir, "standin-send-order-extension.ts"),
           ...(options.extensions ?? []),
-          path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
-          path.resolve(import.meta.dir, "../../pi-legion"),
+          ...(options.pluginDirectory === undefined
+            ? [
+                path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
+                path.resolve(import.meta.dir, "../../pi-legion"),
+              ]
+            : [
+                path.join(options.pluginDirectory, "pi-envoy"),
+                path.join(options.pluginDirectory, "pi-legion"),
+              ]),
         ],
         home,
         workspace,
