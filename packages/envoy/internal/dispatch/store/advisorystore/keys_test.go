@@ -544,6 +544,9 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 			must(t, err)
 			granted := take.key
 			if granted == "" {
+				if len(want.input) != 1 {
+					t.Fatalf("%s's fixture has inputs %v, want the one input its try answers", row.Name, want.input)
+				}
 				for _, value := range want.input {
 					granted = value
 				}

@@ -80,13 +80,12 @@ func (c Cycle) String() string {
 	return b.String()
 }
 
-// Cycles is each cycle of g that known does not hold: one cycle through each strongly connected
-// set of two or more classes of g with known's exempt edges taken out, and then each elementary
-// cycle through an exempt edge that is not a cycle of known. An exempt edge stays out of the sort
-// that gives Order, but not out of this check: a cycle that runs through it and is not its listed
-// cycle is a cycle of its own.
-func (g Graph) Cycles(known []KnownCycle) []Cycle {
-	skip := exemptEdges(known)
+// Cycles is each cycle of g that KnownCycles does not hold: one cycle through each strongly
+// connected set of two or more classes of g with the edges of skip taken out, and then each
+// elementary cycle through an edge of skip that is not a listed cycle whose exempt edges skip
+// holds. An exempt edge stays out of the sort that gives Order, but not out of this check: a
+// cycle that runs through it and is not its listed cycle is a cycle of its own.
+func (g Graph) Cycles(skip map[Edge]bool) []Cycle {
 	next := map[string][]string{}
 	for e := range g {
 		if !skip[e] {
@@ -139,14 +138,14 @@ func (g Graph) Cycles(known []KnownCycle) []Cycle {
 	for _, set := range sets {
 		cycles = append(cycles, g.cycleIn(set, next))
 	}
-	cycles = append(cycles, g.unlistedThrough(skip, known)...)
+	cycles = append(cycles, g.unlistedThrough(skip)...)
 	slices.SortFunc(cycles, func(a, b Cycle) int { return slices.Compare(a.Classes, b.Classes) })
 	return cycles
 }
 
 const maxCyclesThroughAnEdge = 256
 
-func (g Graph) unlistedThrough(skip map[Edge]bool, known []KnownCycle) []Cycle {
+func (g Graph) unlistedThrough(skip map[Edge]bool) []Cycle {
 	all := map[string][]string{}
 	into := map[string][]string{}
 	for e := range g {
@@ -185,7 +184,7 @@ func (g Graph) unlistedThrough(skip map[Edge]bool, known []KnownCycle) []Cycle {
 				if w == e.From {
 					walked++
 					classes := slices.Clone(path)
-					if key := rotationKey(classes); !seen[key] && !listed(classes, known) {
+					if key := rotationKey(classes); !seen[key] && !listed(classes, skip) {
 						seen[key] = true
 						cycles = append(cycles, g.cycle(classes))
 					}
@@ -207,9 +206,13 @@ func (g Graph) unlistedThrough(skip map[Edge]bool, known []KnownCycle) []Cycle {
 	return cycles
 }
 
-func listed(classes []string, known []KnownCycle) bool {
-	for _, c := range known {
-		if rotationKey(c.Classes) == rotationKey(classes) {
+func listed(classes []string, skip map[Edge]bool) bool {
+	for _, c := range KnownCycles {
+		exempt := true
+		for _, e := range c.Exempt {
+			exempt = exempt && skip[e]
+		}
+		if exempt && rotationKey(c.Classes) == rotationKey(classes) {
 			return true
 		}
 	}
@@ -291,9 +294,9 @@ var KnownCycles = []KnownCycle{{
 	RemovedBy: "dispatch://INFRA-7306, the child of dispatch://INFRA-7166 that gives the board PATCH one rank allocator; since its fold, dispatch://INFRA-6722/artifact/plan-md#b-w-b6 carries its R2",
 }}
 
-func exemptEdges(cycles []KnownCycle) map[Edge]bool {
+func exemptEdges() map[Edge]bool {
 	exempt := map[Edge]bool{}
-	for _, c := range cycles {
+	for _, c := range KnownCycles {
 		for _, e := range c.Exempt {
 			exempt[e] = true
 		}

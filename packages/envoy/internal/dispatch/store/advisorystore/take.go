@@ -58,6 +58,7 @@ type Take struct {
 	firstRefused  bool
 	answersGrants bool
 	embedded      bool
+	embeddedHold  Mode
 }
 
 func take(row *Row, mode Mode, scope Scope, key string, args ...any) Take {
@@ -123,6 +124,7 @@ func placeholders(sql string) int {
 // caller's, and no statement of the registry's goes around it (Take.waits). It is timed by the
 // client, from its send to its answer.
 func (t Take) Embed(sql string, args ...any) Take {
+	t.embeddedHold = t.holdMode()
 	t.statement.sql, t.args, t.embedded = sql, args, true
 	return t
 }

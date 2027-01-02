@@ -219,7 +219,7 @@ var (
 		Name: "search-coverage-issue", Key: pair(hashName("search-coverage-issue"), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "One issue's row of search_coverage_issues: each refresh of the issue reads it and then makes, updates or deletes that row, so two refreshes of one issue take turns.",
 		ChanceMeeting: chance32,
-		ReachedBy:     "search_coverage_issue_refresh takes it for its issue before it reads the issue's row. The after triggers of a write of issues (search_coverage_issues_refresh), artifacts (search_coverage_artifacts_refresh), artifact_versions (search_coverage_artifact_versions_refresh) or embeddings (search_coverage_count_embeddings), and of a truncate of them (search_coverage_truncated), call it, and so does the counts loop's refresh of issues (embedqueue's refreshIssues), for each issue in key order.",
+		ReachedBy:     "search_coverage_issue_refresh takes it for its issue before it reads the issue's row. The after triggers of a write of issues (search_coverage_issues_refresh), artifacts (search_coverage_artifacts_refresh), artifact_versions (search_coverage_artifact_versions_refresh) or embeddings (search_coverage_count_embeddings), and of a truncate of them (search_coverage_truncated), call it; no Go code does.",
 		KeyCapturedAt: "a5f526c0",
 	}
 	SearchUpkeepRecount = Row{

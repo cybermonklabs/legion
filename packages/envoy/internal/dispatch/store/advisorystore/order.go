@@ -36,8 +36,9 @@ package advisorystore
 // locks (boardrank.TryRankKeys), and so does a create its one (boardrank.LockLast),
 // which a try may do, since it waits for nothing; the priority members' lock comes after every
 // lock a transaction takes before its commit, since the deferred triggers of priority_members and
-// issue_resolved take it at the commit, but for the meaning vectors' owner lock that a deferred
-// trigger of the same commit can take after it (below); and the locks of
+// issue_resolved take it at the commit and each boot fill's batch takes no other, but for the
+// meaning vectors' owner lock that a deferred trigger of the same commit can take after it
+// (below); and the locks of
 // the sessions and then of the people of person_nodes come after that one and after the lock of a
 // command bar item, which its guards take at the commit (going_copies_lock), since the deferred
 // trigger that takes them runs behind every other deferred trigger (person_nodes_settle) and each
@@ -79,8 +80,7 @@ package advisorystore
 // artifact_versions or embeddings take it (search_coverage_issue_refresh), after every lock the
 // writer took before that write, and a write of embeddings fires them after the triggers that take
 // the owner lock, since Postgres fires a statement's row triggers before its statement triggers,
-// and triggers of one kind in name order; the counts loop's refresh of issues takes it with no
-// other advisory lock (embedqueue's refreshIssues). A raise of a
+// and triggers of one kind in name order. A raise of a
 // Legion fence takes the fence's activation lock, shared, and then its project's gate
 // (legion.RaiseFence); the registration of a process of a build that does not check the fence takes
 // the activation lock exclusive, in SQL, after the process registry's lock; and a daemon write takes

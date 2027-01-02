@@ -125,6 +125,9 @@ func (t *Take) members(yield func(int, lockID) bool) {
 }
 
 func (t *Take) holdMode() Mode {
+	if t.embedded {
+		return t.embeddedHold
+	}
 	if t.statement.triesShared() {
 		return Shared
 	}
