@@ -1,0 +1,7 @@
+INFRA-10519: the route test follows the group, and the lock test of a removal becomes one of a write
+
+The group removes the worker that cancels runs, so its route test goes too.
+A removal of a row of the record takes no lock on a key now. The write of a server of the release before still does.
+
+Omp-Session: 01a2cfc4-bd68-7cf8-9a3a-c2d063a5049b
+Legion-Role: implementer

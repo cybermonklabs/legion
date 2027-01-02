@@ -1,0 +1,7 @@
+INFRA-10519: the lock order of a pull request's rows no longer names the delivery record
+
+The claims of #17696 came with a description of the record's credit
+pass and of the lock of its change log. No writer takes them now.
+
+Omp-Session: 01a2cfc4-bd68-7cf8-9a3a-c2d063a5049b
+Legion-Role: implementer

@@ -1,0 +1,15 @@
+first trial's text: .dispatch/architecture/dispatch-delivery.md
+first trial's text: docs/site/src/content/docs/dispatch/server/metrics.md
+first trial's text: packages/envoy/cmd/dispatch/startup_delivery.go
+fixed by fix.py: packages/envoy/cmd/dispatch/startup_state.go
+first trial's text: packages/envoy/cmd/dispatch/startup_state.go
+first trial's text: packages/envoy/internal/dispatch/delivery/event_kept_test.go
+first trial's text: packages/envoy/internal/dispatch/delivery/event_outcome.go
+first trial's text: packages/envoy/internal/dispatch/delivery/event_outcome_test.go
+fixed by fix.py: packages/envoy/internal/dispatch/delivery/intake.go
+first trial's text: packages/envoy/internal/dispatch/delivery/intake.go
+removed packages/envoy/internal/dispatch/delivery/intake_merge_group_cancel_test.go
+first trial's text: packages/envoy/internal/dispatch/delivery/intakes.go
+removed packages/envoy/internal/dispatch/delivery/takeover_replay_cost_test.go
+MOVED af18adc7875d2f9fec277ad82a3a67c643978402
+no conflict markers

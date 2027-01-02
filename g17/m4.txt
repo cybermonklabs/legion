@@ -1,0 +1,6 @@
+INFRA-10519: more rows in the tests of the migration, and a helper without a caller goes
+
+The changelog names production-deploys among the steps that stay at zero.
+
+Omp-Session: 01a2cfc4-bd68-7cf8-9a3a-c2d063a5049b
+Legion-Role: implementer
