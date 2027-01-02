@@ -280,6 +280,11 @@ export function useInboxOwnSend<Row extends ListRow>({
     return { leaving: marked, took: marked && mark?.takesRow === true };
   };
   const leaving = (id: string): boolean => sendOf(id).leaving;
+  const formLands = (id: string): boolean => {
+    const ask = sentHere.current.get(id)?.ask;
+    const threadAnswered = id !== askOfRow(id) && ask !== undefined && ask.press === undefined;
+    return leaving(id) && !threadAnswered;
+  };
   const tookRow = (id: string): boolean => sendOf(id).took;
   const replyOut = (id: string): boolean => {
     const pending = pendingAsks.current.get(askOfRow(id));
@@ -313,6 +318,7 @@ export function useInboxOwnSend<Row extends ListRow>({
       return !noNewerPress(pendingAsks.current.get(askId)?.ask ?? sentHere.current.get(id)?.ask);
     },
     leaving,
+    formLands,
     askSendRefused,
     replyOut,
     tookRow,

@@ -32,6 +32,7 @@ import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAgreements,
   answerAskAnswers,
+  answerAskDeclines,
   answerInboxDismisses,
   answerIssueComments,
   answerThreadReads,
@@ -2468,6 +2469,75 @@ test("an answered ask whose thread is dismissed opens as its thread, and Change 
     widthWas();
   }
 });
+
+test.each(["reading column", "reading view", "drawer's list"] as const)(
+  "Decline of an open question whose dismissed thread Done lists, in the %s, leaves the reader at that row, which stays",
+  async (place) => {
+    const widthWas =
+      place === "reading view"
+        ? setInboxViewport({ width: PHONE_LAYOUT_WIDTH })
+        : widenToReadingPane();
+    const user = userEvent.setup();
+    let declined = false;
+    const question = (id: string): Ask =>
+      answeredQuestion(SHIP_ANSWER, {
+        answer: null,
+        id,
+        ...(declined && id === "ask-1"
+          ? {
+              resolution: {
+                actor: { id: "alice", kind: "user" },
+                at: "2026-10-08T03:00:00Z",
+                dispatch_words: "The person chose not to answer this question.",
+                kind: "declined",
+                reason: "",
+              },
+              state: "resolved",
+            }
+          : { state: "open" }),
+      });
+    doneReads({
+      answers: () => answersPage([]),
+      dismissed: [
+        dismissedAskThread("ask-1", "2026-10-08T02:00:00Z"),
+        dismissedAskThread("ask-2", "2026-10-07T02:00:00Z"),
+      ],
+    });
+    const declineAsk = answerAskDeclines().mockImplementation(async () => {
+      declined = true;
+      return question("ask-1");
+    });
+    restores.push(
+      declineAsk,
+      spyOn(api, "getAsk").mockImplementation(async (id) => askRead(question(id), []))
+    );
+    const drawer = place === "drawer's list";
+    const { queryClient, unmount } = renderInbox(
+      drawer ? "/?show=done" : "/?show=done&item=reply:ask-1",
+      { main: true, pane: !drawer }
+    );
+    try {
+      const card = drawer
+        ? await waitFor(() => shortRow("reply:ask-1"))
+        : await screen.findByTestId(place === "reading view" ? "inbox-reading-view" : "inbox-pane");
+      await user.click(await within(card).findByRole("button", { name: "More actions" }));
+      await user.click(await screen.findByRole("menuitem", { name: "Decline to answer" }));
+      const dialog = screen.getByRole("dialog", { name: "Decline to answer" });
+      await user.click(within(dialog).getByRole("button", { name: "Decline to answer" }));
+      await waitFor(() => expect(declineAsk).toHaveBeenCalledTimes(1));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      await afterFrameAndTasks();
+      expect(rowIds()).toEqual(["reply:ask-1", "reply:ask-2"]);
+      expect(new URLSearchParams(address().split("?")[1]).get("item")).toBe(
+        drawer ? null : "reply:ask-1"
+      );
+      expect(card.isConnected && card.contains(document.activeElement)).toBe(true);
+    } finally {
+      unmount();
+      widthWas();
+    }
+  }
+);
 
 function drawerCard(drawn: HTMLElement): HTMLElement {
   const [done, ...outside] = [...drawn.children];

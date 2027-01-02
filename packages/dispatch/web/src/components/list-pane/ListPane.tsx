@@ -607,7 +607,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
     answerRecorded,
     listScroller,
     mode,
-    ownSendLeaving: (id) => ownSend.leaving(id),
+    ownSendLeaving: (id) => ownSend.formLands(id),
     paneRef,
     paneScroller,
     paneSelection,

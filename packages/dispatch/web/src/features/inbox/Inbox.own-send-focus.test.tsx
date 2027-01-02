@@ -1482,33 +1482,51 @@ interface ThreadTake {
   readonly restore: () => void;
 }
 
-type ThreadTakeKind = "Decline" | "Assign to me" | "Hand-on to the reader";
+type ThreadTakeKind =
+  | "Decline"
+  | "Assign to me"
+  | "Assign to me in the head's menu"
+  | "Hand-on to the reader";
+
+function assignTake(press: (user: UserEvent, pane: HTMLElement) => Promise<void>): ThreadTake {
+  const ask = askX({ issue: { assignee: null, key: "CORE-1", title: "An issue" } }, null);
+  const save = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockReturnValue(save.promise);
+  return {
+    after: [
+      {
+        ...ask,
+        issue: { assignee: "alice", key: "CORE-1", title: "An issue" },
+        waiting_on_person: "alice",
+      },
+    ],
+    ask,
+    land: async () => {
+      save.resolve(narrowIssueOf(ask, "alice"));
+      await save.promise;
+    },
+    press: async (user, pane) => {
+      await press(user, pane);
+      await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    },
+    restore: () => patchIssue.mockRestore(),
+  };
+}
 
 const THREAD_TAKES: Record<ThreadTakeKind, () => ThreadTake> = {
-  "Assign to me": () => {
-    const ask = askX({ issue: { assignee: null, key: "CORE-1", title: "An issue" } }, null);
-    const save = Promise.withResolvers<Issue>();
-    const patchIssue = answerIssuePatches().mockReturnValue(save.promise);
-    return {
-      after: [
-        {
-          ...ask,
-          issue: { assignee: "alice", key: "CORE-1", title: "An issue" },
-          waiting_on_person: "alice",
-        },
-      ],
-      ask,
-      land: async () => {
-        save.resolve(narrowIssueOf(ask, "alice"));
-        await save.promise;
-      },
-      press: async (user, pane) => {
-        await user.click(await within(pane).findByRole("button", { name: "Assign CORE-1 to me" }));
-        await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
-      },
-      restore: () => patchIssue.mockRestore(),
-    };
-  },
+  "Assign to me": () =>
+    assignTake(async (user, pane) => {
+      await user.click(await within(pane).findByRole("button", { name: "Assign CORE-1 to me" }));
+    }),
+  "Assign to me in the head's menu": () =>
+    assignTake(async (user, pane) => {
+      const more = await within(pane).findByRole("button", { name: "More" });
+      const inHead = pane.querySelector<HTMLElement>("[data-head-assign]");
+      if (inHead === null) throw new Error("the head drew no place for Assign to me");
+      spyOn(inHead, "getClientRects").mockReturnValue([] as unknown as DOMRectList);
+      await user.click(more);
+      await user.click(await screen.findByRole("menuitem", { name: "Assign CORE-1 to me" }));
+    }),
   Decline: () => {
     const ask = askX();
     const sent = Promise.withResolvers<Ask>();
@@ -1565,13 +1583,22 @@ const THREAD_TAKES: Record<ThreadTakeKind, () => ThreadTake> = {
   },
 };
 
+const THREAD_TAKE_PLACES = ["reading column", "reading view", "drawer's list"] as const;
+
 test.each(
   (Object.keys(THREAD_TAKES) as ThreadTakeKind[]).flatMap((kind) =>
-    (["reading column", "reading view"] as const).flatMap((place) =>
+    THREAD_TAKE_PLACES.filter(
+      (place) => kind !== "Assign to me in the head's menu" || place !== "drawer's list"
+    ).flatMap((place) =>
       OWN_SEND_SIZES.flatMap((size) =>
-        (["the landing, then the read", "the read, then the landing"] as const).map(
-          (order) => [kind, place, size, order] as const
-        )
+        (
+          [
+            "the landing, then the read",
+            "the landing with its own reads, then the read",
+            "the read, then the landing",
+            "the read of the threads, the landing, then the read of the questions",
+          ] as const
+        ).map((order) => [kind, place, size, order] as const)
       )
     )
   )
@@ -1594,31 +1621,48 @@ test.each(
         subject: "Which approach?",
       }),
     ];
-    const getInbox = spyOn(api, "getInbox").mockImplementation(async () => [...asks]);
+    let questions: Promise<void> | undefined;
+    const questionsIn = Promise.withResolvers<void>();
+    const getInbox = spyOn(api, "getInbox").mockImplementation(async () => {
+      await questions;
+      return [...asks];
+    });
     const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () =>
       threadsAnswer(threads)
     );
     const getAsk = mockAskReads([take.ask, ...ys]);
     const getIssue = mockIssueReads();
     const stopFocusFixup = emulateChromiumFocusFixup();
-    const { queryClient, unmount } = renderInbox("/?item=reply:ask-a", { main: true });
+    const drawer = place === "drawer's list";
+    const { queryClient, unmount } = renderInbox(drawer ? "/" : "/?item=reply:ask-a", {
+      main: true,
+      pane: !drawer,
+    });
     const readLists = async () => {
       void queryClient.invalidateQueries({ queryKey: inboxThreadsQuery().queryKey });
       void queryClient.invalidateQueries({ queryKey: ["inbox"] });
       await afterFrameAndTasks();
     };
     try {
-      const pane = await screen.findByTestId(
-        place === "reading view" ? "inbox-reading-view" : "inbox-pane"
-      );
-      await take.press(user, pane);
+      const card = drawer
+        ? await waitFor(() => shortRow("reply:ask-a"))
+        : await screen.findByTestId(place === "reading view" ? "inbox-reading-view" : "inbox-pane");
+      await take.press(user, card);
       await afterFrameAndTasks();
       asks = [...take.after, ...ys];
       threads = [];
-      const readFirst = order === "the read, then the landing";
-      if (readFirst) await act(readLists);
+      if (order.endsWith("then the read of the questions")) questions = questionsIn.promise;
+      const landsFirst = order.startsWith("the landing");
+      if (!landsFirst) await act(readLists);
       await act(take.land);
-      if (!readFirst) await act(readLists);
+      if (order === "the landing with its own reads, then the read") {
+        await act(afterFrameAndTasks);
+      }
+      if (landsFirst) await act(readLists);
+      await act(async () => {
+        await afterFrameAndTasks();
+        questionsIn.resolve();
+      });
       await waitFor(() =>
         expect(
           queryClient.isFetching({ queryKey: ["inbox"] }) +

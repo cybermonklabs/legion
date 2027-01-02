@@ -2,7 +2,14 @@ import type { Ask, InboxRow } from "@legion/contracts";
 import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useMemo } from "react";
 import { askHandOnRequest } from "../../api/client";
-import { inboxAsksKeys, inboxKey, myAsksKey, myInboxKey, whoAmIQuery } from "../../api/queries";
+import {
+  inboxAsksKeys,
+  inboxKey,
+  inboxThreadsKey,
+  myAsksKey,
+  myInboxKey,
+  whoAmIQuery,
+} from "../../api/queries";
 import { useReadBound } from "../../api/read-bound";
 import { askWritten } from "../../api/write-events";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -102,7 +109,10 @@ function handOnWrite(
       }
     },
     onSettled: (_data, error, press, context) => {
-      const ownerRead = invalidateOwnerReads(queryClient, press.ask);
+      const ownerRead = Promise.all([
+        invalidateOwnerReads(queryClient, press.ask),
+        queryClient.invalidateQueries({ queryKey: inboxThreadsKey }),
+      ]);
       void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
       void queryClient.invalidateQueries({ queryKey: myInboxKey });
@@ -154,7 +164,7 @@ export interface AskHandOnWrites {
 
 export function useAskHandOnWrites(): AskHandOnWrites {
   const [, holdThrough] = useReadBound(inboxKey);
-  const writes = useAskWrites(pressAsk, handOnWrite(useQueryClient(), holdThrough));
+  const writes = useAskWrites(pressAsk, handOnWrite(useQueryClient(), holdThrough), () => true);
   return useMemo(
     () => ({
       live: writes.live,
@@ -174,7 +184,10 @@ export function useAskHandOnWrites(): AskHandOnWrites {
       },
       out: writes.out,
       owns: writes.owns,
-      pressOf: (askId: string) => writes.newest.get(askId)?.madeUnder ?? null,
+      pressOf: (askId: string) => {
+        const entry = writes.newest.get(askId);
+        return entry === undefined || entry.state === "landed" ? null : entry.madeUnder;
+      },
       pressTo: (askId: string, login: string | undefined) => {
         const entry = writes.newest.get(askId);
         return entry?.press.askedOf === login ? (entry?.madeUnder ?? null) : null;

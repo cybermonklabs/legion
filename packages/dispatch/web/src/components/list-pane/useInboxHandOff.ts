@@ -152,6 +152,9 @@ export function useInboxHandOff<Row extends ListRow>({
       : inboxRef.current;
   };
 
+  const rowsBeside = (place: ItemPlace): HTMLElement[] =>
+    place.kind === "row" ? rows().filter((row) => row !== place.container) : rows();
+
   const replacementOf = (place: ItemPlace): HTMLElement | null => {
     if (place.kind === "pane") {
       const press = pressOfWrite();
@@ -172,7 +175,7 @@ export function useInboxHandOff<Row extends ListRow>({
       }
       if (place.ask || pressByPointer.current) return nextPaneControl(place, "scroller");
     }
-    const remaining = rows();
+    const remaining = rowsBeside(place);
     if (remaining.length === 0) return listScroller.current ?? inboxRef.current;
     const clips = new Map<Element, boolean>();
     if (place.kind === "pane") {
@@ -258,9 +261,16 @@ export function useInboxHandOff<Row extends ListRow>({
         }
       }
     }
+    const answeredCard =
+      place.kind === "row" &&
+      !place.ask &&
+      mode === "cards" &&
+      itemId !== undefined &&
+      answerRecorded(itemId) &&
+      readerTook(itemId);
     const gone =
       place.kind === "row"
-        ? !place.container.isConnected
+        ? answeredCard || !place.container.isConnected
         : answerRecorded(place.id) ||
           place.id !== paneSelection.paneId ||
           place.container !== paneRef.current ||
@@ -309,7 +319,7 @@ export function useInboxHandOff<Row extends ListRow>({
       return true;
     }
     if (place.kind === "row" && mode === "cards" && answerRecorded(itemId)) {
-      const landed = landAmongRows(rows(), place.index, "controls");
+      const landed = landAmongRows(rowsBeside(place), place.index, "controls");
       if (landed !== null) {
         keepFocusThroughRedraw(press, landed);
         return true;

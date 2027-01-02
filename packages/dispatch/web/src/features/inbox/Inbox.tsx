@@ -189,6 +189,7 @@ import {
   sectionOf,
   sectionTitles,
 } from "./sections";
+import { ThreadAskAnsweredContext } from "./send-form-landing";
 import { isSnoozed } from "./snooze";
 import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./ThreadBody";
 import { usePeopleRead } from "./use-people-read";
@@ -1095,6 +1096,7 @@ function InboxBody({
     return [
       changeEndPress(askId),
       declines.pressOf(askId),
+      assignPress(askId),
       askWrites.handOns.pressTo(askId, viewer),
     ];
   };
@@ -2223,16 +2225,18 @@ function InboxBody({
   );
   const readingPane = ({ answered, subject }: InboxListPane): ReactNode =>
     subject === undefined ? null : (
-      <ReadingPane
-        onAnswered={answered}
-        openTiming={
-          openTiming.slot.current?.id === rowId(subject)
-            ? openTiming.slot.current.timing
-            : undefined
-        }
-        row={subject}
-        viewer={viewer}
-      />
+      <ThreadAskAnsweredContext value={done ? undefined : answered}>
+        <ReadingPane
+          onAnswered={answered}
+          openTiming={
+            openTiming.slot.current?.id === rowId(subject)
+              ? openTiming.slot.current.timing
+              : undefined
+          }
+          row={subject}
+          viewer={viewer}
+        />
+      </ThreadAskAnsweredContext>
     );
 
   // Done's own **Show more**: the next page of whichever of its two reads is behind, read from
@@ -2472,7 +2476,11 @@ function InboxBody({
     if (row.kind === "answered") {
       return <AnsweredCardRow {...shared} answered={row.answered} drawerShow={show} key={id} />;
     }
-    return <ThreadCardRow {...shared} drawerShow={show} key={id} thread={row.thread} />;
+    return (
+      <ThreadAskAnsweredContext key={id} value={done ? undefined : list.answered}>
+        <ThreadCardRow {...shared} drawerShow={show} thread={row.thread} />
+      </ThreadAskAnsweredContext>
+    );
   };
 
   // One list, keyed by row id, with the band headings as items between the rows: a row that

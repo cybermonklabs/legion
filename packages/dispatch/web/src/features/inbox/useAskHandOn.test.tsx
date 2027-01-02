@@ -21,12 +21,12 @@ import { answerAskHandOns } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ORDERS_WITHOUT_KEY, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api, askHandOnRequest, NetworkError } from "../../api/client";
-import { inboxQuery, myInboxCountQuery, whoAmIQuery } from "../../api/queries";
+import { inboxQuery, inboxThreadsQuery, myInboxCountQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
-import { issueAsk } from "./inbox-fixture";
+import { issueAsk, threadsAnswer } from "./inbox-fixture";
 import { useAskHandOn } from "./useAskHandOn";
 
 pressEachControlAtItsOwnPlace();
@@ -176,13 +176,15 @@ test("a read of the Inbox held behind a hand-on goes on the hand-on's own event,
   }
 });
 
-test("a settled hand-on reads the reader's ask counts again, taken or refused", async () => {
+test("a settled hand-on reads the reader's ask counts again, taken or refused, and waits for no Inbox threads that the page does not draw", async () => {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const ask = issueAsk({ id: "ask-1" });
   const getMyInbox = spyOn(api, "getMyInbox").mockImplementation((query) =>
     answerMyInbox(query, 1)
   );
+  client.setQueryData(inboxThreadsQuery().queryKey, threadsAnswer([]));
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(() => new Promise(() => {}));
   const handOn = Promise.withResolvers<InboxRow>();
   const handAskTo = answerAskHandOns()
     .mockReturnValueOnce(handOn.promise)
@@ -211,12 +213,15 @@ test("a settled hand-on reads the reader's ask counts again, taken or refused", 
       await settle();
     });
     await waitFor(() => expect(getMyInbox).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(result.current.handOn.pending).toBe(false));
+    expect(listMyReplies).not.toHaveBeenCalled();
 
     act(() => result.current.handOn.submit("carol"));
     await waitFor(() => expect(handAskTo).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(getMyInbox).toHaveBeenCalledTimes(3));
   } finally {
     unmount();
+    listMyReplies.mockRestore();
     getMyInbox.mockRestore();
     handAskTo.mockRestore();
   }

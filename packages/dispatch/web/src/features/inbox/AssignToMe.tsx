@@ -14,7 +14,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-import { inboxKey } from "../../api/queries";
+import { inboxKey, inboxThreadsKey } from "../../api/queries";
 import { readOut } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { MoreRowProps } from "../../components/BarAction";
@@ -224,10 +224,7 @@ function AssignWrite({
       .getQueryCache()
       .findAll({ queryKey: inboxKey, type: "active" })
       .flatMap((query) => readOut(client, query.queryKey) ?? []);
-    if (reads.length === 0) {
-      done();
-      return;
-    }
+    reads.push(client.invalidateQueries({ queryKey: inboxThreadsKey }));
     void holdThrough(Promise.all(reads), pressed.get(askId) ?? null).then(done);
   }, [askId, client, holdThrough, pressed, reading]);
   const { error, failed } = write;
