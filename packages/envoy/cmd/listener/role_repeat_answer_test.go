@@ -177,7 +177,7 @@ func TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward(t *testi
 		}
 	})
 
-	t.Run("case: the sender's repeat after it took the role answers the stored forward with duplicate", func(t *testing.T) {
+	t.Run("case: the sender's repeat after it took the role answers the stored forward with duplicate, and other words under the key learn the key is taken", func(t *testing.T) {
 		role := "role-echo-repeat-" + id.New()
 		bob := "ses_role_echo_bob_" + id.New()
 		alice := "ses_role_echo_alice_" + id.New()
@@ -187,14 +187,16 @@ func TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward(t *testi
 		stored := heldForward(t, rig.harness.client, bob)
 		first.requireHeld(t, "Alice's publish to Bob's role", stored, false)
 		claimRoleFor(t, rig.deps.registry, rig.deps.sessions, alice, role, nil)
-		repeat := held(t, rig.publishFrom(t, alice, contracts.RoleTopicPrefix+role,
-			map[string]any{"idempotency_key": key, "message": "the repeat's own body"}))
+		repeat := held(t, rig.publishFrom(t, alice, contracts.RoleTopicPrefix+role, map[string]any{"idempotency_key": key}))
 		withoutEpoch := stored
 		withoutEpoch.HolderEpoch = nil
 		repeat.requireHeld(t, "Alice's repeat after she took the role", withoutEpoch, true)
 		if repeat.Holder != alice {
 			t.Fatalf("Alice's repeat after she took the role named holder %q, want %s; body %s", repeat.Holder, alice, repeat.raw)
 		}
+		other := held(t, rig.publishFromReading(t, alice, contracts.RoleTopicPrefix+role,
+			map[string]any{"idempotency_key": key, "message": "the repeat's own body"}))
+		other.requireKeyTaken(t, "Alice's other words under the key after she took the role", http.StatusOK, stored, countedMessage)
 		heldForward(t, rig.harness.client, bob)
 	})
 
@@ -221,9 +223,9 @@ func TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward(t *testi
 		other, forward bool
 	}{
 		{"case: another sender's repeat the record answered, repeated after it took the role, learns only that the key is taken", true, false},
-		{"case: the sender's request to a second role the record answered, repeated after it took that role, answers the stored forward with duplicate", false, false},
+		{"case: the sender's request to a second role the record answered, repeated after it took that role, learns only that the key is taken", false, false},
 		{"case: another sender's repeat forwarded again, not answered from the record, repeated after it took the role, learns only that the key is taken", true, true},
-		{"case: the sender's request to a second role forwarded again, not answered from the record, repeated after it took that role, answers the stored forward with duplicate", false, true},
+		{"case: the sender's request to a second role forwarded again, not answered from the record, repeated after it took that role, learns only that the key is taken", false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			roleA, roleB := "role-echo-recorded-a-"+id.New(), "role-echo-recorded-b-"+id.New()
@@ -245,13 +247,7 @@ func TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward(t *testi
 			}
 			answers := func(what string, answer heldAnswer) {
 				t.Helper()
-				if row.other {
-					answer.requireKeyTaken(t, what, http.StatusOK, stored, words)
-					return
-				}
-				want := stored
-				want.HolderEpoch = nil
-				answer.requireHeld(t, what, want, true)
+				answer.requireKeyTaken(t, what, http.StatusOK, stored, words)
 			}
 			if row.forward {
 				rig.deps.confirmed.Clear(bus.MsgIDKey(contracts.Envelope{DedupeKey: bus.PublishDedupePrefix + key}), bob)
