@@ -1,27 +1,44 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "doctext",
     srcs = [
+        "display.go",
+        "display_turns.go",
         "doctext.go",
         "gocopy.go",
+        "gocopy_display.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/doctext",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/pmdoc"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/poolguard",
+    ],
 )
 
 go_test(
     name = "doctext_test",
     size = "small",
     timeout = "short",
-    srcs = ["gocopy_test.go"],
+    srcs = [
+        "display_cases_test.go",
+        "display_hooks_test.go",
+        "display_test.go",
+        "gocopy_test.go",
+    ],
     data = [
+        "testdata/display/trees.json",
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_errors_any_md",  # keep
     ],
     deps = [
         ":doctext",
+        "//packages/envoy/internal/dispatch/doctext/doctexttest",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+        "//packages/envoy/poolguard",
     ],
 )
