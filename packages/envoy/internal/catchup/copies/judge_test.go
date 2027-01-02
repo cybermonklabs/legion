@@ -419,18 +419,17 @@ func TestOnlyAFullMembersSessionThatDirectMailNamesSeesMoreOfItsSenderThanTheID(
 	const ofOwn, ofReplaced = "subagent~c2VzX2M~child", "subagent~c2VzX2E~child"
 	sender := map[string]any{"session_id": "ses_x", "title": "a title", "directory": "/work/priv", "machine": "host-7", "roles": []string{"legion-priv-priv-7-implementer"}}
 	for name, c := range map[string]struct {
-		mailbox, subject string
-		byID             bool
+		mailbox, subject, full, limited string
 	}{
-		"own name":                        {own, ownName, false},
-		"own subagent":                    {own, contracts.LegacyAgentSubject(ofOwn), false},
-		"role":                            {own, contracts.RoleTopicPrefix + "lead-reviewer", false},
-		"role, before the handover":       {replaced, contracts.RoleTopicPrefix + "lead-reviewer", false},
-		"team, before the handover":       {replaced, teamLane, false},
-		"replaced session":                {replaced, contracts.LegacyAgentSubject(replaced), true},
-		"replaced session, by project":    {replaced, contracts.AgentSubject("ACME", replaced), true},
-		"subagent of a replaced session":  {replaced, contracts.LegacyAgentSubject(ofReplaced), true},
-		"notice for the replaced session": {replaced, native.NoticePrefix + "_." + replaced, true},
+		"own name":                        {own, ownName, "whole", "by id"},
+		"own subagent":                    {own, contracts.LegacyAgentSubject(ofOwn), "whole", "by id"},
+		"role":                            {own, contracts.RoleTopicPrefix + "lead-reviewer", "whole", "by id"},
+		"role, before the handover":       {replaced, contracts.RoleTopicPrefix + "lead-reviewer", "whole", "by id"},
+		"team, before the handover":       {replaced, teamLane, "whole", "hidden"},
+		"replaced session":                {replaced, contracts.LegacyAgentSubject(replaced), "by id", "by id"},
+		"replaced session, by project":    {replaced, contracts.AgentSubject("ACME", replaced), "by id", "by id"},
+		"subagent of a replaced session":  {replaced, contracts.LegacyAgentSubject(ofReplaced), "by id", "by id"},
+		"notice for the replaced session": {replaced, native.NoticePrefix + "_." + replaced, "by id", "by id"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -438,17 +437,12 @@ func TestOnlyAFullMembersSessionThatDirectMailNamesSeesMoreOfItsSenderThanTheID(
 				"topic": c.subject, "source": "agent", "payload": "a text", "sender": sender,
 			})))
 			entry.Session = c.mailbox
-			full, byID := Judged{"copy", inFull(entry)}, Judged{"copy", inFull(entry)}
-			byID.Copy.Body = strings.Replace(byID.Copy.Body, encoded(t, sender), `{"session_id":"ses_x"}`, 1)
-			require.NotEqual(t, full, byID)
-			if c.byID {
-				full = byID
-			}
-			require.Equal(t, full, Judge(ofFullMember(viewer("ACME")), entry))
-			if c.subject == teamLane {
-				byID = Judged{Disposition: "hidden"}
-			}
-			require.Equal(t, byID, Judge(viewer("ACME"), entry))
+			byID := inFull(entry)
+			byID.Body = strings.Replace(byID.Body, encoded(t, sender), `{"session_id":"ses_x"}`, 1)
+			require.NotEqual(t, inFull(entry), byID)
+			results := map[string]Judged{"whole": {"copy", inFull(entry)}, "by id": {"copy", byID}, "hidden": {Disposition: "hidden"}}
+			require.Equal(t, results[c.full], Judge(ofFullMember(viewer("ACME")), entry))
+			require.Equal(t, results[c.limited], Judge(viewer("ACME"), entry))
 		})
 	}
 }
