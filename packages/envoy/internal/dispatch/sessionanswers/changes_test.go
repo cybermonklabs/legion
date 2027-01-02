@@ -295,23 +295,23 @@ func TestASettledOrOldPublishedEventKeepsNoPositionUnsettled(t *testing.T) {
 	t.Parallel()
 	f := afterReadFixture(t)
 	now := time.Now()
+	write := func(actor model.Actor, body string, createdAt, publishedAt time.Time) {
+		t.Helper()
+		comment := f.comment(fixtureComment{issue: "AN-1", author: actor, body: body, at: createdAt})
+		f.writeEvent(recipientsEvent{
+			owner: comment.owner, eventType: "comment.created", actor: actor, payload: f.commentPayload(comment), at: createdAt,
+			publishedAt: &publishedAt, destinations: []string{agentTopic(answersReader)},
+		})
+	}
 	for _, event := range []struct {
 		name                   string
 		createdAt, publishedAt time.Time
 	}{
 		{"published over a minute ago", now.Add(-2 * time.Minute), now.Add(-61 * time.Second)},
 		{"written before the after read's window and published a moment ago", now.Add(-Window - time.Hour), now},
-		{"the newest event, of no person", now, now},
 	} {
-		actor, body := alice, event.name
-		if event.name == "the newest event, of no person" {
-			actor = settlement
-		}
-		comment := f.comment(fixtureComment{issue: "AN-1", author: actor, body: body, at: event.createdAt})
-		f.writeEvent(recipientsEvent{
-			owner: comment.owner, eventType: "comment.created", actor: actor, payload: f.commentPayload(comment), at: event.createdAt,
-			publishedAt: &event.publishedAt, destinations: []string{agentTopic(answersReader)},
-		})
+		write(alice, event.name, event.createdAt, event.publishedAt)
+		write(settlement, "The newest event, of no person.", now, now)
 		f.send()
 		if position := f.position(t); !position.Unsettled.IsZero() {
 			t.Errorf("the position %+v waits for an event %s", position, event.name)
