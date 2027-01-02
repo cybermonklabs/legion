@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  The warning for a Dispatch issue event that Dispatch does not store now has a project field on
+  the issue worker's path too, empty as for every issue event, so each such warning names the
+  subject, the event, its sequence, its project and the read result, whichever path dropped it.
+time: 2027-01-02T06:29:06Z
+custom:
+    Issue: readback-project-field

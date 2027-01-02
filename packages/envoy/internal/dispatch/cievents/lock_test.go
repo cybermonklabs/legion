@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -27,9 +28,10 @@ func rawOf(t *testing.T, msg Message) Raw {
 
 // Two batches that apply the same two check runs in opposite orders, in two transactions at once,
 // never deadlock: the check_run handler's Lock takes both runs' rows in check_run_id order before
-// either batch's first savepoint. Each batch's handler waits after its first message until the
-// other batch has applied its own first message, or waits for this one's transaction, so without
-// the lock each transaction holds one run and waits for the other's: the control, with the lock
+// either batch's first savepoint. Between its two runs each batch has a message whose handler has no
+// Plan, so it stands alone between two groups. That handler waits until the other batch has applied
+// its own first run, or waits for this one's transaction, so without the lock each transaction
+// holds one run and waits for the other's: the control, with the lock
 // left out, ends one of them with Postgres's deadlock (SQLSTATE 40P01). Mutant: no Lock (the
 // first case deadlocks; fails).
 func TestTwoBatchesSharingRunsInOppositeOrdersNeverDeadlock(t *testing.T) {
@@ -62,16 +64,14 @@ func TestTwoBatchesSharingRunsInOppositeOrdersNeverDeadlock(t *testing.T) {
 					where datname = current_database() and `+lockwaittest.WaitingOn("transactionid")+`)`).Scan(&waits)
 				return err == nil && waits
 			}
-			applyRun := handler.Apply
-			handler.Apply = func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
-				applied, err := applyRun(ctx, tx, msg)
-				if err == nil && (msg.ID == "delivery-10" || msg.ID == "delivery-20") {
-					arrivals.Add(1)
-					err = testwait.InHelper("handler.Apply", "the other batch to apply its first message, or to wait for this one's transaction", otherIsHere)
-				}
-				return applied, err
+			between := Handler{Kind: contracts.GithubStatusKind, Effect: "ci_between", Version: 1, Apply: func(context.Context, pgx.Tx, Message) (Applied, error) {
+				arrivals.Add(1)
+				return Applied{}, testwait.InHelper("between.Apply", "the other batch to apply its first run, or to wait for this one's transaction", otherIsHere)
+			}}
+			registry := NewRegistry(handler, between)
+			wait := func(seq uint64) Raw {
+				return rawOf(t, testStatus{sha: a.sha, context: "ci/x", state: "success", id: 1, created: stamp(1)}.delivery(t, seq))
 			}
-			registry := NewRegistry(handler)
 
 			errs := make(chan error, 2)
 			run := func(batch []Raw) {
@@ -80,14 +80,14 @@ func TestTwoBatchesSharingRunsInOppositeOrdersNeverDeadlock(t *testing.T) {
 					errs <- err
 					return
 				}
-				if _, err = ApplyBatch(ctx, tx, registry, batch); err == nil {
+				if _, _, err = ApplyBatch(ctx, pool, tx, registry, batch); err == nil {
 					err = tx.Commit(ctx)
 				}
 				_ = tx.Rollback(ctx)
 				errs <- err
 			}
-			go run([]Raw{body(a, 10), body(b, 11)})
-			go run([]Raw{body(b, 20), body(a, 21)})
+			go run([]Raw{body(a, 10), wait(11), body(b, 12)})
+			go run([]Raw{body(b, 20), wait(21), body(a, 22)})
 			var deadlocks, others []error
 			for range 2 {
 				select {

@@ -55,7 +55,7 @@ func (c *core) searchWrong(s *session) {
 
 func (c *core) waitBehind(s *session) {
 	if s.behind == nil {
-		c.fallBehind(s, native.FanoutBehindCopiesInLine)
+		c.fallBehind(s, copyUnclear)
 	}
 }
 

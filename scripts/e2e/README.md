@@ -858,6 +858,7 @@ A scratch PostgreSQL container using the default `dynamic_shared_memory_type=pos
 Only `host-records-pod-kind.sh`'s PostgreSQL publishes a host port that Docker chooses, on loopback, because its stack takes only a loopback DSN.
 NATS gets `--cpus 1` `--memory 512m`, except the sealed credential proof's NATS helpers, which get `--cpus 2` `--memory 512m`.
 `single-node-acceptance.sh` runs `packages/envoy/deploy/compose/single-node.compose.yml` under a compose project of its own, with an override file the script writes that gives its NATS `cpus: 1` and `mem_limit: 512m` and its listener `cpus: 2` and `mem_limit: 1g`, and `docker compose down -v` removes the project's NATS volume when the run ends.
+`one-machine-setup.sh` runs the same Compose file under the setup's own project name, with `packages/envoy/internal/singlenodetest/testdata/limits.compose.yml` over it, which limits each of its containers ([its page](docs/one-machine-setup.md)).
 
 A kind proof's test driver containers on the kind network get `--cpus 2 --memory 2g`:
 each runs one static binary from the work directory, a Go test driver that runs the daemon against the cluster or, in `share-volumes-kind.sh`'s probe, `legion probe-boot`.
