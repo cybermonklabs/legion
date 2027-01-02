@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  On a row of the conversation tree, `o` folds the row or unfolds it, `z` unfolds every row the
+  reader folded, `f` goes to the next link in the row's words, and `Escape` goes back from a link
+  or control to its row and from the row out of the tree, to the next control after it. The
+  Keyboard shortcuts list names each key.
+time: 2027-01-01T18:16:44Z
+custom:
+    Issue: INFRA-1253
