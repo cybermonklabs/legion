@@ -161,6 +161,9 @@ main() {
       fs.writeFileSync(file, JSON.stringify(f, null, 2) + "\n");
     ' "$priv/fixture.json" "$root/extra-fixture.json" || fail "could not add the fixed commands"
   fi
+  # A public repository's argv list goes to the log at once, so the service can be asked while the second build runs.
+  [[ -n $private ]] || printf 'oracle-fixture-json %s\n' \
+    "$("$node" -e 'process.stdout.write(JSON.stringify(JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))))' "$priv/fixture.json")"
   run_fixture "$a" oracle || fail "a fixture command did not run on index a"
 
   checkout "$b" "$a" || fail "could not check out $ORACLE_COMMIT at the second path"
