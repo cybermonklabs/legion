@@ -82,7 +82,7 @@ func TestTheBrokerWakeGrantStoresOnlyItsLaneAtEveryLayoutStep(t *testing.T) {
 				}
 			}
 			t.Run("forged by a session", forged(func(t *testing.T) (*rigClient, error) { return callout.sessionClient(t, s.url, "s1") }))
-			t.Run("forged by "+natsgrant.KindClickHouse, forged(func(t *testing.T) (*rigClient, error) { return callout.clickHouseClient(t, s.url) }))
+			t.Run("forged by "+natsgrant.KindClickHouse+"-jwt", forged(func(t *testing.T) (*rigClient, error) { return callout.clickHouseClient(t, s.url) }))
 			require.EqualValues(t, 1, streamMsgs(t, stream), "a refused publish was stored")
 		})
 	}

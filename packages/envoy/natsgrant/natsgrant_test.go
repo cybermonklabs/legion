@@ -685,7 +685,7 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"consumer-drill", natsgrant.ConsumerDrill(), natsgrant.ConsumerDrillInbox, nil},
 		{"capture-read", natsgrant.CaptureRead(), natsgrant.CaptureReadInbox, nil},
 		{"session-watch", natsgrant.SessionWatch(), natsgrant.SessionWatchInbox, nil},
-		{"buckets", natsgrant.Buckets(), natsgrant.BucketsInbox, nil},
+		{"buckets", natsgrant.Buckets(), "", []string{natsgrant.BucketsInbox + ".>"}},
 		{"wake-advisories", wakes, "", []string{natslayout.WakeAdvisoriesInbox() + ".>"}},
 		{"role-storage", natsgrant.RoleStorage(), natsgrant.RoleStorageInbox, nil},
 		{"session-move", natsgrant.SessionMove(), natsgrant.SessionMoveInbox, nil},
@@ -1195,7 +1195,9 @@ func listenerStreamOwners() []string {
 // and updates from serving grants in production and in the grant table. The held operator keeps
 // those calls: after the cut it alone makes and changes such a stream, inside a writer hold that
 // refuses every other client. Topology() keeps its stream calls too. Of these it holds the log's update
-// alone, for the lanes that it adds, and it reads no message of any stream. Host() holds none at all
+// alone, for the lanes that it adds, and it reads no message of any stream. Buckets() keeps the create
+// and the restore of each operator-managed bucket, which the buckets Job makes, reads no message of any
+// stream, and is refused by the auth service while the writer hold is held. Host() holds none at all
 // (TestOnlyAStreamsOwnersMayCreateUpdateOrRestoreIt). So a grant that gains such a call, or one that
 // loses its last, fails here, naming it. It asserts no read: whether a read through such a source
 // succeeds is no claim of it. The control is the reader itself: a wildcard over the JetStream API or
@@ -1209,11 +1211,12 @@ func TestEachGrantThatCanSourceADeclaredStreamNamesTheCutThatRemovesIt(t *testin
 	}
 	require.Contains(t, declared, "ENVOY_CI_EVENTS")
 	const (
-		cut  = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
-		kept = "no cut: after it the held operator alone makes and changes such a stream, inside a writer hold, and R7 excepts it"
-		job  = "no cut: the topology Job adds lanes to the log and reads no message"
+		cut     = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
+		kept    = "no cut: after it the held operator alone makes and changes such a stream, inside a writer hold, and R7 excepts it"
+		job     = "no cut: the topology Job adds lanes to the log and reads no message"
+		buckets = "no cut: the buckets Job makes and restores the operator-managed buckets outside a writer hold and reads no message"
 	)
-	want := map[string]string{"Operator(held)": kept, "OperatorHeldIn(ENVOY_NOTIFICATIONS)": kept, "Topology()": job}
+	want := map[string]string{"Operator(held)": kept, "OperatorHeldIn(ENVOY_NOTIFICATIONS)": kept, "Topology()": job, "Buckets()": buckets}
 	for _, name := range listenerStreamOwners() {
 		want[name] = cut
 	}

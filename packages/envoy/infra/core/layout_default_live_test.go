@@ -89,6 +89,16 @@ func hearsAnAuditEvent(t *testing.T, store, reader *natsgo.Conn) {
 	require.Equal(t, auditDrillDelete, event.Subject)
 }
 
+func makesACopiedBucket(t *testing.T, store *natsgo.Conn, buckets *rigClient) {
+	t.Helper()
+	stream := "KV_" + bus.InterestBucket
+	_, err := rigJetStream(t, buckets.Conn).CreateKeyValue(rigContext(t), jetstream.KeyValueConfig{Bucket: bus.InterestBucket, Storage: jetstream.MemoryStorage})
+	require.NoError(t, err, "the buckets Job's create of %s was not answered", stream)
+	_, err = rigJetStream(t, store).Stream(rigContext(t), stream)
+	require.NoError(t, err, "the account holds no %s after the buckets Job's create", stream)
+	require.NoError(t, rigJetStream(t, store).DeleteStream(rigContext(t), stream))
+}
+
 func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
@@ -140,12 +150,14 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 				require.Contains(t, string(login.Data), natsgrant.KindFanout)
 			case natsgrant.KindFanoutAnswer:
 				answersFollowers(t, s.url, c)
+			case natsgrant.KindBuckets:
+				makesACopiedBucket(t, store, c)
 			default:
 				completesFirstRequest(t, store, c.Conn, entry.kind)
 			}
 		})
 	}
-	t.Run(natsgrant.KindClickHouse, func(t *testing.T) {
+	t.Run(natsgrant.KindClickHouse+"-jwt", func(t *testing.T) {
 		c, err := callout.clickHouseClient(t, s.url)
 		require.NoError(t, err)
 		require.Equal(t, natslayout.SourceGlobal, s.account(t, c.Conn))
@@ -194,7 +206,8 @@ func adminIn(account string) *rigStatic {
 // the operator's service user stores a publish on each under the held row, which the stream
 // acknowledges; every static user, every other callout kind that a hold lets in and ClickHouse's
 // reader, and the operator's service user under a released row, is refused each by the server's permissions
-// violation, and the stream keeps the operator's two messages alone.
+// violation; the buckets Job, which a hold does not let in, is refused its login by the server's
+// authorization violation; and the stream keeps the operator's two messages alone.
 func TestOnlyTheHeldOperatorStoresABarrier(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
@@ -230,11 +243,15 @@ func TestOnlyTheHeldOperatorStoresABarrier(t *testing.T) {
 		}
 		t.Run(entry.kind, func(t *testing.T) {
 			c, err := service(t, s.url, entry.kind, "", "")
+			if entry.kind == natsgrant.KindBuckets {
+				requireAuthorizationViolation(t, err, "the buckets Job's login in a hold")
+				return
+			}
 			require.NoError(t, err)
 			refused(t, c)
 		})
 	}
-	t.Run(natsgrant.KindClickHouse, func(t *testing.T) {
+	t.Run(natsgrant.KindClickHouse+"-jwt", func(t *testing.T) {
 		c, err := held.clickHouseClient(t, s.url)
 		require.NoError(t, err)
 		refused(t, c)

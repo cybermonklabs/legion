@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+    The broker's NATS auth service has two more service kinds for `BROKER_NATS_SERVICES`. With a `clickhouse/-/*=<account>` entry, the event store reader signs in as user `clickhouse` with a platform token of that account as its password. A password that is a NATS user JWT still goes to `BROKER_NATS_CLICKHOUSE_ISSUER`. With a `buckets/-/*=<account>` entry, `envoy-infra buckets` signs in as user `service` with a platform token and gets the grant of its static user. It keeps the stream create and restore of each operator-managed bucket when `BROKER_NATS_STREAMS_OPERATOR_MADE` is on. The auth service refuses it while the NATS writer hold is held (`buckets_held`) or while the hold cannot be read (`hold_unknown`). Both entries take no machine id and require the scope `*`.
+time: 2027-01-02T12:16:44Z
+custom:
+    Issue: INFRA-10530

@@ -37,7 +37,7 @@ func TestTheBucketsJobKeepsItsStreamCreateAndRestoreWhereAnotherServiceLosesThem
 	for _, operatorMade := range []bool{false, true} {
 		t.Run(fmt.Sprintf("streams operator-made %t", operatorMade), func(t *testing.T) {
 			t.Parallel()
-			r := newPlacementRig(t, config.NATSBuckets, config.NATSCatchupStore)
+			r := newPlacementRig(t, config.NATSBuckets, config.NATSListener)
 			r.setPhase(t, natsgrant.OperatorPhaseReleased)
 			r.deps.StreamsOperatorMade = operatorMade
 			for _, tags := range [][]string{nil, {firstHoldTag}, {containmentTag}} {
@@ -53,7 +53,7 @@ func TestTheBucketsJobKeepsItsStreamCreateAndRestoreWhereAnotherServiceLosesThem
 				require.NotContains(t, []string(user.Pub.Deny), "$JS.API.STREAM.RESTORE.>")
 			}
 
-			other, _, refused := r.placed(t, serviceOccupant(config.NATSCatchupStore))
+			other, _, refused := r.placed(t, serviceOccupant(config.NATSListener))
 			require.Nil(t, refused)
 			whole, err := scopeGrant(r.services[1], serviceGrant(r.services[1]))
 			require.NoError(t, err)
@@ -78,9 +78,9 @@ func TestTheBucketsJobIsRefusedWhileTheHoldReadsHeldOrCannotBeRead(t *testing.T)
 	}{
 		"released":  {set: inPhase(natsgrant.OperatorPhaseReleased)},
 		"prepare":   {set: inPhase(natsgrant.OperatorPhasePrepare)},
-		"no-row":    {set: func(_ *testing.T, r *placementRig) { r.hold.set(holdAnswer{}) }},
 		"not-read":  {set: func(_ *testing.T, r *placementRig) { r.deps.Hold = nil }},
 		"held":      {set: inPhase(natsgrant.OperatorPhaseHeld), refused: labelBucketsHeld},
+		"no-row":    {set: func(_ *testing.T, r *placementRig) { r.hold.set(holdAnswer{}) }, refused: labelHoldUnknown},
 		"no-answer": {set: func(_ *testing.T, r *placementRig) { r.hold.set(holdAnswer{err: errors.New("no answer")}) }, refused: labelHoldUnknown},
 	} {
 		t.Run(name, func(t *testing.T) {

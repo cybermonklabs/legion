@@ -819,9 +819,10 @@ func ungranted(operations []reviewed.SupportedOperation, grants map[string][]nat
 // writes, such as a role's kept session or daemon lane, and no service import carries one out of its
 // account. Only the reviewed
 // operations are checked: no operation is read off a grant's wildcards, since notifications.> is no
-// evidence of a publisher. The control rows drop from the proof-frontier grant the pull of its
-// durable, which crosses, and from the edge listener's its project's role lanes, which do not, and
-// the grant check then names each.
+// evidence of a publisher. The buckets Job is left out: the auth service refuses it while the hold
+// is held, as the rig's is, and no reviewed operation names it. The control rows drop from the
+// proof-frontier grant the pull of its durable, which crosses, and from the edge listener's its
+// project's role lanes, which do not, and the grant check then names each.
 func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	t.Parallel()
 	kinds := config.NATSServiceKinds()
@@ -830,7 +831,7 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	grants := map[string][]natsgrant.Permissions{natsgrant.KindClickHouse: {natsgrant.ClickHouse()}, natslayout.KindSession: {session}}
 	occupants := map[string]natslayout.Occupant{natsgrant.KindClickHouse: clickHouseOccupant, natslayout.KindSession: sessionOccupant}
 	for _, kind := range kinds {
-		if kind == config.NATSConnectionCut {
+		if kind == config.NATSConnectionCut || kind == config.NATSBuckets {
 			continue
 		}
 		if admitted := admittedServiceGrants(t, kind, []natsgrant.OperatorPhase{natsgrant.OperatorPhaseReleased, natsgrant.OperatorPhasePrepare}); len(admitted) > 0 {

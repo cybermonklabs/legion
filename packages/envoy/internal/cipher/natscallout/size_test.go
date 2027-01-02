@@ -291,7 +291,7 @@ func TestLoginSizeMeasuresTheLongestAccountName(t *testing.T) {
 	sent := map[answerSubject]int{}
 	for _, step := range []natslayout.Step{"", "first-hold", "containment"} {
 		for _, kind := range []string{"session", "clickhouse", "daemon"} {
-			subject := answerSubject{kind: kind, step: step}
+			subject := answerSubject{kind: kind, step: step, userJWT: kind == string(config.NATSClickHouse)}
 			sent[subject] = r.sent(t, settings, subject)
 		}
 	}
@@ -311,7 +311,7 @@ func TestLoginSizeMeasuresADaemonHeldToItsProjects(t *testing.T) {
 	sent := map[answerSubject]int{}
 	for _, step := range []natslayout.Step{"", "first-hold", "containment"} {
 		for _, kind := range []string{"session", "clickhouse", "daemon"} {
-			subject := answerSubject{kind: kind, step: step}
+			subject := answerSubject{kind: kind, step: step, userJWT: kind == string(config.NATSClickHouse)}
 			sent[subject] = r.sent(t, settings, subject)
 		}
 	}
