@@ -862,14 +862,37 @@ const claimColumnsForHistory = `token, project, tree, issue, role, generation, s
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak`
 
 type takeoverSample struct {
-	At    time.Time
-	Sums  map[string][2]float64
-	HoldA bool
-	HoldB bool
+	At        time.Time
+	Sums      map[string][2]float64
+	HoldA     bool
+	HoldB     bool
+	Listening bool
+	Shims     int
+}
+
+func takeoverUnixSockets(path string) (listening bool, connected int) {
+	data, err := os.ReadFile("/proc/net/unix")
+	if err != nil {
+		return false, -1
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 8 || fields[len(fields)-1] != path {
+			continue
+		}
+		switch fields[5] {
+		case "01":
+			listening = true
+		case "03":
+			connected++
+		}
+	}
+	return listening, connected
 }
 
 func (p *takeoverProject) sample(ctx context.Context, apid, bpid int) takeoverSample {
 	s := takeoverSample{At: time.Now(), Sums: map[string][2]float64{}}
+	s.Listening, s.Shims = takeoverUnixSockets(filepath.Join(p.stateDir, streamSocket))
 	var dispatchDB string
 	if u, err := url.Parse(p.w.dispatch.database); err == nil {
 		dispatchDB = strings.TrimPrefix(u.Path, "/")
@@ -930,21 +953,23 @@ type takeoverWindow struct {
 }
 
 type takeoverRun struct {
-	Size      string                `json:"size"`
-	Run       int                   `json:"run"`
-	Kind      string                `json:"kind"`
-	Loss      time.Time             `json:"loss"`
-	Marks     map[string]float64    `json:"marks"`
-	Order     []string              `json:"order"`
-	Windows   []takeoverWindow      `json:"windows"`
-	Before    takeoverCounts        `json:"before"`
-	After     takeoverCounts        `json:"after"`
-	NewIssue  string                `json:"newIssue"`
-	NewLines  map[string]float64    `json:"newIssueLines"`
-	FirstSend string                `json:"firstSend"`
-	Messages  map[string]int        `json:"messages,omitempty"`
-	BootReads map[string][2]float64 `json:"bootReadsByPath"`
-	Failed    string                `json:"failed,omitempty"`
+	Size        string                `json:"size"`
+	Run         int                   `json:"run"`
+	Kind        string                `json:"kind"`
+	Loss        time.Time             `json:"loss"`
+	Marks       map[string]float64    `json:"marks"`
+	Order       []string              `json:"order"`
+	Windows     []takeoverWindow      `json:"windows"`
+	Before      takeoverCounts        `json:"before"`
+	After       takeoverCounts        `json:"after"`
+	NewIssue    string                `json:"newIssue"`
+	NewLines    map[string]float64    `json:"newIssueLines"`
+	FirstSend   string                `json:"firstSend"`
+	Messages    map[string]int        `json:"messages,omitempty"`
+	BootReads   map[string][2]float64 `json:"bootReadsByPath"`
+	Failed      string                `json:"failed,omitempty"`
+	ShimsBefore int                   `json:"shimsBefore"`
+	ShimsMax    int                   `json:"shimsMax"`
 }
 
 var takeoverStageOrder = []string{"prompts", "config", "appauth", "store", "launcher", "admission", "outbox", "intake", "api"}
@@ -1134,12 +1159,34 @@ func (p *takeoverProject) report(r *takeoverRun, a, b *takeoverDaemon, samples [
 		}
 		at("a_last_line", e.At)
 	}
+	shimsBefore := 0
+	if len(samples) > 0 {
+		shimsBefore = samples[0].Shims
+	}
+	r.ShimsBefore = shimsBefore
 	for i, s := range samples {
 		if i > 0 && samples[i-1].HoldA && !s.HoldA {
 			at("a_hold_gone", s.At)
 		}
 		if s.HoldB {
 			at("b_hold_session", s.At)
+		}
+		if s.At.After(b.spawned) && s.Listening {
+			at("b_stream_listen", s.At)
+		}
+		if s.At.After(b.spawned) && s.Shims > 0 {
+			at("shim_first_dial", s.At)
+		}
+		if s.At.After(b.spawned) && shimsBefore > 0 && s.Shims >= shimsBefore {
+			at("shim_all_dialed", s.At)
+		}
+		if s.Shims > r.ShimsMax && s.At.After(b.spawned) {
+			r.ShimsMax = s.Shims
+		}
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Msg, "worker-stream: the launcher acceptor is installed") {
+			at("b_launcher_acceptor", e.At)
 		}
 	}
 	calls := w.proxy.since(b.spawned)
