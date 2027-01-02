@@ -161,6 +161,9 @@ func TestGitHubAuthorityEventHintEvictsBothProcessesAndReachesBrowserRelay(t *te
 	}
 	for {
 		notice := testwait.Receive(t, "browser relay repository invalidation", subscription.Events)
+		if notice == nil {
+			t.Fatal("the browser relay ended the subscription")
+		}
 		if notice.Event.Type != wireevents.GitHubRepositoryInvalidatedEvent {
 			continue
 		}

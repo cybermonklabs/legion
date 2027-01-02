@@ -1067,7 +1067,7 @@ func TestAReadAheadOfALogThatWasResetHandsNothingOn(t *testing.T) {
 	turn.letGo()
 }
 
-func requireOrderedEnd(t *testing.T, ordered <-chan RelayedEvent) {
+func requireOrderedEnd(t *testing.T, ordered <-chan *RelayedEvent) {
 	t.Helper()
 	select {
 	case event, open := <-ordered:
@@ -1329,7 +1329,10 @@ func TestATurnOnALogWithNoKnownIdentityHandsNothingOnAndEndsNoFeed(t *testing.T)
 			log.requireNone(t, "nothing names the log it is of", id)
 			select {
 			case event, open := <-ordered:
-				t.Fatalf("the ordered feed handed on event %d (open %t) of a log that nothing names", event.Event.ID, open)
+				if !open {
+					t.Fatal("the ordered feed ended over a log that nothing names")
+				}
+				t.Fatalf("the ordered feed handed on event %d of a log that nothing names", event.Event.ID)
 			default:
 			}
 

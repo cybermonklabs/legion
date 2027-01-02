@@ -52,6 +52,8 @@ var LiveEventFrameForTest = liveEventFrame
 
 const LiveEventsBufferForTest = liveEventsBuffer
 
+const LiveEventsPageForTest = liveEventsPage
+
 var LiveEventsStartForTest = liveEventsStart
 
 const LiveEventsViewForTest = LiveEventsView

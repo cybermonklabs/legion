@@ -24,11 +24,11 @@ import (
 )
 
 type relayReceipt struct {
-	event events.RelayedEvent
+	event *events.RelayedEvent
 	open  bool
 }
 
-func receiveRelayedOn(t *testing.T, fake *relaytest.Clock, database *store.Store, subscription <-chan events.RelayedEvent) events.RelayedEvent {
+func receiveRelayedOn(t *testing.T, fake *relaytest.Clock, database *store.Store, subscription <-chan *events.RelayedEvent) events.RelayedEvent {
 	t.Helper()
 	var receipt relayReceipt
 	horizontest.PollInProcess(t, "the relay's next event", database, func() bool {
@@ -44,10 +44,10 @@ func receiveRelayedOn(t *testing.T, fake *relaytest.Clock, database *store.Store
 	if !receipt.open {
 		t.Fatal("the relay's subscription ended")
 	}
-	return receipt.event
+	return *receipt.event
 }
 
-func receiveRelayedThroughOn(t *testing.T, fake *relaytest.Clock, database *store.Store, subscription <-chan events.RelayedEvent, after, last int64) {
+func receiveRelayedThroughOn(t *testing.T, fake *relaytest.Clock, database *store.Store, subscription <-chan *events.RelayedEvent, after, last int64) {
 	t.Helper()
 	for previous := after; previous != last; {
 		id := receiveRelayedOn(t, fake, database, subscription).Event.ID
@@ -69,7 +69,7 @@ func untilOn(t *testing.T, fake *relaytest.Clock, what string, holds func() bool
 	})
 }
 
-func requireResetEndsTheSubscription(t *testing.T, fake *relaytest.Clock, relay *events.EventStreamRelay, subscription <-chan events.RelayedEvent, what string) {
+func requireResetEndsTheSubscription(t *testing.T, fake *relaytest.Clock, relay *events.EventStreamRelay, subscription <-chan *events.RelayedEvent, what string) {
 	t.Helper()
 	var receipt relayReceipt
 	untilOn(t, fake, "the end of the subscription open across "+what+", whose reader waits on a stream whose next frame can only lie", func() bool {
@@ -87,7 +87,7 @@ func requireResetEndsTheSubscription(t *testing.T, fake *relaytest.Clock, relay 
 	testwait.Returns(t, "every goroutine of the relay to return after "+what+" ended its generation", relay.AwaitIdleForTest)
 }
 
-func requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t *testing.T, fake *relaytest.Clock, database *store.Store, relay *events.EventStreamRelay, subscription <-chan events.RelayedEvent, issue string, refilled int64, what string) {
+func requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t *testing.T, fake *relaytest.Clock, database *store.Store, relay *events.EventStreamRelay, subscription <-chan *events.RelayedEvent, issue string, refilled int64, what string) {
 	t.Helper()
 	requireResetEndsTheSubscription(t, fake, relay, subscription, what)
 

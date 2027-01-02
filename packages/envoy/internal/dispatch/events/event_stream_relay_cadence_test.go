@@ -156,7 +156,10 @@ func TestEventStreamRelayClosesAHeldGapOnTheHoldersCommit(t *testing.T) {
 	}
 	requireCadenceRelayAtRest(t, relay, fake, reads, held, "the relay holding the gap")
 	select {
-	case event := <-subscription:
+	case event, open := <-subscription:
+		if !open {
+			t.Fatal("the relay's subscription ended")
+		}
 		t.Fatalf("the relay published event %d while the write holding %d is open", event.Event.ID, lowID)
 	default:
 	}
@@ -388,11 +391,15 @@ func commitCadenceEvent(t *testing.T, database *store.Store) int64 {
 	return id
 }
 
-func requireRelayPublishes(t *testing.T, subscription <-chan RelayedEvent, ids ...int64) {
+func requireRelayPublishes(t *testing.T, subscription <-chan *RelayedEvent, ids ...int64) {
 	t.Helper()
 	for _, id := range ids {
-		if event := testwait.Receive(t, fmt.Sprintf("the relay to publish event %d (of %v)", id, ids), subscription); event.Event.ID != id {
-			t.Fatalf("the relay published event %d, want %d (of %v); 0 is its subscription's end", event.Event.ID, id, ids)
+		event := testwait.Receive(t, fmt.Sprintf("the relay to publish event %d (of %v)", id, ids), subscription)
+		if event == nil {
+			t.Fatalf("the relay's subscription ended, want event %d (of %v)", id, ids)
+		}
+		if event.Event.ID != id {
+			t.Fatalf("the relay published event %d, want %d (of %v)", event.Event.ID, id, ids)
 		}
 	}
 }

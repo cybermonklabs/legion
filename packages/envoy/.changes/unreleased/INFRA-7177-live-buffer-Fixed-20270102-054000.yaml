@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A burst of events no longer makes every open page read the event log for itself. The queue of an open page now holds 1,024 events in place of 64, and takes less memory than before, because the pages of a process share each event. A page that falls further behind still catches up from the event log.
+time: 2027-01-02T05:40:00Z
+custom:
+  Issue: INFRA-7177

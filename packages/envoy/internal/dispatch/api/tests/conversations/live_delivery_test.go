@@ -212,7 +212,7 @@ func TestTheFramesOfASlowSocketAreTimedHoweverTheyReachIt(t *testing.T) {
 		}},
 		{"read from the event log after a relay drop", func(t *testing.T, rig *timedSocketRig, socket *core.LiveSocketForTest) []int64 {
 			before := apitest.EventHead(t, rig.Database)
-			head := apitest.SeedEvents(t, rig.Database, rig.key, cap(*core.LiveSocketStreamForTest(socket))+3*access.LiveEventsBufferForTest, 0)
+			head := apitest.SeedEvents(t, rig.Database, rig.key, cap(*core.LiveSocketStreamForTest(socket))+2*access.LiveEventsPageForTest+access.LiveEventsBufferForTest, 0)
 			var ids []int64
 			for id := before + 1; id <= head; id++ {
 				ids = append(ids, id)

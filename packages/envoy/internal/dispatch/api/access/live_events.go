@@ -28,7 +28,11 @@ import (
 const (
 	maxLiveReplay      = 3000
 	maxLiveReplayBytes = 16 << 20
-	liveEventsBuffer   = 64
+	// liveEventsBuffer holds one transaction's event on each of hundreds of issues, so that such a
+	// burst does not send every open page to the event log at once.
+	liveEventsBuffer = 1024
+	// liveEventsPage is the most waiting events that one reading of the reader's sight answers for.
+	liveEventsPage = 64
 )
 
 func (s *Server) StartEventsView(ctx context.Context, stream core.LiveStreamer, sub string, view core.LiveView, resume *core.EventsLiveResume) (core.LiveSubscription, *dispatchwire.LiveError) {
@@ -149,7 +153,7 @@ func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 				if event.Event.ID <= after {
 					continue
 				}
-				page := withWaitingEvents([]events.RelayedEvent{event}, subscription.Events)
+				page := withWaitingEvents([]events.RelayedEvent{*event}, subscription.Events)
 				if !delivery.sendPage(ctx, after, page, nil) {
 					return
 				}
@@ -196,15 +200,15 @@ type socketEventDelivery struct {
 	toldHidings []int64
 }
 
-func withWaitingEvents(page []events.RelayedEvent, feed <-chan events.RelayedEvent) []events.RelayedEvent {
-	for len(page) < liveEventsBuffer {
+func withWaitingEvents(page []events.RelayedEvent, feed <-chan *events.RelayedEvent) []events.RelayedEvent {
+	for len(page) < liveEventsPage {
 		select {
 		case event, open := <-feed:
 			if !open {
 				return page
 			}
 			if event.Event.ID > page[len(page)-1].Event.ID {
-				page = append(page, event)
+				page = append(page, *event)
 			}
 		default:
 			return page

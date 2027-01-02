@@ -128,6 +128,9 @@ func TestALimitedMembersPageGetsNoEventOfAnotherProjectWhileEveryProjectIsPublic
 	}
 }
 
+// A page runs this once as it joins the relay, and once for each catch-up from the event log.
+const relayJoinSQL = "case when $2::bigint is null"
+
 // joinBehind has page subscribe and holds it, joined to the relay, until every event through the one that write returns waits for it.
 func (rig *privacyRig) joinBehind(t *testing.T, gate *storetest.StatementGate, page *feedPage, write func() (last int64)) {
 	t.Helper()
@@ -136,7 +139,7 @@ func (rig *privacyRig) joinBehind(t *testing.T, gate *storetest.StatementGate, p
 	letGo := sync.OnceFunc(func() { close(resume) })
 	testcleanup.Add(t, letGo)
 	gate.Arm(func(query pgx.TraceQueryStartData) bool {
-		return strings.Contains(query.SQL, "case when $2::bigint is null")
+		return strings.Contains(query.SQL, relayJoinSQL)
 	}, func(ctx context.Context, _ *pgx.Conn) {
 		close(joined)
 		select {
@@ -173,6 +176,37 @@ func TestEventsThatWaitForAReaderOfEverythingTakeOneReadAndKeepTheirOrder(t *tes
 	}
 	if ofOneReader, shared := readerReads(statements.Since(from)); ofOneReader != 0 || shared != 1 {
 		t.Errorf("%d events that waited took %d reads of the page's reader and %d shared ones, want none and one", len(want), ofOneReader, shared)
+	}
+}
+
+// Fault: a queue of 64 events, which drops the page from the relay and sends it to the event log.
+func TestABurstReachesAnOpenPageInOrderWithNoCatchUpFromTheLog(t *testing.T) {
+	t.Parallel()
+	const burst = 451
+	statements, gate := &apitest.PoolStatements{}, storetest.NewStatementGate()
+	rig := newPublicRig(t, multitracer.New(statements, gate), true)
+	page := rig.open(t, carol)
+	var from int
+	var want []int64
+	rig.joinBehind(t, gate, page, func() int64 {
+		from = statements.Count()
+		last := apitest.SeedEvents(t, rig.Database, rig.public, burst, 0)
+		for id := last - burst + 1; id <= last; id++ {
+			want = append(want, id)
+		}
+		return last
+	})
+	if got := page.through(t, want[burst-1]); !slices.Equal(got, want) || page.ends != 0 {
+		t.Errorf("the page got the events %v and %d ends, want %d to %d in order and none", got, page.ends, want[0], want[burst-1])
+	}
+	catchUps := 0
+	for _, statement := range statements.Since(from) {
+		if strings.Contains(statement.Sql, relayJoinSQL) {
+			catchUps++
+		}
+	}
+	if catchUps != 0 {
+		t.Errorf("the page caught up from the event log %d times over a burst of %d events, want none", catchUps, burst)
 	}
 }
 

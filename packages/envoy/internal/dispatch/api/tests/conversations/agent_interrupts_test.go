@@ -1461,7 +1461,7 @@ func TestTheStopAnswersOnlyAfterTheWithdrawalCommits(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("committed events = %+v, want one", got)
 	}
-	if broadcast := testwait.Receive(t, "the committed withdrawal on the live event feed", feed).Event; broadcast.Type != "message.withdrawn" || broadcast.ID != got[0].ID {
+	if broadcast := testwait.Receive(t, "the committed withdrawal on the live event feed", feed); broadcast == nil || broadcast.Event.Type != "message.withdrawn" || broadcast.Event.ID != got[0].ID {
 		t.Fatalf("live event = %+v, want message.withdrawn event %d", broadcast, got[0].ID)
 	}
 }

@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func SubscribeRelay(t *testing.T, relay *events.EventStreamRelay) (<-chan events.RelayedEvent, func(), int64) {
+func SubscribeRelay(t *testing.T, relay *events.EventStreamRelay) (<-chan *events.RelayedEvent, func(), int64) {
 	t.Helper()
 	subscription, err := relay.Subscribe(context.Background(), access.LiveEventsBufferForTest)
 	if err != nil {

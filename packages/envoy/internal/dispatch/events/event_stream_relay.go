@@ -90,6 +90,7 @@ func (g *eventGapReread) due() <-chan time.Time {
 	return nil
 }
 
+// RelayedEvent is one event for every subscription: a subscriber changes only a copy of it.
 type RelayedEvent struct {
 	Event   model.Event
 	Encoded []byte
@@ -147,7 +148,7 @@ type EventStreamRelay struct {
 type relayGeneration struct {
 	stop   context.CancelFunc
 	ended  <-chan struct{}
-	stream *Stream[RelayedEvent]
+	stream *Stream[*RelayedEvent]
 	wake   chan struct{}
 
 	committed *Stream[model.Event]
@@ -166,7 +167,7 @@ func NewEventStreamRelay(deps RelayDeps, lifetime context.Context) *EventStreamR
 }
 
 type RelaySubscription struct {
-	Events <-chan RelayedEvent
+	Events <-chan *RelayedEvent
 	Ended  <-chan struct{}
 	Head   int64
 	HeadAt time.Time
@@ -265,7 +266,7 @@ func (r *EventStreamRelay) startLocked(log string, cursor int64, cursorAt time.T
 	g := &relayGeneration{
 		stop:      stop,
 		ended:     runCtx.Done(),
-		stream:    NewStream[RelayedEvent](),
+		stream:    NewStream[*RelayedEvent](),
 		wake:      make(chan struct{}, 1),
 		committed: NewStream[model.Event](),
 		log:       log,
@@ -399,14 +400,14 @@ func (r *EventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 		if len(committed) == 0 {
 			return safe, gapAbove(horizon, safe), true
 		}
-		relayed := make([]RelayedEvent, len(committed))
+		relayed := make([]*RelayedEvent, len(committed))
 		for index, event := range committed {
 			encoded, err := r.deps.Encode(event)
 			if err != nil {
 				slog.Warn("dispatch: the event stream relay could not encode a committed event; retrying", "id", event.ID, "error", err)
 				return 0, GapNone, false
 			}
-			relayed[index] = RelayedEvent{Event: event, Encoded: encoded}
+			relayed[index] = &RelayedEvent{Event: event, Encoded: encoded}
 		}
 		r.publish(g, relayed, stored)
 	}
@@ -428,7 +429,7 @@ func (r *EventStreamRelay) page(ctx context.Context, after, through int64) (page
 	return page, stored, log, err
 }
 
-func (r *EventStreamRelay) publish(g *relayGeneration, page []RelayedEvent, stored []model.Event) {
+func (r *EventStreamRelay) publish(g *relayGeneration, page []*RelayedEvent, stored []model.Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for index, event := range page {

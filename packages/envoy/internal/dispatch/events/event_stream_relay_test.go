@@ -222,7 +222,7 @@ func newCountedRelay(t *testing.T, deps RelayDeps) (*EventStreamRelay, chan stru
 	return relay, reads, fake
 }
 
-func subscribeRelay(t *testing.T, relay *EventStreamRelay) (<-chan RelayedEvent, func(), int64) {
+func subscribeRelay(t *testing.T, relay *EventStreamRelay) (<-chan *RelayedEvent, func(), int64) {
 	t.Helper()
 	subscription, err := relay.Subscribe(context.Background(), 64)
 	if err != nil {
@@ -233,11 +233,11 @@ func subscribeRelay(t *testing.T, relay *EventStreamRelay) (<-chan RelayedEvent,
 }
 
 type relayReceipt struct {
-	event RelayedEvent
+	event *RelayedEvent
 	open  bool
 }
 
-func receiveRelayedOn(t *testing.T, fake *relaytest.Clock, database *store.Store, subscription <-chan RelayedEvent) RelayedEvent {
+func receiveRelayedOn(t *testing.T, fake *relaytest.Clock, database *store.Store, subscription <-chan *RelayedEvent) RelayedEvent {
 	t.Helper()
 	var receipt relayReceipt
 	untilOn(t, fake, database, "the relay's next event", func() bool {
@@ -252,10 +252,10 @@ func receiveRelayedOn(t *testing.T, fake *relaytest.Clock, database *store.Store
 	if !receipt.open {
 		t.Fatal("the relay's subscription ended")
 	}
-	return receipt.event
+	return *receipt.event
 }
 
-func receiveRelayedThroughOn(t *testing.T, fake *relaytest.Clock, database *store.Store, subscription <-chan RelayedEvent, after, last int64) {
+func receiveRelayedThroughOn(t *testing.T, fake *relaytest.Clock, database *store.Store, subscription <-chan *RelayedEvent, after, last int64) {
 	t.Helper()
 	for previous := after; previous != last; {
 		id := receiveRelayedOn(t, fake, database, subscription).Event.ID
@@ -358,7 +358,7 @@ func TestEventStreamRelayReadsEachCommitOnceForEverySubscriber(t *testing.T) {
 	const subscribers = 3
 	database := openRelayLog(t)
 	relay, reads, fake := newCountedRelay(t, newRelayDeps(t, database))
-	subscriptions := make([]<-chan RelayedEvent, subscribers)
+	subscriptions := make([]<-chan *RelayedEvent, subscribers)
 	for index := range subscriptions {
 		subscriptions[index], _, _ = subscribeRelay(t, relay)
 	}
@@ -422,7 +422,10 @@ func TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill(t *tes
 	fake.MoveTo(t, "the relay's coalescing window for the higher id's commit", fake.Now().Add(relay.window()))
 	awaitRelayReadBelow(t, relay, held, low, GapHeld)
 	select {
-	case event := <-subscription:
+	case event, open := <-subscription:
+		if !open {
+			t.Fatal("the relay's subscription ended")
+		}
 		t.Fatalf("the relay published event %d while the lower id %d was still open", event.Event.ID, low)
 	default:
 	}
@@ -471,7 +474,10 @@ func TestEventStreamRelayCatchesUpAtItsNextWake(t *testing.T) {
 	first, second := commitWithNoWake(t, database), commitWithNoWake(t, database)
 	requireRelayAsleep(t, relay, fake, "after two commits with no wake")
 	select {
-	case event := <-subscription:
+	case event, open := <-subscription:
+		if !open {
+			t.Fatal("the relay's subscription ended")
+		}
 		t.Fatalf("the relay published event %d with no wake", event.Event.ID)
 	default:
 	}
@@ -573,7 +579,7 @@ func TestAnObservationBegunBeforeAResetTheRelayFoundIsNotRecorded(t *testing.T) 
 	}
 }
 
-func requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t *testing.T, fake *relaytest.Clock, database *store.Store, relay *EventStreamRelay, subscription <-chan RelayedEvent, refilled int64, what string) {
+func requireResetEndsTheSubscriptionAndTheNextReadsTheNewLog(t *testing.T, fake *relaytest.Clock, database *store.Store, relay *EventStreamRelay, subscription <-chan *RelayedEvent, refilled int64, what string) {
 	t.Helper()
 	var receipt relayReceipt
 	untilOn(t, fake, database, "the end of the subscription open across "+what+", whose reader waits on a stream whose next frame can only lie", func() bool {
