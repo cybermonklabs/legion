@@ -170,6 +170,7 @@ var refusals = []refusal{
 	{"replace-repeats-a-block-id", "ErrInvalidOp", "with", `field "with": block id ".*" would name two blocks`},
 	{"insert-repeats-a-block-id", "ErrInvalidOp", "markdown", `field "markdown": block id ".*" would name two blocks`},
 	{"insert-reads-back-otherwise", "ErrInvalidOp", "markdown", `field "markdown": outside Proof schema: the markdown the document would be stored as reads back otherwise \(`},
+	{"a-delete-column-of-an-uneven-table", "ErrInvalidOp", "block", `field "block": outside Proof schema: the markdown the document would be stored as reads back otherwise \(the table row's end reads back as a table cell\)$`},
 	{"replace-reads-back-otherwise", "ErrInvalidOp", "with", `field "with": outside Proof schema: the markdown the document would be stored as reads back otherwise \(`},
 	{"delete-leaves-text-that-is-refused", "ErrInvalidOp", "find", `the markdown the document would be stored as cannot be read back: `},
 	{"replace-cannot-be-read-where-it-lands", "ErrInvalidOp", "with", `with ".*" leaves markdown the document cannot read back where it lands`},
