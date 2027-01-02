@@ -15,17 +15,39 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-var (
-	callable  = []pg_query.ObjectType{pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_PROCEDURE, pg_query.ObjectType_OBJECT_ROUTINE}
-	revocable = append([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_SEQUENCE}, callable...)
-)
-
-var isLeft = `select case when $1 then exists (select from pg_class c join pg_namespace n on n.oid = c.relnamespace
+var isLeft = `select case $1
+		when '` + aRelation + `' then exists (select from pg_class c join pg_namespace n on n.oid = c.relnamespace
 			where c.relname = $2 and c.relkind in ('r', 'p', 'v', 'm', 'f', 'S') and ` + userSchema("n.nspname") + `)
+		when '` + aType + `' then exists (select from pg_type t join pg_namespace n on n.oid = t.typnamespace
+			where t.typname = $2 and ` + userSchema("n.nspname") + `)
+		when '` + aSchema + `' then exists (select from pg_namespace where nspname = $2)
 		else exists (select from pg_proc p join pg_namespace n on n.oid = p.pronamespace
 			where p.proname = $2 and ` + userSchema("n.nspname") + ` and ($3 or $4::text[] = array(
 				select coalesce(e.typname || '[]', t.typname)::text from unnest(p.proargtypes::oid[]) with ordinality a (type, place)
 					join pg_type t on t.oid = a.type left join pg_type e on e.typarray = t.oid order by a.place))) end`
+
+func isRevoke(statement string) bool {
+	return strings.HasPrefix(strings.ToUpper(statement), "REVOKE")
+}
+
+func namesObjects(grant *pg_query.GrantStmt) bool {
+	return grant.GetTargtype() == pg_query.GrantTargetType_ACL_TARGET_OBJECT && kindsWithRights[grant.GetObjtype()] != ""
+}
+
+func lineForTheReviewer(ctx context.Context, databaseURL, list, from, revoke string, later []pgmigrate.Migration, held []string) (string, error) {
+	what := "The command did not look for what such a REVOKE names, so it cannot say what is left. Find it in the migrations"
+	if namesObjects(rightOf(revoke)) {
+		left, err := leftOf(ctx, databaseURL, revoke, later, held)
+		if err != nil || len(left) == 0 {
+			return "", err
+		}
+		what = "These objects that it names are left: " + strings.Join(left, ", ")
+	} else if slices.Contains(held, revoke) {
+		return "", nil
+	}
+	return fmt.Sprintf("the list %s holds a REVOKE of %s, so the new baseline does not repeat it. %s. The REVOKE is: %s. A migration must take the same right from each of them again. This line is for the reviewer of a cut. If you make a cut, find that migration, and write this line and the name of the migration into %s before you commit, because the commit takes that text",
+		list, from, what, strings.Join(strings.Fields(revoke), " "), readsFile), nil
+}
 
 func leftOf(ctx context.Context, databaseURL, revoke string, later []pgmigrate.Migration, held []string) ([]string, error) {
 	const declared = "the declared REVOKE"
@@ -42,10 +64,7 @@ func leftOf(ctx context.Context, databaseURL, revoke string, later []pgmigrate.M
 		}
 	}
 	source := append([]pgmigrate.Migration{{Name: declared, SQL: revoke}}, later...)
-	kept, taken, _, err := followRevokes(source, math.MaxInt, nil, func(statement *pg_query.Node) bool {
-		grant := statement.GetGrantStmt()
-		return grant.Targtype == pg_query.GrantTargetType_ACL_TARGET_OBJECT && slices.Contains(revocable, grant.Objtype)
-	})
+	kept, taken, _, err := followRevokes(source, math.MaxInt, nil, func(statement *pg_query.Node) bool { return namesObjects(statement.GetGrantStmt()) })
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +94,7 @@ func leftOf(ctx context.Context, databaseURL, revoke string, later []pgmigrate.M
 				}
 			}
 			var stands bool
-			if err := conn.QueryRow(ctx, isLeft, object.GetRangeVar() != nil, bareName(object), ofAnyTypes, bare).Scan(&stands); err != nil {
+			if err := conn.QueryRow(ctx, isLeft, kindsWithRights[followed.GetGrantStmt().Objtype], bareName(object), ofAnyTypes, bare).Scan(&stands); err != nil {
 				return nil, fmt.Errorf("look for %s: %w", name, err)
 			}
 			if stands && !slices.Contains(left, name) {
@@ -94,9 +113,4 @@ func revokeOn(revoke *pg_query.GrantStmt, object *pg_query.Node) (string, error)
 		return "", fmt.Errorf("write a revoke again: %w", err)
 	}
 	return text, nil
-}
-
-func namesLeftOf(list, from string, left []string, revoke string) string {
-	return fmt.Sprintf("the list %s holds a REVOKE of %s, so the new baseline does not repeat it, and these objects that it names are left: %s. The REVOKE is: %s. A migration must take the same right from each of them again. This line is for the reviewer of a cut. If you make a cut, find that migration, and write this line and the name of the migration into %s before you commit, because the commit takes that text",
-		list, from, strings.Join(left, ", "), strings.Join(strings.Fields(revoke), " "), readsFile)
 }

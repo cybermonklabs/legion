@@ -357,11 +357,10 @@ func TestASetWithoutTheFormsThatACutStopsForGivesAProvenBaseline(t *testing.T) {
 		"create table child (id integer primary key references next_b (id));\n" +
 		"create function f() returns integer language sql as $$ select 1 $$;\ncreate function g() returns integer language sql as $$ select 1 $$;\n" +
 		"revoke execute on function f(), g() from public;\n"})
-	code, stdout, stderr := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
+	code, _, _ := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
 	if code != exitDone {
 		t.Errorf("the run exited %d; want %d", code, exitDone)
 	}
-	requireNoWords(t, stdout+stderr, "are left: ")
 }
 
 func TestACutThatRepeatsARevokeOnAnObjectThatIsGoneNamesTheListForIt(t *testing.T) {

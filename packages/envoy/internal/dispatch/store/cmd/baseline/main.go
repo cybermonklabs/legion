@@ -184,12 +184,14 @@
 // And it does not read a block that dumpedBlocks or guards holds, so it misses a rename there.
 //
 // A REVOKE that dumpedBlocks declares, and one of the newest baseline that retired holds, is in no
-// baseline. Where a table, a sequence or a function that it names is left after the files, and the
-// baseline does not make the same REVOKE for it, the cut or the proof prints a line for the
-// reviewer of the cut (leftOf), and does not stop: the migration that takes the right again can be
-// newer than the source of the cut. It does not find an object to which a block gave another name,
-// a function with an argument whose type has another name, a type, a schema, or the objects of a
-// REVOKE on all objects of a schema.
+// baseline. Where a table, a sequence, a function, a type, a domain or a schema that it names is
+// left after the files, and the baseline does not make the same REVOKE for it, the cut or the proof
+// prints a line for the reviewer of the cut (leftOf), and does not stop: the migration that takes
+// the right again can be newer than the source of the cut. For a REVOKE on another kind of object,
+// or on all objects of a schema, the line says that the command did not look. No line names an
+// object to which a block gave another name, a function with an argument whose type has another
+// name, or an object of a REVOKE that stands inside a declared block. None comes for a REVOKE from
+// PUBLIC alone on a function, a type or a domain, because the dump writes that itself.
 //
 // The proof finds a lost REVOKE on a table or a sequence from the rights in two databases, one built
 // by the source commit's set and one by the baseline, where new tables and sequences are open to

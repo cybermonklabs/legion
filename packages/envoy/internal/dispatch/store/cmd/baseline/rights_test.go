@@ -360,6 +360,68 @@ func TestADeclaredRevokeIsLostForEachObjectThatIsLeftUntilAMigrationRepeatsIt(t 
 	}
 }
 
+func TestTheCutNamesWhatIsLeftOfADeclaredRevokeOnEachKindOfObject(t *testing.T) {
+	t.Parallel()
+	server := testServer(t)
+	ctx := context.Background()
+	app := scratchRoles(t, server, "app")[0]
+	const role, objects, take, later = "0001_role.up.sql", "0002_objects.up.sql", "0003_revoke.up.sql", "0004_later.up.sql"
+	revokes := []struct{ statement, line string }{
+		{"revoke usage on sequence counts, numbers from " + app, "are left: public.numbers."},
+		{"revoke execute on function h(text), k() from public, " + app, "are left: public.k."},
+		{"revoke usage on type colour, shade from public, " + app, "are left: public.tone."},
+		{"revoke usage on domain amount, price from public, " + app, "are left: public.price."},
+		{"revoke usage on schema old_s, new_s from " + app, "are left: new_s."},
+		{"revoke usage on language plpgsql from " + app, "did not look"},
+		{"revoke select on all tables in schema public from " + app, "did not look"},
+		{"revoke pg_monitor from " + app, "did not look"},
+		{"revoke select on gone, also_gone from " + app, ""},
+		{"revoke usage on type again from " + app, ""},
+		{"revoke usage on schema again_s from " + app, ""},
+		{"revoke usage on type quiet from public", ""},
+	}
+	var taken strings.Builder
+	var declared []string
+	for _, revoke := range revokes {
+		taken.WriteString(revoke.statement + ";\n")
+		declared = append(declared, revoke.statement)
+	}
+	set := crafted{
+		role: "do $$ begin if to_regrole('" + app + "') is null then create role " + app + " nologin; end if; end $$;\n",
+		objects: "create table gone (id integer primary key);\ncreate table also_gone (id integer primary key);\ncreate sequence counts;\ncreate sequence numbers;\n" +
+			"create function h(a integer) returns integer language sql as $$ select 1 $$;\ncreate function h(a text) returns integer language sql as $$ select 1 $$;\ncreate function k() returns integer language sql as $$ select 1 $$;\n" +
+			"do $$ begin create type colour as enum ('a'); create type shade as enum ('a'); create type again as enum ('a'); create type quiet as enum ('a'); create domain amount as integer; create domain price as integer; " +
+			"create schema old_s; create schema new_s; create schema again_s; end $$;\n",
+		take: taken.String(),
+		later: "do $$ begin drop table gone, also_gone; drop sequence counts; drop function h(text); drop type colour; drop domain amount; drop schema old_s; end $$;\n" +
+			"alter type shade rename to tone;\ndrop type again;\ndrop schema again_s;\ndo $$ begin create type again as enum ('a'); create schema again_s; end $$;\n",
+	}
+	lists := declarations{guards: []guard{{file: role, statements: []string{"do $$"}, role: app}},
+		dumped: []guard{{file: take, statements: declared}, {file: later, statements: []string{"alter type shade"}}}}
+	repo := newScratchRepo(t)
+	commit := repo.commit(set)
+	repo.setMain(commit)
+	var log strings.Builder
+	text, err := cutBaseline(ctx, &log, cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, lists: lists})
+	t.Logf("the cut:\n%s", log.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, revoke := range revokes {
+		lines := slices.DeleteFunc(strings.Split(log.String(), "\n"), func(line string) bool { return !strings.Contains(line, "The REVOKE is: "+revoke.statement+".") })
+		if revoke.line == "" && len(lines) > 0 || revoke.line != "" && (len(lines) != 1 || !inOrder(lines[0], take, revoke.line)) {
+			t.Errorf("for %q the cut prints %q; want a line with %q", revoke.statement, lines, revoke.line)
+		}
+	}
+	lineOf(t, text, "REVOKE ALL ON TYPE public.quiet FROM PUBLIC;")
+	head := set.with(crafted{baselineName(cutVersion): text})
+	a1, a2, b := migrated(t, server, set), migrated(t, server, set), migrated(t, server, head)
+	o, err := compareHistory(ctx, &testLog{t: t}, a1.URL(), a2.URL(), b.URL(), b.URL(), nil, set.load(t), migration(t, head.load(t), baselineName(cutVersion)), lists)
+	if err != nil || len(o.findings) > 0 {
+		t.Errorf("the proof answers %v; findings:%s", err, findingsOf(o.findings))
+	}
+}
+
 func TestTheCutLeavesTheRunnersGrantsToTheRunner(t *testing.T) {
 	t.Parallel()
 	server := testServer(t)

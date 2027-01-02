@@ -101,15 +101,15 @@ func nameLeftOfRetired(ctx context.Context, log io.Writer, databaseURL string, s
 	}
 	held := pgmigrate.Statements(baseline.SQL)
 	for _, statement := range copiedStatements(older.SQL, openedGrantees(baseline, lists.guards)) {
-		if slices.Contains(held, statement) || !slices.Contains(lists.retired, statement) || rightOf(statement) == nil {
+		if slices.Contains(held, statement) || !slices.Contains(lists.retired, statement) || !isRevoke(statement) {
 			continue
 		}
-		left, err := leftOf(ctx, databaseURL, statement, filesBetween(source, older, baseline), held)
+		line, err := lineForTheReviewer(ctx, databaseURL, "retired", older.Name, statement, filesBetween(source, older, baseline), held)
 		if err != nil {
 			return err
 		}
-		if len(left) > 0 {
-			_, _ = fmt.Fprintf(log, "prove: %s\n", namesLeftOf("retired", older.Name, left, statement))
+		if line != "" {
+			_, _ = fmt.Fprintf(log, "prove: %s\n", line)
 		}
 	}
 	return nil

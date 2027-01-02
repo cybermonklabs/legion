@@ -118,7 +118,7 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 			return "", err
 		}
 		for _, statement := range held {
-			if strings.HasPrefix(strings.ToUpper(statement), "REVOKE") {
+			if isRevoke(statement) {
 				dumpedRevokes = append(dumpedRevokes, repeat{g.file, statement})
 			}
 		}
@@ -604,12 +604,12 @@ func nameLeftObjects(ctx context.Context, log io.Writer, databaseURL string, dum
 		rest := whole[at]
 		_, rest.SQL, _ = strings.Cut(rest.SQL, revoke.statement)
 		later := slices.DeleteFunc(slices.Clone(whole[at+1:]), func(m pgmigrate.Migration) bool { return m.Baseline != nil || m.Version > cut })
-		left, err := leftOf(ctx, databaseURL, revoke.statement, append([]pgmigrate.Migration{rest}, later...), held)
+		line, err := lineForTheReviewer(ctx, databaseURL, "dumpedBlocks", revoke.file, revoke.statement, append([]pgmigrate.Migration{rest}, later...), held)
 		if err != nil {
 			return err
 		}
-		if len(left) > 0 {
-			_, _ = fmt.Fprintf(log, "cut: %s\n", namesLeftOf("dumpedBlocks", revoke.file, left, revoke.statement))
+		if line != "" {
+			_, _ = fmt.Fprintf(log, "cut: %s\n", line)
 		}
 	}
 	return nil
