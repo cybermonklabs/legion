@@ -79,100 +79,15 @@ profile names. An installation on any other account gets no token.
 
 ## Store the App key
 
-The deployment creates an empty secret named `GITHUB_APP_<PERSON>`, with the `type: github-app`
-and `github-owners` tags. Your access lets you set its value.
+The broker must use the secret's `github-app` and `github-owners` tags before you upload.
+The script requires version confirmation, which is available only when the client, broker and store support it.
 
-On a different store, or until your client and broker both support version confirmation, omit `--confirm-version`.
-
-Set the private key only in a secret that has the `type: github-app` tag. If the secret has no
-`type` tag, a session that has a grant for it gets the stored value. That value is your private
-key. To change a secret without a type to `github-app`, do these steps in this sequence:
-
-1. Change the tags with `agent-secrets secret retag NAME --type github-app --github-owners "<owners>"`.
-   The retag reads the value of the secret and checks it as an App key, because the broker reads
-   it that way after the change. If your sign-in can read the value, the retag stops with exit 2
-   and writes nothing when the value is not an App key. It also stops, with exit 1, when the
-   secret has no value. Then ask the administrator for a new secret that has the
-   `type: github-app` tag. If your sign-in cannot read the value, the retag writes the tags and
-   tells you that it did not check the value.
-2. Make sure that the broker uses the new tags. The retag shows `broker: serving NAME (type
-   github-app)`, or it exits 1 with `reason=value-malformed`, because the old value is not an App
-   key. If the retag exits 1 and tells you that the broker still sees the old tags, do the retag
-   again. Do not set the private key until the broker uses the new tags. If the secret has no
-   value, the retag exits 1 with `reason=no-current-value`, or `reason=pending-value` in the ten
-   minutes after the secret was created. The broker gives that reason for a secret with no value,
-   with the old tags and with the new tags, so the retag cannot show which
-   tags the broker uses. Then set the private key (step 3): `secret set` checks it as an App key
-   before it writes it, and shows `broker: serving NAME (type github-app)` when the broker uses the
-   new tags.
-3. Set the private key.
-
-You can do this step on your own computer or on the box. The procedure is the same. The agents on
-the box run as your user. They can read a file that you keep there, and they can use a Google
-sign-in that you leave there. Thus, on the box, delete the key files and delete your sign-in when
-you complete the step.
-
-Sign in one time with `gcloud auth login`. This command does not change the credentials of the
-box. `agent-secrets` writes with the credential of the first source it finds, in this order: an
-access token in `CLOUDSDK_AUTH_ACCESS_TOKEN`, then a credentials file that
-`GOOGLE_APPLICATION_CREDENTIALS` names, then the gcloud login that `CLOUDSDK_CORE_ACCOUNT` names,
-else the gcloud configuration that `CLOUDSDK_ACTIVE_CONFIG_NAME` names (the account variable
-outranks the account of any configuration), then the well-known credentials file, then the
-active gcloud account, and last the credentials of the box. Thus, before the `set`, unset the
-three variables that come before the configuration, so that your own login signs in and not a
-token or a login you exported for an earlier step:
-
-```sh
-unset CLOUDSDK_AUTH_ACCESS_TOKEN GOOGLE_APPLICATION_CREDENTIALS CLOUDSDK_CORE_ACCOUNT
-```
-
-Then, on the box, name the configuration your `gcloud auth login` signed in to, as the `set`
-command below does; the command's first line names the credential it used. For more
-information, refer to [Before you start](/legion/broker/guides/manage-a-secret/#before-you-start)
-in "Manage a secret". Then build the file and set the secret.
-
-Build `app-key.json` from the App ID and the private key file that GitHub gave you. A PEM key
-spans several lines, which JSON must escape, so let `jq` write the file. Do not paste the key into
-the file.
-
-```sh
-(umask 077 && jq -n --arg app_id '<app-id>' --rawfile private_key '<private key file>.pem' \
-  '{app_id: $app_id, private_key: $private_key}' > app-key.json)
-```
-
-Set the secret from standard input, then delete the two key files once the set succeeds. Do not
-put the private key on a command line.
-
-```sh
-CLOUDSDK_ACTIVE_CONFIG_NAME='<your gcloud configuration>' agent-secrets secret set GITHUB_APP_<PERSON> < app-key.json \
-  && rm app-key.json '<private key file>.pem'
-```
-
-`secret set` checks the value before it writes it, as the broker reads it: a JSON object with an
-`app_id` of digits and a `private_key` that signs. If the check fails, the command exits 2, writes
-nothing, and names the problem, for example `GitHub App secret needs an app_id and private_key`.
-The key files stay, so fix `app-key.json` and set the secret again.
-
-If the command shows `set a new value of GITHUB_APP_<PERSON> in …` and then exits 1, the key is
-stored. The exit 1 means that the command could not ask the broker to read the secret again, or
-that the broker refuses the secret. The `&&` does not delete the key files in this case, so delete
-them yourself:
-
-```sh
-rm app-key.json '<private key file>.pem'
-```
-
-The line after `set a new value` tells you why the command exits 1.
-[Troubleshooting](/legion/broker/guides/troubleshooting/#managing-a-secret) gives the fix for
-each message.
-
-If you do this step on the box, delete your Google sign-in from the box after you set the secret:
-
-```sh
-gcloud auth revoke '<your email>'
-```
-
-This command deletes your Google sign-in from the box, so the agents on the box cannot use it.
+From the infrastructure checkout, run [`store-github-app-key.sh`](https://github.com/theorem-labs/agent-infra/blob/main/box-identity/setup/store-github-app-key.sh) with your person name, App ID, `.pem` file and Theorem Google account.
+That repository is internal to Theorem; everyone else stores the key with `agent-secrets secret set` ([manage a secret](/legion/broker/guides/manage-a-secret/)).
+The script confirms the stored version with the broker before deleting the local key.
+To store a new key over one stored before, add `--replace`; without it the script refuses and keeps the `.pem` file.
+On a box that agents use, add `--revoke`: once the script has checked its inputs and found the gcloud configuration of your account, it runs `gcloud auth revoke` for your account when it ends, also when a later step fails; if that command fails, the script fails and tells you to run it again.
+If the script stops before that, your sign-in stays: fix the problem and run the script again with `--revoke`, or run `gcloud auth revoke <account>`.
 
 The broker returns a JSON value with one entry for each active installation. The account name of
 each installation is the entry key.
