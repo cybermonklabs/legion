@@ -98,11 +98,9 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 	sup := r.supervisor
 	clock := w.readClock()
 	started := clock.Now()
-	pods, _ := sup.deps.Runtime.(runtime.PodEndIntent)
 	type launchRead struct {
 		token      claim.Token
 		generation uint64
-		machine    *supervise.Machine
 		conn       runtime.Conn
 		totals     runtime.LaunchTotals
 		err        error
@@ -125,7 +123,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 			gone = append(gone, agent)
 			continue
 		}
-		launches = append(launches, &launchRead{token: agent, generation: view.Generation, machine: machine, conn: conn})
+		launches = append(launches, &launchRead{token: agent, generation: view.Generation, conn: conn})
 	}
 	under := sup.finals.underWay(agents)
 	reads := workflow.FactReads{}
@@ -135,24 +133,14 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 		defer cancel(nil)
 		bound := clock.AfterFunc(streamDrainBound, func() { cancel(errTotalsBound) })
 		defer bound.Stop()
+		reply, cancelReply := context.WithCancelCause(bounded)
+		defer cancelReply(nil)
+		replyBound := clock.AfterFunc(totalsReplyBound, func() { cancelReply(errTotalsReplyBound) })
+		defer replyBound.Stop()
 		var read sync.WaitGroup
 		for _, launch := range launches {
 			read.Go(func() {
-				stopWait := func() {}
-				launch.totals, launch.err = launch.conn.ModelTotals(bounded, func() context.Context {
-					reply, cancelReply := context.WithCancelCause(bounded)
-					replyBound := clock.AfterFunc(totalsReplyBound, func() {
-						if replyBoundCuts(launch.machine.View(), pods) {
-							cancelReply(errTotalsReplyBound)
-						}
-					})
-					stopWait = func() {
-						replyBound.Stop()
-						cancelReply(nil)
-					}
-					return reply
-				})
-				stopWait()
+				launch.totals, launch.err = launch.conn.ModelTotals(reply, func() context.Context { return reply })
 				launch.at = clock.Now()
 			})
 		}
