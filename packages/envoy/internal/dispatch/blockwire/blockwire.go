@@ -3,7 +3,13 @@ package blockwire
 import (
 	"encoding/json"
 	"fmt"
+
+	"github.com/danielgtaylor/huma/v2"
 )
+
+const attributeValueText = "the value as the block's opening line writes it, unescaped and unquoted, " +
+	"as a JSON string; a minutes attribute's value is the whole number of minutes it holds, " +
+	"as a JSON number"
 
 type BlockAttributeValue struct {
 	Name    string `json:"name"`
@@ -51,16 +57,20 @@ func (BlockAttributeValue) JSONSchemaBytes() ([]byte, error) {
 		"properties": map[string]any{
 			"name": map[string]any{"type": "string"},
 			"value": map[string]any{
-				"type": []any{"string", "integer"},
-				"description": "the value as the block's opening line writes it, unescaped and unquoted, " +
-					"as a JSON string; a minutes attribute's value is the whole number of minutes it holds, " +
-					"as a JSON number",
+				"type":        []any{"string", "integer"},
+				"description": attributeValueText,
 			},
 			"kind": map[string]any{"type": "string"},
 		},
 		"required":             []any{"name", "value", "kind"},
 		"additionalProperties": false,
 	})
+}
+
+// TransformSchema states the value's two types, as JSONSchemaBytes does, where Huma reads the type.
+func (BlockAttributeValue) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
+	schema.Properties["value"] = &huma.Schema{Description: attributeValueText, Extensions: map[string]any{"type": []string{"string", "integer"}}}
+	return schema
 }
 
 var GraphEdgeKinds = []string{"mentions", "child_of", "blocked_by", "attached_to", "anchored_to", "owned_by", "replies_to", "answers", "followed_by", "part_of", "depends_on", "affects",

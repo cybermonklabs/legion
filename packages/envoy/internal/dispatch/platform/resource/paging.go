@@ -39,7 +39,7 @@ func (paging Paging) Orders() []keyset.Order { return []keyset.Order{paging.orde
 // Refusals are those of a TokenPage, for the policy of a list beside ListRefusals.
 func (Paging) Refusals() []apicode.Refusal {
 	return []apicode.Refusal{
-		{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidInput},
+		{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 		{Condition: apicode.PageTokenUnreadable, Code: apicode.PageTokenInvalid},
 		{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
 	}
