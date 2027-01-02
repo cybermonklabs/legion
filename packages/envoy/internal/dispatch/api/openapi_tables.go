@@ -1,8 +1,7 @@
 // The per-type data the OpenAPI emitter reads: the schema names that differ from their Go type's,
-// what each json.RawMessage field's bytes carry, the schema fragments written out where no Go
-// type names them, and the multipart body the upload routes take. They stand apart from
-// openapi.go so that file is the reflection and the operation building alone, and so a reader
-// looking for "what does this field hold" finds the tables without reading the walk.
+// what each json.RawMessage field's bytes carry, and the schema fragments written out where no
+// Go type names them. They stand apart from the reflection and the operation building, so that a
+// reader looking for "what does this field hold" finds the tables without reading the walk.
 package api
 
 import (

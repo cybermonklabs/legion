@@ -1,0 +1,49 @@
+{
+  "id": "20270102182000-dispatch-openapi-emitter-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/api/openapi.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/api/openapi_answers.go",
+    "packages/envoy/internal/dispatch/api/openapi_codes.go",
+    "packages/envoy/internal/dispatch/api/openapi_members.go",
+    "packages/envoy/internal/dispatch/api/openapi_raw_fields.go",
+    "packages/envoy/internal/dispatch/api/openapi_reach.go",
+    "packages/envoy/internal/dispatch/api/openapi_requests.go"
+  ],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/api/openapi.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/api/openapi.go"
+  ],
+  "reads": [
+    "packages/envoy/internal/dispatch/api/openapi.go",
+    "packages/envoy/internal/dispatch/api/openapi_tables.go"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/api/openapi.go",
+    "packages/envoy/internal/dispatch/api/openapi_answers.go",
+    "packages/envoy/internal/dispatch/api/openapi_codes.go",
+    "packages/envoy/internal/dispatch/api/openapi_members.go",
+    "packages/envoy/internal/dispatch/api/openapi_raw_fields.go",
+    "packages/envoy/internal/dispatch/api/openapi_reach.go",
+    "packages/envoy/internal/dispatch/api/openapi_requests.go",
+    "packages/envoy/internal/dispatch/api/openapi_tables.go"
+  ],
+  "patches": ["diffs/references.diff"],
+  "patches_base": "aeb5d83dd1721d5bb48fe03e4f6d2ebb1a21d047"
+}
