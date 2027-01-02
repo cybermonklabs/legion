@@ -7,10 +7,11 @@ Without the verify loop, a head whose completion was missed would wait, or settl
 With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can still settle without a run that GitHub never delivered, unless its record shows the gap.
 
 The loop answers the listener's verify and read requests, in both serving modes ([CI lane controls](/legion/dispatch/server/ci-lane/)).
+It also completes the listener's record of a pull request that opens or reopens, because the listener keeps nothing of the CI that ran at the commit before.
 It runs in a Dispatch process that has NATS, a GitHub App key and the `worker` role.
 No Dispatch process reads the CI of every open head from GitHub on a timer.
 The merge window's readiness sweep asks every 5 minutes for the checks of its merge candidates alone, and writes none of them to the listener's record.
-So where no webhook, request or [CI backfill](/legion/dispatch/server/ci-backfill/) brings a result, that record stays without it.
+So where no webhook, request, opening or [CI backfill](/legion/dispatch/server/ci-backfill/) brings a result, that record stays without it.
 The record of a commit ends 7 days after its last write, and then only a new CI run at the commit brings one back.
 
 - **A head that its pull request may have left.**
@@ -24,6 +25,20 @@ The record of a commit ends 7 days after its last write, and then only a new CI 
 
 - **A former head.**
   NATS can apply a write after Dispatch stopped waiting for it, so a late write can land on a former head after Dispatch released the lock on the pull request's head.
+
+- **A pull request that opens after its CI began.**
+  The result also holds the runs from before the opening.
+  Dispatch takes them from its own CI record and asks GitHub nothing where that record is complete.
+  Where CI runs at the opening or starts after it, the result comes when that CI ends.
+  Where all CI had ended, the result comes about 2 minutes after the opening: until then, a run that the opening is about to replace would look like the whole result.
+
+  Where Dispatch's record is not complete, or the commit can be older than the start of the CI lane, the loop reads GitHub once.
+  Those reads take at most one pass of the [CI repair](/legion/dispatch/server/ci-repair/) every 15 minutes, for about 25 commits.
+  Until its turn, a pull request whose CI had ended has no result.
+  With `ENVOY_CI_VERIFY` off, one whose new CI ends first can show a result without the earlier runs, and the complete result replaces it after the read.
+
+  A new CI run that the opening starts can cancel an older one.
+  The cancelled run can be announced alone while the new run has no job yet, and the new run's result then replaces it.
 
 - **A read request whose pull request row names another head.**
   The row can be the older one, as when the `synchronize` delivery of the requested head was lost.

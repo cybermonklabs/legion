@@ -17,6 +17,7 @@ go_library(
         "handlers.go",
         "jobs.go",
         "lanestart.go",
+        "openings.go",
         "owed.go",
         "record.go",
         "record_evidence.go",
