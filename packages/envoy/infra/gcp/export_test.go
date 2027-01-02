@@ -306,6 +306,11 @@ func ResolveFanout(args *FanoutArgs) error {
 	return err
 }
 
+func ResolveEnvoyLogin(args *EnvoyLoginArgs) error {
+	_, err := newEnvoyLoginSettings(args)
+	return err
+}
+
 // ClusteredHubChartTransform is the transform of a hub without accounts in the namespace envoy.
 func ClusteredHubChartTransform(release string) pulumi.ResourceTransform {
 	return clusteredHubChartTransform(clusteredHubSettings{name: release, namespace: "envoy"})
