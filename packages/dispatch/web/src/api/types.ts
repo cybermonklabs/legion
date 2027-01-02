@@ -136,10 +136,6 @@ export type {
   IssueChild,
   IssueClaim,
   IssueClaimEventPayload,
-  IssueCollaboratorAgent,
-  IssueCollaboratorLegion,
-  IssueCollaboratorPerson,
-  IssueCollaborators,
   IssueComponents,
   IssueComponentsInput,
   IssueCoverage,
@@ -283,8 +279,8 @@ export type {
   WriteSuggestion,
 } from "@legion/contracts/dispatch-api-v2";
 export type {
+  CollaboratorList,
   DispatchUser,
-  IssueCollaboratorLegionAgent,
   ProjectDefaultAssignee,
   ShownArtifact,
 } from "./read-shapes";

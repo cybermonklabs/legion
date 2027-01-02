@@ -27,7 +27,8 @@ import (
 )
 
 type collaboratorsAnswer struct {
-	nodes.IssueCollaboratorsForTest
+	People, Agents []nodes.CollaboratorForTest
+	LegionRegistry string `json:"legion_registry"`
 }
 
 func (a collaboratorsAnswer) person(t *testing.T, login string) (reasons []string, lastAt *string) {
@@ -79,23 +80,20 @@ func readCollaborators(t *testing.T, handler http.Handler, key string) collabora
 		t.Fatalf("read collaborators: status=%d body=%s", response.Code, response.Body.String())
 	}
 	read := apitest.DecodeBody[struct {
-		IssueKey       string `json:"issue_key"`
-		LegionRegistry string `json:"legion_registry"`
-		Items          []struct {
-			nodes.CollaboratorAgent
-			Login string `json:"login"`
-		} `json:"items"`
+		IssueKey       string                      `json:"issue_key"`
+		LegionRegistry string                      `json:"legion_registry"`
+		Items          []nodes.CollaboratorForTest `json:"items"`
 	}](t, response)
 	if read.IssueKey != key {
 		t.Fatalf("collaborators issue_key = %q, want %q", read.IssueKey, key)
 	}
-	answer := collaboratorsAnswer{nodes.IssueCollaboratorsForTest{IssueKey: read.IssueKey, LegionRegistry: read.LegionRegistry}}
+	answer := collaboratorsAnswer{LegionRegistry: read.LegionRegistry}
 	for _, row := range read.Items {
 		switch row.Kind {
 		case "user":
-			answer.People = append(answer.People, nodes.CollaboratorPerson{Kind: row.Kind, Login: row.Login, Reasons: row.Reasons, LastAt: row.LastAt})
+			answer.People = append(answer.People, row)
 		case "session":
-			answer.Agents = append(answer.Agents, row.CollaboratorAgent)
+			answer.Agents = append(answer.Agents, row)
 		default:
 			t.Fatalf("collaborator %+v has kind %q, want user or session", row, row.Kind)
 		}

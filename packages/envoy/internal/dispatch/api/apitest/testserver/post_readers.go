@@ -171,7 +171,7 @@ var PostReaders = []postReader{
 		return rig.Read(t, "/api/v1/me/replies?kind=reply")
 	}},
 	{"", "issue_collaborators", issuePosts, func(t *testing.T, rig *ReleaseOneRig, id string) any {
-		return apitest.ReadNaming(t, rig.Read(t, "/api/v1/issues/"+rig.Issue+"/collaborators"), id, "alice")
+		return apitest.ReadNaming(t, rig.Read(t, "/api/v2/issues/"+rig.Issue+"/collaborators"), id, "alice")
 	}},
 	{"", "suggestion_outcomes", issuePosts, func(t *testing.T, rig *ReleaseOneRig, id string) any {
 		if _, err := asks.SuggestionOutcomePassForTest(context.Background(), rig.Database.Pool, events.NewHorizon(rig.Database.Pool), *asks.NewSuggestionScheduleForTest(asks.SuggestionScheduleFieldsForTest{Page: asks.SuggestionOutcomePageForTest})); err != nil {

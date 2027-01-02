@@ -1020,7 +1020,7 @@ test("the Verification view says nothing of a check's statements before the Veri
       page.waitForResponse((response) => new URL(response.url()).pathname === path);
     const readsAnswered = () =>
       Promise.all([
-        answered(`/api/v1/issues/${seeded.key}/coverage`),
+        answered(`/api/v2/issues/${seeded.key}/coverage`),
         answered(`/api/v1/issues/${seeded.key}/results`),
       ]);
     const out = new Set<Request>();
