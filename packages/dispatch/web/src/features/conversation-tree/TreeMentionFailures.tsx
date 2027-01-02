@@ -5,7 +5,7 @@ import { failedMentions, withAnswer } from "../conversation/delivery";
 import { MentionFailures } from "../conversation/MentionFailures";
 import type { TreeRow } from "./assemble";
 import { type ConversationNode, conversationTreeKey, nodeAddress } from "./conversation-wire";
-import { patchRead } from "./useNodeActs";
+import { patchRead } from "./tree-read-patch";
 
 function withRetried(node: ConversationNode, answer: CommentDelivery): ConversationNode {
   const { failed_deliveries: held = [], ...rest } = node;

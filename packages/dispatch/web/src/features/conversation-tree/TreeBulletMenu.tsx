@@ -17,6 +17,8 @@ export type BulletAct =
   | "beside"
   | "write"
   | "edit"
+  | "up"
+  | "down"
   | "indent"
   | "outdent"
   | "reopen"

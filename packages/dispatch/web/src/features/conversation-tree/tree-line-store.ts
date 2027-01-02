@@ -1,15 +1,7 @@
-import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants";
 import type { QueryClient } from "@tanstack/react-query";
 import type { RefObject } from "react";
 
-import {
-  AnswerNotKeptError,
-  ApiError,
-  api,
-  isKeyCommitted,
-  isKeyInFlight,
-  isUnauthorized,
-} from "../../api/client";
+import { api } from "../../api/client";
 import { askSignInAgain, readAfresh } from "../../api/query-client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { type AssembledTree, assembleTree, type TreeRow } from "./assemble";
@@ -27,6 +19,9 @@ import {
 } from "./kept-lines";
 import { mayGoAgain, refusalWords } from "./refused-by-closing";
 import { withAnswered } from "./tree-answered";
+import { waitsForItsHalf } from "./tree-cut";
+import { typedOver, withTextUntyped } from "./tree-line-guess";
+import { movedLine, placedFirst, withOpened, withoutLine } from "./tree-line-order";
 import {
   afterAddress,
   asSaved,
@@ -36,7 +31,6 @@ import {
   editLineRequest,
   type FrozenEdit,
   type FrozenWrite,
-  type Guess,
   goingOut,
   holdsNoWords,
   inPlace,
@@ -50,7 +44,6 @@ import {
   needsFailsWhen,
   onlyAKind,
   onlyClashes,
-  placedFirst,
   respondsToAddress,
   revisionOf,
   rowHolds,
@@ -64,12 +57,11 @@ import {
   storedRowId,
   underAddress,
   unsaved,
-  withOpened,
-  withoutLine,
   withoutRested,
   wordsOf,
   wordsPastBoth,
 } from "./tree-lines";
+import { isNotTheirSignIn, landedBefore, refusedOutright } from "./tree-refusals";
 import { isSameMark, tabLife, WATCHER_SETTLE_MS } from "./tree-tab-life";
 import { TREE_WORDS } from "./tree-words";
 
@@ -97,6 +89,7 @@ export interface LinesPage {
   readonly onEdited?: (line: Line, edit: FrozenEdit, answer: unknown) => void;
   readonly live: string | null;
   readonly datePicker: RefObject<string | null>;
+  readonly optionsOf?: (key: string) => readonly string[] | undefined;
 }
 
 export interface LinesShown {
@@ -138,28 +131,6 @@ interface ReadWait {
   readonly madeAt?: string | undefined;
 }
 
-function isNotTheirSignIn(error: unknown): boolean {
-  return (
-    isUnauthorized(error) ||
-    (error instanceof ApiError && error.status === 409 && error.code === DISPATCH_LOGIN_CHANGED)
-  );
-}
-
-function refusedOutright(error: unknown): boolean {
-  return (
-    error instanceof ApiError &&
-    error.status >= 400 &&
-    error.status < 500 &&
-    error.status !== 408 &&
-    error.status !== 429 &&
-    !isKeyInFlight(error)
-  );
-}
-
-function landedBefore(error: unknown): boolean {
-  return isKeyCommitted(error) || error instanceof AnswerNotKeptError;
-}
-
 function savedAs(written: LineWords): Partial<Line> {
   return { guess: undefined, savedNegative: written.negative, savedText: written.text };
 }
@@ -197,19 +168,6 @@ function storedWith(
 
 function isPosted(stored: StoredNode): boolean {
   return stored.kind === "comment" || stored.kind === "ask";
-}
-
-function typedOver(guess: Guess, change: Partial<Line>): Guess {
-  const fields = {
-    ...(change.negative === undefined ? {} : { negative: true as const }),
-    ...(change.text === undefined ? {} : { text: true as const }),
-  };
-  return { ...guess, typedOver: { ...guess.typedOver, ...fields } };
-}
-
-function withTextUntyped(guess: Guess): Guess {
-  const { typedOver, ...words } = guess;
-  return typedOver?.negative === true ? { ...words, typedOver: { negative: true } } : words;
 }
 
 function isOlder(row: TreeRow, revision: string | undefined): boolean {
@@ -564,7 +522,8 @@ function createStore(login: string, issueKey: string): HeldStore {
             line,
             place.under,
             afterAddress(issueKey, line, place.under, tree, lines()),
-            respondsToAddress(issueKey, line, place.row, tree)
+            respondsToAddress(issueKey, line, place.row, tree),
+            page()?.optionsOf?.(line.key)
           );
     if (built === undefined) {
       patch(line.key, { failed: TREE_WORDS.notes.nowhere });
@@ -808,7 +767,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (ended || holdsDatePicker(key)) return;
     sync();
     const line = lineOf(key);
-    if (line === undefined || putAway.has(key)) return;
+    if (line === undefined || putAway.has(key) || waitsForItsHalf(line, lines())) return;
     const holder = heldBy(line);
     const waitMs = waitOf(line);
     const frozen = line.stored === undefined ? line.create : line.edit;
@@ -916,9 +875,11 @@ function createStore(login: string, issueKey: string): HeldStore {
       (each) =>
         (each.parent === key || each.after === key) &&
         each.stored === undefined &&
-        !isLive(each.key)
+        (!isLive(each.key) || each.takenFrom === key)
     );
     for (const each of waiting) save(each.key);
+    const from = lineOf(key)?.takenFrom;
+    if (from !== undefined) save(from);
   };
 
   const goOn = (key: string, askedAgain: boolean) => {
@@ -1337,8 +1298,8 @@ function createStore(login: string, issueKey: string): HeldStore {
     login,
     move: (key, place) => {
       const line = lineOf(key);
-      if (line === undefined || line.stored !== undefined || line.create !== undefined) return;
-      patch(key, place);
+      if (line === undefined || line.create !== undefined) return;
+      commit((before) => movedLine(before, key, place));
     },
     open: (line) =>
       commit((before) => {
