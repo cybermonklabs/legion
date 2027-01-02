@@ -1,0 +1,10 @@
+--- a/tests/models/agentsession/protocol_reaper.qnt
++++ b/tests/models/agentsession/protocol_reaper.qnt
+@@ -75,7 +75,6 @@
+     r.request != 0,
+     // An observation answering a pending challenge uses the authenticated route. Keep the
+     // legacy route for unchallenged observations and replays without a new row.
+-    pendingReaperDrain(r) == Set(),
+     deliverReaperReport(r, false),
+   }
+ 

@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/protocol_state.qnt
++++ b/tests/models/agentsession/protocol_state.qnt
+@@ -322,7 +322,7 @@ module protocol_state {
+     ticketEvents.exists(e => e.ticket == t and e.kind == "handoff")
+ 
+   def attemptMayHaveChild(t: Process): bool =
+-    not(closedLaunch.contains(t)) or handedOffAttempt(t)
++    not(closedLaunch.contains(t))
+ 
+   def handoffMark(t: Process): TicketEvent =
+     { ticket: t, kind: "handoff", seq: rowSeq, leaf: 0 }

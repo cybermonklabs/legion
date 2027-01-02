@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/protocol_reaper.qnt
++++ b/tests/models/agentsession/protocol_reaper.qnt
+@@ -85,7 +85,7 @@ module protocol_reaper {
+     // The aggregate commits with the discharge that completes it, and an accepted report is the
+     // durable positive observation that answers an unanswered death.
+     val cleared = if (accepted) pendingDeath.filter(d => not(answeredBy(d, r))) else pendingDeath
+-    val marks = if (drained) drainedReportMarks(r) else Set()
++    val marks = if (drained) drainedReportMarks(r) else dischargeMarks(reaperTickets(r), coveredBy(reaperTickets(r)))
+     val closed = closedLaunch.union(marks.map(e => e.ticket))
+     val settles = dischargedAfter(r.inc, rd, cgroupAccepted, closed, physicalLive, cleared) and
+       settledThrough.get(r.inc) < watermarkOf(r.inc)

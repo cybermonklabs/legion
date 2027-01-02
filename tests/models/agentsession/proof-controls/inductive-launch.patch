@@ -1,6 +1,6 @@
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -415,7 +415,7 @@
+@@ -644,7 +644,7 @@ module protocol_executor {
        badLaunch' = (badLaunch or sealedAdmission(currentInc)),
      },
      lastStart' = lastStart,

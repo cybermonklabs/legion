@@ -1,0 +1,16 @@
+--- a/tests/models/agentsession/protocol_reaper.qnt
++++ b/tests/models/agentsession/protocol_reaper.qnt
+@@ -273,11 +273,11 @@ module protocol_reaper {
+       drainIssued.contains(r),
+       not(cgroupKilled.contains(r)),
+       cgroupKilled' = cgroupKilled.union(Set(r)),
+-      physicalLive' = physicalLive.filter(p => not(groupProcess(p, r))),
++      physicalLive' = physicalLive.filter(p => p.inc != i or p.instance != r.instance),
+       // The kill ends processes; only an observation of this same instance answers for them.
+       pendingDeath' = pendingDeath.union(Set({ inc: i, instance: r.instance })),
+     },
+-    reaperAlive' = reaperAlive, cgroupEmpty' = cgroupEmpty, cgroupSent' = cgroupSent, cgroupAccepted' = cgroupAccepted,
++    reaperAlive' = reaperAlive.set(i, false), cgroupEmpty' = cgroupEmpty, cgroupSent' = cgroupSent, cgroupAccepted' = cgroupAccepted,
+     reservedLaunch' = reservedLaunch, claimedLaunch' = claimedLaunch, closedLaunch' = closedLaunch,
+     dupLaunch' = dupLaunch, badLaunch' = badLaunch, badDrain' = badDrain, drainIssued' = drainIssued,
+     lastReserve' = lastReserve, drainCovers' = drainCovers,

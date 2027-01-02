@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession/protocol_state.qnt
++++ b/tests/models/agentsession/protocol_state.qnt
+@@ -425,7 +425,7 @@ module protocol_state {
+   // follows the decision that no gate proof closes a consumed right, and `supervisor.handoff` in
+   // executor/executor.go at #21936 e0f869fc ("The log never closes a consumed right on the gate's
+   // proof, which is this executor's word").
+-  def proofCloses(ps: Set[Process]): Set[Process] = ps.filter(t => not(claimedLaunch.contains(t)))
++  def proofCloses(ps: Set[Process]): Set[Process] = ps
+ 
+   def proofSettlements(calls: Set[str], epoch: int): Set[Process] =
+     keptProofs.filter(t => calls.contains(t.call) and records.get(t.call) == "none" and proofAllowed(t, epoch))

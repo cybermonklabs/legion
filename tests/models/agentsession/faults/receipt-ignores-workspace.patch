@@ -1,0 +1,10 @@
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -664,7 +664,6 @@ module protocol_executor {
+   action dupReserveLaunch(t: Process): bool = dupReserveLaunchWithWorkspace(t, true)
+ 
+   action dupReserveLaunchWithWorkspace(t: Process, workspaceMatches: bool): bool = all {
+-    CALLS.contains(t.call) implies workspaceMatches,
+     reservedLaunch.contains(t),
+     t.inc == currentInc, not(fenced.contains(t.inc)),
+     dupLaunch' = dupLaunch.union(Set(t)),
