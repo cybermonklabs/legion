@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -292,8 +293,10 @@ func TestARunningPlanWithoutAnAttesterReturnsAMergeConflictToItsArchitectAndRetr
 		slot := typedPlanSlot(t, view(), mergerID)
 		return slot.LaunchReady || slot.Attempt != "" && slot.Attempt != merger.start.Run
 	}) {
-		t.Fatalf("the merger did not start again on pull request #%d after the added reviewer passed %s: ready %t, launch ready %t, attempt %s; merger takes %v; claims %v; deliveries %v; outbox %v",
-			pull, resolved, typedPlanSlot(t, view(), mergerID).Ready, typedPlanSlot(t, view(), mergerID).LaunchReady, typedPlanSlot(t, view(), mergerID).Attempt,
+		slot := typedPlanSlot(t, view(), mergerID)
+		_, takeErr := client.TakeTask(t.Context(), r.key, mergerID, dispatch.TaskTake{TeamRun: slot.TeamRun, RequestID: uuid.NewString(), ReadinessRevision: slot.ReadinessRevision})
+		t.Fatalf("the merger did not start again on pull request #%d after the added reviewer passed %s: ready %t, launch ready %t, attempt %s, revision %d, a take now answers %v; merger takes %v; claims %v; deliveries %v; outbox %v",
+			pull, resolved, slot.Ready, slot.LaunchReady, slot.Attempt, slot.ReadinessRevision, takeErr,
 			conflictRecoveryKeys(t, r.st.Pool(), `select readiness_revision || ':' || coalesce(attempt::text, '-') || ':' || refused from task_take_requests
 				where issue = $1 and task_key like 'generated/merger/%'`, r.key, nil),
 			conflictRecoveryKeys(t, r.st.Pool(), `select role || ':' || state || ':' || failure || ':' || last_start_failure from claims where issue = $1`, r.key, nil),
