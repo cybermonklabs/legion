@@ -502,7 +502,7 @@ func TestAHeldRoleLooksFreeOnlyWhereItsHolderIsPrivate(t *testing.T) {
 	s.seen(t, "ses_acme", "p1")
 	s.seen(t, "ses_priv", "p1")
 	s.session(t, "ses_acme", named("ACME")).takes(t, open)
-	s.session(t, "ses_priv", named("PRIV")).takes(t, hidden)
+	s.session(t, "ses_priv", fullMember(named("PRIV"))).takes(t, hidden)
 	for what, who := range map[string]speaker{
 		"nobody": hub, "a session of the scope public": hub.forSession("ses_x", public(person)),
 		"a session that nobody verified": hub.forSession("ses_y", public(native.RoleUnverified)),

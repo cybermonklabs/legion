@@ -60,6 +60,8 @@ func TestALimitedHolderReadsOnlyWhatItsLoginNames(t *testing.T) {
 	const (
 		blockers = `{"blocked_by":["OPEN-7","ACME-1"]}`
 		step     = `{"step":"spec","session":"` + sessionB + `"}`
+		quote    = `{"reply_block":{"node":"comment/1","block_id":"b2","removed":false,"text":"a word","quote":"a word"}}`
+		noQuote  = `{"reply_block":{"node":"comment/1","block_id":"b2","removed":false,"text":""}}`
 	)
 	for _, row := range []struct {
 		what    string
@@ -67,9 +69,9 @@ func TestALimitedHolderReadsOnlyWhatItsLoginNames(t *testing.T) {
 		sees    []string
 		want    []string
 	}{
-		{"a full member", false, []string{"ACME"}, []string{"m-1 " + blockers, "m-2 {}", "m-3 " + step}},
-		{"a limited member without the public project", true, []string{"ACME"}, []string{`m-1 {"blocked_by":["ACME-1"]}`, `m-3 {"step":"spec","session":""}`}},
-		{"a limited member with it", true, []string{"ACME", "OPEN"}, []string{"m-1 " + blockers, "m-2 {}", `m-3 {"step":"spec","session":""}`}},
+		{"a full member", false, []string{"ACME"}, []string{"m-1 " + blockers, "m-2 {}", "m-3 " + step, "m-4 " + quote}},
+		{"a limited member without the public project", true, []string{"ACME"}, []string{`m-1 {"blocked_by":["ACME-1"]}`, `m-3 {"step":"spec","session":""}`, "m-4 " + noQuote}},
+		{"a limited member with it", true, []string{"ACME", "OPEN"}, []string{"m-1 " + blockers, "m-2 {}", `m-3 {"step":"spec","session":""}`, "m-4 " + noQuote}},
 	} {
 		t.Run(row.what, func(t *testing.T) {
 			s, by := plainScene(t), agent(sessionA)
@@ -77,6 +79,7 @@ func TestALimitedHolderReadsOnlyWhatItsLoginNames(t *testing.T) {
 			s.send(dispatch, "m-1", eventIn(t, "m-1", "ACME-2", "issue.updated", blockers))
 			s.send(dispatch, "m-2", eventIn(t, "m-2", "OPEN-1", "comment.created", `{}`))
 			s.send(dispatch, "m-3", eventIn(t, "m-3", "ACME-2", "step.recorded", step))
+			s.send(dispatch, "m-4", eventIn(t, "m-4", "ACME-2", "comment.updated", quote))
 			s.holds(by)
 			s.read(by)
 			var got []string
