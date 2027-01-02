@@ -334,6 +334,12 @@ _FOLD_HEAP = ["TestTheChargeOfAFoldedDocumentCoversItsHeap"]
 _NESTED_HEAP = ["TestTheChargeOfNestedAndMarkedDocumentsCoversTheirHeap"]
 
 # keep
+_KEPT_TREE = [
+    "TestAnEditReadsTheDocumentsTreeOnceInFiveMinutes",
+    "TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy",
+]
+
+# keep
 _EDIT_REBUILD = [
     "TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory",
     "TestAnEditPastTheDecodeCapRebuildsTheDocument",
@@ -1629,6 +1635,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_NESTED_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_kept_tree_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_KEPT_TREE),
         "-test.v",
     ],
     deadline = 60,

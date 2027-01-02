@@ -37,16 +37,21 @@ func tablesOfSentences() string {
 	return text.String()
 }
 
+// TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy holds an open document of 1 MiB to 1.25 times the
+// heap of one decoded document while it is only read, and to 1.25 times that while it is edited and its
+// blocks are read. Two documents have a wider limit: beside one of 100 KiB, what the process keeps of
+// each write counts, and a paragraph of a few words weighs little beside its node and its token.
+//
 //nolint:paralleltest // it reads the heap of the whole process.
 func TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy(t *testing.T) {
-	const atMost = 1.25
 	for _, document := range []struct {
 		name, markdown, phrase string
+		atMost                 float64
 	}{
-		{"1 MiB of prose", proseMarkdown(t, 1<<20), "Paragraph 1 holds"},
-		{"100 KiB of prose", proseMarkdown(t, 100<<10), "Paragraph 1 holds"},
-		{"9,200 cells of tables", tablesOfSentences(), "Entry 00001 says"},
-		{"11,000 short paragraphs", shortParagraphs(11_000, 52), "Entry 00001 says"},
+		{"1 MiB of prose", proseMarkdown(t, 1<<20), "Paragraph 1 holds", 1.25},
+		{"100 KiB of prose", proseMarkdown(t, 100<<10), "Paragraph 1 holds", 1.35},
+		{"9,200 cells of tables", tablesOfSentences(), "Entry 00001 says", 1.25},
+		{"11,000 short paragraphs", shortParagraphs(11_000, 52), "Entry 00001 says", 1.35},
 	} {
 		t.Run(document.name, func(t *testing.T) {
 			measured := pmdoc.MeasureDocument(document.markdown)
@@ -74,16 +79,16 @@ func TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy(t *testing.T) {
 			runtime.KeepAlive(alone)
 			alone = nil
 			t.Logf("TREE|%s|only read|%d bytes of heap|%.3f of one decoded document of %d|charged %d", document.name, read, float64(read)/float64(decoded), decoded, chargeOf(service, id))
-			if float64(read) > atMost*float64(decoded) {
-				t.Errorf("the open document that is only read holds %d bytes of heap, %.3f times the %d of one decoded document, want at most %.2f", read, float64(read)/float64(decoded), decoded, atMost)
+			if float64(read) > 1.25*float64(decoded) {
+				t.Errorf("the open document that is only read holds %d bytes of heap, %.3f times the %d of one decoded document, want at most 1.25", read, float64(read)/float64(decoded), decoded)
 			}
 			check := func(when string) {
 				t.Helper()
 				held := heldHeap(service) - closed
 				ratio, charge := float64(held)/float64(read), chargeOf(service, id)
 				t.Logf("TREE|%s|%s|%d bytes of heap|%.3f of the room only read|its tree weighs %d|charged %d", document.name, when, held, ratio, rendering.tree.weight, charge)
-				if ratio > atMost {
-					t.Errorf("%s, the open document holds %d bytes of heap, %.3f times the %d of the same document only read, want at most %.2f", when, held, ratio, read, atMost)
+				if ratio > document.atMost {
+					t.Errorf("%s, the open document holds %d bytes of heap, %.3f times the %d of the same document only read, want at most %.2f", when, held, ratio, read, document.atMost)
 				}
 				if held > charge {
 					t.Errorf("%s, the open document holds %d bytes of heap and is charged %d", when, held, charge)

@@ -261,6 +261,7 @@ func TestARoomKeepsItsTreeFiveMinutesAfterTheLastUse(t *testing.T) {
 		"a repeated read of the blocks":          func() { read() },
 		"a text that the stored version answers": storedText,
 	} {
+		read()
 		idle.Advance(keptTreeAfterUse - time.Minute)
 		use()
 		idle.Advance(keptTreeAfterUse - time.Minute)
