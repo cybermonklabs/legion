@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
+	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -233,7 +234,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	var parentProject, boardParent, p0Role, artifactID, key, specRef string
 	var number int
 	var createdAt time.Time
-	var rankOrdersBefore rankOrders
+	var movedOrders []string
 	for {
 		var opened issueCreateOpening
 		tx, err = s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
@@ -251,11 +252,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		defer tx.Rollback(r.Context())
 		trees, number, artifactID = opened.trees, opened.number, opened.artifactID
 		parentProject, parentAssignee, boardParent = opened.parentProject, opened.parentAssignee, ""
-		rankOrdersBefore, err = readRankOrders(r.Context(), tx, opened.rankProjects)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+		movedOrders = opened.movedOrders
 		if outage != nil {
 			retry, err := outage.Before(r.Context(), tx)
 			if err != nil {
@@ -388,10 +385,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	)
 
 	// The write phase: the statements from here on run back to back.
-	if err := rankOrdersBefore.feedBeside(input.Project).LockProjects(r.Context(), tx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	var written int
 	var projectDefaultAssignee string
 	if err := tx.QueryRow(r.Context(), `
@@ -536,8 +529,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var orders []*model.Event
-	if err := s.QueueRankOrderChanges(r.Context(), tx, ledger, actor, rankOrdersBefore, &orders); err != nil {
+	if err := s.QueueRankOrderChanges(ledger, movedOrders); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -578,7 +570,6 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	// transaction is durable.
 	s.Deps.Docs.ScheduleSettlement(artifactID)
 	s.PublishAt(r.Context(), ledger.CommittedAt(), *event)
-	s.PublishAt(r.Context(), ledger.CommittedAt(), core.AppendedEvents(orders...)...)
 	if outageComment != nil {
 		s.PublishAt(r.Context(), ledger.CommittedAt(), *outageComment)
 	}
@@ -628,7 +619,7 @@ type issueCreateOpening struct {
 	parentProject  string
 	parentAssignee *string
 	trees          *treelocks.Trees
-	rankProjects   []string
+	movedOrders    []string
 	number         int
 	artifactID     string
 }
@@ -672,9 +663,15 @@ func (s *Server) openIssueCreate(
 			return opened, err
 		}
 	}
-	if opened.rankProjects, err = s.LockRankProjects(ctx, tx, blockers); err != nil {
+	seeds := make([]deliveryrank.Seed, len(blockers))
+	for index, blocker := range blockers {
+		seeds[index] = deliveryrank.Seed{Issue: blocker, Moves: true}
+	}
+	ranks, err := s.LockRankProjects(ctx, tx, seeds)
+	if err != nil {
 		return opened, err
 	}
+	opened.movedOrders = ranks.Moved
 	if err := store.LockOwnerAndRead(ctx, tx, store.ProjectOwner(input.Project), `
 		select next_number, gen_random_uuid()::text from projects where key = $1
 	`, []any{input.Project}, &opened.number, &opened.artifactID); err != nil {

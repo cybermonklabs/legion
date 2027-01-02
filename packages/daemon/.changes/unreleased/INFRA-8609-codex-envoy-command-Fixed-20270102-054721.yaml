@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Codex that the launcher runs now finds the commands of the worker image in its shell: `envoy`, `dispatch`, `legion`, and the `git`, `gh` and `jj` of `/opt/legion/bin`.
+  Codex ran each command in a login shell, where `/etc/profile` sets `PATH` again without that directory.
+  The launcher now turns login shells off for Codex.
+  For Envoy, such a Codex uses the command `envoy`, as the text of its role says, and the daemon gives it no Envoy tool server any more.
+  Nothing changes for a role on Codex that `acp_roles` does not name.
+time: 2027-01-02T05:47:21Z
+custom:
+  Issue: INFRA-8609
