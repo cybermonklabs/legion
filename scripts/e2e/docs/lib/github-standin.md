@@ -59,12 +59,13 @@ An App cannot approve its own pull request, as on GitHub.
 
 Each pushed commit gets one workflow run of `ci`, with one check run `ci`.
 It succeeds at once, or after `--check-seconds` seconds.
+Its log is one line with the result.
 A control route gives another result.
 
 ## Merges
 
 `gh pr merge`, and the REST and GraphQL merges, make a merge commit, a squash commit or rebased commits on the base branch.
-With `--hold-merge`, `main` has a ruleset: nobody but the person can push to it or merge into it, the merge state is `BLOCKED`, and a merge by an App gets `405`.
+With `--hold-merge`, `main` has a ruleset: an App can neither push to it nor merge into it, the merge state is `BLOCKED`, and a merge through the API gets `405`.
 The control route then merges as the person.
 
 ## The leak check

@@ -205,6 +205,7 @@ self_test_kind_reading() {
   jq -nc '{launch_failure_limit: 3}' >"$recorded/setting.json"
   jq -nc '[{at: 940, kind: "call", name: "bash", id: "1", text: ": agent-restart-call; for"}, {at: 1200, kind: "result", id: "1", text: "940"},
     {at: 1201, kind: "call", name: "bash", id: "2", text: ": agent-restart-call; for"},
+    {at: 1205, kind: "message", text: "a message before the end of the pod"},
     {at: 1400, kind: "message", text: "A turn of yours was interrupted: agent-restart-call"}, {at: 1410, kind: "call", name: "bash", id: "3", text: "x"}]' \
     >"$recorded/conversation.json"
   {
