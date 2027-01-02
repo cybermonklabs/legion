@@ -77,8 +77,15 @@ func (p *paths) joinNative(ctx context.Context, rights nativeclient.Rights) (*na
 		return nil, err
 	}
 	ctx, stop := context.WithCancel(ctx)
+	program, lookup := programName, environment
+	if l.terminal != nil {
+		program = "agent-host-native"
+		if l.terminal.cfg.Lookup != nil {
+			lookup = l.terminal.cfg.Lookup
+		}
+	}
 	n := &nativeSide{
-		l: l, p: p, stop: stop, dials: nativeDials(l.NativeNATSURLs, l.session), ready: make(chan struct{}), over: make(chan struct{}),
+		l: l, p: p, stop: stop, dials: nativeDials(l.NativeNATSURLs, l.session, program, lookup), ready: make(chan struct{}), over: make(chan struct{}),
 		more: make(chan struct{}, 1), sources: map[nativeclient.Role]*source{}, saved: make(chan struct{}), dropping: map[string]bool{},
 	}
 	previous := ""
@@ -114,15 +121,15 @@ func (n *nativeSide) offerViews(ctx context.Context) {
 	n.views.Go(func() { n.l.view(ctx, conn) })
 }
 
-func nativeDials(urls []string, session string) []nativeclient.Dial {
+func nativeDials(urls []string, session, program string, lookup func(string) (string, bool)) []nativeclient.Dial {
 	asListed := []nats.Option{nats.IgnoreDiscoveredServers()}
 	if slices.ContainsFunc(urls, natsurl.AsksForTLS) {
 		asListed = append(asListed, nats.Secure())
 	}
 	dials := make([]nativeclient.Dial, len(urls))
 	for i, url := range natsurl.Named(urls) {
-		config := nativeclient.NATSConfig{Servers: []string{url}, Session: session, Name: programName}
-		if address, set := environment(natscred.SOCKS5ProxyEnvVar); set {
+		config := nativeclient.NATSConfig{Servers: []string{url}, Session: session, Name: program}
+		if address, set := lookup(natscred.SOCKS5ProxyEnvVar); set {
 			through := throughProxy(address)
 			config.Resolver, config.Dialer = through, through
 		}
@@ -212,6 +219,9 @@ func machine() string {
 }
 
 func (n *nativeSide) presence() native.Presence {
+	if n.l.terminal != nil {
+		return n.l.terminal.presence()
+	}
 	host, _ := os.Hostname()
 	return native.FitPresence(native.Presence{
 		Plugin: programName, PluginVersion: n.l.Version, MachineID: machine(), Host: host, MachineLabel: os.Getenv("ENVOY_MACHINE_LABEL"),

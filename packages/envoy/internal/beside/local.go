@@ -243,13 +243,7 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	answer := struct {
-		Added             []string       `json:"added"`
-		Already           []string       `json:"already"`
-		Refused           []TopicRefusal `json:"refused"`
-		Warnings          []string       `json:"warnings"`
-		RegistrationError string         `json:"registration_error,omitempty"`
-	}{Refused: []TopicRefusal{}, Warnings: append([]string{}, warnings...), RegistrationError: trouble}
+	answer := FollowAnswer{Refused: []TopicRefusal{}, Warnings: append([]string{}, warnings...), RegistrationError: trouble}
 	for _, r := range l.wants().Refused {
 		if slices.Contains(topics, r.Topic) {
 			answer.Refused = append(answer.Refused, r)
@@ -336,11 +330,7 @@ func (l *link) unsubscribe(ctx context.Context, topics []string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return struct {
-		Removed           []string `json:"removed"`
-		Kept              []string `json:"kept"`
-		RegistrationError string   `json:"registration_error,omitempty"`
-	}{removed, kept, trouble}, nil
+	return UnfollowAnswer{Removed: removed, Kept: kept, RegistrationError: trouble}, nil
 }
 
 func (l *link) unfollow(ctx context.Context, edit func(*asked), topics []string) (trouble string, err error) {
@@ -372,11 +362,7 @@ func (l *link) takeRole(ctx context.Context, asking string) (any, error) {
 	if l.Role != "" && role != l.Role {
 		return nil, &fault{http.StatusConflict, "role_fixed", "Legion gave this agent the role " + l.Role + ", and it stays"}
 	}
-	taken := struct {
-		Role     string   `json:"role"`
-		Released string   `json:"released,omitempty"`
-		Warnings []string `json:"warnings"`
-	}{Role: role, Warnings: []string{}}
+	taken := RoleChange{Role: role, Warnings: []string{}}
 	was := l.wants()
 	topic := []string{contracts.RoleTopicPrefix + role}
 	if role != l.roleOf(was) {

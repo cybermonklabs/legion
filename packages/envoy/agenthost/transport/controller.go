@@ -134,6 +134,11 @@ func (c *Controller) Switch(ctx context.Context, answer *cipherclient.Token) err
 		return errInboundEnded
 	}
 	if kind == c.active.kind {
+		if refresher, ok := c.active.inbound.(interface {
+			UpdateToken(*cipherclient.Token) error
+		}); ok {
+			return refresher.UpdateToken(answer)
+		}
 		return nil
 	}
 	inbound, err := c.registry.open(c.cfg, kind)
@@ -217,6 +222,16 @@ func (c *Controller) Flush(ctx context.Context) error {
 		return err
 	}
 	return inbound.Flush(ctx)
+}
+
+// Registrar selects the current receiver's registrar, or the listener registrar where the receiver has none.
+func (c *Controller) Registrar(listener abi.Registrar) abi.Registrar {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if registrar, ok := c.active.inbound.(abi.Registrar); ok {
+		return registrar
+	}
+	return listener
 }
 
 func (c *Controller) current() (abi.Inbound, error) {

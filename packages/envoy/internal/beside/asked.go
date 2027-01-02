@@ -95,6 +95,13 @@ func (l *link) begin() {
 }
 
 func (l *link) store(a asked) error {
+	if l.terminal != nil {
+		raw, err := json.Marshal(a)
+		if err != nil {
+			return err
+		}
+		return l.terminal.cfg.SaveState(raw)
+	}
 	file := l.askedFile()
 	if l.NativeLogin == nil || file == "" {
 		return a.save(file)

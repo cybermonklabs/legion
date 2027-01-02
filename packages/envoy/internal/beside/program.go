@@ -289,6 +289,9 @@ func (s *hubSide) end() {
 }
 
 func (l *link) capabilities() []string {
+	if l.terminal != nil {
+		return l.terminal.presence().Capabilities
+	}
 	offered := slices.Clone(abilities)
 	if l.Viewed {
 		offered = append(offered, "acp")
@@ -329,9 +332,10 @@ type link struct {
 	changed  chan struct{}
 	isNew    bool
 
-	paths  *paths
-	native atomic.Pointer[nativeSide]
-	early  atomic.Bool
+	paths    *paths
+	terminal *NativeTerminal
+	native   atomic.Pointer[nativeSide]
+	early    atomic.Bool
 
 	changing  sync.Mutex
 	wanting   time.Time

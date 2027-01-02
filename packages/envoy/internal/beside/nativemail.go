@@ -165,6 +165,7 @@ func (n *nativeSide) take(g *given) {
 		n.note(g, "envoy-unreadable:"+item.Unreadable.MessageID, unreadableWords(item.Unreadable.MessageID+" to role "+item.Role.Name, false, 0))
 	case item.Copy != nil:
 		d := &delivery{key: item.Copy.ID, topic: contracts.AgentTopicPrefix + n.l.session, envelope: item.Copy.Envelope, role: contracts.RoleClaimKey(item.Role.Project, item.Role.Name)}
+		d.digest = item.Copy.Digest
 		mode, err := native.DeliveryMode(item.Copy.Envelope.Payload)
 		n.show(g, d, 0, item.RecordOnly || err != nil || mode != "" && !slices.Contains(n.l.capabilities(), mode), func(m *Message) {
 			if item.Copy.Repeat {
@@ -179,6 +180,7 @@ func (n *nativeSide) take(g *given) {
 	case item.Mail != nil && item.Mail.Message != nil:
 		one := item.Mail.Message
 		d := &delivery{key: one.Mail.MessageID, topic: one.Mail.OriginSubject, envelope: one.Envelope, inherits: one.Mail.Session != "" && one.Mail.Session != n.l.session}
+		d.digest = one.Mail.PublicationDigest
 		n.show(g, d, one.GivenAt, item.RecordOnly, func(m *Message) {
 			if one.CIEvent != nil {
 				m.add(ciEventWords(*one.CIEvent))
@@ -268,6 +270,18 @@ func (n *nativeSide) note(g *given, id, text string) {
 	}
 	n.mu.Lock()
 	putOff := n.isPutOff(g)
+	if !putOff && n.l.terminal != nil {
+		g.shown = id
+		n.l.terminal.tell(Message{ID: id, Blocks: textBlocks(text), Quiet: true}, func(refused string) {
+			answer := nativeclient.NotNow
+			if refused == "" && record.add(id, false) == nil {
+				answer = nativeclient.Handled
+			}
+			n.says(g, answer)
+		})
+		n.mu.Unlock()
+		return
+	}
 	n.mu.Unlock()
 	if putOff {
 		return

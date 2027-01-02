@@ -10,6 +10,7 @@ import (
 func TestAgentHostBuildDependencySplit(t *testing.T) {
 	const (
 		nats     = "github.com/nats-io/nats.go"
+		native   = "github.com/sjawhar/envoy/agenthost/native"
 		todayhub = "github.com/sjawhar/envoy/agenthost/todayhub"
 	)
 	for _, tc := range []struct {
@@ -38,6 +39,9 @@ func TestAgentHostBuildDependencySplit(t *testing.T) {
 			}
 			if slices.Contains(deps, todayhub) != tc.nats {
 				t.Fatalf("todayhub link in %s build, want present = %t", tc.name, tc.nats)
+			}
+			if slices.Contains(deps, native) != tc.nats {
+				t.Fatalf("native link in %s build, want present = %t", tc.name, tc.nats)
 			}
 			t.Logf("%d dependencies, %s present = %t", len(deps), nats, tc.nats)
 		})

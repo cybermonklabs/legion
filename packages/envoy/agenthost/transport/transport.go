@@ -39,12 +39,16 @@ type NativeCapabilities struct {
 
 // Config supplies resolved settings and the broker client for one terminal session.
 type Config struct {
-	Settings envoysettings.Settings
-	Session  string
-	Broker   *cipherclient.Client
-	Lookup   func(string) (string, bool)
-	Build    string
-	Native   NativeCapabilities
+	Settings     envoysettings.Settings
+	Session      string
+	Broker       *cipherclient.Client
+	Lookup       func(string) (string, bool)
+	Build        string
+	Native       NativeCapabilities
+	Registration abi.Registration
+	Sink         abi.Sink
+	Store        abi.Store
+	Replaces     []string
 }
 
 // TodayServers resolves the environment override for today's hub servers.

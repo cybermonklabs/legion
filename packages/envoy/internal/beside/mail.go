@@ -49,6 +49,7 @@ type MailConfig struct {
 	Shell      func() bool
 	Log        *slog.Logger
 	handled    *handled
+	terminal   func(Received, func(error))
 }
 
 // Mail takes the messages that Envoy's listener sends to the agent's session, and confirms each one
@@ -121,6 +122,7 @@ func (m *Mail) settled(id, refused string) {
 
 type delivery struct {
 	key      string
+	digest   string
 	stream   string
 	seq      uint64
 	topic    string
@@ -279,6 +281,9 @@ func (m *Mail) unfollows(d *delivery) {
 }
 
 func (m *Mail) idOf(d *delivery) (string, error) {
+	if m.cfg.terminal != nil && d.digest != "" {
+		return d.digest, nil
+	}
 	if d.event.personsMessage() {
 		return d.event.version(), nil
 	}
@@ -305,6 +310,22 @@ func (m *Mail) message(d *delivery, id string) Message {
 func (m *Mail) put(d *delivery, message Message) {
 	message.Key, message.Role = d.envelope.DedupeKey, firstOf(d.role, roleOf(d.envelope))
 	m.received(d, message)
+	if m.cfg.terminal != nil {
+		received := *m.recent[0]
+		received.Text = terminalText(message)
+		m.cfg.terminal(received, func(err error) {
+			go func() {
+				if err != nil {
+					m.settled(message.ID, "waiting")
+					d.done(err)
+					return
+				}
+				m.finish(d, message.ID)
+				m.settled(message.ID, "")
+			}()
+		})
+		return
+	}
 	m.cfg.Put(message, func(refused string) {
 		m.settled(message.ID, refused)
 		if e := d.envelope; refused != "" && refused != "taken_back" {

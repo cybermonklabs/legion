@@ -19,6 +19,7 @@ go_library(
         "program.go",
         "side.go",
         "submit.go",
+        "terminal.go",
         "text.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/beside",

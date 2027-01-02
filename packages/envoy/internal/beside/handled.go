@@ -22,13 +22,17 @@ type handled struct {
 	mu    sync.Mutex
 	known map[string]handledLine
 	torn  bool
+	save  func(HandledRecord) error
 }
 
-type handledLine struct {
+// HandledRecord is the durable outcome of a message or notice delivered to a host.
+type HandledRecord struct {
 	At    time.Time `json:"at"`
 	ID    string    `json:"id"`
 	Never bool      `json:"never,omitempty"`
 }
+
+type handledLine = HandledRecord
 
 func (s Settings) handledFile() string {
 	switch {
@@ -88,6 +92,11 @@ func (h *handled) add(id string, never bool) error {
 		return nil
 	}
 	one := handledLine{At: time.Now().UTC(), ID: id, Never: never}
+	if h.save != nil {
+		if err := h.save(one); err != nil {
+			return err
+		}
+	}
 	if h.file != "" {
 		line, err := json.Marshal(one)
 		if err != nil {
