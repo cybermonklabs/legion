@@ -532,13 +532,16 @@ func (search step3Search) in(form step3Form) string {
 type step3Pages map[string][2]int64
 
 // pages reads the counts. A connection reports its own at the latest after ten idle seconds, so each one that the server holds is told to
-// report now.
+// report now. The pool keeps each of them as it was, and gives the one that it used last to the next search again.
 func (b *step3Bench) pages() step3Pages {
 	b.t.Helper()
-	for _, conn := range b.asks.AcquireAllIdle(b.t.Context()) {
-		_, err := conn.Exec(b.t.Context(), `select pg_stat_force_next_flush()`)
-		conn.Release()
+	for range b.asks.Stat().IdleConns() {
+		conn, err := b.asks.AcquireJudged(b.t.Context())
 		if err != nil {
+			b.t.Fatalf("take a connection that reports its pages: %v", step3Told(err))
+		}
+		defer conn.Release()
+		if _, err := conn.Exec(b.t.Context(), `select pg_stat_force_next_flush()`); err != nil {
 			b.t.Fatalf("report the pages: %v", step3Told(err))
 		}
 	}
@@ -557,8 +560,9 @@ func (b *step3Bench) pages() step3Pages {
 }
 
 // count writes down what was asked for since before. n is the search, or the group where several searches ran at a time. A round that was
-// asked again after a break has its lines twice, and the later ones hold.
-func (b *step3Bench) count(before step3Pages, unit step3Unit, form step3Form) {
+// asked again after a break has its lines twice, and the later ones hold. A search without an answer can lose its connection, and with it
+// its counts.
+func (b *step3Bench) count(before step3Pages, unit step3Unit, form step3Form, answered bool) {
 	b.t.Helper()
 	after, lines := b.pages(), strings.Builder{}
 	for part := range before {
@@ -571,7 +575,7 @@ func (b *step3Bench) count(before step3Pages, unit step3Unit, form step3Form) {
 			fmt.Fprintf(&lines, "%t,%d,%d,%d,%s,%s,%d,%d\n", unit.cold, unit.together, unit.turn, unit.of, form.name, part, hit, read)
 		}
 	}
-	if lines.Len() == 0 {
+	if lines.Len() == 0 && answered {
 		b.t.Errorf("no page was counted for %s", b.at)
 	}
 	if _, err := b.counts.WriteString(lines.String()); err != nil {
@@ -592,10 +596,11 @@ func (b *step3Bench) different(searches []step3Search) {
 			b.exec("empty PostgreSQL's cache", `select pg_buffercache_evict_all()`)
 			pages := b.pages()
 			searchkit.UseStep3Form(form.form)
-			if run := b.ask(search, form); run.status != http.StatusOK {
+			run := b.ask(search, form)
+			if run.status != http.StatusOK {
 				pages["no answer"] = [2]int64{-1, 0}
 			}
-			b.count(pages, step3Unit{false, 1, step3Different, search.n}, form)
+			b.count(pages, step3Unit{false, 1, step3Different, search.n}, form, run.status == http.StatusOK)
 		}
 	}
 }
@@ -610,7 +615,7 @@ func (b *step3Bench) cold(search step3Search, form step3Form, turn int) (read in
 	searchkit.UseStep3Form(form.form)
 	run := b.ask(search, form)
 	run.cold, run.turn, run.read = true, turn, b.held()-before
-	b.count(pages, unit, form)
+	b.count(pages, unit, form, run.status == http.StatusOK)
 	b.keep(run)
 	return run.read
 }
@@ -730,7 +735,7 @@ func (b *step3Bench) alone(searches []step3Search, round int) {
 			searchkit.UseStep3Form(form.form)
 			if run := b.ask(search, form); round >= 0 {
 				run.turn = round
-				b.count(pages, unit, form)
+				b.count(pages, unit, form, run.status == http.StatusOK)
 				b.keep(run)
 			}
 		}
@@ -868,7 +873,7 @@ func (b *step3Bench) together(searches []step3Search, form step3Form, round, gro
 	workers.Wait()
 	took := time.Since(started)
 	if round >= 0 {
-		b.count(pages, unit, form)
+		b.count(pages, unit, form, true)
 	}
 	return took
 }
