@@ -17,7 +17,7 @@ afterAll(() => {
 
 const observedAt = Date.UTC(2030, 4, 6, 12);
 const hosts = 42;
-const batches = 1_000;
+const batches = 200;
 const schema = `CREATE DATABASE transcripts;
   CREATE TABLE transcripts.loads (host LowCardinality(String), batch UInt64,
     loaded_at DateTime64(3, 'UTC'))
@@ -69,11 +69,11 @@ test.skipIf(!binary)(
   "the guard's reset read stays within a small memory limit where FINAL over the same rows passes it",
   () => {
     // Every host has committed loads; resets are mostly usage resets, as the store writes one at
-    // each load, in 8 parts over all hosts, so FINAL has parts to merge on every host. At this size
-    // the read takes about 20 MB and the read with FINAL about 60 MB; FINAL's share grows with the
-    // table.
-    const rows = 100_000;
-    const parts = 8;
+    // each load, in four parts over all hosts, so FINAL has parts to merge on every host. At this
+    // size the read takes about 11 MB and the read with FINAL about 37 MB, so the first passes a
+    // 20 MB limit and the second does not; FINAL's share grows with the table.
+    const rows = 60_000;
+    const parts = 4;
     const inserts = [
       `INSERT INTO transcripts.loads SELECT ${host("number")}, intDiv(number, ${hosts}) + 1,
         fromUnixTimestamp64Milli(toInt64(${observedAt} - 86400000 + intDiv(number, ${hosts}) * 60000), 'UTC')
@@ -100,7 +100,7 @@ test.skipIf(!binary)(
     const run = local(
       [
         ...inserts,
-        "SET max_memory_usage = 35000000, max_threads = 16, calculate_text_stack_trace = 0",
+        "SET max_memory_usage = 20000000, max_threads = 4, calculate_text_stack_trace = 0",
         `${sql} FORMAT Null`,
         `SELECT '${passed}'`,
         `${withFinal(sql)} FORMAT Null`,

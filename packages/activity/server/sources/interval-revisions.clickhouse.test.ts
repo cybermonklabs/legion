@@ -17,7 +17,7 @@ afterAll(() => {
 
 const observedAt = Date.UTC(2030, 4, 6, 12);
 const hosts = 8;
-const loadsPerHost = 50_000;
+const loadsPerHost = 25_000;
 const sessions = 256;
 const batchesPerSession = 4;
 const time = (ms: number) => `fromUnixTimestamp64Milli(toInt64(${ms}), 'UTC')`;
@@ -75,8 +75,8 @@ test.skipIf(!binary)(
     // Each host has a long history of loads, and the named sessions wrote their batches near its
     // newest loads, as sessions of a recent window do. Session 0 also names a batch that has no
     // load yet, so it is not certified. With the join sides kept as written, the join's right side
-    // holds the loads it reads: here the read takes under 8 MB with the bound and over 30 MB with
-    // every load.
+    // holds the loads it reads: here the read takes under 10 MB with the bound and over 14 MB
+    // without it, so the first passes a 12 MB limit and the second does not.
     const inserts = [
       `INSERT INTO events.session_intervals_epochs VALUES (7, 'fixture', ${time(observedAt - 86_400_000)})`,
       `INSERT INTO transcripts.loads SELECT ${host("number")}, intDiv(number, ${hosts}) + 1,
@@ -99,7 +99,7 @@ test.skipIf(!binary)(
     const run = local(
       [
         ...inserts,
-        "SET max_memory_usage = 16000000, max_threads = 1, query_plan_join_swap_table = 0, calculate_text_stack_trace = 0",
+        "SET max_memory_usage = 12000000, max_threads = 1, query_plan_join_swap_table = 0, calculate_text_stack_trace = 0",
         `SELECT count(), sum(certified), sum(refused) FROM (${sql}) FORMAT TSV`,
         `SELECT '${passed}'`,
         `SELECT count() FROM (${unbounded}) FORMAT Null`,
