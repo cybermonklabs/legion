@@ -22,7 +22,7 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
 
 The live proof of the rig the daemon's live proofs run on (`startRig`, [`rig_live_test.go`](../../../packages/daemon/internal/daemon/rig_live_test.go)): that each part named above is the part that runs, and that the parts work together, one step each, before any proof reads anything through them.
 It runs on Linux with `go`, `git`, `jj` 0.38 or later, `awk`, `tar`, `python3` and Bun with the checkout's dependencies.
-In an issue pod it runs from a clone of the head under `$TMPDIR`, never from the shared workspace, whose files the issue's other roles change, and against the pod's own test PostgreSQL, never the database the file `OMP_SESSION_SQL_DSN_FILE` names:
+Inside a Legion role's process it runs from a clone of the head under `$TMPDIR`, never from the shared workspace, whose files the issue's other roles change, and against the test PostgreSQL that `LEGION_TEST_PG_DSN` names, never the database the file `OMP_SESSION_SQL_DSN_FILE` names:
 
 ```sh
 d=$(mktemp -d "$TMPDIR/rig.XXXXXX") && git clone -q "$LEGION_WORKSPACE" "$d/legion" && git -C "$d/legion" checkout -q --detach <head>
@@ -31,7 +31,7 @@ LEGION_TEST_PG_DSN="$LEGION_TEST_PG_DSN" LEGION_OMP_PATH="$LEGION_OMP_PATH" \
   LEGION_E2E_MODEL_KEY_FILE=/var/run/operator/token bash scripts/e2e/live-rig-smoke.sh
 ```
 
-With `LEGION_E2E_MODEL_KEY_FILE` the panes call the model gateway at the pod's own `ANTHROPIC_BASE_URL`, and without it the same command runs every pane on the driver's stand-in.
+With `LEGION_E2E_MODEL_KEY_FILE` the panes call the model gateway at `ANTHROPIC_BASE_URL`, and without it the same command runs every pane on the driver's stand-in.
 
 Its inputs:
 
@@ -40,7 +40,7 @@ Its inputs:
 - `LEGION_OMP_PATH`, required: the Oh My Pi every pane runs, an executable.
 
 - `LEGION_E2E_MODEL_KEY_FILE` or `LEGION_E2E_MODEL_KEY_COMMAND`, optional: with neither, every pane's turns go to the driver's own scripted stand-in, which needs no key and no base URL.
-  With one, a file that holds the key or an Oh My Pi `!command` that prints it, they go to the model gateway at `LEGION_E2E_MODEL_BASE_URL` (an issue pod's `ANTHROPIC_BASE_URL` when it is unset), model `LEGION_E2E_MODEL` (the driver's default when it is unset).
+  With one, a file that holds the key or an Oh My Pi `!command` that prints it, they go to the model gateway at `LEGION_E2E_MODEL_BASE_URL` (`ANTHROPIC_BASE_URL` when it is unset), model `LEGION_E2E_MODEL` (the driver's default when it is unset).
   `model.txt` in the evidence names the model the run took.
 
 - `LEGION_E2E_NATS_BIN`, optional: the nats-server to run; when it is unset, the run builds the nats-server version that [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh) and `packages/envoy` both pin.
@@ -49,7 +49,7 @@ Its inputs:
 
 - `LIVE_RIG_TEST_TIMEOUT`, optional: the driver's `-test.timeout`, `90m` when it is unset.
 
-- `LIVE_RIG_PREBUILT`, optional: a directory a build Job filled from the same checkout with `envoy-listener` and `grants.json`, made at the pins as the `pinned-listener` check makes them, and `driver`, for a box whose rules keep it from building them (an issue pod).
+- `LIVE_RIG_PREBUILT`, optional: a directory a build Job filled from the same checkout with `envoy-listener` and `grants.json`, made at the pins as the `pinned-listener` check makes them, and `driver`, for a box whose rules keep it from building them.
   The run then takes those three rather than building them, and holds the listener to the pinned commit and an unmodified tree by its own build information, and the grants to the pinned grants commit by their `revision`, as it holds the ones it builds.
   A driver run so is told its checkout (`LEGION_E2E_CHECKOUT_ROOT`) and the `legion` the Job built (`LEGION_E2E_LEGION_BINARY`), and `internal/testbuild` takes the `dispatch` the Job built from `LEGION_E2E_PREBUILT_ENVOY`; that `dispatch` must be the test server, built with `go build -tags testhooks ./cmd/dispatch`, and `internal/testbuild` refuses one built without the tag.
 

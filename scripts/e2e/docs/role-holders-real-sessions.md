@@ -23,7 +23,7 @@ Dispatch is the real server this checkout builds, run as for [`handoff-records.s
 What stands in: each seeded claim's model endpoint, one HTTP stand-in per claim, which answers each turn with one line of plain prose, and for one step a refusal; Envoy's listener as a pane sees it (`newPaneListener`); GitHub's REST API; and, in the modes other than `""`, a proxy between the daemon and Dispatch that can hold or refuse a role-holder PUT.
 A role-holder PUT is the daemon's publication, `PUT /api/v2/issues/<key>/role-holder-session-set`: the proxy records each one with its issue and the fault it answered it with, and mode `""`'s restart counts the ones Dispatch's access log records.
 The model endpoint has no part in registering, readying, stopping or restarting a claim.
-The start of each seeded claim is held at the runtime until the step that drives it opens it (`rhrGatedRuntime`), as a Sandbox launch waits out its pod; the process that starts then is the real one, and it registers and readies by itself.
+The start of each seeded claim is held at the runtime until the step that drives it opens it (`rhrGatedRuntime`); the process that starts then is the real one, and it registers and readies by itself.
 In mode `""` the runtime also holds the start of every hashed task claim (`task-` and 24 hex digits) on the last of the fifty issues; step 1d lets go the one start it reads, and no other.
 Mode `landed`'s same-session relaunch holds its claim's start again, for the retry, waits until that start is held, and opens it once it has read the set the held start leaves.
 

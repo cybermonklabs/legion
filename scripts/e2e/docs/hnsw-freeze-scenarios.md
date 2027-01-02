@@ -1,7 +1,7 @@
 # hnsw-freeze-scenarios.sh
 
 This is `cf-scenarios`: seven cases against real `envoy-dispatch` processes and seven wrong builds that must fail their assigned behavioral checks.
-Run it only in a builds Job, never in an issue pod.
+Run it only in a builds Job.
 
 ```bash
 DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" \

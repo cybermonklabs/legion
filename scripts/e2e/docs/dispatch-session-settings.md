@@ -2,7 +2,7 @@
 
 - `dispatch-session-settings.sh`
 
-  Dispatch's live view shows a real Oh My Pi session's current model and thinking level and switches them (INFRA-195), run in an issue pod:
+  Dispatch's live view shows a real Oh My Pi session's current model and thinking level and switches them (INFRA-195):
   Oh My Pi in `--mode rpc` with this checkout's Envoy plugin, a real listener, `nats-server`, Postgres and Dispatch, and one held-open Chromium page.
   Each value the header shows matches the session's own RPC answers, its `/effort` output and its session file:
   before any turn; within 20 s of a change at the terminal, by a message or by a fallback;
@@ -35,12 +35,11 @@ The parts it drives are its siblings in `lib/`:
 
 The script uses the following setup:
 
-- **It runs in an issue pod.**
-  It needs no docker, tmux, mise or root.
+- **It needs no docker, tmux, mise or root.**
   It uses `go`, `bun`, `jq`, `curl`, `psql`, `tar`, `python3` and `perl`.
   Each process the run stops leads a process group of its own: the script starts each service through [`lib/rig.sh`](./lib/rig.md#librigsh)'s `start_process`, and the driver starts each Oh My Pi through [`lib/own-group.ts`](./lib/own-group.md#libown-groupts)'s `ownGroup`, which needs `perl`.
   The cleanup stops each process with `SIGSTOP` before it ends it ([`lib/process-tree.sh`](./lib/process-tree.md#libprocess-treesh)'s `stop_pid`), and one check stops the main Oh My Pi so too.
-  gVisor hangs up an orphaned process group that holds a stopped member when another member exits, and the group of every command an issue pod's bash tool runs is orphaned, so a stop inside the caller's group would hang up the caller too.
+  gVisor hangs up an orphaned process group that holds a stopped member when another member exits, and the group of every command an agent's bash tool runs is orphaned, so a stop inside the caller's group would hang up the caller too.
   In a group of its own, each stop reaches nothing of the caller's.
   The cleanup also ignores `SIGHUP` before it stops anything, so a second signal does not cut it short.
 

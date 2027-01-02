@@ -4,7 +4,7 @@
 
   a real Oh My Pi role session and its `deep-worker` see the CodeGraph warm-up rule and no index maintenance advice in the plugin's prompt, tool definition or results.
   The role session queries a scratch index after one source file changes, and the proof checks that the answers still report the change and that `node` returns the current source.
-  Needs a Legion issue pod or a host with the same profile, pinned Oh My Pi and CodeGraph CLI; the model stand-in needs no model key.
+  Needs a host laid out like the worker image, with pinned Oh My Pi and CodeGraph CLI; the model stand-in needs no model key.
 
 ```sh
 bash scripts/e2e/codegraph-text.sh --tree /path/to/node_modules/@bopstack/pi-codegraph
@@ -16,7 +16,7 @@ It checks the plugin's guidelines alongside the parent's role prompt, the tool d
 Both agents must see the launcher's warm-up rule, and no checked text may tell them to maintain the index.
 The parent queries a three-file scratch project after one indexed file changes, checks that the queries report the change or return the current source, and checks that the force guards refuse calls without advertising example calls.
 
-Run it in a Legion issue pod or on a host laid out like the worker image, with `LEGION_OMP_PATH` naming the pinned Oh My Pi, the checkout's Bun dependencies installed, and the image's CodeGraph CLI at `/opt/codegraph/bin/codegraph`.
+Run it on a host laid out like the worker image, with `LEGION_OMP_PATH` naming the pinned Oh My Pi, the checkout's Bun dependencies installed, and the image's CodeGraph CLI at `/opt/codegraph/bin/codegraph`.
 `--tree` links an installed `@bopstack/pi-codegraph` directory into a scratch copy of the `legion` profile.
 `--installed` copies the deployed plugin registration and uses its existing link to the installed plugin; it does not link a tree from the checkout.
 The driver writes its profile, workspace, index and file-backed sessions under `$TMPDIR`, which must be set to an absolute directory outside `/tmp`, `HOME`, the repository checkout and `LEGION_WORKSPACE`.

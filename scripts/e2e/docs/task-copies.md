@@ -4,7 +4,7 @@ Tools: `go`, `git`, `jj`, `awk`, `python3`.
 Cases: `two-tasks-two-copies`, `d-starts-from-the-join`, `join-conflict-repaired`, `one-pod`.
 
 `task-copies.sh` boots the daemon against real Dispatch, PostgreSQL and NATS.
-It uses a local Git origin and a controlled Kubernetes runtime.
+It uses a local Git origin and a controlled worker runtime.
 The driver runs as part of `//scripts:task_copies_test` or through the script.
 
 ```sh

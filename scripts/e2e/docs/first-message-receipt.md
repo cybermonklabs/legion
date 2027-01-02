@@ -12,4 +12,4 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
 
 The run uses the stand-in model and keeps its transcript under `FIRST_MESSAGE_RECEIPT_EVIDENCE_DIR` when set.
 The remaining inputs and teardown follow [lib/live-rig.sh](lib/live-rig.md).
-This receipt proof does not check predecessor completion, phase advancement or Kubernetes issue-pod placement.
+This receipt proof does not check predecessor completion or phase advancement.

@@ -104,7 +104,7 @@ A throwaway PostgreSQL 18.6, the version production runs, that listens only on a
 ```bash
 pg="$TMPDIR/pg" v=18.6.0 && mkdir -p "$pg" && (
   flock 9 && cd "$pg" || exit 1
-  # Ask the socket, never pg_ctl status: each role of an issue pod has its own PID namespace, so
+  # Ask the socket, never pg_ctl status: each role that a launcher starts with --roles-dir has its own PID namespace, so
   # postmaster.pid names a process only in the role that started the server.
   if python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.settimeout(5); s.connect(sys.argv[1])' "$pg/.s.PGSQL.5432" 2>/dev/null; then
     echo "$pg/.s.PGSQL.5432"

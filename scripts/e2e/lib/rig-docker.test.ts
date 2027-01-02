@@ -891,7 +891,7 @@ sample() {
     printf 'failed write left an empty journal\\n' >>"$LOG"
   fi
   if [ "${mode}" = 'read error' ]; then
-    # Sandboxes without /proc/self/mem give the same read failure on an open directory.
+    # Sandboxed kernels without /proc/self/mem give the same read failure on an open directory.
     [ -r "$target" ] && : <"$target" 2>/dev/null || target=$STATE
     ln -sfnT "$target" "$rig_docker_poll_result_file" || exit 2
     if { IFS= read -r answer; } <"$rig_docker_poll_result_file" 2>"$STATE/read-error" || [ ! -s "$STATE/read-error" ]; then

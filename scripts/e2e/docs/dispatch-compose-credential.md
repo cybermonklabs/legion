@@ -88,7 +88,6 @@ The staging directory, `/tmp/dcc-<16 hex digits>` on the Docker host, can stay t
 Remove them only while no other proof runs on that Docker host.
 
 The label runs in the normal affected pull-request CI placement, which provides the isolated Docker daemon described in [Tests that start containers](../../../docs/testing/bazel-test-containers.md).
-A Legion issue pod has no Docker and cannot run this live case.
 The Docker daemon must be able to run a command in a container whose main process is not root: Dispatch runs as `envoy`, and the test reads the environment of its process with `docker exec`.
 The test first runs `/bin/true` in that container.
 Where Docker cannot run it, the test fails at "running a command in Dispatch's container", for example with status 128, and `dispatch-compose-credential-live/command-failure.log` in the test outputs holds Docker's message, such as "OCI runtime exec failed".

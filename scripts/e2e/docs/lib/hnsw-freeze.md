@@ -5,7 +5,7 @@ It requires `--base-commit` with a full 40-hex main commit, `--output` with an a
 Before creating directories or building, the helper clears `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` and reads `DATABASE_URL` by name through the existing libpq loopback guard.
 The guard accepts only `127.0.0.1`, `localhost` or `::1`, requires libpq, and refuses other inputs with one safe diagnostic line and exit 2.
 The output directory must be empty, so a new run cannot reuse an earlier successful verdict; the builds runner may create the empty directory before starting the command.
-It builds only in the builds Job that invoked it; there is no local or issue-pod build route.
+It builds only in the builds Job that invoked it; there is no local build route.
 
 The scratch server must be PostgreSQL 18 with the pgvector and pg_textsearch extension files installed.
 Start that server with `pg_textsearch` in `shared_preload_libraries`.

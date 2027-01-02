@@ -236,7 +236,7 @@ LATE_COMPLETION_RECEIPTS="$RECEIPTS" bash scripts/e2e/late-completion.sh \
 ```
 
 Before that real-host run, the smallest compile/static preflight is the following, after all source writers stop.
-Run the Go compile on the existing off-pod runner, not in an issue pod; it compiles the one changed package and runs no tests.
+Run the Go compile on the existing remote runner; it compiles the one changed package and runs no tests.
 The Python parse emits no bytecode or synthetic receipt.
 The invalid CLI invocation must exit 2 before a host starts.
 

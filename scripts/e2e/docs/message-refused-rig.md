@@ -9,7 +9,7 @@
   each row leaves the outbox;
   the daemon's log holds the refusal's ERROR line once for each row, naming its kind, and no `outbox row failed` line of it;
   and a small role message put on the outbox after them reaches the merger's session.
-  Run this live rig in a build Job, never in an issue pod.
+  Run this live rig in a build Job.
   All issue roles share the pod's CPU and memory, and building the daemon and listener is heavy.
   Each pane runs on the driver's stand-in.
 

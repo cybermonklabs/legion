@@ -2,7 +2,7 @@
 
 This is `cf-seed`: freeze the checkout's unmodified `cmd/dispatch-seed --scale 1` corpus, after its persisted background fills owe nothing.
 It runs actual head and main servers, serially on one database, and preserves all logs and measurements.
-Run it only in a builds Job, never in an issue pod.
+Run it only in a builds Job.
 
 ```bash
 DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" \

@@ -26,7 +26,7 @@ live_rig_model() {
       ;;
     gateway)
       if [ -z "${LEGION_E2E_MODEL_BASE_URL:-${ANTHROPIC_BASE_URL:-}}" ]; then
-        echo "the run takes the model gateway and names no base URL: set LEGION_E2E_MODEL_BASE_URL (an issue pod's ANTHROPIC_BASE_URL is taken when it is unset)" >&2
+        echo "the run takes the model gateway and names no base URL: set LEGION_E2E_MODEL_BASE_URL (ANTHROPIC_BASE_URL is taken when it is unset)" >&2
         return 2
       fi
       if [ -z "$key" ]; then

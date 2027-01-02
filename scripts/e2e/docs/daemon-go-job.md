@@ -49,8 +49,8 @@ Within one part, the client then groups packages as above: packages that hold di
 So a step that mixes products or tags changes the step numbers in `config.json`, `run.json` and `verdict.tsv`.
 `config.json` records the product of each Go step in `product`, its build tags in `go_tags`, and the checkout directory and import path of each of its packages in `package_metadata`.
 The Job stops before its first step, and the client exits 3, when a Go step lacks its `product`, its `go_tags` or the `package_metadata` of one of its packages.
-The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
-The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh` and of the relay copies its check into that directory whenever it is there, and refuses where it cannot write it.
+The Job runs the worker image, whose `/var/run/legion/private` is a root-owned, empty mount point.
+The Job mounts an empty directory of its own there, which its user can write: the leak guard of `legion gh` and of the relay copies its check into that directory whenever it is there, and refuses where it cannot write it.
 
 The runner puts first on `PATH` the jj that the tested tree's `.github/ci-tools.yaml` pins (its `jj` row), so a test of the pinned jj (`fixturegit.PinnedJJ`) runs that binary whatever jj the worker image ships.
 The client reads the row from the tree the Job tests (`--ref` with `--patch`), fetches the binary with `.github/scripts/ci-tools.sh`, which holds it to the row's digest, and keeps one copy per digest under `out/builds/<project>/jj/<digest>/`.

@@ -42,7 +42,7 @@ By default the run holds its ports itself ([`lib/two-builds.sh`](lib/two-builds.
 The harness refuses a given port already in use or inside the machine's ephemeral port range (a gVisor pod's is 16000–65535), and requires the given ports to differ.
 It clears inherited Dispatch, Envoy, NATS and libpq routing overrides before starting the isolated processes.
 
-Run this proof through the approved external shell-test route, not in a shared issue pod.
+Run this proof through the approved external shell-test route.
 The caller supplies the disposable loopback database inside that run.
 Pass the invocation above to `"$LEGION_REMOTE_TEST"` as its `--sh` command at the pushed head and retain the external run's output.
 

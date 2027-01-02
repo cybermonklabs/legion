@@ -151,7 +151,7 @@ require_proof_human() {
   said=$(<"$work/proof-human.err")
   said=${said//$'\n'/ }
   [ "$login" = "$proof_human_login" ] ||
-    fail "the driver's gh acts as $found for $repo, not the proof human $proof_human_login: run the script from the operator's own Oh My Pi session, not a Legion pane, or in a Legion issue pod with LEGION_E2E_PROOF_HUMAN_SECRET naming the proof human's broker proxy profile, with no personal GH_TOKEN in its environment${said:+; gh said: $said}"
+    fail "the driver's gh acts as $found for $repo, not the proof human $proof_human_login: run the script from the operator's own Oh My Pi session, not a Legion pane, or with LEGION_E2E_PROOF_HUMAN_SECRET naming the proof human's broker proxy profile, with no personal GH_TOKEN in its environment${said:+; gh said: $said}"
   proof_human=$login
   note "the proof human: the driver's gh acts as $login for $repo"
 }

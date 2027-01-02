@@ -42,7 +42,6 @@ A daemon package without it would fail the driver at its first daemon read of a 
 
 ## Builds
 
-Build outside the shared issue pod.
 Keep the source manifest unchanged.
 Use a Go overlay for each build to select its schema version and omit each node, mark, type, attribute and enum choice it cannot read, as `pmdoc.ManifestAsOfForTest` does:
 a build refuses to start when its manifest declares an element whose `since` is above its version (`validateElementVersions`).

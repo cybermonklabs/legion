@@ -32,7 +32,7 @@ measured in a Legion pod, a `TERM` trap held a shell's exit for 6069 ms behind a
 A script that traps `INT` and `TERM` for its own teardown, as [`lib/two-builds.sh`](./two-builds.md#libtwo-buildssh) does, passes the signal's status (130, 143) to `run_verdict`:
 each trap calls the teardown with that status, or is an `exit` with it, which the `EXIT` trap reads.
 A `HUP` that the script does not trap reaches its `EXIT` trap as status 0 and reads FAIL by the mark.
-`dispatch-session-settings.sh` starts each process it stops in a process group of its own, so in an issue pod those stops hang up none of its callers ([its section](../dispatch-session-settings.md#dispatch-session-settingssh)).
+`dispatch-session-settings.sh` starts each process it stops in a process group of its own, so those stops hang up none of its callers ([its section](../dispatch-session-settings.md#dispatch-session-settingssh)).
 Its `EXIT` trap ignores `HUP` once it starts, so a second signal does not cut its cleanup or its verdict short.
 
 Unlike those body-level traps, [`lib/hnsw-freeze.sh`](./hnsw-freeze.md#libhnsw-freezesh) installs INT and TERM handlers only after EXIT cleanup begins.

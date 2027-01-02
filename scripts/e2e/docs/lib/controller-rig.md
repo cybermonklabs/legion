@@ -11,7 +11,7 @@ controller_rig_omp_binary          # before the rig's run
 controller_rig_scratch_copy DIR [PATH…]     # a control's scratch copy
 ```
 
-`controller_rig_omp_binary`: an issue pod's `/opt/omp/bin/omp` is the agent-session wrapper script, with Oh My Pi's binary beside it as `omp.real`.
+`controller_rig_omp_binary`: the worker image's `/opt/omp/bin/omp` is the agent-session wrapper script, with Oh My Pi's binary beside it as `omp.real`.
 The rig reads the binary's embedded natives (`testbin.OMPHome`), which a script has none of, and a pane runs no recorded-id session, so where `LEGION_OMP_PATH` is such a wrapper the function exports it as the `omp.real` beside it and says so.
 [`role-profile-tmux.sh`](../role-profile-tmux.md#role-profile-tmuxsh) keeps a rule of its own, `<path>.real` beside any wrapper.
 

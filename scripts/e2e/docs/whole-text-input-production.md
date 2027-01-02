@@ -41,7 +41,6 @@ An unmerged driver copied from an evidence attachment is not sufficient.
 
 - `TMPDIR` must be an existing absolute writable directory with room for the checkout, dependencies, builds and reports.
   Use a machine or a build Job with resources for a client build, a Go build, Chromium and Postgres.
-  The driver must not run in a shared issue pod.
 
 - `DISPATCH_E2E_PG_BIN` must name an absolute local Postgres installation directory containing executable `initdb`, `pg_ctl` and `postgres`.
   Postgres needs the `vector` extension, and the caller must not be root because `initdb` refuses root.

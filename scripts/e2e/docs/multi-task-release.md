@@ -4,7 +4,7 @@
 
   a real Go daemon built from the release under test drives two trees of a scratch Dispatch to done on tmux, with real Oh My Pi agents on a model route and the real smoke repository, and the run judges each step through the daemon's state route, `legion claims list`, the scratch Dispatch's JSON API and GitHub's API:
   an issue of nine tasks whose plan merges twice, joins its tester and reviewer and ends with its owner's acceptance, and a parent with two children, which shows the parent-status rule, the managing architect's start of a child in Dispatch and a tree that stops at its root's done and then lingers for `linger_hours`.
-  Devbox, from the operator's own session, or Legion issue pod
+  Devbox, from the operator's own session, or a Legion role's process
 
 ```sh
 git worktree add --detach <dir> <release tag or commit>     # the release under test; unset, this checkout

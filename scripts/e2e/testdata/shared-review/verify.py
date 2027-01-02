@@ -1,4 +1,4 @@
-"""One evidence comparison for the tmux and issue-pod reviewers, including all four controls."""
+"""One evidence comparison for the tmux reviewer, including all four controls."""
 
 import hashlib
 import pathlib

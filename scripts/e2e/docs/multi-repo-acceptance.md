@@ -6,7 +6,7 @@ It never starts a daemon, Dispatch, or any agent of its own, and it writes nothi
 every admission, push, pull request and Dispatch write the acceptance checklist names is the operator's and the agents' own.
 
 **Every judgment reads a structured source**:
-the daemon's state JSON (`GET /legion/v1/state`), Dispatch's own JSON API (`GET /api/v1/issues/<key>` and `/events` — the same routes the dashboard reads, never `dispatch read`'s human prose, which truncates and has no stable grammar to parse), GitHub's API (`gh api … --jq`), and `kubectl get`/`logs`/`exec` as the operator, with `exec` run as the role itself (below), never as the bare pod shell, which carries none of a role's variables.
+the daemon's state JSON (`GET /legion/v1/state`), Dispatch's own JSON API (`GET /api/v1/issues/<key>` and `/events` — the same routes the dashboard reads, never `dispatch read`'s human prose, which truncates and has no stable grammar to parse), and GitHub's API (`gh api … --jq`).
 The one exception is a daemon note, a comment (or a message from a daemon before comments), whose exact format the daemon itself produces:
 those are matched as the complete literal sentence, with the run's own repository names substituted in, from a session actor named `legion-daemon:<PROJECT>` and carrying the daemon's outbox marker, never a loose substring over any author's posts.
 Dispatch takes a bearer session's actor id from the request body, so that id is the post's claimed author:
@@ -17,7 +17,7 @@ Two such sentences are quoted below, each with the symbols of the source that wr
 ```sh
 export LEGION_E2E_REPO_T=<owner>/<toolchain repo> LEGION_E2E_REPO_C=<owner>/<consumer repo>
 export LEGION_E2E_PIN_FILE=<path inside C that pins T's commit>
-export LEGION_E2E_REPO_X=<owner>/<negative control repo> LEGION_E2E_REPO_O=<second owner>/<repo>
+export LEGION_E2E_REPO_X=<owner>/<negative control repo>
 export LEGION_E2E_DAEMON_URL=http://127.0.0.1:<port> LEGION_E2E_DAEMON_TOKEN_FILE=<file holding the daemon's operator_token_file or state_token_file bearer> DISPATCH_URL=<dispatch API root> DISPATCH_TOKEN_FILE=<0600 file>
 export MULTIREPO_EVIDENCE_DIR=<dir kept for the PR body>
 bash scripts/e2e/multi-repo-acceptance.sh record-head "$LEGION_E2E_REPO_T"
@@ -25,8 +25,6 @@ bash scripts/e2e/multi-repo-acceptance.sh children <parent KEY>
 bash scripts/e2e/multi-repo-acceptance.sh branch-base <T child KEY>
 bash scripts/e2e/multi-repo-acceptance.sh pin "$LEGION_E2E_REPO_C" <T merge sha>
 bash scripts/e2e/multi-repo-acceptance.sh done <KEY>...
-bash scripts/e2e/multi-repo-acceptance.sh second-owner <O child KEY> <pod> [role]
-bash scripts/e2e/multi-repo-acceptance.sh cache <issue KEY> <pod> [container]
 bash scripts/e2e/multi-repo-acceptance.sh negative pr-in-x before <T child KEY>        # before the operator opens the pull request in X
 bash scripts/e2e/multi-repo-acceptance.sh negative pr-in-x after <run id> <T child KEY>   # after it closes
 bash scripts/e2e/multi-repo-acceptance.sh negative no-repo <KEY>
@@ -36,10 +34,8 @@ bash scripts/e2e/multi-repo-acceptance.sh negative repo-edit after <run id> <chi
 
 Every input above is required and is an operator value, never a literal in the script:
 an absent or malformed observation name or argument count is refused with `usage:` and exit 2 before any environment variable, tool, or network read, and so is an issue key that is not shaped `PROJECT-123` (each goes into an evidence file name and an API path);
-then it refuses naming the first required variable that is unset, refuses a value that is not an `owner/name` repository shape, refuses two of `LEGION_E2E_REPO_{T,C,X,O}` naming the same repository (case-insensitively), refuses `LEGION_E2E_REPO_T` and `LEGION_E2E_REPO_O` sharing an owner (the second-owner observation needs two), and refuses a `LEGION_E2E_DAEMON_URL` whose `GET /healthz` does not answer 200 with a JSON body whose `.status` is `ok` (the body is typed, and the check reads that one field, so a daemon that adds a key to it still passes).
-`gh`, `jq` and `curl` must be on `PATH`; `second-owner` and `cache` also need `kubectl`.
-`second-owner` also needs `python3` on the pod's own `PATH`, never the operator's:
-the worker image the `roles` container runs is checked for it at boot (`internal/capabilities/image.go`), so it is never an operator dependency to install.
+then it refuses naming the first required variable that is unset, refuses a value that is not an `owner/name` repository shape, refuses two of `LEGION_E2E_REPO_{T,C,X}` naming the same repository (case-insensitively), and refuses a `LEGION_E2E_DAEMON_URL` whose `GET /healthz` does not answer 200 with a JSON body whose `.status` is `ok` (the body is typed, and the check reads that one field, so a daemon that adds a key to it still passes).
+`gh`, `jq` and `curl` must be on `PATH`.
 There is no `dispatch` CLI dependency at all: Dispatch reads go straight to its own JSON API with the bearer `DISPATCH_TOKEN_FILE` holds.
 That bearer, and the daemon's bearer `LEGION_E2E_DAEMON_TOKEN_FILE` holds, never appear in any process's argv (`/proc/<pid>/cmdline` is world-readable):
 each reaches `curl` through a `-K` config file of its own (mode 0600, one `header = "Authorization: Bearer <token>"` line) in a private directory the script makes in `/dev/shm`; it stops where it cannot make one there.
@@ -82,45 +78,6 @@ Each item below names an observation, then what it judges; an item that names no
 - `done <KEY>...`
 
   Dispatch's own `.status` field for every named issue reads `done`; a non-2xx Dispatch answer fails the observation
-
-- `second-owner <O child> <pod> [role]`
-
-  `.issues[<child>].pullRequest.repo` is O and its phase is `verifying` or `done` (where a merged issue waits for its checks, and then stands once they pass);
-  `gh api repos/<O>/pulls/<n> --jq .merged` is `true` (the daemon's phase alone is never merge proof); the pod's `legion.dev/issue` label matches the issue.
-  The credential evidence is `lib/as-role.py`'s, streamed over `kubectl exec -i` into the pod's `roles` container and from there into the named role's own namespaces (the role's `legion launcher role-init`'s user, mount, PID and IPC namespaces, then its worker-shim's user namespace;
-  `[role]` defaults to `implementer`), where it runs as `python3 -I -` (`-I`:
-  no working directory and no user site on `sys.path`, since both are agent-writable).
-  It resolves the one `worker-shim` — a process whose `exe` is `/opt/legion/bin/legion`, whose own parent is PID 1 (in the role's PID namespace, its role-init) and whose argv[1] is `worker-shim` (a test points the scan at a fake tree with `MULTIREPO_PROC_ROOT`, refused without `MULTIREPO_TEST_SEAM=1`)
-  — then that shim's one child whose argv equals the shim's own argv after its `--` or, behind a launch's start wrapper (`/bin/sh -c <script> legion-start <n> <n setup words> <agent argv>`, whose final `exec "$@"` replaces its image with the agent, `internal/runtime/rolestart/argv.go`), the argv after the wrapper's five leading elements and its `<n>` setup words.
-  A broker-enrolled pod's shim also parents `agent-secrets renew` and briefly `codegraph`, so parentage alone is ambiguous;
-  zero or several candidates are refused by name, every candidate listed.
-
-- The agent's `/proc/<pid>/environ` is read for two things.
-  It is compared with what the image tells an agent:
-  `LEGION_GH_OWNERS_DIR` must be `/var/run/legion/gh`, `GH_CONFIG_DIR` its owner's directory under it and `LEGION_GH_PATH` `/usr/local/bin/gh`; any difference is a FAIL.
-  And the proxy variables come from it.
-  Nothing else is taken from it, since the agent's own code (the workspace's `.omp/extensions`, its profile plugins) runs in that process and can rewrite its environment in place:
-  `legion git-credential get` and `gh` run by absolute path under `/opt/legion/bin`, root-owned in the image, with `PATH`, `LEGION_GH_OWNERS_DIR` and `LEGION_GH_PATH` set to the image's constants and `HOME=/nonexistent` (TLS is verified against the root-owned CA store, so a proxy can drop a request and cannot answer one;
-  a test lays fakes out under `MULTIREPO_TRUSTED_ROOT`, same marker).
-  `gh api repos/<T> --jq .full_name` must say T.
-  Then, for O and for T, GitHub's answer to the request a `git push` opens with, `GET https://github.com/<repo>.git/info/refs?service=git-receive-pack`, sent with the credential that helper prints for that repository:
-  for each of them, `200` and an `application/x-git-receive-pack-advertisement`, which is what GitHub answers a token that may write.
-  O, the issue's own repository, is the control that the network, the helper and the token are sound;
-  T is a repository of another owner, so its `200` is the reach the App's installations give across owners.
-  A `403` for either, a `404`, any other status, no answer or any other content type is a FAIL.
-  The request writes nothing: it is the read a push opens with, and no ref of either repository changes.
-  No git runs: git reads `~/.netrc`, `~/.gitconfig`, the repository's own `.git/config`, any scratch repository's and the `GIT_*` variables, all of which the agent's uid can write while the check runs;
-  the request is Python's `urllib`, which reads none of them.
-  What `as-role.py` prints is one JSON object, kept as `second-owner-probe.raw`; it never holds an argument's or an environment variable's value or a token.
-  The agent runs with `--append-system-prompt <the path of its prompt file>`, and an agent of an older daemon ran with the composed prompt itself as that argument, so its cmdline appears only as `argv0`, `argc` and a sha256 of the whole `/proc/<pid>/cmdline`.
-  The check trusts the root-owned image (`/opt/legion/bin`, the CA store, `python3` on the exec's `PATH`);
-  it does not defend against an agent that can kill its own shim or ptrace the prober, which no check run beside it in the same container can.
-
-- `cache <issue> <pod> [container]`
-
-  the named pod's `legion.dev/issue` label matches the issue (refusing an unrelated pod outright),
-  its `workspace-init` log carries the producer's exact, anchored cache-stream-with-delta success
-  line, and `.repositories.live[] | select(.repo==<repo>) | .cache.ready` is `true`
 
 - `negative pr-in-x before|after <run id>? <T child>`
 

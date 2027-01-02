@@ -33,7 +33,7 @@ A second call leaves its own overlay out when it reads the operator's config.
 A `~/` value it cannot pin, inside an array or a table or under a quoted key, fails the call, naming the key.
 Panes commit as their App's identity (`JJ_USER` and `JJ_EMAIL`), which `"own"` never signs.
 
-A proof's panes and controller therefore see none of the operator's `~/.gitconfig`, `~/.claude`, `~/.codex` or `~/.aws`, which is what a Sandbox pod sees.
+A proof's panes and controller therefore see none of the operator's `~/.gitconfig`, `~/.claude`, `~/.codex` or `~/.aws`.
 The gateway key command alone runs under the operator's `HOME` ([`lib/install-model-gateway.sh`](./install-model-gateway.md#libinstall-model-gatewaysh)).
 
 `omp_setup_wizard_off FILE` appends `startup.setupWizard: false` to `FILE`, the `agent/config.yml` of a profile the run writes.

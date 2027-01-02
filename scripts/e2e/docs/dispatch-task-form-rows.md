@@ -45,7 +45,7 @@ The browser harness starts and stops its own isolated Postgres from `--pg-bin`; 
 
 Run on Linux with `go`, `bun` and `bunx`, `git`, `jq`, `tar`, GNU coreutils and findutils, PostgreSQL 18 binaries with `vector` and `pg_textsearch`, and Chromium's system libraries.
 The machine needs network access to the public origin and package and browser downloads, and disk for the checkout, caches and builds.
-Run builds and browser rows in a build Job rather than an issue pod.
+Run builds and browser rows in a build Job.
 
 - `--out <dir>` is required and must not already hold `statuses`.
   Prefer a short absolute path outside the checkout, since Postgres's Unix socket has a path-length limit.

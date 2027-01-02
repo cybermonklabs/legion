@@ -111,7 +111,7 @@ multi_repo_state() {
 }
 multi_repo_acceptance() {
   LEGION_E2E_REPO_T=one/tools LEGION_E2E_REPO_C=one/consumer LEGION_E2E_REPO_X=one/control \
-    LEGION_E2E_REPO_O=two/other LEGION_E2E_PIN_FILE=pin LEGION_E2E_DAEMON_URL=http://daemon.example.test \
+    LEGION_E2E_PIN_FILE=pin LEGION_E2E_DAEMON_URL=http://daemon.example.test \
     LEGION_E2E_DAEMON_TOKEN_FILE=$watch/given/token DISPATCH_URL=http://dispatch.example.test \
     DISPATCH_TOKEN_FILE=$watch/given/token MULTIREPO_EVIDENCE_DIR=$watch/kept/work \
     bash "$here/e2e/multi-repo-acceptance.sh" done CORE-1

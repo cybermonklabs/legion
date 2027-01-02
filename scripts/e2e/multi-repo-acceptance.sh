@@ -16,8 +16,6 @@ usage() {
   echo "  branch-base <T child KEY>" >&2
   echo "  pin <C> <T merge sha>" >&2
   echo "  done <KEY>..." >&2
-  echo "  second-owner <O child KEY> <pod> [role]" >&2
-  echo "  cache <issue KEY> <pod> [container]" >&2
   echo "  negative pr-in-x before <T child KEY>" >&2
   echo "  negative pr-in-x after <run id> <T child KEY>" >&2
   echo "  negative no-repo <KEY>" >&2
@@ -32,8 +30,6 @@ validate_argv() {
     record-head | children | branch-base) [ "$#" = 2 ] || usage ;;
     pin) [ "$#" = 3 ] || usage ;;
     done) [ "$#" -ge 2 ] || usage ;;
-    second-owner) { [ "$#" = 3 ] || [ "$#" = 4 ]; } || usage ;;
-    cache) { [ "$#" = 3 ] || [ "$#" = 4 ]; } || usage ;;
     negative)
       [ "$#" -ge 2 ] || usage
       case "$2" in
@@ -52,7 +48,7 @@ validate_argv() {
   esac
   local keys=() arg
   case "$1" in
-    children | branch-base | second-owner | cache) keys=("$2") ;;
+    children | branch-base) keys=("$2") ;;
     done) keys=("${@:2}") ;;
     negative) keys=("${!#}") ;;
   esac
@@ -74,7 +70,6 @@ require_env LEGION_E2E_REPO_T "the toolchain repository, owner/name"
 require_env LEGION_E2E_REPO_C "the consumer repository, owner/name"
 require_env LEGION_E2E_PIN_FILE "the path inside the consumer repository that names the toolchain's pinned commit"
 require_env LEGION_E2E_REPO_X "the negative control's repository, owner/name"
-require_env LEGION_E2E_REPO_O "the second owner's repository, owner/name"
 require_env LEGION_E2E_DAEMON_URL "the daemon's API root"
 require_env LEGION_E2E_DAEMON_TOKEN_FILE "a bearer the daemon's state route admits: its operator_token_file or its state_token_file"
 require_env DISPATCH_URL "Dispatch's own API root"
@@ -82,25 +77,18 @@ require_env DISPATCH_TOKEN_FILE "the Dispatch bearer token file"
 require_env MULTIREPO_EVIDENCE_DIR "where this run's observation evidence is kept"
 
 repo_shape_re='^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'
-for name in LEGION_E2E_REPO_T LEGION_E2E_REPO_C LEGION_E2E_REPO_X LEGION_E2E_REPO_O; do
+for name in LEGION_E2E_REPO_T LEGION_E2E_REPO_C LEGION_E2E_REPO_X; do
   [[ ${!name} =~ $repo_shape_re ]] || fail "$name is $(printf '%q' "${!name}"), not an owner/name repository"
 done
 
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
 repo_t=$(lower "$LEGION_E2E_REPO_T") repo_c=$(lower "$LEGION_E2E_REPO_C")
-repo_x=$(lower "$LEGION_E2E_REPO_X") repo_o=$(lower "$LEGION_E2E_REPO_O")
+repo_x=$(lower "$LEGION_E2E_REPO_X")
 
 [ "$repo_t" != "$repo_c" ] || fail "LEGION_E2E_REPO_T and LEGION_E2E_REPO_C both name $LEGION_E2E_REPO_T (case-insensitively): the observations need distinct repositories"
 [ "$repo_t" != "$repo_x" ] || fail "LEGION_E2E_REPO_T and LEGION_E2E_REPO_X both name $LEGION_E2E_REPO_T (case-insensitively): the observations need distinct repositories"
-[ "$repo_t" != "$repo_o" ] || fail "LEGION_E2E_REPO_T and LEGION_E2E_REPO_O both name $LEGION_E2E_REPO_T (case-insensitively): the observations need distinct repositories"
 [ "$repo_c" != "$repo_x" ] || fail "LEGION_E2E_REPO_C and LEGION_E2E_REPO_X both name $LEGION_E2E_REPO_C (case-insensitively): the observations need distinct repositories"
-[ "$repo_c" != "$repo_o" ] || fail "LEGION_E2E_REPO_C and LEGION_E2E_REPO_O both name $LEGION_E2E_REPO_C (case-insensitively): the observations need distinct repositories"
-[ "$repo_x" != "$repo_o" ] || fail "LEGION_E2E_REPO_X and LEGION_E2E_REPO_O both name $LEGION_E2E_REPO_X (case-insensitively): the observations need distinct repositories"
-
-t_owner=$(lower "${LEGION_E2E_REPO_T%%/*}")
-o_owner=$(lower "${LEGION_E2E_REPO_O%%/*}")
-[ "$t_owner" != "$o_owner" ] || fail "LEGION_E2E_REPO_T and LEGION_E2E_REPO_O share an owner ($t_owner, case-insensitively): the second-owner observation needs two owners"
 
 for tool in curl jq gh; do
   command -v "$tool" >/dev/null || fail "$tool is required and is not on PATH"
@@ -318,162 +306,6 @@ done_check() {
   printf '%s' "$out"
   check "done" "$ok"
 }
-
-pod_issue_label() {
-  local pod=$1
-  kubectl get pod "$pod" -o 'jsonpath={.metadata.labels.legion\.dev/issue}' 2>/dev/null ||
-    fail "kubectl get pod $pod failed: cannot confirm whose pod it is"
-}
-
-require_pod_for_issue() {
-  local pod=$1 issue=$2 label
-  label=$(pod_issue_label "$pod")
-  [ "$label" = "$issue" ] || fail "pod $pod's legion.dev/issue label is $(printf '%q' "$label"), not $issue: this is not that issue's pod"
-}
-
-as_role_script="$script_dir/lib/as-role.py"
-
-resolve_proc_root() {
-  if [ -n "${MULTIREPO_PROC_ROOT:-}" ]; then
-    [ "${MULTIREPO_TEST_SEAM:-}" = 1 ] ||
-      fail "MULTIREPO_PROC_ROOT is set without MULTIREPO_TEST_SEAM=1: this is a test-only seam, never a production input"
-    printf '%s' "$MULTIREPO_PROC_ROOT"
-    return
-  fi
-  printf '%s' /proc
-}
-
-resolve_github_url() {
-  if [ -n "${MULTIREPO_GITHUB_URL:-}" ]; then
-    [ "${MULTIREPO_TEST_SEAM:-}" = 1 ] ||
-      fail "MULTIREPO_GITHUB_URL is set without MULTIREPO_TEST_SEAM=1: this is a test-only seam, never a production input"
-    printf '%s' "$MULTIREPO_GITHUB_URL"
-    return
-  fi
-  printf '%s' https://github.com
-}
-
-resolve_trusted_root() {
-  if [ -n "${MULTIREPO_TRUSTED_ROOT:-}" ]; then
-    [ "${MULTIREPO_TEST_SEAM:-}" = 1 ] ||
-      fail "MULTIREPO_TRUSTED_ROOT is set without MULTIREPO_TEST_SEAM=1: this is a test-only seam, never a production input"
-    printf '%s' "$MULTIREPO_TRUSTED_ROOT"
-  fi
-}
-
-# shellcheck source-path=SCRIPTDIR source=lib/role-namespaces.sh
-. "$script_dir/lib/role-namespaces.sh"
-
-as_role_probe() {
-  local pod=$1 role=$2 proc_root=$3 github_url=$4 trusted_root=$5
-  kubectl exec -i "$pod" -c roles -- sh -c "$role_enter_sh" role-enter "$role" python3 -I - \
-    "$proc_root" "$LEGION_E2E_REPO_T" "$LEGION_E2E_REPO_O" "$o_owner" "$github_url" "$trusted_root" <"$as_role_script"
-}
-
-second_owner() {
-  local child=$1 pod=$2 role=${3:-implementer} pr_repo pr_number phase merged ok=1
-  command -v kubectl >/dev/null || fail "second-owner: kubectl is required and is not on PATH"
-  require_pod_for_issue "$pod" "$child"
-
-  local state_file
-  state_file=$(state_raw second-owner)
-  pr_repo=$(jq -r --arg k "$child" '.issues[$k].pullRequest.repo // "none"' "$state_file")
-  pr_number=$(jq -r --arg k "$child" '.issues[$k].pullRequest.number // empty' "$state_file")
-  phase=$(jq -r --arg k "$child" '.issues[$k].phase // "none"' "$state_file")
-  [ "$(lower "$pr_repo")" = "$repo_o" ] || ok=0
-  case "$phase" in
-    verifying | done) ;;
-    *) ok=0 ;;
-  esac
-  merged=false
-  if [ -n "$pr_number" ]; then
-    merged=$(gh api "repos/$LEGION_E2E_REPO_O/pulls/$pr_number" --jq .merged) || merged=false
-  fi
-  [ "$merged" = true ] || ok=0
-
-  local proc_root github_url trusted_root probe_file
-  proc_root=$(resolve_proc_root)
-  github_url=$(resolve_github_url)
-  trusted_root=$(resolve_trusted_root)
-  probe_file="$MULTIREPO_EVIDENCE_DIR/second-owner-probe.raw"
-  raw_fetch "$probe_file" "second-owner: the credential probes in $pod ($role)" \
-    as_role_probe "$pod" "$role" "$proc_root" "$github_url" "$trusted_root"
-  jq -e '
-    (.pid | type == "string") and (.argv0 | type == "string") and (.argc | type == "number")
-    and (.sha256 | type == "string") and (.env_match | type == "boolean")
-    and (.read | type == "object" and (.status | type == "number") and (.output | type == "string"))
-    and ([.push_o, .push_t] | all(type == "object" and (.status | type == "number")
-      and (.content_type | type == "string") and (.output | type == "string")))
-  ' "$probe_file" >/dev/null || fail "second-owner: the probe in $pod did not answer the object lib/as-role.py prints"
-
-  local pid argv0 argc sha256 env_match read_out read_status
-  local push_o_status push_o_type push_t_status push_t_type push_t_body
-  pid=$(jq -r .pid "$probe_file")
-  argv0=$(jq -r .argv0 "$probe_file")
-  argc=$(jq -r .argc "$probe_file")
-  sha256=$(jq -r .sha256 "$probe_file")
-  env_match=$(jq -r .env_match "$probe_file")
-  read_out=$(jq -r .read.output "$probe_file")
-  read_status=$(jq -r .read.status "$probe_file")
-  push_o_status=$(jq -r .push_o.status "$probe_file")
-  push_o_type=$(jq -r .push_o.content_type "$probe_file")
-  push_t_status=$(jq -r .push_t.status "$probe_file")
-  push_t_type=$(jq -r .push_t.content_type "$probe_file")
-  push_t_body=$(jq -r .push_t.output "$probe_file")
-
-  [ "$env_match" = true ] || ok=0
-  [ "$read_status" = 0 ] && [ "$(lower "$read_out")" = "$repo_t" ] || ok=0
-  local answer
-  for answer in "$push_o_status $push_o_type" "$push_t_status $push_t_type"; do
-    case "$(lower "$answer")" in
-      '200 application/x-git-receive-pack-advertisement'*) ;;
-      *) ok=0 ;;
-    esac
-  done
-
-  summary second-owner "pullRequest.repo: $pr_repo
-pullRequest.number: $pr_number
-phase: $phase
-merged (GitHub, repos/$LEGION_E2E_REPO_O/pulls/$pr_number): $merged
-proc root: $proc_root
-role pid: $pid
-role cmdline: argv0=$argv0 argc=$argc sha256=$sha256
-role env: the agent's LEGION_GH_OWNERS_DIR, GH_CONFIG_DIR and LEGION_GH_PATH are the image's: $env_match
-trusted root: ${trusted_root:-<the image>}
-GitHub: $github_url
-as role: gh api repos/$LEGION_E2E_REPO_T --jq .full_name = $read_out (exit $read_status)
-positive control: GET $LEGION_E2E_REPO_O.git/info/refs?service=git-receive-pack as role: HTTP $push_o_status, $push_o_type
-cross-owner reach: the same request for $LEGION_E2E_REPO_T as role: HTTP $push_t_status, $push_t_type
----
-$push_t_body
-" >/dev/null
-  check second-owner "$ok"
-}
-
-cache_success_re='^workspace-init: [0-9,]+ bytes from the repository cache .+ in [0-9a-zµ.]+, its history verified in [0-9a-zµ.]+; [0-9,]+ bytes from GitHub for the delta \([0-9]+ refs?\)$'
-cache_check() {
-  local key=$1 pod=$2 container=${3:-workspace-init} repo ready logs_file ok=1
-  command -v kubectl >/dev/null || fail "cache: kubectl is required and is not on PATH"
-  require_pod_for_issue "$pod" "$key"
-  logs_file="$MULTIREPO_EVIDENCE_DIR/cache-logs-$key.raw"
-  raw_fetch "$logs_file" "kubectl logs $pod -c $container" kubectl logs "$pod" -c "$container"
-  grep -qE "$cache_success_re" "$logs_file" || ok=0
-  local state_file
-  state_file=$(state_raw cache)
-  repo=$(jq -r --arg k "$key" '.issues[$k].repo // "none"' "$state_file")
-  [ "$repo" != "none" ] || ok=0
-  ready=$(jq -r --arg r "$repo" '.repositories.live[] | select((.repo|ascii_downcase)==($r|ascii_downcase)) | .cache.ready' "$state_file")
-  [ "$ready" = true ] || ok=0
-  summary cache "issue: $key
-pod: $pod ($container)
-repo: $repo
-cache.ready: $ready
----
-$(cat "$logs_file")
-" >/dev/null
-  check cache "$ok"
-}
-
 
 run_id_re='^[A-Za-z0-9][A-Za-z0-9._-]*$'
 validate_run_id() {
@@ -699,8 +531,6 @@ case "$1" in
     shift
     done_check "$@"
     ;;
-  second-owner) second_owner "$2" "$3" "${4:-}" ;;
-  cache) cache_check "$2" "$3" "${4:-}" ;;
   negative)
     case "$2" in
       pr-in-x) negative_pr_in_x "$3" "${4:-}" "${5:-}" ;;

@@ -14,7 +14,7 @@ It packs each writer's own pi-envoy and pi-legion with that release's frozen loc
 The test run itself reads no Git history and downloads nothing.
 `//packages/envoy/internal/dispatch/pmdoc:pmdoc_test` runs the manifest assertion separately.
 
-Run this proof in CI or a build Job, not in an issue pod:
+Run this proof in CI or a build Job:
 
 ```sh
 bash scripts/e2e/composed-workflows.sh --cases readers --evidence-dir DIR

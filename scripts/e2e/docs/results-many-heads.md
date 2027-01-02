@@ -22,7 +22,8 @@ Record the checkout's commit with the result.
 Tools: `go`, `bun`, `curl`, `psql`, `openssl`, `python3`, `git`, `tar`, `jq`, `nproc`, `sha256sum`, `base64`.
 Cases: `c1`, `c2`, `c3`, `c4`, `c5a`, `c5b`, `c5b2`, `c5c`, `c5d`, `c5e`, `c5f`, `c5g`, `c5h`, `c6`, `c7`.
 It reaches the checkout's origin for the baseline and the npm registry for the released clients.
-Run it on a Linux host, not in an issue pod: it builds two servers and makes about seventy cold reads.
+Run it on a Linux host.
+It builds two servers and makes about seventy cold reads.
 The proof holds the head's whole answer to the answer of one frozen baseline commit, and that baseline's timeout under the control delay is its negative control, which no later commit can keep, so the first intended change to the results answer would fail a run of `main` for a change that is no defect.
 The wall times are the runner's, and the evidence records its CPU count.
 

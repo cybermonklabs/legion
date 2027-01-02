@@ -10,6 +10,6 @@ LEGION_OMP_PATH=/opt/omp/bin/omp \
   bash scripts/e2e/first-message-phase.sh
 ```
 
-The proof uses a scripted model, a GitHub stand-in and local worker processes, not Kubernetes issue pods.
+The proof uses a scripted model, a GitHub stand-in and local worker processes.
 Set `FIRST_MESSAGE_PHASE_EVIDENCE_DIR` to keep the transcript.
 Other inputs and teardown follow [lib/live-rig.sh](lib/live-rig.md).

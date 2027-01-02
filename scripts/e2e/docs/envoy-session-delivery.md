@@ -4,7 +4,7 @@
 
   every Envoy event reaches a real Oh My Pi session and a real Claude Code session under `legion claude-bridge` exactly once
   — agent sends and Dispatch messages, comments on a followed Dispatch issue (in their publish order), role publishes through the listener, core role publishes through the role lane, and a publish to the team topic both sessions follow
-  — also when it was published while the session was killed and resumed, its NATS connection was cut, either of two listeners was killed, or Dispatch was SIGKILLed right after its writes, all built from the checkout and run in an issue pod;
+  — also when it was published while the session was killed and resumed, its NATS connection was cut, either of two listeners was killed, or Dispatch was SIGKILLed right after its writes, all built from the checkout;
   and a message stored on a session's own agent subject before that session first registers reaches it once;
   with `--build-from` an earlier revision's listener and plugins show the losses under a session restart.
   The listener Dispatch sends through names Dispatch's principal and Dispatch presents its identity there, so every Dispatch message must arrive once in every window but d, whose killed listener Dispatch cannot reach.
@@ -137,7 +137,7 @@ The evidence directory keeps the Codex session's evidence:
 
 - `sessions/codex/codex-home`, the Codex home, with the SessionStart record under `plugins/data/codex-envoy-<marketplace>/codex-sessions/` and the rollout transcript under `sessions/`.
 
-It runs in an issue pod: no Docker or root, and no tmux unless a Codex session runs.
+It needs no Docker or root, and no tmux unless a Codex session runs.
 It needs `go` (only to build a Go part that no prebuilt input below names), `bun`, `jq`, `curl`, `socat` 1.8.0 or later (its `ACCEPT-FD` address), `setsid`, `psql`, `git`, `tar`, `mkfifo` and `python3` (for [`lib/held-port.py`](./lib/held-port.md#libheld-portpy)), and the checkout's `node_modules` (`bun install`).
 A Codex session also needs `npm` and `tmux`.
 Everything is built from the checkout, by the script itself unless a prebuilt input in the table below names its caller's build of that part:
