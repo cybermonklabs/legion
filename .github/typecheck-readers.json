@@ -35,7 +35,8 @@
     "//packages/proof-editor:typecheck",
     "//scripts/dispatch:typecheck",
     "//scripts/e2e/lib:typecheck",
-    "//scripts/owner-proxy-audit:typecheck"
+    "//scripts/owner-proxy-audit:typecheck",
+    "//scripts/owner-proxy-checks:typecheck"
   ],
   "packages/daemon": ["//scripts/e2e/lib:typecheck"],
   "packages/design": [
@@ -111,6 +112,7 @@
     "//scripts/dispatch:typecheck",
     "//scripts/e2e/lib:typecheck",
     "//scripts/owner-proxy-audit:typecheck",
+    "//scripts/owner-proxy-checks:typecheck",
     "//scripts/owner-proxy:typecheck"
   ],
   "packages/test-fixtures/sleep-rule": ["//packages/test-fixtures:typecheck"],
