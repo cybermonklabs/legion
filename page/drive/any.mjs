@@ -47,6 +47,7 @@ for(const size of sizes.filter(one=>!onlySize||one.name===onlySize)){
   const fresh=async()=>{await set('public');await put(D,false);await open()};
   const asked=async()=>{for(let i=0;i<50&&!await dialog().count();i++)await sleep(200);await sleep(500);return await dialog().count()===1};
   const words=async()=>(await dialog().allInnerTexts()).join('|').replace(/\s+/g,' ');
+  const settled=async()=>{await sleep(600);for(let i=0;i<75&&await sw().isDisabled();i++)await sleep(200);await sleep(700)};
   const button=name=>dialog().getByRole('button',{name,exact:true});
   const hit=async b=>size.phone?b.tap():b.click();
   const now=async()=>({server:await server(),listed:(await list()).filter(p=>p.toLowerCase()===D).length,...await state()});
@@ -78,12 +79,12 @@ for(const size of sizes.filter(one=>!onlySize||one.name===onlySize)){
     if(!size.phone)for(const k of ['Enter',' '])for(const gap of [0,150,600]){await fresh();await sw().focus();await page.keyboard.press(k);if(gap)await sleep(gap);await page.keyboard.press(k);await sleep(1500);const s=await now();want(n(`beyond the check: ${k===' '?'Space':k} twice, ${gap} ms apart, adds nobody and leaves the project public`),untouched(s),{...s,writes:writes()});await leave()}
     if(!size.phone)for(const k of ['Enter',' ']){await fresh();await sw().focus();for(let i=0;i<7;i++){await page.keyboard.down(k);await sleep(i?40:500)}await page.keyboard.up(k);await sleep(1500);const s=await now();want(n(`beyond the check: ${k===' '?'Space':k} held down adds nobody and leaves the project public`),untouched(s),{...s,writes:writes()});await leave()}
     await fresh();await press(await spot());await asked();sent=[];
-    if(await button('Add and make private').count()){const got=answered();await hit(button('Add and make private'));await got.catch(()=>{});await sleep(2000)}
+    if(await button('Add and make private').count()){const got=answered();await hit(button('Add and make private'));await got.catch(()=>{});await settled()}
     s=await now();t=await text();const sends=puts();
     want(n("'Add and make private' ends with the page showing the project private and the person on the list"),s.server==='private'&&s.listed===1&&s.checked==='true'&&s.visibility==='Visibility: Private'&&s.dialogs===0&&t.includes(D),{...s,shown:t.includes(D),sends});await shot('3-private');
     want(n('it sends one change, with the consent for that person'),sends.length===1&&JSON.parse(sends[0]??'{}').add_daemon_person===D&&JSON.parse(sends[0]??'{}').visibility==='private',{sends});
-    for(const gap of [60,250]){await fresh();await press(await spot());const ok=await asked();sent=[];if(ok){const b=await button('Add and make private').boundingBox(),m={x:b.x+b.width/2,y:b.y+b.height/2};await press(m);await sleep(gap);await press(m);await sleep(2500)}const s=await now();want(n(`beyond the check: 'Add and make private' pressed twice, ${gap} ms apart, ends private with the person on the list once`),ok&&s.server==='private'&&s.listed===1,{...s,writes:writes()});await leave()}
-    await call(ada,'PUT',access(key),{visibility:'public'});await sleep(300);await open();await press(await spot());await sleep(2500);s=await now();want(n('with the person on the list one press makes it private and asks nothing'),s.server==='private'&&s.dialogs===0&&s.checked==='true',s);
+    for(const gap of [60,250]){await fresh();await press(await spot());const ok=await asked();sent=[];if(ok){const b=await button('Add and make private').boundingBox(),m={x:b.x+b.width/2,y:b.y+b.height/2};await press(m);await sleep(gap);await press(m);await settled()}const s=await now();want(n(`beyond the check: 'Add and make private' pressed twice, ${gap} ms apart, ends private with the person on the list once`),ok&&s.server==='private'&&s.listed===1,{...s,writes:writes()});await leave()}
+    await set('public');await put(D,true);await open();await press(await spot());await settled();s=await now();want(n('with the person on the list one press makes it private and asks nothing'),s.server==='private'&&s.dialogs===0&&s.checked==='true',s);
     for(const [what,status,code,error] of [['the list is full',409,'ACCESS_LIST_FULL','an access list names at most 500 people and groups'],['the database does not answer',503,'UNAVAILABLE','The database does not answer.']]){
       await fresh();await press(await spot());const ok=await asked();
       const refuse=route=>route.request().method()==='PUT'?route.fulfill({status,contentType:'application/problem+json',body:JSON.stringify({status,detail:error,error,code})}):route.continue();await page.route('**'+access(key),refuse);
@@ -96,6 +97,7 @@ for(const size of sizes.filter(one=>!onlySize||one.name===onlySize)){
     want(n('beyond the check: the daemon signs in for another person while the page asks: nothing changes, and the page names the other one'),ok&&s.server==='public'&&s.listed===0&&!(await list()).includes(E)&&((t+' '+s.alerts.join(' ')).includes(E)),{...s,words:t,writes:writes()});await shot('5-other-person');await leave();
     execFileSync(process.execPath,[process.env.DAEMON_TOOL,'signin',process.env.DAEMON_KEY,base,key,D]);
     await call(ada,'PUT',access(free),{visibility:'public'});await page.goto(`${base}/projects/${free}/access`);await sw().waitFor({timeout:30000});await sleep(800);sent=[];await press(await spot());let question1=0;for(let i=0;i<12;i++){question1=Math.max(question1,await dialog().count());await sleep(200)}
+    await settled();question1=Math.max(question1,await dialog().count());
     const r={visibility:JSON.parse((await (await fetch(base+access(free),{headers:{'X-Dispatch-User':ada}})).text())).visibility,...await state()};want(n('a project that never had a daemon: one press makes it private and no question opens'),r.visibility&&r.checked==='true'&&question1===0&&/"visibility":"private"/.test(JSON.stringify(puts().map(b=>JSON.parse(b))))&&JSON.parse((await (await fetch(base+access(free),{headers:{'X-Dispatch-User':ada}})).text())).visibility==='private',{question:question1,...r,writes:writes()});
     await call(ada,'PUT',access(free),{visibility:'public'});await set('public');await put(D,false);
   }

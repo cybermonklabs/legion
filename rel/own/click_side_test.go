@@ -411,7 +411,7 @@ func startClickRig(t *testing.T, settings map[string]string) *clickRig {
 		signsIn = []string{"ENVOY_OIDC_ISSUER=" + issuer.URL(), "ENVOY_OIDC_AUDIENCE=the-click-listener", "ENVOY_DISPATCH_PRINCIPAL=" + clickService}
 	}
 	proxy := testnats.StartProxy(t, natsURL)
-	options := dispatchOptions{NATSURL: proxy.URL(), Env: env}
+	options := dispatchOptions{NATSURL: proxy.URL(), Env: env, SigningKey: multiprocessSigningKey}
 	if earlier != "" {
 		options.Binary, options.EarlierBuild = earlier+"/dispatch", true
 	}
@@ -1619,6 +1619,7 @@ func TestClickByAnyOwner(t *testing.T) {
 	if r.restarts("attack", "a Dispatch with DISPATCH_PRIVATE_SWITCH="+anyR, map[string]string{"DISPATCH_PRIVATE_SWITCH": anyR}) {
 		r.asksFor("attack", clickOwner, clickP, with(D), http.StatusOK, "private", D)
 	}
+	r.say("INFO", "end", t.Name()+" ran to its end", "", "")
 }
 
 func (r *clickRig) asStore(process *dispatchProcess, token, method, path, body string) httpAnswer {
@@ -1857,6 +1858,7 @@ func TestClickWaitsForTheSessionDatabase(t *testing.T) {
 		}
 	}
 	r.line("attack", good == len(many), "each of the 40 is answered 200 once the store has confirmed", "the presses", strconv.Itoa(good))
+	r.say("INFO", "end", t.Name()+" ran to its end", "", "")
 }
 
 func TestClickWithTheSettingOn(t *testing.T) {

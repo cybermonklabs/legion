@@ -1,5 +1,5 @@
 """Sorts the rows of a run of the click's test: which failures are the controls', which are real."""
-import collections, sys
+import collections, re, sys
 rows=[l.rstrip("\n").split("|",5) for l in open(sys.argv[1],errors="replace") if l.count("|")>=4]
 part=sys.argv[2]; log=open(sys.argv[3],errors="replace").read()
 want={"click":["TestClickWithTheSettingOn","TestClickWithTheSettingOff","TestClickWhileTheListCannotBeWritten","TestClickThenTheSettingTurnedOff","TestClickWhileTheBrokerHasNoProjectCheck","TestClickWhileNATSIsSilent","TestClickWithTwoDispatchProcesses","TestClickWaitsForTheNewestSwitch"],
@@ -7,6 +7,9 @@ want={"click":["TestClickWithTheSettingOn","TestClickWithTheSettingOff","TestCli
  "owner":["TestClickWithTheSettingOn", "TestClickWhileTheListCannotBeWritten", "TestClickThenTheSettingTurnedOff", "TestClickWhileTheBrokerHasNoProjectCheck", "TestClickWhileNATSIsSilent", "TestClickWithTwoDispatchProcesses", "TestClickWaitsForTheNewestSwitch"],
  "pairs":["TestClickMembersSeeThePublicAgents"],"ask":["TestClickThenAPrivateAgentAsksOutside"],"deploy":["TestClickThenADeployIsRecorded"],"direct":["TestClickThenADirectMessageLeaves"],"open":["TestClickWhileDocumentsAreOpen"],"answer":["TestClickThenAnAnswerStaysInside"],"plain":["TestClickThenAPlainAgentKeepsItsHistory"]}[part]
 ran=[c for c in want if f"--- PASS: {c} " in log or f"--- FAIL: {c} " in log]
+ended={r[3].split(" ")[0] for r in rows if r[1]=="end"}
+if part in("any","set"): ran=[c for c in ran if c in ended]
+stopped=re.findall(r"[a-z_0-9]+_test\.go:\d+: (?![A-Z]+\||the output of|storetest: )[^\n]{1,200}",log.replace("\x0e","").replace("\x0f","").replace("\x16",""))
 CONTROL="control: the setting is empty"
 control,rare,real,gap=[],[],[],[]
 for i,r in enumerate(rows):
@@ -27,7 +30,8 @@ print("tests that did not run to an end:",[c for c in want if c not in ran] or "
 print(f"the control with the setting off fails as it must: {len(control)} rows" if part=="click" else "", f"(MISSING: {missing})" if missing else "")
 for r in rare: print("no verdict:",r[3])
 for r in gap: print("expected, a gap for the question to the person (INFRA-7181's message 69aa5f67):",r[3])
+print("lines that stopped a test:",stopped or "none")
 print("REAL FAILURES:",len(real))
 for r in real: print("  ","|".join(r)[:420])
-ok=not real and len(ran)==len(want) and any(r[2]=="PASS" for r in rows) and not missing
+ok=not stopped and not real and len(ran)==len(want) and any(r[2]=="PASS" for r in rows) and not missing
 print("VERDICT",part,"passes" if ok else "FAILS"); sys.exit(0 if ok else 1)
