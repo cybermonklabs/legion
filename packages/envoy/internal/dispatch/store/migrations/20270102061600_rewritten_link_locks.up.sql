@@ -25,7 +25,7 @@ begin
     end if;
     v_cited := array(select distinct regexp_replace(substring(lower(u.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$'), '\.git(/(?:issues|pull)/[0-9]+)$', '\1') from unnest(v_urls) u(url) where substring(lower(u.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') is not null);
     -- Every row of the statement is in before the first lock, so the order in which a server stores its links makes no difference.
-    if tg_op <> 'DELETE' then
+    if tg_op = 'INSERT' then
         declare
             v_limit constant integer := nullif(current_setting('dispatch.value_lock_limit', true), '');
             v_before constant text := current_setting('lock_timeout');
