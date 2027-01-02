@@ -1441,7 +1441,7 @@ go_test(
         "WIRECHECK_EXPORTS": "$(rlocationpath :loadtest_exports)",
     },  # keep
     services = ["postgres_dispatch"],
-    shard_count = 4,
+    shards = 4,  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/envoybus/envoybustest",
@@ -3596,7 +3596,7 @@ go_test(
     ]) + ["//packages/envoy:go_tree"],
     embed = [":loadtest_lib"],
     services = ["postgres"],
-    shard_count = 4,
+    shards = 4,  # keep
     shared_inner = True,
     deps = [
         "//packages/envoy/clock",
