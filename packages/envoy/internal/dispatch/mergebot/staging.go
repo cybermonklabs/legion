@@ -605,7 +605,10 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	if push.CompletedAt.IsZero() || state == RunIncomplete {
 		return false, nil
 	}
-	if state == RunRed && push.CauseVerdict == string(CauseLands) {
+	if state == RunRed && push.CauseVerdict == string(CauseLands) && !storedTimeout && !slices.ContainsFunc(jobs, func(job RunJob) bool {
+		conclusion := cievidence.Conclusion(job.Conclusion)
+		return conclusion.IsExactTimeout() || conclusion.Class() == cievidence.ClassCancelled
+	}) {
 		return b.endWhenReady(ctx, s, push, StagingLands)
 	}
 	cause := Cause{Complete: true}

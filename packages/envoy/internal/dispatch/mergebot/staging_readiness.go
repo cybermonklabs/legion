@@ -24,7 +24,7 @@ func claimMatchesStagedHead(member Member, head string, rank mergewindow.Deliver
 
 func (b *Bot) evaluatedDepartureIssue(s Staging, member Member, head string) string {
 	seen := b.latest[s.Repo]
-	if read := seen.evaluation.InputReadAt; !read.IsZero() && read.Before(s.StartedAt) {
+	if seen.evaluation.InputReadAt.Before(s.StartedAt) {
 		return member.Rank.IssueKey
 	}
 	for _, pr := range seen.snapshot.PullRequests {
@@ -46,14 +46,14 @@ const (
 
 func (b *Bot) endWhenReady(ctx context.Context, s Staging, push StagingPush, verdict StagingVerdict) (bool, error) {
 	switch state, notReady := b.readinessAtConclusion(ctx, s, push); state {
-	case readinessNotJudged:
-		return false, nil
-	case readinessPending:
-		return false, errPeerReadPending
+	case readinessReady:
+		return b.endStaging(ctx, s, push.N, push.Run, verdict, nil, nil)
 	case readinessFailed:
 		return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, notReady, nil)
+	case readinessPending:
+		return false, errPeerReadPending
 	}
-	return b.endStaging(ctx, s, push.N, push.Run, verdict, nil, nil)
+	return false, nil
 }
 
 func (b *Bot) readinessAtConclusion(ctx context.Context, s Staging, push StagingPush) (conclusionReadiness, []StagingLeft) {

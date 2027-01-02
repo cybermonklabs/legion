@@ -581,9 +581,11 @@ func finishPostRuleBuild(t *testing.T, r *stagingRig, finish func(mergebot.Stagi
 	staging := r.first(t)
 	finish(staging, failed)
 	r.step(t)
-	if got := r.first(t); got.Verdict != mergebot.StagingPassed && got.Verdict != mergebot.StagingLands {
+	got := r.first(t)
+	if got.Verdict != mergebot.StagingPassed && got.Verdict != mergebot.StagingLands {
 		t.Fatalf("build staging = %+v; want accepted evidence ready for the posting rule; logs=%s", got, r.logs.String())
 	}
+	r.readiness.Evaluation.InputReadAt = got.StartedAt
 	return staging
 }
 
