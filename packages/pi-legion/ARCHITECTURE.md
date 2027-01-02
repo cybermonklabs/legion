@@ -77,6 +77,11 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
   Outside the launcher the daemon sends the start message as a prompt, so the claim leaves the mark standing for up to 30 s after the controller topic's subscription.
   Beside the launcher the daemon sends that message through Envoy, so the claim clears the mark once the role claim and that subscription are done, before it reports ready; a card held meanwhile then starts a turn at pi-envoy's next check.
 
+- Beside the launcher, a daemon-launched controller's claim runs after its `session_start` handler returns, not inside it.
+  Oh My Pi answers the launcher's request for the conversation only once every `session_start` handler has ended, and Envoy's program beside the agent takes the controller's role and its subscription only in that conversation, so a claim inside the handler waits for itself.
+  A claim that fails after the handler returned still ends the process with status 1, so the daemon launches it again.
+  Outside the launcher the handler still waits for the claim.
+
 - The first main-loop request after a compaction, a restart or a hand-off reads the open goal of the root architect.
   If Oh My Pi compacts between tool calls, the next request in that same run gets the context.
   A retry reads the goal again because Oh My Pi rebuilds the request before the provider has answered.
