@@ -607,6 +607,7 @@ cmd_run() {
     *) tail -n 15 "$dir/judge.log" >&2; die "$name: the judge ended with exit $rc" ;;
   esac
   [ ! -s "$OV/mix.json" ] || "$LOADGEN" overload-texts -pg-file "$OV/secrets/pg" -from "$sent_from" -to "$(date -u +%FT%TZ)" >>"$dir/overload-judge.md"
+  jq -e '.sessions > 100 and .busiest_share < 0.5' "$dir/agent-sessions.json" >/dev/null || die "$name: the load came from too few sessions: $(cat "$dir/agent-sessions.json")"
   jq -r '"\nSessions: \(.sessions) sent the agents\u2019 \(.requests) requests, \(.new) of them new ones; the busiest sent \(.busiest_share * 1000 | round / 10) % and the ten busiest \(.ten_busiest_share * 1000 | round / 10) %."' "$dir/agent-sessions.json" >>"$dir/overload-judge.md"
   jq --arg b "$build" --arg r "$rate" '. + {build: $b, rate: ($r | tonumber)}' "$dir/overload-judge.json" >"$dir/verdict.json"
   note "$name: $(jq -r 'if (.void | length) > 0 then "void: " + .void[0] elif .pass then "holds" else "fails: " + ([.lines[] | select(.pass | not) | "(\(.line)) \(.step)"] | join(", ")) end' "$dir/verdict.json")"
