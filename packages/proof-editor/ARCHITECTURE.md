@@ -73,6 +73,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   It judges each line once, by the line itself, the line above it and the blocks around the paragraph, and it changes no other line.
   A line that would open or end a block is joined with a space; in HTML the writer first tries it four spaces in, where no block opens.
   It never reads a whole paragraph back to decide, because one bad line would then change the good ones beside it, and a paragraph read outside its quote or typed block reads otherwise.
+  The Go writer has the same rule (`packages/envoy/internal/dispatch/pmdoc/literal_line_breaks.go`), so change both together.
 
 - The Go parser's fixtures (`packages/envoy/internal/dispatch/pmdoc/gen`) are made with the headless engine so the server reads a document as the browser does.
   The two parsers enforce the same block nesting bound, so `maxBlockNesting` (`src/block-nesting.ts`) and `maxNesting` (`packages/envoy/internal/dispatch/pmdoc/nesting.go`) change together.

@@ -245,6 +245,7 @@ test.each([
       ["~~(b)~~", words("(b)", { type: "strike_through" })],
     ];
     const lineBreak = { type: "hardbreak" };
+    const lastLine = (text: string) => text.slice(text.lastIndexOf("\n") + 1);
     await onThePage((written) => {
       for (const [text, mark] of marked) {
         for (const [start, before] of [
@@ -252,11 +253,8 @@ test.each([
           ["a ", [...words("a"), lineBreak, lineBreak]],
           [leadingBreak, [lineBreak]],
         ] as const) {
-          const line = written(holding([...before, ...mark]))
-            .trim()
-            .split("\n")
-            .at(-1);
-          expect(line).toBe(block.replace(/^[^]*\n/, "").replace("x", `${start}${text}`));
+          const page = written(holding([...before, ...mark])).trim();
+          expect(lastLine(page)).toBe(lastLine(block).replace("x", `${start}${text}`));
         }
       }
     });

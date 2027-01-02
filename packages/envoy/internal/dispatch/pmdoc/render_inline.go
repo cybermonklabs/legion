@@ -562,8 +562,10 @@ func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone, op
 	}
 	value := inlineCodeText(nodes[:end], index)
 	r.inlineCodeFence, r.inlineCodePadded = inlineCodeFence(value)
+	own := inlineCodeText(nodes[:codeSpanEnd(nodes, index)], index)
+	r.inlineCodePadded = r.inlineCodePadded || inlineCodePadding(own)
 	if len(r.inlineCodeFence) > 2 && opensCodeBlock(value, nodes, end, opensLine) {
-		r.inlineCodeFence = shortestCodeFence(value)
+		r.inlineCodeFence = openingCodeFence(value, own)
 	}
 	r.writeSyntax(r.inlineCodeFence)
 	if r.inlineCodePadded {
@@ -582,6 +584,22 @@ func (r *renderer) closeInlineMark(mark Mark, escapePipes bool) {
 	r.writeSyntax(r.inlineCodeFence)
 	r.inlineCodeFence = ""
 	r.inlineCodePadded = false
+}
+
+func codeSpanEnd(nodes []*Node, index int) int {
+	end, marks := index+1, visibleMarks(nodes[index].Marks)
+	for end < len(nodes) && isCodeText(nodes[end]) && sameWrittenMarks(marks, visibleMarks(nodes[end].Marks)) {
+		end++
+	}
+	return end
+}
+
+func openingCodeFence(value, own string) string {
+	fence := shortestCodeFence(value)
+	if len(fence) > 2 && own != value {
+		return shortestCodeFence(own)
+	}
+	return fence
 }
 
 func inlineCodeFence(value string) (string, bool) {

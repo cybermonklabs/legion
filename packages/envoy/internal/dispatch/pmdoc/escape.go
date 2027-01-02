@@ -218,7 +218,7 @@ func inlineSignature(nodes []*Node) []string {
 	lastMarks := ""
 	for _, node := range nodes {
 		if node.Type != "text" {
-			value := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value()
+			value := blanksAfterBreaks.ReplaceAllString(htmlValue(node), "\n")
 			src := attrsOf[ImageAttrs](node.Attrs.Core).Src.Value()
 			label := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value()
 			signature = append(signature, node.Type+"|"+value+"|"+src+"|"+label)

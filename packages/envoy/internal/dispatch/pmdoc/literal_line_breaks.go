@@ -11,13 +11,14 @@ import (
 var (
 	lineOpensBlock = regexp.MustCompile("^(?:#{1,6}(?:[\t ]|$)|>|[-*+][\t ]+[^\t ]|1[.)][\t ]+[^\t ]|`{3,}[^`]*$|~{3}|" +
 		"(?:(?:-[\t ]*){3,}|(?:\\*[\t ]*){3,}|(?:_[\t ]*){3,})$|\\[\\^(?:\\\\.|[^\t \\\\\\[\\]])+\\]:)")
-	lineOpensItem  = regexp.MustCompile("^(?:[-*+]|[0-9]{1,9}[.)])(?:[\t ]|$)")
-	lineUnderlines = regexp.MustCompile("^(?:=+|-+)[\t ]*$")
-	delimiterRow   = regexp.MustCompile("^\\|?[\t ]*:?-+:?[\t ]*(?:\\|[\t ]*:?-+:?[\t ]*)*\\|?[\t ]*$")
-	escapedInCell  = regexp.MustCompile(`\\[\\|]`)
-	goldmarkBlock  = regexp.MustCompile("(?i)^<(?:(?:pre|script|style|textarea)/>|/?meta(?:[ >]|/>|$))")
-	tabbedMeta     = regexp.MustCompile("(?i)^<meta\t")
-	literalBreaks  = strings.NewReplacer("\r\n", " ", "\n", " ")
+	lineOpensItem     = regexp.MustCompile("^(?:[-*+]|[0-9]{1,9}[.)])(?:[\t ]|$)")
+	lineUnderlines    = regexp.MustCompile("^(?:=+|-+)[\t ]*$")
+	delimiterRow      = regexp.MustCompile("^\\|?[\t ]*:?-+:?[\t ]*(?:\\|[\t ]*:?-+:?[\t ]*)*\\|?[\t ]*$")
+	escapedInCell     = regexp.MustCompile(`\\[\\|]`)
+	goldmarkBlock     = regexp.MustCompile("(?i)^<(?:(?:pre|script|style|textarea)/>|/?meta(?:[ >]|/>|$))")
+	tabbedMeta        = regexp.MustCompile("(?i)^<meta\t")
+	blanksAfterBreaks = regexp.MustCompile("\n[\t ]+")
+	literalBreaks     = strings.NewReplacer("\r\n", " ", "\n", " ")
 )
 
 func breaksAsSpaces(nodes []*Node) []*Node {
@@ -130,14 +131,10 @@ func (r *renderer) withoutIndentsAfterBreaks(nodes []*Node) []*Node {
 		if !r.breakLineHTML[node] || !strings.Contains(htmlValue(node), "\n") {
 			continue
 		}
-		if index == 0 || &out[0] == &nodes[0] {
+		if &out[0] == &nodes[0] {
 			out = slices.Clone(nodes)
 		}
-		lines := strings.Split(htmlValue(node), "\n")
-		for at, line := range lines[1:] {
-			lines[at+1] = strings.TrimLeft(line, " \t")
-		}
-		out[index] = withHTML(node, strings.Join(lines, "\n"))
+		out[index] = withHTML(node, blanksAfterBreaks.ReplaceAllString(htmlValue(node), "\n"))
 		r.breakLineHTML[out[index]] = true
 	}
 	return out
@@ -147,23 +144,16 @@ func holdsLiteralLineBreak(node *Node) bool {
 	return node.Type == "html" && strings.Contains(htmlValue(node), "\n") || isCodeText(node) && strings.Contains(node.Text, "\n")
 }
 
-func codeRunEnd(nodes []*Node, index int) int {
-	for index < len(nodes) && isCodeText(nodes[index]) {
-		index++
-	}
-	return index
-}
-
 func codeOpeningNoFence(nodes []*Node, opensLine bool) []*Node {
 	out, copied := nodes, false
 	for index := range nodes {
 		if !isCodeText(nodes[index]) || len(visibleMarks(nodes[index].Marks)) > 1 || index == 0 && !opensLine || index > 0 && nodes[index-1].Type != "hardbreak" {
 			continue
 		}
-		end := codeRunEnd(nodes, index)
+		end := codeSpanEnd(nodes, index)
 		value := inlineCodeText(nodes[:end], index)
 		held := strings.IndexByte(value, '`')
-		if held < 0 || !strings.Contains(value[:held], "\n") || len(shortestCodeFence(value)) < 3 {
+		if held < 0 || !strings.Contains(value[:held], "\n") || len(openingCodeFence(inlineCodeText(nodes, index), value)) < 3 {
 			continue
 		}
 		if !copied {

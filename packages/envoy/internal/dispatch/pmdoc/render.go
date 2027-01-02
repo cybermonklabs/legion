@@ -840,10 +840,20 @@ func escapeTablePipes(value string, escapePipes bool) string {
 }
 
 func escapeTableHTMLPipes(value string, escapePipes bool) string {
-	if !escapePipes {
+	if !escapePipes || !strings.Contains(value, "|") {
 		return value
 	}
-	return strings.ReplaceAll(value, "|", "&#124;")
+	var written strings.Builder
+	escaped := false
+	for _, char := range []byte(value) {
+		if char == '|' && !escaped {
+			written.WriteString("&#124;")
+			continue
+		}
+		written.WriteByte(char)
+		escaped = char == '\\' && !escaped
+	}
+	return written.String()
 }
 
 func escapeFootnoteLabel(label string) string {
