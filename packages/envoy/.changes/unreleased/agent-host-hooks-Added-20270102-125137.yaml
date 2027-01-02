@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `agent-host hook <name> --host <claude|codex>` runs the Claude Code and Codex plugin hooks in Go:
+  session-start, dispatch-first, answers, stop-open-asks, no-native-ask, title, session-end, prompt
+  and tool. For each recorded input, each hook writes the same output, files and exit code as the
+  Bun hook it replaces, and each run appends its start-to-exit time to `agent-host-hooks.log` in
+  the plugin's data directory.
+time: 2027-01-02T12:51:37Z
+custom:
+  Issue: INFRA-3469
