@@ -284,11 +284,12 @@ func (s *Store) MainBuildRunsAt(ctx context.Context, repo, commit string) ([]mer
 	})
 }
 
-// BuildJobEvents is every event of the Job the API server named name, by its create's run key,
-// and every event that names name itself, in the order of their writes.
+// BuildJobEvents is every event of the Job the API server named name, by the run key of the create
+// that the journal binds to that name (job_created, or job_lost with the name and a UID), and every
+// event that names name itself, in the order of their writes.
 func (s *Store) BuildJobEvents(ctx context.Context, repo, name string) ([]mergebot.BuildEvent, error) {
 	return s.buildEvents(ctx, `where repo=$1 and job in ($2, coalesce((select c.job from merge_bot_build_journal c
- where c.repo=$1 and c.kind='job_created' and c.payload->>'Name'=$2 order by c.id limit 1), $2)) order by id`, repo, name)
+ where c.repo=$1 and (c.kind='job_created' or c.kind='job_lost' and c.payload ? 'UID') and c.payload->>'Name'=$2 order by c.id limit 1), $2)) order by id`, repo, name)
 }
 
 // RecordBuildCause returns the first cause recorded for an accepted failed run, as the journal

@@ -596,7 +596,7 @@ func (j *memJournal) BuildJobEvents(_ context.Context, repo, job string) ([]Buil
 	}
 	key := job
 	for _, e := range j.events {
-		if e.Repo == repo && (e.Kind == BuildJobCreated || e.Kind == BuildJobLost) && e.Name == job {
+		if e.Repo == repo && (e.Kind == BuildJobCreated || e.Kind == BuildJobLost && e.UID != "") && e.Name == job {
 			key = e.Job
 			break
 		}
@@ -604,6 +604,26 @@ func (j *memJournal) BuildJobEvents(_ context.Context, repo, job string) ([]Buil
 	var out []BuildEvent
 	for _, e := range j.events {
 		if e.Repo == repo && (e.Job == job || e.Job == key) {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+func (j *memJournal) BuildJobsToDelete(_ context.Context, repo string) ([]BuildEvent, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.readFail {
+		return nil, errors.New("the journal's database is unreachable")
+	}
+	var out []BuildEvent
+	for i, e := range j.events {
+		if e.Repo != repo || e.Kind != BuildJobLost || e.Name == "" || e.UID == "" {
+			continue
+		}
+		if !slices.ContainsFunc(j.events[i+1:], func(d BuildEvent) bool {
+			return d.Job == e.Job && d.Name == e.Name && (d.Kind == BuildJobDeleted || d.Kind == BuildRefusal)
+		}) {
 			out = append(out, e)
 		}
 	}

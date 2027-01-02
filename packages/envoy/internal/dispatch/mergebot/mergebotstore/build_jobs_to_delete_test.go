@@ -1,7 +1,6 @@
 package mergebotstore_test
 
 import (
-	"context"
 	"slices"
 	"testing"
 
@@ -9,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-type jobsToDelete interface {
-	BuildJobsToDelete(ctx context.Context, repo string) ([]mergebot.BuildEvent, error)
-}
 
 // TestBuildJobsToDeleteListsTheJobsThatEndedRunsLeft: the store lists, for the bots to delete, each
 // Job that Dispatch created, or whose UID it bound after a refused or unanswered create, in a run
@@ -127,11 +122,7 @@ func TestBuildJobsToDeleteListsTheJobsThatEndedRunsLeft(t *testing.T) {
 				e.Repo, e.Staging, e.Push = g.Repo, g.ID, push
 				appendAged(t, p, e, "10 hours")
 			}
-			cleanup, ok := any(s).(jobsToDelete)
-			if !ok {
-				t.Fatal("the store lists no Jobs of ended runs to delete (BuildJobsToDelete)")
-			}
-			listed, err := cleanup.BuildJobsToDelete(t.Context(), g.Repo)
+			listed, err := s.BuildJobsToDelete(t.Context(), g.Repo)
 			if err != nil {
 				t.Fatal(err)
 			}

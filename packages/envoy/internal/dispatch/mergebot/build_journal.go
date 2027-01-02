@@ -21,7 +21,9 @@ const (
 	// BuildJobCreated binds the manager Job's UID from the create's answer.
 	BuildJobCreated = "job_created"
 	// BuildJobUnknown is a create whose outcome is unknown. A Job of that name and token is not
-	// Dispatch's, so its run has no result, and Dispatch never deletes it.
+	// Dispatch's for a result, so its run has no result. After the run ended, Dispatch deletes the
+	// one manager Job that carries the intent's run token and name, once it binds that Job's UID
+	// with BuildJobLost.
 	BuildJobUnknown = "job_create_unknown"
 	// BuildJobAdmitted records the manager Workload's admission time and worker.
 	BuildJobAdmitted = "job_admitted"
@@ -31,14 +33,18 @@ const (
 	BuildPodSeen = "pod_seen"
 	// BuildPodEnd records a worker pod's phase and container ends before cleanup.
 	BuildPodEnd = "pod_end"
-	// BuildJobLost says why a Job has no result.
+	// BuildJobLost says why a Job has no result. Where it gives a name and a UID, it binds the
+	// manager Job that Dispatch deletes as its own: the Job of a create whose record the journal
+	// refused because the push's run ended, or of a create that got no answer.
 	BuildJobLost = "job_lost"
 	// BuildJobRefused says why Dispatch refused a Job that the manager placed on a cluster that is
 	// not one of its workers. The run has no result, as for a lost Job.
 	BuildJobRefused = "job_refused"
 	// BuildJobDeleted records a delete that Dispatch sent, with the UID of its precondition.
 	BuildJobDeleted = "job_deleted"
-	// BuildRefusal is a delete or cancel that Dispatch refused because the Job is not its own.
+	// BuildRefusal is a delete or cancel that Dispatch refused because the Job is not its own, or
+	// because it cannot tell which Job a create that got no answer made: the manager holds no Job,
+	// or more than one, with the create's run token.
 	BuildRefusal = "refusal"
 	// BuildResult is the run's result when it reaches one: passed, failed, or none with its reason.
 	BuildResult = "result"
@@ -162,6 +168,7 @@ type BuildJournal interface {
 	BuildJobEvents(ctx context.Context, repo, name string) ([]BuildEvent, error)
 	RecordBuildCause(ctx context.Context, e BuildEvent) (Cause, error)
 	UnfinishedBuildIntents(ctx context.Context) ([]BuildEvent, error)
+	BuildJobsToDelete(ctx context.Context, repo string) ([]BuildEvent, error)
 }
 
 type buildJobState struct {

@@ -93,6 +93,13 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	if b.Store == nil || b.Stagings == nil || b.Builder == nil || b.Tokens == nil || b.StagingGitHub == nil {
 		return
 	}
+	if tester := b.BuildTester; tester != nil {
+		defer func() {
+			if err := tester.deleteEndedJobs(ctx, repo); err != nil {
+				b.log().Warn("dispatch: merge bot: delete the build Jobs of ended runs", "repo", repo, "error", err)
+			}
+		}()
+	}
 	if records, ok := b.Stagings.(LandStore); ok {
 		defer func() {
 			if err := b.advanceMainBuild(ctx, records, repo); err != nil {

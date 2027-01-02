@@ -419,10 +419,7 @@ func (t *BuildTester) launch(ctx context.Context, s Staging, push int, job *prep
 	case err == nil && uid != "" && strings.HasPrefix(name, req.Name+"-"):
 		err := t.append(ctx, s, push, BuildEvent{Kind: BuildJobCreated, Job: req.Name, Name: name, UID: uid, At: now})
 		if errors.Is(err, ErrBuildRunEnded) {
-			if err := t.Manager.DeleteJob(ctx, name, uid); err != nil {
-				return fmt.Errorf("delete Job %s of a push whose run ended: %w", name, err)
-			}
-			return nil
+			return t.deleteRefusedCreate(ctx, s, push, req.Name, name, uid, now)
 		}
 		return err
 	case err == nil || errors.Is(err, ErrBuildNoAnswer):
