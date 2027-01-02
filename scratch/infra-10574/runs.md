@@ -5,10 +5,20 @@ Archive of a run: gs://theorem-build-io-us-central1/results/legion/<run>/artifac
 ## rows-long
 run 20270102T070418Z-c54dad5f2d72-efcb
 legion-rt-7555c-l6xsr
+ROWS long conversation: 11362 rows, the same; old median 39471 ms, 15 of 20 by 39733 ms, new median 39455 ms; as fast
+ROWS long conversation first rows: old median 732 ms, new median 729 ms
+ROWS control long conversation: the new page that reads only the first page draws 428 rows where the old page draws 11362; the comparison fails
+ROWS exit 0
+ROWS long conversation requests old {"/api/v2/me/inbox":1,"/api/v1/credential-requests":2,"/api/v1/me/agents/state":1,"/api/v1/issues":1,"/api/v1/projects":1,"/api/v2/priorities":1,"/api/v1/issues/{key}":1,"/api/v1/me/state":1,"/api/v1/projects/LARGE/architecture-sources":1,"/api/v2/issues/{key}":1,"/api/v2/issues/{key}/subscribers":1,"/api/v1/issues/{key}/asks":2,"/api/v1/issues/{key}/comments":57,"/api/v1/issues/{key}/handoffs":1,"/api/v1/issues/{key}/events":2,"/api/v2/agents/states":2,"/api/v1/reference-reads":2,"read=/api/v1/asks/{id}":85,"/api/v1/asks/{id}":10,"/api/v1/me/replies":2,"/api/v1/comments/{id}":20,"read=/api/v1/comments/{id}":150,"/api/v1/me/threads/{id}/read":1}
+ROWS long conversation requests new {"/api/v2/me/inbox":1,"/api/v1/credential-requests":2,"/api/v1/me/agents/state":1,"/api/v1/issues":1,"/api/v1/projects":1,"/api/v2/priorities":1,"/api/v1/issues/{key}":1,"/api/v1/me/state":1,"/api/v1/projects/LARGE/architecture-sources":1,"/api/v2/issues/{key}":1,"/api/v2/issues/{key}/subscribers":1,"/api/v1/issues/{key}/asks":2,"/api/v2/issues/{key}/comment-threads":57,"/api/v1/issues/{key}/handoffs":1,"/api/v1/issues/{key}/events":2,"/api/v2/agents/states":2,"/api/v2/reference-reads":3,"read=/api/v1/asks/{id}":85,"/api/v1/asks/{id}":25,"/api/v1/me/replies":2,"/api/v2/comments/{id}":40,"read=/api/v2/comments/{id}":130,"/api/v1/me/threads/{id}/read":1}
 
 ## rows-long50
 run 20270102T070421Z-c54dad5f2d72-786a
 legion-rt-rl5qb-5tckn
+ROWS long conversation, 50 ms: 11362 rows, the same; old median 41799 ms, 15 of 20 by 42389 ms, new median 41683 ms; as fast
+ROWS long conversation, 50 ms first rows: old median 1572 ms, new median 1566 ms
+ROWS long conversation, 50 ms requests old {"/api/v2/me/inbox":1,"/api/v1/credential-requests":2,"/api/v1/me/agents/state":1,"/api/v1/issues":1,"/api/v1/projects":1,"/api/v2/priorities":1,"/api/v1/issues/{key}":1,"/api/v1/me/state":1,"/api/v1/issues/{key}/comments":57,"/api/v1/issues/{key}/asks":2,"/api/v1/projects/LARGE/architecture-sources":1,"/api/v2/issues/{key}":1,"/api/v2/issues/{key}/subscribers":1,"/api/v1/issues/{key}/handoffs":1,"/api/v1/issues/{key}/events":2,"/api/v2/agents/states":2,"/api/v1/reference-reads":3,"read=/api/v1/asks/{id}":85,"/api/v1/asks/{id}":22,"/api/v1/me/replies":2,"/api/v1/comments/{id}":40,"read=/api/v1/comments/{id}":130,"/api/v1/me/threads/{id}/read":1}
+ROWS long conversation, 50 ms requests new {"/api/v2/me/inbox":1,"/api/v1/credential-requests":2,"/api/v1/me/agents/state":1,"/api/v1/issues":1,"/api/v1/projects":1,"/api/v2/priorities":1,"/api/v1/issues/{key}":1,"/api/v1/me/state":1,"/api/v2/issues/{key}/comment-threads":57,"/api/v1/issues/{key}/asks":2,"/api/v1/projects/LARGE/architecture-sources":1,"/api/v2/issues/{key}":1,"/api/v2/issues/{key}/subscribers":1,"/api/v1/issues/{key}/handoffs":1,"/api/v1/issues/{key}/events":2,"/api/v2/agents/states":2,"/api/v2/reference-reads":2,"read=/api/v1/asks/{id}":85,"/api/v1/asks/{id}":22,"/api/v1/me/replies":2,"/api/v2/comments/{id}":40,"read=/api/v2/comments/{id}":130,"/api/v1/me/threads/{id}/read":1}
 
 ## rows-small
 run 20270102T071447Z-cac0aa76003c-c5e4
