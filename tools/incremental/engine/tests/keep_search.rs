@@ -443,6 +443,9 @@ impl State {
         for dir in &self.dirs {
             fs::create_dir_all(root.join("dirs").join(dir)).unwrap();
         }
+        // So that each unit comes to rest in its first run: where this is not there either, one that makes a directory beside it
+        // runs once more ([`a_file_that_is_not_there_beside_a_new_directory_costs_one_more_run`]).
+        fs::create_dir_all(root.join("fail")).unwrap();
     }
 
     /// The engine for this project and these options.
@@ -1276,10 +1279,12 @@ impl Search {
         }
         let stale = self.stale(&said);
         if !stale.is_empty() {
+            let lines = stale.iter().filter_map(|one| Some(said.lines.get(one.split(' ').next()?)?.as_str()));
             return Err(format!(
-                "SETTLED status: right after a run that ended well, the status says {}\nthe run said on standard \
+                "SETTLED status: right after a run that ended well, the status says {}\n{}\nthe run said on standard \
                  error:\n{}\nthe status said on standard error:\n{}",
                 stale.join(", "),
+                lines.collect::<Vec<_>>().join("\n"),
                 ran.errors,
                 said.errors
             ));
@@ -2335,6 +2340,28 @@ fn a_unit_that_reads_what_another_one_left_is_not_kept() {
     fs::remove_file(case.root().join("gen/u0.txt")).unwrap();
     case.kept_on_its_layer();
     assert_eq!(case.out(1), case.built_from_nothing(1));
+}
+
+/// `u0` asks whether `fail/u0` is there, and does not say what it got. Neither that file nor `fail` is there, and `u0` makes `out` in
+/// the same directory, which gives that a new time. So nobody can tell if `fail/u0` was there for a while, the record of this
+/// run is not used, and `u0` runs once more, as the README says under `asked`. Then `out` is there, and `u0` is kept. Where
+/// `fail` is there from the start, its own time says that nothing came, and the first record is enough (seed 8 of the search).
+#[test]
+fn a_file_that_is_not_there_beside_a_new_directory_costs_one_more_run() {
+    for has_dir in [false, true] {
+        let case = Case::new(&format!("absent-{has_dir}"), &[("p0", &["fails"])]);
+        if !has_dir {
+            fs::remove_dir(case.root().join("fail")).unwrap();
+        }
+        let ends = if has_dir { ["ran", "kept", "kept"] } else { ["ran", "ran", "kept"] };
+        for (turn, end) in ends.into_iter().enumerate() {
+            let (code, printed, errors) = finish(case.start());
+            wait_for_programs(&case.root()).unwrap();
+            assert_eq!((code, self::ends(&printed)["u0"].as_str()), (Some(0), end), "run {turn}: {printed}{errors}");
+            let why = "nobody can tell if {\"file\":\"fail/u0\"} changed while it ran";
+            assert_eq!(printed.contains(why), turn == 1 && !has_dir, "run {turn}: {printed}");
+        }
+    }
 }
 
 /// Seeds from `KEEP_SEARCH_SEED` (1) on, until `KEEP_SEARCH_SECONDS` (3600) are over, or `KEEP_SEARCH_SEQUENCES` ran, in
