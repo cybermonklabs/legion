@@ -122,6 +122,78 @@ processRow(
   }
 );
 
+// The texts of the first `count` matches of `pattern`'s first group in `stream`, or fewer if it ends.
+async function matches(stream: ReadableStream<Uint8Array>, pattern: RegExp, count: number) {
+  const lines = stream.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    for (;;) {
+      const found = [...text.matchAll(pattern)].map((match) => match[1] ?? "");
+      if (found.length >= count) return found.slice(0, count);
+      const chunk = await lines.read();
+      if (chunk.done) return found;
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+  } finally {
+    lines.releaseLock();
+  }
+}
+
+processRow(
+  "a writer whose refresh fails logs the failed read by statement and query ID, prints its next try, reports that same time, and tries again",
+  async () => {
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: withReplicaFixture(
+        () =>
+          new Response("Code: 241. DB::Exception: Query memory limit exceeded\n", {
+            status: 500,
+            headers: { "X-ClickHouse-Exception-Code": "241", "X-ClickHouse-Query-Id": "q-refused" },
+          })
+      ),
+    });
+    const failures: number[] = [];
+    const failedTwice = Promise.withResolvers<void>();
+    const writer = Bun.spawn({
+      cmd: [process.execPath, join(import.meta.dir, "index.ts"), "--refresh"],
+      env: {
+        ACTIVITY_DB_PATH: join(temp(), "model.sqlite"),
+        ACTIVITY_TRANSCRIPT_STORE_URL: server.url.href,
+        ACTIVITY_REFRESH_SECONDS: "2",
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+      ipc(message: { kind?: string; nextAt?: number }) {
+        if (message.kind !== "refresh-failed" || message.nextAt === undefined) return;
+        failures.push(message.nextAt);
+        if (failures.length === 2) failedTwice.resolve();
+      },
+    });
+    try {
+      // The first line is the time of the first refresh; one more follows each failed refresh.
+      const printed = await settled(
+        "the writer to print its next try after two failed refreshes",
+        matches(writer.stdout, /Activity next refresh at (\S+)\n/g, 3)
+      );
+      await settled("the writer to report two failed refreshes", failedTwice.promise);
+      expect(printed.slice(1)).toEqual(failures.map((at) => new Date(at).toISOString()));
+      const [first = 0, second = 0] = failures;
+      expect(second - first).toBeGreaterThanOrEqual(2_000);
+    } finally {
+      writer.kill("SIGKILL");
+      await writer.exited;
+      await server.stop(true);
+    }
+    const logged = await new Response(writer.stderr).text();
+    expect(logged).toMatch(
+      /Activity refresh failed while [a-z ]+: StoreResponseError \(ClickHouse 241, statement [\w:.-]+, query id q-refused\)\./
+    );
+    expect(logged).not.toContain("DB::Exception");
+  }
+);
+
 processRow(
   "a read worker process makes one store try, so a read the door refused answers 503 at once",
   async () => {

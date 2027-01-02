@@ -66,6 +66,12 @@ export function Claimed<T>({
   );
 }
 
+/**
+ * A partial claim's figure is what the records hold, a lower bound, so the page says "recorded"
+ * beside it, as Timeline does; the reason stands once in the page's line of gaps.
+ */
+export const recorded = (claim: Coverage) => claim.state === "partial";
+
 /** The one line under the figures that states each gap of the page's partial figures once. */
 export function Gaps({ claims }: { claims: readonly Coverage[] }) {
   const gaps = pageGaps(claims);

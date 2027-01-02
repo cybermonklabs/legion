@@ -10,7 +10,7 @@ import {
   ProductionFigure,
   RecordsCard,
 } from "./checkin";
-import { Claimed, formatCount, Gaps, Period, Timestamp } from "./layout";
+import { Claimed, formatCount, Gaps, Period, recorded, Timestamp } from "./layout";
 import { formatUtc, pageGaps } from "./present";
 import { OpenWorkFigure, ShouldMoveFigure, WorkCards } from "./work";
 
@@ -27,7 +27,9 @@ function shownClaims({ claims, work, receipt }: Overview, checkin: Checkin | und
   shown.push(work.claims.counts, work.claims.shouldMove);
   if (checkin) {
     const { claims: done } = checkin;
-    shown.push(done.checkpoint, done.doneThrough, done.agentHours, done.hosts);
+    // The issue rows state the hours claim's own gap above them, where the hours are, so the
+    // line under the state cards, whose figures do not depend on it, leaves it out.
+    shown.push(done.checkpoint, done.doneThrough, done.hosts);
     shown.push(done.notMergedThrough);
   }
   shown.push(work.claims.workThrough, work.claims.forecast, work.claims.series);
@@ -41,7 +43,7 @@ function unknownPulls(checkin: Checkin | undefined) {
   if (!checkin || unknown === 0 || checkin.claims.openPulls.state === "unknown") return [];
   const many = unknown !== 1;
   return [
-    `The state of ${formatCount(unknown)} more pull request${many ? "s" : ""} linked to these issues is not known at ${formatUtc(checkin.pullsObservedAt)}, so neither Done nor Not merged counts ${many ? "them" : "it"}.`,
+    `The state of ${formatCount(unknown)} more${recorded(checkin.claims.openPulls) ? " recorded" : ""} pull request${many ? "s" : ""} linked to these issues is not known at ${formatUtc(checkin.pullsObservedAt)}, so neither Done nor Not merged counts ${many ? "them" : "it"}.`,
   ];
 }
 
@@ -105,8 +107,8 @@ export function OverviewPage({
                 >
                   {(sessions) => (
                     <>
-                      {formatCount(sessions)} {sessions === 1 ? "session" : "sessions"} in the
-                      selected experiments,{" "}
+                      {formatCount(sessions)} {sessions === 1 ? "session" : "sessions"}
+                      {recorded(claims.sessions) && " recorded"} in the selected experiments,{" "}
                       <Period from={receipt.window.from} to={receipt.window.to} />.
                     </>
                   )}
@@ -122,8 +124,8 @@ export function OverviewPage({
               >
                 {(issues) => (
                   <>
-                    {formatCount(issues)} {issues === 1 ? "issue" : "issues"} at{" "}
-                    <Timestamp at={work.asOf} />
+                    {formatCount(issues)} {issues === 1 ? "issue" : "issues"}
+                    {recorded(claims.issues) && " recorded"} at <Timestamp at={work.asOf} />
                   </>
                 )}
               </Claimed>
@@ -150,7 +152,7 @@ export function OverviewPage({
       </dl>
       <Gaps claims={shown} />
       {/* Section 2, the issue rows: where the time went, one row for each tree that moved. */}
-      <IssueRows {...lists} />
+      <IssueRows {...lists} said={said} />
       <CheckinColumns {...lists} error={checkinError} apply={apply} />
       <WorkCards
         work={work}

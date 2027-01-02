@@ -1,58 +1,153 @@
 import type { Database } from "bun:sqlite";
 
-const walkable = `SELECT n.issue_key, n.parent FROM stage_issue_tree_nodes n
-  JOIN stage_issue_tree_nodes p ON p.issue_key = n.parent
-  WHERE n.parent_known = 1 AND p.parent_known = 1`;
+/**
+ * Each issue's parent for the walk, from `issue_parents` and `issue_tree_nodes` (or their staged
+ * copies, with `prefix` "stage_"), with `known` 0 where no record says it. An issue whose own
+ * snapshot the read model holds takes its parent from the newest snapshot that says it, its own
+ * snapshot included. Any other issue takes its parent from the newest snapshot that names it, and
+ * its parent is unknown when that snapshot's chain stops at it before a top-level issue. An issue
+ * whose own snapshot the read model holds and that has no row in `issue_parents` takes the parent
+ * that snapshot names. With `unknownOnly`, it gives only the rows that can have an unknown parent,
+ * which the partial index `issue_parents_unknown` holds, so a read need not scan every issue.
+ */
+const parentsOf = (prefix: "" | "stage_", unknownOnly = false) => `
+  SELECT p.issue_key, CASE WHEN n.issue_key IS NULL THEN p.parent ELSE p.known_parent END AS parent,
+    CASE WHEN n.issue_key IS NULL THEN p.parent_known = 1 ELSE p.known_owner IS NOT NULL END AS known
+  FROM ${prefix}issue_parents p
+  LEFT JOIN ${prefix}issue_tree_nodes n ON n.issue_key = p.issue_key AND n.parent_known = 1${
+    unknownOnly
+      ? `
+  WHERE p.parent_known = 0 OR p.known_owner IS NULL`
+      : `
+  UNION ALL
+  SELECT issue_key, parent, 1 FROM ${prefix}issue_tree_nodes
+  WHERE parent_known = 1 AND issue_key NOT IN (SELECT issue_key FROM ${prefix}issue_parents)`
+  }`;
 
 /**
- * Stages `issue_ancestors` as the walk over each issue's parent in `stage_issue_tree_nodes`, and
- * returns how many issues that walk cannot place.
+ * Stages `issue_ancestors` as the walk over each issue's parent, and returns how many issues that
+ * walk finds on or below a loop.
  *
- * Each issue's own snapshot names its parent when the issue last changed, but the ancestor chain
- * in that snapshot is as old as the snapshot: Dispatch does not write a new event for an issue
- * when an issue above it moves. So an issue's ancestors are its parent and its parent's
- * ancestors. Only an issue whose parent is not in the read model, or has no snapshot, keeps the
- * chain its own snapshot names (`stage_issue_chains`), as no record says more about it.
+ * A snapshot of an issue names its parent and its ancestor chain, nearest first, as they were when
+ * the issue last changed: Dispatch writes no event for an issue when an issue above it moves. So a
+ * snapshot says the parent of its own issue and of each issue on its chain at its time, except the
+ * last issue on a chain that stops before a top-level issue. An issue whose own snapshot the read
+ * model holds takes its parent from the newest snapshot that says it, its own included; any other
+ * issue takes it from the newest snapshot that names it (`parentsOf`). An issue's ancestors are its
+ * parent and its parent's ancestors. A move of an issue shows in its own snapshot and in each newer
+ * snapshot of an issue below it that says the moved issue's parent, so until one of them is read,
+ * the walk follows an older snapshot.
  *
- * A walk ends at an issue with no parent, or at one that keeps its own chain. A walk that never
- * ends goes round a loop of parents: an issue that names itself as its parent, or names one of
- * its own descendants, as when one move of an issue is not yet read. No record places the issues
- * in that loop, or the issues below it, under a top-level issue, so the count is of those issues.
+ * A walk ends at an issue with no parent or with an unknown parent. An issue below one with an
+ * unknown parent keeps its links up to that issue, and `unknownPlaces` counts it for each read
+ * that it can change. A walk that never ends goes round a loop of the parents that the snapshots
+ * read say. A snapshot whose chain repeats an issue records a loop, as Dispatch follows a loop of
+ * parents around its chain. A chain that stops at an issue in the read model can also give one,
+ * when no snapshot read shows that issue's own move: the chain says where an issue above it went,
+ * and the issue keeps the parent its own older snapshot says. Each issue on a loop is among its own
+ * ancestors. No record places the issues on a loop, or the issues below it, under a top-level
+ * issue, so the count is of those issues that the read model holds a snapshot of. Going round a
+ * loop names ancestors that an issue may no longer have, so those issues keep no ancestor links: a
+ * tree that holds one of them counts only what it surely holds. The snapshots stay, so each refresh
+ * finds the loop again until a newer snapshot reads differently.
  */
 export function stageIssueTree(db: Database): number {
+  const held = "SELECT issue_key FROM stage_issue_tree_nodes WHERE parent_known = 1";
+  // The walk of every issue that a snapshot names, so that a loop of issues that the read model
+  // holds no snapshot of is found too; only the issues it holds a snapshot of keep their links.
   db.run(`WITH RECURSIVE
-    walkable(issue_key, parent) AS (${walkable}),
+    edge(issue_key, parent) AS (
+      SELECT issue_key, parent FROM (${parentsOf("stage_")}) WHERE known AND parent IS NOT NULL
+    ),
     lineage(ancestor, issue_key) AS (
-      SELECT parent, issue_key FROM walkable
+      SELECT parent, issue_key FROM edge
       UNION
-      SELECT c.ancestor, c.issue_key FROM stage_issue_chains c
-      JOIN stage_issue_tree_nodes n USING (issue_key)
-      WHERE n.parent_known = 1 AND n.parent IS NOT NULL
-        AND n.issue_key NOT IN (SELECT issue_key FROM walkable)
-      UNION
-      SELECT l.ancestor, w.issue_key FROM walkable w JOIN lineage l ON l.issue_key = w.parent
+      SELECT l.ancestor, e.issue_key FROM edge e JOIN lineage l ON l.issue_key = e.parent
     )
     INSERT OR IGNORE INTO stage_issue_ancestors (ancestor, issue_key)
-    SELECT ancestor, issue_key FROM lineage WHERE ancestor <> issue_key`);
-  // A walk that ends names the issue it ends at, which is not walkable, among the ancestors.
+    SELECT ancestor, issue_key FROM lineage`);
+  const unplaced = db
+    .query<{ issue_key: string }, []>(`WITH
+      looped(issue_key) AS (SELECT issue_key FROM stage_issue_ancestors WHERE ancestor = issue_key)
+      SELECT issue_key FROM (${held}) WHERE issue_key IN (SELECT issue_key FROM looped)
+        OR issue_key IN (
+          SELECT issue_key FROM stage_issue_ancestors
+          WHERE ancestor IN (SELECT issue_key FROM looped)
+        )`)
+    .all();
+  db.run(
+    `DELETE FROM stage_issue_ancestors WHERE issue_key NOT IN (${held})
+      OR issue_key IN (SELECT value FROM json_each(?))`,
+    [JSON.stringify(unplaced.map(({ issue_key }) => issue_key))]
+  );
+  return unplaced.length;
+}
+
+/**
+ * How many issues in the read model are below an issue whose parent is unknown (`parentsOf`) and
+ * may belong to the tree of one of `roots`, or of any issue when `roots` is null. Such an issue's
+ * ancestors above the issue with the unknown parent can be any issues except those below it, so
+ * it may belong to a tree unless that tree holds the issue with the unknown parent or each of its
+ * roots is below it.
+ */
+export function unknownPlaces(db: Database, roots: readonly string[] | null): number {
   return (
     db
-      .query<{ n: number }, []>(`WITH walkable(issue_key, parent) AS (${walkable})
-        SELECT count(*) AS n FROM walkable WHERE issue_key NOT IN (
-          SELECT issue_key FROM stage_issue_ancestors
-          WHERE ancestor NOT IN (SELECT issue_key FROM walkable))`)
-      .get()?.n ?? 0
+      .query<{ n: number }, { roots: string | null }>(`WITH
+        roots(key) AS (SELECT value FROM json_each(coalesce($roots, '[]'))),
+        unknown(key) AS (SELECT issue_key FROM (${parentsOf("", true)}) WHERE NOT known)
+        SELECT count(DISTINCT b.issue_key) AS n FROM issue_ancestors b
+        WHERE b.ancestor IN (SELECT key FROM unknown) AND (
+          $roots IS NULL OR (
+            b.ancestor NOT IN (SELECT key FROM roots) AND EXISTS (
+              SELECT 1 FROM roots r WHERE NOT EXISTS (
+                SELECT 1 FROM issue_ancestors a WHERE a.issue_key = r.key AND a.ancestor = b.ancestor
+              )
+            )
+          )
+        )`)
+      .get({ roots: roots === null ? null : JSON.stringify(roots) })?.n ?? 0
   );
+}
+
+/** Why `unknownPlaces` issues may be missing from a tree, or placed under a false top. */
+export function unknownPlacesDetail(count: number): string {
+  return count === 1
+    ? "1 issue in the read model is below an issue whose parent is unknown, because the newest snapshot that names that issue stops before a top-level issue. Its ancestors above that issue are unknown."
+    : `${count} issues in the read model are below an issue whose parent is unknown, because the newest snapshot that names that issue stops before a top-level issue. Their ancestors above that issue are unknown.`;
 }
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
 /**
+ * The receipt source the refresh writes for the walk over the parents: partial, with
+ * `unplacedIssuesDetail`, when the walk goes round a loop. An issue-tree selection depends on
+ * the walk for every figure, so it takes this receipt into its `issue snapshots` receipt. A
+ * project or all projects picks its issues by project and leaves it out of its receipt, but the
+ * agent hours of each issue's tree, and Ask's issues under a named issue, read the walk's
+ * ancestor links, so its read keeps the reason for them (`SelectionRead.walkGap`).
+ */
+export const issueTreeSource = "issue tree";
+
+/** Why the walk places `unplaced` issues under no top-level issue. */
+export function unplacedIssuesDetail(unplaced: number): string {
+  return unplaced === 1
+    ? "1 issue in the read model has parents that never reach a top-level issue, because the parents that the snapshots read say run into a loop. Its ancestors are unknown."
+    : `${unplaced} issues in the read model have parents that never reach a top-level issue, because the parents that the snapshots read say run into a loop. Their ancestors are unknown.`;
+}
+
+/** Why the walk's ancestor links are unproved when the read model holds no `issue tree` receipt. */
+export const noWalkDetail =
+  "The read model has no record of whether each issue's parents reach a top-level issue, which the next refresh writes. The ancestors of each issue are unknown.";
+
+/**
  * Why the read model's `issue_ancestors` may not hold the issues of an issue-tree selection, or
- * undefined when the parents in `issue_tree_nodes` agree with it. The selection is the roots and
- * every issue placed under them. Every issue whose parent is in the selection must be in it, and
- * every issue placed under a root must have its parent in the selection, unless that parent is
- * not in the read model, when only its own snapshot's chain places it.
+ * undefined when the walk's parents (`parentsOf`) agree with it. The selection is the roots and
+ * every issue placed under them. Every issue with a snapshot whose parent is in the selection
+ * must be in it. Every issue placed under a root must have a snapshot and a parent, and that
+ * parent must be in the selection unless the read model holds no snapshot of it: such a parent
+ * has its own parent in `issue_parents` too, which this check does not follow. The issues below
+ * an issue with an unknown parent may belong to the selection (`unknownPlaces`).
  */
 export function issueTreeGap(db: Database, roots: readonly string[]): string | undefined {
   const unproved = "Activity cannot verify which issues belong to this selection.";
@@ -64,14 +159,26 @@ export function issueTreeGap(db: Database, roots: readonly string[]): string | u
       selected(key) AS (
         SELECT key FROM roots
         UNION SELECT issue_key FROM issue_ancestors WHERE ancestor IN (SELECT key FROM roots)
+      ),
+      -- The walk's parent of each issue with its own snapshot (\`parentsOf\`), for the selected
+      -- issues and the issues whose parent by that rule or by their own snapshot is selected.
+      node(key, parent, known) AS (
+        SELECT n.issue_key, CASE WHEN p.issue_key IS NULL THEN n.parent ELSE p.known_parent END,
+          n.parent_known = 1 AND (p.issue_key IS NULL OR p.known_owner IS NOT NULL)
+        FROM issue_tree_nodes n LEFT JOIN issue_parents p ON p.issue_key = n.issue_key
+        WHERE n.issue_key IN (SELECT key FROM selected)
+          OR n.parent IN (SELECT key FROM selected)
+          OR n.issue_key IN (
+            SELECT issue_key FROM issue_parents WHERE known_parent IN (SELECT key FROM selected)
+          )
       )
       SELECT
-        (SELECT count(*) FROM issue_tree_nodes n
-          WHERE n.parent_known = 1 AND n.parent IN (SELECT key FROM selected)
-            AND n.issue_key NOT IN (SELECT key FROM selected)) AS unplaced,
-        (SELECT count(*) FROM selected s LEFT JOIN issue_tree_nodes n ON n.issue_key = s.key
+        (SELECT count(*) FROM node n
+          WHERE n.known = 1 AND n.parent IN (SELECT key FROM selected)
+            AND n.key NOT IN (SELECT key FROM selected)) AS unplaced,
+        (SELECT count(*) FROM selected s LEFT JOIN node n ON n.key = s.key
           WHERE s.key NOT IN (SELECT key FROM roots) AND (
-            n.issue_key IS NULL OR n.parent_known = 0 OR n.parent IS NULL OR (
+            n.key IS NULL OR n.known = 0 OR n.parent IS NULL OR (
               n.parent NOT IN (SELECT key FROM selected) AND EXISTS (
                 SELECT 1 FROM issue_tree_nodes p WHERE p.issue_key = n.parent AND p.parent_known = 1
               )
@@ -80,12 +187,14 @@ export function issueTreeGap(db: Database, roots: readonly string[]): string | u
     .get({ roots: JSON.stringify(roots) });
   const unplaced = found?.unplaced ?? 0;
   const misplaced = found?.misplaced ?? 0;
-  if (unplaced === 0 && misplaced === 0) return undefined;
+  const unknown = unknownPlaces(db, roots);
+  if (unplaced === 0 && misplaced === 0 && unknown === 0) return undefined;
   return [
     unplaced > 0 &&
       `${plural(unplaced, "issue whose parent is in this selection is", "issues whose parent is in this selection are")} not placed under it in the read model.`,
     misplaced > 0 &&
       `${plural(misplaced, "issue placed under this selection in the read model has", "issues placed under this selection in the read model have")} a parent outside it.`,
+    unknown > 0 && unknownPlacesDetail(unknown),
     unproved,
   ]
     .filter(Boolean)
