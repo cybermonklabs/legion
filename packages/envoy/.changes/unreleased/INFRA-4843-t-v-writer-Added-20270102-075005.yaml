@@ -14,6 +14,9 @@ body: |-
   request left that head. At boot the writer marks each head that has no run of its App carrying
   the newest decision. Each post logs `dispatch: verification: posted the check run` with
   `repository`, `pr`, `head`, `check_run_id`, `conclusion` and `revision`.
+  A mark of an issue also marks, in the same transaction, each issue whose decision reads it, and
+  theirs in turn: the issues it blocks, those whose newest plan names it as a child issue or a need,
+  and the owners of merged pull requests that landed through its pull requests.
 time: 2027-01-02T07:50:05Z
 custom:
   Issue: INFRA-4843

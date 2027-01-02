@@ -82,6 +82,7 @@ Each deciding pull request is decided twice: where the two reads differ, the wri
 A success is posted only while each deciding pull request's newest stored decision is the one in the run and the pull request is still open at that head.
 A run whose conclusion, title, summary and revision are already posted is not handed to the publisher again.
 An input that can change a decision marks its issue owed in `verification_owed`; a change of which pull requests decide at a head (one opens, closes, moves or changes issue, or its head repository fact changes) marks every open pull request at that head, and a move marks those at the head it left as well as those at the head it reached.
+A mark of an issue also marks, in the same transaction, each issue whose decision reads that issue, and each issue that depends on those in turn: the issues it blocks, the issues whose newest plan names it as a child issue or a need, and the owners of the merged pull requests that landed through one of its pull requests.
 Its log lines start `dispatch: verification:`, such as `dispatch: verification: decided` and `dispatch: verification: posted the check run`, which is logged once for each pull request of each post and names the `repository`, the pull request (`pr`), the `head`, the GitHub check run's id (`check_run_id`), its `conclusion` and the decision `revision`; the publisher logs its own lines under `dispatch: check publisher:`.
 
 ## Checks that prove no check

@@ -1,0 +1,2 @@
+drop trigger verification_owe_dependents_insert on verification_owed;
+drop trigger verification_owe_dependents_update on verification_owed;
