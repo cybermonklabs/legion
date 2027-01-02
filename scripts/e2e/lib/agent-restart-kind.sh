@@ -211,7 +211,7 @@ self_test_kind_reading() {
 kind_silence() {
   local end
   kind_faulty=yes
-  kind_fault "$what" on 120 >"$dir/fault.json" || unknown "the kubelet was not stopped"
+  kind_fault "$what" on 130 >"$dir/fault.json" || unknown "the kubelet was not stopped"
   end=$((SECONDS + 300))
   while [ "$SECONDS" -lt "$end" ]; do
     kind_fault node >>"$dir/node.jsonl" 2>>"$dir/node.err" || true

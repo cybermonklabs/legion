@@ -52,10 +52,10 @@ sandbox_of() {
 }
 
 process_of() {
-  local pid
-  pid=$(on_node timeout 20 runsc "--root=$runsc_root" state "$1" | jq -er '.pid')
-  [[ $(on_node sh -c 'tr "\\0" " " <"/proc/$1/cmdline"' sh "$pid") == *"$1"* ]] || fail "the process $pid is not the sandbox $1"
-  printf '%s\n' "$pid"
+  local found
+  found=$(on_node ps -eww -o pid=,args= | awk -v id="$1" '$2 ~ /^runsc-sandbox/ && index($0, id) { print $1 }')
+  [[ $found =~ ^[0-9]+$ ]] || fail "the node has no process, or more than one, of the sandbox $1"
+  printf '%s\n' "$found"
 }
 
 state_of() { on_node sh -c 'sed "s/.*) //; s/ .*//" "/proc/$1/stat"' sh "$1"; }
@@ -110,6 +110,7 @@ case $fault:$order_of in
     id=$(sandbox_of "$POD")
     pid=$(process_of "$id")
     on_node kill -CONT "$pid"
+    [ "$(state_of "$pid" 2>/dev/null || true)" != T ] || fail "the sandbox process $pid did not go on"
     ;;
   sandbox-paused:on)
     id=$(sandbox_of "$POD")
