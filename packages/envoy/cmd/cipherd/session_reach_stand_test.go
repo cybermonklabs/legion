@@ -67,7 +67,7 @@ func newReachStand(t *testing.T, onNewServers bool) *reachStand {
 	hubs := testnats.StartCalloutHubProcesses(t, binary, keys, func(_, address string) string { return address },
 		testnats.StaticUser{NKey: key, Publish: []string{">"}, Subscribe: []string{">"}})
 	s := &reachStand{
-		setsStand: &setsStand{pathStand: newPathStandAt(t, storetest.URL(t), cmdtest.Command{Name: "broker"}, keys, hubs[0].URL()), makerSeed: seed},
+		setsStand: &setsStand{makerSeed: seed},
 		makers:    map[string]*nats.Conn{}, passes: make(chan native.RolePassRequest, 8),
 		transports: map[string]string{"TCP": hubs[0].URL(), "WebSocket": hubs[0].WebSocketURL()},
 	}
@@ -75,11 +75,16 @@ func newReachStand(t *testing.T, onNewServers bool) *reachStand {
 		s.todays = append(s.todays, hub.URL())
 	}
 	s.sessions = s.todays
-	s.signsInMaker(t, "", hubs[0].URL(), seed)
 	settings := []string{offersNative, startsOnNative}
+	var seeds map[string]string
 	if onNewServers {
-		s.startsNewServers(t, keys)
+		seeds = s.startsNewServers(t, keys)
 		settings = append(settings, "BROKER_NATIVE_NATS_URLS="+strings.Join(s.sessions, ","), todayLetsInLegacy)
+	}
+	s.pathStand = newPathStandAt(t, storetest.URL(t), cmdtest.Command{Name: "broker"}, keys, hubs[0].URL())
+	s.signsInMaker(t, "", hubs[0].URL(), seed)
+	for account, seed := range seeds {
+		s.signsInMaker(t, account, s.native.url(), seed)
 	}
 	s.env = slices.DeleteFunc(s.env, func(line string) bool { return strings.HasPrefix(line, "BROKER_TEST_GIVE_UP=") })
 	s.env = append(s.env, fmt.Sprintf("BROKER_NATS_SERVICES=fanout/-/*=%[1]s fanout-answer/-/*=%[1]s catchup-store/-/*=%[1]s catchup-answer/-/*=%[1]s role-service/-/*=%[2]s",
@@ -101,10 +106,20 @@ func (s *reachStand) signsInMaker(t *testing.T, account, url, seed string) {
 		t.Fatalf("sign in the maker of %q: %v", account, err)
 	}
 	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(nats.MaxWait(500 * time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the servers of "+url+" to choose a leader", func() (error, bool) {
+		_, err := js.AccountInfo()
+		return err, err == nil
+	})
 	s.makers[account] = conn
 }
 
-func (s *reachStand) startsNewServers(t *testing.T, keys testnats.CalloutKeys) {
+// startsNewServers starts the new set, and answers the seed of the login that makes the streams of each account. The
+// servers take seconds to choose a leader, so they start before the auth service's database is made.
+func (s *reachStand) startsNewServers(t *testing.T, keys testnats.CalloutKeys) map[string]string {
 	t.Helper()
 	hubs := newNativeCluster(t, keys)
 	seeds, users := map[string]string{}, map[string]string{}
@@ -121,9 +136,7 @@ func (s *reachStand) startsNewServers(t *testing.T, keys testnats.CalloutKeys) {
 		hub.startOn(t, withUsers(t, hub.file, users))
 		s.sessions = append(s.sessions, hub.url())
 	}
-	for account, seed := range seeds {
-		s.signsInMaker(t, account, s.native.url(), seed)
-	}
+	return seeds
 }
 
 // maker is the login of the account that holds the stream.
@@ -439,6 +452,13 @@ func (s *reachStand) publishes(t *testing.T, topic string) string {
 		t.Fatalf("publish on %s: %v", topic, err)
 	}
 	return name
+}
+
+// awaitCopied returns once fan-out has copied all that the log holds for the session. A write of the test to the mailbox
+// before that contradicts fan-out's next one, and fan-out's stop then waits 20 seconds for the answer.
+func (s *reachStand) awaitCopied(t *testing.T, p *reachSession) {
+	t.Helper()
+	p.requireGets(t, s.publishes(t, contracts.LegacyAgentSubject(p.name)))
 }
 
 func (p *reachSession) requireGets(t *testing.T, names ...string) {
