@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/plans"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -64,7 +64,7 @@ func TestParentApprovalPinsTheChildVersionsWithoutAnAsk(t *testing.T) {
 	if draft.Artifact.ID != verification.Artifact.ID || draft.Version.Number != 3 {
 		t.Fatalf("later draft = %s v%d, want %s v3", draft.Artifact.ID, draft.Version.Number, verification.Artifact.ID)
 	}
-	document := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/artifacts/"+draft.Artifact.ID, nil, "alice")
+	document := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/artifacts/"+draft.Artifact.ID, nil, "alice")
 	apitest.RequireTaken(t, "read the drafted document", document, http.StatusOK)
 	approval := apitest.DecodeBody[documentkit.ArtifactRead](t, document).Approval
 	if approval == nil || approval.State != "stale" || approval.LatestVersion != 3 || approval.Version == nil || *approval.Version != 2 {
@@ -803,7 +803,7 @@ func TestParentApprovalLeavesBothPersonsApprovalRequestsOpen(t *testing.T) {
 		"divides": map[string]string{"read-title": f.ParentRequirementRef()},
 	})
 	apitest.RequireTaken(t, "record reviews without resolving either person's request", response, http.StatusCreated)
-	recorded := apitest.DecodeBody[issues.ParentApprovalResponseForTest](t, response).Reviews
+	recorded := apitest.DecodeBody[plans.ParentApprovalResponseForTest](t, response).Reviews
 	if len(recorded) != 2 || recorded[0].ArtifactID != child.PrimaryArtifactID ||
 		recorded[1].ArtifactID != verification.Artifact.ID {
 		t.Fatalf("response reviews = %+v, want one review of each submitted document", recorded)

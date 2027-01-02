@@ -79,8 +79,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 
 - A session run by the launcher registers and reports ready before its first message, without a transcript path, since that message creates the transcript.
   Its role claim keeps the first-turn wait and bound, giving the daemon time to send the first task before kept role messages.
+  Nothing in this server ends that session, because the launcher decides when it ends.
+  Where the server would stop a pane that the launcher does not run (Envoy or its inbound messages are off, or the registration, the ready report or the role claim fails), it logs the reason here and goes on.
 
-- A Legion pane's server stops the pane with a SIGTERM to its parent, Claude Code, and sends it only while that parent is the process the server started under and is above process 1 (`endPane` in `src/legion-claim.ts`).
+- A Legion pane's server stops a pane that the launcher does not run with a SIGTERM to its parent, Claude Code, and sends it only while that parent is the process the server started under and is above process 1 (`endPane` in `src/legion-claim.ts`).
   Once that parent has exited, the kernel has given the server to a subreaper, such as the launcher, or to process 1, and `process.ppid` names that process, so the server logs both pids and signals nothing.
   The server then stops when its input closes, as after the pane's own SIGTERM, since Claude Code held the other end.
 
@@ -700,7 +702,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The mod writes one event once, so a card goes to it under the event ID of its identity, which is a new one where an operator gives the message again.
   A card that the relay kept as a debt (`owed`) still shows first at a start on either path.
   The records decide what a person hears of a Stop (`untoldStops` in pi-shared's `src/stop-told.ts`).
-  The answer to a Stop names what Claude Code gave back within 1.5 s (`WITHDRAWAL_SAVE_MS`), and a withdrawal that is known later is told to its person.
+  The answer to a Stop names each message whose newest attempt Claude Code gave back within 1.5 s (`WITHDRAWAL_SAVE_MS`), and a withdrawal that is known later is told to its person.
   The mod takes back one message by its event and never says `withdrawn` on a guess: a message that it cannot place ends as `stop-not-known`, and its person is told at once, or at a later heartbeat or start while Dispatch does not answer.
   The mod gives some messages up before it writes the Stop's note, so where Claude Code refuses that note, each of those still ends, as `withdrawn` or as `stop-not-known` (`giveUp` in `src/placed.ts`), and the others stay for the next request.
   A person's message that comes while the Stop runs ends the same way where the mod gives it up, and its person is told at once.

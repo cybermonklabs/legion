@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -133,8 +134,25 @@ func TestAWriterThatAddsLinksAndAChangeOfItsTextBothGoOn(t *testing.T) {
 			return nil
 		}},
 		{"a rebuild of a direct comment", 7, "", func(ctx context.Context, _ *testing.T, tx pgx.Tx, id string) error {
-			_, err := replaceInTx(ctx, tx, string(ItemComment), id, text.Origins{})
-			return err
+			read, err := sourceRead(string(ItemComment), id)
+			if err != nil {
+				return err
+			}
+			var body string
+			var author []byte
+			if found, err := readSourceUnderOwner(ctx, tx, string(ItemComment), id, read, &body, &author, new(time.Time)); err != nil || !found {
+				return errors.Join(err, fmt.Errorf("the comment was found: %t", found))
+			}
+			writer, err := writerOf(author)
+			if err != nil {
+				return err
+			}
+			located := NewReader(ctx, tx, writer, string(ItemComment), id, text.Origins{}).Mentions(body)
+			replacement, err := PlanReplace(ctx, tx, string(ItemComment), id, text.Refs(located), nil)
+			if err != nil {
+				return err
+			}
+			return writeReplacement(ctx, tx, replacement)
 		}},
 		{"a reindex of a direct comment", 7, "", func(ctx context.Context, _ *testing.T, tx pgx.Tx, id string) error {
 			owed := Owed{Queue: RefsGrammarOwed, Kind: string(ItemComment), ID: id}

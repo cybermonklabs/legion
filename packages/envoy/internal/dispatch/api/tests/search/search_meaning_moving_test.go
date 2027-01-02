@@ -58,7 +58,7 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 	deps := api.ServerDepsForTest(f.Served)
 	testserver.SeedMember(t, f.Database, *deps, rita, "restricted", "OPEN")
 	apitest.MarkMeaningVectorsFillDone(t, f.Database)
-	deps.MeaningVectorArms = true
+	deps.MeaningVectorArms = core.MeaningVectorArmsAll
 	testserver.SetVaultVisibility(t, f, model.ProjectPublic)
 	graphs(t, f.Database)
 
@@ -253,7 +253,7 @@ func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
 	)
 	f := testserver.SeedProjectAccess(t, true)
 	deps := api.ServerDepsForTest(f.Served)
-	deps.MeaningVectorArms = true
+	deps.MeaningVectorArms = core.MeaningVectorArmsAll
 	deps.Embedder.(*apitest.FakeEmbedder).Vectors[words] = apitest.QueryVector()
 	apitest.MarkMeaningVectorsFillDone(t, f.Database)
 	apitest.SeedExec(t, f.Database, "take away the vectors of no issue", `delete from embeddings where kind = 'issue' and text_snapshot = 'an issue vector of VAULT'`)

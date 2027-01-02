@@ -207,8 +207,6 @@ const tables = [
   "merge_window_merge_groups",
   "merge_window_base_force_pushes",
   "merge_window_base_moves_owed",
-  "merge_window_file_bootstrap_budget",
-  "merge_window_code_owners",
   "merge_window_decision_inputs",
   "merge_window_decisions",
   "merge_window_dispatch_changes",
@@ -216,7 +214,6 @@ const tables = [
   "merge_window_event_positions",
   "merge_window_event_stream",
   "merge_window_events",
-  "merge_window_file_failures",
   "merge_window_label_writes",
   "merge_window_mergeable_attempts",
   "merge_window_passes",
@@ -263,7 +260,6 @@ const tablesIfPresent = [
   "user_agent_unread",
   "question_document_removals",
   "session_tuple_marks",
-  "graph_copies_run",
   "github_repository_observations",
   "pull_request_item_claim_marks",
   "pull_request_item_heads",
@@ -578,11 +574,6 @@ const kept: Readonly<Record<string, Kept>> = {
     class: "server",
     reason:
       "one row for each one-time copy of an old table into a new one, which the copy's migration inserts (migrations 20270101055100, 20270102062000 and 20270102062100): without it the copy's job has nothing to do, and the foreign key of table_copy_open refuses a save that marks an item there",
-  },
-  task_run_starts_fill_unreadable: {
-    class: "server",
-    reason:
-      "the versions an earlier release's task run starts fill could not read, which this release neither reads nor writes; a reset empties the versions they name, so they name nothing a scenario writes",
   },
   text_tree_rebuild: {
     class: "server",

@@ -71,7 +71,7 @@ func newLinkWorld(t *testing.T) *linkWorld {
 			w.exec(t, tx, `insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 				values ($1, $2, $3, 'paragraph', '', '', 1, now())`, id, block, refKey+"#"+block)
 			w.exec(t, tx, `insert into graph_nodes (kind, id, supertag, visibility, state, project_key, made_by, made_at, source_event)
-				values ('block', $1, 'paragraph', 'project', 'live', 'LNK', '{"kind":"user","id":"alice"}', now(), 0)`, refKey+"#"+block)
+				values ('block', $1, 'block', 'project', 'live', 'LNK', '{"kind":"user","id":"alice"}', now(), 0)`, refKey+"#"+block)
 		}
 	}
 	for seq, event := range []struct{ kind, payload string }{
