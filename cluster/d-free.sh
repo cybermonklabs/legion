@@ -8,4 +8,4 @@ until ended "$5" || ended "$6"; do sleep 10; done
 echo "$(date -u +%T) one of $5 $6 ended"
 while :; do [ "$(running)" -lt 2 ] && sleep 45 && [ "$(running)" -lt 2 ] && break; sleep 10; done
 echo "$(date -u +%T) sent, $(running) other jobs run"
-BODY=body-plain.sh CPUS=60 CPU_REQUEST=30 MEM=160Gi ./submit.sh "$1" "$2" "$3" CMD="$(cat "$4")" 2>&1 | tail -3
+BODY=body-plain.sh CPUS=${CPUS:-60} CPU_REQUEST=${CPU_REQUEST:-30} MEM=${MEM:-160Gi} ./submit.sh "$1" "$2" "$3" CMD="$(cat "$4")" 2>&1 | tail -3
