@@ -233,16 +233,9 @@ func TestSessionTuplesProof09StepGivesWayBeforeDeadlock(t *testing.T) {
 	sessionTupleSeed(t, database, "circle", 201, 0, 0)
 	sessionTupleUse(t, database, "circle", "ALPHA")
 	sessionTupleNode(t, database, "session", "circle-source")
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `insert into graph_tuples(from_kind,from_id,kind,to_kind,to_id,at,who,source_event)
+	withoutTriggers(t, ctx, database,
+		`insert into graph_tuples(from_kind,from_id,kind,to_kind,to_id,at,who,source_event)
 			values('session','circle-source','aaa','session','circle',now(),'{"kind":"user","id":"carol"}',0)`)
-		return err
-	}); err != nil {
-		t.Fatal(err)
-	}
 	var seq int64
 	if err := database.Pool.QueryRow(ctx, `select seq from graph_tuples where from_id='circle-source'`).Scan(&seq); err != nil {
 		t.Fatal(err)

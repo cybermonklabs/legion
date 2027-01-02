@@ -16,7 +16,7 @@ import (
 
 func TestTheMoveToolEndsTheListOfASession(t *testing.T) {
 	const session, move = "ses_a", 7
-	h := startMailHubWith(t, natsgrant.CatchupStore(), []string{userEntry("tool", "tool", natsgrant.SessionMove())}, session)
+	h := startMailHubWith(t, natsgrant.CatchupStore(), []string{moveToolUser()}, session)
 	h.run(runsAs{old: h.box})
 	h.session(session).signIn(ownTopic)
 	h.fanoutReads(session)
@@ -26,23 +26,7 @@ func TestTheMoveToolEndsTheListOfASession(t *testing.T) {
 		return &native.LogPlace{LogID: h.logName(), LogSeq: h.lastEntry(session).seq}
 	}
 
-	tool := connectAs(t, h.url, natsgo.UserInfo("tool", "tool"), natsgo.CustomInboxPrefix(natsgrant.CatchupSessionMoveInbox))
-	asks := func(request native.MoveEndRequest) native.MoveEndResult {
-		t.Helper()
-		subject, err := native.CatchupMoveEndSubject(session)
-		require.NoError(t, err)
-		request.RequestID = newRequestID()
-		body, err := native.EncodeMoveEndRequest(request)
-		require.NoError(t, err)
-		msg, err := tool.RequestWithContext(testwait.Context(t), subject, body)
-		require.NoError(t, err)
-		answer, err := native.DecodeMoveEndAnswer(msg.Data)
-		require.NoError(t, err)
-		require.Equal(t, request.RequestID, answer.RequestID)
-		require.Nil(t, answer.Refusal)
-		return *answer.Result
-	}
-
+	asks := h.moveTool(session)
 	read := standsLast()
 	counted := asks(native.MoveEndRequest{Entry: read, CountOnly: true})
 	require.Equal(t, native.MoveEndStatusCounted, counted.Status)
@@ -60,4 +44,27 @@ func TestTheMoveToolEndsTheListOfASession(t *testing.T) {
 	require.EqualValues(t, move, *last.List.LeftBy)
 	require.Equal(t, ended.End, asks(request).End)
 	require.Equal(t, ended.End, standsLast(), "a repeat writes nothing")
+}
+
+func moveToolUser() string { return userEntry("tool", "tool", natsgrant.SessionMove()) }
+
+func (h *mailHub) moveTool(session string) (asks func(native.MoveEndRequest) native.MoveEndResult) {
+	t := h.t
+	t.Helper()
+	tool := connectAs(t, h.url, natsgo.UserInfo("tool", "tool"), natsgo.CustomInboxPrefix(natsgrant.CatchupSessionMoveInbox))
+	subject, err := native.CatchupMoveEndSubject(session)
+	require.NoError(t, err)
+	return func(request native.MoveEndRequest) native.MoveEndResult {
+		t.Helper()
+		request.RequestID = newRequestID()
+		body, err := native.EncodeMoveEndRequest(request)
+		require.NoError(t, err)
+		msg, err := tool.RequestWithContext(testwait.Context(t), subject, body)
+		require.NoError(t, err)
+		answer, err := native.DecodeMoveEndAnswer(msg.Data)
+		require.NoError(t, err)
+		require.Equal(t, request.RequestID, answer.RequestID)
+		require.Nil(t, answer.Refusal)
+		return *answer.Result
+	}
 }
