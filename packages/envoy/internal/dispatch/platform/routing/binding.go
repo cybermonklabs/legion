@@ -394,6 +394,7 @@ func Compose(api huma.API, layer Layer, bindings []Binding) error {
 		}
 	}
 	listClosedSets(api.OpenAPI().Components.Schemas)
+	letRequiredObjectsBeNull(api.OpenAPI().Components.Schemas)
 	return nil
 }
 

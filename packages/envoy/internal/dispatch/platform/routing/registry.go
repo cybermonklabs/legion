@@ -312,6 +312,27 @@ func listClosedSets(r huma.Registry) {
 	}
 }
 
+func letRequiredObjectsBeNull(r huma.Registry) {
+	for name, schema := range r.Map() {
+		built := r.TypeFromRef(SchemaPrefix + name)
+		if built == nil || built.Kind() != reflect.Struct || schema.Type != huma.TypeObject {
+			continue
+		}
+		for _, field := range reflect.VisibleFields(built) {
+			tagged, options, _ := strings.Cut(field.Tag.Get("json"), ",")
+			member := cmp.Or(tagged, field.Name)
+			stated := schema.Properties[member]
+			if stated == nil || stated.Ref == "" || field.Type.Kind() != reflect.Pointer || !slices.Contains(schema.Required, member) ||
+				omitsNil(options) || field.Tag.Get("nullable") == "false" {
+				continue
+			}
+			value := *r.SchemaFromRef(stated.Ref)
+			value.Nullable = true
+			schema.Properties[member] = &value
+		}
+	}
+}
+
 type inlineSchemaValue interface {
 	JSONSchemaBytes() ([]byte, error)
 	InlineJSONSchema()

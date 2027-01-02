@@ -62,7 +62,7 @@ type ChangeInput struct {
 type Answer struct{ Body Settings }
 
 type SettingsChange struct {
-	NewIssue *NewIssueChange `json:"new_issue" doc:"Replaces the stored label and session. null removes them, so that the values of the server's environment hold again."`
+	NewIssue *NewIssueChange `json:"new_issue" required:"true" doc:"Replaces the stored label and session. null removes them, so that the values of the server's environment hold again."`
 	Actor    *model.Actor    `json:"actor" doc:"The session that writes, for a caller with a bearer token."`
 }
 

@@ -32,6 +32,10 @@ type readBody struct {
 	Tags  []string `json:"tags" maxItems:"2"`
 }
 
+type partedBody struct {
+	Part *readBody `json:"part" required:"true"`
+}
+
 func (readBody) ValidateJSONBody(body []byte) error {
 	if bytes.Contains(body, []byte("barred")) {
 		return apicode.Refuse(apicode.InvalidKind, "the body's own check refuses it")
@@ -297,6 +301,35 @@ func TestHumasReadRefusesWhatItWouldPassOver(t *testing.T) {
 	}
 	if answer := sendRead(handler, at+"?unstated=1", `{`, http.Header{"X-Stranger": {"1"}}); answer.Code != http.StatusUnauthorized {
 		t.Errorf("a stranger's faulty request answered %d, want the chain's 401 before Huma reads", answer.Code)
+	}
+}
+
+func TestARequiredObjectIsSentWholeOrAsNull(t *testing.T) {
+	type partedInput struct{ Body partedBody }
+	var got *partedInput
+	handler := serveRead(t, false, Bind(Operation[partedInput, struct{}]{
+		Huma: huma.Operation{Method: http.MethodPost, Path: "/parted"}, Policy: Policy{Versions: OnlyV2},
+	}, func(_ context.Context, in *partedInput) (*struct{}, error) {
+		got = in
+		return &struct{}{}, nil
+	}, Hooks{}))
+	for body, want := range map[string]*readBody{`{"part":null}`: nil, `{"part":{"title":"t"}}`: {Title: "t"}} {
+		got = nil
+		answer := sendRead(handler, "/api/v2/parted", body, nil)
+		if answer.Code != http.StatusNoContent || got == nil || !reflect.DeepEqual(got.Body.Part, want) {
+			t.Errorf("%s: answered %d %s, and the handler read %+v, want %+v", body, answer.Code, answer.Body, got, want)
+		}
+	}
+	for body, names := range map[string]string{`{}`: "part", `{"PART":null}`: "part", `{"part":{"kind":"a"}}`: "title", `{"part":7}`: "object"} {
+		got = nil
+		answer := sendRead(handler, "/api/v2/parted", body, nil)
+		var refusal struct{ Code, Error string }
+		if err := json.Unmarshal(answer.Body.Bytes(), &refusal); err != nil {
+			t.Fatalf("%s: answered %d %s: %v", body, answer.Code, answer.Body, err)
+		}
+		if answer.Code != http.StatusBadRequest || refusal.Code != "INVALID_INPUT" || !strings.Contains(refusal.Error, names) || got != nil {
+			t.Errorf("%s: answered %d %+v, want 400 INVALID_INPUT that names %q", body, answer.Code, refusal, names)
+		}
 	}
 }
 
