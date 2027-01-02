@@ -278,7 +278,7 @@ func staleStack(a conflicts.Answer) bool {
 	return a.Verdict == conflicts.VerdictError && strings.HasPrefix(a.Error, conflicts.StackNotUpToDatePrefix)
 }
 
-func (j publicationJournal) beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, create, invalidate bool, hold time.Time) error {
+func (j publicationJournal) beginPublication(ctx context.Context, lease *pgxpool.Conn, attempt int64, repo, head string, appID int64, create, invalidate bool, hold time.Time) error {
 	tx, err := lease.Begin(ctx)
 	if err != nil {
 		return err
@@ -293,7 +293,8 @@ func (j publicationJournal) beginPublication(ctx context.Context, lease *pgxpool
 		return err
 	}
 	if invalidate {
-		if _, err = tx.Exec(ctx, `update check_run_verdicts set confirmed=false where repo=$1 and head_sha=$2 and check_name=$3`, repo, head, j.checkName); err != nil {
+		if _, err = tx.Exec(ctx, `update check_run_verdicts set confirmed=false, app_id=case when app_id=0 then $4 else app_id end
+			where repo=$1 and head_sha=$2 and check_name=$3`, repo, head, j.checkName, appID); err != nil {
 			return err
 		}
 	}

@@ -182,7 +182,7 @@ func (e *Evaluator) post(p *publication, c change) {
 		hold = reservedAt.Add(createHeld)
 	}
 	invalidate := c.update || (c.create && j.createsUnconfirm)
-	if err := j.beginPublication(ctx, lease, reservation, repo, c.verdict.Head, c.create, invalidate, hold); err != nil {
+	if err := j.beginPublication(ctx, lease, reservation, repo, c.verdict.Head, p.appID, c.create, invalidate, hold); err != nil {
 		_, _ = e.Pool.Exec(ctx, `delete from check_run_post_attempts where `+inTurn(`id=$1`), reservation)
 		log.Error(j.logPrefix+" journal the check-write intent", "error", err)
 		p.stop(time.Time{})

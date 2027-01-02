@@ -138,6 +138,21 @@ func TestAConfirmedRunOfTheReleaseBeforeGetsItsApp(t *testing.T) {
 	requireWindowRunOfApp(t, x, "after GitHub showed the run", first.ID, 1)
 }
 
+func TestARefusedChangeOfARunOfTheReleaseBeforeStoresItsApp(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	x := newPair(t)
+	h := x.h
+	h.Approve(2, x.q)
+	h.Pass()
+	first := x.w.require(t, "P held by Q", create(x.p, "failure", "Held by #2"), create(x.q, "success", freeTitle(2)))[0]
+	h.Exec(`update check_run_verdicts set app_id = 0 where head_sha = $1`, x.p)
+	h.GitHub.RefuseWrites(http.MethodPost, http.StatusUnprocessableEntity, 1)
+	h.Settle(2, x.q, "ci-ok")
+	h.Pass()
+	requireWindowRunOfApp(t, x, "after GitHub refused P's success", first.ID, 1)
+}
+
 type stallAfter struct {
 	t         *testing.T
 	statement string

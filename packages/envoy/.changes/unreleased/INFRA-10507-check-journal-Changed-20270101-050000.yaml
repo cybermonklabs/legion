@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  Dispatch keeps the runs of its `merge-window` check, and its attempts to post them, in the database tables `check_run_verdicts` and `check_run_post_attempts`, under the check name `merge-window`. The update copies the rows of `merge_window_verdicts` and `merge_window_post_attempts`, and logs how many. Until a later release deletes those two tables, each release's writes reach both pairs, so a return to the release before needs no step. Each run is stored with the id of its GitHub App, and a run that an earlier release stored gets it once GitHub shows that run.
+  Dispatch keeps the runs of its `merge-window` check, and its attempts to post them, in the database tables `check_run_verdicts` and `check_run_post_attempts`, under the check name `merge-window`. The update copies the rows of `merge_window_verdicts` and `merge_window_post_attempts`, and logs how many. Until a later release deletes those two tables, each release's writes reach both pairs, so a return to the release before needs no step. Each run is stored with the id of its GitHub App, and a run that an earlier release stored gets it once this release changes that run or GitHub shows it.
 time: 2027-01-01T05:00:00Z
 custom:
   Issue: INFRA-10507
