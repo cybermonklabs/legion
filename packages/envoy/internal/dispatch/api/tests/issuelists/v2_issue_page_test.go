@@ -786,10 +786,13 @@ func everyV2FormsTotal(t *testing.T, profile issuelistseed.Profile, readers []st
 // (issuelistseed.LargestProjectReader), a restricted member on PA's access list alone. The first
 // page of advances= reads the cut roots (v2_cut_roots), and every statement
 // that reads them binds a reader who may not read every project (v2ReaderCuts).
-// Each statement a page sent is run again under the plan made
-// for its arguments and under the generic plan, on AccessTree's corpus with sequential scans off,
-// as its relations are small enough that the planner reads them whole however a statement is
-// written: no statement reads a row of a relation of an item's summary (v2PageRelations), its
+// Each statement a page sent that names the issues or a relation of an item's summary, a filter's
+// own read among them, is run again under the plan made for its arguments and under the generic
+// plan, on AccessTree's corpus with sequential scans off, as its relations are small enough that the
+// planner reads them whole however a statement is written. A statement that finds the event horizon
+// and names events alone of these is left out (v2IssueScanMeasures): it reads the log's newest
+// event, and no issue's.
+// No statement reads a row of a relation of an item's summary (v2PageRelations), its
 // components and its advances relations among them, but the page's items' own and, for the chained
 // ones, those of the issues above them, nor more children than the page's items have, nor more of
 // its items' own rows than the page holds where it reads for them, nor more blockers' rows than its

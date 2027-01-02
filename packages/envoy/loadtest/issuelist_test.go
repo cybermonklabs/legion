@@ -889,9 +889,11 @@ func v2TenfoldCountValues(t *testing.T, corpus issuelistseed.Corpus) map[string]
 }
 
 // TestTheV2CountsTakeAValueForEachVariable runs the Job's v2_count_vars on a corpus and a roster: it
-// gives psql each variable of the counts' statements (v2TenfoldCountVariables), with the value that
-// the load client renders in its requests. A corpus that lacks one is refused, naming how many it
-// gave. Otherwise a variable that the script lacks would fail the run only after its whole load.
+// gives psql, each behind a -v of its own, every variable of the counts' statements
+// (v2TenfoldCountVariables) with its value: a filter's as the load client renders it in a request,
+// the pinner and the private project from the corpus, and the sessions and roles from the roster. A
+// corpus that lacks one is refused, naming how many it gave. Otherwise a variable that the script
+// lacks would fail the run only after its whole load.
 func TestTheV2CountsTakeAValueForEachVariable(t *testing.T) {
 	t.Parallel()
 	source, err := os.ReadFile(heapOnlyScript)
@@ -911,8 +913,14 @@ func TestTheV2CountsTakeAValueForEachVariable(t *testing.T) {
 			t.Fatal(err)
 		}
 		for name, body := range map[string]string{
-			"totals/roster-before.json": `{"reached":[],"held":[],"blocking":[]}`,
-			"run.sh":                    definitions + "\nmode=v2-tenfold out=$LOADTEST_ROOT\nv2_count_vars\nprintf '%s\\n' \"${count_vars[@]}\"\n",
+			"totals/roster-before.json": `{"reached":["s-1","s-2"],"held":["role-1"],"blocking":["s-3"]}`,
+			"run.sh": definitions + `
+mode=v2-tenfold out=$LOADTEST_ROOT
+stop_test_pg() { :; }
+copy_logs() { :; }
+v2_count_vars
+printf '%s\n' "${count_vars[@]}"
+`,
 		} {
 			if err := os.WriteFile(filepath.Join(work, name), []byte(body), 0o600); err != nil {
 				t.Fatal(err)
@@ -930,16 +938,18 @@ func TestTheV2CountsTakeAValueForEachVariable(t *testing.T) {
 		t.Fatalf("v2_count_vars: %v\n%s", err, output)
 	}
 	got := map[string]string{}
-	for line := range strings.Lines(output) {
-		if line = strings.TrimSuffix(line, "\n"); line != "-v" {
-			name, value, _ := strings.Cut(line, "=")
-			got[name] = value
+	for pair := range slices.Chunk(strings.Split(strings.TrimSuffix(output, "\n"), "\n"), 2) {
+		if len(pair) != 2 || pair[0] != "-v" {
+			t.Fatalf("v2_count_vars gives psql %q, want each variable behind a -v of its own:\n%s", pair, output)
 		}
+		name, value, _ := strings.Cut(pair[1], "=")
+		got[name] = value
 	}
 	want := v2TenfoldCountValues(t, corpus)
+	want["reached_sessions"], want["held_roles"], want["blocking_sessions"] = `{"s-1","s-2"}`, `{"role-1"}`, `{"s-3"}`
 	for name, value := range want {
 		if set, ok := got[name]; !ok || set != value {
-			t.Errorf("v2_count_vars gives the counts' %s as %q (given: %t), want %q, as the load sends it", name, set, ok, value)
+			t.Errorf("v2_count_vars gives the counts' %s as %q (given: %t), want %q", name, set, ok, value)
 		}
 	}
 	if len(got) > len(want) {
