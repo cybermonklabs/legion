@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 func cachedBuildReportBEP(xml string) string {
@@ -48,6 +51,22 @@ func buildTargetReportFixture(t *testing.T, exit int, bep string, xmls map[strin
 	}
 	t.Fatalf("reports = %+v, want //a:a_test", batch.Reports)
 	return nil, BuildRead{}
+}
+
+func TestParseBuildTargetRunReadsTheNamesOfBuildTargetRunAlone(t *testing.T) {
+	t.Parallel()
+	const id = "01940000-0000-7000-8000-00000000090a"
+	for _, push := range []int{1, 2, 10} {
+		run := BuildTargetRun(Staging{ID: uuid.MustParse(id)}, push)
+		if staging, read, err := ParseBuildTargetRun(run); err != nil || staging.String() != id || read != push {
+			t.Errorf("%s reads as staging %s, push %d, %v", run, staging, read, err)
+		}
+	}
+	for _, run := range []string{"", id, id + "/", id + "/01", id + "/+1", id + "/1/2", strings.ToUpper(id) + "/1", "{" + id + "}/1", "none/1"} {
+		if staging, push, err := ParseBuildTargetRun(run); err == nil {
+			t.Errorf("%q reads as staging %s, push %d, want an error", run, staging, push)
+		}
+	}
 }
 
 func TestBuildTargetReportsCachedXMLKeepsCases(t *testing.T) {

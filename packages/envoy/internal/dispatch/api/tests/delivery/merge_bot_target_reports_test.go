@@ -165,8 +165,8 @@ func TestMergeBotTargetReportsRouteServesAcceptedCIIntakeBatch(t *testing.T) {
 }
 
 // TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports: a build staging tests a
-// pull request that ranks by VAULT-1 on two pushes, and the list answers the batch of each on a page of
-// its own. Once VAULT is private, bob, whom its list does not name, reads each batch's run, commit,
+// pull request that ranks by VAULT-1 on its pushes 1, 2 and 10, whose order as text is another, and the
+// list answers the batch of each on a page of its own. Once VAULT is private, bob, whom its list does not name, reads each batch's run, commit,
 // results and member, but no target, test case or selected target of it, as the staging page names him
 // no test of a batch that holds a hidden pull request. Alice reads the bytes of before, and so does bob
 // while VAULT is public.
@@ -176,9 +176,11 @@ func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports(t 
 	apitest.SeedPeople(t, db, "alice", "bob")
 	apitest.CreateTestProject(t, handler, "VAULT")
 	s := stageRankedForTargetReports(t, db, outsiderRank("VAULT-1"))
-	sendTargetReportPush(t, db, s, 2, mergebot.PushRunsAgain)
+	for push := 2; push <= 10; push++ {
+		sendTargetReportPush(t, db, s, push, mergebot.PushRunsAgain)
+	}
 	var seq atomic.Uint64
-	for push := 1; push <= 2; push++ {
+	for _, push := range []int{1, 2, 10} {
 		digest, items := targetReportMessages(t, s, push, false, false)
 		apitest.ApplyCIEnvelopes(t, db.Pool, 1, &seq, items...)
 		recordAcceptedTargetRun(t, db, s, push, digest)
@@ -191,7 +193,7 @@ func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports(t 
 		return outsiderAnswer(t, handler, person(target))
 	}
 	before := read(alice)
-	for _, word := range []string{targetReportFixtureLabel, "pkg.Example.ok", `"result":"PASSED"`, `"number":17`, s.Members[0].Head, s.ID.String() + "/1", s.ID.String() + "/2"} {
+	for _, word := range []string{targetReportFixtureLabel, "pkg.Example.ok", `"result":"PASSED"`, `"number":17`, s.Members[0].Head, s.ID.String() + `/1"`, s.ID.String() + `/2"`, s.ID.String() + `/10"`} {
 		if !strings.Contains(before, word) {
 			t.Fatalf("the target reports lack %q before VAULT is private: %s", word, before)
 		}

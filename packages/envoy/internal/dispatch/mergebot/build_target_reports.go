@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
+
 	wire "github.com/sjawhar/envoy/dispatchwire/mergebot"
 	"github.com/sjawhar/envoy/internal/junit"
 )
@@ -47,6 +49,18 @@ type BuildTargetReportBatch = wire.BuildTargetReportBatch
 // BuildTargetRun names the staging push whose Build Service jobs produced the reports.
 func BuildTargetRun(s Staging, push int) string {
 	return s.ID.String() + "/" + strconv.Itoa(push)
+}
+
+// ParseBuildTargetRun reads the staging and the push back from a name that BuildTargetRun made, and refuses
+// every other text.
+func ParseBuildTargetRun(run string) (staging uuid.UUID, push int, err error) {
+	id, number, _ := strings.Cut(run, "/")
+	staging, idErr := uuid.Parse(id)
+	push, pushErr := strconv.Atoi(number)
+	if idErr != nil || pushErr != nil || run != BuildTargetRun(Staging{ID: staging}, push) {
+		return uuid.Nil, 0, fmt.Errorf("%q names no staging push of the Build Service", run)
+	}
+	return staging, push, nil
 }
 
 const buildTargetTags = "target-tags.json"

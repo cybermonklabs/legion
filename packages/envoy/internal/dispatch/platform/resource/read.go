@@ -9,16 +9,21 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // Rows are all the rows of a list in SQL. From is the statement from its from to the end of its where, with
-// its Arguments, and names the columns of the list's order. Select is the select before it. Scan gets a row of
-// Select's columns alone, and reads it with the row's Scan.
+// its Arguments, and names the columns of the list's order. Read adds the place of a page to it with an and, so
+// a where that holds an or stands in brackets: without them, a later page repeats rows. Select is the select
+// before it. Scan gets a row of Select's columns alone, and reads it with the row's Scan.
 type Rows[T any] struct {
 	Select, From string
 	Arguments    []any
 	Scan         pgx.RowToFunc[T]
+}
+
+type queryer interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
 type placedRow[T any] struct {
@@ -53,7 +58,7 @@ func withoutLast[T any](columns []T) []T { return columns[:len(columns)-1] }
 
 // Read answers the rows of page, the address of the next page, and the number of all rows. Its two
 // statements agree where q is one snapshot.
-func Read[T any](ctx context.Context, q store.Queryer, page PlacePage, rows Rows[T]) (items []T, next *string, total int, err error) {
+func Read[T any](ctx context.Context, q queryer, page PlacePage, rows Rows[T]) (items []T, next *string, total int, err error) {
 	if err := q.QueryRow(ctx, "select count(*) "+rows.From, rows.Arguments...).Scan(&total); err != nil {
 		return nil, nil, 0, err
 	}

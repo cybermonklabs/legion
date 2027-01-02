@@ -3,8 +3,6 @@ package delivery
 import (
 	"context"
 	"net/http"
-	"strconv"
-	"strings"
 
 	"github.com/google/uuid"
 
@@ -84,10 +82,11 @@ func blankMergeBotTargetReports(ctx context.Context, q store.Queryer, reads core
 	var stagings []uuid.UUID
 	var numbers []int
 	for _, batch := range batches {
-		staging, _, _ := strings.Cut(batch.Run, "/")
-		if id, err := uuid.Parse(staging); err == nil {
-			stagings = append(stagings, id)
+		staging, _, err := mergebot.ParseBuildTargetRun(batch.Run)
+		if err != nil {
+			return err
 		}
+		stagings = append(stagings, staging)
 		numbers = append(numbers, mergeBotTargetReportNumbers(batch)...)
 	}
 	ranked, err := readMergeBotStagingMembers(ctx, reads, viewer, repo, stagings)
@@ -123,11 +122,16 @@ func blankMergeBotTargetReports(ctx context.Context, q store.Queryer, reads core
 	return nil
 }
 
-func mergeBotTargetReportPlace(batch mergebot.BuildTargetReportBatch) keyset.Place {
-	staging, number, _ := strings.Cut(batch.Run, "/")
-	id, _ := uuid.Parse(staging)
-	push, _ := strconv.ParseInt(number, 10, 64)
-	return keyset.Place{keyset.UUIDValue(id), keyset.IntegerValue(push)}
+func mergeBotTargetReportPlaces(batches []mergebot.BuildTargetReportBatch) (map[string]keyset.Place, error) {
+	places := make(map[string]keyset.Place, len(batches))
+	for _, batch := range batches {
+		staging, push, err := mergebot.ParseBuildTargetRun(batch.Run)
+		if err != nil {
+			return nil, err
+		}
+		places[batch.Run] = keyset.Place{keyset.UUIDValue(staging), keyset.IntegerValue(int64(push))}
+	}
+	return places, nil
 }
 
 func mergeBotTargetReportNumbers(batch mergebot.BuildTargetReportBatch) []int {

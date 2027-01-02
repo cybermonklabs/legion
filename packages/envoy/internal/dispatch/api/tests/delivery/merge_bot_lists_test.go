@@ -69,6 +69,8 @@ func recordRefusedMerge(t *testing.T, db *store.Store, repo string, at time.Time
 		repo, stagingDayRow(t, db, repo, at, members), at, refusal, layers)
 }
 
+// TestTheMergeBotsRecordListsPageTheRecordsOfTheWholeAnswer records the fifth hour of the day before its
+// first ones, so that the order of the groups' judgements and of the journal's ids is not the order of time.
 func TestTheMergeBotsRecordListsPageTheRecordsOfTheWholeAnswer(t *testing.T) {
 	t.Parallel()
 	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
@@ -76,12 +78,12 @@ func TestTheMergeBotsRecordListsPageTheRecordsOfTheWholeAnswer(t *testing.T) {
 	at := func(hours int) time.Time { return day.Add(time.Duration(hours) * time.Hour) }
 	for _, list := range recordLists {
 		repo := "acme/" + list.member
-		for i, hours := range []int{-3, -2, 0, 1, 1, 1, 5, 24} {
+		for i, hours := range []int{-3, -2, 5, 0, 1, 1, 1, 24} {
 			list.record(t, db, repo, at(hours), []mergebot.Member{{Number: i + 1, Head: fmt.Sprintf("head-%d", i)}})
 		}
 		list.record(t, db, "acme/other-"+list.member, at(1), nil)
 	}
-	for i, hours := range []int{2, 1, 9, 3, 3, 2, 25, 25} {
+	for i, hours := range []int{2, 1, 25, 9, 3, 3, 2, 25} {
 		apitest.SeedExec(t, db, "the staging's end", `update merge_bot_stagings set ended_at=$2
 			where repo='acme/stagings' and (members->0->>'number')::int=$1`, i+1, at(hours))
 	}
@@ -131,6 +133,22 @@ func TestTheMergeBotsRecordListsPageTheRecordsOfTheWholeAnswer(t *testing.T) {
 			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, list.address+"?repo=acme/widgets&day=2026-12-07", nil, "alice"), http.StatusNotFound, "FEATURE_OFF")
 		}
 	})
+}
+
+func TestTheCountOfTheMergeBotsGroupsReadsNoRank(t *testing.T) {
+	t.Parallel()
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	database := storetest.Open(t)
+	ranks := storetest.NewCommitBetweenReads("select distinct (pull->>'number')::int")
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.New(day), Store: storetest.TracedStore(t, database, ranks), Register: apptest.RegisterModules})
+	recordGroup(t, database, "acme/widgets", day, []mergebot.Member{{Number: 7, Head: "head-seven", Rank: outsiderRank("HUB-1")}})
+	for limit, reads := range map[int]bool{0: false, 1: true} {
+		ranks.Arm(func() {})
+		page := apitest.ReadListPage(t, handler, apitest.NewDispatchRequest(t, http.MethodGet, fmt.Sprintf("%s?repo=acme/widgets&day=2026-12-07&limit=%d", groupList.address, limit), nil, "alice"))
+		if page.Total != 1 || len(page.Items) != limit || ranks.Fired() != reads {
+			t.Errorf("limit=%d answers %d of %d groups and reads the day's ranks: %t, want %d of 1 and %t", limit, len(page.Items), page.Total, ranks.Fired(), limit, reads)
+		}
+	}
 }
 
 // TestAPageOfTheMergeBotsRecordsJudgesAPullRequestByTheWholeDay reads records that rank one pull

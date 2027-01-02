@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
@@ -117,9 +118,11 @@ func (h mergeBotHandlers) groups(ctx context.Context, in *mergebotops.GroupsInpu
 		if err != nil {
 			return err
 		}
-		sight, err := readMergeBotGroupPageSight(ctx, tx, records, viewer, repo, day, groups)
-		if err != nil {
-			return err
+		var sight mergeBotSight
+		if page.Limit > 0 {
+			if sight, err = readMergeBotGroupPageSight(ctx, tx, records, viewer, repo, day, groups); err != nil {
+				return err
+			}
 		}
 		answer.Body.Items, answer.Body.Next, answer.Body.Total = mergeBotGroupRows(groups, sight), next, total
 		return nil
@@ -184,8 +187,12 @@ func (h mergeBotHandlers) targetReports(ctx context.Context, in *mergebotops.Tar
 		if err := blankMergeBotTargetReports(ctx, tx, records, viewer, repo, batches); err != nil {
 			return err
 		}
+		places, err := mergeBotTargetReportPlaces(batches)
+		if err != nil {
+			return err
+		}
 		answer.Body.Total = len(batches)
-		answer.Body.Items, answer.Body.Next = keyset.Sort(page.Page, batches, mergeBotTargetReportPlace)
+		answer.Body.Items, answer.Body.Next = keyset.Sort(page.Page, batches, func(batch mergebot.BuildTargetReportBatch) keyset.Place { return places[batch.Run] })
 		return nil
 	})
 }
