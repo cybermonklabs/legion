@@ -115,7 +115,7 @@ func TestAPlanChangedBeforeTextBindingIsLoggedAndRetriedFromANewSnapshot(t *test
 	registry.Ordered(worker, taskway.Run{Generation: machine.Claim().Generation})
 	runs.serve(taskway.NewAgents(), registry, r.sup.post, st, time.Now, quietLogger())
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: board, dispatchProject: "LEGION", projectID: r.project,
-		outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramRole: func(claim.Role) bool { return true },
+		outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramOf: everyRoleOnClaudeCode,
 		life: ctx, log: slog.New(slog.NewJSONHandler(logged, nil)), issueReconcileWake: make(chan struct{}, 1)}
 	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	err = w.runSelectedTask(ctx, board, board.snapshot, slot, attempt)
@@ -187,7 +187,7 @@ func TestARefusedLaunchOfARoleByCommandSavesItsTextAtAPacedRead(t *testing.T) {
 	t.Parallel()
 	p := newProducingLaunchRig(t)
 	board := &textSavingDispatch{pacedLaunchDispatch: p.dispatch}
-	p.w.dispatch, p.w.agentProgramRole = board, func(role claim.Role) bool { return role == claim.RoleImplementer }
+	p.w.dispatch, p.w.agentProgramOf = board, agentPrograms(func(role claim.Role) bool { return role == claim.RoleImplementer }, onClaudeCode)
 	p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
 	p.deliverSettled()
 	p.waiting(1, staleLaunch.Code)

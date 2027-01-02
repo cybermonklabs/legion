@@ -99,6 +99,9 @@ func openMoveRecords(t *testing.T, url string) *moveRecords {
 
 func followMovesOn(t *testing.T, rig *sessionConsumerRig, clk clock.Clock) *moveRecords {
 	t.Helper()
+	if relays, has := rig.deps.consumers.relay.(*sessionRelays); has && relays.owned.Load() {
+		t.Fatal("the rig's relays own their sessions already, and their loop reads the records of moves: follow the records first, as main.go does")
+	}
 	records, delivery, api := openMoveRecords(t, testnats.URL(t)), rig.deps.consumers, bus.TransferReads(rig.harness.client)
 	records.delivery, records.reads = delivery, &moveReads{Requester: api.Requests}
 	api.Requests = records.reads

@@ -1,4 +1,4 @@
-import type { Agent, UserAgentStates } from "../../api/types";
+import type { Agent, UserAgentStates } from "@legion/contracts";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import type { NeedsYouBySession } from "./ask-tally";
 import { orderAgents } from "./logic/agent-order";

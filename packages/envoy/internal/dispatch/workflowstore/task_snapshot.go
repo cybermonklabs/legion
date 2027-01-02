@@ -366,6 +366,7 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		)
 		select s.task_id, s.task_key, s.readiness_revision, coalesce(s.attempt::text, ''), coalesce(s.result_attempt::text, ''),
 		       coalesce(s.release_id::text, ''), s.closed_at, s.cancelled, s.cancel_reason, coalesce(s.fixes_defect::text, ''), s.archive,
+		       s.cancellation_plan_id::text, s.cancellation_plan_version,
 		       case when not s.cancelled and (s.closed_at is not null or s.result_attempt is not null) then exists (
 		           select 1 from workflow_task_failure_rounds r
 		           where r.issue_key = s.issue_key and r.merged_into is null and coalesce(s.attempt, s.result_attempt) = any(r.failed)
@@ -376,10 +377,15 @@ func (w *TaskWorkflow) readTaskAttempts(ctx context.Context, q store.Queryer) er
 		where s.issue_key = $1 order by s.task_id, s.task_key`, func(row pgx.Rows) error {
 		var slot TaskSlot
 		var state taskSlotState
+		var cancelPlan *string
+		var cancelVersion *int64
 		if err := row.Scan(&slot.ID, &slot.Key, &slot.ReadinessRevision, &slot.Attempt, &state.resultAttempt, &slot.ReleaseID,
-			&slot.ClosedAt, &slot.Cancelled, &slot.CancelReason, &state.fixesDefect, &slot.Archive, &state.failedWhenClosed,
-			&slot.CompletedWithoutCommit); err != nil {
+			&slot.ClosedAt, &slot.Cancelled, &slot.CancelReason, &state.fixesDefect, &slot.Archive, &cancelPlan, &cancelVersion,
+			&state.failedWhenClosed, &slot.CompletedWithoutCommit); err != nil {
 			return err
+		}
+		if cancelPlan != nil && cancelVersion != nil {
+			slot.Cancellation = &report.TaskCancellation{PlanID: *cancelPlan, Version: *cancelVersion}
 		}
 		if slot.Key == PlanningTaskKey {
 			slot.Role = w.PlanCustody.Role
@@ -562,14 +568,14 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 	if err := readTaskRows(ctx, q, issue, `
 		select run_id::text, launch, session, retired, agent_key, placement,
 		       coalesce(end_result, ''), coalesce(readiness_revision, 0), execution_model, ended_at, (scope_end->>'at')::timestamptz,
-		       coalesce(review_base, ''), coalesce(binding_id::text, ''), review_comparison, durable_reports
+		       coalesce(review_base, ''), coalesce(binding_id::text, ''), review_comparison, durable_reports, worker_key_thumbprint is not null
 		from workflow_run_launches where issue_key = $1 order by run_id, launch`, func(row pgx.Rows) error {
 		var id, binding string
 		var launch AttemptLaunch
 		var durableReports bool
 		if err := row.Scan(&id, &launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement,
 			&launch.EndResult, &launch.ReadinessRevision, &launch.ExecutionModel, &launch.EndedAt, &launch.ScopeEndedAt,
-			&launch.ReviewBase, &binding, &launch.ReviewComparison, &durableReports); err != nil {
+			&launch.ReviewBase, &binding, &launch.ReviewComparison, &durableReports, &launch.WorkerKeyBound); err != nil {
 			return err
 		}
 		if durableReports {

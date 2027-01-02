@@ -2,10 +2,14 @@ package session
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
 
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
 )
@@ -64,6 +68,66 @@ func TestAMoveLeavesARecordItCannotFenceAsItWas(t *testing.T) {
 			}
 			if after.Revision != before.Revision || !bytes.Equal(after.Value, before.Value) {
 				t.Fatalf("the refused move wrote revision %d over %d: %s", after.Revision, before.Revision, after.Value)
+			}
+		})
+	}
+}
+
+type unansweredReads struct {
+	nats.KeyValue
+	base       bus.KeyValue
+	unanswered func(key string) bool
+}
+
+func (r *unansweredReads) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	if r.unanswered(key) {
+		return nil, nats.ErrTimeout
+	}
+	return r.base.NewestFromLeader(ctx, key)
+}
+
+func TestAnOpenMoveIsRefusedByItsHeadWhereAChunkGetsNoAnswer(t *testing.T) {
+	t.Parallel()
+	const person = "person:ada@example.com"
+	old := KnownSession{SessionID: "ses_move_unread", Principal: "service:legacy", KeyThumbprint: "old-key", Topics: kvchunktest.Topics("one", 400)}
+	destination := RegistrationMove{PriorPrincipal: old.Principal, PriorKey: old.KeyThumbprint, SandboxUID: "destination"}
+	another := destination
+	another.SandboxUID = "another"
+	everyKey := func(string) bool { return true }
+	for _, tc := range []struct {
+		name       string
+		principal  string
+		moves      []RegistrationMove
+		unanswered func(key string) bool
+		want       error
+	}{
+		{"another Sandbox of the person", person, []RegistrationMove{another}, kvchunk.IsChunkKey, ErrRegistrationMoveMismatch},
+		{"the earlier owner", old.Principal, nil, kvchunk.IsChunkKey, ErrRegistrationMoveMismatch},
+		{"the destination", person, []RegistrationMove{destination}, kvchunk.IsChunkKey, ErrPrincipalUnrecorded},
+		{"another Sandbox, whose head read gets no answer", person, []RegistrationMove{another}, everyKey, ErrPrincipalUnrecorded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			known := openKnownOn(t, kvchunktest.SmallPayloadNATS(t), stillNow())
+			if err := register(t, known, old); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := known.AdmitRegistration(ctx, old.SessionID, person, nil, nil, destination); err != nil {
+				t.Fatalf("open the move: %v", err)
+			}
+			base := known.watch().KV()
+			if len(kvchunktest.LiveChunkKeys(t, base.Legacy())) == 0 {
+				t.Fatal("the record is not chunked")
+			}
+			reads := &unansweredReads{KeyValue: base.Legacy(), base: base, unanswered: func(string) bool { return false }}
+			useKnownKV(t, known, reads)
+			if copied, found := known.Get(old.SessionID); !found || copied.PendingMove == nil {
+				t.Fatalf("the listener's copy is %+v (found %t), want the open move", copied, found)
+			}
+			reads.unanswered = tc.unanswered
+			if _, _, err := known.JudgeRegistration(ctx, old.SessionID, tc.principal, nil, tc.moves...); !errors.Is(err, tc.want) {
+				t.Fatalf("the registration is judged %v, want %v", err, tc.want)
 			}
 		})
 	}

@@ -56,6 +56,7 @@ type meInboxEntry struct {
 	Ask          *meInboxAsk              `json:"ask,omitempty"`
 	Thread       *displaymodel.MyReplyRow `json:"thread,omitempty"`
 	PriorityRank *meInboxPriorityRank     `json:"priority_rank,omitempty"`
+	Labels       []string                 `json:"labels" nullable:"false"`
 }
 
 type meInboxAsk struct {
@@ -241,6 +242,10 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	if err != nil {
 		return MeInbox{}, err
 	}
+	labels, err := decodeInboxLabels(page.Labels)
+	if err != nil {
+		return MeInbox{}, err
+	}
 	threadGates := gates
 	if request.State != inbox.StateInbox {
 		threadGates = nil
@@ -270,7 +275,7 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 			}
 			reader.Prime(request.Schema, stored)
 		}
-		asks, askRanks = ShapeInboxAsks(reads, s.askRouteReachReader(groupCtx), reader), ranks
+		asks, askRanks = ShapeInboxAsks(reads, s.askRouteReachReader(groupCtx, reads), reader), ranks
 		reader.Resolve()
 		return s.meInboxAtTheCut(ctx, asks, request.Trees, meInboxAskPlaces(page.Entries))
 	})
@@ -304,17 +309,23 @@ func (s *Server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	}
 	_, atCut := asof.CutFrom(ctx)
 	for position, entry := range page.Entries {
-		item := meInboxEntry{Kind: inbox.KindThread, Type: entry.Type, At: apiform.Timestamp(entry.At)}
+		item := meInboxEntry{Kind: inbox.KindThread, Type: entry.Type, At: apiform.Timestamp(entry.At), Labels: []string{}}
 		switch entry.Kind {
 		case inbox.KindAsk:
 			ask := asks[entry.Index]
 			item.Kind, item.PriorityRank = inbox.KindAsk, askRanks[entry.Index]
 			item.Ask = &meInboxAsk{InboxAsk: ask, OpenedEventID: *ask.OpenedEventID}
+			if ask.Issue != nil {
+				item.Labels = labelsOf(labels, ask.Issue.Key)
+			}
 			if atCut {
 				asof.LeaveOut(ctx, fmt.Sprintf("/items/%d/priority_rank", position))
 			}
 		case inbox.KindThread:
 			item.Thread, item.PriorityRank = &threads[entry.Index], threadRanks[entry.Index]
+			if issue := item.Thread.Issue; issue != nil {
+				item.Labels = labelsOf(labels, issue.Key)
+			}
 		case inbox.KindAgent:
 			item.Thread = &agents[entry.Index]
 		}
@@ -425,7 +436,8 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (asking.Thread,
 	}
 	sides := make(map[string]conversationkit.CommentSideRows)
 	for _, record := range row.ReplySides {
-		if err := addCommentSideRow(record, commentSideKindColumn, commentSideFields, sides); err != nil {
+		fields := record.FieldCount()
+		if err := addCommentSideRow(record, fields-1, fields, sides); err != nil {
 			return asking.Thread{}, err
 		}
 	}
@@ -482,11 +494,6 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (asking.Thread,
 	}
 	return parts, nil
 }
-
-const (
-	commentSideKindColumn = 12
-	commentSideFields     = 13
-)
 
 func (s *Server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow, checkInNow time.Time) ([]displaymodel.MyReplyRow, []*meInboxPriorityRank, error) {
 	threads := make([]displaymodel.MyReplyRow, len(rows))
@@ -563,6 +570,26 @@ func decodeInboxTitles(records []inbox.Record) (map[string]string, error) {
 		titles[session] = title
 	}
 	return titles, nil
+}
+
+func decodeInboxLabels(records []inbox.Record) (map[string][]string, error) {
+	labels := make(map[string][]string, len(records))
+	for _, record := range records {
+		var key string
+		var carried []string
+		if err := record.Scan(&key, &carried); err != nil {
+			return nil, fmt.Errorf("read an inbox issue's labels: %w", err)
+		}
+		labels[key] = carried
+	}
+	return labels, nil
+}
+
+func labelsOf(labels map[string][]string, issue string) []string {
+	if carried, held := labels[issue]; held {
+		return carried
+	}
+	return []string{}
 }
 
 func decodeInboxTrees(records []inbox.Record) (map[texttrees.Key]json.RawMessage, error) {

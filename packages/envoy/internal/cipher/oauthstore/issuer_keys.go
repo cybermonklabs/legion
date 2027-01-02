@@ -480,8 +480,8 @@ func (s *Store) AddIssuerKey(ctx context.Context) (string, error) {
 // presented and verified under that key: NULL where none may, and infinity where one has no
 // expiry. Each credential counts on its own row, until its own end:
 //
-//   - an access token, while active and unexpired, until its expiry. Its launcher credential's
-//     state does not end it (GetAccessTokenSession reads the row alone);
+//   - an access token, while active and unexpired, until its expiry. Neither its launcher
+//     credential's state nor an end of the authority that it comes from takes it out of the count;
 //   - a narrowed token, while active and unexpired, while the launcher credential it names is not
 //     revoked and the access token it was traded from, where it names one, is stored, active and
 //     unexpired, until its own expiry;

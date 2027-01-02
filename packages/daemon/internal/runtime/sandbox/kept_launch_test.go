@@ -41,9 +41,9 @@ func withBrokerAndOverlay(o *Options) {
 func restartedOver(t *testing.T, g *rig, loc runtime.Locator, move func(*Options)) *Runtime {
 	t.Helper()
 	r2 := secondRuntime(t, g, move)()
-	g.connectRunning(workerToken, loc.Sandbox.Generation)
-	g.eventually("the tester's launcher to report its child to the restarted daemon", func() bool {
-		state, connected := r2.launchers.State(workerToken, loc.Sandbox.PodUID)
+	g.connectRunning(loc.Claim, loc.Sandbox.Generation)
+	g.eventually("the role's launcher to report its child to the restarted daemon", func() bool {
+		state, connected := r2.launchers.State(loc.Claim, loc.Sandbox.PodUID)
 		return connected && state.Child != nil
 	})
 	return r2

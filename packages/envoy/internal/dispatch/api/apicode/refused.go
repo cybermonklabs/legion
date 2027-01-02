@@ -16,8 +16,8 @@ type Refused struct {
 	// Scope is the OAuth scope a missing-scope refusal names, from which the server writes the
 	// challenge header, and is empty for every other refusal.
 	Scope string
-	// Input is the member of the request's body that the refusal rests on, and is empty for a refusal
-	// that rests on none.
+	// Input is the member of the request's body, or the key of its query, that the refusal rests on,
+	// and is empty for a refusal that rests on none.
 	Input string
 	Cause error
 }
@@ -32,7 +32,8 @@ func Refuse(code Code, format string, args ...any) *Refused {
 	return &Refused{Code: code, Message: fmt.Sprintf(format, args...)}
 }
 
-// RefuseInput is Refuse for a refusal that rests on the member input of the request's body.
+// RefuseInput is Refuse for a refusal that rests on input, a member of the request's body or a key of
+// its query.
 func RefuseInput(input string, code Code, format string, args ...any) *Refused {
 	refused := Refuse(code, format, args...)
 	refused.Input = input

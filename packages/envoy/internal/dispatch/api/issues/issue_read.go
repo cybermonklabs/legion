@@ -71,7 +71,7 @@ func (s *Server) getIssue(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if read.Route != nil || IssueClaimSession(read.Claim) != "" {
-		roster := s.RouteRosterOrUnknown(r.Context())
+		roster := s.RouteRosterOrUnknown(r.Context(), []core.RouteAndClaim{{Route: read.Route, Claim: read.Claim}})
 		read.IssueRouteReach = roster.Reach(read.Route)
 		read.IssueClaimLiveness = roster.ClaimLiveness(read.Claim, time.Now())
 	}

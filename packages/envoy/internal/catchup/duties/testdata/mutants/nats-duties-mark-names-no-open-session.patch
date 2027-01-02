@@ -3,9 +3,9 @@
 # must fail: TestANewSessionWaitsOnlyForTheSessionsWithoutACopy
 --- a/packages/envoy/internal/catchup/duties/comparison.go
 +++ b/packages/envoy/internal/catchup/duties/comparison.go
-@@ -400,7 +400,7 @@
- 			return err
- 		}
+@@ -398,7 +398,7 @@
+ 	if of, err := stores.DecodeCompared(duty.UncopiedFor); err != nil || of.SameStores(r.stores) {
+ 		return err
  	}
 -	open := slices.Clone(r.uncopied)
 +	open := []string{}

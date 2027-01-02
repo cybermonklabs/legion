@@ -4,7 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -25,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/taskbranch"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -93,7 +99,8 @@ func (p *launcherPods) Resume(ctx context.Context, prev *runtime.Locator, spec r
 
 type launcherConnections struct {
 	agentProgramRuntime
-	pods *launcherPods
+	pods     *launcherPods
+	identity *fake.Conn
 }
 
 func (c launcherConnections) AgentConnection(_ claim.Token, podUID string, _ uint64) (uint64, bool) {
@@ -102,17 +109,32 @@ func (c launcherConnections) AgentConnection(_ claim.Token, podUID string, _ uin
 	return 1, podUID == c.pods.pod
 }
 
+func (c launcherConnections) AgentPodToken(ctx context.Context, _ claim.Token, _ string, _ uint64) (string, error) {
+	return c.identity.AgentSecretsToken(ctx)
+}
+
 type oldPodBoard struct {
 	*taskwayRelaunchBoard
 	confirming func()
+	bindings   []report.Binding
+	loseReply  bool
+	lostLaunch *dispatch.WorkflowLaunch
 }
 
 func (b *oldPodBoard) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, number uint64, input report.Binding) (report.Confirmation, error) {
+	b.bindings = append(b.bindings, input)
 	if confirming := b.confirming; confirming != nil {
 		b.confirming = nil
 		confirming()
 	}
-	return b.taskwayRelaunchBoard.ConfirmTaskLaunch(ctx, issue, attempt, number, input)
+	confirmed, err := b.taskwayRelaunchBoard.ConfirmTaskLaunch(ctx, issue, attempt, number, input)
+	if err == nil && b.loseReply && input.Session != "" {
+		b.loseReply = false
+		b.lostLaunch = &dispatch.WorkflowLaunch{Number: number, Session: input.Session, BindingID: input.BindingID,
+			WorkerKeyBound: input.WorkerKey != nil, Placement: confirmed.Placement, ReportWriteRoute: confirmed.ReportWriteRoute}
+		return report.Confirmation{}, io.ErrUnexpectedEOF
+	}
+	return confirmed, err
 }
 
 type oldPodRig struct {
@@ -124,13 +146,30 @@ type oldPodRig struct {
 	machine  *supervise.Machine
 	board    *oldPodBoard
 	w        *workflowRuntime
+	task     string
+	attempt  string
 	team     string
+	earlier  []dispatch.WorkflowAttempt
 	model    string
 	logs     *testlog.Buffer
 	holdSend atomic.Bool
 }
 
+func onClaudeCode(claim.Role) runtime.Backend { return runtime.BackendClaude }
+
+func everyRoleOnClaudeCode(claim.Role) string { return shimwire.AgentProgramClaudeCode }
+
 func newOldPodRig(t *testing.T, moves bool) *oldPodRig {
+	t.Helper()
+	return newOldPodRigOn(t, moves, onClaudeCode)
+}
+
+func newOldPodRigOn(t *testing.T, moves bool, backendFor func(claim.Role) runtime.Backend) *oldPodRig {
+	t.Helper()
+	return newOldPodRigWithRegistrar(t, moves, backendFor, nil, nil)
+}
+
+func newOldPodRigWithRegistrar(t *testing.T, moves bool, backendFor func(claim.Role) runtime.Backend, registrar supervise.Registrar, clock supervise.Clock) *oldPodRig {
 	t.Helper()
 	ctx := t.Context()
 	r := &oldPodRig{issueRig: newIssueRig(t), st: taskCustodyTestStore(t), conn: fake.NewConn(), logs: &testlog.Buffer{},
@@ -148,16 +187,24 @@ func newOldPodRig(t *testing.T, moves bool) *oldPodRig {
 		t.Fatal(err)
 	}
 	role := func(claim.Role) bool { return moves }
+	programOf := agentPrograms(role, backendFor)
 	deps := &r.sup.deps
 	r.sup.store, deps.Store = r.st, r.st
-	deps.Runtime, deps.Conns = r.pods, taskway.Conns(r.conns, registry, launcherConnections{pods: r.pods})
+	deps.Runtime, deps.Conns = r.pods, taskway.Conns(r.conns, registry, launcherConnections{pods: r.pods, identity: r.conn})
 	deps.TaskClaim, deps.TaskProcessHeld = r.st.HasTaskClaim, r.st.TaskProcessHeld
 	deps.ProjectReleaseHolds = r.holdSend.Load
 	deps.AgentRun = runs.ordered
-	deps.TaskByCommand = taskByCommand(role, r.pods, runs)
+	deps.TaskByCommand = taskByCommand(programOf, r.pods, runs)
+	deps.TaskWorkerKeyReady = runs.readsIssuesOf
+	if clock != nil {
+		deps.Clock, deps.Timeouts.Probe = clock, time.Hour
+	}
+	if registrar != nil {
+		deps.Secrets, deps.Registrar = enrollsEveryPod{}, registrar
+	}
 	deps.Specs = taskLeftSpecs{repository: ghrepo.MustParse("acme/widgets"), Specs: specs{
 		stateDir: t.TempDir(), project: r.project, prompts: composer, commandPrompts: command, appOwners: noAppOwners, log: log,
-		agentRole: role, agentRun: runs.ordered, backendFor: func(claim.Role) runtime.Backend { return runtime.BackendClaude },
+		agentRole: role, agentRun: runs.ordered, backendFor: backendFor,
 		runtime: r.pods, oldPods: &sync.Map{}, models: []string{anotherModel},
 	}}
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
@@ -169,27 +216,41 @@ func newOldPodRig(t *testing.T, moves bool) *oldPodRig {
 		t.Fatal(err)
 	}
 	r.conns.Register(r.token, r.conn)
-	take, err := r.st.ReserveTaskTake(ctx, custodyTestIssue, "build", 5)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := r.st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
-		t.Fatal(err)
-	}
-	r.team = take.TeamRun
-	if _, err := r.st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: "build", Attempt: custodyTestAttempt, Launch: 1}, r.team, r.token); err != nil {
-		t.Fatal(err)
-	}
 	r.board = &oldPodBoard{taskwayRelaunchBoard: &taskwayRelaunchBoard{store: r.st, texts: map[claim.TaskLaunch]*report.SavedTaskText{}}}
 	r.w = &workflowRuntime{pool: r.st.Pool(), bootStore: r.st, dispatch: r.board, dispatchProject: "LEGION", projectID: r.project,
-		outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramRole: role, log: log}
+		outbox: &outbox{supervisor: r.sup}, agentRuns: runs, agentProgramOf: programOf, log: log}
 	r.w.taskIssues = &taskIssueQueue{work: r.w}
+	r.reserves("build", custodyTestAttempt)
 	return r
+}
+
+// reserves makes attempt of task the one that the worker gets next. Dispatch has accepted the report of the one
+// before it.
+func (r *oldPodRig) reserves(task, attempt string) {
+	r.t.Helper()
+	ctx := r.t.Context()
+	if r.task != "" {
+		reported, launch := r.current(), r.launch()
+		reported.Report = &report.Receipt{ID: "report-of-" + r.task, Issue: custodyTestIssue, Run: r.attempt,
+			Launch: launch.Launch, Session: launch.Session, Status: report.Accepted}
+		r.earlier = append(r.earlier, reported)
+	}
+	take, err := r.st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if err := r.st.RecordTaskTake(ctx, take, attempt); err != nil {
+		r.t.Fatal(err)
+	}
+	r.task, r.attempt, r.team, r.board.task, r.board.lostLaunch = task, attempt, take.TeamRun, task, nil
+	if _, err := r.st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: task, Attempt: attempt, Launch: 1}, r.team, r.token); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 func (r *oldPodRig) launch() store.SavedTaskLaunch {
 	r.t.Helper()
-	launch, found, err := r.st.LatestTaskLaunch(r.t.Context(), custodyTestIssue, "build", custodyTestAttempt)
+	launch, found, err := r.st.LatestTaskLaunch(r.t.Context(), custodyTestIssue, r.task, r.attempt)
 	if err != nil || !found {
 		r.t.Fatalf("read the task's latest launch: found %t, %v", found, err)
 	}
@@ -198,11 +259,18 @@ func (r *oldPodRig) launch() store.SavedTaskLaunch {
 
 func (r *oldPodRig) pass() {
 	r.t.Helper()
-	ctx := r.t.Context()
-	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: r.team, Current: true,
-		Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: "acme/widgets", Model: r.model}}
+	if err := r.reconcileLaunch(); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// current is the attempt of the task as Dispatch shows it.
+func (r *oldPodRig) current() dispatch.WorkflowAttempt {
+	r.t.Helper()
+	attempt := dispatch.WorkflowAttempt{ID: r.attempt, TaskKey: r.task, TeamRun: r.team, Current: true,
+		Definition: dispatch.WorkflowTask{ID: r.task, Role: "implementer", Repository: "acme/widgets", Model: r.model}}
 	for number := uint64(1); number <= r.launch().Launch; number++ {
-		saved, err := r.st.ReadTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: "build", Attempt: custodyTestAttempt, Launch: number}, r.team)
+		saved, err := r.st.ReadTaskLaunch(r.t.Context(), claim.TaskLaunch{Issue: custodyTestIssue, Task: r.task, Attempt: r.attempt, Launch: number}, r.team)
 		if err != nil {
 			r.t.Fatal(err)
 		}
@@ -211,11 +279,19 @@ func (r *oldPodRig) pass() {
 				Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: "acme/widgets"}})
 		}
 	}
-	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{attempt}}
-	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: r.team, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
-	if err := r.w.runSelectedTask(ctx, r.board, snapshot, slot, attempt); err != nil {
-		r.t.Fatal(err)
+	if lost := r.board.lostLaunch; lost != nil && !slices.Contains(r.board.retired, lost.Number) {
+		attempt.Launches = append(attempt.Launches, *lost)
 	}
+	return attempt
+}
+
+func (r *oldPodRig) reconcileLaunch() error {
+	r.t.Helper()
+	attempt := r.current()
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+		Attempts: append(slices.Clone(r.earlier), attempt)}
+	slot := dispatch.WorkflowTaskSlot{Key: r.task, TeamRun: r.team, Attempt: r.attempt, LaunchReady: true, ReadinessRevision: 6}
+	return r.w.runSelectedTask(r.t.Context(), r.board, snapshot, slot, attempt)
 }
 
 func (r *oldPodRig) handle(events ...supervise.Event) {
@@ -327,6 +403,33 @@ func TestARoleMovesInItsConversationWithItsFirstStartInAPodThatRunsItsProgram(t 
 	}
 }
 
+func TestAnOhMyPiImplementerGoesTheOldWayInAPodThatRunsOnlyClaudeCode(t *testing.T) {
+	t.Parallel()
+	r := newOldPodRigOn(t, true, func(claim.Role) runtime.Backend { return runtime.BackendOmp })
+	r.pods.replacePod("pod-old", shimwire.AgentProgramClaudeCode)
+	r.pass()
+	r.wantStarts(oldWay)
+	r.wantUncharged()
+	if logs := r.logs.String(); !strings.Contains(logs, oldPodStartLine) || !strings.Contains(logs, "program="+shimwire.AgentProgramOhMyPi) {
+		t.Errorf("the start in the old pod is not logged as one that waits for a pod that runs %s:\n%s", shimwire.AgentProgramOhMyPi, logs)
+	}
+	r.readyThenPass()
+	r.wantTask(1)
+	r.takesTheTask()
+	session := r.machine.Claim().Session
+
+	r.pods.replacePod("pod-new", shimwire.AgentProgramOhMyPi)
+	r.dies()
+	r.pass()
+	r.wantStarts(oldWay, shimwire.AgentProgramOhMyPi)
+	r.wantUncharged()
+	if resumed := r.rt.CallsOf("Resume"); len(resumed) != 1 || resumed[0].Spec.ResumeSessionID != session {
+		t.Fatalf("the start in the new pod resumed %+v, want the conversation %s", resumed, session)
+	}
+	r.readyThenPass()
+	r.wantTask(1, 2)
+}
+
 func TestARoleStartsItsProgramWhereItsIssueHasNoPod(t *testing.T) {
 	t.Parallel()
 	r := newOldPodRig(t, true)
@@ -338,6 +441,240 @@ func TestARoleStartsItsProgramWhereItsIssueHasNoPod(t *testing.T) {
 	if logs := r.logs.String(); strings.Contains(logs, oldPodStartLine) {
 		t.Errorf("a start that made its pod is logged as one in an older pod:\n%s", logs)
 	}
+}
+
+func TestAConvertedPodBindsTheBrokerConfirmedLoginOnItsFirstTaskLaunch(t *testing.T) {
+	t.Parallel()
+	clock := newWaveClock()
+	broker := &expiringBroker{t: t, clock: clock}
+	server := httptest.NewServer(broker)
+	defer server.Close()
+	r := newOldPodRigWithRegistrar(t, true, onClaudeCode, testWorkerRegistrar(t, server), nil)
+	worker, expectedKey := r.startConvertedTaskWorker(r.pass)
+	testwait.Eventually(t, "the launcher's conversation to be announced and its registration to return", func() bool {
+		c := r.machine.View().Claim
+		return c.State == supervise.StateReady && c.PodSessionRegistered == c.Locator.Incarnation
+	})
+	testwait.Returns(t, "the broker callback to settle", r.machine.Wait)
+	r.pass()
+	r.wantRegisteredTaskBinding(worker, expectedKey)
+}
+
+func TestRegistrationRetryWakesTheTaskThatWaitedForTheWorkerKey(t *testing.T) {
+	t.Parallel()
+	clock := newWaveClock()
+	broker := &expiringBroker{t: t, clock: clock}
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if attempts.Add(1) == 1 {
+			http.Error(w, "registration temporarily unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		broker.ServeHTTP(w, req)
+	}))
+	defer server.Close()
+	r := newOldPodRigWithRegistrar(t, true, onClaudeCode, testWorkerRegistrar(t, server), clock)
+	wakes := make(chan claim.Token, 4)
+	runs := r.w.agentRuns
+	runs.mu.Lock()
+	runs.readIssues = func(token claim.Token) { wakes <- token }
+	runs.mu.Unlock()
+
+	worker, expectedKey := r.startConvertedTaskWorker(r.pass)
+	testwait.Eventually(t, "the worker to be ready after the failed initial registration", func() bool {
+		return r.machine.Published().State == supervise.StateReady && attempts.Load() == 1
+	})
+	testwait.Returns(t, "the failed registration to settle", r.machine.Wait)
+	r.pass()
+	before := r.launch()
+	if before.Session != "" || len(wakes) != 0 || slices.ContainsFunc(r.board.bindings, func(b report.Binding) bool {
+		return b.Session != ""
+	}) {
+		t.Fatal("the worker's task was bound or woken before the broker confirmed its key")
+	}
+	if _, err := r.board.TaskLaunchText(t.Context(), before.TaskLaunch, worker, before.TaskLaunchProof); err == nil {
+		t.Fatal("the worker could read its task before the broker confirmed its key")
+	}
+
+	clock.advance(time.Minute)
+	testwait.Returns(t, "the successful broker retry and its callback to settle", r.machine.Wait)
+	writes := broker.taken()
+	if attempts.Load() != 2 || len(writes) != 1 || writes[0].session != worker || writes[0].thumbprint != expectedKey {
+		t.Fatal("the retry did not register the original process key")
+	}
+	c, found, err := r.st.ReadClaim(t.Context(), r.token)
+	if err != nil || !found || c.Locator == nil || c.PodSessionRegistered != c.Locator.Incarnation {
+		t.Fatalf("the retry did not persist the registration for the original process: found %t, error %v", found, err)
+	}
+	select {
+	case token := <-wakes:
+		if token != r.token {
+			t.Fatal("registration woke a different claim")
+		}
+		r.pass()
+	default:
+		t.Fatal("the broker retry registered the worker but did not wake its waiting task launch")
+	}
+	r.wantRegisteredTaskBinding(worker, expectedKey)
+	r.wantTask(0, before.Launch)
+	after := r.launch()
+	if after.TaskLaunch != before.TaskLaunch || after.BindingID != before.BindingID ||
+		after.ProcessGeneration != before.ProcessGeneration || after.Session != worker || len(wakes) != 0 {
+		t.Fatal("registration retry did not bind and wake the original launch exactly once")
+	}
+	word, err := r.board.TaskLaunchText(t.Context(), after.TaskLaunch, worker, after.TaskLaunchProof)
+	if err != nil || !word.Eligible || word.TaskText == nil || word.TaskText.Text == "" {
+		t.Fatalf("the confirmed worker could not read its task: %v", err)
+	}
+}
+
+func TestLostKeyedConfirmationRetainsTheOriginalProcessForRetirement(t *testing.T) {
+	t.Parallel()
+	broker := &expiringBroker{t: t, clock: newWaveClock()}
+	server := httptest.NewServer(broker)
+	defer server.Close()
+	r := newOldPodRigWithRegistrar(t, true, onClaudeCode, testWorkerRegistrar(t, server), nil)
+	worker, expectedKey := r.startConvertedTaskWorker(func() {
+		if err := r.machine.StartTaskProcess(t.Context(), "", false, supervise.EndsWithIssue, nil); err != nil {
+			t.Fatal(err)
+		}
+	})
+	testwait.Eventually(t, "the reused worker to have a registered key", func() bool {
+		c := r.machine.Published()
+		return c.State == supervise.StateReady && r.machine.TaskWorkerKey(c) != ""
+	})
+	original := r.machine.Claim()
+	if r.launch().ProcessLocator != nil {
+		t.Fatal("the control launch already has a process attached")
+	}
+
+	r.board.loseReply = true
+	if err := r.reconcileLaunch(); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("the first confirmation did not lose its response: %v", err)
+	}
+	r.wantRegisteredTaskBinding(worker, expectedKey)
+	held := r.launch()
+	if held.Session != "" || held.ProcessLocator == nil || held.ProcessLocator.Incarnation != original.Locator.Incarnation ||
+		held.ProcessGeneration != original.Generation {
+		t.Fatal("Dispatch accepted the key before the daemon had recorded the original process")
+	}
+
+	r.dies()
+	r.board.confirming = func() {
+		if !slices.Contains(r.board.retired, held.Launch) {
+			t.Fatal("the successor requested authority before Dispatch got the original process end")
+		}
+	}
+	r.pass()
+	if next := r.launch(); r.board.confirming != nil || next.Launch != held.Launch+1 ||
+		next.BindingID == held.BindingID || next.Session != "" {
+		t.Fatal("recovery did not retire the old launch and reserve its successor without the old key")
+	}
+}
+
+func TestAWorkerLearnsTheBranchOfEachTaskThatItTakesByItsKey(t *testing.T) {
+	t.Parallel()
+	for name, loses := range map[string]bool{"Dispatch's answer arrives": false, "Dispatch's answer gets lost": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(&expiringBroker{t: t, clock: newWaveClock()})
+			defer server.Close()
+			r := newOldPodRigWithRegistrar(t, true, onClaudeCode, testWorkerRegistrar(t, server), nil)
+			worker, expectedKey := r.startConvertedTaskWorker(func() {
+				if err := r.machine.StartTaskProcess(t.Context(), "", false, supervise.EndsWithIssue, nil); err != nil {
+					t.Fatal(err)
+				}
+			})
+			testwait.Eventually(t, "the worker to have a registered key", func() bool {
+				c := r.machine.Published()
+				return c.State == supervise.StateReady && r.machine.TaskWorkerKey(c) != ""
+			})
+			for _, task := range []string{"build", "docs"} {
+				if task != r.task {
+					r.reserves(task, "b2f9b4b6-9f6c-4a55-8a80-7d2f3f0f9a11")
+					if !loses {
+						r.handle(supervise.StreamTurnStart{Claim: r.token})
+						if state := r.machine.Claim().State; state != supervise.StateWorking {
+							t.Fatalf("the worker is %s, want it in an open turn", state)
+						}
+					}
+				}
+				r.board.bindings, r.board.loseReply = nil, loses
+				if err := r.reconcileLaunch(); loses && !errors.Is(err, io.ErrUnexpectedEOF) || !loses && err != nil {
+					t.Fatalf("the first confirmation of %s: %v", task, err)
+				}
+				if loses {
+					r.pass()
+				}
+				r.wantRegisteredTaskBinding(worker, expectedKey)
+				launch := r.launch()
+				if launch.Launch != 1 || launch.Session != worker {
+					t.Fatalf("%s is launch %d in session %q, want launch 1 in %s", task, launch.Launch, launch.Session, worker)
+				}
+				saved := r.board.texts[launch.TaskLaunch]
+				if saved == nil {
+					t.Fatalf("%s has no text", task)
+				}
+				branch := taskbranch.Of(custodyTestIssue, task, 0)
+				if !strings.Contains(saved.Text, "working-copy --branch "+branch) || strings.Contains(saved.Text, "already holds commits") {
+					t.Errorf("the text of %s does not send its agent to the working copy of %s alone:\n%s", task, branch, saved.Text)
+				}
+				recorded, err := r.st.TaskLaunchBranches(t.Context(), custodyTestIssue)
+				if err != nil || !slices.ContainsFunc(recorded, func(l taskbranch.Launch) bool {
+					return l.TaskKey == task && l.Branch != nil && *l.Branch == branch
+				}) {
+					t.Errorf("the recorded branches are %+v, %v, want %s for %s", recorded, err, branch, task)
+				}
+			}
+		})
+	}
+}
+
+func testWorkerRegistrar(t *testing.T, server *httptest.Server) brokerRegistrar {
+	t.Helper()
+	tokenFile := filepath.Join(t.TempDir(), "registrar")
+	if err := os.WriteFile(tokenFile, []byte("the-daemon's-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return brokerRegistrar{client: &cipher.Client{URL: server.URL, TokenFile: tokenFile, HTTP: server.Client()}}
+}
+
+func (r *oldPodRig) startConvertedTaskWorker(start func()) (session, key string) {
+	r.t.Helper()
+	const pod, generation = "worker-key-pod", 1
+	r.pods.replacePod(pod, newWay)
+	r.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
+		Runtime: runtime.RuntimeSandbox, Claim: r.token, Incarnation: runtime.SandboxIncarnation(pod, generation),
+		Sandbox: &runtime.SandboxLocator{Namespace: "example", Name: pod, PodUID: pod, Container: runtime.IssuePodContainer, Generation: generation},
+	}})
+	start()
+	r.wantStarts(newWay)
+	_, expectedKey, err := cipher.NewPaneKey()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	const worker = "worker-key-conversation"
+	r.conn.SetAgentSecretsToken("token-of-" + pod)
+	r.w.agentRuns.AgentStateTold(r.token, pod, 1, shimwire.LauncherChild{
+		Generation: generation, PID: 42,
+		Agent:        &shimwire.LauncherAgent{Session: worker, Conversation: worker},
+		AgentSecrets: &shimwire.AgentSecretsHello{Thumbprint: expectedKey},
+	})
+	return worker, expectedKey
+}
+
+func (r *oldPodRig) wantRegisteredTaskBinding(worker, expectedKey string) {
+	r.t.Helper()
+	for _, b := range r.board.bindings {
+		if b.Session == "" {
+			continue
+		}
+		if b.Session != worker || b.WorkerKey == nil || *b.WorkerKey != expectedKey {
+			r.t.Fatal("the daemon confirmed a worker session without the key its pod registered")
+		}
+		return
+	}
+	r.t.Fatal("the daemon never confirmed the real registered session on the task launch")
 }
 
 func TestARoleOutsideACPRolesKeepsTheOldWayInEachPod(t *testing.T) {
@@ -563,44 +900,57 @@ func TestAMessageForARoleFollowsTheWayOfItsNextStart(t *testing.T) {
 
 func TestTheDaemonAsksItsRuntimeForTheProgramsOfAPod(t *testing.T) {
 	t.Parallel()
-	st, err := store.Open(t.Context(), isolatedOutboxPool(t).Config().ConnString())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(st.Close)
-	cfg := config.Config{Project: "T" + randomSuffix(t)[:9], StateDir: shortTempDir(t), Runtime: config.Runtime{Name: "tmux"},
-		WorkerRPCTimeout: 5 * time.Second, ACPRoles: []claim.Role{claim.RoleImplementer}}
-	project, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pods := &launcherPods{Runtime: fake.NewRuntime(), registry: taskway.NewRegistry()}
-	pods.replacePod("pod-old")
-	s, err := openSupervision(t.Context(), cfg, quietLogger(), plan{
-		project: project, stream: "unix://" + filepath.Join(cfg.StateDir, streamSocket),
-		newRuntime: fakeRuntime(pods, &built{}).runtime, clock: stillClock{}, release: &projectRelease{},
-		agentProgramRole: cfg.ACPRole,
-	}, st, nil, nil, appauth.RoleApps{}, nil, nil, 0, supervise.NewRefreshGate(0), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.stop)
-	launches, ok := s.supervisor.deps.Specs.(specs)
-	if !ok {
-		t.Fatalf("the daemon's launch specs are %T", s.supervisor.deps.Specs)
-	}
-	next := supervise.Claim{Token: mustClaimToken(t, custodyTestIssue, claim.RoleImplementer), Role: claim.RoleImplementer}
-	if way := launches.wayOfStart(t.Context(), next); way.oldPod != "pod-old" || way.program != "" {
-		t.Errorf("the next start goes the way %+v, want the old way in pod-old", way)
-	}
-	if launches.oldPods == nil {
-		t.Error("the daemon keeps no record of the old pods that it logged")
-	}
-	if s.supervisor.deps.TaskByCommand(next) {
-		t.Error("the supervisor gives a role in an old pod its task by command")
-	}
-	pods.replacePod("pod-new", newWay)
-	if way := launches.wayOfStart(t.Context(), next); way.program != newWay || !s.supervisor.deps.TaskByCommand(next) {
-		t.Errorf("the next start in the new pod goes the way %+v, want its program and its task by command", way)
+	for _, tc := range []struct {
+		backend runtime.Backend
+		program string
+		old     []string
+	}{
+		{runtime.BackendClaude, shimwire.AgentProgramClaudeCode, nil},
+		{runtime.BackendOmp, shimwire.AgentProgramOhMyPi, []string{shimwire.AgentProgramClaudeCode}},
+	} {
+		t.Run(string(tc.backend), func(t *testing.T) {
+			t.Parallel()
+			st, err := store.Open(t.Context(), isolatedOutboxPool(t).Config().ConnString())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(st.Close)
+			cfg := config.Config{Project: "T" + randomSuffix(t)[:9], StateDir: shortTempDir(t), Runtime: config.Runtime{Name: "tmux"},
+				WorkerRPCTimeout: 5 * time.Second, ACPRoles: []claim.Role{claim.RoleImplementer},
+				WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleImplementer: tc.backend}}
+			project, err := claim.ProjectToken(cfg.Project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pods := &launcherPods{Runtime: fake.NewRuntime(), registry: taskway.NewRegistry()}
+			pods.replacePod("pod-old", tc.old...)
+			s, err := openSupervision(t.Context(), cfg, quietLogger(), plan{
+				project: project, stream: "unix://" + filepath.Join(cfg.StateDir, streamSocket),
+				newRuntime: fakeRuntime(pods, &built{}).runtime, clock: stillClock{}, release: &projectRelease{},
+				agentProgramOf: agentPrograms(cfg.ACPRole, cfg.BackendFor),
+			}, st, nil, nil, appauth.RoleApps{}, nil, nil, 0, supervise.NewRefreshGate(0), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(s.stop)
+			launches, ok := s.supervisor.deps.Specs.(specs)
+			if !ok {
+				t.Fatalf("the daemon's launch specs are %T", s.supervisor.deps.Specs)
+			}
+			next := supervise.Claim{Token: mustClaimToken(t, custodyTestIssue, claim.RoleImplementer), Role: claim.RoleImplementer}
+			if way := launches.wayOfStart(t.Context(), next); way.oldPod != "pod-old" || way.program != "" {
+				t.Errorf("the next start goes the way %+v, want the old way in pod-old", way)
+			}
+			if launches.oldPods == nil {
+				t.Error("the daemon keeps no record of the old pods that it logged")
+			}
+			if s.supervisor.deps.TaskByCommand(next) {
+				t.Error("the supervisor gives a role in an old pod its task by command")
+			}
+			pods.replacePod("pod-new", tc.program)
+			if way := launches.wayOfStart(t.Context(), next); way.program != tc.program || !s.supervisor.deps.TaskByCommand(next) {
+				t.Errorf("the next start in the new pod goes the way %+v, want its program and its task by command", way)
+			}
+		})
 	}
 }

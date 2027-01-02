@@ -55,7 +55,7 @@ func RequireStateVersionsPast(t *testing.T, handler http.Handler, database *stor
 
 func VersionMarkdown(t *testing.T, handler http.Handler, artifactID string, number int) string {
 	t.Helper()
-	version := apitest.DispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", artifactID, number), nil, "alice")
+	version := apitest.DispatchRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", artifactID, number), nil, "alice")
 	if version.Code != http.StatusOK {
 		t.Fatalf("read version %d: status=%d body=%s", number, version.Code, version.Body.String())
 	}

@@ -55,11 +55,30 @@ type Bounds struct {
 }
 
 // Known is a message of the log: its number, the complete log identity under which the number
-// counts, and when the log stored it, in nanoseconds since 1970, or 0 where nobody knows it.
+// counts, and when the log stored it, in nanoseconds since 1970, or 0 where nobody knows it. Write is the write id of a
+// list entry. Where it is known it says alone whether the same message stands, since the time of a list that comes from
+// a session's record can be its writer's own, from before the log took it.
 type Known struct {
 	LogID    string
 	Seq      uint64
 	StoredAt int64
+	Write    string
+}
+
+func (k Known) is(standing Known) bool {
+	if k.Write != "" {
+		return standing.Write == k.Write
+	}
+	return sameTime(standing.StoredAt, k.StoredAt)
+}
+
+// StartOf is the message of the log after which a slice with this place starts to read: that of its look, or the place
+// itself where no look is left open.
+func StartOf(p native.FanoutPlace) Known {
+	if p.LookSum == "" {
+		return Known{LogID: p.LogID, Seq: p.LogSeq, StoredAt: p.LogAt}
+	}
+	return Known{LogID: p.LogID, Seq: p.LookSeq, StoredAt: p.LookAt}
 }
 
 // Copy is an entry of the mailboxes as a session's row knows it: its number under the mailboxes'
@@ -99,7 +118,7 @@ func (j Judge) Number(known Known, standing *Known, log Bounds) Verdict {
 		return Uncounted
 	case known.StoredAt == 0 && verdict != Above:
 		return NoLoss
-	case standing != nil && sameTime(standing.StoredAt, known.StoredAt):
+	case standing != nil && known.is(*standing):
 		return NoLoss
 	case standing != nil || verdict == Above || verdict == Missing:
 		return Sign

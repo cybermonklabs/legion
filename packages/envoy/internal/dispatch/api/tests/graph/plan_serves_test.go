@@ -89,7 +89,7 @@ func (r nodeOperationsRig) planServes(what, issue string, want map[string]string
 		`select max(number) from artifact_versions where artifact_id = $1::uuid`, artifact).Scan(&version); err != nil {
 		r.t.Fatalf("read the newest version of %s's plan.md: %v", issue, err)
 	}
-	stored := apitest.ReadVersionBlocks(r.t, r.handler, "/api/v1/artifacts/"+artifact+"/versions/"+strconv.Itoa(version)+"?blocks=true")
+	stored := apitest.ReadVersionBlocks(r.t, r.handler, "/api/v2/artifacts/"+artifact+"/versions/"+strconv.Itoa(version)+"?include=blocks")
 	apitest.RequireTaskAttribute(r.t, what, stored, "serves", pmdoc.BlockAttributeBlockList, want)
 }
 
@@ -197,7 +197,7 @@ func TestAPlanTaskServesARequirementOfItsOwnIssuesConversationTree(t *testing.T)
 		t.Fatalf("read work.md: %v", err)
 	}
 	read := apitest.DecodeBody[documentkit.ArtifactText](t, apitest.WantStatus(t, "read work.md",
-		apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/artifacts/"+artifact+"/text", nil, "alice"), http.StatusOK))
+		apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/artifacts/"+artifact+"?include=text", nil, "alice"), http.StatusOK))
 	if want := `serves="` + block + " " + ours.Address + `"`; !strings.Contains(read.Markdown, want) {
 		t.Errorf("work.md reads %s, want it to hold %s", read.Markdown, want)
 	}
@@ -329,7 +329,8 @@ func TestTheDispatchCommandWritesAPlanTaskThatServesARequirement(t *testing.T) {
 		if err != nil {
 			t.Fatalf("encode %s: %v", what, err)
 		}
-		return run(what, "doc-edit", "--issue", issue, "--artifact", "plan-md", "--ops-json", string(encoded))
+		return run(what, "doc-edit", "--issue", issue, "--artifact", "plan-md", "--ops-json", string(encoded),
+			"--precondition-json", apitest.UploadBaseField(t, rig.handler, rig.planID(issue)))
 	}
 	took := func(what string, ran apitest.CliRun) {
 		t.Helper()

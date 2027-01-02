@@ -13,6 +13,7 @@ import (
 )
 
 const (
+	// hubServers is how many servers each set has in Kubernetes, and how many a cluster has elsewhere.
 	hubServers = 3
 	// turnsLimit is the time that all turns of a run may take.
 	turnsLimit = 30 * time.Minute
@@ -59,13 +60,14 @@ func (n note) at(answer signkey.Answer, servers []string) []string {
 	return slices.DeleteFunc(slices.Clone(servers), func(server string) bool { return n.answers[server] != answer })
 }
 
-// stays says why n must stay, and is empty for a note that each of servers proves in the same way.
-// lacking are the keys of the entries of topology.LackingServers that count for these servers.
-func (n note) stays(servers, lacking []string) string {
+// stays says why n must stay, and is empty for a note that each of servers proves in the same way. needs is
+// how many servers the check has to ask. lacking are the keys of the entries of topology.LackingServers that
+// count for these servers.
+func (n note) stays(needs int, servers, lacking []string) string {
 	wrong, unknown := n.at(signkey.Wrong, servers), n.at(signkey.Unknown, servers)
 	switch {
-	case len(servers) != hubServers:
-		return fmt.Sprintf("the check needs %d servers, and the hub declares %d", hubServers, len(servers))
+	case len(servers) != needs:
+		return fmt.Sprintf("the check needs %d servers, and the hub declares %d", needs, len(servers))
 	case len(wrong) == len(servers):
 		return "no server has the noted messages, so the way on is a recovery without a restore, under new identities"
 	case len(wrong) != 0:
@@ -88,18 +90,22 @@ func (n note) stays(servers, lacking []string) string {
 // wrong message where another showed the right one. notes are all of that set's stores, since an entry keeps
 // its server from the lead of each of them. Where every server that answered would get an entry, none is
 // better than the others and a later run could ask none of them, so none gets one. A server that alone showed
-// another note's message gets none either, since a repair would take its stores. unnamed are the servers that
-// showed a wrong message and get no entry.
-func wrongServers(notes []note, servers []string, now time.Time) (wrong []topology.LackingEntry, unnamed []string) {
+// another note's message gets none either, and none that gave no answer for one that nobody else showed: a repair
+// would take its stores. isKnown says whether the hub has no note beside those that the command could read and
+// place. Of any other one each server can hold the last message, so then none gets an entry. unnamed are the
+// servers that showed a wrong message and get no entry.
+func wrongServers(notes []note, isKnown bool, servers []string, now time.Time) (wrong []topology.LackingEntry, unnamed []string) {
 	isBetter := false
 	for _, server := range servers {
 		entry := topology.LackingEntry{By: topology.ByPerson, Since: now.UTC().Truncate(time.Second), Server: server}
-		var answered, isWrong, holdsAlone bool
+		var answered, isWrong bool
+		mayHoldAlone := !isKnown
 		var found []string
 		for _, n := range notes {
 			answered = answered || n.answers[server] != signkey.Unknown
 			right := n.at(signkey.Right, servers)
-			holdsAlone = holdsAlone || len(right) == 1 && right[0] == server
+			mayHoldAlone = mayHoldAlone || len(right) == 1 && right[0] == server ||
+				n.answers[server] == signkey.Unknown && !slices.ContainsFunc(servers, n.isShownBy)
 			if n.answers[server] != signkey.Wrong {
 				continue
 			}
@@ -110,7 +116,7 @@ func wrongServers(notes []note, servers []string, now time.Time) (wrong []topolo
 			}
 		}
 		switch {
-		case len(found) != 0 && !holdsAlone:
+		case len(found) != 0 && !mayHoldAlone:
 			entry.Note = program + ": " + strings.Join(found, "; ")
 			wrong = append(wrong, entry)
 			continue

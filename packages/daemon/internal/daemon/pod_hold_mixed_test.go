@@ -77,22 +77,24 @@ func TestBothWorkerProtocolsResumeAtEachReleasedIssuesPushedRevision(t *testing.
 		pods := &launcherPods{Runtime: rt, registry: registry, image: []string{shimwire.AgentProgramClaudeCode}}
 		runs.serve(taskway.NewAgents(), registry, sup.post, st, clock.Now, quietLogger())
 		moves := func(role claim.Role) bool { return role == claim.RoleImplementer }
-		r.w.agentRuns, r.w.agentProgramRole = runs, moves
+		backendFor := func(role claim.Role) runtime.Backend {
+			if moves(role) {
+				return runtime.BackendClaude
+			}
+			return runtime.BackendOmp
+		}
+		programOf := agentPrograms(moves, backendFor)
+		r.w.agentRuns, r.w.agentProgramOf = runs, programOf
 		r.w.now, r.w.limits = clock.Now, supervise.Limits{LaunchFailures: 3}
 		sup.deps.Runtime, sup.deps.Clock = pods, clock
 		sup.deps.TaskClaim, sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
 		sup.deps.Store = launchGatedStore{Store: st, release: &projectRelease{}, podTries: r.w.podTriesStopped}
 		sup.deps.CheckProcessStart = r.w.checkProcessStart
-		sup.deps.AgentRun, sup.deps.TaskByCommand = runs.ordered, taskByCommand(moves, pods, runs)
+		sup.deps.AgentRun, sup.deps.TaskByCommand = runs.ordered, taskByCommand(programOf, pods, runs)
 		sup.deps.Specs = taskLeftSpecs{repository: ghrepo.MustParse(repo), Specs: specs{
 			stateDir: t.TempDir(), project: r.w.projectID, prompts: oldPrompts, commandPrompts: commandPrompts,
 			appOwners: noAppOwners, log: quietLogger(), agentRole: moves, agentRun: runs.ordered, runtime: pods,
-			backendFor: func(role claim.Role) runtime.Backend {
-				if moves(role) {
-					return runtime.BackendClaude
-				}
-				return runtime.BackendOmp
-			},
+			backendFor: backendFor,
 		}}
 		return sup
 	}

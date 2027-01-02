@@ -216,8 +216,11 @@ func TestVerifiedRootParentTodo(t *testing.T) {
 						Role: claim.RoleArchitect, Generation: got.Generation, ServingGeneration: 1}
 					err := rig.w.checkArchitectProcessStart(ctx, start)
 					t.Logf("architect start for generation %d: %v", got.Generation, err)
-					if !errors.Is(err, supervise.ErrLaunchWaits) {
-						t.Errorf("want the architect start of the linked root to wait, got %v", err)
+					if history.bound && !errors.Is(err, supervise.ErrLaunchWaits) {
+						t.Errorf("want the architect start of the root that a task of its parent binds to wait, got %v", err)
+					}
+					if !history.bound && err != nil {
+						t.Errorf("want the architect of the linked root to start, got %v", err)
 					}
 				}
 			})
