@@ -32,6 +32,7 @@ go_test(
     name = "processes_test",
     srcs = [
         "deregistration_testhooks_test.go",
+        "earlier_release_facts_test.go",
         "excerpt_registration_test.go",
         "heartbeat_rollback_cancellation_test.go",
         "keyword_registration_test.go",
@@ -41,7 +42,6 @@ go_test(
         "processes_test.go",
         "register_rollback_cancellation_test.go",
         "register_stop_mid_statement_test.go",
-        "session_recording_registration_test.go",
         "version_forms_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/processes/processes_test.tsv",

@@ -301,6 +301,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"search_upkeep_truncated":                              {},
 	"search_upkeep_try_slots":                              {},
 	"search_word_counts_add":                               {},
+	"server_process_last_facts_kept":                       {},
 	"task_progress_owe":                                    {},
 	"user_agent_thread_dismissed_clear":                    {},
 	"user_threads_ask":                                     {},
