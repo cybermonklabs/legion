@@ -100,8 +100,13 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 		}
 		if path == "/v1/staging" && res.StatusCode == http.StatusConflict {
 			var refusal stagingRefusal
-			if json.Unmarshal(reason, &refusal) == nil && refusal.Code == staleStackCode && refusal.Number > 0 {
-				return &StaleStackError{Number: refusal.Number}
+			if json.Unmarshal(reason, &refusal) == nil {
+				switch {
+				case refusal.Code == staleStackCode && refusal.Number > 0:
+					return &StaleStackError{Number: refusal.Number}
+				case refusal.Code == workflowsRefusedCode && refusal.Ref != "" && strings.TrimSpace(refusal.Detail) != "":
+					return &WorkflowsRefusedError{Ref: scrub(refusal.Ref), Detail: scrub(refusal.Detail)}
+				}
 			}
 		}
 		text := string(reason)
@@ -179,6 +184,9 @@ func (c *Client) ForwardMerges(ctx context.Context, req ForwardMergeRequest) (Fo
 func (c *Client) Stage(ctx context.Context, req StageRequest) (StageAnswer, error) {
 	var res StageAnswer
 	err := c.post(ctx, "/v1/staging", req, &res)
+	if refused, ok := errors.AsType[*WorkflowsRefusedError](err); ok && (!req.Push || refused.Ref != req.Ref) {
+		return res, fmt.Errorf("the conflict worker answered a workflows refusal for ref %s to a staging request for ref %q (push %t)", refused.Ref, req.Ref, req.Push)
+	}
 	return res, err
 }
 

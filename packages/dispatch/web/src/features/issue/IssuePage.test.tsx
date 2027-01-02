@@ -64,6 +64,7 @@ import { issueCoverageQuery, issueQuery, standingResultsQuery } from "../../api/
 import { APP_QUERY_DEFAULTS, DispatchQueryClient, readOut } from "../../api/query-client";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { appKeymap } from "../../hooks/keymap";
+import { LAYER_INSET } from "../../hooks/useFootInset";
 import { thePageLeftItThere } from "../../lib/readers-place";
 import * as conversationCards from "../conversation/ConversationCards";
 import * as conversationTurns from "../conversation/ConversationTurns";
@@ -84,6 +85,7 @@ import {
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { treeRowPath } from "../refs/page-routes";
+import { FootNotice } from "../shell/FootNotice";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
@@ -5566,6 +5568,118 @@ test("an id the issue holds none of, as ?comment= under Spec, draws Comment not 
       }
     }
   } finally {
+    restore();
+  }
+});
+
+test("Comment not found under a tab keeps the issue's name in the browser's title, and is a heading below the issue's own", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const getComment = spyOn(api, "getComment").mockRejectedValue(
+    new ApiError(404, { code: "NOT_FOUND", error: "gone" })
+  );
+  const view = renderIssuePage(`/issues/CORE-1/spec?comment=${GONE_ID}`);
+  const named = `CORE-1 · ${issue.title} · Dispatch`;
+  try {
+    await findView("Spec");
+    await within(viewPanel("Spec")).findByRole("heading", {
+      level: 2,
+      name: "Comment not found",
+    });
+    expect(document.title, "the gone comment took the issue's title").toBe(named);
+    await user.click(screen.getByRole("tab", { name: "Decisions" }));
+    await screen.findByRole("tab", { name: "Decisions", selected: true });
+    expect(screen.queryByRole("heading", { name: "Comment not found" })).toBeNull();
+    expect(document.title).toBe(named);
+  } finally {
+    view.unmount();
+    getComment.mockRestore();
+    restore();
+  }
+});
+
+test("a comment whose read the service refuses leaves each tab drawn and says so at the foot of the window, with Retry", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const getInbox = answerThreadsTab();
+  const getComment = spyOn(api, "getComment");
+  try {
+    for (const [tab, name] of [
+      ["spec", "Spec"],
+      ["plan", "Plan"],
+      ["verification", "Verification"],
+      ["decisions", "Decisions"],
+    ] as const) {
+      const own = renderIssuePage(`/issues/CORE-1/${tab}`);
+      await findView(name);
+      await waitFor(() => expect(viewPanel(name).textContent).not.toBe(""));
+      const drawn = viewPanel(name).textContent;
+      own.unmount();
+      getComment.mockReset();
+      getComment.mockRejectedValue(new ApiError(503, { code: "UNAVAILABLE", error: "no answer" }));
+      const view = renderIssuePage(`/issues/CORE-1/${tab}?comment=${IDS.post}`);
+      try {
+        await findView(name);
+        const line = await screen.findByText("Couldn't load this comment.");
+        await waitFor(() => expect(viewPanel(name).textContent).toBe(drawn ?? ""));
+        expect(viewPanel(name).contains(line), `${name} holds the line in its flow`).toBe(false);
+        const notice = line.closest<HTMLElement>("[data-foot-notice]");
+        if (notice === null) throw new Error(`${name}: the line stands in no notice`);
+        const read = getComment.mock.calls.length;
+        await user.click(within(notice).getByRole("button", { name: "Retry" }));
+        await waitFor(() => expect(getComment.mock.calls.length).toBe(read + 1));
+      } finally {
+        view.unmount();
+      }
+    }
+  } finally {
+    getComment.mockRestore();
+    getInbox.mockRestore();
+    restore();
+  }
+});
+
+test("the line of a failed read stands clear of the notice of a new version, and Dismiss takes it away", async () => {
+  const user = userEvent.setup();
+  const restore = stubIssuePage(issue);
+  const getInbox = answerThreadsTab();
+  const getComment = spyOn(api, "getComment").mockRejectedValue(
+    new ApiError(503, { code: "UNAVAILABLE", error: "no answer" })
+  );
+  const measured = Element.prototype.getBoundingClientRect;
+  const places = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return this.hasAttribute("data-foot-notice")
+      ? new DOMRect(16, window.innerHeight - 66, 448, 50)
+      : measured.call(this);
+  });
+  Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [] });
+  const announced = render(
+    <FootNotice aria-label="A new version is available" className="" layer="banner" role="status" />
+  );
+  const view = renderIssuePage(`/issues/CORE-1/spec?comment=${IDS.post}`);
+  try {
+    const line = await screen.findByText("Couldn't load this comment.");
+    const notice = line.closest<HTMLElement>("[data-foot-notice]");
+    if (notice === null) throw new Error("the line stands in no notice");
+    const liftOf = (element: HTMLElement) =>
+      Number.parseFloat(element.style.getPropertyValue(LAYER_INSET) || "0");
+    const version = screen.getByRole("status", { name: "A new version is available" });
+    expect(
+      Math.abs(liftOf(notice) - liftOf(version)),
+      "the two notices lie on each other"
+    ).toBeGreaterThanOrEqual(50);
+    await user.click(within(notice).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText("Couldn't load this comment.")).toBeNull();
+    expect(version.isConnected).toBe(true);
+  } finally {
+    view.unmount();
+    announced.unmount();
+    Reflect.deleteProperty(document, "elementsFromPoint");
+    places.mockRestore();
+    getComment.mockRestore();
+    getInbox.mockRestore();
     restore();
   }
 });

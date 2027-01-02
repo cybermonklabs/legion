@@ -12,7 +12,10 @@ go_library(
         "testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/text/mentions",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/text",

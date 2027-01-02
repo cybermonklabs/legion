@@ -3,6 +3,7 @@ import type { SpecFormFinding, SpecFormRead, SpecFormTerm } from "@legion/contra
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
+import { pageOf } from "../../test/page-answer";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool, resetAdviceMemory } from "../dispatch-execute";
@@ -256,9 +257,10 @@ const server = Bun.serve({
       const text = await request.text();
       const body: unknown = text === "" ? undefined : JSON.parse(text);
       requests.push({ method: request.method, path: pathname, search, body });
-      if (pathname === "/api/v1/issues" && request.method === "GET") {
+      if (pathname === "/api/v2/issues" && request.method === "GET") {
         const parent = url.searchParams.get("parent");
-        return Response.json(ISSUES.filter((issue) => issue.parent === parent).map(summaryBody));
+        const children = ISSUES.filter((issue) => issue.parent === parent).map(summaryBody);
+        return Response.json(pageOf(children, url));
       }
       const issue =
         /^\/api\/v2\/issues\/([^/]+)$/.exec(pathname) ??

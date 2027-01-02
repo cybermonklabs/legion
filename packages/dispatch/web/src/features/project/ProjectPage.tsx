@@ -171,7 +171,7 @@ export function DocumentsHeadEnd({
             }}
             pending={action.pending}
             ref={opener}
-            variant="secondary-compact"
+            wrap
           >
             {action.label}
           </Button>

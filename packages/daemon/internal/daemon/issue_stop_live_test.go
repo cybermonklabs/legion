@@ -32,8 +32,8 @@ func processEnds(rt *fake.Runtime, token claim.Token) (stops, releases int) {
 func (r *ownerStepsRig) childAtWork(parent, title string) (string, *stepClaimant) {
 	r.t.Helper()
 	var child createdIssue
-	r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": title, "parent": parent}, http.StatusCreated, &child)
-	r.person(http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
+	r.person(http.MethodPost, "/api/v2/issues", map[string]any{"project": r.cfg.Project, "title": title, "parent": parent, "force": true}, http.StatusCreated, &child)
+	r.person(http.MethodPatch, "/api/v2/issues/"+child.Key, map[string]any{"status": "todo", "labels": []string{"legion"}}, http.StatusOK, nil)
 	return child.Key, r.workerOf(child.Key, claim.RoleArchitect)
 }
 
@@ -46,7 +46,7 @@ func implementedThenReviewed(issue string) string {
 func (r *ownerStepsRig) openTaskGate() {
 	r.t.Helper()
 	spec := r.specs[r.key]
-	r.person(http.MethodPost, "/api/v1/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
+	r.person(http.MethodPost, "/api/v2/artifacts/"+spec+"/reviews", map[string]any{"state": "approved"}, http.StatusCreated, nil)
 }
 
 func (r *ownerStepsRig) taskLaunchOf(issue string, role claim.Role, from int) claim.Token {
@@ -91,7 +91,7 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	grandchild, grandchildArchitect := r.childAtWork(child, "A grandchild at work under the child")
 	agents := []*stepClaimant{implementer, childArchitect, grandchildArchitect}
 
-	r.person(http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"status": "backlog"}, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v2/issues/"+root, map[string]any{"status": "backlog"}, http.StatusOK, nil)
 
 	for _, agent := range agents {
 		testwait.Eventually(t, "the release of "+string(agent.token), func() bool {
@@ -107,7 +107,7 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	}
 
 	r.d.stop()
-	r.person(http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"status": "todo"}, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v2/issues/"+root, map[string]any{"status": "todo"}, http.StatusOK, nil)
 	r.reboot()
 	testwait.Eventually(t, "the re-admission of "+root, func() bool {
 		got, ok := r.d.state().Issues[root]
@@ -169,8 +169,8 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 			grandchild, r.d.state().Issues[grandchild].Phase, launchesOf(r.rt, grandchildArchitect.token))
 	}
 
-	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "backlog"}, http.StatusOK, nil)
-	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"}, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": "backlog"}, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"status": "todo"}, http.StatusOK, nil)
 	testwait.Eventually(t, "the re-entry of "+child+" on its own todo", func() bool {
 		got, ok := r.d.state().Issues[child]
 		return ok && got.Phase != phase.Done

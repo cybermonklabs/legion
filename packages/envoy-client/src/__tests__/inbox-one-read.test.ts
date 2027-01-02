@@ -3,6 +3,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
+import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("inbox-one-read");
 const TOKEN = fixtureSecret("dsp");
@@ -72,8 +73,8 @@ const server = Bun.serve({
   fetch(request) {
     const { pathname, search } = new URL(request.url);
     requests.push(`${request.method} ${pathname}${search}`);
-    if (pathname === "/api/v1/whoami") {
-      return Response.json({ kind: "agent", owner: VIEWER, service: null, scopes: ["person"] });
+    if (pathname === "/api/v2/me") {
+      return Response.json({ ...WHOAMI_NO_CUT, person: VIEWER });
     }
     if (pathname === "/api/v2/credential-requests")
       return Response.json({ items: [], total: 0, limit: 200, offset: 0 });

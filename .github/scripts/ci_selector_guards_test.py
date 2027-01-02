@@ -507,7 +507,7 @@ class RequiredTest(RequiredFixture):
         self.base = self.commit()
         self.write(step + '/step.go')
         head = self.commit()
-        compared = [f'//{lean}:step_agentsession_fixed_seed_test', f'//{lean}:step_agentsession_test']
+        compared = [f'//{lean}:{name}' for name in ('modules_test', 'step_agentsession_fixed_seed_test', 'step_agentsession_test')]
         rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (step, lean))
         rows += ''.join(f'sh_test rule {label}\n' for label in (*compared, f'//{lean}:entry_test_test'))
         self.comparison(rows)
@@ -522,13 +522,47 @@ class RequiredTest(RequiredFixture):
     def test_the_lean_comparison_follows_each_package_of_the_agent_session_step(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
         step = 'packages/daemon/internal/core/agentsession'
-        lean = step + '/lean'
-        compared = {f'//{lean}:step_agentsession_fixed_seed_test', f'//{lean}:step_agentsession_test'}
+        lean, tools = step + '/lean', 'packages/daemon/internal/core/lean'
+        compared = {f'//{lean}:{name}' for name in ('modules_test', 'step_agentsession_fixed_seed_test', 'step_agentsession_test')}
         for package, expected in (
-            (step, compared), (lean, compared), (lean + '/leancores', compared), (step + '/leancopy', compared),
-            (step + '/leancopy/leancodec', compared), (step + '/leancopy/leanlink', compared),
+            (step, compared), (lean, compared), (step + '/leancopy', compared), (tools, compared),
+            (tools + '/leancores', compared), (tools + '/leancodec', compared), (tools + '/leanlink', compared),
             (step + '-old', set()), ('packages/daemon/internal/core', set()),
             ('packages/daemon/internal/agentsession/driver', set()),
+        ):
+            with self.subTest(package=package):
+                self.assertEqual(expected, related({package}, {lean: '100644'}, set(), False))
+
+    def test_a_change_of_the_task_graph_selects_its_lean_comparison_and_rejects_its_demotion(self):
+        graph = 'packages/daemon/internal/core/taskgraph'
+        lean = graph + '/lean'
+        for package in (graph, lean):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(graph + '/decide.go')
+        head = self.commit()
+        compared = [f'//{lean}:modules_test', f'//{lean}:step_taskgraph_test']
+        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (graph, lean))
+        rows += ''.join(f'sh_test rule {label}\n' for label in compared)
+        self.comparison(rows)
+        self.assertEqual(sorted(['//:gazelle_test', '//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e', *compared]),
+                         self.select(head, rows).stdout.splitlines())
+        self.results(''.join(row + '\n' for row in rows.splitlines() if f'//{lean}:' in row), path='present')
+        for label in compared:
+            with self.subTest(label=label):
+                result = self.select(head, rows, tags={label: ['manual']}, fails=True)
+                self.assertIn('no longer small and nonmanual: ' + label, result.stderr)
+
+    def test_the_lean_comparison_of_the_task_graph_follows_the_code_it_shares(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        graph = 'packages/daemon/internal/core/taskgraph'
+        step = 'packages/daemon/internal/core/agentsession'
+        lean, tools = graph + '/lean', 'packages/daemon/internal/core/lean'
+        compared = {f'//{lean}:modules_test', f'//{lean}:step_taskgraph_test'}
+        for package, expected in (
+            (graph, compared), (lean, compared), (graph + '/leancopy', compared), (tools, compared),
+            (tools + '/leancores', compared), (tools + '/leancodec', compared), (tools + '/leanlink', compared),
+            (step, set()), (step + '/lean', set()), (graph + '-old', set()), ('packages/daemon/internal/core', set()),
         ):
             with self.subTest(package=package):
                 self.assertEqual(expected, related({package}, {lean: '100644'}, set(), False))
@@ -1000,6 +1034,87 @@ class RequiredTest(RequiredFixture):
         rejected = self.select(heads[0], own + related, tags={parts[4]: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + parts[4], rejected.stderr)
 
+    def test_a_file_that_a_fault_patch_names_selects_the_control_of_that_patch(self):
+        rules, route = 'packages/envoy/internal/copyrules', 'packages/envoy/internal/fanout/route'
+        model = 'packages/envoy/internal/dispatch/legion/fencemodel'
+        for name in ('topic.go', 'line.go', 'unnamed.go', 'mode.sh', 'moved.go'):
+            self.write(f'{rules}/{name}', 'old\n')
+        self.write(rules + '/BUILD.bazel')
+        self.write(route + '/BUILD.bazel', 'control_run_inventory_test(\n    name = "control_run_inventory_test",\n)\n')
+        self.write(model + '/BUILD.bazel')
+        for path, name in ((route + '/faults/compare-every-subject', 'topic.go'), (route + '/faults/uncut_line', 'line.go'),
+                           (model + '/faults/no-epoch', 'topic.go')):
+            self.write(path + '.patch', f'--- a/{rules}/{name}\n+++ b/{rules}/{name}\n@@ -1 +1 @@\n-old\n+new\n')
+        self.write(route + '/faults/only-the-mode.patch',
+                   f'diff --git a/{rules}/mode.sh b/{rules}/mode.sh\nold mode 100644\nnew mode 100755\n')
+        self.write(route + '/faults/only-the-name.patch',
+                   f'diff --git a/{rules}/moved.go b/{rules}/target.go\nsimilarity index 100%\n'
+                   f'rename from {rules}/moved.go\nrename to {rules}/target.go\n')
+        self.base = self.commit()
+        controls = [f'//{route}:control_{name}' for name in ('compare_every_subject', 'uncut_line')]
+        mode, name = (f'//{route}:control_only_the_{part}' for part in ('mode', 'name'))
+        cases = (
+            ('a named file changed', {'topic.go': 'changed\n'}, controls[:1]),
+            ('a named file deleted', {'topic.go': None}, controls[:1]),
+            ('two named files changed', {'topic.go': 'changed\n', 'line.go': 'changed\n'}, controls),
+            ('an unnamed file changed', {'unnamed.go': 'changed\n'}, []),
+            ('the file of a mode change deleted', {'mode.sh': None}, [mode]),
+            ('the file that a patch renames deleted', {'moved.go': None}, [name]),
+            ('the new name of a renamed file added', {'target.go': 'other\n'}, [name]),
+        )
+        own = f'source file //{rules}:BUILD.bazel\ngo_test rule //{rules}:copyrules_test\n'
+        others = f'source file //{route}:BUILD.bazel\ngo_test rule //{route}:route_test\n'
+        rows = others + ''.join(f'go_control_run_test rule {label}\n' for label in (*controls, mode, name))
+        heads = []
+        for _, files, _ in cases:
+            self.git('checkout', '-q', '--detach', self.base)
+            for name, data in files.items():
+                if data is None:
+                    (self.root / rules / name).unlink()
+                else:
+                    self.write(f'{rules}/{name}', data)
+            heads.append(self.commit())
+        workspace = self.comparison(own)
+        for (change, _, expected), head in zip(cases, heads):
+            with self.subTest(change=change):
+                self.git('checkout', '-q', '--detach', head)
+                selected = self.select(head, own + rows * bool(expected)).stdout.splitlines()
+                self.assertEqual(expected, [label for label in selected if label.startswith(f'//{route}:')])
+                self.assertIn(f'//{rules}:copyrules_test', selected)
+                self.assertEqual([], [label for label in selected if label.startswith(f'//{model}:')])
+        self.git('checkout', '-q', '--detach', heads[0])
+        self.results(others, path=workspace / 'present')
+        rejected = self.select(heads[0], own + others, fails=True)
+        self.assertIn('Bazel lists no small nonmanual test at ' + controls[0], rejected.stderr)
+
+    def test_a_patch_whose_files_cannot_be_read(self):
+        package, scripts = 'packages/envoy/internal/copyrules', 'packages/envoy/scripts'
+        fault, mutant = package + '/faults/broken.patch', self.MUTATED + '/testdata/mutants/broken.patch'
+        quoted = f'"a/{package}/\\303\\244.sh" "b/{package}/\\303\\244.sh"'
+        self.write(package + '/topic.go', 'old\n')
+        for path in (package, scripts):
+            self.write(path + '/BUILD.bazel')
+        self.base = self.commit()
+        parts = [f'//{scripts}:airlock_mutants_apply_part_{part}_test' for part in range(1, 3)]
+        own = f'source file //{package}:BUILD.bazel\ngo_test rule //{package}:copyrules_test\n'
+        related = f'source file //{scripts}:BUILD.bazel\n' + ''.join(f'sh_test rule {label}\n' for label in parts)
+        base = self.base
+        for path in (fault, mutant):
+            for data in ('index 1111111..2222222 100644\n', f'diff --git {quoted}\nold mode 100644\nnew mode 100755\n'):
+                with self.subTest(path=path, data=data):
+                    self.git('checkout', '-q', '--detach', base)
+                    self.write(path, data)
+                    self.base = self.commit()
+                    self.write(package + '/topic.go', 'changed\n')
+                    head = self.commit()
+                    workspace = self.comparison(own + related)
+                    selected = self.select(head, own + related, fails=path == fault)
+                    if path == fault:
+                        self.assertIn(f'Cannot read which files these patches change: {fault}', selected.stderr)
+                    else:
+                        self.assertEqual(parts, [label for label in selected.stdout.splitlines() if label in parts])
+                    self.git('worktree', 'remove', '--force', str(workspace))
+
     def test_a_named_file_changes_in_a_tree_without_the_apply_test(self):
         scripts = 'packages/envoy/scripts'
         self.write_mutant()
@@ -1301,6 +1416,17 @@ class KeptGraphTest(RequiredFixture):
         self.assertEqual((['packages', 'packages'], {self.reader, *censuses}),
                          (queries, selected('provider/before.txt')))
 
+    def test_a_change_that_a_distant_test_reads_selects_each_of_its_shards_while_it_is_small(self):
+        topology, bus = '//packages/envoy/internal/topology', '//packages/envoy/envoybus'
+        shards = {f'{topology}:topology_test_shard_{number}' for number in (1, 2)}
+        readers = {**dict.fromkeys(shards, 'small'), f'{topology}:other_test': 'small', f'{bus}:envoybus_test': 'medium'}
+        for content, answered in (('', ['whole']), ('changed', ['packages', 'packages'])):
+            with self.subTest(queries=answered):
+                for package in (topology, bus):
+                    self.write(f'{package[2:]}/BUILD.bazel', content)
+                selected, queries = self.read('before.txt', readers=readers)
+                self.assertEqual((answered, {self.reader, *shards}), (queries, selected('provider/before.txt')))
+
     def test_a_test_of_graph_tests_that_the_base_lacks_is_left_out_of_the_graph(self):
         """Bazel fails a query that names a target or a package that the base lacks. So the graph's query takes the
         tests of GRAPH_TESTS by name from the packages that the base holds: the graph leaves out a test that the base
@@ -1353,6 +1479,8 @@ class ReachedGraphTestsTest(unittest.TestCase):
     medium = '//packages/envoy/internal/dispatch/api/tests/sight:hidden_targets_test'
     small = '//packages/envoy/internal/dispatch/api/tests/sight:no_database_test'
     other = '//packages/envoy/internal/dispatch/api/tests/sight:other_medium_test'
+    topology = 'packages/envoy/internal/topology'
+    distant = f'//{topology}:topology_test_shard_1'
     sight, store = 'packages/envoy/internal/dispatch/api/tests/sight', 'packages/envoy/internal/dispatch/store'
 
     def setUp(self):
@@ -1368,7 +1496,7 @@ class ReachedGraphTestsTest(unittest.TestCase):
         self.base[self.other] = ('medium', [])
 
     def select(self, changed, head_packages, *, head=None, reads_graph=False, reached=(), macros=False, added=(),
-               base=None, base_packages=None):
+               base=None, base_packages=None, broken=''):
         head = self.base if head is None else head
         base = self.base if base is None else base
         old_tree = {package: '100644' for package in (self.packages if base_packages is None else base_packages)}
@@ -1393,7 +1521,7 @@ class ReachedGraphTestsTest(unittest.TestCase):
         answers = {
             'changed_inputs': inputs, 'vet_status_pipe': None, 'census_inputs': None, 'census_wanted': False,
             'routes_removed': False, 'mutants_changed': False, 'related_targets': set(), 'path_targets': set(),
-            'reads_dispatch_graph': reads_graph, 'dispatch_graph': ({}, set()), 'broken_dispatch_rows': '',
+            'reads_dispatch_graph': reads_graph, 'dispatch_graph': ({}, set()), 'broken_dispatch_rows': broken,
             'dispatch_readers': set(reached), 'macros_changed': macros, 'go_imports_changed': False,
             'workspace_changed': False, 'comparison_workspace': 'base', 'gazelle_changed': False,
             'vet_native_modules': None, 'build_service': False, 'quarantined': set(), 'check_kept': None,
@@ -1508,8 +1636,60 @@ class ReachedGraphTestsTest(unittest.TestCase):
                 self.select({self.sight}, moved_packages, head=head, base=moved_tree, base_packages=moved_packages,
                             reads_graph=True)
             self.assertIn(f'GRAPH_TESTS names {medium},', str(refusal.exception))
-            web = self.selector['DISPATCH_WEB']
-            self.assertFalse(self.selector['reads_dispatch_graph'](moved_packages, {web: '100644'}, {(web, 'x')}))
+            web, reads = self.selector['DISPATCH_WEB'], self.selector['reads_dispatch_graph']
+            distant = {label[2:].partition(':')[0] for label in self.selector['DISTANT_TESTS']}
+            self.assertFalse(reads(moved_packages | distant, {web: '100644'}, {(web, 'x')}))
+            self.assertTrue(reads(moved_packages, {web: '100644'}, {(web, 'x')}))
+
+    def select_beside_topology(self, changed, head=None, **arguments):
+        """A selection where both trees also hold the package of a distant test and of another one."""
+        packages = self.packages | {self.topology}
+        base = {**self.base, self.distant: ('small', []), f'//{self.topology}:small_test': ('small', [])}
+        return self.select(changed, packages, head=base if head is None else head(base), base=base,
+                           base_packages=packages, reads_graph=True, **arguments)[0]
+
+    def test_a_graph_without_a_row_selects_each_distant_test_that_the_base_holds(self):
+        selected = self.select_beside_topology({self.store}, broken='The graph lacks a row.')
+        self.assertIn(self.distant, selected)
+        self.assertNotIn(f'//{self.topology}:small_test', selected)
+
+    def test_a_change_may_remove_a_test_beside_a_distant_one_but_not_the_distant_one(self):
+        def without(label):
+            return lambda base: {name: value for name, value in base.items() if name != label}
+        other = f'//{self.topology}:small_test'
+        self.assertEqual({self.distant}, self.select_beside_topology({self.topology}, without(other)))
+        with self.assertRaises(SystemExit) as refusal:
+            self.select_beside_topology({self.topology}, without(self.distant))
+        self.assertIn('a label that RELATED_TESTS or DISTANT_TESTS names', str(refusal.exception))
+
+    def test_the_check_of_the_kept_graph_names_each_distant_test_that_the_graph_lacks(self):
+        check, distant = self.selector['check_dispatch_graph'], self.selector['DISTANT_TESTS']
+        held = {label for label in distant if label != self.selector['public_test'](self.distant)}
+        for tests, refused in (({*held, self.distant}, False), (held, True)):
+            with self.subTest(refused=refused), mock.patch.dict(check.__globals__, {
+                    'keep_dispatch_graph': lambda base, tests=tests: ({'tests': sorted(tests)}, set()),
+                    'broken_dispatch_rows': lambda graph, reads: None}):
+                if refused:
+                    with self.assertRaises(SystemExit) as refusal:
+                        check('base')
+                    self.assertIn(f"no small test ['//{self.topology}:topology_test']", str(refusal.exception))
+                else:
+                    check('base')
+
+    def test_the_distant_tests_stay_few(self):
+        """Each costs the required job up to a second on a change that reaches it, and one change can reach them all. To
+        add one to a full list, take one out."""
+        self.assertLessEqual(len(self.selector['DISTANT_TESTS']), 30)
+
+    def test_the_graph_takes_a_distant_test_and_its_shards_by_name(self):
+        query = self.selector['dispatch_graph_query'](
+            {f'{package}/BUILD.bazel'.lstrip('/'): ('100644', '0') for package in ('', self.topology)})
+        names, pool = re.search(r'filter\("([^"]*)", set\(([^)]*)\)\)', query).groups()
+        self.assertEqual(['//:*', f'//{self.topology}:*'], pool.split())
+        for name, taken in (('topology_test', True), ('topology_test_shard_12', True), ('topology_test_shard_0', False),
+                            ('topology_test_webhook', False), ('other_test', False)):
+            with self.subTest(name=name):
+                self.assertEqual(taken, bool(re.search(names, f'//{self.topology}:{name}')))
 
     def test_the_graph_takes_a_test_of_graph_tests_at_dispatch_internal(self):
         moved_sight = self.moved(f'//{self.sight}:x')[2:].partition(':')[0]

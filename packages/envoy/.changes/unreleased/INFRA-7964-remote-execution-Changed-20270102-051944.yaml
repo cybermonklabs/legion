@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  The merge bot's build-service tester can run its plan and part Jobs' Bazel actions on the build
+  service by remote execution, as `main`'s full suite does. The settings file
+  (`DISPATCH_MERGE_BOT_BUILD_TESTER_FILE`) has six new keys: `remote_executor`,
+  `remote_instance_name`, `remote_audience`, `remote_ca_file`, `remote_exec_image` and
+  `max_running_parts`. The first five set remote execution, and each Job's command then gets the
+  build service's executor, cache, instance name, certificate authority, an ID token credential
+  helper for `remote_audience` and the execution image. The keys `remote_cache`,
+  `cache_credential_helper` and `cache_key_ref` are removed: a settings file that gives one of them
+  now refuses startup, naming the key.
+  `max_running_parts`, from 1 to `parts` + 1, is required with remote execution and refused without
+  it. The tester then runs at most that many part Jobs at once across every run and staging, and a
+  run sends its other parts in the plan's order as slots free. The count and the creates run under
+  the claim `merge-bot-build-send` in `duty_holds`, which one Dispatch process at a time holds. A refused
+  read of the plan of a run that the cap holds back loses the run only once `end_grace` has passed
+  since the first refused read of that plan, as well as since the run's last Job ended.
+time: 2027-01-02T05:19:44Z
+custom:
+  Issue: INFRA-7964

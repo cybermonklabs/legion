@@ -14,12 +14,11 @@ The harness runs through a runner of this package, with the harness itself in da
   index of the whole checkout, the node_modules that bun install wrote there): it runs from the
   checkout's root, outside the sandbox, and its data still names every file it reads.
 A src that is a label of another package (//bazel/sh:python-unittest.sh) is the target's own src.
-With services, harness_test runs `<name>_inner` under a service_test that starts and healthchecks
-the servers and supplies their URLs. The public label is that service_test, or a
-timed_service_test around `<name>_service` when a deadline is set. The deadline bounds service
-startup and cleanup too. The service_test owns the caller's env and the public test forwards args.
-service_runner_test builds that wrapping around any shell runner and its args; bazel/bun/defs.bzl's
-bun_test builds its service owners with it too.
+With services, harness_test runs `<name>_inner` under a launcher that starts and healthchecks
+the servers and supplies their URLs. With a deadline, a timed_service_test wraps the private
+`<name>_service` launcher and measures its setup and cleanup along with the test. The launcher
+owns the caller's environment and the public test forwards args. service_runner_test also runs
+Bun service actions.
 
 A shell harness that starts containers is a tool_harness_test (bazel/tools/defs.bzl) with its
 images, not a harness_test: with-tools.sh loads them before the harness runs.
@@ -193,6 +192,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
             env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
             tags = tags,
             cacheable = cacheable,
+            command_case = True,
             **kwargs
         )
         return
@@ -217,6 +217,7 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
             env_inherit = job_url_inherit(kwargs.pop("env_inherit", None), test_tags(tags, cacheable = cacheable)),
             tags = tags,
             cacheable = cacheable,
+            command_case = True,
             **kwargs
         )
         return
@@ -231,10 +232,11 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline_
         services = services,
         caller = "harness_test //%s:%s" % (package, name),
         cacheable = cacheable,
+        command_case = True,
         **kwargs
     )
 
-def service_runner_test(name, runner, args, data, env, tags, deadline, services, caller, cacheable = False, inner_tags = [], **kwargs):
+def service_runner_test(name, runner, args, data, env, tags, deadline, services, caller, cacheable = False, inner_tags = [], command_case = False, **kwargs):
     """The shell script runner, with args, under a rules_itest service_test that starts services
     (bazel/go/services.bzl): harness_test's service owners, bazel/bun/defs.bzl's bun_test's and
     packages/envoy/scripts/defs.bzl's dispatch_build_test's.
@@ -263,9 +265,10 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
         **runner_attrs
     )
     public_tags = service_test_tags(test_tags(tags, cacheable = cacheable))
-    service_name = name + "_service" if deadline != None else name
-    service_rule = service_test if deadline == None else service_test_binary
-    service_attrs = run_attrs if deadline == None else dict(
+    outer = deadline != None
+    service_name = name + "_service" if outer else name
+    service_rule = service_test_binary if outer else service_test
+    service_attrs = dict(run_attrs, command_case = command_case) if not outer else dict(
         {key: value for key, value in run_attrs.items() if key not in _RUN_ATTRS},
         testonly = True,
     )
@@ -277,10 +280,10 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
         data = data,
         args = args,
         env_inherit = env_inherit,
-        tags = ["ci-service-inner"] if deadline != None else public_tags,
+        tags = ["ci-service-inner"] if outer else public_tags,
         **service_attrs
     )
-    if deadline != None:
+    if outer:
         service_deadline_test(
             name = name,
             service = ":" + service_name,
@@ -288,5 +291,6 @@ def service_runner_test(name, runner, args, data, env, tags, deadline, services,
             args = args,
             data = data,
             tags = public_tags,
+            command_case = command_case,
             **run_attrs
         )

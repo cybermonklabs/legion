@@ -10,6 +10,7 @@ go_library(
         "github.go",
         "listener.go",
         "move.go",
+        "park.go",
         "push_index.go",
         "push_note.go",
         "read_counts.go",
@@ -136,9 +137,12 @@ SMALL_PARTS = {
 go_test(
     name = "mergestate_test",
     srcs = [
+        "absent_requests_test.go",
         "base_push_test.go",
         "callers_recovery_drive_test.go",
         "canonical_replay_test.go",
+        "caps_requests_test.go",
+        "caps_test.go",
         "claim_clock_replay_test.go",
         "closed_identity_review_test.go",
         "delivery_review_test.go",
@@ -229,6 +233,7 @@ with_tools_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "stall-notice-envoy/quint",
     ],
+    command_case = True,
     data = [
         "//tests/models:model_leg_catalog_reads",
         "//tools/models/cmd/models",

@@ -361,11 +361,11 @@ func TestEveryInvalidEntryIsRefusedByBothWrites(t *testing.T) {
 			e.LegionProject = "sjawharlegion"
 		}, "role_token"},
 		{"a role_token of another issue", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-449-tester" }, "role_token"},
-		{"a role_token of another role", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-448-reviewer" }, "role_token"},
-		{"a numbered agent below two", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-448-tester-1" }, "role_token"},
-		{"a numbered agent with a leading zero", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-448-tester-02" }, "role_token"},
-		{"another role's numbered agent", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-448-reviewer-2" }, "role_token"},
+		{"a role_token whose agent is no name of the grammar", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-448-Tester" }, "role_token"},
+		{"the controller's token for a role of an issue", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-controller" }, "role_token"},
 		{"a numbered agent of another issue", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-449-tester-2" }, "role_token"},
+		{"a place of another issue", func(e *legionagents.Entry) { e.RoleToken = "legion-infra-infra-449-place-1" }, "role_token"},
+		{"a place of another Legion project", func(e *legionagents.Entry) { e.RoleToken = "legion-sjawharlegion-infra-448-place-1" }, "role_token"},
 		{"a lower-case issue", func(e *legionagents.Entry) { e.Issue = "infra-448" }, "issue"},
 		{"an issue that is not a key", func(e *legionagents.Entry) { e.Issue = "INFRA" }, "issue"},
 		{"an unknown harness", func(e *legionagents.Entry) { e.Harness = "unknown-backend" }, "harness"},
@@ -409,6 +409,113 @@ func TestANumberedAgentsEntryIsTakenUnderItsRole(t *testing.T) {
 		got, err := r.store.Get(ctx(t), entry.SessionID)
 		if err != nil || got.Role != tc.role || got.RoleToken != entry.RoleToken {
 			t.Fatalf("get %s = %+v, %v; want role %s and its token", entry.SessionID, got, err, tc.role)
+		}
+	}
+}
+
+func TestAnAgentInAPlaceOrUnderAPlanNameIsTakenUnderItsRole(t *testing.T) {
+	r := openRegistry(t)
+	slotted := func(project, issue, role, slot, id, started string) legionagents.Entry {
+		entry := agent("infra", "INFRA-448", role, id, started)
+		entry.RoleToken = legionclaim.RoleToken(project, issue, slot)
+		return entry
+	}
+	taken := []legionagents.Entry{
+		slotted("infra", "INFRA-448", "retro", "place-1", "ses-retro", "2026-10-26T01:00:00Z"),
+		slotted("infra", "INFRA-448", "planner", "task-7f569b224f5a3668621f69bf", "ses-planner", "2026-10-26T02:00:00Z"),
+		slotted("infra", "INFRA-448", "implementer", "alice", "ses-alice", "2026-10-26T03:00:00Z"),
+	}
+	refused := []legionagents.Entry{
+		slotted("infra", "INFRA-449", "retro", "place-1", "ses-other-issue", "2026-10-26T04:00:00Z"),
+		slotted("sjawharlegion", "INFRA-448", "retro", "place-1", "ses-other-project", "2026-10-26T04:00:00Z"),
+	}
+	for _, entry := range taken {
+		if err := legionagents.Validate(entry); err != nil {
+			t.Fatalf("validate %s, role %s under %s: %v; want it valid", entry.SessionID, entry.Role, entry.RoleToken, err)
+		}
+	}
+	for _, entry := range refused {
+		if err := legionagents.Validate(entry); !errors.Is(err, legionagents.ErrInvalid) || !strings.Contains(err.Error(), "role_token") {
+			t.Fatalf("validate %s under %s = %v; want it invalid, naming role_token", entry.SessionID, entry.RoleToken, err)
+		}
+		if _, err := r.store.Put(ctx(t), entry); !errors.Is(err, legionagents.ErrInvalid) {
+			t.Fatalf("put %s under %s = %v; want it refused as invalid", entry.SessionID, entry.RoleToken, err)
+		}
+	}
+	if _, err := r.store.PutAll(ctx(t), taken[:2]); err != nil {
+		t.Fatalf("put all of an agent in a place and a task's agent: %v", err)
+	}
+	if _, err := r.store.Put(ctx(t), taken[2]); err != nil {
+		t.Fatalf("put a plan agent: %v", err)
+	}
+	for _, entry := range taken {
+		got, err := r.store.Get(ctx(t), entry.SessionID)
+		if err != nil || got.Role != entry.Role || got.RoleToken != entry.RoleToken || got.Issue != entry.Issue {
+			t.Fatalf("get %s = %+v, %v; want role %s under %s", entry.SessionID, got, err, entry.Role, entry.RoleToken)
+		}
+	}
+	for _, entry := range refused {
+		if got, err := r.store.Get(ctx(t), entry.SessionID); !errors.Is(err, legionagents.ErrNotFound) {
+			t.Fatalf("get %s = %+v, %v; want no entry for a token of another issue or project", entry.SessionID, got, err)
+		}
+	}
+	byIssue, err := r.store.ByIssue(ctx(t), "INFRA-448")
+	if err != nil || !slices.Equal(sessionIDs(byIssue), []string{"ses-planner", "ses-alice", "ses-retro"}) {
+		t.Fatalf("by issue = %v, %v; want the planner, the implementer, then the retro", sessionIDs(byIssue), err)
+	}
+	byPlace, err := r.store.ByRoleToken(ctx(t), taken[0].RoleToken)
+	if err != nil || !slices.Equal(sessionIDs(byPlace), []string{"ses-retro"}) {
+		t.Fatalf("by role token %s = %v, %v; want the retro in it", taken[0].RoleToken, sessionIDs(byPlace), err)
+	}
+}
+
+func TestAPlaceTakenByAnAgentOfAnotherRoleNamesNoReplacement(t *testing.T) {
+	r := openRegistry(t)
+	place := legionclaim.RoleToken("infra", "INFRA-448", "place-2")
+	in := func(role, id, started string) legionagents.Entry {
+		entry := agent("infra", "INFRA-448", role, id, started)
+		entry.RoleToken = place
+		return entry
+	}
+	if _, err := r.store.PutAll(ctx(t), []legionagents.Entry{
+		in("planner", "ses-planner", "2026-10-26T01:00:00Z"),
+		in("retro", "ses-retro-first", "2026-10-26T02:00:00Z"),
+		in("retro", "ses-retro-again", "2026-10-26T03:00:00Z"),
+	}); err != nil {
+		t.Fatalf("put all: %v", err)
+	}
+	want := map[string]string{"ses-planner": "", "ses-retro-first": "ses-retro-again", "ses-retro-again": ""}
+	replacedBy := func(a legionagents.Agent) string {
+		if (a.ReplacedBy == nil) != (a.ReplacedAt == nil) {
+			t.Fatalf("%s: replaced_by %v and replaced_at %v disagree", a.SessionID, a.ReplacedBy, a.ReplacedAt)
+		}
+		if a.ReplacedBy == nil {
+			return ""
+		}
+		return *a.ReplacedBy
+	}
+	byPlace, err := r.store.ByRoleToken(ctx(t), place)
+	if err != nil || !slices.Equal(sessionIDs(byPlace), []string{"ses-retro-again", "ses-retro-first", "ses-planner"}) {
+		t.Fatalf("by role token = %v, %v; want the place's sessions newest first, its holder first", sessionIDs(byPlace), err)
+	}
+	byIssue, err := r.store.ByIssue(ctx(t), "INFRA-448")
+	if err != nil {
+		t.Fatalf("by issue: %v", err)
+	}
+	for name, agents := range map[string][]legionagents.Agent{"by role token": byPlace, "by issue": byIssue} {
+		for _, a := range agents {
+			if got := replacedBy(a); got != want[a.SessionID] {
+				t.Errorf("%s: %s replaced by %q, want %q: a later agent of another role in the place takes over nothing", name, a.SessionID, got, want[a.SessionID])
+			}
+		}
+	}
+	for id, by := range want {
+		got, err := r.store.Get(ctx(t), id)
+		if err != nil {
+			t.Fatalf("get %s: %v", id, err)
+		}
+		if replacedBy(got) != by {
+			t.Errorf("get %s replaced by %q, want %q", id, replacedBy(got), by)
 		}
 	}
 }

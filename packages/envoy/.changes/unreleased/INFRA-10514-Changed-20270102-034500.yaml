@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The key fill no longer walks the table `decision_keeps`, and a document that changes its project
+  passes its keys on to that table no more. A migration ends the table's step in `key_fills`, also
+  while a fill runs. Who agreed with a decision is read from `agreements`, as before. A release
+  from before `agreements` still reads and writes `decision_keeps`.
+time: 2027-01-02T03:45:00Z
+custom:
+    Issue: INFRA-10514

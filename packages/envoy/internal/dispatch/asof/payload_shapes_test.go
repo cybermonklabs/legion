@@ -781,12 +781,12 @@ func (s *shapeSeed) checkLegacyBody(table, editType, id string, routes [][2]stri
 
 func (s *shapeSeed) insertMessage(id string, made time.Time) {
 	s.t.Helper()
-	var target *string
-	if value := s.optionalString("target"); value != "" {
-		target = &value
+	var session *string
+	if value, ok := strings.CutPrefix(s.optionalString("target"), "session:"); ok && s.issue == nil {
+		session = &value
 	}
-	s.exec(`insert into messages (id, issue_key, author, body, target, created_at)
-		values ($1, $2, $3, 'The present body', $4, $5)`, id, s.issue, presentActor, target, made)
+	s.exec(`insert into comments (id, issue_key, direct_session_id, author, body, created_at, moved)
+		values ($1, $2, $3, $4, 'The present body', $5, true)`, id, s.issue, session, presentActor, made)
 }
 
 func readMessageState(s *shapeSeed) {
@@ -831,9 +831,11 @@ func readMessageDelivery(s *shapeSeed) {
 	attempt, _ := s.payload["attempt"].(float64)
 	duplicate, _ := s.payload["duplicate"].(bool)
 	s.insertMessage(messageID, s.event.CreatedAt.Add(-time.Minute))
-	s.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, envelope_id, state, error, duplicate, created_at)
-		values ($1, $2, $3, 'present-session', 'present-envelope', $4, 'The present error', $5, $6)`,
-		messageID, int(attempt), otherThan(deliveryModes, s.optionalString("delivery")),
+	delivery, target := otherThan(deliveryModes, s.optionalString("delivery")), s.payloadString("target")
+	s.exec(`insert into comment_mentions (comment_id, target, delivery) values ($1, $2, $3)`, messageID, target, delivery)
+	s.exec(`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, envelope_id, state, error, duplicate, created_at)
+		values ($1, $2, $3, $4, 'present-session', 'present-envelope', $5, 'The present error', $6, $7)`,
+		messageID, target, int(attempt), delivery,
 		otherThan(deliveryStates, s.optionalString("state")), !duplicate, s.event.CreatedAt.Add(-time.Second))
 	s.appendCaptured()
 	s.checkFields("comment_deliveries", []payloadField{

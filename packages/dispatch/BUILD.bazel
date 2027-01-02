@@ -103,6 +103,8 @@ _TREE_ROW_EDITS_2_TEST = "web/src/features/conversation-tree/tree-row-edits-2.te
 
 _TREE_FIRST_PAINT_TEST = "web/src/features/conversation-tree/tree-first-paint.test.tsx"
 
+_TREE_WRITING_TEST = "web/src/features/conversation-tree/tree-writing.test.tsx"
+
 filegroup(
     name = "design_lint_sources",
     srcs = glob(
@@ -171,6 +173,7 @@ web_test_shards(
             _TREE_ROW_EDITS_TEST,
             _TREE_ROW_EDITS_2_TEST,
             _TREE_FIRST_PAINT_TEST,
+            _TREE_WRITING_TEST,
         ],
     ),
     small = [
@@ -268,6 +271,7 @@ test_suite(
         ":bun_test_web_tree_lines_person",
         ":bun_test_web_tree_row_edits",
         ":bun_test_web_tree_row_edits_2",
+        ":bun_test_web_tree_writing",
     ],
 )
 
@@ -309,6 +313,17 @@ web_test_shard(
     size = "small",
     srcs = [":web_unit_closure_srcs"],
     files = [_TREE_ROW_EDITS_2_TEST],
+    tags = [
+        "cpu:2",
+        "resources:memory:2800",
+    ],
+)
+
+web_test_shard(
+    name = "bun_test_web_tree_writing",
+    size = "small",
+    srcs = [":web_unit_closure_srcs"],
+    files = [_TREE_WRITING_TEST],
     tags = [
         "cpu:2",
         "resources:memory:2800",
@@ -515,16 +530,6 @@ bun_test(
         "e2e/stub/origin.ts",
     ],
     install = False,
-    script = None,
-)
-
-bun_test(
-    name = "fake_broker_pane_sessions_test",
-    size = "small",
-    srcs = ["e2e/fake-broker-pane-sessions.test.ts"],
-    bun_args = ["e2e/fake-broker-pane-sessions.test.ts"],
-    data = _LANE_DATA,
-    overlay = API_GENERATED,
     script = None,
 )
 
@@ -1172,13 +1177,8 @@ filegroup(
         "e2e/cross-build-channel.ts",
         "e2e/disk-stall.ts",
         "e2e/expect-timeout.ts",
-        "e2e/fake-broker.ts",
         "e2e/fake-broker-account-token",
-        "e2e/fake-broker-exchange.ts",
         "e2e/fake-broker-helpers.ts",
-        "e2e/fake-broker-launcher.ts",
-        "e2e/fake-broker-pane.ts",
-        "e2e/fake-broker-token.ts",
         "e2e/fake-embedder-helpers.ts",
         "e2e/fake-envoy.ts",
         "e2e/fake-envoy-publish.ts",
@@ -1219,6 +1219,7 @@ filegroup(
         "e2e/process-control.ts",
         "e2e/psql.ts",
         "e2e/reset.ts",
+        "e2e/run-fake-broker.sh",
         "e2e/run-server.sh",
         "e2e/seed.ts",
         "e2e/session-ids.ts",
@@ -1623,6 +1624,7 @@ _REAL_SERVER_DATA = [
     "e2e/fake-broker-account-token",
     "e2e/fake-listener-account-token",
     "e2e/migrate-database.sh",
+    "e2e/run-fake-broker.sh",
     "e2e/run-server.sh",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
     "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
@@ -1730,6 +1732,7 @@ bun_test(
             "--split",
             group["split"],
         ] if group["split"] else []) + ["--"] + group["specs"],
+        command_case = False,
         data = [":e2e_group_command"] + (
             glob(
                 [
@@ -1842,6 +1845,7 @@ filegroup(
             "$(rlocationpath :web_dist)",
             project,
         ] + specs,
+        command_case = False,
         data = [
             ":cross-build-chromium-netlink.so",
             ":e2e_stub_command",
@@ -1892,6 +1896,7 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "chromium-alone",
     ],
+    command_case = False,
     data = _SEALED_BROWSER_DATA + _CLOCK_BROWSER_SPECS,
     directory = "packages/dispatch",
     env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE,
@@ -1912,6 +1917,7 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "chromium-bus",
     ],
+    command_case = False,
     data = _SEALED_BROWSER_DATA + [
         "e2e/answer-parties.bus.e2e.ts",
         ":layout_postgres_template",
@@ -1935,6 +1941,7 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "firefox-alone",
     ],
+    command_case = False,
     data = _SEALED_BROWSER_DATA + [
         _ENGINE_ALONE_SPEC,
         ":layout_postgres_template",
@@ -1964,6 +1971,7 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "webkit-alone",
     ],
+    command_case = False,
     data = _SEALED_BROWSER_DATA + [_ENGINE_ALONE_SPEC],
     directory = "packages/dispatch",
     env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE,
@@ -1988,6 +1996,7 @@ bun_script_test(
     command = _BUILT + [
         "e2e/multiprocess-witness-run.sh",
     ],
+    command_case = False,
     data = _BUILT_DATA + [
         "e2e/concurrent-witness.multiprocess.e2e.ts",
         ":e2e_harness_data",
@@ -2012,6 +2021,7 @@ bun_script_test(
         "e2e/sealed-browser-run.sh",
         "embedder",
     ],
+    command_case = False,
     data = _BUILT_DATA + _REAL_BROWSER_DATA + [
         "e2e/sealed-browser-run.sh",
         ":e2e_group_command",
@@ -2081,6 +2091,7 @@ _MULTIPROCESS_DASHBOARD_SPECS = glob(
             "e2e/going-card-ci.sh",
             models,
         ],
+        command_case = False,
         data = _BUILT_DATA + specs + [
             "e2e/going-card-ci.sh",
             ":e2e_harness_data",
@@ -2200,6 +2211,7 @@ _MULTIPROCESS_PHASES = [
         name = "e2e_multiprocess_" + phase,
         size = "small",
         command = _BUILT + ["e2e/multiprocess-run.sh"] + args,
+        command_case = False,
         data = (_BUILT_DATA + _REAL_BROWSER_DATA + _RELEASE_BROWSER_DATA + [
             ":e2e_group_inputs",
             "//packages/contracts:dist",
@@ -2279,6 +2291,7 @@ _VERIFIED_GITHUB_SHARDS = [
                 run["shards"],
             ),
         ] + run["specs"],
+        command_case = False,
         data = _VERIFIED_GITHUB_BUILT_DATA + _REAL_BROWSER_DATA + run["programs"] + [
             "e2e/multiprocess-run.sh",
             "e2e/run-signin-issuer.sh",
@@ -2439,7 +2452,7 @@ _CROSS_BUILD_ROLLBACK = "a rollback:|safe delete: unknown event type\\b"
 
 _CROSS_BUILD_COMPATIBILITY = "an already-loaded page|a comment edit |sends a comment naming a session and a role|reads its references as their targets' names"
 
-# The cases that need a page of a release before the document-delete capability (INFRA-9179 R7).
+# The cases that need a page of a release before the document-delete capability.
 _CROSS_BUILD_EARLIER_FLAGS = "(?:returning tab|deleted on return|count 0):"
 
 _CROSS_BUILD_SAFE_DELETE = "safe delete: flag and capability: (?!%s)" % _CROSS_BUILD_EARLIER_FLAGS
@@ -2521,6 +2534,7 @@ _CROSS_BUILD_PHASES = [
             filter_flag,
             shell.quote(pattern),
         ],
+        command_case = False,
         data = _BUILT_DATA + _REAL_BROWSER_DATA + _RELEASE_BROWSER_DATA + [
             "e2e/cross-build-run.sh",
             ":cross-build-%s-pg.sha256" % build,
@@ -2599,9 +2613,11 @@ bun_script_test(
         "e2e/github-bodies-run.sh",
         "--project=chromium",
     ],
+    command_case = False,
     data = _VERIFIED_GITHUB_BUILT_DATA + [
         "e2e/github-bodies.multiprocess.e2e.ts",
         "e2e/github-bodies-run.sh",
+        "e2e/playwright-junit.sh",
         ":e2e_harness_data",
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",
     ],
@@ -2616,6 +2632,16 @@ bun_script_test(
         "x86_64",
     ],
     tools = _HOST_BROWSER_TOOLS,
+)
+
+filegroup(
+    name = "playwright_case_timing",
+    testonly = True,
+    srcs = [
+        "e2e/failure-reporter.ts",
+        "e2e/run-outcome.ts",
+    ],
+    visibility = ["//packages/design:__pkg__"],
 )
 
 visual_runtime(
@@ -2636,6 +2662,7 @@ bun_script_test(
         "e2e/visual-sandbox.sh",
         "$(rlocationpath :e2e_visual_runtime)",
     ],
+    command_case = False,
     data = _BUILT_DATA + [
         "e2e/visual.e2e.ts",
         "e2e/visual-sandbox.sh",
@@ -2708,6 +2735,7 @@ _LAYOUT_SHARDS = 30
             "--shard=%d/%d" % (shard, _LAYOUT_SHARDS),
             "--project=chromium-layout",
         ],
+        command_case = False,
         data = _LAYOUT_DATA,
         deadline = 59,
         directory = "packages/dispatch",
@@ -2793,10 +2821,6 @@ e2e_import_closure(
         "e2e/configurations.ts",
         "e2e/conversation-option.ts",
         "e2e/fake-broker-account-token",
-        "e2e/fake-broker-exchange.ts",
-        "e2e/fake-broker-launcher.ts",
-        "e2e/fake-broker-pane.ts",
-        "e2e/fake-broker-token.ts",
         "e2e/fake-github-helpers.ts",
         "e2e/fake-listener-account-token",
         "e2e/hand-written-rows.ts",
@@ -2828,7 +2852,6 @@ e2e_import_closure(
     },
     specs = [
         "e2e/api.ts",
-        "e2e/fake-broker.ts",
         "e2e/pg-url.ts",
     ],
     stack = "runtime",
@@ -2978,7 +3001,10 @@ exports_files(
         "e2e/fixtures/acme-1098-premortem.json",
         "web/src/features/refs/ReferencedBy.tsx",
     ],
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = [
+        "//dispatch/internal/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
 )
 
 exports_files(

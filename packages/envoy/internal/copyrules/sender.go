@@ -9,8 +9,8 @@ import (
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
-// SenderByIDAlone is text with nothing of its sender but the id. The listener cut the sender to what the
-// session may see that the message names, and the one that replaced it can have fewer rights.
+// SenderByIDAlone is text with nothing of its sender but the id, for a reader whose rights nobody held the
+// sender's other fields to: a limited member's session, or one that replaced the session that the message names.
 //
 // A text that does not start as a JSON object names no sender and comes back as it is. One that does and
 // cannot be read is an error, since a reader less strict than this one could still find a sender in it.

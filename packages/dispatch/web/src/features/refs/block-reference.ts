@@ -1,6 +1,16 @@
-import { encodeBlockId, parseBlockFragment } from "@legion/contracts/dispatch-block-ref";
+import type { DisplayTree } from "@legion/contracts";
+import {
+  directiveAttributeValue,
+  encodeBlockId,
+  parseBlockFragment,
+  typedBlockOpening,
+  typedFenceBrace,
+} from "@legion/contracts/dispatch-block-ref";
+
+import { escapeLineStart, escapeMarkdownText } from "../../lib/markdown-text";
 
 import type { DispatchReferenceRoute, ItemReferenceRoute } from "./routes";
+import { wordsOf } from "./tree-fragment";
 
 export interface BlockTarget {
   block?: { id: string; pin?: string };
@@ -95,4 +105,109 @@ export function parseBlockReference(
 
 export function blockFragment(blockId: string): string {
   return `#b-${encodeBlockId(blockId)}`;
+}
+
+const DIRECTIVE_FENCE = /^:{3,}\s*$/;
+
+function openerTitle(line: string): string {
+  const opening =
+    typedBlockOpening(line) ?? typedBlockOpening(`${line}"}`) ?? typedBlockOpening(`${line}}`);
+  const title = opening?.attributes.find(({ name }) => name === "title")?.quoted ?? "";
+  return directiveAttributeValue(title).trim();
+}
+
+function opensBlock(line: string, cut: boolean): boolean {
+  const brace = typedFenceBrace(line, 0);
+  if (brace === -1) return false;
+  if (typedBlockOpening(line.trimEnd()) !== undefined) return true;
+  let quoted = false;
+  for (const char of line.slice(brace + 1)) {
+    if (char === '"') quoted = !quoted;
+    else if (char === "}" && !quoted) return false;
+  }
+  return cut;
+}
+
+interface TypedParts {
+  readonly cut: boolean;
+  readonly title: string;
+  readonly shownTitle: string;
+  readonly body: string;
+}
+
+function typedParts(text: string): TypedParts | undefined {
+  const lines = text.trimEnd().split("\n");
+  const opener = (lines.shift() ?? "").trimEnd();
+  if (!opensBlock(opener, lines.length === 0)) return undefined;
+  if (DIRECTIVE_FENCE.test(lines.at(-1) ?? "")) lines.pop();
+  const title = openerTitle(opener);
+  return {
+    body: lines.join("\n").trim(),
+    cut: typedBlockOpening(opener) === undefined,
+    shownTitle: escapeLineStart(escapeMarkdownText(title)),
+    title,
+  };
+}
+
+function joined(title: string, body: string): string {
+  return [title, body].filter((words) => words !== "").join("\n\n");
+}
+
+export function blockWords(name: string): string {
+  const parts = typedParts(name);
+  return parts === undefined ? name : joined(parts.title, parts.body);
+}
+
+function drawsCutOpener(text: string, parts: TypedParts, tree: DisplayTree): boolean {
+  const content = Array.isArray(tree.content) ? (tree.content as DisplayTree[]) : [];
+  const [only] = content;
+  return (
+    parts.cut &&
+    content.length === 1 &&
+    only?.type === "paragraph" &&
+    wordsOf(only) === text.trimEnd()
+  );
+}
+
+export interface BlockExcerpt {
+  readonly markdown: string;
+  readonly tree: DisplayTree | undefined;
+  readonly words: string;
+}
+
+type StoredText = { readonly text?: string; readonly text_tree?: DisplayTree | null } | undefined;
+
+export function blockExcerpt(excerpt: StoredText, block = true): BlockExcerpt {
+  const text = excerpt?.text ?? "";
+  const tree = excerpt?.text_tree ?? undefined;
+  const parts = block ? typedParts(text) : undefined;
+  if (parts === undefined) return { markdown: text, tree, words: text };
+  const words = joined(parts.title, parts.body);
+  return tree === undefined || drawsCutOpener(text, parts, tree)
+    ? { markdown: joined(parts.shownTitle, parts.body), tree: undefined, words }
+    : { markdown: text, tree, words };
+}
+
+export function blockStatement(excerpt: StoredText): {
+  readonly text: string;
+  readonly text_tree: DisplayTree | undefined;
+} {
+  const text = excerpt?.text ?? "";
+  const tree = excerpt?.text_tree ?? undefined;
+  const parts = typedParts(text);
+  if (parts === undefined) return { text, text_tree: tree };
+  return tree === undefined || drawsCutOpener(text, parts, tree)
+    ? { text: parts.body || parts.shownTitle, text_tree: undefined }
+    : { text: parts.body, text_tree: tree };
+}
+
+export function blockHeadline(
+  route: DispatchReferenceRoute | undefined,
+  tree: DisplayTree | undefined,
+  markdown: string | undefined
+): { readonly markdown: string | undefined; readonly tree: DisplayTree | undefined } {
+  const id = route !== undefined && "block" in route ? route.block?.id : undefined;
+  if (id === undefined) return { markdown, tree };
+  const shown = blockExcerpt({ text: markdown, text_tree: tree });
+  return { markdown: markdown && (shown.markdown || id), tree: shown.tree };
 }
