@@ -1,14 +1,17 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { AllSelection } from "@milkdown/kit/prose/state";
 import { ParserState } from "@milkdown/transformer";
 import { accept, suggestReplace } from "proof-sdk-upstream/src/editor/plugins/marks";
 import * as Y from "yjs";
 import { type CreateProofEditorOptions, createProofEditor } from "../src/lib";
-import { createHeadlessProof } from "../src/lib-headless.js";
+import { BLOCK_ID_ATTR, createHeadlessProof } from "../src/lib-headless.js";
+import { childElement, peerUpdate } from "./block-id-paste-fixture";
 import { blocks, serverBlockSchema } from "./block-schema-fixture";
 import { type CostShape, measuredRowCeilingMs, parsedWithinCostBounds } from "./cpu-time";
 import { withDomWindow } from "./dom-window";
 import { withMarksEditor } from "./marks-editor";
+import { copySelection } from "./paste";
 
 const spies: { mockRestore(): void }[] = [];
 afterEach(() => {
@@ -189,6 +192,48 @@ test(
   },
   measuredRowCeilingMs
 );
+
+const LIST = "* first\n* second\n";
+
+const QUOTED_CALLOUT = "> :::callout{#c1}\n> Body.\n> :::\n";
+
+const MISSING_ID = 'typed block "callout" is missing blockId';
+
+test("a document the headless writer refuses leaves none of its blocks in the next one written", async () => {
+  const { schema, parseMarkdown, serializeMarkdown } = await createHeadlessProof({
+    blockSchema: serverBlockSchema,
+  });
+  const refused = JSON.parse(JSON.stringify(parseMarkdown(QUOTED_CALLOUT)), (key, value) =>
+    key === BLOCK_ID_ATTR ? null : value
+  );
+  expect(() => serializeMarkdown(schema.nodeFromJSON(refused))).toThrow(MISSING_ID);
+  expect(serializeMarkdown(parseMarkdown(LIST))).toBe(LIST);
+});
+
+test("a document the page's writer refuses leaves none of its blocks in the next getMarkdown or copy", async () => {
+  await withMarksEditor(
+    "",
+    ({ handle, view, ydoc }) => {
+      const afterRefusal = (write: () => string): string => {
+        handle.setMarkdown(QUOTED_CALLOUT);
+        peerUpdate(ydoc, (fragment) =>
+          childElement(childElement(fragment, 0), 0).removeAttribute(BLOCK_ID_ATTR)
+        );
+        expect(() => handle.getMarkdown()).toThrow(MISSING_ID);
+        handle.setMarkdown(LIST);
+        return write();
+      };
+      expect({
+        getMarkdown: afterRefusal(() => handle.getMarkdown()),
+        copy: afterRefusal(() => {
+          view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc)));
+          return copySelection(view).text;
+        }),
+      }).toEqual({ getMarkdown: LIST, copy: LIST });
+    },
+    { blockSchema: serverBlockSchema }
+  );
+});
 
 test("a suggestion's accept parses its soft break through the editor's parserCtx as an inline hard break", async () => {
   await withMarksEditor("old\n", ({ view }) => {

@@ -113,10 +113,8 @@ export async function createHeadlessProof(
     remarkStringify,
     markdownWriterSettings
   );
-  const serializeMarkdown = SerializerState.create(
-    schema as never,
-    serializeProcessor as never
-  ) as unknown as (doc: ProseMirrorNode) => string;
+  const serializeMarkdown = (doc: ProseMirrorNode): string =>
+    SerializerState.create(schema as never, serializeProcessor as never)(doc);
 
   return { schema, parseMarkdown, serializeMarkdown };
 }
