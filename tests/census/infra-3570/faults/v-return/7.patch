@@ -1,0 +1,12 @@
+Fault: a standalone planner that fails opens no retry of itself
+Expect: the return of prepare after report
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210ddc86a..d518f572fb4 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -27,2 +27,5 @@ func TaskFailureTargets(w *TaskWorkflow, a *TaskAttempt, named []string) ([]stri
+ 	}
++	if len(targets) == 0 && a.Definition.Role == "planner" {
++		return nil, true
++	}
+ 	if len(targets) == 0 {
