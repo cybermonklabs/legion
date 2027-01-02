@@ -599,6 +599,11 @@ export function apiErrorCodeIn(error: unknown, codes: ReadonlySet<string>): erro
 
 type IssueOrProject = { issue: string } | { project: string };
 
+/** The filters of the list of documents that keep the owner's own ones. */
+export function heldBy(owner: IssueOrProject): { issue: string; project?: string } {
+  return "issue" in owner ? { issue: owner.issue } : { issue: "none", project: owner.project };
+}
+
 export type ArtifactOwner = IssueOrProject | { session: string };
 
 export type CreateArtifactReviewInput = Body<
@@ -893,14 +898,9 @@ function textWithBlocks(document: ArtifactV2): ArtifactText {
   return { ...textOf(document), blocks: blocksOf(document) };
 }
 
-function documentAt(
-  rows: readonly ArtifactV2[],
-  address: string,
-  owner: IssueOrProject
-): ArtifactV2 {
+function documentAt(rows: readonly ArtifactV2[], address: string, key: string): ArtifactV2 {
   const document = artifactAtAddress(rows, address);
   if (document === undefined) {
-    const key = "issue" in owner ? owner.issue : owner.project;
     const named = rows.map(({ name, slug }) => `${slug} (${name})`).join(", ");
     throw rows.length === 0
       ? new ApiError(404, {
@@ -2415,8 +2415,8 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/handoffs/bodies", { key }, { ids: [...ids].join(",") });
   }
 
-  listArtifacts(key: string, query?: Query<"/api/v1/issues/{key}/artifacts", "get">) {
-    return this.read("/api/v1/issues/{key}/artifacts", { key }, query);
+  listArtifacts(query: Query<"/api/v2/artifacts", "get">) {
+    return this.read("/api/v2/artifacts", {}, query);
   }
 
   async #documentAt(
@@ -2429,14 +2429,14 @@ export class DispatchApiClient {
       "/api/v2/artifacts",
       {},
       {
-        ...("issue" in owner ? owner : { issue: "none", project: owner.project }),
+        ...heldBy(owner),
         include,
         include_deleted: true,
         slug: address,
       },
       init
     );
-    return documentAt(items ?? [], address, owner);
+    return documentAt(items ?? [], address, "issue" in owner ? owner.issue : owner.project);
   }
 
   async getIssueArtifact(key: string, slug: string) {
@@ -2452,10 +2452,6 @@ export class DispatchApiClient {
       { limit: 50, offset, sort: "-number" },
       { signal }
     );
-  }
-
-  listProjectArtifacts(key: string, query: Query<"/api/v2/projects/{key}/artifacts", "get">) {
-    return this.read("/api/v2/projects/{key}/artifacts", { key }, query);
   }
 
   uploadArtifact(owner: ArtifactOwner, input: BrowserArtifactUploadInput, bounds: WriteBounds) {
@@ -2494,19 +2490,9 @@ export class DispatchApiClient {
     return this.#documentAt({ project: key }, slug);
   }
 
-  getProjectDocumentSummary(key: string, slug: string) {
-    return this.read("/api/v1/projects/{key}/artifacts/{slug}/summary", { key, slug });
-  }
-
-  getAgentArtifact(sessionId: string, slug: string) {
-    return this.read("/api/v1/agents/{session_id}/artifacts/{slug}", {
-      session_id: sessionId,
-      slug,
-    });
-  }
-
-  listAgentArtifacts(sessionId: string) {
-    return this.read("/api/v1/agents/{session_id}/artifacts", { session_id: sessionId });
+  async getAgentArtifact(session: string, slug: string): Promise<ArtifactV2> {
+    const { items } = await this.read("/api/v2/artifacts", {}, { agent: session, slug });
+    return documentAt(items ?? [], slug, session);
   }
 
   getArtifactText(id: string) {

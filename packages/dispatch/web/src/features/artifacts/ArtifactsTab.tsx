@@ -15,7 +15,7 @@ import {
 } from "../../api/reference-reads";
 import type {
   Artifact,
-  ArtifactWithTrees,
+  ArtifactV2,
   IssueReferencesAnswer,
   ReferenceLink,
 } from "../../api/types";
@@ -422,13 +422,17 @@ function ArtifactRow({
   isClosed,
   issueKey,
 }: {
-  artifact: ArtifactWithTrees;
+  artifact: ArtifactV2;
   firstScreen: boolean;
   isClosed: boolean;
   issueKey: string;
 }): ReactNode {
-  const latestVersion = (artifact.versions ?? []).at(-1);
-  const versionCount = artifact.version_count ?? artifact.versions?.length ?? 0;
+  const {
+    latest_version: latestVersion,
+    latest_version_at: savedAt,
+    latest_version_size: size,
+    version_count: versionCount,
+  } = artifact;
 
   return (
     <li
@@ -437,12 +441,12 @@ function ArtifactRow({
     >
       <div className="flex min-w-32 flex-1 items-center gap-3">
         <ArtifactKindIcon kind={artifact.kind} />
-        {artifact.kind === "image" && latestVersion !== undefined ? (
+        {artifact.kind === "image" && latestVersion !== null ? (
           <img
-            alt={`${artifact.name} version ${latestVersion.number}`}
+            alt={`${artifact.name} version ${latestVersion}`}
             className={`h-10 w-10 shrink-0 rounded-md border object-cover ${borderDefault}`}
             loading="lazy"
-            src={artifactVersionUrl(artifact.id, latestVersion.number)}
+            src={artifactVersionUrl(artifact.id, latestVersion)}
           />
         ) : null}
         <div className="min-w-0 flex-1">
@@ -467,14 +471,14 @@ function ArtifactRow({
               {versionCount} {versionCount === 1 ? "version" : "versions"}
             </span>
             {" · "}
-            {latestVersion?.size === undefined ? null : (
+            {size === null ? null : (
               <>
-                <span className="whitespace-nowrap">{formatArtifactBytes(latestVersion.size)}</span>
+                <span className="whitespace-nowrap">{formatArtifactBytes(size)}</span>
                 {" · "}
               </>
             )}
             <span className="whitespace-nowrap">
-              Updated <Timestamp at={latestVersion?.created_at ?? artifact.created_at} />
+              Updated <Timestamp at={savedAt ?? artifact.created_at} />
             </span>
           </p>
         </div>
@@ -491,13 +495,13 @@ function ArtifactRow({
       </div>
       <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
         <CopyRefButton route={documentRoute(artifact)} />
-        {latestVersion === undefined ? null : (
+        {latestVersion === null ? null : (
           <a
             className={`shrink-0 text-sm font-medium underline ${linkText} ${linkHoverText}`}
             download=""
-            href={artifactVersionUrl(artifact.id, latestVersion.number, { download: true })}
+            href={artifactVersionUrl(artifact.id, latestVersion, { download: true })}
           >
-            Download version {latestVersion.number}
+            Download version {latestVersion}
           </a>
         )}
         {}
@@ -538,8 +542,8 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
         if (left.primary !== right.primary) {
           return left.primary ? -1 : 1;
         }
-        const leftUpdated = (left.versions ?? []).at(-1)?.created_at ?? left.created_at;
-        const rightUpdated = (right.versions ?? []).at(-1)?.created_at ?? right.created_at;
+        const leftUpdated = left.latest_version_at ?? left.created_at;
+        const rightUpdated = right.latest_version_at ?? right.created_at;
         return compareTimestamps(rightUpdated, leftUpdated) || left.id.localeCompare(right.id);
       }),
     [artifacts.data]

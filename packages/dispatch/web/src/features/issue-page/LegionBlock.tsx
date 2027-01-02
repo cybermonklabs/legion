@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
-import { issueStepsQuery } from "../../api/queries";
+import { issueArtifactsQuery, issueStepsQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { useRetryHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText } from "../../theme/classes";
@@ -84,9 +84,8 @@ function PlacePart({ part }: { part: LegionPlacePart }): ReactNode {
 export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
   const query = useQuery(legionIssueQuery(issueKey));
   const documents = useQuery({
+    ...issueArtifactsQuery(issueKey),
     enabled: waitReadsDocuments(query.data),
-    queryFn: () => api.listArtifacts(issueKey),
-    queryKey: ["artifacts", issueKey],
   });
   const heading = useRef<HTMLHeadingElement>(null);
   const retry = useRetryHandOff(() => heading.current);

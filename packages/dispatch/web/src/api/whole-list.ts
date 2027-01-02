@@ -15,7 +15,6 @@ interface WholeListRules<Page, Row> {
   readonly keyOf: (row: Row) => string;
   readonly limit: number;
   readonly pageSlot?: PageSlot;
-  readonly rowsJoinAtEnd?: boolean;
   readonly rowsMoveUp?: boolean;
   readonly rowsOf: (page: Page) => readonly Row[] | null | undefined;
   readonly sameRow?: (before: Row, after: Row) => boolean;
@@ -47,7 +46,6 @@ export function wholeList<Page extends { readonly total: number }, Row>({
   keyOf,
   limit,
   pageSlot,
-  rowsJoinAtEnd = false,
   rowsMoveUp = false,
   rowsOf,
   sameRow = () => true,
@@ -88,9 +86,7 @@ export function wholeList<Page extends { readonly total: number }, Row>({
       for (const page of pages) {
         for (const row of rowsOf(page) ?? []) rows.set(keyOf(row), row);
       }
-      const complete = rowsJoinAtEnd
-        ? rows.size >= first.total
-        : pages.every(({ total }) => total === rows.size);
+      const complete = pages.every(({ total }) => total === rows.size);
       const joined = pages.every((page, index) => {
         const previous = pages[index - 1];
         if (previous === undefined) return true;

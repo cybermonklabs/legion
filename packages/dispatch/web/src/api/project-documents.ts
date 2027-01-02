@@ -1,21 +1,21 @@
 import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { infiniteQueryOptions } from "@tanstack/react-query";
-import { api } from "./client";
+import { nextPlace } from "./artifact-list";
+import { api, heldBy } from "./client";
 
 const PROJECT_DOCUMENT_PAGE_ROWS = 50;
 
 export function projectDocumentsQuery(project: string) {
   return infiniteQueryOptions({
     queryKey: ["project", project, "artifacts"] as const,
-    initialPageParam: 0,
+    initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) =>
-      api.listProjectArtifacts(project, {
-        issue: "none",
+      api.listArtifacts({
+        ...heldBy({ project }),
         limit: PROJECT_DOCUMENT_PAGE_ROWS,
-        offset: pageParam,
+        page_token: pageParam,
       }),
-    getNextPageParam: ({ limit, offset, total }) =>
-      offset + limit < total ? offset + limit : undefined,
+    getNextPageParam: nextPlace,
   });
 }
 
@@ -38,8 +38,8 @@ export async function projectDocumentHolding(
   title: string
 ): Promise<ArtifactV2 | undefined> {
   const sameIdOrTitle = 2;
-  const { items } = await api.listProjectArtifacts(project, {
-    issue: "none",
+  const { items } = await api.listArtifacts({
+    ...heldBy({ project }),
     limit: sameIdOrTitle,
     reference: title,
   });

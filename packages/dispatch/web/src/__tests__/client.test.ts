@@ -2279,20 +2279,11 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   );
   const api = createApiClient(stub.fetch);
 
-  await api.listProjectArtifacts("CORE", { issue: "none", limit: 200, offset: 0 });
-  await api.listProjectArtifacts("CORE", { issue: "none", limit: 200, offset: 200 });
-  await api.listProjectArtifacts("CORE", {
-    issue: "none",
-    include_deleted: true,
-    limit: 200,
-    offset: 0,
-  });
   await api.uploadArtifact(
     { project: "CORE" },
     { content: "# Design notes\n", name: "Design notes" },
     keyed("upload-1")
   );
-  await api.getProjectDocumentSummary("CORE", "design notes.md");
   await api.getIssueSummary("CORE-1");
   await api.listArtifactAsks("artifact-1", "open");
   await api.createArtifactAsk("artifact-1", { question: "Ship?" }, keyed("write-1"));
@@ -2302,11 +2293,7 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
   await api.getIssueReferences("CORE-1");
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=0"],
-    ["GET", "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=200"],
-    ["GET", "/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&limit=200&offset=0"],
     ["POST", "/api/v1/projects/CORE/artifacts"],
-    ["GET", "/api/v1/projects/CORE/artifacts/design%20notes.md/summary"],
     ["GET", "/api/v1/issues/CORE-1/summary"],
     ["GET", "/api/v1/artifacts/artifact-1/asks?state=open"],
     ["POST", "/api/v1/artifacts/artifact-1/asks"],
@@ -2315,7 +2302,7 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
     ["GET", "/api/v2/artifacts/artifact-1?include=blocks"],
     ["GET", "/api/v1/issues/CORE-1/references?versions=latest"],
   ]);
-  expect(JSON.parse(stub.requests[3]?.body as string)).toEqual({
+  expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     content: "# Design notes\n",
     name: "Design notes",
   });
@@ -2325,13 +2312,13 @@ test("API client reads an owner's deleted documents and deletes a document", asy
   const stub = stubFetch(() => Response.json({}));
   const api = createApiClient(stub.fetch);
 
-  await api.listArtifacts("CORE-1");
-  await api.listArtifacts("CORE-1", { include_deleted: true });
+  await api.listArtifacts({ issue: "CORE-1" });
+  await api.listArtifacts({ include_deleted: true, issue: "CORE-1", slug: "launch notes" });
   await api.deleteArtifact("artifact-1", keyed("delete-1"));
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v1/issues/CORE-1/artifacts"],
-    ["GET", "/api/v1/issues/CORE-1/artifacts?include_deleted=true"],
+    ["GET", "/api/v2/artifacts?issue=CORE-1"],
+    ["GET", "/api/v2/artifacts?include_deleted=true&issue=CORE-1&slug=launch+notes"],
     ["DELETE", "/api/v2/artifacts/artifact-1"],
   ]);
   expect(new Headers(stub.requests[2]?.init?.headers).get("Idempotency-Key")).toBe("delete-1");
@@ -2399,7 +2386,8 @@ test("API client fails a read of blocks when one lacks its id, token or referenc
 });
 
 test("API client reaches an agent conversation's artifacts under the agent's session", async () => {
-  const stub = stubFetch(() => Response.json({}));
+  const shot = { id: "shot", kind: "image", name: "shot.png", slug: "shot-png" };
+  const stub = stubFetch(() => Response.json({ items: [shot], next: null, total: 1 }));
   const api = createApiClient(stub.fetch);
 
   await api.uploadArtifact(
@@ -2407,12 +2395,19 @@ test("API client reaches an agent conversation's artifacts under the agent's ses
     { file: new File(["png"], "shot.png", { type: "image/png" }), name: "shot.png" },
     keyed("upload-1")
   );
-  await api.getAgentArtifact("ses/1", "shot-png");
+  expect(await api.getAgentArtifact("ses/1", "shot-png")).toMatchObject(shot);
 
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["POST", "/api/v1/agents/ses%2F1/artifacts"],
-    ["GET", "/api/v1/agents/ses%2F1/artifacts/shot-png"],
+    ["GET", "/api/v2/artifacts?agent=ses%2F1&slug=shot-png"],
   ]);
+});
+
+test("an agent's file that the list does not hold is the 404 of a file that is not there", async () => {
+  const stub = stubFetch(() => Response.json({ items: [], next: null, total: 0 }));
+  await expect(createApiClient(stub.fetch).getAgentArtifact("ses-1", "gone")).rejects.toMatchObject(
+    { code: "ARTIFACT_NOT_FOUND", message: "No document gone on ses-1.", status: 404 }
+  );
 });
 
 test("API client reads the broadcasts' page as its rows, and one broadcast by its id", async () => {
@@ -2788,7 +2783,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     keyed("send-1")
   );
   await api.listAgentMessages("planner-session");
-  await api.listArtifacts("CORE-1");
+  await api.listArtifacts({ issue: "CORE-1" });
   await api.listAgents();
   await api.listAgentStates(["planner-session", "reviewer-session"], ["implementer"]);
   await api.uploadArtifact(
@@ -2853,7 +2848,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["POST", "/api/v1/issues/CORE-1/messages"],
     ["POST", "/api/v1/agents/planner-session/messages"],
     ["GET", "/api/v1/agents/planner-session/messages"],
-    ["GET", "/api/v1/issues/CORE-1/artifacts"],
+    ["GET", "/api/v2/artifacts?issue=CORE-1"],
     ["GET", "/api/v1/agents"],
     ["GET", "/api/v1/agents/states?id=planner-session&id=reviewer-session&role=implementer"],
     ["POST", "/api/v1/issues/CORE-1/artifacts"],

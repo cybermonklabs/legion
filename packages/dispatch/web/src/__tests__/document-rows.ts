@@ -4,7 +4,7 @@ import type {
   IssueReferenceSummaryDocument,
   Version,
 } from "@legion/contracts";
-import type { ArtifactReadV2, PageOfVersion } from "@legion/contracts/dispatch-api-v2";
+import type { ArtifactReadV2, ArtifactsV2, PageOfVersion } from "@legion/contracts/dispatch-api-v2";
 import { http, type RequestHandler } from "msw";
 
 import { versionsNewestFirst } from "../api/artifact-version";
@@ -21,6 +21,46 @@ export function documentRow({ versions, ...record }: Artifact): ArtifactV2 {
     unsettled: null,
     version_count: versions?.length ?? 0,
   };
+}
+
+/** The row of a project's document that a test names by what a reference shows of it. */
+export function namedRow(
+  shown: Pick<ArtifactV2, "id" | "name" | "slug"> & Partial<ArtifactV2>
+): ArtifactV2 {
+  return {
+    created_at: "2026-09-10T00:00:00Z",
+    created_by: { id: "alice", kind: "user" },
+    issue_key: null,
+    kind: "doc",
+    latest_version: 1,
+    latest_version_at: "2026-09-10T00:00:00Z",
+    latest_version_size: null,
+    primary: false,
+    project: "CORE",
+    ref_key: `CORE/${shown.slug}`,
+    session_id: null,
+    unsettled: null,
+    version_count: 1,
+    ...shown,
+  };
+}
+
+/** The page of these rows that a request asks for, as the list of documents answers it. */
+export function listPage(
+  rows: readonly ArtifactV2[],
+  asked: { readonly limit?: number | undefined; readonly page_token?: string | undefined } = {}
+): ArtifactsV2 {
+  const { limit = 50, page_token = "0" } = asked;
+  const end = Number(page_token) + limit;
+  return {
+    items: rows.slice(Number(page_token), end),
+    next: end < rows.length ? `/api/v2/artifacts?limit=${limit}&page_token=${end}` : null,
+    total: rows.length,
+  };
+}
+
+export function listedRows(...documents: readonly Artifact[]): ArtifactsV2 {
+  return listPage(documents.map(documentRow));
 }
 
 const VERSIONS_PAGE = 50;

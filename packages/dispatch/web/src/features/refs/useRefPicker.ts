@@ -1,5 +1,5 @@
-import type { ArtifactWithTrees, GraphReferences } from "@legion/contracts";
-import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
+import type { GraphReferences } from "@legion/contracts";
+import type { ArtifactV2, SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { useListboxRows } from "@legion/design/ui";
 import { withoutComments } from "@legion/proof-editor/raw-html";
@@ -204,7 +204,7 @@ function partyRow(
   };
 }
 
-function documentRows(artifacts: readonly ArtifactWithTrees[]): RefPickerRow[] {
+function documentRows(artifacts: readonly ArtifactV2[]): RefPickerRow[] {
   return artifacts.map((artifact) => {
     const route = documentRoute(artifact);
     return {

@@ -1,21 +1,21 @@
 import { expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import type {
-  ArtifactWithTrees,
   Ask,
   AskRead,
   DispatchEvent,
-  DocumentReferenceSummary,
   GraphReferences,
   IssueReferenceSummary,
   ReferenceQuestions,
   Version,
 } from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import { memo, type ReactNode, StrictMode } from "react";
+import { documentRow, namedRow } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { referenceTargetsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -471,8 +471,6 @@ test("an event's refetch of cached data goes through a reader's hold without rel
   }
 });
 
-const FACE_READ = "/api/v1/agents/ses-1/artifacts/face-png";
-
 function faceBytes(number: number): string {
   return `/api/v2/artifacts/artifact-face/versions/${number}`;
 }
@@ -487,8 +485,8 @@ function faceVersion(number: number): Version {
   };
 }
 
-function face(latest: number): ArtifactWithTrees {
-  return {
+function face(latest: number): ArtifactV2 {
+  return documentRow({
     created_at: "2026-12-01T00:00:00Z",
     created_by: { id: "ses-1", kind: "session" },
     id: "artifact-face",
@@ -501,10 +499,10 @@ function face(latest: number): ArtifactWithTrees {
     session_id: "ses-1",
     slug: "face-png",
     versions: Array.from({ length: latest }, (_, index) => faceVersion(index + 1)),
-  };
+  });
 }
 
-test("a window focus reads an agent's picture again through the page's reads and draws its new version", async () => {
+test("a window focus reads an agent's picture again on its own and draws its new version", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
   let latest = 1;
@@ -540,7 +538,7 @@ test("a window focus reads an agent's picture again through the page's reads and
     await waitFor(() =>
       expect(body.getByRole("img", { name: "face.png" })).toHaveAttribute("src", faceBytes(2))
     );
-    expect(reads.mock.calls.slice(sent)).toEqual([[[FACE_READ]]]);
+    expect(reads.mock.calls.slice(sent)).toEqual([]);
     expect(getAgentArtifact).toHaveBeenCalledTimes(2);
     expect(getComment).toHaveBeenCalledTimes(1);
   } finally {
@@ -1185,10 +1183,6 @@ function issueSummaryRead(key: string): string {
   return `/api/v1/issues/${key}/summary`;
 }
 
-function documentSummaryRead(slug: string): string {
-  return `/api/v1/projects/CORE/artifacts/${slug}/summary`;
-}
-
 function namesRead(address: string): string {
   return `/api/v1/reference-targets?${new URLSearchParams({ ref: address })}`;
 }
@@ -1228,25 +1222,6 @@ function deletedDocumentsMember(
       title: `The work of ${key}`,
     };
     return { body: summary, status: 200 };
-  }
-  if (read === documentSummaryRead(DESIGN_NOTES.slug)) {
-    const summary: DocumentReferenceSummary = {
-      id: DESIGN_NOTES.id,
-      kind: "doc",
-      latest_version: 1,
-      name: DESIGN_NOTES.name,
-      project: "CORE",
-      slug: DESIGN_NOTES.slug,
-    };
-    return restored
-      ? { body: summary, status: 200 }
-      : {
-          body: {
-            code: "ARTIFACT_DELETED",
-            error: "artifact design-notes (Design notes) was deleted by user bob",
-          },
-          status: 410,
-        };
   }
   const named = DELETED_DOCUMENTS.find((document) => read === namesRead(document.address));
   if (named !== undefined) {
@@ -1292,6 +1267,11 @@ test("the names reads of a page's deleted documents go in one request, though th
       total: paths.length,
     } as never;
   });
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockImplementation(async () => {
+    await leadAnswered.promise;
+    if (restored) return namedRow({ id: DESIGN_NOTES.id, name: DESIGN_NOTES.name, slug: DESIGN_NOTES.slug });
+    throw new ApiError(410, { code: "ARTIFACT_DELETED", error: "Design notes was deleted." });
+  });
   const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation(
     async (refs) =>
       ({
@@ -1322,12 +1302,9 @@ test("the names reads of a page's deleted documents go in one request, though th
   const view = render(tree(false));
   const link = (document: DeletedDocument) =>
     view.container.querySelector(`a[data-dispatch-ref="${document.address}"]`);
-  const firstSummaries = [issueSummaryRead("CORE-1"), documentSummaryRead(DESIGN_NOTES.slug)];
   try {
     await waitFor(() => expect(reads).toHaveBeenCalledTimes(1));
-    const [lead = []] = reads.mock.calls[0] ?? [];
-    expect(lead.slice(0, 2).sort()).toEqual([...firstSummaries].sort());
-    expect(lead.slice(2)).toEqual([LEAD_READ]);
+    expect(reads.mock.calls[0]).toEqual([[issueSummaryRead("CORE-1"), LEAD_READ]]);
     view.rerender(tree(true));
     await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
     expect(reads.mock.calls[1]).toEqual([[issueSummaryRead("CORE-2")]]);
@@ -1348,7 +1325,7 @@ test("the names reads of a page's deleted documents go in one request, though th
       }
     });
     expect(reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
-      [...firstSummaries, LEAD_READ].sort(),
+      [issueSummaryRead("CORE-1"), LEAD_READ].sort(),
       [issueSummaryRead("CORE-2")],
       DELETED_DOCUMENTS.map((document) => namesRead(document.address)).sort(),
     ]);
@@ -1379,6 +1356,7 @@ test("the names reads of a page's deleted documents go in one request, though th
     client.clear();
     setSystemTime();
     reads.mockRestore();
+    getProjectArtifact.mockRestore();
     getReferenceTargets.mockRestore();
   }
 });
@@ -1389,14 +1367,15 @@ const BUSY_DOCUMENT = "dispatch://CORE/artifact/runbook";
 test("a document link whose summary fails holds the page's reads no longer, and a read made meanwhile goes", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
-  const summaries = [issueSummaryRead("CORE-9"), documentSummaryRead("runbook")];
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockRejectedValue(
+    new ApiError(503, BUSY)
+  );
   const members: { readonly [read: string]: { readonly body: unknown; readonly status: number } } =
     {
       [issueSummaryRead("CORE-9")]: {
         body: { code: "NOT_FOUND", error: "no issue CORE-9" },
         status: 404,
       },
-      [documentSummaryRead("runbook")]: { body: BUSY, status: 503 },
       [LATE_READ]: {
         body: { comment: { ...comment, body: "A late comment.", id: LATE_COMMENT }, replies: [] },
         status: 200,
@@ -1451,12 +1430,13 @@ test("a document link whose summary fails holds the page's reads no longer, and 
       status: 503,
     });
     expect(reads.mock.calls.map(([paths]) => [...paths].sort())).toEqual([
-      [...summaries].sort(),
+      [issueSummaryRead("CORE-9")],
       [LATE_READ],
     ]);
   } finally {
     view.unmount();
     client.clear();
+    getProjectArtifact.mockRestore();
     reads.mockRestore();
   }
 });
