@@ -75,7 +75,7 @@ export function configOf(own: DaemonSettings, model: ModelSettings): Kube {
         session_store: "postgres",
         session_dsn_secret: "SESSION_DSN",
         resources: { issue: { cpu: "1", memory: "1Gi" } },
-        pod: { env: { ENVOY_MACHINE_ID: "agent-system" } },
+        pod: { env: { ENVOY_MACHINE_ID: "agent-system", NATS_AUTH: "broker" } },
       },
     },
   };
