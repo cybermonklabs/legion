@@ -16,8 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
+const broker = "https://cipher.example"
+
 var satisfied = Deployment{
-	Runtime: "kubernetes", Probed: true, SecretsLogin: "issued", ModelFallback: bootprobe.ModelFallbackOn,
+	Runtime: "actors", Probed: true, AgentSecretsBroker: broker, ModelFallback: bootprobe.ModelFallbackOn,
 }
 
 func states(report []State) map[Name]State {
@@ -72,7 +74,7 @@ func TestTheCodeGraphRowIsPresentOnceProbedAndUncheckedBefore(t *testing.T) {
 		t.Errorf("probed codegraph row = %+v, want %+v", probed, want)
 	}
 
-	unprobed := states(Deployment{Runtime: "kubernetes"}.Report())[CodeGraph]
+	unprobed := states(Deployment{Runtime: "actors"}.Report())[CodeGraph]
 	if unprobed.Status != StatusUnchecked || unprobed.Detail != "no probe has reported yet" {
 		t.Errorf("unprobed codegraph row = %+v, want unchecked, no probe having reported", unprobed)
 	}
@@ -300,7 +302,7 @@ func TestImageRowsAreUncheckedUntilAProbeReports(t *testing.T) {
 		detail     string
 	}{
 		"tmux":                 {Deployment{Runtime: "tmux"}, "the tmux runtime runs the host's tools, which no probe checks"},
-		"kubernetes, unprobed": {Deployment{Runtime: "kubernetes"}, "no probe has reported yet"},
+		"actors, unprobed": {Deployment{Runtime: "actors"}, "no probe has reported yet"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			report := tc.deployment.Report()
@@ -317,8 +319,10 @@ func TestImageRowsAreUncheckedUntilAProbeReports(t *testing.T) {
 }
 
 func TestDeploymentRowsArePresentDecidedOrOpen(t *testing.T) {
-	decided := map[Name]string{Secrets: "dispatch://LEGION-205 enrolls pods later", ModelFallback: "one model", ResourceLimits: "one tree per node", PoolCapacity: "the pool is sized for the trees, and the probe waits"}
-	full := "probe pod legion-probe-legion-1d10089a0000 is Unschedulable: 0/83 nodes are available: 25 Insufficient cpu"
+	decided := map[Name]string{Secrets: "dispatch://LEGION-205 enrolls later", ModelFallback: "one model", ResourceLimits: "one tree per node"}
+	const actorLimits = "Legion's configuration gives an actor no CPU or memory requests or limits"
+	const present = "each actor is given the agent-secrets broker at " + broker + " (runtime.actors.egress.cipher_api)"
+	const absent = "the deployment names no agent-secrets broker for its actors (runtime.actors.egress.cipher_api)"
 	for _, tc := range []struct {
 		name       string
 		deployment Deployment
@@ -327,36 +331,23 @@ func TestDeploymentRowsArePresentDecidedOrOpen(t *testing.T) {
 		detail     string
 	}{
 		{"tmux enrolls nothing", Deployment{Runtime: "tmux"}, Secrets, StatusOpen, "the tmux runtime enrolls no process with the secrets broker"},
-		{"a login not yet issued", Deployment{Runtime: "kubernetes", SecretsLogin: "pending"}, Secrets, StatusOpen, "the agent-secrets login is pending, not issued"},
-		{"a login issued", satisfied, Secrets, StatusPresent, "every pod is enrolled with the agent-secrets broker runtime.kubernetes.agent_secrets names, and the daemon's login is issued"},
-		{"a decided broker gap", Deployment{Runtime: "kubernetes", SecretsLogin: "failed", Decided: decided}, Secrets, StatusDecided, "the agent-secrets login is failed, not issued"},
-		{"a decision on a satisfied row is moot", Deployment{Runtime: "kubernetes", Probed: true, SecretsLogin: "issued", Decided: decided}, Secrets, StatusPresent, "every pod is enrolled with the agent-secrets broker runtime.kubernetes.agent_secrets names, and the daemon's login is issued"},
+		{"actors with no broker", Deployment{Runtime: "actors"}, Secrets, StatusOpen, absent},
+		{"actors given a broker", satisfied, Secrets, StatusPresent, present},
+		{"a decided broker gap", Deployment{Runtime: "actors", Decided: decided}, Secrets, StatusDecided, absent},
+		{"a decision on a satisfied row is moot", Deployment{Runtime: "actors", AgentSecretsBroker: broker, Decided: decided}, Secrets, StatusPresent, present},
 
-		{"fallback on", satisfied, ModelFallback, StatusPresent, "retry.modelFallback is true under the pod's Oh My Pi settings (read by the probe)"},
-		{"fallback off", Deployment{Runtime: "kubernetes", ModelFallback: bootprobe.ModelFallbackOff}, ModelFallback, StatusOpen, "retry.modelFallback is false under the pod's Oh My Pi settings (read by the probe)"},
-		{"fallback unread", Deployment{Runtime: "kubernetes"}, ModelFallback, StatusOpen, "not read: no probe has reported retry.modelFallback"},
-		{"fallback probe could not read it", Deployment{Runtime: "kubernetes", ModelFallback: bootprobe.ModelFallbackUnread}, ModelFallback, StatusOpen, "not read: the probe could not read retry.modelFallback under the pod's Oh My Pi settings (the probe pod's log says why)"},
+		{"fallback on", satisfied, ModelFallback, StatusPresent, "retry.modelFallback is true under the worker image's Oh My Pi settings (read by the probe)"},
+		{"fallback off", Deployment{Runtime: "actors", ModelFallback: bootprobe.ModelFallbackOff}, ModelFallback, StatusOpen, "retry.modelFallback is false under the worker image's Oh My Pi settings (read by the probe)"},
+		{"fallback unread", Deployment{Runtime: "actors"}, ModelFallback, StatusOpen, "not read: no probe has reported retry.modelFallback"},
+		{"fallback probe could not read it", Deployment{Runtime: "actors", ModelFallback: bootprobe.ModelFallbackUnread}, ModelFallback, StatusOpen, "not read: the probe could not read retry.modelFallback under the worker image's Oh My Pi settings (the probe's log says why)"},
 		{"fallback off on the host", Deployment{Runtime: "tmux", ModelFallback: bootprobe.ModelFallbackOff}, ModelFallback, StatusOpen, "retry.modelFallback is false under the host's Oh My Pi settings (read by the plugin gate)"},
 		{"fallback unread on the host", Deployment{Runtime: "tmux"}, ModelFallback, StatusOpen, "not read: the plugin gate could not read retry.modelFallback"},
-		{"a decided fallback gap", Deployment{Runtime: "kubernetes", ModelFallback: bootprobe.ModelFallbackOff, Decided: decided}, ModelFallback, StatusDecided, "retry.modelFallback is false under the pod's Oh My Pi settings (read by the probe)"},
+		{"a decided fallback gap", Deployment{Runtime: "actors", ModelFallback: bootprobe.ModelFallbackOff, Decided: decided}, ModelFallback, StatusDecided, "retry.modelFallback is false under the worker image's Oh My Pi settings (read by the probe)"},
 
 		{"tmux sets no limits", Deployment{Runtime: "tmux"}, ResourceLimits, StatusOpen, "the tmux runtime sets no requests or limits on a pane"},
-		{"every pod reserved", satisfied, ResourceLimits, StatusPresent, "every pod has CPU and memory requests and limits under runtime.kubernetes.resources, each request equal to its limit, so every pod is Guaranteed"},
-		{"the issue pod burstable", Deployment{Runtime: "kubernetes", BurstablePods: []Pod{PodIssue}}, ResourceLimits, StatusPresent,
-			"every pod has CPU and memory requests and limits under runtime.kubernetes.resources; Burstable (a request below the limit): the issue pod; every other pod is Guaranteed" + noExtendedRunTime},
-		{"the controller's pod burstable", Deployment{Runtime: "kubernetes", BurstablePods: []Pod{PodController}}, ResourceLimits, StatusPresent,
-			"every pod has CPU and memory requests and limits under runtime.kubernetes.resources; Burstable (a request below the limit): the controller's pod; every other pod is Guaranteed"},
-		{"both pods burstable", Deployment{Runtime: "kubernetes", BurstablePods: []Pod{PodIssue, PodController}}, ResourceLimits, StatusPresent,
-			"every pod has CPU and memory requests and limits under runtime.kubernetes.resources; Burstable (a request below the limit): the issue pod and the controller's pod; every other pod is Guaranteed" + noExtendedRunTime},
-		{"pods without a reservation", Deployment{Runtime: "kubernetes", UnreservedPods: []Pod{PodIssue, PodController}}, ResourceLimits, StatusOpen, "no CPU and memory requests and limits under runtime.kubernetes.resources for the issue pod and the controller's pod"},
+		{"actors take no limits from the configuration", satisfied, ResourceLimits, StatusOpen, actorLimits},
 		{"a decided limits gap", Deployment{Runtime: "tmux", Decided: decided}, ResourceLimits, StatusDecided, "the tmux runtime sets no requests or limits on a pane"},
-
-		{"tmux runs no probe pod", Deployment{Runtime: "tmux"}, PoolCapacity, StatusPresent, "the tmux runtime runs no probe pod"},
-		{"the probe pod scheduled at once", satisfied, PoolCapacity, StatusPresent, "the image probe pod scheduled at its first attempt"},
-		{"the probe pod waited on capacity", Deployment{Runtime: "kubernetes", Probed: true, ProbeCapacityWaits: 2, ProbeCapacityReason: full}, PoolCapacity, StatusOpen,
-			"the image probe pod was Unschedulable 2 time(s) at boot before it scheduled: " + full + "; the pool had no room for its 500m / 1Gi reservation"},
-		{"a decided capacity gap", Deployment{Runtime: "kubernetes", Probed: true, ProbeCapacityWaits: 1, ProbeCapacityReason: full, Decided: decided}, PoolCapacity, StatusDecided,
-			"the image probe pod was Unschedulable 1 time(s) at boot before it scheduled: " + full + "; the pool had no room for its 500m / 1Gi reservation"},
+		{"a decided actor limits gap", Deployment{Runtime: "actors", Decided: decided}, ResourceLimits, StatusDecided, actorLimits},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := states(tc.deployment.Report())[tc.row]
@@ -377,31 +368,8 @@ func TestDeploymentRowsArePresentDecidedOrOpen(t *testing.T) {
 	}
 }
 
-const noExtendedRunTime = ". A Burstable issue pod also asks GKE Autopilot for no extended run time: it carries no cluster-autoscaler.kubernetes.io/safe-to-evict annotation, so it shares a node instead of holding one of its own"
-
-func TestBurstableLineSaysAnIssuePodAsksForNoExtendedRunTime(t *testing.T) {
-	for name, tc := range map[string]struct {
-		pods []Pod
-		want string
-	}{
-		"every pod Guaranteed": {nil, ""},
-		"the issue pod alone":  {[]Pod{PodIssue}, "Burstable (a request below the limit): the issue pod; every other pod is Guaranteed" + noExtendedRunTime},
-		"the controller's pod alone": {[]Pod{PodController},
-			"Burstable (a request below the limit): the controller's pod; every other pod is Guaranteed"},
-		"both pods": {[]Pod{PodIssue, PodController},
-			"Burstable (a request below the limit): the issue pod and the controller's pod; every other pod is Guaranteed" + noExtendedRunTime},
-	} {
-		t.Run(name, func(t *testing.T) {
-			if got := (Deployment{Runtime: "kubernetes", BurstablePods: tc.pods}).BurstableLine(); got != tc.want {
-				t.Errorf("BurstableLine() = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestOpenAndLogNameTheGapsAlone(t *testing.T) {
-	d := Deployment{Runtime: "kubernetes", Probed: true, ModelFallback: bootprobe.ModelFallbackOn, Decided: map[Name]string{Secrets: "dispatch://LEGION-205 enrolls pods later"},
-		UnreservedPods: []Pod{PodIssue}}
+	d := Deployment{Runtime: "actors", Probed: true, ModelFallback: bootprobe.ModelFallbackOn, AgentSecretsBroker: broker}
 
 	if got, want := d.Open(), []Name{ResourceLimits}; !slices.Equal(got, want) {
 		t.Errorf("Open() = %v, want %v", got, want)
@@ -414,9 +382,9 @@ func TestOpenAndLogNameTheGapsAlone(t *testing.T) {
 	}
 	for _, want := range []string{
 		`level=WARN`,
-		`msg="capability resource-limits is open: no CPU and memory requests and limits under runtime.kubernetes.resources for the issue pod; to record a decision, add to legion.yaml: capabilities.decided.resource-limits: \"<reason>\""`,
+		`msg="capability resource-limits is open: Legion's configuration gives an actor no CPU or memory requests or limits; to record a decision, add to legion.yaml: capabilities.decided.resource-limits: \"<reason>\""`,
 		`capability=resource-limits`,
-		`detail="no CPU and memory requests and limits under runtime.kubernetes.resources for the issue pod"`,
+		`detail="Legion's configuration gives an actor no CPU or memory requests or limits"`,
 		`configLine="capabilities.decided.resource-limits: \"<reason>\""`,
 		`source=configuration`,
 	} {
@@ -432,23 +400,16 @@ func TestOpenAndLogNameTheGapsAlone(t *testing.T) {
 }
 
 func TestOpenFromConfigurationNamesTheGapsTheFileAloneDecides(t *testing.T) {
-	lacking := []Pod{PodIssue}
 	for _, tc := range []struct {
 		name       string
 		deployment Deployment
 		want       []Name
 	}{
-		{"a broker whose login is not issued, a pod lacking", Deployment{Runtime: "kubernetes", UnreservedPods: lacking}, []Name{ResourceLimits}},
-		{"a broker whose login is not issued, every pod reserved", Deployment{Runtime: "kubernetes"}, nil},
-		{"a broker login failed", Deployment{Runtime: "kubernetes", SecretsLogin: "failed"}, nil},
-		{"fallback off alone", Deployment{Runtime: "kubernetes", ModelFallback: bootprobe.ModelFallbackOff}, nil},
-		{"fallback unread alone", Deployment{Runtime: "kubernetes", ModelFallback: bootprobe.ModelFallbackUnread}, nil},
-		{"fallback never read alone", Deployment{Runtime: "kubernetes"}, nil},
-		{"a probe that waited on capacity alone", Deployment{Runtime: "kubernetes", Probed: true, ProbeCapacityWaits: 1, ProbeCapacityReason: "the pool is full"}, nil},
-		{"a repository cache out of room alone", Deployment{Runtime: "kubernetes", Caches: []Cache{{
-			Repo: "acme/widgets", Claim: "cache-legion-acme-cache-acme-widgets-1234abcd", Read: true, Reported: true,
-			VolumeBytes: 20 << 30, AvailableBytes: 1 << 20, Bytes: 19 << 30, RepackOutOfSpaceAt: time.Date(2026, 11, 19, 2, 15, 33, 0, time.UTC),
-		}}}, nil},
+		{"actors with no broker", Deployment{Runtime: "actors"}, []Name{Secrets, ResourceLimits}},
+		{"actors given a broker", Deployment{Runtime: "actors", AgentSecretsBroker: broker}, []Name{ResourceLimits}},
+		{"actors, limits decided", Deployment{Runtime: "actors", AgentSecretsBroker: broker, Decided: map[Name]string{ResourceLimits: "the actor class sizes it"}}, nil},
+		{"fallback off alone", Deployment{Runtime: "actors", AgentSecretsBroker: broker, ModelFallback: bootprobe.ModelFallbackOff, Decided: map[Name]string{ResourceLimits: "sized"}}, nil},
+		{"fallback unread alone", Deployment{Runtime: "actors", AgentSecretsBroker: broker, ModelFallback: bootprobe.ModelFallbackUnread, Decided: map[Name]string{ResourceLimits: "sized"}}, nil},
 		{"tmux", Deployment{Runtime: "tmux"}, []Name{Secrets, ResourceLimits}},
 		{"tmux, both decided", Deployment{Runtime: "tmux", Decided: map[Name]string{Secrets: "later", ResourceLimits: "one tree per node"}}, nil},
 	} {
@@ -471,8 +432,8 @@ func TestOpenFromConfigurationNamesTheGapsTheFileAloneDecides(t *testing.T) {
 				}
 			}
 			for _, state := range tc.deployment.openStates() {
-				if !slices.Contains(names, state.Name) && state.Source != SourceBoot && state.Source != SourceCaches {
-					t.Errorf("%s is open with Source %q and left out, want %q or %q on every open row the check leaves out", state.Name, state.Source, SourceBoot, SourceCaches)
+				if !slices.Contains(names, state.Name) && state.Source != SourceBoot {
+					t.Errorf("%s is open with Source %q and left out, want %q on every open row the check leaves out", state.Name, state.Source, SourceBoot)
 				}
 			}
 		})
@@ -481,96 +442,8 @@ func TestOpenFromConfigurationNamesTheGapsTheFileAloneDecides(t *testing.T) {
 
 func TestEveryDeploymentRowIsMeasured(t *testing.T) {
 	for _, name := range Decidable() {
-		if _, source, detail := (Deployment{Runtime: "kubernetes"}).measure(name); detail == "" || strings.HasPrefix(detail, "no measurement") || source == "" {
+		if _, source, detail := (Deployment{Runtime: "actors"}).measure(name); detail == "" || strings.HasPrefix(detail, "no measurement") || source == "" {
 			t.Errorf("deployment row %s has no measurement (%q, source %q)", name, detail, source)
 		}
-	}
-}
-
-func TestTheRepositoryCacheRoomRow(t *testing.T) {
-	const reason = "the caches' claims are grown by hand each week"
-	const remedy = "Room comes from growing the cache's claim in place and raising runtime.kubernetes.repository_cache.volume"
-	repacked := time.Date(2026, 11, 19, 3, 15, 33, 0, time.FixedZone("CET", 60*60))
-	fetched := time.Date(2026, 11, 19, 4, 0, 0, 0, time.UTC)
-	claimOf := func(repo string) string {
-		return "cache-legion-acme-cache-" + strings.ReplaceAll(repo, "/", "-") + "-1234abcd"
-	}
-	roomy := func(repo string) Cache {
-		return Cache{Repo: repo, Claim: claimOf(repo), Read: true, Reported: true, VolumeBytes: 20 << 30, AvailableBytes: 12 << 30, Bytes: 6 << 30}
-	}
-	repackFull := roomy("acme/widgets")
-	repackFull.AvailableBytes, repackFull.Bytes, repackFull.RepackOutOfSpaceAt = 107374182, 20830591386, repacked
-	fetchFull := roomy("acme/gadgets")
-	fetchFull.AvailableBytes, fetchFull.Bytes, fetchFull.FetchOutOfSpaceAt = 512<<20, 19<<30, fetched
-	unreadable := Cache{Repo: "acme/widgets", Claim: claimOf("acme/widgets"), Read: true, Reported: true, VolumeError: "statfs /cache: input/output error",
-		Bytes: 20830591386, FetchOutOfSpaceAt: fetched, RepackOutOfSpaceAt: repacked}
-	older := Cache{Repo: "acme/legacy", Claim: claimOf("acme/legacy"), Read: true, Bytes: 3 << 30}
-	unread := Cache{Repo: "acme/tools", Claim: claimOf("acme/tools")}
-	kubernetes := func(caches ...Cache) Deployment { return Deployment{Runtime: "kubernetes", Caches: caches} }
-	decided := kubernetes(roomy("acme/gadgets"), repackFull, roomy("acme/tools"))
-	decided.Decided = map[Name]string{RepositoryCacheRoom: reason}
-	for _, tc := range []struct {
-		name       string
-		deployment Deployment
-		status     string
-		detail     string
-		holds      []string
-	}{
-		{"tmux", Deployment{Runtime: "tmux"}, StatusPresent, "the tmux runtime runs no repository cache", nil},
-		{"kubernetes, no caches", kubernetes(), StatusPresent, "no repository cache is running", nil},
-		{"kubernetes, 3 caches reported, none failed", kubernetes(roomy("acme/gadgets"), roomy("acme/tools"), roomy("acme/widgets")), StatusPresent,
-			"no repository cache reports a failure for lack of space (3 caches read)", nil},
-		{"one cache with no room fields (older image) and none failed", kubernetes(roomy("acme/gadgets"), older, roomy("acme/widgets")), StatusPresent,
-			"no repository cache reports a failure for lack of space (3 caches read, 1 sends no room figures)", nil},
-		{"one cache whose read failed", kubernetes(roomy("acme/gadgets"), unread, roomy("acme/widgets")), StatusPresent,
-			"no repository cache reports a failure for lack of space (2 caches read, 1 unread)", nil},
-		{"one of three caches with repackOutOfSpaceAt", kubernetes(roomy("acme/gadgets"), roomy("acme/tools"), repackFull), StatusOpen,
-			"1 of 3 repository caches ran out of room: acme/widgets on a 20.0 GiB volume (claim " + claimOf("acme/widgets") + ") with 0.1 GiB available, its clone 19.4 GiB; " +
-				"its repack failed for lack of space at 2026-11-19T02:15:33Z. " + remedy,
-			nil},
-		{"two failing caches, one by fetch", kubernetes(fetchFull, roomy("acme/tools"), repackFull), StatusOpen,
-			"2 of 3 repository caches ran out of room: acme/gadgets on a 20.0 GiB volume (claim " + claimOf("acme/gadgets") + ") with 0.5 GiB available, its clone 19.0 GiB; " +
-				"its fetch failed for lack of space at 2026-11-19T04:00:00Z. " +
-				"acme/widgets on a 20.0 GiB volume (claim " + claimOf("acme/widgets") + ") with 0.1 GiB available, its clone 19.4 GiB; " +
-				"its repack failed for lack of space at 2026-11-19T02:15:33Z. " + remedy,
-			nil},
-		{"a failing cache whose volume could not be read, both steps failed", kubernetes(unreadable), StatusOpen,
-			"1 of 1 repository caches ran out of room: acme/widgets on a volume (claim " + claimOf("acme/widgets") + ") whose room it could not read (statfs /cache: input/output error), its clone 19.4 GiB; " +
-				"its fetch failed for lack of space at 2026-11-19T04:00:00Z and its repack failed for lack of space at 2026-11-19T02:15:33Z. " + remedy,
-			nil},
-		{"a failing cache with capabilities.decided.repository-cache-room set", decided, StatusDecided, "", []string{"1 of 3 repository caches ran out of room: acme/widgets"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got := states(tc.deployment.Report())[RepositoryCacheRoom]
-			if got.Status != tc.status || got.Source != SourceCaches {
-				t.Fatalf("%s = %s from %q (%s), want %s from %q", RepositoryCacheRoom, got.Status, got.Source, got.Detail, tc.status, SourceCaches)
-			}
-			if tc.detail != "" && got.Detail != tc.detail {
-				t.Errorf("detail\n got: %s\nwant: %s", got.Detail, tc.detail)
-			}
-			for _, clause := range tc.holds {
-				if !strings.Contains(got.Detail, clause) {
-					t.Errorf("detail %q lacks %q", got.Detail, clause)
-				}
-			}
-			wantDecision, wantLine := "", ""
-			switch tc.status {
-			case StatusDecided:
-				wantDecision = reason
-			case StatusOpen:
-				wantLine = `capabilities.decided.repository-cache-room: "<reason>"`
-			}
-			if got.Decision != wantDecision || got.ConfigLine != wantLine {
-				t.Errorf("the row carries decision %q and config line %q, want %q and %q", got.Decision, got.ConfigLine, wantDecision, wantLine)
-			}
-			if open := slices.Contains(tc.deployment.Open(), RepositoryCacheRoom); open != (tc.status == StatusOpen) {
-				t.Errorf("Open() names the row: %v, want %v", open, tc.status == StatusOpen)
-			}
-			for _, state := range tc.deployment.OpenFromConfiguration() {
-				if state.Name == RepositoryCacheRoom {
-					t.Errorf("OpenFromConfiguration() names %s, whose source is the caches, not the configuration", state.Name)
-				}
-			}
-		})
 	}
 }

@@ -1549,3 +1549,16 @@ func (h *harness) exit() {
 	h.t.Helper()
 	h.must(RequestExit{Claim: h.token, Generation: h.generation(), Session: session, Reason: "done"})
 }
+
+// pluginHarness is a harness whose daemon speaks plugin contract contract, over a queued claim.
+func pluginHarness(t *testing.T, contract int) *harness {
+	t.Helper()
+	h := newBareHarness(t)
+	h.deps.PluginContract = contract
+	c := queuedClaim()
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	return h
+}

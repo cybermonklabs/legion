@@ -92,7 +92,7 @@ func TestRaisePluginFloorLeavesAClaimItDoesNotCover(t *testing.T) {
 	t.Parallel()
 	t.Run("registered at the floor", func(t *testing.T) {
 		t.Parallel()
-		h := updateHarness(t, floorContract)
+		h := pluginHarness(t, floorContract)
 		h.reach(StateReady)
 		held := heldOlderTask(t, h, nil)
 

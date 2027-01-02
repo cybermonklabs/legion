@@ -14,7 +14,6 @@ import (
 func TestARefusedClaimWriteFreesNoNameOfARelease(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
-	h.withSecrets()
 	h.reach(StateReady)
 	h.must(RequestEnd{Claim: h.token})
 	h.must(RequestFreshSession{Claim: h.token, By: AskedByOperator})
@@ -60,7 +59,6 @@ func TestAReleaseMarksTheSessionWhoseNamesItFrees(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarnessOf(t, controllerClaim())
-			h.withSecrets()
 			earlier, old := agedSession(h.clock.Now(), 2*time.Hour), agedSession(h.clock.Now(), time.Hour)
 			const oldFile = "/state/sessions/old.jsonl"
 			h.upOn(earlier)

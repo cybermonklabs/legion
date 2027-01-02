@@ -127,33 +127,6 @@ func TestTheWindowStillHoldsBackTheDaemonsOwnWrites(t *testing.T) {
 	}
 }
 
-func TestEveryWritePathOfAnEndIsWrittenWhenItsRequestIsAskedInTheWindow(t *testing.T) {
-	t.Run("a stop of a claim holding an update round's ask", func(t *testing.T) {
-		h := updateHarness(t, podUpdateContract)
-		h.reach(StateIdle)
-		h.openUpdate(testRound, testReasons)
-		ask := h.unsentAsk(testRound)
-		h.refuseWrites(judgedRefusal())
-		if err := h.handle(operatorStop); err == nil {
-			t.Fatal("the stop whose write the server refused answered no error")
-		}
-		if stored := h.store.load(testToken); stored.State == StateQueued {
-			t.Fatal("the store took the end it was set to refuse")
-		}
-		h.takeWrites()
-
-		if err := h.handle(operatorStop); err != nil {
-			t.Fatalf("the operator's stop asked again in the window answered %v", err)
-		}
-
-		h.wantRow(StateQueued, "the operator's stop asked again after its end was refused")
-		if stored := h.store.load(testToken); stored.UpdateRound != testRound || stored.Pending == nil || stored.Pending.ID != ask.ID {
-			t.Fatalf("the store holds round %q and delivery %+v for the stopped claim, want the round %q and its ask %s kept for the round's end",
-				stored.UpdateRound, stored.Pending, testRound, ask.ID)
-		}
-	})
-}
-
 func TestAnOperatorsCloseAskedInTheWindowIsWrittenAndARefusedCloseIsNot(t *testing.T) {
 	t.Parallel()
 	closeRoot := RequestOperatorClose{Claim: rootToken}

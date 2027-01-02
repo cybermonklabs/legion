@@ -1519,32 +1519,6 @@ func TestARestoredDoubtInEveryState(t *testing.T) {
 		wantResentInDoubt(h, doubt, before, doubtByRestart)
 	})
 
-	t.Run("I/the bound during an answered update round", func(t *testing.T) {
-		h := updateHarness(t, podUpdateContract)
-		h.reach(StateReady)
-		doubt := restartedInDoubt(h, deliver)
-		h.openUpdate(testRound, testReasons)
-		h.signalUpdate("c0ffee")
-		before := len(h.prompts())
-
-		h.advance(pastARestartsBound)
-		stored, ok := h.store.delivery(h.token)
-		if !ok || stored.ID != doubt || !stored.ConfirmedAt.IsZero() || deliveryRetired(h, doubt) {
-			t.Fatalf("past the bound the store holds %+v (held %t, delivery writes %v), want %s taken back under its id, unconfirmed",
-				stored, ok, h.store.deliveryLog(), doubt)
-		}
-		wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRestart)
-		h.wantPrompts(before)
-
-		h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
-
-		if sent := h.wantPrompts(before + 1)[before]; sent.DeliveryID != stored.ID {
-			t.Fatalf("after the round ended the task went out as %+v, want under %s", sent, stored.ID)
-		}
-		wantDoubtLines(h, ResentInDoubtLine, doubt, doubtByRestart)
-		wantDoubtLines(h, AwaitsResultLine, doubt, doubtByRestart)
-	})
-
 	t.Run("I/a newer task arrives (queue) before the bound", func(t *testing.T) {
 		h := newHarness(t)
 		doubt, ended := toldInDoubt(h, deliver)

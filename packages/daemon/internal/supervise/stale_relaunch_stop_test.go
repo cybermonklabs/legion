@@ -218,7 +218,7 @@ func (s staleTurn) turnEnd() StreamTurnEnd {
 // the turn's end owes work the stale process cannot take.
 func staleClaimInATurn(t *testing.T, numbered bool) staleTurn {
 	t.Helper()
-	h := updateHarness(t, podUpdateContract-1)
+	h := pluginHarness(t, podUpdateContract-1)
 	store := &stopRefusingStore{memStore: h.store, stop: h.shutdown}
 	refused := &refusedCalls{}
 	rt := stopRefusingRuntime{Runtime: h.rt, refused: refused}

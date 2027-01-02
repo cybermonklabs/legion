@@ -7,7 +7,7 @@ import (
 func TestAStalePluginBelowTheUpdateContractMovesOnlyForWorkItOwes(t *testing.T) {
 	t.Parallel()
 	t.Run("between turns with a task owed, so it is relaunched at once", func(t *testing.T) {
-		h := updateHarness(t, podUpdateContract-1)
+		h := pluginHarness(t, podUpdateContract-1)
 		h.reach(StateReady)
 		h.m.deps.PluginContract, h.m.deps.PluginRelaunchable = podUpdateContract, true
 		recorded := h.locator()
@@ -34,7 +34,7 @@ func TestAStalePluginBelowTheUpdateContractMovesOnlyForWorkItOwes(t *testing.T) 
 	})
 
 	t.Run("in a turn whose end owes nothing, so it keeps its process", func(t *testing.T) {
-		h := updateHarness(t, podUpdateContract-1)
+		h := pluginHarness(t, podUpdateContract-1)
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 		h.must(StreamTurnStart{Claim: h.token})
@@ -64,7 +64,7 @@ func TestAStalePluginBelowTheUpdateContractMovesOnlyForWorkItOwes(t *testing.T) 
 	})
 
 	t.Run("in a turn with a task waiting behind it, so it is relaunched once that turn ends", func(t *testing.T) {
-		h := updateHarness(t, podUpdateContract-1)
+		h := pluginHarness(t, podUpdateContract-1)
 		h.reach(StateReady)
 		h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 		h.must(StreamTurnStart{Claim: h.token})
@@ -83,7 +83,7 @@ func TestAStalePluginBelowTheUpdateContractMovesOnlyForWorkItOwes(t *testing.T) 
 	})
 
 	t.Run("the reconnected shim replays the end of a turn a restart left open", func(t *testing.T) {
-		h := updateHarness(t, podUpdateContract-1)
+		h := pluginHarness(t, podUpdateContract-1)
 		h.reach(StateIdle)
 		h.must(StreamTurnStart{Claim: h.token})
 		h.wantState(StateWorking)
@@ -117,7 +117,7 @@ func TestAStalePluginBelowTheUpdateContractMovesOnlyForWorkItOwes(t *testing.T) 
 
 func TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, podUpdateContract-2)
+	h := pluginHarness(t, podUpdateContract-2)
 	h.reach(StateReady)
 	h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 	h.must(StreamTurnStart{Claim: h.token})
@@ -137,7 +137,7 @@ func TestAStalePluginBelowTheUpdateContractDropsTheHeldRelaunchWithItsProcess(t 
 
 func TestAStalePluginRelaunchThatDecidesNothingStillSendsTheWaitingTask(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, podUpdateContract-2)
+	h := pluginHarness(t, podUpdateContract-2)
 	h.reach(StateIdle)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
@@ -174,7 +174,7 @@ func TestAStaleRegistrationNoInstallCanMoveIsAcceptedAtAnyContract(t *testing.T)
 		{name: "above the update contract, under a later daemon still", declared: podUpdateContract + 1},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			h := updateHarness(t, testCase.declared)
+			h := pluginHarness(t, testCase.declared)
 			h.reach(StateReady)
 			h.m.deps.PluginContract = podUpdateContract + 2
 			h.m.deps.PluginRelaunchable = true

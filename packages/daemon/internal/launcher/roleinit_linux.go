@@ -1195,3 +1195,7 @@ func bindRegularFileReadOnly(fd int, target string) error {
 	}
 	return bindReadOnly("/proc/self/fd/"+strconv.Itoa(fd), target)
 }
+
+func mountEmptyReadOnlyDir(dir string) error {
+	return unix.Mount("tmpfs", dir, "tmpfs", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "size=4k,mode=0555")
+}

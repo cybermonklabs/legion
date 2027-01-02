@@ -54,7 +54,6 @@ func TestAClaudeLaunchIsHeldToItsClaim(t *testing.T) {
 
 	t.Run("a registration whose transcript names another claim's Claude session", func(t *testing.T) {
 		h := newHarness(t)
-		broker := h.withSecrets()
 		h.store.setHold(sessionID(stolen), holder)
 		h.launch()
 		h.helloWithIdentity()
@@ -66,9 +65,6 @@ func TestAClaudeLaunchIsHeldToItsClaim(t *testing.T) {
 		}
 		if c := h.claim(); c.Session != "" || c.SessionFile != "" || c.CapabilityHash != nil {
 			t.Fatalf("the refused registration left the claim recording %q, %q and capability %x", c.Session, c.SessionFile, c.CapabilityHash)
-		}
-		if enrolled := broker.enrolled(); len(enrolled) != 0 {
-			t.Fatalf("the refused registration enrolled %+v", enrolled)
 		}
 	})
 
@@ -129,7 +125,6 @@ func TestATmuxResumeByNameIsHeldToItsClaim(t *testing.T) {
 	} {
 		t.Run("a registration of "+tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			broker := h.withSecrets()
 			holdFor(h, tc.holderSession, tc.holderFile)
 			h.launch()
 			h.helloWithIdentity()
@@ -141,9 +136,6 @@ func TestATmuxResumeByNameIsHeldToItsClaim(t *testing.T) {
 			}
 			if c := h.claim(); c.Session != "" || c.SessionFile != "" || c.CapabilityHash != nil {
 				t.Fatalf("the refused registration left the claim recording %q, %q and capability %x", c.Session, c.SessionFile, c.CapabilityHash)
-			}
-			if enrolled := broker.enrolled(); len(enrolled) != 0 {
-				t.Fatalf("the refused registration enrolled %+v", enrolled)
 			}
 			for _, h2 := range RecordedHolds("ses_fresh", tc.file) {
 				if got, held := h.store.holdOf(h2); held && got == h.token {
@@ -235,7 +227,6 @@ func TestAClaimAtTheCapOfHeldNamesIsRefusedANewSession(t *testing.T) {
 
 	t.Run("a registration one name past the cap", func(t *testing.T) {
 		h := newHarness(t)
-		broker := h.withSecrets()
 		h.store.fillHolds(h.token, MaxHeldNamesPerClaim-names+1)
 		h.launch()
 		h.helloWithIdentity()
@@ -246,9 +237,6 @@ func TestAClaimAtTheCapOfHeldNamesIsRefusedANewSession(t *testing.T) {
 		}
 		if c := h.claim(); c.Session != "" || c.SessionFile != "" || c.CapabilityHash != nil {
 			t.Fatalf("the refused registration left the claim recording %q, %q and capability %x", c.Session, c.SessionFile, c.CapabilityHash)
-		}
-		if enrolled := broker.enrolled(); len(enrolled) != 0 {
-			t.Fatalf("the refused registration enrolled %+v", enrolled)
 		}
 		if got, want := h.store.heldBy(h.token), MaxHeldNamesPerClaim-names+1; got != want {
 			t.Fatalf("the claim holds %d names after the refusal, want the %d it held before", got, want)
@@ -301,7 +289,6 @@ func TestAForgottenSessionIsAskedOfTheStoreAgain(t *testing.T) {
 	t.Parallel()
 	const taker = claim.Token("legion-legion-LEGION-209-tester")
 	h := newHarness(t)
-	broker := h.withSecrets()
 	h.launch()
 	h.helloWithIdentity()
 	h.register()
@@ -311,7 +298,6 @@ func TestAForgottenSessionIsAskedOfTheStoreAgain(t *testing.T) {
 	for _, name := range RecordedHolds(session, sessionFile) {
 		h.store.setHold(name, taker)
 	}
-	enrolled := len(broker.enrolled())
 	h.helloWithIdentity()
 
 	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
@@ -322,9 +308,6 @@ func TestAForgottenSessionIsAskedOfTheStoreAgain(t *testing.T) {
 	}
 	if c := h.claim(); c.Session != "" || c.SessionFile != "" {
 		t.Fatalf("the refused registration left the claim recording %q and %q", c.Session, c.SessionFile)
-	}
-	if got := broker.enrolled(); len(got) != enrolled {
-		t.Fatalf("the refused registration enrolled %+v", got[enrolled:])
 	}
 }
 
@@ -343,7 +326,6 @@ func TestASessionNamePastTheBoundIsRefused(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			broker := h.withSecrets()
 			h.launch()
 			h.helloWithIdentity()
 			err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: tc.session, SessionFile: tc.file,
@@ -354,9 +336,6 @@ func TestASessionNamePastTheBoundIsRefused(t *testing.T) {
 			}
 			if c := h.claim(); c.Session != "" || c.SessionFile != "" {
 				t.Fatalf("the refused registration left the claim recording %q and %q", c.Session, c.SessionFile)
-			}
-			if enrolled := broker.enrolled(); len(enrolled) != 0 {
-				t.Fatalf("the refused registration enrolled %+v", enrolled)
 			}
 		})
 	}
@@ -389,14 +368,10 @@ func TestARecordedNameNoHoldCoversIsTakenByNoClaim(t *testing.T) {
 
 	t.Run("a re-adopted claim recording a session id past the bound", func(t *testing.T) {
 		h := newHarness(t)
-		broker := h.withSecrets()
 		h.reach(StateReady)
 		record(h, long, sessionFile)
 		h.restart()
 		h.helloWithIdentity()
-		if enrolled := broker.enrolled(); len(enrolled) != 0 {
-			t.Fatalf("enrollments %+v, want none: the re-adopted claim records a session id no row can hold", enrolled)
-		}
 	})
 
 	for _, tc := range []struct {

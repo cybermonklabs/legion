@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -515,81 +514,6 @@ func olderDaemonsLadderStep(d *Delivery) {
 	d.ProviderErrorRetries, d.ProviderErrorNote = 1, providerErrorTask(classifyProviderError(529, "").cause)
 }
 
-func TestAQuestionTheLadderKeptForAnOlderDaemonIsDroppedRatherThanSentAgain(t *testing.T) {
-	t.Parallel()
-	h := newBareHarness(t)
-	c := queuedClaim()
-	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	h.start(c)
-	h.reach(StateReady)
-	h.openUpdate(testRound, testReasons)
-	owed := h.olderDaemonsAsk(testRound, true, olderDaemonsLadderStep)
-	sent := len(h.prompts())
-	if _, armed := h.m.timers[TimerPromptRetry]; armed {
-		t.Fatal("the restored claim has a ladder wait armed; the wait was the older daemon's timer")
-	}
-
-	h.observe(runtime.Alive)
-
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("the claim holds %+v, want the older daemon's question %s dropped", *p, owed.ID)
-	}
-	h.wantPrompts(sent)
-	if d, ok := h.store.delivery(testToken); ok {
-		t.Errorf("the store holds %+v, want the dropped question's row gone", d)
-	}
-	h.wantRound(testRound)
-
-	h.openUpdate(testRound, testReasons)
-
-	h.wantPrompts(sent)
-	if p := h.claim().Pending; p != nil {
-		t.Errorf("pending after the sweep's next post = %+v, want nothing: the machine queues no ask of %s", *p, testRound)
-	}
-}
-
-func TestAQuestionWhoseTurnEndedInAProviderErrorIsDroppedWhenTheLaddersWaitPasses(t *testing.T) {
-	t.Parallel()
-	h := newBareHarness(t)
-	c := queuedClaim()
-	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	h.start(c)
-	h.reach(StateReady)
-	h.openUpdate(testRound, testReasons)
-	ask := h.leftAsk(testRound)
-	sent := len(h.prompts())
-	h.must(StreamTurnStart{Claim: testToken})
-	if p := h.pending(); p.ID != ask.ID || p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending = %+v, want the older daemon's ask confirmed by the turn its prompt started", p)
-	}
-
-	h.must(StreamPromptResult{Claim: testToken, DeliveryID: ask.ID, AgentInvoked: true,
-		Error: "overloaded_error", HTTPStatus: 529})
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
-
-	owed := h.pending()
-	if !asksRound(owed.ID, testRound) || !owed.ConfirmedAt.IsZero() || !h.m.waitsForProviderError(owed.ID) {
-		t.Fatalf("pending %+v, want the ask of %s taken back unconfirmed with the ladder's wait armed for it", owed, testRound)
-	}
-	h.advance(30*time.Second - time.Second)
-	h.wantPrompts(sent)
-
-	h.advance(time.Second)
-
-	h.wantPrompts(sent)
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("the claim holds %+v after the ladder's wait, want the older daemon's ask dropped", *p)
-	}
-	if d, ok := h.store.delivery(testToken); ok {
-		t.Errorf("the store holds %+v, want the dropped ask's row gone", d)
-	}
-	h.wantRound(testRound)
-}
-
 func TestThePhaseRestartsTaskWaitsBehindTheTaskTheLadderKept(t *testing.T) {
 	t.Parallel()
 	h := workingClaim(t)
@@ -807,51 +731,6 @@ func TestAnArchitectsStopKeepsTheTaskTheLadderKeptAndTheRetrySendsIt(t *testing.
 	again := h.wantPrompts(2)[1]
 	if again.DeliveryID != owed.ID || !strings.HasSuffix(again.Message, providerErrorTaskText) {
 		t.Errorf("the prompt after the retry = %+v, want the owed task %s", again, owed.ID)
-	}
-}
-
-func TestAStopLeavesTheRoundsQuestionTheLadderKeptToTheRoundsEnd(t *testing.T) {
-	t.Parallel()
-	h := newBareHarness(t)
-	c := queuedClaim()
-	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	h.start(c)
-	h.reach(StateReady)
-	h.openUpdate(testRound, testReasons)
-	owed := h.olderDaemonsAsk(testRound, true, olderDaemonsLadderStep)
-	if p := h.pending(); !asksRound(p.ID, testRound) || !p.ConfirmedAt.IsZero() || p.ProviderErrorRetries != 1 {
-		t.Fatalf("pending %+v, want the round's question unconfirmed and waiting on the ladder", p)
-	}
-
-	before := len(h.store.history())
-	h.must(RequestStop{Claim: testToken, By: AskedByOperator})
-
-	h.wantState(StateQueued)
-	if p := h.claim().Pending; p == nil || p.ID != owed.ID {
-		t.Errorf("the stopped claim holds %+v, want the question %s, which goes with the round", p, owed.ID)
-	}
-	var stopped []Claim
-	for _, written := range h.store.history()[before:] {
-		if written.State == StateQueued {
-			stopped = append(stopped, written)
-		}
-	}
-	if len(stopped) != 1 {
-		t.Fatalf("the stop made %d writes of the stopped claim, want one", len(stopped))
-	}
-	if round := stopped[0].UpdateRound; round != testRound {
-		t.Errorf("the one write of the stopped claim records round %q, want %q: only the round's end forgets it", round, testRound)
-	}
-
-	h.must(PodUpdateEnded{Claim: testToken, Round: testRound})
-
-	if p := h.claim().Pending; p != nil {
-		t.Errorf("the claim after the round's end holds %+v, want nothing: the question %s went with the round", *p, owed.ID)
-	}
-	if d, ok := h.store.delivery(testToken); ok {
-		t.Errorf("the store holds %+v after the round's end, want no delivery", d)
 	}
 }
 

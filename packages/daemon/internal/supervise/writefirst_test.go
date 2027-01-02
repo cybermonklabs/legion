@@ -56,8 +56,6 @@ func recordFirstHarness(t *testing.T, c Claim) *recordFirst {
 func (r *recordFirst) reachLive(state ClaimState) {
 	h := r.harness
 	h.t.Helper()
-	h.rt.ScriptSpawn(inIssuePod(h.token, h.generation()+1))
-	h.rt.ScriptResume(inIssuePod(h.token, h.generation()+1))
 	h.launch()
 	h.helloWithIdentity()
 	steps := []ClaimState{StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle}

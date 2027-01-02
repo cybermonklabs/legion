@@ -44,7 +44,6 @@ func TestARegistrationUnderAPaneUserNamesOnlyThePanesOwnData(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			broker := h.withSecrets()
 			h.m.deps.PaneDataDirs = func(Claim) []string { return tc.dirs }
 			h.launch()
 			h.helloWithIdentity()
@@ -68,9 +67,6 @@ func TestARegistrationUnderAPaneUserNamesOnlyThePanesOwnData(t *testing.T) {
 			}
 			if c := h.claim(); c.Session != "" || c.SessionFile != "" || c.CapabilityHash != nil {
 				t.Fatalf("the refused registration left the claim recording %q, %q and capability %x", c.Session, c.SessionFile, c.CapabilityHash)
-			}
-			if enrolled := broker.enrolled(); len(enrolled) != 0 {
-				t.Fatalf("the refused registration enrolled %+v", enrolled)
 			}
 		})
 	}
