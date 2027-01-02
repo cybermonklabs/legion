@@ -1,0 +1,124 @@
+diff --git a/packages/envoy/cmd/envoy-follow/envoy_live_test.go b/packages/envoy/cmd/envoy-follow/envoy_live_test.go
+index 8882a6cd4ee..f0d88378d9f 100644
+--- a/packages/envoy/cmd/envoy-follow/envoy_live_test.go
++++ b/packages/envoy/cmd/envoy-follow/envoy_live_test.go
+@@ -67,17 +67,12 @@ func startEnvoy(t *testing.T) *envoy {
+ 		t.Fatal(err)
+ 	}
+ 	e.letsIn(t, keys)
+-	e.stopReading = mailservices.Start(t, e.services(t, clock.Real()), privateProject)
++	_, fanOut := testnatscallout.ServiceToken(t, fanoutAccount, time.Now())
++	_, reads := testnatscallout.ServiceToken(t, readAccount, time.Now())
++	e.stopReading = mailservices.Start(t, mailservices.Settings{Servers: e.urls, Admin: e.admin, FanOutToken: fanOut, ReadToken: reads}, privateProject)
+ 	return e
+ }
+ 
+-func (e *envoy) services(t *testing.T, c clock.Clock) mailservices.Settings {
+-	t.Helper()
+-	_, fanOut := testnatscallout.ServiceToken(t, fanoutAccount, c.Now())
+-	_, reads := testnatscallout.ServiceToken(t, readAccount, c.Now())
+-	return mailservices.Settings{Servers: e.urls, Admin: e.admin, FanOutToken: fanOut, ReadToken: reads}
+-}
+-
+ func accountOf(token string) (string, time.Time, time.Time, error) {
+ 	var claims struct {
+ 		Subject string `json:"sub"`
+@@ -169,7 +164,8 @@ func (e *envoy) passes(t *testing.T, d time.Duration, program string, removed in
+ 		t.Fatal(err)
+ 	}
+ 	later := clocktest.Ahead(clock.Real(), d)
+-	e.stopReading = mailservices.Read(t, e.services(t, later), later)
++	_, token := testnatscallout.ServiceToken(t, readAccount, later.Now())
++	e.stopReading = mailservices.Read(t, e.urls, token, later)
+ }
+ 
+ func (e *envoy) mailOf(t *testing.T, program string) (numbers []uint64) {
+diff --git a/packages/envoy/cmd/envoy-follow/follow/newer_test.go b/packages/envoy/cmd/envoy-follow/follow/newer_test.go
+index b2d57359df3..c60f6ed408b 100644
+--- a/packages/envoy/cmd/envoy-follow/follow/newer_test.go
++++ b/packages/envoy/cmd/envoy-follow/follow/newer_test.go
+@@ -49,6 +49,7 @@ func TestNewerCopy_WhatACopyHandsOnAfterEachWord(t *testing.T) {
+ 				"a gap in the mail, which has no topic":  {nativeclient.Item{Mail: &nativeclient.SessionItem{Gap: &nativeclient.SessionGap{}}}, 0, run.others},
+ 				"a message that is given a second time":  {again(mailOn(ownPush, "e-1")), 10 * time.Second, run.own},
+ 				"a message of a topic below the own one": {mailOn(ownPush+".main.extra", "e-1"), 10 * time.Second, run.own},
++				"a message of a topic above the own one": {mailOn(strings.TrimSuffix(pushes, ".>"), "e-1"), 0, run.others},
+ 				"a message of an own topic's newer form": {mailOn(newsOfIt, "e-1"), 10 * time.Second, run.own},
+ 			} {
+ 				synctest.Test(t, func(t *testing.T) {
+diff --git a/packages/envoy/cmd/envoy-follow/follow/topics.go b/packages/envoy/cmd/envoy-follow/follow/topics.go
+index 1bc6b5a2b4e..ba3e3900394 100644
+--- a/packages/envoy/cmd/envoy-follow/follow/topics.go
++++ b/packages/envoy/cmd/envoy-follow/follow/topics.go
+@@ -78,7 +78,9 @@ func CheckTopics(topics []string) error {
+ 
+ func (l *topicList) names(subject string) bool {
+ 	return slices.ContainsFunc(l.wants, func(topic string) bool {
+-		return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return contracts.FilterCovers(form, subject) })
++		return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool {
++			return strings.Count(form, ".") <= strings.Count(subject, ".") && contracts.FilterCovers(form, subject)
++		})
+ 	})
+ }
+ 
+diff --git a/packages/envoy/cmd/envoy-follow/follow/topics_test.go b/packages/envoy/cmd/envoy-follow/follow/topics_test.go
+index ed518be5e0b..66ca7e8d4ce 100644
+--- a/packages/envoy/cmd/envoy-follow/follow/topics_test.go
++++ b/packages/envoy/cmd/envoy-follow/follow/topics_test.go
+@@ -111,8 +111,8 @@ func TestTopicList_ARestartChangesTheServicesListOnce(t *testing.T) {
+ 	}
+ 	wantsReport(t, "after the answer", l, []string{pushes, team}, nil)
+ 	l.takes(nativeclient.SessionNews{
+-		List: listOf(dropped), TakenOff: []nativeclient.TopicNotice{{Topic: pushes, Reason: "changed_elsewhere"}, {Topic: team, Reason: "changed_elsewhere"}},
+-		TakenOn: []nativeclient.TopicNotice{{Topic: dropped, Reason: "changed_elsewhere"}},
++		List: listOf(dropped), TakenOff: []nativeclient.TopicNotice{{Topic: pushes, Reason: nativeclient.ChangedElsewhere}, {Topic: team, Reason: nativeclient.ChangedElsewhere}},
++		TakenOn: []nativeclient.TopicNotice{{Topic: dropped, Reason: nativeclient.ChangedElsewhere}},
+ 	})
+ 	if l.isSettled() || !l.isDue() {
+ 		t.Errorf("after another copy's change the list is settled: %v, and wants a change: %v", l.isSettled(), l.isDue())
+diff --git a/packages/envoy/internal/testnats/ownmail/mailservices/mailservices.go b/packages/envoy/internal/testnats/ownmail/mailservices/mailservices.go
+index 9665f4ac574..a6cd8b46da7 100644
+--- a/packages/envoy/internal/testnats/ownmail/mailservices/mailservices.go
++++ b/packages/envoy/internal/testnats/ownmail/mailservices/mailservices.go
+@@ -48,7 +48,7 @@ func Start(t testing.TB, s Settings, private string) (stopReading func()) {
+ 	}
+ 
+ 	values := service.Values{LogURLs: s.Servers, TokenFile: s.FanOutToken, QuietCopies: 1}
+-	fanout := service.New(values, logs(t, "fan-out"), clock.Real(), service.Copying(values))
++	fanout := service.New(values, slog.New(slog.NewJSONHandler(logged(t, "fan-out"), nil)), clock.Real(), service.Copying(values))
+ 	ownmail.Run(t, "fan-out", fanout.Run, fanout.Handler())
+ 	for slice := range native.FanoutSlices {
+ 		key, err := native.FanoutPlaceKey(slice)
+@@ -62,22 +62,27 @@ func Start(t testing.TB, s Settings, private string) (stopReading func()) {
+ 	}
+ 
+ 	ownmail.CompareLists(t, s.Admin)
+-	return Read(t, s, clock.Real())
++	return Read(t, s.Servers, s.ReadToken, clock.Real())
+ }
+ 
+ // Read starts the read service with the clock c, on the stores that Start made, until stop is called or the test ends.
+-func Read(t testing.TB, s Settings, c clock.Clock) (stop func()) {
++// It returns once the service reads old mail, which one that follows another does after 10 seconds: a session that asks
++// before gets a wait of up to 30.
++func Read(t testing.TB, servers []string, tokenFile string, c clock.Clock) (stop func()) {
+ 	t.Helper()
+-	reads := catchup.New(catchup.Values{NATSURLs: s.Servers, TokenFile: s.ReadToken, OldMailBytes: 1 << 30}, logs(t, "the read service"), c)
+-	return ownmail.Run(t, "the read service", reads.Run, reads.Handler())
++	log := logged(t, "the read service")
++	reads := catchup.New(catchup.Values{NATSURLs: servers, TokenFile: tokenFile, OldMailBytes: 1 << 30}, slog.New(slog.NewJSONHandler(log, nil)), c)
++	stop = ownmail.Run(t, "the read service", reads.Run, reads.Handler())
++	logtest.AwaitLogged(t, log, "the read service to read old mail", `"duty":"backlog"`)
++	return stop
+ }
+ 
+-func logs(t testing.TB, who string) *slog.Logger {
++func logged(t testing.TB, who string) *logtest.Buffer {
+ 	log := &logtest.Buffer{}
+ 	t.Cleanup(func() {
+ 		if t.Failed() {
+ 			t.Logf("%s logged:\n%s", who, log)
+ 		}
+ 	})
+-	return slog.New(slog.NewJSONHandler(log, nil))
++	return log
+ }
