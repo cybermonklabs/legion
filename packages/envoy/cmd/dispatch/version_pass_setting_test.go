@@ -254,6 +254,7 @@ func TestTheVersionFoldRunsOnlyWhereItsSettingIsOn(t *testing.T) {
 		select a.id, turn, 'Turn ' || turn || ' of the notes.' from artifacts a cross join generate_series(3, 101) turn where a.slug = 'notes'`); err != nil {
 		t.Fatalf("seed the old versions: %v", err)
 	}
+	storetest.MakeVersionWords(t, database)
 	words := func() (read string) {
 		t.Helper()
 		if err := database.Pool.QueryRow(t.Context(), `select string_agg(v.number || ' ' || (`+dispatchversions.SearchOf("v")+`)::text, e'\n' order by v.number)

@@ -23,6 +23,7 @@ func TestTheWaysBackRefuseWhileAVersionIsFolded(t *testing.T) {
 		values ($1, 'FLD', 'rope', 'rope.md', 'doc', '{"kind":"user","id":"alice"}')`, document)
 	changeRow(t, database, `insert into artifact_versions (artifact_id, number, markdown, authors)
 		select $1::uuid, turn, 'Turn ' || turn || ' of the rope.', '[]' from generate_series(1, 101) turn`, document)
+	makeVersionWords(t, database)
 	words := func() []string {
 		return readNames(t, database.Pool, `select number || ' ' || artifact_version_search(search)::text from artifact_versions`)
 	}
