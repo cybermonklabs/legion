@@ -1,9 +1,9 @@
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { useDelayedFocus } from "../../components/reader-acts";
-import { placeInView } from "../doc/readers-place";
+import { type KeyBinding, useKeymap, useKeymapScope } from "../../hooks/keymap";
+import { placeInView } from "../../lib/readers-place";
 import { type IssueTab, parseIssuePath } from "../refs/page-routes";
-import { type KeyBinding, useKeymap, useKeymapScope } from "../shell/keymap";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { bringOnScreen } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";

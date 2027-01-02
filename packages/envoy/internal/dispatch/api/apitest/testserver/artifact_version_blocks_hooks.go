@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -33,7 +34,7 @@ func VersionBlocksProcess(t *testing.T, database *store.Store) (http.Handler, fu
 	}
 	lifetime, end := context.WithCancel(t.Context())
 	mux := http.NewServeMux()
-	background := api.Register(mux, lifetime, deps)
+	background := app.MountAPI(mux, lifetime, deps)
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {

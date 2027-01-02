@@ -39,6 +39,7 @@ export interface CodexInboxItem {
   readonly cardIdentity?: HandledIdentity
   /** True for a status line, which only a hook takes and no sweep queues. */
   readonly status?: true
+  readonly shell?: true
   readonly githubWithheld?: true
   readonly retentionGap?: true
   readonly gapShown?: true
@@ -402,6 +403,10 @@ export function returnServerTake(directory: string, name: string): void {
   renameSync(join(directory, TAKEN_DIRECTORY.server, name), join(directory, "waiting", name))
 }
 
+function keepUntilShown(item: CodexInboxItem | undefined): boolean {
+  return item?.status === true && (item.githubWithheld || item.retentionGap || item.shell) === true
+}
+
 export async function discardWaiting(
   directory: string,
   keep: (name: string, item?: CodexInboxItem) => boolean | Promise<boolean> = () => false,
@@ -411,7 +416,7 @@ export async function discardWaiting(
     return []
   })
   for (const { name, item } of lines) {
-    if (!item.githubWithheld && !item.retentionGap) forgetHookTakes(directory, name)
+    if (!keepUntilShown(item)) forgetHookTakes(directory, name)
   }
   const waiting = join(directory, "waiting")
   let names: string[]
@@ -428,7 +433,7 @@ export async function discardWaiting(
       return null
     })
     if (item === null) continue
-    if (item?.status === true && (item.githubWithheld || item.retentionGap)) continue
+    if (keepUntilShown(item)) continue
     if (await keep(name, item)) continue
     try {
       await rm(join(waiting, name))

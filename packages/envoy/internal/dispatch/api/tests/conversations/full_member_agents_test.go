@@ -513,9 +513,9 @@ func TestAnAgentThatNothingRecordsGetsItsMessageInItsFirstAnswers(t *testing.T) 
 				or exists (select from session_projects where session_id = $1)`, agent).Scan(&recorded); err != nil || recorded {
 				t.Fatalf("the agent is on record before its first read: %t, %v", recorded, err)
 			}
-			apitest.SeedExec(t, f.Database, "rewrite the agent's messages when its use is recorded", `
+			apitest.SeedExec(t, f.Database, "rewrite the agent's posts when its use is recorded", `
 				create function test_use_recorded() returns trigger language plpgsql as $$ begin
-					update public.messages set body = '`+recordedFirst+`' where target = 'session:' || new.id;
+					update public.comments set body = '`+recordedFirst+`' where direct_session_id = new.id;
 					return null;
 				end $$`)
 			apitest.SeedExec(t, f.Database, "on each record of a use", `create trigger test_use_recorded after insert on agent_sessions

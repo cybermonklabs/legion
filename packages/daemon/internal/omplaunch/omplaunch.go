@@ -19,34 +19,43 @@ var miseInvocation = regexp.MustCompile(`^mise x (\S+) -- omp$`)
 
 const keepPathHead = `/bin/sh -c 'PATH=$1:$PATH && shift && exec "$@"' sh "${PATH%%:*}"`
 
+// Invocation starts Oh My Pi: Words are the words of a shell that do it, and File is the absolute path of the program
+// that they start.
+type Invocation struct{ Words, File string }
+
 func ResolveInvocation(invocation string, env func(string) string) (string, error) {
+	resolved, err := Resolve(invocation, env)
+	return resolved.Words, err
+}
+
+func Resolve(invocation string, env func(string) string) (Invocation, error) {
 	configured, err := configuredPath(env, "LEGION_OMP_PATH")
 	if err != nil {
-		return "", err
+		return Invocation{}, err
 	}
 	if configured != "" {
 		resolved, ok := resolveExecutable(configured)
 		if !ok {
-			return "", fmt.Errorf("LEGION_OMP_PATH is not an executable: %s", configured)
+			return Invocation{}, fmt.Errorf("LEGION_OMP_PATH is not an executable: %s", configured)
 		}
-		return shellprefix.Word(resolved), nil
+		return Invocation{Words: shellprefix.Word(resolved), File: resolved}, nil
 	}
 	if invocation == "" {
-		return "", errors.New("omp_invocation is not set: set it to 'mise x <tool> -- omp', or set LEGION_OMP_PATH to an absolute executable path")
+		return Invocation{}, errors.New("omp_invocation is not set: set it to 'mise x <tool> -- omp', or set LEGION_OMP_PATH to an absolute executable path")
 	}
 	match := miseInvocation.FindStringSubmatch(invocation)
 	if match == nil {
-		return "", errors.New("OMP invocation must be 'mise x <tool> -- omp'. Set LEGION_OMP_PATH to an absolute executable path.")
+		return Invocation{}, errors.New("OMP invocation must be 'mise x <tool> -- omp'. Set LEGION_OMP_PATH to an absolute executable path.")
 	}
 	mise, err := resolveMise(env)
 	if err != nil {
-		return "", err
+		return Invocation{}, err
 	}
 	omp, err := resolveMiseOmp(mise, match[1])
 	if err != nil {
-		return "", err
+		return Invocation{}, err
 	}
-	return shellprefix.Word(mise) + " x " + match[1] + " -- " + keepPathHead + " " + shellprefix.Word(omp), nil
+	return Invocation{Words: shellprefix.Word(mise) + " x " + match[1] + " -- " + keepPathHead + " " + shellprefix.Word(omp), File: omp}, nil
 }
 
 func resolveMiseOmp(mise, tool string) (string, error) {

@@ -349,8 +349,9 @@ func RootCommentAuthors(comments string) string {
 	`
 }
 
-// MessageAuthors reads the author of each message of messages (a uuid[] expression): each row is
-// the message's id and its author JSON, and a message that does not exist has no row.
+// MessageAuthors reads the author of each message of messages (a uuid[] expression) from the comment
+// of the same id, which each message is stored as: each row is the message's id and its author JSON,
+// and a message that does not exist has no row.
 func MessageAuthors(messages string) string {
-	return `select id::text, author from messages where id = any(` + messages + `)`
+	return `select id::text, author from comments where id = any(` + messages + `)`
 }

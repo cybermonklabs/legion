@@ -74,7 +74,7 @@ func TestPaneUserProbeUsesTheLauncherLegion(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the pane-user probe's sudo arguments: %v", err)
 			}
-			want := []string{"-n", "-E", "-H", "-u", account.Name, "--", legion, "worker-shim", "host", "self-test"}
+			want := []string{"-n", "-E", "-H", "-u", account.Name, "--", legion, "pane-host", "self-test"}
 			if args := strings.Split(strings.TrimSuffix(string(got), "\n"), "\n"); !slices.Equal(args, want) {
 				t.Fatalf("pane-user probe sudo arguments = %q, want %q", args, want)
 			}
@@ -386,17 +386,17 @@ web_identity_token_file = %[3]s
 		host     paneuser.Switch
 	}{
 		{name: "the sudo rule does not work", selfErr: errors.New("exit status 1: sudo: a password is required"),
-			says: []string{"could not run `legion worker-shim host` as that user", "sudo: a password is required", paneUserSudoRule}},
+			says: []string{"could not run `legion pane-host` as that user", "sudo: a password is required", paneUserSudoRule}},
 		{name: "the self-test answered no line", host: sayingSwitch{},
-			says: []string{"the self-test of `legion worker-shim host` answered no line, want one", paneUserSudoRule}},
+			says: []string{"the self-test of `legion pane-host` answered no line, want one", paneUserSudoRule}},
 		{name: "the self-test answered two lines", host: sayingSwitch{lines: []string{mustJSON(t, good), mustJSON(t, good)}},
-			says: []string{"the self-test of `legion worker-shim host` answered more than one line, want one", paneUserSudoRule}},
+			says: []string{"the self-test of `legion pane-host` answered more than one line, want one", paneUserSudoRule}},
 		{name: "the can-read answered a line that does not decode",
 			host: &probedHelper{selfTest: probeSwitch{self: good}, canRead: sayingSwitch{lines: []string{"no answer of the pane user's"}}},
 			says: []string{"could not ask that user which of its files it reads: read what the pane user legion-pane answered of a file it was asked about", paneUserSudoRule}},
 		{name: "the can-read answered for none of the files it was asked about",
 			host: &probedHelper{selfTest: probeSwitch{self: good}, canRead: sayingSwitch{}},
-			says: []string{"`legion worker-shim host can-read` answered for 0 of the", paneUserSudoRule}},
+			says: []string{"`legion pane-host can-read` answered for 0 of the", paneUserSudoRule}},
 		{name: "the helper ran as root", self: func(a *paneuser.SelfTestAnswer) { a.UID = 0 },
 			says: []string{"ran as root (uid 0)", paneUserSudoRule}},
 		{name: "the helper ran as the daemon's own user", self: func(a *paneuser.SelfTestAnswer) { a.UID = os.Getuid() },
@@ -635,9 +635,9 @@ web_identity_token_file = %[3]s
 		warns   []string
 	}{
 		{name: "sudo refuses the rule", helper: "echo 'sudo: a password is required' >&2\nexit 1\n",
-			refuses: []string{"could not run `legion worker-shim host` as that user", "exit status 1: sudo: a password is required", paneUserSudoRule}},
+			refuses: []string{"could not run `legion pane-host` as that user", "exit status 1: sudo: a password is required", paneUserSudoRule}},
 		{name: "a pane killed the helper before it answered", helper: "kill -KILL $$\n",
-			warns: []string{"the self-test of `legion worker-shim host` as that user ended before it answered", "signal: killed", "each launch under that user runs the probe again"}},
+			warns: []string{"the self-test of `legion pane-host` as that user ended before it answered", "signal: killed", "each launch under that user runs the probe again"}},
 		{name: "a pane killed the helper before it answered, on a /proc mounted hidepid=2 and no gid=", helper: "kill -KILL $$\n",
 			proc: mounted("rw,hidepid=2"), refuses: hidesOutright},
 		{name: "a pane killed the helper before it answered, on a /proc mounted hidepid outside the daemon's gid= group", helper: "kill -KILL $$\n",

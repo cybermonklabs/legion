@@ -54,6 +54,11 @@ func TestNoMemberOfAnEventTellsAnotherSessionsIDWithoutAReason(t *testing.T) {
 		"user_agent_state.updated session_id": "a person's own mark has no project, so no session that a token holds to projects gets it",
 	}
 	for _, kind := range contracts.DispatchEventTypes {
+		if strings.HasPrefix(kind, "comment.") || strings.HasPrefix(kind, "suggestion.") {
+			stays[kind+" direct_session_id"] = "it is the address of a direct post, which only that session and the one that took it over get"
+		}
+	}
+	for _, kind := range contracts.DispatchEventTypes {
 		payload, known := json.RawMessage(written[kind]), written[kind] != "" || slices.Contains(namesNone, kind)
 		if of, typed := types[kind]; typed {
 			payload, known = json.RawMessage(dispatchPayload(t, of)), true

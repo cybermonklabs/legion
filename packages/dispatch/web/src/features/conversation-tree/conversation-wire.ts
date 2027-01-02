@@ -1,4 +1,4 @@
-import type { Actor, DisplayTree } from "@legion/contracts";
+import type { Actor, CommentDelivery, DisplayTree } from "@legion/contracts";
 import type {
   IssueTreeNode,
   IssueTreeRead,
@@ -37,8 +37,9 @@ export type NodeResolution = Omit<
 
 export type ConversationNode = Omit<
   IssueTreeNode,
-  "text_tree" | "answer" | "resolution" | "serves"
+  "text_tree" | "answer" | "failed_deliveries" | "resolution" | "serves"
 > & {
+  readonly failed_deliveries?: readonly CommentDelivery[];
   readonly text_tree?: DisplayTree;
   readonly answer?: NodeAnswer;
   readonly resolution?: NodeResolution;
@@ -97,9 +98,10 @@ export function nodeChangedOf(
 ): Partial<Pick<NodeChangedBody, "node" | "current_revision">> | undefined {
   const body = refusalBody(error, NODE_CHANGED);
   if (body === undefined) return undefined;
-  const { current_revision, node } = body;
+  const { current_revision, current_words_revision, node } = body;
+  const current = isString(current_revision) ? current_revision : current_words_revision;
   return {
-    ...(isString(current_revision) ? { current_revision } : {}),
+    ...(isString(current) ? { current_revision: current } : {}),
     ...(isString(node) ? { node } : {}),
   };
 }

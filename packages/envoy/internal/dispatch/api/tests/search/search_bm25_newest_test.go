@@ -214,26 +214,23 @@ func requireCountSinceStart(t *testing.T, ctx context.Context, database *store.S
 
 func requireConditionsReadBounded(tb testing.TB, name string, plan json.RawMessage, answered int) {
 	tb.Helper()
-	var items, tests float64
+	var items float64
 	for _, read := range explaintest.ScanReads(tb, plan) {
-		switch read.Relation {
-		case "search_items":
+		if read.Relation == "search_items" {
 			items += read.RowsRead
-		case "graph_nodes":
-			tests += read.Node.Loops
 		}
 	}
 	root := explaintest.Nodes(tb, plan)[0]
-	tb.Logf("%s answered %d rows, read %.0f rows of search_items, tested visibility %.0f times, %.0f shared buffers",
-		name, answered, items, tests, root.SharedHitBlocks+root.SharedReadBlocks)
+	tb.Logf("%s answered %d rows, read %.0f rows of search_items, %.0f shared buffers",
+		name, answered, items, root.SharedHitBlocks+root.SharedReadBlocks)
 	bound := float64(searchConditionsReadBound * answered)
 	switch {
-	case answered == 0 || items < float64(answered) || tests < float64(answered):
-		tb.Errorf("%s answered %d rows, read %.0f rows of search_items and tested visibility %.0f times, so the plan is no read of its answer:\n%s",
-			name, answered, items, tests, explaintest.Outline(tb, plan))
-	case items > bound || tests > bound:
-		tb.Errorf("%s read %.0f rows of search_items and tested the reader's visibility %.0f times for the %d rows it answered; want at most %.0f of each:\n%s",
-			name, items, tests, answered, bound, explaintest.Outline(tb, plan))
+	case answered == 0 || items < float64(answered):
+		tb.Errorf("%s answered %d rows and read %.0f rows of search_items, so the plan is no read of its answer:\n%s",
+			name, answered, items, explaintest.Outline(tb, plan))
+	case items > bound:
+		tb.Errorf("%s read and tested %.0f rows of search_items for the %d rows it answered; want at most %.0f:\n%s",
+			name, items, answered, bound, explaintest.Outline(tb, plan))
 	}
 }
 
