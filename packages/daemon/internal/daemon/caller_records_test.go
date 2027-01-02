@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -692,4 +693,120 @@ func TestCallerRecordsClientRefusesAnExecUserAndAnAuthProviderUserAndTakesAToken
 	if kube == nil || err != nil {
 		t.Errorf("callerRecordsClient of the same kubeconfig whose user has a token = a client %t, error %v; want a client and no error", kube != nil, err)
 	}
+}
+
+type actorCallerMarks struct {
+	*timedMarks
+	callers runtime.CallerSource
+}
+
+func (m actorCallerMarks) Callers(ctx context.Context) ([]runtime.Caller, error) {
+	return m.callers.Callers(ctx)
+}
+
+func (m actorCallerMarks) WatchCallers(wake func()) { m.callers.WatchCallers(wake) }
+
+// A priority that a fake Dispatch serves reaches an actor's entry of the caller record through the
+// booted daemon's own intake: the intake records the issue (the record writer in internal/record),
+// the record writer queues the issue's gateway-class row, and that row wakes the keeper. The record's
+// callers are the real actor runtime's, over the daemon's store. An issue at P2 becomes P0 in
+// Dispatch and its actor's entry turns high; a child at P2 under a P0 parent gets its actor's entry
+// high from the parent's priority; and the issue's move back to P2 turns its actor's entry normal.
+// Each entry changes after a gateway-class row of its issue queued after the Dispatch event, and
+// within markBound of that row.
+func TestADispatchPriorityChangeReachesAnActorsCallerRecordEntryThroughTheIntake(t *testing.T) {
+	t.Parallel()
+	r := newMarkBoot(t)
+	r.board.rootWorkflows = true
+	project := r.cfg.Project
+	issue, parent, child := project+"-1", project+"-7", project+"-13"
+	records, cluster := newRecordServer(t, strings.ToLower(project)+"-callers")
+	r.cfg.CallerRecords = &config.CallerRecordsConfig{Issuer: actorIssuer,
+		Kubeconfig: callerRecordsKubeconfig(t, cluster, "    token: caller-records-test-token\n")}
+
+	ctx := context.Background()
+	owners := actorOwners{st: r.st, project: project}
+	atespace, err := actors.Atespace(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{issue, child} {
+		name := strings.ToLower(key) + "-aaaaaaaa"
+		if _, _, err := owners.Reserve(ctx, actors.Owner{Atespace: atespace, Name: name, RequestID: uuid.NewString(),
+			Kind: actors.OwnerIssue, Key: key, Template: "legion-issue"}); err != nil {
+			t.Fatalf("reserve the actor of %s: %v", key, err)
+		}
+		if _, err := owners.Bind(ctx, atespace, name, "uid-actor-"+key); err != nil {
+			t.Fatalf("bind the actor of %s: %v", key, err)
+		}
+	}
+	actorsCfg := config.Config{Project: project, Bind: "127.0.0.1", WorkerStreamPort: 13376, WorkerStopTimeout: 45 * time.Second,
+		Runtime: config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()}, CallerRecords: r.cfg.CallerRecords}
+	reads, err := readActors(actorsCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := prepareActors(actorsCfg, overrides{}, reads, quietLogger(), &plan{project: r.project}).runtime(substrate.New(nil), r.st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.o.runtime = fakeRuntime(actorCallerMarks{timedMarks: r.rt, callers: rt}, &built{}).runtime
+	r.boot()
+
+	await := func(what, key string, since time.Time, class string) {
+		t.Helper()
+		uid := "uid-actor-" + key
+		var last string
+		defer func() {
+			if t.Failed() {
+				t.Logf("the record's last callers: %s", last)
+			}
+		}()
+		var seenAt time.Time
+		testwait.Eventually(t, what, func() bool {
+			_, _, updates, _ := records.seen()
+			if len(updates) == 0 {
+				return false
+			}
+			last = updates[len(updates)-1].Data["callers"]
+			var entries []struct{ Issuer, UID, Class, Issue string }
+			if json.Unmarshal([]byte(last), &entries) != nil {
+				return false
+			}
+			for _, entry := range entries {
+				if entry.UID == uid && entry.Issuer == actorIssuer && entry.Class == class && entry.Issue == key {
+					seenAt = time.Now()
+					return true
+				}
+			}
+			return false
+		})
+		queued := r.rowQueued(key, seenAt)
+		if !queued.After(since) {
+			t.Fatalf("%s: the last gateway-class row of %s before its entry turned %s was queued at %s, before the Dispatch event at %s", what, key, class, queued, since)
+		}
+		if took := seenAt.Sub(queued); took > markBound {
+			t.Fatalf("%s: %s's entry turned %s %s after its gateway-class row, want within %s", what, key, class, took, markBound)
+		}
+	}
+
+	r.handOver(issue, &liveDispatchPriority{own: new(2), resolved: new(2)})
+	r.requireResolved(issue, "P2", "P2")
+	since := time.Now()
+	r.event(issue, 3, &liveDispatchPriority{own: new(0), resolved: new(0)}, "priority", "resolved_priority")
+	r.requireResolved(issue, "P0", "P0")
+	await(issue+"'s move to P0 in Dispatch to turn its actor's entry high", issue, since, "high")
+
+	r.handOver(parent, &liveDispatchPriority{own: new(0), resolved: new(0)})
+	since = time.Now()
+	r.board.place(child, "todo", parent, false)
+	r.event(child, 2, &liveDispatchPriority{own: new(2), resolved: new(0), from: parent}, "status")
+	r.waitRecorded(child)
+	r.requireResolved(child, "P2", "P0")
+	await(child+", a P2 child of the P0 "+parent+", to get its actor's entry high", child, since, "high")
+
+	since = time.Now()
+	r.event(issue, 4, &liveDispatchPriority{own: new(2), resolved: new(2)}, "priority", "resolved_priority")
+	r.requireResolved(issue, "P2", "P2")
+	await(issue+"'s move back to P2 in Dispatch to turn its actor's entry normal", issue, since, "normal")
 }
