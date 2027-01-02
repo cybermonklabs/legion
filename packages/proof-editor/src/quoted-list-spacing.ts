@@ -94,29 +94,29 @@ function showsItsSpread(marked: List | Item, inQuoteAlone: boolean): boolean {
 
 interface Marking {
   readonly marked: List | Item;
-  readonly blanks: 1 | 2;
+  readonly blanks: number;
 }
 
-function markingBelow(list: List, place: Place, beforeContainer: boolean): Marking | undefined {
+type Below = "container" | "block" | "end";
+
+function markingBelow(list: List, below: Below, place: Place): Marking | undefined {
   const inner = innermostLastList(list);
   const item = lastItemOf(inner);
-  const last = item?.children?.at(-1)?.type;
   if (item === undefined) return undefined;
-  if (place.inFootnote) {
-    if (beforeContainer || place.inTypedBlock) return { marked: item, blanks: 1 };
-    if (!place.quoted) return undefined;
-    const marksTheItem = place.quotedInFootnote || last === "footnoteDefinition";
-    return { marked: marksTheItem ? item : inner, blanks: 2 };
+  const last = item.children?.at(-1)?.type;
+  if (below !== "end" && place.inFootnote && (below === "container" || place.inTypedBlock)) {
+    return { marked: item, blanks: 1 };
   }
   if (!place.quoted) return undefined;
-  const marked = last === "footnoteDefinition" ? item : inner;
-  if (place.inTypedBlock) return { marked, blanks: last === "blockquote" ? 2 : 1 };
-  return { marked, blanks: beforeContainer ? 1 : 2 };
+  const marked = place.quotedInFootnote || last === "footnoteDefinition" ? item : inner;
+  const belowAQuote = place.inTypedBlock && !place.quotedInFootnote && last === "blockquote";
+  const fewest = below === "container" || (below === "block" && place.inTypedBlock) ? 1 : 2;
+  return { marked, blanks: belowAQuote ? fewest + 1 : fewest };
 }
 
 function markingBelowItem(item: Item, place: Place): Marking | undefined {
   const last = item.children?.at(-1);
-  if (last?.type === "list") return markingBelow(last, place, false);
+  if (last?.type === "list") return markingBelow(last, "block", place);
   if (last?.type === "footnoteDefinition" && place.quoted) return { marked: item, blanks: 2 };
   return place.inFootnote ? { marked: item, blanks: 1 } : undefined;
 }
@@ -130,7 +130,7 @@ export const quotedListJoin: Join = (left, right, _parent, state) => {
   const place = placeOf(state);
   const marking =
     left.type === "list"
-      ? markingBelow(left, place, CONTAINERS.has(right.type))
+      ? markingBelow(left, CONTAINERS.has(right.type) ? "container" : "block", place)
       : markingBelowItem(left, place);
   if (marking === undefined) return;
   if (needsMarking(marking, place)) return marking.blanks;
@@ -141,11 +141,11 @@ export const quotedListJoin: Join = (left, right, _parent, state) => {
 const listWithItsSpacing: Handle = (list: List, parent, state, info) => {
   const written = defaultHandlers.list(list, parent, state, info);
   const place = placeOf(state);
-  if (!place.quoted || place.inFootnote || parent?.children.at(-1) !== list) return written;
-  if (parent.type !== "blockquote" && parent.type !== "containerDirective") return written;
-  const marking = markingBelow(list, place, false);
+  const endsItsContainer = parent?.type !== "listItem" && parent?.children.at(-1) === list;
+  if (!place.quoted || !endsItsContainer) return written;
+  const marking = markingBelow(list, "end", place);
   if (marking === undefined || !needsMarking(marking, place)) return written;
-  return written + "\n".repeat(marking.blanks + (place.inTypedBlock ? 1 : 0));
+  return written + "\n".repeat(marking.blanks);
 };
 
 export const quotedListHandlers = { list: listWithItsSpacing };
