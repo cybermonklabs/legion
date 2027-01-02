@@ -115,15 +115,15 @@ type Compaction struct {
 // SpanSource answers ActiveMinutes, Subagents and Compactions from the store's spans, and Members
 // from Dispatch's own record of launches and claims.
 type SpanSource struct {
-	Spans   SpanReader
-	Members Members
+	Spans SpanReader
+	Ties  Members
 }
 
 var _ RowSource = SpanSource{}
 
 // Members answers the ties Dispatch records.
 func (s SpanSource) Members(ctx context.Context, scope activity.Scope, window activity.Window) ([]activity.SessionTie, error) {
-	return s.Members.Members(ctx, scope, window)
+	return s.Ties.Members(ctx, scope, window)
 }
 
 func (s SpanSource) spans(ctx context.Context, scope activity.Scope, sessions []SessionKey, window activity.Window) ([]Span, error) {
