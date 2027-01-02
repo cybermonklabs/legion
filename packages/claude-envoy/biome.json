@@ -32,7 +32,11 @@
     "enabled": true,
     "indentStyle": "space",
     "indentWidth": 2,
-    "lineWidth": 100
+    "lineWidth": 100,
+    "includes": [
+      "**",
+      "!tests/fixtures/claude/work-2.1.311-child-tasks/subagents/agent-a4f1b70b257f4214a.meta.json"
+    ]
   },
   "javascript": {
     "formatter": {
