@@ -1,7 +1,8 @@
 import { graphAskPath } from "../owner-proxy/graph/ask-marker.ts";
+import { readOpenAsks } from "../owner-proxy/graph/coverage.ts";
 import type { GraphAct, GraphEntry } from "../owner-proxy/graph/entry.ts";
 import { stringField } from "../owner-proxy/graph/json.ts";
-import { type DispatchGet, listOk } from "../owner-proxy/graph/source.ts";
+import type { DispatchGet } from "../owner-proxy/graph/source.ts";
 import { attempt, type Findings } from "./findings.ts";
 import { inside } from "./window.ts";
 
@@ -58,9 +59,11 @@ export async function checkAsk(
   } else if (markers[0] !== entry.item) {
     findings.faults.push(`${about}: its marker line names ${markers[0]}`);
   }
-  const path = `/api/v1/asks/open?project=${encodeURIComponent(act.project)}&as_of=${encodeURIComponent(entry.at)}`;
-  const open = await attempt(findings, () => listOk(get, path, "asks"));
-  if (open === null) return;
+  const listed = await attempt(findings, () =>
+    readOpenAsks(get, act.project, entry.at, ["question"])
+  );
+  if (listed === null) return;
+  const open = listed.items;
   if (act.ask_id !== null && !open.some((row) => stringField(row, "id") === act.ask_id)) {
     findings.unknown.push(
       `${about}: the asks open in ${act.project} as of ${entry.at} do not hold its own ask ${act.ask_id}, so another open ask on the record cannot be ruled out`

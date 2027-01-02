@@ -1,3 +1,4 @@
+import type { DisplayTree } from "@legion/contracts";
 import { boundBlockNesting } from "@legion/proof-editor/block-nesting";
 import { taskCheckOutsideItemFromMarkdown } from "@legion/proof-editor/task-check-outside-item";
 import { fromMarkdown, type Options } from "mdast-util-from-markdown";
@@ -11,8 +12,6 @@ import { gfmFootnote } from "micromark-extension-gfm-footnote";
 import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
-
-import type { DisplayTree } from "../../api/types";
 
 boundBlockNesting();
 

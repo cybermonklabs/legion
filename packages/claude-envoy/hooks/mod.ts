@@ -87,7 +87,7 @@ const UNSENT_STEP_MS = 250
 
 const POLL_FLOOR_MS = 250
 const FOREIGN_ROW =
-  "A message for the session before this one was taken back. That session gets it when it is resumed."
+  "A message for the session before this one stood here. It comes again here, or in that session when it is resumed."
 const READ_ROW = "A message from Envoy stood here. You already have it."
 const STOPPED_ROW = "A person took back the message that stood here."
 const UNSAVED_ROW =

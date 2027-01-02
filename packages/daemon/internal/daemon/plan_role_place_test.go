@@ -49,7 +49,7 @@ func TestTheAppOfARoleThatAPlanDefinesIsKnownOutsideItsTasksOwnLaunch(t *testing
 	}
 	unknown(custodyTestIssue, "checker")
 
-	w.expectPlanAgents(snapshot)
+	w.expectPlanAgents(snapshot, nil)
 
 	known(custodyTestIssue, "checker", appauth.Review)
 	known(custodyTestIssue, "porter", appauth.Implement)
@@ -82,7 +82,7 @@ func TestTheAppOfARoleThatAPlanDefinesIsKnownOutsideItsTasksOwnLaunch(t *testing
 	}
 
 	snapshot.Open = false
-	w.expectPlanAgents(snapshot)
+	w.expectPlanAgents(snapshot, nil)
 	unknown(custodyTestIssue, "checker")
 	unknown("LEGION-77", "scout")
 }
@@ -114,7 +114,7 @@ func TestAPlansRoleGivesNoAgentAnotherRolesPermissions(t *testing.T) {
 		for _, task := range tasks {
 			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: source + task.ID, TaskKey: task.ID, Current: true, TeamIssue: team, Definition: task})
 		}
-		w.expectPlanAgents(snapshot)
+		w.expectPlanAgents(snapshot, nil)
 	}
 
 	borrowed("LEGION-80", defined("checker", stepplan.TypeImplementation), defined("scout", stepplan.TypeReview))
@@ -129,41 +129,41 @@ func TestAPlansRoleGivesNoAgentAnotherRolesPermissions(t *testing.T) {
 	earlier := dispatch.WorkflowAttempt{ID: "attempt-1", TaskKey: "look", Definition: defined("looker", stepplan.TypeReview),
 		Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: "session-1"}}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: team, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{earlier}}
-	w.expectPlanAgents(snapshot)
+	w.expectPlanAgents(snapshot, nil)
 	want("the earlier agent of the role still runs", team, "looker", appauth.Review)
 	snapshot.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{defined("looker", stepplan.TypeImplementation)}}
-	w.expectPlanAgents(snapshot)
+	w.expectPlanAgents(snapshot, nil)
 	want("the plan gives the role of a running agent another type", team, "looker", "")
 	snapshot.Attempts[0].Launches[0].EndedAt = &ended
-	w.expectPlanAgents(snapshot)
+	w.expectPlanAgents(snapshot, nil)
 	want("the earlier agent has ended", team, "looker", appauth.Implement)
 	snapshot.Plan = nil
-	w.expectPlanAgents(snapshot)
+	w.expectPlanAgents(snapshot, nil)
 	want("no plan and no running agent has the role", team, "looker", "")
 
 	fromFile := dispatch.WorkflowTask{ID: "audit", Role: "auditor"}
 	snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: "attempt-2", TaskKey: "audit", Definition: fromFile,
 		Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: "session-2", RoleType: string(stepplan.TypeReview)}}}}
-	w.expectPlanAgents(snapshot)
+	w.expectPlanAgents(snapshot, nil)
 	want("the file of a running agent's role is gone", team, "auditor", "")
 	snapshot.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{defined("auditor", stepplan.TypeImplementation)}}
-	w.expectPlanAgents(snapshot)
+	w.expectPlanAgents(snapshot, nil)
 	want("the plan gives another type to the role of an agent that started from a file", team, "auditor", "")
 	snapshot.Attempts[0].Launches[0].RoleType = ""
-	w.expectPlanAgents(snapshot)
+	w.expectPlanAgents(snapshot, nil)
 	want("nobody recorded the type of the agent that started from a file", team, "auditor", "")
 	snapshot.Attempts[0].Launches[0].RoleType = string(stepplan.TypeReview)
 	snapshot.Plan.Tasks[0] = defined("auditor", stepplan.TypeReview)
-	w.expectPlanAgents(snapshot)
+	w.expectPlanAgents(snapshot, nil)
 	want("the plan gives the same type to the role of an agent that started from a file", team, "auditor", appauth.Review)
 	snapshot.Plan.Tasks[0] = defined("auditor", stepplan.TypeImplementation)
 	snapshot.Attempts[0].Launches[0].EndedAt = &ended
-	w.expectPlanAgents(snapshot)
+	w.expectPlanAgents(snapshot, nil)
 	want("the agent that started from a file has ended", team, "auditor", appauth.Implement)
 
 	silent := defined("silent", stepplan.TypeReview)
 	silent.RolePrompt = new("")
 	snapshot.Plan.Tasks[0] = silent
-	w.expectPlanAgents(snapshot)
+	w.expectPlanAgents(snapshot, nil)
 	want("the plan gives the role no text", team, "silent", appauth.Review)
 }

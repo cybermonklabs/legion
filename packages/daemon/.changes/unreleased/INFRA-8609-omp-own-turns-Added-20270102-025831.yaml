@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  For a role in `acp_roles`, the launcher now lets Oh My Pi start turns of its own. When a background
+  job or a background subagent ends after the agent's turn, its result starts a turn at once, and the
+  launcher records that turn from its start to its end like one that a message began. Before, a turn
+  stayed open while such a job ran, and the end of a command that the agent left running with `&`
+  reached it only with its next message.
+
+  The launcher also knows which background jobs of Oh My Pi run. After a restart of the launcher, the
+  agent hears once which of them still ran. After a person's stop, the end of a job starts no turn: the
+  agent gets the result with its next message.
+time: 2027-01-02T02:58:31Z

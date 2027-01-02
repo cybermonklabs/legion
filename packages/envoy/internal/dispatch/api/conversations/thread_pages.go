@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 )
@@ -23,16 +24,18 @@ type messageThreadPage struct {
 }
 
 var messageThreadPageQuery = `
- with recursive roots as (
-  select id, author, created_at, target
-  from messages
-  where issue_key = $1 and in_reply_to is null
-   and ($9 = '' or not (author->>'kind' = 'session' and author->>'id' = $10))
+ with roots as (
+  select c.id, c.author, c.created_at,
+   ` + core.MessageMentionSQL("c.id") + ` is not null as targeted
+  from comments c
+  where c.issue_key = $1 and c.reply_to is null and c.ask_id is null and c.anchor is null
+   and ` + core.MessageListedSQL("c") + `
+   and ($9 = '' or not (c.author->>'kind' = 'session' and c.author->>'id' = $10))
  ), entries as (
-  select id as root_id, id, author, created_at from roots
+  select id as root_id, author, created_at from roots
   union all
-  select e.root_id, m.id, m.author, m.created_at
-  from entries e join messages m on m.in_reply_to = e.id
+  select r.id, c.author, c.created_at
+  from roots r join comments c on c.reply_to = r.id
  ), activity as (
   select root_id as id, max(created_at) as last_activity_at, bool_or(author->>'kind' = 'user') as has_person
   from entries group by root_id
@@ -40,8 +43,8 @@ var messageThreadPageQuery = `
  ), threads as (
   select a.id, a.last_activity_at from activity a join roots r on r.id = a.id
   where $9 = ''
-   or ($9 = 'in' and (a.has_person or r.target is null))
-   or ($9 = 'none' and not a.has_person and r.target is not null)
+   or ($9 = 'in' and (a.has_person or not r.targeted))
+   or ($9 = 'none' and not a.has_person and r.targeted)
  )` + threadpage.Select
 
 func (s *Server) readMessageThreadPage(ctx context.Context, who model.Actor, key string, page threadpage.Page, trees bool) (messageThreadPage, error) {
@@ -71,13 +74,13 @@ func (s *Server) readSelectedMessageThreads(ctx context.Context, q core.Queryer,
 	if len(selected.Positions) == 0 {
 		return messageThreadRows{}, nil
 	}
-	rows, err := q.Query(ctx, `select `+conversationkit.MessageColumns+`
+	rows, err := q.Query(ctx, `select `+inboxsql.CommentColumns+`
   from unnest($1::uuid[]) with ordinality picked(thread_id, pos)
-  join messages on id = picked.thread_id order by picked.pos`, selected.IDs())
+  join comments on id = picked.thread_id order by picked.pos`, selected.IDs())
 	if err != nil {
 		return messageThreadRows{}, err
 	}
-	roots, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Message, error) { return conversationkit.ScanMessage(row) })
+	roots, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return conversationkit.ScanComment(row) })
 	if err != nil {
 		return messageThreadRows{}, err
 	}

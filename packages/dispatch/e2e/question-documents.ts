@@ -3,7 +3,7 @@ import type { Page } from "@playwright/test";
 import { apiPath, isApiPath } from "./api-path";
 import type { SourceKind } from "./question-map-fixture";
 
-export const SOURCE_KINDS: readonly SourceKind[] = ["comment", "ask", "message"];
+export const SOURCE_KINDS: readonly SourceKind[] = ["comment", "ask"];
 
 export function questionMapOf(
   url: URL

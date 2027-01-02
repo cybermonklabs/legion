@@ -151,8 +151,7 @@ test("the Type filter counts and narrows the one list of asks, approvals, replie
       "Threads",
       7,
       [
-        ["comment", 2],
-        ["message", 1],
+        ["comment", 3],
         ["agent", 4],
       ],
     ],

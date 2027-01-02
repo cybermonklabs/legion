@@ -1,8 +1,7 @@
+import type { Ask } from "@legion/contracts";
 import { memo, type ReactNode, type Ref, useLayoutEffect, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
-
-import type { Ask } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText, surfaceBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";

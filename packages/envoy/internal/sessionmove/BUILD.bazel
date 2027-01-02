@@ -3,7 +3,11 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "sessionmove",
     srcs = [
+        "back.go",
+        "back_run.go",
+        "back_words.go",
         "entry.go",
+        "newside.go",
         "next.go",
         "outside.go",
         "run.go",
@@ -14,6 +18,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/catchup/listentry",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/roleframe",
         "//packages/envoy/listenerwire/native",
@@ -24,6 +29,14 @@ go_test(
     name = "sessionmove_test",
     size = "small",
     srcs = [
+        "again_test.go",
+        "back_cut_test.go",
+        "back_end_test.go",
+        "back_refusals_test.go",
+        "back_settle_test.go",
+        "back_start_test.go",
+        "back_test.go",
+        "back_world_test.go",
         "refusals_test.go",
         "runs_test.go",
         "sessionmove_test.go",
@@ -32,6 +45,7 @@ go_test(
     deps = [
         ":sessionmove",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/catchup/listentry",
         "//packages/envoy/internal/sessionmove/sessionmovetest",
         "//packages/envoy/listenerwire/native",
     ],
