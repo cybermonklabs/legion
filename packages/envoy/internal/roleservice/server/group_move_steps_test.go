@@ -2,7 +2,9 @@ package server_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/rolemove"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -20,9 +23,21 @@ var bothWays = []rolelease.Side{rolelease.SideService, rolelease.SideListener}
 func TestAGroupMovesAndComesBack(t *testing.T) {
 	t.Parallel()
 	b := startMoveBench(t)
+	hidden := b.p.newAgentAs(t, "ses_hidden", privateWorkerAccount, launcherAccount)
+	hidden.takesRole(t, b.p.role(privateProject))
+	b.stores.agents = append(b.stores.agents, hidden)
+	heard := b.holderAsHeard(t, hidden.role)
+	require.Equal(t, hidden.identity, heard[b.p.private.identity])
+	require.NotEqual(t, hidden.identity, heard[b.p.open.identity])
+
 	for _, goal := range bothWays {
 		b.goesOn(t)
+		b.there.leaves(t)
+		b.helper.awaitNothingUnconfirmed(t)
+		b.traffic.goesOn(t, b.here)
 		b.finishes(t, b.newMover(goal))
+		b.there.listens(t)
+		require.Equal(t, heard, b.holderAsHeard(t, hidden.role), "what each session hears of a holder on a private project, after the move to the %s", goal)
 	}
 	b.goesOn(t)
 	b.requireNothingLost(t)
@@ -85,6 +100,20 @@ func startMoveBench(t *testing.T) *moveBench {
 func (b *moveBench) goesOn(t *testing.T) {
 	t.Helper()
 	b.traffic.goesOn(t, b.here, b.there)
+}
+
+// holderAsHeard is the holder of a role, by the session that asks for it: one that sees the private project, and one
+// that does not.
+func (b *moveBench) holderAsHeard(t *testing.T, role string) map[string]string {
+	t.Helper()
+	heard := map[string]string{}
+	for _, asks := range []*session{b.p.private, b.p.open} {
+		status, body := b.p.call(t, asks, http.MethodGet, "/v1/roles/"+role, nil)
+		var found listenerwire.RoleHolder
+		require.NoError(t, json.Unmarshal(body, &found), "%d %s", status, body)
+		heard[asks.identity] = found.Holder
+	}
+	return heard
 }
 
 func (b *moveBench) requireNothingLost(t *testing.T) {

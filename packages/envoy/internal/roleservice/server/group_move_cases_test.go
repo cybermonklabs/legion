@@ -119,7 +119,12 @@ type agent struct {
 
 func (p *programs) newAgent(t *testing.T, sessionID string) *agent {
 	t.Helper()
-	a := &agent{session: p.newSession(t, sessionID, openWorkerAccount, daemonAccount), by: p}
+	return p.newAgentAs(t, sessionID, openWorkerAccount, daemonAccount)
+}
+
+func (p *programs) newAgentAs(t *testing.T, sessionID, account, registrar string) *agent {
+	t.Helper()
+	a := &agent{session: p.newSession(t, sessionID, account, registrar), by: p}
 	a.process, a.modes = "epoch-1", []string{"aside", "btw", "steer"}
 	a.listens(t)
 	a.beats(t, p)
