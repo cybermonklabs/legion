@@ -17,6 +17,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A change in `packages/envoy-client` or a package below it also selects the `typecheck` of `packages/claude-envoy`, `packages/pi-envoy`, `packages/pi-legion` and `packages/pi-shared`: each compiles files of envoy-client with compiler options of its own, such as a `lib` without the DOM.
   A change in `scripts/e2e/lib` selects `//packages/envoy-client:typecheck`, which compiles `scripts/e2e/lib/dispatch-log-line.ts` with envoy-client's compiler options and with the files of envoy-client that import it.
   A change to a `.ts` file directly in `scripts/e2e` selects `//scripts/e2e/lib:typecheck`, which compiles those files.
+  A change to a `.sh` file of `scripts/e2e` selects `//scripts/e2e/lib:bun_test_start_settings_checkout`, which reads all of them together.
   For a change to `//packages/contracts:api_documents` or a file of it, from which Bazel builds the documents of Dispatch's API, it also selects the tests of other packages that `API_DOCUMENT_READERS` in that script names: each holds the documents to a list, a shape or a server of its own.
   A change to a Go file other than a test in `packages/envoy/internal/dispatch/api` or a directory below it, or to `packages/envoy/go.mod`, also selects `//packages/envoy/cmd/dispatch:openapi_check` and `//packages/envoy/cmd/dispatch:openapi_hooks_check`, which compare the committed documents of Dispatch's API with a fresh render by the server.
   If a route or an operation goes, it also selects the test that `REMOVED_ROUTE_READERS` in that script names, and each small, non-manual test that holds `//packages/contracts:api_documents` or `//packages/contracts:api_generated` itself or through one rule of its own package.
@@ -216,6 +217,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.
+  A change under `dispatch/` adds its fragment to `packages/envoy`, whose release ships Dispatch.
   It takes only those added since the release before, so an edit of a fragment that an earlier release has reaches no notes: say the change in a new fragment.
 
 - A change to the daemon API (`packages/daemon/internal/api`, mirrored in `packages/contracts/src/legion-api.ts`) adds one contract entry and edits no contract number:
