@@ -1,0 +1,5 @@
+# cancelrun.sh <commit> <name>: one test of the store 60 times, 8 at a time beside a load
+H=$TMPDIR/tester10598
+"$LEGION_REMOTE_TEST" --ref $1 --postgres-cpus 4 --cpus 8 --artifacts /work/out --out $H/runs/$2.log --sh "mkdir -p /work/out && go -C packages/envoy test -c -tags testhooks -o /work/out/store.test ./internal/dispatch/store && cd packages/envoy/internal/dispatch/store && f=0; for i in \$(seq 1 60); do /work/out/store.test -test.v -test.count=1 -test.timeout 5m -test.run '^TestAStepAtItsLimitGetsOneCancelHoweverLongItCleansUp\$' > /work/out/\$i.log 2>&1 || { f=\$((f+1)); echo \"ZZ round \$i failed\"; grep -aE 'gave up waiting|looking whether|^ *--- FAIL|panic' /work/out/\$i.log | cut -c1-300 | head -5; }; done; rm -f /work/out/store.test; grep -ah -- '--- PASS: TestAStepAt' /work/out/*.log | sort | uniq -c | sort -rn | head -4; echo \"ZZ rounds 60, failed \$f\"" > $H/runs/$2.out 2>&1; echo "exit $?"
+grep -ao "run 2027[0-9TZ]*-[0-9a-f]*-[0-9a-f]*" $H/runs/$2.out | head -1
+grep -aE '^ZZ|gave up waiting|looking whether|--- (PASS|FAIL)|^# |\.go:[0-9]+:[0-9]+: ' $H/runs/$2.log | grep -v "mkdir -p" | cut -c1-300 | head -40
