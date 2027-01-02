@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -69,11 +70,10 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 		`insert into user_agent_pin (login, session_id, pinned_at) select login, 'agent ' || n, now()`+marks,
 		`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) select login, md5('message ' || n)::uuid, now()`+marks,
 		`insert into user_document_reads (login, artifact_id, version, project_key) select login, md5('document ' || n)::uuid, 1, `+project+marks,
-		`insert into user_threads (login, thread_id, kind, project_key, read_through, subject_project) select login, md5('ask ' || n)::uuid, 'ask', `+project+`, now(), `+project+marks,
-		`insert into user_ask_snooze (login, ask_id, snoozed_until, project_key) select login, md5('ask ' || n)::uuid, now(), `+project+marks)
+		`insert into user_threads (login, thread_id, kind, project_key, read_through, snoozed_until, subject_project) select login, md5('ask ' || n)::uuid, 'ask', `+project+`, now(), now(), `+project+marks)
 	tablesOf := map[string][]string{
 		"issue": {"user_issue_state"}, "agent": {"user_agent_read", "user_agent_state", "user_agent_pin"}, "document": {"user_document_reads"},
-		"thread": {"user_threads"}, "message": {"user_agent_comment_thread_dismissed"}, "ask": {"user_ask_snooze"},
+		"thread": {"user_threads"}, "message": {"user_agent_comment_thread_dismissed"}, "ask": {"user_threads"},
 	}
 	for _, table := range append(slices.Concat(slices.Collect(maps.Values(tablesOf))...), "artifacts", "asks", "comments", "session_projects", "session_owners") {
 		apitest.VacuumUntilAllVisible(t, rig.database, table)
@@ -182,29 +182,68 @@ func TestNoReadOfAgentMarksGoesThroughAListForEachAgent(t *testing.T) {
 	}
 }
 
+func TestPinsAndSnoozesStandWithoutTheirEarlierPlaces(t *testing.T) {
+	t.Parallel()
+	rig := newSeenRig(t)
+	issue := rig.issue(t, countsPublicProject)
+	ask := rig.ask(t, "issues/"+issue, "Who lights it?", "alice")
+	for _, statement := range []string{
+		`drop function user_threads_snooze_states_old, user_ask_snooze_moves_to_threads cascade`,
+		`drop table user_ask_snooze`,
+		`alter table user_issue_state drop column dismissed cascade`,
+	} {
+		apitest.SeedExec(t, rig.database, "drop an earlier place of a mark", statement)
+	}
+	const until = "2126-01-07T00:00:00Z"
+	for _, write := range []struct {
+		method, path string
+		body         map[string]any
+		pins, asks   []string
+	}{
+		{http.MethodPut, "/api/v1/me/issues/" + issue + "/state", map[string]any{"dismissed": []string{"event:7"}}, []string{"event:7"}, nil},
+		{http.MethodPatch, "/api/v2/me/marks/issue/" + issue, map[string]any{"pinned": true}, []string{"event:7"}, nil},
+		{http.MethodPatch, "/api/v2/me/marks/issue/" + issue, map[string]any{"pinned_items": []string{"event:8"}}, []string{"event:8"}, nil},
+		{http.MethodPatch, "/api/v2/me/marks/ask/" + ask, map[string]any{"snoozed_until": until}, []string{"event:8"},
+			[]string{`{"kind":"ask","id":"` + ask + `","snoozed_until":"` + until + `"}`}},
+		{http.MethodPatch, "/api/v2/me/marks/ask/" + ask, map[string]any{"snoozed_until": nil}, []string{"event:8"}, nil},
+	} {
+		call := fmt.Sprint(write.method, " ", write.path, " ", write.body)
+		apitest.WantStatus(t, call, rig.send(t, write.method, write.path, write.body), http.StatusOK)
+		state := apitest.DecodeBody[map[string]model.UserIssueState](t, apitest.WantStatus(t, "GET /api/v1/me/state",
+			rig.send(t, http.MethodGet, "/api/v1/me/state", nil), http.StatusOK))
+		if pins := state[issue].Dismissed; !slices.Equal(pins, write.pins) {
+			t.Errorf("after %s the pins are %q, want %q", call, pins, write.pins)
+		}
+		asks, _ := marksListed(t, func(method, path string, body any) *httptest.ResponseRecorder { return rig.send(t, method, path, body) }, "kind=ask")
+		if !slices.Equal(asks, write.asks) {
+			t.Errorf("after %s the snoozes are %q, want %q", call, asks, write.asks)
+		}
+	}
+}
+
 func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 	t.Parallel()
 	const (
-		document, later, deleted = "0000000d-0000-4000-8000-00000000000a", "0000000d-0000-4000-8000-00000000000b", "0000000d-0000-4000-8000-00000000000c"
-		ask, laterAsk            = "0000000e-0000-4000-8000-00000000000a", "0000000e-0000-4000-8000-00000000000b"
-		message, laterMessage    = "0000000f-0000-4000-8000-00000000000a", "0000000f-0000-4000-8000-00000000000b"
+		document, later, deleted  = "0000000d-0000-4000-8000-00000000000a", "0000000d-0000-4000-8000-00000000000b", "0000000d-0000-4000-8000-00000000000c"
+		ask, laterAsk, snoozedAsk = "0000000e-0000-4000-8000-00000000000a", "0000000e-0000-4000-8000-00000000000b", "0000000e-0000-4000-8000-00000000000c"
+		message, laterMessage     = "0000000f-0000-4000-8000-00000000000a", "0000000f-0000-4000-8000-00000000000b"
 	)
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	storetest.PastTheTriggers(t, database, "seed the marks",
-		`insert into user_issue_state (login, issue_key, pinned, last_read_seq, dismissed, seq) values
+		`insert into user_issue_state (login, issue_key, pinned, last_read_seq, pinned_items, seq) values
 			('alice', 'MARK-2', false, 0, '[]', 0), ('alice', 'MARK-1', true, 3, '["event:7"]', 5), ('Alice', 'MARK-3', true, 0, '[]', 0), ('bob', 'MARK-4', true, 0, '[]', 0)`,
 		`insert into user_agent_pin (login, session_id, pinned_at) values ('alice', 'ses-b', '2026-01-02T03:04:05Z'), ('alice', 'ses-a', '2026-01-02T03:04:06Z')`,
 		`insert into user_document_reads (login, artifact_id, version, read_at)
 			select login, id::uuid, version, '2026-01-03T00:00:00Z' from (values
 			('alice', '`+later+`', 9), ('alice', '`+document+`', 2), ('alice', '`+deleted+`', 1), ('bob', '`+document+`', 4)) marks (login, id, version)`,
 		`insert into artifact_deletions (artifact_id, deleted_at, deleted_by) values ('`+deleted+`', now(), '{"kind":"user","id":"alice"}')`,
-		`insert into user_threads (login, thread_id, kind, project_key, read_through, dismissed_at, version) values
-			('alice', '`+laterAsk+`', 'ask', 'MARK', '2026-01-04T00:00:00Z', null, 1), ('alice', '`+ask+`', 'ask', 'MARK', '2026-01-04T00:00:00Z', '2026-01-05T00:00:00.5Z', 4),
-			('bob', '`+ask+`', 'ask', 'MARK', now(), null, 1)`,
+		`insert into user_threads (login, thread_id, kind, project_key, read_through, dismissed_at, snoozed_until, version) values
+			('alice', '`+laterAsk+`', 'ask', 'MARK', '2026-01-04T00:00:00Z', null, '2026-01-07T00:00:00Z', 1),
+			('alice', '`+ask+`', 'ask', 'MARK', '2026-01-04T00:00:00Z', '2026-01-05T00:00:00.5Z', '2126-01-07T00:00:00Z', 4),
+			('alice', '`+snoozedAsk+`', 'ask', 'MARK', null, null, '2026-01-08T00:00:00Z', 1),
+			('bob', '`+ask+`', 'ask', 'MARK', now(), null, now(), 1)`,
 		`insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at) values
-			('alice', '`+laterMessage+`', '2026-01-05T00:00:00Z'), ('alice', '`+message+`', '2026-01-06T00:00:00Z'), ('bob', '`+message+`', now())`,
-		`insert into user_ask_snooze (login, ask_id, snoozed_until) values
-			('alice', '`+laterAsk+`', '2026-01-07T00:00:00Z'), ('alice', '`+ask+`', '2126-01-07T00:00:00Z'), ('bob', '`+ask+`', now())`)
+			('alice', '`+laterMessage+`', '2026-01-05T00:00:00Z'), ('alice', '`+message+`', '2026-01-06T00:00:00Z'), ('bob', '`+message+`', now())`)
 	storetest.SeedWithoutTriggers(t, database,
 		`insert into comments (id, direct_session_id, author, body) values ('`+message+`', 'ses-aa', '{"kind":"user","id":"alice"}', 'Ready?')`,
 		`insert into comments (direct_session_id, author, body, reply_to) values ('ses-aa', '{"kind":"session","id":"ses-aa"}', 'Yes.', '`+message+`')`)
@@ -232,6 +271,7 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 	askMarks := []string{
 		`{"kind":"ask","id":"` + ask + `","snoozed_until":"2126-01-07T00:00:00Z"}`,
 		`{"kind":"ask","id":"` + laterAsk + `","snoozed_until":"2026-01-07T00:00:00Z"}`,
+		`{"kind":"ask","id":"` + snoozedAsk + `","snoozed_until":"2026-01-08T00:00:00Z"}`,
 	}
 	whole := slices.Concat(issueMarks, agentMarks, documentMarks, threadMarks, messageMarks, askMarks)
 	alice := func(method, path string, body any) *httptest.ResponseRecorder {

@@ -7,7 +7,7 @@ package inbox
 
 type InboxScopeFiltersForTest = inboxScopeFilters
 
-var MarkProjectsForTest = markProjects
+var MarkPlacesForTest = markPlacesQuery
 
 type MarkStaleV2ForTest = markStaleV2
 
