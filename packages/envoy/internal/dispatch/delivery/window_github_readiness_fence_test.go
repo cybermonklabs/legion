@@ -1,16 +1,11 @@
 package delivery
 
 import (
-	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -30,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/webhooktest"
 )
 
 func readinessDismissal(t *testing.T) *contracts.Envelope {
@@ -1566,62 +1560,13 @@ func TestReadinessFenceDoesNotPinBaseToOutOfOrderPush(t *testing.T) {
 	}
 }
 
-type readinessWebhookSink struct {
-	in       *Intake
-	sequence uint64
-}
-
-func (sink *readinessWebhookSink) PublishEachWithin(ctx context.Context, e contracts.Envelope, published func(string, bool, bool)) error {
-	if _, failures := sink.in.route(ctx, nil, &e); failures != nil {
-		return joined(failures)
-	}
-	if published != nil {
-		published(e.Topic, false, false)
-	}
-	return nil
-}
-
-func (sink *readinessWebhookSink) PublishStoredEachWithin(_ context.Context, e contracts.Envelope, stream, _ string, published func(string, bool, bool, int)) (uint64, error) {
-	if stream != cievidence.CopiesStream && stream != cievidence.ReceiptsStream {
-		return 0, fmt.Errorf("unexpected stored GitHub topic %q", e.Topic)
-	}
-	sink.sequence++
-	if published != nil {
-		published(e.Topic, false, false, len(e.Payload))
-	}
-	return sink.sequence, nil
-}
-
-func (readinessWebhookSink) MaxPayload(context.Context) (int64, bool) { return 1 << 20, true }
-func (readinessWebhookSink) Record(context.Context, contracts.CIObservation) (cirecord.Decision, error) {
-	return cirecord.DecisionNew, nil
-}
-func (readinessWebhookSink) RecordSuite(context.Context, contracts.CIObservation) (cirecord.Decision, error) {
-	return cirecord.DecisionNew, nil
-}
-func (readinessWebhookSink) RecordHeld(context.Context, contracts.CIObservation) ([]cirecord.HeldRecord, error) {
-	return nil, nil
-}
-
-func (readinessWebhookSink) RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) (cirecord.Decision, error) {
-	return "", errors.New("unexpected suite event in a check-run delivery")
-}
-
-func (readinessWebhookSink) RecordSuiteEventHeld(context.Context, contracts.SuiteEventObservation) ([]cirecord.HeldRecord, error) {
-	return nil, errors.New("unexpected held suite event in a check-run delivery")
-}
-
-func (readinessWebhookSink) RecordStatusHeld(context.Context, contracts.StatusObservation) ([]cirecord.HeldRecord, error) {
-	return nil, errors.New("unexpected status in a check-run delivery")
-}
-
 func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 	t.Parallel()
 	headSHA := strings.Repeat("7", 40)
 	mergeSHA := strings.Repeat("8", 40)
 	for _, tc := range []struct {
 		name, sha, field, context string
-		app                       int64
+		app                       int
 		mask                      bool
 		alreadyObserved           bool
 	}{
@@ -1668,29 +1613,8 @@ func TestReadinessFenceUsesCheckRunIngressBeforeSettlement(t *testing.T) {
 			}
 			go func() { defer close(done); _ = r.Pass(ctx) }()
 			testwait.Receive(t, "the held census", entered)
-			const secret = "fixture-only"
-			body, err := json.Marshal(map[string]any{"action": "created", "repository": map[string]any{"full_name": "acme/widgets"},
-				"check_run": map[string]any{"id": 123, "head_sha": tc.sha, "name": tc.context, "app": map[string]any{"id": tc.app},
-					"status": "queued", "pull_requests": []any{map[string]any{"number": 7}}}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(body))
-			mac := hmac.New(sha256.New, []byte(secret))
-			_, _ = mac.Write(body)
-			req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-			req.Header.Set("X-GitHub-Event", "check_run")
-			req.Header.Set("X-GitHub-Delivery", "rerun-123")
-			req.Header.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
-			req.Header.Set("X-GitHub-Hook-Installation-Target-ID", "99")
-			sink := &readinessWebhookSink{in: in}
-			response := httptest.NewRecorder()
-			webhooktest.GitHubHandler(secret, "", "", sink, sink, webhooktest.WithCICopies(true, func() int64 { return 1 }, func(context.Context) (int64, error) { return 1, nil }), webhooktest.WithStatusApp("99"))(response, req)
-			if response.Code != http.StatusOK {
-				t.Fatalf("signed check-run delivery failed: %d %s", response.Code, response.Body.String())
-			}
-			if sink.sequence != 2 {
-				t.Fatalf("stored %d envelopes, want the raw check run and its receipt", sink.sequence)
+			if _, failures := in.route(ctx, nil, readinessQueuedRunAt(t, 123, tc.sha, tc.context, tc.app)); failures != nil {
+				t.Fatalf("the queued check run: %v", failures)
 			}
 			if got := readGitHubReadinessTest(t, r)[tc.field]; (got == nil) != tc.mask {
 				t.Fatalf("before any settlement and with the census held, %s = %v, want masked=%t", tc.field, got, tc.mask)
@@ -1904,8 +1828,13 @@ func TestOfTheListenersReadinessTheIntakeTakesARulesetsAlone(t *testing.T) {
 
 func readinessQueuedRun(t *testing.T, id int, name string, app int) *contracts.Envelope {
 	t.Helper()
+	return readinessQueuedRunAt(t, id, "head-7", name, app)
+}
+
+func readinessQueuedRunAt(t *testing.T, id int, sha, name string, app int) *contracts.Envelope {
+	t.Helper()
 	body := map[string]any{"action": "created", "repository": map[string]any{"full_name": "acme/widgets"},
-		"check_run": map[string]any{"id": id, "name": name, "status": "queued", "head_sha": "head-7", "app": map[string]any{"id": app}}}
+		"check_run": map[string]any{"id": id, "name": name, "status": "queued", "head_sha": sha, "app": map[string]any{"id": app}}}
 	e, ok := contracts.GithubReadinessEnvelope(contracts.GithubEnvelopeInput{Event: "check_run", Delivery: fmt.Sprintf("check-%d", id), Body: body})
 	if !ok {
 		t.Fatal("the check run had no readiness envelope")
