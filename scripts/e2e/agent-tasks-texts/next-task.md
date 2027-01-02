@@ -27,7 +27,8 @@ The implementer then runs `dispatch task start` once, and:
 
 3. reports the task as done, with that commit and the same pull request, with the `dispatch` command.
 
-Run each `sleep 100` command in the foreground, and where the shell tool has the option `pty`, with `pty` true; if the program moves one to the background, wait for its end in the same turn.
+Run each `sleep 100` command in the foreground: where the shell tool has the option `pty`, set its `pty` to true and its `timeout` to 150, and if the program moves the command to the background all the same, wait for its end in the same turn.
+Copy this rule into each task that has such a command.
 
 If an earlier start of a task already pushed its commit, go on from there.
 Do not do it again.
