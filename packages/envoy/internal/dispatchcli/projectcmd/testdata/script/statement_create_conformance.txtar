@@ -30,7 +30,7 @@ dispatch-exit 0 statement create --issue DSP-1 --under dispatch://DSP-1/ask/0123
 cmp stdout written.txt
 fake-fed dispatch stdout GET /api/v2/openapi
 fake-field dispatch POST /api/v2/issues/DSP-1/node-operations /ops 1 '^\[\{"kind":"requirement","op":"create","text":"A reload keeps every saved row\.","under":"dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001"\}\]$'
-fake-field dispatch POST /api/v2/issues/DSP-1/node-operations /actor/kind 1 '^"session"$'
+fake-field dispatch POST /api/v2/issues/DSP-1/node-operations /actor/kind 1 '^session$'
 
 # leaf: statement create json
 dispatch-exit 0 statement create --issue DSP-1 --under dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001 --text 'A reload keeps every saved row.' --json

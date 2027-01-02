@@ -30,7 +30,7 @@ dispatch-exit 0 statement update dispatch://requirement/01234567-0000-4000-8000-
 cmp stdout written.txt
 fake-fed dispatch stdout GET /api/v2/openapi
 fake-field dispatch POST /api/v2/issues/DSP-1/node-operations /ops 1 '^\[\{"node":"dispatch://requirement/01234567-0000-4000-8000-000000000001","op":"text","revision":"41","text":"Keep each row\."\}\]$'
-fake-field dispatch POST /api/v2/issues/DSP-1/node-operations /actor/kind 1 '^"session"$'
+fake-field dispatch POST /api/v2/issues/DSP-1/node-operations /actor/kind 1 '^session$'
 
 # leaf: statement update json
 dispatch-exit 0 statement update dispatch://requirement/01234567-0000-4000-8000-000000000001 --issue DSP-1 --revision 41 --text 'Keep each row.' --json
