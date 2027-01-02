@@ -423,6 +423,14 @@ func (w *Work) listReader() (func(ctx context.Context, path string, into any) (b
 func (w *Work) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
 	request := w.request(agentwire.KindDecision)
 	request.Decision = &agentwire.DecisionRequest{State: state, Questions: questions}
+	for id, question := range questions {
+		if question.None != "" {
+			if request.Decision.Long == nil {
+				request.Decision.Long = map[string]agentwire.LongChoice{}
+			}
+			request.Decision.Long[id] = agentwire.LongChoice{Kept: question.Kept, None: question.None}
+		}
+	}
 	var fault agentloop.Fault
 	for range tries {
 		started := w.a.now()

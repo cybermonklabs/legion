@@ -2,13 +2,25 @@ package question
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/url"
 	"strconv"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 const listReads = 3
+
+// ListedRows is the most rows that one read of a list takes, in pages of at most ListedPage rows: a
+// plan's read of a list it chooses a record from, a row's read of the list that names a record, and
+// an answer's read of the agent roster. A read that stops there says that the list holds more.
+const (
+	ListedRows = 3000
+	ListedPage = 200
+)
 
 type pageList[T any] struct {
 	label  string
@@ -59,6 +71,30 @@ type PagedList[T any] struct {
 	Pages  int
 	Key    func(T) string
 	After  string
+}
+
+// ListOf is how a plan and a row read list at path with values: pages of the largest page the list
+// gives, at most ListedPage rows, up to ListedRows rows, each row known by its whole text. A list
+// that pages by After is read in the order of the member that its Of names, above the last row of
+// each page, each row known by that member.
+func ListOf(list goingapi.Operation, path string, values url.Values) PagedList[map[string]any] {
+	paged := PagedList[map[string]any]{Path: path, Values: values, Limit: goingapi.PageOf(list, ListedPage), Key: func(row map[string]any) string {
+		raw, _ := json.Marshal(row)
+		return string(raw)
+	}}
+	paged.Pages = ListedRows / paged.Limit
+	if list.After == "" {
+		return paged
+	}
+	member := strings.Trim(list.Of[strings.LastIndex(list.Of, "/")+1:], "{}")
+	paged.Values = url.Values{}
+	maps.Copy(paged.Values, values)
+	paged.Values.Set("sort", member)
+	paged.After, paged.Key = list.After, func(row map[string]any) string {
+		key, _ := row[member].(string)
+		return key
+	}
+	return paged
 }
 
 // ReadList reads each page of l through read, and whether it read every row of the list. Each page
