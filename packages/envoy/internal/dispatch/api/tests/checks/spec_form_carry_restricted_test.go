@@ -22,9 +22,9 @@ func TestALimitedMembersDeferredCarryUsesProjectNames(t *testing.T) {
 	testserver.SeedMember(t, tree.Database, tree.Deps, apitest.AccessRestricted, "restricted", "")
 	testserver.SeedMember(t, tree.Database, tree.Deps, apitest.NamedPersonAuthor, "full", "")
 	apitest.NamedPersonStatus(t, "create a second visible project", apitest.DispatchRequest(t, tree.Handler,
-		http.MethodPost, "/api/v1/projects", map[string]string{"key": "VISIBLE", "name": "Visible"}, "alice"), http.StatusCreated)
+		http.MethodPost, "/api/v2/projects", map[string]string{"key": "VISIBLE", "name": "Visible"}, "alice"), http.StatusCreated)
 	apitest.NamedPersonStatus(t, "create an unseen project", apitest.DispatchRequest(t, tree.Handler,
-		http.MethodPost, "/api/v1/projects", map[string]string{"key": "UNSEEN", "name": "Unseen"}, "alice"), http.StatusCreated)
+		http.MethodPost, "/api/v2/projects", map[string]string{"key": "UNSEEN", "name": "Unseen"}, "alice"), http.StatusCreated)
 	apitest.AccessWrite(t, tree.Database, "list a limited member", func(tx pgx.Tx) error {
 		for _, project := range []string{"ACME", "VISIBLE"} {
 			if _, _, err := access.AddPrincipal(t.Context(), tx, tree.Deps.Events, project, access.PrincipalPerson,

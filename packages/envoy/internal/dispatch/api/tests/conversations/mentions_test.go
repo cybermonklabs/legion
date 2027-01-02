@@ -502,7 +502,7 @@ func TestAReferenceImageOnlySuppressesMentionsWhenDrawnAsAnImage(t *testing.T) {
 		{"image without a definition", image, true},
 		{"definition only in a code block", image + "\n\n```\n" + definition + "\n```", true},
 		{"reference link rather than image", "[" + apitest.BobLink + "][logo]\n\n" + definition, true},
-		{"definition outside the fallback block", image + "\n\n" + definition + "\n\n| a |\n| - |\n| b | c |", true},
+		{"definition outside the fallback block", image + "\n\n" + definition + "\n\n| a |\n| - |\n| b | c |", false},
 		{"footnote definition", "![" + apitest.BobLink + "][^n]\n\n[^n]: note", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -840,7 +840,7 @@ func TestARevokedPersonCannotReadTheirMentionedThread(t *testing.T) {
 			url.QueryEscape(row.DismissedAt.Format(time.RFC3339Nano)+","+retired.ID)
 		f.Request(t, login, http.MethodGet, positions[login], nil, http.StatusOK)
 	}
-	document := "/api/v1/artifacts/" + issue.PrimaryArtifactID
+	document := "/api/v2/artifacts/" + issue.PrimaryArtifactID
 	f.Request(t, apitest.MentionBob, http.MethodGet, document, nil, http.StatusOK)
 	check(apitest.MentionBob, 1)
 	apitest.AccessWrite(t, database, "remove Bob from the access list", func(tx pgx.Tx) error {

@@ -352,8 +352,8 @@ func TestASettleResumesTheDocumentNobodyHasOpenAndNamesIt(t *testing.T) {
 		path string
 		body map[string]any
 	}{
-		{"/api/v1/artifacts/" + edited + "/edits", map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "One line more."}}}},
-		{"/api/v1/artifacts/" + rebuilt + "/rebuild", map[string]any{"markdown": "Rebuilt.\n"}},
+		{"/api/v2/artifacts/" + edited + "/edits", map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "One line more."}}}},
+		{"/api/v2/artifacts/" + rebuilt + "/rebuilds", map[string]any{"markdown": "Rebuilt.\n"}},
 	} {
 		answer := apitest.DispatchRequest(t, w.Handler, http.MethodPost, write.path, write.body, "alice")
 		if answer.Code != http.StatusOK {

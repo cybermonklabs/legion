@@ -13,6 +13,9 @@ export async function receivePrivateStack(ports: readonly string[]): Promise<Sta
   if (!process.connected || send === undefined) {
     throw new Error("The cross-build browser runner has no private stack supervisor");
   }
+  process.once("exit", (code) => {
+    if (process.connected) send({ kind: browserExitKind, code });
+  });
   const reply = Promise.withResolvers<Stack>();
   const disconnected = () => {
     reply.reject(new Error("The cross-build stack supervisor exited before sending its stack"));
@@ -35,9 +38,6 @@ export async function receivePrivateStack(ports: readonly string[]): Promise<Sta
     const stack = await reply.promise;
     await new Promise<void>((resolve, reject) => {
       send(privateStackAccepted, (error) => (error ? reject(error) : resolve()));
-    });
-    process.once("exit", (code) => {
-      if (process.connected) send({ kind: browserExitKind, code });
     });
     return stack;
   } finally {

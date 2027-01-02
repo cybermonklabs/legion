@@ -46,15 +46,15 @@ func TestWriterPlacementDistinguishesCredentialRecipientAndUnknownProject(t *tes
 			t.Errorf("actor=%s recorded=%t: home=%s writer=%v known=%t origin=%s recipient=%v", row.actor, row.recorded, home, writerProject, known, origin, recipientProject)
 		}
 	}
-	changeRow(t, database, `insert into messages (author, target, body) values
-		('{"kind":"user","id":"carol","project":"ALPHA"}', 'session:recipient', 'writer placement')`)
-	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, "messages")
+	changeRow(t, database, `insert into comments (author, direct_session_id, body) values
+		('{"kind":"user","id":"carol","project":"ALPHA"}', 'recipient', 'writer placement')`)
+	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, "comments")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var decides, known bool
 	var writerProject, recipientProject, origin string
-	statement := fmt.Sprintf(`select %s, %s, %s, %s, %s from public.messages t where t.body = 'writer placement'`, metadata.Placement.WriterDecides, metadata.Placement.WriterProject, metadata.Placement.WriterProjectKnown, metadata.Placement.WriterOrigin, metadata.Placement.RecipientProject)
+	statement := fmt.Sprintf(`select %s, %s, %s, %s, %s from public.comments t where t.body = 'writer placement'`, metadata.Placement.WriterDecides, metadata.Placement.WriterProject, metadata.Placement.WriterProjectKnown, metadata.Placement.WriterOrigin, metadata.Placement.RecipientProject)
 	if err := database.Pool.QueryRow(ctx, statement).Scan(&decides, &writerProject, &known, &origin, &recipientProject); err != nil {
 		t.Fatal(err)
 	}

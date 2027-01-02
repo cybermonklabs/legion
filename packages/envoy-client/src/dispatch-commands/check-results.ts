@@ -1,11 +1,9 @@
 import type {
   BasisLearnedAt,
   CheckBasis,
-  CheckBlock,
   CheckCI,
   CheckPassStands,
   CheckResult,
-  IssueCheckResults,
   PassStandsSubject,
 } from "@legion/contracts";
 import {
@@ -15,7 +13,9 @@ import {
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts";
+import type { CheckV2 } from "@legion/contracts/dispatch-api-v2";
 import { actorText } from "../actor-text";
+import type { IssueResults } from "../dispatch-http";
 import { ESCAPED, hex } from "../runner-log";
 import { leftOutAt, orLeftOut } from "./as-of";
 import { lengthOfFirst } from "./observed-text";
@@ -36,9 +36,10 @@ function escapeLineText(text: string): string {
 }
 
 const COMPARISON_REASONS: Readonly<
-  Record<NonNullable<CheckBlock["compared_nothing"]>, (repo: string | undefined) => string>
+  Record<NonNullable<CheckV2["compared_nothing"]>, (repo: string | undefined) => string>
 > = {
-  no_pull_request_or_branch: () => "the issue has no pull request and no branch to compare with",
+  no_pull_request: () => "the issue has no pull request to compare with",
+  no_repository: () => "the issue resolves to no repository",
   no_pull_request_on_branches: () => NO_PULL_REQUEST_ON_BRANCHES,
   repository_unreadable: (repo = "the repository") => `Dispatch cannot read ${repo}`,
   no_github_reader: (repo) =>
@@ -124,7 +125,7 @@ function commitStandsText(stands: CheckResult["commit_stands"], asOf: string | u
   return `Where that commit stands is not known: ${reasonText(stands.reason, stands.repo)}`;
 }
 
-function checkWordsText(check: CheckBlock, result: CheckResult, asOf: string | undefined): string {
+function checkWordsText(check: CheckV2, result: CheckResult, asOf: string | undefined): string {
   const version: number | undefined = check.version;
   const versions = `result version ${result.check_version}, check version ${orLeftOut(version, asOf)}`;
   if (result.check_words_moved === undefined) {
@@ -147,7 +148,7 @@ function headsCounted(subjects: readonly PassStandsSubject[]): { yes: number; he
   return { heads: heads.size, yes: [...heads.values()].filter((reads) => reads).length };
 }
 
-function comparedWithBranch(check: CheckBlock): boolean {
+function comparedWithBranch(check: CheckV2): boolean {
   return (
     (check.when === "after_merge" || check.when === "default_branch") &&
     !(check.compared_with ?? []).some((basis) => basis.kind === "named")
@@ -155,7 +156,7 @@ function comparedWithBranch(check: CheckBlock): boolean {
 }
 
 function branchPassStandsText(
-  check: CheckBlock,
+  check: CheckV2,
   pass: CheckPassStands,
   yes: string,
   repository: string | undefined
@@ -207,7 +208,7 @@ function branchPassStandsText(
   }
 }
 
-function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: string): string {
+function passStandsText(check: CheckV2, pass: CheckPassStands, repository?: string): string {
   if (
     check.when === "before_merge" &&
     pass.answer === "no" &&
@@ -255,7 +256,7 @@ function passStandsText(check: CheckBlock, pass: CheckPassStands, repository?: s
   }
 }
 
-function subjectLines(check: CheckBlock): string[] {
+function subjectLines(check: CheckV2): string[] {
   const lines = (check.pass_stands?.subjects ?? []).flatMap((subject) => {
     const { basis } = subject;
     const learned = basis.learned_at === undefined ? "" : ` (${learnedText(basis.learned_at)})`;
@@ -287,7 +288,7 @@ export function recorderPhrase(result: CheckResult): string {
 }
 
 function resultLines(
-  check: CheckBlock,
+  check: CheckV2,
   result: CheckResult,
   brief: boolean,
   asOf: string | undefined
@@ -310,7 +311,7 @@ function resultLines(
 }
 
 function ciCheckLines(
-  check: CheckBlock,
+  check: CheckV2,
   ci: CheckCI,
   pass: CheckPassStands,
   brief: boolean,
@@ -351,13 +352,13 @@ function ciCheckLines(
   ];
 }
 
-function checkHeading(check: CheckBlock): string {
+function checkHeading(check: CheckV2): string {
   const branches = (check.branches ?? []).join(" ");
   return `- ${check.block_id} (${check.when}${branches === "" ? "" : `, branches ${branches}`})`;
 }
 
 function checkLines(
-  check: CheckBlock,
+  check: CheckV2,
   brief: boolean,
   asOf: string | undefined,
   at: string | undefined,
@@ -406,7 +407,7 @@ function checkLines(
 }
 
 export function formatCheckResults(
-  results: IssueCheckResults,
+  results: IssueResults,
   {
     brief = false,
     repositories,

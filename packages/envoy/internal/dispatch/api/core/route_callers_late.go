@@ -221,7 +221,7 @@ func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.Han
 		}
 		key := r.PathValue(keyPath)
 		input := V2Body[IssueCloseInput](r)
-		if !issueCloserAdmits(person, writer, LegionProjectOf(key), input.Reason) {
+		if !issueCloserAdmits(person, writer, LegionProjectOf(key)) {
 			s.RefuseCaller(w, r, rule)
 			return
 		}
@@ -290,6 +290,10 @@ func (s *Server) gateRunReport(route ApiRoute, next http.HandlerFunc) http.Handl
 				s.WriteHandlerError(w, r, err)
 				return
 			}
+			if !executes && route.OutsideTeam == routing.OutsideTeamOfTake {
+				s.WriteHandlerError(w, r, ErrTakeCaller)
+				return
+			}
 			if !executes {
 				s.RefuseCaller(w, r, rule)
 				return
@@ -327,14 +331,27 @@ func echoSupersessionRefusalKey(w http.ResponseWriter, r *http.Request) {
 }
 
 // executesOutsideTask reports whether a caller that is not the path issue's own daemon is the proven
-// daemon of the project that executes the task work the request names (OutsideTeam). Every other
-// caller, including a proven session that is no daemon, stays refused before anything is read.
+// daemon of the project that executes the task work the request names (OutsideTeam), or, at the take,
+// the proven current architect of an issue of its project. Every other caller stays refused before
+// anything of the path issue is read.
 func (s *Server) executesOutsideTask(r *http.Request, route ApiRoute, writer IssueWriter) (bool, error) {
 	ctx, issue, project := r.Context(), r.PathValue("key"), writer.CallerProject.Key()
-	if project == "" || !writer.ProvesProjectDaemon(project) || access.HidesIssue(ctx, issue) {
+	if project == "" || access.HidesIssue(ctx, issue) {
 		return false, nil
 	}
 	defer AuthTimeOf(ctx).Span()()
+	if !writer.ProvesProjectDaemon(project) {
+		architect := writer.ProvenSession()
+		if route.OutsideTeam != routing.OutsideTeamOfTake || architect == "" {
+			return false, nil
+		}
+		pool, err := s.ReadyPool()
+		if err != nil {
+			return false, err
+		}
+		led, err := ReadTaskTeamOfArchitect(ctx, pool, architect, project)
+		return err == nil && led.Issue != "", err
+	}
 	switch route.OutsideTeam {
 	case routing.OutsideTeamOfTake:
 		decoded, read := DecodedV2(r)
