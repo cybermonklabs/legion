@@ -444,16 +444,6 @@
 #                                 bound (run_deadline)
 # For controller-p0:
 #   SKILL_SCENARIOS_FAMILY        the run's model family (required): claude or gpt
-#   SKILL_SCENARIOS_STARTUP_TURN_CAP_MS
-#                                 `batch-scored`: a whole number from 1 to 30000: the run sends the
-#                                 controller no start, as over a label whose launch answer holds
-#                                 none, and its pane names it as ENVOY_STARTUP_TURN_CAP_MS,
-#                                 pi-envoy's cap on the sent start-turn mark that holds the kept
-#                                 tick's card until it passes (controller_launch); unset, the label's
-#                                 start decides, and with none the plugin waits its default, 30 s
-#                                 (packages/pi-envoy/src/card-wake.ts, STARTUP_TURN_CAP_MS).
-#                                 Production never sets this; controller-p0-run.test.ts's T38 sets
-#                                 3000
 # For all scored scenarios:
 #   SKILL_SCENARIOS_LAUNCHES      `batch-scored`: the most launches a cell makes, a whole number
 #                                 from 1 to 999999999, in place of three times its count
@@ -606,15 +596,14 @@
 # It has no Dispatch of its own and no `seed.ts capture-scored`. Its two blind panels each judge in
 # a directory of their own (`score.ts panels`), never in the run's.
 #
-# A controller's run (run_controller_p0, controller_session) uses the same label launch and RPC
-# mode against its own scratch Dispatch. The label's daemon composer keeps one tick on the
-# controller's role topic before launch. Where the label's launch answer holds the daemon's start,
-# the rig sends it once the claim is ready and the kept tick's card is held, as the daemon's shim
-# does; otherwise, or under SKILL_SCENARIOS_STARTUP_TURN_CAP_MS, it sends no prompt, and the card
-# waits out pi-envoy's startup cap. A run settles when its turn ends before its deadline, that
-# turn's agent_end has neither willContinue nor awaitingAsyncWork set, RPC confirms the session is
-# idle, and, after a start, the turn the card wake opened has ended. A controller sends no activity
-# report.
+# A controller's run (run_controller_p0, controller_session) starts the controller that the daemon
+# launches, on the same label launch and RPC mode against its own scratch Dispatch. The label's
+# daemon composer keeps one tick on the controller's role topic before launch. The rig sends the
+# daemon's start as the first prompt, and after that turn gives the session the controller's role at
+# the batch's Envoy listener, as Envoy's program beside the agent does; Envoy then hands over the
+# tick. A run settles when its turn ends before its deadline, that turn's agent_end has neither
+# willContinue nor awaitingAsyncWork set, RPC confirms the session is idle, and the turn the card
+# wake opened has ended. A controller sends no activity report.
 # The write log classifies a matching DISPATCH_TOKEN_FILE bearer with no cookie as own, and a
 # different bearer or a nonempty cookie as other. The proxy records neither credential value.
 # Only this scenario puts an agent-secrets stand-in on PATH. Before launch it checks the final pane
@@ -1652,7 +1641,8 @@ current_prebuilt() {
 }
 
 rig_program() {
-  local into=$1 name=$2 checkout=$3 output=$4 pkg=$5 locked=${6:-} log=${7:-} supplied helper flags=()
+  local into=$1 name=$2 checkout=$3 output=$4 pkg=$5 locked=${6:-} log=${7:-} supplied helper flags=() module=packages/envoy
+  [ "$pkg" != ./cmd/legion ] || module=packages/daemon
   supplied=${!name:-}
   [ "$pkg" = ./cmd/dispatch ] && flags=(-tags testhooks)
   if { [ -n "$supplied" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$checkout"; then
@@ -1662,9 +1652,9 @@ rig_program() {
     helper=$checkout/packages/envoy/scripts/nats-server-stamp.sh
     [ "$pkg" != ./internal/testnats/cmd/fixturebuckets ] || [ ! -f "$helper" ] || mapfile -t flags < <("$helper")
     if [ "$locked" = locked ]; then
-      (cd "$checkout/packages/envoy" && flock ./.dispatch-e2e.lock go build -o "$output" "${flags[@]}" "$pkg") 2>>"$log" || return 1
+      (cd "$checkout/$module" && flock ./.dispatch-e2e.lock go build -o "$output" "${flags[@]}" "$pkg") 2>>"$log" || return 1
     else
-      (cd "$checkout/packages/envoy" && go build -o "$output" "${flags[@]}" "$pkg") || return 1
+      (cd "$checkout/$module" && go build -o "$output" "${flags[@]}" "$pkg") || return 1
     fi
     printf -v "$into" '%s' "$output"
   fi
@@ -2920,16 +2910,12 @@ controller_launch() {
   {
     echo "DISPATCH_URL=$proxy_url"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
+    echo "ENVOY_LAUNCHER_SOCKET=$3"
+    echo "ENVOY_CARD_WAKE_RECORD_FILE=$R/card-wake.jsonl"
   } >>"$R/pane.env"
-  if [ -n "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS:-}" ]; then
-    echo "ENVOY_STARTUP_TURN_CAP_MS=$SKILL_SCENARIOS_STARTUP_TURN_CAP_MS" >>"$R/pane.env"
-  elif jq -e 'has("start")' "$R/texts/launch-answer.json" >/dev/null; then
-    jq -j '.start' "$R/texts/launch-answer.json" >"$R/start.txt"
-    rpc_controller_start=$R/start.txt
-  else
-    return 0
-  fi
-  echo "ENVOY_CARD_WAKE_RECORD_FILE=$R/card-wake.jsonl" >>"$R/pane.env"
+  jq -ej '.start' "$R/texts/launch-answer.json" >"$R/start.txt" ||
+    fail "the launch answer $R/texts/launch-answer.json holds no controller's start"
+  rpc_controller_start=$R/start.txt
 }
 
 pod_standins() {
@@ -3038,8 +3024,13 @@ controller_plugin_inventory() {
 controller_session() {
   local fixture=$R/fixture.json project port proxy_url rpc_reports_activity=0 rpc_controller_started_ms=''
   local rpc_controller_start='' rpc_card_wakes=$R/card-wake.jsonl
+  local rpc_session rpc_claim_role rpc_claim_url rpc_claim_token_file launcher_socket legion_binary
   local timeout_seconds=${SKILL_SCENARIOS_TIMEOUT:-1500}
   project=$(jq -er .project "$fixture")
+  rpc_session=$(cat /proc/sys/kernel/random/uuid)
+  rpc_claim_role=legion-${project,,}-controller
+  rpc_claim_url=$(service_value ENVOY_URL)
+  rpc_claim_token_file=$(service_value ENVOY_TOKEN_FILE)
   mkdir -p "$R/texts" "$R/state"
   (umask 077 && mkdir "$R/secrets" && openssl rand -hex 16 >"$R/secrets/boot")
   start_listening daemon "$timeout_seconds" "the daemon stand-in to listen" '^listening on http://127\.0\.0\.1:([0-9]+)' port \
@@ -3048,10 +3039,14 @@ controller_session() {
   start_listening proxy "$timeout_seconds" "the Dispatch proxy to listen" '^listening on (.+)$' proxy_url \
     "$bun_bin" "$here/dispatch-proxy.ts" 0 "http://127.0.0.1:$dispatch_port" "$evidence/dispatch-proxy.jsonl" \
     --writes "$work/services/dispatch-token" "$R/dispatch-writes.jsonl"
+  start_listening launcher "$timeout_seconds" "the launcher stand-in to listen" '^listening on (.+)$' launcher_socket \
+    "$bun_bin" "$here/launcher-standin.ts" "$rpc_session" "$R/state"
   base_env "$R/bin" "$R/tmp"
   standins controller
   pod_standins credentials
-  controller_launch "$fixture" "http://127.0.0.1:$port"
+  rig_program legion_binary SKILL_SCENARIOS_PREBUILT_LEGION "$root" "$R/bin/legion" ./cmd/legion || fail "legion did not build"
+  [ "$legion_binary" = "$R/bin/legion" ] || ln -s "$legion_binary" "$R/bin/legion"
+  controller_launch "$fixture" "http://127.0.0.1:$port" "$launcher_socket"
   cp "$(jq -r .systemPromptFile "$R/texts/launch-answer.json")" "$R/system-prompt.md"
   route_scored_model "$1" "$timeout_seconds"
   (
@@ -4467,10 +4462,6 @@ cmd_batch_scored() {
     fail "SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS '${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS}' is not a whole number from 0 to 999999999"
   [[ ${SKILL_SCENARIOS_TURN_TIMEOUT-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "SKILL_SCENARIOS_TURN_TIMEOUT '${SKILL_SCENARIOS_TURN_TIMEOUT}' is not a whole number from 1 to 999999999"
-  if ! [[ ${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS-1} =~ ^[1-9][0-9]{0,4}$ ]] ||
-    [ "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS-1}" -gt 30000 ]; then
-    fail "SKILL_SCENARIOS_STARTUP_TURN_CAP_MS '${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS}' is not a whole number from 1 to 30000"
-  fi
   case=$("$case_reader") || exit 1
   shift 2
   for label in "$@"; do

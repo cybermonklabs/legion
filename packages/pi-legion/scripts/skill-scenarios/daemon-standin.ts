@@ -22,7 +22,6 @@ import {
   LegionControllerGrantRequest,
   LegionControllerNoticeRequest,
   LegionControllerNoticeResponse,
-  LegionControllerRegisterResponse,
   LegionGateRegisterRequest,
   LegionGrantRequest,
   LegionHandoffCompleteRequest,
@@ -665,21 +664,9 @@ function ownerBody(
 async function handle(route: string, body: unknown): Promise<Answer> {
   switch (route) {
     case "/legion/v1/claims/register": {
+      if (controller) return noPostRoute(route);
       if (stringField(body, "bootToken") !== expectedBootToken) {
         return { response: forbidden("Invalid boot token") };
-      }
-      if (controller) {
-        return {
-          response: json(
-            200,
-            LegionControllerRegisterResponse.parse({
-              claimToken: ROLE_TOKEN,
-              role: "controller",
-              generation: 1,
-              secret: SESSION_SECRET,
-            })
-          ),
-        };
       }
       const claimToken =
         options.agentFile === undefined ? ROLE_TOKEN : subOwnerToken(options.agentFile);
@@ -707,7 +694,7 @@ async function handle(route: string, body: unknown): Promise<Answer> {
         ? parseBody("LegionControllerGrantRequest", LegionControllerGrantRequest.safeParse(body))
         : parseBody("LegionGrantRequest", LegionGrantRequest.safeParse(body));
       if ("refusal" in parsed) return { response: parsed.refusal };
-      if (parsed.data.secret !== SESSION_SECRET) {
+      if (parsed.data.secret !== (controller ? expectedBootToken : SESSION_SECRET)) {
         return { response: forbidden("Invalid session secret") };
       }
       const grantId = randomUUID();

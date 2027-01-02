@@ -7,7 +7,7 @@ Put the pinned release first on `PATH`.
 
 ## Controller process checks
 
-`//packages/pi-legion:bun_test_controller_p0_t36` runs the controller with the daemon's start, `:bun_test_controller_p0_t37` runs the scratch Dispatch writes and Envoy sends row, and `:bun_test_controller_p0_t38` runs the controller without a start.
+`//packages/pi-legion:bun_test_controller_p0_t36` runs the controller with the daemon's start, and `:bun_test_controller_p0_t37` runs the scratch Dispatch writes and Envoy sends row.
 Each target selects one case and keeps a 60-second deadline.
 `:bun_test_controller_p0_texts` independently runs `label-texts.sh build` with its default `TestRigWorld`, `TestRigLaunch` and `TestRigPlanCheck` assertions.
 `:bun_test_controller_p0_api_fields` refuses a text field or query parameter of either API that the credential judge's lists do not sort.
@@ -16,9 +16,23 @@ Each target selects one case and keeps a 60-second deadline.
 The rig installs its `pi-envoy.tgz` and `pi-legion.tgz` only for its own checkout, and only while `SKILL_SCENARIOS_PREBUILT_KEY` matches that checkout's tree; `rig.sh profile` of another checkout packs that checkout's plugins.
 Outside Bazel the test ignores any prebuilts in its environment: before the case deadlines start, it builds its programs and packs both plugins from its own checkout.
 
-T36 and T38 share the scored-case input set; T37 has the capture input set.
+T36 has the scored-case input set, and T37 the capture input set.
 `:bun_test_controller_p0_scored_inputs` and `:bun_test_controller_p0_capture_inputs` run the same input guard against those sets.
 Outside Bazel `controller-p0-inputs.test.ts` checks both sets against the checkout.
+
+## How the rig starts the controller
+
+The rig starts the controller that the daemon launches.
+Its system prompt is the one the daemon composes for that controller, which `TestRigLaunch` takes from the checkout's own code.
+A pod's launcher and Envoy's program beside the agent do not run in the rig, which does their parts:
+
+- `launcher-standin.ts` answers the socket that `ENVOY_LAUNCHER_SOCKET` names, so the agent's `dispatch` commands find their session.
+- The rig sends the daemon's start message as the session's first prompt, over RPC.
+- After that turn it gives the session the role `legion-<project>-controller` at the batch's Envoy listener, and waits until the listener names the session as its holder.
+  Envoy then hands over the tick it kept for the role.
+
+`legion` on the pane's `PATH` is built from the checkout.
+`daemon-standin.ts` takes the controller's boot token for the grant that each `legion controller` command asks for.
 
 ## Inspect a run's visible world
 
