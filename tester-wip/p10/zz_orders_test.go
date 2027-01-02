@@ -16,13 +16,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/jackc/pgx/v5"
 )
 
 var zzProjects = []string{"ALFA", "BETA", "CETA"}
@@ -60,7 +60,7 @@ func zzWrite(draw *rand.Rand) (string, string, string, string) {
 	v1, v2 := "/api/v1/issues/"+key, "/api/v2/issues/"+key
 	project := key[:4]
 	peer := fmt.Sprintf("%s-%d", project, 1+draw.IntN(zzEach))
-	switch draw.IntN(14) {
+	switch draw.IntN(16) {
 	case 0, 1:
 		return "status v1", http.MethodPatch, v1, fmt.Sprintf(`{"status":%q}`, status())
 	case 2:
@@ -83,6 +83,10 @@ func zzWrite(draw *rand.Rand) (string, string, string, string) {
 		return "blocked_by", http.MethodPatch, v1, fmt.Sprintf(`{"blocked_by":[%q,%q]}`, zzKey(draw), zzKey(draw))
 	case 12:
 		return "status and blocker", http.MethodPatch, v1, fmt.Sprintf(`{"status":%q,"blocked_by":[%q]}`, status(), zzKey(draw))
+	case 13:
+		return "priority", http.MethodPatch, v1, fmt.Sprintf(`{"priority":%d}`, 1+draw.IntN(4))
+	case 14:
+		return "priority and blocker", http.MethodPatch, v1, fmt.Sprintf(`{"priority":%d,"needs_add":[%q]}`, 1+draw.IntN(4), zzKey(draw))
 	default:
 		return "create", http.MethodPost, "/api/v1/issues", fmt.Sprintf(`{"project":%q,"title":"New %d","force":true,"blocked_by":[%q]}`, project, draw.Int64(), zzKey(draw))
 	}
@@ -262,5 +266,36 @@ func TestZZWritersTogether(t *testing.T) {
 			}
 			fmt.Printf("ZZCODES together %v\n", codes)
 		})
+	}
+}
+
+// An issue takes its place from one that waits for it through a second issue. Each of the three stands in a project of its own.
+func TestZZAPlaceThroughTwoLinksReachesTheThirdProject(t *testing.T) {
+	t.Parallel()
+	rig := newOrderRig(t, false)
+	for _, row := range [][3]string{{"ALFA", "1", "a"}, {"BETA", "1", "w"}, {"CETA", "1", "x"}, {"CETA", "2", "m"}} {
+		storedSQL(fmt.Sprintf(`insert into projects (key, name, default_assignee, next_number) values ('%s', '%s', 'alice', 9) on conflict do nothing`, row[0], row[0]))(t, rig, strings.NewReplacer())
+		storedSQL(fmt.Sprintf(`insert into issues (key, project_key, number, title, created_by, rank, status) values ('%s-%s', '%s', %s, 'Issue', '{"kind":"user","id":"alice"}', '%s', 'todo')`, row[0], row[1], row[0], row[1], row[2]))(t, rig, strings.NewReplacer())
+	}
+	for _, link := range [][2]string{{"BETA-1", "CETA-1"}, {"ALFA-1", "BETA-1"}} {
+		if got := send(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+link[0], json.RawMessage(fmt.Sprintf(`{"needs_add":[%q]}`, link[1])), false); got.Code != http.StatusOK {
+			t.Fatalf("link %v: %d %s", link, got.Code, got.Body.String())
+		}
+	}
+	zzPublish(t, rig)
+	before := zzRead(t, rig, "CETA").Keys
+	from := zzCheckEvents(t, rig, "both links", "CETA", 0)
+	for _, status := range []string{"done", "in_progress"} {
+		if got := send(t, rig.handler, http.MethodPatch, "/api/v1/issues/ALFA-1", json.RawMessage(fmt.Sprintf(`{"status":%q}`, status)), false); got.Code != http.StatusOK {
+			t.Fatalf("ALFA-1 to %s: %d %s", status, got.Code, got.Body.String())
+		}
+		zzPublish(t, rig)
+		keys := zzRead(t, rig, "CETA").Keys
+		fmt.Printf("ZZCHAIN ALFA-1 to %s moved the order of CETA from %v to %v\n", status, before, keys)
+		if slices.Equal(keys, before) {
+			t.Fatalf("ALFA-1 to %s left the order of CETA at %v: this scene proves nothing", status, keys)
+		}
+		from = zzCheckEvents(t, rig, "ALFA-1 to "+status, "CETA", from)
+		before = keys
 	}
 }
