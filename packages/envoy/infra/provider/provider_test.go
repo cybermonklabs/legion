@@ -111,6 +111,7 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 	require.Subset(t, slices.Collect(maps.Keys(s.Resources)), []string{
 		"envoy-infra:aws:Dispatch",
 		"envoy-infra:aws:EventStore",
+		"envoy-infra:aws:Fanout",
 		"envoy-infra:aws:NatsService",
 		"envoy-infra:aws:RoleService",
 		"envoy-infra:aws:SecretsBroker",
@@ -697,7 +698,7 @@ func TestSchemaServesTheNatsServiceComponentWithNoSecretInput(t *testing.T) {
 	require.Equal(t, "#/types/envoy-infra:nats:AuthCallout", s.Types["envoy-infra:aws:Authorization"].Properties["callout"].Ref)
 	require.Equal(t, "boolean", s.Types["envoy-infra:aws:Authorization"].Properties["privateProjects"].Type)
 	require.ElementsMatch(t, []string{
-		"natsImage", "tailscaleImage", "tailnetHostname", "tailnetTags", "tailnetClientSecretArn",
+		"tailscaleImage", "tailnetHostname", "tailnetTags", "tailnetClientSecretArn",
 	}, nats.RequiredInputs)
 	for _, output := range []string{"vpcId", "securityGroupId", "clusterArn", "cloudMapNamespaceId", "cloudMapNamespaceName", "executionRoleArn", "taskRoleArn"} {
 		require.Equal(t, "string", nats.Properties[output].Type, output)
