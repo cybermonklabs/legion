@@ -151,10 +151,19 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // A lookup gets the path's values and no request, since the chain also judges a write that nobody has
 // sent: whether a caller may write what it reads.
 //
-// AuthorizeRequestKey and AuthorizeStoredSuccess hold a keyed write to what its caller may do now,
-// before the server answers it from what it stored under the key. The first runs before the key is
-// looked up. The second gets the body of the stored success, before it is answered again, and answers what this
-// caller gets: that body, or a cut of it. An error of either refuses the request, and a nil hook checks nothing.
+// AuthorizeBeforeRun, AuthorizeRequestKey and AuthorizeStoredSuccess hold a keyed write to what its caller may do
+// now, before the server answers it from what it stored under the key. The first runs before the check of the
+// command bar's run that the write names, and not at all where it names none. The second runs before the key is
+// looked up. The third gets the body of the stored success, before it is answered again, and answers what this
+// caller gets: that body, or a cut of it. An error of any refuses the request, and a nil hook checks nothing.
+//
+// KeepsDecision says whether the module keeps, under the key of owner, a decision about the write that the server
+// did not store. A write whose run is over, or is another person's, is answered from that decision.
+//
+// BeforeClaim gives that decision, before the server stores the key for the write and wherever the server holds
+// no answer of its own. Where kept is false the write goes on. Where it is true the handler does not run, and the
+// caller gets the answer, or the refusal that err is, marked as a replay. An err with no kept decision refuses the
+// request. digest is the server's digest of the request, and "" where the server read no body.
 //
 // Recovery answers the repeat of a write that was committed and whose answer was lost. A binding without
 // one has such a repeat refused, since the server knows only that the write stands.
@@ -162,8 +171,11 @@ type Hooks struct {
 	Project                func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	DocumentOwner          func(ctx context.Context, path PathValues) (project string, private bool, err error)
 	ID                     func(ctx context.Context, viewer any, path PathValues, hole, prefix string) (id string, err error)
+	AuthorizeBeforeRun     func(ctx context.Context, request *Request) error
 	AuthorizeRequestKey    func(ctx context.Context, request *Request) error
 	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
+	BeforeClaim            func(ctx context.Context, request *Request, owner, key, digest string) (answer Recovered, kept bool, err error)
+	KeepsDecision          func(ctx context.Context, request *Request, owner, key string) (kept bool, err error)
 	Recovery               *Recovery
 }
 
