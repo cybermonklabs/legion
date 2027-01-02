@@ -123,9 +123,10 @@ Move in this order, so that each program finds what it uses:
 
 4. The role service.
    Make its stores first, and with them the record of each group, which names the listener ("Which side serves a role").
+   `envoy-infra topology apply` does both for a hub's first role service, where it is told so ([The stores of the role service](../../infra/docs/nats-hub.md#the-stores-of-the-role-service)).
    The service is not ready before it has opened each store.
    From that moment the listeners need the two buckets of the groups' records too, also while both groups are still theirs ("What a listener does with a role").
-   A program writes the records with `rolestore.CreateGroup`, and a person with `envoy-role-service change-group --side`.
+   Where somebody made the stores another way, a person writes the records with `envoy-role-service change-group --side`.
    The service is ready without a group's record, but then each send to a role of that group hears `unavailable`.
    `envoy_role_service_group_stores_differ` is 1 until both buckets have both records, because nobody serves a group without a record, and an empty bucket counts like a lost one.
    Wait until `/readyz` answers 200.
@@ -280,8 +281,11 @@ Two calls are about no single role.
 Each page of `holders` names in `unreadable` every role of these whose lease the service cannot read or decode: that role can have a holder, so a reader keeps what it last knew of it and never takes it for free.
 With more than 100 of them, `holders` hears `unavailable`.
 
-Outside a hold, the grants of this repository let only the service's own login `role-storage` write a group's record or delete a key of the role stores, and the service only copies such a record: over a spoiled value, and from one of its two buckets into the other.
-So the step that makes the stores, and whoever moves a group or deletes a key, needs a login that has these rights.
+Outside a hold, the grants of this repository let only three logins write a group's record: the service's own login `role-storage`, that of `envoy-infra topology apply`, and `role-move`, the login of the tool that moves groups.
+Only the first one can delete a key of the role stores.
+The service only copies such a record: over a spoiled value, and from one of its two buckets into the other.
+The topology run writes only the first ones.
+So whoever moves a group or deletes a key needs a login that has these rights.
 
 An operator changes a group's record with `envoy-role-service change-group`, which keeps every field that no flag names, sets the `number` and writes both buckets:
 
@@ -506,6 +510,7 @@ When both buckets are gone, or a key in both of them, no program writes the reco
 Whoever installs the stores can say in the metadata of the stream `KV_envoy_role_groups` that the records are not written yet, with `envoy_group_keys` set to `unwritten`.
 While it says so, the service does not start and names the entry, since it cannot tell such a bucket from one that has lost its records.
 Take the entry out once both records are written.
+The first run of `envoy-infra topology apply` with `ENVOY_COPIED_BUCKET_REPAIR=first:envoy_role_groups` does all of this, and each run that finds the entry writes the records that are missing and takes it out.
 
 ## Sends
 
