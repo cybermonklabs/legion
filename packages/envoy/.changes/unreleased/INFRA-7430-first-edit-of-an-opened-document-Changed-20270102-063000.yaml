@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  An agent's edit of a document that a person opened, or types in, no longer reads the whole document
+  back once for each of its changes. After a person typed it reads the document back once, and right
+  after the document was opened only what it changes. Before, one edit of 96 changes in a large table
+  took seconds there.
+time: 2027-01-02T06:30:00Z
+custom:
+  Issue: INFRA-7430
