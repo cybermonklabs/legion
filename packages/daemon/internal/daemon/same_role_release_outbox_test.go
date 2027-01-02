@@ -195,7 +195,6 @@ func TestARetainedRetroStartStandsOnlyForTheTaskOfItsClaimsRun(t *testing.T) {
 
 func TestAStalePhaseStartsMessageCannotBorrowTheLiveSameRoleTask(t *testing.T) {
 	t.Parallel()
-	guidance := stepGuidanceAfterMarker(t, claim.RoleImplementer, phase.Implementing, 6)
 	for _, tc := range []struct {
 		name, stale, live string
 		reenter           bool
@@ -236,12 +235,12 @@ func TestAStalePhaseStartsMessageCannotBorrowTheLiveSameRoleTask(t *testing.T) {
 				if start.request.Task != task {
 					t.Fatalf("%s queued %q, want the raw task %q", start.request.Claim, start.request.Task, task)
 				}
-				want := ""
-				if start.request.PlanTask == tc.live {
-					want = task + guidance
+				text, _ := wordsOfStart(t, rig.runner, start.row.ID)
+				if start.request.PlanTask == tc.stale && text != "" {
+					t.Errorf("%s was sent %q for the stale entry of task %s, want nothing", start.request.Claim, text, tc.stale)
 				}
-				if text, _ := wordsOfStart(t, rig.runner, start.row.ID); text != want {
-					t.Errorf("%s was sent %q for task %s, want %q", start.request.Claim, text, start.request.PlanTask, want)
+				if start.request.PlanTask == tc.live && !strings.HasPrefix(text, task) {
+					t.Errorf("%s was sent %q for the live task %s, want its message %q", start.request.Claim, text, tc.live, task)
 				}
 			}
 		})

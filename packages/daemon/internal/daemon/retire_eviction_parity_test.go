@@ -25,7 +25,7 @@ func overLookOutcome(t *testing.T, keep bool) supervise.Claim {
 	})
 	putOverClaim(t, st, r.pool, supervise.Claim{Token: r.token, Project: "legion", Tree: r.root.Tree, Issue: r.root.Key,
 		Role: claim.RoleTester, Generation: 1, Session: "ses_tester",
-		SessionFile: "/sessions/tester.jsonl", Budgets: supervise.Budgets{}})
+		SessionFile: "/sessions/tester.jsonl"})
 	loadOverMachine(t, r.sup, r.token)
 	requireOverMachines(t, r.sup, keep)
 	r.retire(true)
@@ -41,8 +41,7 @@ func TestARetireLookRowMatchesBeforeAndAfterEviction(t *testing.T) {
 	for _, keep := range []bool{true, false} {
 		held := overLookOutcome(t, keep)
 		if held.ServingCheckLook.Look != 1 {
-			t.Errorf("keep=%t: after the reported row the store holds serving look %+v and budgets %+v; want look 1 served and no prompt failures or retirements",
-				keep, held.ServingCheckLook, held.Budgets)
+			t.Errorf("keep=%t: after the reported row the store holds serving look %+v, want look 1 served", keep, held.ServingCheckLook)
 		}
 	}
 }

@@ -44,7 +44,7 @@ func TestUnboundWordsLeaveTheNextCommandTaskFreeToBind(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			worker, machine, conn := readyExecutionWorker(t, r, life.Epoch, string(claim.RoleImplementer))
+			worker, machine, _ := readyExecutionWorker(t, r, life.Epoch, string(claim.RoleImplementer))
 			registry := taskway.NewRegistry()
 			registry.Ordered(worker, taskway.Run{Generation: machine.Claim().Generation, PodUID: "pod-1"})
 			runs := newTaskwayRuns()

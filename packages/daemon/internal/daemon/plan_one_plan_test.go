@@ -4,7 +4,6 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 type stored struct {

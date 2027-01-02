@@ -117,7 +117,9 @@ func TestAMovedChildsWorkerThatDiesStartsAgainInItsNewTree(t *testing.T) {
 		t.Fatalf("control: with its worker alive the task started %d workers, want none", got)
 	}
 
-	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+	if err := m.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *m.Claim().Locator, Kind: runtime.Gone, At: time.Now()}}); err != nil {
+		t.Errorf("the death of the worker answered %v", err)
+	}
 	testwait.Returns(t, "the dead worker to settle", m.Wait)
 	c := m.Claim()
 	t.Logf("after its death the claim is %s in tree %s, its process ended %t, %d deaths charged", c.State, c.Tree, !c.ProcessEndedAt().IsZero(), c.Budgets.Deaths)

@@ -217,7 +217,7 @@ func TestARoundOverAGonePodIsDecidedOnce(t *testing.T) {
 	}
 }
 
-func TestARoundOverAGonePodIsDecidedOnce(t *testing.T) {
+func TestARoundThatReadyWorkersHoldIsDecidedOnceOverAGonePod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
 	rig.drifts(podUpdateDrift)

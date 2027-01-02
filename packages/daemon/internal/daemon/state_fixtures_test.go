@@ -368,6 +368,8 @@ func (s *seeding) claimMovedTo(c supervise.Claim) supervise.Claim {
 
 func (s *seeding) writeAdmitted(c supervise.Claim) supervise.Claim {
 	s.t.Helper()
+	_, err := s.st.PutClaim(s.ctx, c)
+	s.must("the claim "+string(c.Token), err)
 	if !c.Step.At.IsZero() {
 		known, err := s.st.PutClaimStep(s.ctx, c.Token, c.Step)
 		s.must("the step of claim "+string(c.Token), err)

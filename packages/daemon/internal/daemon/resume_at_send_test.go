@@ -290,14 +290,17 @@ func TestAStartsMessageNamesTheKeptApprovalAtTheGatesLatestVersion(t *testing.T)
 }
 
 type keptApprovalRow struct {
-	approved, latest int
-	claimedBy        int64
+	approved, latest            int
+	claimedBy                   int64
+	heldByClaim, heldByDelivery string
 }
 
 func readKeptApproval(t *testing.T, pool *store.Pool, root string) (keptApprovalRow, bool) {
 	t.Helper()
 	var row keptApprovalRow
-	err := pool.QueryRow(context.Background(), `select approved_version, latest_version, coalesce(claimed_by, 0) from readmitted_approvals where issue = $1`, root).Scan(&row.approved, &row.latest, &row.claimedBy)
+	err := pool.QueryRow(context.Background(), `select approved_version, latest_version, coalesce(claimed_by, 0),
+		coalesce(held_by_claim, ''), coalesce(held_by_delivery, '') from readmitted_approvals where issue = $1`, root).Scan(
+		&row.approved, &row.latest, &row.claimedBy, &row.heldByClaim, &row.heldByDelivery)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return keptApprovalRow{}, false
 	}
