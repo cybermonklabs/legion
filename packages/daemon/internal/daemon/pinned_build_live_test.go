@@ -333,6 +333,10 @@ func (a *pinnedBuild) replaceWithCandidate(o overrides) (*daemon, config.Config)
 		o.environ = slices.DeleteFunc(slices.Clone(a.env), func(entry string) bool { return strings.HasPrefix(entry, "PATH=") })
 		o.environ = append(o.environ, "PATH="+strings.Join([]string{workerbin.LauncherDir(cfg.StateDir), tmuxOnlyDir(t, a.tmuxPath), filepath.Dir(legion), os.Getenv("PATH")}, string(os.PathListSeparator)))
 	}
+	for _, entry := range o.environ {
+		key, value, _ := strings.Cut(entry, "=")
+		t.Setenv(key, value)
+	}
 	if o.getenv == nil {
 		o.getenv = getenv
 	}
