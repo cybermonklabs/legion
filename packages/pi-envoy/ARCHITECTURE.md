@@ -287,6 +287,12 @@ claude-envoy is the same design for Claude Code.
   The function also rejects for a moment, such as at a late check of the session's lease, so neither a rejection nor the plugin's own time limit is an answer: the frame stays open with `progress`, and the plugin asks again for the same line and writes no second one.
   Oh My Pi waits for the plugin's event handlers, so no handler waits for a save without a limit.
 
+- A write receipt says that the post's row is in the session's own file, never that Oh My Pi took the post (`src/write-receipts.ts`, over the ledger of `@legion/pi-shared/write-receipts`).
+  The take of a direct post that is not shaped like a command asks for one only where the session has a file and Oh My Pi types a person's input and has `flushSyncThenConfirm()`, and the promise goes into that file as soon as the take answers `write_receipt: pending`, so a restart still owes it.
+  `written` is sent for the session open here only, once a user row tagged with the post is in the list both before the save and after `flushSyncThenConfirm()` resolves, in the same session; each attempt whose receipt ended uses up one row of its post.
+  The row is looked for at the end of each message, at the end of a run, and when a process opens the file again.
+  Only Dispatch ends a promise: the receipt is taken, or refused for good by `writeReceiptRefusedForGood`, where a `400 STATE_INVALID` is not final since a build without receipts can serve beside one with them during a release.
+
 - Before Oh My Pi gets a card, the plugin saves a note that it hands the card over (`hand-over`); for a person's message the saved accept is that note.
   A start that finds the note and no line cannot tell whether the agent acted on the message, so the message shows again with the line that it may be a repeat (`MAY_BE_A_REPEAT`), also where it had only waited in Oh My Pi's queue or for its picture.
   A prior hand-over without a line stays a possible repeat even if Dispatch did not accept a user turn.

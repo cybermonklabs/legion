@@ -145,6 +145,8 @@ import {
   type CheckInReportInput,
   type CheckInView,
   type CheckV2,
+  type CommentTakeInput,
+  type CommentWriteReceiptInput,
   type CreatedAskV2,
   type CredentialPendingRow,
   type DeployInput,
@@ -647,6 +649,13 @@ export function refusedForGood(error: unknown): boolean {
     !answeredByOlderBuild(error) &&
     error.status !== 401 &&
     !outage(error.status)
+  );
+}
+
+export function writeReceiptRefusedForGood(error: unknown): boolean {
+  return (
+    refusedForGood(error) &&
+    !(error instanceof DispatchServiceError && error.code === "STATE_INVALID")
   );
 }
 
@@ -3035,6 +3044,7 @@ export class DispatchClient {
     input: {
       readonly actor: Actor;
       readonly firstHandling?: { readonly token: string; readonly key: string };
+      readonly writeReceipt?: NonNullable<CommentTakeInput["write_receipt"]>;
     },
     beforeSend?: () => void,
     timing?: {
@@ -3044,17 +3054,33 @@ export class DispatchClient {
     retainedKey?: string
   ): Promise<AcceptedCommentDelivery> {
     const proof = input.firstHandling;
+    const take: CommentTakeInput = {
+      state: "accepted",
+      actor: input.actor,
+      ...timing,
+      ...(proof === undefined ? {} : { first_handling: proof.token }),
+      ...(input.writeReceipt === undefined ? {} : { write_receipt: input.writeReceipt }),
+    };
     return this.#write(
       "PUT",
       ["api", "v2", "comments", id, "deliveries", String(attempt), "state"],
       WRITE_ROWS.acceptCommentDelivery,
-      {
-        state: "accepted",
-        actor: input.actor,
-        ...timing,
-        ...(proof === undefined ? {} : { first_handling: proof.token }),
-      },
+      take,
       { beforeSend, key: proof?.key ?? retainedKey, saysWait: proof !== undefined }
+    );
+  }
+
+  async recordCommentWritten(
+    id: string,
+    attempt: number,
+    input: { readonly actor: Actor }
+  ): Promise<AcceptedCommentDelivery> {
+    const receipt: CommentWriteReceiptInput = { state: "written", actor: input.actor };
+    return this.#write(
+      "PUT",
+      ["api", "v2", "comments", id, "deliveries", String(attempt), "state"],
+      WRITE_ROWS.recordCommentWritten,
+      receipt
     );
   }
 

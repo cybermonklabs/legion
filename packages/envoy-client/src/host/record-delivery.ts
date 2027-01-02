@@ -104,6 +104,12 @@ export type DeliveryCoordinatorOptions<Records extends HostRecords> = {
   readonly awaitRetry?: (reason: string, tries?: number) => Promise<void>;
   readonly hold?: StoreHold;
   readonly starters?: CommandStarters | undefined;
+  readonly completed?:
+    | ((
+        identity: HandledIdentity,
+        outcome: ConfirmedOutcome | UnconfirmedOutcome | ImportedOutcome
+      ) => void)
+    | undefined;
 };
 
 function isUnavailable(answer: { readonly kind: string }): answer is Unavailable {
@@ -350,7 +356,10 @@ export function createDeliveryCoordinator(
         effect: completion.promise,
       };
       void work.admitted.catch(() => undefined);
-      void work.effect.catch(() => undefined);
+      void work.effect.then(
+        (outcome) => options.completed?.(identity, outcome),
+        () => undefined
+      );
       live.push({ identity, work });
       open.set(work, identity);
       const predecessor = lanes.get(laneKey) ?? Promise.resolve();

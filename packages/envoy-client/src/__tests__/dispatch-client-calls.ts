@@ -227,6 +227,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   issueMessages: (client) => client.issueMessages("DSP-1", AT),
   acceptMessageDelivery: (client) => client.acceptMessageDelivery("message-1", 1, { actor }),
   acceptCommentDelivery: (client) => client.acceptCommentDelivery("comment-1", 1, { actor }),
+  recordCommentWritten: (client) => client.recordCommentWritten("comment-1", 1, { actor }),
   artifact: (client) => client.artifact("DSP-1", file),
   getArtifact: (client) => client.getArtifact("artifact-1", AT),
   deleteArtifact: (client) => client.deleteArtifact("artifact-1", actor),

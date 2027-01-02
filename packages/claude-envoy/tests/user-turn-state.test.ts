@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test"
 import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { promiseFileStore } from "@legion/pi-shared/write-receipts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
 import {
@@ -105,6 +106,32 @@ test("both callers see the failure to persist the same delivered row", async () 
   expect((await readUserTurnState(file)).rows).toEqual([{ row: "row-7", message_id: "m1" }])
 })
 
+test.each([
+  ["tagged", [true], true],
+  ["matched by its text", [false], false],
+  ["tagged, then matched by its text", [true, false], true],
+  ["matched by its text, then tagged", [false, true], true],
+])("a row that was %s is known as tagged by a new reader: %p", async (_how, marks, isTagged) => {
+  const file = userTurnStateFile(commandState(), "ses_a")
+  const state = userTurnState(file, await readUserTurnState(file))
+  for (const tagged of marks) await state.delivered("row-7", "m1", tagged)
+
+  const reread = userTurnState(file, await readUserTurnState(file))
+  expect(reread.rowsOf("m1")).toEqual(["row-7"])
+  expect(reread.taggedRowsOf("m1")).toEqual(isTagged ? ["row-7"] : [])
+  expect(reread.taggedRowsOf("m2")).toEqual([])
+})
+
+test("a row that an older plugin saved is known, and not as tagged", async () => {
+  const file = userTurnStateFile(commandState(), "ses_a")
+  const rows = [{ row: "row-7", message_id: "m1" }]
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, JSON.stringify({ handled: [], commands: [], rows }))
+  const state = userTurnState(file, await readUserTurnState(file))
+  expect(state.messageOf("row-7")).toBe("m1")
+  expect(state.taggedRowsOf("m1")).toEqual([])
+})
+
 test("a returned slash command retries a queued refusal but not an answered one after restore", async () => {
   const file = userTurnStateFile(commandState(), "ses_a")
   const key = "m1#1"
@@ -178,4 +205,24 @@ test("a record nothing has touched for a month is swept, and a current one is ke
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+test("a session that owes a write receipt keeps its kept promise through the sweep until the session itself is a month old", async () => {
+  const directory = commandState()
+  const live = userTurnStateFile(directory, "ses_live")
+  await userTurnState(live, { handled: [], commands: [], rows: [] }).handle("m1#1")
+  const store = promiseFileStore(join(directory, "turns"), () => undefined)
+  const promise = { sessionId: "ses_live", commentId: "m1", attempt: 1 }
+  await store.keep(promise)
+  const promised = join(directory, "turns", "ses_live.promised")
+  const longAgo = new Date(Date.now() - STATE_FILE_MAX_AGE_MS - 60_000)
+  await utimes(promised, longAgo, longAgo)
+
+  await pruneStaleSessionTurns(directory)
+  expect(await store.load("ses_live")).toEqual([promise])
+
+  await utimes(live, longAgo, longAgo)
+  for (const name of await readdir(promised)) await utimes(join(promised, name), longAgo, longAgo)
+  await pruneStaleSessionTurns(directory)
+  expect(await readdir(join(directory, "turns"))).toEqual([])
 })

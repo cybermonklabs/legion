@@ -621,6 +621,7 @@ export function createRecordedUserTurns<Effort>(
           },
           dispatch: options.dispatch,
           warn: (refusal) => warn(acceptRefused(refusal)),
+          writeReceipts: options.writeReceipts?.promises(rendered.delivery?.body),
         })
         if (accepted === undefined) return undefined
         if ("stopped" in accepted) return endStopped(accepted.stopped)

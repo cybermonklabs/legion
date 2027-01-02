@@ -22,6 +22,7 @@ import { acceptUnlessStopped, findAnswer } from "@legion/pi-shared/stop-told"
 import { type ClaudeRecordRuntime, markableCard } from "./claude-record-delivery"
 import type { ChannelNotifier } from "./envoy-channel-server"
 import type { UserTurnRouter } from "./user-turn-router"
+import type { HostWriteReceipts } from "./write-receipts"
 
 export interface MailHarnessHost {
   readonly runtime: ClaudeRecordRuntime
@@ -37,6 +38,7 @@ export interface MailHarnessHost {
   readonly dispatch: (timeoutMs: number) => Promise<DispatchClient | undefined>
   readonly listed: (rendered: RenderInboundResult, identity: HandledIdentity) => void
   readonly warn: (refusal: UserTurnRefusal) => void
+  readonly writeReceipts?: HostWriteReceipts | undefined
 }
 
 export type MailHarness = (host: MailHarnessHost) => SessionMailHarness
@@ -64,8 +66,9 @@ export function createMailHarness(
   host: MailHarnessHost,
   { card, carryOut, isUnread, knowsHandOver, line, mayHaveSeen, stopWords }: MailHarnessWays,
 ): SessionMailHarness {
-  const { dispatch, runtime } = host
+  const { dispatch, runtime, writeReceipts } = host
   const { sessionId } = runtime.binding
+  void writeReceipts?.open(runtime)
 
   const cardText = async ({ lines, rendered, subject }: HostMessage): Promise<string> => {
     const { envelope } = rendered
@@ -116,6 +119,7 @@ export function createMailHarness(
         stoppedAt: () => undefined,
         rendered: { ...rendered, delivery },
         warn: host.warn,
+        writeReceipts: writeReceipts?.promises(delivery.body),
       })
       if (answer === undefined) return { kind: "card" }
       if ("stopped" in answer) return { kind: "ended", outcome: answer.stopped }
@@ -139,5 +143,6 @@ export function createMailHarness(
     ...(isUnread === undefined ? {} : { isUnread }),
     mayHaveSeen,
     stillHandling: (identity) => runtime.stillHandling(identity),
+    completed: (identity) => writeReceipts?.completed(runtime, identity),
   }
 }

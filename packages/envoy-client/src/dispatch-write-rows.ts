@@ -548,6 +548,13 @@ export const WRITE_ROWS = {
       delivery: z.string(),
     })
   ),
+  recordCommentWritten: /* @__PURE__ */ lazySchema("WRITE_ROWS.recordCommentWritten", () =>
+    writeObject({
+      comment_id: z.string(),
+      body: z.string(),
+      delivery: z.string(),
+    })
+  ),
   docEdit: /* @__PURE__ */ lazySchema("WRITE_ROWS.docEdit", () =>
     writeObject({
       applied: z.number().int(),

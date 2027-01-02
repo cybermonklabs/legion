@@ -419,6 +419,11 @@ import {
   userTurnStateFile,
 } from "./user-turn-state"
 import { inboundUnavailableWithTopics } from "./withheld-topics-outage"
+import {
+  type HostWriteReceipts,
+  hostWriteReceipts,
+  WRITE_RECEIPTS_SETTLE_MS,
+} from "./write-receipts"
 
 const CHANNEL_INSTRUCTIONS =
   "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
@@ -1267,6 +1272,7 @@ interface ChannelSessionOptionsOf<Notification, Title> {
   readonly pluginName: string
   readonly githubWithheldViaNotifier?: boolean
   readonly transcriptSources: (session: string) => TranscriptSources
+  readonly writeReceipts?: HostWriteReceipts
 }
 
 type BuildRouter<Router, Records extends readonly unknown[]> = (
@@ -4488,6 +4494,7 @@ function installRecordRestore(
         if (vars.recorded === active && vars.isForkUnsaved) openSavedFork()
       },
       tell: (notice, named) => tellAnswer(notice, sessionId, named),
+      completed: (handled) => options.writeReceipts?.completed(active, handled),
       ...(options.clockOffset === undefined ? {} : { clockOffset: options.clockOffset }),
       ...("isLost" in config && config.isLost !== undefined ? { isLost: config.isLost } : {}),
     })
@@ -4514,6 +4521,7 @@ function installRecordRestore(
     if (vars.shuttingDown) return undefined
     vars.recorded = active
     recordRuntimes.add(active)
+    void options.writeReceipts?.open(active)
     const untoldHost: UntoldWithdrawalsHost = {
       sessionId,
       dispatch: async (ms) => await options.dispatch?.(ms),
@@ -5737,6 +5745,7 @@ function nativeChannelHost(
           }
         },
         warn: (refusal) => log(acceptRefused(refusal)),
+        writeReceipts: options.writeReceipts,
       }),
     removals: () => ({
       ...scope.removalFollows(),
@@ -6850,6 +6859,12 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
   const capabilities = (): readonly DeliveryCapability[] =>
     sessionCapabilities({ pane: inboxSocket !== undefined, mod: modLink?.connected() === true })
 
+  const receipts = hostWriteReceipts({
+    stateDirectory,
+    serving: () => identity.id,
+    dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
+    warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
+  })
   const stopped = Promise.withResolvers<void>()
   let session: ChannelSession | undefined
   let stopNatsKeeper = (): void => {}
@@ -6868,7 +6883,9 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
       stopped.resolve()
       return
     }
-    void session.shutdown().finally(stopped.resolve)
+    void Promise.all([session.shutdown(), receipts.settle(WRITE_RECEIPTS_SETTLE_MS)]).finally(
+      stopped.resolve,
+    )
   }
   process.stdin.once("end", stop)
   process.once("SIGTERM", stop)
@@ -6930,6 +6947,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
       taken,
       tell,
       ...(records === undefined ? {} : { records }),
+      writeReceipts: receipts,
       warn: (text) => serverStderr(`envoy-channel: ${text}\n`),
       ...(inbox === undefined
         ? {}
@@ -7083,6 +7101,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
           pluginVersion: installedPluginVersion(bundlePath) ?? "source",
           pluginName: packageName,
           transcriptSources,
+          writeReceipts: receipts,
           ...(stamping ? { stampTitle } : {}),
           ...(configuredValue(overrideSessionId) === undefined ? { handoffPid: process.ppid } : {}),
           ...(followSession === undefined ? {} : { followSession }),

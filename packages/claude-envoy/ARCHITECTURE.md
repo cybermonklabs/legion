@@ -182,6 +182,13 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The completion record is confirmed separately before the relay receives `done`.
   A step that ends at once without a piece sent no request, so the rows it began with go on waiting (`stepBegins` in `hooks/mod-writer.ts`).
 
+- A direct post's write receipt says only what the session's own file holds (`src/write-receipts.ts`).
+  With host records, a completion is only the signal: the receipt goes once the records find the post's row again, sync the file and read the same row (`writtenInRecords` in `@legion/pi-shared/write-receipts`).
+  Without records, it goes once the transcript's conversation holds a row that the mod tagged with the post (`receiptRows` in `src/user-turn-router.ts`), checked at the row, at a turn's end and when the handoff's wait for the row ends.
+  A row matched only by its text never counts, so a pane (`inbox`), whose rows carry no tag, asks for no receipt.
+  The mark is saved with the row (`tagged` in `src/user-turn-state.ts`), so a process that serves the session again can send the receipt that the last one still owed.
+  The promise is a file under `turns/`, removed only when Dispatch takes the receipt or refuses it for good, and the sweep keeps it while the session's other files stay.
+
 - Where a turn of Claude Code ends by itself and a message still waits, one prompt quotes it and starts a turn (`pointAtUnread`).
   A row that Claude Code answers while a turn ends waits for that prompt with the others (`ending`).
   No second prompt quotes it where that turn fails too: its row stands in the conversation, so whatever request comes next reads it.
