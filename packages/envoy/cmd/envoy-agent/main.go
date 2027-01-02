@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/sjawhar/envoy/cipheraddr"
@@ -24,8 +23,9 @@ import (
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	role := flag.String("role", "", "the role that Legion gave this agent, as Envoy names it")
+	title := flag.String("title", os.Getenv("ENVOY_SESSION_TITLE"), "what Envoy and Dispatch call the agent")
 	flag.Parse()
-	s, err := settings(log, *role)
+	s, err := settings(log, *role, *title)
 	if err != nil {
 		log.Error("envoy-agent does not start", "error", err)
 		os.Exit(1)
@@ -33,10 +33,10 @@ func main() {
 	os.Exit(beside.Main(context.Background(), s))
 }
 
-func settings(log *slog.Logger, role string) (beside.Settings, error) {
+func settings(log *slog.Logger, role, title string) (beside.Settings, error) {
 	s := beside.Settings{
 		Socket: os.Getenv(legionacp.SocketVariable), AgentSocket: os.Getenv("ENVOY_AGENT_SOCKET"), ListenerURL: address("ENVOY_URL"), DispatchURL: address("DISPATCH_URL"),
-		Title: os.Getenv("ENVOY_SESSION_TITLE"), StateDir: os.Getenv("AGENT_ACP_STATE_DIR"), Version: buildversion.String(), Login: login, Log: log, Role: role,
+		Title: title, StateDir: os.Getenv("AGENT_ACP_STATE_DIR"), Version: buildversion.String(), Login: login, Log: log, Role: role,
 		Resumed: os.Getenv(legionacp.ResumedVariable) == "1",
 	}
 	hub := os.Getenv("ENVOY_NATS_URL")
@@ -49,9 +49,6 @@ func settings(log *slog.Logger, role string) (beside.Settings, error) {
 	var err error
 	if s.Dir, err = os.Getwd(); err != nil {
 		return s, err
-	}
-	if s.Title == "" {
-		s.Title = filepath.Base(s.Dir)
 	}
 	return s, nil
 }
