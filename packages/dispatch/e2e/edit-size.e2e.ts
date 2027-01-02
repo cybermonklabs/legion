@@ -185,3 +185,43 @@ test("edit size: three offline edits combined in one frame are all refused and k
     await context.close();
   }
 });
+
+// SLOW(>=2s): the page connects again, and the server answers that connection only after the paste.
+test("edit size: a paste sent before the server answers a new connection is refused and kept", async ({
+  browser,
+}) => {
+  const document = await seedSizeDocument("spec");
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const transport = await openSizeDocument(page, document);
+    transport.hold();
+    const before = lastSocket(transport);
+    await transport.sever();
+    await page.keyboard.type(" X");
+    await expect
+      .poll(() =>
+        transport.clientFrames().some((frame) => frame.socket > before && frame.sync === "step1")
+      )
+      .toBe(true);
+    const typed = transport.clientFrames().length;
+    await pasteText(page, PASTE);
+    await expect
+      .poll(() =>
+        transport
+          .clientFrames()
+          .slice(typed)
+          .some((frame) => frame.sync === "update")
+      )
+      .toBe(true);
+    await transport.release();
+    await expect
+      .poll(() => refusalCloses(transport).map((close) => close.reason))
+      .toEqual(["DOC_TOO_LARGE"]);
+    await expect(sizeWarning(page)).toBeVisible();
+    expect((await getArtifactText(document.id)).markdown).not.toContain(PASTE);
+    await expectKeptPaste(page, document.id, PASTE);
+  } finally {
+    await context.close();
+  }
+});
