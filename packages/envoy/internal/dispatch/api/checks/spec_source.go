@@ -72,7 +72,7 @@ func (s *Server) putSpecSourceFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	repo := owner + "/" + name
 	if unchanged != nil {
-		stored, err := querySpecSources(r.Context(), pool, `where project_key = $1 and repo = $2`, key, repo)
+		stored, err := querySpecSources(r.Context(), s.StoreOf(r.Context()).Pool, `where project_key = $1 and repo = $2`, key, repo)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

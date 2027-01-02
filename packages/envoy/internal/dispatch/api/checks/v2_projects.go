@@ -130,7 +130,7 @@ func (s *Server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 		routing.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
 		return
 	}
-	held, err := NamedArchitectureSources(r.Context(), s.Deps.Store.Pool, key, repos)
+	held, err := NamedArchitectureSources(r.Context(), s.StoreOf(r.Context()).Pool, key, repos)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

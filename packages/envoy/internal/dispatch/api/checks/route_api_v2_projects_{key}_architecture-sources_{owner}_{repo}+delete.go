@@ -11,7 +11,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodDelete, Pattern: "/projects/{key}/architecture-sources/{owner}/{repo}", Caller: routing.Caller{Kind: routing.CallerSettingsOrController}, Versions: routing.OnlyV2,
-		Sight: routing.SightProjectSettings,
+		Sight: routing.SightProjectSettings, OnRequestPool: true,
 		Description: "Remove one architecture source of a project and the components it projected, a bearer naming " +
 			"its session in actor; the other sources' components stay. Appends settings.architecture_source.updated " +
 			"with deleted true. 204. A repository that is not owner/name is 400 SOURCE_INPUT, one the project has no " +

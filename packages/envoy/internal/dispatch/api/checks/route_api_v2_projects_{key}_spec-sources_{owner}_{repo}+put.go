@@ -11,7 +11,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/projects/{key}/spec-sources/{owner}/{repo}", Caller: core.CallerRule{Kind: core.CallerSettingsOrControllerForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightProjectSettingsForAPI,
+		Sight: core.SightProjectSettingsForAPI, OnRequestPool: true,
 		Description: "Name a repository a spec source of a project, one whose approved spec of The Spec the project " +
 			"holds, or change the branch of the source it is, a bearer naming its session in actor, after proving the " +
 			"GitHub App can read it and that branch is the name of a branch it has; a missing branch, a commit SHA, a " +

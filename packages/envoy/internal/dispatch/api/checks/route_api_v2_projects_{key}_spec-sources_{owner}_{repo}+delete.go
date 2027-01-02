@@ -10,7 +10,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodDelete, Pattern: "/projects/{key}/spec-sources/{owner}/{repo}", Caller: core.CallerRule{Kind: core.CallerSettingsOrControllerForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightProjectSettingsForAPI,
+		Sight: core.SightProjectSettingsForAPI, OnRequestPool: true,
 		Description: "Remove a repository from a project's spec sources, a bearer naming its session in the session " +
 			"query parameter. Appends settings.spec_source.updated with deleted true. 204. A repository that is not " +
 			"owner/name is 400 SOURCE_INPUT, one that is no source of the project 404 SOURCE_NOT_FOUND; 404 " +

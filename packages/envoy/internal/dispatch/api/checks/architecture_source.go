@@ -119,7 +119,7 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if unchanged != nil {
-		stored, err := querySources(r.Context(), s.Deps.Store.Pool, `where project_key = $1 and repo = $2`, key, repo)
+		stored, err := querySources(r.Context(), s.StoreOf(r.Context()).Pool, `where project_key = $1 and repo = $2`, key, repo)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -181,19 +181,26 @@ func (s *Server) putArchitectureSourceFrom(w http.ResponseWriter, r *http.Reques
 	source, err := saveSource(access.DefaultBranch == input.Branch)
 	keepImport := false
 	if errors.Is(err, pgx.ErrNoRows) {
+		var mapped bool
+		if err := store.AsOwnerIn(r.Context(), tx, store.OwnerJudgesCheckMap, func(q store.Queryer) error {
+			return q.QueryRow(r.Context(), `select exists (select 1 from ci_check_map_heads
+				where repo = $1 and map_id is not null and commit_sha = $2)`, refs.RepoKey(repo), branchHead).Scan(&mapped)
+		}); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		source, err = architecture.ScanSource(tx.QueryRow(r.Context(), `
 			update architecture_sources
 			set created_by = $3, settings_saves = settings_saves + 1
 			where project_key = $1 and repo = $2
-			  and exists (select 1 from ci_check_map_heads
-				where repo = $4 and map_id is not null and commit_sha = $5)
+			  and $4::boolean
 			  and not exists (
 				select 1 from components c
 				join component_depends d on d.project_key = c.project_key and d.from_id = c.id
 				where c.project_key = architecture_sources.project_key and c.source_id = architecture_sources.id
 				  and d.kind is null)
 			returning `+architecture.SourceColumns,
-			key, repo, actorJSON, refs.RepoKey(repo), branchHead))
+			key, repo, actorJSON, mapped))
 		keepImport = err == nil
 		if errors.Is(err, pgx.ErrNoRows) {
 			source, err = saveSource(false)

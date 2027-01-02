@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The writes of a project's architecture sources and spec sources (`PUT` and `DELETE` of `/api/v1/projects/{key}/architecture-sources/{owner}/{repo}` and `/spec-sources/{owner}/{repo}`, and the same under `/api/v2`) and the imports of its architecture (`POST /api/v1/projects/{key}/architecture-source/sync`, `/architecture-sources/sync` and `/architecture-sources/{owner}/{repo}/sync`, and `POST /api/v2/projects/{key}/architecture-syncs`) are served on the server's request pool. While row security is on or a member is limited, a table that has a row policy is read and written under it. An import itself runs as the tables' owner.
+time: 2027-01-02T12:00:00Z
+custom:
+  Issue: INFRA-7284
