@@ -2172,9 +2172,14 @@ _GOING_BAR_TARGETS = {
         "specs": [
             "e2e/going-plan-card.e2e.ts",
             "e2e/going-plan-carry.e2e.ts",
+            "e2e/going-plan-wait.e2e.ts",
+        ],
+    },
+    "e2e_going_approve_kept": {
+        "projects": ["chromium"],
+        "specs": [
             "e2e/going-plan-choices.e2e.ts",
             "e2e/going-plan-kept.e2e.ts",
-            "e2e/going-plan-wait.e2e.ts",
         ],
     },
     "e2e_going_bar_phone": {
