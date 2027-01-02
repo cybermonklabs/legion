@@ -23,6 +23,8 @@ import (
 // the caller may not see answers like the one that doesn't exist. A limited member gets the key and what include adds, a
 // caller without the person scope gets no default assignee, and left_out names what each doesn't get. An agent of the
 // private project, which wrote the public one's settings, is shown to those who see the private project alone.
+// What left_out names is no right lost: the list of projects, which holds the same members today, refuses the same
+// caller whole.
 func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 	t.Parallel()
 	const (
@@ -58,20 +60,20 @@ func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 	path := func(project string) string { return "/api/v2/projects/" + project + included }
 	type caller struct {
 		name            string
-		send            func(project string) *httptest.ResponseRecorder
+		send            func(path string) *httptest.ResponseRecorder
 		public, private bool
 		leftOut         []string
 	}
 	person := func(name, login string, public, private bool, leftOut ...string) caller {
-		return caller{name, func(project string) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path(project), nil, login)
+		return caller{name, func(path string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, login)
 		}, public, private, leftOut}
 	}
 	full := []caller{
 		person("a member", apitest.BrokerTestPerson, true, true),
 		person("a full member who isn't on the list", outsider, true, false),
-		{ownDaemon + ", whose person isn't on the list", func(project string) *httptest.ResponseRecorder {
-			return rig.Send(t, ownDaemon, http.MethodGet, path(project), nil)
+		{ownDaemon + ", whose person isn't on the list", func(path string) *httptest.ResponseRecorder {
+			return rig.Send(t, ownDaemon, http.MethodGet, path, nil)
 		}, true, true, []string{"default_assignee"}},
 	}
 	ofTheProject := []string{"name", "open_asks", "gated_steps", "default_repository", "proven_sessions", "created_at", "default_assignee"}
@@ -110,6 +112,21 @@ func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 			t.Errorf("%s: the answer names the private project's agent %d times, and the caller sees that project: %t", who, names, as.private)
 		}
 	}
+	requireToday := func(who string, as caller) {
+		t.Helper()
+		for _, list := range []string{"/api/v2/projects", "/api/v2/projects?include=default_assignee"} {
+			want, code := http.StatusOK, ""
+			switch {
+			case slices.Contains(as.leftOut, "name"):
+				want, code = http.StatusForbidden, apicode.RestrictedMember.Name()
+			case strings.Contains(list, "default_assignee") && slices.Contains(as.leftOut, "default_assignee"):
+				want, code = http.StatusForbidden, apicode.OAuthScopeRequired.Name()
+			}
+			if answer := as.send(list); answer.Code != want || !strings.Contains(answer.Body.String(), code) {
+				t.Errorf("%s, at %s, which holds today what left_out names: %d %s, want %d %s", who, list, answer.Code, answer.Body, want, code)
+			}
+		}
+	}
 	limit := func() {
 		testserver.SeedMember(t, rig.Database, rig.Deps, listed, "restricted", apitest.PrivateTestProject)
 		testserver.SeedMember(t, rig.Database, rig.Deps, unlisted, "restricted", apitest.BrokerTestProject)
@@ -122,10 +139,10 @@ func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 		state.RequireRole(t, "the project", func() {
 			for _, caller := range callers {
 				who := "while " + state.Name + ", " + caller.name
-				gone := caller.send(missing)
+				gone := caller.send(path(missing))
 				apitest.RequireRefused(t, gone, http.StatusNotFound, apicode.ProjectNotFound.Name())
 				for project, sees := range map[string]bool{apitest.BrokerTestProject: caller.public, apitest.PrivateTestProject: caller.private} {
-					answer := caller.send(project)
+					answer := caller.send(path(project))
 					if sees {
 						requireProject(who+", at "+project, project, caller, answer)
 						continue
@@ -136,18 +153,21 @@ func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 				}
 			}
 		})
+		for _, caller := range callers {
+			requireToday("while "+state.Name+", "+caller.name, caller)
+		}
 	})
 
 	for table, column := range map[string]string{"issues": "project_key", "architecture_sources": "project_key", "spec_sources": "project_key", "legion_settings": "project"} {
 		storetest.HideFromRequests(t, rig.Database, table, column+` = '`+apitest.BrokerTestProject+`'`)
 	}
-	bare := full[0].send(apitest.BrokerTestProject)
+	bare := full[0].send(path(apitest.BrokerTestProject))
 	apitest.RequireTaken(t, "a member, with the rows of the included parts hidden from the role of requests", bare, http.StatusOK)
 	if read := apitest.DecodeStrict[projects.Project](t, bare); len(*read.Labels) != 0 || len(*read.Sources) != 0 || read.Daemon != nil {
 		t.Errorf("the included parts are %s, want none: the route reads them in the role of requests", bare.Body)
 	}
 	storetest.HideFromRequests(t, rig.Database, "projects", `key = '`+apitest.BrokerTestProject+`'`)
-	apitest.RequireRefused(t, full[0].send(apitest.BrokerTestProject), http.StatusNotFound, apicode.ProjectNotFound.Name())
+	apitest.RequireRefused(t, full[0].send(path(apitest.BrokerTestProject)), http.StatusNotFound, apicode.ProjectNotFound.Name())
 }
 
 func TestOneProjectHoldsAnIncludedPartOnlyWhereItIsAsked(t *testing.T) {
