@@ -884,14 +884,21 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 		composedProcessOf(*live.Locator) != composedProcessOf(prior) {
 		t.Fatalf("A's live claim %+v did not name predecessor locator %+v", live, prior)
 	}
-	if err := m.StopTaskProcess(ctx, returned.start.Generation); err != nil {
-		t.Fatalf("stop the exact predecessor under its recorded generation: %v", err)
+	if err := pods.StopTaskScope(ctx, prior, returned.start.Generation); err != nil {
+		t.Fatalf("end the exact predecessor process: %v", err)
 	}
 	if ticks, live, err := startTicks(returned.start.PID); err != nil || live && ticks == returned.start.StartTicks {
 		t.Fatalf("A's predecessor PID %d at %d ticks still answers: live %t, ticks %d, error %v",
 			returned.start.PID, returned.start.StartTicks, live, ticks, err)
 	}
+	ended, err := pods.Probe(ctx, prior)
+	if err != nil || ended.Kind != runtime.Gone || composedProcessOf(ended.Locator) != composedProcessOf(prior) {
+		t.Fatalf("the runtime did not observe the predecessor exit: %+v (%v)", ended, err)
+	}
+	pods.Emit(ended)
+	composedCapture(t, "parallel-copy-predecessor-observed.json", true)
 	replacement := r.workerForTaskAfter(r.home, r.issue, claim.RoleImplementer, a.start.Task, true, a.start.Generation)
+	composedCapture(t, "parallel-copy-replacement-connected.json", true)
 	r.observeStart("a", replacement.start)
 	if replacement.start.Attempt == a.start.Attempt || replacement.start.Claim != a.start.Claim ||
 		replacement.start.PID == a.start.PID || replacement.start.Generation <= a.start.Generation ||
@@ -929,6 +936,13 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 	}
 	if body, err := os.ReadFile(filepath.Join(cwd(b), progressB)); err != nil || string(body) != progressed {
 		t.Fatalf("B's independent progress file = %q (%v), want %q", body, err, progressed)
+	}
+	const progressAfter, wroteAfter = "other-work-after-replacement.txt", "B wrote after A was replaced\n"
+	if got := b.editCheckout(t, progressAfter, wroteAfter, false); got != localB {
+		t.Fatalf("B wrote after A's replacement at %s, want its unpublished %s", got, localB)
+	}
+	if body, err := os.ReadFile(filepath.Join(cwd(b), progressAfter)); err != nil || string(body) != wroteAfter {
+		t.Fatalf("B's post-replacement progress = %q (%v), want %q", body, err, wroteAfter)
 	}
 	checkB()
 
@@ -978,7 +992,8 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 		"a_previous_report": original.ID, "a_report": changed.ID, "b_report": unchanged.ID,
 		"previous_a_checkout": dirA, "replacement_checkout": dirReplacement, "b_checkout": dirB,
 		"b_unpushed": localB, "b_dirty": fileB, "b_progress": progressB,
-		"replacement_still_writes": true, "stale_stop_refused": true,
+		"b_wrote_after_replacement": true,
+		"replacement_still_writes":  true, "stale_stop_refused": true,
 		"stale_revision_refused": true, "swapped_revision_refused": true,
 	})
 }

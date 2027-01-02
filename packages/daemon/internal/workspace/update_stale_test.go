@@ -1558,6 +1558,16 @@ func TestReplayCleanupKeepsWritesThroughTheDisplacedFile(t *testing.T) {
 	if err := os.Remove(extra); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(archived, original.Mode().Perm()^0o100); err != nil {
+		t.Fatal(err)
+	}
+	if notices, err := RecoveryNotices(copy.ws.Dir, issue); err != nil || len(notices) != 1 ||
+		!strings.Contains(notices[0], filepath.Dir(archived)) || !strings.Contains(notices[0], "contents or file metadata") {
+		t.Errorf("a permission change must not be stated as a contents change: %q (%v)", notices, err)
+	}
+	if err := os.Chmod(archived, original.Mode().Perm()); err != nil {
+		t.Fatal(err)
+	}
 	const late = "the editor wrote after cleanup through its open file\n"
 	if _, err := writer.WriteAt([]byte(late), 0); err != nil {
 		t.Fatal(err)
@@ -1572,7 +1582,7 @@ func TestReplayCleanupKeepsWritesThroughTheDisplacedFile(t *testing.T) {
 		t.Errorf("the live file after the write to the original = %q (%v), want %q", got, err, replayed)
 	}
 	if notices, err := RecoveryNotices(copy.ws.Dir, issue); err != nil || len(notices) != 1 ||
-		!strings.Contains(notices[0], filepath.Dir(archived)) || !strings.Contains(notices[0], "differs from the recorded contents") {
+		!strings.Contains(notices[0], filepath.Dir(archived)) || !strings.Contains(notices[0], "differs from the recorded snapshot") {
 		t.Errorf("the next role cannot locate the late write in %s: %q (%v)", archived, notices, err)
 	}
 }

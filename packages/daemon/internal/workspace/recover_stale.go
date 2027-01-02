@@ -844,7 +844,7 @@ func recoveryNotices(dir, issue string, includeUnchangedArchives bool) ([]string
 			}
 			observation = "No difference was observed when the archive was checked; an editor can still write through an open file."
 		case archiveDifferent:
-			observation = "The archive differs from the recorded contents."
+			observation = "The archive differs from the recorded snapshot in contents or file metadata."
 		case archiveUnverified:
 			observation = "Workspace recovery could not verify the archive's contents."
 		}
