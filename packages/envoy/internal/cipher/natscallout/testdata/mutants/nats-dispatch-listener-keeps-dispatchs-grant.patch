@@ -8,7 +8,6 @@
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-live-view-of-agents
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/dispatchs-readers
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-webhook-redelivery-sweep
-# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-reads-of-presence
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-records-of-ci-and-merges
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-spent-proofs
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-refusal-history

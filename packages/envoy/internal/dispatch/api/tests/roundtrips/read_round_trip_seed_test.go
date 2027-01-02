@@ -194,7 +194,7 @@ const failedRoundTripDeliveries = `
 		from comments c
 		left join issues i on i.key = c.issue_key
 		left join artifacts a on a.id = c.artifact_id
-		where c.ask_id is not null or c.reply_to is not null
+		where (c.ask_id is not null or c.reply_to is not null) and num_nonnulls(c.issue_key, c.artifact_id) > 0
 	), attempts as (
 		insert into comment_deliveries (comment_id, target, attempt, delivery, state, error)
 		select id, 'session:s-refuses', 1, 'btw', 'failed', 'The session refused it.' from replies

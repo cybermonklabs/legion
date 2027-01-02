@@ -186,6 +186,12 @@ func DispatchEndpointsReplyPrefix(machineID string) string {
 	return DispatchReplyPrefix(machineID) + ".endpoints"
 }
 
+// DispatchPublisherReplyPrefix is where the stream acknowledges what Dispatch's own publisher stores
+// (envoybus.ConnectPublisher).
+func DispatchPublisherReplyPrefix(machineID string) string {
+	return DispatchReplyPrefix(machineID) + ".publisher"
+}
+
 func EdgeRelayReplyPrefix(machineID string) string {
 	return bus.RelayReplyPrefix + bus.ListenerSpelling(machineID)
 }
@@ -735,12 +741,14 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // a name as one token, so none of the three calls names one. The auth service refuses the create and the
 // pull on each protected consumer (ProtectedConsumers.Deny).
 //
-// A session's own consumer and a listener's ci-wait-... consumer are not protected, so the three calls
-// reach them too. With them this listener could turn such a consumer onto the session lists, and onto no
-// other subject, since the create's subject carries the filter and the server refuses any other. It could
-// also let the consumer run out. Then that session or that waiter would miss messages. The code makes
-// consumers only under new names, on the lists. This grant acknowledges nothing for a session's consumer,
-// so a message that this listener pulled from it comes again.
+// The three calls reach each consumer outside that inventory, such as a session's own, a listener's
+// ci-wait-... and a program's own (ProgramConsumerName). With them this listener could turn such a consumer
+// onto the session lists, and onto no other subject, since the create's subject carries the filter and the
+// server refuses any other. It could also let the consumer run out. Then the consumer's reader would miss
+// messages. A message that this listener pulled from a session's consumer comes again, since this grant
+// acknowledges nothing there. One that it pulled from a ci-wait-... consumer, which has no
+// acknowledgements, is gone for its reader. So the code of this listener is to make consumers only under
+// new names, on the lists.
 //
 // Dispatch's own rights are not here: a fault in this listener can then not speak as Dispatch, and one
 // in Dispatch cannot take a role from an agent at work.
@@ -974,7 +982,7 @@ func StepDown() Permissions {
 		jsAPI + "CONSUMER.LEADER.STEPDOWN." + native.MailboxStream + ".>",
 		jsAPI + "CONSUMER.LEADER.STEPDOWN." + kvStream + native.FanoutBucket + ".>",
 	}
-	streams := []string{native.MailboxStream, native.RoleMailboxStream}
+	streams := []string{native.MailboxStream}
 	for n := range topology.RoleMailStreams {
 		streams = append(streams, n.Name())
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -44,7 +45,7 @@ func TestTheActualDispatchQueueAndKeyedListenerShareADirectSendSequence(t *testi
 		t.Fatalf("message %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
 	message := decodeRigBody[rigMessage](t, response)
-	attempt := rig.awaitTry(t, "the relay to queue the message", messageTry, settled, message.ID)
+	attempt := rig.awaitTry(t, "the relay to queue the message", settled, message.ID, "session:"+target)
 	if attempt.attempt.State != "queued" || attempt.attempt.Error != nil {
 		t.Fatalf("the message's attempt: %s; want it queued", attempt)
 	}
@@ -64,7 +65,8 @@ func TestTheActualDispatchQueueAndKeyedListenerShareADirectSendSequence(t *testi
 	rig.server.Stop(t)
 
 	request, err := json.Marshal(listenerwire.SendRequest{TargetSession: target, MessageBody: listenerwire.MessageBody{
-		Source: "dispatch", Message: queued.PayloadSummary, Payload: &queued.Payload, IdempotencyKey: message.ID + ":" + rigDeliveryMode,
+		Source: "dispatch", Message: queued.PayloadSummary, Payload: &queued.Payload,
+		IdempotencyKey: model.CommentMentionIdempotencyKey(message.ID, "session:"+target, rigDeliveryMode, 1),
 	}})
 	if err != nil {
 		t.Fatalf("encode the same send for the listener: %v", err)
