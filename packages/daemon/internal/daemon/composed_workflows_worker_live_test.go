@@ -90,6 +90,8 @@ func (o *composedWorkerOutput) Read(p []byte) (int, error) {
 
 type composedWorkerReportInput struct {
 	Facts                                   report.Facts
+	RefuseFacts                             *report.Facts
+	observeRefusal                          func(composedWorkerRefusal)
 	Replay                                  bool
 	AwaitNextTask                           bool
 	ExpectClosedStream                      bool
@@ -131,6 +133,7 @@ type composedWorkerRuntime struct {
 
 type composedLaunch struct {
 	method      string
+	at          time.Time
 	spec        runtime.SpawnSpec
 	sourceIssue string
 	teamIssue   string
@@ -199,7 +202,7 @@ func (r *composedWorkerRuntime) Resume(ctx context.Context, previous *runtime.Lo
 }
 
 func (r *composedWorkerRuntime) recordLaunch(ctx context.Context, method string, spec runtime.SpawnSpec) *composedLaunch {
-	launch := &composedLaunch{method: method, spec: spec, sourceIssue: spec.Issue}
+	launch := &composedLaunch{method: method, at: time.Now().UTC(), spec: spec, sourceIssue: spec.Issue}
 	if task, ok := taskLaunchFrom(ctx); ok {
 		launch.sourceIssue, launch.teamIssue = task.Snapshot.Issue, task.WorkerIssue
 		for _, a := range task.Snapshot.Attempts {
@@ -644,6 +647,13 @@ func (f *composedOutside) submitWorkerReport(w composedWorker, input composedWor
 	if err := w.input.Encode(input); err != nil {
 		f.t.Fatal(err)
 	}
+	if input.RefuseFacts != nil {
+		message := w.read(f.t)
+		if message.Refusal == nil || input.observeRefusal == nil {
+			f.t.Fatalf("the expected negative report returned no consumable refusal: %+v", message)
+		}
+		input.observeRefusal(*message.Refusal)
+	}
 	message := w.read(f.t)
 	if input.OtherSession != "" {
 		if message.Refusal == nil || message.Refusal.Status != http.StatusForbidden ||
@@ -871,7 +881,7 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 			return err
 		}
 		key := uuid.NewString()
-		sendReport := func() (int, http.Header, []byte, error) {
+		sendReport := func(payload []byte, key string) (int, http.Header, []byte, error) {
 			ctx, cancel := replyContext(t)
 			defer cancel()
 			req, err := http.NewRequestWithContext(ctx, http.MethodPut, setup.Dispatch+path, bytes.NewReader(payload))
@@ -898,7 +908,7 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 				return err
 			}
 			client.Transport = wrong
-			status, _, answer, err := sendReport()
+			status, _, answer, err := sendReport(payload, key)
 			if err != nil {
 				return err
 			}
@@ -912,6 +922,26 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 			return err
 		}
 		client.Transport = transport
+		if submission.RefuseFacts != nil {
+			body, err := json.Marshal(report.Submission{Launch: start.Launch, BindingID: start.BindingID, Facts: *submission.RefuseFacts})
+			if err != nil {
+				return err
+			}
+			status, _, answer, err := sendReport(body, uuid.NewString())
+			if err != nil {
+				return err
+			}
+			result := composedWorkerRefusal{Status: status, Session: start.Session}
+			if json.Unmarshal(answer, &result) != nil {
+				return fmt.Errorf("read the stale report response: HTTP %d %s", status, answer)
+			}
+			if err := output.Encode(composedWorkerMessage{Refusal: &result}); err != nil {
+				return err
+			}
+			if status < http.StatusBadRequest {
+				return nil
+			}
+		}
 		if refusal != nil {
 			status, answer := dispatchAnswerWithClient(t, client, setup.Dispatch, http.MethodGet, runPath+"/report", nil, func(*http.Request) {})
 			var missing composedWorkerRefusal
@@ -919,7 +949,7 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 				return fmt.Errorf("stale-completion: wrong worker write left a report or an unexpected read result: HTTP %d %s", status, answer)
 			}
 		}
-		status, headers, answer, err := sendReport()
+		status, headers, answer, err := sendReport(payload, key)
 		if err != nil {
 			return err
 		}
@@ -935,7 +965,7 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 		}
 		var replayed *report.Receipt
 		if submission.Replay {
-			status, headers, repeatedAnswer, err := sendReport()
+			status, headers, repeatedAnswer, err := sendReport(payload, key)
 			if err != nil {
 				return err
 			}
