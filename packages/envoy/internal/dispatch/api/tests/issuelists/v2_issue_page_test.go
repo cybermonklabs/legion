@@ -1209,7 +1209,8 @@ func (s v2PageScope) Hold(t *testing.T, target string, form v2PageForm, plan v2S
 // (TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead and those beside it). The texts at
 // 574fc92a hold none of the filters q, roots, open_asks, unread, claim and check_in, so their forms
 // (board) are left out here; TestEveryV2FormsTotalIsTheCountOfItsReadableIssues counts them, and
-// TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead holds all but check_in to the access rule.
+// TestEachBoardFilterAnswersPBsMemberOnlyWhatItMayRead and the outsider's test beside it hold all
+// but check_in to the access rule.
 // Each corpus's two routes are a test each, so that none holds Bazel's 60 s case cap: this test is
 // AccessTree's GET /api/v2/issues. Production's two are scale tests, which issue_list_scale_test
 // and the Job's scale-tests mode run with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set

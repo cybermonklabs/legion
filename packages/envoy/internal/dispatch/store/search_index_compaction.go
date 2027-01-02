@@ -140,8 +140,9 @@ var ErrSearchItemsRebuilt = errors.New("search_items is being rebuilt, so its se
 // segments in the session that writes one. It wrote nothing out.
 var ErrSearchIndexJoinsInWrites = errors.New("a search index still joins segments in its writes, so it is written out after LeaveSearchIndexJoinsToSteps")
 
-// ErrSearchIndexStepBusy is the answer of CompactSearchIndex and WriteOutSearchIndexes where one waited for
-// a lock until its lock timeout before it began its work on an index.
+// ErrSearchIndexStepBusy is the answer of CompactSearchIndex, WriteOutSearchIndexes and
+// LeaveSearchIndexJoinsToSteps where one waited for a lock until its lock timeout before it began its work
+// on an index.
 var ErrSearchIndexStepBusy = errors.New("the work on a search index waited for a lock until its lock timeout and did nothing")
 
 // ErrSearchIndexStepBesideVacuum is CompactSearchIndex's answer where a VACUUM or an ANALYZE of
@@ -678,7 +679,9 @@ func (s *Store) searchIndexesSavedInto(ctx context.Context, condition string) ([
 // pg_repack answers by ending without its exchange. The change takes SHARE UPDATE EXCLUSIVE on the index
 // alone, which no search, no write of a search item, no step and no VACUUM conflicts with. Another change of
 // the index's options does, and so does a REINDEX CONCURRENTLY: beside one it returns
-// ErrSearchIndexStepBusy after searchIndexOptionLockTimeout.
+// ErrSearchIndexStepBusy after searchIndexOptionLockTimeout. The change waits for that lock before it does
+// anything, so it returns that however late PostgreSQL's answer arrives, where the time decides for a step
+// (ErrSearchIndexStepCut).
 func (s *Store) LeaveSearchIndexJoinsToSteps(ctx context.Context) error {
 	indexes, err := s.searchIndexesSavedInto(ctx, searchIndexesThatJoinInWrites)
 	if err != nil {
@@ -700,9 +703,12 @@ func (s *Store) leaveSearchIndexJoinsToSteps(ctx context.Context, index string) 
 	}
 	defer tx.Rollback(ctx)
 	lockTimeout = min(lockTimeout, searchIndexOptionLockTimeout)
-	started := time.Now()
 	if _, err := tx.Exec(ctx, LockTimeoutSetting(lockTimeout)+"; alter index "+pgx.Identifier{index}.Sanitize()+" set (compaction = 'manual')"); err != nil {
-		return errors.Join(searchIndexStepEnd(err, false, time.Since(started), lockTimeout), fmt.Errorf("leave the joins of %s to the steps: %w", index, err))
+		var busy error
+		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+			busy = ErrSearchIndexStepBusy
+		}
+		return errors.Join(busy, fmt.Errorf("leave the joins of %s to the steps: %w", index, err))
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the option of %s: %w", index, err)
