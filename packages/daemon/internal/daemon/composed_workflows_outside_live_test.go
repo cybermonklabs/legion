@@ -5,6 +5,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -283,6 +284,9 @@ func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.
 	production := workflowProductionEnabled()
 	if !production {
 		dispatchLog = evidenceFile(t, filepath.Join(composedEvidence(t), name+"-dispatch.log"))
+	} else {
+		// The scratch board and browser process register against the same database.
+		dispatchEnv = append(slices.Clone(dispatchEnv), "DISPATCH_SIGNING_KEY="+rand.Text())
 	}
 	board := startScratchDispatchOn(t, scratchDispatchOptions{
 		root: root, natsURL: nats, github: github,
