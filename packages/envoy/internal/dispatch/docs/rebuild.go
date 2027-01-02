@@ -173,14 +173,6 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 				return rebuiltDocument{}, err
 			}
 		}
-		if !open {
-			// kept for one release: stored-ask-state
-			closedStates, err := readIssueAskStateWrites(ctx, tx, artifactID, owner, tree, closedIssueAskState, true)
-			if err != nil {
-				return rebuiltDocument{}, err
-			}
-			made.wroteClosedStates = closedStates.repairLive(tree)
-		}
 		made.rendered.tree = tree
 		switch made.from {
 		case FromSavedVersion:
@@ -197,14 +189,10 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 				return rebuiltDocument{}, err
 			}
 		}
-		switch {
-		case made.from != FromStoredUpdates:
-			made.seed, err = encodeDocumentTreeHolding(tree, stored, nil)
-		case made.wroteClosedStates:
-			made.seed, err = text.held.seedWith(tree)
-		}
-		if err != nil {
-			return rebuiltDocument{}, fmt.Errorf("seed rebuilt document tree: %w", err)
+		if made.from != FromStoredUpdates {
+			if made.seed, err = encodeDocumentTreeHolding(tree, stored, nil); err != nil {
+				return rebuiltDocument{}, fmt.Errorf("seed rebuilt document tree: %w", err)
+			}
 		}
 		return made, nil
 	}
@@ -469,5 +457,4 @@ type rebuiltDocument struct {
 	from              RebuildFrom
 	rendered          renderedTree
 	seed              []byte
-	wroteClosedStates bool
 }

@@ -451,11 +451,6 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 	}
 
 	actor := credit.writer()
-	// kept for one release: stored-ask-state
-	shown, err := shownAsks(ctx, tx, read)
-	if err != nil {
-		return settlementReconciliation{}, err
-	}
 	reconciled := settlementReconciliation{wordings: wordings, sources: credit.askSources, askAuthors: map[string]model.Actor{}}
 	for _, invalid := range invalidBlocks {
 		reason := invalid.reason.Error()
@@ -467,15 +462,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			reconciled.invalid[ask.ID] = reason
 		}
 		reconciled.markInvalid(invalid, owner, artifactID, actor)
-		unread := withoutStoredAskAttributes
-		// kept for one release: stored-ask-state
-		switch source, copied := sources[invalid.id]; {
-		case indexed:
-			unread = keptAskState(shown(ask), "")
-		case copied:
-			unread = keptAskState(shown(source.ask), source.document)
-		}
-		reconciled.repair(invalid.node, invalid.id, unread)
+		reconciled.repair(invalid.node, invalid.id, withoutStoredAskAttributes)
 	}
 	reconciled.copiedFrom = make(map[string]string, len(blocks)+len(invalidBlocks))
 	for _, invalid := range invalidBlocks {
@@ -494,7 +481,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		ask, exists := rows[block.id]
 		if !exists {
 			if source, copied := sources[block.id]; copied {
-				if reconciled.repair(block.node, block.id, askReadableWrite(shown(source.ask), source.document)) {
+				if reconciled.repair(block.node, block.id, askReadableWrite) {
 					reconciled.copied = append(reconciled.copied, copiedBlock{blockID: block.id, source: source})
 				}
 				continue
@@ -512,7 +499,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 				reconciled.askAuthors[block.id] = blockActor
 			}
 			if issueClosed || owner.Retired {
-				reconciled.repair(block.node, block.id, unindexedAskWrite)
+				reconciled.repair(block.node, block.id, askReadableWrite)
 				continue
 			}
 			if unasked != nil {
@@ -539,19 +526,17 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			}
 			reconciled.opened[block.id], reconciled.openings[ask.ID] = ask.ID, opening
 			reconciled.events = append(reconciled.events, settlementEvent{ask: opening})
-			reconciled.repair(block.node, block.id, askReadableWrite(ask, ""))
+			reconciled.repair(block.node, block.id, askReadableWrite)
 			continue
 		}
 		reconciled.indexedAskBlocks = append(reconciled.indexedAskBlocks, block.id)
 		reconciled.readable = append(reconciled.readable, ask.ID)
 
-		stated := false
 		if settlementRetracted(ask) && !issueClosed {
 			var restored *asks.Event
 			if ask, restored, err = asks.Settle(ctx, unsent, owner.lock, ask.ID, asks.NowRestored(actor, time.Now().UTC())); err != nil {
 				return settlementReconciliation{}, fmt.Errorf("restore the ask of block %s: %w", block.id, err)
 			}
-			stated = true
 			reconciled.events = append(reconciled.events, settlementEvent{ask: restored})
 		}
 
@@ -567,16 +552,11 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			reconciled.events = append(reconciled.events, settlementEvent{ask: edited})
 		}
 		repaired := documentOwnerEvent(model.BlockRepaired, owner, artifactID, actor, model.BlockRepairedEventPayload{BlockID: block.id, DisturbedBy: actor})
-		kept := ask
-		// kept for one release: stored-ask-state
-		if !stated {
-			kept = shown(ask)
-		}
 		_, flagged := pmdoc.AskOf(block.node).Invalid()
 		if flagged || slices.ContainsFunc(wordings, func(wording wordingRepair) bool { return wording.blockID == block.id }) {
 			reconciled.events = append(reconciled.events, settlementEvent{event: repaired})
 		}
-		reconciled.repair(block.node, block.id, askReadableWrite(kept, ""))
+		reconciled.repair(block.node, block.id, askReadableWrite)
 	}
 	if issueClosed || owner.Retired || unasked != nil {
 		if err := recordChosenAskAuthors(ctx, tx, artifactID, reconciled.askAuthors); err != nil {
@@ -961,7 +941,18 @@ func clearAskInvalidAttribute(node *pmdoc.Node) bool {
 	return pmdoc.AskOf(node).ClearInvalid()
 }
 
-func unindexedAskWrite(node *pmdoc.Node) bool {
+func withoutStoredAskAttributes(node *pmdoc.Node) bool {
+	changed := false
+	for _, name := range pmdoc.ServerAttributesInMarkdown(node.Type) {
+		if _, held := node.Attrs.Block[name]; held {
+			delete(node.Attrs.Block, name)
+			changed = true
+		}
+	}
+	return changed
+}
+
+func askReadableWrite(node *pmdoc.Node) bool {
 	changed := clearAskInvalidAttribute(node)
 	return withoutStoredAskAttributes(node) || changed
 }

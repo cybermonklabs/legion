@@ -2,7 +2,6 @@ import { DISPATCH_AS_OF_TOKEN_NOT_SERVED } from "@legion/contracts/dispatch-api-
 import {
   DISPATCH_AS_OF_HEADER,
   DISPATCH_AS_OF_NOT_SERVED,
-  DISPATCH_ASKS_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 import { outage } from "@legion/contracts/http-status";
 import { z } from "zod";
@@ -34,14 +33,6 @@ function recordedBody(bytes: Uint8Array): { body: string } | { bodyBase64: strin
   } catch {
     return { bodyBase64: Buffer.from(bytes).toString("base64") };
   }
-}
-
-const LIVE_TEXT_ROUTE = /^\/api\/v1\/artifacts\/[^/?]+\/text(?:\?|$)/;
-
-function fetchWithAsks(url: string, init: RequestInit): Promise<Response> {
-  const headers = new Headers(init.headers);
-  headers.set(DISPATCH_ASKS_HEADER, "1");
-  return fetch(url, { ...init, headers });
 }
 
 export function captureMode(env: Environment): "broker" | "query" {

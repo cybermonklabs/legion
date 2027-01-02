@@ -101,7 +101,6 @@ import {
   DISPATCH_AS_OF_NOT_SERVED,
   DISPATCH_AS_OF_SEARCH_NOT_FILLED,
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
-  DISPATCH_ASKS_HEADER,
   DISPATCH_DOCUMENT_RETIRED_HEADER,
   DISPATCH_DOCUMENT_RETIRED_VALUE,
   DISPATCH_INVALID_AS_OF,
@@ -3089,9 +3088,7 @@ export class DispatchClient {
   }
 
   async #liveText(id: string, query: object | undefined, read: AsOfRead): Promise<ArtifactText> {
-    const path = ["api", "v1", "artifacts", id, "text"];
-    const headers = { [DISPATCH_ASKS_HEADER]: "1" };
-    return this.#read<ArtifactText>(path, query, read, undefined, headers);
+    return this.#read<ArtifactText>(["api", "v1", "artifacts", id, "text"], query, read);
   }
 
   async fileVersion(

@@ -82,7 +82,6 @@ func (s *Server) writeArtifactReadError(w http.ResponseWriter, r *http.Request, 
 		if core.ViewerHidesRows(r.Context()) {
 			code, message := apiaccess.SightNotFound(routing.ProjectPathArtifact, nil)
 			err = core.Errorf(code, "%s", message)
-			w.Header()["Vary"] = slices.DeleteFunc(w.Header()["Vary"], func(name string) bool { return name == contracts.DispatchAsksHeader })
 		}
 	}
 	s.WriteArtifactRowsError(w, r, err)

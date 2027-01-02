@@ -97,11 +97,7 @@ func (s *Server) repairIssueAsksTx(ctx context.Context, tx pgx.Tx, lock store.Ow
 				"issue", issueKey, "open_asks", open, "owes_settlement", len(owing) > 0)
 			return repair, nil
 		}
-		ended, err := s.AskReads().In(tx).EndedUnchecked(documentCtx, issueKey)
-		if err != nil {
-			return repair, err
-		}
-		withdrawal, err := conversationkit.Of(s.Server).AskUses().PrepareLateWithdrawal(documentCtx, ledger, lock, issueKey, closer, ended)
+		withdrawal, err := conversationkit.Of(s.Server).AskUses().PrepareWithdrawal(documentCtx, ledger, lock, issueKey, closer)
 		if err != nil {
 			return repair, err
 		}

@@ -80,26 +80,6 @@ func NodeAnswersUnchecked(ctx context.Context, q store.Queryer, ids []string) (m
 	return answers, nil
 }
 
-// EndedUnchecked reads the asks of a closed issue whose documents show how they ended: those that
-// blocks ask, in the order of their ids.
-func (r *Reads) EndedUnchecked(ctx context.Context, issueKey string) ([]Ask, error) {
-	found, err := r.db.Query(ctx, `select `+placedColumns+` `+placedFrom+`
-		where a.issue_key = $1 and a.state in ('resolved', 'answered') and a.block_id is not null
-		order by a.id`, issueKey)
-	if err != nil {
-		return nil, fmt.Errorf("read the issue's asks: %w", err)
-	}
-	ended, err := pgx.CollectRows(found, func(row pgx.CollectableRow) (Ask, error) { return scanPlaced(row) })
-	if err != nil {
-		return nil, fmt.Errorf("read the issue's asks: %w", err)
-	}
-	pointers := make([]*Ask, len(ended))
-	for index := range ended {
-		pointers[index] = &ended[index]
-	}
-	return ended, r.opened(ctx, pointers)
-}
-
 // Ended is an ask with the document that its text belongs to, as the reader sees it.
 type Ended struct {
 	Ask

@@ -189,7 +189,7 @@ func approvalOrigin(newest model.ArtifactReview) int {
 type versionAsks struct {
 	nodes   map[string]*pmdoc.Node
 	rows    map[string]asks.Ask
-	answers map[string]askNodeAnswer
+	answers map[string]asks.NodeAnswer
 	sources map[string]copiedSource
 }
 
@@ -204,13 +204,12 @@ func asksAgreeWithTheirNodes(ctx context.Context, tx pgx.Tx, artifactID string, 
 	}
 	for id, node := range nodes {
 		if ask, indexed := shown.rows[id]; indexed {
-			if !askAgreesWithItsNode(node, ask, onItsNode(ask, shown.answers)) {
+			if !askAgreesWithItsNode(node, ask) {
 				return versionAsks{}, false, nil
 			}
 			continue
 		}
-		source, copied := shown.sources[id]
-		if !copied || !copyAgreesWithItsSource(node, source, onItsNode(source.ask, shown.answers)) {
+		if _, copied := shown.sources[id]; !copied || flaggedInvalid(node) {
 			return versionAsks{}, false, nil
 		}
 	}
@@ -228,7 +227,6 @@ func readVersionAsks(ctx context.Context, tx pgx.Tx, artifactID string, nodes ma
 	if err != nil {
 		return versionAsks{}, err
 	}
-	// kept for one release: stored-ask-state
 	answers, err := askNodeAnswers(ctx, tx, read.askIDs())
 	if err != nil {
 		return versionAsks{}, err
@@ -250,13 +248,13 @@ func copiedCarryActors(shown versionAsks, approved readVersion) []model.Actor {
 		return nil
 	}
 	before, _ := askNodes(approved.tree)
-	changed := shown.changedSince(before, approved.at)
 	var actors []model.Actor
 	for id, source := range shown.sources {
-		if before[id] != nil && !changed[id] {
+		ask := source.ask
+		shown.answers[ask.ID].ApplyTo(&ask)
+		if before[id] != nil && !endedAfter(ask, approved.at) {
 			continue
 		}
-		ask := onItsNode(source.ask, shown.answers)
 		switch {
 		case ask.Answer != nil:
 			actors = append(actors, model.Actor{Kind: "user", ID: ask.Answer.User})
@@ -338,18 +336,13 @@ func holdsDecision(tree *pmdoc.Node) bool {
 	return held
 }
 
-func copyAgreesWithItsSource(node *pmdoc.Node, source copiedSource, onNode asks.Ask) bool {
-	if _, flagged := pmdoc.AskOf(node).Invalid(); flagged {
-		return false
-	}
-	return showsItsAsksState(node, source.ask, onNode, source.document)
+func flaggedInvalid(node *pmdoc.Node) bool {
+	_, flagged := pmdoc.AskOf(node).Invalid()
+	return flagged
 }
 
-func askAgreesWithItsNode(node *pmdoc.Node, ask, onNode asks.Ask) bool {
-	if _, flagged := pmdoc.AskOf(node).Invalid(); flagged {
-		return false
-	}
-	if !showsItsAsksState(node, ask, onNode, "") {
+func askAgreesWithItsNode(node *pmdoc.Node, ask asks.Ask) bool {
+	if flaggedInvalid(node) {
 		return false
 	}
 	if ask.State == asks.StateOpen {
@@ -357,14 +350,6 @@ func askAgreesWithItsNode(node *pmdoc.Node, ask, onNode asks.Ask) bool {
 	}
 	block, err := parseAskBlock(node)
 	return err == nil && block.asks(ask.Previous())
-}
-
-func showsItsAsksState(node *pmdoc.Node, ask, onNode asks.Ask, copied string) bool {
-	return !withoutStoredAskAttributes(attributesOf(node)) ||
-		// kept for one release: stored-ask-state
-		!keptAskState(onNode, copied)(attributesOf(node)) ||
-		// kept for one release: stored-ask-state
-		!keptAskState(ask, copied)(attributesOf(node))
 }
 
 func attributesOf(node *pmdoc.Node) *pmdoc.Node {

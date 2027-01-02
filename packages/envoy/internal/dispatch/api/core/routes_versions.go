@@ -20,7 +20,6 @@ type RouteRow struct {
 	OwnerRules   []ownerrule.Rule
 	Description  string
 	Handler      http.HandlerFunc
-	VariesOnAsks bool
 	Versions     routing.Versions
 	Internal     InternalAddress
 	Undecoded    bool

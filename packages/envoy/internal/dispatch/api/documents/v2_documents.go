@@ -667,11 +667,8 @@ const ArtifactIncludeText = "include=text adds to each document its canonical ma
 	"its version, the newest version whose stored markdown is that markdown, and unsettled, false there; " +
 	UnsettledText + " (unsettled is null on a row read without include=text); and asks, one entry per ask block in " +
 	"document order, its state and answer read from its ask; and delete_count, how many times the document was " +
-	"deleted, which a write of its content sends back. A reader that sends Dispatch-Asks: 1 is served markdown " +
-	"with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without " +
-	"that header is served the form kept for one release, with selected, answer and invalid taken off every ask block " +
-	"and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms " +
-	"answer the same token. include=blocks adds its blocks; " +
+	"deleted, which a write of its content sends back. The markdown holds " +
+	"none of an ask block's eight server-owned attributes, so it uploads back unchanged. include=blocks adds its blocks; " +
 	"include=text,blocks " +
 	"reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown " +
 	"they index. A file or an image carries neither. A document outside the document schema has no text and no " +

@@ -109,10 +109,3 @@ func (s *Server) closedOwnerRefusal(ctx context.Context, q core.Queryer, viewer 
 	}
 	return true, core.RefuseClosed(open, core.RefusedWhenClosed)
 }
-
-func VaryOnAsks(handler http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Add("Vary", contracts.DispatchAsksHeader)
-		handler(w, r)
-	}
-}

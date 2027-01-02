@@ -1205,12 +1205,6 @@ const (
 	RoleHoldersChangedCode = "ROLE_HOLDERS_CHANGED"
 )
 
-// DispatchAsksHeader is the request header a reader of the text routes (and /api/v2 artifact reads
-// with include=text) sends, as Dispatch-Asks: 1, to say that it reads their asks member and should
-// be served markdown with none of an ask block's eight server-owned attributes. Generated from
-// DISPATCH_ASKS_HEADER in packages/contracts so the server and every client name it once.
-const DispatchAsksHeader = "Dispatch-Asks"
-
 // DispatchDocumentRetiredHeader is the response header on a read of one document whose retirement
 // record holds it at the read's cut (GET /api/v1/artifacts/{id} and the issue and project slug
 // forms), and DispatchDocumentRetiredValue its value, a structured-field true. A retired document

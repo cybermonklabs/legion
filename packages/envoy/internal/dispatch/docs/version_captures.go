@@ -138,38 +138,15 @@ func renderStorable(ctx context.Context, tx pgx.Tx, artifactID string, read func
 }
 
 func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (*pmdoc.Node, error) {
-	// kept for one release: stored-ask-state
-	withAsk, err := keptAskBlocks(ctx, tx, artifactID, tree)
-	if err != nil {
-		return tree, err
-	}
 	return withAskBlocks(tree, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
 		taken := attributesOf(node)
-		strip := withoutStoredAskAttributes
-		// kept for one release: stored-ask-state
-		if withAsk[node.ID()] {
-			strip = withoutUnkeptAskAttributes
-		}
-		if !strip(taken) {
+		if !withoutStoredAskAttributes(taken) {
 			return node, false
 		}
 		copied := *node
 		copied.Attrs = taken.Attrs
 		return &copied, true
 	}), nil
-}
-
-// kept for one release: stored-ask-state
-func keptAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (map[string]bool, error) {
-	kept := false
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		kept = pmdoc.TypeWaitsOnPerson(node.Type) && holdsKeptAskAttribute(node)
-		return !kept
-	})
-	if !kept {
-		return nil, nil
-	}
-	return askBlocksWithAnAsk(ctx, tx, artifactID, tree)
 }
 
 func (s *Service) refuseFailedRoom(room string, state *roomState) error {

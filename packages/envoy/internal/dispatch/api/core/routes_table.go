@@ -22,8 +22,6 @@ type RouteDecl struct {
 	Handler     func(*Server, http.ResponseWriter, *http.Request)
 	Recovery    func(*Server) RecoveryRoute
 
-	VariesOnAsks bool
-
 	Caller routing.Caller
 
 	Successor Successor

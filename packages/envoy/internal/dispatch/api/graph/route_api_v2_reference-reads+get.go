@@ -18,7 +18,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfMemberReads,
 			WriteNote: "Writes nothing itself: each read runs the single read it names, whose own route " +
 				"states what that read writes."},
-		VariesOnAsks: true,
 		Description: fmt.Sprintf("The single reads of many records in one request, each answered as its own route "+
 			"answers it the same caller: read=<path and query of a single read> once per read, at most %d "+
 			"of them, each one of %s; GET /api/v2/reference-reads also takes each one of %s, where a query written after "+

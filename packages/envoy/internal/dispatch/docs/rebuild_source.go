@@ -152,14 +152,6 @@ type storedDocument struct {
 	seed []byte
 }
 
-func (d storedDocument) seedWith(tree *pmdoc.Node) ([]byte, error) {
-	seeded := newDocumentCopy()
-	if err := crdt.ApplyUpdateV1(seeded, d.seed, nil); err != nil {
-		return nil, fmt.Errorf("read the comments of the stored text: %w", err)
-	}
-	return encodeDocumentTreeHolding(tree, tree, seeded.GetMap(marksMapName))
-}
-
 func storedText(source RebuildSource, maxItems int) (held storedDocument, refused, err error) {
 	if source.Refused != nil {
 		return storedDocument{}, source.Refused, nil

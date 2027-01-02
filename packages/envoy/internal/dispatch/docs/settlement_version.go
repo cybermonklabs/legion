@@ -233,6 +233,9 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 		if err := s.endWithoutVersion(ctx, tx, room, st.versioned, st.credit.versionActor(), &st.places); err != nil {
 			return false, err
 		}
+		if err := st.carryToLatestVersion(ctx); err != nil {
+			return false, err
+		}
 	}
 	if err := st.reconciliation.writeOpenedAskTies(ctx, tx, room, settledVersion, st.versioned, offsets); err != nil {
 		return false, err
@@ -260,6 +263,16 @@ func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 		}
 	}
 	return versioning, nil
+}
+
+func (st *settlement) carryToLatestVersion(ctx context.Context) error {
+	if st.issueClosed || st.owner.Retired {
+		return nil
+	}
+	if _, carried := st.ledger.PendingReview(st.room); carried {
+		return nil
+	}
+	return st.service.carryToSavedVersion(ctx, st.tx, st.room, st.latest.Version, st.latest.stored())
 }
 
 func (st *settlement) indexCitedQuestions(ctx context.Context, markdown string, offsets []pmdoc.BlockOffset, written *versionWriteResult) ([]graphstore.Uncaused, bool, error) {

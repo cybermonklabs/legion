@@ -34,7 +34,6 @@ type API interface {
 	SettleIssueDocuments(ctx context.Context, issueKey string) error
 	SettleDocument(ctx context.Context, artifactID string) error
 	PrepareIssueClose(ctx context.Context, issueKey string, deferred []CloseSnapshot) error
-	WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, late *LateStates, copies CopyWrite) error
 	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string, reopened []string) error
 	ClosedIssueVersions(ctx context.Context, issueKey string, restored []model.AskApprovalDocument) ([]ClosedIssueVersion, error)
 	FollowClosedIssueVersions(ctx context.Context, issueKey string, versions []ClosedIssueVersion) error
@@ -43,18 +42,12 @@ type API interface {
 	ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error)
 	PreviewEdit(ctx context.Context, artifactID string, ops []model.EditOp, base model.EditPrecondition) (before, after, token string, err error)
 	PreviewSuggestion(ctx context.Context, artifactID, quote, replacement string, occurrence *int) (before, after, token string, err error)
-	// kept for one release: stored-ask-state
-	KeepAskBlockInStep(ctx context.Context, ask asks.Ask, actor model.Actor) error
 	SetAskBlockText(ctx context.Context, artifactID, blockID string, edit AskBlockEdit, actor model.Actor, precondition *model.EditPrecondition) (AskBlockText, error)
 	TextWithAsks(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error)
 	TextsWithAsks(ctx context.Context, artifactIDs []string, withBlocks bool) ([]AskedText, error)
-	// kept for one release: stored-ask-state
-	KeptText(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error)
-	// kept for one release: stored-ask-state
-	KeptTexts(ctx context.Context, artifactIDs []string, withBlocks bool) ([]AskedText, error)
-	VersionAskedText(ctx context.Context, artifactID string, stored versions.Stored, withBlocks, kept bool) (AskedText, error)
+	VersionAskedText(ctx context.Context, artifactID string, stored versions.Stored, withBlocks bool) (AskedText, error)
 	ScheduleSettlement(artifactID string)
-	SettleCopiesOf(ctx context.Context, ask asks.Ask) error
+	SettleDocumentsOf(ctx context.Context, ask asks.Ask) error
 	MarkQuote(ctx context.Context, artifactID string, mark MarkSpec, quote string, occurrence *int) (Anchored, error)
 	VerifyQuoteSnapshot(ctx context.Context, artifactID string, encoded []byte) error
 	VerifyMark(ctx context.Context, artifactID string, kind MarkKind, id string) (Anchored, error)

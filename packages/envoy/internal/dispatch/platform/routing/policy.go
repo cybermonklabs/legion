@@ -127,7 +127,6 @@ type Policy struct {
 	CallerIntrospection     bool
 	CreatesCredential       bool
 	CreatesCredentialStates []string
-	VariesOnAsks            bool
 	BodyLimit               BodyLimit
 	NoRequestKey            bool
 	SessionOwnsKey          bool

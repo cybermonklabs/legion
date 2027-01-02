@@ -59,7 +59,6 @@ import {
 import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   DISPATCH_AS_OF_HEADER,
-  DISPATCH_ASKS_HEADER,
   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_MESSAGE_SOURCE_HEADER,
@@ -271,8 +270,6 @@ export type ReferenceSourceKind = NonNullable<
 >;
 
 export const REQUEST_DEADLINE_MS = 30_000;
-
-const readsAsks: RequestInit = { headers: [[DISPATCH_ASKS_HEADER, "1"]] };
 
 const probesHistory: HeadersInit = [[DISPATCH_AGENT_HISTORY_PROBE_HEADER, "true"]];
 
@@ -2488,7 +2485,7 @@ export class DispatchApiClient {
   }
 
   getArtifactText(id: string) {
-    return this.read("/api/v1/artifacts/{id}/text", { id }, undefined, readsAsks);
+    return this.read("/api/v1/artifacts/{id}/text", { id });
   }
 
   getIssueArtifactTextWithBlocks(key: string, slug: string) {
@@ -2503,19 +2500,9 @@ export class DispatchApiClient {
 
   ownerArtifactText(owner: { issue: string } | { project: string }, slug: string) {
     if ("issue" in owner) {
-      return this.read(
-        "/api/v1/issues/{key}/artifacts/{slug}/text",
-        { key: owner.issue, slug },
-        undefined,
-        readsAsks
-      );
+      return this.read("/api/v1/issues/{key}/artifacts/{slug}/text", { key: owner.issue, slug });
     }
-    return this.read(
-      "/api/v1/projects/{key}/artifacts/{slug}/text",
-      { key: owner.project, slug },
-      undefined,
-      readsAsks
-    );
+    return this.read("/api/v1/projects/{key}/artifacts/{slug}/text", { key: owner.project, slug });
   }
 
   rebuildArtifact(

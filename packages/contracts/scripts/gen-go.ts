@@ -38,7 +38,6 @@ import {
   DISPATCH_AS_OF_NOT_SERVED,
   DISPATCH_AS_OF_SEARCH_NOT_FILLED,
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
-  DISPATCH_ASKS_HEADER,
   DISPATCH_DELEGATION_ONLY_TOKEN,
   DISPATCH_DOCUMENT_RETIRED_HEADER,
   DISPATCH_DOCUMENT_RETIRED_VALUE,
@@ -1567,12 +1566,6 @@ const (
 	FenceNotCheckedCode    = ${JSON.stringify(FENCE_NOT_CHECKED_CODE)}
 	RoleHoldersChangedCode = ${JSON.stringify(ROLE_HOLDERS_CHANGED_CODE)}
 )
-
-// DispatchAsksHeader is the request header a reader of the text routes (and /api/v2 artifact reads
-// with include=text) sends, as Dispatch-Asks: 1, to say that it reads their asks member and should
-// be served markdown with none of an ask block's eight server-owned attributes. Generated from
-// DISPATCH_ASKS_HEADER in packages/contracts so the server and every client name it once.
-const DispatchAsksHeader = ${JSON.stringify(DISPATCH_ASKS_HEADER)}
 
 // DispatchDocumentRetiredHeader is the response header on a read of one document whose retirement
 // record holds it at the read's cut (GET /api/v1/artifacts/{id} and the issue and project slug

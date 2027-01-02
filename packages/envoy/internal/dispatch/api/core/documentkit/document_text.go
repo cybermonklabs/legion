@@ -42,26 +42,17 @@ func ShapeTextAsks(reader *texttrees.Reader, asks []displaymodel.TextAskWithTree
 	}
 }
 
-func ReadsAsks(r *http.Request) bool {
-	return r.Header.Get(contracts.DispatchAsksHeader) == "1"
-}
-
-func (s *Server) DocumentText(ctx context.Context, artifactID, place string, withBlocks, kept bool) (ArtifactText, error) {
+func (s *Server) DocumentText(ctx context.Context, artifactID, place string, withBlocks bool) (ArtifactText, error) {
 	var text docs.AskedText
 	var blocks *[]model.ArtifactBlock
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		var err error
-		if text, blocks, err = s.artifactTextAtTheCut(ctx, artifactID, place, withBlocks, kept); err != nil {
+		if text, blocks, err = s.artifactTextAtTheCut(ctx, artifactID, place, withBlocks); err != nil {
 			return ArtifactText{}, err
 		}
 	} else {
-		read := s.Deps.Docs.TextWithAsks
-		// kept for one release: stored-ask-state
-		if kept {
-			read = s.Deps.Docs.KeptText
-		}
 		var err error
-		if text, err = read(ctx, artifactID, withBlocks); err != nil {
+		if text, err = s.Deps.Docs.TextWithAsks(ctx, artifactID, withBlocks); err != nil {
 			return ArtifactText{}, err
 		}
 		if withBlocks {
@@ -71,8 +62,7 @@ func (s *Server) DocumentText(ctx context.Context, artifactID, place string, wit
 			blocks = textBlocks(text.Blocks)
 		}
 	}
-	// kept for one release: stored-ask-state
-	version, unsettled, err := s.versionOfText(ctx, artifactID, text.Kept)
+	version, unsettled, err := s.versionOfText(ctx, artifactID, text.Markdown)
 	if err != nil {
 		return ArtifactText{}, err
 	}
@@ -93,11 +83,11 @@ func answeredText(text docs.AskedText, blocks *[]model.ArtifactBlock, version *i
 	}
 }
 
-func (s *Server) documentTexts(ctx context.Context, artifactIDs, places []string, withBlocks, kept bool) ([]ArtifactText, error) {
+func (s *Server) documentTexts(ctx context.Context, artifactIDs, places []string, withBlocks bool) ([]ArtifactText, error) {
 	if _, atCut := asof.CutFrom(ctx); atCut || len(artifactIDs) == 1 {
 		texts := make([]ArtifactText, len(artifactIDs))
 		for index, artifactID := range artifactIDs {
-			text, err := s.DocumentText(ctx, artifactID, places[index], withBlocks, kept)
+			text, err := s.DocumentText(ctx, artifactID, places[index], withBlocks)
 			if err != nil {
 				return nil, core.UnreadDocument(artifactID, err)
 			}
@@ -105,12 +95,7 @@ func (s *Server) documentTexts(ctx context.Context, artifactIDs, places []string
 		}
 		return texts, nil
 	}
-	read := s.Deps.Docs.TextsWithAsks
-	// kept for one release: stored-ask-state
-	if kept {
-		read = s.Deps.Docs.KeptTexts
-	}
-	asked, askErr := read(ctx, artifactIDs, withBlocks)
+	asked, askErr := s.Deps.Docs.TextsWithAsks(ctx, artifactIDs, withBlocks)
 	texts, err := s.describedTexts(ctx, artifactIDs[:len(asked)], asked, withBlocks)
 	if err != nil {
 		return nil, err
@@ -141,8 +126,7 @@ func (s *Server) describedTexts(ctx context.Context, artifactIDs []string, texts
 			})
 			refs.QueueBlockEmbeddingStates(batch, refs.DocumentWindowKind, artifactID, &reads[index].embedding)
 		}
-		// kept for one release: stored-ask-state
-		batch.Queue(versionOfTextStatement, artifactID, texts[index].Kept).QueryRow(func(row pgx.Row) error {
+		batch.Queue(versionOfTextStatement, artifactID, texts[index].Markdown).QueryRow(func(row pgx.Row) error {
 			var err error
 			reads[index].versions, err = scanVersionsOfText(row)
 			return err
@@ -162,8 +146,7 @@ func (s *Server) describedTexts(ctx context.Context, artifactIDs []string, texts
 	answers := make([]ArtifactText, len(texts))
 	for index, text := range texts {
 		read := &reads[index]
-		// kept for one release: stored-ask-state
-		version, unsettled, err := s.versionHolding(ctx, artifactIDs[index], text.Kept, read.versions)
+		version, unsettled, err := s.versionHolding(ctx, artifactIDs[index], text.Markdown, read.versions)
 		if err != nil {
 			return nil, err
 		}

@@ -15,7 +15,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodGet, Pattern: "/artifacts/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight:        routing.SightPath,
 		Read:         core.AnswersAtACut(ArtifactIncludeRead, documentAtACut+" version= reads that version as it stood then, and one made after the cut is 404 VERSION_NOT_FOUND."),
-		VariesOnAsks: true,
 		Description: "Read one artifact, of any owner and any kind. " +
 			ArtifactRowText + " " + ArtifactIncludeText + " " + artifactRetiredText + " " +
 			"version=<number> reads one version: selected_version holds what Dispatch recorded of it (its number, whether it is a named one, its summary, authors, time, size, type and hash, " +

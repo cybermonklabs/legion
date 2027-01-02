@@ -111,8 +111,7 @@ func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 		}
 	}
 	if len(textRows) > 0 {
-		// kept for one release: stored-ask-state
-		texts, err := s.documentTexts(ctx, ids, places, include.Blocks, !ReadsAsks(r))
+		texts, err := s.documentTexts(ctx, ids, places, include.Blocks)
 		if err != nil {
 			return nil, err
 		}

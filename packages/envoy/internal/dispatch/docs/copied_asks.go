@@ -480,20 +480,29 @@ func documentOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactO
 	return owner, nil
 }
 
-func (s *Service) SettleCopiesOf(ctx context.Context, ask asks.Ask) error {
+// SettleDocumentsOf owes a settlement to the document that asks ask and to each that copies it. The
+// settlement carries an approval that the ask's end brings back.
+func (s *Service) SettleDocumentsOf(ctx context.Context, ask asks.Ask) error {
 	tx, document, err := blockAskDocument(ctx, ask)
 	if err != nil {
 		return err
 	}
-	if _, _, err := lockArtifactOwner(ctx, tx, document.artifactID); err != nil {
-		return err
-	}
-	copies, err := owedCopiesOf(ctx, tx, document)
+	retired, err := retiredUnderOwnerLock(ctx, tx, document.artifactID)
 	if err != nil {
 		return err
 	}
+	owing, err := owedCopiesOf(ctx, tx, document)
+	if err != nil {
+		return err
+	}
+	if !retired {
+		if err := markSettlementPending(ctx, tx, []string{document.artifactID}, nil, false, true, nil, false); err != nil {
+			return err
+		}
+		owing = append(owing, document.artifactID)
+	}
 	ledger := ledgerFrom(ctx)
-	ledger.owedSettlements = append(ledger.owedSettlements, copies...)
+	ledger.owedSettlements = append(ledger.owedSettlements, owing...)
 	return nil
 }
 

@@ -235,7 +235,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	}
 	s.logDroppedImageLinks(artifactID, made.droppedLinks)
 	s.logExcusedBlocks(artifactID, made.excused)
-	if contentChanged && !isLifecycleWrite(ctx) {
+	if contentChanged {
 		s.creditLiveWrite(op.write, actor)
 		maps.DeleteFunc(added, func(id string, _ struct{}) bool {
 			_, excluded := op.write.renamedAskBlockIDs[id]

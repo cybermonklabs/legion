@@ -17,7 +17,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read: core.AnswersAtACut(ArtifactIncludeRead, "At a cut the route lists the documents, files and images that the project held then, its own and its issues' but the issues' specs, "+
 			"issue=none its own, and slug= those at that slug or of that file name then. "+documentListAtACut+
 			" issue=<key> and reference= are 400 AS_OF_NOT_SERVED too. A project made after the cut is 404 PROJECT_NOT_FOUND."),
-		VariesOnAsks: true,
 		Description: "List a project's documents, files and images, oldest first: its own and its issues' " +
 			"but the issues' specs. issue=none keeps the project's own, which no issue holds, and issue=<key> one issue's. " +
 			ArtifactRowText + " A retired document is left out unless slug= names its exact slug. " +

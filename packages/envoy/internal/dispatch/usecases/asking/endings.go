@@ -79,9 +79,7 @@ func (a *Asks) answer(ctx context.Context, askID string, answer Answer, who mode
 		if err != nil {
 			return err
 		}
-		answered := current.Ask
-		answered.State, answered.Answer = asks.StateAnswered, &given
-		if err := a.keepBlock(joined, current.Ask, answered, who); err != nil {
+		if err := a.settleDocuments(joined, current.Ask); err != nil {
 			return err
 		}
 		ending := asks.NowAnswered(given, who, named.Targets)
@@ -194,9 +192,7 @@ func (a *Asks) closeOnce(
 			return err
 		}
 		resolution := resolve(now)
-		closed := current.Ask
-		closed.State = asks.StateResolved
-		if err := a.keepBlock(joined, current.Ask, closed, who); err != nil {
+		if err := a.settleDocuments(joined, current.Ask); err != nil {
 			return err
 		}
 		written.Ask, event, err = a.settle(joined, ledger, lock, current.Ask.ID, asks.NowResolved(resolution), who, &dismissed, nil)
@@ -263,15 +259,11 @@ func dismissOwnReply(ledger *docs.Ledger, settled asks.Ask, who model.Actor, dis
 	})
 }
 
-func (a *Asks) keepBlock(ctx context.Context, ask, closed asks.Ask, who model.Actor) error {
+func (a *Asks) settleDocuments(ctx context.Context, ask asks.Ask) error {
 	if ask.BlockID == nil {
 		return nil
 	}
-	if err := a.Docs.SettleCopiesOf(ctx, ask); err != nil {
-		return err
-	}
-	// kept for one release: stored-ask-state
-	return a.Docs.KeepAskBlockInStep(ctx, closed, who)
+	return a.Docs.SettleDocumentsOf(ctx, ask)
 }
 
 func refuseAnswered(ask asks.Ask, replaces *time.Time) error {
