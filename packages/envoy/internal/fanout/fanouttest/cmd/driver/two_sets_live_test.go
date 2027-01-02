@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -30,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natslayout"
 )
@@ -55,6 +57,13 @@ type twoSets struct {
 	w         *writer
 	here      []string
 	away      time.Duration
+	// stood counts the copies of each message in the mailboxes below the number next.
+	stood map[mail]int
+	next  uint64
+	// waitsForAll makes each break, and the end, wait until every session has its mail. The read service tells a
+	// session whose question met a store without a leader to ask again after 5 to 30 seconds, so that takes longer
+	// than the programs need to go on.
+	waitsForAll bool
 }
 
 type serverSet struct {
@@ -103,13 +112,13 @@ func startTwoSets(t *testing.T) *twoSets {
 	for _, account := range []string{natslayout.MailboxesAccount, natslayout.StoreAccount} {
 		seeds[account], makers[account] = testnats.User(t)
 	}
-	mail := testnats.StartClusterOnDiskWithSeed(t, 3, nativeConfig(t, keys, makers), seeds[natslayout.MailboxesAccount])
+	second := testnats.StartClusterOnDiskWithSeed(t, 3, nativeConfig(t, keys, makers), seeds[natslayout.MailboxesAccount])
 	s.native = map[string]*nats.Conn{}
 	for _, account := range layout.Accounts {
 		if seeds[account.Name] == "" {
 			continue
 		}
-		conn, err := testnats.ConnectSeed(t, mail.URL(), seeds[account.Name], comesBack)
+		conn, err := testnats.ConnectSeed(t, second.URL(), seeds[account.Name], comesBack)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -121,8 +130,8 @@ func startTwoSets(t *testing.T) *twoSets {
 	s.makesStores(64 << 20)
 
 	a := &twoSets{
-		servers: s, programs: map[string]*cmdtest.Process{}, away: time.Duration(setting(t, awaySetting, 3)) * time.Second,
-		log: &serverSet{log, t, map[string]nats.JetStreamContext{}}, mail: &serverSet{mail, t, map[string]nats.JetStreamContext{}},
+		servers: s, programs: map[string]*cmdtest.Process{}, stood: map[mail]int{}, next: 1, away: time.Duration(setting(t, awaySetting, 3)) * time.Second,
+		log: &serverSet{log, t, map[string]nats.JetStreamContext{}}, mail: &serverSet{second, t, map[string]nats.JetStreamContext{}},
 	}
 	for stream := range s.js.StreamNames() {
 		a.log.streams[stream] = s.js
@@ -133,14 +142,14 @@ func startTwoSets(t *testing.T) *twoSets {
 			a.mail.streams[stream] = js
 		}
 	}
-	logs, mails := strings.Join(log.URLs(), ","), strings.Join(mail.URLs(), ",")
+	logs, mails := strings.Join(log.URLs(), ","), strings.Join(second.URLs(), ",")
 	process, token := s.startsAuth(keys, "BROKER_NATIVE_NATS_URLS="+mails)
 	a.programs["the auth service"] = process
 	a.runs("fanout", "ENVOY_FANOUT_HEALTH_PORT", "NATS_URLS="+logs, "NATIVE_NATS_URLS="+mails, "ENVOY_FANOUT_NATS_TOKEN_FILE="+s.token)
 	s.comparesTheLists()
 	a.runs("catchup", "ENVOY_CATCHUP_HEALTH_PORT", "ENVOY_CATCHUP_NATS_URLS="+logs, "ENVOY_CATCHUP_NATIVE_NATS_URLS="+mails, "ENVOY_CATCHUP_NATS_TOKEN_FILE="+s.token)
 
-	s.urls, s.login = mail.URLs(), append(s.login, "-log-servers="+logs)
+	s.urls, s.login = second.URLs(), append(s.login, "-log-servers="+logs)
 	here := []string{"stays", "changes", "ends"}
 	a.d = startDrivers(t, s, 1, (len(here)+1)*sets)
 	a.d.tell(driver.AskCome)
@@ -288,23 +297,61 @@ func (a *twoSets) writtenFromNow() uint64 {
 	})
 }
 
-// worksAgain returns once the log takes a message of the writer, every session has one that was written from now on, and
-// the read service has answered a receipt for one.
+// readsTheMailboxes counts the copies that have come since the last time. It is false where the servers do not say now.
+func (a *twoSets) readsTheMailboxes() bool {
+	a.t.Helper()
+	js := a.mail.streams[native.MailboxStream]
+	info, err := js.StreamInfo(native.MailboxStream)
+	for ; err == nil && a.next <= info.State.LastSeq; a.next++ {
+		var raw *nats.RawStreamMsg
+		if raw, err = js.GetMsg(native.MailboxStream, a.next); errors.Is(err, nats.ErrMsgNotFound) {
+			err = nil
+			continue
+		} else if err != nil {
+			break
+		}
+		header, unread := native.ParseCopyHeader(raw.Header)
+		session, _, is := native.ParseSessionMailbox(raw.Subject)
+		if unread != nil || !is || header.Kind != native.SessionMailCopyKindMessage {
+			a.t.Fatalf("copy %d is on %s, and of the kind %q (%v)", a.next, raw.Subject, header.Kind, unread)
+		}
+		a.stood[mail{session, int64(header.LogSeq)}]++
+	}
+	return err == nil
+}
+
+// worksAgain returns once the log takes a message of the writer, each session's mailbox has one that was written from
+// now on, and the read service has given such a one to a session and answered the receipt for it.
 func (a *twoSets) worksAgain(after string) {
 	a.t.Helper()
 	began := time.Now()
-	from := a.writtenFromNow()
-	testwait.UntilPolling(a.t, 200*time.Millisecond, "each session to have new mail, and the read service to answer a receipt, after "+after, func() (string, bool) {
+	from := int64(a.writtenFromNow())
+	testwait.UntilPolling(a.t, 200*time.Millisecond, "each mailbox to have new mail, and the read service to answer a receipt, after "+after, func() (string, bool) {
 		a.requireAllRun()
-		reached, receipts := a.d.tell(driver.AskState).Reached, 0
+		a.readsTheMailboxes()
+		without := map[string]bool{}
+		for _, session := range a.here {
+			without[session] = true
+		}
+		for m := range a.stood {
+			if m.log >= from {
+				delete(without, m.session)
+			}
+		}
+		receipts := 0
 		for _, line := range a.d.table(driver.MessagesFile) {
-			if uint64(a.d.number(line[1])) >= from && line[3] != "" {
+			if a.d.number(line[1]) >= from && line[3] != "" {
 				receipts++
 			}
 		}
-		return fmt.Sprintf("every session has reached message %d of %d, and %d receipts are answered, words %v", reached, from, receipts, a.d.words()), reached >= from && receipts != 0
+		return fmt.Sprintf("from message %d on, %d mailboxes have none, such as %v, and %d receipts are answered, words %v",
+			from, len(without), some(slices.Sorted(maps.Keys(without))), receipts, a.d.words()), len(without) == 0 && receipts != 0
 	})
 	a.t.Logf("every program works again %s after %s", time.Since(began).Round(time.Millisecond), after)
+	if a.waitsForAll {
+		a.d.waits("every session to have new mail after "+after, func(state driver.State) bool { return int64(state.Reached) >= from })
+		a.t.Logf("every session has new mail %s after %s", time.Since(began).Round(time.Millisecond), after)
+	}
 }
 
 func (s *serverSet) whole() {
@@ -350,6 +397,7 @@ func (a *twoSets) goesAway(of string, set *serverSet) {
 }
 
 // signedInSince counts the sessions, and names the programs, that hold a login at the servers which began after since.
+// The test's own users sign in by key and have no such name.
 func (s *serverSet) signedInSince(since time.Time) (sessions int, programs []string) {
 	s.t.Helper()
 	names := map[string]bool{}
@@ -360,22 +408,24 @@ func (s *serverSet) signedInSince(since time.Time) (sessions int, programs []str
 		}
 		for _, connection := range open.Conns {
 			if connection.Start.After(since) {
-				names[connection.NameTag] = true
+				names[connection.AuthorizedUser] = true
 			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(names)) {
-		if strings.HasPrefix(name, "session/") {
+		kind, _, named := strings.Cut(name, "/")
+		switch {
+		case kind == "session":
 			sessions++
-		} else {
+		case named:
 			programs = append(programs, name)
 		}
 	}
 	return sessions, programs
 }
 
-// requireEachMessageOnce ends the writing, and requires each message that the log took, and no other, at each of its
-// sessions once.
+// requireEachMessageOnce ends the writing, and requires each message that the log took, and no other, in the mailbox of
+// each of its sessions once. Each session must have got its own once too, up to the newest one that it has got.
 func (a *twoSets) requireEachMessageOnce() {
 	a.t.Helper()
 	a.w.stop()
@@ -409,25 +459,39 @@ func (a *twoSets) requireEachMessageOnce() {
 			a.t.Errorf("the log said that it holds %s under %d, and has it under %d", name, at, inLog[name])
 		}
 	}
-	a.d.waits("every session to have its mail", func(state driver.State) bool { return state.Got >= int64(len(a.d.owed)) })
-	a.d.tell(driver.AskLeave)
-	times := map[mail]int{}
-	for _, line := range a.d.table(driver.MessagesFile) {
-		times[mail{line[0], a.d.number(line[1])}]++
+	testwait.UntilPolling(a.t, 200*time.Millisecond, "each mailbox to have its mail", func() (int, bool) {
+		a.requireAllRun()
+		return len(a.stood), a.readsTheMailboxes() && len(a.stood) >= len(a.d.owed)
+	})
+	if a.waitsForAll {
+		a.d.waits("every session to have its mail", func(state driver.State) bool { return state.Got >= int64(len(a.d.owed)) })
 	}
-	for m, n := range times {
+	a.d.tell(driver.AskLeave)
+	got, newest := map[mail]int{}, map[string]int64{}
+	for _, line := range a.d.table(driver.MessagesFile) {
+		m := mail{line[0], a.d.number(line[1])}
+		got[m]++
+		newest[m.session] = max(newest[m.session], m.log)
+	}
+	a.requireOnce("the mailbox of %s has message %d %d times", a.stood, func(mail) bool { return true })
+	a.requireOnce("%s got message %d %d times", got, func(m mail) bool { return a.waitsForAll || m.log <= newest[m.session] })
+	tries, yes := a.w.counts()
+	a.t.Logf("of %d messages the log took %d and said so for %d; each of their %d copies stands once, and the sessions have got %d", tries, len(inLog), yes, len(a.d.owed), len(got))
+	a.requireAllRun()
+}
+
+func (a *twoSets) requireOnce(wrong string, came map[mail]int, due func(mail) bool) {
+	a.t.Helper()
+	for m, n := range came {
 		if n != 1 || !a.d.owed[m] {
-			a.t.Errorf("%s got message %d %d times, and it is its mail: %t", m.session, m.log, n, a.d.owed[m])
+			a.t.Errorf(wrong+", and it is its mail: %t", m.session, m.log, n, a.d.owed[m])
 		}
 	}
 	for m := range a.d.owed {
-		if times[m] == 0 {
-			a.t.Errorf("%s never got message %d, which the log holds", m.session, m.log)
+		if came[m] == 0 && due(m) {
+			a.t.Errorf(wrong+", and the log holds it", m.session, m.log, 0)
 		}
 	}
-	tries, yes := a.w.counts()
-	a.t.Logf("of %d messages the log took %d and said so for %d; each of their %d copies came once", tries, len(inLog), yes, len(a.d.owed))
-	a.requireAllRun()
 }
 
 func eachServerOfTheLogRestarts(a *twoSets)  { a.restartsEach("the log", a.log) }
@@ -435,10 +499,11 @@ func eachServerOfTheMailRestarts(a *twoSets) { a.restartsEach("the mail", a.mail
 func theServersOfTheMailAreAway(a *twoSets)  { a.goesAway("the servers of the mail", a.mail) }
 func theServersOfTheLogAreAway(a *twoSets)   { a.goesAway("the servers of the log", a.log) }
 
-func worksOn(t *testing.T, breaks ...func(*twoSets)) {
+func worksOn(t *testing.T, waitsForAll bool, breaks ...func(*twoSets)) {
 	t.Helper()
 	began := time.Now()
 	a := startTwoSets(t)
+	a.waitsForAll = waitsForAll
 	a.worksAgain("the start")
 	t.Logf("everything runs after %s", time.Since(began).Round(time.Millisecond))
 	for _, happens := range breaks {
@@ -448,24 +513,24 @@ func worksOn(t *testing.T, breaks ...func(*twoSets)) {
 }
 
 func TestWorkGoesOnWhileEachServerOfTheLogRestartsOfTwoSets(t *testing.T) {
-	worksOn(t, eachServerOfTheLogRestarts)
+	worksOn(t, false, eachServerOfTheLogRestarts)
 }
 
 func TestWorkGoesOnWhileEachServerOfTheMailRestartsOfTwoSets(t *testing.T) {
-	worksOn(t, eachServerOfTheMailRestarts)
+	worksOn(t, false, eachServerOfTheMailRestarts)
 }
 
 func TestWorkGoesOnAfterTheServersOfTheMailWereAwayOfTwoSets(t *testing.T) {
-	worksOn(t, theServersOfTheMailAreAway)
+	worksOn(t, false, theServersOfTheMailAreAway)
 }
 
 func TestWorkGoesOnAfterTheServersOfTheLogWereAwayOfTwoSets(t *testing.T) {
-	worksOn(t, theServersOfTheLogAreAway)
+	worksOn(t, false, theServersOfTheLogAreAway)
 }
 
 func TestWorkGoesOnThroughEveryBreakOfTwoSets(t *testing.T) {
 	if os.Getenv(awaySetting) == "" {
 		t.Skipf("all breaks in one run take minutes: set %s to how long a set of servers is away", awaySetting)
 	}
-	worksOn(t, eachServerOfTheLogRestarts, eachServerOfTheMailRestarts, theServersOfTheMailAreAway, theServersOfTheLogAreAway)
+	worksOn(t, true, eachServerOfTheLogRestarts, eachServerOfTheMailRestarts, theServersOfTheMailAreAway, theServersOfTheLogAreAway)
 }
