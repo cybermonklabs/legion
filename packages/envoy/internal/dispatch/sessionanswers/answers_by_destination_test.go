@@ -30,18 +30,21 @@ const recipientsIndex = "event_recipients_session"
 const eventsKey = "events_pkey"
 
 // askPayloadIndex is the index answer_events reads the listed asks' ask.answered events through,
-// by their payload id.
+// by their payload id. The one other read of events the statement makes of a post is of its
+// receipts, by the post (isKindLookup).
 const askPayloadIndex = "events_ask_payload_id"
 
 // TestTheAnswersReadAnswersMainsRows holds the answers read (query) to the rows main's read
-// (mainQuery) answers, over the answers fixture.
+// (mainQuery) answers over the answers fixture, as release 1 departs from them on purpose: every
+// message the base writes is a comment with the same id, which the read lists once
+// (releaseOneRows).
 //
 // It first takes the inventory of the fixture: the list the reader reads over it must hold an
 // item of each kind and of each relation the list holds, so the rows compared below hold every
 // kind of item. Then, over the fixture as written and after each edit of an item, the two
-// statements must answer the same rows, column for column and in the same order, for the reader
-// and for two other sessions, with the window's start 72 hours and 7 days back. A window of 7
-// days holds the reader's deliveries 4 to 6 days old too.
+// statements must answer the same rows by that rule, column for column and in the same order, for
+// the reader and for two other sessions, with the window's start 72 hours and 7 days back. A window
+// of 7 days holds the reader's deliveries 4 to 6 days old too.
 //
 // Last, with the same deliveries recorded on Dispatch's form and their rows written again by the
 // catch-up pass, each event has one row for each of its sessions, also where it names one on both
@@ -52,7 +55,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	ctx := context.Background()
 	since := f.now.Add(-72 * time.Hour)
 
-	inventory, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
+	inventory, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false, false)
 	if err != nil {
 		t.Fatalf("list the reader's answers: %v", err)
 	}
@@ -62,7 +65,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 		relations[item.Relation] = true
 	}
 	for _, kind := range []string{
-		model.SessionAnswerKindAnswer, model.SessionAnswerKindComment, model.SessionAnswerKindMessage, model.SessionAnswerKindDeclined,
+		model.SessionAnswerKindAnswer, model.SessionAnswerKindComment, model.SessionAnswerKindDeclined, model.SessionAnswerKindMessage,
 	} {
 		if !kinds[kind] {
 			t.Errorf("no item of the reader's list over the fixture is of kind %s", kind)
@@ -143,7 +146,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 		{"a message on an issue edited", func() {
 			f.editMessage(items.onIssueMessage, "Ship it tomorrow.", minutes(4), toReader)
 		}, func(listed func(kind, id string) model.SessionAnswer) {
-			if item := listed(model.SessionAnswerKindMessage, items.onIssueMessage.ID); item.EditedAt == nil || item.Text != "Ship it tomorrow." {
+			if item := listed(model.SessionAnswerKindComment, items.onIssueMessage.ID); item.EditedAt == nil || item.Text != "Ship it tomorrow." {
 				t.Errorf("the reader's list holds the message as %+v, want its edit", item)
 			}
 		}},
@@ -163,7 +166,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 	} {
 		step.edit()
 		f.send()
-		listed, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false)
+		listed, err := List(ctx, f.database.Pool, *model.ServerViewer, answersReader, since, false, false)
 		if err != nil {
 			t.Fatalf("list the reader's answers after %s: %v", step.name, err)
 		}
@@ -188,7 +191,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 		for _, session := range []string{answersReader, answersAsker, noiseSession(3)} {
 			for _, window := range []time.Duration{72 * time.Hour, 7 * 24 * time.Hour} {
 				key := listing{session: session, since: f.now.Add(-window)}
-				items, err := List(ctx, f.database.Pool, *model.ServerViewer, session, key.since, false)
+				items, err := List(ctx, f.database.Pool, *model.ServerViewer, session, key.since, false, false)
 				if err != nil {
 					t.Fatalf("list %s's answers since %v: %v", session, key.since, err)
 				}
@@ -235,7 +238,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 // under no project beside the agent subject, so those events name each session twice.
 func recordOnDispatchsForm(f *answersFixture) {
 	f.exec(`
-		update events e set published_destinations = array(
+		update event_delivery_state e set published_destinations = array(
 			select recorded
 			from unnest(e.published_destinations) with ordinality d (subject, place)
 			cross join lateral unnest(case
@@ -250,9 +253,10 @@ func recordOnDispatchsForm(f *answersFixture) {
 	`, contracts.AgentTopicPrefix, native.DispatchAgentPrefix)
 }
 
-// requireMainsRows holds query to mainQuery's rows over the fixture as step left it, for the
-// reader and two other sessions (the asker, and one of the 20 sessions of the other topics), each
-// with the window's start 72 hours and 7 days back. Each statement is bound as its List binds it:
+// requireMainsRows holds query to mainQuery's rows over the fixture as step left it, as release 1
+// answers them (sameAnswerRows), for the reader and two other sessions (the asker, and one of the 20
+// sessions of the other topics), each with the window's start 72 hours and 7 days back. Each
+// statement is bound as its List binds it:
 // query the session, the window's start and a viewer that reads every project, and mainQuery the
 // session's topic too (mainsArguments). The rows must be the same in number and order, and each
 // column the same bytes the server sent, so a value that differs only in its type or its time zone
@@ -287,10 +291,11 @@ func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 			each.want, each.wantErr = queryAnswerRows(f.database, mainQuery, each.session, mainsArguments(each.session, each.since))
 		})
 		reads.Go(func() {
-			each.got, each.gotErr = queryAnswerRows(f.database, query, each.session, []any{each.session, each.since, serverVisibility})
+			each.got, each.gotErr = queryAnswerRows(f.database, queries.of(legacyReader), each.session, []any{each.session, each.since, serverVisibility})
 		})
 	}
 	reads.Wait()
+	var mains []answerRows
 	for _, each := range comparisons {
 		if each.wantErr != nil {
 			t.Fatal(each.wantErr)
@@ -298,37 +303,140 @@ func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 		if each.gotErr != nil {
 			t.Fatal(each.gotErr)
 		}
+		mains = append(mains, each.want)
+	}
+	shapes, err := messageShapes(f.database, mains...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, each := range comparisons {
 		if len(each.want.raw) == 0 {
 			t.Errorf("%s: main's read answers no row, so the comparison holds nothing", each.subject)
 		}
-		sameAnswerRows(t, each.subject, each.got, each.want)
+		sameAnswerRows(t, each.subject, each.session, each.got, each.want, shapes)
 	}
 }
 
-// sameAnswerRows holds got, what query answered as subject, to want, what mainQuery answered: the
-// same columns, and the same rows in the same order, each column the same bytes the server sent
-// and null only where main's is. It fails t through Errorf for each difference, and answers false
-// where no row can be compared.
-func sameAnswerRows(t testing.TB, subject string, got, want answerRows) bool {
+// sameAnswerRows holds got, what query answered session as subject, to want, what mainQuery answered
+// it: the same columns but for direct, which main's read has no counterpart of, and the same rows in
+// the same order, as release 1 departs from them (releaseOneRows), each column the same bytes the
+// server sent and null only where main's is. It fails t through Errorf for each difference, and
+// answers false where no row can be compared.
+func sameAnswerRows(t testing.TB, subject, session string, got, want answerRows, shapes map[string]messageShape) bool {
 	t.Helper()
-	if !slices.Equal(got.columns, want.columns) {
-		t.Errorf("%s answers the columns %v, want main's %v", subject, got.columns, want.columns)
+	direct := got.column("direct")
+	if direct < 0 {
+		t.Errorf("%s answers no direct column", subject)
 		return false
 	}
-	if len(got.raw) != len(want.raw) {
-		t.Errorf("%s answers %d rows, want main's %d:\n%s\nmain's:\n%s", subject, len(got.raw), len(want.raw), got, want)
+	rows := got.without(direct)
+	if !slices.Equal(rows.columns, want.columns) {
+		t.Errorf("%s answers the columns %v without direct, want main's %v", subject, rows.columns, want.columns)
+		return false
+	}
+	expected := releaseOneRows(want, session, shapes)
+	if len(got.raw) != len(expected) {
+		t.Errorf("%s answers %d rows, want release 1's %d of main's %d:\n%s\nmain's:\n%s", subject, len(got.raw), len(expected), len(want.raw), got, want)
 		return false
 	}
 	same := func(a, b []byte) bool { return bytes.Equal(a, b) && (a == nil) == (b == nil) }
-	for row := range want.raw {
-		for column := range want.raw[row] {
-			if !same(got.raw[row][column], want.raw[row][column]) {
-				t.Errorf("%s answers row %d's %s as %v, want main's %v", subject, row, want.columns[column],
-					got.values[row][column], want.values[row][column])
+	for row, each := range expected {
+		if got.values[row][direct] != each.set["direct"] {
+			t.Errorf("%s answers row %d's direct as %v, want release 1's %v", subject, row, got.values[row][direct], each.set["direct"])
+		}
+		for column := range want.raw[each.main] {
+			name, _, _ := strings.Cut(want.columns[column], " (type ")
+			if value, set := each.set[name]; set {
+				if rows.values[row][column] != value {
+					t.Errorf("%s answers row %d's %s as %v, want release 1's %v (main's %v)", subject, row, name,
+						rows.values[row][column], value, want.values[each.main][column])
+				}
+				continue
+			}
+			if !same(rows.raw[row][column], want.raw[each.main][column]) {
+				t.Errorf("%s answers row %d's %s as %v, want main's %v", subject, row, name,
+					rows.values[row][column], want.values[each.main][column])
 			}
 		}
 	}
 	return true
+}
+
+type releaseOneRow struct {
+	main int
+	set  map[string]any
+}
+
+// releaseOneRows are the rows that release 1 answers session for the rows want of main's read: each
+// message as the comment of the same id, once where main's read gives its row as a comment too, in a
+// message's kind only where a message frame brought it to the session.
+func releaseOneRows(want answerRows, session string, shapes map[string]messageShape) []releaseOneRow {
+	kind, id, issue := want.column("kind"), want.column("id"), want.column("issue_key")
+	targeted, repliesToSession := want.column("targeted"), want.column("replies_to_session")
+	messages := map[string]bool{}
+	for row := range want.raw {
+		if string(want.raw[row][kind]) == model.SessionAnswerKindMessage {
+			messages[string(want.raw[row][id])] = true
+		}
+	}
+	var rows []releaseOneRow
+	for row := range want.raw {
+		postKind, postID := string(want.raw[row][kind]), string(want.raw[row][id])
+		set := map[string]any{"direct": false}
+		switch {
+		case postKind == model.SessionAnswerKindComment && messages[postID]:
+			continue
+		case postKind == model.SessionAnswerKindMessage:
+			shape, direct := shapes[postID], want.raw[row][issue] == nil
+			framed := slices.Contains(shape.framedTo, session)
+			set["direct"], set["targeted"] = direct, framed
+			set["mentioned"], set["in_comment_thread"] = want.values[row][targeted] == true, shape.replies
+			set["replies_to_session"] = (direct || framed) && want.values[row][repliesToSession] == true
+			if !framed {
+				set["kind"] = model.SessionAnswerKindComment
+			}
+		}
+		rows = append(rows, releaseOneRow{main: row, set: set})
+	}
+	return rows
+}
+
+// messageShape is what main's rows do not tell of a message: whether it replies to another, and the
+// sessions that a message frame brought it to.
+type messageShape struct {
+	replies  bool
+	framedTo []string
+}
+
+func messageShapes(database *store.Store, rows ...answerRows) (map[string]messageShape, error) {
+	var ids []string
+	for _, answered := range rows {
+		kind, id := answered.column("kind"), answered.column("id")
+		for _, row := range answered.raw {
+			if string(row[kind]) == model.SessionAnswerKindMessage {
+				ids = append(ids, string(row[id]))
+			}
+		}
+	}
+	found, err := database.Pool.Query(context.Background(), `
+		select m.id::text, m.in_reply_to is not null, array(
+			select distinct coalesce(receipt.payload->>'session_id', '') from `+postReceipts("receipt", "m.id::text")+`
+			  and receipt.type = 'message.delivery' and receipt.payload->>'state' in `+model.DeliveryTakenStatesSQL+`
+		) from messages m where m.id::text = any($1::text[])
+	`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read the shapes of the messages: %w", err)
+	}
+	shapes := make(map[string]messageShape, len(ids))
+	var id string
+	var shape messageShape
+	if _, err := pgx.ForEachRow(found, []any{&id, &shape.replies, &shape.framedTo}, func() error {
+		shapes[id] = messageShape{replies: shape.replies, framedTo: slices.Clone(shape.framedTo)}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the shapes of the messages: %w", err)
+	}
+	return shapes, nil
 }
 
 // answerRows is what an answers statement answered: its columns, by name and type, and each row
@@ -345,6 +453,22 @@ func (r answerRows) String() string {
 		fmt.Fprintf(&text, "  %v\n", row)
 	}
 	return text.String()
+}
+
+// column answers the index of r's column named name, or -1 where r has none.
+func (r answerRows) column(name string) int {
+	return slices.IndexFunc(r.columns, func(column string) bool { return strings.HasPrefix(column, name+" (type ") })
+}
+
+// without answers r with its column at index taken out of its columns and of each row. It leaves
+// r's own slices as they are.
+func (r answerRows) without(index int) answerRows {
+	out := answerRows{columns: slices.Concat(r.columns[:index], r.columns[index+1:])}
+	for row := range r.raw {
+		out.raw = append(out.raw, slices.Concat(r.raw[row][:index], r.raw[row][index+1:]))
+		out.values = append(out.values, slices.Concat(r.values[row][:index], r.values[row][index+1:]))
+	}
+	return out
 }
 
 func mainsArguments(session string, since time.Time) []any {
@@ -390,8 +514,8 @@ func queryAnswerRows(database *store.Store, statement, session string, arguments
 	return answered, nil
 }
 
-// TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex holds the answers reads (query and
-// commandQuery, and asOfQuery and commandAsOfQuery at the newest event) to reading only the
+// TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex holds the answers reads (queries, and
+// asOfQueries at the newest event) to reading only the
 // reader's rows of event_recipients in the window, through recipientsIndex, and each row's event
 // through eventsKey. The plans are the generic plan that a prepared statement settles on
 // (explaintest.AnalyzedGenericPlan) and a plan made for the values of the read
@@ -410,11 +534,10 @@ func queryAnswerRows(database *store.Store, statement, session string, arguments
 // issue.updated events delivered to the reader in the window, of which the fixture holds no row.
 // No scan of the plan may read a relation without an index condition
 // (explaintest.ScansWithoutIndexCond).
-// Only the reads with command outcomes read failed receipts: each plan must scan that window once;
-// the others must not.
+// Only the reads with command outcomes read the session's failed attempts: each plan must scan that
+// window once (failedAttemptScans); the others must not.
 //
-// The control is main's text, which reads the window's person's events through
-// events_person_words_destinations or events_person_words_with_declines and tests the session's
+// The control is main's text, which reads the window's person's events and tests the session's
 // topic on their published_destinations: the check of the read, run on it, must fail under each
 // plan, and the test fails when it passes, since the check would then be one that cannot fail.
 // That check reads each node's type, relation, index and index condition, never what a run
@@ -449,13 +572,13 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 		name, statement    string
 		arguments          []any
 		control            bool
-		failedReceiptScans int
+		failedAttemptScans int
 	}{
-		{"the legacy answers read", query, []any{answersReader, since, serverVisibility}, false, 0},
-		{"the command-capable answers read", commandQuery, []any{answersReader, since, serverVisibility}, false, 1},
-		{"the member's answers read", query, []any{answersReader, since, memberVisibility}, false, 0},
-		{"the answers read as of a position", asOfQuery, []any{answersReader, since, serverVisibility, newest, []string{}}, false, 0},
-		{"the command-capable answers read as of a position", commandAsOfQuery, []any{answersReader, since, serverVisibility, newest, []string{}}, false, 1},
+		{"the legacy answers read", queries.of(legacyReader), []any{answersReader, since, serverVisibility}, false, 0},
+		{"the command-capable answers read", queries.of(commandReader), []any{answersReader, since, serverVisibility}, false, 1},
+		{"the member's answers read", queries.of(legacyReader), []any{answersReader, since, memberVisibility}, false, 0},
+		{"the answers read as of a position", asOfQueries.of(legacyReader), []any{answersReader, since, serverVisibility, newest, []string{}}, false, 0},
+		{"the command-capable answers read as of a position", asOfQueries.of(commandReader), []any{answersReader, since, serverVisibility, newest, []string{}}, false, 1},
 		{"main's answers read", mainQuery, mainsArguments(answersReader, since), true, 0},
 	}
 	for number, text := range texts {
@@ -480,15 +603,9 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 					plan.plan, func(t testing.TB) { readsTheSessionsWindow(t, plan.plan, subject) })
 				continue
 			}
-			var failedReceiptScans int
-			for _, node := range explaintest.Nodes(t, plan.plan) {
-				if isFailedReceiptScan(node) {
-					failedReceiptScans++
-				}
-			}
-			if failedReceiptScans != text.failedReceiptScans {
-				t.Errorf("%s reads the session's failed receipt window %d times, want %d:\n%s",
-					subject, failedReceiptScans, text.failedReceiptScans, plan.plan)
+			if scans := failedAttemptScans(t, plan.plan, subject); scans != text.failedAttemptScans {
+				t.Errorf("%s reads the window of the session's failed attempts %d times, want %d:\n%s",
+					subject, scans, text.failedAttemptScans, plan.plan)
 			}
 			if read := readsTheSessionsWindow(t, plan.plan, subject); read != nil {
 				t.Logf("%s reads event_recipients by %s and events by %s", subject, read.rows, read.events)
@@ -510,12 +627,13 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 	}
 }
 
-// requireKeyedAnswersPlan holds plan to reading every table under an index condition, but the two that the rule of a direct
-// message asks whole: projects, with a row for each project, and session_projects_filled, with one at most.
+// requireKeyedAnswersPlan holds plan to reading every table under an index condition, but three that a rule asks whole: of a
+// direct message projects, with a row for each project, and session_projects_filled, with one at most, and of what a limited
+// member wrote people, with a row for each person.
 func requireKeyedAnswersPlan(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
 	unkeyed := slices.DeleteFunc(explaintest.ScansWithoutIndexCond(t, plan), func(scan string) bool {
-		return scan == "Seq Scan on projects" || scan == "Seq Scan on session_projects_filled"
+		return scan == "Seq Scan on projects" || scan == "Seq Scan on session_projects_filled" || scan == "Seq Scan on people"
 	})
 	if len(unkeyed) > 0 {
 		t.Errorf("%s reads %v under no index condition:\n%s", subject, unkeyed, plan)
@@ -523,7 +641,7 @@ func requireKeyedAnswersPlan(t testing.TB, plan json.RawMessage, subject string)
 }
 
 // TestTheCutAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex holds both answers reads at a cut
-// (cutQuery and commandCutQuery), bound to the cut as the store binds them (asof.Bind), to reading
+// (cutQueries), bound to the cut as the store binds them (asof.Bind), to reading
 // the reader's rows of event_recipients through recipientsIndex from an hour before the window's
 // start to the cut and no further: the events shadow bounds its events' created_at by the cut, and
 // the planner does not carry that bound onto a row's event_at. The cut is 45 minutes before the
@@ -555,8 +673,8 @@ func TestTheCutAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T
 
 	arguments := []any{answersReader, since, cut.Time(), serverVisibility}
 	for number, text := range []struct{ name, statement string }{
-		{"the legacy answers read at a cut", cutQuery},
-		{"the command-capable answers read at a cut", commandCutQuery},
+		{"the legacy answers read at a cut", cutQueries.of(legacyReader)},
+		{"the command-capable answers read at a cut", cutQueries.of(commandReader)},
 	} {
 		bound, err := asof.Bind(text.statement, cut)
 		if err != nil {
@@ -632,9 +750,9 @@ type sessionsWindowRead struct {
 // condition alone. S1 reads event_recipients through recipientsIndex alone, by an Index Scan or a
 // Bitmap Heap Scan of its one Bitmap Index Scan, whose Index Cond names both the addressee and
 // event_at, and probes events by one Index Scan of eventsKey by the event's id. The other event
-// reads are answer_events' per-ask reads through askPayloadIndex, failed_receipt_ids' scan of the
-// session's failed receipts in the window, one probe in each intent arm of an intent's event by its
-// id (isOwnWriteProbe), and, as of a position, the reads of a post's receipts by the post
+// reads are answer_events' per-ask reads through askPayloadIndex, the intent arm's one probe of an
+// intent's event by its id (isOwnWriteProbe), the read of a listed post's receipts by the post that
+// gives it its kind (isKindLookup), and, as of a position, the reads of a post's receipts by the post
 // (isReceiptLookup, isMovedReceiptLookup). It returns S1's reads, or nil if the plan holds none or
 // more than one of either. Each failure names subject and prints the plan through t.Errorf, which
 // is what a control reads (explaintest.RequireControlFails).
@@ -647,7 +765,8 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 	var reads []sessionsWindowRead
 	var probes []explaintest.Node
 	ownWrites := 0
-	for _, node := range explaintest.Nodes(t, plan) {
+	nodes := explaintest.Nodes(t, plan)
+	for at, node := range nodes {
 		switch {
 		case node.Relation == "event_recipients" && node.Type == "Bitmap Heap Scan":
 		case node.Relation == "event_recipients":
@@ -657,15 +776,15 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 				continue
 			}
 			reads = append(reads, sessionsWindowRead{index: node, rows: node})
-		case node.Relation != "events" || node.Type == "Bitmap Heap Scan" || isFailedReceiptScan(node):
+		case node.Relation != "events" || node.Type == "Bitmap Heap Scan":
 		case isOwnWriteProbe(node):
 			ownWrites++
 		case (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == askPayloadIndex:
-		case isReceiptLookup(node) || isMovedReceiptLookup(node):
+		case isReceiptLookup(node) || isMovedReceiptLookup(node) || isKindLookup(nodes, at):
 		case node.Type == "Index Scan" && node.Index == eventsKey && explaintest.CondNamesFirstKey(node.IndexCond, "id"):
 			probes = append(probes, node)
 		default:
-			t.Errorf("%s reads events by %s, want a probe of %s by the row's event, or an indexed read by ask or session actor:\n%s",
+			t.Errorf("%s reads events by %s, want a probe of %s by the row's event, or an indexed read by ask or by post:\n%s",
 				subject, node, eventsKey, plan)
 		}
 	}
@@ -678,16 +797,15 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 		reads = append(reads, sessionsWindowRead{index: scan.Bitmap, rows: scan.Scan})
 	}
 	for _, scan := range explaintest.BitmapHeapScans(t, plan, "events") {
-		indexedRead := len(scan.BitmapIndexScans) > 0 && !slices.ContainsFunc(scan.BitmapIndexScans, func(index explaintest.Node) bool {
-			return index.Index != askPayloadIndex && !isReceiptLookup(index) && !isMovedReceiptLookup(index)
-		})
-		if !indexedRead && !isFailedReceiptScan(scan.Bitmap) {
-			t.Errorf("%s reads events by a Bitmap Heap Scan through %s, want a probe of %s by the row's event, or an indexed read by ask or session actor:\n%s",
+		if len(scan.BitmapIndexScans) == 0 || slices.ContainsFunc(scan.BitmapIndexScans, func(index explaintest.Node) bool {
+			return index.Index != askPayloadIndex && index.Index != receiptsIndex
+		}) {
+			t.Errorf("%s reads events by a Bitmap Heap Scan through %s, want a probe of %s by the row's event, or an indexed read by ask or by post:\n%s",
 				subject, scan.Bitmap, eventsKey, plan)
 		}
 	}
-	if ownWrites != 2 {
-		t.Errorf("%s probes an intent's event %d times, want once in each of the two intent arms:\n%s", subject, ownWrites, plan)
+	if ownWrites != 1 {
+		t.Errorf("%s probes an intent's event %d times, want once in the intent arm:\n%s", subject, ownWrites, plan)
 	}
 	if len(reads) != 1 || len(probes) != 1 {
 		t.Errorf("%s reads event_recipients through %s %d times and probes events through %s %d times, want each once:\n%s",
@@ -699,13 +817,37 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 	return &read
 }
 
-func isFailedReceiptScan(node explaintest.Node) bool {
-	return node.Index == "events_session_failed_message_deliveries" &&
-		explaintest.CondNamesFirstKey(node.IndexCond, "id") &&
-		explaintest.CondNamesFirstKey(node.IndexCond, "created_at")
+func failedAttemptScans(t testing.TB, plan json.RawMessage, subject string) int {
+	t.Helper()
+	nodes := explaintest.Nodes(t, plan)
+	children := explaintest.Children(nodes)
+	scans := 0
+	for at, node := range nodes {
+		if node.Relation != "comment_deliveries" || node.Alias != "failed" {
+			continue
+		}
+		scans++
+		cond := node.IndexCond
+		for _, child := range children[at] {
+			if nodes[child].Type == "Bitmap Index Scan" {
+				cond = nodes[child].IndexCond
+			}
+		}
+		if !explaintest.CondNamesFirstKey(cond, "session_id") || !explaintest.CondNamesFirstKey(cond, "created_at") {
+			t.Errorf("%s reads the session's failed attempts by %s on `%s`, want a condition on both session_id and created_at:\n%s",
+				subject, node, cond, plan)
+		}
+	}
+	return scans
 }
 
-// isOwnWriteProbe is an intent arm's probe of an intent's event by its id, by which it tells an
+// isKindLookup is whether nodes[at] is the read of a listed post's receipts that gives the post its
+// kind (deliveredAsMessage): a read of receiptsIndex whose condition names the post.
+func isKindLookup(nodes []explaintest.Node, at int) bool {
+	return nodes[at].Index == receiptsIndex && strings.HasPrefix(scanAlias(nodes, at), "reached") && strings.Contains(nodes[at].IndexCond, "COALESCE")
+}
+
+// isOwnWriteProbe is the intent arm's probe of an intent's event by its id, by which it tells an
 // intent its post's own write committed (ownWrite). EXPLAIN names each probe after the first by
 // the alias with a suffix of its own (own_write_1).
 func isOwnWriteProbe(node explaintest.Node) bool {

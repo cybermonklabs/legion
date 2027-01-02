@@ -1,10 +1,10 @@
 import type { DeliveryAttemptState } from "@legion/contracts/dispatch-api-constants";
+import type { BroadcastCreated } from "@legion/contracts/dispatch-api-v2";
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { broadcastQuery } from "../../api/queries";
-import type { BroadcastCreated } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
@@ -31,8 +31,8 @@ import {
   type Unseen,
 } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
+import { useWriteSelection, useWrites } from "../writes/useWrites";
 import { EVERY_WRITE } from "../writes/write-groups";
-import { useWriteSelection, useWrites } from "../writes/write-store";
 import { DISCARD_LABEL, SEND_KIND_WORDS } from "../writes/write-words";
 import {
   type BroadcastSend,

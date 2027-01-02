@@ -159,6 +159,19 @@ function refuseClosedUpdate(issue: Json, input: Json, status: string | undefined
     refuseClosed(issue);
 }
 
+const MAY_START_WITH_A_LIST_MARKER = /^\s*[-*+\d]/;
+
+function mayRemoveUnquoted(op: Json): boolean {
+  if (op.op === "retype") return true;
+  if (op.op === "replace") return (text(op.with) ?? "").includes(":::");
+  return (
+    op.op === "delete" &&
+    (Boolean(text(op.block)) || MAY_START_WITH_A_LIST_MARKER.test(text(op.find) ?? ""))
+  );
+}
+
+const STATUS_AT_V2: Readonly<Record<string, number>> = { PRECONDITION_REQUIRED: 428 };
+
 export class ReplayWrites {
   readonly memory: RunMemory;
   readonly #parser: DispatchParser;
@@ -191,11 +204,11 @@ export class ReplayWrites {
         answered: false,
         reason: at.reason,
       };
-    const outcome = await this.#write(at.request);
+    const outcome = await this.#write(at.request, true);
     return { ...outcome, response: await v2WriteAnswer(sent.url, outcome.response, this.memory) };
   }
 
-  async #write(request: WriteRequest): Promise<WriteOutcome> {
+  async #write(request: WriteRequest, atV2 = false): Promise<WriteOutcome> {
     const segments = goPathSegments(request.url.pathname);
     if (segments === undefined) return { response: badRequestPath(), answered: true };
     const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
@@ -205,7 +218,7 @@ export class ReplayWrites {
     const met: MetPaths = new Set();
     const reads: BodyReads = {};
     try {
-      answer = await this.#route(request, segments, met, reads);
+      answer = await this.#route(request, segments, met, reads, atV2);
     } catch (error) {
       if (error instanceof Refused) {
         answer = error.answer;
@@ -242,7 +255,8 @@ export class ReplayWrites {
     request: WriteRequest,
     segments: readonly string[],
     met: MetPaths,
-    reads: BodyReads
+    reads: BodyReads,
+    atV2: boolean
   ): Promise<Answer> {
     const { method, url } = request;
     const [api, v1, kind, id, sub, ...rest] = segments;
@@ -265,7 +279,7 @@ export class ReplayWrites {
       if (sub === "artifacts" && method === "POST") return this.#upload(id, request, met);
     }
     if (kind === "artifacts" && id !== undefined && method === "POST") {
-      if (sub === "edits") return this.#edit(id, request.bytes, met, reads);
+      if (sub === "edits") return this.#edit(id, request.bytes, met, reads, atV2);
       if (sub === "approval-requests")
         return requestApproval(
           this.memory,
@@ -513,7 +527,7 @@ export class ReplayWrites {
     );
   }
 
-  #edit(id: string, bytes: Uint8Array, met: MetPaths, reads: BodyReads): Answer {
+  #edit(id: string, bytes: Uint8Array, met: MetPaths, reads: BodyReads, atV2: boolean): Answer {
     const body = new TextDecoder().decode(bytes);
     const { ops, untyped } = this.#parser.editOps(body);
     if (untyped) reads.untyped = "POST /api/v1/artifacts/{id}/edits";
@@ -539,12 +553,27 @@ export class ReplayWrites {
       throw new NotAnswered(
         `doc-edit's ${table} is a table edit, which the stand-in does not apply`
       );
-    const blocks: Record<string, string> = Object.create(null);
-    for (const block of live.blocks) blocks[block.id] ??= tokenOf(block.markdown);
-    const edited = this.#parser.edit(live, body, { document: doc.token, blocks });
-    if (isRefusal(edited)) throw parserRefused(edited);
     const parsed = parsedJson(body);
     const input = isJson(parsed) ? parsed : {};
+    const edits = (Array.isArray(input.ops) ? input.ops : []).filter(isJson);
+    if (
+      atV2 &&
+      !isJson(input.precondition) &&
+      edits.some(mayRemoveUnquoted) &&
+      !this.#parser.holdsRemovalRule()
+    )
+      throw new NotAnswered(
+        `the case's parser (built from ${this.#parser.build.commit}) has no rule on an edit without a token that may remove text it does not quote, which /api/v2 refuses`
+      );
+    const blocks: Record<string, string> = Object.create(null);
+    for (const block of live.blocks) blocks[block.id] ??= tokenOf(block.markdown);
+    const edited = this.#parser.edit(live, body, { document: doc.token, blocks }, atV2);
+    if (isRefusal(edited)) {
+      const status = atV2 ? STATUS_AT_V2[edited.body.code] : undefined;
+      throw parserRefused({ ...edited, status: status ?? edited.status });
+    }
+    const answersToken =
+      !atV2 || (isJson(input.precondition) && Boolean(text(input.precondition.document)));
     const summary = goTrimSpace(text(input.summary) ?? "") || null;
     if (edited.changed && summary === null && doc.versions.length === 0)
       throw refusal(404, "NOT_FOUND", "not found");
@@ -560,7 +589,7 @@ export class ReplayWrites {
         applied: edited.applied,
         changed: edited.changed,
         lost_ops: [],
-        token: doc.token,
+        ...(answersToken ? { token: doc.token } : {}),
         unchanged_ops: edited.unchanged,
         version: version?.listed ?? null,
         written: edited.written,

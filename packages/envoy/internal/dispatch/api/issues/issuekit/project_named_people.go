@@ -2,6 +2,8 @@ package issuekit
 
 const ProjectNamesDescription = "A limited member can name only themselves, the project owner, and people who wrote, acted, or were named on items the member can read in the project. "
 const LimitedAssigneeDescription = ProjectNamesDescription + "Other emails are refused with 400 ASSIGNEE_NOT_ALLOWED. "
+const AskedOfDescription = LimitedAssigneeDescription + "No question is opened for or handed to a person who can't read its project: where the person in asked_of can't, or the one whom an ask without asked_of would wait on, the answer is 400 ASSIGNEE_NOT_ALLOWED and nothing is written. "
 const LimitedLinkMentionDescription = "A limited member's Markdown mention of anyone outside that set does not notify them or list them in people. "
 const LimitedCommentMentionDescription = ProjectNamesDescription + LimitedLinkMentionDescription + "An explicit person mention outside that set is refused with 400 MENTION_INPUT. "
 const LimitedPrioritiesDescription = "A limited member reads advances empty and advances_revision 0, and their write leaves the issue's advances as they are, whatever priorities or revision it names. "
+const LimitedRouteDescription = "A limited member, or an agent of theirs, can make only an agent the route whose login names the issue's project, or a role whose name gives a project that they see. Any other route, an id or a role that nobody has included, is refused alike with 400 ROUTE_INVALID, unless the issue has that route already. "

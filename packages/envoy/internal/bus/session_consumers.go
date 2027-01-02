@@ -857,7 +857,7 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 // was delivered since the restart and is still on its way is not missing. The answer holds until a
 // message delivered since then is acknowledged, so a relay asks before it hands on the first one.
 func (s *SessionConsumers) NotReturned(ctx context.Context, start SessionConsumerStart, came int) (int, error) {
-	info, err := s.info(ctx, start.Name)
+	info, err := s.standing(ctx, start.Name)
 	if err != nil {
 		return 0, err
 	}
@@ -2131,12 +2131,13 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	} else if state, err = s.streamState(ctx); err != nil {
 		return nil, err
 	}
+	back := s.returnOf(sessionID)
 	var record SessionResumeRecord
 	var recorded bool
 	startSeq := start.seq
 	asks := startSeq == 0 || start.caller
 	if asks {
-		if record, recorded, err = s.resumeRecordBy(ctx, sessionID, state.id, s.client.LastStoredMessage); err != nil {
+		if record, recorded, err = s.resumeRecordBy(ctx, sessionID, state.id, s.client.LastStoredMessage, back); err != nil {
 			return nil, err
 		}
 	}
@@ -2168,7 +2169,6 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 			return nil, err
 		}
 	}
-	back := s.returnOf(sessionID)
 	startSeq = back.NotBefore(state.id, startSeq)
 	unclamped := startSeq
 	bound, clamped := state, true

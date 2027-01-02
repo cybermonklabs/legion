@@ -40,6 +40,10 @@ var (
 type checkWaitCurrent func(context.Context, listenerwire.CheckWait, string, *checkWaitResult) (bool, error)
 
 func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWaitCurrent) http.HandlerFunc {
+	limits := d.checkWaitLimits
+	if limits == nil {
+		limits = newCheckWaitLimits(checkWaitMaxPerCaller, checkWaitMaxPerListener)
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		wait := listenerwire.CheckWaitQuery(r.URL.Query())
 		if !wait.Valid() {
@@ -57,6 +61,23 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 			writeJSONError(w, http.StatusRequestTimeout, "no matching settlement before the deadline")
 			return
 		}
+		if r.ContentLength != 0 {
+			writeJSONError(w, http.StatusBadRequest, "a check wait takes no request body")
+			return
+		}
+		release, status, refusal := limits.admit(checkWaitCaller(r))
+		if release == nil {
+			refuseCheckWait(w, status, refusal)
+			return
+		}
+		keptConsumer, keptSettles := "", time.Time{}
+		defer func() {
+			if keptConsumer != "" {
+				releaseOnceGone(d.client, keptConsumer, keptSettles, release)
+				return
+			}
+			release()
+		}()
 		ctx, cancel := context.WithDeadline(r.Context(), waitUntil)
 		defer cancel()
 		if d.checkWaitShutdown != nil {
@@ -104,7 +125,7 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 					return err
 				}
 				return revalidateCheckWaitCredential(r.WithContext(ctx))
-			})
+			}, func(name string, settles time.Time) { keptConsumer, keptSettles = name, settles })
 			if cleanup != nil {
 				defer func() {
 					if r.Context().Err() == nil {
@@ -177,7 +198,7 @@ func (latest *checkWaitResult) baseVersion() checkWaitRecordVersion {
 	return checkWaitVersion(latest.summary)
 }
 
-func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject string, wait listenerwire.CheckWait, current checkWaitCurrent, authorize func() error) (_ string, cleanup func(), err error) {
+func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject string, wait listenerwire.CheckWait, current checkWaitCurrent, authorize func() error, kept func(string, time.Time)) (_ string, cleanup func(), err error) {
 	if ctx.Err() != nil {
 		return "", nil, context.Cause(ctx)
 	}
@@ -188,10 +209,17 @@ func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject str
 	setup, stopSetup := context.WithTimeout(ctx, bus.RequestTimeout)
 	defer stopSetup()
 	name := "ci-wait-" + id.New()
+	made, unanswered := false, time.Time{}
 	cleanup = func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), checkWaitCleanupTimeout)
 		defer cancel()
-		_ = client.DeleteNotificationConsumer(cleanup, name)
+		deleted := client.DeleteNotificationConsumer(cleanup, name) == nil
+		switch {
+		case !unanswered.IsZero():
+			kept(name, unanswered.Add(bus.UnansweredCreateSettles))
+		case made && !deleted:
+			kept(name, time.Time{})
+		}
 	}
 	refused := false
 	defer func() {
@@ -203,6 +231,7 @@ func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject str
 			err = fmt.Errorf("%w: %w", errCheckWaitLost, err)
 		}
 	}()
+	sent := time.Now()
 	pull, err := client.CreateNotificationPull(setup, jetstream.ConsumerConfig{
 		Name:              name,
 		FilterSubject:     subject,
@@ -212,8 +241,15 @@ func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject str
 		InactiveThreshold: checkWaitInactive,
 	})
 	if err != nil {
+		switch {
+		case checkWaitCreateUnanswered(err):
+			unanswered = sent
+		case !checkWaitCreateMadeNothing(err):
+			made = true
+		}
 		return "", cleanup, err
 	}
+	made = true
 	err = pull.CheckInfo(setup)
 	stopSetup()
 	if err != nil {
@@ -244,8 +280,10 @@ func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject str
 				continue
 			}
 			if latest.merged {
+				summary := latest.summary
+				summary.CheckRunDetails, summary.RunCounts, summary.SupersededRunIDs = nil, nil, nil
 				encoded, err := json.Marshal(mergedCheckWaitReply{
-					Summary:        latest.summary,
+					Summary:        summary,
 					Merged:         true,
 					BaseSettlement: latest.baseVersion(),
 				})

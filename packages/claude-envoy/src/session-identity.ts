@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from "node:fs"
-import { readFile, rm, stat } from "node:fs/promises"
+import { readdir, readFile, rm, stat } from "node:fs/promises"
 import { uptime } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
@@ -58,11 +58,14 @@ export function sessionHandoffFile(stateDirectory: string, claudePid: number): s
 
 const forkedFromFile = (handoffFile: string): string => join(dirname(handoffFile), "forked-from")
 
-export function leftSessionFile(handoffFile: string, sessionId: string): string {
-  return join(dirname(handoffFile), `${encodeURIComponent(sessionId)}.left`)
-}
-
 const ROLES_DIRECTORY = "roles"
+
+const LEFT_SESSION_SUFFIX = ".left"
+
+export function leftSessionFile(stateDirectory: string, sessionId: string): string {
+  const name = `${encodeURIComponent(sessionId)}${LEFT_SESSION_SUFFIX}`
+  return join(stateDirectory, ROLES_DIRECTORY, name)
+}
 
 export function roleStateFile(stateDirectory: string, sessionId: string): string {
   return join(stateDirectory, ROLES_DIRECTORY, `${encodeURIComponent(sessionId)}.json`)
@@ -159,6 +162,39 @@ export async function readSessionHandoff(file: string): Promise<string | undefin
   }
 }
 
+export function readLeftSession(
+  stateDirectory: string,
+  sessionId: string,
+): Promise<string | undefined> {
+  return readSessionHandoff(leftSessionFile(stateDirectory, sessionId))
+}
+
+export async function readLeftSessions(
+  stateDirectory: string,
+  sessionId: string,
+): Promise<readonly string[]> {
+  const sessions = [sessionId]
+  for (;;) {
+    const left = await readLeftSession(stateDirectory, sessions.at(-1) ?? sessionId)
+    if (left === undefined || sessions.includes(left)) return sessions.slice(1)
+    sessions.push(left)
+  }
+}
+
+/** @internal Removes each note that names this session as the one before, since the person is back in it. */
+export async function forgetNotesOf(stateDirectory: string, sessionId: string): Promise<void> {
+  const directory = join(stateDirectory, ROLES_DIRECTORY)
+  const names = await readdir(directory).catch((error: unknown) => {
+    if (hasErrnoCode(error, "ENOENT")) return []
+    throw error
+  })
+  for (const name of names) {
+    if (!name.endsWith(LEFT_SESSION_SUFFIX)) continue
+    const note = join(directory, name)
+    if ((await readSessionHandoff(note)) === sessionId) await rm(note, { force: true })
+  }
+}
+
 const TICKS_PER_SECOND = 100
 const CLOCK_SLACK_MS = 2_000
 
@@ -180,6 +216,25 @@ async function servedBefore(file: string, claudePid: number): Promise<ServedBefo
   if (ticks === undefined || id === undefined) return { kind: "unknown" }
   const started = Date.now() - uptime() * 1_000 + (Number(ticks) / TICKS_PER_SECOND) * 1_000
   return written + CLOCK_SLACK_MS < started ? { kind: "nothing" } : { id, kind: "session" }
+}
+
+export async function noteLeftSession(
+  stateDirectory: string,
+  sessionId: string,
+  left: string,
+): Promise<void> {
+  await writeAtomicStateFile(leftSessionFile(stateDirectory, sessionId), `${left}\n`)
+}
+
+export async function noteClearedSession(
+  stateDirectory: string,
+  handoffFile: string,
+  sessionId: string,
+): Promise<void> {
+  const left = await readSessionHandoff(handoffFile)
+  if (left !== undefined && left !== sessionId) {
+    await noteLeftSession(stateDirectory, sessionId, left)
+  }
 }
 
 export async function takeSessionHandoff(

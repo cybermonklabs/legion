@@ -339,7 +339,7 @@ func (b *scratchBroker) servesBrokerDaemon(w http.ResponseWriter, r *http.Reques
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte("null"))
 		return true
-	case minted && r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v2/projects/") && strings.HasSuffix(r.URL.Path, "/controller"):
+	case minted && r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/internal/projects/") && strings.HasSuffix(r.URL.Path, "/controller"):
 		var binding legion.ProjectControllerRecord
 		if err := json.NewDecoder(r.Body).Decode(&binding); err != nil {
 			http.Error(w, "the controller publication is no JSON body", http.StatusBadRequest)

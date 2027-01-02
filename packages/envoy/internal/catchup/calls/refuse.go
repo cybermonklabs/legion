@@ -18,9 +18,9 @@ import (
 )
 
 // Refuse notes that a session's host can never take one copy, leaves a record for the operator and tells the sender. It
-// answers refused only once both stand. Until then each repeat sends them again under the word that the session's record
-// keeps, so the log takes each of them once. The notice does not name the session, since whoever publishes to a topic
-// need not know who follows it.
+// answers refused only once both stand and the session's record says so, since a page passes only such a copy. Until then
+// each repeat sends them again under the word that the record keeps, so the log takes each of them once. The notice does
+// not name the session, since whoever publishes to a topic need not know who follows it.
 func (c *Calls) Refuse(ctx context.Context, conns stores.Conns, caller Caller, request native.SessionRefuseRequest) (native.SessionRefuseResult, error) {
 	store, err := stores.New(conns, c.settings.Places, stores.Refuse, new(bus.LeaderAsks))
 	if err != nil {
@@ -49,7 +49,7 @@ func (c *refuseCall) try(ctx context.Context) (string, error) {
 	if c.request.MailboxID != own.Mailboxes.Name {
 		return "", &Refused{Code: native.SessionCallRefusalOtherMailbox, MailboxID: own.Mailboxes.Name}
 	}
-	at, reads, err := c.mailbox(ctx, own.State)
+	at, reads, err := c.mailboxOf(ctx, c.store, own.State, c.request.Session)
 	if err != nil {
 		return "", err
 	}
@@ -103,19 +103,22 @@ func (c *refuseCall) try(ctx context.Context) (string, error) {
 	if err := c.send(ctx, letters, repeated); err != nil {
 		return "", err
 	}
-	if at, err = c.keep(ctx, at, mailrules.TellRefusal(decision.Reservations, c.request.Seq)); err == nil && at.Wrote {
+	if at, err = c.keep(ctx, at, mailrules.TellRefusal(decision.Reservations, c.request.Seq)); err != nil {
+		return "", err
+	}
+	if at.Wrote {
 		c.settings.Copies(Rejected, 1)
 	}
 	return native.SessionRefuseStatusRefused, nil
 }
 
-func (c *refuseCall) mailbox(ctx context.Context, own lists.State) (at lists.State, reads bool, err error) {
+func (c *Calls) mailboxOf(ctx context.Context, store *stores.Store, own lists.State, session string) (at lists.State, reads bool, err error) {
 	at, reads = own, readsItsOwn(own)
-	if c.request.Session != c.caller.Session {
-		if !slices.Contains(own.Record.Unfinished, c.request.Session) {
+	if session != own.Session {
+		if !slices.Contains(own.Record.Unfinished, session) {
 			return own, false, nil
 		}
-		found, err := c.readReplaced(ctx, c.store, own, c.request.Session)
+		found, err := c.readReplaced(ctx, store, own, session)
 		if err != nil {
 			return own, false, err
 		}
@@ -125,7 +128,7 @@ func (c *refuseCall) mailbox(ctx context.Context, own lists.State) (at lists.Sta
 		at, reads = found.At.State, found.Here
 	}
 	if reads && at.RecordAt.Value.Data != nil && at.Record.MailboxID != at.Mailboxes.Name {
-		at, err = c.settings.Keeper.Cut(ctx, c.store, at, nil)
+		at, err = c.settings.Keeper.Cut(ctx, store, at, nil)
 	}
 	return at, reads, err
 }
@@ -176,7 +179,7 @@ func (c *refuseCall) sent(ctx context.Context, own lists.State, entry copies.Ent
 	if entry.Body != nil && entry.Header.Kind == native.SessionMailCopyKindMessage {
 		return publicationOf(entry.Body.OriginProject, entry.Body.OriginSubject, []byte(entry.Body.Body)), nil
 	}
-	if entry.Header.LogID != own.Log.Name {
+	if !sameEntry(own.Log, mailrules.LogPosition{LogID: entry.Header.LogID, LogSeq: entry.Header.LogSeq}) {
 		return publication{}, nil
 	}
 	got, err := c.store.ReadLog(ctx, entry.Header.LogSeq)

@@ -1,25 +1,25 @@
 import { afterEach, beforeEach, expect, type Mock, setSystemTime, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
-
-import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
-import { graphNode } from "../../../__tests__/graph-fixture";
-import { api } from "../../../api/client";
-import { accessChangeReads } from "../../../api/event-refresh";
-import { referenceTargetsQuery } from "../../../api/queries";
-import { refreshQueries } from "../../../api/query-refresh";
 import type {
   CommentWithTrees,
   GraphEdge,
   GraphReferences,
   ReferenceTarget,
   ReferenceTargets,
-} from "../../../api/types";
+} from "@legion/contracts";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { commentDeliveryFields } from "../../../__tests__/comment-fixture";
+import { graphNode } from "../../../__tests__/graph-fixture";
+import { api } from "../../../api/client";
+import { accessChangeReads } from "../../../api/event-refresh";
+import { referenceTargetsQuery } from "../../../api/queries";
+import { refreshQueries } from "../../../api/query-refresh";
 import { markdownClassName } from "../../refs/markdown-engine";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { MarginSlotProvider } from "../margin-slot";
+import { NoTooltips } from "../NoTooltips";
 import { ANSWER_LINES, CONTROL_LABELS, NODE_REFERENCES_WORDS } from "../page-words";
 import { failRefreshOverHeld } from "../refresh-over-held-fixture";
 import { SHOW_MORE, showMoreName } from "../show-more-fixture";
@@ -150,7 +150,6 @@ function draw(
   const itemReads = [
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
   ];
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["comments", "LAY-2"], COMMENTS);
@@ -168,7 +167,8 @@ function draw(
           <NodeReferences node={drawn.node} reference={drawn.reference} />
         </MarginSlotProvider>
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: NoTooltips }
   );
   restore = () => {
     getReferences.mockRestore();
@@ -217,7 +217,7 @@ test("the reader opening the list reads it once, and every node that references 
   const list = screen.getByRole("list");
   expect(list.textContent).toContain(NODE_REFERENCES_WORDS.edges.serves);
   expect(list.textContent).toContain(NODE_REFERENCES_WORDS.kinds.comment);
-  expect(itemReads.map((read) => read.mock.calls.length)).toEqual([0, 0, 0]);
+  expect(itemReads.map((read) => read.mock.calls.length)).toEqual([0, 0]);
   await waitFor(() =>
     expect(
       getReferenceTargets.mock.calls,

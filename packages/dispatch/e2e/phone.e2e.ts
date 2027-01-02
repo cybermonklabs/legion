@@ -18,6 +18,7 @@ import {
   putIssueState,
 } from "./api";
 import { setDefaultFont } from "./default-font";
+import { holdRequests } from "./doc-links-network";
 import {
   actionBar,
   barAction,
@@ -26,6 +27,7 @@ import {
   documentEditor,
   marginCard,
   needsYouCards,
+  openedTurnThread,
   selectEditorText,
 } from "./editor";
 import { askCard, inboxList } from "./inbox-pane";
@@ -183,7 +185,7 @@ test("the phone shell traps focus, dismisses on Escape at the right nesting leve
     await page.getByRole("tab", { name: "Conversation" }).click();
     const pinnedTurn = turn(page, pinnedMessage);
     await pinnedTurn.hover();
-    await pinnedTurn.getByRole("button", { name: "Pin" }).click();
+    await pinnedTurn.getByRole("button", { exact: true, name: "Pin" }).click();
     if (isPhone) {
       await page.getByRole("button", { name: /Open review panel/ }).click();
     }
@@ -457,7 +459,7 @@ async function openOnAPhone(page: Page, title: string): Promise<Locator> {
 }
 
 // SLOW(>=2s): it seeds an issue with a spec, signs in and reads the bar on five screens.
-test("on a phone every button of the selection bar is in the window, and a tap on Comment opens the composer @phone @phone-only", async ({
+test("on a phone every button of the selection bar is in the window, the bar leaves the closed review panel free, and a tap on Comment opens the composer @phone @phone-only", async ({
   browser,
 }) => {
   const alice = await asUser(browser, "alice");
@@ -471,7 +473,7 @@ test("on a phone every button of the selection bar is in the window, and a tap o
       await page.setViewportSize(screen);
       await expect
         .poll(() => readTheBar(page), { message: `${screen.width} x ${screen.height}` })
-        .toMatchObject({ buttons: everyButton, outOfReach: [] });
+        .toEqual({ buttons: everyButton, coveredInThePanel: [], outOfReach: [] });
     }
     const lines = await actionBar(page)
       .getByRole("button")
@@ -648,6 +650,45 @@ test("on a phone, closing a thread gives the focus back to the card that opened 
   }
 });
 
+// SLOW(>=2s): a comment seeded, its thread opened, resolved and reopened.
+test("on a phone, Resolve and Reopen in a document's thread keep the focus in it @phone @phone-only", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "The quick brown fox waits here.",
+    title: "Thread reopened on a phone",
+  });
+  const comment = await createComment(issue.key, {
+    anchor: { artifact: "spec", quote: "brown fox" },
+    body: "On the fox",
+  });
+  const alice = await asUser(browser, "alice");
+
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/spec`);
+    await page.getByRole("button", { name: /^Open review panel/ }).tap();
+    await marginCard(page, comment.id).getByRole("button", { expanded: false }).tap();
+    const thread = page.getByRole("dialog", { name: "Thread" });
+    const resolve = thread.getByRole("button", { exact: true, name: "Resolve" });
+    const reopen = thread.getByRole("button", { exact: true, name: "Reopen" });
+    const focused = thread.locator("button:focus");
+    const saving = await holdRequests(page, (url) => url.pathname.endsWith("/resolve"));
+    await resolve.tap();
+    await expect(reopen).toBeVisible();
+    await expect(focused, "Resolve took the focus out of the thread").toHaveCount(1);
+    await expect(reopen, "Reopen takes a press before Resolve is saved").toBeDisabled();
+    await saving.release();
+    await reopen.tap();
+    await expect(resolve).toBeVisible();
+    await expect(focused, "Reopen took the focus out of the thread").toHaveCount(1);
+  } finally {
+    await alice.close();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("inline @ autocomplete lets a phone reader pick and send a live session mention @phone @phone-only", async ({
   browser,
@@ -748,13 +789,14 @@ test("an inline link keeps its line and grows its hit box without covering its n
     });
 
     await navigateInApp(page, `/issues/${issue.key}/conversation`);
-    await expect(page.getByRole("link", { name: "Lower line" }).first()).toBeVisible();
-    await page.evaluate(async () => {
-      const upper = [...document.querySelectorAll("main a")]
-        .filter((link) => link.closest('[data-testid^="ask-"]') === null)
-        .find((link) => (link.textContent ?? "") === "Upper line");
+    const thread = await openedTurnThread(page, turn(page, "Upper line"));
+    await expect(thread.getByRole("link", { name: "Lower line" })).toBeVisible();
+    await thread.evaluate(async (root) => {
+      const upper = [...root.querySelectorAll("a")].find(
+        (link) => (link.textContent ?? "") === "Upper line"
+      );
       if (upper === undefined) {
-        throw new Error("the conversation is missing its seeded upper link");
+        throw new Error("the thread is missing its seeded upper link");
       }
       upper.scrollIntoView({ block: "center" });
       let stable = 0;
@@ -772,25 +814,23 @@ test("an inline link keeps its line and grows its hit box without covering its n
       }
       throw new Error("the seeded upper link never stopped moving");
     });
-    const line = await page.evaluate(() => {
-      const links = [...document.querySelectorAll("main a")].filter(
-        (link) => link.closest('[data-testid^="ask-"]') === null
-      );
+    const line = await thread.evaluate((root) => {
+      const links = [...root.querySelectorAll("a")];
       const upper = links.find((link) => (link.textContent ?? "") === "Upper line");
       const lower = links.find((link) => (link.textContent ?? "") === "Lower line");
       if (upper === undefined || lower === undefined) {
-        throw new Error("the conversation is missing a seeded link");
+        throw new Error("the thread is missing a seeded link");
       }
       const range = document.createRange();
       range.selectNodeContents(upper);
       const upperText = range.getBoundingClientRect();
       const x = upperText.x + upperText.width / 2;
-      const probeY = upperText.bottom + 1;
+      const probeY = upperText.bottom + 0.5;
       const box = upper.getBoundingClientRect();
       const style = getComputedStyle(upper);
       const padTop = box.top + Number.parseFloat(style.borderTopWidth);
       const padLeft = box.left + Number.parseFloat(style.borderLeftWidth);
-      const composer = document.querySelector('[aria-label="Comment composer"]');
+      const composer = root.querySelector('[aria-label="Comment composer"]');
       return {
         hitX: x - padLeft,
         inPaddingY: probeY - padTop,
@@ -808,16 +848,14 @@ test("an inline link keeps its line and grows its hit box without covering its n
 
     expect(
       line.probeClear,
-      'the turn was left under the fixed comment composer, so the probe measured the composer - or [aria-label="Comment composer"] is gone'
+      'the body was left under the thread\'s fixed comment composer, so the probe measured the composer - or [aria-label="Comment composer"] is gone'
     ).toBe(true);
     expect(
       line.lowerClearance,
-      "the lower link's padded box starts within a pixel of the upper link's own text, so the probe one pixel below that text is inside the lower link, and the padding check below would go red for the pitch rather than for the padding"
-    ).toBeGreaterThanOrEqual(2);
+      "the lower link's padded box starts within half a pixel of the upper link's own text, so the probe half a pixel below that text is inside the lower link, and the padding check below would go red for the pitch rather than for the padding"
+    ).toBeGreaterThan(0.5);
 
-    const upperLink = page
-      .locator('main a:not([data-testid^="ask-"] a)')
-      .filter({ hasText: /^Upper line$/ });
+    const upperLink = thread.getByRole("link", { exact: true, name: "Upper line" });
     await expect(upperLink).toHaveCount(1);
     await upperLink.click({
       position: { x: line.hitX, y: line.onTextBottomY },

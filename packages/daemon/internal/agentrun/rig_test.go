@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -237,8 +238,13 @@ func (l *logged) String() string {
 }
 
 func (r *rig) readJournal() (*journal.Journal, error) {
-	dir := filepath.Join(r.t.TempDir(), "journal")
-	if err := os.CopyFS(dir, os.DirFS(r.settings.Journal)); err != nil {
+	const file = "state.json"
+	dir := r.t.TempDir()
+	state, err := os.ReadFile(filepath.Join(r.settings.Journal, file))
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, file), state, 0o600); err != nil {
 		return nil, err
 	}
 	return journal.Open(dir, time.Now)
@@ -250,9 +256,29 @@ func (r *rig) dies() {
 	if err := os.CopyFS(died, os.DirFS(r.settings.Journal)); err != nil {
 		r.t.Fatal(err)
 	}
+	files := map[string][]byte{"shell.jsonl": nil, "writers.jsonl": nil}
+	for name := range files {
+		data, err := os.ReadFile(filepath.Join(r.dir, name))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			r.t.Fatal(err)
+		}
+		files[name] = data
+	}
 	told := r.daemon.ends()
 	if err := r.end(); err != nil {
 		r.t.Fatal(err)
+	}
+	for name, data := range files {
+		file := filepath.Join(r.dir, name)
+		if err := os.RemoveAll(file); err != nil {
+			r.t.Fatal(err)
+		}
+		if data == nil {
+			continue
+		}
+		if err := os.WriteFile(file, data, 0o600); err != nil {
+			r.t.Fatal(err)
+		}
 	}
 	r.daemon.set(func(d *daemon) { d.got = told })
 	if err := errors.Join(os.RemoveAll(r.settings.Journal), os.Rename(died, r.settings.Journal)); err != nil {
@@ -495,6 +521,7 @@ type host struct {
 
 	mu       sync.Mutex
 	commands []agentrun.Command
+	shell    func(ctx context.Context, line string, output io.Writer) error
 	program  agentrun.Command
 	process  *process
 	fail     error
@@ -574,9 +601,13 @@ func (h *host) Run(ctx context.Context, command agentrun.Command) error {
 		}
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.commands = append(h.commands, command)
-	return h.fail
+	fail, shell := h.fail, h.shell
+	h.mu.Unlock()
+	if command.Output != nil {
+		return shell(ctx, command.Argv[len(command.Argv)-1], command.Output)
+	}
+	return fail
 }
 
 func (h *host) writes(lines string) {

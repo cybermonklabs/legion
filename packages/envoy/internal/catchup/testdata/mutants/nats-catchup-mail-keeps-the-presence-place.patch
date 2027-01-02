@@ -3,12 +3,19 @@
 # must fail: TestAMailPartHoldsNoPlaceOfAPresence
 --- a/packages/envoy/internal/catchup/heartbeat.go
 +++ b/packages/envoy/internal/catchup/heartbeat.go
-@@ -84,7 +84,7 @@
- 	if request.Mail == nil && request.MailFault == "" {
+@@ -83,13 +83,13 @@
+ 	if !hasMail && !asksForNewer(request) {
  		return s.send(p, reply, answer), nil
  	}
--	return "", func() string { return s.sendWithMail(p, reply, sid, request, answer) }
-+	return s.sendWithMail(p, reply, sid, request, answer), nil
+-	return "", func() string {
++	return func() string {
+ 		newer := s.newerProcess(p, sid, request)
+ 		if !hasMail {
+ 			return s.send(p, reply, (<-newer).in(answer))
+ 		}
+ 		return s.sendWithMail(p, reply, sid, request, answer, newer)
+-	}
++	}(), nil
  }
  
  func (s *Service) takePlace() bool {

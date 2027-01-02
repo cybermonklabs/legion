@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -124,7 +125,7 @@ func theReasoningRoutesWriteEachNodeAndAnswerItsShapeOn(t *testing.T, routes api
 	if pointed.Code != http.StatusOK {
 		t.Fatalf("point the requirement at the constraint: status=%d body=%s", pointed.Code, pointed.Body.String())
 	}
-	pointer := apitest.DecodeBody[issues.PointerWrittenForTest](t, pointed)
+	pointer := apitest.DecodeBody[nodes.PointerWrittenForTest](t, pointed)
 	if pointer.Node.Address != rig.Requirement || pointer.To.Address != constraint.Address || pointer.From != nil ||
 		pointer.Kind != graphstore.TupleConstrainedBy || pointer.Action != issuekit.PointerAppendForTest {
 		t.Fatalf("the pointer answers %+v", pointer)
@@ -132,6 +133,10 @@ func theReasoningRoutesWriteEachNodeAndAnswerItsShapeOn(t *testing.T, routes api
 	if got := rig.Current(refs.BlockNodeKind, rig.RequirementNode, graphstore.TupleConstrainedBy); !slices.Equal(got, []string{"constraint/" + constraint.ID}) {
 		t.Errorf("the requirement holds constrained_by %v, want the constraint", got)
 	}
+	undeclared := rig.Post(apitest.NodePath(rig.RequirementNode, "pointers"), map[string]any{
+		"kind": "covers", "action": issuekit.PointerAppendForTest, "to": constraint.Address,
+	}, "alice")
+	apitest.RequireRefused(t, undeclared, http.StatusBadRequest, "POINTER_INPUT", "covers")
 	measured := rig.Post("/constraints", map[string]any{"measurement": "p99 write latency", "value": "41 ms", "taken_where": "staging, 2026-11-15"}, "alice")
 	if measured.Code != http.StatusCreated {
 		t.Fatalf("write a measurement: status=%d body=%s", measured.Code, measured.Body.String())
@@ -162,15 +167,15 @@ func theReasoningRoutesRefuseAndStoreNothingOn(t *testing.T, routes apitest.Node
 	rig.Routes = routes
 
 	before, _ := rig.Counts(graphstore.KindLens, graphstore.TupleHasKind)
-	apitest.RequireRefusedNaming(t, "a lens with no kind", rig.PostLens(map[string]any{"on": rig.Spec}, "alice"),
+	apitest.RequireRefused(t, rig.PostLens(map[string]any{"on": rig.Spec}, "alice"),
 		http.StatusBadRequest, "LENS_KIND_REQUIRED", "kind")
-	apitest.RequireRefusedNaming(t, "a lens of a kind nobody holds", rig.PostLens(map[string]any{"on": rig.Spec, "kind": "astrology"}, "alice"),
+	apitest.RequireRefused(t, rig.PostLens(map[string]any{"on": rig.Spec, "kind": "astrology"}, "alice"),
 		http.StatusBadRequest, "INVALID_POINTER", "astrology")
-	apitest.RequireRefusedNaming(t, "a lens triggered by a spec", rig.PostLens(map[string]any{"on": rig.Spec, "kind": "trade-off", "triggered_by": rig.Spec}, "alice"),
+	apitest.RequireRefused(t, rig.PostLens(map[string]any{"on": rig.Spec, "kind": "trade-off", "triggered_by": rig.Spec}, "alice"),
 		http.StatusBadRequest, "INVALID_POINTER", "triggered_by")
-	apitest.RequireRefusedNaming(t, "a lens with a blank finding", rig.PostLens(map[string]any{"on": rig.Spec, "kind": "trade-off", "findings": []any{"A finding.", "   "}}, "alice"),
+	apitest.RequireRefused(t, rig.PostLens(map[string]any{"on": rig.Spec, "kind": "trade-off", "findings": []any{"A finding.", "   "}}, "alice"),
 		http.StatusBadRequest, "LENS_INPUT", "finding 2")
-	apitest.RequireRefusedNaming(t, "author on the shared bearer", apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/lenses",
+	apitest.RequireRefused(t, apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.Issue+"/lenses",
 		map[string]any{"on": rig.Spec, "kind": "trade-off", "visibility": graphstore.VisibilityAuthor, "actor": apitest.SessionActor()}),
 		http.StatusForbidden, "AUTHOR_NAMES_NOBODY")
 	if after, _ := rig.Counts(graphstore.KindLens, graphstore.TupleHasKind); after != before {
@@ -189,7 +194,7 @@ func theReasoningRoutesRefuseAndStoreNothingOn(t *testing.T, routes apitest.Node
 	}
 
 	_, hasKinds := rig.Counts(graphstore.KindLens, graphstore.TupleHasKind)
-	if refusal := apitest.RequireRefusedNaming(t, "a second has_kind", rig.Post(apitest.NodePath("lens/"+inversion.ID, "pointers"),
+	if refusal := apitest.RequireRefused(t, rig.Post(apitest.NodePath("lens/"+inversion.ID, "pointers"),
 		map[string]any{"kind": graphstore.TupleHasKind, "action": issuekit.PointerAppendForTest, "to": "botec"}, "alice"),
 		http.StatusConflict, "POINTER_ALREADY_ASSERTED", graphstore.TupleHasKind); graphstoretest.NamesAsAWord(refusal.Error, graphstore.LensKindPreMortem) {
 		t.Errorf("a second has_kind is refused %q, which names %s as a pre-mortem's kept kind does", refusal.Error, graphstore.LensKindPreMortem)
@@ -202,7 +207,7 @@ func theReasoningRoutesRefuseAndStoreNothingOn(t *testing.T, routes apitest.Node
 	}
 
 	risks, _ := rig.Counts(graphstore.KindRisk, graphstore.TuplePreventedBy)
-	apitest.RequireRefusedNaming(t, "a risk under an inversion", rig.Post("/risks", map[string]any{
+	apitest.RequireRefused(t, rig.Post("/risks", map[string]any{
 		"lens": inversion.Address, "heading": "A failure.", "early_warning": "A sign.", "prevention": "A guard.",
 	}, "alice"), http.StatusBadRequest, "INVALID_POINTER", graphstore.TuplePartOf, graphstore.KindRisk, "inversion", graphstore.LensKindPreMortem)
 	if after, _ := rig.Counts(graphstore.KindRisk, graphstore.TuplePreventedBy); after != risks {
@@ -210,7 +215,7 @@ func theReasoningRoutesRefuseAndStoreNothingOn(t *testing.T, routes apitest.Node
 	}
 
 	_, constrained := rig.Counts(graphstore.KindConstraint, graphstore.TupleConstrainedBy)
-	apitest.RequireRefusedNaming(t, "a constrained_by at a paragraph", rig.Post(apitest.NodePath(rig.RequirementNode, "pointers"),
+	apitest.RequireRefused(t, rig.Post(apitest.NodePath(rig.RequirementNode, "pointers"),
 		map[string]any{"kind": graphstore.TupleConstrainedBy, "action": issuekit.PointerAppendForTest, "to": rig.Paragraph}, "alice"),
 		http.StatusBadRequest, "INVALID_POINTER", "constrained_by")
 	if _, after := rig.Counts(graphstore.KindConstraint, graphstore.TupleConstrainedBy); after != constrained {
@@ -218,12 +223,12 @@ func theReasoningRoutesRefuseAndStoreNothingOn(t *testing.T, routes apitest.Node
 	}
 
 	bothShapes := map[string]any{"standard": "RFC 9110", "value": "41 ms"}
-	apitest.RequireRefusedNaming(t, "a constraint of neither shape", rig.Post("/constraints", bothShapes, "alice"),
+	apitest.RequireRefused(t, rig.Post("/constraints", bothShapes, "alice"),
 		http.StatusBadRequest, "CONSTRAINT_INPUT")
-	apitest.RequireRefusedNaming(t, "a part_of through the pointer route", rig.Post(apitest.NodePath("lens/"+inversion.ID, "pointers"),
+	apitest.RequireRefused(t, rig.Post(apitest.NodePath("lens/"+inversion.ID, "pointers"),
 		map[string]any{"kind": graphstore.TuplePartOf, "action": issuekit.PointerRetargetForTest, "from": rig.Spec, "to": rig.Requirement}, "alice"),
 		http.StatusBadRequest, "POINTER_INPUT", "part_of")
-	apitest.RequireRefusedNaming(t, "a finding under a block", rig.Post(apitest.NodePath(rig.RequirementNode, "findings"), map[string]any{"text": "Misplaced."}, "alice"),
+	apitest.RequireRefused(t, rig.Post(apitest.NodePath(rig.RequirementNode, "findings"), map[string]any{"text": "Misplaced."}, "alice"),
 		http.StatusBadRequest, "INVALID_POINTER", graphstore.KindLens, rig.Requirement, refs.BlockNodeKind)
 }
 
@@ -245,7 +250,7 @@ func aPointerRetargetMovesTheKindAndKeepsThePlaceOn(t *testing.T, routes apitest
 	if moved.Code != http.StatusOK {
 		t.Fatalf("retarget the lens's kind: status=%d body=%s", moved.Code, moved.Body.String())
 	}
-	answer := apitest.DecodeBody[issues.PointerWrittenForTest](t, moved)
+	answer := apitest.DecodeBody[nodes.PointerWrittenForTest](t, moved)
 	if answer.From == nil || answer.From.Address != "dispatch://lens_kind/trade-off" || answer.To.Address != "dispatch://lens_kind/botec" {
 		t.Fatalf("the retarget answers %+v", answer)
 	}
@@ -268,7 +273,7 @@ func aPointerRetargetMovesTheKindAndKeepsThePlaceOn(t *testing.T, routes apitest
 		refused := rig.Post(apitest.NodePath("lens/"+premortem.ID, "pointers"), map[string]any{
 			"kind": graphstore.TupleHasKind, "action": issuekit.PointerRetargetForTest, "from": graphstore.LensKindPreMortem, "to": "trade-off",
 		}, "alice")
-		apitest.RequireRefusedNaming(t, "a pre-mortem's kind retargeted away", refused, http.StatusConflict, "POINTER_ALREADY_ASSERTED", "pre-mortem")
+		apitest.RequireRefused(t, refused, http.StatusConflict, "POINTER_ALREADY_ASSERTED", "pre-mortem")
 		bodies = append(bodies, refused.Body.String())
 		if got := rig.Current(graphstore.KindLens, premortem.ID, graphstore.TupleHasKind); !slices.Equal(got, []string{"lens_kind/" + graphstore.LensKindPreMortem}) {
 			t.Errorf("the pre-mortem holds has_kind %v after the refusal", got)
@@ -308,7 +313,7 @@ func aFarEndTheCallerMayNotSeeAnswersAsNoNodeOn(t *testing.T, routes apitest.Nod
 	answered := map[string][]string{}
 	refused := func(what, named string, response *httptest.ResponseRecorder) {
 		t.Helper()
-		refusal := apitest.RequireRefusedNaming(t, what+" "+named, response, http.StatusNotFound, "NOT_FOUND", named, rig.Issue)
+		refusal := apitest.RequireRefused(t, response, http.StatusNotFound, "NOT_FOUND", named, rig.Issue)
 		answered[what] = append(answered[what], strings.ReplaceAll(refusal.Error, named, "<address>"))
 	}
 
@@ -402,7 +407,9 @@ func aRisksPreventedByIsACheckOfAnyIssueOfItsProjectOn(t *testing.T, routes apit
 		{"an append at a check of another project", rig.Post(riskPointers, pointer(issuekit.PointerAppendForTest, foreign, nil), "alice")},
 		{"a retarget to a check of another project", rig.Post(riskPointers, pointer(issuekit.PointerRetargetForTest, foreign, &rig.OtherIssueCheck), "alice")},
 	} {
-		apitest.RequireRefusedNaming(t, refused.name, refused.response, http.StatusBadRequest, "INVALID_POINTER", graphstore.TuplePreventedBy, foreign, "RSN", "FAR")
+		t.Run(refused.name, func(t *testing.T) {
+			apitest.RequireRefused(t, refused.response, http.StatusBadRequest, "INVALID_POINTER", graphstore.TuplePreventedBy, foreign, "RSN", "FAR")
+		})
 	}
 	if afterRisks, afterPreventions := rig.Counts(graphstore.KindRisk, graphstore.TuplePreventedBy); afterRisks != risks || afterPreventions != preventions {
 		t.Errorf("the store holds %d risks and %d prevented_by tuples after the refusals, and held %d and %d before",
@@ -426,7 +433,10 @@ func aRisksPreventedByIsACheckOfAnyIssueOfItsProjectOn(t *testing.T, routes apit
 			{"bob's append at", rig.Post(riskPointers, pointer(issuekit.PointerAppendForTest, address, nil), "bob")},
 			{"bob's risk prevented by", rig.Post("/risks", riskBody(address), "bob")},
 		} {
-			answer := apitest.RequireRefusedNaming(t, refused.what+" "+address, refused.response, http.StatusNotFound, "NOT_FOUND", address, rig.Issue)
+			var answer apitest.RefusalAnswer
+			t.Run(refused.what+" "+address, func(t *testing.T) {
+				answer = apitest.RequireRefused(t, refused.response, http.StatusNotFound, "NOT_FOUND", address, rig.Issue)
+			})
 			answered[refused.what] = append(answered[refused.what], strings.ReplaceAll(answer.Error, address, "<address>"))
 		}
 	}
@@ -549,7 +559,9 @@ func aRetiredDocumentsChecksPreventNoRiskOn(t *testing.T, routes apitest.NodeRou
 		{"a conversion whose map names the retired document's check", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path,
 			map[string]any{"prevented_by": rig.PremortemMap()}, "alice"), entryNames},
 	} {
-		apitest.RequireRefusedNaming(t, refused.name, refused.response, http.StatusBadRequest, "INVALID_POINTER", refused.names...)
+		t.Run(refused.name, func(t *testing.T) {
+			apitest.RequireRefused(t, refused.response, http.StatusBadRequest, "INVALID_POINTER", refused.names...)
+		})
 	}
 	if afterRisks, afterPreventions := rig.Counts(graphstore.KindRisk, graphstore.TuplePreventedBy); afterRisks != risks || afterPreventions != preventions {
 		t.Errorf("the store holds %d risks and %d prevented_by tuples after the refusals, and held %d and %d before",
@@ -693,11 +705,13 @@ func aChildIsNeverWiderThanItsParentOn(t *testing.T, routes apitest.NodeRoutes) 
 	} {
 		risks, places := rig.Counts(graphstore.KindRisk, graphstore.TuplePartOf)
 		lenses, _ := rig.Counts(graphstore.KindLens, graphstore.TuplePartOf)
-		answer := apitest.RequireRefusedNaming(t, refused.name, rig.As()(http.MethodPost, refused.target, refused.body),
-			http.StatusBadRequest, apicode.VisibilityWiderThanParent.V1Name(), refused.parent)
-		if !strings.HasPrefix(answer.Error, refused.child) {
-			t.Errorf("%s is refused %q, want it to name the node it drew, %s<uuid>, first", refused.name, answer.Error, refused.child)
-		}
+		posted := rig.As()(http.MethodPost, refused.target, refused.body)
+		t.Run(refused.name, func(t *testing.T) {
+			answer := apitest.RequireRefused(t, posted, http.StatusBadRequest, apicode.VisibilityWiderThanParent.V1Name(), refused.parent)
+			if !strings.HasPrefix(answer.Error, refused.child) {
+				t.Errorf("%s is refused %q, want it to name the node it drew, %s<uuid>, first", refused.name, answer.Error, refused.child)
+			}
+		})
 		risksAfter, placesAfter := rig.Counts(graphstore.KindRisk, graphstore.TuplePartOf)
 		lensesAfter, _ := rig.Counts(graphstore.KindLens, graphstore.TuplePartOf)
 		if risksAfter != risks || lensesAfter != lenses || placesAfter != places {

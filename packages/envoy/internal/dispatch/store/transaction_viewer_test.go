@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -128,7 +130,7 @@ func TestTransactionViewerFailureRollsBackBeforeReturning(t *testing.T) {
 		for begun, begin := range map[string]func(context.Context) (pgx.Tx, error){
 			"": request.Begin,
 			" within a bound": func(ctx context.Context) (pgx.Tx, error) {
-				return request.BeginTxWithAcquireBound(ctx, background, pgx.TxOptions{})
+				return request.BeginTx(WithAcquireBound(ctx, background), pgx.TxOptions{})
 			},
 		} {
 			t.Run(row.name+begun, func(t *testing.T) {
@@ -168,7 +170,7 @@ func TestABoundedBeginCarriesTheViewerAndReturnsItsConnection(t *testing.T) {
 	options := pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
 	refuse := func(what string, ctx, bound context.Context, want error) {
 		t.Helper()
-		tx, err := request.BeginTxWithAcquireBound(ctx, bound, options)
+		tx, err := request.BeginTx(WithAcquireBound(ctx, bound), options)
 		if tx != nil {
 			_ = tx.Rollback(background)
 		}
@@ -183,7 +185,7 @@ func TestABoundedBeginCarriesTheViewerAndReturnsItsConnection(t *testing.T) {
 		"a rollback": func(tx pgx.Tx) error { return tx.Rollback(background) },
 	} {
 		ctx := poolguard.WithTransactionTracking(viewed)
-		tx, err := request.BeginTxWithAcquireBound(ctx, background, options)
+		tx, err := request.BeginTx(WithAcquireBound(ctx, background), options)
 		if err != nil {
 			t.Fatalf("begin before %s: %v", ended, err)
 		}
@@ -214,7 +216,7 @@ func TestABoundedBeginCarriesTheViewerAndReturnsItsConnection(t *testing.T) {
 	defer cancel()
 	refuse("on a full pool past its bound", viewed, bound, context.DeadlineExceeded)
 	readProbe(t, background, system.Pool)
-	owned, err := request.BeginTxWithAcquireBound(WithSystemWork(background), background, options)
+	owned, err := request.BeginTx(WithAcquireBound(WithSystemWork(background), background), options)
 	if err != nil {
 		t.Fatalf("the server's own begin while the request pool is full: %v", err)
 	}

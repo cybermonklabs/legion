@@ -28,10 +28,12 @@ import (
 
 func broadcastCount(t *testing.T, handler http.Handler) int {
 	t.Helper()
-	return len(apitest.DecodeBody[[]json.RawMessage](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/broadcasts", nil, "alice")))
+	listed := apitest.WantStatus(t, "list the broadcasts",
+		apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/broadcasts", nil, "alice"), http.StatusOK)
+	return apitest.DecodeBody[core.PageForTest[json.RawMessage]](t, listed).Total
 }
 
-// LEGION-446, INFRA-258. A repeat of one send under its Idempotency-Key - a double press, a
+// A repeat of one send under its Idempotency-Key - a double press, a
 // proxy's retry or the Sends strip's Retry - is answered the broadcast the first request made,
 // with the first answer's exclusions, so every recipient is handed the message once rather than
 // twice.
@@ -218,8 +220,8 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	input := map[string]any{"body": body, "delivery": "btw", "session_ids": requested}
 	created := http.StatusCreated
 	testserver.HoldRequestKey(t, database, apitest.HeldKey{
-		Login: "alice", Key: "press-1", Pattern: "/api/v1/broadcasts",
-		Request: apitest.JsonRequest(t, http.MethodPost, "/api/v1/broadcasts", input, nil),
+		Login: "alice", Key: "press-1", Pattern: "/api/v2/broadcasts",
+		Request: apitest.JsonRequest(t, http.MethodPost, "/api/v2/broadcasts", input, nil),
 		Status:  &created, Recovery: core.BroadcastRecoveryForTest{BroadcastID: written.ID, Excluded: []core.BroadcastExclusionForTest{}},
 	})
 	recipient := func(sessionID string) model.Message {
@@ -235,7 +237,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	claimed := func(sessionID string, ago time.Duration) {
 		t.Helper()
 		if _, err := database.Pool.Exec(context.Background(),
-			`update message_deliveries set claimed_at = now() - make_interval(secs => $2) where message_id = $1`,
+			`update comment_deliveries set claimed_at = now() - make_interval(secs => $2) where comment_id = $1`,
 			recipient(sessionID).ID, ago.Seconds()); err != nil {
 			t.Fatalf("claim %s's attempt %s ago: %v", sessionID, ago, err)
 		}
@@ -266,7 +268,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 	settledStates := func() []string {
 		t.Helper()
 		rows, err := database.Pool.Query(context.Background(), `
-			select m.target, d.attempt, d.state from message_deliveries d join messages m on m.id = d.message_id
+			select d.target, d.attempt, d.state from comment_deliveries d
 		`)
 		if err != nil {
 			t.Fatal(err)
@@ -296,7 +298,7 @@ func TestBroadcastRepeatResumesEveryOwedRecipientAndDeliversEachOnce(t *testing.
 		t.Fatalf("the database holds %d messages, want one per recipient", messages)
 	}
 	var attempts int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from message_deliveries`).Scan(&attempts); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select count(*) from comment_deliveries`).Scan(&attempts); err != nil {
 		t.Fatalf("count the attempts: %v", err)
 	}
 	if attempts != len(requested) {

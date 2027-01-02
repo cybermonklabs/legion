@@ -399,7 +399,7 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 		{
 			name:  "neither owner nor agent target",
 			event: model.Event{Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.CommentEventPayload{}},
-			want:  "ownerless event requires session target",
+			want:  "ownerless comment event requires the session of a direct post",
 		},
 		{
 			name:  "priority type without the priority payload",
@@ -878,7 +878,7 @@ func TestAppendsOnDifferentIssuesDoNotWaitForEachOther(t *testing.T) {
 			return
 		}
 		defer tx.Rollback(context.Background())
-		backends <- store.BackendPID(tx)
+		backends <- storetest.ConnOf(tx).PgConn().PID()
 		if second, err = broker.Append(writeCtx, tx, issueUpdated("PP-2")); err != nil {
 			written <- err
 			return
@@ -941,7 +941,7 @@ func TestAppendsOnOneOwnerCommitInIDOrder(t *testing.T) {
 			if err != nil {
 				t.Fatalf("begin the second write: %v", err)
 			}
-			secondPID := store.BackendPID(tx)
+			secondPID := storetest.ConnOf(tx).PgConn().PID()
 			written := make(chan error, 1)
 			var second model.Event
 			go func() {
@@ -1441,6 +1441,45 @@ func TestOwnerRunsWriteWhatOneAppendAtATimeWrites(t *testing.T) {
 	one, runs := write(t, false), write(t, true)
 	if !reflect.DeepEqual(runs, one) {
 		t.Fatalf("runs wrote\n%s\nwant what one append at a time writes\n%s", strings.Join(slices.Concat(runs.events, runs.owners, runs.appended), "\n"), strings.Join(slices.Concat(one.events, one.owners, one.appended), "\n"))
+	}
+}
+
+func TestAnEventStoresWhoCausedItBesideItsAuthor(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedEventOwners(t, database)
+	service := model.Actor{Kind: "system", ID: "service"}
+	carrier := issueUpdated("PP-1")
+	events := []model.Event{
+		model.IssueDeployed.New(carrier, service, model.IssueDeployedEventPayload{Repo: "first"}),
+		model.IssueDeployed.New(carrier, service.After(model.Actor{Kind: "user", ID: "bob"}, model.Actor{Kind: "user", ID: "alice"}), model.IssueDeployedEventPayload{Repo: "second"}),
+	}
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		return store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+			appends, ignore := NewBroker().OwnerAppends(batch), func(model.Event) {}
+			for _, event := range events {
+				if err := appends.Queue(event, ignore); err != nil {
+					return err
+				}
+			}
+			return appends.QueueRun(events, ignore)
+		})
+	}); err != nil {
+		t.Fatalf("append: %v", err)
+	}
+	rows, err := database.Pool.Query(ctx, `
+		select concat_ws(' ', payload->>'repo', actor, coalesce(caused_by::text, 'nobody')) from events where issue_key = 'PP-1' order by id`)
+	if err != nil {
+		t.Fatalf("read events: %v", err)
+	}
+	stored, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read events: %v", err)
+	}
+	each := []string{`first {"id": "service", "kind": "system"} nobody`, `second {"id": "service", "kind": "system"} {alice,bob}`}
+	if want := slices.Concat(each, each); !slices.Equal(stored, want) {
+		t.Errorf("the events are stored as %q, want %q", stored, want)
 	}
 }
 

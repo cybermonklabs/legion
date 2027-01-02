@@ -1,6 +1,6 @@
 --- a/packages/envoy/cmd/listener/role_keep.go
 +++ b/packages/envoy/cmd/listener/role_keep.go
-@@ -1281,10 +1281,8 @@
+@@ -1336,10 +1336,8 @@
  
  func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, entry session.SessionEntry, stored bus.StoredMessage, claim keptCopyClaim, now func() time.Time, seen func(key bus.MsgKey, recipient string) bool) keptCopyVerdict {
  	item, err := bus.ReadKeptCopy(stored, role)

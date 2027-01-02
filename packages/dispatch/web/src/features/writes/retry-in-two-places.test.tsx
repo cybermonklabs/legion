@@ -1,4 +1,5 @@
 import { expect, jest, test } from "bun:test";
+import type { Artifact, ArtifactReview } from "@legion/contracts";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -7,11 +8,10 @@ import { signedInClient } from "../../__tests__/reloaded-write";
 import { answerArtifactReviews } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { NetworkError } from "../../api/client";
-import type { Artifact, ArtifactReview } from "../../api/types";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { SEND_DEADLINE_MS } from "./keyed-write";
 import { PendingWritesIndicator } from "./PendingWritesIndicator";
-import { writesOf } from "./write-store";
+import { writesOf } from "./useWrites";
 
 const awaiting: Artifact = {
   approval: { carries_version: null, latest_version: 3, state: "awaiting" },

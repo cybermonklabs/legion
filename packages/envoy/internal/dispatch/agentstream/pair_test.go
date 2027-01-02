@@ -34,7 +34,7 @@ type pairRig struct {
 	sets  [2]*agentstreamtest.Set
 	conns [2]*natsgo.Conn
 	clock *clocktest.Fake
-	pair  agentstream.Source
+	pair  *agentstream.Pair
 }
 
 func newPairRig(t *testing.T, down ...int) *pairRig {
@@ -131,7 +131,7 @@ var pairCalls = []pairCall{
 		return source.History(ctx, pairSession, contracts.AgentStreamHistoryProbe)
 	}},
 	{"interrupt", func(ctx context.Context, source agentstream.Source) (agentstream.Frame, error) {
-		return source.Interrupt(ctx, ctx, pairSession, "turn")
+		return source.Interrupt(ctx, ctx, pairSession, "turn", "")
 	}},
 }
 
@@ -234,7 +234,7 @@ func (r *pairRig) interrupt(t *testing.T) <-chan string {
 	answered := make(chan string, 1)
 	go func() {
 		ctx := testwait.Context(t)
-		frame, err := r.pair.Interrupt(ctx, ctx, pairSession, "turn")
+		frame, err := r.pair.Interrupt(ctx, ctx, pairSession, "turn", "")
 		if err != nil {
 			frame = agentstream.Frame(err.Error())
 		}
@@ -410,6 +410,9 @@ func TestASetWhoseServerIsSilentHoldsNoCallOnTheOther(t *testing.T) {
 			rig.dial(t, urls)
 			rig.standIn(t, agent, "turn")
 			unheard := rig.view(t, "unheard")
+			if _, err := rig.pair.Replay(testwait.Context(t), "unheard"); err == nil {
+				t.Fatal("a session that nobody serves answered a replay")
+			}
 			hold.HoldReconnectUntilEnded(t, rig.conns[silent])
 			t.Cleanup(hold.Release)
 			testwait.Receive(t, "the source to note the loss", unheard.lost)
@@ -428,6 +431,13 @@ func TestASetWhoseServerIsSilentHoldsNoCallOnTheOther(t *testing.T) {
 			rig.view(t, "opened-in-the-silence")
 			for _, sessionID := range []string{"unheard", "opened-in-the-silence"} {
 				rig.requireUnknown(t, sessionID, natsgo.ErrDisconnected)
+			}
+			up := make(chan [2]bool, 1)
+			go func() { up <- [2]bool{rig.pair.Up(0), rig.pair.Up(1)} }()
+			if got, ok := testwait.Within(up, 5*time.Second); !ok {
+				t.Error("Up waits while nats.go dials the silent set again")
+			} else if got[silent] || !got[agent] {
+				t.Errorf("Up of each set = %v, want the silent set down and the other up", got)
 			}
 			view.close()
 			testnats.RequireLockHeld(t, rig.conns[silent])

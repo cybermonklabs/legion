@@ -40,12 +40,6 @@ func (r clientRequester) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg,
 	return r.client.requestConfirmedMsg(ctx, msg)
 }
 
-type ConnRequester struct{ Conn *nats.Conn }
-
-func (r ConnRequester) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
-	return RequestConfirmedMsgOnConn(ctx, r.Conn, msg)
-}
-
 type sessionNamesServer struct{ s *SessionConsumers }
 
 func (v sessionNamesServer) Info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
@@ -318,7 +312,7 @@ func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStop
 		if err != nil {
 			return consumernames.Start{}, err
 		}
-		record, recorded, err := s.resumeRecordBy(ctx, sessionID, state.id, s.client.LastStoredMessage)
+		record, recorded, err := s.resumeRecordBy(ctx, sessionID, state.id, s.client.LastStoredMessage, s.returnOf(sessionID))
 		if err != nil {
 			return consumernames.Start{}, err
 		}

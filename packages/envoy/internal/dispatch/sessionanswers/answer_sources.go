@@ -14,37 +14,36 @@ const personWords = `e.actor->>'kind' = 'user'
 		  and e.type in ` + model.PersonWordsEventTypesSQL
 
 // pendingIntents is the select of the SQL list columns from the delivery intents i to the session $1
-// (target session:<id>), of a kind the SQL predicate postKind holds of i.post_kind, that were
-// created since an hour before the window's start $2 by their post's own write (ownWrite) and that
-// still list their post at the position (attempt.unsettled), read through
-// delivery_intents_session_target (target, created_at), or narrowed by filter, a condition
-// appended to its where clause (sourceFilter). As of a position, an event id bound that is not
-// empty, an intent counts where its post's event is at or below it (ownWrite), and at a cut ($3,
-// atCut) where it was created by the cut.
-func pendingIntents(columns, postKind string, attempt attemptKind, atCut bool, filter, bound string) string {
+// (target session:<id>), of any post kind, that were created since an hour before the window's start
+// $2 by their post's own write (ownWrite) and that still list their post at the position
+// (unsettled), read through delivery_intents_session_target (target, created_at), or narrowed by
+// filter, a condition appended to its where clause (sourceFilter). As of a position, an event id
+// bound that is not empty, an intent counts where its post's event is at or below it (ownWrite), and
+// at a cut ($3, atCut) where it was created by the cut.
+func pendingIntents(columns string, atCut bool, filter, bound string) string {
 	createdByTheCut, own := "", ownWrite(bound)
 	if atCut {
 		createdByTheCut, own = ` and i.created_at <= $3::timestamptz`, ownWrite("")
 	}
 	return `select ` + columns + `
 		from delivery_intents i
-		where i.target = 'session:' || $1 and ` + postKind + `
+		where i.target = 'session:' || $1
 		  and i.created_at >= ` + deliveredSince + createdByTheCut + own + `
-		  and ` + attempt.unsettled(atCut, bound) + filter
+		  and ` + unsettled(atCut, bound) + filter
 }
 
-// ownWrite holds the delivery intents i to those their post's own write committed, and, where
-// bound is not empty, whose event is at or below the event id bound: a comment's create, or the
-// edit that adds a mention, and a message's or a broadcast copy's create, each of which inserts the
-// intent beside the event it appends, in one transaction, naming that event (api's
-// QueueLatestEventDeliveryIntent), so the intent shares the event's created_at, that transaction's
-// now(). A Retry's intent names the post's first event, which an earlier transaction wrote, and the
-// outbox adopts an older build's attempt in a transaction of its own, so neither passes: their item
-// is listed once their attempt is taken, as every taken attempt is. At a cut, events is the events
-// shadow, which holds the event of each intent created by the cut. The event's created_at is read
-// by events_pkey in a subquery of its own and compared outside it: with both columns tested
-// inside, the planner reads the event through events_created_at instead, and with the bound on
-// i.event_id, it reads delivery_intents through delivery_intents_event_id.
+// ownWrite holds the delivery intents i to those their post's own write committed, and, where bound
+// is not empty, whose event is at or below the event id bound: a comment's create, or the edit that
+// adds a mention, and an older build's create of a message or a broadcast copy, each of which
+// inserts the intent beside the event it appends, in one transaction, naming that event
+// (conversationkit.QueueLatestEventDeliveryIntent), so the intent shares the event's created_at,
+// that transaction's now(). A Retry's intent names the post's first event, which an earlier
+// transaction wrote, and the outbox adopts an older build's attempt in a transaction of its own, so
+// neither passes: their item is listed once their attempt is taken, as every taken attempt is. At a
+// cut, events is the events shadow, which holds the event of each intent created by the cut. The
+// event's created_at is read by events_pkey in a subquery of its own and compared outside it: with
+// both columns tested inside, the planner reads the event through events_created_at instead, and
+// with the bound on i.event_id, it reads delivery_intents through delivery_intents_event_id.
 func ownWrite(bound string) string {
 	condition := `own_write.id = i.event_id`
 	if bound != "" {
@@ -56,16 +55,16 @@ func ownWrite(bound string) string {
 
 const deliveredSince = `$2::timestamptz - interval '1 hour'`
 
-// itemSources lists the items of each source of query, asOfQuery and cutQuery, answerEvents being
-// the from item and the where clause of answer_events (presentAnswerEvents or cutAnswerEvents),
+// itemSources lists the items of each source of queries, asOfQueries and cutQueries, answerEvents
+// being the from item and the where clause of answer_events (presentAnswerEvents or cutAnswerEvents),
 // atCut whether the sources read at the cut $3, and each delivery and intent arm narrowed by filter
 // (sourceFilter). Only readers that can mark commands include failed receipts.
 //
-// At the present with no bound the list is the one the current state decides (query): an attempt
+// At the present with no bound the list is the one the current state decides (queries): an attempt
 // the listener took counts where it is taken for the session now, read through
-// comment_deliveries_session or message_deliveries_session_taken, a post's own intent while no
-// attempt has decided it (pendingIntents), an answer where the ask's node holds one now (itemRows),
-// and a decline and a failed receipt in the window. No arm reads an attempt's receipts or the
+// comment_deliveries_session, a post's own intent while no attempt has decided it
+// (pendingIntents), an answer where the ask's node holds one now (itemRows), and a decline and a
+// failed attempt in the window. No arm reads an attempt's receipts or the
 // events after a position: Postgres prices a generic plan's read of events above an id it does not
 // know at a third of the log, so with such an arm it plans the statement afresh on every run.
 //
@@ -76,55 +75,50 @@ const deliveredSince = `$2::timestamptz - interval '1 hour'`
 // session as of bound, whatever its state is now. A change of an attempt commits its receipt beside
 // it, so the arm reads the attempts that receipts after bound name (moved_attempts, movedAttempts):
 // a post none of whose attempts such a receipt names counts where an attempt of it is taken now,
-// read through comment_deliveries_session or message_deliveries_session_taken, and a post one of
-// whose attempts one names counts by each attempt's own state at bound (attemptKind.takenAtBound).
+// read through comment_deliveries_session, and a post one of whose attempts one names counts by each
+// attempt's own state at bound (takenAtBound).
 // An answer counts where the ask's latest answer or resolution by then is an answer (answer_ids),
 // read through events_ask_payload_id, whose time answer_at the after read's reach holds to the
-// window; a decline, and a failed receipt, where its event is at or below bound. Rows of
+// window; a decline where its event is at or below bound; and a failed attempt where it had failed
+// at bound, which itemRows decides of the session's failed attempts and of the posts that receipts
+// after bound name (failedPosts), whose state now is not the one they had then. Rows of
 // event_recipients never leave the list and count whatever the position (recipientsArm).
 func itemSources(answerEvents string, commandOutcomes, atCut bool, filter sourceFilter, bound string) string {
 	failedReceipts := `select null::text as id where false`
 	if commandOutcomes {
-		failedReceipts = failedReceiptIDs(filter.failedMessages, bound)
+		failedReceipts = failedPosts(filter, bound)
 	}
-	mentionsTaken := `
-		select cd.comment_id::text as id
-		from comment_deliveries cd
-		where cd.session_id = $1 and cd.state in ` + model.DeliveryTakenStatesSQL + ` and cd.created_at >= ` + deliveredSince + filter.mentions
 	// A Retry's own intent holds the mode of the attempt it opened, which at a cut nothing else does.
 	pendingDelivery := `i.delivery`
 	if atCut {
 		pendingDelivery = `(select newest.delivery from delivery_intents newest
-			where newest.post_kind = i.post_kind and newest.post_id = i.post_id and newest.target = i.target
+			where newest.post_kind in ('` + model.IntentPostComment + `', '` + model.IntentPostMessage + `', '` + model.IntentPostBroadcast + `')
+			  and newest.post_id = i.post_id and newest.target = i.target
 			  and newest.created_at <= $3::timestamptz
 			order by newest.attempt desc limit 1)`
 	}
-	messagesTaken := `
-		select md.message_id::text as id
-		from message_deliveries md
-		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
-		  and md.created_at >= ` + deliveredSince + filter.deliveries
+	taken := `
+		select cd.comment_id::text as id
+		from comment_deliveries cd
+		where cd.session_id = $1 and cd.state in ` + model.DeliveryTakenStatesSQL + ` and cd.created_at >= ` + deliveredSince + filter.taken
 	answers := `answer_ids as (
-		select distinct id, null::text as answer_at from reached_by_destination where type = 'ask.answered'
+		select distinct id, null::text as answer_at, null::text as answer_by from reached_by_destination where type = 'ask.answered'
 	)`
 	moved := ""
 	if !atCut && bound != "" {
-		mentionsTaken += `
-		  and not exists (select from moved_attempts moved where moved.type = 'comment.delivery' and moved.post = cd.comment_id::text)
+		taken += `
+		  and not exists (select from moved_attempts moved where moved.post = cd.comment_id::text)
 		union
-		` + mentionAttempts.takenAtBound(bound)
-		messagesTaken += `
-		  and not exists (select from moved_attempts moved where moved.type = 'message.delivery' and moved.post = md.message_id::text)
-		union
-		` + messageAttempts.takenAtBound(bound)
+		` + takenAtBound(bound)
 		// The ask's state events are aggregated rather than ordered and limited: with a limit the
 		// planner walks events_pkey down from the bound through every event until one of the ask's.
 		answers = `answer_ids as (
-		select x.id, latest.answer_at
+		select x.id, latest.answer_at, latest.answer_by
 		from (select distinct id from reached_by_destination where type = 'ask.answered') x
 		cross join lateral (
 			select (array_agg(state_event.type order by state_event.id desc))[1] as type,
-			       (array_agg(state_event.payload->'answer'->>'at' order by state_event.id desc))[1] as answer_at
+			       (array_agg(state_event.payload->'answer'->>'at' order by state_event.id desc))[1] as answer_at,
+			       (array_agg(state_event.payload->'answer'->>'user' order by state_event.id desc))[1] as answer_by
 			from events state_event
 			where state_event.type in ('ask.answered', 'ask.resolved') and state_event.payload->>'id' = x.id
 			  and state_event.id <= ` + bound + `
@@ -133,9 +127,11 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 	)`
 		moved = movedAttempts(filter.movedPosts, bound)
 	}
-	return moved + `mentioned as (` + mentionsTaken + `
-		union
-		` + pendingIntents(`i.post_id::text`, `i.post_kind = '`+model.IntentPostComment+`'`, mentionAttempts, atCut, filter.mentionIntents, bound) + `
+	return moved + `mentioned as (
+		select id, null::text as delivery from (` + taken + `
+		) taken_posts
+		union all
+		` + pendingIntents(`i.post_id::text, `+pendingDelivery, atCut, filter.intents, bound) + `
 	), ` + answers + `, answer_events as materialized (
 		select e.payload->>'id' as id, e.actor, e.payload->'answer' as answer
 		from ` + answerEvents + `
@@ -152,22 +148,12 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 		where type = 'ask.resolved' and ` + declinedResolution + `
 		order by id, (resolution->>'at')::timestamptz desc
 	), comment_ids as (
-		select id, bool_or(m) as mentioned
+		select id, bool_or(m) as mentioned, max(delivery) as pending_delivery
 		from (
-			select id, false as m from reached_by_destination where type = 'comment.created'
+			select id, false as m, null::text as delivery from reached_by_destination
+			where type in ('comment.created', 'message.created', 'message.answered')
 			union all
-			select id, true from mentioned
-		) s
-		group by id
-	), message_ids as (
-		select id, max(delivery) as pending_delivery
-		from (
-			select id, null::text as delivery from reached_by_destination where type in ('message.created', 'message.answered')
-			union all
-			select id, null from (` + messagesTaken + `
-			) taken_messages
-			union all
-			` + pendingIntents(`i.post_id::text, `+pendingDelivery, `i.post_kind in ('`+model.IntentPostMessage+`', '`+model.IntentPostBroadcast+`')`, messageAttempts, atCut, filter.messageIntents, bound) + `
+			select id, true, delivery from mentioned
 		) s
 		group by id
 	), failed_receipt_ids as (
@@ -175,45 +161,24 @@ func itemSources(answerEvents string, commandOutcomes, atCut bool, filter source
 	)`
 }
 
-// failedReceiptIDs is the select of failed_receipt_ids: the messages that a failed receipt the
-// session $1 wrote (message.delivery) names, of which itemRows lists those whose accepted attempt
-// had failed with an outcome or stopped. Where messages is empty, as every full read's is, it reads
-// the session's failed receipts created since an hour before the window's start $2 through
-// events_session_failed_message_deliveries, keyed by the session and the time, and those at or
-// below the event id bound where bound is not empty. Where messages, a text[] expression, names the
-// messages an after read touched, it reads each one's receipts at or below bound through
-// events_delivery_receipts, so its cost follows the touched messages whatever start its caller
-// passes: from the reach's start, -infinity (unbounded), a read of the session's index would take
-// every failed receipt the session ever wrote. The offset keeps that read a lookup of each
-// message's receipts: with the tests of the session and the state inside it, its where clause
-// implies the predicate of events_session_failed_message_deliveries, which the planner can read by
-// the session alone instead.
-func failedReceiptIDs(messages, bound string) string {
-	if messages == "" {
-		ids := `select distinct e.payload->>'message_id' as id
-		from events e
-		where e.actor->>'kind' = 'session' and e.actor->>'id' = $1
-		  and e.created_at >= ` + deliveredSince + `
-		  and e.type = 'message.delivery' and e.payload->>'state' = 'failed'`
-		if bound != "" {
-			ids += ` and e.id <= ` + bound
-		}
-		return ids
+func failedPosts(filter sourceFilter, bound string) string {
+	if filter.failedPosts != "" {
+		return `select failed_post.id from unnest(` + filter.failedPosts + `) failed_post(id)`
 	}
-	return `select failed_message.id
-		from unnest(` + messages + `) failed_message(id)
-		where exists (
-			select from (
-				select failed_receipt.actor, failed_receipt.payload->>'state' as state
-				from ` + messageAttempts.postReceipts("failed_receipt", "failed_message.id") + ` and failed_receipt.id <= ` + bound + `
-				offset 0
-			) failure
-			where failure.state = 'failed' and failure.actor->>'kind' = 'session' and failure.actor->>'id' = $1)`
+	ids := `select distinct failed.comment_id::text as id
+		from comment_deliveries failed
+		where failed.session_id = $1 and failed.state = '` + model.DeliveryStateFailed + `' and failed.created_at >= ` + deliveredSince + filter.failed
+	if bound != "" {
+		ids += `
+		union
+		select moved.post from moved_attempts moved`
+	}
+	return ids
 }
 
 // movedAttempts is the CTE moved_attempts: each delivery attempt of a post the text[] expression
-// posts names that a receipt after the event id bound names, by the receipt's type, post, target and
-// attempt as its payload carries them. A full read as of a position passes the posts that receipts
+// posts names that a receipt after the event id bound names, by the post, the target and the
+// attempt that attemptReceipts reads. A full read as of a position passes the posts that receipts
 // after it name (movedPostsQuery), and an after read the posts it touched. It reads each post's
 // receipts after bound through events_delivery_receipts, from the post and bound on, so its cost
 // follows the posts whatever the log holds above bound, as it does while an open event writer holds
@@ -225,11 +190,11 @@ func failedReceiptIDs(messages, bound string) string {
 // prices them few.
 func movedAttempts(posts, bound string) string {
 	return `moved_attempts as (
-		select distinct r.type, moved_post.id as post, r.payload->>'target' as target, r.payload->>'attempt' as attempt
+		select distinct moved_post.id as post, ` + receiptTarget("r") + ` as target, r.payload->>'attempt' as attempt
 		from unnest(` + posts + `) moved_post(id)
 		cross join lateral (
-			select r.type, r.payload from events r
-			where r.type in ('comment.delivery', 'message.delivery') and ` + receiptPost("r") + ` is not null
+			select r.payload from events r
+			where r.type in ` + receiptTypes + ` and ` + receiptPost("r") + ` is not null
 			  and ` + receiptPost("r") + ` = moved_post.id and (` + receiptPost("r") + `, r.id) > (moved_post.id, ` + bound + `)
 			offset 0
 		) r
@@ -252,4 +217,4 @@ var movedPostsQuery = `
 		where after_bound.id > $1 and after_bound.id <= (select max(newest.id) from events newest)
 		offset 0
 	) receipt
-	where receipt.type in ('comment.delivery', 'message.delivery') and receipt.post is not null`
+	where receipt.type in ` + receiptTypes + ` and receipt.post is not null`

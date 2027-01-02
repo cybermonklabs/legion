@@ -38,7 +38,7 @@ func (s *stack) request(text string, partition int) accountgate.Request {
 	require.NoError(s.t, err)
 	return accountgate.Request{
 		Hub:      accountgate.Hub{Namespace: accountgatetest.Namespace, StatefulSet: accountgatetest.StatefulSet, Service: accountgatetest.Service},
-		Accounts: accounts, FileConfigMap: s.FileConfigMap(text), RollPartition: partition, Stores: s.stores,
+		Accounts: accounts, FileConfigMap: s.FileConfigMap(text), ChartValues: s.ChartValues(text), RollPartition: partition, Stores: s.stores,
 		Job: accountgate.Job{Namespace: accountgatetest.JobNamespace, ServiceAccount: accountgatetest.JobAccount, Image: accountgatetest.Image, PodLabels: accountgatetest.JobPodLabels},
 	}
 }
@@ -266,4 +266,35 @@ func TestAccountGateCompareRunsAfterAPassThatNoStateHolds(t *testing.T) {
 	s.last.Run = ""
 	s.SetProofs(accountgatetest.Namespace, map[string]string{"other": "kept", natsproof.LayoutKey: s.Digest(text)})
 	s.requireCompared(text)
+}
+
+// What the stack gives is checked before anything is read, and each input that is wrong is named.
+func TestAccountGateCompareRefusesAnInputOfAnotherForm(t *testing.T) {
+	t.Parallel()
+	right := accountgate.Request{FileConfigMap: "example", Accounts: accountgate.NoAccounts, Job: accountgate.Job{Image: accountgatetest.Image}}
+	require.Empty(t, right.Refusals())
+	for _, row := range []struct {
+		input  string
+		change func(*accountgate.Request)
+	}{
+		{"accounts", func(r *accountgate.Request) { r.Accounts = strings.Repeat("A", 64) }},
+		{"fileConfigMapName", func(r *accountgate.Request) { r.FileConfigMap = "" }},
+		{"chartValuesHash", func(r *accountgate.Request) { r.Accounts = strings.Repeat("a", 64) }},
+		{"chartValuesHash", func(r *accountgate.Request) { r.ChartValues = "example-secret" }},
+		{"rollPartition", func(r *accountgate.Request) { r.RollPartition = -1 }},
+		{"compareJob", func(r *accountgate.Request) { r.Job.Image = "example.invalid/envoy:example" }},
+		{"storesJob", func(r *accountgate.Request) {
+			r.Stores = &accountgate.StoresJob{Namespace: "example", Name: "example", Image: accountgatetest.StoresImage}
+		}},
+	} {
+		r := right
+		row.change(&r)
+		refusals := r.Refusals()
+		require.Len(t, refusals, 1)
+		require.Equal(t, row.input, refusals[0].Input)
+		_, err := accountgate.Gate(t.Context(), "no kubeconfig", r, accountgate.Passed{}, clock.Real(), nil)
+		require.ErrorContains(t, err, row.input+": "+refusals[0].Problem)
+		require.NotContains(t, err.Error(), "example-secret")
+	}
+	require.Len(t, accountgate.Request{Accounts: "None", RollPartition: -1}.Refusals(), 4)
 }

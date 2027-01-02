@@ -5,15 +5,10 @@ import type { ReactNode } from "react";
 import { type BoardReadScope, boardCountQuery } from "../../api/board-reads";
 import { StatusRail } from "../../components/list/status";
 import { Pill } from "../../components/Pill";
+import { statusLabel } from "../../lib/issue-status";
 import { selectedCardBorder } from "../../theme/classes";
 import { borderDefault, listFocusRing, surfaceMutedBg } from "../../theme/shell-classes";
-import {
-  type BoardColumn,
-  laneColumnId,
-  laneKey,
-  type PriorityLane,
-  statusLabel,
-} from "./board-model";
+import { type BoardColumn, laneColumnId, laneKey, type PriorityLane } from "./board-model";
 
 export function CollapsedColumn({
   column,

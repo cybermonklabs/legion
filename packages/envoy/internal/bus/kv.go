@@ -536,7 +536,7 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 	}
 	if ctx.Done() != nil {
 		var zero T
-		if err := awaitConnectedFor(ctx, conn); err != nil {
+		if err := awaitConnectedFor(ctx, conn, kv.owner); err != nil {
 			return zero, false, onHandle(err, conn)
 		}
 		if ctx.Err() != nil {
@@ -550,17 +550,17 @@ func BoundedOn[T any](ctx context.Context, kv KeyValue, call func() (T, error)) 
 	return value, answered, onHandle(err, conn)
 }
 
-func awaitConnectedFor(ctx context.Context, conn *nats.Conn) error {
+func awaitConnectedFor(ctx context.Context, conn *nats.Conn, opener *Client) error {
 	if LockHeld(ctx) && conn != nil {
 		if owner := clientOwning(conn); owner != nil {
 			return closedIfStopped(owner.connForRequest(ctx))
 		}
 		reconnecting, answered := readHeldWithin(ctx, true, conn, func() bool { return connecting(conn) })
 		if !answered {
-			return (*Client)(nil).unreadBeforeSend(ctx, conn)
+			return opener.unreadBeforeSend(ctx, conn)
 		}
 		if reconnecting {
-			return (*Client)(nil).lostOrClosed(nil, true)
+			return opener.lostOrClosed(nil, true)
 		}
 		return nil
 	}
@@ -1332,7 +1332,7 @@ func Bounded[T any](ctx context.Context, conn *nats.Conn, call func() (T, error)
 		value, err = call()
 		return value, true, err
 	}
-	if err := awaitConnectedFor(ctx, conn); err != nil {
+	if err := awaitConnectedFor(ctx, conn, nil); err != nil {
 		return value, false, err
 	}
 	if ctx.Err() != nil {

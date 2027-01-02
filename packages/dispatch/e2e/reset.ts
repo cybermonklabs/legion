@@ -48,7 +48,6 @@ const tables = [
   "applied_deliveries",
   "delivery_owed_envelopes",
   "branch_commits",
-  "ci_merged_head_runs",
   "workflow_merge_inclusions",
   "ci_check_runs",
   "ci_event_parked",
@@ -80,6 +79,7 @@ const tables = [
   "user_agent_read",
   "user_agent_reply_read",
   "user_agent_thread_dismissed",
+  "user_agent_comment_thread_dismissed",
   "user_threads",
   "events",
   "session_titles",
@@ -118,6 +118,9 @@ const tables = [
   "delivery_rank_project_revisions",
   "delivery_rank_order_wakes",
   "people",
+  "person_nodes",
+  "person_node_hours",
+  "person_node_notes",
   "priority_tuples",
   "priority_nodes",
   "workflow_tuples",
@@ -130,13 +133,12 @@ const tables = [
   "search_items",
   "search_items_queue",
   "search_items_unwritten",
+  "search_item_lengths",
   "file_text_search_owed",
   "search_term_queue",
-  "search_coverage_issues",
   "document_search",
   "search_records",
   "embeddings",
-  "embedding_issue_sources",
   "embedding_window_states",
   "embedding_window_membership_owed",
   "embeddings_write_counts",
@@ -153,6 +155,7 @@ const tables = [
   "reference_excerpt_freshness",
   "reference_excerpt_owed",
   "refs_forms_owed",
+  "table_copy_open",
   // kept for one release: decisions-ref-repair
   "refs_decisions_forms_owed",
   // kept for one release: decisions-ref-repair
@@ -225,9 +228,13 @@ const tables = [
   "merge_window_repositories",
   "repository_default_branches",
   "repository_default_branch_read_retries",
+  "workflow_task_pending_ci_failures",
   "workflow_task_readiness_base_tips",
+  "workflow_task_return_refusals",
   "merge_window_stack_lending",
   "merge_window_verdicts",
+  "merge_window_readiness_check_runs",
+  "merge_window_readiness_policy_fences",
   "check_run_verdicts",
   "merge_group_cancel_calls",
   "merge_group_cancel_events",
@@ -246,6 +253,8 @@ const tables = [
 ];
 
 const tablesIfPresent = [
+  "search_coverage_issues",
+  "embedding_issue_sources",
   "agent_activity",
   "agent_roster",
   "agent_roster_state",
@@ -273,6 +282,7 @@ const tablesIfPresent = [
   // kept for one release: one-source-ref-repair
   "refs_one_source_seed_owed",
   "merge_bot_build_journal",
+  "merge_bot_first_readiness",
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_marks",
@@ -343,6 +353,10 @@ const storeDeletes = [
 const rewrites = [
   { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
   {
+    table: "comment_parties_cursor",
+    set: "direct_session_id = DEFAULT, created_at = DEFAULT, id = DEFAULT",
+  },
+  {
     table: "podview_metric_refreshes",
     set: "attempted_at = '-infinity', held_until = '-infinity'",
   },
@@ -366,7 +380,7 @@ const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/search/leased_fill.go)";
 const keptFillOwed = "holds a fill still owed, which the fill deletes when it ends";
 const keptCoverageCounts =
-  "the search coverage counts (migration 20261124011834): until the database first switches to search upkeep, the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed. Once it has switched (search_upkeep_switched), those triggers write nothing, and no server folds or reads either table";
+  "the search coverage counts (migration 20261124011834): until the database switches to search upkeep, the reset's own deletes fire their triggers, which write the minus deltas the next fold adds to the counts, so the counts come out equal to the emptied tables; a delete of either would leave the counts holding the rows this reset removed. Once it has switched (search_upkeep_switched), those triggers write nothing, and no server folds or reads either table";
 const keptWordCounts =
   "the search word counts and their list (migration 20261219040000_search_word_counts): the reset's own delete of search_items fires the counts' three statement triggers, which take each project's counts down by the rows it removed, so search_word_counts comes out empty and each project's row of search_word_projects holds no item and its place on the list as before, which the triggers and the walk split by its cursor (search_word_counts_hold); a delete of either in the same statement would meet the triggers' changes as counts below zero, and the triggers would list every such project again and log a warning for it";
 const keptQuestionRevisions =
@@ -404,11 +418,6 @@ const kept: Readonly<Record<string, Kept>> = {
   dashboard_builds: { class: "server", reason: keptBuildAssets },
   dashboard_assets: { class: "server", reason: keptBuildAssets },
   dashboard_build_assets: { class: "server", reason: keptBuildAssets },
-  event_delivery_rollout: {
-    class: "restored",
-    reason:
-      "the live fleet's delivery-state seed cursor and rollout phase: deletion of a scenario's events restarts an unfinished seed's cursor by a trigger (migration 20261229085819) and keeps the phase",
-  },
   server_processes: {
     class: "server",
     reason:
@@ -557,7 +566,17 @@ const kept: Readonly<Record<string, Kept>> = {
     reason:
       "the epoch of the server start meaning_vectors_residency's rows were read in (migration 20261221080933), kept with them for the same reason",
   },
+  moved_posts_copy: {
+    class: "server",
+    reason:
+      "the one row of the moved posts' copy (migration 20261230200110), which its migration inserts and a release pass moves: without it readiness finds no copy that is done, and a process started later serves nothing (internal/dispatch/readiness)",
+  },
   session_projects_filled: { class: "server", reason: "marks a fill done" },
+  table_copies: {
+    class: "server",
+    reason:
+      "one row for each one-time copy of an old table into a new one, which the copy's migration inserts (migration 20270101055100): without it the copy's job has nothing to do, and the foreign key of table_copy_open refuses a save that marks an item there",
+  },
   task_run_starts_fill_unreadable: {
     class: "server",
     reason:
@@ -581,8 +600,6 @@ const kept: Readonly<Record<string, Kept>> = {
     reason:
       "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready where DISPATCH_PARENT_STATUS_RULE_PROJECTS lists a project (internal/dispatch/readiness)",
   },
-  search_coverage_counts: { class: "restored", reason: keptCoverageCounts },
-  search_coverage_deltas: { class: "restored", reason: keptCoverageCounts },
   search_word_counts: { class: "restored", reason: keptWordCounts },
   search_word_projects: { class: "restored", reason: keptWordCounts },
   text_trees: {
@@ -644,6 +661,8 @@ const kept: Readonly<Record<string, Kept>> = {
 };
 
 const keptIfPresent: Readonly<Record<string, Kept>> = {
+  search_coverage_counts: { class: "restored", reason: keptCoverageCounts },
+  search_coverage_deltas: { class: "restored", reason: keptCoverageCounts },
   index_build_declarations: {
     class: "server",
     reason:
@@ -654,7 +673,7 @@ const keptIfPresent: Readonly<Record<string, Kept>> = {
   agent_sessions: {
     class: "server",
     reason:
-      "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/core/session_use.go)",
+      "each session's project and users (migration 20261229080001): a live server remembers in memory that it recorded a use, so a session whose row is deleted and that repeats the same use gets no row again (internal/dispatch/api/core/sightkit/session_use.go)",
   },
   key_fills: {
     class: "server",
@@ -985,6 +1004,11 @@ export function exclusiveBlock(
         END LOOP;
         IF cardinality(ended) > 0 THEN
           RAISE WARNING '${name}: ended the backends % an earlier row left running', ended;
+        END IF;
+        -- A server that removes the older search upkeep's tables takes search_upkeep_switched in
+        -- EXCLUSIVE mode before any other table, so under this lock no table listed below goes.
+        IF to_regclass('public.search_upkeep_switched') IS NOT NULL THEN
+          LOCK TABLE public.search_upkeep_switched IN ROW SHARE MODE;
         END IF;
         ${parts.prelude}
         LOOP

@@ -17,8 +17,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	least, fallback, most := searchRecordsList.Limits()
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/search-records", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightFiltered,
-		Read:  core.ReadNoHistory,
+		Sight: routing.SightFiltered, OnRequestPool: true,
+		Read: core.ReadNoHistory,
 		Description: "The record of each search Dispatch handled whose searched_at is within from and to, RFC3339, from " +
 			"inclusive and to exclusive, each from GET /api/v1/search, GET /api/v1/search/results, GET " +
 			"/api/v2/search-results or the answerer searching for an answer run (its source: one of those paths, " +
@@ -84,7 +84,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"which stays the whole time less bm25_read, words_read, second_connection and embed_wait. Add neither the parts nor the maxima to statement. " +
 			"A count within a page query is not timed separately. A keyword-only or built-in search has the same page step, " +
 			"and the same count step where it sent a count, but no rounds. A keyword fallback's own bm25_read, statement_count and statement_page are stored after the failed statement " +
-			"and before keyword_fallback; these can overlap that wait, so do not sum them into total_us. " +
+			"and before keyword_fallback; these are part of its time, so do not sum them into total_us. " +
 			"A meaning search with a vector queue also holds statement_helpers, stored once its helper connections are given back: its " +
 			"helpers {asked, opened} are how many helper connections it asked the pool for and how many opened a transaction, and its us " +
 			"is the sum of the time those that opened were held, which can pass the search's own time. It is there when the search fails " +
@@ -129,6 +129,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"session. A limited member reads only its own records, those of its person (a browser, a personal token, " +
 			"or a broker token acting for that person) or of its own session. An open viewer reads other people's " +
 			"records within these rules and reads a session's records where the viewer may see the session; " +
+			"once any project is private, a record of another session only where the viewer also sees the project that the session " +
+			"was recorded in when the record was stored, or sees every project where the session was not recorded by then; " +
 			"a listed record shows its words, filters, caller and client. real_caller is true for a search of the answerer, of a person " +
 			"(caller_kind user) or of a client that starts with " + strings.Join(realCallerClientPrefixes, ", ") +
 			", and real_callers=true keeps those alone. caller_kind, client_prefix (the start of the client, " +

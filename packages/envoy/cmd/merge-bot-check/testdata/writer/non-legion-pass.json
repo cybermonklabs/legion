@@ -521,6 +521,12 @@
       }
     ]
   },
+  "session": {
+    "train_merges": {
+      "2026-12-22": [],
+      "2026-12-23": []
+    }
+  },
   "target": {
     "branch": "release/stable",
     "ruleset_id": 7462,

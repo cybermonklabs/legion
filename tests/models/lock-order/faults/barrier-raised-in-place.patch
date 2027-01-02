@@ -1,0 +1,11 @@
+--- a/tests/models/lock-order/lock_order.qnt
++++ b/tests/models/lock-order/lock_order.qnt
+@@ -269,7 +269,7 @@
+     val scope = if (outside(t)) t.scope else EXCLUSIVE
+     all {
+       outside(t) or (mustWiden(t) and mayWrite(t)),
+-      txns' = lettingGo(txns, i, begun(t.work, scope, projects)),
++      txns' = if (outside(t)) lettingGo(txns, i, begun(t.work, scope, projects)) else txns.set(i, { ...t, scope: scope }),
+       treeOf' = treeOf,
+     }
+   }

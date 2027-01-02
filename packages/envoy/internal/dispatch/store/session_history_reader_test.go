@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -149,6 +151,7 @@ func TestAMessageKeepsItsOtherReadersWithoutTheSessionsPerson(t *testing.T) {
 	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('PLACED', 'Placed', 'carol')`)
 	changeRow(t, database, `insert into agent_sessions (id, person, project_key, placed_by_broker, seen_before)
 		values ('recipient', 'carol', null, null, true), ('writer', 'carol', 'PLACED', false, true)`)
+	messagesAlone(t, database)
 	root := sendMessage(t, request, Viewer{Person: "frank"}, `{"kind":"user","id":"frank"}`, "person:erin", nil)
 	for _, row := range []struct {
 		name    string

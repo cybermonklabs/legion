@@ -60,6 +60,10 @@ const (
 	FanoutAnswerUser = "fanout-answer"
 )
 
+// ProgramUser is the CONNECT user of a program that follows topics with its own service account's token as the
+// password (package program). A program is no service of a deployment, so no setting lists its account.
+const ProgramUser = "program"
+
 // HoldCensusUser is the CONNECT user of the writer hold's census reader, which the auth service
 // admits only while the hold row reads held, in the system account.
 const HoldCensusUser = "hold-census"
@@ -71,7 +75,8 @@ const ConnectionCutUser = "connection-cut"
 
 // OperatorUserPrefix begins the CONNECT user of the held operator's user in each store account
 // of the account layout, operator-<account word>, which the auth service admits only while the
-// hold row reads held, in that account.
+// hold row reads held, in that account. On a server with the tag envoy-layout-native, which has no hold, it
+// admits that user at all times.
 const OperatorUserPrefix = "operator-"
 
 // ReaderUserPrefix begins the CONNECT user of the diagnostic reader of one store account on a server with the
@@ -85,18 +90,21 @@ const BackupUserPrefix = "backup-"
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
 // platform identity token: ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser,
 // RoleStorageUser, AuditDrillUser, AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser,
-// FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser, or OperatorUserPrefix and one
-// account word of lower-case letters, digits and '_'. Every other user is no service's, so the auth service reads no
-// platform token beside it. Which entry a user asks for, and whether a step declares the store
-// account an operator user names, is the auth service's to decide.
+// FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser, or OperatorUserPrefix or
+// ReaderUserPrefix and one account word of lower-case letters, digits and '_'. Every other user is no
+// service's, so the auth service reads no platform token beside it. Which entry a user asks for, and
+// whether a step declares the store account such a user names, is the auth service's to decide.
 func IsServiceUser(user string) bool {
 	switch user {
 	case ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser, RoleStorageUser, AuditDrillUser,
 		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser:
 		return true
 	}
-	word, operator := strings.CutPrefix(user, OperatorUserPrefix)
-	return operator && word != "" && !strings.ContainsFunc(word, func(r rune) bool {
+	word, named := strings.CutPrefix(user, OperatorUserPrefix)
+	if !named {
+		word, named = strings.CutPrefix(user, ReaderUserPrefix)
+	}
+	return named && word != "" && !strings.ContainsFunc(word, func(r rune) bool {
 		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_'
 	})
 }

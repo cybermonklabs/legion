@@ -2,11 +2,11 @@ import type { CursorPlace } from "@legion/proof-editor";
 import { armListTabExit, armsListTabExit } from "@legion/proof-editor/list-tab-exit";
 
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { appKeymap, takesText } from "../../hooks/keymap";
 import { type KeySend, startKeySend } from "../../lib/key-send";
 import { MODIFIER_KEYS } from "../../lib/modifier-keys";
 import { FIRST_LOAD_CAP_MS, readsAreQuiet } from "../../lib/read-observation";
 import { pageStorage, readEntry, removeEntry, type Shape, shape } from "../writes/tab-storage";
-import { appKeymap, takesText } from "./keymap";
 
 export const DOCUMENT_PLACE = "data-document-place";
 export const HELD_KEYS_LINE = "data-held-keys";
@@ -19,8 +19,7 @@ const LINK_BOX = ".proof-link-box";
 const INBOX_PANE = "#inbox-pane";
 const CONTROL = "a, button, input, label, select, summary, textarea";
 const TAKES_FOCUS = `${CONTROL}, [contenteditable], [tabindex]`;
-const NATIVE_MODAL = "dialog[open]";
-const OWN_MODAL = '[aria-modal="true"]';
+const MODAL = '[aria-modal="true"]';
 const PLACEHOLDER = '[aria-busy="true"]';
 const LOOK_AGAIN_MS = 250;
 
@@ -283,9 +282,8 @@ function readTheKey(event: KeyboardEvent, modified: boolean): void {
   }
 }
 
-function modalOver(target: EventTarget | null): "native" | "own" | undefined {
-  if (document.querySelector(NATIVE_MODAL) !== null) return "native";
-  return target instanceof Element && target.closest(OWN_MODAL) !== null ? "own" : undefined;
+function modalOver(target: EventTarget | null): Element | null {
+  return target instanceof Element ? target.closest(MODAL) : null;
 }
 
 function onKey(event: KeyboardEvent): void {
@@ -297,11 +295,7 @@ function onKey(event: KeyboardEvent): void {
     if (down) readTheKey(event, modified);
     return;
   }
-  const modal = modalOver(event.target);
-  if (modal !== undefined) {
-    if (modal === "native") event.stopImmediatePropagation();
-    return;
-  }
+  if (modalOver(event.target) !== null) return;
   if (down && key === "Tab" && !modified && typing.phase === "lost, Tab leaves") {
     setTyping(undefined);
     return;
@@ -323,7 +317,7 @@ function onWritten({ target }: Event): void {
 }
 
 function onInput(event: Event): void {
-  if (!held() || typing === undefined || modalOver(event.target) !== undefined) return;
+  if (!held() || typing === undefined || modalOver(event.target) !== null) return;
   showHeldKeys(typing);
   event.stopImmediatePropagation();
   event.preventDefault();
@@ -370,7 +364,8 @@ function onPress(event: MouseEvent): void {
   if (!(event.target instanceof Element)) return;
   const text = textAround(event.target);
   if (text !== null) pages.set(text, pageNow());
-  if (typing === undefined || (lost && modalOver(event.target) === "native")) return;
+  if (typing === undefined) return;
+  if (lost && modalOver(event.target)?.querySelector(TAKES_FOCUS) === null) return;
   const { field, place } = typing;
   const stays = lost
     ? place !== undefined && pressesTheLostText(place, event, event.target)
@@ -380,7 +375,7 @@ function onPress(event: MouseEvent): void {
 
 function onPressEnd(event: MouseEvent): void {
   const withNoPointer = event.type === "click" && event.isTrusted && !pressing;
-  if (withNoPointer && modalOver(event.target) === undefined) onPress(event);
+  if (withNoPointer && modalOver(event.target) === null) onPress(event);
   readAfterTheAct();
 }
 

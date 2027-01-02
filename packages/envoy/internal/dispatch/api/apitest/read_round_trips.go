@@ -44,7 +44,7 @@ var (
 	AskDetailsStage     = slices.Concat(ReadStage{"openedEventIDsStatement", "asks.Rewordings"}, askCountsStage)
 	AskThreadStage      = ReadStage{"inboxsql.AskReplyChains", "asks.Edits", "asks.Followers", "asks.Reaches"}
 	AnsweredThreadStage = slices.Concat(AskThreadStage, ReadStage{"asks.Answers"})
-	ReadReplySides      = ReadStage{"scopedCommentSideTablesQuery", "failedAttemptTimesSQL(target)", "refs.ReplyBlocksStatement(ask)", "refs.ReplyBlocksStatement(comment)"}
+	ReadReplySides      = ReadStage{"scopedCommentSideTablesQuery", "failedAttemptTimesSQL", "refs.ReplyBlocksStatement(ask)", "refs.ReplyBlocksStatement(comment)"}
 )
 
 func V2InboxStages(filter string) []ReadStage {
@@ -76,7 +76,27 @@ func (*StatementProbe) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
 	panic("round-trip test: a probed loader sent a batch")
 }
 
-const DocumentStorePool = "dispatch-rooms"
+type PoolUse int
+
+const (
+	UnknownPool PoolUse = iota
+	DocumentPool
+	BackgroundPool
+)
+
+// PoolUseOf says what a server uses the pool for whose connections carry applicationName. A new pool
+// is unknown until this list says whether a read waits for it.
+func PoolUseOf(applicationName string) PoolUse {
+	name := applicationName[strings.LastIndex(applicationName, "/")+1:]
+	switch name {
+	case "dispatch-rooms", "dispatch-document-checks":
+		return DocumentPool
+	case "dispatch-health", "dispatch-registry", "dispatch-horizon", "dispatch-room-appends", "dispatch-compaction", "dispatch-leases",
+		"dispatch-outbox", "dispatch-relay", "dispatch-text-trees", "dispatch-github-graphql-bulk", "dispatch-github-graphql-targeted", "dispatch-hnsw-freeze":
+		return BackgroundPool
+	}
+	return UnknownPool
+}
 
 type PreparedTexts struct {
 	Read         int
