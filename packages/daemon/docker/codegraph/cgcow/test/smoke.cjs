@@ -206,6 +206,44 @@ function duplicateExtension(dir, extension, basePath) {
   assert.equal(probe.status, 0, probe.stderr);
 }
 
+function ordinaryOpenErrors(dir, extension, basePath) {
+  const directory = join(dir, 'directory.db');
+  const writeOnly = join(dir, 'write-only.db');
+  fs.mkdirSync(directory);
+  fs.copyFileSync(basePath, writeOnly);
+  fs.chmodSync(writeOnly, 0o200);
+  const script = `
+    const { DatabaseSync } = require('node:sqlite');
+    const [extension, ...paths] = process.argv.slice(1);
+    if (extension) {
+      const loader = new DatabaseSync(':memory:', {allowExtension: true});
+      loader.loadExtension(extension);
+      loader.close();
+    }
+    for (const path of paths) {
+      try {
+        const db = new DatabaseSync(path);
+        db.prepare('SELECT x FROM t').get();
+        db.close();
+        console.log('opened');
+      } catch (error) {
+        console.log(error.errcode, error.errstr);
+      }
+    }
+  `;
+  const args = ['--disable-warning=ExperimentalWarning', '-e', script];
+  const options = { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } };
+  const stock = spawnSync(process.execPath, [...args, '', directory, writeOnly], options);
+  const cow = spawnSync(process.execPath, [...args, extension, directory, writeOnly], options);
+  fs.chmodSync(writeOnly, 0o600);
+  assert.equal(stock.status, 0, stock.stderr);
+  assert.equal(cow.status, 0, cow.stderr);
+  assert.equal(stock.stdout.split('\n')[0], '14 unable to open database file');
+  if (process.getuid() !== 0) assert.equal(stock.stdout.split('\n')[1], '14 unable to open database file');
+  assert.equal(cow.stdout, stock.stdout);
+  assert.equal(cow.stderr, stock.stderr);
+}
+
 async function main(dir, extension) {
   const basePath = join(dir, 'base.db');
   const pointer = join(dir, 'codegraph.db');
@@ -214,6 +252,7 @@ async function main(dir, extension) {
   base.close();
   fs.utimesSync(basePath, fixtureMtime, fixtureMtime);
   duplicateExtension(dir, extension, basePath);
+  ordinaryOpenErrors(dir, extension, basePath);
   const loader = new DatabaseSync(':memory:', { allowExtension: true });
   loader.loadExtension(extension);
   const attach = loader.prepare('SELECT cgcow_attach(?, ?) AS receipt');

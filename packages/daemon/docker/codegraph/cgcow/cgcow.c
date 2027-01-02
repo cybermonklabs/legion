@@ -1506,6 +1506,9 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
     phase = "publish container";
     if (publish_container(index_fd, filename(staging), filename(container))) goto failed;
     created_path = container;
+#ifdef CGCOW_TEST_HOOKS
+    if (getenv("CGCOW_PAUSE_ATTACH")) raise(SIGSTOP);
+#endif
 
     phase = "create pointer";
     temp_fd = openat(index_fd, filename(temp), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
@@ -1527,6 +1530,7 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
     if (renameat(index_fd, filename(temp), index_fd, leaf)) goto failed;
     published = true;
     if (fsync(dirfd(dir))) goto failed;
+    hook("attach-published");
     phase = "remove obsolete files";
     int cleanup_error = remove_obsolete(dir, filename(pointer), filename(container));
     if (!cleanup_error) cleanup_error = remove_legacy_sidecars(index_fd, leaf);

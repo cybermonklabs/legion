@@ -113,6 +113,7 @@ harness_test(
     data = [
         "test/crash.py",
         "test/faults.py",
+        "test/publication.py",
         "test/shadow_replay.py",
         "test/smoke.cjs",
         ":cgcow.so",
