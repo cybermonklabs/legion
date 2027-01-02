@@ -288,7 +288,7 @@ export { REFERENCE_TARGETS_MAX };
 export const REFERENCE_TARGETS_MAX_QUERY_CHARS = 12_000;
 
 export function requestTimeoutMessage(deadlineMs: number): string {
-  return `Dispatch did not answer within ${Math.round(deadlineMs / 1_000)} seconds`;
+  return `Dispatch did not answer within ${deadlineMs / 1000} seconds`;
 }
 
 export class RequestTimeoutError extends Error {
@@ -543,7 +543,12 @@ export function isReadRefusal(error: unknown): boolean {
 }
 
 export function canReadAgain(error: unknown): boolean {
-  return !isReadRefusal(error) || isUnauthorized(error) || isNotOfferedYet(error);
+  return (
+    !isReadRefusal(error) ||
+    isUnauthorized(error) ||
+    isNotOfferedYet(error) ||
+    isAgentHistoryNoAnswer(error)
+  );
 }
 
 export function errorWorthRetry(errors: readonly unknown[]): unknown {
@@ -1190,18 +1195,20 @@ function uploadSilence(limit: number, waitedBefore: number | undefined) {
   let lastPartWait: number | undefined;
   let heardAt: number | undefined;
   return {
-    moved(part: UploadProgress | undefined) {
+    moved(part: UploadProgress | undefined): boolean {
       const now = performance.now();
       if (part === undefined) sentFrom = now;
       if (part === undefined || part.loaded < part.total) {
         lastPartWait = undefined;
         heardAt = undefined;
-      } else {
-        lastPartWait ??= Math.min(
-          Math.max(limit, lastPartWaitMs(part.total, now - sentFrom), 2 * (waitedBefore ?? 0)),
-          LAST_PART_WAIT_MAX_MS
-        );
+        return true;
       }
+      if (lastPartWait !== undefined) return false;
+      lastPartWait = Math.min(
+        Math.max(limit, lastPartWaitMs(part.total, now - sentFrom), 2 * (waitedBefore ?? 0)),
+        LAST_PART_WAIT_MAX_MS
+      );
+      return true;
     },
     heard() {
       if (lastPartWait !== undefined) heardAt ??= performance.now();
@@ -1332,8 +1339,7 @@ export class DispatchApiClient {
           context,
           {
             moved: (part) => {
-              silence?.moved(part);
-              moved();
+              if (silence === undefined || silence.moved(part)) moved();
             },
             quiet,
           },
@@ -1351,7 +1357,10 @@ export class DispatchApiClient {
         unreachable(routeOf(init.method, path));
         const lastPartWait = silence?.lastPartWait();
         if (key !== null && lastPartWait !== undefined) this.#lastPartWaits.set(key, lastPartWait);
-        throw new RequestTimeoutError(path, endsAt() - movedAt);
+        throw new RequestTimeoutError(
+          path,
+          lastPartWait === undefined ? limit : Math.round((endsAt() - movedAt) / 1_000) * 1_000
+        );
       }
       throw error;
     } finally {
@@ -1374,14 +1383,17 @@ export class DispatchApiClient {
     const path = routeUrl("/api/v2/request-keys/{key}/received", { key });
     void (async () => {
       let earlier: { readonly received: number; readonly at: number } | undefined;
+      let nextAt = performance.now() + everyMs;
       for (;;) {
         try {
-          await sleep(everyMs, asking);
+          await sleep(Math.max(0, nextAt - performance.now()), asking);
         } catch {
           return;
         }
-        if (performance.now() - movedAt() < everyMs) continue;
+        nextAt = Math.max(nextAt, movedAt() + everyMs);
         const at = performance.now();
+        if (at < nextAt) continue;
+        nextAt = at + everyMs;
         let received: number | undefined;
         let answered = false;
         try {
@@ -2361,6 +2373,26 @@ export class DispatchApiClient {
 
   listSteps(key: string) {
     return this.read("/api/v1/issues/{key}/steps", { key });
+  }
+
+  async getIssueTimeline(key: string) {
+    const { timeline } = await this.read(
+      "/api/v2/issues/{key}",
+      { key },
+      { exclude: ["artifacts"], include: ["timeline"] }
+    );
+    if (timeline === undefined) throw notOfferedYetError();
+    return timeline;
+  }
+
+  async getIssueMilestones(key: string) {
+    const { milestones } = await this.read(
+      "/api/v2/issues/{key}",
+      { key },
+      { exclude: ["artifacts"], include: ["milestones"] }
+    );
+    if (milestones === undefined) throw notOfferedYetError();
+    return milestones;
   }
 
   getHandoff(id: string) {
