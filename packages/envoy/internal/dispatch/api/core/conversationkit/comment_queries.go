@@ -34,6 +34,7 @@ type CommentListBasis struct {
 	LastSeq               int64              `json:"-" dispatch:"private"`
 	CreatedAt             time.Time          `json:"-" dispatch:"private"`
 	OwnerHeld             bool               `json:"-" dispatch:"private"`
+	Owed                  string             `json:"-" dispatch:"private"`
 	Sight                 string             `json:"-" dispatch:"private"`
 }
 
@@ -44,7 +45,7 @@ func (b CommentListBasis) Keeps() bool {
 var (
 	issueCommentListBasisQuery = `
 			select ` + commentListStampSQL + `,
-			       coalesce(i.last_seq, 0), i.created_at, i.key is not null
+			       coalesce(i.last_seq, 0), i.created_at, i.key is not null, ` + core.CommentsOwedIndexSQL("issue_key") + `
 			from (values (1)) as one(x)
 			left join issues i on i.key = $1
 			left join (select seq, xmin from comment_watermarks where issue_key = $1) w on true
@@ -53,7 +54,7 @@ var (
 			select ` + commentListStampSQL + `,
 			       coalesce((select max(seq) from events where artifact_id = $1), 0),
 			       null::timestamptz,
-			       exists(select 1 from artifacts where id = $1)
+			       exists(select 1 from artifacts where id = $1), ` + core.CommentsOwedIndexSQL("artifact_id") + `
 			from (values (1)) as one(x)
 			left join (select seq, xmin from comment_watermarks where artifact_id = $1) w on true
 		`
@@ -72,7 +73,7 @@ func (s *Server) ReadCommentListBasis(ctx context.Context, owner core.Owner) (Co
 	basis := CommentListBasis{Begun: s.Hooks.BeginListRead()}
 	var createdAt *time.Time
 	if err := s.Deps.Store.Pool.QueryRow(ctx, query, value).Scan(&basis.Watermark, &basis.RaisedBy, &basis.Epoch, &basis.Storage,
-		&basis.LastSeq, &createdAt, &basis.OwnerHeld); err != nil {
+		&basis.LastSeq, &createdAt, &basis.OwnerHeld, &basis.Owed); err != nil {
 		return CommentListBasis{}, fmt.Errorf("read the comment list's watermark: %w", err)
 	}
 	basis.Settle()
@@ -85,9 +86,9 @@ func (s *Server) ReadCommentListBasis(ctx context.Context, owner core.Owner) (Co
 
 func (s *Server) CommentListETag(who model.Actor, owner core.Owner, artifactFilter string, basis CommentListBasis, trees bool, page *threadpage.Page) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n",
+	_, _ = fmt.Fprintf(hash, "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nowed=%s\n",
 		core.Deref(owner.IssueKey), basis.CreatedAt.UnixMicro(), core.Deref(owner.ArtifactID), artifactFilter, basis.Watermark, basis.RaisedBy, basis.Epoch,
-		basis.Storage, basis.LastSeq)
+		basis.Storage, basis.LastSeq, basis.Owed)
 	core.WriteReader(hash, who)
 	if basis.Sight != "" {
 		_, _ = fmt.Fprintf(hash, "sight=%s\n", basis.Sight)
@@ -108,7 +109,7 @@ func (s *Server) LoadOwnerComments(ctx context.Context, q core.Queryer, who, sco
 	if err != nil {
 		return nil, err
 	}
-	return s.hydrateCommentReads(ctx, q, who, scopeFor, comments)
+	return s.HydrateCommentReads(ctx, q, who, scopeFor, comments)
 }
 
 func readOwnerComments(ctx context.Context, q core.Queryer, owner core.Owner, artifactFilter string) ([]model.Comment, error) {
@@ -160,10 +161,16 @@ func commentOwnerColumn(owner core.Owner) (column, value string, err error) {
 }
 
 func commentHasOwner(comment model.Comment, owner core.Owner) bool {
-	if owner.IssueKey != nil {
+	switch {
+	case owner.IssueKey != nil:
 		return comment.IssueKey != nil && *comment.IssueKey == *owner.IssueKey
+	case owner.ArtifactID != nil:
+		return comment.ArtifactID != nil && *comment.ArtifactID == *owner.ArtifactID
+	case owner.SessionID != nil:
+		return comment.IssueKey == nil && comment.ArtifactID == nil &&
+			comment.DirectSessionID != nil && *comment.DirectSessionID == *owner.SessionID
 	}
-	return owner.ArtifactID != nil && comment.ArtifactID != nil && *comment.ArtifactID == *owner.ArtifactID
+	return false
 }
 
 type CommentRead struct {
@@ -235,9 +242,14 @@ func (s *Server) LoadComment(ctx context.Context, q core.Queryer, id string) (mo
 func (s *Server) loadOwnedComment(
 	ctx context.Context, q core.Queryer, owner core.Owner, id string,
 ) (model.Comment, error) {
+	if tx, writes := q.(core.LockedDirectPosts); writes && owner.SessionID != nil {
+		if err := core.LockDirectPost(ctx, tx, id); err != nil {
+			return model.Comment{}, err
+		}
+	}
 	comment, err := s.LoadComment(ctx, q, id)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !commentHasOwner(comment, owner)) {
-		return model.Comment{}, core.Errorf(apicode.InvalidComment, "reply_to must identify a comment on this owner")
+		return model.Comment{}, core.ErrReplyOutsideOwner
 	}
 	if err != nil {
 		return model.Comment{}, err
@@ -253,7 +265,7 @@ func ScanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 	destinations := []any{
 		&comment.ID, &comment.IssueKey, &comment.ArtifactID, &author, &comment.Body, &anchor, &comment.ReplyTo, &comment.AskID, &comment.Turn, &comment.Resolved,
 		&resolvedBy, &resolvedAt, &editedAt, &suggestion, &comment.CreatedAt, &comment.RepliesToBlock, &comment.Answers, &deletedAt, &deletedBy,
-		&checkInID, &checkInDueAt,
+		&comment.DirectSessionID, &comment.BroadcastID, &comment.Moved, &comment.Note, &checkInID, &checkInDueAt,
 	}
 	destinations = append(destinations, extra...)
 	if err := row.Scan(destinations...); err != nil {
@@ -298,16 +310,16 @@ func ScanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 }
 
 func (s *Server) HydrateCommentSideTables(ctx context.Context, q core.Queryer, who model.Actor, comments []model.Comment) ([]model.Comment, error) {
-	comments, _, err := s.hydrateComments(ctx, q, who, nil, comments)
+	comments, _, err := s.HydrateComments(ctx, q, who, nil, comments)
 	return comments, err
 }
 
-func (s *Server) hydrateCommentReads(ctx context.Context, q core.Queryer, who, scopeFor model.Actor, comments []model.Comment) ([]model.Comment, error) {
-	comments, _, err := s.hydrateComments(ctx, q, who, &scopeFor, comments)
+func (s *Server) HydrateCommentReads(ctx context.Context, q core.Queryer, who, scopeFor model.Actor, comments []model.Comment) ([]model.Comment, error) {
+	comments, _, err := s.HydrateComments(ctx, q, who, &scopeFor, comments)
 	return comments, err
 }
 
-func (s *Server) hydrateComments(ctx context.Context, q core.Queryer, who model.Actor, scopeFor *model.Actor, comments []model.Comment) ([]model.Comment, map[string]CommentScopes, error) {
+func (s *Server) HydrateComments(ctx context.Context, q core.Queryer, who model.Actor, scopeFor *model.Actor, comments []model.Comment) ([]model.Comment, map[string]commentScopes, error) {
 	if len(comments) == 0 {
 		return comments, nil, nil
 	}
@@ -318,15 +330,20 @@ func (s *Server) hydrateComments(ctx context.Context, q core.Queryer, who model.
 	if err := HydrateCommentReplyBlocks(ctx, q, who, replies...); err != nil {
 		return nil, nil, err
 	}
-	ProjectStatusComments(ctx, comments)
-	scopes, err := hydrateCommentSides(ctx, q, scopeFor, comments)
+	projectStatusComments(ctx, comments)
+	scopes, err := HydrateCommentSides(ctx, q, scopeFor, comments)
 	if err != nil {
 		return nil, nil, err
+	}
+	if OnMessageRoute(ctx) {
+		if err := core.LoadAnswerTargets(ctx, q, comments); err != nil {
+			return nil, nil, err
+		}
 	}
 	return comments, scopes, nil
 }
 
-func ProjectStatusComments(ctx context.Context, comments []model.Comment) {
+func projectStatusComments(ctx context.Context, comments []model.Comment) {
 	for i := range comments {
 		comments[i].Body = ShownCommentBody(ctx, comments[i].Author, comments[i].Body)
 	}
@@ -350,18 +367,20 @@ func MentionCut(ctx context.Context) *time.Time {
 	return &at
 }
 
-func hydrateCommentSides(ctx context.Context, q core.Queryer, scopeFor *model.Actor, comments []model.Comment) (map[string]CommentScopes, error) {
+func HydrateCommentSides(ctx context.Context, q core.Queryer, scopeFor *model.Actor, comments []model.Comment) (map[string]commentScopes, error) {
 	statement, arguments := commentSidesQuery(ctx, scopeFor, comments)
 	rows, err := q.Query(ctx, statement, arguments...)
 	if err != nil {
 		return nil, err
 	}
 	sides, err := scanCommentSideTables(rows)
-	rows.Close()
 	if err != nil {
 		return nil, err
 	}
 	scopes := applyCommentSides(comments, sides, scopeFor != nil)
+	if err := core.WithholdAttempts(ctx, q, comments); err != nil {
+		return nil, err
+	}
 	if err := LoadCommentAttemptTimes(ctx, q, failedCommentAttempts(comments)); err != nil {
 		return nil, err
 	}
@@ -383,7 +402,7 @@ func commentSidesQuery(ctx context.Context, scopeFor *model.Actor, comments []mo
 	return statement, arguments
 }
 
-func queueCommentSides(ctx context.Context, b *pgx.Batch, scopeFor *model.Actor, comments []model.Comment) func() map[string]CommentScopes {
+func queueCommentSides(ctx context.Context, b *pgx.Batch, scopeFor *model.Actor, comments []model.Comment) func() map[string]commentScopes {
 	statement, arguments := commentSidesQuery(ctx, scopeFor, comments)
 	var sides map[string]CommentSideRows
 	b.Queue(statement, arguments...).Query(func(rows pgx.Rows) error {
@@ -391,15 +410,15 @@ func queueCommentSides(ctx context.Context, b *pgx.Batch, scopeFor *model.Actor,
 		sides, err = scanCommentSideTables(rows)
 		return err
 	})
-	return func() map[string]CommentScopes {
+	return func() map[string]commentScopes {
 		return applyCommentSides(comments, sides, scopeFor != nil)
 	}
 }
 
-func applyCommentSides(comments []model.Comment, sides map[string]CommentSideRows, scoped bool) map[string]CommentScopes {
-	var scopes map[string]CommentScopes
+func applyCommentSides(comments []model.Comment, sides map[string]CommentSideRows, scoped bool) map[string]commentScopes {
+	var scopes map[string]commentScopes
 	if scoped {
-		scopes = make(map[string]CommentScopes, len(comments))
+		scopes = make(map[string]commentScopes, len(comments))
 	}
 	for index := range comments {
 		comment := &comments[index]
@@ -412,9 +431,9 @@ func applyCommentSides(comments []model.Comment, sides map[string]CommentSideRow
 			comment.Deliveries = []model.CommentDelivery{}
 		}
 		if scoped {
-			comment.Scope = side.scopes.Body
+			comment.Scope = side.scopes.body
 			if comment.ReplyBlock != nil {
-				comment.ReplyBlock.Scope = side.scopes.Block
+				comment.ReplyBlock.Scope = side.scopes.block
 			}
 			scopes[comment.ID] = side.scopes
 		}
@@ -424,6 +443,7 @@ func applyCommentSides(comments []model.Comment, sides map[string]CommentSideRow
 
 func QueueCommentSideTables(ctx context.Context, b *pgx.Batch, who model.Actor, scopeFor *model.Actor, comments []model.Comment) (func(), error) {
 	applySides := queueCommentSides(ctx, b, scopeFor, comments)
+	applyWithheld := core.QueueWithheldAttempts(ctx, b, comments)
 	applyTimes := queueCommentAttemptTimes(ctx, b, comments)
 	applyBlocks, err := queueCommentReplyBlocks(ctx, b, who, comments)
 	if err != nil {
@@ -432,17 +452,32 @@ func QueueCommentSideTables(ctx context.Context, b *pgx.Batch, who model.Actor, 
 	return func() {
 		applyBlocks()
 		applySides()
+		applyWithheld()
 		applyTimes()
-		ProjectStatusComments(ctx, comments)
+		projectStatusComments(ctx, comments)
 	}, nil
 }
 
-type CommentScopes struct {
-	Body, Block model.TextScope `json:"-" dispatch:"private"`
+func (s *Server) FreshComment(ctx context.Context, q core.Queryer, who model.Actor, id string) (model.Comment, error) {
+	comment, err := s.LoadComment(ctx, q, id)
+	if err != nil {
+		return model.Comment{}, err
+	}
+	comments, err := s.HydrateCommentSideTables(ctx, q, who, []model.Comment{comment})
+	if err != nil {
+		return model.Comment{}, err
+	}
+	return comments[0], nil
+}
+
+type commentScopes struct {
+	body, block model.TextScope
 	readerBound bool
 }
 
-const commentScopeRowColumns = `ids.id::text, null::text, null::integer, null::text, null::text, null::text, null::boolean, null::text, null::text, null::text, null::text, null::timestamptz`
+const commentScopeRowColumns = `ids.id::text, null::text, null::integer, null::text, null::text, null::text, null::boolean, ` +
+	`null::text, null::text, null::text, null::text, null::timestamptz, null::jsonb, null::timestamptz, null::text, ` +
+	`null::timestamptz, null::text, null::boolean, null::text, null::boolean`
 
 var scopedCommentSideTablesQuery = `
 	select ` + inboxsql.CommentDeliveryColumns + `, false as mention, null::text as body_scope, null::text as block_scope, null::boolean as reader_bound
@@ -462,7 +497,7 @@ var scopedCommentSideTablesQuery = `
 type CommentSideRows struct {
 	Mentions   []model.Mention         `json:"-" dispatch:"private"`
 	Deliveries []model.CommentDelivery `json:"-" dispatch:"private"`
-	scopes     CommentScopes
+	scopes     commentScopes
 }
 
 func scanCommentSideTables(rows pgx.Rows) (map[string]CommentSideRows, error) {
@@ -474,17 +509,22 @@ func scanCommentSideTables(rows pgx.Rows) (map[string]CommentSideRows, error) {
 		return slices.IndexFunc(fields, func(field pgconn.FieldDescription) bool { return field.Name == name })
 	}
 	kindColumn, bodyColumn, blockColumn, boundColumn := named("mention"), named("body_scope"), named("block_scope"), named("reader_bound")
+	if kindColumn < 0 {
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, errors.New("read comment side tables: no column is named mention")
+	}
 	var isMention pgtype.Bool
 	kind := make([]any, len(fields))
-	var afterDelivery []any
-	if kindColumn >= 0 {
-		kind[kindColumn] = &isMention
-		afterDelivery = make([]any, len(fields)-kindColumn)
-	}
+	kind[kindColumn] = &isMention
+	afterDelivery := make([]any, len(fields)-kindColumn)
 	var commentID string
 	var mention model.Mention
-	mentioned := slices.Concat([]any{&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
-		nil, nil, nil, nil, nil, nil, nil}, afterDelivery)
+	mentioned := make([]any, len(fields))
+	mentioned[0], mentioned[1], mentioned[3], mentioned[4] = &commentID, &mention.Target, &mention.Delivery, &mention.SessionID
+	mentioned[11] = &mention.AddedAt
 	var body, block *string
 	var bound pgtype.Bool
 	var scoped []any
@@ -497,9 +537,6 @@ func scanCommentSideTables(rows pgx.Rows) (map[string]CommentSideRows, error) {
 	}
 	sides := make(map[string]CommentSideRows)
 	for rows.Next() {
-		if kindColumn < 0 {
-			return nil, errors.New("read comment side tables: no column is named mention")
-		}
 		if err := rows.Scan(kind...); err != nil {
 			return nil, err
 		}
@@ -513,7 +550,7 @@ func scanCommentSideTables(rows pgx.Rows) (map[string]CommentSideRows, error) {
 				return nil, err
 			}
 			side := sides[commentID]
-			side.scopes = CommentScopes{Body: model.ScopeNamed(body), Block: model.ScopeNamed(block), readerBound: bound.Bool}
+			side.scopes = commentScopes{body: model.ScopeNamed(body), block: model.ScopeNamed(block), readerBound: bound.Bool}
 			sides[commentID] = side
 		case isMention.Bool:
 			commentID, mention = "", model.Mention{}

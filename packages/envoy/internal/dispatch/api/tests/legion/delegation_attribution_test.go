@@ -10,7 +10,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/cipherfake"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -65,7 +65,7 @@ func TestDelegationAttributionConsumers(t *testing.T) {
 	t.Run("joined-subject-owner-and-reviewer", func(t *testing.T) {
 		rig := testserver.NewDelegationAPIRig(t)
 		own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Delegated attribution readers")
-		other := delegationSecondSubject(t, rig, "acme-independent-writer", ciphertest.DelegationAccount)
+		other := rig.ActingFor(cipherfake.Token{Session: "acme-independent-writer", Person: rig.Person})
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			t.Run(prefix, func(t *testing.T) {
 				operation := apitest.DelegationOperation{Name: "forgery-proof delegated comment", Method: http.MethodPost,
@@ -169,7 +169,7 @@ func TestDelegationAttributionConsumers(t *testing.T) {
 	t.Run("joined-service-subject", func(t *testing.T) {
 		rig := testserver.NewDelegationAPIRig(t)
 		own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Delegated service subject")
-		service := delegationSecondSubject(t, rig, "acme-service-writer", ciphertest.DelegationServiceAccount)
+		service := rig.ActingFor(cipherfake.Token{Session: "acme-service-writer", Service: "system:serviceaccount:acme:job"})
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			operation := apitest.DelegationOperation{Name: "personless delegated comment", Method: http.MethodPost,
 				Path: prefix + "/issues/" + own.Issue + "/comments", Kind: "comment", Event: "comment.created",

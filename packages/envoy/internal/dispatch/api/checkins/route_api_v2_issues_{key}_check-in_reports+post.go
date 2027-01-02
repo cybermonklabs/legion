@@ -42,7 +42,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "reports", Kind: routing.KindCollection, Key: "{key}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: checkInReportInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusCreated, Response: conversationkit.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{},
+			Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{},
 			Refusals: []routing.StatusBody{
 				{Status: http.StatusConflict, Body: checkInReportedBody{}},
 				{Status: http.StatusConflict, Body: checkInDueMovedBody{}},

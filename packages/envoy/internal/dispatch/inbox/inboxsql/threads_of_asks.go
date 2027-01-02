@@ -1,7 +1,7 @@
 package inboxsql
 
 // CommentColumns is the comments select list scanComment reads, in scan order.
-const CommentColumns = `id::text, issue_key, artifact_id::text, author, body, anchor, reply_to::text, ask_id::text, turn, resolved, resolved_by, resolved_at, edited_at, suggestion, created_at, replies_to_block, answers::text, deleted_at, deleted_by, check_in_id::text, check_in_due_at`
+const CommentColumns = `id::text, issue_key, artifact_id::text, author, body, anchor, reply_to::text, ask_id::text, turn, resolved, resolved_by, resolved_at, edited_at, suggestion, created_at, replies_to_block, answers::text, deleted_at, deleted_by, direct_session_id, broadcast_id::text, moved, note, check_in_id::text, check_in_due_at`
 
 // CommentThreadColumns is CommentColumns without the ::text casts, qualified to the comments
 // alias `c`. A recursive walk joins c.reply_to to the visited row's id, so those columns have
@@ -9,7 +9,7 @@ const CommentColumns = `id::text, issue_key, artifact_id::text, author, body, an
 // is a tsvector, which has no hash operator.
 const CommentThreadColumns = `c.id, c.issue_key, c.artifact_id, c.author, c.body, c.anchor, c.reply_to,
 		c.ask_id, c.turn, c.resolved, c.resolved_by, c.resolved_at, c.edited_at, c.suggestion, c.created_at, c.replies_to_block,
-		c.answers, c.deleted_at, c.deleted_by, c.check_in_id, c.check_in_due_at`
+		c.answers, c.deleted_at, c.deleted_by, c.direct_session_id, c.broadcast_id, c.moved, c.note, c.check_in_id, c.check_in_due_at`
 
 // AskReplyChains hydrates every Inbox card's thread in one walk: the same recursion
 // as replyChainQuery, seeded from a set of asks and carrying the ask each row belongs to, so a
@@ -35,14 +35,29 @@ const AskReplyChains = `
 // CommentDeliveryColumns is the comment_deliveries select list scanCommentDelivery reads, in
 // scan order. Keep CommentMentionColumns and the scope arm in scopedCommentSideTablesQuery
 // aligned with it.
-const CommentDeliveryColumns = `comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, resolve_error, reply_id::text, created_at`
+const CommentDeliveryColumns = `comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, ` +
+	`resolve_error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, withdrawn_at, urgency, ` +
+	`connected_only is not null, command_outcome, queues_unknown_session`
+
+// CommentDeliveryColumnsOf is CommentDeliveryColumns over the comment_deliveries row a statement
+// names row, for a statement whose other tables share a column name with it.
+func CommentDeliveryColumnsOf(row string) string {
+	return row + `.comment_id::text, ` + row + `.target, ` + row + `.attempt, ` + row + `.delivery, ` + row + `.session_id, ` +
+		row + `.envelope_id, ` + row + `.duplicate, ` + row + `.state, ` + row + `.error, ` + row + `.resolve_error, ` +
+		row + `.reply_id::text, ` + row + `.created_at, ` + row + `.requested_by, ` + row + `.accepted_at, ` +
+		row + `.accepted_as, ` + row + `.withdrawn_at, ` + row + `.urgency, ` + row + `.connected_only is not null, ` +
+		row + `.command_outcome, ` + row + `.queues_unknown_session`
+}
 
 // CommentMentionColumns is the comment_mentions select list that CommentSideTables unions
 // with CommentDeliveryColumns. It must list the same columns in the same order and types as
 // CommentDeliveryColumns, a typed null where a mention has no value: a column it lacks fails the
 // union, and a column out of place is read as another. scanCommentSideTables reads a mention's
-// comment id, target, delivery and resolved session id by their places in this list.
-const CommentMentionColumns = `comment_id::text, target, null::integer, delivery, resolved_session_id, null::text, null::boolean, null::text, null::text, null::text, null::text, null::timestamptz`
+// comment id, target, delivery, resolved session id and the time an edit added it by their places in
+// this list.
+const CommentMentionColumns = `comment_id::text, target, null::integer, delivery, resolved_session_id, null::text, null::boolean, ` +
+	`null::text, null::text, null::text, null::text, added_at, null::jsonb, null::timestamptz, null::text, ` +
+	`null::timestamptz, null::text, null::boolean, null::text, null::boolean`
 
 // CommentMentionAtCut keeps a mention written with its comment or added by an edit at or
 // before the cut ($2). A null cut keeps every mention.

@@ -19,6 +19,8 @@ go_test(
         "//packages/envoy/internal/cipher/judge:testdata/dispatch-answers.json",
         "//packages/envoy/internal/cipher/judge:testdata/spec-and-ask-answers.json",
         "//packages/envoy/internal/cipher/projectaccess:testdata/dispatch-answers.json",
+        "//packages/envoy/internal/cipher/projectrepos:testdata/dispatch-answers.json",
+        "//packages/envoy/internal/cipher/projectrepos:testdata/unlisted-service-answer.json",
     ],  # keep
     deadline = 300,  # keep
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
@@ -38,8 +40,8 @@ go_test(
         "//packages/envoy/agentloop/protocols",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/cipherfake",
         "//packages/envoy/cipheroauth",
-        "//packages/envoy/ciphertest",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/cirecord",
@@ -55,6 +57,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/resttest",
         "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/asks",
         "//packages/envoy/internal/dispatch/api/conversations",

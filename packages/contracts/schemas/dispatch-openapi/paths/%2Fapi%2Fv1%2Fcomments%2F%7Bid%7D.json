@@ -180,7 +180,7 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/DeletedComment"
+              "$ref": "#/components/schemas/Comment"
             }
           }
         }

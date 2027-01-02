@@ -5,7 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -26,7 +26,7 @@ var RouteDeleteV1CommentsId = core.DeclareRoute(core.RouteDecl{
 	ID:         &routing.IDRoute{Kind: "comment", NotFound: apicode.NotFound},
 	HidesRow:   core.MissingRowV1,
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: displaymodel.DeletedComment{}, Request: core.ActorInput{}, OptionalRequest: true,
+		Status: http.StatusOK, Response: model.Comment{}, Request: core.ActorInput{}, OptionalRequest: true,
 		Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.EditLostError{}}},
 	},
 })
