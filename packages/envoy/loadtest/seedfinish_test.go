@@ -151,6 +151,7 @@ func TestSeedFinishCountsEventsOnThePreviousSchema(t *testing.T) {
 	ctx := t.Context()
 	if _, err := db.Pool.Exec(ctx, `
 		drop view public.event_delivery;
+		alter table events add column published_at timestamptz;
 		insert into events (seq, type, actor, payload, notify)
 		values (1, 'loadtest.seed_finish', '{"kind":"system","id":"test"}', '{}', false)
 	`); err != nil {
