@@ -80,26 +80,40 @@ func cancels(r *rig) (sent int) {
 	return sent
 }
 
-func promptWaits(t *testing.T) (waits bool) {
+func stacksOf(t *testing.T, function string) (stacks []string) {
 	t.Helper()
 	buffer := make([]byte, 16<<20)
-	stacks := string(buffer[:runtime.Stack(buffer, true)])
-	own, _, _ := strings.Cut(stacks, "\n")
+	all := string(buffer[:runtime.Stack(buffer, true)])
+	own, _, _ := strings.Cut(all, "\n")
 	_, bubble, found := strings.Cut(own, "synctest bubble ")
 	if !found {
 		t.Fatalf("the stack of this test begins with %q, want it to name its synctest bubble", own)
 	}
-	for stack := range strings.SplitSeq(stacks, "\n\n") {
+	for stack := range strings.SplitSeq(all, "\n\n") {
 		state, _, _ := strings.Cut(stack, "\n")
-		if !strings.HasSuffix(state, "synctest bubble "+bubble) || !strings.Contains(stack, "agentrun.(*runner).prompt(") {
-			continue
+		if strings.HasSuffix(state, "synctest bubble "+bubble) && strings.Contains(stack, "agentrun.(*runner)."+function+"(") {
+			stacks = append(stacks, stack)
 		}
+	}
+	return stacks
+}
+
+func waitsIn(t *testing.T, function, state string) bool {
+	t.Helper()
+	return slices.ContainsFunc(stacksOf(t, function), func(stack string) bool {
+		first, _, _ := strings.Cut(stack, "\n")
+		return strings.Contains(first, state)
+	})
+}
+
+func promptWaits(t *testing.T) (waits bool) {
+	t.Helper()
+	for _, stack := range stacksOf(t, "prompt") {
 		if strings.Contains(stack, "acpclient.(*Session).Prompt(") {
 			t.Fatal("a prompt was handed over while the stop of the turn before it was on its way, so that stop can end its turn")
 		}
-		waits = waits || strings.Contains(state, "sync.Mutex.Lock")
 	}
-	return waits
+	return waitsIn(t, "prompt", "sync.Mutex.Lock")
 }
 
 func TestNoPromptGoesOutWhileAStopIsOnItsWay(t *testing.T) {
@@ -444,6 +458,59 @@ func TestNoTurnBeginsWhileAStopHasNoAnswer(t *testing.T) {
 		if ends := r.daemon.ends(); len(ends) < 3 || ends[1].Turn != first || ends[1].Reason != launcherwire.EndReasonStopped {
 			t.Fatalf("the daemon got the ends %+v, want the stopped turn %s second and a turn of a message after it", ends, first)
 		}
+	})
+}
+
+func TestARepeatOfAStoppedMessageWaitsForTheNextTurnsRequest(t *testing.T) {
+	t.Parallel()
+	stopped := func(t *testing.T, r *rig) (kept *agentruntest.Turn, turn string) {
+		r.agent.Commands, r.agent.Local = []string{"usage"}, []string{"usage"}
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			kept = turn
+			return turn.Hold().WithoutRow()
+		}
+		r.launch()
+		first := r.turn("m1", "Not shown.")
+		synctest.Wait()
+		turn = r.running()
+		wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
+		wantRefused(t, first.next(), launcherwire.RefusalStopped)
+		return kept, turn
+	}
+	t.Run("a turn that asks the model", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t)
+			kept, turn := stopped(t, r)
+			var id string
+			r.agent.Aside = func(prompt string, _ func(string)) { id = prompt }
+			next := r.turn("m2", "And this.")
+			synctest.Wait()
+			r.agent.Write(id, "And this.")
+			if answer, started := next.next().(launcherwire.TurnStarted); !started || answer.Turn == turn {
+				t.Fatalf("the message after the stop got %+v, want a turn of its own", answer)
+			}
+			repeat := r.turn("m1", "Not shown.")
+			repeat.silent()
+			kept.Show()
+			r.agent.Raw(map[string]any{"type": "system", "subtype": "status", "status": "requesting", "user_message_uuids": []string{id}})
+			wantStarted(t, repeat.within(launcherwire.RepeatAfter), turn)
+		})
+	})
+	t.Run("a command that ends without the model", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			r := newRig(t)
+			stopped(t, r)
+			next := r.turn("m2", "/usage")
+			synctest.Wait()
+			repeat := r.turn("m1", "Not shown.")
+			repeat.silent()
+			if answer, started := next.next().(launcherwire.TurnStarted); !started {
+				t.Fatalf("the command after the stop got %+v, want a turn", answer)
+			}
+			wantRefused(t, repeat.within(launcherwire.RepeatAfter), launcherwire.RefusalStopped)
+		})
 	})
 }
 

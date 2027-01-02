@@ -6,11 +6,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { engineHash, readEngine } from "../lib/engine.mjs";
 import { createFileBackend } from "../lib/file-backend.mjs";
-import { objectNames } from "../lib/model.mjs";
-import { bucketsOf, ENGINE, HISTORY, ID, index, publish, REPO } from "./flow-helpers.mjs";
-import { env, FAKE_ENGINE, git, repo, run, tmpdir } from "./helpers.mjs";
+import { indexName, objectNames } from "../lib/model.mjs";
+import { BUILDER, bucketsOf, ENGINE, HISTORY, ID, index, publish, REPO } from "./flow-helpers.mjs";
+import { env, git, HERE, repo, run, tmpdir } from "./helpers.mjs";
 import { unknownMembers } from "./s2names.mjs";
 
 test("build publishes a sealed base to both buckets in s2's record shapes", async () => {
@@ -111,7 +110,7 @@ test("build skips a bucket whose newest usable entry already names the commit, a
       "--job",
       "cgb-test",
     ],
-    e
+    { ...e, CODEGRAPH_BASES_TEST_IDENTITY: BUILDER }
   );
   assert.notEqual(wrongRole.code, 0);
   assert.equal(wrongRole.code, 2);
@@ -237,6 +236,39 @@ test("a build whose tip fetch is older than the newest entry's is recorded as su
   }
 });
 
+test("a later Job for the same tip publishes when an object of the newest entry was deleted with no push", async () => {
+  const e = env();
+  const { dir, commits } = repo(HISTORY);
+  assert.equal(publish(e, dir, commits[1]).code, 0);
+  const backend = createFileBackend(bucketsOf(e));
+  // The database goes in one bucket and the manifest in the other, as a lifecycle rule or a lost write leaves them.
+  for (const [bucket, part] of [
+    ["west", "database"],
+    ["central", "manifest"],
+  ]) {
+    const dead = (await index(e, bucket)).entries.at(-1);
+    await backend.remove(bucket, dead[part].object, { generation: dead[part].objectGeneration });
+  }
+  const again = publish(e, dir, commits[1]);
+  assert.equal(again.code, 0, again.stderr);
+  assert.equal(again.json.buckets["us-west1"].result, "published");
+  assert.equal(again.json.buckets["us-central1"].result, "published");
+  for (const bucket of ["west", "central"]) {
+    const idx = await index(e, bucket);
+    assert.equal(idx.entries.length, 1, `${bucket}: one entry of the commit`);
+    const [entry] = idx.entries;
+    assert.equal(entry.generation, again.json.generation);
+    for (const part of ["manifest", "database"])
+      assert.ok(
+        await backend.stat(bucket, entry[part].object, {
+          generation: entry[part].objectGeneration,
+        }),
+        `${bucket}: the new entry's ${part} lives`
+      );
+    assert.equal(idx.retired.length, 1, `${bucket}: the dead entry is retired`);
+  }
+});
+
 test("a failure in one bucket does not hold the other", async () => {
   const e = env();
   const { dir, commits } = repo(HISTORY);
@@ -270,6 +302,43 @@ test("build writes its receipt under runs/ with counts and times only", async ()
   assert.ok(parsed.phases.some((p) => p.step === "full-build"));
 });
 
-test("the engine hash the builder publishes is the one the pod computes", () => {
-  assert.equal(ENGINE, engineHash(readEngine(FAKE_ENGINE, {}).engine));
+test("a published manifest names the fixed engine of the fake engine's package files, and its chain is that engine's hash", async () => {
+  // Fixed values, not computed by the tool: the engine object of CodeGraph 1.6.4 (extraction 29, schema 16, no setting)
+  // and the SHA-256 of its compact JSON (s2's ManifestEngineHash).
+  const fixture = JSON.parse(
+    fs.readFileSync(path.join(HERE, "s2-golden", "fake-engine-manifest.json"), "utf8")
+  );
+  const e = env();
+  const { dir, commits } = repo(HISTORY);
+  const result = publish(e, dir, commits[1]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.json.engineHash, fixture.engineHash);
+  const backend = createFileBackend(bucketsOf(e));
+  for (const bucket of ["west", "central"]) {
+    const got = await backend.read(bucket, indexName(REPO, ID, fixture.engineHash));
+    assert.ok(got, `the index of ${bucket} is under the fixture's engine hash`);
+    const idx = JSON.parse(got.data);
+    assert.equal(idx.engine.hash, fixture.engineHash);
+    const entry = idx.entries.at(-1);
+    assert.ok(
+      entry.manifest.object.startsWith(
+        `v1/${REPO}/repositories/${ID}/engines/${fixture.engineHash}/generations/`
+      )
+    );
+    const manifest = JSON.parse(
+      (
+        await backend.read(bucket, entry.manifest.object, {
+          generation: entry.manifest.objectGeneration,
+        })
+      ).data
+    );
+    for (const [member, value] of Object.entries(fixture.manifest))
+      assert.deepEqual(manifest[member], value, member);
+    // s2 hashes the engine's JSON in its own member order, so the order is part of the fixture.
+    assert.equal(JSON.stringify(manifest.engine), JSON.stringify(fixture.manifest.engine));
+    assert.equal(
+      crypto.createHash("sha256").update(JSON.stringify(manifest.engine)).digest("hex"),
+      fixture.engineHash
+    );
+  }
 });

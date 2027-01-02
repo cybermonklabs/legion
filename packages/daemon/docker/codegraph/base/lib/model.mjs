@@ -39,6 +39,11 @@ export function indexName(repo, repositoryId, engineHash) {
   return `${enginePrefix(repo, repositoryId, engineHash)}index.json`;
 }
 
+// The prefix of every generation's objects of a chain: generations/<generation>/ follows it.
+export function generationsPrefix(repo, repositoryId, engineHash) {
+  return `${enginePrefix(repo, repositoryId, engineHash)}generations/`;
+}
+
 // The object names of one generation of a chain, and of the chain's index.
 export function objectNames(repo, repositoryId, engineHash, generation) {
   const prefix = enginePrefix(repo, repositoryId, engineHash);
@@ -94,10 +99,18 @@ export function newestSources(baked, other) {
 }
 
 export const KEEP_ENTRIES = 20;
-const DAY = 24 * 3600 * 1000;
+// The objects of an entry that left the index stay this long after it left; an object that no index names stays this
+// long after its creation (c-r7-retention).
+export const RETIRED_GRACE_MS = 24 * 3600 * 1000;
+export const ORPHAN_GRACE_MS = 24 * 3600 * 1000;
+
+// Whether the objects of a retired entry go at now: it left at least RETIRED_GRACE_MS ago.
+export function retiredExpired(record, now) {
+  return now - Date.parse(record.leftAt) >= RETIRED_GRACE_MS;
+}
 
 // Retention: keep the newest KEEP_ENTRIES entries and move the others to retired with the time they left. expired names
-// the retirements more than 24 h old, whose objects the builder deletes.
+// the retirements whose objects go at now (retiredExpired).
 export function applyRetention(index, now = Date.now(), keep = KEEP_ENTRIES) {
   const entries = index.entries ?? [];
   const cut = Math.max(0, entries.length - keep);
@@ -111,7 +124,7 @@ export function applyRetention(index, now = Date.now(), keep = KEEP_ENTRIES) {
       leftAt,
     })),
   ];
-  const expired = allRetired.filter((r) => now - Date.parse(r.leftAt) > DAY);
+  const expired = allRetired.filter((record) => retiredExpired(record, now));
   return {
     index: { ...index, entries: entries.slice(cut), retired: allRetired },
     retired,

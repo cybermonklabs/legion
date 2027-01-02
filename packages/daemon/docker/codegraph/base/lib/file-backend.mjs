@@ -83,20 +83,37 @@ export function createFileBackend(root) {
     return next;
   }
 
-  // Each generation's size and CRC32C, written beside it when it is written, so a stat never reads the object.
+  // Each generation's size, CRC32C and creation time (ms), written beside it when it is written, so a stat never reads
+  // the object.
+  function readMeta(bucket, name, generation) {
+    return JSON.parse(fs.readFileSync(`${versionPath(bucket, name, generation)}.meta`, "utf8"));
+  }
   function describe(bucket, name, generation) {
-    const meta = JSON.parse(
-      fs.readFileSync(`${versionPath(bucket, name, generation)}.meta`, "utf8")
-    );
+    const meta = readMeta(bucket, name, generation);
     return { generation, size: meta.size, crc32c: meta.crc32c };
+  }
+
+  // One listed version: describe's fields, its name and its creation time. A version written before the meta held
+  // its creation time gives the file's modification time.
+  function listed(bucket, name, generation) {
+    const meta = readMeta(bucket, name, generation);
+    const timeCreated =
+      meta.timeCreated ?? fs.statSync(versionPath(bucket, name, generation)).mtimeMs;
+    return { name, generation, size: meta.size, crc32c: meta.crc32c, timeCreated };
   }
 
   return {
     kind: "file",
     root,
-    async stat(bucket, name) {
-      const generation = live(bucket, name);
-      return generation ? describe(bucket, name, generation) : null;
+    async stat(bucket, name, { generation } = {}) {
+      const want = generation ?? live(bucket, name);
+      if (!want || !fs.existsSync(versionPath(bucket, name, want))) return null;
+      try {
+        return describe(bucket, name, want);
+      } catch (error) {
+        if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+        throw error;
+      }
     },
     async read(bucket, name, { generation } = {}) {
       const want = generation ?? live(bucket, name);
@@ -140,7 +157,7 @@ export function createFileBackend(root) {
         fs.chmodSync(tmp, 0o444);
         fs.writeFileSync(
           `${versionPath(bucket, name, generation)}.meta`,
-          JSON.stringify({ size: digest.size, crc32c: digest.crc32c })
+          JSON.stringify({ size: digest.size, crc32c: digest.crc32c, timeCreated: Date.now() })
         );
         fs.renameSync(tmp, versionPath(bucket, name, generation));
         return describe(bucket, name, generation);
@@ -153,6 +170,44 @@ export function createFileBackend(root) {
         fs.rmSync(versionPath(bucket, name, want), { force: true });
         fs.rmSync(`${versionPath(bucket, name, want)}.meta`, { force: true });
       });
+    },
+    // The objects whose names start with prefix, by name and then generation: the live version of each name, or with
+    // versions every version. Each is { name, generation, size, crc32c, timeCreated } (ms since the epoch).
+    async list(bucket, prefix = "", { versions = false } = {}) {
+      const found = [];
+      const walk = (dir, name) => {
+        let entries;
+        try {
+          entries = fs.readdirSync(dir, { withFileTypes: true });
+        } catch (error) {
+          if (error.code === "ENOENT" || error.code === "ENOTDIR") return;
+          throw error;
+        }
+        if (name.startsWith(prefix)) {
+          const held = entries
+            .filter((entry) => entry.isFile() && /^[0-9]+$/.test(entry.name))
+            .map((entry) => Number(entry.name))
+            .sort((a, b) => a - b);
+          for (const generation of versions ? held : held.slice(-1)) {
+            try {
+              found.push(listed(bucket, name, generation));
+            } catch (error) {
+              // Deleted since the directory was read.
+              if (error.code !== "ENOENT") throw error;
+            }
+          }
+        }
+        for (const entry of entries) {
+          if (!entry.isDirectory()) continue;
+          const child = name ? `${name}/${entry.name}` : entry.name;
+          if (child.startsWith(prefix) || prefix.startsWith(child))
+            walk(path.join(dir, entry.name), child);
+        }
+      };
+      walk(path.join(bucketDir(bucket), "objects"), "");
+      return found.sort((a, b) =>
+        a.name < b.name ? -1 : a.name > b.name ? 1 : a.generation - b.generation
+      );
     },
   };
 }

@@ -14,13 +14,15 @@
 # --location, --print-config, and a group of one-letter flags that ends in -t or -l. So install -t -h -i and
 # install -t -- -i run init, and neither -h nor -- counts there. In a group, -t or -l takes the rest of the group:
 # install -tpi sets the target pi and runs no init.
-# In a checkout of a repository that codegraph-base lists (INFRA-6812), no full build runs: the build lock runs
-# codegraph-base's intercept in place of the CLI for init, index and install with its init flag, and intercept starts
-# the index from the base of the default branch and then runs stock sync. A read (query, search, callers, callees,
-# impact, node, explore, files, affected, context) in a listed checkout that has no index first runs intercept's init
-# under the build lock, then the read. Every other command, and every command in a checkout it does not list, runs as
-# before; so does every command on an image without codegraph-base.
-# codegraph_build_lock_test.py runs this very file with a stub CLI and a stub codegraph-base beside it.
+# On an image with codegraph-base (INFRA-6812), the build lock runs codegraph-base's intercept in place of the CLI for
+# init, index and install with its init flag. Under the lock, intercept decides whether codegraph-base lists the
+# checkout, reading the lists again from the buckets when the local ones do not name it. In a listed checkout no full
+# build runs: intercept starts the index from the base of the default branch and then runs stock sync. In any other
+# checkout it execs the CLI with the command as given. A read (query, search, callers, callees, impact, node, explore,
+# files, affected, context) in a checkout without an index asks codegraph-base's classify --refresh, the same decision,
+# and in a listed checkout first runs intercept's init under the build lock, then the read. Every other command runs
+# as before; so does every command on an image without codegraph-base.
+# codegraph_build_lock_test.py runs this very file with a stub CLI and a stub or the real codegraph-base beside it.
 # When the image includes the cgcow preload, Node loads the shared-page SQLite layer on every command.
 self=$0
 while [ -L "$self" ]; do
@@ -110,50 +112,25 @@ install) action=${init:+init} ;;
 *) action= ;;
 esac
 base=$libexec/codegraph-base/codegraph-base
-# listed DIR: whether codegraph-base lists the checkout at DIR. It reads no bucket, and any failure reads as unlisted.
+intercept=$libexec/codegraph-base/intercept
+# listed DIR: whether codegraph-base lists the checkout at DIR, after it reads the buckets' list when the local lists do
+# not name it. Any failure reads as unlisted.
 listed() {
-	[ -x "$base" ] && [ -x "$libexec/codegraph-base/intercept" ] && "$base" classify "$1" > /dev/null 2>&1
+	[ -x "$base" ] && [ -x "$intercept" ] && "$base" classify --refresh "$1" > /dev/null 2>&1
 }
+# The pod store's gc loop (R29): codegraph-base starts it, in a session of its own, when the store exists and no loop
+# runs. It runs beside the command, which does not wait for it.
+if [ -x "$base" ]; then
+	"$base" gc-loop --ensure < /dev/null > /dev/null 2>&1 &
+fi
 if [ -n "$action" ]; then
 	if ! command -v python3 > /dev/null; then
 		printf '%s\n' "codegraph: did not $action: there is no python3 to take the pod's build lock" >&2
 		exit 75
 	fi
-	# The checkout, as codegraph-build-lock.py reads it: for install the working directory, else the first argument
-	# after the command that is not an option, else the working directory.
-	root=$PWD
-	if [ "$subcommand" != install ]; then
-		at=
-		ended=
-		for arg do
-			if [ -z "$at" ]; then
-				case $arg in
-				--color | --no-color) continue ;;
-				--color=*)
-					[ -n "$ended" ] || continue
-					;;
-				--)
-					if [ -z "$ended" ]; then
-						ended=1
-						continue
-					fi
-					;;
-				esac
-				at=1
-				continue
-			fi
-			case $arg in
-			-*) ;;
-			*)
-				root=$arg
-				break
-				;;
-			esac
-		done
-	fi
 	cli=$libexec/codegraph
-	if listed "$root"; then
-		cli=$libexec/codegraph-base/intercept
+	if [ -x "$base" ] && [ -x "$intercept" ]; then
+		cli=$intercept
 	fi
 	exec python3 -I "$libexec/codegraph-build-lock.py" "$cli" "$@"
 fi
@@ -181,7 +158,9 @@ query | search | callers | callees | impact | node | explore | files | affected 
 		. | *..* | */* | *\\*) name=.codegraph ;;
 		esac
 		if [ ! -e "$top/$name/codegraph.db" ] && command -v python3 > /dev/null && listed "$top"; then
-			python3 -I "$libexec/codegraph-build-lock.py" "$libexec/codegraph-base/intercept" init --yes "$top"
+			# CODEGRAPH_BASE_INTERCEPT_READ: intercept decides again under the lock, and in a checkout that it then finds
+			# unlisted runs nothing, since a read never builds.
+			CODEGRAPH_BASE_INTERCEPT_READ=1 python3 -I "$libexec/codegraph-build-lock.py" "$intercept" init --yes "$top"
 		fi
 	fi
 	;;

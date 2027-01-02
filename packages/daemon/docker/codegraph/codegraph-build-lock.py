@@ -53,6 +53,7 @@ import errno
 import fcntl
 import os
 import pwd
+import re
 import select
 import shutil
 import signal
@@ -98,15 +99,34 @@ def command_at(words):
     return at
 
 
+# commander's negativeNumberArg: an operand, not an option, for init and index, which have no option like a number.
+NEGATIVE = re.compile(r"-([0-9]+|[0-9]*\.[0-9]+)(e[+-]?[0-9]+)?")
+
+
+def path_of(words):
+    """The path that init or index works on, as commander gives their [path] operand (none of their options takes a
+    value), past the color flags that CodeGraph drops: the first argument that is not an option, or the argument after
+    the first --, whatever it is; - and a negative number are operands. None: there is none, and CodeGraph works on the
+    working directory. intercept.mjs's pathOf reads it the same way."""
+    words = [word for word in words if word not in ("--color", "--no-color")]
+    for i, word in enumerate(words):
+        if word == "--":
+            return words[i + 1] if i + 1 < len(words) else None
+        if len(word) > 1 and word.startswith("-") and not NEGATIVE.fullmatch(word):
+            continue
+        return word
+    return None
+
+
 at = command_at(argv)
 action, args = argv[at], argv[at + 1 :]
 if action == "install":
     # install --init runs init on the working directory once it has wired the agents.
     action, root = "init", os.getcwd()
 else:
-    # The checkout, as CodeGraph reads it: the first argument after the command that is not an option, else the
-    # working directory.
-    root = next((os.path.abspath(arg) for arg in args if not arg.startswith("-")), os.getcwd())
+    # The checkout, as CodeGraph reads it: its path operand, else the working directory.
+    operand = path_of(args)
+    root = os.getcwd() if operand is None else os.path.abspath(operand)
 
 
 def give_up(reason):

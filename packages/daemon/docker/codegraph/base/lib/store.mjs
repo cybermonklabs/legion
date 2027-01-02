@@ -2,11 +2,13 @@
 // compare-and-swap updates.
 //
 // A backend has:
-//   stat(bucket, name) -> { generation, size, crc32c } | null
+//   stat(bucket, name, { generation }) -> { generation, size, crc32c } | null      (the live object without generation)
 //   read(bucket, name, { generation }) -> { data: Buffer, generation } | null      (the live object without generation)
 //   download(bucket, name, generation, dest) -> { size, sha256 }                  (exactly that generation)
 //   upload(bucket, name, { data } | { file }, { ifGenerationMatch }) -> { generation, size, crc32c }
 //   remove(bucket, name, { generation })
+//   list(bucket, prefix, { versions }) -> [{ name, generation, size, crc32c, timeCreated }]   (by name, then generation;
+//                                          the live version of each name, or every version; timeCreated in ms)
 // Generations are numbers; ifGenerationMatch 0 means "only when no live object exists". A failed precondition throws
 // PreconditionFailed.
 

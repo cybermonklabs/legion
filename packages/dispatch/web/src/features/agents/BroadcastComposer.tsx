@@ -1,9 +1,8 @@
+import type { Agent, MessageDeliveryMode } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button, Chip, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type ReactNode, type Ref, useId, useRef, useState } from "react";
-
-import type { Agent, MessageDeliveryMode } from "../../api/types";
 import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
 import { CONTROL } from "../../components/control-names";
 import { armHeldClick, heldPress } from "../../components/held-press";

@@ -173,6 +173,14 @@ async function backoff(attempt) {
   await new Promise((resolve) => setTimeout(resolve, Math.min(8000, 250 * 2 ** attempt)));
 }
 
+// A generation GCS names (a decimal string or a number): a positive safe integer, or null.
+function generationOf(value) {
+  const text = typeof value === "number" ? String(value) : value;
+  if (typeof text !== "string" || !/^[1-9][0-9]*$/.test(text)) return null;
+  const generation = Number(text);
+  return Number.isSafeInteger(generation) ? generation : null;
+}
+
 export function createGcsBackend({ endpoint, token, env = process.env } = {}) {
   const base = (endpoint || env.CODEGRAPH_BASES_GCS_ENDPOINT || DEFAULT_ENDPOINT).replace(
     /\/$/,
@@ -206,30 +214,59 @@ export function createGcsBackend({ endpoint, token, env = process.env } = {}) {
     }
   }
 
-  const describe = (json) => ({
-    generation: Number(json.generation),
-    size: Number(json.size),
-    crc32c: json.crc32c,
-  });
+  const describe = (json, what) => {
+    const generation = generationOf(json.generation);
+    if (generation === null) throw new Error(`GCS named no generation for ${what}`);
+    return { generation, size: Number(json.size), crc32c: json.crc32c };
+  };
+
+  async function media(bucket, name, generation) {
+    const res = await call(
+      objectUrl(bucket, name, { alt: "media", generation }),
+      {},
+      `read gs://${bucket}/${name}`
+    );
+    if (res.status === 404) return null;
+    if (res.status !== 200) throw new HttpError(res.status, "GET", `gs://${bucket}/${name}`);
+    return res;
+  }
 
   return {
     kind: "gcs",
-    async stat(bucket, name) {
-      const res = await call(objectUrl(bucket, name), {}, `stat gs://${bucket}/${name}`);
-      if (res.status === 404) return null;
-      if (res.status !== 200) throw new HttpError(res.status, "GET", `gs://${bucket}/${name}`);
-      return describe(JSON.parse(res.body));
-    },
-    async read(bucket, name, { generation } = {}) {
+    async stat(bucket, name, { generation } = {}) {
+      generation ??= undefined;
+      if (generation !== undefined && generationOf(generation) === null)
+        throw new Error(`stat of gs://${bucket}/${name} names generation ${generation}`);
       const res = await call(
-        objectUrl(bucket, name, { alt: "media", generation }),
+        objectUrl(bucket, name, { generation }),
         {},
-        `read gs://${bucket}/${name}`
+        `stat gs://${bucket}/${name}`
       );
       if (res.status === 404) return null;
       if (res.status !== 200) throw new HttpError(res.status, "GET", `gs://${bucket}/${name}`);
-      const got = Number(res.headers["x-goog-generation"] ?? generation);
-      return { data: res.body, generation: got };
+      return describe(JSON.parse(res.body), `gs://${bucket}/${name}`);
+    },
+    // The object's bytes with the generation they are: at generation when it names one; else the live object, whose
+    // generation is x-goog-generation, or, when the media response lacks that header, the generation a metadata
+    // read names, with the bytes read again at exactly that generation.
+    async read(bucket, name, { generation } = {}) {
+      generation ??= undefined;
+      if (generation !== undefined && generationOf(generation) === null)
+        throw new Error(`read of gs://${bucket}/${name} names generation ${generation}`);
+      for (let attempt = 0; ; attempt++) {
+        const res = await media(bucket, name, generation);
+        if (!res) return null;
+        if (generation !== undefined) return { data: res.body, generation: Number(generation) };
+        const named = generationOf(res.headers["x-goog-generation"]);
+        if (named !== null) return { data: res.body, generation: named };
+        const live = await this.stat(bucket, name);
+        if (!live) return null;
+        const pinned = await media(bucket, name, live.generation);
+        if (pinned) return { data: pinned.body, generation: live.generation };
+        // That generation went between the two reads: read the new live one.
+        if (attempt + 1 >= TRIES)
+          throw new Error(`gs://${bucket}/${name} changed under every pinned read`);
+      }
     },
     async download(bucket, name, generation, dest) {
       if (!generation) throw new Error("download names an object generation");
@@ -249,6 +286,14 @@ export function createGcsBackend({ endpoint, token, env = process.env } = {}) {
       return { size: res.size, sha256: res.sha256 };
     },
     async upload(bucket, name, source, { ifGenerationMatch } = {}) {
+      // A precondition that is not a generation (NaN from a read that named none) never leaves the client.
+      if (
+        ifGenerationMatch !== undefined &&
+        !(Number.isSafeInteger(ifGenerationMatch) && ifGenerationMatch >= 0)
+      )
+        throw new Error(
+          `upload of gs://${bucket}/${name}: ifGenerationMatch ${ifGenerationMatch} is not a generation`
+        );
       const digest = source.file ? digestFile(source.file) : digestBytes(source.data);
       const search = new URLSearchParams({ uploadType: "media", name });
       if (ifGenerationMatch !== undefined)
@@ -285,13 +330,45 @@ export function createGcsBackend({ endpoint, token, env = process.env } = {}) {
           throw new PreconditionFailed(bucket, name, ifGenerationMatch);
         }
         if (res.status !== 200) throw new HttpError(res.status, "POST", `gs://${bucket}/${name}`);
-        const put = describe(JSON.parse(res.body));
+        const put = describe(JSON.parse(res.body), `gs://${bucket}/${name}`);
         if (put.crc32c !== digest.crc32c)
           throw new Error(
             `CRC32C of gs://${bucket}/${name}#${put.generation} is ${put.crc32c}, the upload's is ${digest.crc32c}`
           );
         return put;
       }
+    },
+    // The objects whose names start with prefix, over every page: the live version of each name, or with versions
+    // every version. Each is { name, generation, size, crc32c, timeCreated } (ms since the epoch).
+    async list(bucket, prefix = "", { versions = false, pageSize = 1000 } = {}) {
+      const found = [];
+      let pageToken;
+      do {
+        const search = new URLSearchParams({ prefix, maxResults: String(pageSize) });
+        if (versions) search.set("versions", "true");
+        if (pageToken) search.set("pageToken", pageToken);
+        const res = await call(
+          `${base}/storage/v1/b/${encodeURIComponent(bucket)}/o?${search}`,
+          {},
+          `list gs://${bucket}/${prefix}`
+        );
+        if (res.status !== 200) throw new HttpError(res.status, "GET", `gs://${bucket}/${prefix}`);
+        const page = JSON.parse(res.body);
+        for (const item of page.items ?? []) {
+          const generation = generationOf(item.generation);
+          if (generation === null)
+            throw new Error(`GCS named no generation for gs://${bucket}/${item.name}`);
+          found.push({
+            name: item.name,
+            generation,
+            size: Number(item.size),
+            crc32c: item.crc32c,
+            timeCreated: Date.parse(item.timeCreated),
+          });
+        }
+        pageToken = page.nextPageToken;
+      } while (pageToken);
+      return found;
     },
     async remove(bucket, name, { generation } = {}) {
       const res = await call(

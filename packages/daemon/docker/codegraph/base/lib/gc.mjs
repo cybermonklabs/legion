@@ -1,0 +1,192 @@
+// gc and the gc loop of the pod store (R5, R29).
+//
+//   codegraph-base gc                 one pass over every repository in the store; prints one JSON line
+//   codegraph-base gc-loop --ensure   starts the loop when the store exists and no loop runs; returns at once
+//   codegraph-base gc-loop --run      the loop itself (what --ensure starts)
+//
+// The loop is a singleton per store: flock(1) holds <root>/gc-loop.lock for as long as the loop runs, and --ensure
+// starts it as `flock -n <lock> node codegraph-base.mjs gc-loop --run` in a session and process group of its own
+// (setsid), so the memory guard killing the process group of a pod step leaves it running. It runs a pass at start
+// and every 30 minutes (CODEGRAPH_BASES_GC_INTERVAL_MS for tests), and writes <root>/gc-loop.json: its PID and start
+// time (/proc/<pid>/stat field 22), its session and group, and the time and result of its last pass.
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { isHeld, processAlive, procStat } from "./holds.mjs";
+import { collectRepository, storeRepositories, storeRoot } from "./podstore.mjs";
+
+export const INTERVAL_MS = 30 * 60 * 1000;
+const SLICE_MS = 5000;
+const TOOL = fileURLToPath(new URL("../codegraph-base.mjs", import.meta.url));
+
+export function loopStatePath(root) {
+  return path.join(root, "gc-loop.json");
+}
+
+export function loopLockPath(root) {
+  return path.join(root, "gc-loop.lock");
+}
+
+// What each pass of the loop runs before gc: async ({ root, env }) => a JSON summary. R20's read of the withdrawal
+// marks goes here, so gc deletes the bases it marks in the same pass.
+export function loopHooks(_env) {
+  return [];
+}
+
+// Whether a stored generation is withdrawn: (root, repo, repositoryId, engineHash, generation) => boolean. gc deletes a
+// withdrawn base that no hold covers, the newest too. R20 wires its marks (lib/marks.mjs isWithdrawn) here.
+export function withdrawalMarks(_env) {
+  return () => false;
+}
+
+// One gc pass over every repository of the store at root.
+export async function collectStore(root, { isWithdrawn } = {}) {
+  const repositories = [];
+  for (const { repo, repositoryId } of storeRepositories(root))
+    repositories.push(await collectRepository(root, repo, repositoryId, { isWithdrawn }));
+  return {
+    state: "ok",
+    store: root,
+    repositories,
+    deleted: repositories.reduce((n, r) => n + r.deleted.length, 0),
+    stagingDeleted: repositories.reduce((n, r) => n + r.stagingDeleted, 0),
+  };
+}
+
+// One pass of the loop: the hooks, each on its own (a failing hook stops neither the others nor gc), then gc.
+export async function loopPass({
+  root,
+  env,
+  hooks = loopHooks(env),
+  isWithdrawn = withdrawalMarks(env),
+}) {
+  const hookResults = [];
+  for (const hook of hooks) {
+    try {
+      hookResults.push({ ok: true, result: await hook({ root, env }) });
+    } catch (error) {
+      hookResults.push({ ok: false, error: String(error?.message ?? error) });
+    }
+  }
+  return { ...(await collectStore(root, { isWithdrawn })), hooks: hookResults };
+}
+
+function readState(root) {
+  try {
+    return JSON.parse(fs.readFileSync(loopStatePath(root), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function writeState(root, state) {
+  const file = loopStatePath(root);
+  fs.writeFileSync(`${file}.${process.pid}.tmp`, `${JSON.stringify(state)}\n`);
+  fs.renameSync(`${file}.${process.pid}.tmp`, file);
+}
+
+// The loop that runs now, by its state file: { pid, startTicks, ... } when that process still runs, else null.
+export function runningLoop(root) {
+  const state = readState(root);
+  if (state && processAlive(state.pid, state.startTicks)) return state;
+  return null;
+}
+
+// Starts the loop of the store when none runs. With whenStoreExists, only when the store directory exists (the
+// launcher, which runs for every command); prepare starts it always. CODEGRAPH_BASES_GC_LOOP=off starts none: the
+// setting of c-r5-loop's control pod, and of test rows that run prepare and no loop.
+export function ensureGcLoop(env = process.env, { whenStoreExists = false } = {}) {
+  const root = storeRoot(env);
+  if (env.CODEGRAPH_BASES_GC_LOOP === "off") return { state: "off", store: root };
+  if (whenStoreExists && !fs.existsSync(root)) return { state: "idle", store: root };
+  const running = runningLoop(root);
+  if (running) return { state: "running", pid: running.pid, store: root };
+  fs.mkdirSync(root, { recursive: true });
+  const child = spawn(
+    "flock",
+    [
+      "-n",
+      loopLockPath(root),
+      process.execPath,
+      "--disable-warning=ExperimentalWarning",
+      TOOL,
+      "gc-loop",
+      "--run",
+    ],
+    { detached: true, stdio: "ignore", cwd: "/", env }
+  );
+  child.on("error", () => {});
+  child.unref();
+  return { state: "started", pid: child.pid, store: root };
+}
+
+async function runLoop(env) {
+  const root = storeRoot(env);
+  // Started through flock(1), which holds the lock: a second loop exits here.
+  if (!isHeld(loopLockPath(root))) return 75;
+  const intervalMs = Number(env.CODEGRAPH_BASES_GC_INTERVAL_MS) || INTERVAL_MS;
+  const stat = procStat(process.pid);
+  const state = {
+    pid: process.pid,
+    startTicks: stat?.startTicks,
+    session: stat?.session,
+    pgrp: stat?.pgrp,
+    startedAt: new Date().toISOString(),
+    intervalMs,
+    passes: 0,
+    lastRunAt: null,
+    lastRun: null,
+    lastError: null,
+  };
+  writeState(root, state);
+  for (;;) {
+    try {
+      const result = await loopPass({ root, env });
+      state.lastRun = {
+        deleted: result.deleted,
+        stagingDeleted: result.stagingDeleted,
+        repositories: result.repositories.map((r) => ({
+          repo: r.repo,
+          repositoryId: r.repositoryId,
+          bytes: r.bytes,
+          limitBytes: r.limitBytes,
+          kept: r.kept,
+        })),
+        hooks: result.hooks,
+      };
+      state.lastError = null;
+    } catch (error) {
+      state.lastError = String(error?.message ?? error);
+    }
+    state.passes++;
+    state.lastRunAt = new Date().toISOString();
+    try {
+      writeState(root, state);
+    } catch {}
+    // The loop ends when its store is gone (a test's store, or one an operator removed); the next prepare starts one.
+    for (let waited = 0; waited < intervalMs; waited += SLICE_MS) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(SLICE_MS, intervalMs - waited)));
+      if (!fs.existsSync(root)) return 0;
+    }
+  }
+}
+
+export async function main(args, env) {
+  const [command, ...rest] = args;
+  if (command === "gc") {
+    const result = await collectStore(storeRoot(env), { isWithdrawn: withdrawalMarks(env) });
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    return 0;
+  }
+  if (rest.includes("--run")) return runLoop(env);
+  if (rest.includes("--ensure")) {
+    process.stdout.write(`${JSON.stringify(ensureGcLoop(env, { whenStoreExists: true }))}\n`);
+    return 0;
+  }
+  const running = runningLoop(storeRoot(env));
+  process.stdout.write(
+    `${JSON.stringify(running ? { state: "running", ...running } : { state: "stopped", store: storeRoot(env) })}\n`
+  );
+  return running ? 0 : 3;
+}

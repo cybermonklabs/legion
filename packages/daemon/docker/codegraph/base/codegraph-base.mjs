@@ -1,17 +1,26 @@
 // codegraph-base: pods start their CodeGraph index of a listed repository from a centrally built base of its default
 // branch (INFRA-6812). Runs on the image's Node (/opt/codegraph/node) with no dependency beyond the installed engine.
 //
-//   classify [<dir>]                          0 listed, 10 unlisted, 2 error; one JSON line
+//   classify [--refresh] [<dir>]              0 listed, 10 unlisted, 2 error; one JSON line. --refresh: as R10 before a
+//                                             full build, refresh the list from the buckets for a checkout that the
+//                                             local lists do not name (the launcher, before a read without an index)
 //   prepare [<dir>]                           0 ready, 3 base-missing, 4 disk-low, 5 check-failed, 10 unlisted, 2 error
 //   check [<dir>]                             content check of the current index: 0 match, 5 mismatch
-//   intercept <codegraph command line>        the launcher's full builds in a listed checkout
+//   intercept <codegraph command line>        the launcher's full builds, under the pod's build lock: none in a listed
+//                                             checkout, CodeGraph's CLI in any other
 //   build --repo ... --repository-id ... --branch ... (--production-buckets|--test-buckets) <west>,<central> [--backend file://<dir>]
 //   count-full-builds --since <RFC3339> <dir>...
 //   sample-full-builds [--interval <s>] [--duration <s>]
+//   gc                                        one gc pass over the pod store (R5); one JSON line
+//   gc-loop [--ensure]                        the pod store's gc loop: its state (0 running, 3 stopped), or start it
+//
+// The pod store is CODEGRAPH_BASES_STORE when it is set (sami-devbox host sessions set it), else
+// /legion/scratch/data/codegraph-shared where /legion/scratch/data exists, else /work/.codegraph-shared where /work
+// exists, else $XDG_CACHE_HOME/codegraph-shared.
 //
 // Output names counts, digests and the checkout's own paths; never a path or line of the repository's files.
 import path from "node:path";
-import { contentCheck } from "./lib/check.mjs";
+import { checkIndex } from "./lib/check.mjs";
 import { loadConfig } from "./lib/config.mjs";
 import { engineRoot, loadEngine } from "./lib/engine.mjs";
 import { ClassifyError, classify } from "./lib/origin.mjs";
@@ -26,15 +35,19 @@ export function lazy(file) {
   return async (args, env) => (await import(new URL(file, import.meta.url))).main(args, env);
 }
 
-// classify and check read no bucket: the list is the baked copy or the one prepare last read, whichever is newer.
+// check and plain classify read no bucket: the list is the baked copy or the one held in the store, whichever is newer.
 function where(dir, env) {
   return classify(dir ?? process.cwd(), localSources(env, loadConfig(env)), env);
 }
 
 const COMMANDS = {
   async classify(args, env) {
+    const refresh = args[0] === "--refresh";
+    const dir = (refresh ? args[1] : args[0]) ?? process.cwd();
     try {
-      const found = where(args[0], env);
+      const found = refresh
+        ? await (await import("./lib/intercept.mjs")).admit(dir, env)
+        : where(dir, env);
       print(found);
       return found.state === "listed" ? 0 : 10;
     } catch (error) {
@@ -58,10 +71,11 @@ const COMMANDS = {
     }
     const engine = loadEngine(engineRoot(env), env);
     try {
-      const result = contentCheck({
+      const result = checkIndex({
         db: path.join(found.indexDir, "codegraph.db"),
         root: found.root,
         engine,
+        env,
       });
       print({ state: result.ok ? "match" : "mismatch", engineHash: engine.hash, ...result });
       return result.ok ? 0 : 5;
@@ -89,13 +103,19 @@ const COMMANDS = {
     return code;
   },
   trigger: lazy("./trigger.mjs"),
+  gc: async (args, env) => (await import("./lib/gc.mjs")).main(["gc", ...args], env),
+  "gc-loop": async (args, env) => (await import("./lib/gc.mjs")).main(["gc-loop", ...args], env),
 };
 
 async function main() {
   const [command, ...args] = process.argv.slice(2);
   const run = COMMANDS[command];
   if (!run) {
-    process.stderr.write(`usage: codegraph-base ${Object.keys(COMMANDS).join("|")} ...\n`);
+    process.stderr.write(
+      `usage: codegraph-base ${Object.keys(COMMANDS).join("|")} ...\n` +
+        "The pod store is CODEGRAPH_BASES_STORE when it is set, else /legion/scratch/data/codegraph-shared, " +
+        "/work/.codegraph-shared or $XDG_CACHE_HOME/codegraph-shared.\n"
+    );
     return 2;
   }
   return run(args, process.env);

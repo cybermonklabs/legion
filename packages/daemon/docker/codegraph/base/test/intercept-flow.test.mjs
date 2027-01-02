@@ -28,13 +28,10 @@ test("intercept routes each full build of a listed checkout, and never runs init
   fs.rmSync(log);
   const again = run(["intercept", "init", fresh], le);
   assert.equal(again.code, 0, again.stderr);
-  assert.deepEqual(
-    said(),
-    [`init ${fresh}`],
-    "init with an index passes to CodeGraph, which only warns"
-  );
+  assert.deepEqual(said(), [], "init with an index gives CodeGraph no init");
+  assert.match(again.stderr, /CodeGraph base: present for/);
 
-  fs.rmSync(log);
+  fs.rmSync(log, { force: true });
   const reindex = run(["intercept", "index", fresh], le);
   assert.equal(reindex.code, 0, reindex.stderr);
   assert.deepEqual(said(), [`sync ${fresh}`], "index with a current index is a sync");

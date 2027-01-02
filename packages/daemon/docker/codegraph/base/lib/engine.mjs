@@ -10,14 +10,16 @@ const require = createRequire(import.meta.url);
 
 // The environment settings that CodeGraph 1.6.4 reads and that change what it extracts or resolves (read from
 // lib/dist: extraction/index.js, extraction/parse-budget.js, extraction/tree-sitter.js, extraction/kernel/*.js,
-// resolution/name-matcher.js, resolution/c-fnptr-synthesizer.js, index.js). Settings of the UI, the daemon, worker
-// counts and timings change no stored row.
+// resolution/name-matcher.js, resolution/c-fnptr-synthesizer.js, index.js). CODEGRAPH_NO_REBIND=1 turns off sync's
+// rebinding of resolution edges, the Python attribute retry among them. Settings of the UI, the daemon, worker counts
+// and timings change no stored row. Only a set value enters the hash, so an unset one keeps the engine's hash.
 export const ENGINE_SETTINGS = [
   "CODEGRAPH_AMBIGUOUS_NAME_CEILING",
   "CODEGRAPH_KERNEL",
   "CODEGRAPH_KERNEL_CFNPTR",
   "CODEGRAPH_KERNEL_LANGS",
   "CODEGRAPH_KERNEL_PATH",
+  "CODEGRAPH_NO_REBIND",
   "CODEGRAPH_PARSE_TIMEOUT_MS",
   "CODEGRAPH_PY_ATTR_RETRY_CEILING",
   "CODEGRAPH_VALUE_REFS",

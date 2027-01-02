@@ -1,15 +1,34 @@
-// The pod store: verified bases shared by every checkout in the pod, one directory per generation, under a lock per
-// repository, keeping the newest 2 bases of each repository and every base a shared-page index reads.
-import { spawn } from "node:child_process";
+// The pod store: verified bases shared by every checkout in the pod, one directory per generation, its collector (gc)
+// and its limit.
+//
+//   <root>/<engine hash>/<host>/<owner>/<name>/<repository ID>/bases/<generation>/   a verified base
+//                                                           bases/.staging-<generation>-<pid>/   a download in progress
+//                                                           holds/<generation>.lock  a hold: held shared by each reader
+//                                                           holds/.staging-<generation>-<pid>.lock  the writer's lock,
+//                                                                 holding the bytes it reserved (JSON)
+//   <root>/locks/<host>/<owner>/<name>/<repository ID>.lock  the store lock of a repository, over all engines
+//
+// R5: a base is unused when it is not the store's newest of its repository and engine and no hold covers it; gc deletes
+// each unused base, each staging directory whose writer died, and nothing else. A pod step holds its base from selection
+// to the end of its copy. R19: a repository's bases and downloads in progress, of all engines, use at most twice the raw
+// size of its largest base; a pod step reserves the bytes of a download under the store lock before it stages, and a
+// pod step with no usable base may download one above the limit. Holds are taken and tested only under the store lock.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { isHeld, lockFile, processAlive, procStat, withLockFile } from "./holds.mjs";
+import { pausePoint } from "./testhooks.mjs";
 
-export const KEEP = 2;
+// The store lock guards short steps (a selection with its hold and reservation, a gc pass), so a wait longer than this
+// means a stuck holder; the pod step then reports an error rather than wait past R16's five minutes.
+const STORE_LOCK_WAIT_SECONDS = 120;
+const ENGINE_HASH = /^[a-f0-9]{64}$/;
+const STAGING = /^\.staging-(.+)-([0-9]+)$/;
 
+// CODEGRAPH_BASES_STORE, a supported setting (sami-devbox host sessions get theirs from the dotfiles launcher), else
 // /legion/scratch/data/codegraph-shared where a Legion pod's data volume exists, else /work/.codegraph-shared, else
-// $XDG_CACHE_HOME/codegraph-shared. CODEGRAPH_BASES_STORE names another (tests).
+// $XDG_CACHE_HOME/codegraph-shared.
 export function storeRoot(env = process.env) {
   if (env.CODEGRAPH_BASES_STORE) return env.CODEGRAPH_BASES_STORE;
   if (isDir("/legion/scratch/data")) return "/legion/scratch/data/codegraph-shared";
@@ -35,6 +54,10 @@ export function basesDir(repoDir) {
   return path.join(repoDir, "bases");
 }
 
+function holdPath(repoDir, name) {
+  return path.join(repoDir, "holds", `${name}.lock`);
+}
+
 // <repository dir>/readers: one record per shared-page container that names a stored base by its path.
 export function readersDir(repoDir) {
   return path.join(repoDir, "readers");
@@ -42,7 +65,7 @@ export function readersDir(repoDir) {
 
 // Records that container (its path once published) names the stored base of generation by the base's store path, as a
 // container does when the checkout and the store are on two filesystems (cgcow_attach's base_ref "path"). The record
-// keeps that base while the container exists. Called under the repository's lock.
+// keeps that base while the container exists. Called while the pod step holds that generation.
 export function recordReader(repoDir, { generation, container }) {
   const dir = readersDir(repoDir);
   fs.mkdirSync(dir, { recursive: true });
@@ -52,66 +75,18 @@ export function recordReader(repoDir, { generation, container }) {
   fs.renameSync(tmp, path.join(dir, name));
 }
 
-// The generations a live shared-page index reads: a base whose database has a second link (a container's .base, when
-// the checkout and the store share a filesystem), and a base a reader record names while its container exists. A record
-// whose container is gone is deleted.
-export function readBases(repoDir, bases = storedBases(repoDir)) {
-  const read = new Set();
-  for (const base of bases) {
-    try {
-      if (fs.statSync(base.db).nlink > 1) read.add(base.generation);
-    } catch {}
-  }
-  const dir = readersDir(repoDir);
-  let names = [];
-  try {
-    names = fs.readdirSync(dir).filter((name) => name.endsWith(".json") && !name.startsWith("."));
-  } catch {}
-  for (const name of names) {
-    const file = path.join(dir, name);
-    let record = null;
-    try {
-      record = JSON.parse(fs.readFileSync(file, "utf8"));
-    } catch {}
-    if (record && typeof record.container === "string" && fs.existsSync(record.container))
-      read.add(record.generation);
-    else fs.rmSync(file, { force: true });
-  }
-  return read;
+// The store lock of a repository: one file for all of its engines, since the limit counts them all.
+export function storeLockPath(root, repo, repositoryId) {
+  return path.join(root, "locks", ...repo.split("/"), `${repositoryId}.lock`);
 }
 
-// Runs fn while this process holds an exclusive flock(2) on lockPath, taken with flock(1) in a child that holds it
-// until fn ends (or this process dies, which closes the child's input).
+// Runs fn while this process holds an exclusive flock(2) on lockPath (lib/holds.mjs).
 export async function withLock(lockPath, fn, { waitSeconds = 900 } = {}) {
-  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-  const child = spawn(
-    "flock",
-    ["-w", String(waitSeconds), lockPath, "sh", "-c", "echo locked; exec cat > /dev/null"],
-    {
-      stdio: ["pipe", "pipe", "inherit"],
-    }
-  );
-  const exited = new Promise((resolve) => child.on("close", (code) => resolve(code)));
-  const locked = await new Promise((resolve, reject) => {
-    let out = "";
-    child.stdout.on("data", (chunk) => {
-      out += chunk;
-      if (out.includes("locked\n")) resolve(true);
-    });
-    child.on("error", reject);
-    child.on("close", (code) => resolve(code === null ? false : out.includes("locked\n")));
-  });
-  if (!locked) throw new Error(`could not lock ${lockPath} within ${waitSeconds}s`);
-  try {
-    return await fn();
-  } finally {
-    child.stdin.end();
-    await exited;
-  }
+  return withLockFile(lockPath, fn, { waitSeconds });
 }
 
-// The bases in the store of one repository, as { generation, dir, db, entry, bucket } with the index entry each was
-// verified against.
+// The bases in the store of one repository and engine, as { generation, dir, db, entry, bucket } with the index entry
+// each was verified against.
 export function storedBases(repoDir) {
   const dir = basesDir(repoDir);
   let names;
@@ -139,29 +114,12 @@ export function storedBases(repoDir) {
   return bases;
 }
 
-// Deletes all but the newest keep bases (by run sequence, then creation), never one in protect or one a shared-page
-// index reads (readBases); and any staging directory left by a process that died.
-export function retainNewest(repoDir, { keep = KEEP, protect = [] } = {}) {
-  const dir = basesDir(repoDir);
-  const bases = storedBases(repoDir).sort(
-    (a, b) =>
-      (b.entry.runSequence ?? 0) - (a.entry.runSequence ?? 0) ||
-      Date.parse(b.entry.created) - Date.parse(a.entry.created)
+// The order of bases and candidates, newest first: by run sequence, then by creation.
+export function newerFirst(a, b) {
+  return (
+    (b.runSequence ?? 0) - (a.runSequence ?? 0) ||
+    (Date.parse(b.created) || 0) - (Date.parse(a.created) || 0)
   );
-  const kept = new Set(bases.slice(0, keep).map((b) => b.generation));
-  for (const g of protect) kept.add(g);
-  for (const g of readBases(repoDir, bases)) kept.add(g);
-  const removed = [];
-  for (const base of bases) {
-    if (kept.has(base.generation)) continue;
-    removeTree(base.dir);
-    removed.push(base.generation);
-  }
-  try {
-    for (const name of fs.readdirSync(dir))
-      if (name.startsWith(".staging-")) removeTree(path.join(dir, name));
-  } catch {}
-  return removed;
 }
 
 // Deletes a base or staging directory, whose database is read-only.
@@ -175,9 +133,349 @@ export function removeTree(dir) {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
-export function freeBytes(dir) {
+// The bytes of the regular files under dir.
+export function treeBytes(dir) {
+  let total = 0;
+  let names;
+  try {
+    names = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return 0;
+  }
+  for (const d of names) {
+    const entry = path.join(dir, d.name);
+    if (d.isDirectory()) total += treeBytes(entry);
+    else if (d.isFile())
+      try {
+        total += fs.statSync(entry).size;
+      } catch {}
+  }
+  return total;
+}
+
+function nearest(dir) {
   let probe = dir;
   while (!fs.existsSync(probe)) probe = path.dirname(probe);
-  const stats = fs.statfsSync(probe);
+  return probe;
+}
+
+// The free bytes of the volume that holds dir. CODEGRAPH_BASES_TEST_VOLUME_BYTES (tests only) makes every volume one
+// of that capacity that holds the store and nothing else.
+export function freeBytes(dir, env = process.env) {
+  if (env.CODEGRAPH_BASES_TEST_VOLUME_BYTES)
+    return Number(env.CODEGRAPH_BASES_TEST_VOLUME_BYTES) - treeBytes(storeRoot(env));
+  const stats = fs.statfsSync(nearest(dir));
   return Number(stats.bavail) * Number(stats.bsize);
+}
+
+function sameVolume(a, b, env) {
+  if (env.CODEGRAPH_BASES_TEST_VOLUME_BYTES) return true;
+  return fs.statSync(nearest(a)).dev === fs.statSync(nearest(b)).dev;
+}
+
+// The engines that have a directory in the store.
+function engineHashes(root) {
+  try {
+    return fs.readdirSync(root).filter((name) => ENGINE_HASH.test(name));
+  } catch {
+    return [];
+  }
+}
+
+// The repositories that have a directory in the store, under any engine: [{ repo, repositoryId }].
+export function storeRepositories(root) {
+  const found = new Map();
+  for (const engine of engineHashes(root)) {
+    const walk = (dir, parts) => {
+      let names;
+      try {
+        names = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const d of names) {
+        if (!d.isDirectory()) continue;
+        if (parts.length === 3) {
+          if (/^[0-9]+$/.test(d.name)) {
+            const repo = parts.join("/");
+            found.set(`${repo}/${d.name}`, { repo, repositoryId: Number(d.name) });
+          }
+        } else walk(path.join(dir, d.name), [...parts, d.name]);
+      }
+    };
+    walk(path.join(root, engine), []);
+  }
+  return [...found.values()];
+}
+
+// The staging directories and reservations of one repository and engine: { name, dir, lock, generation, pid, reserved,
+// live, bytes }. A staging directory is live while its writer holds its lock, or, with no lock file, while the PID in
+// its name runs.
+function stagingOf(repoDir) {
+  const byName = new Map();
+  const add = (name) => {
+    const m = STAGING.exec(name);
+    if (!m || byName.has(name)) return;
+    byName.set(name, { name, generation: m[1], pid: Number(m[2]) });
+  };
+  for (const dir of [basesDir(repoDir), path.join(repoDir, "holds")]) {
+    let names = [];
+    try {
+      names = fs.readdirSync(dir);
+    } catch {}
+    for (const name of names) add(name.endsWith(".lock") ? name.slice(0, -".lock".length) : name);
+  }
+  return [...byName.values()].map((s) => {
+    const dir = path.join(basesDir(repoDir), s.name);
+    const lock = holdPath(repoDir, s.name);
+    let reserved = 0;
+    let hasLock = false;
+    try {
+      const text = fs.readFileSync(lock, "utf8");
+      hasLock = true;
+      reserved = Number(JSON.parse(text).bytes) || 0;
+    } catch {}
+    const live = hasLock ? isHeld(lock) : processAlive(s.pid);
+    return { ...s, dir, lock, reserved, live, bytes: treeBytes(dir) };
+  });
+}
+
+// The store of one repository over all engines: its bases with their bytes, raw size, hold, withdrawal and whether each
+// is the newest of its engine that is not withdrawn; its staging directories; the bytes they count against the limit;
+// the largest raw base. isWithdrawn(root, repo, repositoryId, engineHash, generation) reads the withdrawal marks (R20).
+export function repositoryState(root, repo, repositoryId, { isWithdrawn = notWithdrawn } = {}) {
+  const bases = [];
+  const staging = [];
+  for (const engineHash of engineHashes(root)) {
+    const repoDir = repositoryDir(root, engineHash, repo, repositoryId);
+    if (!isDir(repoDir)) continue;
+    const mine = storedBases(repoDir).sort((a, b) => newerFirst(a.entry, b.entry));
+    const withdrawn = new Set(
+      mine
+        .filter((b) => isWithdrawn(root, repo, repositoryId, engineHash, b.generation))
+        .map((b) => b.generation)
+    );
+    const newest = mine.find((b) => !withdrawn.has(b.generation))?.generation;
+    for (const b of mine) {
+      let raw = 0;
+      try {
+        raw = fs.statSync(b.db).size;
+      } catch {}
+      bases.push({
+        ...b,
+        engineHash,
+        repoDir,
+        raw,
+        bytes: treeBytes(b.dir),
+        newest: b.generation === newest,
+        withdrawn: withdrawn.has(b.generation),
+        held: isHeld(holdPath(repoDir, b.generation)),
+      });
+    }
+    for (const s of stagingOf(repoDir)) {
+      // A download counts its reservation until its base is in place, then the base counts.
+      const done = isDir(path.join(basesDir(repoDir), s.generation));
+      const counted = s.live ? (done ? s.bytes : Math.max(s.reserved, s.bytes)) : s.bytes;
+      staging.push({ ...s, engineHash, repoDir, counted });
+    }
+  }
+  const bytes =
+    bases.reduce((sum, b) => sum + b.bytes, 0) + staging.reduce((sum, s) => sum + s.counted, 0);
+  const largestRaw = bases.reduce((max, b) => Math.max(max, b.raw, b.entry?.raw?.size ?? 0), 0);
+  return { bases, staging, bytes, largestRaw, limitBytes: 2 * largestRaw };
+}
+
+function notWithdrawn() {
+  return false;
+}
+
+// One gc pass over a repository; the caller holds its store lock. Deletes each base that is neither the newest of its
+// engine that is not withdrawn nor held, and each staging directory whose writer died, with their lock files. It keeps
+// the repository's directories and every file of the store root (the withdrawal marks among them).
+export function collectLocked(root, repo, repositoryId, { isWithdrawn = notWithdrawn } = {}) {
+  const state = repositoryState(root, repo, repositoryId, { isWithdrawn });
+  const deleted = [];
+  let kept = 0;
+  for (const base of state.bases) {
+    if (base.newest || base.held) {
+      kept++;
+      continue;
+    }
+    removeTree(base.dir);
+    fs.rmSync(holdPath(base.repoDir, base.generation), { force: true });
+    deleted.push({ engineHash: base.engineHash, generation: base.generation, bytes: base.bytes });
+  }
+  let stagingDeleted = 0;
+  let stagingKept = 0;
+  for (const s of state.staging) {
+    if (s.live) {
+      stagingKept++;
+      continue;
+    }
+    removeTree(s.dir);
+    fs.rmSync(s.lock, { force: true });
+    stagingDeleted++;
+  }
+  // The hold files of generations that are gone and that nobody holds.
+  for (const engineHash of engineHashes(root)) {
+    const repoDir = repositoryDir(root, engineHash, repo, repositoryId);
+    let names = [];
+    try {
+      names = fs.readdirSync(path.join(repoDir, "holds"));
+    } catch {}
+    for (const name of names) {
+      if (name.startsWith(".") || !name.endsWith(".lock")) continue;
+      const generation = name.slice(0, -".lock".length);
+      const file = path.join(repoDir, "holds", name);
+      if (!isDir(path.join(basesDir(repoDir), generation)) && !isHeld(file))
+        fs.rmSync(file, { force: true });
+    }
+  }
+  const after = repositoryState(root, repo, repositoryId, { isWithdrawn });
+  return {
+    repo,
+    repositoryId,
+    deleted,
+    kept,
+    stagingDeleted,
+    stagingKept,
+    bytes: after.bytes,
+    limitBytes: after.limitBytes,
+  };
+}
+
+// One gc pass over a repository, under its store lock.
+export async function collectRepository(
+  root,
+  repo,
+  repositoryId,
+  { waitSeconds, isWithdrawn } = {}
+) {
+  return withLockFile(
+    storeLockPath(root, repo, repositoryId),
+    () => collectLocked(root, repo, repositoryId, { isWithdrawn }),
+    { waitSeconds: waitSeconds ?? STORE_LOCK_WAIT_SECONDS }
+  );
+}
+
+function wholeBase(stored) {
+  try {
+    return fs.statSync(stored.db).isFile() && fs.existsSync(path.join(stored.dir, "entry.json"));
+  } catch {
+    return false;
+  }
+}
+
+// The pod step's claim on candidate c, one source of one generation as prepare tries them ({ generation, kind: "store"
+// or "bucket", entry, base: the store's verified copy for kind store }), under the repository's store lock. candidates
+// are all the generations prepare selected (each with its entry), for the limit; cached are the store's copies that
+// prepare has still to try. One of:
+//   { state: "stored", base, release }  c's stored copy, held until release(); base is c.base.
+//   { state: "download", release }       c may be downloaded into bases/.staging-<generation>-<pid>: the bytes are
+//                                        reserved and c's generation is held until release().
+//   { state: "skip", limitBytes }        c does not fit the store limit and a cached copy is left to try.
+//   { state: "disk-low", needBytes }     the free-space test (R7) fails after gc.
+// A download first runs gc, then evicts the bases that c leaves unused, oldest first, until c fits the limit. With no
+// cached copy left, c is downloaded even when it does not fit (R19's exception); gc then brings the store back within
+// the limit once the holds end.
+export async function claimCandidate({
+  root,
+  repo,
+  repositoryId,
+  engineHash,
+  candidate: c,
+  candidates,
+  cached = [],
+  checkoutRoot,
+  reserveBytes,
+  env = process.env,
+  isWithdrawn = notWithdrawn,
+}) {
+  const repoDir = repositoryDir(root, engineHash, repo, repositoryId);
+  const generation = c.entry.generation;
+  const need = c.entry.raw.size + reserveBytes;
+  const claim = await withLockFile(
+    storeLockPath(root, repo, repositoryId),
+    async () => {
+      if (c.kind === "store" && c.base && wholeBase(c.base)) {
+        const hold = await lockFile(holdPath(repoDir, generation), {
+          shared: true,
+          waitSeconds: 10,
+        });
+        if (!hold) throw new Error("cannot hold a stored base");
+        if (freeBytes(checkoutRoot, env) < need)
+          collectLocked(root, repo, repositoryId, { isWithdrawn });
+        if (freeBytes(checkoutRoot, env) < need) {
+          await hold.release();
+          return { state: "disk-low", needBytes: need };
+        }
+        return { state: "stored", base: c.base, release: () => hold.release() };
+      }
+      collectLocked(root, repo, repositoryId, { isWithdrawn });
+      const state = repositoryState(root, repo, repositoryId, { isWithdrawn });
+      const limitBytes =
+        2 * Math.max(state.largestRaw, ...candidates.map((x) => x.entry.raw?.size ?? 0));
+      const bytes = c.entry.raw.size + (c.entry.database?.size ?? 0);
+      let usage = state.bytes;
+      // The bases c leaves unused: of c's engine, older than c and not held. The newest base of another engine stays.
+      const evictable = state.bases
+        .filter(
+          (b) =>
+            b.engineHash === engineHash &&
+            b.generation !== generation &&
+            newerFirst(c.entry, b.entry) < 0 &&
+            !b.held
+        )
+        .sort((a, b) => newerFirst(b.entry, a.entry));
+      let evict = [];
+      if (usage + bytes > limitBytes) {
+        for (const b of evictable) {
+          if (usage + bytes <= limitBytes) break;
+          evict.push(b);
+          usage -= b.bytes;
+        }
+        if (usage + bytes > limitBytes) {
+          if (cached.some(wholeBase)) return { state: "skip", limitBytes };
+          evict = evictable;
+        }
+      }
+      const freed = evict.reduce((sum, b) => sum + b.bytes, 0);
+      for (const volume of [checkoutRoot, repoDir]) {
+        const credit = sameVolume(volume, repoDir, env) ? freed : 0;
+        if (freeBytes(volume, env) + credit < need) return { state: "disk-low", needBytes: need };
+      }
+      for (const b of evict) {
+        removeTree(b.dir);
+        fs.rmSync(holdPath(b.repoDir, b.generation), { force: true });
+      }
+      const name = `.staging-${generation}-${process.pid}`;
+      const writerLock = holdPath(repoDir, name);
+      fs.mkdirSync(path.dirname(writerLock), { recursive: true });
+      fs.writeFileSync(
+        writerLock,
+        JSON.stringify({
+          bytes,
+          generation,
+          pid: process.pid,
+          start: procStat(process.pid)?.startTicks,
+        })
+      );
+      const writer = await lockFile(writerLock, { waitSeconds: 10 });
+      const hold = await lockFile(holdPath(repoDir, generation), { shared: true, waitSeconds: 10 });
+      if (!writer || !hold) throw new Error("cannot reserve a download");
+      return {
+        state: "download",
+        limitBytes,
+        release: async () => {
+          await hold.release();
+          await writer.release();
+          fs.rmSync(writerLock, { force: true });
+        },
+      };
+    },
+    { waitSeconds: Number(env.CODEGRAPH_BASES_STORE_LOCK_WAIT_SECONDS) || STORE_LOCK_WAIT_SECONDS }
+  );
+  if (claim.state === "stored") await pausePoint("held", env);
+  if (claim.state === "download") await pausePoint("reserved", env);
+  return claim;
 }

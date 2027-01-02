@@ -1,9 +1,10 @@
 // The checks, with the engine's own scanDirectory and hashContent. Both return counts, never paths: the repository may
 // be private, and its paths must not reach stdout or a log.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { openDatabase } from "./cow.mjs";
+import { cowChildEnv, openDatabase } from "./cow.mjs";
+import { codegraphCli } from "./engine.mjs";
 
 function gitZ(root, args) {
   const [command, ...rest] = args;
@@ -101,12 +102,11 @@ export function alignStats({
   }
 }
 
-// The content check (R8), after sync: every scanned file has exactly one row, whose content_hash is the file's hash,
-// and no row names a file that is not scanned. It reads the table itself (NOT INDEXED), not the path index: stock sync
-// re-indexes a file by deleting its row and inserting a new one, so a lost write to the old row's page leaves that row
-// in the table beside the new one, where a lookup by path never reaches it. The result holds counts only; named, when
-// given, receives the paths that fail, for prepare's re-index and never for output.
-export function contentCheck({ db, root, engine, named = null }) {
+// The content check's counts, and the set of paths it names (a hash mismatch, a missing row, an extra row, a duplicate
+// row), which no caller prints. It reads the table itself (NOT INDEXED), not the path index: stock sync re-indexes a
+// file by deleting its row and inserting a new one, so a lost write to the old row's page leaves that row in the table
+// beside the new one, where a lookup by path never reaches it.
+function contentFindings({ db, root, engine }) {
   const scanned = engine.scanDirectory(root);
   const scannedSet = new Set(scanned);
   const handle = openDatabase(db, { readOnly: true });
@@ -122,52 +122,62 @@ export function contentCheck({ db, root, engine, named = null }) {
   } finally {
     handle.close();
   }
+  const named = new Set();
   let hashMismatches = 0;
   let missingRows = 0;
   let extraRows = 0;
   let duplicateRows = 0;
   let unreadable = 0;
-  const fail = (file) => named?.add(file);
   for (const [file, hashes] of rows)
     if (hashes.length > 1) {
       duplicateRows += hashes.length - 1;
-      fail(file);
+      named.add(file);
     }
   for (const file of scanned) {
     const hash = fileHash(engine, root, file);
     const hashes = rows.get(file);
-    if (hash === undefined) {
-      unreadable++;
-      fail(file);
-    } else if (hash === null) {
+    if (hash === undefined) unreadable++;
+    else if (hash === null) {
       if (hashes !== undefined) {
         extraRows++;
-        fail(file);
+        named.add(file);
       }
     } else if (hashes === undefined) {
       missingRows++;
-      fail(file);
+      named.add(file);
     } else if (hashes.some((h) => h !== hash)) {
       hashMismatches++;
-      fail(file);
+      named.add(file);
     }
   }
   for (const file of rows.keys())
     if (!scannedSet.has(file)) {
       extraRows++;
-      fail(file);
+      named.add(file);
     }
   const ok = hashMismatches === 0 && missingRows === 0 && extraRows === 0 && duplicateRows === 0 && unreadable === 0;
   return {
-    ok,
-    scanned: scanned.length,
-    rows: total,
-    hashMismatches,
-    missingRows,
-    extraRows,
-    duplicateRows,
-    unreadable,
+    named,
+    result: {
+      ok,
+      scanned: scanned.length,
+      rows: total,
+      hashMismatches,
+      missingRows,
+      extraRows,
+      duplicateRows,
+      unreadable,
+    },
   };
+}
+
+// The content check (R8), after sync: every scanned file has a row whose content_hash is the file's hash, and no row
+// names a file that is not scanned. named, when given, receives the paths the check names, for prepare's re-index of a
+// shared-page index and never for output.
+export function contentCheck({ db, root, engine, named = null }) {
+  const findings = contentFindings({ db, root, engine });
+  if (named) for (const file of findings.named) named.add(file);
+  return findings.result;
 }
 
 // Sets modified_at 0 on the rows of files, so the next stock sync hashes each file again and re-indexes the ones whose
@@ -184,6 +194,35 @@ export function forceReindex(db, files) {
   } finally {
     handle.close();
   }
+}
+
+// The check the acceptance runs: the content check; when it fails, the rows of the files it names get modified_at 0
+// and stock sync runs in the index directory (CodeGraph's launcher, CODEGRAPH_DIR set to the directory's name), so sync
+// hashes each of those files and parses it again when it differs; then the content check runs again. The result is the
+// second check's counts with reindexed (the number of files named), syncExit and first (the first check's counts).
+export function checkIndex({ db, root, engine, env = process.env }) {
+  const first = contentFindings({ db, root, engine });
+  if (first.result.ok) return { ...first.result, reindexed: 0 };
+  const handle = openDatabase(db);
+  try {
+    const invalidate = handle.prepare("UPDATE files SET modified_at = 0 WHERE path = ?");
+    handle.exec("BEGIN");
+    for (const file of first.named) invalidate.run(file);
+    handle.exec("COMMIT");
+  } finally {
+    handle.close();
+  }
+  const sync = spawnSync(codegraphCli(env), ["sync", root], {
+    cwd: root,
+    env: cowChildEnv({ ...env, CODEGRAPH_DIR: path.basename(path.dirname(db)) }),
+    stdio: "ignore",
+  });
+  return {
+    ...contentFindings({ db, root, engine }).result,
+    reindexed: first.named.size,
+    syncExit: sync.status,
+    first: first.result,
+  };
 }
 
 // CodeGraph's tables, which every index of 1.6.4 holds.

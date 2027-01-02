@@ -22,7 +22,10 @@ export function bucketsOf(e) {
   return e.CODEGRAPH_BASES_BACKEND.slice("file://".length);
 }
 
-// Publishes a base of source's commit to the row's test buckets, as the builder Job does.
+// The builder's Google account, which a test with a file:// backend names in CODEGRAPH_BASES_TEST_IDENTITY (c-r10).
+export const BUILDER = "codegraph-base-builder@theorem-agent-infra.iam.gserviceaccount.com";
+
+// Publishes a base of source's commit to the row's test buckets, as the builder Job does, as the builder's account.
 export function publish(e, source, commit, extra = []) {
   git(source, "update-ref", "refs/heads/main", commit);
   const result = run(
@@ -44,7 +47,7 @@ export function publish(e, source, commit, extra = []) {
       "cgb-test",
       ...extra,
     ],
-    e
+    { CODEGRAPH_BASES_TEST_IDENTITY: BUILDER, ...e }
   );
   return result;
 }
