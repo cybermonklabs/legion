@@ -217,6 +217,7 @@ interface Ticket {
   cancelled: boolean;
   ending?: Promise<string | undefined>;
   held: boolean;
+  left?: boolean;
   moved: boolean;
   sent?: { readonly id: string | undefined };
   readonly at: number;
@@ -1226,7 +1227,9 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     return [...before, ...(typed.trim() === "" ? [] : [typed])].join("\n");
   };
   const keepWaiting = (now: Shown | undefined) => {
-    if (now?.id === undefined) return;
+    if (now === undefined) return;
+    now.ticket.left = true;
+    if (now.id === undefined) return;
     const typed = draftNow.current;
     const words = letGo(now, typed);
     if (words !== typed) keepDraft(now.id, words);
@@ -1507,6 +1510,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         const vanished = unseen === undefined && runGone(error);
         if ((runNotLatest(error) || vanished) && ticket.sent?.id !== undefined) {
           if (vanished) markGone(ticket.sent.id);
+          if (ticket.left === true) return;
           carryQueue(
             ticket,
             start({
