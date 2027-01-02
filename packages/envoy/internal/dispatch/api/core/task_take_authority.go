@@ -61,7 +61,7 @@ func taskPlanSelector(ctx context.Context, q Queryer, writer IssueWriter, issue,
 				return relayedTreeArchitect(ctx, q, issue, architectSession)
 			}
 			if selector, err := architectSelectsUntakenPlan(ctx, q, writer, issue, project); selector != "" || err != nil {
-				return selector, err
+				return "", err
 			}
 		}
 		return "", Errorf(apicode.RunReportForbidden, "take the issue's plan task before writing its plan")
