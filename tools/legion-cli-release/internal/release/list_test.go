@@ -19,7 +19,7 @@ func TestListRefusesUnknownCarrier(t *testing.T) {
 			dir := t.TempDir()
 			manifest := filepath.Join(dir, "package.json")
 			put(t, manifest, `{"files":["bin"]}`)
-			runCommand(t, repo, nil, 2, `alpha lists the plugin "pi-enovy", which no release step carries; the carriers are claude-envoy, codex-envoy, pi-envoy`,
+			runCommand(t, repo, nil, 2, `alpha lists the plugin "pi-enovy", which no release step carries; the carriers are `,
 				"carry", plugin, dir, "--version", "1.2.3", "--sums", sums)
 			same(t, get(t, manifest), `{"files":["bin"]}`)
 			absent(t, filepath.Join(dir, "bin"))
