@@ -31,7 +31,7 @@ func TestReferencedByReadsTheTuplesInOrderAndEachLinkTableOnce(t *testing.T) {
 	ctx := context.Background()
 	seedBlockRefProbe(t, ctx, database.Pool)
 	testwait.Until(t, "every page of graph_tuples all-visible", func() (string, bool) {
-		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum (analyze) graph_tuples`); err != nil {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum (analyze, index_cleanup on) graph_tuples`); err != nil {
 			t.Fatalf("vacuum graph_tuples: %v", err)
 		}
 		var pages, visible int
