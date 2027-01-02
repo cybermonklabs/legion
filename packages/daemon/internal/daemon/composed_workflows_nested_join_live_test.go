@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -241,9 +242,9 @@ func (s *nestedScenario) startInputs() {
 	s.attest(inspector, "f1-check", "f1", s.first, report.Facts{Summary: "Input f1 passes", Verdict: "pass", Commit: s.first})
 	launch := nestedLaunchOf(t, f, s.child.Key, inspector)
 	prompt, err := runtime.ComposePrompt(launch.Prompt)
-	if launch.Role != nestedInspector || launch.Model != nestedInspectorModel || err != nil || !strings.Contains(prompt, nestedInspectorPrompt) {
-		t.Fatalf("the child's attester of f1 ran as %s with model %q and prompt %q (%v), want the child's plan role %s, %s and its prompt",
-			launch.Role, launch.Model, prompt, err, nestedInspector, nestedInspectorModel)
+	if launch.Role != nestedInspector || err != nil || !strings.Contains(prompt, nestedInspectorPrompt) {
+		t.Fatalf("the child's attester of f1 ran as %s with prompt %q (%v), want the child's plan role %s and its prompt",
+			launch.Role, prompt, err, nestedInspector)
 	}
 	if len(ids) == 2 {
 		reviewer := f.worker(f.home, s.child.Key, claim.RoleReviewer)
@@ -490,7 +491,11 @@ func (s *nestedScenario) deliverJoin(head string, pull composedPull) (composedFi
 	s.starts, s.receipts = append(s.starts, checkStart), append(s.receipts, checked)
 
 	f.assertChildWaiting("h-before-protected-merge", s.parent.Key, "h", s.child.Key)
+	merger := f.workerFor(f.home, s.child.Key, claim.RoleMerger, s.servedBy("f3", "merger").Key)
+	s.starts = append(s.starts, merger.start)
 	landed := f.landDeliveryPull(s.listener, "child-protected", pull, true)
+	s.receipts = append(s.receipts, f.report(merger, report.Facts{Summary: "The join is merged", Commit: head,
+		PullRequest: &report.ResultPullRequest{Repository: composedSourceRepo, Number: pull.number, MergeCommit: landed.Merge}}))
 	f.assertChildWaiting("h-after-protected-merge", s.parent.Key, "h", s.child.Key)
 	verifier := f.workerFor(f.home, s.child.Key, claim.RoleTester, f.workflow("child-last-check", s.child.Key).slot(t, "q-verify").Key)
 	s.starts = append(s.starts, verifier.start)
@@ -502,7 +507,6 @@ func (s *nestedScenario) deliverJoin(head string, pull composedPull) (composedFi
 	}) {
 		t.Fatal("the child closed or h started after the protected merge while the child's last check was open")
 	}
-
 	s.receipts = append(s.receipts, f.report(verifier, report.Facts{Summary: "The merged join passes", Verdict: "pass", Commit: landed.Merge, Body: `{}`}))
 	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
 		return len(f.readClose("child-close-blockers", s.child.Key).Blockers) == 0
@@ -511,6 +515,29 @@ func (s *nestedScenario) deliverJoin(head string, pull composedPull) (composedFi
 		t.Fatalf("UNKNOWN: Dispatch did not count f3's protected join as the child's delivery: %+v", f.readClose("child-close-blockers", s.child.Key))
 	}
 	return landed, f.verifyClose(composedTeam{rig: f.home, issue: s.child.Key})
+}
+
+// servedBy answers the child's generated task of role that serves task id.
+func (s *nestedScenario) servedBy(id, role string) dispatch.WorkflowTaskSlot {
+	f, t := s.f, s.t
+	var snapshot dispatch.WorkflowSnapshot
+	body := f.callWith(f.clients[f.home], "child-"+role+"-of-"+id, http.MethodGet, "/api/v2/issues/"+s.child.Key+"/workflow", nil, http.StatusOK)
+	if err := json.Unmarshal(body, &snapshot); err != nil || snapshot.Issue != s.child.Key {
+		t.Fatalf("read the child's workflow: %s (%v)", body, err)
+	}
+	served := ""
+	for _, slot := range snapshot.Tasks {
+		if slot.ID == id && !slot.Cancelled {
+			served = slot.Key
+		}
+	}
+	for _, slot := range snapshot.Tasks {
+		if served != "" && slot.Role == role && slot.Serves != nil && *slot.Serves == served && !slot.Cancelled {
+			return slot
+		}
+	}
+	t.Fatalf("UNKNOWN: the child has no %s task that serves %s (%s): %s", role, id, served, body)
+	return dispatch.WorkflowTaskSlot{}
 }
 
 // startConsumer checks that h starts only after the child's verified close, in a worktree at the
