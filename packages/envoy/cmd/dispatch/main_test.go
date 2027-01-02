@@ -1782,11 +1782,8 @@ func TestMain(m *testing.M) {
 		code := mergewindowtest.Run(func() int {
 			return storetest.RunProcesses(testlimits.MaxProcessesAtOnce, testlimits.FewestProcesses, func(processes int) int {
 				dispatchSlots = newProcessSlots(processes)
-				templatesFailed := makeReleaseOneTemplates(m)
-				if code := testwait.Run(m); code != 0 || !templatesFailed {
-					return code
-				}
-				return 1
+				makeTemplatesFirst(m)
+				return testwait.Run(m)
 			}, !lazy, filled...)
 		})
 		wait()

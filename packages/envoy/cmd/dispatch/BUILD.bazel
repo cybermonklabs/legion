@@ -2334,20 +2334,6 @@ _TWOBUILD_PREVIOUS_DEDICATED = [
 ]
 
 # keep
-_RELEASE_ONE_MOVED = [
-    "TestABaseMessageRetryOfAMovedPostIsPublishedOnceUnderOneKey",
-    "TestABaseReplyInAMovedThreadAfterARollbackIsSentOnce",
-    "TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyAfterTheBaseStops",
-    "TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyWhileTheBaseLives",
-    "TestADirectPostDrainedByBothBuildsKeepsItsReferences",
-    "TestAKeptRoleCopysEndIsSettledByReleaseOne",
-    "TestAKilledHeadsSendsAreFinishedOnceAfterARollback",
-    "TestReleaseOneSendsWhatABaseProcessOpenedAtOnce",
-    "TestTheBaseFailsAndDoublesNoReleaseOnePostWhileItHoldsThePublisher",
-    "TestTheCarriedHistoryReadsOnTheHeadAlone",
-]
-
-# keep
 _TWOBUILD_SAME_DEDICATED = [
     ["TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone"],
     ["TestTwoBuildsRoomWritersExcludeEachOther"],
@@ -2389,8 +2375,8 @@ dispatch_build_test(
     declare = _CURRENT_DECLARE,
     env = dict(
         _CURRENT_ENV,
-        DISPATCH_RELEASE_ONE_TEMPLATE_ROWS = ",".join(_RELEASE_ONE_MOVED),
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
+        DISPATCH_TEST_TEMPLATES_FIRST = "1",
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(["+".join(group) for group in _TWOBUILD_PREVIOUS_DEDICATED]),
     ),
     inner = ":dispatch_twobuild_inner",
@@ -2612,8 +2598,8 @@ dispatch_build_test(
     declare = _CURRENT_DECLARE,
     env = dict(
         _CURRENT_ENV,
-        DISPATCH_RELEASE_ONE_TEMPLATE_ROWS = ",".join(_RELEASE_ONE_MOVED),
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
+        DISPATCH_TEST_TEMPLATES_FIRST = "1",
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(["+".join(group) for group in _TWOBUILD_SAME_DEDICATED]),
     ),
     inner = ":dispatch_twobuild_inner",

@@ -122,7 +122,6 @@ func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecut
 
 func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Built {
 	t.Helper()
-	dispatchSlots.refuseHeld(t)
 	file, err := twoBuildDigests.open(binary.path)
 	if err != nil {
 		t.Fatalf("measure solo migration executable: %v", err)
@@ -142,7 +141,7 @@ func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Bu
 func laneDatabaseFromSolo(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
 	t.Helper()
 	solo := soloMigrationTemplate(t, earlier)
-	return storetest.OpenBuilt(t, storetest.Built{
+	return dispatchSlots.openBuilt(t, storetest.Built{
 		Key: key, From: &solo,
 		Build: func(ctx context.Context, url string) error {
 			if err := clearCopiedLaneSteps(ctx, url, earlier.stamp); err != nil {

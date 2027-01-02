@@ -3,12 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"maps"
 	"net/http"
-	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -35,11 +32,8 @@ func openReleaseOneBaseBuild(t *testing.T) previousBuild {
 	return openPinnedBuild(t, releaseOneBaseBuildVariable, releaseOneRelease, "release-one-base", "RELEASE_ONE_BASE_COMMIT")
 }
 
-const releaseOneTemplateRowsVariable = "DISPATCH_RELEASE_ONE_TEMPLATE_ROWS"
-
 func releaseOneTemplates(t *testing.T, build previousBuild, current twoBuildExecutable) (alone, migrated storetest.Built) {
 	t.Helper()
-	dispatchSlots.refuseHeld(t)
 	migrations, err := storetest.MigrationsDigest()
 	if err != nil {
 		t.Fatalf("digest this tree's migration set: %v", err)
@@ -117,91 +111,9 @@ func releaseOneLane(t *testing.T, build previousBuild, current twoBuildExecutabl
 	t.Helper()
 	alone, onto := releaseOneTemplates(t, build, current)
 	if !migrated {
-		return storetest.OpenBuilt(t, alone)
+		return dispatchSlots.openBuilt(t, alone)
 	}
-	return storetest.OpenBuilt(t, onto)
-}
-
-var makingReleaseOneTemplates bool
-
-func makeReleaseOneTemplates(m *testing.M) (failed bool) {
-	rows := os.Getenv(releaseOneTemplateRowsVariable)
-	for _, name := range []string{"test.list", "test.bench", "test.coverprofile", "test.cpuprofile", "test.memprofile", "test.blockprofile", "test.mutexprofile", "test.trace"} {
-		if set := flag.Lookup(name); set != nil && set.Value.String() != "" {
-			return false
-		}
-	}
-	if rows == "" {
-		return false
-	}
-	row, err := releaseOneHeldRow(strings.Split(rows, ","))
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "release one's templates: not made before the tests, each row makes them: %v\n", err)
-		return false
-	}
-	if row == "" {
-		return false
-	}
-	began := time.Now()
-	output, err := os.CreateTemp("", "release-one-templates-*.log")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "release one's templates: not made before the tests, each row makes them: %v\n", err)
-		return false
-	}
-	defer func() { _ = os.Remove(output.Name()) }()
-	previous := map[string]string{}
-	for name, value := range map[string]string{"test.run": "^" + row + "$", "test.skip": ""} {
-		previous[name] = flag.Lookup(name).Value.String()
-		setReleaseOneFlag(name, value)
-	}
-	stdout, stderr := os.Stdout, os.Stderr
-	os.Stdout, os.Stderr = output, output
-	makingReleaseOneTemplates = true
-	code := testwait.Run(m)
-	makingReleaseOneTemplates = false
-	os.Stdout, os.Stderr = stdout, stderr
-	for name, value := range previous {
-		setReleaseOneFlag(name, value)
-	}
-	written, err := os.ReadFile(output.Name())
-	_ = output.Close()
-	for line := range strings.Lines(strings.ReplaceAll(string(written), "\x16", "")) {
-		fmt.Fprintf(os.Stderr, "release one's templates: %s", line)
-	}
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "release one's templates: read their output: %v\n", err)
-	}
-	fmt.Fprintf(os.Stderr, "release one's templates: exit %d in %s\n", code, time.Since(began).Round(time.Millisecond))
-	return code != 0
-}
-
-func setReleaseOneFlag(name, value string) {
-	if err := flag.Set(name, value); err != nil {
-		panic(fmt.Sprintf("set -%s to %q: %v", name, value, err))
-	}
-}
-
-func releaseOneHeldRow(rows []string) (string, error) {
-	if list := os.Getenv("GO_TEST_SHARD_TESTS"); list != "" {
-		listed, err := os.ReadFile(list)
-		if err != nil {
-			return "", err
-		}
-		own := strings.Fields(string(listed))
-		rows = slices.DeleteFunc(rows, func(row string) bool { return !slices.Contains(own, row) })
-	}
-	matches := func(flagName, name string) bool {
-		pattern, _, _ := strings.Cut(flag.Lookup(flagName).Value.String(), "/")
-		matched, err := regexp.MatchString(pattern, name)
-		return err == nil && matched
-	}
-	skips := flag.Lookup("test.skip").Value.String() != ""
-	for _, row := range rows {
-		if matches("test.run", row) && !(skips && matches("test.skip", row)) {
-			return row, nil
-		}
-	}
-	return "", nil
+	return dispatchSlots.openBuilt(t, onto)
 }
 
 type releaseOneRoll struct {
@@ -220,9 +132,6 @@ func newReleaseOneRoll(t *testing.T, migrated bool) *releaseOneRoll {
 	build := openReleaseOneBaseBuild(t)
 	current := currentTwoBuildExecutable(t)
 	database := releaseOneLane(t, build, current, migrated)
-	if makingReleaseOneTemplates {
-		t.Skip("TestMain ran this row to make the templates it clones")
-	}
 	if migrated {
 		requireEarlierBuildFirst(t, database, build.commit)
 	} else {
@@ -714,9 +623,6 @@ func testCarriedPendingAttemptIsSentOnceUnderItsMessageKey(t *testing.T, baseLiv
 			}
 		}
 	})
-	if makingReleaseOneTemplates {
-		return
-	}
 	readings.require(t, 1)
 }
 

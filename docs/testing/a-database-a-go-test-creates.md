@@ -194,6 +194,13 @@ The search tests' `TestMain` makes the templates of the hidden rows and of the s
 A package whose tests clone a state a process writes names a `storetest.Built`, a key and a `Build`, which `OpenBuilt` clones.
 A `Built` copies its `From`'s template, or Open's where `From` is nil, or `template1`, an empty database, where `From` is `storetest.Template1`: a `Build` that brings a database from empty to an earlier release's schema starts there.
 Two `Built` templates that share one `From` copy one template of it, made once.
+`cmd/dispatch` opens a `Built` that a Dispatch process builds through `dispatchSlots.openBuilt`, because that process takes one of the binary's process slots.
+In `dispatch_twobuild_previous_test` and `dispatch_twobuild_same_test` (`DISPATCH_TEST_TEMPLATES_FIRST=1`), `TestMain` first runs each test of the shard up to the first Dispatch process of its own (`makeTemplatesFirst`), and that makes each template that the test opens before it.
+So the process that builds a template waits for no slot that a test holds, and no test's own time, which the case cap bounds, includes the making of a template.
+The making still takes its time from the shard's deadline.
+A test that opens a template after its first process makes that template in its own time, so open each template first.
+A test that fails or stops in that first run changes no result, because it runs again after it, and a template that could not be made fails each test that asks for it.
+The first run's output is `templates-before-the-tests.log` in the shard's undeclared outputs.
 
 Each database `storetest` hands out, and each store a test opens with `store.Open` and no option, builds each marked build of a table at or below `store.LargeTableBytes` in the step with no budget.
 Only the server's open, `envoy-dispatch migrate`'s and an operator's command's give the step its budget (`store.WithIndexBuildBudget`), so a test under CI's load never finds a small index owed, and an open that a test adds needs no option.
