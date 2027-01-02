@@ -75,6 +75,7 @@ var notCommands = []notCommand{
 	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats stream not ensured once its retention", "the stream keeper's warning when the stream is not ensured after it takes the durable on"},
 	{"docs/site/src/content/docs/dispatch/envoy.md", "or `envoy nats stream retention", "the stream keeper's warning when the switch to interest retention fails"},
 	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats stream runs interest retention at a lower generation", "the log of a listener that leaves a lower generation's interest stream as it is"},
+	{"docs/site/src/content/docs/dispatch/server/processes.md", "`envoy nats async error`", "the room process's log when NATS refuses its subscription to the room bus"},
 	{"docs/testing/a-test-that-deletes-a-kv-watchers-consumer.md", "`envoy nats disconnected`", "the bus log that the test reads as evidence of disconnection"},
 	{"docs/testing/a-test-that-deletes-a-kv-watchers-consumer.md", "`envoy nats reconnected`", "the bus log that the test reads as evidence of reconnection"},
 	{"docs/testing/the-store-audit.md", "`envoy nats reconnected`", "the reconnect log that the store audit reads"},
