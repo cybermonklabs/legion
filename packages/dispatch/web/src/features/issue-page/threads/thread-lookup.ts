@@ -10,6 +10,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 
 import { api, isRefusal } from "../../../api/client";
+import { type RowAnswer, useRowAnswer } from "../../../api/page-error";
 import { queryRetry } from "../../../api/query-client";
 import { useRowReads } from "../../../hooks/row-reads";
 import { EVENT_FRESH } from "../../refs/reference-queries";
@@ -74,9 +75,9 @@ export function useThreadLookup(
   const askRead = askQuery(named);
   const commentRead = commentQuery(named);
   const messageRead = messageThreadQuery(issueKey, named);
-  const ask = useQuery({ ...askRead, ...lookup });
-  const comment = useQuery({ ...commentRead, ...lookup });
-  const message = useQuery({ ...messageRead, ...lookup });
+  const ask = useRowAnswer(askRead.queryKey, useQuery({ ...askRead, ...lookup }));
+  const comment = useRowAnswer(commentRead.queryKey, useQuery({ ...commentRead, ...lookup }));
+  const message = useRowAnswer(messageRead.queryKey, useQuery({ ...messageRead, ...lookup }));
   const reply = comment.data?.comment;
   const quotedReply =
     reply !== undefined && reply.issue_key === issueKey && quoteOf(reply) !== undefined;
@@ -85,17 +86,23 @@ export function useThreadLookup(
   const replyAsk =
     quotedReply && reply.ask_id !== null && reply.reply_to === null ? reply.ask_id : undefined;
   const threadRead = commentQuery(head);
-  const thread = useQuery({
-    ...threadRead,
-    ...lookup,
-    enabled: (query: LookupQuery) => asked && head !== undefined && !settledRead(query),
-  });
+  const thread = useRowAnswer(
+    threadRead.queryKey,
+    useQuery({
+      ...threadRead,
+      ...lookup,
+      enabled: (query: LookupQuery) => asked && head !== undefined && !settledRead(query),
+    })
+  );
   const askThreadRead = askQuery(replyAsk);
-  const askThread = useQuery({
-    ...askThreadRead,
-    ...lookup,
-    enabled: (query: LookupQuery) => asked && replyAsk !== undefined && !settledRead(query),
-  });
+  const askThread = useRowAnswer(
+    askThreadRead.queryKey,
+    useQuery({
+      ...askThreadRead,
+      ...lookup,
+      enabled: (query: LookupQuery) => asked && replyAsk !== undefined && !settledRead(query),
+    })
+  );
   const answers: readonly Answer[] = [
     answerOf(ask, askRead.queryKey, ask.data?.ask.issue_key),
     answerOf(
@@ -173,7 +180,7 @@ interface Answer {
 }
 
 function answerOf(
-  read: UseQueryResult<ThreadSource>,
+  read: RowAnswer<UseQueryResult<ThreadSource>>,
   queryKey: QueryKey,
   issue: string | null | undefined
 ): Answer {

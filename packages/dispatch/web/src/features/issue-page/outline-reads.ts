@@ -3,7 +3,7 @@ import { useMemo } from "react";
 import type { PublishedReferences } from "../refs/reference-names";
 import type { TreeNode } from "./issue-tree";
 import { STATE_LINES } from "./page-words";
-import { type FailedRead, NO_FAILED_READS } from "./tree-read-state";
+import { type FailedRead, NO_FAILED_READS, type ReadKey } from "./tree-read-state";
 import { type IssueTreeView, type NamesFailure, useIssueTree } from "./useIssueTree";
 
 export interface OutlineReads {
@@ -36,7 +36,7 @@ function useNamesLine(namesFailure: NamesFailure | undefined): readonly FailedRe
   );
 }
 
-export function useOutlineReads(issue: IssueDetails): OutlineReads {
+export function useOutlineReads(issue: IssueDetails, rowReads?: readonly ReadKey[]): OutlineReads {
   const {
     blocksHeld,
     failed: sourceFailed,
@@ -46,7 +46,7 @@ export function useOutlineReads(issue: IssueDetails): OutlineReads {
     reads,
     readsSettled,
     root,
-  } = useIssueTree(issue);
+  } = useIssueTree(issue, rowReads);
   const names = useNamesLine(namesFailure);
   const failed = useMemo(
     () => (names.length === 0 ? sourceFailed : [...sourceFailed, ...names]),

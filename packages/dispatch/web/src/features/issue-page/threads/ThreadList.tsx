@@ -21,7 +21,7 @@ import {
 } from "react";
 import { issueCheckInQuery } from "../../../api/check-ins";
 import { type IssueCheckIn, isNotOfferedYet } from "../../../api/client";
-import { readState } from "../../../api/page-error";
+import { type RowAnswer, readState, useRowAnswers } from "../../../api/page-error";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import { type FailedRead, failedRead } from "../../../api/query-client";
 import { backgroundRead, readContext, readingAs } from "../../../api/read-purpose";
@@ -129,7 +129,7 @@ interface RouteRead {
 
 function routeRead<P extends ThreadPage>(
   id: string,
-  query: UseInfiniteQueryResult<InfiniteData<P, unknown>, unknown>,
+  query: RowAnswer<UseInfiniteQueryResult<InfiniteData<P, unknown>, unknown>>,
   hash: string,
   failed: FailedRead | undefined,
   retry: () => void
@@ -259,25 +259,28 @@ function useWaitingChoice({
         })
       : [],
   });
+  const threadKeys = unheld.map((row) => threadQuery(issueKey, row).queryKey);
+  const rowAnswer = useRowAnswers(threadKeys);
   const fetched = new Map<string, readonly ThreadRecord[]>();
   const stood = useRef(new Set<string>());
   const failed: FailedLine[] = [];
   for (const [at, row] of unheld.entries()) {
-    const read = reads[at];
-    if (read?.data !== undefined) {
+    const { [at]: queryKey } = threadKeys;
+    const { [at]: query } = reads;
+    if (query === undefined || queryKey === undefined) continue;
+    const read = rowAnswer(queryKey, query);
+    if (read.data !== undefined) {
       fetched.set(row.thread_id, threadRecords(read.data as ThreadSource));
-    } else if (read !== undefined && standsFailed(read)) {
+    } else if (standsFailed(read)) {
       fetched.set(row.thread_id, []);
       failed.push({
         error: read.error,
         failure: read.errorUpdateCount,
-        hashes: stood.current.has(row.thread_id)
-          ? [hashKey(threadQuery(issueKey, row).queryKey)]
-          : [],
+        hashes: stood.current.has(row.thread_id) ? [hashKey(queryKey)] : [],
         id: `thread-${row.thread_id}`,
         retry: () => void read.refetch(),
         retrying: read.fetchStatus !== "idle",
-        stateNow: () => readState(client, threadQuery(issueKey, row).queryKey),
+        stateNow: () => readState(client, queryKey),
       });
     }
   }
@@ -299,10 +302,10 @@ function useWaitingChoice({
   const lastWhole = useRef<DrawnPages | undefined>(undefined);
   const whole = on && rows !== undefined && ready === asked.length;
   useLayoutEffect(() => {
-    if (whole) lastWhole.current = now;
+    if (whole || rows === undefined) lastWhole.current = now;
     for (const { thread } of now?.rows ?? []) stood.current.add(thread);
   });
-  const pages = whole || !on ? now : (lastWhole.current ?? now);
+  const pages = whole || !on || rows === undefined ? now : (lastWhole.current ?? now);
   return {
     busy: ready < asked.length,
     failed: on ? failed : [],
@@ -310,7 +313,7 @@ function useWaitingChoice({
     next: [],
     olderBuild: false,
     read: unheld.flatMap((row) => fetched.get(row.thread_id) ?? []),
-    readKeys: unheld.map((row) => threadQuery(issueKey, row).queryKey),
+    readKeys: threadKeys,
     rows: pages?.rows,
   };
 }
@@ -345,6 +348,25 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const state = useQuery({ ...userStateQuery(), ...EVENT_FRESH });
   const events = useInfiniteQuery({ ...threadEventsQuery(key), ...EVENT_FRESH });
 
+  const comments = commentThreadsQuery(key);
+  const messages = messageThreadsQuery(key, "in");
+  const asks = askThreadsQuery(key);
+  const mineComments = commentThreadsQuery(key, login);
+  const mineMessages = messageThreadsQuery(key, "in", login);
+  const mineAsks = askThreadsQuery(key, login);
+  const agentMessages = messageThreadsQuery(key, "none");
+  const rowAnswer = useRowAnswers(
+    [
+      comments,
+      messages,
+      asks,
+      mineComments,
+      mineMessages,
+      mineAsks,
+      agentMessages,
+      dashboardRepliesQuery(key),
+    ].map(({ queryKey }) => queryKey)
+  );
   const queryClient = useQueryClient();
   const route = <P extends ThreadPage>(
     id: string,
@@ -353,30 +375,23 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   ) =>
     routeRead(
       id,
-      query,
+      rowAnswer(queryKey, query),
       hashKey(queryKey),
       failedRead(queryClient, queryKey),
       retryPages(query, queryClient, queryKey)
     );
-  const comments = commentThreadsQuery(key);
-  const messages = messageThreadsQuery(key, "in");
-  const asks = askThreadsQuery(key);
   const all = [
     route("comments", useInfiniteQuery(comments), comments),
     route("messages", useInfiniteQuery(messages), messages),
     route("asks", useInfiniteQuery(asks), asks),
   ];
   const mineOn = opened.has("mine") && login !== undefined;
-  const mineComments = commentThreadsQuery(key, login);
-  const mineMessages = messageThreadsQuery(key, "in", login);
-  const mineAsks = askThreadsQuery(key, login);
   const mine = [
     route("mine-comments", useInfiniteQuery({ ...mineComments, enabled: mineOn }), mineComments),
     route("mine-messages", useInfiniteQuery({ ...mineMessages, enabled: mineOn }), mineMessages),
     route("mine-asks", useInfiniteQuery({ ...mineAsks, enabled: mineOn }), mineAsks),
   ];
   const agentsOn = opened.has("agents");
-  const agentMessages = messageThreadsQuery(key, "none");
   const agents = [
     route("agents", useInfiniteQuery({ ...agentMessages, enabled: agentsOn }), agentMessages),
   ];
@@ -389,6 +404,7 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
     shown: shown.mine,
   });
   const agentsView = useMergedChoice({ on: agentsOn, routes: agents, shown: shown.agents });
+  const waitingReplies = rowAnswer(dashboardRepliesQuery(key).queryKey, replies);
   const held = heldThreads(mineOn ? [...all, ...mine] : all);
   const settled = all.every((route) => route.pages !== undefined || route.error !== null);
   const waitingView = useWaitingChoice({
@@ -396,7 +412,7 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
     heldSettled: settled,
     issueKey: key,
     on: opened.has("waiting"),
-    rows: waitingRows(replies.data, project),
+    rows: waitingRows(waitingReplies.data, project),
     shown: shown.waiting,
   });
 
@@ -424,7 +440,11 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
         };
   const markFailures: FailedLine[] = [
     { id: "viewer", of: whoAmIQuery(), query: viewer },
-    { id: "replies", of: dashboardRepliesQuery(key), query: replies },
+    {
+      id: "replies",
+      of: dashboardRepliesQuery(key),
+      query: choice === "waiting" ? waitingReplies : replies,
+    },
     { id: "state", of: userStateQuery(), query: state },
     { id: "events", of: threadEventsQuery(key), query: events },
   ].flatMap(({ id, of, query }) =>

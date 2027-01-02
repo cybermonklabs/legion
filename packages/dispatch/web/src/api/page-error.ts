@@ -82,6 +82,41 @@ export function usePageReads(
   }));
 }
 
+interface RowRead {
+  readonly data: unknown;
+  readonly error: unknown;
+  readonly errorUpdateCount: number;
+}
+
+export type RowAnswer<Read extends RowRead> = Omit<Read, "data"> & {
+  readonly data: Read["data"] | undefined;
+};
+
+export function useRowAnswers(
+  queryKeys: readonly QueryKey[]
+): <Read extends RowRead>(queryKey: QueryKey, read: Read) => RowAnswer<Read> {
+  const client = useQueryClient();
+  useReadStates(queryKeys);
+  return (queryKey, read) => {
+    const failed = failedRead(client, queryKey);
+    if (failed?.refused !== true || failed.nextPage) return read;
+    return {
+      ...read,
+      data: undefined,
+      error: read.error ?? failed.error,
+      errorUpdateCount: Math.max(1, read.errorUpdateCount),
+      ...("hasNextPage" in read ? { hasNextPage: false } : {}),
+    };
+  };
+}
+
+export function useRowAnswer<Read extends RowRead>(
+  queryKey: QueryKey,
+  read: Read
+): RowAnswer<Read> {
+  return useRowAnswers([queryKey])(queryKey, read);
+}
+
 export function useCachedReads(hashes: readonly string[]): readonly PageRead[] {
   const client = useQueryClient();
   const cache = client.getQueryCache();

@@ -60,7 +60,6 @@ export const issueDecisionsQuery = (issueKey: string, enabled: boolean, view?: "
         : api.getIssueDecisions(issueKey, view)),
       issueKey
     ),
-  meta: { discardOnAccessRefusal: true },
   queryKey:
     view === undefined
       ? (["decisions", issueKey] as const)

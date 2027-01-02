@@ -1,8 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
+
 import { usePageRead } from "../../api/page-error";
 import { issueAsksQuery } from "../../api/queries";
-import { useErrorControl } from "../../components/PageError";
 import { QueryError } from "../../components/QueryError";
 import { AskOptionList } from "../ask-body/AskOptionList";
 import { AnswerActionsSlot, QuestionWordsPlace } from "../ask-body/answer-actions-slot";
@@ -40,7 +40,6 @@ export function TreeAnswer({
 }): ReactNode {
   const asks = useQuery(issueAsksQuery(issueKey));
   const read = usePageRead(issueAsksQuery(issueKey).queryKey, asks);
-  const lost = useErrorControl([read]);
   const ask = asks.data?.find((row) => row.id === askId);
   const box = useRef<HTMLDivElement>(null);
   const held = useRef(0);
@@ -63,7 +62,6 @@ export function TreeAnswer({
       <div className="pt-1 pb-2 md:pb-1">
         <QueryError
           error={read.error}
-          errorControl={lost}
           message={TREE_WORDS.answerFailed}
           onRetry={() => void read.refetch()}
           reads={[read]}

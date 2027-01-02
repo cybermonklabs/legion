@@ -16,9 +16,12 @@ import { useOutlineReads } from "../outline-reads";
 import { useOutlineRequest } from "../outline-request";
 import { EMPTY_STATE_LINES } from "../page-words";
 import { presetView } from "../presets";
+import type { ReadKey } from "../tree-read-state";
 import { treeReadKeys } from "../useIssueTree";
 import { useTellsAddressDrawn } from "./refused-reads";
 import type { ViewSlotProps } from "./stage";
+
+const OWN_READS: readonly ReadKey[] = ["issue-decisions", "asks"];
 
 export function ViewDecisionsSlot({
   acts,
@@ -29,7 +32,7 @@ export function ViewDecisionsSlot({
   const { hash, search } = useLocation();
   const specSlug = primarySpec(issue)?.slug;
   const address = issueAddress(route, search, hash, specSlug);
-  const { failed, names, published, readsSettled, root } = useOutlineReads(issue);
+  const { failed, names, published, readsSettled, root } = useOutlineReads(issue, OWN_READS);
   const ownLine = [issueDecisionsQuery(issue.key, true), issueAsksQuery(issue.key)];
   useRowReads(
     treeReadKeys(issue).filter(
@@ -38,12 +41,7 @@ export function ViewDecisionsSlot({
   );
   const viewer = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const { named, reveal } = useAddressTarget(root, address);
-  const tells = useTellsAddressDrawn(
-    failed,
-    readsSettled,
-    ["issue-decisions", "asks"],
-    onAddressDrawn
-  );
+  const tells = useTellsAddressDrawn(failed, readsSettled, OWN_READS, onAddressDrawn);
   const view = useMemo(
     () => presetView(root, "decisions", address.filter, named),
     [address.filter, named, root]
@@ -58,7 +56,6 @@ export function ViewDecisionsSlot({
         emptyLine={
           address.filter.trim() === "" ? EMPTY_STATE_LINES.decisions : EMPTY_STATE_LINES.no_match
         }
-        failed={failed}
         holdsEscape
         isClosed={issue.closed_at !== null}
         issue={issue}

@@ -11,5 +11,4 @@ export const dashboardRepliesQuery = (key: string) =>
   queryOptions({
     queryKey: [...myRepliesKey, "dashboard", key],
     queryFn: () => api.listMyReplies({ issue: key, state: "unread" }),
-    meta: { discardOnAccessRefusal: true },
   });

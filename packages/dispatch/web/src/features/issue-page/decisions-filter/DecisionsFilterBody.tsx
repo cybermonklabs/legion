@@ -76,7 +76,6 @@ export function DecisionsFilterBody({
   addressActs,
   artifacts,
   emptyLine,
-  failed,
   holdsEscape,
   isClosed,
   issue,
@@ -92,7 +91,6 @@ export function DecisionsFilterBody({
   addressActs?: RefObject<AbortController | undefined>;
   artifacts: ReadonlyMap<string, Artifact>;
   emptyLine: string;
-  failed: OutlineReads["failed"];
   holdsEscape: boolean;
   isClosed: boolean;
   issue: IssueDetails;
@@ -106,18 +104,8 @@ export function DecisionsFilterBody({
   view: TreeNode;
 }): ReactNode {
   const navigate = useNavigate();
-  const {
-    changeReads,
-    errors,
-    failures,
-    parts,
-    reads,
-    readsHeld,
-    retry,
-    retrying,
-    unreadable,
-    writeUps,
-  } = useDecisionsEntries({ issue, reader, root, view });
+  const { errors, failures, parts, reads, readsHeld, retry, retrying, unreadable, writeUps } =
+    useDecisionsEntries({ issue, reader, root, view });
   const agentText = useCachedAgentText();
   const threads = useMemo(() => threadMarks(root), [root]);
   const { lines } = useKnownReferences();
@@ -562,19 +550,6 @@ export function DecisionsFilterBody({
             stateNow={reads[read].stateNow}
           />
         ))}
-        {failed
-          .filter(({ key }) => changeReads.has(key))
-          .map((line) => (
-            <RefusedReadLine
-              error={line.error}
-              failure={line.failure}
-              hashes={line.hashes}
-              key={line.key}
-              message={line.message}
-              onRetry={line.retry}
-              retrying={line.retrying}
-            />
-          ))}
         {namesLine.map((line) => (
           <FailedReadLine
             error={line.error}
