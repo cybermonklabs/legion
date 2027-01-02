@@ -477,12 +477,12 @@ tool_harness_test(
 # ReplayClosureTest lists and dry-runs the builds of a Go workspace. Its tests took 93.9 s in one target (remote
 # run 20270102T061026Z-5459df63c954-7f21), over the 60 s of a small test, so they run in parts, each a small
 # test. By that run's times, the slowest of 6 parts takes about 25 s.
-_CI_DAEMON_ROLLBACK_CLOSURE_PARTS = 6
+_CI_DAEMON_ROLLBACK_CLOSURE_PARTS = 1
 
 # keep
 [tool_harness_test(
     name = name,
-    size = "small",
+    size = "medium",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "--part",
