@@ -66,7 +66,6 @@ link/has_kind link | an analysis is of this kind of analysis
 link/held_by link | a role is filled by this session now
 link/in_document link | a block stands in this document, at whatever depth | until part_of leads from each block to its document, then INFRA-10515 deletes it | into link/part_of
 link/informed_by link | a requirement draws on this item beside its main source
-link/kept_by judgement | a person looked at a decision again and let it stand
 link/mentions link | a text names this thing by its address
 link/moved_to link | a thing that is gone from its place goes on as this other thing
 link/needs link | a task of a plan can start only after another task is done

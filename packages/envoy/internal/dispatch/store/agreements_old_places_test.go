@@ -113,6 +113,16 @@ func TestTheOldPlacesStayWhereTheyDifferFromTheAgreements(t *testing.T) {
 			if after := state(); after != before {
 				t.Errorf("the refused migration leaves\n%s\nwant\n%s", after, before)
 			}
+
+			changeRow(t, database, `alter table decision_keeps disable trigger user; delete from decision_keeps;
+				insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by, kept_at)
+				select distinct on (artifact_id, block_id) artifact_id, block_id, text_sha256, changed_version, login, agreed_at
+				from agreements where artifact_id is not null order by artifact_id, block_id, agreed_at desc, id desc;
+				alter table decision_keeps enable trigger user`)
+			if err := database.Migrate(testwait.Context(t)); err != nil {
+				t.Fatalf("the migration once both say the same: %v", err)
+			}
+			contentWant(t, database, storedKeptTuples, "0")
 		})
 	}
 }
