@@ -715,7 +715,7 @@ func (s *server) removedStatusRoute(w http.ResponseWriter, r *http.Request) {
 // refuses every other restart with "only a person or the project's controller". The other move
 // an architect makes itself is setting a child that has NEVER started to todo, with its own label.
 func (s *server) removedWaveReleaseRoute(w http.ResponseWriter, r *http.Request) {
-	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route no longer starts a child. "+
+	s.writeFailure(w, r, http.StatusOK, "ROUTE_REMOVED", "This route no longer starts a child. "+
 		"Read the child in Dispatch. If you are its current managing architect and the child has not started yet, "+
 		"standing at backlog or triage and never run, start it yourself: give it its own `legion` label and set it to todo with "+
 		"`dispatch issue-update --issue <child> --labels-add legion --status todo`, since admission needs the child's own label. "+
