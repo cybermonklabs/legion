@@ -17,9 +17,15 @@ func newTwoBuilds(t *testing.T) *twoBuilds {
 
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
+	phase := twoBuildFixtureClock(t, "pair")
 	current := twoBuildCurrentBeside(t, build)
-	b := twoBuildsOn(t, build, current, laneDatabaseAfter(t, build, current))
+	phase("select current executable")
+	database := laneDatabaseAfter(t, build, current)
+	phase("open ordered database")
+	b := twoBuildsOn(t, build, current, database)
+	phase("start fixture broker")
 	requireEarlierBuildFirst(t, b.database, build.commit)
+	phase("check earlier-build-first witness")
 	return b
 }
 

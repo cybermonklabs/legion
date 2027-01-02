@@ -623,9 +623,15 @@ func TestTheRollbackFloorAgreesBesideThisBuild(t *testing.T) {
 
 func agreeBesideEachOther(t *testing.T, build previousBuild) {
 	t.Helper()
+	phase := twoBuildFixtureClock(t, "agreement")
 	b := newTwoBuildsOf(t, build)
+	phase("prepare fixture")
 	dispatchSlots.reserve(t, 2)
-	older, newer := b.startPrevious(t, nil), b.startCurrent(t, nil)
+	phase("reserve slots")
+	older := b.startPrevious(t, nil)
+	phase("start earlier build")
+	newer := b.startCurrent(t, nil)
+	phase("start current build")
 	s := newAgreementScene(t, b, older, "again", "lastolder", "lastnewer", "agent", "pair")
 	s.awaitWords(t, "alpha", s.blocks, older, newer)
 	ada, bela := s.person("ada"), s.person("bela")
@@ -642,6 +648,7 @@ func agreeBesideEachOther(t *testing.T, build previousBuild) {
 		s.requireShown(t, fmt.Sprintf("after %s set agreed %t with an answer on the %s", by, agreed, b.buildName(p)), older, newer)
 	}
 
+	phase("seed agreement scene")
 	ofOlder, ofNewer := s.question(t, older, "Does the first lane ship?"), s.question(t, newer, "Does the second lane ship?")
 	mark(older, ada, ofOlder, true)
 	mark(newer, bela, ofOlder, true)
@@ -651,6 +658,7 @@ func agreeBesideEachOther(t *testing.T, build previousBuild) {
 	mark(older, bela, ofOlder, false)
 	mark(older, agentOfCleo, ofNewer, false)
 
+	phase("mark answers through both builds")
 	agree(older, ada, "again", postKeep)
 	agree(older, bela, "again", putState)
 	agree(older, ada, "again", postKeep)
@@ -675,14 +683,18 @@ func agreeBesideEachOther(t *testing.T, build previousBuild) {
 		s.requireShown(t, "after "+login+" took back the agreement with pair", older, newer)
 	}
 
+	phase("exercise agreement writes through both builds")
 	stop(t, older, newer)
 	older = b.startPrevious(t, nil)
+	phase("stop both builds and restart earlier build")
 	s.requireShown(t, "with the older build alone", older)
 	s.agree(t, older, bela, "pair", postKeep)
 	s.mark(t, older, bela, ofNewer, true)
 	s.requireShown(t, "after new writes of the older build alone", older)
+	phase("exercise earlier build alone")
 	newer = b.startCurrent(t, nil)
 	s.requireShown(t, "after the return of this build", older, newer)
+	phase("check both builds after current returns")
 }
 
 func TestThePreviousReleaseAndThisOneAgreeOverHTTPAtOnce(t *testing.T) {

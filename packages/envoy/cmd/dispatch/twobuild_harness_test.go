@@ -110,6 +110,17 @@ type twoBuilds struct {
 	heartbeat  time.Duration
 }
 
+func twoBuildFixtureClock(t *testing.T, scope string) func(string) {
+	t.Helper()
+	last := time.Now()
+	return func(phase string) {
+		t.Helper()
+		now := time.Now()
+		t.Logf("two-build fixture timing: scope=%q phase=%q start=%d elapsed=%d", scope, phase, last.UnixNano(), now.Sub(last).Nanoseconds())
+		last = now
+	}
+}
+
 func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecutable) *store.Store { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	earlier := build.executable()
@@ -119,17 +130,22 @@ func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecut
 
 func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Built {
 	t.Helper()
+	phase := twoBuildFixtureClock(t, "solo template selection")
 	file, err := twoBuildDigests.open(binary.path)
 	if err != nil {
 		t.Fatalf("measure solo migration executable: %v", err)
 	}
 	key := "solo " + file.sha256
 	t.Logf("solo template for %s is keyed %s", binary.path, key)
+	phase("select and digest executable")
 	return storetest.Built{
 		Key: key, From: storetest.Template1,
 		Build: func(_ context.Context, url string) error {
+			phase := twoBuildFixtureClock(t, "solo template")
 			file.requirePath(t, binary.path)
+			phase("verify executable")
 			migrateInOrder(t, url, laneStep{binary, "boot"})
+			phase("run earlier build on empty template")
 			return nil
 		},
 	}
@@ -141,10 +157,13 @@ func laneDatabaseFromSolo(t *testing.T, key string, earlier, later twoBuildExecu
 	return storetest.OpenBuilt(t, storetest.Built{
 		Key: key, From: &solo,
 		Build: func(ctx context.Context, url string) error {
+			phase := twoBuildFixtureClock(t, "ordered template")
 			if err := clearCopiedLaneSteps(ctx, url, earlier.stamp); err != nil {
 				return err
 			}
+			phase("check and clear copied witness")
 			migrateLaneDatabase(t, url, earlier, later)
+			phase("boot earlier build and migrate")
 			return nil
 		},
 	})
@@ -201,14 +220,18 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 			seq int primary key, build_commit text not null, step text not null
 		)`)
 	for i, step := range steps {
+		phase := twoBuildFixtureClock(t, fmt.Sprintf("lane step %s seed=%t", step.step, seed))
 		var commit string
 		if step.step == "migrate" {
 			page := lanePage(t)
 			p := startLaneMigrate(t, step.binary, dsn, page, nil)
+			phase("launch migration")
 			commit = requireLaneMigrate(t, db, page, p)
+			phase("wait for migration and check assets")
 		} else {
 			_, nats := multiprocessNATS(t)
 			declareClickHouseDurable(t, nats)
+			phase("start and provision broker")
 			page := writeLanePage(t, "/assets/index-twobuild-earlier.js")
 			options := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: page}
 			var p *dispatchProcess
@@ -223,9 +246,11 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 			var health struct{ Commit string }
 			getJSON(t, p, "/healthz", &health)
 			commit = health.Commit
+			phase("launch earlier build and check health")
 			if seed && i == 0 {
 				seedThroughTheEarlierBuild(t, p, dsn)
 			}
+			phase("seed through earlier build")
 			stop(t, p)
 			releaseProcessExit(t, p.Process, 0)
 			for _, hold := range endLiveHolds(t, db) {
@@ -235,8 +260,10 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 					t.Errorf("the stopped build %s left a live hold: %s; want none, so that the next server can take it at once", commit, hold)
 				}
 			}
+			phase("stop earlier build and check holds")
 		}
 		migrateSQL(t, db, `insert into twobuild_harness.lane_steps values ($1, $2, $3)`, i+1, commit, step.step)
+		phase("write lane step witness")
 	}
 }
 
