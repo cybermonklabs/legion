@@ -235,6 +235,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A manual run whose source lacks that release names the newest published release that the source contains in `rollback_target`; the check then compares with that one alone.
   Such a check does not cover the latest release, so do not deploy the worker image of such a run as a daemon.
   Among new migrations, it refuses drops or renames of tables and views, column drops or renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
+  A drop or rename of a temporary table or view that the migration made, or of a column of one, passes, since the previous build cannot read it and it ends with the migration's session.
   It reports the migration and affected object, earlier query, or unsupported statement.
   The static check reads SQL string literals and Go constant expressions it can resolve within each package.
   It refuses data writes in new migrations because replay applies the migrations before the tests seed their rows.

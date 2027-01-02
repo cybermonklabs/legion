@@ -250,6 +250,9 @@ func checkReferences(out io.Writer, previous string, loaded []migration, targets
 	var problems []error
 	for _, m := range loaded {
 		for _, change := range m.changes {
+			if change.temporary {
+				continue
+			}
 			problem := change.description()
 			if source := reads[change.column]; source != "" {
 				problem += fmt.Sprintf(" (previous release uses it at %s)", source)
