@@ -94,6 +94,7 @@ func TestTheSeedLeavesEveryItemsEmbeddingState(t *testing.T) {
 				}
 			}
 			for _, row := range []struct{ kind, query string }{
+				{"message_block", `select count(*) from message_blocks`},
 				{"component", `select count(*) from components`},
 				{"session", `select coalesce((select jsonb_array_length(sessions) from route_roster), 0)`},
 				{"document_version", `select count(*) from artifact_versions`},
@@ -326,23 +327,22 @@ func seededSource(t *testing.T, db *store.Store, plan *seedPlan) []seededEmbeddi
 		seedRequire(t, err)
 		add(refs.DocumentWindowKind, document.ID, project, i, itemblocks.DocumentWindows(name, blocks))
 	}
-	for _, kind := range []refs.ItemKind{refs.ItemAsk, refs.ItemComment, refs.ItemMessage} {
-		var ids []string
-		switch kind {
-		case refs.ItemAsk:
-			for _, a := range plan.asks {
-				ids = append(ids, a.ID)
-			}
-		case refs.ItemComment:
-			for _, c := range plan.comments {
-				ids = append(ids, c.ID)
-			}
-		case refs.ItemMessage:
-			for _, m := range plan.messages {
-				ids = append(ids, m.ID)
-			}
-		}
-		for i, id := range ids {
+	var asks, comments, threadPosts []string
+	for _, a := range plan.asks {
+		asks = append(asks, a.ID)
+	}
+	for _, c := range plan.comments {
+		comments = append(comments, c.ID)
+	}
+	for _, m := range plan.messages {
+		threadPosts = append(threadPosts, m.ID)
+	}
+	for _, posts := range []struct {
+		kind refs.ItemKind
+		ids  []string
+	}{{refs.ItemAsk, asks}, {refs.ItemComment, comments}, {refs.ItemComment, threadPosts}} {
+		kind := posts.kind
+		for i, id := range posts.ids {
 			var label, project string
 			var parts []itemblocks.Block
 			if kind == refs.ItemAsk {
@@ -355,7 +355,7 @@ func seededSource(t *testing.T, db *store.Store, plan *seedPlan) []seededEmbeddi
 			} else {
 				var body string
 				seedRequire(t, tx.QueryRow(ctx, `select p.body, coalesce(i.title, ''), coalesce(i.project_key, a.project_key, '')
-					from `+string(kind)+`s p left join issues i on i.key=p.issue_key left join artifacts a on a.id=`+seedPostArtifact(kind)+`
+					from comments p left join issues i on i.key=p.issue_key left join artifacts a on a.id=p.artifact_id
 					where p.id=$1`, id).Scan(&body, &label, &project))
 				parts = itemblocks.Split(body)
 			}
@@ -374,11 +374,4 @@ func seededSource(t *testing.T, db *store.Store, plan *seedPlan) []seededEmbeddi
 		}
 	}
 	return items
-}
-
-func seedPostArtifact(kind refs.ItemKind) string {
-	if kind == refs.ItemComment {
-		return "p.artifact_id"
-	}
-	return "null::uuid"
 }
