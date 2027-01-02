@@ -885,7 +885,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     if (edit !== undefined && heldUnpinned(line, edit)) return;
     const write = creating ? createOf(line) : edit;
     if (write === undefined) return;
-    if (creating && tellsNoAge(write)) {
+    if (creating && write.key === "" && tellsNoAge(write)) {
       untimed.set(key, page()?.readAt ?? 0);
       page()?.readAgain();
       return;
