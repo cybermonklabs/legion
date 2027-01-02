@@ -197,7 +197,7 @@ func (r *statesProof) approvalForwardCarry() {
 	}
 	for _, name := range statesCarryRows {
 		for _, readiness := range statesCarryReadiness {
-			r.row(name+"/"+readiness, func() { rows[name](readiness) })
+			r.row(name+"/"+readiness, func() { c.freshBudget(); rows[name](readiness) })
 		}
 	}
 	needed := []statesCarryNeeded{
@@ -209,7 +209,7 @@ func (r *statesProof) approvalForwardCarry() {
 	for _, n := range needed {
 		for _, readiness := range statesCarryReadiness {
 			n.readiness = readiness
-			r.row(n.row+"/"+readiness, func() { c.neededTask(n) })
+			r.row(n.row+"/"+readiness, func() { c.freshBudget(); c.neededTask(n) })
 		}
 	}
 	if len(r.failed) > failed {
@@ -964,7 +964,7 @@ func (c *statesCarryRig) awaitRun(assertion string, p *statesCarryPull, d states
 	c.appWait(assertion, func() (bool, string) {
 		run, ok := c.verificationRun(statesCarryRepo, head)
 		if !ok {
-			return false, fmt.Sprintf("no %s run at %.12s of #%d", statesVerificationCheck, head, p.number)
+			return false, fmt.Sprintf("no %s run at %.12s of #%d; %s", statesVerificationCheck, head, p.number, c.checkWrites())
 		}
 		revision := statesCarryRevision(run.Summary, p.number)
 		if run.Conclusion != conclusion || revision < d.Revision {
@@ -986,6 +986,35 @@ func (c *statesCarryRig) awaitRun(assertion string, p *statesCarryPull, d states
 		return true, ""
 	})
 	return got
+}
+
+// checkWrites counts the check-run writes the window's stand-in took in the last hour, by check:
+// Dispatch holds the window's and the writer's writes to one rolling budget per installation.
+func (c *statesCarryRig) checkWrites() string {
+	g := c.w.github
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	counts := map[string]int{}
+	total := 0
+	for _, write := range g.writes {
+		if time.Since(write.At) < time.Hour {
+			counts[write.Name]++
+			total++
+		}
+	}
+	return fmt.Sprintf("the stand-in took %d check-run writes in the last hour: %v", total, counts)
+}
+
+// freshBudget deletes Dispatch's resolved check-run write attempts, as Dispatch does once each is an
+// hour old. Dispatch holds the window's and the writer's check-run writes to 480 an hour per
+// installation (mergewindow.PostsPerHour), and this group's rows spend that in minutes: without it
+// the writer holds the later rows' runs back for the rest of the hour.
+func (c *statesCarryRig) freshBudget() {
+	for _, table := range []string{"merge_window_post_attempts", "check_run_post_attempts"} {
+		if _, err := c.dispatchDB.Exec(c.t.Context(), "delete from "+table+" where not unresolved"); err != nil {
+			c.fail("check-write-budget", "delete the resolved attempts of %s: %v", table, err)
+		}
+	}
 }
 
 // noNewRecords requires that the issue holds no attestation at another head than from.

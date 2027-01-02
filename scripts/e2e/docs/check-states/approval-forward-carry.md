@@ -21,6 +21,7 @@ Each row runs three times, with the window's readiness:
 Before the row reads a new head, `main` moves: the driver pushes a commit to `main`, delivers GitHub's `push`, and waits until Dispatch reads `main` there as the carry's base.
 At each new head the agent carries `k1`'s pass from H1 with `dispatch result --carried-from H1 --reason "no change since H1 reaches an input of this check"`, as spec R41 asks, except where the row says it records none.
 Each decision is read through `GET /api/v2/verification`, and each run through the stand-in's record of the writer's runs: the run at a head reads the verdict of the stored decision whose revision its summary names.
+Before each row the rig deletes Dispatch's resolved check-run write attempts (`merge_window_post_attempts`, `check_run_post_attempts`), as Dispatch does once each is an hour old: Dispatch holds the window's and the writer's check-run writes to 480 an hour per installation, and the group's rows spend that in minutes, after which the writer would hold every later row's run back for the rest of the hour.
 
 | Row | Input | Assertions |
 | :--- | :--- | :--- |
