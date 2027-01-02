@@ -27,8 +27,6 @@ do $$ declare apart bigint; begin
   end if;
 end $$;
 
-drop trigger agreements_state_old_decision_written on agreements;
-drop trigger agreements_state_old_decision_removed on agreements;
 drop trigger decision_keeps_make_agreement on decision_keeps;
 drop trigger zz_row_security_stamp on decision_keeps;
 drop trigger if exists zz_row_security_stamp_unfilled on decision_keeps;
@@ -36,11 +34,9 @@ drop view answer_agreements;
 
 -- The triggers above were the only callers of these four.
 -- squawk-ignore ban-drop-function
-drop function agreements_state_old_decision();
 -- squawk-ignore ban-drop-function
 drop function decision_keeps_make_agreement();
 -- squawk-ignore ban-drop-function
-drop function agreement_actor(agreements);
 -- squawk-ignore ban-drop-function
 drop function decision_keeps_row_security_stamp();
 
