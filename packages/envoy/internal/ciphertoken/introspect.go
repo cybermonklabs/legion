@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/redirects"
 	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -216,6 +217,50 @@ func standingBound(answer Introspection) bool {
 	return answer.NotHeldUntil == oauthwire.NotHeldUntilPassed || (answer.ExpiresAt > 0 && answer.NotHeldUntil < answer.ExpiresAt)
 }
 
+// asker asks the broker about a token with the token of its own account.
+type asker struct {
+	brokerURL string
+	account   Account
+	http      *http.Client
+}
+
+func newAsker(brokerURL string, account Account, client *http.Client) (asker, error) {
+	if brokerURL == "" {
+		return asker{}, errors.New("brokertoken: the broker URL is required")
+	}
+	if account == nil {
+		return asker{}, errors.New("brokertoken: the account token reader is required")
+	}
+	if client == nil {
+		client = &http.Client{Transport: NewTransport()}
+	}
+	return asker{brokerURL: strings.TrimRight(brokerURL, "/"), account: account, http: redirects.Refused(client)}, nil
+}
+
+func (a asker) question(ctx context.Context, account, path string, form url.Values) (*http.Request, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, a.brokerURL+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, fmt.Errorf("%w: build the introspection request: %w", ErrBrokerUnreachable, redact.Error(err, a.brokerURL))
+	}
+	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	request.Header.Set("Authorization", "Bearer "+account)
+	request.Header[sendableAgain] = nil
+	return request, nil
+}
+
+func (a asker) ask(question *http.Request) (status int, header http.Header, body []byte, err error) {
+	response, err := a.http.Do(question)
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("%w: %w", ErrBrokerUnreachable, redact.Error(err, a.brokerURL))
+	}
+	defer response.Body.Close()
+	body, err = io.ReadAll(io.LimitReader(response.Body, maxIntrospectionBytes))
+	if err != nil {
+		return 0, nil, nil, fmt.Errorf("%w: read the broker's answer: %w", ErrBrokerUnreachable, err)
+	}
+	return response.StatusCode, response.Header, body, nil
+}
+
 var errMayNotServe = fmt.Errorf("%w: this account may not say that it serves a session", ErrBrokerUnreachable)
 
 func (v *Verifier) introspect(ctx context.Context, token string, serves bool) (Introspection, time.Duration, error) {
@@ -225,17 +270,17 @@ func (v *Verifier) introspect(ctx context.Context, token string, serves bool) (I
 	}
 	ctx, cancel := v.arm(ctx, introspectTimeout)
 	defer cancel()
-	answer, sent, err := v.ask(ctx, account, token, serves)
+	answer, sent, err := v.introspectOnce(ctx, account, token, serves)
 	if !errors.Is(err, errMayNotServe) {
 		return answer, sent, err
 	}
-	if answer, sent, err = v.ask(ctx, account, token, false); err == nil && v.servesUntold != nil {
+	if answer, sent, err = v.introspectOnce(ctx, account, token, false); err == nil && v.servesUntold != nil {
 		v.servesUntold()
 	}
 	return answer, sent, err
 }
 
-func (v *Verifier) ask(ctx context.Context, account, token string, serves bool) (Introspection, time.Duration, error) {
+func (v *Verifier) introspectOnce(ctx context.Context, account, token string, serves bool) (Introspection, time.Duration, error) {
 	form := url.Values{"token": []string{token}}
 	if v.asksStoredPath {
 		form.Set(oauthwire.FormPath, oauthwire.FormPathStored)
@@ -246,33 +291,25 @@ func (v *Verifier) ask(ctx context.Context, account, token string, serves bool) 
 	if v.asksCurrentProjects {
 		form.Set(oauthwire.FormMailProjects, oauthwire.FormMailProjectsCurrent)
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, v.brokerURL+IntrospectPath, strings.NewReader(form.Encode()))
+	question, err := v.question(ctx, account, IntrospectPath, form)
 	if err != nil {
-		return Introspection{}, 0, fmt.Errorf("%w: build the introspection request: %w", ErrBrokerUnreachable, redact.Error(err, v.brokerURL))
+		return Introspection{}, 0, err
 	}
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	request.Header.Set("Authorization", "Bearer "+account)
-	request.Header[sendableAgain] = nil
 	sent := v.elapsed()
-	response, err := v.http.Do(request)
+	status, header, body, err := v.ask(question)
 	if err != nil {
-		return Introspection{}, 0, fmt.Errorf("%w: %w", ErrBrokerUnreachable, redact.Error(err, v.brokerURL))
+		return Introspection{}, 0, err
 	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxIntrospectionBytes))
-	if err != nil {
-		return Introspection{}, 0, fmt.Errorf("%w: read the broker's answer: %w", ErrBrokerUnreachable, err)
-	}
-	if response.StatusCode != http.StatusOK {
+	if status != http.StatusOK {
 		var refusal struct {
 			Code string `json:"code"`
 		}
-		if serves && response.StatusCode == http.StatusForbidden && json.Unmarshal(body, &refusal) == nil && refusal.Code == oauthwire.AccountLacksPower {
+		if serves && status == http.StatusForbidden && json.Unmarshal(body, &refusal) == nil && refusal.Code == oauthwire.AccountLacksPower {
 			return Introspection{}, 0, errMayNotServe
 		}
-		unreachable := fmt.Errorf("%w: the broker answered %d", ErrBrokerUnreachable, response.StatusCode)
-		if response.StatusCode == http.StatusServiceUnavailable {
-			if wait, _ := serverwait.Read(response.Header, time.Now()); wait > 0 {
+		unreachable := fmt.Errorf("%w: the broker answered %d", ErrBrokerUnreachable, status)
+		if status == http.StatusServiceUnavailable {
+			if wait, _ := serverwait.Read(header, time.Now()); wait > 0 {
 				return Introspection{}, 0, &serverwait.Waited{Err: unreachable, Wait: wait}
 			}
 		}

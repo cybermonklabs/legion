@@ -7,6 +7,7 @@ go_library(
         "claims.go",
         "connection.go",
         "delegation.go",
+        "login.go",
         "oauthwire.go",
         "principal.go",
     ],
@@ -26,6 +27,7 @@ go_test(
     srcs = [
         "authority_test.go",
         "claims_test.go",
+        "login_test.go",
         "oauthwire_test.go",
         "principal_test.go",
         "projects_test.go",
