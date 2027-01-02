@@ -631,6 +631,12 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 			if response.Code != status || !taken && apitest.ResponseCode(t, response) != "POSITION_INVALID" {
 				t.Errorf("%s asks from the time on when the conversation where %s was dismissed: %d %s, want %d", owner.login, name, response.Code, response.Body.String(), status)
 			}
+			var mark struct {
+				Dismissed bool `json:"dismissed"`
+			}
+			if decode(ask(owner, http.MethodGet, "/api/v2/me/marks/message/"+owner.named(t, name).root, nil), &mark); mark.Dismissed != taken {
+				t.Errorf("%s reads the mark of the conversation where %s as dismissed: %t, want %t", owner.login, name, mark.Dismissed, taken)
+			}
 		}
 		reset(owner)
 
