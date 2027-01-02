@@ -12,19 +12,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func publishDesignGates(t *testing.T, rig *testserver.BrokerTokenRig, issueKey string, gates []core.IssueDesignGateForTest) issues.IssueDesignGatesForTest {
+func publishDesignGates(t *testing.T, rig *testserver.BrokerTokenRig, issueKey string, gates []core.IssueDesignGateForTest) {
 	t.Helper()
-	response := rig.Serve(rig.DesignGatesRequest(t, issueKey, map[string]any{"gates": gates}))
+	response := rig.Serve(rig.DesignGatesRequest(t, issueKey, gates))
 	if response.Code != http.StatusOK {
 		t.Fatalf("publish %v on %s: status=%d body=%s", gates, issueKey, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[issues.IssueDesignGatesForTest](t, response)
 }
 
 func TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
@@ -43,7 +41,6 @@ func TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 			{Step: model.GatedStepSpec, ArtifactID: "artifact-z"},
 		})
 		codes := make([]int, 2)
-		answers := make([][]core.IssueDesignGateForTest, 2)
 		var start, done sync.WaitGroup
 		start.Add(1)
 		for index, set := range sets {
@@ -51,11 +48,7 @@ func TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 			go func() {
 				defer done.Done()
 				start.Wait()
-				response := rig.Serve(rig.DesignGatesRequest(t, issue, map[string]any{"gates": set}))
-				codes[index] = response.Code
-				if response.Code == http.StatusOK {
-					answers[index] = apitest.DecodeBody[issues.IssueDesignGatesForTest](t, response).Gates
-				}
+				codes[index] = rig.Serve(rig.DesignGatesRequest(t, issue, set)).Code
 			}()
 		}
 		start.Done()
@@ -64,11 +57,9 @@ func TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet(t *testing.T) {
 		if !slices.Equal(stored, sets[0]) && !slices.Equal(stored, sets[1]) {
 			t.Errorf("round %d: the issue records %v, want exactly %v or %v", round+1, stored, sets[0], sets[1])
 		}
-		for index, set := range sets {
-			if codes[index] != http.StatusOK {
-				t.Errorf("round %d: publish %d answered %d, want 200", round+1, index, codes[index])
-			} else if !slices.Equal(answers[index], set) {
-				t.Errorf("round %d: publish %d of %v answered %v, want the set it stored", round+1, index, set, answers[index])
+		for index, code := range codes {
+			if code != http.StatusOK {
+				t.Errorf("round %d: publish %d answered %d, want 200", round+1, index, code)
 			}
 		}
 	}
@@ -116,12 +107,11 @@ func TestADesignGateRowOfTheDecisionsStepIsIgnored(t *testing.T) {
 		t.Fatalf("the project list reads DROW's stored [decisions] as %s, want [spec]", steps)
 	}
 
-	published := publishDesignGates(t, rig, issue.Key, []core.IssueDesignGateForTest{
+	publishDesignGates(t, rig, issue.Key, []core.IssueDesignGateForTest{
 		{Step: "decisions", ArtifactID: issue.PrimaryArtifactID},
 		{Step: model.GatedStepSpec, ArtifactID: issue.PrimaryArtifactID},
 	})
-	if !slices.Equal(published.Gates, specOnly) || decisionsRows() != 0 {
-		t.Fatalf("a publish holding the decisions step answered %#v and left %d rows of it, want %#v and none",
-			published.Gates, decisionsRows(), specOnly)
+	if got := testserver.RecordedDesignGates(t, handler, issue.Key); !slices.Equal(got, specOnly) || decisionsRows() != 0 {
+		t.Fatalf("a publish holding the decisions step left %#v and %d rows of it, want %#v and none", got, decisionsRows(), specOnly)
 	}
 }

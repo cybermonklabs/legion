@@ -271,7 +271,6 @@ var oldDaemonCalls = []string{
 	"POST /api/v1/messages/{id}/reply",
 	"POST /api/v1/projects/{key}/delivery-rank",
 	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
-	"PUT /api/v1/issues/{key}/design-gates",
 	"PUT /api/v1/issues/{key}/plans/{id}",
 	"PUT /api/v1/issues/{key}/steps/{id}",
 	"PUT /api/v1/issues/{key}/steps/{id}/commit-set",

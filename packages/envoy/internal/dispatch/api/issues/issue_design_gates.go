@@ -3,29 +3,16 @@ package issues
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"slices"
 	"strings"
-	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
-
-type issueDesignGates struct {
-	Issue       string                 `json:"issue"`
-	Gates       []core.IssueDesignGate `json:"gates"`
-	Open        *bool                  `json:"open"`
-	PublishedAt *time.Time             `json:"published_at"`
-}
 
 type issueDesignGateInput struct {
 	// kept for one release: steps-write-admits
@@ -34,86 +21,12 @@ type issueDesignGateInput struct {
 	Holds      *bool  `json:"holds"`
 }
 
-type IssueDesignGatesInput struct {
-	Gates *[]issueDesignGateInput `json:"gates" required:"true"`
-	Open  json.RawMessage         `json:"open"`
-	Actor *model.Actor            `json:"actor"`
-}
-
 func gatesOpenSent(raw json.RawMessage) (open *bool, sent bool, err error) {
 	return apiform.TriState(raw, nil, func(raw json.RawMessage) (*bool, error) {
 		var open bool
 		err := json.Unmarshal(raw, &open)
 		return &open, err
 	})
-}
-
-func (s *Server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
-	var input IssueDesignGatesInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	open, openSent, err := gatesOpenSent(input.Open)
-	if err != nil {
-		core.WriteError(w, r, apicode.InvalidJSON, "invalid JSON body: open is true, false or null")
-		return
-	}
-	writer, err := s.RequestWriter(r, input.Actor)
-	if err != nil {
-		s.WriteAuthenticationError(w, r, err)
-		return
-	}
-	if input.Gates == nil {
-		core.WriteError(w, r, apicode.InvalidIssue, fmt.Sprintf(
-			"gates is required: the document each design-gate step (%s) records on this issue, or [] for an issue whose gates record none",
-			strings.Join(model.GatedStepsKnown, ", ")))
-		return
-	}
-	gates, err := DesignGatesOf(*input.Gates, apiform.LoneCRWarner(r.Context()))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	key := r.PathValue("key")
-	publication := issuekit.DesignGatePublication{By: writer.Actor, TellsOpen: true, Open: open, OpenPresent: openSent}
-
-	var issue string
-	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
-		return lockFoundIssueAndRead(ctx, tx, key, issueKeyQuery, &issue)
-	})
-	if err != nil {
-		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
-		return
-	}
-	defer tx.Rollback(r.Context())
-	if err := refuseDesignGateWriter(r.Context(), tx, writer, key); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	var stored issueDesignGates
-	var moved []string
-	stored.PublishedAt, stored.Open, moved, err = issuekit.WriteDesignGates(r.Context(), tx, issue, gates, publication)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	appended := make([]model.Event, 0, len(moved))
-	for _, change := range issuekit.DesignGateTaskChanges(issue, moved) {
-		event, err := s.AppendEvent(r.Context(), tx, change)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		appended = append(appended, event)
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(r.Context(), appended...)
-	stored.Issue, stored.Gates = issue, gates
-	routing.WriteJSON(w, http.StatusOK, stored)
 }
 
 func refuseDesignGateWriter(ctx context.Context, q core.Queryer, writer core.IssueWriter, key string) error {

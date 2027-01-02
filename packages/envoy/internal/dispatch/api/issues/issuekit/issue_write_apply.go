@@ -125,11 +125,7 @@ func (w *issueWrite) writeRows(ctx context.Context) (*IssueWriteResult, error) {
 		}
 	}
 	if call.Gates != nil {
-		publication := DesignGatePublication{By: actor}
-		if call.GatesOpen != nil {
-			publication.TellsOpen, publication.Open, publication.OpenPresent = true, call.GatesOpen.Open, true
-		}
-		_, _, moved, err := WriteDesignGates(ctx, tx, key, call.Gates, publication)
+		moved, err := WriteDesignGates(ctx, tx, key, call.Gates, call.GatesOpen, actor)
 		if err != nil {
 			return nil, err
 		}

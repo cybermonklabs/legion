@@ -45,7 +45,7 @@ var routeOwnerLockTable = []routeOwnerLockCase{
 	{name: "the message retry route", route: "POST /api/v1/messages/{id}/deliveries (recordPendingMessageDelivery)", ready: readyMessageRetry, events: []string{"message.delivery"}},
 	{name: "the result record route held on the recording issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: readyResultHeldOnTheRecordingIssue, events: []string{"issue.role_holders_changed", "result.recorded"}},
 	{name: "the result record route held on the check's issue", route: "POST /api/v1/issues/{key}/results (recordResultUnderOwnerLocks)", ready: readyResultHeldOnTheChecksIssue, events: []string{"issue.role_holders_changed", "result.recorded"}},
-	{name: "the design gates route", route: "PUT /api/v1/issues/{key}/design-gates (putIssueDesignGates)", ready: readyDesignGates},
+	{name: "the design gates route", route: "PATCH /api/v2/issues/{key} of design_gates (patchIssueV2)", ready: readyDesignGates},
 	{name: "the role holders route", route: "PUT /api/v2/issues/{key}/role-holder-set (putIssueRoleHoldersV2)", ready: readyRoleHolders, events: []string{"issue.role_holders_changed"}},
 	{name: "the project default assignee route", route: "PUT /api/v1/projects/{key}/default-assignee (putProjectDefaultAssignee)", ready: readyProjectDefaultAssignee, events: []string{"settings.project_default_assignee.updated"}},
 	{name: "the project gated steps route", route: "PUT /api/v1/projects/{key}/gated-steps (putProjectGatedSteps)", ready: readyProjectGatedSteps, events: []string{"project.updated"}},
@@ -428,9 +428,8 @@ func readyDesignGates(t *testing.T, base *ownerLockServer) apitest.LockedItemWri
 	return fixture.RouteWrite(t, "the issue's design gates",
 		func(handler http.Handler) *httptest.ResponseRecorder {
 			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, base.rig.DesignGatesRequest(t, fixture.IssueKey, map[string]any{
-				"gates": []core.IssueDesignGateForTest{{Step: "spec", ArtifactID: fixture.ArtifactID}},
-			}))
+			handler.ServeHTTP(response, base.rig.DesignGatesRequest(t, fixture.IssueKey,
+				[]core.IssueDesignGateForTest{{Step: "spec", ArtifactID: fixture.ArtifactID}}))
 			return response
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {

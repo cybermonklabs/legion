@@ -122,7 +122,6 @@ go_library(
         "route_api_v1_issues_{key}_constraints+post.go",
         "route_api_v1_issues_{key}_coverage+get.go",
         "route_api_v1_issues_{key}_decisions+get.go",
-        "route_api_v1_issues_{key}_design-gates+put.go",
         "route_api_v1_issues_{key}_events+get.go",
         "route_api_v1_issues_{key}_handoffs+get.go",
         "route_api_v1_issues_{key}_handoffs_bodies+get.go",

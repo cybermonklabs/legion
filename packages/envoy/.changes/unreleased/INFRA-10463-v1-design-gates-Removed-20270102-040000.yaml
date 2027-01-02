@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves `PUT /api/v1/issues/{key}/design-gates`, which answers `410 API_V1_ENDED`. Call `PATCH /api/v2/issues/{key}` with `design_gates`, the list that `gates` held, and `design_gates_open`, the value that `open` held. It answers the issue as the patch left it, where the old route answered the gates alone.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-10463
