@@ -52,7 +52,7 @@ func TestEachRefusalCrosses(t *testing.T) {
 	t.Parallel()
 	crossed := map[string]int{}
 	for _, asked := range readEdits(t, recordedEdits) {
-		if asked.Refused == nil || asked.Refused.Change != 0 || strings.HasPrefix(asked.Ops[0].Op, "delete_") {
+		if asked.Refused == nil || asked.Refused.Change != 0 || strings.HasPrefix(asked.changes()[0].Op, "delete_") {
 			continue
 		}
 		kind := asked.Refused.Refusal["kind"].(string)

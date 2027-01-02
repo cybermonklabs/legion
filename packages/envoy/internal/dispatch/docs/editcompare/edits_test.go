@@ -3,7 +3,8 @@
 // Package editcompare answers agents' edits two times and judges whether the two answers are one.
 //
 // A line of testdata/answers.jsonl, and of the files below, is one edit: its document as JSON, its
-// changes, its guard, and the answer to it. The last block of the document stands `times` times, and
+// changes, its guard, and the answer to it. An edit that decides on a suggestion has a decision in place
+// of changes, and `asked` is what the server asks the editor's code for it. The last block of the document stands `times` times, and
 // `many` stands for each @MANY@ of the changes. `refused` is the refusal as the editor's code gives it.
 // Where EDITS_RECORD is 1, TestTheRecordedEdits writes that file again, and takes a line that gives
 // `markdown` in place of a document.
@@ -49,7 +50,9 @@ type edit struct {
 	Markdown string                 `json:"markdown,omitempty"`
 	Document json.RawMessage        `json:"document,omitempty"`
 	Times    int                    `json:"times,omitempty"`
-	Ops      []model.EditOp         `json:"ops"`
+	Ops      []model.EditOp         `json:"ops,omitempty"`
+	Decision *editgen.Decision      `json:"decision,omitempty"`
+	Asked    json.RawMessage        `json:"asked,omitempty"`
 	Many     many                   `json:"many,omitzero"`
 	Guard    guard                  `json:"guard,omitzero"`
 	Shapes   []string               `json:"shapes,omitempty"`
@@ -88,6 +91,9 @@ func (e edit) tree() (*pmdoc.Node, error) {
 }
 
 func (e edit) changes() []model.EditOp {
+	if e.Decision != nil {
+		return []model.EditOp{{Op: e.Decision.Op, With: e.Decision.With}}
+	}
 	if e.Many.Times == 0 {
 		return e.Ops
 	}
@@ -108,7 +114,28 @@ func (e edit) answeredBy(ctx context.Context, codec doctext.Codec) (answer docs.
 	if err != nil {
 		return docs.EditAnswerForTest{}, err
 	}
+	if decided := e.Decision; decided != nil {
+		return docs.AnswerSuggestionForTest(ctx, codec, tree, decided.Mark, decided.With, decided.Op == "accept")
+	}
 	return docs.AnswerEditForTest(ctx, codec, tree, e.changes(), model.EditPrecondition(e.Guard))
+}
+
+func (e edit) asksFor(ctx context.Context) (json.RawMessage, error) {
+	var sent struct {
+		Changes json.RawMessage `json:"changes"`
+	}
+	if e.Decision == nil {
+		return nil, nil
+	}
+	var broken error
+	_, err := e.answeredBy(ctx, writtenEditor{Codec: doctext.Go(), answer: func(request []byte) string {
+		broken = json.Unmarshal(request, &sent)
+		return "{}"
+	}})
+	if errors.Is(err, doctext.ErrNoAnswer) {
+		err = nil
+	}
+	return sent.Changes, errors.Join(err, broken)
 }
 
 func (e edit) line() string {
@@ -153,7 +180,11 @@ func readEdits(t *testing.T, path string) []edit {
 
 const recordedEdits = "testdata/answers.jsonl"
 
-var operations = []string{"replace", "insert", "delete", "move", "retype", "delete_row", "delete_column"}
+var operations = []string{"replace", "insert", "delete", "move", "retype", "delete_row", "delete_column", "accept", "reject"}
+
+func isDecision(shape string) bool {
+	return slices.Contains([]string{"accept", "reject"}, operationOf(shape))
+}
 
 func TestTheRecordedEdits(t *testing.T) {
 	t.Parallel()
@@ -165,7 +196,7 @@ func TestTheRecordedEdits(t *testing.T) {
 	accepted := map[string]bool{}
 	for _, asked := range recorded {
 		if asked.Answer.Refusal == "" {
-			accepted[asked.Ops[0].Op] = true
+			accepted[asked.changes()[0].Op] = true
 		}
 		t.Run(asked.Name, func(t *testing.T) {
 			t.Parallel()
@@ -208,6 +239,9 @@ func record(t *testing.T, edits []edit) {
 			t.Fatalf("the edit %q: %v", asked.Name, err)
 		}
 		asked.Answer = answer
+		if asked.Asked, err = asked.asksFor(t.Context()); err != nil {
+			t.Fatalf("what the server asks for %q: %v", asked.Name, err)
+		}
 		if asked.Refused, err = refusedOf(asked.Name, answer.Refusal); err != nil {
 			t.Fatalf("the refusal of %q: %v", asked.Name, err)
 		}
@@ -274,22 +308,54 @@ func (r run) operations() []string {
 
 func (r run) generated(ctx context.Context, texts []string, index int) (edit, error) {
 	gen := editgen.New(r.seed*1_000_003+uint64(index), texts)
+	name := fmt.Sprintf("seed %d, edit %d", r.seed, index)
+	decides, alone := slices.ContainsFunc(r.kinds, isDecision), !slices.ContainsFunc(r.kinds, func(kind string) bool { return !isDecision(kind) })
 	for range 50 {
 		doc, err := gen.Document()
 		if err != nil {
 			return edit{}, err
 		}
+		if decides && (alone || gen.IntN(5) == 0) {
+			made, err := r.decided(ctx, gen, doc, name)
+			if err != nil || made.Decision != nil {
+				return made, err
+			}
+			continue
+		}
 		encoded, err := pmdoc.NodeJSONForTest(doc)
 		if err != nil {
 			return edit{}, err
 		}
-		made, err := r.changed(ctx, gen, doc, edit{Name: fmt.Sprintf("seed %d, edit %d", r.seed, index), Document: encoded, Guard: unguarded()})
+		made, err := r.changed(ctx, gen, doc, edit{Name: name, Document: encoded, Guard: unguarded()})
 		if err != nil || len(made.Ops) > 0 {
 			made.Guard = guard(gen.Guard(doc))
 			return made, err
 		}
 	}
 	return edit{}, fmt.Errorf("no generated document takes a change of the kinds %q", r.kinds)
+}
+
+func (r run) decided(ctx context.Context, gen *editgen.Gen, doc *pmdoc.Node, name string) (edit, error) {
+	for range 60 {
+		marked, decision, shape := gen.Suggestion(doc)
+		if marked == nil || !r.wants(shape) {
+			continue
+		}
+		encoded, err := pmdoc.NodeJSONForTest(marked)
+		if err != nil {
+			return edit{}, err
+		}
+		made := edit{Name: name, Document: encoded, Decision: &decision, Shapes: []string{shape}}
+		answer, err := made.answeredBy(ctx, doctext.Go())
+		if err != nil {
+			return made, err
+		}
+		if answer.Refusal == "" || gen.IntN(3) == 0 {
+			made.Asked, err = made.asksFor(ctx)
+			return made, err
+		}
+	}
+	return edit{}, nil
 }
 
 func (r run) changed(ctx context.Context, gen *editgen.Gen, doc *pmdoc.Node, made edit) (edit, error) {
@@ -361,7 +427,7 @@ type tally struct {
 
 func (c *tally) add(made judged) {
 	named := map[string]bool{}
-	for _, op := range made.asked.Ops {
+	for _, op := range made.asked.changes() {
 		named[op.Op] = true
 	}
 	for operation := range named {
@@ -392,7 +458,7 @@ func (c *tally) add(made judged) {
 }
 
 func (j judged) size() int {
-	return len(j.asked.Document) + 40*len(j.asked.Ops)
+	return len(j.asked.Document) + 40*len(j.asked.changes())
 }
 
 func (c *tally) table() string {
@@ -475,7 +541,7 @@ func compareEdits(t *testing.T, asked run) {
 	wanted := slices.DeleteFunc(asked.operations(), func(operation string) bool { return !second.rules(operation) })
 	given, texts := readEdits(t, cmp.Or(asked.against, recordedEdits)), []string(nil)
 	given = slices.DeleteFunc(given, func(own edit) bool {
-		return slices.ContainsFunc(own.Ops, func(op model.EditOp) bool { return !slices.Contains(wanted, op.Op) })
+		return slices.ContainsFunc(own.changes(), func(op model.EditOp) bool { return !slices.Contains(wanted, op.Op) })
 	})
 	if asked.against != "" {
 		asked.count = 0

@@ -374,7 +374,8 @@ func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID
 func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id, replaceWith string, actor model.Actor, accept bool) (string, error) {
 	var kind string
 	var marksAlone bool
-	err := s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{decidedComment: commentID, marksAlone: &marksAlone}, withoutPrevious(func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	var written renderedTree
+	err := s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{decidedComment: commentID, marksAlone: &marksAlone, rendered: &written}, func(doc *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
 		valid, err := startTree(current, doc)
@@ -408,60 +409,27 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 			return nil
 		}
 
-		write := func(next *pmdoc.Node, refused func(error) error) error {
-			next = withWrittenBlockIDs(tree, next)
-			valid, err := pmdoc.ValidateDocument(next, "Update")
-			if err != nil {
-				return err
-			}
-			written := editBatch{tree: next, operations: 1}
-			return recordInsertedText(ctx, artifactID, id, !accept, fragment, since, written.writes, func() error {
-				var updateErr error
-				transact(func(txn *crdt.Transaction) {
-					updateErr = pmdoc.UpdateDocument(txn, fragment, valid, tree)
-				})
-				if refused != nil && errors.Is(updateErr, pmdoc.ErrSchema) {
-					return refused(updateErr)
-				}
-				return updateErr
+		decision := suggestionDecision{id: id, with: pmdoc.LineFeeds(replaceWith), accept: accept, row: func() (pmdoc.PlaceRow, error) {
+			return s.suggestionPlaceRow(ctx, commentID, ref)
+		}}
+		start := validatedBatchTree(valid)
+		start.rendered = s.renderingToEdit(joinedLiveWrite(ctx, artifactID), previous)
+		decided, err := decision.apply(ctx, s.codec, start)
+		if err != nil {
+			return err
+		}
+		if written, err = decided.rendered(ctx); err != nil {
+			return err
+		}
+		batch := editBatch{tree: decided.tree, operations: 1}
+		return recordInsertedText(ctx, artifactID, id, !accept, fragment, since, batch.writes, func() error {
+			var updateErr error
+			transact(func(txn *crdt.Transaction) {
+				updateErr = pmdoc.UpdateDocument(txn, fragment, decided.valid, tree)
 			})
-		}
-		if !accept {
-			next, err := rejectedInsert(tree, id)
-			if err != nil {
-				return err
-			}
-			return write(next, nil)
-		}
-
-		row, err := s.suggestionPlaceRow(ctx, commentID, ref)
-		if err != nil {
-			return err
-		}
-		place, found, err := pmdoc.NewPlaceFinder(valid.QuoteFinder(), []pmdoc.PlaceRow{row}).Find(row)
-		switch {
-		case err != nil:
-			return documentSchemaError(err)
-		case !found:
-			return ErrAnchorOrphaned
-		case len(place.Beside) > 0:
-			return &ErrInvalidOp{Field: "anchor", Reason: "other text carries the mark of the suggestion too, " +
-				"and accepting it would replace only a part of that text; reject the suggestion, or make it again on the text to replace"}
-		case place.Torn:
-			return &ErrInvalidOp{Field: "anchor", Reason: refusedUnshown + "; reject the suggestion, or make it again without it"}
-		}
-		with := pmdoc.LineFeeds(replaceWith)
-		next, err := acceptedSuggestionTree(valid, place.Range, id, with)
-		if err != nil {
-			return err
-		}
-		next, _ = pmdoc.KeepMarksWithin(next, map[pmdoc.MarkRef][]pmdoc.Range{ref: nil})
-		return write(next, func(refusal error) error {
-			return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
-				"replace_with %q leaves the document holding what this Dispatch build cannot write (%v); reject the suggestion", with, refusal,
-			)}
+			return decision.unwritable(updateErr)
 		})
-	}))
+	})
 	if err != nil {
 		return "", err
 	}

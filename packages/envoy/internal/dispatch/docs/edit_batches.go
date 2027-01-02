@@ -28,7 +28,7 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 	}
 	start := newBatchTree(tree)
 	start.rendered = rendered
-	if err := askEditor(ctx, s.codec, start, ops); err != nil {
+	if err := askEditor(ctx, s.codec, start, agentChanges(ops)); err != nil {
 		return nil, err
 	}
 	prevalidated, err := s.prevalidateOperations(ctx, artifactID, start, ops, *precondition, working)
@@ -196,7 +196,7 @@ func (w *batchWrite) run(ctx context.Context, start *batchTree) (editBatch, []mo
 		}
 		placed, asRead = first.snapshots, first.asRead
 	}
-	if err := askEditor(ctx, w.codec, start, w.ops); err != nil {
+	if err := askEditor(ctx, w.codec, start, agentChanges(w.ops)); err != nil {
 		return editBatch{}, nil, err
 	}
 	return applyGuardedBatch(start, w.ops, *w.precondition, checkTableSnapshots(placed, asRead), w.working)
@@ -403,7 +403,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		tree := start.node
 		start.rendered = s.renderingToEdit(joinedLiveWrite(ctx, artifactID), previous)
 		stamped := stampAskBlockIDs(tree)
-		if err := askEditor(ctx, s.codec, start, ops); err != nil {
+		if err := askEditor(ctx, s.codec, start, agentChanges(ops)); err != nil {
 			return err
 		}
 		if write.batch, err = applyUnguardedBatch(start, ops, write.removal, func(tree *batchTree, op model.EditOp) error {

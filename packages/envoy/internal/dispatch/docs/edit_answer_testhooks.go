@@ -63,27 +63,42 @@ func AnswerEditForTest(ctx context.Context, codec doctext.Codec, doc *pmdoc.Node
 	if len(ops) == 0 {
 		return EditAnswerForTest{}, errors.New("an edit without an operation has no answer to compare")
 	}
-	current, err := pmdoc.ValidateDocument(doc.Clone(), "the document of an edit")
+	current, before, err := documentForTest(ctx, codec, doc)
 	if err != nil {
 		return EditAnswerForTest{}, err
 	}
-	before, err := renderedDocumentOf(pmdoc.ServedSchema(), current)
+	write := batchWrite{ops: ops, precondition: &guard, removal: guard.Removal, working: notInTransaction, codec: codec}
+	answered, refused := write.answerForTest(ctx, current, before, doc)
+	return answered.answer(doc, refused)
+}
+
+// AnswerSuggestionForTest accepts or rejects the suggestion in doc whose mark is id, by the rules of
+// codec, as the server does up to its first question to the database, and leaves doc as it was. An
+// accepted one writes with.
+func AnswerSuggestionForTest(ctx context.Context, codec doctext.Codec, doc *pmdoc.Node, id, with string, accept bool) (EditAnswerForTest, error) {
+	current, before, err := documentForTest(ctx, codec, doc)
 	if err != nil {
 		return EditAnswerForTest{}, err
+	}
+	mark := pmdoc.MarkRef{Type: string(MarkSuggestion), ID: id}
+	decision := suggestionDecision{id: id, with: pmdoc.LineFeeds(with), accept: accept, row: func() (pmdoc.PlaceRow, error) { return pmdoc.PlaceRow{Mark: mark}, nil }}
+	answered, refused := decision.answerForTest(ctx, codec, current, before)
+	return answered.answer(doc, refused)
+}
+
+func documentForTest(ctx context.Context, codec doctext.Codec, doc *pmdoc.Node) (pmdoc.ValidDocument, *pmdoc.RenderedDocument, error) {
+	current, err := pmdoc.ValidateDocument(doc.Clone(), "the document of an edit")
+	if err != nil {
+		return pmdoc.ValidDocument{}, nil, err
+	}
+	before, err := renderedDocumentOf(pmdoc.ServedSchema(), current)
+	if err != nil {
+		return pmdoc.ValidDocument{}, nil, err
 	}
 	if storedTextOf(ctx, codec) == nil {
 		before.Layout = before.Layout.WithReading(pmdoc.ReadWhole(current.Node(), before.Markdown))
 	}
-	write := batchWrite{ops: ops, precondition: &guard, removal: guard.Removal, working: notInTransaction, codec: codec}
-	answered, refused := write.answerForTest(ctx, current, before, doc)
-	if errors.Is(refused, doctext.ErrNoAnswer) {
-		return EditAnswerForTest{}, refused
-	}
-	if refused != nil {
-		refusal, err := json.Marshal(refusalPartsForTest(refused))
-		return EditAnswerForTest{Refusal: string(refusal)}, err
-	}
-	return answered.describe(doc)
+	return current, before, nil
 }
 
 type answeredForTest struct {
@@ -96,12 +111,44 @@ type answeredForTest struct {
 	miscount  string
 }
 
+func (d suggestionDecision) answerForTest(ctx context.Context, codec doctext.Codec, current pmdoc.ValidDocument, before *pmdoc.RenderedDocument) (answeredForTest, error) {
+	start := validatedBatchTree(current)
+	start.rendered = before
+	decided, err := d.apply(ctx, codec, start)
+	if err != nil {
+		return answeredForTest{}, err
+	}
+	batch := editBatch{beforeTree: current.Node(), tree: decided.tree, operations: 1, editor: decided.editor}
+	answered := answeredForTest{batch: batch}
+	var valid pmdoc.ValidDocument
+	if answered.outcome, valid, answered.written, err = writtenBatch(ctx, batch, 1, func() (*pmdoc.RenderedDocument, error) { return before, nil }, notInTransaction); err != nil {
+		return answeredForTest{}, err
+	}
+	if answered.written, err = writtenRendering(&answered.written, valid); err != nil {
+		return answeredForTest{}, err
+	}
+	measure := batchWrite{batch: batch, text: storedTextOf(ctx, codec)}
+	answered.counts, err = measure.measure(answered.written, answered.written.markdown)
+	return answered, err
+}
+
+func (a answeredForTest) answer(doc *pmdoc.Node, refused error) (EditAnswerForTest, error) {
+	if errors.Is(refused, doctext.ErrNoAnswer) {
+		return EditAnswerForTest{}, refused
+	}
+	if refused != nil {
+		refusal, err := json.Marshal(refusalPartsForTest(refused))
+		return EditAnswerForTest{Refusal: string(refusal)}, err
+	}
+	return a.describe(doc)
+}
+
 func (w *batchWrite) answerForTest(ctx context.Context, current pmdoc.ValidDocument, before *pmdoc.RenderedDocument, doc *pmdoc.Node) (answeredForTest, error) {
 	var answered answeredForTest
 	if w.precondition.ChecksContent() && HasTableAnchorMutation(w.ops) {
 		start := newBatchTree(current.Node())
 		start.rendered = before
-		err := askEditor(ctx, w.codec, start, w.ops)
+		err := askEditor(ctx, w.codec, start, agentChanges(w.ops))
 		if err != nil {
 			return answeredForTest{}, err
 		}
@@ -123,7 +170,7 @@ func (w *batchWrite) answerForTest(ctx context.Context, current pmdoc.ValidDocum
 			_, answered.unguarded, err = w.runGuarded(ctx, start)
 		} else {
 			stampAskBlockIDs(start.node)
-			if err := askEditor(ctx, w.codec, start, w.ops); err != nil {
+			if err := askEditor(ctx, w.codec, start, agentChanges(w.ops)); err != nil {
 				return err
 			}
 			w.batch, err = applyUnguardedBatch(start, w.ops, w.removal, func(tree *batchTree, op model.EditOp) error {

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -58,14 +59,17 @@ func (g *Gen) words() string {
 	))
 }
 
-var plainBlocks = []string{
+var tableBlocks = []string{
+	"| alpha | §w |\n| --- | --- |\n| **beta** §w | gamma |\n| one | alpha |", "| §w | b | c |\n| :-- | :-: | --: |\n| one | §w | three |\n| four | five | `a \\| b` |\n| | §w | |",
+}
+
+var plainBlocks = append([]string{
 	"# alpha §w", "### §w", "## **§w** gamma", "alpha **§w beta** gamma `§w`", "§w [one §w](https://example.com/a) alpha *gamma* end.",
 	"https://example.com/b §w ~~beta~~ é😀 up", "one", "§w one two", "§w🎉 **bold**🎉 then 🎉 §w", "e\u0301**§w**e\u0301 cafe\u0301 §w",
 	"*§w **deep** §w* and ***both***", "first §w\\\nsecond §w", "```\nalpha\n§w\n```", "```go\nx := `§w`\n```", "- alpha\n- **beta** §w\n  - alpha §w", "- §w\n\n- beta\n\n  §w",
 	"- [ ] one §w\n- [x] alpha", "1. alpha §w\n2. two\n\n   gamma", "3) §w\n4) beta", "> alpha §w\n>\n> beta one", "> - §w\n> - two",
-	"| alpha | §w |\n| --- | --- |\n| **beta** §w | gamma |\n| one | alpha |", "| §w | b | c |\n| :-- | :-: | --: |\n| one | §w | three |\n| four | five | `a \\| b` |\n| | §w | |",
 	"![§w](https://example.com/p.png)", "[![§w](https://example.com/p.png)](https://example.com/a)", "---", "foo <div>§w</div> bar", "A & B &amp; \\*C\\* §w",
-}
+}, tableBlocks...)
 
 var typedBlocks = []string{
 	":::callout{#§id kind=\"note\" title=\"T\"}\nalpha §w\n\n*beta*\n:::",
@@ -251,22 +255,29 @@ func (g *Gen) marked(children []*pmdoc.Node) []*pmdoc.Node {
 				ID: pmdoc.Some(g.one("s1", "s2")), By: pmdoc.Some("user:alice"), Kind: pmdoc.Some(g.one("replace", "insert", "delete")), Content: pmdoc.Some("other"),
 			}}}
 		}
-		characters := []rune(child.Text)
-		from := g.IntN(len(characters))
-		to := from + 1 + g.IntN(len(characters)-from)
+		length := utf8.RuneCountInString(child.Text)
+		from := g.IntN(length)
+		to := from + 1 + g.IntN(length-from)
 		if g.oneIn(3) {
-			from, to = 0, len(characters)
+			from, to = 0, length
 		}
-		for index, text := range []string{string(characters[:from]), string(characters[from:to]), string(characters[to:])} {
-			if text == "" {
-				continue
-			}
-			part := child.Clone()
-			if part.Text = text; index == 1 {
-				part.Marks = append(part.Marks, mark)
-			}
-			out = append(out, part)
+		out = append(out, markedPart(child, from, to, mark)...)
+	}
+	return out
+}
+
+func markedPart(child *pmdoc.Node, from, to int, mark pmdoc.Mark) []*pmdoc.Node {
+	var out []*pmdoc.Node
+	characters := []rune(child.Text)
+	for index, text := range []string{string(characters[:from]), string(characters[from:to]), string(characters[to:])} {
+		if text == "" {
+			continue
 		}
+		part := child.Clone()
+		if part.Text = text; index == 1 {
+			part.Marks = append(part.Marks, mark)
+		}
+		out = append(out, part)
 	}
 	return out
 }

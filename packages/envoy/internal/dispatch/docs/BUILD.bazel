@@ -185,6 +185,7 @@ go_library(
         "stored_head.go",
         "stored_places.go",
         "storedorder.go",
+        "suggestion_decision.go",
         "suppress_slot.go",
         "task_progress.go",
         "testhooks.go",

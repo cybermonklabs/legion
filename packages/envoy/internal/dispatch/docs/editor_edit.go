@@ -27,7 +27,21 @@ type editorRequest struct {
 
 type editorChange struct {
 	model.EditOp
-	Index string `json:"index,omitempty"`
+	Index string       `json:"index,omitempty"`
+	At    []editorSpan `json:"at,omitempty"`
+	Mark  string       `json:"mark,omitempty"`
+}
+
+func agentChanges(ops []model.EditOp) []editorChange {
+	changes := make([]editorChange, len(ops))
+	for index, op := range ops {
+		op = withLineFeeds(op)
+		if op.Op == "accept" || op.Op == "reject" {
+			op.Op = ""
+		}
+		changes[index] = editorChange{EditOp: op, Index: string(op.Index)}
+	}
+	return changes
 }
 
 type editorGiven struct {
@@ -146,7 +160,7 @@ func noEditorAnswer(err error) error {
 	return fmt.Errorf("%w: the answer to an edit: %v", doctext.ErrUnavailable, err)
 }
 
-func askEditor(ctx context.Context, codec doctext.Codec, start *batchTree, ops []model.EditOp) error {
+func askEditor(ctx context.Context, codec doctext.Codec, start *batchTree, changes []editorChange) error {
 	if codec == nil {
 		return nil
 	}
@@ -155,7 +169,7 @@ func askEditor(ctx context.Context, codec doctext.Codec, start *batchTree, ops [
 	if !rules || invalid != nil {
 		return nil
 	}
-	run := editorRun{codec: codec, before: start.rendered, start: valid, ops: ops}
+	run := editorRun{codec: codec, before: start.rendered, start: valid, changes: changes}
 	if served := pmdoc.ServedSchema(); run.before == nil || run.before.Layout == nil || run.before.Schema != served {
 		var err error
 		if run.before, err = renderedDocumentOf(served, valid); err != nil {
@@ -197,26 +211,26 @@ func (a *editorAnswer) missing() bool {
 	return a.Is == "missing" && len(a.Needs) > 0 && a.Steps == nil && a.Refused == nil && a.Settled == nil && a.Error == nil
 }
 
-func (a *editorAnswer) check(ops []model.EditOp) error {
-	whole := len(a.Steps) == len(ops)
+func (a *editorAnswer) check(changes int) error {
+	whole := len(a.Steps) == changes
 	switch {
 	case a.Error != nil:
 		return fmt.Errorf("the editor's code ended with %q", a.Error.Message)
-	case a.Steps == nil || a.Needs != nil || len(a.Steps) > len(ops):
+	case a.Steps == nil || a.Needs != nil || len(a.Steps) > changes:
 	case a.Is == "settled" && a.Settled != nil && a.Refused == nil && whole:
 		return nil
-	case a.Is == "refused" && a.Settled == nil && a.Refused != nil && a.Refused.Change >= 0 && a.Refused.Change < len(ops) && (whole || a.Refused.Change == len(a.Steps)):
+	case a.Is == "refused" && a.Settled == nil && a.Refused != nil && a.Refused.Change >= 0 && a.Refused.Change < changes && (whole || a.Refused.Change == len(a.Steps)):
 		return nil
 	}
-	return fmt.Errorf("the parts of an answer of the kind %q with %d steps to %d changes do not belong together", a.Is, len(a.Steps), len(ops))
+	return fmt.Errorf("the parts of an answer of the kind %q with %d steps to %d changes do not belong together", a.Is, len(a.Steps), changes)
 }
 
 type editorRun struct {
-	codec  doctext.Codec
-	before *pmdoc.RenderedDocument
-	start  pmdoc.ValidDocument
-	ops    []model.EditOp
-	nested bool
+	codec   doctext.Codec
+	before  *pmdoc.RenderedDocument
+	start   pmdoc.ValidDocument
+	changes []editorChange
+	nested  bool
 }
 
 func (r editorRun) request() (*editorRequest, error) {
@@ -234,7 +248,7 @@ func (r editorRun) request() (*editorRequest, error) {
 		return nil, err
 	}
 	request := &editorRequest{
-		Op: "edit document", BlockCount: len(blocks), Footnotes: append([]string{}, pmdoc.FootnoteDefinitionLabels(tree)...),
+		Op: "edit document", Changes: r.changes, BlockCount: len(blocks), Footnotes: append([]string{}, pmdoc.FootnoteDefinitionLabels(tree)...),
 		HeldIDs: map[string]int{}, Words: []string{}, Limits: editorLimits{Elements: pmdoc.MaxDocumentElements, Cells: pmdoc.MaxTablePaddingCells},
 	}
 	for index, block := range laidOut {
@@ -243,14 +257,8 @@ func (r editorRun) request() (*editorRequest, error) {
 		}})
 	}
 	ids := 0
-	for _, op := range r.ops {
-		op = withLineFeeds(op)
-		change := editorChange{EditOp: op, Index: string(op.Index)}
-		if op.Op == "accept" || op.Op == "reject" {
-			change.Op = ""
-		}
-		request.Changes = append(request.Changes, change)
-		written := op.Markdown + op.With
+	for _, change := range r.changes {
+		written := change.Markdown + change.With
 		ids += 4 + 4*strings.Count(written, "\n") + 2*strings.Count(written, "|")
 	}
 	request.mint(ids)
@@ -288,7 +296,7 @@ func (r *editorRequest) give(needs []editorNeed, tree *pmdoc.Node) error {
 }
 
 func (r editorRun) edit(answer *editorAnswer) (*editorEdit, error) {
-	if err := answer.check(r.ops); err != nil {
+	if err := answer.check(len(r.changes)); err != nil {
 		return nil, err
 	}
 	edit := &editorEdit{codec: r.codec, before: r.before}
@@ -302,12 +310,12 @@ func (r editorRun) edit(answer *editorAnswer) (*editorEdit, error) {
 			edit.refused = &refusedChange{change: index, err: refused}
 			return edit, nil
 		}
-		next, err := step.applied(r.ops[index], valid)
+		next, err := step.applied(r.changes[index], valid)
 		if err != nil {
 			return nil, fmt.Errorf("step %d: %w", index, err)
 		}
-		if r.ops[index].Op == "move" {
-			if refused := refuseOptionMovedOutOfOpenAsk(valid.Node(), next.valid.Node(), r.ops[index].Block); refused != nil {
+		if r.changes[index].Op == "move" {
+			if refused := refuseOptionMovedOutOfOpenAsk(valid.Node(), next.valid.Node(), r.changes[index].Block); refused != nil {
 				edit.refused = &refusedChange{change: index, err: refused}
 				return edit, nil
 			}
@@ -333,7 +341,7 @@ func (r editorRun) refusedRead(change int, read []json.RawMessage, tree *pmdoc.N
 		return nil, err
 	}
 	refused := pmdoc.RefuseUncreatable(&pmdoc.Node{Type: "doc", Children: blocks}, tree)
-	switch op := r.ops[change].Op; {
+	switch op := r.changes[change].Op; {
 	case op == "insert" && len(blocks) > 0 && blocks[0].Type == "table_row":
 		return invalidSchemaOp("markdown", refused), nil
 	case op == "insert":
@@ -364,9 +372,9 @@ func (r editorRun) refusedChange(refused *editorRefused, tree *pmdoc.Node) (*ref
 	return &refusedChange{change: refused.Change, err: refusal}, nil
 }
 
-func (s editorStepped) applied(op model.EditOp, before pmdoc.ValidDocument) (editorStep, error) {
-	if (s.Deleted != nil) != (op.Op == "delete") {
-		return editorStep{}, fmt.Errorf("a %q names what it deletes: %t", op.Op, s.Deleted != nil)
+func (s editorStepped) applied(change editorChange, before pmdoc.ValidDocument) (editorStep, error) {
+	if (s.Deleted != nil) != (change.Op == "delete") {
+		return editorStep{}, fmt.Errorf("a %q names what it deletes: %t", change.Op, s.Deleted != nil)
 	}
 	step := editorStep{guard: s.Guard}
 	if s.Deleted != nil {
