@@ -668,10 +668,11 @@ test("c-remap-settings: a second key of Go to Inbox runs it in another tab at on
     await expect(shortcuts, "Settings has a Keyboard shortcuts section").toBeVisible();
     for (const scope of ["Global", "Inbox", "Board", "Agents"]) {
       await expect(
-        shortcuts.getByRole("heading", { exact: true, name: scope }),
-        `c-remap-settings: the section lists the ${scope} actions`
-      ).toBeVisible();
+        shortcuts.getByRole("button", { name: new RegExp(`^${scope} \\(\\d+\\)$`) }),
+        `c-remap-settings: the section lists the ${scope} actions, shut`
+      ).toHaveAttribute("aria-expanded", "false");
     }
+    await shortcuts.getByRole("button", { name: /^Global \(\d+\)$/ }).click();
     const goToInbox = shortcuts.getByRole("listitem", { exact: true, name: "Go to Inbox" });
     await expect(goToInbox.getByRole("button", { name: "Change g then i" })).toBeVisible();
 

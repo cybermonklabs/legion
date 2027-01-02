@@ -2,12 +2,16 @@ kind: Added
 body: |-
   Dispatch keeps each key of the app in one catalogue. Settings has a new section, Keyboard
   shortcuts, that lists every action by scope with its keys. A signed-in person can give an action
-  a new key, a second key or no key, and can reset one action or all of them. A new key is the
+  a new key, a second key or no key, and can reset one action or all of them. Each page's actions
+  are a fold, shut at first, and words in the filter open the folds that match. A new key is the
   next key press, or two presses within one second. The section refuses a key that another action
   of the same page already has, or a key that starts another action's two-key shortcut, and the
-  refusal names that action. The keys are kept in that browser for that person, and every open
-  tab uses them at once. The `?` help, the command bar, the rail and the sidebar show the person's
-  keys, and the help links to the section. `y` on a focused link copies its address: the
+  refusal names that action. It also refuses the browser's own keys, such as Ctrl+F, Ctrl+P and
+  F5, except a default of Dispatch's own such as Ctrl+K. The keys are kept in that browser for that
+  person, and every open tab uses them at once. A change to one action changes only that action in
+  what the browser keeps, so two tabs, or two versions of Dispatch, do not undo each other's keys.
+  The `?` help, the command bar, the rail and the sidebar show the person's keys, and the help
+  links to the section. `y` on a focused link copies its address: the
   `dispatch://` reference of a link to a Dispatch item, else its URL. A held key acts once unless
   its action steps through a list.
 time: 2027-01-02T05:23:08Z

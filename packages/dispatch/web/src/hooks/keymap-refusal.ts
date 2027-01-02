@@ -75,15 +75,71 @@ const RESERVED_KEYS: Record<string, true> = {
   Tab: true,
 };
 
-const BROWSER_KEYS: Record<string, true> = {
-  l: true,
-  n: true,
-  q: true,
-  r: true,
-  t: true,
-  tab: true,
-  w: true,
-};
+export const BROWSER_KEYS: readonly { readonly does: string; readonly keys: readonly string[] }[] =
+  [
+    {
+      does: "open, close and reopen windows and tabs",
+      keys: ["$mod+n", "$mod+Shift+n", "$mod+Shift+p", "$mod+t", "$mod+Shift+t", "$mod+w"],
+    },
+    { does: "close the window or quit", keys: ["$mod+Shift+w", "$mod+q", "$mod+F4"] },
+    {
+      does: "go to another tab or window",
+      keys: [
+        "$mod+Tab",
+        "$mod+Shift+Tab",
+        "$mod+PageUp",
+        "$mod+PageDown",
+        "$mod+1",
+        "$mod+2",
+        "$mod+3",
+        "$mod+4",
+        "$mod+5",
+        "$mod+6",
+        "$mod+7",
+        "$mod+8",
+        "$mod+9",
+        "$mod+`",
+        "$mod+{",
+        "$mod+}",
+        "$mod+|",
+      ],
+    },
+    {
+      does: "go back, forward or home",
+      keys: ["Alt+ArrowLeft", "Alt+ArrowRight", "Alt+Home", "$mod+[", "$mod+]", "$mod+Shift+h"],
+    },
+    { does: "reload the page", keys: ["F5", "Shift+F5", "$mod+F5", "$mod+r", "$mod+Shift+r"] },
+    { does: "find in the page", keys: ["$mod+f", "$mod+g", "$mod+Shift+g", "F3", "Shift+F3"] },
+    { does: "print, save or open a file", keys: ["$mod+p", "$mod+s", "$mod+o"] },
+    {
+      does: "zoom the page",
+      keys: ["$mod+=", "$mod+-", "$mod+0"],
+    },
+    {
+      does: "go to the address bar or the search bar",
+      keys: ["$mod+l", "$mod+k", "$mod+e", "Alt+d", "F6", "Shift+F6"],
+    },
+    {
+      does: "bookmark the page or show bookmarks",
+      keys: ["$mod+d", "$mod+Shift+d", "$mod+b", "$mod+Shift+b", "$mod+Shift+o"],
+    },
+    {
+      does: "show history, downloads, page information or settings",
+      keys: ["$mod+h", "$mod+y", "$mod+j", "$mod+Shift+j", "$mod+i", "$mod+,", "$mod+Shift+Delete"],
+    },
+    {
+      does: "show the page's source or the developer tools",
+      keys: ["$mod+u", "$mod+Shift+i", "$mod+Shift+c", "$mod+Shift+k", "F12"],
+    },
+    {
+      does: "use the browser's menus, window and caret",
+      keys: ["Alt+f", "Alt+e", "$mod+m", "$mod+Shift+m", "F1", "F7", "F10", "F11"],
+    },
+  ];
+
+const BROWSER_COMBOS: readonly KeyCombo[] = BROWSER_KEYS.flatMap(({ keys }) =>
+  keys.map((key) => parseChord(key)[0] as KeyCombo)
+);
 
 const FIELD_KEYS: Record<string, true> = {
   ArrowDown: true,
@@ -150,7 +206,7 @@ const FIELD_COMMAND_LISTED = listed(
 
 const MAC_FIELD_CONTROL_LISTED = listed(
   Object.keys(MAC_FIELD_CONTROL_KEYS)
-    .filter((key) => FIELD_COMMAND_KEYS[key] !== true && BROWSER_KEYS[key] !== true)
+    .filter((key) => FIELD_COMMAND_KEYS[key] !== true)
     .map((key) => key.toUpperCase()),
   "and"
 );
@@ -168,8 +224,18 @@ function isReserved(combo: KeyCombo): boolean {
   return /^[0-9]$/.test(combo.key) || RESERVED_KEYS[combo.key] === true;
 }
 
-function isBrowsers(combo: KeyCombo): boolean {
-  return holdsCommand(combo) && !combo.alt && BROWSER_KEYS[combo.key.toLowerCase()] === true;
+function holdsBrowserCommand(combo: KeyCombo, isMac: boolean): boolean {
+  return combo.mod || (isMac ? combo.meta : combo.control);
+}
+
+function isBrowsers(combo: KeyCombo, isMac: boolean): boolean {
+  return BROWSER_COMBOS.some(
+    (listed) =>
+      holdsBrowserCommand(combo, isMac) === listed.mod &&
+      combo.alt === listed.alt &&
+      combo.shift === listed.shift &&
+      combo.key.toLowerCase() === listed.key.toLowerCase()
+  );
 }
 
 function actsInField(combo: KeyCombo, isMac: boolean): boolean {
@@ -247,7 +313,9 @@ function ownKeysRefusal(
         `${keyText(key)} is not free: the digits, the arrows, Enter, Escape, Tab and Space keep their own actions.`
       );
     }
-    if (chord.some(isBrowsers)) return refused(`${keyText(key)} is the browser's own key.`);
+    if (!entry.keys.includes(key) && chord.some((combo) => isBrowsers(combo, isMac))) {
+      return refused(`${keyText(key)} is the browser's own key.`);
+    }
     if (
       entry.inEditable === true &&
       !entry.keys.includes(key) &&

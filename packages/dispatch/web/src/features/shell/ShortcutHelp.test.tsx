@@ -124,3 +124,30 @@ test("? lists the link key under Global, and its Change shortcuts link leads to 
     view.unmount();
   }
 });
+
+test("Change shortcuts is the list's first line under the filter, and Tab goes from the filter to Close, then to it", async () => {
+  const user = userEvent.setup();
+  const view = render(
+    <MemoryRouter>
+      <ShortcutHelp onClose={() => {}} snapshot={snapshot} />
+    </MemoryRouter>
+  );
+  try {
+    const dialog = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    const filter = within(dialog).getByRole("searchbox", { name: "Filter shortcuts" });
+    const close = within(dialog).getByRole("button", { name: "Close" });
+    const link = within(dialog).getByRole("link", { name: "Change shortcuts" });
+    expect(filter).toHaveFocus();
+    await user.tab();
+    expect(close, "Tab from the filter").toHaveFocus();
+    await user.tab();
+    expect(link, "Tab from Close").toHaveFocus();
+    expect(
+      link.compareDocumentPosition(within(dialog).getByRole("region", { name: "Global" })) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      "the first section comes after the link"
+    ).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});

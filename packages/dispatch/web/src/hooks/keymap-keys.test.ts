@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { NO_PERSON_KEYS } from "./keymap-catalogue";
-import { changedActionKeys, readPersonKeys, writePersonKeys } from "./keymap-keys";
+import { readPersonKeys, storedWithActionKeys } from "./keymap-keys";
 
 test("stored keys keep each catalogue action's list of keys the registry can read, and drop everything else", () => {
   expect(
@@ -28,13 +28,29 @@ test("a key stored twice for one action is kept once", () => {
 });
 
 test("a change that puts back an action's default keys forgets the action, and any other change is kept", () => {
-  const changed = changedActionKeys(NO_PERSON_KEYS, "global.create", ["n"]);
-  expect(changed).toEqual({ "global.create": ["n"] });
-  expect(readPersonKeys(writePersonKeys(changed))).toEqual(changed);
-  expect(changedActionKeys(changed, "global.create", ["c"])).toEqual({});
-  expect(changedActionKeys(changed, "global.create", undefined)).toEqual({});
-  expect(changedActionKeys(changed, "global.help", [])).toEqual({
+  const changed = storedWithActionKeys(null, "global.create", ["n"]);
+  expect(readPersonKeys(changed)).toEqual({ "global.create": ["n"] });
+  expect(JSON.parse(storedWithActionKeys(changed, "global.create", ["c"]))).toEqual({});
+  expect(JSON.parse(storedWithActionKeys(changed, "global.create", undefined))).toEqual({});
+  expect(JSON.parse(storedWithActionKeys(changed, "global.help", []))).toEqual({
     "global.create": ["n"],
     "global.help": [],
+  });
+});
+
+test("a change, a removal and a reset of one action keep an entry this version does not know", () => {
+  const stored = JSON.stringify({ "global.create": ["n"], "inbox.from-a-later-version": ["z"] });
+  expect(JSON.parse(storedWithActionKeys(stored, "global.help", ["h"]))).toEqual({
+    "global.create": ["n"],
+    "global.help": ["h"],
+    "inbox.from-a-later-version": ["z"],
+  });
+  expect(JSON.parse(storedWithActionKeys(stored, "global.go-inbox", []))).toEqual({
+    "global.create": ["n"],
+    "global.go-inbox": [],
+    "inbox.from-a-later-version": ["z"],
+  });
+  expect(JSON.parse(storedWithActionKeys(stored, "global.create", undefined))).toEqual({
+    "inbox.from-a-later-version": ["z"],
   });
 });

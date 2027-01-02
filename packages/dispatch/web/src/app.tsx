@@ -121,7 +121,7 @@ import { Sidebar } from "./features/sidebar/Sidebar";
 import { resetQuotes } from "./features/threads/quote-reply";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import { appKeymap, type KeyBindingDescription, useKeymap } from "./hooks/keymap";
-import { readPersonKeys, writePersonKeys } from "./hooks/keymap-keys";
+import { usePersonKeys } from "./hooks/keymap-keys";
 import {
   COMPACT_VIEWPORT_QUERY,
   INBOX_PHONE_VIEWPORT_QUERY,
@@ -938,18 +938,9 @@ function AuthenticatedApp({ user }: { user: SignedInUser }): ReactNode {
       : (githubAccount.data ?? "pending")
   );
   useEventFeed();
-  const [personKeys, setPersonKeys] = useUserPreference(
-    "shell.keymap",
-    readPersonKeys,
-    writePersonKeys
-  );
+  const person = usePersonKeys(login);
   return (
-    <KeymapProvider
-      first={copyFocusedLink}
-      login={login}
-      personKeys={personKeys}
-      update={setPersonKeys}
-    >
+    <KeymapProvider first={copyFocusedLink} person={person}>
       <AgentRegistryPoller />
       {navigator.serviceWorker ? (
         <Suspense fallback={null}>

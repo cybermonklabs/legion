@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, DisclosureButton } from "@legion/design/ui";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -27,10 +27,8 @@ import {
   KEYMAP_ACTIONS,
   type KeymapActionId,
   keepsOwnKeys,
-  NO_PERSON_KEYS,
   type PersonKeys,
 } from "../../hooks/keymap-catalogue";
-import { changedActionKeys } from "../../hooks/keymap-keys";
 import { noticeLines, refusalOf } from "../../hooks/keymap-refusal";
 import { SCOPE_LABELS, SCOPE_ORDER, SHORTCUTS_SECTION_ID } from "../../hooks/keymap-scopes";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
@@ -114,11 +112,12 @@ function RecorderButton({
 }
 
 export function KeyboardShortcutsSection(): ReactNode {
-  const { login, personKeys, update } = useContext(KeymapPersonContext);
+  const { change: changeKeys, login, personKeys, resetAll } = useContext(KeymapPersonContext);
   const location = useLocation();
   const [filter, setFilter] = useState("");
   const [recording, setRecording] = useState<Recording>();
   const [refusedReset, setRefusedReset] = useState<RefusedReset>();
+  const [openGroups, setOpenGroups] = useState<ReadonlySet<KeymapScope>>(() => new Set());
   const recordingRef = useRef<Recording | undefined>(undefined);
   const personKeysRef = useRef(personKeys);
   personKeysRef.current = personKeys;
@@ -197,7 +196,7 @@ export function KeyboardShortcutsSection(): ReactNode {
     }
     record(undefined);
     if (current.replacing !== undefined) replaced.current = `${current.action} ${key}`;
-    update(changedActionKeys(personKeysRef.current, current.action, next));
+    changeKeys(current.action, next);
   };
 
   const leave = () => {
@@ -234,7 +233,7 @@ export function KeyboardShortcutsSection(): ReactNode {
   const change = (action: KeymapActionId, keys: readonly string[] | undefined) => {
     if (login === undefined) return;
     cancel();
-    update(changedActionKeys(personKeysRef.current, action, keys));
+    changeKeys(action, keys);
     addButtons.current.get(action)?.focus();
   };
 
@@ -251,6 +250,22 @@ export function KeyboardShortcutsSection(): ReactNode {
       action,
       message: `Reset is refused: ${verdict.message}${verdict.other === undefined ? "" : " Change that action's keys first."}`,
       personKeys: current,
+    });
+  };
+
+  const toggleGroup = (scope: KeymapScope) => {
+    const current = recordingRef.current;
+    if (
+      openGroups.has(scope) &&
+      current !== undefined &&
+      catalogueEntry(current.action).scope === scope
+    ) {
+      leave();
+    }
+    setOpenGroups((groups) => {
+      const next = new Set(groups);
+      if (!next.delete(scope)) next.add(scope);
+      return next;
     });
   };
 
@@ -297,7 +312,7 @@ export function KeyboardShortcutsSection(): ReactNode {
             onClick={() => {
               cancel();
               setRefusedReset(undefined);
-              update(NO_PERSON_KEYS);
+              resetAll();
             }}
             variant="secondary"
           >
@@ -309,150 +324,153 @@ export function KeyboardShortcutsSection(): ReactNode {
         <p className={`mt-3 text-sm ${textMutedOnCanvas}`}>No actions match</p>
       ) : null}
       {LISTED_ORDER.filter((scope) => shown.some(({ entry }) => entry.scope === scope)).map(
-        (scope) => (
-          <section
-            aria-labelledby={`${SHORTCUTS_SECTION_ID}-${scope}`}
-            className="mt-4"
-            key={scope}
-          >
-            <h3
-              className={`text-xs font-semibold ${textMutedOnCanvas}`}
-              id={`${SHORTCUTS_SECTION_ID}-${scope}`}
-            >
-              {SCOPE_LABELS[scope]}
-            </h3>
-            <ul className="mt-1">
-              {shown
-                .filter(({ entry }) => entry.scope === scope)
-                .map(({ action, changed, entry, keys, notices }) => {
-                  const fixed = entry.fixedKeys ?? [];
-                  const changeable = login !== undefined && !keepsOwnKeys(entry);
-                  const ours = recording?.action === action ? recording : undefined;
-                  const resetRefusal =
-                    refusedReset?.action === action && refusedReset.personKeys === personKeys
-                      ? refusedReset.message
-                      : undefined;
-                  const refusalId = `${SHORTCUTS_SECTION_ID}-${action}-refusal`;
-                  const refusal =
-                    ours?.refusal === undefined
-                      ? resetRefusal
-                      : `${ours.refusal} Press another key.`;
-                  const resetRefused = ours?.refusal === undefined && resetRefusal !== undefined;
-                  return (
-                    <li
-                      aria-labelledby={`${SHORTCUTS_SECTION_ID}-${action}`}
-                      className={`flex flex-wrap items-center gap-x-4 gap-y-1 border-t py-1 text-sm ${borderDefault}`}
-                      data-changed={changed ? "true" : undefined}
-                      data-keymap-action={action}
-                      key={action}
-                    >
-                      <div className="min-w-0 flex-1 basis-full break-words sm:basis-56">
-                        <span
-                          className={textPrimaryOnCanvas}
-                          id={`${SHORTCUTS_SECTION_ID}-${action}`}
-                        >
-                          {entry.label}
-                        </span>
-                        {changed ? (
-                          <span className={`ml-2 text-xs font-semibold ${successText}`}>
-                            {entry.keys.length === 0
-                              ? "Added"
-                              : `Changed from ${entry.keys.map(spoken).join(" or ")}`}
+        (scope) => {
+          const rows = shown.filter(({ entry }) => entry.scope === scope);
+          const open = needle !== "" || openGroups.has(scope);
+          return (
+            <section aria-label={SCOPE_LABELS[scope]} className="mt-4" key={scope}>
+              <h3 className={`text-xs font-semibold ${textMutedOnCanvas}`}>
+                {needle === "" ? (
+                  <DisclosureButton dense onClick={() => toggleGroup(scope)} open={open}>
+                    {`${SCOPE_LABELS[scope]} (${rows.length})`}
+                  </DisclosureButton>
+                ) : (
+                  SCOPE_LABELS[scope]
+                )}
+              </h3>
+              {open ? (
+                <ul className="mt-1">
+                  {rows.map(({ action, changed, entry, keys, notices }) => {
+                    const fixed = entry.fixedKeys ?? [];
+                    const changeable = login !== undefined && !keepsOwnKeys(entry);
+                    const ours = recording?.action === action ? recording : undefined;
+                    const resetRefusal =
+                      refusedReset?.action === action && refusedReset.personKeys === personKeys
+                        ? refusedReset.message
+                        : undefined;
+                    const refusalId = `${SHORTCUTS_SECTION_ID}-${action}-refusal`;
+                    const refusal =
+                      ours?.refusal === undefined
+                        ? resetRefusal
+                        : `${ours.refusal} Press another key.`;
+                    const resetRefused = ours?.refusal === undefined && resetRefusal !== undefined;
+                    return (
+                      <li
+                        aria-labelledby={`${SHORTCUTS_SECTION_ID}-${action}`}
+                        className={`flex flex-wrap items-center gap-x-4 gap-y-1 border-t py-1 text-sm ${borderDefault}`}
+                        data-changed={changed ? "true" : undefined}
+                        data-keymap-action={action}
+                        key={action}
+                      >
+                        <div className="min-w-0 flex-1 basis-full break-words sm:basis-56">
+                          <span
+                            className={textPrimaryOnCanvas}
+                            id={`${SHORTCUTS_SECTION_ID}-${action}`}
+                          >
+                            {entry.label}
                           </span>
-                        ) : null}
-                        {notices.map((notice) => (
-                          <p className={`text-xs ${textSecondaryOnCanvas}`} key={notice}>
-                            {notice}
-                          </p>
-                        ))}
-                        {refusal === undefined ? null : (
-                          <p className={`text-xs ${dangerText}`} id={refusalId} role="alert">
-                            {refusal}
-                          </p>
-                        )}
-                      </div>
-                      <div className="flex min-w-0 flex-wrap items-center gap-2">
-                        {keys.map((key, index) => {
-                          if (!changeable) return <KeyHints key={key} keys={[key]} />;
-                          const changing = ours?.replacing === index ? ours : undefined;
-                          return (
-                            <span className="inline-flex items-center" key={key}>
-                              <RecorderButton
-                                active={changing}
-                                label={`Change ${spoken(key)}`}
-                                onKeyDown={onRecorderKeyDown}
-                                onLeave={leave}
-                                onStart={(from) => start(action, index, from)}
-                                ref={(element) => {
-                                  if (element === null)
-                                    keyButtons.current.delete(`${action} ${key}`);
-                                  else keyButtons.current.set(`${action} ${key}`, element);
-                                }}
-                                refusalId={refusalId}
-                              >
-                                {spoken(key)}
-                              </RecorderButton>
-                              {changing === undefined ? (
-                                <Button
-                                  aria-label={`Remove ${spoken(key)}`}
-                                  onClick={() =>
-                                    change(
-                                      action,
-                                      keys.filter((_, other) => other !== index)
-                                    )
-                                  }
-                                  type="button"
-                                  variant="ghost"
-                                >
-                                  ×
-                                </Button>
-                              ) : null}
+                          {changed ? (
+                            <span className={`ml-2 text-xs font-semibold ${successText}`}>
+                              {entry.keys.length === 0
+                                ? "Added"
+                                : `Changed from ${entry.keys.map(spoken).join(" or ")}`}
                             </span>
-                          );
-                        })}
-                        {fixed.map((key) => (
-                          <KeyHints key={key} keys={[key]} />
-                        ))}
-                        {keys.length === 0 && fixed.length === 0 ? (
-                          <span className={`italic ${textMutedOnCanvas}`}>No key</span>
-                        ) : null}
-                      </div>
-                      <div className="ml-auto flex items-center gap-3">
-                        {changeable ? (
-                          <RecorderButton
-                            active={ours?.replacing === undefined ? ours : undefined}
-                            onKeyDown={onRecorderKeyDown}
-                            onLeave={leave}
-                            onStart={(from) => start(action, undefined, from)}
-                            ref={(element) => {
-                              if (element === null) addButtons.current.delete(action);
-                              else addButtons.current.set(action, element);
-                            }}
-                            refusalId={refusalId}
-                          >
-                            Add key
-                          </RecorderButton>
-                        ) : null}
-                        {login !== undefined && !changeable ? (
-                          <span className={`text-xs italic ${textMutedOnCanvas}`}>Fixed</span>
-                        ) : null}
-                        {changeable && changed ? (
-                          <Button
-                            aria-describedby={resetRefused ? refusalId : undefined}
-                            onClick={() => reset(action)}
-                            type="button"
-                            variant="ghost"
-                          >
-                            Reset
-                          </Button>
-                        ) : null}
-                      </div>
-                    </li>
-                  );
-                })}
-            </ul>
-          </section>
-        )
+                          ) : null}
+                          {notices.map((notice) => (
+                            <p className={`text-xs ${textSecondaryOnCanvas}`} key={notice}>
+                              {notice}
+                            </p>
+                          ))}
+                          {refusal === undefined ? null : (
+                            <p className={`text-xs ${dangerText}`} id={refusalId} role="alert">
+                              {refusal}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          {keys.map((key, index) => {
+                            if (!changeable) return <KeyHints key={key} keys={[key]} />;
+                            const changing = ours?.replacing === index ? ours : undefined;
+                            return (
+                              <span className="inline-flex items-center" key={key}>
+                                <RecorderButton
+                                  active={changing}
+                                  label={`Change ${spoken(key)}`}
+                                  onKeyDown={onRecorderKeyDown}
+                                  onLeave={leave}
+                                  onStart={(from) => start(action, index, from)}
+                                  ref={(element) => {
+                                    if (element === null)
+                                      keyButtons.current.delete(`${action} ${key}`);
+                                    else keyButtons.current.set(`${action} ${key}`, element);
+                                  }}
+                                  refusalId={refusalId}
+                                >
+                                  {spoken(key)}
+                                </RecorderButton>
+                                {changing === undefined ? (
+                                  <Button
+                                    aria-label={`Remove ${spoken(key)}`}
+                                    onClick={() =>
+                                      change(
+                                        action,
+                                        keys.filter((_, other) => other !== index)
+                                      )
+                                    }
+                                    type="button"
+                                    variant="ghost"
+                                  >
+                                    ×
+                                  </Button>
+                                ) : null}
+                              </span>
+                            );
+                          })}
+                          {fixed.map((key) => (
+                            <KeyHints key={key} keys={[key]} />
+                          ))}
+                          {keys.length === 0 && fixed.length === 0 ? (
+                            <span className={`italic ${textMutedOnCanvas}`}>No key</span>
+                          ) : null}
+                        </div>
+                        <div className="ml-auto flex items-center gap-3">
+                          {changeable ? (
+                            <RecorderButton
+                              active={ours?.replacing === undefined ? ours : undefined}
+                              onKeyDown={onRecorderKeyDown}
+                              onLeave={leave}
+                              onStart={(from) => start(action, undefined, from)}
+                              ref={(element) => {
+                                if (element === null) addButtons.current.delete(action);
+                                else addButtons.current.set(action, element);
+                              }}
+                              refusalId={refusalId}
+                            >
+                              Add key
+                            </RecorderButton>
+                          ) : null}
+                          {login !== undefined && !changeable ? (
+                            <span className={`text-xs italic ${textMutedOnCanvas}`}>Fixed</span>
+                          ) : null}
+                          {changeable && changed ? (
+                            <Button
+                              aria-describedby={resetRefused ? refusalId : undefined}
+                              onClick={() => reset(action)}
+                              type="button"
+                              variant="ghost"
+                            >
+                              Reset
+                            </Button>
+                          ) : null}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : null}
+            </section>
+          );
+        }
       )}
     </section>
   );

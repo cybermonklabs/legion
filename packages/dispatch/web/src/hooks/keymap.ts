@@ -723,11 +723,19 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
 
 export const appKeymap = createKeymap({ strict: import.meta.env?.DEV === true });
 
-export const KeymapPersonContext = createContext<{
-  login: string | undefined;
-  personKeys: PersonKeys;
-  update: (keys: PersonKeys) => void;
-}>({ login: undefined, personKeys: NO_PERSON_KEYS, update: () => undefined });
+export interface KeymapPerson {
+  readonly change: (action: KeymapActionId, keys: readonly string[] | undefined) => void;
+  readonly login: string | undefined;
+  readonly personKeys: PersonKeys;
+  readonly resetAll: () => void;
+}
+
+export const KeymapPersonContext = createContext<KeymapPerson>({
+  change: () => undefined,
+  login: undefined,
+  personKeys: NO_PERSON_KEYS,
+  resetAll: () => undefined,
+});
 
 export function useActionKeys(action: KeymapActionId): readonly string[] {
   return keysOfAction(action, useContext(KeymapPersonContext).personKeys);

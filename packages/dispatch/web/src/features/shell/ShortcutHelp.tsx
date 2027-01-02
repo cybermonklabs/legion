@@ -1,4 +1,4 @@
-import { Button, ButtonLink } from "@legion/design/ui";
+import { Button } from "@legion/design/ui";
 import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 
@@ -9,7 +9,12 @@ import { LINK_COPY_KEY, LINK_COPY_LABEL } from "../../hooks/keymap-catalogue";
 import { SCOPE_LABELS, SCOPE_ORDER, SHORTCUTS_SECTION_ID } from "../../hooks/keymap-scopes";
 import { useCloseOnNavigation } from "../../hooks/useDialog";
 import { textPrimaryOnSurface } from "../../theme/classes";
-import { borderDefault, textMutedOnSurface } from "../../theme/shell-classes";
+import {
+  borderDefault,
+  linkHoverText,
+  linkText,
+  textMutedOnSurface,
+} from "../../theme/shell-classes";
 import { REF_PICKER_TRIGGERS, type RefPickerDoor } from "../refs/ref-picker";
 import { AppDialog, AppDialogTitle } from "./AppDialog";
 import { type EarlyWords, useTakeCaret } from "./early-words";
@@ -171,9 +176,6 @@ export function ShortcutHelp({
             ref={takeCaret}
             value={filter}
           />
-          <ButtonLink render={<Link to={`/settings#${SHORTCUTS_SECTION_ID}`} />} variant="ghost">
-            Change shortcuts
-          </ButtonLink>
           <Button onClick={onClose} variant="ghost">
             Close
           </Button>
@@ -205,6 +207,14 @@ function ShortcutList({
 
   return (
     <div className="overflow-y-auto p-3" ref={list}>
+      <p className="mb-3 px-2">
+        <Link
+          className={`text-sm ${linkText} ${linkHoverText}`}
+          to={`/settings#${SHORTCUTS_SECTION_ID}`}
+        >
+          Change shortcuts
+        </Link>
+      </p>
       {shown.length === 0 && writing.length === 0 ? (
         <p className={`px-2 py-3 text-sm ${textMutedOnSurface}`}>No shortcuts match</p>
       ) : (

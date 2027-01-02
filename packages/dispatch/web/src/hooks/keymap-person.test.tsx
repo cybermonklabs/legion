@@ -36,7 +36,9 @@ test("a catalogue action takes the keys a person gave it, and its default key no
       ]),
     {
       wrapper: ({ children }: { children: ReactNode }) => (
-        <KeymapPersonContext value={{ login: "alice", personKeys, update: () => {} }}>
+        <KeymapPersonContext
+          value={{ change: () => {}, login: "alice", personKeys, resetAll: () => {} }}
+        >
           {children}
         </KeymapPersonContext>
       ),

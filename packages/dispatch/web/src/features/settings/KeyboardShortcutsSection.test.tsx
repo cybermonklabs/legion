@@ -1,11 +1,17 @@
 import { expect, test } from "bun:test";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { KeymapPersonContext } from "../../hooks/keymap";
-import { NO_PERSON_KEYS, type PersonKeys } from "../../hooks/keymap-catalogue";
+import {
+  catalogueEntry,
+  KEYMAP_ACTIONS,
+  NO_PERSON_KEYS,
+  type PersonKeys,
+} from "../../hooks/keymap-catalogue";
+import { readPersonKeys, storedWithActionKeys } from "../../hooks/keymap-keys";
 import { KeyboardShortcutsSection } from "./KeyboardShortcutsSection";
 
 function Person({
@@ -18,15 +24,18 @@ function Person({
   start?: PersonKeys;
 }): ReactNode {
   const [personKeys, setPersonKeys] = useState(start);
+  const keep = (keys: PersonKeys) => {
+    kept.push(keys);
+    setPersonKeys(keys);
+  };
   return (
     <KeymapPersonContext
       value={{
+        change: (action, keys) =>
+          keep(readPersonKeys(storedWithActionKeys(JSON.stringify(personKeys), action, keys))),
         login: "alice",
         personKeys,
-        update: (keys) => {
-          kept.push(keys);
-          setPersonKeys(keys);
-        },
+        resetAll: () => keep(NO_PERSON_KEYS),
       }}
     >
       {children}
@@ -50,9 +59,19 @@ function row(label: string): HTMLElement {
   return screen.getByRole("listitem", { name: label });
 }
 
-test("the section lists each action of the catalogue under its scope, with its keys", () => {
+function fold(group: string): HTMLElement {
+  return screen.getByRole("button", { name: new RegExp(`^${group} \\(\\d+\\)$`) });
+}
+
+async function openGroups(user: ReturnType<typeof userEvent.setup>, ...groups: string[]) {
+  for (const group of groups) await user.click(fold(group));
+}
+
+test("the section lists each action of the catalogue under its scope, with its keys", async () => {
+  const user = userEvent.setup();
   const { view } = shown();
   try {
+    await openGroups(user, "Global");
     const global = screen.getByRole("region", { name: "Global" });
     const inbox = within(global).getByRole("listitem", { name: "Go to Inbox" });
     expect(within(inbox).getByRole("button", { name: "Change g then i" })).toBeVisible();
@@ -63,9 +82,11 @@ test("the section lists each action of the catalogue under its scope, with its k
   }
 });
 
-test("the global actions come first, a limit names only its place, and each fixed key of an action stands on its own", () => {
+test("the global actions come first, a limit names only its place, and each fixed key of an action stands on its own", async () => {
+  const user = userEvent.setup();
   const { view } = shown();
   try {
+    await openGroups(user, "Global", "Ask card");
     const headings = screen.getAllByRole("heading", { level: 3 });
     expect(headings[0]).toHaveTextContent("Global");
     expect(within(row("Search")).getByText("Not on the Agents page.")).toBeVisible();
@@ -81,6 +102,7 @@ test("a key pressed after Add key becomes a second key of the action, and two pr
   const user = userEvent.setup();
   const { kept, view } = shown();
   try {
+    await openGroups(user, "Global");
     await user.click(within(row("Go to Inbox")).getByRole("button", { name: "Add key" }));
     await user.keyboard("{Alt>}{Shift>}Q{/Shift}{/Alt}");
     await waitFor(() => expect(kept).toEqual([{ "global.go-inbox": ["g i", "Alt+Shift+Q"] }]), {
@@ -105,6 +127,7 @@ test("a key another action holds is refused with that action's name, and the rec
   const user = userEvent.setup();
   const { kept, view } = shown();
   try {
+    await openGroups(user, "Global");
     await user.click(within(row("Go to Inbox")).getByRole("button", { name: "Add key" }));
     await user.keyboard("c");
     const refusal = await within(row("Go to Inbox")).findByRole("alert", {}, { timeout: 3000 });
@@ -124,6 +147,7 @@ test("Remove takes a key away, Reset gives the action its keys back, and Reset a
   const user = userEvent.setup();
   const { kept, view } = shown("/settings", { "global.create": ["n"] });
   try {
+    await openGroups(user, "Global");
     await user.click(within(row("Go to Inbox")).getByRole("button", { name: "Remove g then i" }));
     expect(kept.at(-1)).toEqual({ "global.create": ["n"], "global.go-inbox": [] });
     expect(within(row("Go to Inbox")).getByText("No key")).toBeVisible();
@@ -145,6 +169,7 @@ test("a Reset whose default key another action now holds is refused and names th
     "global.help": ["c"],
   });
   try {
+    await openGroups(user, "Global");
     await user.click(within(row("Create issue")).getByRole("button", { name: "Reset" }));
     expect(within(row("Create issue")).getByRole("alert")).toHaveTextContent(
       "Reset is refused: c is already the key of Keyboard shortcuts. Change that action's keys first."
@@ -161,6 +186,52 @@ test("the address's #keyboard-shortcuts puts the focus on the section", async ()
     await waitFor(() =>
       expect(screen.getByRole("region", { name: "Keyboard shortcuts" })).toHaveFocus()
     );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("each page's group is shut at first and names the number of its actions, a press opens it, and words in the filter open the groups with a match and draw no other", async () => {
+  const user = userEvent.setup();
+  const { view } = shown();
+  try {
+    const globals = KEYMAP_ACTIONS.filter((action) => catalogueEntry(action).scope === "global");
+    expect(fold("Global")).toHaveAccessibleName(`Global (${globals.length})`);
+    expect(fold("Global")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("listitem", { name: "Go to Inbox" })).toBeNull();
+    await user.click(fold("Global"));
+    expect(fold("Global")).toHaveAttribute("aria-expanded", "true");
+    expect(row("Go to Inbox")).toBeVisible();
+    await user.type(screen.getByRole("searchbox", { name: "Filter actions" }), "snooze");
+    const inbox = screen.getByRole("region", { name: "Inbox" });
+    expect(within(inbox).getAllByRole("listitem").length).toBeGreaterThan(0);
+    expect(screen.queryByRole("region", { name: "Board" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Global" })).toBeNull();
+    await user.clear(screen.getByRole("searchbox", { name: "Filter actions" }));
+    expect(fold("Inbox")).toHaveAttribute("aria-expanded", "false");
+    expect(fold("Global")).toHaveAttribute("aria-expanded", "true");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("shutting a group ends a recording in it as leaving it does, also where a click leaves the focus on the recorder", async () => {
+  const user = userEvent.setup();
+  const { kept, view } = shown();
+  try {
+    await openGroups(user, "Global");
+    await user.click(within(row("Go to Inbox")).getByRole("button", { name: "Add key" }));
+    await user.keyboard("{Alt>}{Shift>}Q{/Shift}{/Alt}");
+    act(() => fold("Global").click());
+    expect(kept, "the press waiting for a second one became the key").toEqual([
+      { "global.go-inbox": ["g i", "Alt+Shift+Q"] },
+    ]);
+    await user.click(fold("Global"));
+    await user.click(within(row("Create issue")).getByRole("button", { name: "Add key" }));
+    act(() => fold("Global").click());
+    await user.click(fold("Global"));
+    expect(within(row("Create issue")).getByRole("button", { name: "Add key" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Press the new key" })).toBeNull();
   } finally {
     view.unmount();
   }

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { catalogueEntry, KEYMAP_ACTIONS, NO_PERSON_KEYS } from "./keymap-catalogue";
 import type { CatalogueEntry } from "./keymap-entry";
-import { noticeLines, type RefusalCatalogue, refusalOf } from "./keymap-refusal";
+import { BROWSER_KEYS, noticeLines, type RefusalCatalogue, refusalOf } from "./keymap-refusal";
 
 const PC = false;
 const MAC = true;
@@ -136,9 +136,9 @@ describe("the real catalogue", () => {
     expect(refusalOf("global.search", ["Control+e"], NO_PERSON_KEYS, undefined, MAC)).toMatchObject(
       { kind: "refused" }
     );
-    expect(refusalOf("global.search", ["Control+e"], NO_PERSON_KEYS, undefined, PC).kind).toBe(
-      "accepted"
-    );
+    expect(refusalOf("global.search", ["Control+e"], NO_PERSON_KEYS, undefined, PC)).toMatchObject({
+      message: "Control+e is the browser's own key.",
+    });
     expect(refusalOf("global.search", ["$mod+k"], NO_PERSON_KEYS).kind).toBe("accepted");
   });
 
@@ -229,5 +229,48 @@ describe("the pages that draw their keys together", () => {
       message: "Pick an option keeps its own keys.",
       other: undefined,
     });
+  });
+});
+
+describe("the browser's own keys", () => {
+  const browsers = (verdict: ReturnType<typeof refusalOf>) =>
+    verdict.kind === "refused" && verdict.message.endsWith("is the browser's own key.");
+  const otherThan = (action: string) =>
+    action === "global.create" ? "global.help" : "global.create";
+
+  test("every key of the browser's table is refused for an action whose default it is not, on a PC and on a Mac", () => {
+    for (const isMac of [PC, MAC]) {
+      for (const { keys } of BROWSER_KEYS) {
+        for (const key of keys) {
+          expect(
+            browsers(refusalOf("global.create", [key], NO_PERSON_KEYS, undefined, isMac)),
+            `${key} on ${isMac ? "a Mac" : "a PC"}`
+          ).toBe(true);
+        }
+      }
+    }
+    expect(
+      browsers(refusalOf("global.create", ["Control+f"], NO_PERSON_KEYS, undefined, MAC))
+    ).toBe(false);
+    expect(
+      browsers(refusalOf("global.create", ["$mod+Shift+f"], NO_PERSON_KEYS, undefined, PC))
+    ).toBe(false);
+  });
+
+  test("a default of ours that the browser also uses stays with its own action and no other", () => {
+    const inTheTable = KEYMAP_ACTIONS.flatMap((action) =>
+      catalogueEntry(action)
+        .keys.filter((key) =>
+          browsers(refusalOf(otherThan(action), [key], NO_PERSON_KEYS, undefined, PC))
+        )
+        .map((key) => [action, key])
+    );
+    expect(inTheTable).toEqual([["global.search", "$mod+k"]]);
+    for (const [action] of inTheTable) {
+      const own = catalogueEntry(action as (typeof KEYMAP_ACTIONS)[number]).keys;
+      expect(refusalOf(action as (typeof KEYMAP_ACTIONS)[number], own, NO_PERSON_KEYS).kind).toBe(
+        "accepted"
+      );
+    }
   });
 });

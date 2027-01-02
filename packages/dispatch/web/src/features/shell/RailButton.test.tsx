@@ -26,7 +26,12 @@ test("RailButton announces its keys without permanent keycaps and opens its acti
 test("RailButton announces the keys a person gave its action, and none once they took every key from it", () => {
   const rail = (keys: readonly string[]) => (
     <KeymapPersonContext
-      value={{ login: "alice", personKeys: { "global.create": keys }, update: () => {} }}
+      value={{
+        change: () => {},
+        login: "alice",
+        personKeys: { "global.create": keys },
+        resetAll: () => {},
+      }}
     >
       <RailButton action="global.create" icon="plus" label="New issue" onOpen={() => {}} />
     </KeymapPersonContext>
