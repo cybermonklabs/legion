@@ -2,13 +2,16 @@ package sightkit
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+var OwnMessageMarkPrior = `select read_through from user_threads where login = user_threads_login($1) and thread_id = $2::uuid and ` + store.ProjectThreadPartSQL("user_threads")
 
 func OwnAgentReplyMarks(viewer string) string {
 	return inboxsql.MyAgentMarks + `
 	roots as (
-		select m.id as root_id from messages m
-		where m.id = $4 and ` + inboxsql.MyAgentRootFilter("m") + `
+		select c.id as root_id from comments c
+		where c.id = $4 and ` + inboxsql.MyAgentRootFilter("c") + `
 	), eligible as materialized (
 		select r.root_id, agent.session_id, agent.unread_reply_ids` + inboxsql.MyAgentRootsWithFacts(viewer) + `
 	)

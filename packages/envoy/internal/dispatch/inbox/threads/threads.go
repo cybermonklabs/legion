@@ -89,10 +89,9 @@ var recordSQL = `with ` + mentionCandidatesSQL + `, project as (
 		  and ` + accessrule.PersonSeesProjectSQL("c.email", "c.member_kind", "p") + `
 	), enrolled as (` + enrolReachedSQL + `
 	), named_people as (
-		insert into item_person_mentions (comment_id, ask_id, message_id, login, writer)
+		insert into item_person_mentions (comment_id, ask_id, login, writer)
 		select case when $10::text = 'comment' then $11::uuid end,
 		       case when $10::text = 'ask' then $11::uuid end,
-		       case when $10::text = 'message' then $11::uuid end,
 		       login, $12::jsonb
 		from candidates
 		where email is not null and login <> $3::text

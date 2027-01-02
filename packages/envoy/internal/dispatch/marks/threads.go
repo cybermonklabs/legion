@@ -143,6 +143,15 @@ func ReadThread(ctx context.Context, tx pgx.Tx, login, thread, through, project 
 	return moved.RowsAffected() > 0, err
 }
 
+var keepThreadRead = `
+	update user_threads set read_through = greatest($3::timestamptz, now())
+	where login = user_threads_login($1) and thread_id = $2::uuid and ` + store.ProjectThreadPartSQL("user_threads")
+
+// KeepThreadRead sets how far the writer read the thread to the start of the transaction, or to prior where that is later.
+func KeepThreadRead(b *store.WriteBatch, login, thread string, prior *time.Time) {
+	b.Queue("keep the writer's read mark at the write's start", keepThreadRead, login, thread, prior)
+}
+
 const dismissOwnReply = `
 	with dismissed as (
 		update user_threads set dismissed_at = $3, read_through = greatest(read_through, now())

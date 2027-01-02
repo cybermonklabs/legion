@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "marks",
+    srcs = [
+        "bridge_testhooks.go",
+        "documents.go",
+        "threads.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/marks",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
