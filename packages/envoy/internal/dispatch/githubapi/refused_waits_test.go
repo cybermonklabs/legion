@@ -20,7 +20,7 @@ import (
 )
 
 func waitForConnection(ctx context.Context) error {
-	wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), connwait.DefaultBounds)
+	wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), connwait.DefaultBounds, connwait.NewPlaces(1), nil)
 	err := wait.Err()
 	wait.End(err == nil)
 	if err != nil {
@@ -183,7 +183,7 @@ func TestEachCallerOfOneProxyReadHasItsOwnWait(t *testing.T) {
 		fetch := func(ctx context.Context, _ string) (proxyResponse, error) {
 			shared := connwait.SharedOf(ctx)
 			if shared == nil {
-				wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), bounds)
+				wait := connwait.Begin(ctx, accesslog.TimingOf(ctx), bounds, connwait.NewPlaces(1), nil)
 				defer wait.End(false)
 				<-wait.Done()
 				return proxyResponse{}, wait.Err()

@@ -40,7 +40,7 @@ func TestARefusedWaitSaysWhetherAnythingOfItsRequestRan(t *testing.T) {
 	}{
 		"a first wait": {first, nothing, http.StatusTooManyRequests, "OVERLOADED"},
 		"a later wait": {later, nothing, http.StatusServiceUnavailable, "DATABASE_BUSY"},
-		"a first wait beside a read that connected": {first, func(ctx context.Context) { accesslog.TimingOf(ctx).NoteConnection() }, http.StatusServiceUnavailable, "DATABASE_BUSY"},
+		"a first wait beside a read that connected": {first, func(ctx context.Context) { accesslog.TimingOf(ctx).NoteStart() }, http.StatusServiceUnavailable, "DATABASE_BUSY"},
 		"a first wait after a call outside":         {first, accesslog.NoteOutsideCall, http.StatusServiceUnavailable, "DATABASE_BUSY"},
 		"a limit of the server's own":               {fmt.Errorf("undo: %w", apirefusal.ErrDatabaseSlow), nothing, http.StatusServiceUnavailable, "DATABASE_BUSY"},
 	} {

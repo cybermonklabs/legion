@@ -135,6 +135,7 @@ type openOptions struct {
 	systemPart          bool
 	hooks               openHooks
 	connectionWaits     connwait.Bounds
+	requestShare        float64
 }
 
 func WithRoles(set roles.Set) OpenOption {
@@ -233,7 +234,7 @@ func ReadConfig(databaseURL string, opts ...OpenOption) (*pgxpool.Config, error)
 }
 
 func readOptions(opts []OpenOption) (openOptions, effectivePoolSizes, error) {
-	options := openOptions{roles: roles.All, connectionWaits: connwait.DefaultBounds}
+	options := openOptions{roles: roles.All, connectionWaits: connwait.DefaultBounds, requestShare: DefaultRequestShare}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&options)
@@ -247,6 +248,9 @@ func readOptions(opts []OpenOption) (openOptions, effectivePoolSizes, error) {
 	}
 	if err := options.connectionWaits.Check(); err != nil {
 		return openOptions{}, effectivePoolSizes{}, fmt.Errorf("store.WithConnectionWaits: %w", err)
+	}
+	if err := CheckRequestShare(options.requestShare); err != nil {
+		return openOptions{}, effectivePoolSizes{}, fmt.Errorf("store.WithRequestShare: %w", err)
 	}
 	if options.hasIndexBuildBudget && options.indexBuildBudget <= 0 {
 		return openOptions{}, effectivePoolSizes{}, fmt.Errorf("store.WithIndexBuildBudget(%s): the small-build budget is a positive duration", options.indexBuildBudget)
@@ -267,7 +271,7 @@ func OpenConfig(ctx context.Context, config *pgxpool.Config, opts ...OpenOption)
 	if options.idleSessionEnded != nil {
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(poolTable[sharedPool].Name, onPgError, options.idleSessionEnded)
 	}
-	tracing := poolTracing{base: config.ConnConfig.Tracer, waits: options.acquireWaits, bounds: options.connectionWaits}
+	tracing := poolTracing{base: config.ConnConfig.Tracer, waits: options.acquireWaits, bounds: options.connectionWaits, places: &requestPlaces{}}
 	config.ConnConfig.Tracer = tracing.named(poolTable[sharedPool].Name)
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	stampSearchWrites(config.ConnConfig)
@@ -279,6 +283,7 @@ func OpenConfig(ctx context.Context, config *pgxpool.Config, opts ...OpenOption)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, config.ConnString(), err)
 	}
+	tracing.places.share(pool, options.requestShare)
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, config.ConnString(), err)

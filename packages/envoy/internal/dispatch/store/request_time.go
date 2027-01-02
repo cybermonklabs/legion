@@ -18,6 +18,7 @@ import (
 type requestTimer struct {
 	waits  *metrics.HistogramSeries
 	bounds *connwait.Bounds
+	places *requestPlaces
 }
 
 func withRequestTime(tracer pgx.QueryTracer, timer requestTimer) pgx.QueryTracer {
@@ -137,7 +138,7 @@ func (t requestTimer) boundsOf(ctx context.Context) *connwait.Bounds {
 	return t.bounds
 }
 
-func (t requestTimer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+func (t requestTimer) TraceAcquireStart(ctx context.Context, pool *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
 	bounds, shared, timing := t.boundsOf(ctx), connwait.SharedOf(ctx), accesslog.TimingOf(ctx)
 	if shared != nil && bounds != nil {
 		shared.Begin(*bounds)
@@ -147,7 +148,7 @@ func (t requestTimer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ 
 	}
 	span := &timedSpan{Context: ctx, timing: timing, started: time.Now(), committed: timing.Committed()}
 	if timing != nil && shared == nil && bounds != nil {
-		span.Context = connwait.Begin(ctx, timing, *bounds)
+		span.Context = connwait.Begin(ctx, timing, *bounds, t.places.of(pool), t.places.ahead(ctx, pool))
 	}
 	return span
 }
@@ -175,8 +176,20 @@ func (t requestTimer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, data
 		span.timing.AddWaitAfterCommit(waited)
 	}
 	if wait, bounded := span.Context.(*connwait.Wait); bounded {
-		wait.End(connected)
+		if places := wait.End(connected); places != nil {
+			data.Conn.PgConn().CustomData()[requestPlaceKey] = places
+		}
+	} else if connected && connwait.SharedOf(ctx) == nil {
+		span.timing.NoteStart()
 	} else if connected {
 		span.timing.NoteConnection()
+	}
+}
+
+func (requestTimer) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseData) {
+	held := data.Conn.PgConn().CustomData()
+	if places, ok := held[requestPlaceKey].(*connwait.Places); ok {
+		delete(held, requestPlaceKey)
+		places.GiveBack()
 	}
 }

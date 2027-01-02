@@ -81,6 +81,19 @@ It takes a connection for each read or transaction, and can wait several times.
   An undo that has reversed a part of its changes counts as one that has committed.
   The store of a renewed login or GitHub link, the record of a stop that a session has performed, a request whose write the secrets broker has done, and a request whose answer has begun without a refusal, such as an open socket, wait without a limit too.
 
+Requests that have had a connection go before new ones.
+Dispatch lets a new request in to a pool only while requests have, or wait for, fewer of its connections than the limit of that pool.
+Until then the new request waits, and that time counts as its first wait.
+One that is let in at the end of that wait has at least half of `DISPATCH_CONNECTION_WAIT_FIRST` left to get its connection.
+A request that has had a connection of its own never waits for this limit, and a request that waits for something else, such as GitHub or a slow client, takes up no connection in the count.
+A new request of a route that reads from the request pool is let in only while both parts of the shared pool are below their limits.
+
+The limit of each pool is its size.
+`DISPATCH_CONNECTION_REQUEST_SHARE`, a number above 0 and at most 1, lowers it for the shared pool, or for its system part where the process has a request pool.
+At `0.5`, new requests wait once requests have or wait for half of those connections.
+The server's own work can still use them all.
+The limit counts connections: it does not hold new requests back where the server's own processor, and not the database, is what runs out.
+
 Both answers carry a `Retry-After` of 1 to 3 seconds, drawn for each answer, so that the refused requests do not all come back together.
 A request that is one of several waiting for one shared read, such as the read of a person's session, is refused by its own limit and leaves the read to the others.
 A request that joins the renewal of a login or GitHub link waits without a limit once the issuer or GitHub has answered, as the store of the new token does.
@@ -91,6 +104,7 @@ The limits hold for requests on both parts of the shared pool, the request pool 
 They do not hold for the server's own work, for a write of an approved Going row, or on the pools that only documents, calls to GitHub, room appends or health checks use.
 
 `/metrics` shows the two limits as `dispatch_db_first_connection_wait_bound_seconds` and `dispatch_db_later_connection_wait_bound_seconds`.
+For each pool that requests have waited at, it shows how many of its connections requests have or wait for (`dispatch_db_request_places_taken`), up to how many a new request is let in (`dispatch_db_request_places_limit`), and how many new requests wait for that (`dispatch_db_request_places_waiting`).
 [`envoy_dispatch_overload_refusals_total`](/legion/dispatch/running-dispatch/) counts each refused request.
 At most once a minute, the server also logs the WARN line `dispatch: refused requests that got no database connection in time`, with `refused`, `first_wait` and `later_wait`, the counts since the last such line.
 A refused request writes no ERROR line.

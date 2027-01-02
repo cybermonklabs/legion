@@ -878,7 +878,11 @@ func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.Ha
 	}
 	layered := handler
 	return func(w http.ResponseWriter, r *http.Request) {
-		layered(w, r.WithContext(s.Deps.WorkflowContext(r.Context())))
+		ctx := s.Deps.WorkflowContext(r.Context())
+		if route.OnRequestPool && !route.RunsNoStatement {
+			ctx = s.Deps.Requests.Pool.GoesOnTo(ctx)
+		}
+		layered(w, r.WithContext(ctx))
 	}
 }
 

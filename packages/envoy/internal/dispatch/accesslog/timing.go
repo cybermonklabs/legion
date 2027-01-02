@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -58,6 +59,9 @@ type Timing struct {
 	accessCheck atomic.Int64
 
 	connected       atomic.Bool
+	started         atomic.Bool
+	startMu         sync.Mutex
+	startCame       chan struct{}
 	unconnectedWait atomic.Int64
 	firstWait       atomic.Int64
 	laterWait       atomic.Int64
@@ -108,6 +112,39 @@ func (t *Timing) NoteConnection() {
 // Connected reports whether the request, or the one it was sent for, has had a pooled connection.
 func (t *Timing) Connected() bool {
 	return t != nil && (t.connected.Load() || t.outer.Connected())
+}
+
+// NoteStart notes that the request has had a pooled connection of its own, where NoteConnection also
+// stands for that of a read it shared with others.
+func (t *Timing) NoteStart() {
+	if t == nil || t.started.Load() {
+		return
+	}
+	t.startMu.Lock()
+	defer t.startMu.Unlock()
+	t.NoteConnection()
+	if t.started.CompareAndSwap(false, true) && t.startCame != nil {
+		close(t.startCame)
+	}
+}
+
+// Started reports whether the request, or the one it was sent for, has had a pooled connection of its
+// own.
+func (t *Timing) Started() bool {
+	return t != nil && (t.started.Load() || t.outer.Started())
+}
+
+// StartCame is closed once the request has had a pooled connection of its own.
+func (t *Timing) StartCame() <-chan struct{} {
+	t.startMu.Lock()
+	defer t.startMu.Unlock()
+	if t.startCame == nil {
+		t.startCame = make(chan struct{})
+		if t.started.Load() {
+			close(t.startCame)
+		}
+	}
+	return t.startCame
 }
 
 // AddUnconnectedWait adds one wait of a request that had had no connection until its end, which the

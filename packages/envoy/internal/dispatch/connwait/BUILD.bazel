@@ -6,6 +6,7 @@ go_library(
     name = "connwait",
     srcs = [
         "connwait.go",
+        "places.go",
         "refused_nohooks.go",
         "refused_testhooks.go",
     ],
@@ -20,7 +21,10 @@ go_library(
 go_test(
     name = "connwait_test",
     size = "small",
-    srcs = ["connwait_test.go"],
+    srcs = [
+        "connwait_test.go",
+        "places_test.go",
+    ],
     deps = [
         ":connwait",
         "//packages/envoy/internal/dispatch/accesslog",

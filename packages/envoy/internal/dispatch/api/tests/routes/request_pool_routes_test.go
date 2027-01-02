@@ -51,6 +51,8 @@ func requestPoolFaults(routes []core.ApiRoute, listed []string) []string {
 		case route.OnRequestPool && usecases.KeyedMethodForTest(route):
 			fault(name, "sets OnRequestPool and takes an Idempotency-Key: take the field out and add "+ownerPoolFile(name)+". Such a route moves once "+
 				"the tables of the kept answers are closed to requests")
+		case route.RunsNoStatement && !route.OnRequestPool:
+			fault(name, "sets RunsNoStatement without OnRequestPool: the field says that a route on the request pool needs no connection of it")
 		case route.OnRequestPool && file:
 			fault(name, "sets OnRequestPool and has a file: delete "+ownerPoolFile(name))
 		case file && (route.FullMembersOnly || !answersLimited):
@@ -109,6 +111,7 @@ func TestTheRequestPoolListRefusesEachFault(t *testing.T) {
 		{"moved, with a key", route(http.MethodPost, routing.SightPath, moved), false, "take the field out and add"},
 		{"for full members alone, with a file", route(http.MethodGet, routing.SightPath, marked), true, "needs no file"},
 		{"a class that refuses, with a file", route(http.MethodGet, routing.SightOpenOnly, nil), true, "needs no file"},
+		{"without a statement, off the request pool", route(http.MethodGet, routing.SightOpenOnly, func(route *core.ApiRoute) { route.RunsNoStatement = true }), false, "sets RunsNoStatement without OnRequestPool"},
 		{"a file and no route", nil, true, "is no route"},
 	} {
 		var listed []string
