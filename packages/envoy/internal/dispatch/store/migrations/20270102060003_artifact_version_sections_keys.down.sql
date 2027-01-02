@@ -1,4 +1,14 @@
--- Restores the function of artifacts as 20270101183001_agreements_documents made it.
+-- Restores the function of artifacts as 20270101183001_agreements_documents made it. That one passes no keys on to the
+-- sections, so a document that moves would leave its words with the keys of its old project, and this refuses while a section
+-- stands. artifact_version_unfold gives the lists back, a section at a time.
+do $$
+begin
+  if exists (select from public.artifact_version_sections) then
+    raise 'the search words of old versions stand in sections, which would keep the keys of their old project when a document moves'
+      using hint = 'Stop the fold (DISPATCH_VERSION_FOLD=off). Then run, until it gives no row: select artifact_version_unfold(artifact_id, section) from (select distinct artifact_id, section from artifact_version_sections limit 10) held';
+  end if;
+end
+$$;
 create or replace function public.artifacts_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare started text[]; passed bigint; strayed bigint;

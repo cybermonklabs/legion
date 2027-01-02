@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -56,6 +57,9 @@ func foldEveryDocument(t *testing.T, database *store.Store) (folded int) {
 		folded += report.Versions
 		if report.Left == 0 {
 			return folded
+		}
+		if report.Versions == 0 {
+			t.Fatalf("a fold moved no version, and %d are left", report.Left)
 		}
 	}
 }
@@ -101,6 +105,7 @@ func foldedWorld(t *testing.T) (w *searchAtCutWorld, cuts []asof.Cut) {
 		apitest.AwaitDatabasePast(t, w.database, cut.Time())
 		cuts = append(cuts, cut)
 	}
+	storetest.MakeVersionWords(t, w.database)
 	w.Fill(t, cuts[len(cuts)-1])
 	return w, cuts
 }

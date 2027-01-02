@@ -90,7 +90,7 @@ source_0_present boolean := false;
 source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
 
 begin
-if tg_op = 'UPDATE' then replacing := (new.artifact_id is distinct from old.artifact_id); copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
 t := new;
 t := new;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id)) then
@@ -120,4 +120,4 @@ create policy dispatch_other_roles on "public"."artifact_version_sections" using
 create policy dispatch_open_role on "public"."artifact_version_sections" to dispatch_open using (true) with check (true);
 
 -- Every row is stamped from the first insert, so there is no earlier row for the key fill.
-insert into public.key_fills (table_name, started_at, done_at) values ('artifact_version_sections', now(), now());
+insert into public.key_fills (table_name, started_at, done_at) values ('artifact_version_sections', now(), now()) on conflict (table_name) do nothing;

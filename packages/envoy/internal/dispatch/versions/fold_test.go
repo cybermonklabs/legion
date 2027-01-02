@@ -523,6 +523,14 @@ func TestSavesAndSearchesGoOnWhileOldVersionsAreFolded(t *testing.T) {
 	})
 	group.Go(func() error {
 		for range 40 {
+			if _, err := db.FillVersionWords(ctx); err != nil {
+				return fmt.Errorf("make the words of the saved versions: %w", err)
+			}
+		}
+		return nil
+	})
+	group.Go(func() error {
+		for range 40 {
 			report, err := versions.Fold(ctx, db.Pool, docs.TryLockDocumentRoom, noSpecs, versions.DefaultFoldLimits, passLogger(t))
 			if err != nil || report.Failed > 0 {
 				return fmt.Errorf("fold: %+v, %w", report, err)
@@ -533,6 +541,7 @@ func TestSavesAndSearchesGoOnWhileOldVersionsAreFolded(t *testing.T) {
 	if err := group.Wait(); err != nil {
 		t.Fatal(err)
 	}
+	storetest.MakeVersionWords(t, db)
 	foldToTheEnd(t, db)
 	if folded := foldedNumbers(t, db, id); !slices.Equal(folded, upTo(180)) {
 		t.Errorf("these versions are folded: %v, want 1 to 180", folded)
