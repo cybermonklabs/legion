@@ -22,8 +22,10 @@ import (
 const (
 	TourExclusionProject = "TOURROSTER"
 	TourExclusionService = "roster-reader"
-	InterruptTestSession = "6aa5f170-2fe7-4444-a65a-01da43530be1"
-	TourPrincipalLogin   = "verified-alice"
+	// TourInternalExclusionProject is the project whose roster the tour reads under /api/internal.
+	TourInternalExclusionProject = "TOURINNER"
+	InterruptTestSession         = "6aa5f170-2fe7-4444-a65a-01da43530be1"
+	TourPrincipalLogin           = "verified-alice"
 )
 
 const RunReportSubmissionPattern = "/issues/{key}/runs/{run}/reports"
