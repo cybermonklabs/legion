@@ -174,6 +174,7 @@ go_test(
     embedsrcs = ["testdata/unsafe-on-main-signatures.txt"],
     race = "on",  # keep
     services = ["postgres"],
+    tags = ["cpu:4"],  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/asks",

@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "go_test")
-load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skipped_tests", "test_parts")
+load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "SHARD_TAGS", "skipped_tests", "test_parts")
 
 # gazelle:build_tags testhooks
 
@@ -21,7 +21,7 @@ go_test(
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 3,  # keep
-    tags = ["resources:memory:9600"],  # keep
+    tags = SHARD_TAGS,  # keep
     tools = [
         "git",
         "postgresql",

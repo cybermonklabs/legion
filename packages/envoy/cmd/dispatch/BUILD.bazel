@@ -2625,7 +2625,7 @@ dispatch_build_test(
     shard_count = 19,
     tag = "twobuild",
     tags = [
-        "cpu:2",
+        "cpu:3",
         "resources:memory:3700",
         "x86_64",
     ],

@@ -29,6 +29,11 @@ _ALONE = [
     "exclusive-if-local",
 ]
 
+SHARD_TAGS = [
+    "cpu:5",
+    "resources:memory:9600",
+]
+
 # What a test of these packages may read beside its own package's files.
 API_DATA = [
     "//packages/contracts:files_schemas_dispatch_openapiany_all",
