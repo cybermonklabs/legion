@@ -12,6 +12,7 @@ import (
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:       http.MethodGet,
 	Pattern:      "/api/v1/agents/{session_id}/artifacts/{slug}",
+	Ended:        routing.EndedV1,
 	Caller:       routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:        routing.SightOpenOnly,
 	Description:  "Read an agent's conversation's file or image and its versions by slug. A conversation the caller may not read answers 404 ARTIFACT_NOT_FOUND, as one that holds no such file.",

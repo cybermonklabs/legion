@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
@@ -201,6 +202,9 @@ func (r *router) writeNoRoute(w http.ResponseWriter, req *http.Request) {
 		code = apicode.NoRoute
 	case endedV1:
 		code, message, hint = apicode.APIV1Ended, apiV1EndedRefusal(call, r.successorOfV1(req)), "GET /api/v2"
+	}
+	if endedV1 || endedV2 {
+		testcall.Note(req)
 	}
 	if (endedV1 || endedV2) && webcaps.RequestNamesPageBuild(req) {
 		message, hint = endedPageMessage, message
