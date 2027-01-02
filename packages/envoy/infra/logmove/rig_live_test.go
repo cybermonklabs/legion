@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,7 +40,15 @@ func user(name, password string, grant natsgrant.Permissions) string {
 	return fmt.Sprintf(`{user: %s, password: %s, permissions: {publish: {allow: %s, deny: %s}, subscribe: {allow: %s}}}`, name, password, list(grant.Publish), list(grant.PublishDeny), list(grant.Subscribe))
 }
 
-func newServers() string {
+func nativeLayout(t *testing.T) natslayout.Layout {
+	t.Helper()
+	layout, err := natslayout.Declared(natslayout.StepNative, natslayout.Inputs{})
+	require.NoError(t, err)
+	return layout
+}
+
+func newServers(t *testing.T) string {
+	t.Helper()
 	var all strings.Builder
 	account := func(name string, users ...string) {
 		fmt.Fprintf(&all, `  %s { jetstream: enabled, users: [%s], imports: [
@@ -50,9 +57,14 @@ func newServers() string {
     {service: {account: HUB_LINK, subject: "$JS.FC.*.*.*"}}
     {stream: {account: HUB_LINK, subject: "MIRROR.>"}}
   ]}
-`, name, strings.Join(users, ", "), oldAPI)
+`, name, strings.Join(users, ", "), natslayout.OldHubAPI)
 	}
-	for name, streams := range accounts {
+	layout, stores := nativeLayout(t), map[string][]string{}
+	for _, stream := range natslayout.MovedStores() {
+		name := layout.AccountOf(stream)
+		stores[name] = append(stores[name], stream)
+	}
+	for name, streams := range stores {
 		operator := natslayout.OperatorUser(name)
 		account(name, user(operator, natscred.ServiceUser, natsgrant.LogMoveTarget(streams)), fmt.Sprintf("{user: %[1]s, password: %[1]s}", name))
 	}
@@ -66,7 +78,7 @@ accounts {
 }
 no_auth_user: plain
 leafnodes { listen: "127.0.0.1:-1", authorization { user: link, password: link, account: HUB_LINK } }
-`, all.String(), oldAPI)
+`, all.String(), natslayout.OldHubAPI)
 }
 
 type hubs struct {
@@ -78,7 +90,7 @@ type hubs struct {
 
 func startHubs(t *testing.T) *hubs {
 	t.Helper()
-	h := &hubs{new: storeRoom.StartNamedCluster(t, "new-native", 3, newServers(), "")}
+	h := &hubs{new: storeRoom.StartNamedCluster(t, "new-native", 3, newServers(t), "")}
 	var remotes []string
 	for _, server := range h.new.Servers {
 		remotes = append(remotes, fmt.Sprintf("%q", "nats-leaf://link:link@127.0.0.1:"+strconv.Itoa(varz(t, server).LeafNode.Port)))
@@ -90,7 +102,7 @@ accounts {
 }
 leafnodes { remotes: [ { urls: [%s], account: ALL } ] }
 no_auth_user: plain
-`, oldAPI, user("mover", "mover", natsgrant.LogMoveSource([]string{"*"})), user(natscred.ServiceUser, natscred.ServiceUser, natsgrant.LogMoveSource(slices.Concat(slices.Collect(maps.Values(accounts))...))),
+`, natslayout.OldHubAPI, user("mover", "mover", natsgrant.LogMoveSource([]string{"*"})), user(natscred.ServiceUser, natscred.ServiceUser, natsgrant.LogMoveSource(natslayout.MovedStores())),
 		user(natscred.ConnectionCutUser, natscred.ServiceUser, natsgrant.ConnectionCut()), strings.Join(remotes, ", ")), "")
 	h.oldAt, h.newAt = connect(t, h.old, "plain", ""), connect(t, h.new, "moved", "")
 	h.source, h.target = connect(t, h.old, "mover", natsgrant.OperatorInbox), connect(t, h.new, "mover", natsgrant.OperatorInbox)
@@ -393,7 +405,7 @@ func (w world) Leave(context.Context) error {
 
 func (s *scene) move(l *life) *Move {
 	m := &Move{
-		Old: mortal{s.source, l, "old"}, World: world{s, l}, API: oldAPI, Deliver: func(stream string) string { return mirrorPrefix + stream },
+		Old: mortal{s.source, l, "old"}, World: world{s, l}, API: natslayout.OldHubAPI, Deliver: natslayout.MirrorDelivery,
 		Limit: 30 * time.Second, Say: func(format string, args ...any) { s.t.Logf("%s: "+format, append([]any{s.tag}, args...)...) },
 	}
 	for _, store := range s.stores {

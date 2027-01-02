@@ -23,8 +23,6 @@ import (
 )
 
 const (
-	oldAPI        = "$JS.OLD.API"
-	mirrorPrefix  = "MIRROR."
 	longestWait   = time.Minute
 	dialWait      = 10 * time.Second
 	reconnectWait = 250 * time.Millisecond
@@ -176,16 +174,11 @@ func parse(word string, args []string) (o options, err error) {
 
 func (o options) chosen() ([]string, error) {
 	if o.stores == "" {
-		var all []string
-		for _, streams := range accounts {
-			all = append(all, streams...)
-		}
-		slices.Sort(all)
-		return all, nil
+		return slices.Sorted(slices.Values(natslayout.MovedStores())), nil
 	}
 	named := strings.Split(o.stores, ",")
 	for _, stream := range named {
-		if accountOf(stream) == "" {
+		if !slices.Contains(natslayout.MovedStores(), stream) {
 			return nil, fmt.Errorf("--stores names %q, which is no store of the move", stream)
 		}
 	}
@@ -212,14 +205,18 @@ func (o options) run(ctx context.Context, word string, kube func() (kubernetes.I
 	if err != nil {
 		return err
 	}
-	m := &Move{Old: old, API: oldAPI, Deliver: func(stream string) string { return mirrorPrefix + stream }, Limit: o.limit, Say: say}
+	m := &Move{Old: old, API: natslayout.OldHubAPI, Deliver: natslayout.MirrorDelivery, Limit: o.limit, Say: say}
 	streams, err := o.chosen()
+	if err != nil {
+		return err
+	}
+	layout, err := natslayout.Declared(natslayout.StepNative, natslayout.Inputs{})
 	if err != nil {
 		return err
 	}
 	sides := map[string]Conn{}
 	for _, stream := range streams {
-		account := accountOf(stream)
+		account := layout.AccountOf(stream)
 		to, held := sides[account]
 		if !held {
 			if to, err = connect("new", o.newServers, natslayout.OperatorUser(account), natsgrant.OperatorInbox); err != nil {

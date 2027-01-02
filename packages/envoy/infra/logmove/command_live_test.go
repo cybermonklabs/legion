@@ -43,7 +43,7 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	for _, name := range streams {
 		config, known := declared[name]
 		if !known {
-			bucket := strings.TrimPrefix(name, keyValue)
+			bucket := strings.TrimPrefix(name, "KV_")
 			values, known := bus.CopiedBucketConfig(bucket, 3)
 			if !known {
 				values = nats.KeyValueConfig{Bucket: bucket, TTL: 3 * time.Minute, Storage: nats.FileStorage, Replicas: 3}
@@ -106,7 +106,7 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	require.Equal(t, "new", service.Spec.ExternalName)
 
 	for _, name := range streams {
-		at := connect(t, h.new, accountOf(name), "")
+		at := connect(t, h.new, nativeLayout(t).AccountOf(name), "")
 		after, err := readStream(t.Context(), at, name)
 		require.NoError(t, err)
 		require.NotNil(t, after, name)
