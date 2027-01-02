@@ -3,13 +3,12 @@ package api
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -18,10 +17,9 @@ import (
 // GitHubReader is what one signed-in person may read through the GitHub proxy, which the router
 // serves beside the table and so with no viewer of the table's.
 //
-// It hides a pull request or an issue of GitHub's as core.PullRequestSight says. A repository is hidden
-// where only projects that the person does not see use the asked name, or the name that GitHub gives the
-// repository now, but for a number in it that an issue the person sees holds or links, and for a commit of
-// such a pull request.
+// It hides a pull request or an issue of GitHub's as core.PullRequestSight says, and a repository as
+// delivery.HidesRepository does, but for a number in it that an issue the person sees holds or links, and
+// for a commit of such a pull request.
 type GitHubReader struct {
 	database      *store.Store
 	viewer        model.Viewer
@@ -130,19 +128,5 @@ func (g GitHubReader) pullRequestsAt(ctx context.Context, repository, commit str
 
 func (g GitHubReader) hidesRepository(ctx context.Context, repository string) (bool, error) {
 	defer core.AuthTimeOf(ctx).Span()()
-	rows, err := g.database.Pool.Query(ctx, `select name from public.pull_request_repository_names(array[lower($1)]) where present`, repository)
-	if err != nil {
-		return false, fmt.Errorf("read the present name of %s: %w", repository, err)
-	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return false, fmt.Errorf("read the present name of %s: %w", repository, err)
-	}
-	for _, name := range names {
-		projects, err := events.RepositoryProjects(ctx, g.database.Pool, name)
-		if err != nil || len(projects) > 0 && !slices.ContainsFunc(projects, g.viewer.Reads) {
-			return err == nil, err
-		}
-	}
-	return false, nil
+	return delivery.HidesRepository(ctx, g.database.Pool, repository, g.viewer.Sees)
 }

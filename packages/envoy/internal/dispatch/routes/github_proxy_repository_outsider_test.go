@@ -31,7 +31,8 @@ import (
 //   - for the checks and the workflow runs of a commit that is, or was, the head of such pull requests
 //     alone, also where the head is stored under a name that the repository had before;
 //   - for a repository that only VAULT names, by an issue or as its default, also by a name that it had before
-//     and that HUB's issue names, which is answered before GitHub is asked.
+//     and that HUB's issue names, which is answered before GitHub is asked, and where VAULT names it by
+//     another name than the asked one alone and nobody names the asked one.
 //
 // GitHub's own 404 comes instead for such a number under the name that its repository had before, and
 // for an issue under the number that it had before. It also comes in a repository that only VAULT names,
@@ -42,9 +43,10 @@ import (
 // Beside each stands what both members go on reading: a number that an issue of HUB's holds or links, in
 // VAULT's own repository too, also by the address of its files or of a comment, one that only begins a
 // number that VAULT's issue links, one whose title names a key of HUB's or of no project, a commit that a
-// pull request of HUB's also has, and a repository that no project names. The listed member reads it all,
-// and so does the other one while VAULT is public. Where GitHub fails to answer the branch of a pull request
-// read as an issue, the other one is told of the failure and not of the title.
+// pull request of HUB's also has, a repository that no project names, and one that HUB names by the asked name
+// while VAULT names it by another and Dispatch stores no rename. The listed member reads it all, and so does
+// the other one while VAULT is public. Where GitHub fails to answer the branch of a pull request read as an
+// issue, the other one is told of the failure and not of the title.
 func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -123,8 +125,16 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 		(source, source_key, repository_id, repository, previous_repository, action, observed_at, last_observed_at) values
 		('github_delivery', 'web', 51, 'acme/web', 'acme/was-web', 'renamed', now(), now()),
 		('github_delivery', 'vault', 52, 'acme/vault', 'acme/was-vault', 'renamed', now(), now()),
-		('github_delivery', 'burrow', 53, 'acme/burrow', 'acme/warren', 'renamed', now(), now())`)
+		('github_delivery', 'burrow', 53, 'acme/burrow', 'acme/warren', 'renamed', now(), now()),
+		('github_delivery', 'drey', 56, 'acme/drey', 'acme/sett', 'renamed', now(), now())`)
 	proxyExec(t, database, "name acme/warren for HUB's issue", `update issues set repo = 'acme/warren' where key = 'HUB-1'`)
+	proxyExec(t, database, "file an issue for each of four more repositories", `insert into issues (key, project_key, number, title, status, created_by, rank, repo)
+		select project || '-' || number, project, number, 'A title', 'todo', '{"kind":"system","id":"test"}', 'U' || number, repo
+		from (values ('VAULT', 91, 'acme/den'), ('HUB', 92, 'acme/lair'), ('VAULT', 93, 'acme/hollow'), ('VAULT', 94, 'acme/sett')) filed (project, number, repo)`)
+	proxyExec(t, database, "store two names of a repository, and no rename", `insert into github_repository_observations
+		(source, source_key, repository_id, queried_repository, visibility, observed_at, last_observed_at) values
+		('repository_authority_rest', 'den', 54, 'acme/den', 'PUBLIC', now(), now()), ('repository_authority_rest', 'lair', 54, 'acme/lair', 'PUBLIC', now(), now()),
+		('repository_authority_rest', 'hollow', 55, 'acme/hollow', 'PUBLIC', now(), now()), ('repository_authority_rest', 'nest', 55, 'acme/nest', 'PUBLIC', now(), now())`)
 	oldHead, oldFormer, twoNamesHead, oldVaultHead := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
 	for at, stored := range map[int]struct{ repo, commit, issue string }{
 		830: {"acme/was-web", oldHead, "VAULT-1"}, 832: {"acme/web", twoNamesHead, "VAULT-1"}, 833: {"acme/was-web", twoNamesHead, "HUB-1"}, 903: {"acme/was-vault", oldVaultHead, "HUB-1"},
@@ -151,6 +161,8 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 		missing[proxyRead{number(vault, kind, 908), ""}] = number(web, kind, 888)
 		missing[proxyRead{number(burrow, kind, 901), ""}] = number(none, kind, 901)
 		missing[proxyRead{number(warren, kind, 901), ""}] = number(none, kind, 901)
+		missing[proxyRead{number("acme/nest", kind, 901), ""}] = number(none, kind, 901)
+		missing[proxyRead{number("acme/drey", kind, 901), ""}] = number(none, kind, 901)
 	}
 	missing[proxyRead{checks(vault, oldVaultHead), ""}] = checks(none, oldVaultHead)
 	missing[proxyRead{number(oldWeb, "issues", proxyTransferred), ""}] = number(oldWeb, "issues", 888)
@@ -188,7 +200,7 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 		{number(vault, "issues", 903), ""}, {number(vault, "pulls", 918), ""}, {number(vault, "issues", 919), ""}, {number(vault, "pulls", 904), ""}, {checks(vault, visibleHead), ""}, {runs(vault, visibleHead), ""},
 		{number(oldWeb, "pulls", 802), ""}, {number(oldWeb, "issues", 802), ""}, {number(oldVault, "issues", 903), ""},
 		{number(vault, "pulls", 906), ""}, {checks(vault, linkedHead), ""}, {runs(vault, linkedHead), ""},
-		{"repos/acme/open/pulls/901", ""}, {checks("acme/open", noHead), ""}, {runs("acme/open", noHead), ""},
+		{number("acme/lair", "pulls", 901), ""}, {number("acme/lair", "issues", 901), ""}, {"repos/acme/open/pulls/901", ""}, {checks("acme/open", noHead), ""}, {runs("acme/open", noHead), ""},
 	}
 	all := slices.Concat(hidden, open)
 	answers := func(login string, reads []proxyRead) map[proxyRead]string {
@@ -229,7 +241,7 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 	setProxyVisibility(t, database, "VAULT", model.ProjectPrivate)
 	requireBefore("the listed member once VAULT is private", proxyListed, all)
 	requireBefore("the outsider once VAULT is private", proxyOutside, slices.Concat(open, gone))
-	named := regexp.MustCompile(`acme/(vault|burrow|warren|none)|no commit found for sha: [0-9a-f]+`)
+	named := regexp.MustCompile(`acme/(vault|burrow|warren|nest|drey|none)|no commit found for sha: [0-9a-f]+`)
 	for read, answer := range answers(proxyOutside, hidden) {
 		twin := proxyRead{missing[read], ""}
 		if want := answers(proxyOutside, []proxyRead{twin})[twin]; named.ReplaceAllString(strings.ToLower(answer), "") != named.ReplaceAllString(strings.ToLower(want), "") {

@@ -32,7 +32,7 @@ select a.repo, other.name, coalesce(other.name = (select lower(last.repository) 
 		where answered.source = 'repository_authority_rest' and answered.repository_id = a.repository_id and not exists (
 			select from public.github_repository_observations known
 			where known.source = 'github_delivery' and known.repository_id = a.repository_id
-				and lower(answered.queried_repository) in (lower(known.repository), lower(known.previous_repository))))) last), true)
+				and lower(answered.queried_repository) in (lower(known.repository), lower(known.previous_repository))))) last), false)
 from asked a cross join lateral (
 	select distinct lower(stored.name) as name from public.github_repository_observations o
 	cross join lateral (values (o.repository), (o.previous_repository), (o.queried_repository)) stored(name)
@@ -57,21 +57,25 @@ with viewer as materialized (
 		select regexp_replace(lower(l.repo), '\.git$', '') as repo, l.number, l.place
 		from unnest(p_repos, p_numbers) with ordinality l(repo, number, place)
 	) p)) n
+), unused_names as materialized (
+	select n.asked from item_names n
+	where n.present and exists (select from item_names other where other.asked = n.asked and not other.present)
+	group by n.asked having not bool_or(public.pull_request_repository_named_unseen(n.repo, '{}'))
 ), item_listed as materialized (
-	select n.repo, p.number, p.place, n.own, n.present
+	select n.repo, p.number, p.place, n.own, n.present or exists (select from unused_names u where u.asked = n.asked) as counts
 	from item_names n join (
 		select regexp_replace(lower(l.repo), '\.git$', '') as repo, l.number, l.place
 		from unnest(p_repos, p_numbers) with ordinality l(repo, number, place)
 	) p on p.repo = n.asked
 ), claims as materialized (
-	select p.repo, p.number, p.place, p.own, p.present, held.*
+	select p.repo, p.number, p.place, p.own, p.counts, held.*
 	from item_listed p cross join lateral public.pull_request_item_current_claims(p.repo, p.number) held
 ), named as materialized (
 	select r.repo, public.pull_request_repository_named_unseen(r.repo, (select v.projects from viewer v)) as unseen
 	from (select distinct c.repo from claims c where c.words_unread or not c.observed) r
 ), judged as materialized (
 	select c.place, c.own, c.words_unread, c.observed as observed, d.hidden, d.target_project_keys,
-		case when d.unobserved_kind and not c.present then exists (select distinct l.issue_key
+		case when d.unobserved_kind and not c.counts then exists (select distinct l.issue_key
 		from public.issue_external_links l
 		where substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') is not null
 			and substring(lower(l.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$') = any(array[(c.repo)::text || '.git/pull/' || (c.number)::text, case when right((c.repo)::text, 4) <> '.git' then (c.repo)::text || '/pull/' || (c.number)::text end, (c.repo)::text || '.git/issues/' || (c.number)::text, case when right((c.repo)::text, 4) <> '.git' then (c.repo)::text || '/issues/' || (c.number)::text end]))

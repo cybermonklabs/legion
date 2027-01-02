@@ -36,18 +36,22 @@ func pullRequestItemUsesSQL(asked, viewer, relations, claims, observed string) s
 ), item_names as materialized (
 	select n.asked, n.name = n.asked as own, case n.name when n.asked then n.name else regexp_replace(n.name, '\.git$', '') end as repo, n.present
 	from public.pull_request_repository_names(array(select distinct p.repo from ` + asked + `)) n
+), unused_names as materialized (
+	select n.asked from item_names n
+	where n.present and exists (select from item_names other where other.asked = n.asked and not other.present)
+	group by n.asked having not bool_or(public.pull_request_repository_named_unseen(n.repo, '{}'))
 ), item_listed as materialized (
-	select n.repo, p.number, p.place, n.own, n.present
+	select n.repo, p.number, p.place, n.own, n.present or exists (select from unused_names u where u.asked = n.asked) as counts
 	from item_names n join ` + asked + ` on p.repo = n.asked
 ), ` + relations + `claims as materialized (
-	select p.repo, p.number, p.place, p.own, p.present, held.*
+	select p.repo, p.number, p.place, p.own, p.counts, held.*
 	from item_listed p cross join lateral ` + claims + ` held
 ), named as materialized (
 	select r.repo, public.pull_request_repository_named_unseen(r.repo, (select v.projects from viewer v)) as unseen
 	from (select distinct c.repo from claims c where c.words_unread or not ` + observed + `) r
 ), judged as materialized (
 	select c.place, c.own, c.words_unread, ` + observed + ` as observed, d.hidden, d.target_project_keys,
-		case when d.unobserved_kind and not c.present then exists (` + refs.GitHubItemLinkIssueKeysSQL("c.repo", "c.number") + `)
+		case when d.unobserved_kind and not c.counts then exists (` + refs.GitHubItemLinkIssueKeysSQL("c.repo", "c.number") + `)
 			else d.unobserved_kind end as unobserved_kind
 	from claims c cross join viewer v cross join lateral (
 ` + pullRequestItemDecisionQuery(observed) + `
