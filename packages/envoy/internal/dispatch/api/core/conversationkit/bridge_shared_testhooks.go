@@ -17,7 +17,7 @@ func CommentStoreWriteWrittenForTest(v *CommentStoreWrite) graphstore.Uncaused {
 
 var CommentStoredForTest = CommentStored
 
-const FailedAttemptTimesSQLForTest = failedAttemptTimesSQL
+var FailedAttemptTimesSQLForTest = failedAttemptTimesSQL
 
 var IntervalOfForTest = IntervalOf
 

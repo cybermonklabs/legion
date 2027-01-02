@@ -91,7 +91,7 @@ func failedCommentAttempts(comments []model.Comment) []FailedAttempt {
 	return failed
 }
 
-const failedAttemptTimesSQL = `
+var failedAttemptTimesSQL = `
 		select post_id::text, target, attempt, min(` + firstTryThatSentSQL + `), max(settled_at)
 		from delivery_intents
 		where post_kind = any($1::text[]) and post_id = any($2::uuid[]) and state = any($3::text[])
