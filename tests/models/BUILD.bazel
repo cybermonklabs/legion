@@ -394,6 +394,7 @@ with_tools_test(
         "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
         "lock-order",
     ],
+    command_case = True,
     data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
     deadline = 59,
     env = {"MODELS_JOB_LIMIT": "4"},

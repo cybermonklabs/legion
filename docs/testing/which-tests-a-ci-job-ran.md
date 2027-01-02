@@ -84,7 +84,7 @@ A Go case's time is its native case file's seconds, less the time it waited for 
 Without a case file for it, the step uses the Go XML time, or the longest case of its suite when `test.log` is missing or holds the Go runner's own framed `=== PAUSE` line for the test, and names a missing log.
 A missing or malformed case file gives a warning, and the XML time stays.
 Bazel's own placeholder report counts only when the attempt's complete `go-cases.jsonl` timed a case, or when the action declares the native Go case adapter and a native case file at the top of the attempt's `casecap` outputs timed a case; every such file of a passed attempt must be complete.
-The step also reads the native runs that a Bun report lists.
+The step also reads each native Go case file, `go-<n>.jsonl`, that Bazel lists among an attempt's outputs, in a Bun action as in a Go one.
 For an unreadable failed attempt in a failed target, it names the attempt and leaves its timing unjudged.
 The timing step can fail the job independently of `Build and test`.
 
