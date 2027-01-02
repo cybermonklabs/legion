@@ -6,7 +6,15 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 
 usage() {
-  printf '%s\n' 'Usage: task-end-live.sh [--target scratch|deployed] [--control wrong-topic|no-stop] [--evidence DIR]'
+  printf '%s\n' 'Usage: task-end-live.sh [--target scratch|deployed] [--control wrong-topic|no-stop] [--evidence DIR]' \
+    '' \
+    '--target deployed creates a root on TASK_END_PROJECT and approves its spec and verification.md, so the' \
+    'Dispatch credential must hold the approve scope: without it Dispatch answers OAUTH_SCOPE_REQUIRED. With' \
+    'TASK_END_DISPATCH_VIA=cli the script reads the scopes from dispatch whoami and stops before it creates' \
+    'anything when approve is missing. The stop of s is a release close, which Dispatch takes only from a' \
+    'signed-in person or the project'"'"'s daemon; a refused close prints STOP REFUSED and the stopped line reads' \
+    'MISSING. Run it only on a project whose controller has agreed to a new root. See' \
+    'scripts/e2e/docs/task-end-live.md.'
 }
 
 target=scratch
@@ -113,10 +121,20 @@ note() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$1" | tee -a "$log" >&2; }
 line() { printf '%s\n' "$1" | tee -a "$log" >&2; }
 die() { line "FAIL: $1"; verdict 1; }
 
-# dispatch METHOD PATH [JSON]: one call with the person's token, which goes to curl on stdin and
-# never on a command line. It prints the answer and fails on a status of 400 or more.
+# dispatch METHOD PATH [JSON]: one call as the person. With TASK_END_DISPATCH_TOKEN_FILE the
+# person's token goes to curl on stdin and never on a command line. With TASK_END_DISPATCH_VIA=cli
+# the call goes through `dispatch api`, under the credential of the session that runs the script.
+# It prints the answer and fails on a status of 400 or more.
 dispatch() {
   local method=$1 path=$2 body=${3:-}
+  if [[ ${TASK_END_DISPATCH_VIA:-} == cli ]]; then
+    if [[ $method == GET ]]; then
+      (cd "$dispatch_cwd" && command dispatch api --path "$path")
+    else
+      printf '%s' "$body" | (cd "$dispatch_cwd" && command dispatch api --path "$path" --method "$method" --body-file -)
+    fi
+    return
+  fi
   local config=(-sS --fail-with-body -X "$method" -H 'Content-Type: application/json')
   [[ -n $body ]] && config+=(--data-binary "$body")
   printf 'header = "Authorization: Bearer %s"\n' "$dispatch_token" |
@@ -124,7 +142,12 @@ dispatch() {
 }
 
 workflow() { dispatch GET "/api/v2/issues/$key/workflow"; }
-slot() { workflow | jq -c --arg id "$1" '.tasks[] | select(.id == $id)'; }
+# slot prints the plan slot of one task. Dispatch also lists the project's default tasks (keys
+# under default/), which the plan replaces or cancels; they are not the fixture's tasks.
+slot() { workflow | jq -c --arg id "$1" '[.tasks[] | select(.id == $id and ((.key // "") | startswith("default/") | not))] | last // empty'; }
+# default_ends counts the default tasks that a plan version cancelled with a reason: each is an
+# end that the daemon tells, beside the fixture's own.
+default_ends() { jq '[.tasks[] | select(((.key // "") | startswith("default/")) and .cancelled and (.cancel_reason // "") != "" and .cancellation != null)] | length'; }
 
 # until_within SECONDS WHAT CMD...: CMD every 10 s until it succeeds; false after SECONDS.
 until_within() {
@@ -157,29 +180,64 @@ lane() {
   local query
   query=$(printf "SELECT toString(min(at)), any(session) FROM %s WHERE project = '%s' AND issue_key = '%s' AND %s GROUP BY deployment, run, outbox_key ORDER BY min(at) FORMAT TSV" \
     "${TASK_END_CLICKHOUSE_TABLE:-events.legion_worker_events_public}" "$project" "$key" "$1")
-  printf 'user = "%s:%s"\n' "$ch_user" "$ch_password" |
-    curl -K - -sS --fail-with-body --data-binary "$query" "$ch_url/"
+  if [[ -n ${TASK_END_CLICKHOUSE_TOKEN_FILE:-} ]]; then
+    printf 'header = "Authorization: Bearer %s"\n' "$ch_token" |
+      curl -K - -sS --fail-with-body --data-binary "$query" "$ch_url/"
+  else
+    printf 'user = "%s:%s"\n' "$ch_user" "$ch_password" |
+      curl -K - -sS --fail-with-body --data-binary "$query" "$ch_url/"
+  fi
 }
 
 run_deployed() {
   local name
-  for name in TASK_END_DISPATCH_URL TASK_END_DISPATCH_TOKEN_FILE TASK_END_PROJECT TASK_END_REPO \
-    TASK_END_CLICKHOUSE_URL TASK_END_CLICKHOUSE_USER TASK_END_CLICKHOUSE_PASSWORD_FILE; do
+  local -a required=(TASK_END_PROJECT TASK_END_REPO TASK_END_CLICKHOUSE_URL)
+  if [[ ${TASK_END_DISPATCH_VIA:-} == cli ]]; then
+    required+=(TASK_END_DISPATCH_CWD)
+  else
+    required+=(TASK_END_DISPATCH_URL TASK_END_DISPATCH_TOKEN_FILE)
+  fi
+  if [[ -z ${TASK_END_CLICKHOUSE_TOKEN_FILE:-} ]]; then
+    required+=(TASK_END_CLICKHOUSE_USER TASK_END_CLICKHOUSE_PASSWORD_FILE)
+  fi
+  for name in "${required[@]}"; do
     [[ -n ${!name:-} ]] || { printf 'FAIL setup: %s is required for --target deployed\n' "$name" >&2; exit 2; }
   done
   for name in curl jq; do
     command -v "$name" >/dev/null || { printf 'FAIL setup: %s is required\n' "$name" >&2; exit 2; }
   done
-  dispatch_url=${TASK_END_DISPATCH_URL%/} project=$TASK_END_PROJECT
-  dispatch_token=$(<"$TASK_END_DISPATCH_TOKEN_FILE")
-  ch_url=${TASK_END_CLICKHOUSE_URL%/} ch_user=$TASK_END_CLICKHOUSE_USER
-  ch_password=$(<"$TASK_END_CLICKHOUSE_PASSWORD_FILE")
+  project=$TASK_END_PROJECT
+  if [[ ${TASK_END_DISPATCH_VIA:-} == cli ]]; then
+    command -v dispatch >/dev/null || { printf 'FAIL setup: TASK_END_DISPATCH_VIA=cli needs the dispatch command\n' >&2; exit 2; }
+    dispatch_cwd=$TASK_END_DISPATCH_CWD
+  else
+    dispatch_url=${TASK_END_DISPATCH_URL%/}
+    dispatch_token=$(<"$TASK_END_DISPATCH_TOKEN_FILE")
+  fi
+  ch_url=${TASK_END_CLICKHOUSE_URL%/}
+  if [[ -n ${TASK_END_CLICKHOUSE_TOKEN_FILE:-} ]]; then
+    ch_token=$(<"$TASK_END_CLICKHOUSE_TOKEN_FILE")
+  else
+    ch_user=$TASK_END_CLICKHOUSE_USER
+    ch_password=$(<"$TASK_END_CLICKHOUSE_PASSWORD_FILE")
+  fi
   summary=$log
   local role=architect
   [[ $control == wrong-topic ]] && role=implementer
   local stamp started
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
   started=$(date -u +%FT%TZ)
+  # The fixture approves its spec and verification.md, so the credential must hold Dispatch's
+  # approve scope; without it Dispatch answers OAUTH_SCOPE_REQUIRED after the root exists. Check the
+  # session's credential first, so a run without the scope creates nothing.
+  if [[ ${TASK_END_DISPATCH_VIA:-} == cli ]]; then
+    local scopes
+    scopes=$(cd "$dispatch_cwd" && command dispatch whoami 2>&1) || { printf 'FAIL setup: dispatch whoami: %s\n' "$scopes" >&2; exit 2; }
+    if ! grep -Eq '\bapprove\b' <<<"$scopes"; then
+      printf 'FAIL setup: this credential lacks the approve scope that the spec approval needs (Dispatch answers OAUTH_SCOPE_REQUIRED); nothing was created. dispatch whoami: %s\n' "$(tr '\n' ' ' <<<"$scopes")" >&2
+      exit 2
+    fi
+  fi
 
   local spec
   spec=$(printf '%s\n' "# Task-end exercise $stamp" '' '## Summary' '' \
@@ -195,9 +253,12 @@ run_deployed() {
   [[ $key != null && $spec_id != null ]] || die "the created issue names no key or spec: $created"
   note "TASK-END root $key in $project (repository $TASK_END_REPO); the read is the $role's worker lane"
   local block="dispatch://$key/artifact/plan-md#b-"
-  local plan
-  plan=$(printf ':::plan_task{#w role="implementer" merges="false"}\nWrite task-end/%s.txt holding the word w, commit it to the issue branch, and report it.\n:::\n\n:::plan_task{#s role="implementer" needs="%s" merges="false"}\nWait. A person stops this task; do not report it.\n:::\n\n:::plan_task{#r role="tester" needs="%s" attests="%s"}\nWait for s, then check it.\n:::\n' \
-    "$stamp" "${block}w" "${block}s" "${block}s")
+  # One unmerged work task (w), which a and r attest. a ends done after w. s runs a task type that
+  # holds no work (TASK_END_STOP_ROLE, a role of the project that reads and reports only), so a
+  # person can stop it while it runs. r waits for s, so a later plan version removes it unstarted.
+  local plan stop_role=${TASK_END_STOP_ROLE:-ci-reader}
+  plan=$(printf ':::plan_task{#w role="implementer" merges="false"}\nWrite task-end/%s.txt holding the word w, commit it to the issue branch, and report it.\n:::\n\n:::plan_task{#a role="tester" needs="%s" attests="%s"}\nCheck that task-end/%s.txt on the issue branch holds the word w, and report the check.\n:::\n\n:::plan_task{#s role="%s" needs="%s"}\nWait. A person stops this task; do not report it.\n:::\n\n:::plan_task{#r role="tester" needs="%s" attests="%s"}\nWait for s, then check task-end/%s.txt again.\n:::\n' \
+    "$stamp" "${block}w" "${block}w" "$stamp" "$stop_role" "${block}a" "${block}s" "${block}w" "$stamp")
   dispatch POST "/api/v1/issues/$key/artifacts" "$(jq -nc --arg c "$plan" '{name: "plan.md", content: $c}')" >/dev/null || die 'write plan.md'
   local check verification
   check=':::check{#c-exercise when="before_merge" surface="cli" run="scripts/e2e/task-end-live.sh --target deployed" negative_control="scripts/e2e/task-end-live.sh --target deployed --control no-stop"}'$'\n''Each end of a task of this root told its architect once.'$'\n'':::'
@@ -206,44 +267,75 @@ run_deployed() {
   dispatch POST "/api/v1/artifacts/$spec_id/reviews" '{"state":"approved"}' >/dev/null || die 'approve the spec'
   dispatch POST "/api/v1/artifacts/$verification/reviews" '{"state":"approved"}' >/dev/null || die 'approve verification.md'
   dispatch PATCH "/api/v1/issues/$key" '{"status":"todo","labels":["legion"]}' >/dev/null || die 'move the root to todo with the legion label'
-  note "TASK-END fixture: spec and verification approved, plan.md holds w, s and r; the architect registers it"
+  note "TASK-END fixture: spec and verification approved, plan.md holds w, a, s and r; the architect registers it"
 
   # Each end opens a window at the step that drives it; the next step waits until the worker lane
-  # holds one delivered task-finished notice more, or the notice window passes. A delivery belongs
-  # to the window it falls in, so a late notice reads MISSING for its own end and never passes for
-  # the next one, and a repeated one reads REPEATED.
-  local -a steps=() tasks=() outcomes=() reasons=() began=()
+  # holds as many delivered task-finished notices as ends so far, or the notice window passes. A
+  # delivery belongs to the window it falls in, so a late notice reads MISSING for its own end and
+  # never passes for the next one, and a repeated one reads REPEATED. The first window holds the
+  # default tasks that the architect's first plan version cancels with a reason: those are ends
+  # too, and Dispatch's final workflow says how many.
+  # A window is bounded on the lane's own clock: it holds the deliveries after the last one the
+  # lane held when the window opened, up to the last one it held when the next window opened. A
+  # bound on this machine's clock would split a delivery from its window by clock skew, or by a
+  # delivery and the next window's opening in the same second.
+  local -a steps=() tasks=() outcomes=() reasons=() began=() marks=()
   local ends=0
-  open_window() { steps+=("$1"); tasks+=("$2"); outcomes+=("$3"); reasons+=("$4"); began+=("$(date -u '+%F %T')"); }
-  # shellcheck disable=SC2329 # until_within calls it
-  lane_holds() { (($(delivered "$role" | awk 'NF' | wc -l) >= $1)); }
-  await_notice() {
-    ends=$((ends + 1))
-    until_within "${TASK_END_NOTICE_WINDOW:-900}" "delivered task-finished notice $ends on the $role's worker lane" lane_holds "$ends" || true
+  open_window() {
+    steps+=("$1"); tasks+=("$2"); outcomes+=("$3"); reasons+=("$4"); began+=("$(date -u '+%F %T')")
+    marks+=("$(delivered "$role" | awk -F'\t' 'NF {last = $1} END {print last}')")
   }
   # shellcheck disable=SC2329 # until_within calls it
-  plan_selected() { [[ $(workflow | jq -r '[.tasks[].id] | sort | join(",")') == r,s,w ]]; }
+  lane_holds() { (($(delivered "$role" | awk 'NF' | wc -l) >= $1)); }
+  await_notices() {
+    ends=$((ends + $1))
+    (($1 > 0)) || return 0
+    until_within "${TASK_END_NOTICE_WINDOW:-900}" "delivered task-finished notice $ends on the $role's worker lane" lane_holds "$ends" || true
+  }
+  await_notice() { await_notices 1; }
+  # shellcheck disable=SC2329 # until_within calls it
+  plan_selected() {
+    workflow | jq -e '[.tasks[] | select((.key // "") | startswith("default/") | not) | .id] as $ids
+      | all(("w", "a", "s", "r"); . as $t | $ids | index($t) != null)' >/dev/null
+  }
   # shellcheck disable=SC2329 # until_within calls it
   root_closed() { [[ $(dispatch GET "/api/v2/issues/$key/close" | jq -r .state) == closed ]]; }
+  comment() {
+    if [[ ${TASK_END_DISPATCH_VIA:-} == cli ]]; then
+      printf '%s' "$1" | (cd "$dispatch_cwd" && command dispatch comment --issue "$key" --body-file -)
+    else
+      dispatch POST "/api/v1/issues/$key/comments" "$(jq -nc --arg b "$1" '{body: $b}')"
+    fi
+  }
 
-  until_within "$window" 'the plan with w, s and r selected' plan_selected || die 'the architect did not select plan.md with w, s and r'
+  open_window 'plan cancels defaults' default cancelled ''
+  until_within "$window" 'the plan with w, a, s and r selected' plan_selected || die 'the architect did not select plan.md with w, a, s and r'
+  await_notices "$(workflow | default_ends)"
   open_window 'w passes' w 'done' ''
   until_within "$window" 'w done' slot_is w '.state == "done"' || die 'w did not end done'
   await_notice
+  open_window 'a passes' a 'done' ''
+  until_within "$window" 'a done' slot_is a '.state == "done"' || die 'a did not end done'
+  await_notice
   until_within "$window" 's running' slot_is s '(.attempt // "") != "" and .closed_at == null' || die 's did not start'
   open_window 'plan removes r' r cancelled "$reason_r"
-  dispatch POST "/api/v1/issues/$key/comments" "$(jq -nc --arg b "Register a new version of plan.md that removes task r, with the cancellation reason: $reason_r Change nothing else." '{body: $b}')" >/dev/null ||
+  comment "Register a new version of plan.md that removes task r, with the cancellation reason: $reason_r Change nothing else." >/dev/null ||
     die 'ask the architect to remove r'
   until_within "$window" 'r cancelled' slot_is r '.cancelled' || die 'r was not removed'
   await_notice
   open_window 'person stops s' s stopped ''
   if [[ $control != no-stop ]]; then
-    local s_slot
+    local s_slot answer
     s_slot=$(slot s)
-    dispatch POST "/api/v2/issues/$key/tasks/$(jq -rn --arg k "$(jq -r .key <<<"$s_slot")" '$k | @uri')/release/close" \
-      "$(jq -c '{team_run: .team_run, attempt: .attempt}' <<<"$s_slot")" >/dev/null || die 'close the release of s'
-    note "TASK-END a person closed the release of s: $(jq -c '{attempt, team_run}' <<<"$s_slot")"
-    until_within 120 's stopped' slot_is s '.closed_at != null' || die 's did not close'
+    # A refused close is evidence, not a setup error: the stopped line then reads MISSING, and the
+    # refusal says which credential Dispatch wanted.
+    if answer=$(dispatch POST "/api/v2/issues/$key/tasks/$(jq -rn --arg k "$(jq -r .key <<<"$s_slot")" '$k | @uri')/release/close" \
+      "$(jq -c '{team_run: .team_run, attempt: .attempt}' <<<"$s_slot")" 2>&1); then
+      note "TASK-END a person closed the release of s: $(jq -c '{attempt, team_run}' <<<"$s_slot")"
+      until_within 120 's stopped' slot_is s '.closed_at != null' || die 's did not close'
+    else
+      note "TASK-END STOP REFUSED: Dispatch refused the close of the release of s: $(tr '\n' ' ' <<<"$answer")"
+    fi
   else
     note 'TASK-END control no-stop: nobody closes the release of s'
   fi
@@ -254,7 +346,7 @@ run_deployed() {
     '{check: "c-exercise", verdict: "pass", commit: $c, observed: "The task-end exercise drove each end.", negative_control: "scripts/e2e/task-end-live.sh --target deployed --control no-stop"}')" >/dev/null ||
     die 'record the verification result'
   open_window 'plan removes s' s cancelled "$reason_s"
-  dispatch POST "/api/v1/issues/$key/comments" "$(jq -nc --arg b "Register a new version of plan.md that removes task s, with the cancellation reason: $reason_s Change nothing else." '{body: $b}')" >/dev/null ||
+  comment "Register a new version of plan.md that removes task s, with the cancellation reason: $reason_s Change nothing else." >/dev/null ||
     die 'ask the architect to remove s'
   until_within "$window" 's cancelled' slot_is s '.cancelled' || die 's was not removed'
   await_notice
@@ -271,37 +363,46 @@ run_deployed() {
 
   local -a at=() session=()
   local a s
-  while IFS=$'\t' read -r a s; do [[ -n $a ]] && at+=("${a:0:19}") && session+=("$s"); done <<<"$deliveries"
+  while IFS=$'\t' read -r a s; do [[ -n $a ]] && at+=("$a") && session+=("$s"); done <<<"$deliveries"
   local failures=0 i j
   line ''
   line "TASK-END OBSERVATION root=$key role=$role since=$started"
-  line "$(printf '%-16s %-4s %-10s %-20s %-8s %-9s %s' STEP TASK OUTCOME 'WINDOW OPENED' NOTICES VERDICT 'DISPATCH REASON')"
+  line "$(printf '%-21s %-7s %-10s %-20s %-8s %-9s %s' STEP TASK OUTCOME 'WINDOW OPENED' NOTICES VERDICT 'DISPATCH REASON')"
   for j in "${!at[@]}"; do
-    if [[ ${at[$j]} < ${began[0]} ]]; then
+    if [[ -n ${marks[0]} && ! ${at[$j]} > ${marks[0]} ]]; then
       failures=$((failures + 1))
-      line "UNEXPECTED: a task-finished notice delivered at ${at[$j]}, before the first end"
+      line "UNEXPECTED: a task-finished notice delivered at ${at[$j]:0:19}, before the first end"
     fi
   done
+  local defaults
+  defaults=$(default_ends <<<"$final")
   for i in "${!steps[@]}"; do
-    local count=0 v=ok why upto=${began[$((i + 1))]:-9999}
+    local count=0 want=1 v=ok why next=$((i + 1))
+    [[ ${tasks[$i]} == default ]] && want=$defaults
     for j in "${!at[@]}"; do
-      [[ ! ${at[$j]} < ${began[$i]} && ${at[$j]} < $upto ]] && count=$((count + 1))
+      [[ ${at[$j]} > ${marks[$i]} ]] || continue
+      ((next < ${#steps[@]})) && [[ ${at[$j]} > ${marks[$next]} ]] && continue
+      count=$((count + 1))
     done
     why=''
-    [[ ${outcomes[$i]} == cancelled ]] && why=$(jq -r --arg t "${tasks[$i]}" '.tasks[] | select(.id == $t) | .cancel_reason // ""' <<<"$final")
-    case $count in
-      0) v=MISSING ;;
-      1) ;;
-      *) v=REPEATED ;;
-    esac
-    if [[ $v == ok && ${outcomes[$i]} == cancelled && $why != *"${reasons[$i]}"* ]]; then v=REASON; fi
-    [[ $v == ok ]] || { failures=$((failures + 1)); line "$v: ${tasks[$i]} ${outcomes[$i]} ${steps[$i]} ($count notices)"; }
-    line "$(printf '%-16s %-4s %-10s %-20s %-8s %-9s "%s"' "${steps[$i]}" "${tasks[$i]}" "${outcomes[$i]}" "${began[$i]}" "$count" "$v" "$why")"
+    if [[ ${tasks[$i]} == default ]]; then
+      why="$defaults default task(s) cancelled with a reason: $(jq -r '[.tasks[] | select(((.key // "") | startswith("default/")) and .cancelled and (.cancel_reason // "") != "" and .cancellation != null) | .id] | join(",")' <<<"$final")"
+    elif [[ ${outcomes[$i]} == cancelled ]]; then
+      why=$(jq -r --arg t "${tasks[$i]}" '[.tasks[] | select(.id == $t and ((.key // "") | startswith("default/") | not))] | last | .cancel_reason // ""' <<<"$final")
+    fi
+    if ((count < want)); then
+      v=MISSING
+    elif ((count > want)); then
+      v=REPEATED
+    fi
+    if [[ $v == ok && ${tasks[$i]} != default && ${outcomes[$i]} == cancelled && $why != *"${reasons[$i]}"* ]]; then v=REASON; fi
+    [[ $v == ok ]] || { failures=$((failures + 1)); line "$v: ${tasks[$i]} ${outcomes[$i]} ${steps[$i]} ($count notices, $want expected)"; }
+    line "$(printf '%-21s %-7s %-10s %-20s %-8s %-9s "%s"' "${steps[$i]}" "${tasks[$i]}" "${outcomes[$i]}" "${began[$i]}" "$count/$want" "$v" "$why")"
   done
   [[ $closed == closed ]] || { failures=$((failures + 1)); line "OPEN: root $key is not closed after the removal of s"; }
-  line "$(printf '%-16s %-4s %-10s' 'root closes' - "$closed")"
+  line "$(printf '%-21s %-7s %-10s' 'root closes' - "$closed")"
   line "delivered task-finished notices to the $role: ${#at[@]}; other notices to the $role of the root: $others"
-  for j in "${!at[@]}"; do line "  ${at[$j]} session=${session[$j]:-(kept for the role)}"; done
+  for j in "${!at[@]}"; do line "  ${at[$j]:0:19} session=${session[$j]:-(kept for the role)}"; done
   # The second section: the goal check, where the project's interval fell inside the run. It is
   # a record, not a check: the task ends above decide the verdict.
   local goal turns

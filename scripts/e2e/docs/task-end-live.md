@@ -1,7 +1,7 @@
 # Task-end live exercise
 
 `task-end-live.sh` checks that the architect of a root is told each end of a task once: a `task-finished` notice for each task that ends done, is cancelled by a later plan version, or is stopped by a person.
-It drives one root with three tasks:
+The scratch target drives one root with three tasks, and the deployed target adds a tester `a` that attests `w` (see [Deployed target](#deployed-target)):
 
 - `w` ends done.
 
@@ -44,19 +44,39 @@ bash scripts/e2e/task-end-live.sh --control no-stop
 
 ## Deployed target
 
-The deployed target creates a root issue in the project, with an approved spec, an approved `verification.md` and `plan.md` holding `w`, `s` and `r`, and moves it to `todo` with the `legion` label.
-The real architect registers the plan, and real workers run `w` and `s`.
+The deployed target creates a root issue in the project, with an approved spec, an approved `verification.md` and `plan.md`, and moves it to `todo` with the `legion` label.
+Run it only on a project whose controller has agreed to a new root: a reserved test project refuses new work.
+`plan.md` holds four tasks:
+
+- `w`, the one work task: it writes one file to the issue branch and does not merge.
+
+- `a`, a tester that needs and attests `w`, and ends done.
+
+- `s`, a task of a role that holds no work (`TASK_END_STOP_ROLE`), which needs `a` and waits to be stopped.
+
+- `r`, a tester that needs `s` and attests `w`, so it never runs.
+
+A project allows one work task that does not merge, and each work task needs a task that attests it.
+The real architect registers the plan, and real workers run `w`, `a` and `s`.
 The script asks the architect for each removal in a comment on the root that gives the exact cancellation reason, and checks the reason on Dispatch's slot.
 It sets nothing on the project.
-Each task is the cheapest kind that reaches a real end: `w` writes one file to the issue branch and does not merge, `s` waits to be stopped, and `r` never runs.
+
+The credential must hold Dispatch's approve scope, for the approvals of the spec and `verification.md`; without it Dispatch answers `OAUTH_SCOPE_REQUIRED`.
+With `TASK_END_DISPATCH_VIA=cli` the script reads the scopes from `dispatch whoami` and stops before it creates anything when approve is missing.
+The stop of `s` is a release close, which Dispatch takes only from a signed-in person or the project's daemon (`gateTaskCustodyWriter`, `packages/envoy/internal/dispatch/api/core/route_callers.go`).
+A refused close prints `STOP REFUSED` with Dispatch's answer, and the `stopped` line reads `MISSING`.
 
 | Setting | Meaning |
 | --- | --- |
+| `TASK_END_DISPATCH_VIA` | `cli` sends each Dispatch call through `dispatch api` (and each comment through `dispatch comment`) under the credential of the session that runs the script; unset, the script uses `TASK_END_DISPATCH_URL` and `TASK_END_DISPATCH_TOKEN_FILE`. |
+| `TASK_END_DISPATCH_CWD` | With `TASK_END_DISPATCH_VIA=cli`, the directory to run `dispatch` from. |
 | `TASK_END_DISPATCH_URL` | Dispatch's base URL. |
-| `TASK_END_DISPATCH_TOKEN_FILE` | A file holding a person's Dispatch bearer token; the person must be a full member of the project. The token goes to `curl` on stdin only. |
+| `TASK_END_DISPATCH_TOKEN_FILE` | A file holding a person's Dispatch bearer token with the approve scope; the person must be a full member of the project. The token goes to `curl` on stdin only. |
 | `TASK_END_PROJECT` | The project key. |
 | `TASK_END_REPO` | The project's repository, `org/name`. |
-| `TASK_END_CLICKHOUSE_URL` | ClickHouse's HTTP interface. |
+| `TASK_END_STOP_ROLE` | The role of `s`, a role of the project that holds no work, `ci-reader` unless set. |
+| `TASK_END_CLICKHOUSE_URL` | ClickHouse's HTTP interface, or the transcript store's SQL URL. |
+| `TASK_END_CLICKHOUSE_TOKEN_FILE` | A file holding a bearer token for that URL, such as the transcript store's; it replaces the user and password. |
 | `TASK_END_CLICKHOUSE_USER`, `TASK_END_CLICKHOUSE_PASSWORD_FILE` | A login that reads the worker lane: `legion_reader` for a project marked public, otherwise `legion_dispatch_reader` or a login with the same reads. |
 | `TASK_END_CLICKHOUSE_TABLE` | The table to read, `events.legion_worker_events_public` unless set; set `events.legion_worker_events` for a private project. |
 | `TASK_END_WINDOW` | Seconds to wait for each step of the real agents, 3600 unless set. |
@@ -75,7 +95,9 @@ The script prints one table and checks each line.
 
 | Step | Task | Outcome | Notices |
 | --- | --- | --- | --- |
+| `plan cancels defaults` (deployed) | the project's default tasks | `cancelled` | one for each default task that the first plan version cancels with a reason |
 | `w passes` | `w` | `done` | 1 |
+| `a passes` (deployed) | `a` | `done` | 1 |
 | `plan removes r` | `r` | `cancelled`, with the reason of its plan version | 1 |
 | `person stops s` | `s` | `stopped` | 1 |
 | `plan removes s` | `s` | `cancelled`, with the reason of its plan version | 1 |
@@ -87,6 +109,8 @@ On the scratch target a notice that came after its window reads `LATE`.
 The root must be closed after the removal of `s`, or the line reads `OPEN`.
 The scratch target names the task and the outcome from each delivered notice.
 The deployed target counts the deliveries in the window of each end, and reads the reason from Dispatch's slot.
+A window is bounded by the worker lane's own delivery times: it holds the deliveries after the last one the lane held when the window opened, up to the last one it held when the next window opened.
+So neither clock skew between this machine and the daemon nor a delivery in the same second as the next window's opening moves a notice to another end.
 On the deployed target a second section, `GOAL CHECK`, lists each `goal-check` notice delivered to the architect during the run and the end of the architect's next turn (the worker lane's `prompt_result` of the architect).
 It is a record, not a check: the project's interval decides whether a goal check falls in the run.
 
