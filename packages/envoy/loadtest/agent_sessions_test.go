@@ -61,8 +61,8 @@ func TestNewSessionsComeAtProductionsRateTimesTheLoad(t *testing.T) {
 	if got := s.report().New; got < 358 || got > 360 {
 		t.Errorf("in an hour of ten times the load %d sessions were new, not 360", got)
 	}
-	s.measure(func(time.Time) float64 { return 20 })
-	for at := range 3600 {
+	s.measure(from.Add(2*time.Hour), func(time.Time) float64 { return 20 })
+	for at := range 7200 {
 		s.next("GET /r", from.Add(time.Hour+time.Duration(at)*time.Second))
 	}
 	r := s.report()

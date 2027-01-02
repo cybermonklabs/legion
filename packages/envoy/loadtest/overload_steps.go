@@ -174,7 +174,7 @@ func (st *step) placeSteps(a *api) {
 	}
 	if st.mix != nil {
 		steps, rate := placeOverloadSteps(o.steps, st.winStart), st.cfg.mixReplay.opt.multiple()
-		st.mix.sessions.measure(func(now time.Time) float64 { return rate * stepFactor(steps, now) })
+		st.mix.sessions.measure(st.winStart, func(now time.Time) float64 { return rate * stepFactor(steps, now) })
 	}
 	if a.attempts != nil {
 		a.attempts.until.Store(st.winEnd.UnixNano())
