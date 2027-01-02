@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -470,12 +471,8 @@ func recordWindowFirstCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 	if err != nil {
 		return false, err
 	}
-	if start == nil || heldStart != nil && !start.Before(*heldStart) {
-		// Compare the stored JSON because decoding CheckReads can drop unknown fields.
-		var compact bytes.Buffer
-		if json.Compact(&compact, raw) == nil && bytes.Equal(compact.Bytes(), encoded) {
-			return false, nil
-		}
+	if (start == nil || heldStart != nil && !start.Before(*heldStart)) && equalFirstReadRecords(raw, encoded) {
+		return false, nil
 	}
 	tag, err := tx.Exec(ctx, `update pull_request_window_check_first_reads
 		set records = $4, updated_at = now(), required_check_started_at = least(required_check_started_at, $5::timestamptz)
@@ -483,6 +480,24 @@ func recordWindowFirstCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 		and (records is distinct from $4::jsonb or $5::timestamptz is not null and (required_check_started_at is null or $5 < required_check_started_at))`,
 		repo, number, head, encoded, start)
 	return tag.RowsAffected() != 0, err
+}
+
+// equalFirstReadRecords accepts PostgreSQL's object key ordering while retaining fields
+// that decoding CheckReads can drop. Keep numeric spellings to avoid rounding values.
+func equalFirstReadRecords(stored, merged []byte) bool {
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, stored); err != nil {
+		return false
+	}
+	if bytes.Equal(compact.Bytes(), merged) {
+		return true
+	}
+	left := json.NewDecoder(&compact)
+	right := json.NewDecoder(bytes.NewReader(merged))
+	left.UseNumber()
+	right.UseNumber()
+	var a, b any
+	return left.Decode(&a) == nil && right.Decode(&b) == nil && reflect.DeepEqual(a, b)
 }
 
 func recordLegacyWindowObservation(ctx context.Context, db windowDB, repo string, number int, head string, in cistore.Summary, then func(pgx.Tx) error) (bool, error) {
