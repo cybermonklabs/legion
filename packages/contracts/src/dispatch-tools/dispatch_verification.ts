@@ -34,7 +34,10 @@ export function dispatch_verification() {
         .optional(),
     }),
     validation: {
-      check: (value) => !(value.revision !== undefined && value.live === true),
+      check: (value) => {
+        const { revision, live } = value as { readonly revision?: unknown; readonly live?: unknown };
+        return !(revision !== undefined && live === true);
+      },
       message: "give revision or live, not both",
       refusal: () =>
         "revision reads a stored decision and live a decision made for this read: give one of them",
