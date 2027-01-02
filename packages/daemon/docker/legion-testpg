@@ -518,7 +518,6 @@ start() {
 	# line to the next one.
 	if [ -e "$broken" ]; then
 		replaced="$name: the crash recovery of the cluster in $data failed, so a new cluster replaced it and the databases it held are lost${reason:+: $reason}"
-		printf '%s\n' "$replaced" >> "$log" || die "appending the replacement's line to $log failed"
 		rm -rf -- "$broken" ||
 			echo "$name: deleting $broken, the cluster it replaced, failed; a later start deletes it" >&2
 		printf '%s\n' "$replaced"
