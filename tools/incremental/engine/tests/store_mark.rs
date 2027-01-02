@@ -141,6 +141,9 @@ fn a_collection_takes_nothing_out_of_a_directory_that_is_no_store() {
     );
 }
 
+/// What is done to the mark or beside it, and what the engine has to say then.
+type Way = fn(&Path) -> Option<String>;
+
 /// Each of these is seen by itself, also where all else there could be a store's, and on each way into a store.
 #[test]
 fn one_thing_that_no_engine_wrote_is_enough() {
@@ -175,7 +178,7 @@ fn one_thing_that_no_engine_wrote_is_enough() {
         (&[("cache/a", "")], "cache"),
         (&[("objects/", "")], "objects"),
     ];
-    let ways: [(&str, fn(&Path) -> Option<String>); 6] = [
+    let ways: [(&str, Way); 6] = [
         ("open", |dir| Store::open(dir).err().map(|error| error.to_string())),
         ("open_to_run", |dir| Store::open_to_run(dir).err().map(|error| error.to_string())),
         ("open_there", |dir| Store::open_there(dir).err().map(|error| error.to_string())),
