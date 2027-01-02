@@ -18,6 +18,7 @@ const (
 	askSnoozes           = "user_ask_snooze"
 	marksMoveVersion     = 20270102061500
 	marksMovedVersion    = 20270102061502
+	snoozesLeftVersion   = 20270102061503
 	snoozedQuestion      = "a0000000-0000-4000-8000-0000000000aa"
 	snoozedQuestionPaper = "d0000000-0000-4000-8000-0000000000aa"
 )
@@ -75,18 +76,38 @@ func TestOnlyItsOwnTriggersNameAskSnoozes(t *testing.T) {
 }
 
 // TestTheFillOfTheReleaseBeforeEndsPastTheMarks moves the marks while the key fill of the release before is about to begin
-// its first batch on their tables.
+// its first batch on their tables. It walks the snoozes too until the last migration ends their step.
 func TestTheFillOfTheReleaseBeforeEndsPastTheMarks(t *testing.T) {
 	t.Parallel()
+	for name, test := range map[string]struct {
+		through int
+		snoozes string
+	}{
+		"with the step of the snoozes open":  {marksMovedVersion, "SNZ"},
+		"with the step of the snoozes ended": {snoozesLeftVersion, "none"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fillOfTheReleaseBeforeEndsPastTheMarks(t, test.through, test.snoozes)
+		})
+	}
+}
+
+func fillOfTheReleaseBeforeEndsPastTheMarks(t *testing.T, through int, snoozes string) {
+	t.Helper()
 	ctx := testwait.Context(t)
 	before := migrationBefore(t, marksMoveVersion)
 	db := openMigratedTestStore(t, before)
 	seedMarksToFill(t, db)
 	keyOf := map[string]string{askSnoozes: "project_key", "user_issue_state": "project_key", "user_threads": "subject_project"}
 	tables := slices.Sorted(maps.Keys(keyOf))
-	requireKeys := func(when, want string) {
+	requireKeys := func(when, others, snoozes string) {
 		t.Helper()
 		for table, key := range keyOf {
+			want := others
+			if table == askSnoozes {
+				want = snoozes
+			}
 			if held := readText(t, db, `select coalesce(string_agg(distinct coalesce(`+key+`, 'none'), ' '), 'no row') from `+table); held != want {
 				t.Errorf("%s the rows of %s hold the project %s, want %s", when, table, held, want)
 			}
@@ -101,7 +122,7 @@ func TestTheFillOfTheReleaseBeforeEndsPastTheMarks(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	requireKeys("before the fill", "none")
+	requireKeys("before the fill", "none", "none")
 	earlier := cloneRowSecurityClasses(RowSecurityClasses)
 	table := earlier[askSnoozes]
 	table.Leaving = ""
@@ -111,8 +132,11 @@ func TestTheFillOfTheReleaseBeforeEndsPastTheMarks(t *testing.T) {
 		t.Fatalf("the key fill of the release before has %d steps for %s, want %d", len(fills), strings.Join(tables, ", "), len(tables))
 	}
 	fill := holdKeyFillOf(t, db, earlier, fills)
-	if err := db.MigrateThrough(context.WithoutCancel(ctx), marksMovedVersion); err != nil {
+	if err := db.MigrateThrough(context.WithoutCancel(ctx), through); err != nil {
 		t.Fatal(err)
+	}
+	if ended := readKeyFill(t, db, askSnoozes).done; ended != (through == snoozesLeftVersion) {
+		t.Errorf("after migration %d the step of %s has ended: %t", through, askSnoozes, ended)
 	}
 	fill.release()
 	if err := testwait.Receive(t, "the key fill of the release before", fill.ended); err != nil {
@@ -121,7 +145,7 @@ func TestTheFillOfTheReleaseBeforeEndsPastTheMarks(t *testing.T) {
 	if stopped := readText(t, db, `select coalesce((select stopped_because from key_fill_control), '')`); stopped != "" {
 		t.Errorf("the key fill stopped because %s", stopped)
 	}
-	requireKeys("after the fill", "SNZ")
+	requireKeys("after the fill", "SNZ", snoozes)
 	if left := readText(t, db, `select coalesce(string_agg(table_name, ' '), '') from key_fills
 		where done_at is null and table_name in ('user_ask_snooze', 'user_issue_state', 'user_threads')`); left != "" {
 		t.Errorf("after the fill these steps are open: %s", left)

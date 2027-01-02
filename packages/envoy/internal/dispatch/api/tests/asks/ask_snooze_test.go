@@ -448,7 +448,7 @@ func TestASnoozeAloneGivesNoPart(t *testing.T) {
 	}
 
 	comment := commentOnAsk(t, handler, "bob", issue.Key, ask, "No name in here.")
-	if logins, _ := apitest.ThreadLoginsOf(t, database, "comment.created", comment); slices.Contains(logins, "carol") {
-		t.Errorf("the event of bob's comment names %v, and carol has no part in the thread", logins)
+	if logins, _ := apitest.ThreadLoginsOf(t, database, "comment.created", comment); !slices.Contains(logins, "bob") || slices.Contains(logins, "carol") {
+		t.Errorf("the event of bob's comment names %v, want bob, and not carol, who has no part in the thread", logins)
 	}
 }

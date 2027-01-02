@@ -258,8 +258,8 @@ func TestSnoozesApartNamesTheQuestionOfAWriteThatATriggerMissed(t *testing.T) {
 			}
 			snoozeExec(t, database, `alter table `+missed.table+` disable trigger `+missed.trigger)
 			missed.write.run(t, database, snoozedWithPart, time.Date(2032, 1, 1, 0, 0, 0, 0, time.UTC))
-			if apart := storetest.SnoozesApart(t, database); len(apart) != 1 {
-				t.Errorf("with %s disabled, after %s these snoozes differ: %v, want the one of bob", missed.trigger, missed.write.name, apart)
+			if apart := storetest.SnoozesApart(t, database); len(apart) != 1 || !strings.HasPrefix(apart[0], "bob on "+snoozedWithPart+":") {
+				t.Errorf("with %s disabled, after %s these snoozes differ: %v, want bob's of %s alone", missed.trigger, missed.write.name, apart, snoozedWithPart)
 			}
 		})
 	}
