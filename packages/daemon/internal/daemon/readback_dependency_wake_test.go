@@ -58,11 +58,6 @@ type dependencyPublisherRow struct {
 	publisher func(*testing.T) dependencyPublisher
 }
 
-var earlierDependencyPublishers = []dependencyPublisherRow{
-	{"release-one-base", releaseOneDependencyPublisher},
-	{"pre-v62.8.0-omits-seq", unsequencedDependencyPublisher},
-}
-
 func currentDependencyPublisher() dependencyPublisher {
 	return dependencyPublisher{name: "the current Dispatch publisher"}
 }
@@ -706,13 +701,23 @@ func (r *dependencyWakeRig) wrongProjectNoticeTakesTheInvalidPath(accepted accep
 
 func TestTheEarlierDispatchsDependencyNoticeStartsTheWaitingTask(t *testing.T) {
 	t.Parallel()
-	for _, row := range earlierDependencyPublishers {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r := newDependencyWakeRig(t, row.publisher(t))
-			r.releaseTheWaitingTask()
-		})
-	}
+	r := newDependencyWakeRig(t, releaseOneDependencyPublisher(t))
+	r.releaseTheWaitingTask()
+}
+
+func TestTheEarlierDispatchsDependencyNoticeOmitsTheSequence(t *testing.T) {
+	t.Parallel()
+	publisher := releaseOneDependencyPublisher(t)
+	publisher.name += `, held to the unamended sentence "The earlier publisher omits the sequence."`
+	publisher.omitsSeq = true
+	r := newDependencyWakeRig(t, publisher)
+	r.releaseTheWaitingTask()
+}
+
+func TestAPreV62Point8DispatchsDependencyNoticeWithoutASequenceStartsTheWaitingTask(t *testing.T) {
+	t.Parallel()
+	r := newDependencyWakeRig(t, unsequencedDependencyPublisher(t))
+	r.releaseTheWaitingTask()
 }
 
 func TestTheCurrentDispatchsDependencyNoticeStartsTheWaitingTask(t *testing.T) {
@@ -723,8 +728,10 @@ func TestTheCurrentDispatchsDependencyNoticeStartsTheWaitingTask(t *testing.T) {
 
 func TestADependencyNoticeKeepsItsSourceAndAnotherProjectsReleasesNoWork(t *testing.T) {
 	t.Parallel()
-	for _, row := range append(slices.Clone(earlierDependencyPublishers),
-		dependencyPublisherRow{"current", func(*testing.T) dependencyPublisher { return currentDependencyPublisher() }}) {
+	for _, row := range []dependencyPublisherRow{
+		{"earlier", releaseOneDependencyPublisher},
+		{"current", func(*testing.T) dependencyPublisher { return currentDependencyPublisher() }},
+	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			r := newDependencyWakeRig(t, row.publisher(t))

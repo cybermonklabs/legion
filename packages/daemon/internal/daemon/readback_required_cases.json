@@ -21,15 +21,15 @@
     "TestTheCurrentDispatchsDependencyNoticeStartsTheWaitingTask"
   ],
   "//packages/daemon/internal/daemon:daemon_readback_dependency_earlier_test": [
-    "TestTheEarlierDispatchsDependencyNoticeStartsTheWaitingTask",
-    "TestTheEarlierDispatchsDependencyNoticeStartsTheWaitingTask/pre-v62.8.0-omits-seq",
-    "TestTheEarlierDispatchsDependencyNoticeStartsTheWaitingTask/release-one-base"
+    "TestTheEarlierDispatchsDependencyNoticeStartsTheWaitingTask"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_dependency_pre_v62_8_test": [
+    "TestAPreV62Point8DispatchsDependencyNoticeWithoutASequenceStartsTheWaitingTask"
   ],
   "//packages/daemon/internal/daemon:daemon_readback_dependency_source_test": [
     "TestADependencyNoticeKeepsItsSourceAndAnotherProjectsReleasesNoWork",
     "TestADependencyNoticeKeepsItsSourceAndAnotherProjectsReleasesNoWork/current",
-    "TestADependencyNoticeKeepsItsSourceAndAnotherProjectsReleasesNoWork/pre-v62.8.0-omits-seq",
-    "TestADependencyNoticeKeepsItsSourceAndAnotherProjectsReleasesNoWork/release-one-base"
+    "TestADependencyNoticeKeepsItsSourceAndAnotherProjectsReleasesNoWork/earlier"
   ],
   "//packages/daemon/internal/daemon:daemon_readback_duplicate_after_catch_up_test": [
     "TestReadbackDuplicateAfterCatchUpMakesNoLookupOrEffect"
