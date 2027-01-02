@@ -755,6 +755,17 @@ class PackageResultsTest(LocalBuildStep):
                 if name == "filtered":
                     self.assertIn("//mod:go_vet", ran.stderr)
 
+    def test_package_check_refuses_a_selected_test_that_bazel_skipped(self):
+        # ci.yaml runs Bazel with --skip_incompatible_explicit_targets: Bazel then skips a selected test that is
+        # incompatible with the platform, aborts its completion with reason SKIPPED, runs no attempt and exits 0.
+        configured = package_test("//mod:go_vet", configuration="other")[0]
+        skipped = {"id": configured["children"][0], "aborted": {"reason": "SKIPPED",
+                                                                "description": "Target //mod:go_vet build was skipped."}}
+        _, ran = self.build_and_test("bazel-skipped", LEGION_PACKAGE_TESTS="required", labels="//:small\n//mod:go_vet\n",
+                                     BAZEL_EVENTS_test=package_events(*package_test(), configured, skipped))
+        self.assertEqual(ran.returncode, 1, ran.stderr)
+        self.assertIn("::error::Aborted or concatenated Bazel test event file.", ran.stderr)
+
     def test_package_checks_require_one_passing_attempt_per_shard(self):
         configured, completed, result, report = package_test()
         retry = {"id": {"testResult": dict(result["id"]["testResult"], attempt=2)}, "testResult": {"status": "PASSED"}}
