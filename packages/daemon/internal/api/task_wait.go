@@ -33,6 +33,10 @@ func (s *server) declareTaskWait(w http.ResponseWriter, r *http.Request, held su
 		s.refuseWait(w, r, held.Token, http.StatusBadRequest, "WAIT_TOO_FAR", "wakeAt must be at most 24 hours after the declaration; nothing was recorded")
 		return true
 	}
+	if wakeAt.Sub(s.now()) < time.Minute {
+		s.refuseWait(w, r, held.Token, http.StatusBadRequest, "WAIT_TOO_SOON", "wakeAt must be at least one minute after the declaration; nothing was recorded")
+		return true
+	}
 	client, snapshot, err := s.taskWaitSnapshot(ctx, held)
 	if err != nil {
 		s.taskWaitWriteFailed(w, r, held, err)

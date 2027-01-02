@@ -56,6 +56,9 @@ func (e *Engine) waitDeclared(ctx context.Context, tx pgx.Tx, fact intake.WaitDe
 	if strings.TrimSpace(fact.WaitingOn) == "" {
 		return refused("WAIT_TEXT_REQUIRED", "waitingOn must say what you wait for")
 	}
+	if fact.WakeAt.Sub(fact.At) < time.Minute {
+		return refused("WAIT_TOO_SOON", "wakeAt must be at least one minute after the declaration")
+	}
 	if fact.WakeAt.Sub(fact.At) > wait.MaxWaitAhead {
 		return refused("WAIT_TOO_FAR", "wakeAt must be at most 24 hours after the declaration")
 	}
