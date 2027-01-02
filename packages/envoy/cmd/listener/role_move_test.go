@@ -402,30 +402,74 @@ func TestAClaimOnARevisionWhoseRoleMovesBeforeItsLookStandsOnlyWhereTheMoverCarr
 	}
 }
 
-func TestAClaimThatTheServiceNoLongerServesIsDoneAtTheListener(t *testing.T) {
+func TestAnActThatTheServiceNoLongerServesIsDoneAtTheListener(t *testing.T) {
 	t.Parallel()
-	rig := newSidesRig(t, onListener(sidesSmall), onService())
-	token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
-	current := rig.readKeys.Load()
-	before := map[string]rolestore.GroupRead{}
-	for _, key := range roleKeys {
-		read, err := (*current)(t.Context(), key)
-		if err != nil {
-			t.Fatal(err)
+	holderIs := func(want string) func(t *testing.T, rig *sidesRig) {
+		return func(t *testing.T, rig *sidesRig) {
+			if claim := rig.claimAtListener(t, sidesRole); claim.HolderSessionID != want {
+				t.Errorf("the claim stands as %+v at the listener, want its holder %q", claim, want)
+			}
 		}
-		before[key] = read
 	}
-	stale := readKey(func(_ context.Context, key string) (rolestore.GroupRead, error) { return before[key], nil })
-	rig.readKeys.Store(&stale)
-	rig.moves(t, onListener())
-	defer rig.atCall(1, func() { rig.readKeys.Store(current) })()
-	calls := rig.watchCalls(t)
-	requireStatus(t, rig.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesRole}), http.StatusOK, "a claim of a role that went back to the listener")
-	if heard := rig.heard(t, calls); len(heard) == 0 {
-		t.Error("UNKNOWN: the service got no call, so the listener knew of the move before it could be told")
-	}
-	if claim, lease := rig.claimAtListener(t, sidesRole), rig.storedHolder(t, sidesRole); claim.HolderSessionID != sidesHolder || lease.session != "" {
-		t.Errorf("the claim stands as %+v at the listener and as %+v at the service, want it at the listener alone", claim, lease)
+	for _, row := range []struct {
+		name string
+		act  func(t *testing.T, rig *sidesRig, holder, other string) *httptest.ResponseRecorder
+		done func(t *testing.T, rig *sidesRig)
+	}{
+		{"a claim", func(t *testing.T, rig *sidesRig, _, other string) *httptest.ResponseRecorder {
+			return rig.claimRole(t, other, "/v1/roles/set", map[string]any{"session_id": sidesOther, "role": sidesRole})
+		}, holderIs(sidesOther)},
+		{"a release", func(t *testing.T, rig *sidesRig, holder, _ string) *httptest.ResponseRecorder {
+			return rig.release(t, holder, sidesHolder, "epoch-1", sidesRole)
+		}, holderIs("")},
+		{"a lookup", func(t *testing.T, rig *sidesRig, _, other string) *httptest.ResponseRecorder {
+			answer := rig.call(t, http.MethodGet, other, "/v1/roles/"+sidesRole, "")
+			if !strings.Contains(answer.Body.String(), sidesHolder) {
+				t.Errorf("the lookup answered %s, want it to name %s", answer.Body, sidesHolder)
+			}
+			return answer
+		}, holderIs(sidesHolder)},
+		{"a send", func(t *testing.T, rig *sidesRig, _, other string) *httptest.ResponseRecorder {
+			return rig.publish(t, other, sidesOther, sidesRole, "after-the-way-back")
+		}, func(t *testing.T, rig *sidesRig) {
+			if got := rig.storedFor(t, sidesHolder); len(got) != 1 {
+				t.Errorf("the holder gets %+v, want the message once", got)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSidesRig(t, onListener(sidesSmall), onListener())
+			holder, other := rig.register(t, sidesHolder, "epoch-1", "INFRA"), rig.register(t, sidesOther, "epoch-1", "INFRA")
+			rig.takes(t, holder, sidesHolder, sidesRole)
+			rig.awaitHandoverIdle(t, sidesRole)
+			rig.moves(t, onService())
+			current := rig.readKeys.Load()
+			before := map[string]rolestore.GroupRead{}
+			for _, key := range roleKeys {
+				read, err := (*current)(t.Context(), key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				before[key] = read
+			}
+			stale := readKey(func(_ context.Context, key string) (rolestore.GroupRead, error) { return before[key], nil })
+			rig.readKeys.Store(&stale)
+			testwait.Eventually(t, "the listener to read that the service serves the group", func() bool { return rig.deps.sides.of(sidesRole).service() })
+			rig.moves(t, onListener())
+			rig.stop()
+			rig.startService(t)
+			defer rig.atCall(1, func() { rig.readKeys.Store(current) })()
+			calls := rig.watchCalls(t)
+			requireStatus(t, row.act(t, rig, holder, other), http.StatusOK, row.name+" for a role that went back to the listener")
+			if heard := rig.heard(t, calls); len(heard) == 0 {
+				t.Error("UNKNOWN: the service got no call, so the listener knew of the move before it could be told")
+			}
+			row.done(t, rig)
+			if lease := rig.storedHolder(t, sidesRole); lease.session != "" {
+				t.Errorf("the service holds the lease %+v, want none", lease)
+			}
+		})
 	}
 }
 
