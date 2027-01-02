@@ -87,6 +87,7 @@ func (c *oldCall) take(old string) {
 
 func retiredCommand(table []clikit.MigrationRow) func(string) *cobra.Command {
 	return func(first string) *cobra.Command {
+		plantRead("retired")
 		var rows func(*oldCall, []string) error
 		switch first {
 		case "ps":
@@ -103,6 +104,7 @@ func retiredCommand(table []clikit.MigrationRow) func(string) *cobra.Command {
 		return &cobra.Command{
 			Use: first, Short: "A retired form of the old envoy; the call names its new form", DisableFlagParsing: true,
 			Args: func(_ *cobra.Command, words []string) error {
+				plantRead("migration")
 				call := newOldCall(table)
 				if err := rows(&call, words); err != nil {
 					return err

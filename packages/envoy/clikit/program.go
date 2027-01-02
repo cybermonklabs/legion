@@ -451,6 +451,7 @@ func (p *Program) Run(ctx context.Context, args []string) int {
 }
 
 func (p *Program) versionCall(args []string) (int, bool) {
+	plantRead("version-scan")
 	if len(args) == 0 || !strings.HasPrefix(args[0], "-") {
 		return 0, false
 	}
@@ -535,6 +536,7 @@ func (p *Program) refuse(cmd *cobra.Command, args []string, err error) int {
 }
 
 func jsonRequested(cmd *cobra.Command, args []string) bool {
+	plantRead("json-scan")
 	var json bool
 	for i := 0; i < len(args); i++ {
 		arg := args[i]

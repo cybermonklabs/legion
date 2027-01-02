@@ -38,6 +38,7 @@ func (p *Program) leftOut(under *cobra.Command) []*cobra.Command {
 }
 
 func (p *Program) completionLeftOut(words []string) []*cobra.Command {
+	plantRead("completion-filter")
 	if len(words) == 0 {
 		return nil
 	}
