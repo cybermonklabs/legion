@@ -1274,14 +1274,28 @@ const step3Past = `with past as (select id, words, filters, keywords_only, page_
 		 where caller_id is distinct from $1 and filters ? 'as_of' and not words_cut and source <> 'answerer' and (not filters ? 'kinds' or filters->'kinds' ? 'document') and coalesce((filters->>'project_count')::int, 0) <= 10),
 		told as (select *, case when back < interval '1 hour' then '1 under 1 hour' when back < interval '1 day' then '2 to 1 day' when back < interval '7 days' then '3 to 7 days' when back < interval '30 days' then '4 to 30 days' else '5 over 30 days' end as how from past)`
 
+// step3Fitted finds the records of the searches that the form was chosen with. Asked again here, they would judge it by what it was fitted to.
+const step3Fitted = step3Past + `,
+		fitted as (select told.id, f.n from unnest($2::int[], $3::float8[], $4::float8[]) f(n, ms, age) join told on abs(told.total_us / 1000.0 - f.ms) <= 1 and abs(extract(epoch from told.back) - f.age) <= 1)`
+
 // step3Recorded reads the copy's own record of real searches at a past time. Their words go into the requests and nowhere else.
 // The order within a row is fixed, and each batch takes the next ones.
 func step3Recorded(b *step3Bench, batch, finished, failed int) []step3Search {
 	b.t.Helper()
-	return step3Drawn(b, step3Past+`,
-		turns as (select *, row_number() over (partition by how, failed order by md5(id::text)) as turn from told)
-		select $4::int + (row_number() over (order by turn, how, failed))::int, how, failed, words, filters, keywords_only, page_limit, page_offset, total, embed_ms from turns cross join lateral (select case when failed then $3::int else $2::int end as each) c
-		where turn > $5::int * each and turn <= ($5::int + 1) * each order by 1`, finished, failed, (batch-1)*step3BatchFrom, batch-1)
+	fitted, err := step3NamedIn(os.Getenv("STEP3_LEAVE_OUT"))
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	if batch == 1 && len(fitted.n) > 0 {
+		person := cmp.Or(os.Getenv("STEP3_NOT_BY"), step3Person)
+		b.t.Logf("%d searches to leave out of the draw, not found here: %v; records left out: %v", len(fitted.n),
+			step3List[int](b, "the searches to leave out that aren't here", step3Fitted+` select n from unnest($2::int[]) n where n not in (select n from fitted) order by 1`, person, fitted.n, fitted.ms, fitted.age),
+			step3List[string](b, "the records left out", step3Fitted+` select distinct id::text from fitted order by 1`, person, fitted.n, fitted.ms, fitted.age))
+	}
+	return step3Drawn(b, step3Fitted+`,
+		turns as (select *, row_number() over (partition by how, failed order by md5(id::text)) as turn from told where id not in (select id from fitted))
+		select $7::int + (row_number() over (order by turn, how, failed))::int, how, failed, words, filters, keywords_only, page_limit, page_offset, total, embed_ms from turns cross join lateral (select case when failed then $6::int else $5::int end as each) c
+		where turn > $8::int * each and turn <= ($8::int + 1) * each order by 1`, fitted.n, fitted.ms, fitted.age, finished, failed, (batch-1)*step3BatchFrom, batch-1)
 }
 
 // step3Named are searches that somebody else chose: their number there, the ms they took in production, and how many seconds back
@@ -1579,6 +1593,7 @@ func TestStep3(t *testing.T) {
 		t.Setenv("STEP3_NOT_BY", "nobody")
 		t.Setenv("STEP3_NAMED", named)
 		t.Setenv("STEP3_BATCHES", "1 2")
+		t.Setenv("STEP3_LEAVE_OUT", named)
 		step3Measure(t)
 	})
 	given := filepath.Join(os.Getenv("RT_INPUTS"), "last.sql")
