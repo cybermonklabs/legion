@@ -1931,6 +1931,11 @@ describe("executeDispatchTool", () => {
       "reply_to must be a comment id",
     ],
     [
+      "a message",
+      { issue: "DSP-42", reply_to: `dispatch://DSP-42/message/${NAMED_COMMENT}` },
+      `name it dispatch://DSP-42/comment/${NAMED_COMMENT}`,
+    ],
+    [
       "an issue's comment named through a document",
       { issue: "DSP-42", reply_to: `dispatch://DSP-42/artifact/spec/comment/${NAMED_COMMENT}` },
       `name it dispatch://DSP-42/comment/${NAMED_COMMENT}`,
@@ -24218,28 +24223,37 @@ test("resolving a comment through a project-document reference resolves a short 
   expect(requests).toContain(`/api/v1/comments/${commentUuid}/resolve`);
 });
 
-test("refuses to resolve a comment named by an ask reference", async () => {
-  let requests = 0;
-  const fetchImpl = (() => {
-    requests += 1;
-    throw new Error("network must not be called");
-  }) as unknown as typeof fetch;
+test.each([
+  ["ask/5a660655-04ad-4ce0-8a9b-93dd03c412b7", "comment must be a bare comment id"],
+  [
+    "message/5a660655-04ad-4ce0-8a9b-93dd03c412b7",
+    "name it dispatch://DSP-42/comment/5a660655-04ad-4ce0-8a9b-93dd03c412b7",
+  ],
+])(
+  "refuses to resolve a comment named by the reference of another item: %s",
+  async (item, problem) => {
+    let requests = 0;
+    const fetchImpl = (() => {
+      requests += 1;
+      throw new Error("network must not be called");
+    }) as unknown as typeof fetch;
 
-  await expect(
-    executeDispatchTool({
-      tool: "dispatch_resolve_comment",
-      args: { comment: "dispatch://DSP-42/ask/5a660655-04ad-4ce0-8a9b-93dd03c412b7" },
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-42",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl,
-    })
-  ).rejects.toThrow("comment must be a bare comment id");
-  expect(requests).toBe(0);
-});
+    await expect(
+      executeDispatchTool({
+        tool: "dispatch_resolve_comment",
+        args: { comment: `dispatch://DSP-42/${item}` },
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "session-42",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl,
+      })
+    ).rejects.toThrow(problem);
+    expect(requests).toBe(0);
+  }
+);
 
 test("a path value that names nothing, as a tool call gives it, is refused before any request", async () => {
   let requests = 0;

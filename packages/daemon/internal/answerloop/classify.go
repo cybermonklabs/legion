@@ -142,6 +142,10 @@ func classifyDispatchEvent(ctx context.Context, h intake.Handoff, conv store.Age
 	}
 	var decision *Decision
 	switch event.Type {
+	case "message.created":
+		if event.Delivery == nil {
+			return asksNothing("a message not sent to the agent, with no delivery to answer"), nil
+		}
 	case "comment.created":
 		if event.Delivery != nil && directReply(event.Payload) && len(event.Payload.Deliveries) == 0 {
 			return asksNothing("a Define side question, which lists no delivery attempt and which Dispatch sends only to a live session"), nil

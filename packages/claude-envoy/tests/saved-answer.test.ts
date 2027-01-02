@@ -758,7 +758,8 @@ test.each([
     const envelope = JSON.parse(f.raw)
     const { event, delivery } = JSON.parse(envelope.payload)
     const { id, author, body, created_at } = event.payload
-    const message = { id, issue_key: issueKey, author, body, created_at }
+    const target = "role:quay"
+    const message = { id, issue_key: issueKey, author, body, created_at, target }
     const payload = {
       event: { ...event, type: "message.created", issue_key: issueKey, payload: message },
       delivery: { attempt: delivery.attempt, mode: delivery.mode },
@@ -767,14 +768,28 @@ test.each([
     await sideQuestionsOn("Claude Code", f, f.runtime, {
       ask: async () => "another answer",
       reply: async (target, result) => {
-        sent.push([target.id, target.attempt, target.issueKey, target.direct, result])
+        sent.push([
+          target.id,
+          target.attempt,
+          target.issueKey,
+          target.direct,
+          target.replyFields,
+          result,
+        ])
       },
     }).enqueue(
       { subject, raw: JSON.stringify({ ...envelope, payload: JSON.stringify(payload) }) },
       openDelivery,
     )
     expect(sent).toEqual([
-      [messageId, 1, issueKey, direct, { key: "the-first-key", body: "the saved answer" }],
+      [
+        messageId,
+        1,
+        issueKey,
+        direct,
+        { target },
+        { key: "the-first-key", body: "the saved answer" },
+      ],
     ])
     expect((await f.runtime.read()).owed).toEqual([])
   },

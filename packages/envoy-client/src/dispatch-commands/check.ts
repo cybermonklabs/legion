@@ -41,6 +41,7 @@ import {
   commentRefOf,
   innerRefProblem,
   itemRefProblem,
+  messageRefProblem,
   normalizeUUID,
   refOwnerName,
   replyBlockProblem,
@@ -131,7 +132,7 @@ function commentArgumentProblem(comment: string | undefined): string | undefined
   }
   return parseDispatchRef(comment)?.kind === "comment"
     ? undefined
-    : (itemRefProblem(comment) ?? commentIdProblem);
+    : (messageRefProblem(comment) ?? itemRefProblem(comment) ?? commentIdProblem);
 }
 
 function argumentProblems(tool: string, args: ToolArguments): string[] {

@@ -96,6 +96,7 @@ const READ_TIMEOUT_MS = USER_TURN_ACCEPT_TIMEOUT_MS.message;
 
 const ShownDeliverySchema = /* @__PURE__ */ lazySchema("StopShownDeliverySchema", () =>
   z.object({
+    target: z.string().optional(),
     state: z.string(),
     error: z.string().nullish(),
     reply_id: z.string().nullish(),
@@ -106,6 +107,7 @@ const ShownDeliverySchema = /* @__PURE__ */ lazySchema("StopShownDeliverySchema"
 
 export interface ShownAttempt {
   readonly body: string;
+  readonly issueKey: string | null;
   readonly delivery: z.infer<typeof ShownDeliverySchema>;
   readonly isRetried: boolean;
   readonly accepted: readonly number[];
@@ -127,6 +129,7 @@ export async function readAttempt(
     if (stored === undefined || delivery === undefined) return undefined;
     return {
       body: stored.body,
+      issueKey: stored.issue_key,
       delivery: ShownDeliverySchema.parse(delivery),
       isRetried: sent.some(({ attempt }) => attempt > post.attempt),
       accepted: own.flatMap((each) =>
@@ -359,7 +362,7 @@ async function tellStop(
   const { sessionId } = host;
   const shown = await readAttempt(host.dispatch, sessionId, person);
   if (shown === undefined) return;
-  const { body, delivery, isRetried } = shown;
+  const { body, delivery, isRetried, issueKey } = shown;
   const told = stopOutcome(shown, sessionId, person);
   if (told?.kind === "withdrawn") return;
   if (told === undefined) {
@@ -372,9 +375,9 @@ async function tellStop(
         attempt,
         mode,
         body,
-        issueKey: null,
-        direct: true,
-        replyFields: { target },
+        issueKey,
+        ...(issueKey === null ? { direct: true as const } : {}),
+        replyFields: { target: delivery.target ?? target },
       },
       noticeOf(body, isRetried)
     );
