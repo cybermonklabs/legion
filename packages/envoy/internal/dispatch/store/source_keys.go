@@ -301,6 +301,8 @@ const storeSessionsOfEntries = `
 	order by named.session
 	on conflict (id) do nothing`
 
+type sourcePlacementTimingKey struct{}
+
 func (s *Store) placeSourceSessions(ctx context.Context, owed []sourceRow) error {
 	written := map[string][]string{}
 	for _, row := range owed {
@@ -326,7 +328,12 @@ func (s *Store) placeSourceSessions(ctx context.Context, owed []sourceRow) error
 	slices.Sort(sessions)
 	sessions = slices.Compact(sessions)
 	if err := s.fillBriefly(ctx, nil, func(tx pgx.Tx) error {
+		note, _ := ctx.Value(sourcePlacementTimingKey{}).(func(uint32, time.Duration, error))
+		began := time.Now()
 		_, err := tx.Exec(ctx, storeSessionsOfEntries, sessions)
+		if note != nil {
+			note(pgxConnOf(tx).PgConn().PID(), time.Since(began), err)
+		}
 		return err
 	}); err != nil {
 		return fmt.Errorf("store the rows of %d sessions that the sources name: %w", len(sessions), err)

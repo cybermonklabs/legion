@@ -279,7 +279,7 @@ func TestASourceIsFilledAfterTheOldSessionThatItsProjectComesFrom(t *testing.T) 
 	}
 	contentWant(t, database, `select coalesce(project_key, '-') || ' ' || owner from messages where id = '`+alone+`'`, "- session:old writer")
 
-	got, err := database.FillSources(t.Context(), []displaymodel.SearchProtection{oldSource("messages", copied), oldSource("comments", comment)})
+	got, err := database.FillSources(observeSourcePlacement(t, database), []displaymodel.SearchProtection{oldSource("messages", copied), oldSource("comments", comment)})
 	if err != nil {
 		t.Fatal(err)
 	}

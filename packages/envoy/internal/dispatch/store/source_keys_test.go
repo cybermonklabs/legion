@@ -55,6 +55,19 @@ func openOldSources(t *testing.T) *Store {
 	return database
 }
 
+func observeSourcePlacement(t *testing.T, database *Store) context.Context {
+	t.Helper()
+	var name string
+	if err := database.Pool.QueryRow(t.Context(), "select current_database()").Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, "alter database "+pgx.Identifier{name}.Sanitize()+" set log_min_duration_statement = 0")
+	database.Pool.pool.Reset()
+	return context.WithValue(t.Context(), sourcePlacementTimingKey{}, func(pid uint32, elapsed time.Duration, err error) {
+		t.Logf("source placement database=%s backend=%d exec=%s err=%v", name, pid, elapsed, err)
+	})
+}
+
 func oldSource(table, id string) displaymodel.SearchProtection {
 	return SourceOf(table, id, displaymodel.SearchProtection{})
 }
@@ -113,7 +126,11 @@ func TestASourceGetsTheKeysThatTheKeyFillGivesIt(t *testing.T) {
 			if !named[0].Unfilled {
 				t.Fatal("a source without keys does not say so")
 			}
-			got, err := database.FillSources(t.Context(), named)
+			ctx := t.Context()
+			if source.table == "session_titles" {
+				ctx = observeSourcePlacement(t, database)
+			}
+			got, err := database.FillSources(ctx, named)
 			if err != nil || len(got) != 1 || got[0].Unfilled {
 				t.Fatalf("fill the source = %+v, %v; want its protection", got, err)
 			}
