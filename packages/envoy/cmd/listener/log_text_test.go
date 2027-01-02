@@ -328,18 +328,19 @@ func TestNoLineOfTheListenersLogHoldsTheTextOfAMessage(t *testing.T) {
 		map[string]any{"session_id": holder, "reason": withheldNoticeNotCanonical}, 1)
 
 	wakeKey := "log-text-wake-" + id.New()
-	if _, err := client.JS().Publish(bus.LegionWakeTopic, logTextUnreadable(bus.LegionWakeTopic, `"issued_at":`+logTextNumber), natsgo.MsgId(wakeKey)); err != nil {
+	wakeID := id.Keyed(wakeKey)
+	if _, err := client.JS().Publish(bus.LegionWakeTopic, logTextUnreadable(bus.LegionWakeTopic, `"issued_at":`+logTextNumber), natsgo.MsgId(wakeID)); err != nil {
 		t.Fatalf("store the wake report's unreadable copy: %v", err)
 	}
 	wakeClock := clocktest.New(at)
 	keeper := newTestReportKeeper(t, wakeClock)
 	publishWakeReport(keeper, client, cfg.logger, wakeReport{Kind: wakeKindAgent, Session: absent}, wakeKey, wakeProject{token: project})
-	requireReason(t, awaitLines(reportKeptLine, map[string]any{"dedupe_key": wakeKey}, 1)[0], "is no int64")
+	requireReason(t, awaitLines(reportKeptLine, map[string]any{"dedupe_key": wakeID}, 1)[0], "is no int64")
 	wakeClock.AwaitArmedAt(t, "the wake report's next attempt", wakeClock.Now().Add(reportRetry))
 	wakeClock.Advance(reportRetry)
 	wakeClock.AwaitArmedAt(t, "the attempt after it", wakeClock.Now().Add(2*reportRetry))
 	keeper.terminate()
-	requireReason(t, awaitLines(wakeReportLostLine, map[string]any{"dedupe_key": wakeKey, "attempts": float64(2)}, 1)[0], "is no int64")
+	requireReason(t, awaitLines(wakeReportLostLine, map[string]any{"dedupe_key": wakeID, "attempts": float64(2)}, 1)[0], "is no int64")
 
 	closed := relayRigClient(t, url)
 	closed.Close()

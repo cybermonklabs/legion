@@ -3,11 +3,11 @@
 # must fail: TestASharedConnectionOutlivesTheGrantItDoesNotBelongTo
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -665,7 +665,7 @@
+@@ -704,7 +704,7 @@
  	conn := call.info.cut
  	w := s.carried
  	w.mu.Lock()
--	closing := conn.requests.Load() <= conn.ended && (conn.over || !call.left)
+-	closing := conn.requests <= conn.ended && (conn.over || !call.left)
 +	closing := true
  	w.mu.Unlock()
  	if closing {

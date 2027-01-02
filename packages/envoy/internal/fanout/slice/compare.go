@@ -179,7 +179,7 @@ func (s *Start) namedByNewest(ctx context.Context, session string) ([]readMessag
 }
 
 func (s *Start) named() []readMessage {
-	id, start := s.Stores.Log.ID(), lookStart(s.Place)
+	id, start := s.Stores.Log.ID(), look.StartOf(s.Place)
 	above := start.Seq
 	of := make(map[look.Known]readMessage)
 	add := func(m readMessage) {

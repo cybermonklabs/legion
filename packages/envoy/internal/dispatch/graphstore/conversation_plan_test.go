@@ -108,7 +108,7 @@ func TestTheConversationReadsRunThroughTheTupleIndexes(t *testing.T) {
 		t.Fatalf("the seed holds %d tuples, fewer than the %d the plans were measured at", tuples, planSeedFloor)
 	}
 
-	siblings, err := Siblings(ctx, database.Pool, KindMessage, probeSource)
+	siblings, err := Siblings(ctx, database.Pool, KindComment, probeSource)
 	if err != nil {
 		t.Fatalf("read the nodes under the probe's source: %v", err)
 	}
@@ -178,7 +178,7 @@ func TestTheConversationReadsRunThroughTheTupleIndexes(t *testing.T) {
 		blinds    []string
 		nested    bool
 	}{
-		{"siblingsSQL", explaintest.Statement{SQL: siblingsSQL, Args: []any{KindMessage, probeSource}}, []string{"t.to_id = $2::text"}, false},
+		{"siblingsSQL", explaintest.Statement{SQL: siblingsSQL, Args: []any{KindComment, probeSource}}, []string{"t.to_id = $2::text"}, false},
 		{"conversationStrandedSQL", explaintest.Statement{SQL: conversationStrandedSQL, Args: keys}, []string{"n.from_id = written.id", "o.to_id = issue.key"}, false},
 		{"checksUnservedSQL", explaintest.Statement{SQL: checksUnservedSQL, Args: []any{[]string{probeCheck}}}, []string{"t.from_id = key.id", "s.from_id = key.id"}, false},
 		{"NodeRevisionSQL", explaintest.Statement{SQL: `select ` + NodeRevisionSQL("$1::text", "$2::text"), Args: checkKey}, []string{"revision.from_id = $2::text"}, false},

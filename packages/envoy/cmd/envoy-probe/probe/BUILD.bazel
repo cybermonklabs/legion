@@ -4,7 +4,9 @@ go_library(
     name = "probe",
     srcs = [
         "control.go",
+        "listener.go",
         "native.go",
+        "nativemail.go",
         "probe.go",
         "receipts.go",
         "series.go",
@@ -38,6 +40,7 @@ go_test(
     name = "probe_test",
     size = "small",
     srcs = [
+        "native_mail_test.go",
         "native_state_test.go",
         "probe_state_test.go",
         "role_control_test.go",
@@ -47,6 +50,7 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/cmd/envoy-probe/probe/mailtest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipherclient",

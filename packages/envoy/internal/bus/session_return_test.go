@@ -101,12 +101,63 @@ func requireReadUpTo(t *testing.T, owner *Client, session string, floor uint64) 
 	}
 }
 
-// A return that becomes known between two steps of a registration must not leave a consumer that bears the number of
-// the new stay and starts where an earlier one ended.
 func foundAConsumer(steps []SessionConsumerStep) bool {
 	return slices.ContainsFunc(steps, func(step SessionConsumerStep) bool { return step.Kind == ConsumerFound })
 }
 
+func TestAListenerThatMissedARoundTripKeepsTheNewerConsumer(t *testing.T) {
+	t.Parallel()
+	const session = "ses_went_round_again"
+	owner, consumers := sessionConsumersOnStream(t)
+	ctx, subject := testwait.Context(t), contracts.LegacyAgentSubject(session)
+	publishStored(t, owner, subject, "mail")
+	back := SessionReturn{Stay: 4, Start: 1, Log: streamIDOf(t, consumers)}
+	consumers.SetReturns(func(string) SessionReturn { return back })
+	if _, err := prepareAt(t, consumers, session, 0, AtOwnStart); err != nil {
+		t.Fatal(err)
+	}
+	made := consumerInfo(t, consumers, session)
+
+	behind := anotherListener(t)
+	behind.SetReturns(func(string) SessionReturn { return SessionReturn{Stay: 2, Log: back.Log} })
+	if _, err := behind.UpdateFilter(ctx, session, []string{subject, "notifications.team.followed"}); err != nil {
+		t.Fatalf("a listener that knows only the earlier stay writes a filter: %v", err)
+	}
+	if stands := consumerInfo(t, consumers, session); !stands.Created.Equal(made.Created) || ConsumerStay(stands) != back.Stay {
+		t.Fatalf("the consumer is of %v and the stay %d, want the one of %v and the stay %d", stands.Created, ConsumerStay(stands), made.Created, back.Stay)
+	}
+}
+
+func TestAReturnThatBecomesKnownWhileAConsumerIsPlannedIsNotOnIt(t *testing.T) {
+	t.Parallel()
+	const session = "ses_back_while_planned"
+	owner, consumers := sessionConsumersOnStream(t)
+	for range 6 {
+		publishStored(t, owner, contracts.LegacyAgentSubject("ses_other"), "another session's")
+	}
+	back := SessionReturn{Stay: 8, Start: 3, Log: streamIDOf(t, consumers)}
+	for unknown, asked := 0, 1; unknown < asked; unknown++ {
+		asked = 0
+		consumers.SetReturns(func(string) SessionReturn {
+			if asked++; asked <= unknown {
+				return SessionReturn{}
+			}
+			return back
+		})
+		if _, err := prepareAt(t, consumers, session, 0, AtOwnStart); err != nil {
+			t.Fatal(err)
+		}
+		if made := consumerInfo(t, consumers, session); ConsumerStay(made) == 8 && made.Config.OptStartSeq != 4 {
+			t.Fatalf("with the return known from question %d on, the consumer bears the stay 8 and starts at %d, want 4", unknown+1, made.Config.OptStartSeq)
+		}
+		if err := owner.JS().DeleteConsumer(Stream, fixedName(t, session)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A return that becomes known between two steps of a registration must not leave a consumer that bears the number of
+// the new stay and starts where an earlier one ended.
 func TestAReturnThatBecomesKnownDuringARegistrationCountsAtTheNext(t *testing.T) {
 	t.Parallel()
 	inEachNamingMode(t, func(t *testing.T, owner *Client, consumers *SessionConsumers) {

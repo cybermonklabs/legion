@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  In a pod, an agent that reads its task by command takes the task with the key that the secrets broker confirmed for its process.
+  The daemon tries a failed registration of the key again and tells the agent of its task only after the broker and Dispatch have both confirmed it.
+  A daemon that loses the answer of Dispatch does not start a second agent for the task.
+  On Kubernetes the daemon now refuses to start where `acp_roles` names another role than `controller` and `runtime.kubernetes.agent_secrets.exchange_audience` is not set.
+time: 2027-01-02T04:18:54Z
+custom:
+    Issue: INFRA-3570

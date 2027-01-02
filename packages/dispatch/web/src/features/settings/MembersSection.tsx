@@ -1,17 +1,10 @@
-import {
-  Icon,
-  Select,
-  SelectItem,
-  SelectPopup,
-  SelectTrigger,
-  SelectValue,
-} from "@legion/design/ui";
+import type { Member } from "@legion/contracts/dispatch-api-v2";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "@legion/design/ui";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { ApiError, api, apiErrorMessage, isNotOfferedYet } from "../../api/client";
 import { membersQuery, meQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { Member } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { StepButton } from "../../components/StepButton";
 import {
@@ -56,7 +49,6 @@ function MemberKind({
     >
       <SelectTrigger aria-disabled={held || undefined} aria-label={label} sizing="content">
         <SelectValue />
-        <Icon name="chevron-down" />
       </SelectTrigger>
       <SelectPopup align="start" aria-label={label}>
         <SelectItem value="full">{MEMBER_KINDS.full}</SelectItem>

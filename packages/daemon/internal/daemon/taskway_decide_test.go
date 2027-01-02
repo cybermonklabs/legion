@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -247,6 +248,8 @@ type bootedRuns struct {
 	runs    *taskwayRuns
 	worker  claim.Token
 	machine *supervise.Machine
+	conn    *fake.Conn
+	pod     string
 	reads   chan string
 	dated   int
 }
@@ -262,14 +265,12 @@ func newBootedRuns(t *testing.T) *bootedRuns {
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker, machine, _ := readyExecutionWorker(t, rig, life.Epoch, "waits")
+	worker, machine, conn := readyExecutionWorker(t, rig, life.Epoch, "waits")
 	c := machine.View().Claim
-	registry, runs := taskway.NewRegistry(), newTaskwayRuns()
+	registry := taskway.NewRegistry()
 	registry.Ordered(worker, taskway.Run{Generation: c.Generation, PodUID: "pod-1"})
-	runs.serve(taskway.NewAgents(), registry, sup.post, st, time.Now, quietLogger())
 	reads := make(chan string, 10)
 	w.log, w.life, w.records = quietLogger(), ctx, record.NewStore()
-	w.outbox = &outbox{supervisor: sup, reportSender: func(context.Context, notify.Message) error { return nil }}
 	w.taskIssues, err = newTaskIssueQueue(w, missedCancellationSnapshots{snapshot: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true}},
 		func(_ context.Context, snapshot dispatch.WorkflowSnapshot) error {
 			reads <- snapshot.Issue
@@ -278,10 +279,24 @@ func newBootedRuns(t *testing.T) *bootedRuns {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := decideAgentRuns(ctx, plan{agentRuns: runs}, sup, w, st); err != nil {
-		t.Fatal(err)
+	r := &bootedRuns{t: t, sup: sup, st: st, w: w, worker: worker, machine: machine, conn: conn, pod: "pod-1", reads: reads}
+	r.boots(registry, newTaskwayRuns(), nil)
+	return r
+}
+
+// boots takes the daemon through its start as far as decideAgentRuns. What a launcher says early comes before that.
+func (r *bootedRuns) boots(registry *taskway.Registry, runs *taskwayRuns, early func()) {
+	r.t.Helper()
+	r.runs = runs
+	runs.serve(taskway.NewAgents(), registry, r.sup.post, r.st, time.Now, quietLogger())
+	r.w.outbox = &outbox{supervisor: r.sup, reportSender: func(context.Context, notify.Message) error { return nil }}
+	if early != nil {
+		early()
 	}
-	r := &bootedRuns{t: t, sup: sup, st: st, w: w, runs: runs, worker: worker, machine: machine, reads: reads}
+	r.dated += len(runs.datesOwed)
+	if err := decideAgentRuns(r.t.Context(), plan{agentRuns: runs}, r.sup, r.w, r.st); err != nil {
+		r.t.Fatal(err)
+	}
 	runs.mu.Lock()
 	defer runs.mu.Unlock()
 	date := runs.dateWork
@@ -289,21 +304,86 @@ func newBootedRuns(t *testing.T) *bootedRuns {
 		r.dated++
 		date(token)
 	}
-	return r
+}
+
+func (r *bootedRuns) restarts() {
+	r.t.Helper()
+	r.restartsWhile(nil)
+}
+
+func (r *bootedRuns) restartsWhile(early func()) {
+	r.t.Helper()
+	ctx := r.t.Context()
+	r.taken()
+	generation := r.machine.View().Claim.Generation
+	if err := r.st.RecordTaskwayRun(ctx, store.TaskwayRun{Claim: r.worker, Generation: generation}, time.Now()); err != nil {
+		r.t.Fatal(err)
+	}
+	old := r.sup
+	old.stop()
+	claims, err := r.st.LiveClaims(ctx, old.project)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	claims = slices.DeleteFunc(claims, func(c supervise.Claim) bool { return c.Token != r.worker })
+	if len(claims) != 1 {
+		r.t.Fatalf("UNKNOWN: the store holds %d live claims of %s, want the one that the daemon restores", len(claims), r.worker)
+	}
+	claims[0].Locator = agentPodLocator(r.worker, generation)
+	r.pod = claims[0].Locator.LauncherID()
+	r.sup = newSupervisor(ctx, r.st, old.project, "LEGION", r.t.TempDir(), quietLogger())
+	r.sup.deps = old.deps
+	r.t.Cleanup(r.sup.stop)
+	registry, runs := taskway.NewRegistry(), newTaskwayRuns()
+	if err := restoreAgentRuns(ctx, r.st, claims, registry, runs); err != nil {
+		r.t.Fatal(err)
+	}
+	r.boots(registry, runs, early)
+	if _, err := r.sup.restore(ctx, claims); err != nil {
+		r.t.Fatal(err)
+	}
+	r.machine, _ = r.sup.supervisedMachine(r.worker)
+	runs.pumping()
 }
 
 func (r *bootedRuns) told(connection uint64, agent shimwire.LauncherAgent) {
 	c := r.machine.View().Claim
 	agent.Session, agent.Conversation = c.Session, c.Session
-	r.runs.AgentStateTold(r.worker, "pod-1", connection, shimwire.LauncherChild{Generation: c.Generation, PID: 42, Agent: &agent})
+	r.conn.SetStreaming(agent.Turn != "")
+	r.runs.AgentStateTold(r.worker, r.pod, connection, shimwire.LauncherChild{Generation: c.Generation, PID: 42, Agent: &agent})
 }
 
 func (r *bootedRuns) ended(end shimwire.LauncherTurnEnd) {
 	r.t.Helper()
 	c := r.machine.View().Claim
 	end.At = time.Now()
-	if err := r.runs.TurnEnded(r.t.Context(), r.worker, "pod-1", shimwire.LauncherTurnEnded{ID: end.Turn, Generation: c.Generation, Session: c.Session, End: end}); err != nil {
+	if err := r.runs.TurnEnded(r.t.Context(), r.worker, r.pod, shimwire.LauncherTurnEnded{ID: end.Turn, Generation: c.Generation, Session: c.Session, End: end}); err != nil {
 		r.t.Fatal(err)
+	}
+}
+
+// endsAgain sends the end of a turn a second time while the daemon still saves the first one.
+type endsAgain struct {
+	taskwayRunRecorder
+	again func()
+}
+
+func (e *endsAgain) SaveTurnEnd(ctx context.Context, token claim.Token, ended shimwire.LauncherTurnEnded, at time.Time) (bool, error) {
+	saved, err := e.taskwayRunRecorder.SaveTurnEnd(ctx, token, ended, at)
+	if again := e.again; again != nil {
+		e.again = nil
+		again()
+	}
+	return saved, err
+}
+
+func (r *bootedRuns) endedTwiceAtOnce(end shimwire.LauncherTurnEnd) {
+	r.t.Helper()
+	came := false
+	r.runs.recorder = &endsAgain{taskwayRunRecorder: r.runs.recorder, again: func() { came = true; r.ended(end) }}
+	r.ended(end)
+	if !came {
+		r.t.Fatal("UNKNOWN: the end did not come a second time while the daemon saved the first one")
 	}
 }
 
@@ -378,6 +458,11 @@ func TestOnlyATurnInWhichTheAgentWorksMovesItsIssue(t *testing.T) {
 			r.told(1, shimwire.LauncherAgent{})
 			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed, Compaction: true})
 		}},
+		"a compaction of a launcher that says nothing of requests": {do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Compacting: true})
+			r.told(1, shimwire.LauncherAgent{})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed, Compaction: true})
+		}},
 		"a compaction whose first request the daemon missed": {do: func(r *bootedRuns) {
 			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Compacting: true, Unasked: true})
 			r.told(2, shimwire.LauncherAgent{})
@@ -409,6 +494,108 @@ func TestOnlyATurnInWhichTheAgentWorksMovesItsIssue(t *testing.T) {
 		}},
 		"a turn whose first request the daemon missed": {moves: true, dates: 1, do: func(r *bootedRuns) {
 			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.told(2, shimwire.LauncherAgent{})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+		}},
+		"a turn whose end comes again before the next state": {moves: true, dates: 1, do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+		}},
+		"a turn whose end comes twice at once after the state that it is over": {moves: true, dates: 1, do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.told(1, shimwire.LauncherAgent{})
+			r.endedTwiceAtOnce(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+		}},
+		"a turn whose end comes twice at once before the next state": {moves: true, dates: 1, do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.endedTwiceAtOnce(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+		}},
+		"a turn that first asks while no daemon runs": {moves: true, dates: 1, do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.restarts()
+			r.told(2, shimwire.LauncherAgent{Turn: "turn-1", LastUnasked: "turn-1"})
+		}},
+		"a turn that first asks while no daemon runs, and then goes on to its end": {moves: true, dates: 1, do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.restarts()
+			r.told(2, shimwire.LauncherAgent{Turn: "turn-1", LastUnasked: "turn-1"})
+			r.told(3, shimwire.LauncherAgent{Turn: "turn-1", LastUnasked: "turn-1"})
+			r.told(3, shimwire.LauncherAgent{LastUnasked: "turn-1"})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+		}},
+		"a turn that first asks while no daemon runs, and the next one hears it before it can save times": {moves: true, dates: 1, do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.restartsWhile(func() { r.told(2, shimwire.LauncherAgent{Turn: "turn-1", LastUnasked: "turn-1"}) })
+			r.told(2, shimwire.LauncherAgent{LastUnasked: "turn-1"})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+		}},
+		"a turn that asks and ends while no daemon runs, and the next one hears its end before it can save times": {moves: true, dates: 1, do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.restartsWhile(func() {
+				r.told(2, shimwire.LauncherAgent{EndsUnsent: true, LastUnasked: "turn-1"})
+				r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+			})
+			r.told(2, shimwire.LauncherAgent{LastUnasked: "turn-1"})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+		}},
+		"a turn that asks and ends while no daemon runs": {moves: true, dates: 1, do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.restarts()
+			r.told(2, shimwire.LauncherAgent{Turn: "turn-2", Unasked: true, EndsUnsent: true, LastUnasked: "turn-1"})
+			r.told(2, shimwire.LauncherAgent{EndsUnsent: true, LastUnasked: "turn-2"})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-2", Number: 2, Reason: completed, Unasked: true})
+		}},
+		"a turn whose end waits while the daemon restarts": {moves: true, dates: 1, do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.told(1, shimwire.LauncherAgent{EndsUnsent: true, LastUnasked: "turn-1"})
+			r.restarts()
+			r.told(2, shimwire.LauncherAgent{EndsUnsent: true, LastUnasked: "turn-1"})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+		}},
+		"a turn that asked before the daemon restarts": {moves: true, dates: 1, do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", LastUnasked: "turn-1"})
+			r.taken()
+			testwait.Eventually(r.t, "the daemon saves when the turn first asked", func() bool { return !r.moved().Before(r.machine.View().Claim.LastTurnStart) })
+			r.restarts()
+			r.told(2, shimwire.LauncherAgent{Turn: "turn-1", LastUnasked: "turn-1"})
+			r.told(2, shimwire.LauncherAgent{LastUnasked: "turn-1"})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+		}},
+		"a turn that asked, whose end comes after a compaction and a restart": {moves: true, dates: 1, do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", LastUnasked: "turn-1"})
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-2", Compacting: true, EndsUnsent: true, LastUnasked: "turn-1"})
+			r.restarts()
+			r.told(2, shimwire.LauncherAgent{Turn: "turn-2", Compacting: true, EndsUnsent: true, LastUnasked: "turn-2"})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
+			r.told(2, shimwire.LauncherAgent{LastUnasked: "turn-2"})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-2", Number: 2, Reason: completed, Compaction: true})
+		}},
+		"a command that ends while no daemon runs, and a later turn asks": {do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.restarts()
+			r.told(2, shimwire.LauncherAgent{Turn: "turn-2", EndsUnsent: true, LastUnasked: "turn-1"})
+			r.taken()
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed, Unasked: true})
+			r.told(2, shimwire.LauncherAgent{LastUnasked: "turn-1"})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-2", Number: 2, Reason: completed})
+		}},
+		"a compaction that first asks while no daemon runs": {do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Compacting: true, Unasked: true})
+			r.restarts()
+			r.told(2, shimwire.LauncherAgent{Turn: "turn-1", Compacting: true, LastUnasked: "turn-1"})
+			r.told(2, shimwire.LauncherAgent{LastUnasked: "turn-1"})
+			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed, Compaction: true})
+		}},
+		"a turn of an earlier launcher that first asks while no daemon runs": {do: func(r *bootedRuns) {
+			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
+			r.restarts()
+			r.told(2, shimwire.LauncherAgent{Turn: "turn-1"})
+			r.taken()
 			r.told(2, shimwire.LauncherAgent{})
 			r.ended(shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: completed})
 		}},

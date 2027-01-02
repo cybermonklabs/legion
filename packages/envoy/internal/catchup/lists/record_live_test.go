@@ -233,10 +233,10 @@ func TestALossOfTwoServersIsToldOnceFromItsStart(t *testing.T) {
 	}
 }
 
-func TestASessionThatTheComparisonLeftOpenHearsOfTheLongerGap(t *testing.T) {
+func TestAnOpenSessionGoesByTheStoresOfItsLastComparison(t *testing.T) {
 	t.Parallel()
 	const session = "ses_a"
-	for name, open := range map[string][]string{"compared": nil, "left open": {session}} {
+	for _, name := range []string{"compared", "left open", "left open by an older build"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)
@@ -248,19 +248,30 @@ func TestASessionThatTheComparisonLeftOpenHearsOfTheLongerGap(t *testing.T) {
 			lostAt := time.Now().Add(-5 * time.Hour).UnixMilli()
 			r.recovers("KV_"+topology.SessionRecordsBucket, "records-b", uint64(lostAt))
 			seen.RecordsID = "records-b"
-			r.duty(compared, seen, open...)
+			duty := stores.Duty{DoneFor: r.encoded(compared), FirstSeen: r.encoded(seen)}
+			if name != "compared" {
+				duty.DoneFor, duty.Open = r.encoded(stores.Compared{LogID: seen.LogID, RecordsID: seen.RecordsID}), []string{session}
+			}
+			if name == "left open" {
+				duty.OpenFrom = r.encoded(compared)
+			}
+			r.says(duty)
 			r.service = r.replica(r.cluster.URL())
 
 			require.NoError(t, r.Compare(r.ctx(), r.store, session))
 			_, _, gaps := r.recordOf(session)
 			require.Len(t, gaps, 1)
-			if open == nil {
+			_, copied := r.copyOf(session)
+			if name != "left open by an older build" {
 				require.Equal(t, lostAt, gaps[0].Since)
 				require.False(t, gaps[0].OpenStart)
+				require.Nil(t, copied.WholeWanted)
 				return
 			}
-			require.Equal(t, r.clock.Now().UnixMilli()-3*dayMS, gaps[0].Since, "the records before these are not those in which it was last compared")
+			require.Equal(t, r.clock.Now().UnixMilli()-3*dayMS, gaps[0].Since, "nobody knows in which records it was last compared")
 			require.True(t, gaps[0].OpenStart)
+			require.NotNil(t, copied.WholeWanted)
+			require.True(t, copied.WholeWanted.Every)
 		})
 	}
 }
