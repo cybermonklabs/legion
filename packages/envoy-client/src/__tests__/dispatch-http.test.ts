@@ -1747,7 +1747,7 @@ describe("DispatchClient", () => {
     const shown = `the configured Dispatch URL ${URL_NOT_PRINTED}`;
     expect(messages[0]).toStartWith(`GET ${shown} answered 502 Bad Gateway with a body`);
     expect(messages[1]).toStartWith(`GET ${shown} asked for a page`);
-    expect(messages[2]).toStartWith(`GET ${shown} asked for a page`);
+    expect(messages[2]).toBe("Dispatch returned an invalid list.");
     expect(messages[3]).toStartWith(`POST ${shown} was made, but its answer was lost`);
     expect(messages[4]).toStartWith(
       `Dispatch at ${shown} answered no route for ` +
