@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 type countingPublisher struct {
@@ -130,6 +131,67 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// lostAutomaticCopies is countingPublisher whose gated automatic copies answer lost while lost is
+// set: the answer of a write under a delivery permit whose connection was lost under it.
+type lostAutomaticCopies struct {
+	*countingPublisher
+	lost   error // guarded by countingPublisher.mu
+	copies int   // guarded by countingPublisher.mu
+}
+
+func (p *lostAutomaticCopies) PublishAutomaticEnvelope(_ context.Context, _, _ string, item contracts.Envelope, _ string, _ envoybustest.Keep) (envoybustest.StoredAck, error) {
+	if err := p.Publish(item); err != nil {
+		return envoybustest.StoredAck{}, err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.copies++
+	return envoybustest.StoredAck{}, p.lost
+}
+
+// A routine copy goes through the controller delivery gate's admission (publishAutomaticCopy): a
+// stored write under a delivery permit, not the window's send. A connection lost under that write
+// answers with the loss of its request, joined with bus.ErrUnacknowledged where the permit's resolve
+// was lost too, and not with bus.ErrUnavailable, the window's answer. It is the same fault: the
+// event is released for the resend on the next connection, with no attempt counted, and the resend
+// publishes it. The answer below has the form Dispatch logged for the event-lines rig's released
+// route.
+func TestARoutineCopyLostWithItsConnectionReleasesItsEvent(t *testing.T) {
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	event := seedRoutedCommentReply(t, database, broker)
+	request := fmt.Errorf("bus: request to %q: %w", contracts.LegacyAgentSubject(roleHolder), envoybustest.ErrRequestLostWithConnection)
+	publisher := &lostAutomaticCopies{countingPublisher: &countingPublisher{}, lost: errors.Join(envoybustest.ErrUnacknowledged,
+		fmt.Errorf("%w: %w", envoybustest.ErrUnacknowledged, request), envoybustest.ErrRequestLostWithConnection)}
+	logs := &storetest.LockedLog{}
+	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	outbox := guardedOutboxOn(database, publisher, broker)
+	holdRow(t, database, outbox.instance)
+
+	outbox.scan(context.Background(), unfenced{})
+	publisher.mu.Lock()
+	copies := publisher.copies
+	publisher.lost = nil
+	publisher.mu.Unlock()
+	if copies == 0 {
+		t.Fatalf("the scan sent no copy through the gate's admission (topics %v), so it proves nothing", publisher.attempted())
+	}
+	logged := logs.Lines(fmt.Sprintf("event_id=%d ", event.ID))
+	if !strings.Contains(logged, `msg="dispatch outbox: event released"`) {
+		t.Fatalf("the event whose routine copy lost its connection logged %q, want it released for the resend on the next connection", logged)
+	}
+	if _, attempts := publishedDestinations(t, database, event.ID); attempts != 0 || publishedAt(t, database, event.ID) != nil {
+		t.Fatalf("the event whose routine copy lost its connection: attempt_count %d, published %v, want no attempt and not published",
+			attempts, publishedAt(t, database, event.ID) != nil)
+	}
+
+	outbox.scan(context.Background(), unfenced{})
+	if _, attempts := publishedDestinations(t, database, event.ID); attempts != 0 || publishedAt(t, database, event.ID) == nil {
+		t.Fatalf("after the resend: attempt_count %d, published %v, want it published with no attempt",
+			attempts, publishedAt(t, database, event.ID) != nil)
 	}
 }
 
