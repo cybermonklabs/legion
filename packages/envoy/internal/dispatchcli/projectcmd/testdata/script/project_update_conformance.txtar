@@ -6,7 +6,7 @@ fake-start dispatch DISPATCH_URL
 fake-route dispatch GET /api/v2/openapi schema.route
 fake-route dispatch PATCH /api/v2/projects/CORE patched.route
 
-# Help, completion, an unknown flag, a typo and refused values make no request (spec R19).
+# Help, completion, an unknown flag, a typo (which the old form dispatch project refuses) and refused values make no request (spec R19).
 fake-mark dispatch
 dispatch-exit 0 project update --help
 stdout 'project update'
@@ -18,8 +18,7 @@ dispatch-exit 2 project update CORE --default-assigne alice
 stderr '(?i)unknown flag'
 dispatch-exit 2 project updaet
 ! stdout .
-stderr 'Did you mean this\?'
-stderr 'update'
+stderr 'old form "dispatch project" is retired'
 dispatch-exit 2 project update CORE
 ! stdout .
 stderr '--default-assignee'

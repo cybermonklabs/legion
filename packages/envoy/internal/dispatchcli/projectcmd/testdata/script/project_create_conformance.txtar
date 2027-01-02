@@ -6,7 +6,7 @@ fake-start dispatch DISPATCH_URL
 fake-route dispatch GET /api/v2/openapi schema.route
 fake-route dispatch POST /api/v2/projects created.route
 
-# Help, completion, an unknown flag, a typo and a missing required flag make no request.
+# Help, completion, an unknown flag, a typo (which the old form dispatch project refuses) and a missing required flag make no request.
 fake-mark dispatch
 dispatch-exit 0 project create --help
 stdout 'project create'
@@ -18,8 +18,7 @@ dispatch-exit 2 project create --key CORE --name Core --keyz
 stderr '(?i)unknown flag'
 dispatch-exit 2 project craete
 ! stdout .
-stderr 'Did you mean this\?'
-stderr 'create'
+stderr 'old form "dispatch project" is retired'
 dispatch-exit 2 project create --name Core
 ! stdout .
 stderr 'key'
