@@ -58,8 +58,8 @@ func TestArgumentsTable(t *testing.T) {
 	bin := cmdtest.Build(t, "envoy", "testhooks")
 	upper := strings.ToUpper(argsSession)
 	rows := []argsRow{
-		{id: "D1 ps --json --local", args: []string{"ps", "--json", "--local"}, exit: 2, contains: []string{"envoy session list --json --local"}},
-		{id: "D1 ps --local --json", args: []string{"ps", "--local", "--json"}, exit: 2, contains: []string{"envoy session list --json --local"}},
+		{id: "D1 ps --json --local", args: []string{"ps", "--json", "--local"}, exit: 2, check: oneLineHolds("envoy session list ", "--json", "--local")},
+		{id: "D1 ps --local --json", args: []string{"ps", "--local", "--json"}, exit: 2, check: oneLineHolds("envoy session list ", "--json", "--local")},
 		{id: "D2 ps --limit=abc", args: []string{"ps", "--limit=abc"}, exit: 2, contains: []string{"envoy session list"}, absent: []string{"--limit"}},
 		{id: "D3 ps --help", args: []string{"ps", "--help"}, exit: 2, stdout: "empty", contains: []string{"envoy session list"}},
 		{id: "D3 ps -h", args: []string{"ps", "-h"}, exit: 2, stdout: "empty", contains: []string{"envoy session list"}},
@@ -129,6 +129,7 @@ func TestArgumentsTable(t *testing.T) {
 		{id: "D38 session send --message --message-file", args: []string{"session", "send", argsSession, "--message", "hi", "--message-file", "FIFO"}, exit: 2},
 
 		{id: "D41 session send", args: []string{"session", "send"}, exit: 2, check: stderrBegins("envoy session send was not called: "), contains: []string{"Name one SESSION."}},
+		{id: "D41 with a body: session send --message-file f", args: []string{"session", "send", "--message-file", "FIFO"}, exit: 2, check: stderrBegins("envoy session send was not called: 1 problem\n")},
 		{id: "D42 role view", args: []string{"role", "view"}, exit: 2, contains: []string{"envoy role view was not called"}},
 		{id: "D42 role view a b", args: []string{"role", "view", "a", "b"}, exit: 2, contains: []string{"envoy role view was not called"}},
 		{id: "D42 topic publish", args: []string{"topic", "publish"}, exit: 2, contains: []string{"envoy topic publish was not called"}},

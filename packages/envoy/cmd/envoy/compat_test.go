@@ -21,8 +21,6 @@ func liveCatalogue(t *testing.T) *compat.Catalogue {
 	return catalogue
 }
 
-// specTableRows is the spec's migration table (the fixed file testdata/migration/table.json) as the
-// rows the compatibility diff reads, and as the rows a catalogue lists.
 func specTableRows(t *testing.T) ([]compat.Row, []clikit.MigrationRow) {
 	t.Helper()
 	var rows []compat.Row

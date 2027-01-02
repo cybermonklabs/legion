@@ -136,9 +136,6 @@ func optionalForms(form string) []string {
 
 var placeholder = regexp.MustCompile(`^[A-Z][A-Z0-9_]*(\.\.\.)?$`)
 
-// checkForm parses form with a fresh Cobra tree built from the head's catalogue, as the head parses a
-// call: pflag reads each flag by its type, a placeholder value stands for a value the flag accepts,
-// and the operands meet the runtime's rule (clikit.CheckOperands).
 func checkForm(program string, head *Catalogue, form string, leaf bool) []Change {
 	words := strings.Fields(form)
 	if len(words) == 0 || words[0] != program {

@@ -42,11 +42,22 @@ func (p *Program) completionLeftOut(words []string) []*cobra.Command {
 		return nil
 	}
 	cmd, rest, err := p.Root.Find(words[:len(words)-1])
-	if err != nil || !cmd.HasSubCommands() {
+	if err != nil {
 		return nil
 	}
 	cmd.InitDefaultHelpFlag()
-	if err := cmd.ParseFlags(rest); err != nil || cmd.Flags().NArg() != 0 {
+	if err := cmd.ParseFlags(rest); err != nil {
+		return nil
+	}
+	operands := cmd.Flags().Args()
+	if cmd.Parent() == p.Root && cmd.Name() == "help" {
+		target, extra, err := p.Root.Find(operands)
+		if err != nil || len(extra) != 0 {
+			return nil
+		}
+		cmd, operands = target, nil
+	}
+	if !cmd.HasSubCommands() || len(operands) != 0 {
 		return nil
 	}
 	p.Settings.endParsing()

@@ -299,6 +299,7 @@ go_test(
     name = "envoy_test",
     size = "small",  # keep
     srcs = [
+        "args_table_test.go",
         "authstate_test.go",
         "broadcast_socket_test.go",
         "closure_test.go",

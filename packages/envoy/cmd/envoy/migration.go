@@ -118,17 +118,16 @@ func psRows(call *oldCall, words []string) error {
 	flags := pflag.NewFlagSet("ps", pflag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.ParseErrorsAllowlist.UnknownFlags = true
-	names := []string{"json", "local", "sub-agents", "subagents"}
-	for _, name := range names {
+	for _, name := range []string{"json", "local", "sub-agents", "subagents"} {
 		flags.Bool(name, false, "")
 	}
-	err := flags.Parse(words)
 	call.take("envoy ps")
-	for _, name := range names {
-		if on, _ := flags.GetBool(name); on {
-			call.take("envoy ps --" + name)
+	err := flags.ParseAll(words, func(flag *pflag.Flag, value string) error {
+		if value == "true" {
+			call.take("envoy ps --" + flag.Name)
 		}
-	}
+		return flags.Set(flag.Name, value)
+	})
 	if err != nil || flags.NArg() > 0 {
 		call.take("envoy ps WORD")
 	}
