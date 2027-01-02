@@ -91,6 +91,16 @@ test("an IPv6 listen address and a bad one", () => {
   assert.throws(() => loadSettings({ CODEGRAPH_QUERY_LISTEN: "8080" }), /host:port/);
 });
 
+test("a queued explicit build leaves the queue when no request asked for it in CODEGRAPH_QUERY_EXPLICIT_ASK_TTL_S (3600; 0: never)", () => {
+  assert.equal(loadSettings({}).explicitAskTtlMs, 3_600_000);
+  assert.equal(
+    loadSettings({ CODEGRAPH_QUERY_EXPLICIT_ASK_TTL_S: "120" }).explicitAskTtlMs,
+    120_000
+  );
+  assert.equal(loadSettings({ CODEGRAPH_QUERY_EXPLICIT_ASK_TTL_S: "0" }).explicitAskTtlMs, 0);
+  assert.throws(() => loadSettings({ CODEGRAPH_QUERY_EXPLICIT_ASK_TTL_S: "1h" }), /whole number/);
+});
+
 test("the code's tree and the code ConfigMap's mount: CODEGRAPH_QUERY_CODE_TREE and CODEGRAPH_QUERY_CODE_ARCHIVE", () => {
   const base = loadSettings({});
   assert.equal(base.codeTree, "");

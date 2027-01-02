@@ -1,6 +1,7 @@
 // The build queue while the default branch moves faster than a build: at most one queued build of a repository's
 // default branch (its current head; a superseded head that no other ref asked for leaves the queue, a running build
-// never does), and queued pull request, branch and commit builds start before default-branch heads.
+// never does), and a default-branch head whose request was told preparing starts before queued pull request, branch
+// and commit builds.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -111,7 +112,7 @@ async function queued(commit) {
   );
 }
 
-test("4 successive default-branch heads leave one queued build per repository; the running build survives; a pull request goes first", async () => {
+test("4 successive default-branch heads leave one queued build per repository; the running build survives; the newest head, told preparing, goes before a pull request", async () => {
   const { c3, pr } = up.commits;
   assert.equal((await ask(undefined)).body.requestedCommit, c3);
   assert.equal(await queued(c3), "job", "the default branch's head c3 holds the only build slot");
@@ -180,14 +181,12 @@ test("4 successive default-branch heads leave one queued build per repository; t
   );
   assert.equal(builds.queued, 2);
 
-  // The running build ends: the pull request head, queued last, starts at the free slot before the default head.
+  // The running build ends: the default branch's newest head, whose request was told preparing, starts at the free slot
+  // before the pull request head.
   kube.setStatus(jobName(ID, c3), { conditions: [{ type: "Failed", status: "True" }] });
-  for (let i = 0; i < 200 && !kube.jobs.has(jobName(ID, pr)); i++) await sleep(50);
-  assert.ok(kube.jobs.has(jobName(ID, pr)), "the pull request head's build started");
-  assert.ok(
-    !kube.jobs.has(jobName(ID, heads.at(-1))),
-    "the default branch's head waits for the next slot"
-  );
+  for (let i = 0; i < 200 && !kube.jobs.has(jobName(ID, heads.at(-1))); i++) await sleep(50);
+  assert.ok(kube.jobs.has(jobName(ID, heads.at(-1))), "the default branch's head's build started");
+  assert.ok(!kube.jobs.has(jobName(ID, pr)), "the pull request head waits for the next slot");
   for (const old of heads.slice(0, -1))
     assert.ok(!kube.jobs.has(jobName(ID, old)), `no build of superseded head ${old}`);
 });

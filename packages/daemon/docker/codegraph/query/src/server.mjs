@@ -212,12 +212,14 @@ export function createService(settings, deps = {}) {
   // ---- preparation: token phase inside the request, the rest in the background ----
 
   // kind: the ref kind of the request ("default", "branch", "pr", "commit"). A preparation that only default-branch
-  // requests asked for is a catch-up build: a newer head replaces it in the queue, and explicit requests go first.
+  // requests asked for is a catch-up build: a newer head replaces it in the queue. askedAt: the last time any request
+  // asked for the commit, which orders the explicit queue and drops an entry nobody asks for any more (pump).
   function prepare(info, commit, token, kind) {
     const key = `${info.repositoryId}/${commit}`;
     const previous = preps.get(key);
     if (previous && previous.state !== "failed") {
       if (kind !== "default") previous.explicit = true;
+      previous.askedAt = now();
       return previous.fetched;
     }
     if (
@@ -235,6 +237,7 @@ export function createService(settings, deps = {}) {
       info,
       commit,
       since: now(),
+      askedAt: now(),
       state: "fetching",
       failures: previous?.failures ?? 0,
       explicit: kind !== "default",
@@ -415,12 +418,53 @@ export function createService(settings, deps = {}) {
 
   const activeBuilds = () => [...builds.values()].length;
 
-  // Explicit requests (a pull request, a branch, a commit) start before catch-up builds of the default branch.
+  // A repository's default build: one started for the default branch's head (build.default). At most one runs per
+  // repository: a newer head waits until it ends, and takes its slot first (nextBuild).
+  const defaultRunning = (id) =>
+    [...builds.values()].some((b) => b.default && b.prep.info.repositoryId === id);
+  const canStartDefault = (prep) =>
+    currentDefault(prep.info.repositoryId) === prep.commit &&
+    !defaultRunning(prep.info.repositoryId);
+
+  // The queued explicit builds (a pull request, a branch, a commit) in start order: the one asked for most recently
+  // first (the earlier queued first among equal times).
+  const explicitQueue = () =>
+    queue
+      .filter((p) => p.explicit)
+      .map((p, i) => ({ p, i }))
+      .sort((a, b) => b.p.askedAt - a.p.askedAt || a.i - b.i)
+      .map(({ p }) => p);
+
+  // The next build a free slot goes to, with whether it is a default build: the default branch's head of a repository
+  // whose default-ref request was told preparing for it; else the explicit build asked for most recently; else another
+  // queued catch-up build. A default build only where its repository runs none.
+  function nextBuild() {
+    const waited = queue.find((p) => p.preparingDefault && canStartDefault(p));
+    if (waited) return { prep: waited, asDefault: true };
+    const [explicit] = explicitQueue();
+    if (explicit) return { prep: explicit, asDefault: false };
+    const catchUp = queue.find((p) => !p.explicit && canStartDefault(p));
+    return catchUp ? { prep: catchUp, asDefault: true } : null;
+  }
+
+  // At each Job poll (watchJobs), a queued explicit build that no request asked for in the last explicitAskTtlMs (0:
+  // never) leaves the queue; a new ask prepares and queues it again. The default branch's catch-up builds stay. Not in
+  // pump: a preparation that reaches the queue while a slot is free starts, however long ago its last ask was.
+  function dropUnasked() {
+    if (!settings.explicitAskTtlMs) return;
+    const oldest = now() - settings.explicitAskTtlMs;
+    for (const prep of [...queue])
+      if (prep.explicit && prep.askedAt < oldest) drop(prep, "unasked");
+  }
+
   function pump() {
     while (queue.length && activeBuilds() < settings.maxBuilds) {
-      const at = queue.findIndex((p) => p.explicit);
-      const [prep] = queue.splice(at >= 0 ? at : 0, 1);
-      startBuild(prep).catch((error) => fail(prep, error?.reason ?? "job-create-failed"));
+      const next = nextBuild();
+      if (!next) return;
+      queue.splice(queue.indexOf(next.prep), 1);
+      startBuild(next.prep, next.asDefault).catch((error) =>
+        fail(next.prep, error?.reason ?? "job-create-failed")
+      );
     }
   }
 
@@ -428,12 +472,19 @@ export function createService(settings, deps = {}) {
   // build endpoints) only once the API created its Job, so a poll while the create is pending fails nothing. The
   // build is bound to the UID of the Job that the create returned: only pods that this Job controls may use its
   // endpoints. With buildTokenSource "secret" the token is in a Secret created after the Job and owned by it.
-  async function startBuild(prep) {
+  async function startBuild(prep, asDefault = false) {
     const { info, commit } = prep;
     const id = info.repositoryId;
     const name = jobName(id, commit, settings.instance);
     const token = crypto.randomBytes(32).toString("base64url");
-    const build = { name, prep, tokenHash: tokenHash(token), state: "creating", startedAt: now() };
+    const build = {
+      name,
+      prep,
+      tokenHash: tokenHash(token),
+      state: "creating",
+      startedAt: now(),
+      default: asDefault,
+    };
     builds.set(name, build);
     prep.state = "creating";
     prep.job = name;
@@ -538,6 +589,7 @@ export function createService(settings, deps = {}) {
     evictNow();
   }
 
+  // Every jobPollMs: each build's Job, then the queue: the explicit builds nobody asks for leave it, and pump.
   async function watchJobs() {
     for (const build of [...builds.values()]) {
       if (build.state !== "job") continue;
@@ -554,6 +606,8 @@ export function createService(settings, deps = {}) {
           state === "failed" ? "job-failed" : state === "gone" ? "job-gone" : "no-upload"
         );
     }
+    dropUnasked();
+    pump();
   }
 
   function evictNow() {
@@ -876,6 +930,11 @@ export function createService(settings, deps = {}) {
         }
         if (!commit) {
           const prep = preps.get(`${id}/${requested}`);
+          // The default branch has no answer until its head is built: that build takes the next free slot (nextBuild).
+          if (prep && checked.refKind === "default" && !prep.preparingDefault) {
+            prep.preparingDefault = true;
+            pump();
+          }
           log({
             event: "query",
             repositoryId: id,
@@ -1236,6 +1295,11 @@ export function createService(settings, deps = {}) {
   function repositoriesStatus(ids) {
     const mine = (p) => ids.has(p.info.repositoryId);
     const queued = queue.filter(mine);
+    const queueEntry = (p) => ({
+      repositoryId: p.info.repositoryId,
+      commit: p.commit,
+      since: iso(p.since),
+    });
     return {
       repositories: [...repos.values()]
         .filter((info) => ids.has(info.repositoryId))
@@ -1273,22 +1337,15 @@ export function createService(settings, deps = {}) {
         running: [...builds.values()].filter((b) => mine(b.prep)).length,
         max: settings.maxBuilds,
         queued: queued.length,
-        // Each queue in start order: explicit requests, then catch-up builds of the default branch's head.
-        queues: Object.fromEntries(
-          [
-            ["explicit", true],
-            ["default", false],
-          ].map(([kind, explicit]) => [
-            kind,
-            queued
-              .filter((p) => p.explicit === explicit)
-              .map((p) => ({
-                repositoryId: p.info.repositoryId,
-                commit: p.commit,
-                since: new Date(p.since).toISOString(),
-              })),
-          ])
-        ),
+        // Each queue in its start order. The default branch's head whose default request was told preparing starts
+        // before both (at most one default build per repository); explicit requests start before the other catch-up
+        // builds, the one asked for most recently (lastAskedAt) first.
+        queues: {
+          explicit: explicitQueue()
+            .filter(mine)
+            .map((p) => ({ ...queueEntry(p), lastAskedAt: iso(p.askedAt) })),
+          default: queued.filter((p) => !p.explicit).map(queueEntry),
+        },
       },
     };
   }
