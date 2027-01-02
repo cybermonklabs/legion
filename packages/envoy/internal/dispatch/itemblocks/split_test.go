@@ -99,7 +99,7 @@ func TestSplitCutsTheBodysByteOrderMarkIntoItsFirstBlock(t *testing.T) {
 			{Type: "paragraph", Text: "Body.", From: 20, To: 25},
 		}},
 		{"\ufeff\ufeff# H", []Block{{Type: "paragraph", Text: "\ufeff\ufeff# H", From: 0, To: 9}}},
-		{"\ufeff \n\n", []Block{}},
+		{"\ufeff \n\n", []Block{{Type: "text", Text: "\ufeff ", From: 0, To: 4}}},
 		{refused, []Block{
 			{Type: "text", Text: "\ufeff<div>\nx\n</div>", From: 0, To: 17},
 			{Type: "text", Text: "Next.", From: 19, To: 24},

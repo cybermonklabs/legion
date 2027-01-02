@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -95,6 +96,41 @@ func TestAWriteReadsItsTextOnceAndStoresNothingWithoutAnAnswer(t *testing.T) {
 			t.Errorf("%s stored %q, want its block", write.name, after)
 		}
 	}
+}
+
+func TestAReplyFindsItsQuoteInTheReadingOfTheCodec(t *testing.T) {
+	t.Parallel()
+	var unread atomic.Bool
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		DocumentsTestOptions: apitest.DocumentsTestOptions{Text: doctexttest.Codec{
+			ReadFunc: func(ctx context.Context, pieces []doctext.Piece) ([]doctext.Reading, error) {
+				pieces = slices.Clone(pieces)
+				for index, piece := range pieces {
+					if piece.Source != doctext.Stored || piece.Place != doctext.Inside {
+						continue
+					}
+					if unread.Load() {
+						return nil, doctext.ErrUnavailable
+					}
+					pieces[index].Markdown = strings.ReplaceAll(piece.Markdown, "^", "")
+				}
+				return doctext.Go().Read(ctx, pieces)
+			},
+		}},
+	})
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A quote the codec finds", "before").Key
+	comment := apitest.CreateThreadComment(t, handler, issue, map[string]any{"body": "Ship the 2^nd^ release."}, "alice").ID
+	reply := func(quote string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+			"body": "Which one?", "reply_to": comment, "reply_to_block": "b1", "quote": quote,
+		}, "alice")
+	}
+	if sent := reply("the 2nd release"); sent.Code != http.StatusCreated {
+		t.Errorf("quote the words as the codec reads them: status=%d body=%s", sent.Code, sent.Body)
+	}
+	requireBodyRefusal(t, "words that only the source holds", reply("2^nd^"), apicode.TargetNotFound)
+	unread.Store(true)
+	requireBodyRefusal(t, "a quote without an answer of the codec", reply("the 2nd release"), apicode.DocServiceUnavailable)
 }
 
 func TestABareReferenceStandsInCodeWhereTheCodecSaysSo(t *testing.T) {

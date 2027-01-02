@@ -348,7 +348,7 @@ func askPartsSource(ask model.Ask, parts []itemblocks.Block, sum string, r *Read
 	if ask.Answer != nil {
 		answered = r.writtenBy(askAnswerer(*ask.Answer))
 	}
-	excerpts, err := blockExcerpts(r.ctx, r.texts, parts, r.origins)
+	excerpts, err := blockExcerpts(r.ctx, r.source.texts, parts, r.origins)
 	if err != nil {
 		return itemBlockSource{}, err
 	}

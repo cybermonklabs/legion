@@ -29,9 +29,8 @@ type Asks struct {
 	Questions refs.QuestionSources
 	Events    *events.Broker
 	Origins   text.Origins
-	// Texts reads the words of an ask before its write begins.
-	Texts  *doctext.Texts
-	Server Server
+	Texts     *doctext.Texts
+	Server    Server
 }
 
 // Server is what the use cases take from the web server: the bound of its transactions, what

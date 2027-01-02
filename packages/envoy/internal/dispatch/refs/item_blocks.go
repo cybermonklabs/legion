@@ -181,9 +181,8 @@ type CarriedEdit struct {
 // records the blocks alone, and the window arm reads that context for itself when it writes the
 // windows (itemWindowText).
 type itemBlockSource struct {
-	blocks  []itemblocks.Block
-	bodySum string
-	// excerpts are those of blocks, in their order.
+	blocks   []itemblocks.Block
+	bodySum  string
 	excerpts []string
 	ids      func(stored []itemblocks.Stored, next []itemblocks.Block, revision, counter int) ([]string, int, error)
 	madeBy   []*string

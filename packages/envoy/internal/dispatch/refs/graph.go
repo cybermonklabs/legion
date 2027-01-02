@@ -41,8 +41,7 @@ import (
 type Query struct {
 	// Origins are the server's origins the caller reads with, whose dashboard URLs an edge's
 	// excerpt is cut around as references (itemExcerpt).
-	Origins text.Origins
-	// Reads reads the texts that the excerpts are cut from.
+	Origins        text.Origins
 	Reads          *doctext.DisplayReads
 	Direction      string
 	Kind           string

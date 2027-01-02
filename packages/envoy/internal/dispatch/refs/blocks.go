@@ -342,10 +342,9 @@ type VersionBlocks struct {
 	Located    []text.Located
 	Pointers   []Pointer
 	Origins    text.Origins
-	// Texts cuts the excerpts. None cuts them with the server's Go code.
-	Texts  *doctext.Texts
-	Typed  TypedFacts
-	Beside graphstore.Uncaused
+	Texts      *doctext.Texts
+	Typed      TypedFacts
+	Beside     graphstore.Uncaused
 	// PublicationSeq is set only by a late index: its own publication event, rather than the
 	// indexed version's cause, supplies the position of a previously unlisted mention.
 	PublicationSeq *int64

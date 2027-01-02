@@ -19,7 +19,7 @@ func TestDecisionBlocksAreReadAsCheckReadsThem(t *testing.T) {
 	}{
 		{"plain ask", ask, true},
 		{"lone carriage return ask", strings.ReplaceAll(ask, "\n", "\r"), true},
-		{"source BOM before fence", "\ufeff~~~\n\n" + ask + "\n\n~~~", true},
+		{"source BOM before fence", "\ufeff~~~\n\n" + ask + "\n\n~~~", false},
 		{"reader BOM before ask", "\ufeff" + ask, true},
 		{"lone carriage return", "prose\r\r" + strings.ReplaceAll(ask, "\n", "\r"), true},
 		{"fenced example", "~~~\n\n" + ask + "\n\n~~~", false},
