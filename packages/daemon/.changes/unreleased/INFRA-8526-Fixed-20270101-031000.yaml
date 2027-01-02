@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A new issue set to `todo` under a parent that was parked, closed or lost its `legion` label now starts in a tree of its own, also when the daemon reads that `todo` before the parent's change. It no longer joins the parent's ended tree, where it waited with no slot until somebody set it to `todo` again. Where the parent's stop is newer than that `todo`, the issue starts nothing until the next `todo` or its first `legion` label, also after the parent runs again or the issue gets another parent. A `legion` label that is taken off after that stop and put back does not start it either. A stopped child without a `legion` label of its own no longer starts in the tree of a parent that was parked, closed or lost its label: it starts when that parent is set to `todo` again.
+time: 2027-01-01T03:10:00Z
+custom:
+  Issue: INFRA-8526
