@@ -62,6 +62,7 @@ export async function reviewCommand(context: CommandContext): Promise<DispatchTo
   const issue = resolved.issue?.key;
   const owner = resolved.owner.kind === "project" ? { project: resolved.owner.project } : { issue };
   const giver = actorText(review.actor);
+  const reason = review.artifacts[0]?.reason ?? null;
   return withWriteRecipients(
     {
       text: [
@@ -70,7 +71,7 @@ export async function reviewCommand(context: CommandContext): Promise<DispatchTo
             ? `Recorded the review of ${reviewed.name} (document id ${reviewed.id}): ${review.outcome} at version ${reviewed.version}, by ${giver}.`
             : `The review of ${reviewed.name} (document id ${reviewed.id}) stands already: ${review.outcome} at version ${reviewed.version}, by ${giver}. Nothing was recorded.`
         ),
-        ...(review.text === null ? [] : [`Reason: ${JSON.stringify(review.text)}`]),
+        ...(reason === null ? [] : [`Reason: ${JSON.stringify(reason)}`]),
         ...(review.ask_id === null
           ? []
           : [

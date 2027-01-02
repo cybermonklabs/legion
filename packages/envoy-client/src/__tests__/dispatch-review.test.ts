@@ -174,12 +174,13 @@ const server = Bun.serve({
           carried: false,
           created_at: "2026-11-14T09:00:00Z",
           selected: [],
-          text: sent.reason?.trim() || null,
+          text: null,
           ask_id: sent.ask ?? null,
           artifacts: sent.artifacts.map(({ id, version }) => ({
             id,
             name: [...ISSUE.artifacts, NOTES].find((artifact) => artifact.id === id)?.name,
             version,
+            reason: sent.reason?.trim() || null,
           })),
         },
         { status: stands ? 200 : 201 }
