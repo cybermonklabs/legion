@@ -256,6 +256,18 @@ claude-envoy is the same design for Claude Code.
   Work the session owes runs on the host's timers, so a session that owes it shows a wakeup: the hand-back of an unwritten card, notice or turn, and of a Stop's notice that Dispatch did not take (`src/unwritten-frames.ts`); the retry of a Stop that its person has not heard of, which on the native path the heartbeat also looks for, since such an end can be saved after the Stop; the start's registration retry until a registration is accepted; and the heartbeat itself while a saved task report can be replayed, since its registration recovers the role whose regain replays the report.
   Each of these stops once nothing is owed, and at shutdown.
 
+- Beside Envoy's own program (`ENVOY_INBOUND=off`) the plugin receives nothing and registers nothing, because that program registers the session and delivers its messages.
+  It opens no connection for messages, on the relay or on the native path, asks for no path, and has no live view.
+  The program also claims the role that Legion gave the agent, keeps it and gives it back, so the plugin only remembers its name: a claim of the plugin has another client instance, and each of the two would take the role from the other.
+  The steps of a registration and of a role run as they do elsewhere, but `registryBeside` (`src/program-beside.ts`) stands in the place of the listener's client: it answers that the session is registered and has the role, and sends nothing.
+  Only the end of a topic that Legion follows for a role goes on from there to the program.
+  The main conversation's topics, role and inbox, and the notices that Legion follows for the role, are asked of the program at `ENVOY_AGENT_SOCKET`: the program would register again a topic that ended at the listener alone.
+  A tool tries for 10 seconds where the program does not answer, and then says so; where the variable is not set, it says that.
+  No pass and no start of a session waits for the program.
+  A task subagent follows no topics and takes no role there, because both belong to the main conversation, and its inbox stays empty.
+  The topics that `ENVOY_ROLE_TOPICS` names are not followed, because the program does not know that variable.
+  Receiving that is off for a fault still refuses the claim and the subscriptions, and the start tells of that fault alone.
+
 - Oh My Pi lists a line, and gives it to the model, before its store holds it, so the plugin asks for the save itself, with `flushSyncThenConfirm()` of Oh My Pi's session manager.
   Oh My Pi's published types leave that function out, so an update can drop it without a word: a test on the pinned build guards it, and where it is missing each line counts as saved once it is written, which the plugin logs at its start.
   The function speaks of the session that Oh My Pi has open, which a person can delete or leave during the wait, and it says yes for a line that Oh My Pi dropped because it was closing the session.

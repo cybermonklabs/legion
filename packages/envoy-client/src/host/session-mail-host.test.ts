@@ -7830,6 +7830,53 @@ describe("while turn admission is closed", () => {
   });
 });
 
+describe("the report of a message that waits for the session's records", () => {
+  const counting = () => {
+    const waiting = new Set<object>();
+    const holds = (message: object) => {
+      waiting.add(message);
+      return () => void waiting.delete(message);
+    };
+    return { waiting, reporter: { holds, queued: () => () => undefined } };
+  };
+  const heldBehind = async (item: SessionItem) => {
+    const world = new World();
+    const { waiting, reporter } = counting();
+    const process = await world.start({ held: { reporter, rowsInRecords: false } });
+    const saving = Promise.withResolvers<void>();
+    world.holdWrite = () => saving.promise;
+    process.give(item);
+    await world.settle();
+    return { process, saving, waiting, world };
+  };
+
+  test("counts a person's message until the record takes it", async () => {
+    const { saving, waiting, world } = await heldBehind(personsMessage("m-1", "hello"));
+    expect(waiting.size).toBe(1);
+    world.holdWrite = () => undefined;
+    saving.resolve();
+    await world.settle();
+    expect(waiting.size).toBe(0);
+  });
+
+  test.each([
+    ["message", message("m-1", "hello")],
+    [
+      "side question",
+      personsMessage("m-1", "why?", {}, { by: { kind: "session", id: "sender-b" }, mode: "btw" }),
+    ],
+  ] as const)("counts no %s of another agent", async (_kind, item) => {
+    const { waiting } = await heldBehind(item);
+    expect(waiting.size).toBe(0);
+  });
+
+  test("counts nothing once the session's mail is closed", async () => {
+    const { process, waiting } = await heldBehind(personsMessage("m-1", "hello"));
+    void process.mail.close();
+    expect(waiting.size).toBe(0);
+  });
+});
+
 test("the envelope alone says who sent a role's copy, whatever its origin subject", async () => {
   const world = new World();
   const process = await world.start();
