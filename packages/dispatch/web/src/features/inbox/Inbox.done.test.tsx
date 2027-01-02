@@ -35,9 +35,9 @@ import {
 import { ApiError, api } from "../../api/client";
 import { dismissedThreadsQuery, myAgreementsKey, myAnswersQuery } from "../../api/queries";
 import { pressMadeIn } from "../../components/focus-place";
+import { appKeymap } from "../../hooks/keymap";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
-import { appKeymap } from "../shell/keymap";
 import { agentRow, replyRow } from "../threads/replies-fixture";
 import { writesOf } from "../writes/useWrites";
 import { threadMark } from "./dismiss-fixture";

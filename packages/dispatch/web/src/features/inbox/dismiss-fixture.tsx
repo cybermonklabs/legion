@@ -19,7 +19,7 @@ import {
   myInboxCountQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import { KeymapProvider } from "../shell/KeymapProvider";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { answersPage } from "./done-fixture";
 import { Inbox } from "./Inbox";
 
