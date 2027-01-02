@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghbranch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -246,7 +248,7 @@ func TestTheParentKeepsItsOneSlotWhileItClosesAndCancelsItsChildren(t *testing.T
 		})
 		return d
 	}
-	apply := func(t *testing.T, d capacityDaemon, key string, after int64) int64 {
+	apply := func(t *testing.T, d capacityDaemon, key string, after int64, prepare func(intake.Fact) (intake.Fact, error)) int64 {
 		t.Helper()
 		raws, err := client.EventsAfter(ctx, key, after)
 		if err != nil {
@@ -267,6 +269,11 @@ func TestTheParentKeepsItsOneSlotWhileItClosesAndCancelsItsChildren(t *testing.T
 			}
 			if fact == nil {
 				continue
+			}
+			if prepare != nil {
+				if fact, err = prepare(fact); err != nil {
+					t.Fatalf("prepare %s of %s as the daemon's intake does: %v", raw, key, err)
+				}
 			}
 			if _, err := intake.ApplyFact(ctx, d.pool, "dispatch", intake.DispatchEventID(event.ID), fact, d.handlers...); err != nil {
 				t.Fatalf("apply %s of %s: %v", raw, key, err)
@@ -307,12 +314,29 @@ func TestTheParentKeepsItsOneSlotWhileItClosesAndCancelsItsChildren(t *testing.T
 
 	admitting := startDaemon(t)
 	admitting.admission.UseTaskAdmission(client.WorkflowSnapshot, func(string) {})
+	repos := newRepositories(project, ghrepo.Renames{})
+	repos.fill(ghrepo.MustParse(liveRepo))
+	branches := newDefaultBranches(roleTokens{}, repos, "", defaultBranchTTL, time.Now)
+	branches.read[liveRepo] = defaultBranchRead{repository: ghbranch.Repository{Name: ghrepo.MustParse(liveRepo), DefaultBranch: "main"}, at: time.Now()}
 	w := &workflowRuntime{pool: admitting.pool, records: admitting.records, engine: admitting.engine, admission: admitting.admission,
-		handlers: admitting.handlers, dispatch: client, dispatchProject: project, bootID: "capacity", log: quietLogger()}
+		handlers: admitting.handlers, dispatch: client, dispatchProject: project, bootID: "capacity", log: quietLogger(),
+		repositories: repos, defaultBranches: branches}
+	prepare := func(fact intake.Fact) (intake.Fact, error) {
+		switch fact := fact.(type) {
+		case intake.DispatchIssue:
+			return w.prepareRepository(ctx, fact)
+		case intake.DispatchArtifact:
+			return w.prepareArtifact(ctx, fact)
+		}
+		return fact, nil
+	}
 	released := []string{closed, daemonClosed}
 	heard := make(map[string]int64, len(released))
 	for _, key := range released {
-		heard[key] = apply(t, admitting, key, 0)
+		heard[key] = apply(t, admitting, key, 0, prepare)
+	}
+	if _, recorded := daemonHolds(t, admitting, released...); recorded[closed] == nil || recorded[daemonClosed] == nil {
+		t.Fatalf("after the children's todo events the daemon records %+v, want both children recorded under %s", recorded, parent)
 	}
 	ask, asked := admitting.admission.TakeRankAsk()
 	if !asked || !slices.Contains(ask.Starting, closed) || !slices.Contains(ask.Starting, daemonClosed) {
@@ -412,7 +436,7 @@ func TestTheParentKeepsItsOneSlotWhileItClosesAndCancelsItsChildren(t *testing.T
 		t.Fatalf("the close of %s counts the open children %v, want %s alone", parent, open, waiting)
 	}
 	for _, key := range released {
-		heard[key] = apply(t, admitting, key, heard[key])
+		heard[key] = apply(t, admitting, key, heard[key], prepare)
 	}
 	parentKeepsItsRow(t, admitting, "the verified closes of "+closed+" and "+daemonClosed)
 
@@ -505,13 +529,13 @@ func TestTheParentKeepsItsOneSlotWhileItClosesAndCancelsItsChildren(t *testing.T
 
 			keepsItsSlot("the seed")
 			for _, key := range released {
-				apply(t, d, key, seqOf(key))
+				apply(t, d, key, seqOf(key), nil)
 				keepsItsSlot("the verified close of " + key)
 			}
 			for _, input := range order.inputs {
 				switch input {
 				case "the event":
-					apply(t, d, waiting, seqOf(waiting))
+					apply(t, d, waiting, seqOf(waiting), nil)
 				case "the listing":
 					seedCatchUp(t, d.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 						return blockers.Reconcile(ctx, tx, records, project, listedAfter)
