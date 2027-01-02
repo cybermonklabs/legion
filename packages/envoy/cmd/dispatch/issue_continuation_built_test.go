@@ -173,8 +173,8 @@ func arrangeWalkProject(t *testing.T, database *store.Store, owner, reader, adva
 				case when number % 3 = 0 then '` + walkLiveSession + `' else '` + walkGoneSession + `' end)
 			where project_key = 'WALK' and (number % 3 = 0 or number % 5 = 0)`,
 		"link two issues to one number": `
-			insert into issue_external_links (issue_key, url, kind)
-			values ('WALK-114', 'https://github.com/owner/repo/issues/7641', 'url'), ('WALK-116', 'https://github.com/owner/repo/pull/7641', 'url')`,
+			insert into issue_external_links (issue_key, url)
+			values ('WALK-114', 'https://github.com/owner/repo/issues/7641'), ('WALK-116', 'https://github.com/owner/repo/pull/7641')`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", what, err)

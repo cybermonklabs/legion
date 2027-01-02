@@ -105,7 +105,7 @@ const (
 const triggerSearchedRows = `
 	insert into projects (key, name, default_assignee) values ('PLAN', 'Plan', 'alice');
 	insert into issues (key, project_key, number, title, created_by, rank) values ('PLAN-1', 'PLAN', 1, 'Issue', '{"kind":"user","id":"alice"}', '1');
-	insert into issue_external_links (issue_key, url, kind) values ('PLAN-1', 'https://github.com/acme/plan/pull/1', 'url');
+	insert into issue_external_links (issue_key, url) values ('PLAN-1', 'https://github.com/acme/plan/pull/1');
 	insert into check_state_sets (issue_key, repo, head_sha, event_seq) values ('PLAN-1', 'acme/plan', repeat('a', 40), 1);
 	with document as (
 		insert into artifacts (project_key, issue_key, slug, name, kind, created_by) values ('PLAN', 'PLAN-1', 'plan', 'Plan', 'doc', '{"kind":"user","id":"alice"}') returning id

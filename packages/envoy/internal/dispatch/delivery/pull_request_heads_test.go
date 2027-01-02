@@ -246,7 +246,7 @@ func TestALinkChangeLeavesThePullRequestsRowUnreadForOneRead(t *testing.T) {
 			t.Fatalf("store the %s row #%d: %v", state, number, err)
 		}
 	}
-	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')`, issue, url(77)); err != nil {
+	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url) values ($1, $2)`, issue, url(77)); err != nil {
 		t.Fatalf("link %s to #77: %v", issue, err)
 	}
 
@@ -387,7 +387,7 @@ func TestALinkNamesAPullRequestOnlyOfARepositoryGitHubCanName(t *testing.T) {
 		"https://github.com/-linkcheck/tools/pull/13",
 	} {
 		if _, err := pool.Exec(ctx, `
-			insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')
+			insert into issue_external_links (issue_key, url) values ($1, $2)
 		`, issue, url); err != nil {
 			t.Fatalf("link %s to %s: %v", issue, url, err)
 		}
@@ -439,7 +439,7 @@ func TestLinkedHeadReadAcceptsSchemeAndHostCaseOnly(t *testing.T) {
 			if _, err := pool.Exec(ctx, `delete from issue_external_links where issue_key = $1`, issue); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, tc.url); err != nil {
+			if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url) values ($1, $2)`, issue, tc.url); err != nil {
 				t.Fatal(err)
 			}
 			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
@@ -488,7 +488,7 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
 	if _, err := pool.Exec(ctx, `delete from issue_external_links where issue_key = $1`, issue); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url) values ($1, $2)`,
 		issue, "https://github.com/acme/gadgets/pull/719"); err != nil {
 		t.Fatal(err)
 	}
@@ -527,7 +527,7 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
 	for i := range 48 {
 		repo := fmt.Sprintf("acme/repo%02d", i)
 		url := fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
-		if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url); err != nil {
+		if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url) values ($1, $2)`, issue, url); err != nil {
 			t.Fatal(err)
 		}
 		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
@@ -2736,7 +2736,7 @@ func TestAHeadsReadKeepsTwoRepositoriesThatShareANumberAndAHead(t *testing.T) {
 	if got, want := repos(), []string{gadgetsRepo + "#70 linked:", deliveryRepo + "#70 linked:"}; !slices.Equal(got, want) {
 		t.Fatalf("the heads of %s are %v, want %v: one of each repository", issue, got, want)
 	}
-	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url) values ($1, $2)`,
 		issue, "https://github.com/"+gadgetsRepo+"/pull/70"); err != nil {
 		t.Fatalf("link %s to %s#70: %v", issue, gadgetsRepo, err)
 	}

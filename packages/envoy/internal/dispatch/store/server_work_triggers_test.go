@@ -51,7 +51,7 @@ func TestARequestsWriteKeepsTheServerWorkItsTriggersDo(t *testing.T) {
 		{
 			name: "a pull request's head marks its issue and an issue of a hidden project that links it", function: "check_states_owe_head()", projects: "SEEDA",
 			seed: []string{
-				`insert into issue_external_links (issue_key, url, kind) values ('KEYCASE-2', 'https://github.com/example/one/pull/71', 'url')`,
+				`insert into issue_external_links (issue_key, url) values ('KEYCASE-2', 'https://github.com/example/one/pull/71')`,
 				`delete from check_states_owed`,
 			},
 			write: `insert into pull_request_heads (repo, number, head_sha, state, issue_key)

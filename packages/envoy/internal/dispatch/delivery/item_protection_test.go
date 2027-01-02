@@ -30,11 +30,11 @@ func TestReadGitHubItemUseClassifiesUnobservedLinkedNumbers(t *testing.T) {
 		`insert into issues (key, project_key, number, title, status, created_by, rank)
 			values ('PUB-1', 'PUB', 1, 'Public work', 'todo', '{"kind":"system","id":"test"}', '00000001'),
 				('HIDE-1', 'HIDE', 1, 'Hidden work', 'todo', '{"kind":"system","id":"test"}', '00000001')`,
-		`insert into issue_external_links (issue_key, url, kind)
-			values ('PUB-1', 'https://github.com/acme/shared/issues/88', 'url'),
-				('PUB-1', 'https://github.com/acme/shared/issues/90', 'url'),
-				('PUB-1', 'https://github.com/acme/shared/issues/91', 'url'),
-				('HIDE-1', 'https://github.com/acme/shared/pull/91/files', 'url')`,
+		`insert into issue_external_links (issue_key, url)
+			values ('PUB-1', 'https://github.com/acme/shared/issues/88'),
+				('PUB-1', 'https://github.com/acme/shared/issues/90'),
+				('PUB-1', 'https://github.com/acme/shared/issues/91'),
+				('HIDE-1', 'https://github.com/acme/shared/pull/91/files')`,
 		`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, event_at, checked_at)
 			values ('acme/shared', 90, '0123456789abcdef0123456789abcdef01234567', 'work', 'main', 'open', 'PUB-1', 'external_link', 'Work', 'https://github.com/acme/shared/pull/90', now(), now())`,
 	} {
@@ -110,12 +110,12 @@ func TestReadPullRequestItemUsesKeepsBatchDecisionsAndTargetsAligned(t *testing.
 		`insert into issues (key, project_key, number, title, status, created_by, rank)
 			values ('PUB-1', 'PUB', 1, 'Public work', 'todo', '{"kind":"system","id":"test"}', '00000001'),
 				('HIDE-1', 'HIDE', 1, 'Hidden work', 'todo', '{"kind":"system","id":"test"}', '00000001')`,
-		`insert into issue_external_links (issue_key, url, kind)
-			values ('PUB-1', 'https://github.com/acme/shared/issues/88', 'url'),
-				('PUB-1', 'https://github.com/acme/shared/issues/90', 'url'),
-				('PUB-1', 'https://github.com/acme/shared/issues/91', 'url'),
-				('HIDE-1', 'https://github.com/acme/shared/pull/91/files', 'url'),
-				('HIDE-1', 'https://github.com/acme/shared/pull/94/files', 'url')`,
+		`insert into issue_external_links (issue_key, url)
+			values ('PUB-1', 'https://github.com/acme/shared/issues/88'),
+				('PUB-1', 'https://github.com/acme/shared/issues/90'),
+				('PUB-1', 'https://github.com/acme/shared/issues/91'),
+				('HIDE-1', 'https://github.com/acme/shared/pull/91/files'),
+				('HIDE-1', 'https://github.com/acme/shared/pull/94/files')`,
 		`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, event_at, checked_at)
 			values ('acme/shared', 90, repeat('a', 40), 'work', 'main', 'open', 'PUB-1', 'external_link', 'Work', 'https://github.com/acme/shared/pull/90', now(), now()),
 				('acme/shared', 94, repeat('b', 40), 'PUB-1', 'main', 'open', 'PUB-1', 'branch', 'Work', 'https://github.com/acme/shared/pull/94', now(), now())`,
@@ -224,8 +224,8 @@ func TestANullAttributionDeliveryKeepsRetainedOwnClaimsInReaderDecisions(t *test
 			from unnest(array[893, 895]) n`,
 		`insert into delivery_pull_requests (repo, number, title, url, author)
 			values ('acme/gadgets', 894, 'Unread unattributed work', 'https://github.com/acme/gadgets/pull/894', 'octocat')`,
-		`insert into issue_external_links (issue_key, url, kind)
-			values ('HIDE-1', 'https://github.com/acme/gadgets/pull/895', 'url')`,
+		`insert into issue_external_links (issue_key, url)
+			values ('HIDE-1', 'https://github.com/acme/gadgets/pull/895')`,
 	} {
 		if _, err := rig.pool.Exec(rig.ctx, statement); err != nil {
 			t.Fatalf("seed retained-own reader fixture: %v\n%s", err, statement)
@@ -1098,7 +1098,7 @@ func TestUnreadWordsWithholdAPullRequestOnlyWhereAProjectIsHiddenFromTheReader(t
 		`insert into issues (key, project_key, number, title, status, created_by, rank) values
 			('PUB-1', 'PUB', 1, 'Public work', 'todo', '{"kind":"system","id":"test"}', '00000001'),
 			('HIDE-1', 'HIDE', 1, 'Hidden work', 'todo', '{"kind":"system","id":"test"}', '00000001')`,
-		`insert into issue_external_links (issue_key, url, kind) values ('PUB-1', 'https://github.com/acme/shared/pull/964', 'url')`,
+		`insert into issue_external_links (issue_key, url) values ('PUB-1', 'https://github.com/acme/shared/pull/964')`,
 		`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url) values
 			('acme/shared', 961, repeat('1', 40), 'pub-1-work', 'main', 'merged', 'PUB-1', 'branch', 'Work', 'https://github.com/acme/shared/pull/961'),
 			('acme/shared', 962, repeat('2', 40), 'hide-1-work', 'main', 'merged', 'HIDE-1', 'branch', 'Work', 'https://github.com/acme/shared/pull/962'),
@@ -1295,13 +1295,13 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		`insert into issues (key, project_key, number, title, status, created_by, rank) values
 			('PUB-1', 'PUB', 1, 'Public work', 'todo', '{"kind":"system","id":"test"}', '00000001'),
 			('HIDE-1', 'HIDE', 1, 'Hidden work', 'todo', '{"kind":"system","id":"test"}', '00000001')`,
-		`insert into issue_external_links (issue_key, url, kind) values
-			('HIDE-1', 'https://github.com/acme/new/pull/7', 'url'),
-			('HIDE-1', 'https://github.com/acme/moved/pull/7', 'url'),
-			('HIDE-1', 'https://github.com/acme/is/pull/7', 'url'),
-			('HIDE-1', 'https://github.com/acme/closed/pull/12', 'url'),
-			('PUB-1', 'https://github.com/acme/closed/pull/13', 'url'),
-			('PUB-1', 'https://github.com/acme/closed/pull/14', 'url')`,
+		`insert into issue_external_links (issue_key, url) values
+			('HIDE-1', 'https://github.com/acme/new/pull/7'),
+			('HIDE-1', 'https://github.com/acme/moved/pull/7'),
+			('HIDE-1', 'https://github.com/acme/is/pull/7'),
+			('HIDE-1', 'https://github.com/acme/closed/pull/12'),
+			('PUB-1', 'https://github.com/acme/closed/pull/13'),
+			('PUB-1', 'https://github.com/acme/closed/pull/14')`,
 		`insert into github_repository_observations
 			(source, source_key, repository_id, repository, previous_repository, action, observed_at, last_observed_at) values
 			('github_delivery', 'renamed', 9, 'Acme/New', 'Acme/Old', 'renamed', '2026-12-01', '2026-12-01'),

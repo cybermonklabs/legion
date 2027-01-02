@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch no longer stores a kind beside the URL of an external link. The answers of the API do not
+  change, because the release before this one already takes the kind from the URL. A migration drops
+  the column `kind` of `issue_external_links`, so a query of your own that reads the column fails. The
+  rollback floor rises to the release before this one: an earlier build cannot read external links
+  after the migration.
+time: 2027-01-02T14:10:00.000000000Z
+custom:
+  Issue: INFRA-10511

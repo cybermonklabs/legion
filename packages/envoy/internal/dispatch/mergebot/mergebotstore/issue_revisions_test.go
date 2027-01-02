@@ -52,7 +52,7 @@ func TestIssueRevisionsReadsOnlyRequestedIssuesAndTheirHeads(t *testing.T) {
 		from generate_series(1, 50) g`,
 		`insert into pull_request_window_facts (repo, number, head_sha, cross_repository)
 		select repo, number, head_sha, false from pull_request_heads where state = 'open'`,
-		`insert into issue_external_links (issue_key, url, kind) values ('ACME-1', 'https://github.com/acme/widgets/pull/2', 'pull_request')`,
+		`insert into issue_external_links (issue_key, url) values ('ACME-1', 'https://github.com/acme/widgets/pull/2')`,
 		`analyze issues`, `analyze events`, `analyze workflow_tuples`, `analyze workflow_nodes`,
 		`analyze pull_request_heads`, `analyze pull_request_window_facts`, `analyze issue_external_links`,
 	} {

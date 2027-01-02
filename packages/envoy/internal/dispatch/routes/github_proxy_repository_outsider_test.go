@@ -98,7 +98,7 @@ func TestTheGitHubProxyHidesWhatAPrivateProjectLinksAndNames(t *testing.T) {
 		"https://github.com/acme/web/issues/825": "VAULT-1", "http://github.com/acme/web/issues/825": "HUB-1", "https://github.com/acme/web/pull/815": "HUB-1",
 		"https://github.com/acme/vault/pull/888": "HUB-1",
 	} {
-		proxyExec(t, database, "link "+url, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url)
+		proxyExec(t, database, "link "+url, `insert into issue_external_links (issue_key, url) values ($1, $2)`, issue, url)
 	}
 	for number, issue := range map[int]string{801: "VAULT-1", 802: "HUB-1", 803: "VAULT-1", 808: "HUB-1", 812: "", 813: "", 815: "", 816: "HUB-1", 826: "HUB-1", 904: "HUB-1", 905: "HUB-1", 906: ""} {
 		seedProxyHead(t, database, number, issue, true)

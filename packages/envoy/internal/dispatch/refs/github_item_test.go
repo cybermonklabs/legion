@@ -21,8 +21,8 @@ func TestTheLinksOfAnItemAreFoundByItsAddress(t *testing.T) {
 			insert into projects (key, name, default_assignee) values ('LNK', 'Links', 'alice');
 			insert into issues (key, project_key, number, title, created_by, rank)
 				select 'LNK-' || n, 'LNK', n, 'Issue', '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0') from generate_series(1, 5) n;
-			insert into issue_external_links (issue_key, url, kind)
-				select 'LNK-' || 1 + row_number() over () % 5, scheme || repo || page || tail, 'url' from
+			insert into issue_external_links (issue_key, url)
+				select 'LNK-' || 1 + row_number() over () % 5, scheme || repo || page || tail from
 					unnest(array['https://github.com/', ' HTTPS://me@www.GitHub.com:443/', 'https://gitlab.com/', 'see https://github.com/']) scheme,
 					unnest(array['acme/a', 'Acme/A.git', 'acme/a-b', 'x/acme/a', 'acme/twice.git.git', 'acme/once.git']) repo,
 					unnest(array['', '/pull/7', '/issues/7', '/pull/70', '/pull/07', '/pulls/7', '/pull/7x', '/pull/12345678901']) page,

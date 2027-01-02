@@ -409,7 +409,7 @@ func writeIssueLinkInPatchOrder(ctx context.Context, pool *store.Pool, issue, ur
 		return err
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		b.Queue("", `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url)
+		b.Queue("", `insert into issue_external_links (issue_key, url) values ($1, $2)`, issue, url)
 		windowAttributor().QueueLinkedReads(b, []string{url})
 		return nil
 	}); err != nil {

@@ -433,7 +433,7 @@ func TestTheLinkedMergeIsTheNewestLinkedPullRequestsMerge(t *testing.T) {
 	issue := seedHeadIssue(t, ctx, pool, 53)
 	for _, url := range []string{"https://github.com/acme/tools/pull/9", "https://github.com/acme/tools/pull/10"} {
 		if _, err := pool.Exec(ctx, `
-			insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')
+			insert into issue_external_links (issue_key, url) values ($1, $2)
 		`, issue, url); err != nil {
 			t.Fatalf("link %s to %s: %v", issue, url, err)
 		}

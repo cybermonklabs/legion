@@ -256,8 +256,8 @@ func TestItemClaimMarkOnlyLinkCommitsWhileItemChildAndGrandchildAreHeld(t *testi
 			defer func() { _ = writer.Rollback(context.Background()) }()
 			written := make(chan error, 1)
 			go func() {
-				_, err := writer.Exec(rig.ctx, `insert into issue_external_links(issue_key,url,kind)
-					values ($1,'https://github.com/acme/gadgets/pull/906/files','url')`, hiddenIssue)
+				_, err := writer.Exec(rig.ctx, `insert into issue_external_links(issue_key,url)
+					values ($1,'https://github.com/acme/gadgets/pull/906/files')`, hiddenIssue)
 				if err == nil {
 					err = writer.Commit(rig.ctx)
 				}

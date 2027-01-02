@@ -192,7 +192,7 @@ func TestPreparedPullCheckRoute(t *testing.T) {
 				}
 				tc.github.onLastCompare = func() {
 					if _, err := rig.Database.Pool.Exec(t.Context(), `
-						insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_pr')
+						insert into issue_external_links (issue_key, url) values ($1, $2)
 					`, otherIssue, pullURL); err != nil {
 						t.Errorf("commit the competing link before the head is marked unread: %v", err)
 					}

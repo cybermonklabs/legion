@@ -65,7 +65,7 @@ func TestAWriteOwesTheChecksOfAnIssueItsWriterDoesNotSee(t *testing.T) {
 		},
 		{
 			function:  "check_scope_owe_link",
-			statement: `insert into issue_external_links (issue_key, url, kind) values ('HIDDEN-1', 'https://github.com/example/one/pull/7', 'url')`,
+			statement: `insert into issue_external_links (issue_key, url) values ('HIDDEN-1', 'https://github.com/example/one/pull/7')`,
 			want:      "HIDDEN-1",
 		},
 		{

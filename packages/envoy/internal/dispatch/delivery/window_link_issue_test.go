@@ -50,7 +50,7 @@ func TestMergeBotSnapshotRequiresAnIssueClaim(t *testing.T) {
 				}
 			}
 			if tc.link != "" {
-				if _, err := r.pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, tc.link, url); err != nil {
+				if _, err := r.pool.Exec(ctx, `insert into issue_external_links (issue_key, url) values ($1, $2)`, tc.link, url); err != nil {
 					t.Fatal(err)
 				}
 			}

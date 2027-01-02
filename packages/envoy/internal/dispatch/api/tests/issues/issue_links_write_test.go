@@ -106,8 +106,8 @@ func TestASaveOfTwoLinksAndAPullRequestThatCitesBothDoNotDeadlock(t *testing.T) 
 					if _, err := tx.Exec(ctx, `delete from issue_external_links where issue_key = $1`, key); err != nil {
 						return err
 					}
-					_, err := tx.Exec(ctx, `insert into issue_external_links (issue_key, url, kind)
-						select $1, link.url, 'url' from unnest($2::text[]) as link(url) order by link.url on conflict (url) do nothing`, key, []string{second, first})
+					_, err := tx.Exec(ctx, `insert into issue_external_links (issue_key, url)
+						select $1, link.url from unnest($2::text[]) as link(url) order by link.url on conflict (url) do nothing`, key, []string{second, first})
 					return err
 				})
 			}

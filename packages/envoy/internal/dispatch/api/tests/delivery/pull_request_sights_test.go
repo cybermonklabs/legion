@@ -57,8 +57,8 @@ func TestEachStoredTieToAnIssueDecidesWhoSeesAPullRequest(t *testing.T) {
 			(4, 'HUB-1', 'feat: a change', 'legion/vault-1-export'),
 			(5, null, 'feat: a change', 'work'),
 			(6, 'HUB-1', 'feat: HUB-1 changes', 'legion/hub-1')) h(number, issue, title, branch)`, sightsRepo)
-	apitest.SeedExec(t, database, "the links", `insert into issue_external_links (issue_key, url, kind) values
-		('VAULT-1', 'https://github.com/acme/web/pull/2', 'url'), ('HUB-1', 'https://github.com/acme/web/pull/7/files', 'url')`)
+	apitest.SeedExec(t, database, "the links", `insert into issue_external_links (issue_key, url) values
+		('VAULT-1', 'https://github.com/acme/web/pull/2'), ('HUB-1', 'https://github.com/acme/web/pull/7/files')`)
 	numbers := []int{byHead, byLink, byTitle, byBranch, byNothing, ofHub, linkedByHub, unknown}
 
 	requireSights(t, database, "a viewer outside VAULT", outsideVault, numbers, map[int]core.PullRequestSight{
@@ -91,8 +91,8 @@ func TestATieThatOnlyTheDeliveryRecordHasDecidesNothing(t *testing.T) {
 
 	requireSights(t, database, "a viewer outside VAULT", outsideVault, numbers, map[int]core.PullRequestSight{withHead: {}})
 
-	apitest.SeedExec(t, database, "the links of VAULT's issue", `insert into issue_external_links (issue_key, url, kind)
-		select 'VAULT-1', 'https://github.com/acme/web/pull/' || number, 'url' from unnest($1::integer[]) number`, numbers)
+	apitest.SeedExec(t, database, "the links of VAULT's issue", `insert into issue_external_links (issue_key, url)
+		select 'VAULT-1', 'https://github.com/acme/web/pull/' || number from unnest($1::integer[]) number`, numbers)
 	requireSights(t, database, "a viewer outside VAULT, once its issue links them", outsideVault, numbers, map[int]core.PullRequestSight{
 		byIssue: {Hidden: true}, byTitle: {Hidden: true}, byBranch: {Hidden: true}, withHead: {Hidden: true},
 	})

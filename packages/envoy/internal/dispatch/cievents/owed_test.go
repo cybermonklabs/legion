@@ -166,12 +166,12 @@ func TestTheMarkingOfOpenHeadsReadsALinkOnlyInAPullRequestsOwnForm(t *testing.T)
 	} {
 		key := fmt.Sprintf("GVUP-%d", 201+i)
 		w.issue(key)
-		w.exec(`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, key, link.url)
+		w.exec(`insert into issue_external_links (issue_key, url) values ($1, $2)`, key, link.url)
 		want[link.url] = link.marks
 	}
 	w.issue("GVUP-94")
 	w.exec(`update pull_request_heads set issue_key = 'GVUP-94' where number = 94`)
-	w.exec(`insert into issue_external_links (issue_key, url, kind) values ('GVUP-94', 'https://github.com/acme/renamed/pull/94', 'url')`)
+	w.exec(`insert into issue_external_links (issue_key, url) values ('GVUP-94', 'https://github.com/acme/renamed/pull/94')`)
 	want["https://github.com/acme/renamed/pull/94"] = 1
 	w.exec(`delete from check_states_owed`)
 	if err := MarkOpenHeadsOwed(t.Context(), w.pool); err != nil {

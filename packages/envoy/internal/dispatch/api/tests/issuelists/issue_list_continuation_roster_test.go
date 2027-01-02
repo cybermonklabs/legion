@@ -51,7 +51,7 @@ func TestAContinuedRouteStatusListAnswersAsThePlainOneWhileTheListenerJudgesNoRo
 	apitest.SeedExec(t, database, "leave no issue routed", `update issues set route = null`)
 	apitest.SeedExec(t, database, "route one hidden issue", `update issues set route = 'role:sre' where key = $1`, hidden[0])
 	apitest.SeedExec(t, database, "link a hidden issue", `
-		insert into issue_external_links (issue_key, url, kind) values ($1, 'https://github.com/example-org/roster/issues/1', 'github_issue')`, hidden[0])
+		insert into issue_external_links (issue_key, url) values ($1, 'https://github.com/example-org/roster/issues/1')`, hidden[0])
 
 	roster := &apitest.FakeRoster{}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
@@ -161,10 +161,10 @@ func TestARefOfAHiddenIssueReadsAsARefOfNothing(t *testing.T) {
 	const live = "sre"
 	apitest.SeedExec(t, database, "route both issues", `update issues set route = 'role:' || $1::text where key in ($2, $3)`, live, hidden, seen)
 	apitest.SeedExec(t, database, "link one number to the hidden issue alone and one to both", `
-		insert into issue_external_links (issue_key, url, kind) values
-			($1, 'https://github.com/example-org/refs/issues/1', 'github_issue'),
-			($1, 'https://github.com/example-org/refs/issues/2', 'github_issue'),
-			($2, 'https://github.com/example-org/refs/pull/2', 'github_pr')`, hidden, seen)
+		insert into issue_external_links (issue_key, url) values
+			($1, 'https://github.com/example-org/refs/issues/1'),
+			($1, 'https://github.com/example-org/refs/issues/2'),
+			($2, 'https://github.com/example-org/refs/pull/2')`, hidden, seen)
 	hiddenLink, bothLink, noLink := url.QueryEscape("example-org/refs#1"), url.QueryEscape("example-org/refs#2"), url.QueryEscape("example-org/refs#3")
 	missing := corpus.PrivateProject + "-999999"
 

@@ -54,7 +54,7 @@ func TestACarryUsesTheWritersStoredPullRequestAttribution(t *testing.T) {
 				row.repo, []string{previous, apitest.FormerB})
 			if row.readVia == "" {
 				apitest.SeedExec(t, rig.Database, "the issue's linked pull request", `insert into issue_external_links
-					(issue_key, url, kind) values ($1, $2, 'url')`, issue, "https://github.com/"+row.repo+"/pull/80")
+					(issue_key, url) values ($1, $2)`, issue, "https://github.com/"+row.repo+"/pull/80")
 			}
 			if row.ownHeldBoth {
 				apitest.SeedExec(t, rig.Database, "the issue repository's competing former head", `insert into pull_request_former_heads

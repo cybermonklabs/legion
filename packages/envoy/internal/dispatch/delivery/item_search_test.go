@@ -40,7 +40,7 @@ func TestANewIssueAndANewLinkSearchTheItemsByAnIndex(t *testing.T) {
 		saves := func(number int) {
 			t.Helper()
 			exec(`insert into issues (key, project_key, number, title, created_by, rank) values ('FIND-' || $1::integer, 'FIND', $1, 'Issue', '{"kind":"user","id":"alice"}', $1::text)`, number)
-			exec(`insert into issue_external_links (issue_key, url, kind) values ('FIND-' || $1::integer, 'https://github.com/acme/cited/issues/' || $1::integer, 'url')`, number)
+			exec(`insert into issue_external_links (issue_key, url) values ('FIND-' || $1::integer, 'https://github.com/acme/cited/issues/' || $1::integer)`, number)
 		}
 		exec(`set local enable_bitmapscan = off`)
 		for number := range before {
@@ -102,8 +102,8 @@ func TestASearchThatFindsNoLinkReadsNoLinkInOrder(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
 	claimMarkExec(t, tx, `set local session_replication_role = replica`)
-	claimMarkExec(t, tx, `insert into issue_external_links (issue_key, url, kind)
-		select $1, 'https://github.com/acme/linked/pull/' || n, 'url' from generate_series(1, $2::integer) n order by md5(n::text)`, hiddenIssue, links)
+	claimMarkExec(t, tx, `insert into issue_external_links (issue_key, url)
+		select $1, 'https://github.com/acme/linked/pull/' || n from generate_series(1, $2::integer) n order by md5(n::text)`, hiddenIssue, links)
 	claimMarkExec(t, tx, `analyze issue_external_links`)
 	claimMarkExec(t, tx, `update pull_request_items set cited_addresses = '{}' where repo = $1 and number = $2`, gadgetsRepo, citing)
 	linksRead := func() (inOrder, searches int) {
@@ -169,7 +169,7 @@ func TestAMovedIssueFindsEveryPullRequestThatNamesItsSubtreeByAnIndex(t *testing
 		exec(`insert into projects (key, name, default_assignee) values ('FIND', 'Find', 'alice')`)
 		exec(`insert into issues (key, project_key, number, title, created_by, rank, parent_key)
 			select 'FIND-' || n, 'FIND', n, 'Issue', '{"kind":"user","id":"alice"}', n::text, case when n = 3 then 'FIND-2' end from generate_series(1, 3) n`)
-		exec(`insert into issue_external_links (issue_key, url, kind) values ('FIND-3', 'https://github.com/acme/cited/issues/3', 'url')`)
+		exec(`insert into issue_external_links (issue_key, url) values ('FIND-3', 'https://github.com/acme/cited/issues/3')`)
 		for table, columns := range columns {
 			exec(`alter table ` + table + ` disable trigger user`)
 			exec(`insert into `+table+` (repo, number, `+columns+` from generate_series(1, $1::integer) n`, rows)
@@ -252,7 +252,7 @@ func TestWordsTooLongForAnIndexEntryAreStoredAndFound(t *testing.T) {
 			if _, err := rig.pool.Exec(rig.ctx, `insert into pull_request_items (repo, number, cited_addresses) values ($1, 705, array['acme/' || repeat('a', 20000) || '/issues/5'])`, gadgetsRepo); err != nil {
 				t.Fatalf("store an item that cites a repository of one letter: %v", err)
 			}
-			if _, err := rig.pool.Exec(rig.ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, 'https://github.com/acme/' || repeat('A', 20000) || '/issues/5', 'url')`, hiddenIssue); err != nil {
+			if _, err := rig.pool.Exec(rig.ctx, `insert into issue_external_links (issue_key, url) values ($1, 'https://github.com/acme/' || repeat('A', 20000) || '/issues/5')`, hiddenIssue); err != nil {
 				t.Fatalf("link that address: %v", err)
 			}
 			var marked int

@@ -45,9 +45,9 @@ func seedRouteStatusSnapshot(t *testing.T, handler http.Handler, database *store
 	if err := database.Pool.QueryRow(t.Context(), `select coalesce(max(id), 0) from events`).Scan(&f.cursor); err != nil {
 		t.Fatalf("read the newest event: %v", err)
 	}
-	links := []struct{ url, kind string }{
-		{"https://github.com/example-org/example-repo/issues/4244", "github_issue"},
-		{"https://github.com/example-org/example-repo/pull/4244", "github_pr"},
+	links := []string{
+		"https://github.com/example-org/example-repo/issues/4244",
+		"https://github.com/example-org/example-repo/pull/4244",
 	}
 	for n := range 3 {
 		child := create(map[string]any{"project": "TEST", "title": fmt.Sprintf("Routed work %d", n), "parent": f.root, "force": true})
@@ -55,9 +55,9 @@ func seedRouteStatusSnapshot(t *testing.T, handler http.Handler, database *store
 			t.Fatalf("route %s to role:platform-po: status=%d body=%s", child, routed.Code, routed.Body.String())
 		}
 		if n < len(links) {
-			if _, err := database.Pool.Exec(t.Context(), `insert into issue_external_links (issue_key, url, kind) values ($1, $2, $3)`,
-				child, links[n].url, links[n].kind); err != nil {
-				t.Fatalf("link %s to %s: %v", child, links[n].url, err)
+			if _, err := database.Pool.Exec(t.Context(), `insert into issue_external_links (issue_key, url) values ($1, $2)`,
+				child, links[n]); err != nil {
+				t.Fatalf("link %s to %s: %v", child, links[n], err)
 			}
 		}
 		f.children = append(f.children, child)

@@ -339,8 +339,8 @@ func TestItemClaimMarksSkipLockedRowsWithoutPartialMutation(t *testing.T) {
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
 	claimMarkExec(t, holder, `select from pull_request_heads where repo = 'acme/marks' and number = 2 for no key update`)
-	claimMarkExec(t, database.Pool, `insert into issue_external_links (issue_key, url, kind)
-		values ($1, 'https://github.com/acme/marks/pull/2', 'url')`, issue)
+	claimMarkExec(t, database.Pool, `insert into issue_external_links (issue_key, url)
+		values ($1, 'https://github.com/acme/marks/pull/2')`, issue)
 	if count := claimMarkCount(t, database.Pool); count == 0 {
 		t.Fatal("a skipped head left no repair mark")
 	}
@@ -509,7 +509,7 @@ func TestItemClaimMarksKeepTheEarliestOpenTransactionStart(t *testing.T) {
 	}
 
 	first, started := begin()
-	claimMarkExec(t, first, `insert into issue_external_links (issue_key, url, kind) values ($1, 'https://github.com/acme/marks/pull/5', 'url')`, issue)
+	claimMarkExec(t, first, `insert into issue_external_links (issue_key, url) values ($1, 'https://github.com/acme/marks/pull/5')`, issue)
 	var pastStart bool
 	if err := first.QueryRow(ctx, `select statement_timestamp() > now()`).Scan(&pastStart); err != nil || !pastStart {
 		t.Fatalf("the marking transaction is past its start: %t, %v; want true", pastStart, err)
@@ -523,7 +523,7 @@ func TestItemClaimMarksKeepTheEarliestOpenTransactionStart(t *testing.T) {
 
 	late, lateStarted := begin()
 	claimMarkExec(t, late, `insert into pull_request_item_claim_marks (repo, number, head_sha) values ('acme/marks', 5, 'late-head')`)
-	claimMarkExec(t, database.Pool, `insert into issue_external_links (issue_key, url, kind) values ($1, 'https://github.com/acme/marks/pull/5/files', 'url')`, issue)
+	claimMarkExec(t, database.Pool, `insert into issue_external_links (issue_key, url) values ($1, 'https://github.com/acme/marks/pull/5/files')`, issue)
 	if created := open(2); !created[0].Equal(started) || !created[1].After(started) {
 		t.Fatalf("marking the item again left the creation times %v, want the first at %s and the second after it", created, started)
 	}

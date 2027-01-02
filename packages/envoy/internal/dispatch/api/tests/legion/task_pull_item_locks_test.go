@@ -85,7 +85,7 @@ func TestASaveOfAPlanAndANewIssueWithALinkDoNotDeadlock(t *testing.T) {
 		t.Fatalf("the save answered %d %s beside the open create of the issue that a pull request names", response.Code, response.Body.String())
 	}
 	requireNoValueLocks(t, rig, "the new issue")
-	if _, err := create.Exec(t.Context(), `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`, created, planLink); err != nil {
+	if _, err := create.Exec(t.Context(), `insert into issue_external_links (issue_key, url) values ($1, $2)`, created, planLink); err != nil {
 		t.Fatalf("store the link of the new issue beside the save: %v", err)
 	}
 	if err := create.Commit(t.Context()); err != nil {

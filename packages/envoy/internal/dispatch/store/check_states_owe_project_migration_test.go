@@ -24,14 +24,14 @@ func TestAProjectsNewDefaultRepositoryMarksTheSameIssuesAsBefore(t *testing.T) {
 			('acme/widgets', 7, repeat('a', 40), 'open', 'WORK-7', 'main'),
 			('acme/widgets', 8, repeat('a', 40), 'merged', 'WORK-8', 'main'),
 			('acme/widgets', 21, repeat('a', 40), 'open', 'AWAY-1', 'main');
-		insert into issue_external_links (issue_key, url, kind) values
-			('WORK-2', 'https://github.com/acme/widgets/pull/2', 'github_pull_request'),
-			('WORK-3', 'https://github.com/acme/widgets/pull/31', 'github_pull_request'),
-			('WORK-3', 'https://github.com/acme/widgets/pull/32', 'github_pull_request'),
-			('WORK-5', 'https://github.com/acme/widgets/issues/5', 'github_issue'),
-			('WORK-6', 'https://github.com/acme/widgets/pull/6', 'github_pull_request'),
-			('WORK-9', 'https://github.com/acme/widgets/pull/9/files', 'url'),
-			('AWAY-2', 'https://github.com/acme/widgets/pull/22', 'github_pull_request')`)
+		insert into issue_external_links (issue_key, url) values
+			('WORK-2', 'https://github.com/acme/widgets/pull/2'),
+			('WORK-3', 'https://github.com/acme/widgets/pull/31'),
+			('WORK-3', 'https://github.com/acme/widgets/pull/32'),
+			('WORK-5', 'https://github.com/acme/widgets/issues/5'),
+			('WORK-6', 'https://github.com/acme/widgets/pull/6'),
+			('WORK-9', 'https://github.com/acme/widgets/pull/9/files'),
+			('AWAY-2', 'https://github.com/acme/widgets/pull/22')`)
 	execScript(t, ctx, database, "take the project from a link, and clear the marks of the seed", `
 		set session_replication_role = replica;
 		update issue_external_links set project_key = null where issue_key = 'WORK-6';

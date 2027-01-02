@@ -52,7 +52,7 @@ func TestAnUnusualLinkHidesItsPullRequest(t *testing.T) {
 		},
 		"a link that stood before": func(t *testing.T, database *store.Store, _ func(links []model.ExternalLink)) {
 			for _, typed := range proxyUnusualLinks {
-				proxyExec(t, database, "link "+typed, `insert into issue_external_links (issue_key, url, kind) values ('VAULT-1', $1, 'url')`, typed)
+				proxyExec(t, database, "link "+typed, `insert into issue_external_links (issue_key, url) values ('VAULT-1', $1)`, typed)
 			}
 			if rewritten, done, err := usecases.RewriteLinks(t.Context(), database.Pool, ""); err != nil || !done || rewritten != len(proxyUnusualLinks) {
 				t.Errorf("the repair of the stored links: %d rewritten, done %t, %v; want %d, true and no error", rewritten, done, err, len(proxyUnusualLinks))

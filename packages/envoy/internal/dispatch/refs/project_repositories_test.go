@@ -62,12 +62,12 @@ func TestProjectRepositoriesHoldTheRepositoriesOfTheirIssuesPullRequests(t *test
 			('Acme/Heads', 1, '1111111111111111111111111111111111111111', 'closed', 'WID-1'),
 			('other/heads', 2, '2222222222222222222222222222222222222222', 'open', 'OTH-1'),
 			('nobody/heads', 3, '3333333333333333333333333333333333333333', 'merged', null)`,
-		`insert into issue_external_links (issue_key, url, kind) values
-			('WID-1', 'https://GitHub.com/Acme/Linked/pull/7', 'url'),
-			('WID-1', 'https://github.com/acme/issue-only/issues/8', 'github_issue'),
-			('WID-1', 'https://example.com/acme/elsewhere/pull/9', 'url'),
-			('WID-1', 'https://github.com/acme/../pull/11', 'url'),
-			('OTH-1', 'https://github.com/other/linked/pull/10', 'url')`)
+		`insert into issue_external_links (issue_key, url) values
+			('WID-1', 'https://GitHub.com/Acme/Linked/pull/7'),
+			('WID-1', 'https://github.com/acme/issue-only/issues/8'),
+			('WID-1', 'https://example.com/acme/elsewhere/pull/9'),
+			('WID-1', 'https://github.com/acme/../pull/11'),
+			('OTH-1', 'https://github.com/other/linked/pull/10')`)
 
 	got, err := ProjectRepositories(context.Background(), database.Pool, "WID")
 	if err != nil {
@@ -100,8 +100,8 @@ func TestProjectRepositoriesLeaveOutARepositoryThatOnlyTheDeliveryRecordTies(t *
 	}
 
 	requireRepositories("with a row of the delivery record alone", "acme/widgets")
-	if _, err := database.Pool.Exec(t.Context(), `insert into issue_external_links (issue_key, url, kind)
-		values ('WID-1', 'https://github.com/acme/recorded/pull/4', 'url')`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `insert into issue_external_links (issue_key, url)
+		values ('WID-1', 'https://github.com/acme/recorded/pull/4')`); err != nil {
 		t.Fatalf("link the pull request from WID-1: %v", err)
 	}
 	requireRepositories("once WID-1 links the pull request", "acme/recorded", "acme/widgets")

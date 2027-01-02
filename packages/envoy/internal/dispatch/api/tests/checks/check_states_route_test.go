@@ -254,7 +254,7 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 	const own, linked = "acme/widgets", "acme/gadgets"
 	link := func(t *testing.T, rig *testserver.CheckStatesRig, repo string, number int) {
 		t.Helper()
-		rig.Exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+		rig.Exec(t, `insert into issue_external_links (issue_key, url) values ($1, $2)`,
 			rig.Issue, "https://github.com/"+repo+"/pull/"+strconv.Itoa(number))
 	}
 	ownRig := func(t *testing.T, verification string) *testserver.CheckStatesRig {
@@ -543,7 +543,7 @@ func TestASettleMakesNoGitHubRequestWhereTheResultsReadReadsThrough(t *testing.T
 		":::check{#k8 when=\"after_merge\" "+apitest.CiCheckOrdinary+"}\nProduction answers at the merged commit.\n:::\n")
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 60, eachHeadMerged, "merged", rig.Issue)
-	rig.Exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, 'https://github.com/acme/gadgets/pull/71', 'url')`, rig.Issue)
+	rig.Exec(t, `insert into issue_external_links (issue_key, url) values ($1, 'https://github.com/acme/gadgets/pull/71')`, rig.Issue)
 	apitest.WriteHead(t, rig.Database, "acme/gadgets", 71, eachHeadH3, "open", "")
 	storedResult(t, rig, "k1", "tester", "pass", eachHeadH4, "")
 	storedResult(t, rig, "k2", "tester", "pass", eachHeadMerged, "")

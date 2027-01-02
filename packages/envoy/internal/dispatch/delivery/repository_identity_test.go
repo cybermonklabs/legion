@@ -120,7 +120,7 @@ func TestARepositoryNameThatGitHubCannotHaveHoldsUpNoIdentity(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedIdentityRepositoryNames(t, ctx, pool, 3)
-	claimMarkExec(t, pool, `insert into issue_external_links (issue_key, url, kind) values ($1, 'https://github.com/0/.git.git', 'url')`,
+	claimMarkExec(t, pool, `insert into issue_external_links (issue_key, url) values ($1, 'https://github.com/0/.git.git')`,
 		seedHeadIssue(t, ctx, pool, 3))
 	fake := newFakeGitHub(t)
 	fake.handle("GET /repos/identity/{repo}", func(w http.ResponseWriter, _ *http.Request) {
@@ -144,7 +144,7 @@ func TestARepositoryNameThatGitHubCannotHaveEndsAFullPage(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 3)
 	for _, url := range []string{"https://github.com/j/.git.git", "https://github.com/k/behind"} {
-		claimMarkExec(t, pool, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url)
+		claimMarkExec(t, pool, `insert into issue_external_links (issue_key, url) values ($1, $2)`, issue, url)
 	}
 	seedIdentityRepositoryNames(t, ctx, pool, repositoryIdentityBatch-2)
 	page, err := refs.RepositoryNames(ctx, pool, "", repositoryIdentityBatch)

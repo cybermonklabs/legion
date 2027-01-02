@@ -463,9 +463,9 @@ func newContinuationCorpus(t *testing.T, database *store.Store, profile issuelis
 	}
 	linked := []string{descendants[1], descendants[2]}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into issue_external_links (issue_key, url, kind)
-		values ($1, 'https://github.com/example-org/example-repo/issues/7641', 'github_issue'),
-		       ($2, 'https://github.com/example-org/example-repo/pull/7641', 'github_pr')
+		insert into issue_external_links (issue_key, url)
+		values ($1, 'https://github.com/example-org/example-repo/issues/7641'),
+		       ($2, 'https://github.com/example-org/example-repo/pull/7641')
 	`, linked[0], linked[1]); err != nil {
 		t.Fatalf("link %v to %s: %v", linked, corpus.ghRef, err)
 	}

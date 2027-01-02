@@ -36,9 +36,9 @@ func TestTheSearchForManyPullRequestsReadsTheLinksOnce(t *testing.T) {
 					on conflict (key) do update set owner = excluded.owner, visibility = excluded.visibility`,
 				`insert into issues (key, project_key, number, title, status, created_by, rank)
 					values ('ACME-1', 'ACME', 1, 'A title', 'todo', '{"kind":"user","id":"alice"}', 'Z1')`,
-				fmt.Sprintf(`insert into issue_external_links (issue_key, url, kind)
+				fmt.Sprintf(`insert into issue_external_links (issue_key, url)
 					select 'ACME-1', 'https://github.com/' || (array['acme/web/pull/', 'acme/web/issues/', 'acme/web.git/pull/', 'acme/web.git/issues/'])[1 + n %% 4]
-						|| n || '#issuecomment-' || n, 'url'
+						|| n || '#issuecomment-' || n
 					from generate_series(1, %d) n`, stored.links))
 
 			var searches []explaintest.Statement

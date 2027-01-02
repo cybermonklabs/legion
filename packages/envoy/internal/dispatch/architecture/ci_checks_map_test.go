@@ -844,7 +844,7 @@ func TestAMapChangeMarksTheCheckStatesOwed(t *testing.T) {
 		insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at, read_via) values
 			('legion-upstream/arch', 9, 'a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9', 'open', 'CORE-5', now(), 'Legion/Arch'),
 			('legion-upstream/arch', 10, 'a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0', 'open', 'CORE-6', now(), 'acme/other');
-		insert into issue_external_links (issue_key, url, kind) values ('CORE-4', 'https://github.com/legion/arch/pull/5', 'url');
+		insert into issue_external_links (issue_key, url) values ('CORE-4', 'https://github.com/legion/arch/pull/5');
 		delete from check_states_owed;
 	`); err != nil {
 		t.Fatalf("seed the issues and pull requests: %v", err)

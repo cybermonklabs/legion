@@ -395,7 +395,7 @@ func (p sightPlanter) plantExternalLinks(hub apitest.ProjectFixture) {
 	for link, issue := range map[string]string{
 		"issues/41": planted[0], "issues/42": planted[1], "pull/42": planted[2], "issues/43": hub.Issue, "pull/43": planted[3],
 	} {
-		p.exec("the GitHub link "+link, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+		p.exec("the GitHub link "+link, `insert into issue_external_links (issue_key, url) values ($1, $2)`,
 			issue, "https://github.com/"+sightWindowRepo+"/"+link)
 	}
 	p.f.HiddenLinks = []string{sightWindowRepo + "#41", sightWindowRepo + "#42"}

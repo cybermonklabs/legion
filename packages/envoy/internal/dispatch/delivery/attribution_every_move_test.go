@@ -77,7 +77,7 @@ func (m *everyMove) pass() {
 
 func (m *everyMove) link(issue, url string) {
 	m.t.Helper()
-	if _, err := m.pool.Exec(m.ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')`, issue, url); err != nil {
+	if _, err := m.pool.Exec(m.ctx, `insert into issue_external_links (issue_key, url) values ($1, $2)`, issue, url); err != nil {
 		m.t.Fatalf("link %s to %s: %v", url, issue, err)
 	}
 	if err := NewAttributor().LeaveLinkedHeadsUnread(m.ctx, m.pool, []string{url}); err != nil {

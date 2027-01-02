@@ -198,7 +198,6 @@ func issueLinksShadow(cut string) string {
 func issueExternalLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		x.link->>'url' as url,
-		coalesce(nullif(x.link->>'kind', ''), 'url') as kind,
 		current_keys.project_key
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s

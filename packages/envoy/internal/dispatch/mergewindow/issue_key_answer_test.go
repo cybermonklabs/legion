@@ -63,7 +63,7 @@ func (r *keyAnswerRig) open(t *testing.T, pull keyAnswerPull) {
 	r.h.Settle(1, r.head)
 	r.h.Approve(1, r.head)
 	if pull.linkedBy != "" {
-		r.h.Exec(`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+		r.h.Exec(`insert into issue_external_links (issue_key, url) values ($1, $2)`,
 			pull.linkedBy, "https://github.com/"+mergewindowtest.Repo+"/pull/1")
 	}
 	r.attribute(t)

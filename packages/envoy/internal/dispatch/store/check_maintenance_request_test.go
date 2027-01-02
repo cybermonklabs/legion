@@ -87,8 +87,8 @@ func TestContentRequestsKeepTheirServerCheckMaintenance(t *testing.T) {
 		},
 		{
 			name: "project default repository",
-			seed: `insert into issue_external_links (issue_key, url, kind)
-			values ('KEYCASE-1', 'https://github.com/example/one/pull/71', 'url')`,
+			seed: `insert into issue_external_links (issue_key, url)
+			values ('KEYCASE-1', 'https://github.com/example/one/pull/71')`,
 			write: `update projects set default_repo = 'example/two' where key = 'SEEDA'`,
 			want:  "KEYCASE-1",
 		},
@@ -147,8 +147,8 @@ func TestIssueControlRequestsKeepEveryAffectedCheckObligation(t *testing.T) {
 				('KEYCASE-4', 'SEEDB', 4, 'child in another project', '00000000000000000004', '{"kind":"user","id":"carol"}', 'KEYCASE-1', null),
 				('KEYCASE-5', 'SEEDA', 5, 'own repository child', '00000000000000000005', '{"kind":"user","id":"carol"}', 'KEYCASE-1', 'example/own'),
 				('KEYCASE-6', 'SEEDA', 6, 'new parent', '00000000000000000006', '{"kind":"user","id":"carol"}', null, null)`)
-			contentExec(t, database, `insert into issue_external_links (issue_key, url, kind)
-				select key, 'https://github.com/example/one/pull/' || (70 + number), 'url' from issues where key in ('KEYCASE-1', 'KEYCASE-3', 'KEYCASE-4', 'KEYCASE-5')`)
+			contentExec(t, database, `insert into issue_external_links (issue_key, url)
+				select key, 'https://github.com/example/one/pull/' || (70 + number) from issues where key in ('KEYCASE-1', 'KEYCASE-3', 'KEYCASE-4', 'KEYCASE-5')`)
 			execFixture(t, t.Context(), database, "clear fixture obligations", `delete from check_states_owed`)
 			if err := contentIssueRequest(t.Context(), database, test.projects, func(tx pgx.Tx) error {
 				return writeContentCheckRequest(t, tx, test.write)

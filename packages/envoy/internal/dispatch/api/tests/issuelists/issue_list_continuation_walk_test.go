@@ -565,8 +565,8 @@ func TestAContinuedRefWalkAnswersBothIssuesItNames(t *testing.T) {
 	first, second := testserver.CreateProjectIssue(t, handler, "REF", "Named first", ""), testserver.CreateProjectIssue(t, handler, "REF", "Named second", "")
 	testserver.CreateProjectIssue(t, handler, "REF", "Not named", "")
 	apitest.SeedExec(t, database, "link two issues to one number", `
-		insert into issue_external_links (issue_key, url, kind)
-		values ($1, 'https://github.com/owner/repo/issues/7', 'url'), ($2, 'https://github.com/owner/repo/pull/7', 'url')`, first, second)
+		insert into issue_external_links (issue_key, url)
+		values ($1, 'https://github.com/owner/repo/issues/7'), ($2, 'https://github.com/owner/repo/pull/7')`, first, second)
 	apitest.SeedExec(t, database, "give the two issues statuses in turn", `update issues set status = case when key = $1 then 'backlog' else 'todo' end where key = any($2::text[])`, first, []string{first, second})
 	send := signedInAs(handler, "alice")
 	const list = "/api/v2/issues?ref=owner%2Frepo%237"

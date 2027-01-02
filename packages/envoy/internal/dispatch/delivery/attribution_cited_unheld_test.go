@@ -31,7 +31,7 @@ func TestACitationWhoseLinkingIssueFailsTheHoldDoesNotStopTheWalk(t *testing.T) 
 			t.Fatalf("seed issue %s: %v", linked.key, err)
 		}
 		if _, err := pool.Exec(ctx, `
-			insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')`, linked.key, linked.url); err != nil {
+			insert into issue_external_links (issue_key, url) values ($1, $2)`, linked.key, linked.url); err != nil {
 			t.Fatalf("seed %s's link: %v", linked.key, err)
 		}
 	}

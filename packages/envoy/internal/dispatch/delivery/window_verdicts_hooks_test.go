@@ -60,7 +60,7 @@ func TestWindowIssueFromExternalLink(t *testing.T) {
 			pool, ctx := deliveryTestPool(t)
 			seedIssueLinkWindow(t, ctx, pool, row.attributed)
 			for _, l := range row.links {
-				if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, l.issue, l.url); err != nil {
+				if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url) values ($1, $2)`, l.issue, l.url); err != nil {
 					t.Fatalf("link %s from %s: %v", l.url, l.issue, err)
 				}
 			}
@@ -166,7 +166,7 @@ func testHeadAndUncommittedLink(t *testing.T, reopen bool) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ('LINK-1', $1, 'url')`, url); err != nil {
+	if _, err := tx.Exec(ctx, `insert into issue_external_links (issue_key, url) values ('LINK-1', $1)`, url); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {

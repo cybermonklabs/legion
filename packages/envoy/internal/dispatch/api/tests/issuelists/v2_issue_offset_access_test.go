@@ -67,7 +67,7 @@ func TestV2IssueOffsetPageUsesItsSnapshotAccess(t *testing.T) {
 			}
 			linkIssue := func(key, link string) {
 				apitest.SeedExec(t, database, "link "+key+" to "+ref,
-					`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`, key, link)
+					`insert into issue_external_links (issue_key, url) values ($1, $2)`, key, link)
 			}
 
 			target := tc.path + "?open=true&sort=rank&limit=100&offset=" + strconv.Itoa(tc.offset)

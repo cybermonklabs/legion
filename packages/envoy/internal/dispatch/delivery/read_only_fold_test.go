@@ -497,7 +497,7 @@ func seedFoldIssues(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 	link := "https://github.com/" + deliveryRepo + "/pull/5"
 	if _, err := pool.Exec(ctx, `
-		insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')
+		insert into issue_external_links (issue_key, url) values ($1, $2)
 	`, foldLinkingIssue, link); err != nil {
 		t.Fatalf("link %s to %s: %v", foldLinkingIssue, link, err)
 	}

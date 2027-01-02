@@ -77,7 +77,7 @@ func (r *MarksRig) Head(t *testing.T, repo string, number int, sha, state, issue
 
 func (r *MarksRig) Link(t *testing.T, issue, url string) {
 	t.Helper()
-	r.Exec(t, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url)
+	r.Exec(t, `insert into issue_external_links (issue_key, url) values ($1, $2)`, issue, url)
 }
 
 func (r *MarksRig) FormerHead(t *testing.T, repo string, number int, sha string) {

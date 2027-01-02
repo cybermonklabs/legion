@@ -1,7 +1,6 @@
 package asof_test
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
@@ -571,26 +570,20 @@ func readIssueState(s *shapeSeed) {
 		s.t.Errorf("issue_links at the cut name %s, want the payload's blocked_by %s", show(got), show(blockers))
 	}
 
-	var pairs [][2]string
+	var urls []string
 	list, _ = s.payload["external_links"].([]any)
 	for _, element := range list {
 		link, _ := element.(map[string]any)
-		url, ok := link["url"].(string)
-		if !ok {
-			continue
+		if url, ok := link["url"].(string); ok {
+			urls = append(urls, url)
 		}
-		kind, _ := link["kind"].(string)
-		if kind == "" {
-			kind = "url"
-		}
-		pairs = append(pairs, [2]string{url, kind})
 	}
-	slices.SortFunc(pairs, func(a, b [2]string) int { return cmp.Or(strings.Compare(a[0], b[0]), strings.Compare(a[1], b[1])) })
+	slices.Sort(urls)
 	links := []any{}
-	for _, pair := range pairs {
-		links = append(links, []any{pair[0], pair[1]})
+	for _, url := range urls {
+		links = append(links, url)
 	}
-	if got := s.value(`select coalesce(jsonb_agg(jsonb_build_array(url, kind) order by url collate "C", kind collate "C"), '[]'::jsonb)::text as v
+	if got := s.value(`select coalesce(jsonb_agg(url order by url collate "C"), '[]'::jsonb)::text as v
 		from issue_external_links where issue_key = $1`, key); !reflect.DeepEqual(got, links) {
 		s.t.Errorf("issue_external_links at the cut are %s, want the payload's external_links %s", show(got), show(links))
 	}

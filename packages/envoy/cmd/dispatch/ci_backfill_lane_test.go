@@ -111,7 +111,7 @@ func TestTheFullRunPermitsServingOnceTheOpenHeadsAreRead(t *testing.T) {
 	rig.exec(`update pull_request_heads set issue_key = 'ACME-1' where number in (4, 8)`)
 	rig.mergedPR(9, linked, backfillStart.Add(-100*time.Hour))
 	rig.exec(`update pull_request_heads set repo = 'acme/gadgets' where number = 9`)
-	rig.exec(`insert into issue_external_links (issue_key, url, kind) values ('ACME-2', 'https://github.com/acme/gadgets/pull/9', 'pull_request')`)
+	rig.exec(`insert into issue_external_links (issue_key, url) values ('ACME-2', 'https://github.com/acme/gadgets/pull/9')`)
 	rig.mergedPR(10, long, backfillStart.Add(-41*24*time.Hour))
 	rig.exec(`update pull_request_heads set issue_key = 'ACME-3' where number = 10`)
 	rig.mergedPR(5, gone, backfillStart.Add(-72*time.Hour))

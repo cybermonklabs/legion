@@ -20,7 +20,7 @@ func contentIssueChildrenKeyCase() rowSecurityKeyCase {
 		MoveNotApplicable: "No request changes an issue's project, so a row below an issue keeps the project it was written with.",
 		Seed: func(t *testing.T, database *Store) {
 			seedContentProjects(t, database)
-			contentExec(t, database, `insert into issue_external_links (issue_key, url, kind) values ('KEYCASE-1', 'https://example.test/old-writer', 'url')`)
+			contentExec(t, database, `insert into issue_external_links (issue_key, url) values ('KEYCASE-1', 'https://example.test/old-writer')`)
 			contentExec(t, database, `insert into issue_role_holders (issue_key, role, session) values ('KEYCASE-1', 'implementer', 'legacy-worker')`)
 			if err := contentIssueRequest(t.Context(), database, "SEEDA", func(tx pgx.Tx) error {
 				if _, err := tx.Exec(t.Context(), `set local legion.role_holders_by_session = 'on'`); err != nil {
@@ -38,7 +38,7 @@ func contentIssueChildrenKeyCase() rowSecurityKeyCase {
 		},
 		WriteOld: func(t *testing.T, database *Store) {
 			contentExec(t, database, `delete from issue_external_links where issue_key = 'KEYCASE-1'`)
-			contentExec(t, database, `insert into issue_external_links (issue_key, url, kind) values ('KEYCASE-1', 'https://example.test/old-writer-updated', 'url')`)
+			contentExec(t, database, `insert into issue_external_links (issue_key, url) values ('KEYCASE-1', 'https://example.test/old-writer-updated')`)
 			contentExec(t, database, `delete from issue_role_holders where issue_key = 'KEYCASE-1'`)
 			contentExec(t, database, `insert into issue_role_holders (issue_key, role, session) values ('KEYCASE-1', 'implementer', 'replacement-worker')`)
 			contentExec(t, database, `insert into issue_role_holders (issue_key, role, session) values ('KEYCASE-1', 'reviewer', 'modern-worker')`)
@@ -234,7 +234,7 @@ func TestExternalLinkRequestsKeepTheirServerCheckReadObligations(t *testing.T) {
 	closeTheLaterTables(t, database, "check_states_owed")
 	seedContentProjects(t, database)
 	if err := contentIssueRequest(t.Context(), database, "SEEDA", func(tx pgx.Tx) error {
-		_, err := tx.Exec(t.Context(), `insert into issue_external_links (issue_key, url, kind) values ('KEYCASE-1', 'https://github.com/example/one/pull/71', 'url')`)
+		_, err := tx.Exec(t.Context(), `insert into issue_external_links (issue_key, url) values ('KEYCASE-1', 'https://github.com/example/one/pull/71')`)
 		return err
 	}); err != nil {
 		t.Fatal(err)

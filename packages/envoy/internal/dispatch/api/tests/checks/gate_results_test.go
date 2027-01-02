@@ -170,7 +170,7 @@ func (r gateRig) headIn(t *testing.T, repo string, number int, branch, commit st
 		t.Fatalf("store the head of %s#%d: %v", repo, number, err)
 	}
 	if _, err := api.ServerDepsForTest(r.served).Store.Pool.Exec(t.Context(), `
-		insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url') on conflict do nothing
+		insert into issue_external_links (issue_key, url) values ($1, $2) on conflict do nothing
 	`, r.issue, head.URL); err != nil {
 		t.Fatalf("link the head of %s#%d: %v", repo, number, err)
 	}

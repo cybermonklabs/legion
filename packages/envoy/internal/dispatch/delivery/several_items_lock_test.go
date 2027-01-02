@@ -69,7 +69,7 @@ func TestAPassOverSeveralPullRequestsAndANewIssueWithALinkDoNotDeadlock(t *testi
 						values ($1, 'GDGT', 90, 'New work', 'todo', '{"kind":"system","id":"test"}', '90', $2)`, issue, gadgetsRepo); err != nil {
 						return err
 					}
-					_, err := tx.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`, issue, link)
+					_, err := tx.Exec(ctx, `insert into issue_external_links (issue_key, url) values ($1, $2)`, issue, link)
 					return err
 				})
 			}()
@@ -427,7 +427,7 @@ func openGadgetsIssue(t *testing.T, pool *store.Pool, key string, number int) pg
 }
 
 func linkAndCommit(ctx context.Context, tx pgx.Tx, issue, link string) error {
-	if _, err := tx.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`, issue, link); err != nil {
+	if _, err := tx.Exec(ctx, `insert into issue_external_links (issue_key, url) values ($1, $2)`, issue, link); err != nil {
 		return errors.Join(err, tx.Rollback(ctx))
 	}
 	return tx.Commit(ctx)

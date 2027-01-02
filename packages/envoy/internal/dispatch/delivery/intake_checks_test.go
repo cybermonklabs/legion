@@ -54,7 +54,7 @@ func storeMarksHead(t *testing.T, ctx context.Context, pool *store.Pool, repo st
 
 func linkPullRequest(t *testing.T, ctx context.Context, pool *store.Pool, issue, repo string, number int) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url) values ($1, $2)`,
 		issue, fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)); err != nil {
 		t.Fatalf("link %s to %s#%d: %v", issue, repo, number, err)
 	}
