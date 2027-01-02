@@ -413,26 +413,40 @@ func (v *proof) copyAt(name *name, at uint64, table bool) error {
 	return errCopies
 }
 
-// several finds the copies that count together, because the program does not show which one it has. All is known now that can be.
+// several finds the copies that count together, because the program does not show which one it has. All is known now that can be, and nothing new
+// becomes known here. So each name is looked at by itself, on all threads, each with answers of its own, and what came of it is taken in the order of the
+// names.
 func (v *proof) several() {
 	v.p.others = map[int][]int32{}
 	clear(v.tried)
+	var todo []int
 	for i := range v.p.names {
-		n := &v.p.names[i]
-		if n.at == 0 || n.against != nil || len(n.copies) < 2 {
-			continue
+		if n := &v.p.names[i]; n.at != 0 && n.against == nil && len(n.copies) >= 2 {
+			todo = append(todo, i)
 		}
-		for _, other := range n.copies {
+	}
+	failed := make([][]error, len(todo))
+	each(len(todo), func(k int) {
+		n, alone := &v.p.names[todo[k]], *v
+		alone.tried = map[try]bool{}
+		failed[k] = make([]error, len(n.copies))
+		for c, other := range n.copies {
 			if other == n.node {
 				continue
 			}
-			if err := readable(func() error {
-				if !v.alike(int(n.node), int(other), steps) && v.fits(int(other), n.at, steps) {
+			failed[k][c] = readable(func() error {
+				if !alone.alike(int(n.node), int(other), steps) && alone.fits(int(other), n.at, steps) {
 					n.more = append(n.more, other)
 				}
 				return nil
-			}); err != nil {
-				v.against[int(other)], v.against[int(n.node)] = err, err
+			})
+		}
+	})
+	for k, i := range todo {
+		n := &v.p.names[i]
+		for c, err := range failed[k] {
+			if err != nil {
+				v.against[int(n.copies[c])], v.against[int(n.node)] = err, err
 			}
 		}
 		if len(n.more) > 0 {
