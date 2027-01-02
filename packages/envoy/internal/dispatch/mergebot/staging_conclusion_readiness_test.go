@@ -305,3 +305,63 @@ func TestStagingConclusionWithoutAJudgedWindowStillStalls(t *testing.T) {
 		t.Fatalf("an unavailable boot judgement defeated the database stall bound: %+v", got)
 	}
 }
+
+// A staged member at its unchanged head whose GitHub facts pass, but for which the window's
+// evaluation has no admission row at the run's conclusion, does not leave at once: the staging
+// keeps its completed run, and the next window pass that admits the member passes the staging.
+// A member that no pass admits leaves not_ready once the window's bound on a missing fact
+// (mergewindow.GitHubReadBound) has passed since the run's completion, inside the stall bound.
+func TestStagingConclusionWaitsForAMissingAdmissionAtAnUnchangedHead(t *testing.T) {
+	t.Parallel()
+	for _, admitted := range []bool{true, false} {
+		name := "never_admitted"
+		if admitted {
+			name = "admitted_on_the_next_pass"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+			r.step(t)
+			kept := slices.Clone(r.readiness.Evaluation.Admissions)
+			r.readiness.Evaluation.Admissions = slices.DeleteFunc(slices.Clone(kept), func(a mergewindow.Admission) bool { return a.Number == 1 })
+			r.g.jobs[100] = greenStagingJobs()
+			r.step(t)
+			st := r.first(t)
+			if st.Verdict != "" || !st.EndedAt.IsZero() || len(st.Pushes) != 1 || st.Pushes[0].CompletedAt.IsZero() || len(st.Cancels) != 0 {
+				t.Fatalf("a member with no admission at its unchanged head ended the staging at the run's conclusion: verdict %q, departures %+v, staging %+v",
+					st.Verdict, departures(t, r, st.ID), st)
+			}
+			if admitted {
+				r.readiness.Evaluation.Admissions = kept
+				r.step(t)
+				if st := r.first(t); st.Verdict != mergebot.StagingPassed || len(st.Pushes) != 1 || st.Pushes[0].Run != 100 {
+					t.Fatalf("the pass that admitted the member did not pass the same staging run: %+v", st)
+				}
+				return
+			}
+			age := func(by time.Duration) {
+				t.Helper()
+				if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set completed_at=now()-make_interval(secs => $2) where staging=$1`,
+					st.ID, by.Seconds()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			age(mergewindow.GitHubReadBound - time.Minute)
+			r.step(t)
+			if st := r.first(t); st.Verdict != "" || len(st.Pushes) != 1 {
+				t.Fatalf("the member left a minute before the window's bound on a missing fact: %+v", st)
+			}
+			age(mergewindow.GitHubReadBound)
+			r.step(t)
+			st = r.first(t)
+			if st.Verdict != mergebot.StagingNotReady || len(st.Pushes) != 1 {
+				t.Fatalf("a member that no pass admitted did not end the staging not_ready at the window's bound: %+v", st)
+			}
+			got := departures(t, r, st.ID)
+			if one, left := got[1]; len(got) != 1 || !left || one.reason != mergebot.LeftNotReady || one.run != 100 || one.test != "no merge window admission at this head" {
+				t.Fatalf("departures = %+v, want #1 alone, not_ready at run 100 with no merge window admission at this head", got)
+			}
+		})
+	}
+}
