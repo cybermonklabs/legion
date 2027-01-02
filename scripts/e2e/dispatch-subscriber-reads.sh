@@ -175,7 +175,7 @@ dispatch POST /api/v2/projects '{"key":"SUBS","name":"Subscriber reads"}'
 dispatch POST /api/v2/issues '{"project":"SUBS","title":"An issue a session follows"}'
 [ "$status" = 201 ] || fail "creating an issue answered $status: $(head -c 300 "$work/answer.json")"
 issue=$(jq -r .key "$work/answer.json")
-dispatch POST /api/v1/projects/SUBS/artifacts '{"name":"notes.md","content":"# Notes a session follows\n"}'
+dispatch POST '/api/v2/artifacts?project=SUBS' '{"name":"notes.md","content":"# Notes a session follows\n"}'
 [ "$status" = 201 ] || fail "creating a project document answered $status: $(head -c 300 "$work/answer.json")"
 document=$(jq -r .artifact.id "$work/answer.json")
 document_topic="notifications.dispatch.document.$(jq -r '.artifact.project + "." + .artifact.slug' "$work/answer.json").>"

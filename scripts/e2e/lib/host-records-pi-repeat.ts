@@ -169,7 +169,7 @@ async function uploadedPicture({ relay, rig }: PiScenarios): Promise<string> {
   const form = new FormData();
   form.set("name", name);
   form.set("file", new File([Buffer.from(PIXEL, "base64")], name, { type: "image/png" }));
-  const answer = await fetch(`${rig.dispatch}/api/v1/issues/${issue}/artifacts`, {
+  const answer = await fetch(`${rig.dispatch}/api/v2/artifacts?issue=${issue}`, {
     method: "POST",
     headers: { "X-Dispatch-User": "host-records-proof" },
     body: form,

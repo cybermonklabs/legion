@@ -16,7 +16,7 @@ routes, so no URL and no token is ever written into this repository:
   standard error, which this client raises as DispatchRefused with the status the command names.
   A session whose Dispatch credential is neither a bearer nor a broker token reaches Dispatch
   this way and no other. Of the paths with a query it takes only those whose query names an
-  include, an exclude or a page.
+  include, an exclude, a page, or the issue or the project of a list.
 - With a bearer, in every other case: the token the caller names, else the trimmed contents of
   the file DISPATCH_TOKEN_FILE names (DISPATCH_TOKEN is read when the file is not set). A server
   other than DISPATCH_URL is always read this way, since the proxy sends to the session's
@@ -217,8 +217,8 @@ class ReadOnlyDispatch:
             # `dispatch api` records each path it sends in the session's own results.jsonl, so a
             # query that can hold a person's or an agent's search words does not go this way.
             # This refusal names no path, so the query reaches no message of this client either.
-            raise DispatchRefused(None, "a path whose query names more than an include, an exclude or a page "
-                                        "does not go through the dispatch command; name a token for this read")
+            raise DispatchRefused(None, "a path whose query names more than an include, an exclude, a page, an "
+                                        "issue or a project does not go through the dispatch command; name a token for this read")
         done = subprocess.run(["dispatch", "api", "--path", path], capture_output=True,
                               timeout=self.timeout, check=False)
         if done.returncode == 0:
@@ -273,7 +273,7 @@ class ReadOnlyDispatch:
                                      io.BytesIO(body))
 
 
-_CLI_QUERY_KEYS = frozenset({"include", "exclude", "limit", "offset"})
+_CLI_QUERY_KEYS = frozenset({"include", "exclude", "limit", "offset", "page_token", "issue", "project"})
 
 # What `dispatch api` prints for each answer it refuses: its first word is Dispatch's own code,
 # and the command exposes no status of its own, so the code word is the only machine-readable
@@ -574,6 +574,26 @@ def read_items(client, path):
             return rows
         if not items:
             raise DispatchUnanswered(path, 200, f"the list counts {total} items, and its pages held {len(rows)}")
+
+
+def read_artifacts(client, **owner):
+    """Every artifact of one issue (issue=) or one project (project=), a page at a time.
+
+    Each page names the address of the next, and the last page names none. Pages that held fewer
+    rows than one of them counted are refused.
+    """
+    path = "/api/v2/artifacts"
+    target = f"{path}?{urllib.parse.urlencode(owner)}&limit={LIST_LIMIT}"
+    rows, total = [], 0
+    while target is not None:
+        answer = client.get(target)
+        items, counted = page_of(answer, path)
+        rows.extend(items)
+        total = max(total, counted)
+        target = answer.get("next")
+    if len(rows) < total:
+        raise DispatchUnanswered(path, 200, f"the list counts {total} items, and its pages held {len(rows)}")
+    return rows
 
 
 def pmap(function, items, workers=12, label=None, every=200):

@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from dispatch_read import (DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT, program_wrong,
-                           read_items)
+                           read_artifacts, read_items)
 from quality_run import block_reference, parse_time
 from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, SetRefused, item_owner, read_set, read_set_header,
                          with_diagnostics)
@@ -48,7 +48,7 @@ class SetArtifacts:
         self.issue = issue
         self.client = client if client is not None else ReadOnlyDispatch(user_agent=SEARCH_USER_AGENT)
         try:
-            artifacts = read_items(self.client, f"/api/v2/issues/{quote(issue, safe='')}/artifacts")
+            artifacts = read_artifacts(self.client, issue=issue)
         except DispatchRefused as error:
             detail = Diagnostic("set artifacts", "could not list artifacts", http_status=error.status)
             refused = DispatchRefused(error.status, f"{issue}: {error.body}", error.code)

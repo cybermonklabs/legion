@@ -27,14 +27,13 @@ import tempfile  # noqa: E402
 import unittest  # noqa: E402
 import uuid  # noqa: E402
 from unittest import mock  # noqa: E402
-from urllib.parse import urlsplit  # noqa: E402
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import dispatch_read  # noqa: E402
 import harvest  # noqa: E402
 import load_fixture  # noqa: E402
 import pg  # noqa: E402
-from stand_in_dispatch import V2Reads, problem  # noqa: E402
+from stand_in_dispatch import V2Reads, held_at, problem  # noqa: E402
 
 WHOLE = 1000
 CHUNKED = ("text_of", "issue_items", "document_items")
@@ -85,15 +84,15 @@ def harvest_routes():
     for key, rows in issues.items():
         routes[f"/api/v2/issues?project={key}"] = rows
     routes.update({
-        "/api/v2/projects/ALPHA/artifacts": [
+        "/api/v2/artifacts?project=ALPHA": [
             artifact("plan", "ALPHA", "plan"), notes, artifact("stray", "ALPHA", "stray", issue_key="ALPHA-9"),
             artifact("diagram", "ALPHA", "diagram", kind="image"), artifact("draft", "ALPHA", "draft", versions=0),
             artifact("broken", "ALPHA", "broken"), artifact("design", "ALPHA", "design"),
         ],
-        "/api/v2/projects/BETA/artifacts": [artifact("review", "BETA", "review", issue_key="BETA-1")],
-        "/api/v2/issues/ALPHA-1/artifacts": [artifact("spec-a1", "ALPHA", "spec", issue_key="ALPHA-1", primary=True),
+        "/api/v2/artifacts?project=BETA": [artifact("review", "BETA", "review", issue_key="BETA-1")],
+        "/api/v2/artifacts?issue=ALPHA-1": [artifact("spec-a1", "ALPHA", "spec", issue_key="ALPHA-1", primary=True),
                                              artifact("sketch", "ALPHA", "sketch", issue_key="ALPHA-1")],
-        "/api/v2/issues/BETA-1/artifacts": [artifact("spec-b1", "BETA", "spec", issue_key="BETA-1", primary=True, versions=1),
+        "/api/v2/artifacts?issue=BETA-1": [artifact("spec-b1", "BETA", "spec", issue_key="BETA-1", primary=True, versions=1),
                                             artifact("review", "BETA", "review", issue_key="BETA-1")],
         "/api/v2/artifacts/plan": {"version": 1, "markdown": MARKDOWN},
         "/api/v2/artifacts/notes": {"version": None, "markdown": "The notes of ALPHA-2."},
@@ -149,7 +148,7 @@ class RefusingReads(V2Reads):
         self.refused, self.refusal = refused, dispatch_read.DispatchRefused(status, "refused", code)
 
     def _read(self, target):
-        if urlsplit(target).path == self.refused:
+        if held_at(target) == self.refused:
             raise self.refusal
         return super()._read(target)
 
@@ -179,7 +178,7 @@ class HarvestTest(unittest.TestCase):
 
     def test_a_chunked_harvest_writes_the_bytes_a_harvest_holding_every_answer_wrote(self):
         whole, whole_said, whole_asked, whole_mapped = self.harvest(WHOLE)
-        self.assertEqual({urlsplit(route).path for route in harvest_routes()} - set(whole_asked), set())
+        self.assertEqual(set(harvest_routes()) - set(whole_asked), set())
         self.assertEqual(sorted(whole), ["asks.jsonl", "comments.jsonl", "coverage.json", "documents.jsonl",
                                          "issues.jsonl", "projects.json"])
         self.assertEqual(ids(whole["issues.jsonl"], "key"), ["ALPHA-1", "ALPHA-2", "ALPHA-3", "BETA-1"])
@@ -225,7 +224,7 @@ class HarvestTest(unittest.TestCase):
                 harvest.project_issues(client, "ALPHA")
 
     def test_a_read_that_says_the_program_is_wrong_ends_the_harvest(self):
-        paths = ("/api/v2/projects/ALPHA/artifacts", "/api/v2/issues/ALPHA-1/artifacts", "/api/v2/artifacts/plan",
+        paths = ("/api/v2/artifacts?project=ALPHA", "/api/v2/artifacts?issue=ALPHA-1", "/api/v2/artifacts/plan",
                  "/api/v2/issues/ALPHA-1/comments", "/api/v2/artifacts/plan/comments", "/api/v2/search-coverage")
         for path in paths:
             for status, code in ((404, "NO_ROUTE"), (400, "QUERY_KEY_UNKNOWN")):
@@ -247,7 +246,7 @@ class HarvestTest(unittest.TestCase):
         comments = [comment(f"c-{number}") for number in range(1, 402)]
         routes = {"/api/v2/projects": [{"key": "ALPHA", "name": "Alpha"}],
                   "/api/v2/issues?project=ALPHA": issues,
-                  "/api/v2/projects/ALPHA/artifacts": plans,
+                  "/api/v2/artifacts?project=ALPHA": plans,
                   "/api/v2/search-coverage": {"total": {"items": 0}, "kinds": {}}}
         for row in issues:
             for name in ("comments", "asks", "messages"):

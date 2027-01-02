@@ -20,7 +20,7 @@ import argparse
 import os
 
 from corpus import JsonlWriter, say, write_json, write_jsonl
-from dispatch_read import ReadOnlyDispatch, page_of, pmap, program_wrong, read_items, require_under_tmpdir
+from dispatch_read import ReadOnlyDispatch, page_of, pmap, program_wrong, read_artifacts, read_items, require_under_tmpdir
 
 CHUNK = 400
 ISSUE_LIMIT = 250
@@ -70,7 +70,7 @@ def main():
 
     artifacts, seen = [], set()
     project_lists = pmap(
-        lambda key: read_items(dispatch, f"/api/v2/projects/{key}/artifacts"),
+        lambda key: read_artifacts(dispatch, project=key, issue_specs="false"),
         [project["key"] for project in projects],
         workers,
     )
@@ -92,7 +92,7 @@ def main():
 
     with_primary = [issue["key"] for issue in issues if issue.get("primary_artifact_id")]
     issue_lists = pmap(
-        lambda key: read_items(dispatch, f"/api/v2/issues/{key}/artifacts"), with_primary, workers,
+        lambda key: read_artifacts(dispatch, issue=key), with_primary, workers,
         "primary documents", every=1000
     )
     unread_primaries = 0
