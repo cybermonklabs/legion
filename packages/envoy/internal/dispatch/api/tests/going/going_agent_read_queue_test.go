@@ -19,18 +19,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/goingkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-func queued(t *testing.T, q *core.AgentReadQueueForTest, n int) {
+func queued(t *testing.T, q *goingkit.AgentReadQueueForTest, n int) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		core.AgentReadQueueMuForTest(q).Lock()
-		waiting := len(core.AgentReadQueueWaitingForTest(q))
-		core.AgentReadQueueMuForTest(q).Unlock()
+		goingkit.AgentReadQueueMuForTest(q).Lock()
+		waiting := len(goingkit.AgentReadQueueWaitingForTest(q))
+		goingkit.AgentReadQueueMuForTest(q).Unlock()
 		if waiting == n {
 			return
 		}
@@ -49,10 +49,10 @@ const specReadPlaces = 2
 // and holds no place.
 func TestTheAgentsReadsTakeAtMostTwoPlacesInTurn(t *testing.T) {
 	t.Parallel()
-	var q core.AgentReadQueueForTest
+	var q goingkit.AgentReadQueueForTest
 	var held []func()
 	for range specReadPlaces {
-		release, ok := core.AgentReadQueueTakeForTest(&q, t.Context())
+		release, ok := goingkit.AgentReadQueueTakeForTest(&q, t.Context())
 		if !ok {
 			t.Fatal("a read was refused a free place")
 		}
@@ -61,7 +61,7 @@ func TestTheAgentsReadsTakeAtMostTwoPlacesInTurn(t *testing.T) {
 	entered := make(chan int, 8)
 	for read := range 3 {
 		go func() {
-			release, ok := core.AgentReadQueueTakeForTest(&q, t.Context())
+			release, ok := goingkit.AgentReadQueueTakeForTest(&q, t.Context())
 			if ok {
 				entered <- read
 				release()
@@ -72,7 +72,7 @@ func TestTheAgentsReadsTakeAtMostTwoPlacesInTurn(t *testing.T) {
 	gone, leave := context.WithCancel(t.Context())
 	left := make(chan bool, 1)
 	go func() {
-		_, ok := core.AgentReadQueueTakeForTest(&q, gone)
+		_, ok := goingkit.AgentReadQueueTakeForTest(&q, gone)
 		left <- ok
 	}()
 	queued(t, &q, 4)
@@ -100,9 +100,9 @@ func TestTheAgentsReadsTakeAtMostTwoPlacesInTurn(t *testing.T) {
 	held[1]()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		core.AgentReadQueueMuForTest(&q).Lock()
-		serving, waiting := core.AgentReadQueueServingForTest(&q), len(core.AgentReadQueueWaitingForTest(&q))
-		core.AgentReadQueueMuForTest(&q).Unlock()
+		goingkit.AgentReadQueueMuForTest(&q).Lock()
+		serving, waiting := goingkit.AgentReadQueueServingForTest(&q), len(goingkit.AgentReadQueueWaitingForTest(&q))
+		goingkit.AgentReadQueueMuForTest(&q).Unlock()
 		if serving == 0 && waiting == 0 {
 			return
 		}

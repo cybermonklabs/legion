@@ -11,10 +11,10 @@ import (
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/goingkit"
 )
 
 // ClaimedQuestion is a question run that a planner claimed: the run's work in the agent, as an
@@ -46,9 +46,9 @@ func (w CommandWitness) Follow(t *testing.T, as http.Handler, run string) <-chan
 		closed <- apitest.DispatchRequest(t, as, http.MethodGet, apitest.CommandBarRuns+"/"+run+"/events", nil, "")
 	}()
 	testwait.Until(t, "the stream to open", func() (int, bool) {
-		core.GoingRunReadersMuForTest(api.ServerGoingReadersForTest(w.Server)).Lock()
-		defer core.GoingRunReadersMuForTest(api.ServerGoingReadersForTest(w.Server)).Unlock()
-		return core.GoingRunReadersByRunForTest(api.ServerGoingReadersForTest(w.Server))[run], core.GoingRunReadersByRunForTest(api.ServerGoingReadersForTest(w.Server))[run] == 1
+		goingkit.GoingRunReadersMuForTest(api.ServerGoingReadersForTest(w.Server)).Lock()
+		defer goingkit.GoingRunReadersMuForTest(api.ServerGoingReadersForTest(w.Server)).Unlock()
+		return goingkit.GoingRunReadersByRunForTest(api.ServerGoingReadersForTest(w.Server))[run], goingkit.GoingRunReadersByRunForTest(api.ServerGoingReadersForTest(w.Server))[run] == 1
 	})
 	return closed
 }

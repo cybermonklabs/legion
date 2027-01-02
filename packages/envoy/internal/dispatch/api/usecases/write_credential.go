@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/goingkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -32,7 +33,7 @@ var errGoingWriteUnchecked = errors.New("the command bar sent a write that hands
 func (s *Server) WithWriteCredentialCheck(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		held := core.WriteCredentialOf(r.Context())
-		atCommit, sent := core.GoingWriteCheck(r.Context())
+		atCommit, sent := goingkit.GoingWriteCheck(r.Context())
 		switch {
 		case core.GoingMutation(r.Context()) != nil || held == nil && !sent:
 			next(w, r.WithContext(store.WithoutBeforeWrite(r.Context())))

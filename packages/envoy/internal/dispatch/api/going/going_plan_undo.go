@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/eventkit"
 )
 
 func (s *Server) authorizeGoingReversal(w http.ResponseWriter, r *http.Request) bool {
@@ -903,7 +905,7 @@ func goingLaterWriterAmong(ctx context.Context, q core.Queryer, viewer model.Vie
 	}
 	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
 	if !seen || actor.ID == "" ||
-		!access.SeesEveryRow(viewer) && contracts.DispatchWorkflowActorScoped(kind) && core.HidesDispatchActor(actor, project, sees) {
+		!access.SeesEveryRow(viewer) && contracts.DispatchWorkflowActorScoped(kind) && eventkit.HidesDispatchActor(actor, project, sees) {
 		return nil, true, nil
 	}
 	return &goingplan.UndoWriter{Kind: actor.Kind, ID: actor.ID}, true, nil

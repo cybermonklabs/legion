@@ -31,6 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/goingkit"
 )
 
 func goingCallEffect(effect *goingplan.Effect) bool {
@@ -444,7 +446,7 @@ func (s *Server) sendGoingWrite(ctx context.Context, caller core.ResolvedCaller,
 }
 
 func (s *Server) serveGoingWrite(ctx context.Context, caller core.ResolvedCaller, call goingplan.Call, header http.Header, atCommit store.BeforeCommit) (agentwire.CallAnswer, apicode.Code, http.Header) {
-	ctx = withGoingCaller(core.WithGoingWriteCheck(context.WithValue(ctx, core.RequestViewerKey{}, nil), atCommit), caller)
+	ctx = withGoingCaller(goingkit.WithGoingWriteCheck(context.WithValue(ctx, core.RequestViewerKey{}, nil), atCommit), caller)
 	ctx = store.WithTurnWait(ctx, cmp.Or(s.GoingTurnLimit, goingTurnWait))
 	r, err := http.NewRequestWithContext(ctx, call.Method, s.Deps.Origins.Canonical()+call.Path, bytes.NewReader(call.Body))
 	if err != nil {
@@ -497,7 +499,7 @@ func (a *AgentListener) carryOutCall(
 		serving = docs.WithReviewedDocument(serving, row.Document.Token)
 	}
 	if call.Outside {
-		serving = core.WithGoingOutsideAct(serving, func(ctx context.Context, tx pgx.Tx) error {
+		serving = goingkit.WithGoingOutsideAct(serving, func(ctx context.Context, tx pgx.Tx) error {
 			if began.Load() || !call.Keyed {
 				return nil
 			}

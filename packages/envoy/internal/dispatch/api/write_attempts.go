@@ -13,6 +13,7 @@ import (
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/goingkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -43,7 +44,7 @@ func (s *server) writeAttempts(method, pattern, remedy string, decoder *usecases
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
 		client := core.RequestClientOf(ctx)
-		_, bar := core.GoingWriteCheck(ctx)
+		_, bar := goingkit.GoingWriteCheck(ctx)
 		until := s.Clock().Now().Add((&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 		var keyed *core.KeyedAttempts
 		prepared := requestkit.PreparedKeyedRequestOf(r)

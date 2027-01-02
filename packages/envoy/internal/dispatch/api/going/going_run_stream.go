@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/callerkit"
 )
 
 const (
@@ -619,7 +620,7 @@ func (s *Server) goingStreamCaller(r *http.Request, admitted model.Actor) (model
 		return model.Actor{}, err
 	}
 	if !current.Credential.Holds(model.ScopePerson) {
-		return model.Actor{}, core.ErrNoPagePerson
+		return model.Actor{}, callerkit.ErrNoPagePerson
 	}
 	admitted.Credential = current.Credential
 	return admitted, nil

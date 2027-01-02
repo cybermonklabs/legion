@@ -65,6 +65,7 @@ const (
 	KeyedAnswerKeptForTest        = wirekit.KeyedAnswerKeptForTest
 	KeyedBodyMaxForTest           = wirekit.KeyedBodyMaxForTest
 	KeyedBookkeepingForTest       = wirekit.KeyedBookkeepingForTest
+	LargeBodyRoom                 = wirekit.LargeBodyRoom
 	ListAnswerEntryBytesForTest   = wirekit.ListAnswerEntryBytesForTest
 	MaxArtifactBlobSizeForTest    = wirekit.MaxArtifactBlobSizeForTest
 	MaxJSONRequestBytesForTest    = wirekit.MaxJSONRequestBytesForTest
@@ -188,10 +189,6 @@ func ResolvedCallerErrForTest(v *wirekit.ResolvedCaller) error {
 
 func ResolvedCallerHumanForTest(v *wirekit.ResolvedCaller) bool {
 	return wirekit.ResolvedCallerHumanForTest(v)
-}
-
-func TestHookV2Pattern(pattern string) string {
-	return wirekit.TestHookV2Pattern(pattern)
 }
 
 func V2BodyForTest[T any](r *http.Request) T {

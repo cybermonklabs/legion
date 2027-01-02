@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "resultkit",
+    srcs = [
+        "bridge_checks_testhooks.go",
+        "bridge_delivery_testhooks.go",
+        "bridge_issues_testhooks.go",
+        "bridge_routes_testhooks.go",
+        "close_checks.go",
+        "issue_close.go",
+        "results.go",
+        "results_ci.go",
+        "results_comparison.go",
+        "results_delivery_currency.go",
+        "results_deploys.go",
+        "results_merge.go",
+        "results_rows.go",
+        "results_supersession.go",
+        "results_visibility.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/core/resultkit",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/api/core/sightkit",
+        "//packages/envoy/internal/dispatch/api/core/wirekit",
+        "//packages/envoy/internal/dispatch/cichecks",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/workflowstore",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

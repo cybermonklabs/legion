@@ -5,27 +5,18 @@ package core
 import (
 	"context"
 	"encoding/json"
-
 	"net/http"
 	"sync"
-
 	"time"
 
 	pgx "github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-
-	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-
-	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
@@ -63,13 +54,9 @@ var ApiRouteShapeForTest = ApiRoute.ShapeForAPI
 
 func ApiRouteV2BoundForTest(v ApiRoute) bool { return v.V2Bound() }
 
-const ArtifactByIDStatementForTest = ArtifactByIDStatement
-
-var ArtifactMetadataForTest = ArtifactMetadata
-
-const AsOfParameterForTest = AsOfParameter
-
 var CallerKindFactsOfForTest = CallerKindFactsOf
+
+func CallerKindFactsPersonsOwnSignInOfForTest(v CallerKindFacts) bool { return v.PersonsOwnSignIn }
 
 func CallerKindFactsRefusesForTest(v *CallerKindFacts) CallerRefusal { return v.Refuses }
 
@@ -111,28 +98,9 @@ const CloseOutcomeRefusedForTest = closeOutcomeRefused
 
 type ComponentsInputForTest = ComponentsInput
 
-type GoingRouteMutationFieldsForTest struct {
-	Item     string
-	Keep     func(context.Context, pgx.Tx, GoingKept) error
-	Sequence *int
-}
-
-func NewGoingRouteMutationForTest(f GoingRouteMutationFieldsForTest) *GoingRouteMutation {
-	return &GoingRouteMutation{Item: f.Item, Keep: f.Keep, Sequence: f.Sequence}
-}
-
-var CutTextForTest = CutText
-
-type DeciderFieldsForTest struct {
-	Model   agentloop.Model
-	Timeout time.Duration
-}
-
 var DeclaredRouteForTest = declaredRoute
 
 const DefaultStreamHeartbeatForTest = DefaultStreamHeartbeat
-
-var DelegationRefusalForTest = DelegationRefusal
 
 const DeliveryCauseChangeForTest = deliveryCauseChange
 
@@ -188,15 +156,9 @@ var DeliveryViewDueAtForTest = (*deliveryView).dueAt
 
 type DeliveryViewForTest = deliveryView
 
-type DeliveryWriteForTest = DeliveryWrite
-
 var DepsCiEvidenceForTest = Deps.CiEvidence
 
-var DetachedFromForTest = DetachedFrom
-
 var EncodeDeliveryBodyForTest = encodeDeliveryBody
-
-var EncodeJSONForTest = EncodeJSON
 
 var EncodeLiveEventForTest = EncodeLiveEvent
 
@@ -204,30 +166,7 @@ var ErrReportStaleForTest = ErrReportStale
 
 var EventDisplayTreesForTest = eventDisplayTrees
 
-const EventSelectForTest = EventSelect
-
-var EveryReaderForTest = EveryReader
-
 var GitHubSnippetFilesInitForTest = (*GitHubSnippetFiles).init
-
-type GoingEventForTest = GoingEvent
-
-type GoingGrantFieldsForTest struct {
-	Expires    *time.Time
-	Generation *int64
-	Kind       string
-	Login      string
-}
-
-const GoingGrantSignInForTest = GoingGrantSignIn
-
-var GoingMutationForTest = GoingMutation
-
-func GoingRoutePathForTest(v *GoingRoute) map[string]string { return v.Path }
-
-func GoingRunReadersByRunForTest(v *GoingRunReaders) map[string]int { return v.byRun }
-
-func GoingRunReadersMuForTest(v *GoingRunReaders) *sync.Mutex { return &v.mu }
 
 type HeldRequestKeyFieldsForTest struct {
 	Headers  http.Header
@@ -250,10 +189,6 @@ func HubInboxHeardForTest(v *hubInbox) *hubHeard { return &v.heard }
 func HubInboxMuForTest(v *hubInbox) *sync.Mutex { return &v.mu }
 
 type HubTimerForTest = HubTimer
-
-type InboxCountRowForTest = InboxCountRow
-
-var InsufficientScopeChallengeForTest = insufficientScopeChallenge
 
 type IssueCloseRecordForTest = IssueCloseRecord
 
@@ -314,15 +249,7 @@ func LockIssueTreeForTest(ctx context.Context, tx pgx.Tx, root string) error {
 	return err
 }
 
-var LockPersonMarksForTest = LockPersonMarks
-
-const MarksAloneForTest = MarksAlone
-
 const MaxDocumentMarkdownBytesForTest = MaxDocumentMarkdownBytes
-
-const MaxEventReplayForTest = MaxEventReplay
-
-const MaxIntegerColumnForTest = MaxIntegerColumn
 
 const MaxNewArtifactNameBytesForTest = MaxNewArtifactNameBytes
 
@@ -345,10 +272,6 @@ func NewCheckStatesScheduleForTest(f CheckStatesScheduleFieldsForTest) *CheckSta
 	return &CheckStatesSchedule{Batch: f.Batch, MinGap: f.MinGap, Part: f.Part, Retry: f.Retry, RetryMax: f.RetryMax, Rounds: f.Rounds}
 }
 
-func NewGoingGrantForTest(f GoingGrantFieldsForTest) *GoingGrant {
-	return &GoingGrant{Expires: f.Expires, Generation: f.Generation, Kind: f.Kind, Login: f.Login}
-}
-
 func NewHeldRequestKeyForTest(f HeldRequestKeyFieldsForTest) *HeldRequestKey {
 	return &HeldRequestKey{Headers: f.Headers, Kept: f.Kept, Recovery: f.Recovery, Response: f.Response, Status: f.Status}
 }
@@ -363,10 +286,6 @@ func NewLiveSubscriptionStreamForTest(f LiveSubscriptionStreamFieldsForTest) *Li
 
 func NewMountForTest(f MountFieldsForTest) *Mount {
 	return &Mount{Name: f.Name, Policy: f.Policy, Route: f.Route, Version: f.Version}
-}
-
-func NewParentChangeForTest(f ParentChangeFieldsForTest) *parentChange {
-	return &parentChange{event: f.Event, parent: f.Parent}
 }
 
 func NewParentStatusRuleForTest(f ParentStatusRuleFieldsForTest) *ParentStatusRule {
@@ -393,22 +312,6 @@ func NewRuleStepForTest(f RuleStepFieldsForTest) *RuleStep {
 	return &RuleStep{Decoded: f.Decoded, Path: f.Path, Route: f.Route, SentPath: f.SentPath}
 }
 
-func NewSpecFormDocumentForTest(f SpecFormDocumentFieldsForTest) *specFormDocument {
-	return &specFormDocument{artifact: f.Artifact, Findings: f.Findings, specScope: f.SpecScope, version: f.Version}
-}
-
-func NewSpecFormResultForTest(f SpecFormResultFieldsForTest) *specFormResult {
-	return &specFormResult{Documents: f.Documents}
-}
-
-func NewSpecScopeForTest(f SpecScopeFieldsForTest) *specScope {
-	return &specScope{Root: f.Root, Scope: f.Scope}
-}
-
-func NewWriteConflictCaseForTest(f WriteConflictCaseFieldsForTest) *WriteConflictCase {
-	return &WriteConflictCase{Attempt: f.Attempt, Fault: f.Fault, Id: f.Id, Route: f.Route}
-}
-
 const OptionIncludeChildrenForTest = OptionIncludeChildren
 
 func OutsideProjectScopeErrorForTest(covers string) *apicode.Refused {
@@ -416,17 +319,6 @@ func OutsideProjectScopeErrorForTest(covers string) *apicode.Refused {
 }
 
 var PackageRegistriesForTest = PackageRegistries
-
-type ParentChangeFieldsForTest struct {
-	Event  int64
-	Parent string
-}
-
-const ParentDepthCapForTest = ParentDepthCap
-
-var ParentHistoryArrivalForTest = parentHistory.arrival
-
-type ParentHistoryForTest = parentHistory
 
 var ParentStatusRuleActorForTest = ParentStatusRuleActor
 
@@ -449,15 +341,11 @@ type PastAnswerFieldsForTest struct {
 
 var PastWaitingOnStatementForTest = pastWaitingOnStatement
 
-const PersonMarksLockNamespaceForTest = personMarksLockNamespace
-
 const PrioritySideDropForTest = prioritySideDrop
 
 const PrioritySideKeepForTest = prioritySideKeep
 
 const PrioritySideOfStatisticsForTest = prioritySideOfStatistics
-
-var ProjectNamedPeopleSQLForTest = projectNamedPeopleSQL
 
 type QueuedLiveEventForTest = QueuedLiveEvent
 
@@ -477,8 +365,6 @@ type ReasoningNodeFieldsForTest struct {
 	Tuples     []graphstore.Tuple
 	Visibility string
 }
-
-var RequestWithViewerForTest = RequestWithViewer
 
 func RosterCacheMuForTest(v *RosterCache) *sync.Mutex { return &v.mu }
 
@@ -548,67 +434,16 @@ type RuleStepFieldsForTest struct {
 
 type RuleStepForTest = RuleStep
 
-var ScopelessCredentialForTest = ScopelessCredential
-
 var SearchCommentOwnedForTest = SearchCommentOwned
 
 type ServerFieldsForTest struct {
 	BroadcastResolveBudget time.Duration
 	DeploysRefusal         string
 	Deps                   Deps
-	GoingAPI               goingapi.Catalogue
 	Lifetime               context.Context
 	ServerQuestionsState   ServerQuestionsStateFieldsForTest
 	ServerSearchState      ServerSearchStateFieldsForTest
 	Telemetry              *telemetry.Reader
-}
-
-var ServiceAccountCredentialForTest = serviceAccountCredential
-
-const SideQuestionWaitForTest = SideQuestionWait
-
-var SignalForTest = Signal
-
-type SpecFormDocumentFieldsForTest struct {
-	Artifact  model.Artifact
-	Findings  []SpecFormFinding
-	SpecScope specScope
-	Version   int
-}
-
-type SpecFormDocumentForTest = specFormDocument
-
-type SpecFormErrorForTest = SpecFormError
-
-type SpecFormFindingForTest = SpecFormFinding
-
-const SpecFormFindingsHeldForTest = SpecFormFindingsHeld
-
-var SpecFormRefusalBodyForTest = (*specFormRefusal).body
-
-func SpecFormRefusalFindingsForTest(v *specFormRefusal) []SpecFormFinding { return v.findings }
-
-type SpecFormResultFieldsForTest struct {
-	Documents []specFormDocument
-}
-
-var SpecFormResultRefusalForTest = specFormResult.Refusal
-
-func SpecFormRootsForTest(v *SpecForm) []string { return v.Roots }
-
-var SpecFormSpecFormOfForTest = SpecForm.SpecFormOf
-
-type SpecFormSummaryForTest = SpecFormSummary
-
-type SpecFormTermForTest = specFormTerm
-
-type SpecFormUnreadForTest = specFormUnread
-
-const SpecScopeCoveredForTest = specScopeCovered
-
-type SpecScopeFieldsForTest struct {
-	Root  *string
-	Scope string
 }
 
 type StoredEndFieldsForTest struct {
@@ -628,36 +463,9 @@ type SuggestionSourceFieldsForTest struct {
 
 const TelemetryConfiguredForTest = telemetryConfigured
 
-var UnreadDirectRepliesArgsForTest = UnreadDirectRepliesArgs
-
 var V1LegacyRegistryForTest = v1LegacyRegistry
 
 const ViewQuietForTest = viewQuiet
-
-var WithHeldViewerForTest = WithHeldViewer
-
-var WithRequestViewerForTest = WithRequestViewer
-
-type WriteAttemptTraceForTest = WriteAttemptTrace
-
-func WriteAttemptTraceRouteForTest(v *WriteAttemptTrace) string { return v.Route }
-
-type WriteConflictCaseFieldsForTest struct {
-	Attempt int
-	Fault   store.ConflictFault
-	Id      string
-	Route   string
-}
-
-type WriteConflictCaseForTest = WriteConflictCase
-
-func WriteConflictCaseIdForTest(v *WriteConflictCase) string { return v.Id }
-
-func WriteConflictHookCasesForTest(v *WriteConflictHook) *[]WriteConflictCase { return &v.Cases }
-
-func WriteConflictHookMuForTest(v *WriteConflictHook) *sync.Mutex { return &v.Mu }
-
-func WriteConflictHookTracesForTest(v *WriteConflictHook) []*WriteAttemptTrace { return v.Traces }
 
 var WriteErrorForTest = WriteError
 
@@ -665,15 +473,6 @@ var WriteErrorForTest = WriteError
 // names has a package of its own.
 
 var AnswersSideQuestionForTest = AnswersSideQuestion
-
-func NewSweepCutoffForTest(f SweepCutoffFieldsForTest) *SweepCutoff {
-	return &SweepCutoff{At: f.At, Clock: f.Clock}
-}
-
-type SweepCutoffFieldsForTest struct {
-	At    time.Time
-	Clock clock.Clock
-}
 
 type TaskNoticeMessageFieldsForTest struct {
 	Body      string

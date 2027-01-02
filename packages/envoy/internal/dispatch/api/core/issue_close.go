@@ -4,19 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -394,38 +388,6 @@ func namedOf(details []CloseReasonDetail, sees func(string) bool) (named []strin
 		}
 	}
 	return named, hidden
-}
-
-type closeDeployRead struct {
-	Before   []model.Deploy `json:"-" dispatch:"private"`
-	Programs []string       `json:"-" dispatch:"private"`
-	Implicit bool           `json:"-" dispatch:"private"`
-}
-
-type CloseDeployReads map[string]closeDeployRead
-
-func (read closeDeployRead) SelectPrograms(rows []model.Deploy) []model.Deploy {
-	if read.Implicit {
-		return rows
-	}
-	return slices.DeleteFunc(rows, func(deploy model.Deploy) bool {
-		return !slices.Contains(read.Programs, deploy.Program)
-	})
-}
-
-func (reads CloseDeployReads) Confirm(ctx context.Context, q Queryer) error {
-	for repo, before := range reads {
-		current, err := delivery.CurrentDeploys(ctx, q, repo)
-		if err != nil {
-			return err
-		}
-		if !slices.EqualFunc(before.Before, before.SelectPrograms(current), func(a, b model.Deploy) bool {
-			return a.ID == b.ID && a.Commit == b.Commit && a.DeployedAt.Equal(b.DeployedAt)
-		}) {
-			return ErrStaleCloseChecks
-		}
-	}
-	return nil
 }
 
 func CloseSight(ctx context.Context) func(string) bool {

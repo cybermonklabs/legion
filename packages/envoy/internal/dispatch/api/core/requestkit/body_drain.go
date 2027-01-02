@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/goingkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
@@ -245,7 +246,7 @@ func (s *Server) LateBodyAsk(r *http.Request) func() error {
 	asked := s.Clock().Now()
 	return func() error {
 		now := s.Clock().Now()
-		if _, sent := core.GoingWriteCheck(r.Context()); sent || now.Sub(asked) < s.Deps.CredentialCheck {
+		if _, sent := goingkit.GoingWriteCheck(r.Context()); sent || now.Sub(asked) < s.Deps.CredentialCheck {
 			return nil
 		}
 		asked = now

@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/goingkit"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
@@ -27,7 +28,7 @@ func RegisterGoingState(s *core.Server, routes []core.ApiRoute) {
 	s.GoingV2, s.GoingPlans = going, Of(s)
 }
 
-func RegisterGoingAgentReads(s *apicore.Server, sources map[string]core.GoingReadRows) *http.ServeMux {
+func RegisterGoingAgentReads(s *apicore.Server, sources map[string]goingkit.GoingReadRows) *http.ServeMux {
 	agentReads := http.NewServeMux()
 	s.AgentReads, s.AgentReadRoutes = agentReads, agentReads
 	s.GoingReadSources = sources

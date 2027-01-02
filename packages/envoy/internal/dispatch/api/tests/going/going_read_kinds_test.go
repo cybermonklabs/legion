@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/goingkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 )
@@ -142,10 +142,10 @@ func TestEveryReadOfTheCommandBarRecordsWhatItAnswersOrSaysWhyItNeedsNoSource(t 
 		rows := sources[route.Pattern]
 		reason, excused := readsWithoutASource[route.Pattern]
 		switch {
-		case core.GoingReadRowsNothingForTest(&rows):
+		case goingkit.GoingReadRowsNothingForTest(&rows):
 			walked[readOfEveryCaller]++
 			continue
-		case core.GoingReadRowsOwnForTest(&rows):
+		case goingkit.GoingReadRowsOwnForTest(&rows):
 			walked[readOfThePerson]++
 			continue
 		}

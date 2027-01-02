@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/goingkit"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -245,18 +246,18 @@ func requireNoHandlerFailure(t *testing.T, when string, logged *apitest.LogBuffe
 func approvedBehindTheFrontDoor(t *testing.T, w testserver.CommandWitness, run string) {
 	t.Helper()
 	endNow(t, w, "approve the plan behind the front door", `update going_plans set approver_kind = $2, approver_generation = null, approver_expires_at = null
-		where run_id = $1::uuid`, run, core.GoingGrantIAPForTest)
+		where run_id = $1::uuid`, run, goingkit.GoingGrantIAPForTest)
 	endNow(t, w, "give the run the grant of the front door's assertion", `update going_run_grants set kind = $2, generation = null, expires_at = null, token_id = null
-		where run_id = $1::uuid`, run, core.GoingGrantIAPForTest)
+		where run_id = $1::uuid`, run, goingkit.GoingGrantIAPForTest)
 }
 
 func approvedByToken(t *testing.T, w testserver.CommandWitness, run string) {
 	t.Helper()
 	token := apitest.MintPersonalToken(t, w.Alice, "", "approver", nil)
 	endNow(t, w, "approve the plan by the personal token", `update going_plans set approver_kind = $2, approver_generation = null, approver_expires_at = null
-		where run_id = $1::uuid`, run, core.GoingGrantTokenForTest)
+		where run_id = $1::uuid`, run, goingkit.GoingGrantTokenForTest)
 	endNow(t, w, "give the run the grant of the personal token", `update going_run_grants set kind = $2, generation = null, expires_at = null, token_id = $3::uuid
-		where run_id = $1::uuid`, run, core.GoingGrantTokenForTest, token.ID)
+		where run_id = $1::uuid`, run, goingkit.GoingGrantTokenForTest, token.ID)
 }
 
 func approvedByAutoReview(t *testing.T, w testserver.CommandWitness, run string) {
@@ -329,7 +330,7 @@ func askBehindTheFrontDoor(t *testing.T, w testserver.CommandWitness, input apiM
 	t.Helper()
 	run := askAtSignIn(t, w, input)
 	endNow(t, w, "give the run the grant of the front door's assertion", `update going_run_grants set kind = $2, generation = null, expires_at = null, token_id = null
-		where run_id = $1::uuid`, run, core.GoingGrantIAPForTest)
+		where run_id = $1::uuid`, run, goingkit.GoingGrantIAPForTest)
 	return run
 }
 
@@ -479,7 +480,7 @@ func TestAWriteOfTheBarThatActsOutsideTheDatabaseWithoutItsMarkIsRefused(t *test
 	if sent := len(stream.Interrupts(apitest.InterruptTestSession)); answer.Status != http.StatusInternalServerError || sent != 0 {
 		t.Fatalf("an interrupt the bar sent with no mark of its row answered %d %s and sent the agent %d stops; want 500 and none", answer.Status, answer.Body, sent)
 	}
-	marked := core.WithGoingOutsideAct(t.Context(), passes, new(atomic.Bool))
+	marked := goingkit.WithGoingOutsideAct(t.Context(), passes, new(atomic.Bool))
 	answer, _, _ = apiMoveGoing.ServeGoingWriteForTest(listener.S, marked, caller, call, nil, passes)
 	if sent := len(stream.Interrupts(apitest.InterruptTestSession)); answer.Status != http.StatusOK || sent != 1 {
 		t.Fatalf("control: the same interrupt with the mark of its row answered %d %s and sent the agent %d stops; want 200 and one", answer.Status, answer.Body, sent)

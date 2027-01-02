@@ -27,6 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/goingkit"
 )
 
 const (
@@ -93,7 +95,7 @@ func (g goingSources) addNames(names []string) {
 	}
 }
 
-func (g goingSources) readFrom(sources map[string]core.GoingReadRows, pattern, path string, body []byte) (everyProject bool) {
+func (g goingSources) readFrom(sources map[string]goingkit.GoingReadRows, pattern, path string, body []byte) (everyProject bool) {
 	rows, listed := sources[pattern]
 	asked, err := url.Parse(path)
 	if !listed || err != nil {
@@ -169,7 +171,7 @@ func (g goingSources) readFrom(sources map[string]core.GoingReadRows, pattern, p
 	return len(projects) == 0
 }
 
-func (g goingSources) readMembers(members *core.GoingReadMembers, pattern string, body []byte) (everyProject bool) {
+func (g goingSources) readMembers(members *goingkit.GoingReadMembers, pattern string, body []byte) (everyProject bool) {
 	var answer struct {
 		Items []struct {
 			Read   string          `json:"read"`
@@ -200,7 +202,7 @@ func (g goingSources) readMembers(members *core.GoingReadMembers, pattern string
 	return everyProject
 }
 
-func (g goingSources) addRows(rows core.GoingReadRows, items []any) {
+func (g goingSources) addRows(rows goingkit.GoingReadRows, items []any) {
 	for _, item := range items {
 		row, _ := item.(map[string]any)
 		kind := rows.Kind
@@ -217,7 +219,7 @@ func (g goingSources) addRows(rows core.GoingReadRows, items []any) {
 			}
 		}
 		if replies, _ := row["replies"].([]any); len(replies) != 0 {
-			g.addRows(core.GoingReadRows{Kind: cmp.Or(rows.Replies, kind), ID: rows.ID}, replies)
+			g.addRows(goingkit.GoingReadRows{Kind: cmp.Or(rows.Replies, kind), ID: rows.ID}, replies)
 		}
 	}
 }

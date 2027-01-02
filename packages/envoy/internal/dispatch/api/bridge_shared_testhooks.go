@@ -45,6 +45,7 @@ import (
 	apimodel "github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/goingkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -330,7 +331,7 @@ var ServerGoingBodiesForTest = func(s *server, arg0 string, arg1 apimodel.Actor)
 	return (&apigoing.Server{Server: s.Server}).GoingBodies(arg0, arg1)
 }
 
-func ServerGoingReadersForTest(v *server) *core.GoingRunReaders { return &v.GoingReaders }
+func ServerGoingReadersForTest(v *server) *goingkit.GoingRunReaders { return &v.GoingReaders }
 
 var ServerGoingSearchForTest = func(s *server, arg0 searchorigin.Origin, arg1 string, arg2 apimodel.Actor, arg3 apimodel.Actor) func(apicontext.Context, string) (going.Found, error) {
 	return (&apigoing.Server{Server: s.Server}).GoingSearch(arg0, arg1, arg2, arg3)

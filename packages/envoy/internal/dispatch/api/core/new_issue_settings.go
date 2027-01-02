@@ -9,11 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type NewIssueSettings struct {
-	Label   string `json:"label"`
-	Session string `json:"session"`
-}
-
 func (s *Server) ConfiguredNewIssue(ctx context.Context) (NewIssueSettings, error) {
 	return s.aroundNewIssueSettings(s.storedNewIssueSettings)(ctx)
 }

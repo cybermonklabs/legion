@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/goingkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -40,7 +41,7 @@ func TestAKeptFirstLineIsItsReadersAsARunIsItsAskers(t *testing.T) {
 		"bo at his sign-in":          "bo's run at his sign-in",
 	}
 	for reader, actor := range readers {
-		var kept core.GoingLineAnswers
+		var kept goingkit.GoingLineAnswers
 		kept.Keep(actor, words, page, found, now)
 		for run, caller := range runs {
 			got := kept.Held(caller, words, page, now.Add(time.Minute))

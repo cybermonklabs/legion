@@ -2,7 +2,9 @@
 
 package core
 
-import "context"
+import (
+	"context"
+)
 
 type issuesTestHooks struct{}
 

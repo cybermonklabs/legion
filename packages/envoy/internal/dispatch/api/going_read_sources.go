@@ -6,11 +6,12 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/goingkit"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 )
 
-var goingReadSources = sync.OnceValue(func() map[string]core.GoingReadRows {
+var goingReadSources = sync.OnceValue(func() map[string]goingkit.GoingReadRows {
 	members := slices.Clone(graph.ReferenceReadRoutes)
 	for _, read := range graph.ReferenceReadRoutesV2 {
 		members = append(members, read.Route)

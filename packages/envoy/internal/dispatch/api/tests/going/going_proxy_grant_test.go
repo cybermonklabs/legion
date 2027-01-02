@@ -6,10 +6,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/goingkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -28,7 +28,7 @@ func TestARunAskedLongAgoStillActsBehindTheProxy(t *testing.T) {
 	run := apitest.RunIDOf(path)
 	pool := api.ServerDepsForTest(w.Server).Store.Pool
 	if _, err := pool.Exec(t.Context(), `update going_run_grants set kind = $2, generation = null, expires_at = null, token_id = null
-		where run_id = $1::uuid`, run, core.GoingGrantIAPForTest); err != nil {
+		where run_id = $1::uuid`, run, goingkit.GoingGrantIAPForTest); err != nil {
 		t.Fatalf("give the run the grant of the proxy's assertion: %v", err)
 	}
 	facts.Exec(t, pool, `update going_runs set created_at = created_at - interval '1 hour' where id = $1::uuid`, run)

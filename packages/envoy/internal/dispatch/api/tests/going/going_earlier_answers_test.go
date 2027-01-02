@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/goingkit"
 	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -199,14 +200,14 @@ func TestEveryReadOfTheCommandBarSaysWhatItsAnswersAreMadeFrom(t *testing.T) {
 			t.Errorf("the command bar reads %s, and neither its declaration nor goingReadSourcesByHand says what an answer from it is made from", route.Pattern)
 		case byHand && decided && hand == derived:
 			t.Errorf("goingReadSourcesByHand repeats what the declaration of %s says", route.Pattern)
-		case core.GoingReadRowsNothingForTest(&rows) && !wide:
+		case goingkit.GoingReadRowsNothingForTest(&rows) && !wide:
 			t.Errorf("%s answers rows of its own caller, so an answer from it is made from them and not from nothing", route.Pattern)
-		case !core.GoingReadRowsNothingForTest(&rows) && wide:
+		case !goingkit.GoingReadRowsNothingForTest(&rows) && wide:
 			t.Errorf("%s answers the same rows to every caller, so an answer from it should be made from nothing", route.Pattern)
-		case core.GoingReadRowsUnheldForTest(&rows) != (route.Sight == core.SightUntilPrivateForTest):
-			t.Errorf("%s is %s and its rows say unheld = %t", route.Pattern, route.Sight, core.GoingReadRowsUnheldForTest(&rows))
-		case core.GoingReadRowsOpenForTest(&rows) != open:
-			t.Errorf("%s is %s, which answers a restricted member %t, and its rows say open = %t", route.Pattern, route.Sight, !open, core.GoingReadRowsOpenForTest(&rows))
+		case goingkit.GoingReadRowsUnheldForTest(&rows) != (route.Sight == core.SightUntilPrivateForTest):
+			t.Errorf("%s is %s and its rows say unheld = %t", route.Pattern, route.Sight, goingkit.GoingReadRowsUnheldForTest(&rows))
+		case goingkit.GoingReadRowsOpenForTest(&rows) != open:
+			t.Errorf("%s is %s, which answers a restricted member %t, and its rows say open = %t", route.Pattern, route.Sight, !open, goingkit.GoingReadRowsOpenForTest(&rows))
 		}
 	}
 	for pattern := range deploymentWide {
@@ -227,7 +228,7 @@ func TestAReadIsMadeFromWhatItsDeclarationNames(t *testing.T) {
 			routes[route.Pattern] = route
 		}
 	}
-	for pattern, want := range map[string]core.GoingReadRowsFieldsForTest{
+	for pattern, want := range map[string]goingkit.GoingReadRowsFieldsForTest{
 		"/api/v2/artifacts/{id}/comments":          {Item: apiMoveGoing.SourceDocumentForTest, Kind: apiMoveGoing.SourceCommentForTest, Id: "id"},
 		"/api/v2/issues/{key}/asks":                {Kind: apiMoveGoing.SourceAskForTest, Replies: apiMoveGoing.SourceCommentForTest, Id: "id"},
 		"/api/v2/agents/{session_id}/messages":     {Kind: apiMoveGoing.SourceMessageForTest, Id: "id"},
@@ -251,7 +252,7 @@ func TestAReadIsMadeFromWhatItsDeclarationNames(t *testing.T) {
 			t.Errorf("no GET %s is declared", pattern)
 			continue
 		}
-		if got, decided := apiMoveGoing.GoingReadRowsOfForTest(route); !decided || got != *core.NewGoingReadRowsForTest(want) {
+		if got, decided := apiMoveGoing.GoingReadRowsOfForTest(route); !decided || got != *goingkit.NewGoingReadRowsForTest(want) {
 			t.Errorf("%s: its declaration says %+v (decided %t), want %+v", pattern, got, decided, want)
 		}
 	}
