@@ -10,9 +10,9 @@ body: >-
   if it has one. When the plan drops a task, the daemon also retires a launch whose end an older
   daemon kept only locally, and a task release reopens the task without the launches it retired. A
   keyed start binds its process before Dispatch confirms the launch. When Dispatch refuses that
-  confirmation for good, because the readiness moved or a later launch took its place, the daemon
-  stops sending the process's end, which has no launch in Dispatch to reach, and it sends no later
-  confirmation of that launch.
+  confirmation for good, because the readiness moved, a later launch took its place or the plan
+  dropped the task, the daemon stops sending the process's end, which has no launch in Dispatch to
+  reach, and it sends no later confirmation of that launch.
 time: 2027-01-02T07:30:13Z
 custom:
     Issue: INFRA-3570

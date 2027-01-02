@@ -1379,6 +1379,20 @@ func (s *Store) TaskLaunchEndedUnconfirmed(ctx context.Context, issue, attempt s
 	return refused, err
 }
 
+// MarkDroppedTaskLaunchUnconfirmed records, on a launch that ended here, that Dispatch cannot confirm it: the
+// plan dropped its task before Dispatch stored it. It reports whether such a launch now holds the record.
+func (s *Store) MarkDroppedTaskLaunchUnconfirmed(ctx context.Context, issue, attempt string, launch uint64, binding string) (bool, error) {
+	var marked bool
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update task_agent_launches set confirm_refused = true
+			where issue = $1 and attempt = $2::uuid and launch = $3 and binding_id = $4::uuid and ended_at is not null`,
+			issue, attempt, launch, binding)
+		marked = err == nil && tag.RowsAffected() == 1
+		return err
+	})
+	return marked, err
+}
+
 func recordTaskExecutionEnd(ctx context.Context, tx pgx.Tx, worker claim.Token, session string, generation uint64, incarnation string, ended time.Time) error {
 	ended = ended.UTC().Truncate(time.Microsecond)
 	rows, err := tx.Query(ctx, `update task_agent_launches l set execution_ended_at = $4

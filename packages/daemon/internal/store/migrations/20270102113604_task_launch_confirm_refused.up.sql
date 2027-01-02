@@ -1,9 +1,10 @@
 -- A task launch records a refusal of its confirmation that Dispatch cannot take back: the launch's
--- readiness moved, or its attempt holds a later launch. Dispatch stores a launch only when it confirms
--- it, so the end of a process that a keyed start bound before such a refusal has no launch to reach in
--- Dispatch. The daemon clears the mark before each confirmation it sends, and sends none for a launch
--- that ended here with the mark. An end that Dispatch answers with RUN_REPORT_NOT_FOUND is settled
--- unsent only for a launch that ended here with the mark.
+-- readiness moved, its attempt holds a later launch, or the plan dropped its task before Dispatch
+-- stored it. Dispatch stores a launch only when it confirms it, so the end of a process that a keyed
+-- start bound before such a refusal has no launch to reach in Dispatch. The daemon clears the mark
+-- before each confirmation it sends, and sends none for a launch that ended here with the mark. An end
+-- that Dispatch answers with RUN_REPORT_NOT_FOUND is settled unsent only for a launch that ended here
+-- with the mark.
 --
 -- begin;
 -- alter table task_agent_launches drop column confirm_refused;

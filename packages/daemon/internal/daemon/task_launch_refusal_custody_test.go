@@ -222,7 +222,7 @@ func TestScratchDispatchEndsALaunchThatItConfirmedWithNoSessionAndNoRevision(t *
 func TestTheEndOfAKeyedProcessReachesDispatchOnlyForALaunchThatDispatchMayStore(t *testing.T) {
 	t.Parallel()
 	for name, confirm := range map[string]string{"confirmation refused at a moved readiness": "refused", "confirmation refused for a replaced launch": "replaced",
-		"confirmation after the first send": "later", "confirmation throttled": "throttled"} {
+		"confirmation after the first send": "later", "confirmation throttled": "throttled", "confirmation throttled, then the plan dropped the task": "dropped"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r, _, last := newRetiredScratchLaunch(t)
@@ -270,7 +270,7 @@ func TestTheEndOfAKeyedProcessReachesDispatchOnlyForALaunchThatDispatchMayStore(
 				if err := r.w.launchRefused(r.ctx, client, r.issue, before.Revision, slot, held, err); err != nil {
 					t.Fatal(err)
 				}
-			case "throttled":
+			case "throttled", "dropped":
 				_, err := r.w.confirmHeldTaskLaunch(r.ctx, throttledConfirm{r.client}, held, binding)
 				if err == nil {
 					t.Fatal("the throttled confirmation passed")
@@ -286,11 +286,15 @@ func TestTheEndOfAKeyedProcessReachesDispatchOnlyForALaunchThatDispatchMayStore(
 				string(record.OutboxKindTaskLaunchExecution), held.BindingID).Scan(&row.ID, &row.Payload); err != nil {
 				t.Fatalf("read the queued end of the keyed process: %v", err)
 			}
-			runner := &outbox{pool: st.Pool(), records: r.w.records, trees: st, supervisor: r.w.outbox.supervisor, dispatch: r.client,
+			var client dispatch.Client = r.client
+			if confirm == "dropped" {
+				client = droppedTaskDispatch{r.client}
+			}
+			runner := &outbox{pool: st.Pool(), records: r.w.records, trees: st, supervisor: r.w.outbox.supervisor, dispatch: client,
 				project: r.w.projectID, dispatchProject: r.w.dispatchProject, now: time.Now, log: r.w.log}
 			ctx := pg.Worker(r.ctx, pg.ClassOutbox)
 			sent := runner.run(ctx, row)
-			if confirm == "refused" || confirm == "replaced" {
+			if confirm == "refused" || confirm == "replaced" || confirm == "dropped" {
 				if sent != nil {
 					t.Fatalf("the end of a launch whose confirmation Dispatch refused for good = %v, want it settled unsent", sent)
 				}
@@ -327,6 +331,17 @@ type throttledConfirm struct{ dispatch.TaskWorkflowClient }
 
 func (throttledConfirm) ConfirmTaskLaunch(context.Context, string, string, uint64, report.Binding) (report.Confirmation, error) {
 	return report.Confirmation{}, &dispatch.Error{Status: http.StatusTooManyRequests, Code: "RATE_LIMITED"}
+}
+
+type droppedTaskDispatch struct{ *dispatch.HTTPClient }
+
+func (c droppedTaskDispatch) WorkflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	snapshot, err := c.HTTPClient.WorkflowSnapshot(ctx, issue)
+	snapshot.Tasks = slices.Clone(snapshot.Tasks)
+	for i := range snapshot.Tasks {
+		snapshot.Tasks[i].Cancelled = true
+	}
+	return snapshot, err
 }
 
 type laterLaunchDispatch struct {
