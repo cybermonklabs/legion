@@ -3167,11 +3167,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A receipt and a reference can therefore be stored that no session reads.
 
 - `store.ListFollowers` is an index of who follows CI events and single pull requests by the newest list that a session has in the log, `notifications.envoy.list.<session>`, the list of a session on the new message path.
-  It keeps these two kinds of topics in memory and no other, by the rules that the listener already has (`contracts.IsGithubCIKindSubject`, `mergestate.NamesPullRequest`), so a follow of a whole repository counts for neither.
+  The listener opens it with `store.WithAllListTopics`, so it also keeps the other topics and the projects of each session, from which the HTTP calls and Dispatch's requests are answered.
+  A follow of a whole repository counts for no CI event and no pull request (`contracts.IsGithubCIKindSubject`, `mergestate.NamesPullRequest`).
   The end of a session names no topic, and the topics that a handover repeats do not count, so a successor follows what its own list says.
   The end of a move repeats the topics of the list that it ends, and they still count as followed until the log drops that entry, because the session's row can lack them until the move is done; the index does not name that session.
   It answers whether a session follows a topic, which sessions do, and what each session follows.
-  A listener that receives GitHub's webhook opens the index at its start, whether it stores CI copies or not.
+  Each listener opens the index at its start.
   Where the index cannot begin to read for another reason, it tries each second and says why once.
   Before it says that nobody follows a topic, and before it names sessions, it asks the log's leader for the newest list and waits until it has read that far, for a second at most.
   Where it cannot show that, each topic counts as followed (`Follows`), and a question that names sessions gets an error and no session (`store.ErrListsBehind`).
