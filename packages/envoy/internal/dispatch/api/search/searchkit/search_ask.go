@@ -23,7 +23,7 @@ func nameSearchHitDocuments(results []displaymodel.SearchResult) {
 		if results[index].Kind == "artifact" {
 			scope.Document = results[index].ID
 		}
-		results[index].NamedDocument = model.NamedDocumentOf(scope)
+		results[index].QuestionDocument = scope
 	}
 }
 
@@ -177,7 +177,7 @@ func (p *pageItems) attachAskState(found asks.Ended, trees *texttrees.Reader) {
 		Resolution: documentkit.NewAskResolutionWithTree(found.Resolution, trees),
 	}
 	hit.Author = &found.Author
-	hit.NamedDocument = model.NamedDocumentOf(found.Scope)
+	hit.QuestionDocument = found.Scope
 }
 
 func (p *pageItems) attachShownPosts(rows pgx.Rows) error {
@@ -195,7 +195,7 @@ func (p *pageItems) attachShownPosts(rows pgx.Rows) error {
 			return err
 		}
 		hit.Author = &author
-		hit.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
+		hit.QuestionDocument = model.ScopeNamed(scope)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("load search hit authors: %w", err)

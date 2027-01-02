@@ -2,6 +2,7 @@ package search
 
 import (
 	"fmt"
+	wiresearch "github.com/sjawhar/envoy/dispatchwire/search"
 	"net/http"
 	"slices"
 	"strings"
@@ -86,38 +87,11 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	searchKeywordRankDescription, contracts.SearchTotalCap, searchListDepthDescription, SearchOwnWindowBudgetDescription(core.SearchVectorArmsLead), core.SearchUnindexedSlotDescription("kind="), searchMaxLimit,
 	searchkit.SearchDefaultLimit, contracts.SearchQueryMax, searchRefusalDescription()) + searchRerankDescription
 
-type searchResultsV2Query struct {
-	core.PageQuery `dispatch:"private"`
-	Q              string     `query:"q"`
-	Project        []string   `query:"project"`
-	NumberProject  string     `query:"number_project"`
-	Status         *string    `query:"status"`
-	Author         *string    `query:"author"`
-	From           *time.Time `query:"from"`
-	To             *time.Time `query:"to"`
-	KeywordsOnly   bool       `query:"keywords_only"`
-	Kind           []string   `query:"kind" enum:"issue,document,comment,ask,message"`
-}
+type searchResultsV2Query = wiresearch.SearchResultsV2Query
 
-type searchFiltersV2 struct {
-	Project []string `json:"project"`
-	Status  string   `json:"status,omitempty" closedset:"issue_status"`
-	Author  string   `json:"author,omitempty"`
-	From    string   `json:"from,omitempty"`
-	To      string   `json:"to,omitempty"`
-}
+type searchFiltersV2 = wiresearch.SearchFiltersV2
 
-type searchResultsV2 struct {
-	core.Page[displaymodel.SearchResult] `dispatch:"private"`
-	Reachable                            int                      `json:"reachable"`
-	TotalCapped                          bool                     `json:"total_capped,omitempty"`
-	TookMS                               int64                    `json:"took_ms"`
-	Degraded                             string                   `json:"degraded,omitempty"`
-	RerankFallback                       string                   `json:"rerank_fallback,omitempty" enum:"timed_out,failed"`
-	Query                                model.SearchQueryReading `json:"query"`
-	Filters                              searchFiltersV2          `json:"filters"`
-	SearchID                             string                   `json:"search_id,omitempty"`
-}
+type searchResultsV2 wiresearch.SearchResultsV2[displaymodel.SearchResult]
 
 func (s *Server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	record, admitted := s.startSearchRecord(w, r)
@@ -158,7 +132,7 @@ func (s *Server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 		filters.To = parameters.Until.Format(time.RFC3339Nano)
 	}
 	routing.WriteJSON(w, http.StatusOK, searchResultsV2{
-		Page:      core.NewPage(response.Results, response.Total, query.PageQuery),
+		Page:      core.NewPage(response.Results, response.Total, core.PageQuery{Limit: query.Limit, Offset: query.Offset}),
 		Reachable: response.Reachable, TotalCapped: response.TotalCapped, TookMS: response.TookMS, Degraded: response.Degraded,
 		RerankFallback: response.RerankFallback,
 		Query:          response.Query, Filters: filters, SearchID: response.SearchID,

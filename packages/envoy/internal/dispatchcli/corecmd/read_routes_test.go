@@ -96,6 +96,4 @@ func TestReadLeafDeclaredRoutes(t *testing.T) {
 	}
 }
 
-func readToolDeclaration() tools.Declaration    { return tools.Declaration{Tool: "dispatch_read"} }
-func searchToolDeclaration() tools.Declaration  { return tools.Declaration{Tool: "dispatch_search"} }
-func relatedToolDeclaration() tools.Declaration { return tools.Declaration{Tool: "dispatch_related"} }
+func readToolDeclaration() tools.Declaration { return tools.Declaration{Tool: "dispatch_read"} }

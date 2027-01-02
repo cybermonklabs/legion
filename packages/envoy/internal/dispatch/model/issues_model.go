@@ -1,6 +1,7 @@
 package model
 
 import (
+	wiresearch "github.com/sjawhar/envoy/dispatchwire/search"
 	"time"
 )
 
@@ -110,15 +111,8 @@ type IssueClaimLiveness struct {
 	TakeableAt  *time.Time `json:"takeable_at"`
 }
 
-// DuplicateCandidate is a potential duplicate issue proposed before creation.
-type DuplicateCandidate struct {
-	Key         string `json:"key"`
-	Title       string `json:"title"`
-	Status      string `json:"status" closedset:"issue_status"`
-	Snippet     string `json:"snippet"`
-	SharedTerms int    `json:"shared_terms"`
-	Href        string `json:"href"`
-}
+// DuplicateCandidate is the shared duplicate issue result.
+type DuplicateCandidate = wiresearch.DuplicateCandidate
 
 // NearCopyCheck is one row of near_copy_checks: one answer the near-copy gate gave an issue
 // create. Outcome is refused (the gate refused it and nothing was written: every 409

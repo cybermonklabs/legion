@@ -6,7 +6,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/cmdtest"
 )
 
@@ -56,5 +55,3 @@ func TestRelatedRefusesInlineStdinPaths(t *testing.T) {
 		}
 	}
 }
-
-func addRelated(dispatchcli.Registrar) {}

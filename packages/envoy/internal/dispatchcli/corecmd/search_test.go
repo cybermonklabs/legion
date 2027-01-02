@@ -114,5 +114,3 @@ func TestSearchAtCutUsesHistoricalRoute(t *testing.T) {
 		t.Fatalf("output = %+v, want the historical search hit", x.Printed)
 	}
 }
-
-func addSearch(dispatchcli.Registrar) {}
