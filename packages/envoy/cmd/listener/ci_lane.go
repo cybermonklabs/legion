@@ -29,9 +29,6 @@ func ciLaneRow() (topology.Store, bool) {
 	return topology.Store{}, false
 }
 
-// openCIEventsStream makes the CI events stream that row declares, or uses the one the hub holds,
-// and tries again until it has it. With operatorMade it makes no stream (operatorMadeStreams), and
-// a missing one ends it with the *bus.StoreNotMadeError that names the stream's maker.
 func openCIEventsStream(ctx context.Context, conn reconcile.Requester, operatorMade bool, row topology.Store, logger *logging.Logger) error {
 	if operatorMade {
 		conn = &operatorMadeStreams{Requester: conn, readAnswers: map[string]error{}}

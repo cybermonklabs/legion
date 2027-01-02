@@ -125,6 +125,7 @@ func TestHealthzAnswersUnhealthyWhileTheCIWatcherIsDead(t *testing.T) {
 type discardingCache struct{}
 
 func (discardingCache) Apply(kvwatch.Entry, kvwatch.Read) {}
+
 func (discardingCache) BeginRead(kvwatch.Read)            {}
 func (discardingCache) CompleteRead(kvwatch.Read)         {}
 
@@ -134,9 +135,9 @@ type checkedBucket struct {
 }
 
 func (c checkedBucket) WatchErr() error { return nil }
+
 func (c checkedBucket) Ping() error     { return c.watcher.Check() }
 func (c checkedBucket) ReadErr() error  { return nil }
-
 func TestAKVPingARunningClientsCloseCutOffIsUnhealthy(t *testing.T) {
 	t.Parallel()
 	const bucket = "healthz_close_ping"

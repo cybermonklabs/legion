@@ -48,7 +48,6 @@ GROUP1 = [
     "TestAProjectedTokenOfASlowIssuerIsAnsweredWithinTheWriteDeadline",
     "TestAShutdownWaitReadsWorkThatEndedAsEndedWhenItsContextHasEndedToo",
     "TestASilentCutRewatchesTheCachesWithNoErrorLine",
-    "TestAV1BodyIsJudgedByItsDecodeAndTheReadOfItsRest",
     "TestAdmissionWarningsCountConcurrentAdmissions",
     "TestAnIdentityTokenOfASilentIssuerIsAnswered503",
     "TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed",

@@ -111,9 +111,6 @@ func wantDeliveryServed(t *testing.T, route string, recorder *httptest.ResponseR
 	}
 }
 
-// wantDeliveryFailed holds a delivery the silent bus failed to a 503 whose error keeps its words and
-// whose code names the bus's answer: bus_unanswered for a record write that went unanswered, and
-// for a publish the code publishFailureCode names.
 func wantDeliveryFailed(t *testing.T, route string, recorder *httptest.ResponseRecorder, code string) {
 	t.Helper()
 	var refusal listenerwire.APIError
@@ -125,9 +122,6 @@ func wantDeliveryFailed(t *testing.T, route string, recorder *httptest.ResponseR
 	t.Logf("%s with the bus silent: 503 %s", route, recorder.Body.String())
 }
 
-// publishFailureCode is the code of a webhook publish that ended with err on the silent bus:
-// maybe_stored once the publish went out and its acknowledgement never came (bus.ErrUnacknowledged),
-// since the stream may hold it, and bus_unanswered otherwise.
 func publishFailureCode(err error) string {
 	if errors.Is(err, bus.ErrUnacknowledged) {
 		return listenerwire.CodeMaybeStored

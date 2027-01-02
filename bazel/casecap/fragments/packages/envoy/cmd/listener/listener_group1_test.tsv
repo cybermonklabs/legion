@@ -23,7 +23,6 @@
 ["TestAProjectedTokenOfASlowIssuerIsAnsweredWithinTheWriteDeadline"]	270
 ["TestAShutdownWaitReadsWorkThatEndedAsEndedWhenItsContextHasEndedToo"]	270
 ["TestASilentCutRewatchesTheCachesWithNoErrorLine"]	270
-["TestAV1BodyIsJudgedByItsDecodeAndTheReadOfItsRest"]	270
 ["TestAdmissionWarningsCountConcurrentAdmissions"]	270
 ["TestAnIdentityTokenOfASilentIssuerIsAnswered503"]	270
 ["TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed"]	270

@@ -67,6 +67,8 @@ type responseBuffer struct {
 	body   *bytes.Buffer
 }
 
-func (r *responseBuffer) Header() http.Header         { return r.header }
+func (r *responseBuffer) Header() http.Header { return r.header }
+
 func (r *responseBuffer) Write(b []byte) (int, error) { return r.body.Write(b) }
-func (r *responseBuffer) WriteHeader(int)             {}
+
+func (r *responseBuffer) WriteHeader(int) {}

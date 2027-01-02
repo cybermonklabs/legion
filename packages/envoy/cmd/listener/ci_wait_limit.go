@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/listener/answer"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -63,7 +64,7 @@ func (l *checkWaitLimits) release(caller string) {
 
 func refuseCheckWait(w http.ResponseWriter, status int, refusal listenerwire.APIError) {
 	w.Header().Set("Retry-After", strconv.Itoa(int(checkWaitRetryAfter/time.Second)))
-	writeJSON(w, status, refusal)
+	answer.JSON(w, status, refusal)
 }
 
 func releaseOnceGone(client *bus.Client, name string, settles time.Time, release func()) {

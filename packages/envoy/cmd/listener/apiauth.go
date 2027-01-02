@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/internal/listener/answer"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -196,13 +197,13 @@ func identityRefusal(err error, reason string) error {
 func refuseIdentityToken(w http.ResponseWriter, err error) {
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		w.Header().Set("Retry-After", "1")
-		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{
+		answer.JSON(w, http.StatusServiceUnavailable, listenerwire.APIError{
 			Code:  listenerwire.CodeIdentityUnchecked,
 			Error: "this identity token could not be checked; try again in a minute",
 		})
 		return
 	}
-	writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+	answer.Error(w, http.StatusUnauthorized, "unauthorized")
 }
 
 type verifiedPrincipalKey struct{}
@@ -386,14 +387,14 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			auth.logger.Warn("listener: request for a host it does not serve",
 				slog.String("host", callerText(r.Host)),
 				requestPath(r))
-			writeJSONError(w, http.StatusMisdirectedRequest,
+			answer.Error(w, http.StatusMisdirectedRequest,
 				fmt.Sprintf("request Host %q is not a host this listener serves; an unauthenticated listener serves loopback and the names in ENVOY_ALLOWED_HOSTS", r.Host))
 			return
 		}
 		if r.ContentLength != 0 {
 			contentType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 			if err != nil || contentType != "application/json" {
-				writeJSONError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+				answer.Error(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
 				return
 			}
 		}
@@ -419,7 +420,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			if caller.Delegated && !programcalls.DelegatedRoute(r) {
 				auth.logger.Warn("listener: delegated token refused a route",
 					slog.String("session", caller.Session), slog.String("method", callerText(r.Method)), requestPath(r))
-				writeJSON(w, http.StatusForbidden, programcalls.DelegationOnly())
+				answer.JSON(w, http.StatusForbidden, programcalls.DelegationOnly())
 				return
 			}
 			ctx := withVerifiedCredentialExpires(withBrokerCaller(r.Context(), caller), verified.Expires())
@@ -478,7 +479,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		} else {
 			warnings.refused(auth.logger, refusedCredential, refusedCredentialMessage, path, r)
 		}
-		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		answer.Error(w, http.StatusUnauthorized, "unauthorized")
 	})
 }
 
@@ -489,7 +490,7 @@ func (a listenerAPIAuth) readForwardedCaller(w http.ResponseWriter, r *http.Requ
 			slog.String("reason", err.Error()),
 			requestPath(r),
 			slog.String("remote", r.RemoteAddr))
-		writeJSONError(w, http.StatusBadRequest, forwardedRefusal)
+		answer.Error(w, http.StatusBadRequest, forwardedRefusal)
 		return nil, false
 	}
 	if !forwarded {
@@ -502,7 +503,7 @@ const proxiedNeedsBrokerToken = "a request through a trusted proxy (ENVOY_TRUSTE
 
 func (a listenerAPIAuth) refuseProxiedWithoutBrokerToken(w http.ResponseWriter, r *http.Request, path string) {
 	a.recordProxyRefusal(r, path, "no_broker_token")
-	writeJSONError(w, http.StatusUnauthorized, proxiedNeedsBrokerToken)
+	answer.Error(w, http.StatusUnauthorized, proxiedNeedsBrokerToken)
 }
 
 func (a listenerAPIAuth) recordProxyRefusal(r *http.Request, path, reason string) {
@@ -549,7 +550,7 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 	switch {
 	case errors.Is(err, errBrokerTokensStarting):
 		w.Header().Set("Retry-After", "1")
-		writeJSON(w, http.StatusServiceUnavailable,
+		answer.JSON(w, http.StatusServiceUnavailable,
 			listenerwire.APIError{Code: listenerwire.CodeServiceStarting, Error: listenerwire.ServiceStarting})
 	case errors.Is(err, ciphertoken.ErrStandingLapsed):
 		refuseLapsedBrokerToken(w)
@@ -559,19 +560,19 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 			retryAfter = ratelimit.RetryAfterSeconds(wait)
 		}
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-		writeJSON(w, http.StatusServiceUnavailable,
+		answer.JSON(w, http.StatusServiceUnavailable,
 			listenerwire.APIError{Code: listenerwire.CodeBrokerUnreachable, Error: "the secrets broker cannot be reached; try again in a minute"})
 	case errors.Is(err, ciphertoken.ErrRateLimited):
 		w.Header().Set("Retry-After", strconv.Itoa(brokers.retryAfter()))
-		writeJSONError(w, http.StatusTooManyRequests, "too many access tokens checked from this address")
+		answer.Error(w, http.StatusTooManyRequests, "too many access tokens checked from this address")
 	case reason == brokerTokenCheckFailed:
 		w.Header().Set("Retry-After", "1")
-		writeJSON(w, http.StatusServiceUnavailable,
+		answer.JSON(w, http.StatusServiceUnavailable,
 			listenerwire.APIError{Code: listenerwire.CodeTokenUnchecked, Error: "this access token could not be checked; try again in a minute"})
 	case errors.Is(err, ciphertoken.ErrNotActive):
-		writeJSON(w, http.StatusUnauthorized, listenerwire.APIError{Code: listenerwire.CodeBrokerTokenNotActive, Error: "unauthorized"})
+		answer.JSON(w, http.StatusUnauthorized, listenerwire.APIError{Code: listenerwire.CodeBrokerTokenNotActive, Error: "unauthorized"})
 	default:
-		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		answer.Error(w, http.StatusUnauthorized, "unauthorized")
 	}
 }
 
@@ -583,13 +584,13 @@ func refuseHeldBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *htt
 	if caller.Person == "" {
 		held = "the credentials of the person this session's name belongs to"
 	}
-	writeJSON(w, http.StatusUnauthorized, listenerwire.APIError{Code: listenerwire.CodeMembershipHeld, Error: fmt.Sprintf(
+	answer.JSON(w, http.StatusUnauthorized, listenerwire.APIError{Code: listenerwire.CodeMembershipHeld, Error: fmt.Sprintf(
 		"Dispatch holds %s; they work again once Dispatch confirms them", held)})
 }
 
 func refuseLapsedBrokerToken(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", "60")
-	writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Code: listenerwire.CodeBrokerUnavailable,
+	answer.JSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Code: listenerwire.CodeBrokerUnavailable,
 		Error: "whether this token's person may still act could not be read; try again in a minute"})
 }
 
@@ -691,8 +692,6 @@ func resolveListenerGoogleConfig(getenv func(string) string) (audience string, a
 	return audience, accounts, nil
 }
 
-// resolveListenerDispatchPrincipal refuses a principal of which this listener would admit no token, since each
-// call of Dispatch would then fail while the listener runs.
 func resolveListenerDispatchPrincipal(getenv func(string) string, issuer string, accounts, googleAccounts []string) (string, error) {
 	principal, err := programcalls.DispatchPrincipal(getenv)
 	if err != nil || principal == "" {

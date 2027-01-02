@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
+	"github.com/sjawhar/envoy/internal/listener/answer"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/pace"
@@ -151,7 +152,7 @@ func (r *legionAgentRegistry) reconnect(ctx context.Context, conn *nats.Conn) er
 func (r *legionAgentRegistry) serving(w http.ResponseWriter) (*legionagents.Store, bool) {
 	state := r.state.Load()
 	if state.store == nil {
-		writeOutage(w, listenerwire.CodeLegionRegistryUnavailable, state.unavailable)
+		answer.Outage(w, listenerwire.CodeLegionRegistryUnavailable, state.unavailable)
 		return nil, false
 	}
 	return state.store, true
@@ -194,23 +195,21 @@ func writeLegionAgentError(w http.ResponseWriter, err error) {
 		message = "envoy: the legion agent registry did not answer: " + message
 		code = listenerwire.CodeBusUnanswered
 		if bus.IsCASConflict(err) {
-			// The bucket answered: the record changed under each of the write's claims, and the
-			// write gave up after its last one (legionagents' claimAttempts).
 			code = listenerwire.CodeStoreConflict
 		}
 	}
 	var partial *legionagents.PartialWriteError
 	if errors.As(err, &partial) {
-		writeJSON(w, status, legionAgentBatchFailure{Code: code, Error: message, Written: partial.Written})
+		answer.JSON(w, status, legionAgentBatchFailure{Code: code, Error: message, Written: partial.Written})
 		return
 	}
-	writeJSON(w, status, listenerwire.APIError{Code: code, Error: message})
+	answer.JSON(w, status, listenerwire.APIError{Code: code, Error: message})
 }
 
 func (d *listenerDeps) refuseRegistryWrite(w http.ResponseWriter, r *http.Request, logger *logging.Logger) (project string, refused bool) {
 	refusal, project := registryWriteRule(r, d.legionKeyPolicy, logger)
 	if refusal != "" {
-		writeJSONError(w, http.StatusForbidden, refusal)
+		answer.Error(w, http.StatusForbidden, refusal)
 		return "", true
 	}
 	return project, false
@@ -220,18 +219,16 @@ func refuseOtherProject(w http.ResponseWriter, project, written string) bool {
 	if project == "" || written == project {
 		return false
 	}
-	writeJSONError(w, http.StatusForbidden, fmt.Sprintf("this access token is the Legion daemon of project %s, and may not write the Legion agent registry of project %s", project, written))
+	answer.Error(w, http.StatusForbidden, fmt.Sprintf("this access token is the Legion daemon of project %s, and may not write the Legion agent registry of project %s", project, written))
 	return true
 }
 
-// refuseOtherProjectIssue answers 400, not 403, so the daemon's mirror drops this one entry and
-// writes the rest of its batch (agenthistory's Mirror splits a batch the listener refuses 400).
 func refuseOtherProjectIssue(w http.ResponseWriter, project, issue string) bool {
 	cut := strings.LastIndexByte(issue, '-')
 	if project == "" || cut < 1 || legionclaim.ProjectToken(issue[:cut]) == project {
 		return false
 	}
-	writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("this access token is the Legion daemon of project %s, and may not write the Legion agent registry entry of issue %s", project, issue), "issue")
+	answer.Error(w, http.StatusBadRequest, fmt.Sprintf("this access token is the Legion daemon of project %s, and may not write the Legion agent registry entry of issue %s", project, issue), "issue")
 	return true
 }
 
@@ -239,7 +236,7 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 	return func(w http.ResponseWriter, r *http.Request) {
 		sessionID := strings.TrimPrefix(r.URL.Path, "/v1/legion/agents/sessions/")
 		if sessionID == "" {
-			writeJSONError(w, http.StatusBadRequest, "session_id is required", "session_id")
+			answer.Error(w, http.StatusBadRequest, "session_id is required", "session_id")
 			return
 		}
 		project, refused := d.refuseRegistryWrite(w, r, logger)
@@ -251,11 +248,11 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			return
 		}
 		var entry legionagents.Entry
-		if !decodeAPIBody(w, r, &entry) {
+		if !answer.Body(w, r, &entry) {
 			return
 		}
 		if entry.SessionID != sessionID {
-			writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("session_id %q is not the path's %q", entry.SessionID, sessionID), "session_id")
+			answer.Error(w, http.StatusBadRequest, fmt.Sprintf("session_id %q is not the path's %q", entry.SessionID, sessionID), "session_id")
 			return
 		}
 		if refuseOtherProject(w, project, entry.LegionProject) || refuseOtherProjectIssue(w, project, entry.Issue) {
@@ -270,7 +267,7 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			writeLegionAgentError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, stored)
+		answer.JSON(w, http.StatusOK, stored)
 	}
 }
 
@@ -281,11 +278,11 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 			return
 		}
 		var body listenerwire.LegionAgentBatch
-		if !decodeAPIBody(w, r, &body) {
+		if !answer.Body(w, r, &body) {
 			return
 		}
 		if body.Entries == nil {
-			writeJSONError(w, http.StatusBadRequest, "entries is required", "entries")
+			answer.Error(w, http.StatusBadRequest, "entries is required", "entries")
 			return
 		}
 		for _, entry := range body.Entries {
@@ -302,7 +299,7 @@ func legionAgentsHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFu
 			writeLegionAgentError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, listenerwire.LegionAgentBatch{Entries: stored})
+		answer.JSON(w, http.StatusOK, listenerwire.LegionAgentBatch{Entries: stored})
 	}
 }
 
@@ -314,7 +311,7 @@ func legionProjectHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		}
 		project := strings.TrimPrefix(r.URL.Path, "/v1/legion/projects/")
 		if project == "" {
-			writeJSONError(w, http.StatusBadRequest, "legion_project is required", "legion_project")
+			answer.Error(w, http.StatusBadRequest, "legion_project is required", "legion_project")
 			return
 		}
 		if refuseOtherProject(w, writable, project) {
@@ -325,11 +322,11 @@ func legionProjectHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			return
 		}
 		var body listenerwire.LegionProjectRequest
-		if !decodeAPIBody(w, r, &body) {
+		if !answer.Body(w, r, &body) {
 			return
 		}
 		if body.Answering == nil {
-			writeJSONError(w, http.StatusBadRequest, "answering is required", "answering")
+			answer.Error(w, http.StatusBadRequest, "answering is required", "answering")
 			return
 		}
 		registry, ok := d.legionAgents.serving(w)
@@ -341,6 +338,6 @@ func legionProjectHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 			writeLegionAgentError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, stored)
+		answer.JSON(w, http.StatusOK, stored)
 	}
 }

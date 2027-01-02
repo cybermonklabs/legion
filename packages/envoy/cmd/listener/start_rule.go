@@ -85,8 +85,6 @@ func replicasSetting(replicas int) slog.Attr {
 	return slog.String("setting", fmt.Sprintf("%s=%d", bus.ReplicasEnvVar, replicas))
 }
 
-// startBackoff is a step's waits, one per class, and when the step's run of JetStream's
-// "temporarily unavailable" answers began. Its clock times both: production's is the real one.
 type startBackoff struct {
 	waits            [classCount]refusedBackoff
 	unavailableSince time.Time
@@ -218,7 +216,6 @@ func runStartStep[T any](step startStep, try func() (T, error)) T {
 	return runStartStepOn(clock.Real(), step, try)
 }
 
-// runStartStepOn is runStartStep with its waits and its cluster window on c.
 func runStartStepOn[T any](c clock.Clock, step startStep, try func() (T, error)) T {
 	backoff := newStartBackoff(c)
 	for {

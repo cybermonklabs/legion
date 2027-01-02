@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/envconf"
 	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/listener/answer"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/mergestate"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -136,11 +137,11 @@ func newHTTPServer(handler http.Handler, readTimeout time.Duration) *http.Server
 const listenerIdleTimeout = 650 * time.Second
 
 func openWebhooks(gate *startingGate, hooks []webhookRoute, publisher webhook.Publisher, lane webhook.CILane, ciStore *cistore.Store, mergeState webhook.MergeStateObserver, followers func(context.Context, string) (bool, error), guard *webhook.RepeatGuard, copyOpts ...webhook.GitHubOption) {
-	routes := refusalCheckedRoutes{http.NewServeMux()}
+	routes := answer.Routes{Mux: http.NewServeMux()}
 	for _, hook := range hooks {
 		routes.Handle(hook.path, hook.handler(publisher, lane, ciStore, mergeState, followers, guard, copyOpts...))
 	}
-	gate.open(routes.mux)
+	gate.open(routes.Mux)
 }
 
 func openV1Routes(gate *startingGate, ready *listenerDeps, served *atomic.Pointer[listenerDeps], logger *logging.Logger, listeningAt time.Time) {
@@ -152,7 +153,7 @@ func openV1Routes(gate *startingGate, ready *listenerDeps, served *atomic.Pointe
 }
 
 func registerV1Routes(mux *http.ServeMux, d *listenerDeps, logger *logging.Logger) {
-	v1 := refusalCheckedRoutes{mux}
+	v1 := answer.Routes{Mux: mux}
 	if d.programCalls != nil {
 		d.programCalls.Register(v1)
 	}
@@ -162,7 +163,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, logger *logging.Logge
 	v1.HandleFunc("GET "+listenerwire.CheckWaitPath, checkWaitHandler(d, logger, currentCheckWait(d.client)))
 	for _, pattern := range []string{"/v1", "/v1/"} {
 		v1.HandleFunc(pattern, func(w http.ResponseWriter, _ *http.Request) {
-			writeJSONError(w, http.StatusNotFound, "not found")
+			answer.Error(w, http.StatusNotFound, "not found")
 		})
 	}
 }
@@ -359,7 +360,7 @@ func main() {
 		met.NewCounter(webhookCILaneMetric, "GitHub workflow_job and workflow_run deliveries the webhook route took with ENVOY_CI_LANE on, by event, action and result: stored, duplicate or marker (stored on ENVOY_CI_EVENTS, answered 2xx), refused (a delivery id that is no GUID, answered 422), in_process (an earlier publish of the delivery stores it, answered 503) or failed (the stream confirmed no copy, answered 503; after a lost acknowledgement it may hold one)"),
 		met.NewHistogram("envoy_github_ci_copy_stored_bytes", "File-store size in bytes of newly acknowledged CI copies and oversize markers, by family and kind.", []float64{512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576}))
 	for _, hook := range hooks {
-		mux.Handle(hook.path, checkRefusalCodes(webhookGate))
+		mux.Handle(hook.path, answer.CheckRefusalCodes(webhookGate))
 	}
 	auth.route = v1Gate.route
 	v1Handler := v1API(auth, v1Gate, newOldPrograms(met, logger))

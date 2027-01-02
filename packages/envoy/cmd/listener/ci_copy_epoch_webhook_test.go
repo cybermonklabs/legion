@@ -19,9 +19,6 @@ import (
 const copyEpochJob = `{"action":"completed","repository":{"full_name":"acme/widgets"},` +
 	`"workflow_job":{"id":51,"head_sha":"abcdef1234567890abcdef1234567890abcdef12","run_attempt":1}}`
 
-// copyEpochRig is a webhook route with CI copies on and its copy-stream identity bound to the
-// listener's connection as main binds them, beside an operator connection that replaces
-// ENVOY_CI_COPIES.
 type copyEpochRig struct {
 	js       nats.JetStreamContext
 	listener *nats.Conn
@@ -58,8 +55,6 @@ func newCopyEpochRigOver(t *testing.T, url, listenerURL string, options ...bus.C
 	return rig
 }
 
-// createCopies and liveEpoch give a stream's epoch as its broker creation time in Unix
-// microseconds, computed here rather than with the bus.StreamEpoch that the code under test calls.
 func (r *copyEpochRig) createCopies(t *testing.T) int64 {
 	t.Helper()
 	info, err := r.js.AddStream(&nats.StreamConfig{Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}})
@@ -78,7 +73,6 @@ func (r *copyEpochRig) liveEpoch(t *testing.T) int64 {
 	return info.Created.UnixMicro()
 }
 
-// replaceCopies deletes ENVOY_CI_COPIES and creates it again, and returns the new epoch.
 func (r *copyEpochRig) replaceCopies(t *testing.T) int64 {
 	t.Helper()
 	old := r.liveEpoch(t)
@@ -92,15 +86,12 @@ func (r *copyEpochRig) replaceCopies(t *testing.T) int64 {
 	return replaced
 }
 
-// deliver sends one signed workflow_job delivery and returns the answer's status code. The route
-// must answer while another holder has the identity's lock.
 func (r *copyEpochRig) deliver(t *testing.T, delivery string) int {
 	t.Helper()
 	answered := startWebhookDelivery(r.handler, githubDelivery("workflow_job", delivery, copyEpochJob))
 	return testwait.Receive(t, "the webhook to answer delivery "+delivery, answered).Code
 }
 
-// stored decodes each envelope that stream holds, keyed by its sequence.
 func (r *copyEpochRig) stored(t *testing.T, stream string) map[uint64]*nats.RawStreamMsg {
 	t.Helper()
 	info, err := r.js.StreamInfo(stream, testnats.MaxWait(t))
@@ -140,9 +131,6 @@ func envelopeIn(t *testing.T, msg *nats.RawStreamMsg) contracts.Envelope {
 	return envelope
 }
 
-// wantReceiptNamesLiveCopy fails unless the receipt of delivery names the copy of delivery that
-// the live ENVOY_CI_COPIES holds, under that stream's epoch, at a position no other receipt names,
-// and that stream holds one copy of delivery.
 func (r *copyEpochRig) wantReceiptNamesLiveCopy(t *testing.T, delivery string) {
 	t.Helper()
 	var mine *contracts.GitHubCIReceipt
@@ -186,7 +174,6 @@ func (r *copyEpochRig) wantReceiptNamesLiveCopy(t *testing.T, delivery string) {
 	}
 }
 
-// wantNoReceipt fails if a receipt of delivery is stored.
 func (r *copyEpochRig) wantNoReceipt(t *testing.T, delivery string) {
 	t.Helper()
 	for _, receipt := range r.receipts(t) {

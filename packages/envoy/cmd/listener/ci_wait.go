@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/listener/answer"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -46,7 +47,7 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 	return func(w http.ResponseWriter, r *http.Request) {
 		wait := listenerwire.CheckWaitQuery(r.URL.Query())
 		if !wait.Valid() {
-			writeJSONError(w, http.StatusBadRequest, "wait needs a repository, pull request number, full head SHA and timeout up to 24h")
+			answer.Error(w, http.StatusBadRequest, "wait needs a repository, pull request number, full head SHA and timeout up to 24h")
 			return
 		}
 		owner, repo, _ := strings.Cut(wait.Repo, "/")
@@ -57,11 +58,11 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 			waitUntil = wait.Deadline
 		}
 		if !waitUntil.After(now) {
-			writeJSONError(w, http.StatusRequestTimeout, "no matching settlement before the deadline")
+			answer.Error(w, http.StatusRequestTimeout, "no matching settlement before the deadline")
 			return
 		}
 		if r.ContentLength != 0 {
-			writeJSONError(w, http.StatusBadRequest, "a check wait takes no request body")
+			answer.Error(w, http.StatusBadRequest, "a check wait takes no request body")
 			return
 		}
 		release, status, refusal := limits.admit(checkWaitCaller(r))
@@ -96,7 +97,7 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 		}
 		deadline, _ := ctx.Deadline()
 		if err := http.NewResponseController(w).SetWriteDeadline(deadline.Add(checkWaitCleanupTimeout + time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
-			writeOutage(w, listenerwire.CodeCheckWaitUnavailable, "check subscription could not set its write deadline")
+			answer.Outage(w, listenerwire.CodeCheckWaitUnavailable, "check subscription could not set its write deadline")
 			return
 		}
 		payload, cleanup, err := waitForCheckSettlement(ctx, d.client, subject, wait, current, func() error {
@@ -114,19 +115,19 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 		case r.Context().Err() != nil:
 			return
 		case errors.Is(context.Cause(ctx), errCheckWaitCredential):
-			writeJSON(w, http.StatusUnauthorized, listenerwire.APIError{
+			answer.JSON(w, http.StatusUnauthorized, listenerwire.APIError{
 				Code:  listenerwire.CheckWaitCredentialExpired,
 				Error: errCheckWaitCredential.Error(),
 			})
 		case errors.Is(err, errCheckWaitCredentialRefused):
-			writeJSONError(w, http.StatusUnauthorized, "Envoy credential no longer authorizes this wait")
+			answer.Error(w, http.StatusUnauthorized, "Envoy credential no longer authorizes this wait")
 		case errors.Is(context.Cause(ctx), errCheckWaitLost):
-			writeOutage(w, listenerwire.CodeListenerStopping, "check subscription unavailable")
+			answer.Outage(w, listenerwire.CodeListenerStopping, "check subscription unavailable")
 		case (errors.Is(ctx.Err(), context.DeadlineExceeded) || !time.Now().Before(waitUntil)) && !errors.Is(err, errCheckWaitLost):
-			writeJSONError(w, http.StatusRequestTimeout, "no matching settlement before the deadline")
+			answer.Error(w, http.StatusRequestTimeout, "no matching settlement before the deadline")
 		case err != nil:
 			logger.Warn("check wait could not read a settlement", slog.String("error", err.Error()))
-			writeOutage(w, listenerwire.CodeCheckWaitUnavailable, "check subscription unavailable")
+			answer.Outage(w, listenerwire.CodeCheckWaitUnavailable, "check subscription unavailable")
 		default:
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Cache-Control", "no-store")
@@ -240,7 +241,6 @@ func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject str
 		}
 		latest.observe(msg, subject, wait, meta.Sequence.Stream)
 		if meta.NumPending == 0 && latest.payload != "" {
-			// Authorization comes before the leader read: a rerun recorded during its reads fails that read, and the open consumer still delivers the rerun's settlement.
 			if err := authorize(); err != nil {
 				refused = true
 				return "", cleanup, err
@@ -330,7 +330,6 @@ func (latest *checkWaitResult) observe(msg *nats.Msg, subject string, wait liste
 		latest.versions = make(map[checkWaitRecordVersion]checkWaitStoredSettlement)
 	}
 	latest.versions[checkWaitVersion(summary)] = checkWaitStoredSettlement{sequence: sequence, digest: digest}
-	// A repeated payload can carry a pre-reset generation even after a newer verdict was accepted.
 	if _, seen := latest.observed[digest]; seen {
 		return
 	}
@@ -537,7 +536,6 @@ func mergeCheckWaitRun(held, incoming checkWaitObservedRun, selected *checkWaitE
 
 func (latest *checkWaitResult) mergeEvidence(reply *cistore.Summary, preferred, other checkWaitEvidence, otherStatuses []cistore.StatusRef, selected *checkWaitEvidenceSource) bool {
 	primary := make(map[string]checkWaitObservedRun, len(reply.CheckRuns))
-	// An advancing attempt set can reset the generation of a reported verdict.
 	for _, runs := range [][]checkWaitObservedRun{preferred.primary, other.primary} {
 		for _, run := range runs {
 			primary[run.Name] = mergeCheckWaitRun(primary[run.Name], run, selected)

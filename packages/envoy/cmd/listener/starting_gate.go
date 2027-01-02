@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/listener/answer"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/programcalls"
 )
@@ -59,41 +60,38 @@ func (g *startingGate) ahead(next http.Handler) http.Handler {
 	})
 }
 
-// v1API serves /v1 behind checkRefusalCodes, so the check also judges the 503s the starting gate
-// and API auth write before a route runs.
 func v1API(auth listenerAPIAuth, gate *startingGate, old *oldPrograms) http.Handler {
-	return checkRefusalCodes(old.ahead(programcalls.RecordRefusals(auth.logger, gate.ahead(apiAuth(auth, gate)))))
+	return answer.CheckRefusalCodes(old.ahead(programcalls.RecordRefusals(auth.logger, gate.ahead(apiAuth(auth, gate)))))
 }
 
-// readyzHandler answers a probe, not a request it refuses, so its 503 names no code.
 func readyzHandler(gate *startingGate, served *atomic.Pointer[listenerDeps]) http.HandlerFunc {
 	var servedOnce atomic.Bool
 	return func(w http.ResponseWriter, r *http.Request) {
 		d := served.Load()
 		if gate.mux.Load() == nil || d == nil {
-			encodeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting"})
+			answer.Probe(w, http.StatusServiceUnavailable, map[string]string{"status": "starting"})
 			return
 		}
 		if !servedOnce.Load() {
 			if refilling := startingRefill(d); refilling != "" {
-				encodeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting", "error": refilling})
+				answer.Probe(w, http.StatusServiceUnavailable, map[string]string{"status": "starting", "error": refilling})
 				return
 			}
 		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), healthzBudget)
 		defer cancel()
 		if err := busAnswers(ctx, d); err != nil {
-			encodeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "error": "nats unavailable"})
+			answer.Probe(w, http.StatusServiceUnavailable, map[string]string{"status": "unavailable", "error": "nats unavailable"})
 			return
 		}
 		if !servedOnce.Load() {
 			if refilling := startingRefill(d); refilling != "" {
-				encodeJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "starting", "error": refilling})
+				answer.Probe(w, http.StatusServiceUnavailable, map[string]string{"status": "starting", "error": refilling})
 				return
 			}
 			servedOnce.Store(true)
 		}
-		encodeJSON(w, http.StatusOK, map[string]string{"status": "serving"})
+		answer.Probe(w, http.StatusOK, map[string]string{"status": "serving"})
 	}
 }
 

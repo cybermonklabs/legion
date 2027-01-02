@@ -20,9 +20,7 @@ const (
 	ciCopyStreamDeleted = "$JS.EVENT.ADVISORY.STREAM.DELETED." + cievidence.CopiesStream
 
 	ciCopyStaleEpochMetric = "envoy_listener_ci_copy_stale_epoch_answers_total"
-	// staleAnswerSkew allows for skew between the listener's clock, which times
-	// a read's request, and the clock of the server that created the stream.
-	staleAnswerSkew = 200 * time.Millisecond
+	staleAnswerSkew        = 200 * time.Millisecond
 )
 
 type ciCopyEpoch struct {
@@ -79,8 +77,6 @@ func (c *ciCopyEpoch) bind(ctx context.Context, conn *nats.Conn) error {
 		c.subs = [2]*nats.Subscription{created, deleted}
 		c.conn.Store(conn)
 	}
-	// Send both subscriptions before STREAM.INFO so a change after the read
-	// cannot fall between the startup read and the subscriptions.
 	return c.read(ctx)
 }
 
@@ -124,10 +120,6 @@ func (c *ciCopyEpoch) ask(ctx context.Context) (int64, error) {
 	return epoch, err
 }
 
-// reportStale logs a WARN line and counts an answer that names a replaced
-// stream. A server that still holds the deleted stream and counts itself its
-// leader can answer with the old epoch, and then the webhook can store a
-// receipt that names the old epoch and the new stream's sequence.
 func (c *ciCopyEpoch) reportStale(epoch int64, sent time.Time) {
 	stale, newer := c.witness.saw(epoch, sent)
 	if stale == 0 {
@@ -138,22 +130,12 @@ func (c *ciCopyEpoch) reportStale(epoch int64, sent time.Time) {
 	c.stale.Inc()
 }
 
-// epochWitness finds answers that name a replaced stream. An epoch is its
-// stream's creation time in Unix microseconds, and a stream name exists once at
-// a time, so a stream was deleted before any newer epoch was created. An answer
-// with an older epoch than another answer is stale when its request was sent
-// after the newer stream was created (allowing staleAnswerSkew). The witness
-// keeps only the newest epoch and the last send time of a request it answered,
-// so it finds a stale answer that comes before the newer epoch is seen as well
-// as one that comes after; it cannot see one whose newer epoch no read answers.
 type epochWitness struct {
 	mu     sync.Mutex
 	newest int64
 	sent   time.Time
 }
 
-// saw records an answer with epoch to a request sent at sent. It returns the
-// stale epoch and the newer one when an answer was stale, and 0, 0 otherwise.
 func (w *epochWitness) saw(epoch int64, sent time.Time) (stale, newer int64) {
 	if epoch <= 0 {
 		return 0, 0

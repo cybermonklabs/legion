@@ -164,8 +164,6 @@ func TestABodyCopyPastTheHubsLimitWithItsHeadersGoesAsTheMarker(t *testing.T) {
 	listener := startCILaneListener(t, uri, "github-body-limit", true, ciLaneListenerEnv("ENVOY_GITHUB_BODIES=on")...)
 	recorded := recordedDelivery(t, "pull_request-opened")
 	const own, copied = "notifications.github.scrubbed-login-1.Hello-World.pr.2", "notifications.github.scrubbed-login-1.Hello-World.body"
-	// A label's name is kept by the copy's projection and by no field of the capped payload or of the
-	// cut body, so each byte of it is one more byte of the copy's github_body and nothing else.
 	deliver := func(t *testing.T, label int) (string, []byte, map[string]*natsgo.RawStreamMsg) {
 		t.Helper()
 		decoder := json.NewDecoder(bytes.NewReader(recorded))

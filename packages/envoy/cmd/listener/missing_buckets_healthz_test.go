@@ -21,6 +21,7 @@ type faultyCache struct {
 }
 
 func (c faultyCache) WatchErr() error { return c.watch }
+
 func (c faultyCache) Ping() error     { return c.ping }
 func (c faultyCache) NeedsRead() bool { return false }
 

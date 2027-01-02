@@ -1,4 +1,4 @@
-package main
+package answer
 
 import (
 	"net/http"
@@ -59,10 +59,10 @@ func TestACheckedRouteFindsACodeless503HoweverItIsWritten(t *testing.T) {
 		}, true},
 		{"a bare WriteHeader", func(w http.ResponseWriter) { w.WriteHeader(http.StatusServiceUnavailable) }, true},
 		{"writeJSON with no code", func(w http.ResponseWriter) {
-			writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: "service starting"})
+			JSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: "service starting"})
 		}, true},
 		{"writeJSON with a known code", func(w http.ResponseWriter) {
-			writeOutage(w, listenerwire.CodeServiceStarting, "service starting")
+			Outage(w, listenerwire.CodeServiceStarting, "service starting")
 		}, false},
 		{"http.Error with another status", func(w http.ResponseWriter) {
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
@@ -88,8 +88,8 @@ func (w passedOnWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 func TestARouteCheckedTwiceJudgesItsAnswerOnce(t *testing.T) {
 	t.Parallel()
 	var served http.ResponseWriter
-	inner := checkRefusalCodes(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { served = w }))
-	outer := checkRefusalCodes(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	inner := CheckRefusalCodes(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { served = w }))
+	outer := CheckRefusalCodes(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		inner.ServeHTTP(passedOnWriter{w}, r)
 	}))
 	outer.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/v1/sessions", nil))
