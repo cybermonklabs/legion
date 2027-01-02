@@ -300,7 +300,7 @@ func TestAnOwnerThatFinishesAloneIsRecordedAtOnceAndThoseThatFinishDuringItsReco
 		t.Fatal(err)
 	}
 	defer lock.Rollback(context.Background())
-	if _, err := lock.Exec(t.Context(), `select from events where id = $1 for no key update`, written[0].ID); err != nil {
+	if _, err := lock.Exec(t.Context(), `select from event_delivery_state where id = $1 for no key update`, written[0].ID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -438,36 +438,6 @@ func TestAnOwnerWithAReleasedEventKeepsItsLaneAndTheOthersOfItsGroupGiveTheirsBa
 	}
 }
 
-func TestAnEventThatItsRecordLeavesOpenIsNeitherCountedNorKeepsItsOwnersLane(t *testing.T) {
-	t.Parallel()
-	publisher := &countingPublisher{}
-	group := newOwnerGroup(t, 2, publisher)
-	registry, counter := publishedCounter()
-	group.deps.EventsPublished = counter
-	written := group.messages(t, 1, 2)
-	unmark(t, group.database, written[0].ID)
-	publisher.published = func(topic string) {
-		if topic != lastTopicOf(1) {
-			return
-		}
-		if _, err := group.database.Pool.Exec(t.Context(), `insert into event_recipients_written (event_id) values ($1)`, written[0].ID); err != nil {
-			t.Errorf("write the first event's recipients during its send: %v", err)
-		}
-	}
-
-	end := group.scan(t)
-	if end.err != nil || end.result.published != 1 || end.result.blocked {
-		t.Fatalf("the batch came to %+v and %v, want one event published and the scan going on", end.result, end.err)
-	}
-	group.requireRecords(t, []int64{written[0].ID, written[1].ID})
-	group.requireWakes(t, earlyWake{records: 1})
-	group.requirePublished(t, false, written[0])
-	group.requirePublished(t, true, written[1])
-	if counted := publishedTotal(t, registry); counted != 1 {
-		t.Fatalf("the record counted %v events published, want 1", counted)
-	}
-}
-
 func TestARecordThatFailsLeavesItsWholeGroupToBeSentAgainUnderTheSameIDs(t *testing.T) {
 	t.Parallel()
 	publisher := &recordingPublisher{}
@@ -589,7 +559,7 @@ func TestARefusedRecordHoldsBackNoOtherOwnerOfItsGroup(t *testing.T) {
 func TestARefusedOwnersSessionCopiesAloneAreKeptAsLate(t *testing.T) {
 	t.Parallel()
 	group := newOwnerGroup(t, 3, &countingPublisher{})
-	group.deps.late = &lateCopies{store: group.database, kept: map[lateCopyKey]lateCopy{}}
+	group.deps.late = &lateCopies{store: group.database, kept: map[lateCopyKey]string{}}
 	if _, err := group.database.Pool.Exec(t.Context(), `update issues set route = 'session:s-' || number`); err != nil {
 		t.Fatal(err)
 	}

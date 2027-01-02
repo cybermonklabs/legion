@@ -30,3 +30,16 @@ func NodeRevision(ctx context.Context, q store.Queryer, kind, id string) (string
 	}
 	return *revision, nil
 }
+
+// CommentChangedSeq is the seq of the last tuple from the comment id that records a change of the comment, and 0 where the
+// store holds none. It leaves out who follows the comment's thread and which session or role the comment reached.
+func CommentChangedSeq(ctx context.Context, q store.Queryer, id string) (int64, error) {
+	var seq int64
+	if err := q.QueryRow(ctx, `
+		select coalesce(max(seq), 0) from graph_tuples
+		where from_kind = '`+KindComment+`' and from_id = $1 and kind not in ('`+TupleDeliveredTo+`', '`+TupleFollowedBy+`')`,
+		id).Scan(&seq); err != nil {
+		return 0, fmt.Errorf("read the last change of the comment %s: %w", id, err)
+	}
+	return seq, nil
+}

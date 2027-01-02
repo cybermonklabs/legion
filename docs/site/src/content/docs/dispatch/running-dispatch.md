@@ -651,7 +651,7 @@ order:
   `pass attempt-sends-copy` (until the pass has its receipt from any build),
   `pass workflow-step-order-fill` (until the fill is done),
   `pass workflow-task-attempt-keys-fill` (until the fill is done and its triggers are `ENABLE ALWAYS`),
-  `pass person-nodes-fill` (while this build's receipt is missing),
+  `pass person-nodes-from-records` (while this build's receipt is missing),
   `pass parent-status-repair` (with a project in
   `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, while this build's receipt is missing) and
   `pass project-owners`.
@@ -2029,9 +2029,10 @@ It is a new-table migration: the release before it neither reads nor writes the 
 
 **Before this version first runs on a database of an older release, a restored backup included, run the older releases that the database still needs.**
 A database that a release before `legion-envoy-v79.6.0` created takes the steps below that start at "To upgrade an existing database", in their order.
-Step 5 of them runs `legion-envoy-v91.0.0`, step 6 runs `legion-envoy-v102.3.0`, and step 7 runs `RELEASE_WITHOUT_THE_TABLE`.
-Any other database that `legion-envoy-v102.0.0` or a later release does not serve yet takes those steps without steps 3 and 4, and so does one that such a release serves while a query of step 5 still shows work.
-A database that a release from `legion-envoy-v102.0.0` to `legion-envoy-v102.2.0` serves, and that has no such work, starts at step 6, and one that a release from `legion-envoy-v102.3.0` on and before `RELEASE_WITHOUT_THE_TABLE` serves starts at step 7.
+Step 5 of them runs `legion-envoy-v91.0.0`, step 6 runs `legion-envoy-v102.7.0`, and step 7 runs `RELEASE_WITHOUT_THE_TABLE`.
+Any other database that `legion-envoy-v102.7.0` or a later release does not serve yet takes those steps without steps 3 and 4, and so does one that `legion-envoy-v102.7.0` serves while a query of step 5 still shows work.
+A database that `legion-envoy-v102.7.0` or a later release before `RELEASE_WITHOUT_THE_TABLE` serves with no such work takes steps 1, 6, 7 and 8 while the query of step 6 still names an event, or while a server of it has `DISPATCH_RECIPIENTS_AT_COMMIT` set to `off`, and else steps 1, 7 and 8.
+A database that `RELEASE_WITHOUT_THE_TABLE` or a later release serves takes steps 1, 7 and 8.
 An empty database needs no older release.
 
 `legion-envoy-v79.6.0` finishes one-time work that this version does not do.
@@ -2216,23 +2217,54 @@ This version does none of the work that they finish, and reads what that work wr
          and i.indisvalid and i.indisready and i.indislive and (i.indisunique or not d.unique_build));
    ```
 
-   Where a release after that one and before `legion-envoy-v102.0.0` already runs on every server, keep it, and go on once the three queries answer so.
+   Where a release after that one and before `legion-envoy-v102.7.0` already runs on every server, keep it, and go on once the three queries answer so.
    No release from `legion-envoy-v100.0.0` on moves the text that waits in the tables of the older search upkeep ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)), and none from `legion-envoy-v102.0.0` on copies the delivery of older events.
    So where such a release runs and the first two queries do not come to answer so, go back to `legion-envoy-v91.0.0` for this step.
+   `legion-envoy-v104.0.0` removed `event_delivery_rollout`, so from that release on the query on `seeded` fails and counts as answered: an earlier migration already required that copy.
 
-6. Upgrade every Dispatch process to `legion-envoy-v102.3.0`.
+6. Upgrade every Dispatch process to `legion-envoy-v102.7.0`, with `DISPATCH_RECIPIENTS_AT_COMMIT` not set to `off`, and wait for the events that an older release wrote.
+   Where a later release before this version already runs on every server, keep it, with that setting not `off` either.
    Where the copy of step 5 has not ended, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing: take step 5 again.
 
+   That release records whom an event reaches when it is written, and this version looks nobody up later.
+   Go on once this query answers no row.
+   It names each event with no recorded recipients that still waits for its delivery:
+
+   ```sql
+   select o.id, e.type, e.created_at, s.attempt_count, s.publish_error
+   from event_delivery_outstanding o
+   join events e on e.id = o.id
+   join event_delivery_state s on s.id = o.id
+   where not o.feed and not exists (select from event_recipients_written w where w.event_id = o.id)
+   order by o.id;
+   ```
+
+   No age ends such an event, so where one never gets delivered, go on all the same.
+   The release of step 7 then sends it to its own topic and to those whom an earlier try recorded, and to nobody else.
+   The migration `20270102054500_waiting_controller_feed_recipients` warns of those that still wait, with their ids.
+
 7. Upgrade every Dispatch process to `RELEASE_WITHOUT_THE_TABLE`.
+   Where a later release before this version already runs on every server, keep it.
    That release removes the columns of `events` that held how far the delivery of an event is.
-   A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts, and one before `legion-envoy-v102.3.0` misses each follow and leave of a comment's thread that it takes.
-   Where text of the older search upkeep still waits, the migration `20270101230811_older_search_work_refused` fails with `search work of <kind> <id> waits in the tables of the older search upkeep alone` and changes nothing: take step 5 again.
+   A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts, and what one of a release between that and `legion-envoy-v102.7.0` writes reaches nobody.
+   One before `legion-envoy-v102.3.0` also misses each follow and leave of a comment's thread that it takes.
+   Where text of the older search upkeep still waits, the migration `20270101230811_older_search_work_refused` fails with `search work of <kind> <id> waits in the tables of the older search upkeep alone` and changes nothing: take steps 5 and 6 again, whatever release its hint names.
+   Go on once `/healthz` of every server names the commit of such a release, and `/readyz` of each one answers 200.
 
 8. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
    This version drops the table `comment_thread_follows`.
    Beside it a process of a release before `RELEASE_WITHOUT_THE_TABLE` fails each follow and leave of a comment's thread, or its key fill stops.
 
-This version goes back to `RELEASE_WITHOUT_THE_TABLE` with no step, and to nothing older: that needs the backup from before the upgrade.
+   This version writes no mark in `event_recipients_written`, and no link `delivered_to` in `graph_tuples`.
+   A release without the migration `20270102054500_waiting_controller_feed_recipients` looks up again who gets an event that has no mark, and its answer can differ from what the write recorded: a post of this version can miss a recipient.
+   A release without `20270102034108_person_nodes_from_records` reads a person's list from the link, so each comment and message that this version delivers is missing there.
+   This version reads neither. Its migration `20270102102400_recipients_unmarked` deletes the marks of published events older than an hour, once, and leaves the younger marks and the links.
+
+   While a server of the release of step 7 runs beside this version, its log has one line for each event of this version that it sends, `dispatch outbox: published an event whose write recorded no recipients`.
+   The event reaches its recipients all the same.
+   Where that server answers a write that is repeated with its `Idempotency-Key`, and this version did the write or deleted its mark, the answer says that the other recipients are unknown.
+
+This version goes back to `RELEASE_WITHOUT_THE_TABLE` or a later release with no step, and to nothing older: that needs the backup from before the upgrade.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 
@@ -2492,13 +2524,20 @@ What most of the release passes leave, and how some of them fail:
 
   Run `envoy-dispatch migrate` successfully before resuming replication apply and serving.
 
-- The `person_nodes` fill writes the row of each node that a person wrote or received before the
-  table's triggers, and counts each comment among them in its hour of the person's list.
-  `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes?person=` would leave such a node out
-  without its row. It commits 250 rows at a time, and a run that stops halfway goes on from what is
-  missing. It logs how many rows it wrote, if it wrote any, ends with a vacuum of the tables, and
-  records a receipt in `release_pass_receipts` for this build. Where an earlier build has a receipt,
-  the pass writes no row and records this build's receipt alone.
+- The `person_nodes` fill, the pass `person-nodes-from-records`, makes each person's list say what the records of the deliveries say.
+  `GET /api/v1/people/{login}/nodes` and `GET /api/v2/nodes?person=` read that list.
+  First it gives `reached_at` to each older attempt in `comment_deliveries` that reached its session.
+  Such an attempt is sent or queued, or its own session refused it, or its receipt in `events` says that it was sent to the session before it failed.
+  One batch examines 1,000 attempts.
+  Then it compares each person's rows with what they wrote and what reached their sessions, and writes each row that differs, 250 at a time.
+  A run that stops halfway goes on from what is missing.
+  It logs how many attempts it marked, and a line `dispatch: compared the person_nodes of one person with what says whom each comment reached` for each person, the longest list first.
+  The line gives the person's rank and no name, and how many rows the list has (`rows`), how many were `added`, `changed` and `removed`, how many of the removed rows were direct posts (`removed_direct_posts`), and how many rows still differ (`still_differ`).
+  The comments that the first step puts on a list are in `rows` and not in `added`, because the comparison comes after it.
+  A `still_differ` above 0 makes the line a warning.
+  A `removed` above `removed_direct_posts` means that a comment left the list of a person who had received it: compare that person's rows with `comment_reached_sessions` before you go on.
+  The fill ends with a vacuum of the tables and records a receipt in `release_pass_receipts` for this build.
+  Where an earlier build has a receipt, the pass writes no row and records this build's receipt alone.
 - The [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) is no release pass, but a data-only restore with the triggers on needs it once more.
   Such a restore can store a row before the item whose project the row takes.
   Most such rows stay closed, and the fill repairs them.
@@ -2715,8 +2754,13 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `RELEASE_WITHOUT_THE_TABLE` (`COMMIT_WITHOUT_THE_TABLE`), the rollback floor ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
-A build without cybermonklabs/legion#21934 and cybermonklabs/legion#22160 writes or walks `comment_thread_follows`, and this version drops that table.
+Do not roll Dispatch back past `RELEASE_WITHOUT_THE_TABLE` (`COMMIT_WITHOUT_THE_TABLE`), the rollback floor, for three reasons ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)):
+
+- An older build looks for an event's mark and for the link `delivered_to`, and this version writes neither.
+
+- A build without cybermonklabs/legion#21934 and cybermonklabs/legion#22160 writes or walks `comment_thread_follows`, and this version drops that table.
+
+- A build before `legion-envoy-v102.0.0` reads or writes columns of `events` that this version has removed.
 
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
