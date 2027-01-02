@@ -5,6 +5,7 @@ package workflow_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -299,6 +300,9 @@ func TestParentApprovalReportsAnOldVersionAndTakesTheCurrentOne(t *testing.T) {
 	}
 	old := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"verification_version": 1})
 	requireUnrecordedParentApproval(t, old, apicode.ReviewVersionMoved, first.Artifact.ID, "version 2", "Review that version first.")
+	both := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, map[string]any{"spec_version": 9, "verification_version": 2})
+	requireUnrecordedParentApproval(t, both, apicode.ReviewVersionMoved, "spec.md (document "+child.PrimaryArtifactID+") is at version 1.",
+		"Dispatch found nothing against verification.md (document "+first.Artifact.ID+") version 2.")
 	if reviews := apitest.ListReviews(t, f.Rig.Handler, first.Artifact.ID); len(reviews) != 0 {
 		t.Fatalf("the old version received a review: %+v", reviews)
 	}
@@ -316,7 +320,12 @@ func TestParentApprovalReportsAMissingDocumentAndTakesItWhenPublished(t *testing
 		"divides": map[string]string{"read-title": f.ParentRequirementRef()},
 	}
 	requireUnrecordedParentApproval(t, f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input), apicode.NoVerificationDocument,
-		child.Key, "Write verification.md and review it first, or leave out verification_version.")
+		child.Key, "Write verification.md and review it first, or leave out verification_version.",
+		"Dispatch found nothing against spec.md (document "+child.PrimaryArtifactID+") version 1.")
+	moved := maps.Clone(input)
+	moved["spec_version"] = 9
+	requireUnrecordedParentApproval(t, f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, moved), apicode.ReviewVersionMoved,
+		"spec.md (document "+child.PrimaryArtifactID+") is at version 1.", child.Key+" has no Verification document to review.")
 	if reviews := apitest.ListReviews(t, f.Rig.Handler, child.PrimaryArtifactID); len(reviews) != 0 {
 		t.Fatalf("the missing Verification left a partial spec approval: %+v", reviews)
 	}
@@ -394,8 +403,6 @@ func TestParentApprovalTakesNonWeakerChangesToExistingChecks(t *testing.T) {
 	})
 }
 
-// requireUnrecordedParentApproval asserts that response refuses an approval that the architect can send
-// again, with code, and that the sentence, which is all that the command prints, holds each of parts.
 func requireUnrecordedParentApproval(t *testing.T, response *httptest.ResponseRecorder, code apicode.Code, parts ...string) {
 	t.Helper()
 	refused, reason := testserver.RefusalOf(t, response)

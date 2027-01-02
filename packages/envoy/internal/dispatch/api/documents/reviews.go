@@ -265,8 +265,6 @@ func (s *Server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 	routing.WriteJSON(w, requested.status, requested.answer)
 }
 
-// approvalRequest asks a person to approve document, for actor. trees says whether the answer holds display
-// trees, and readBack, which can be nil, reads the ask in the transaction that writes it.
 type approvalRequest struct {
 	document         model.Artifact
 	actor            model.Actor

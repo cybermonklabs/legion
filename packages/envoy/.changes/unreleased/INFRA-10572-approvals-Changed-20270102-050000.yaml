@@ -9,8 +9,9 @@ body: |-
     `409 NO_VERSION`, a missing spec `404 ARTIFACT_NOT_FOUND` and a missing Verification document
     `409 NO_VERIFICATION_DOCUMENT`. A version that Dispatch cannot read is
     `409 DOCUMENT_UNLOADABLE`, `400 NOT_DOCUMENT`, `409 DOC_SCHEMA` or `409 DOC_NEWER_CONTENT`. The
-    refusal says why and what to do next, and the answer has no `notice` any more.
-    `dispatch parent-approve` prints that sentence and fails.
+    refusal says for the spec and for the Verification document what stands in the way and what to do
+    next, or that Dispatch found nothing against it. Where neither can be approved, the code is the
+    spec's. The answer has no `notice` any more. `dispatch parent-approve` prints that text and fails.
   - A body that is no JSON, or that has a value of the wrong kind, is `400 INVALID_INPUT`. It was
     `INVALID_JSON`.
   - A body that gives a member twice is refused. Before, the last one counted.

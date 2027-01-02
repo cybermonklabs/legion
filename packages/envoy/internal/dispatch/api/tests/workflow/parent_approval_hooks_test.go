@@ -20,8 +20,8 @@ import (
 func TestAParentApprovalThatRecordsNothingSaysTheReasonAndTheNextStep(t *testing.T) {
 	t.Parallel()
 	const (
-		uploadAgain = "Upload its Markdown again, then review and approve the new version."
-		askPerson   = "Ask a person to approve the child's version with dispatch request-approval."
+		saveNew   = "Save a new version of it as Markdown, then review and approve that version."
+		askPerson = "Ask a person to approve a version of it that Dispatch can read, with dispatch request-approval. Then send this approval again."
 	)
 	f := testserver.NewParentApprovalFixture(t)
 	seed := func(t *testing.T, what, query string, args ...any) {
@@ -61,16 +61,16 @@ func TestAParentApprovalThatRecordsNothingSaysTheReasonAndTheNextStep(t *testing
 						delta = excluded.delta, text_sha256 = excluded.text_sha256, text_length = excluded.text_length
 					returning version_id)
 				update artifact_versions v set markdown = null from form where v.id = form.version_id`, id)
-		}, apicode.DocumentUnloadable, []string{"version 1", "the stored version cannot be read.", uploadAgain}},
+		}, apicode.DocumentUnloadable, []string{"version 1", "the stored version cannot be read.", saveNew}},
 		{"the child's version is a file", "child", func(t *testing.T, id string) {
 			seed(t, "a version stored as a file", `
 				update artifact_versions set markdown = null, content = 'a', mime = 'text/plain', size = 1, sha256 = encode(sha256('a'), 'hex')
 				where artifact_id = $1::uuid and number = 1`, id)
-		}, apicode.NotDocument, []string{"version 1", "the stored version has no Markdown.", uploadAgain}},
+		}, apicode.NotDocument, []string{"version 1", "the stored version has no Markdown.", saveNew}},
 		{"the child's version is outside the schema", "child", deep,
-			apicode.DocSchema, []string{"version 1", "outside the schema", uploadAgain}},
+			apicode.DocSchema, []string{"version 1", "outside the schema", saveNew}},
 		{"the child's version holds one block ID twice", "child", stores(strings.Repeat(":::requirement{#read-title}\nRead the title.\n:::\n\n", 2)),
-			apicode.DocSchema, []string{"version 1", "each requirement needs a distinct block ID.", uploadAgain}},
+			apicode.DocSchema, []string{"version 1", "each requirement needs a distinct block ID.", saveNew}},
 		{"the child's version comes from a newer build", "child", newer,
 			apicode.DocNewerContent, []string{"version 1", "Send the approval again in a minute."}},
 		{"the child's approved version is outside the schema", "approved child", deep,

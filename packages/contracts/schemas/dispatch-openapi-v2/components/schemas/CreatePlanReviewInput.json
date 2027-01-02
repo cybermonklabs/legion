@@ -11,11 +11,9 @@
       ]
     },
     "version": {
+      "description": "The settled version of the plan that the review approved. Every review names one: without it, the answer is 400 INVALID_REVIEW.",
       "type": "integer"
     }
   },
-  "required": [
-    "version"
-  ],
   "type": "object"
 }

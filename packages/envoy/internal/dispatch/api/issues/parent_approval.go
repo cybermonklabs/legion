@@ -47,18 +47,17 @@ func ParentApprovalOperations(server func() *core.Server) []routing.Binding {
 	return []routing.Binding{routing.Bind(approvals.ApproveChild, approve, requestkit.IssueHooks(server))}
 }
 
-// unrecordedApproval is the refusal of a parent's approval that the architect can send again once its next
-// step is taken. A refusal of the other document that needs a person comes before it.
-type unrecordedApproval struct{ *apicode.Refused }
-
-func (refusal unrecordedApproval) Unwrap() error { return refusal.Refused }
-
-func unrecorded(code apicode.Code, format string, args ...any) error {
-	return unrecordedApproval{core.Errorf(code, "No approval recorded. "+format, args...)}
+type unrecordedApproval struct {
+	code   apicode.Code
+	reason string
 }
 
-// parentApprovalTarget is one document that a request names: its version, and the links of its blocks of
-// kind to the parent's.
+func (unrecorded unrecordedApproval) Error() string { return unrecorded.reason }
+
+func unrecorded(code apicode.Code, format string, args ...any) error {
+	return unrecordedApproval{code, fmt.Sprintf(format, args...)}
+}
+
 type parentApprovalTarget struct {
 	kind    string
 	version int
@@ -128,11 +127,10 @@ func (s *Server) takeParentApproval(ctx context.Context, key string, session mod
 	return answer, nil
 }
 
-// judgeParentApproval is the documents that the architect of parent may approve for the child key at the
-// versions of input, or the refusal of them all.
 func (s *Server) judgeParentApproval(ctx context.Context, tx pgx.Tx, key, parent string, input approvals.ParentApprovalInput) ([]parentApprovalDocument, error) {
 	var documents []parentApprovalDocument
-	var blocked error
+	var reasons []string
+	var blocked unrecordedApproval
 	for _, target := range []parentApprovalTarget{
 		{"requirement", input.SpecVersion, input.Divides},
 		{"check", input.VerificationVersion, input.Carries},
@@ -141,18 +139,19 @@ func (s *Server) judgeParentApproval(ctx context.Context, tx pgx.Tx, key, parent
 			continue
 		}
 		document, err := s.judgeParentTarget(ctx, tx, key, parent, target)
-		var unavailable unrecordedApproval
-		if errors.As(err, &unavailable) {
-			blocked = cmp.Or(blocked, err)
+		if unavailable, ok := errors.AsType[unrecordedApproval](err); ok {
+			blocked, reasons = cmp.Or(blocked, unavailable), append(reasons, unavailable.reason)
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
 		documents = append(documents, document)
+		reasons = append(reasons, fmt.Sprintf("Dispatch found nothing against %s (document %s) version %d.",
+			document.artifact.Name, document.artifact.ID, document.version))
 	}
-	if blocked != nil {
-		return nil, blocked
+	if blocked.reason != "" {
+		return nil, core.Errorf(blocked.code, "No approval recorded. %s", strings.Join(reasons, " "))
 	}
 	named := make([]model.AskApprovalDocument, len(documents))
 	for i, document := range documents {
@@ -243,8 +242,6 @@ func lockParentApprover(ctx context.Context, tx pgx.Tx, key string, callerProjec
 	return *parent, nil
 }
 
-// parentApprovalDocumentOf is the document of issue whose blocks are of kind: its spec for a requirement
-// and its Verification document for a check.
 func (s *Server) parentApprovalDocumentOf(ctx context.Context, tx pgx.Tx, issue, kind string) (model.Artifact, error) {
 	if kind == "check" {
 		verification, _, err := checkkit.Of(s.Server).VerificationDocument(ctx, tx, issue, "")
@@ -257,11 +254,9 @@ func (s *Server) parentApprovalDocumentOf(ctx context.Context, tx pgx.Tx, issue,
 	return core.ArtifactMetadata(ctx, tx, *id)
 }
 
-// judgeParentDocument is the reason of the approval of child, whose links name blocks of source, a document
-// of parent.
 func (s *Server) judgeParentDocument(ctx context.Context, q core.Queryer, parent string, source model.Artifact, child parentApprovalDocument, target parentApprovalTarget) (string, error) {
 	kind, links := target.kind, target.links
-	current, err := readParentApprovalContent(ctx, q, child.artifact, child.version, kind, uploadAgain)
+	current, err := readParentApprovalContent(ctx, q, child.artifact, child.version, kind, saveNew)
 	if err != nil {
 		return "", err
 	}
@@ -336,12 +331,10 @@ type parentApprovalContent struct {
 }
 
 const (
-	uploadAgain = "Upload its Markdown again, then review and approve the new version."
-	askPerson   = "Ask a person to approve the child's version with dispatch request-approval."
+	saveNew   = "Save a new version of it as Markdown, then review and approve that version."
+	askPerson = "Ask a person to approve a version of it that Dispatch can read, with dispatch request-approval. Then send this approval again."
 )
 
-// readParentApprovalContent is the blocks of kind in a stored version. A version that this build cannot read
-// is refused with next, the architect's next step, unless a newer build of Dispatch can read it.
 func readParentApprovalContent(ctx context.Context, q core.Queryer, doc model.Artifact, version int, kind, next string) (parentApprovalContent, error) {
 	if version == 0 {
 		return parentApprovalContent{}, nil
