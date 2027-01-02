@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -21,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchsettings"
 )
 
 const MethodVersion = 1
@@ -40,6 +40,8 @@ const maxResponseBytes = maxQuestions*(6*(maxAnswerFileBytes+maxAnswerErrorBytes
 const deadlineMargin = 5 * time.Second
 
 const DeadlineMargin = deadlineMargin
+
+const LateAnswerPrefix = "the worker had not answered this "
 
 type Verdict string
 
@@ -297,20 +299,6 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mux.ServeHTTP(w, r)
 }
 
-const repoPattern = `^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$`
-
-func CheckRepo(repo string) error {
-	_, err := ParseRepo(repo)
-	return err
-}
-
-func ParseRepo(repo string) (string, error) {
-	if !regexp.MustCompile(repoPattern).MatchString(repo) {
-		return "", errors.New("must be a GitHub owner/name (owner up to 39 characters, name up to 100), with neither part starting with '.' or '-'")
-	}
-	return repo, nil
-}
-
 func parseCommit(field, sha string) (string, error) {
 	if !commitid.Valid(sha) {
 		return "", fmt.Errorf("%s is not a whole commit id (%s)", field, commitid.Words)
@@ -322,7 +310,7 @@ func parseConflicts(req Request) (Request, error) {
 	if len(req.Questions) > maxQuestions {
 		return Request{}, fmt.Errorf("a request carries at most %d questions, and this one carries %d", maxQuestions, len(req.Questions))
 	}
-	repo, err := ParseRepo(req.Repo)
+	repo, err := dispatchsettings.ParseRepo(req.Repo)
 	if err != nil {
 		return Request{}, err
 	}
@@ -353,7 +341,7 @@ func parseForwardMerges(req ForwardMergeRequest) (ForwardMergeRequest, error) {
 	if len(req.Pairs) > maxQuestions {
 		return ForwardMergeRequest{}, fmt.Errorf("a request carries at most %d pairs, and this one carries %d", maxQuestions, len(req.Pairs))
 	}
-	repo, err := ParseRepo(req.Repo)
+	repo, err := dispatchsettings.ParseRepo(req.Repo)
 	if err != nil {
 		return ForwardMergeRequest{}, err
 	}

@@ -1,14 +1,19 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Artifact, ArtifactVersionContent } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
+import { fileVersion } from "../../__tests__/document-rows";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { listOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
+import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
-import type { Artifact, ArtifactVersionContent } from "../../api/types";
+import { refreshQueries } from "../../api/query-refresh";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ArtifactDetails } from "./ArtifactDetails";
+import { ArtifactBlobView } from "./ArtifactHeader";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -113,6 +118,50 @@ test("ArtifactDetails compares selected blob versions side by side", async () =>
     view.unmount();
   } finally {
     getArtifact.mockRestore();
+    getReferences.mockRestore();
+  }
+});
+
+test("a file's preview reads its bytes at /api/v2 again after a refresh while its comparison is open", async () => {
+  const user = userEvent.setup();
+  const file = {
+    ...artifact,
+    kind: "file",
+    name: "notes.txt",
+    slug: "notes-txt",
+    versions: artifact.versions.map((version) => ({ ...version, mime: "text/plain" })),
+  } satisfies Artifact;
+  const read: string[] = [];
+  const answer = ({ request }: { readonly request: Request }) => {
+    read.push(new URL(request.url).pathname);
+    return new Response("The stored notes.", { headers: { "Content-Type": "text/plain" } });
+  };
+  answerRequests(
+    http.get("/api/v2/artifacts/:id", answer),
+    http.get("/api/v2/artifacts/:id/versions/:number", answer)
+  );
+  const getReferences = noReferences(file);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <ArtifactBlobView artifact={file} version={undefined} />
+        <ArtifactDetails artifact={file} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+
+  try {
+    expect(await screen.findByText("The stored notes.")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Show comparison" }));
+    expect(await screen.findByLabelText("Blob version comparison")).toBeVisible();
+    await act(async () => refreshQueries(queryClient, [{ queryKey: ["artifact", file.id] }]));
+
+    await waitFor(() => expect(read).toHaveLength(2));
+    const bytes = "/api/v2/artifacts/artifact-1/versions/2";
+    expect(read).toEqual([bytes, bytes]);
+  } finally {
+    view.unmount();
     getReferences.mockRestore();
   }
 });
@@ -407,11 +456,7 @@ test("ArtifactDetails's document compare stops loading at a version kept from a 
     expect(screen.queryByTestId("change-view")).not.toBeInTheDocument();
 
     await act(async () => {
-      fileRead.resolve({
-        blob: new Blob(['{"markdown":""}'], { type: "application/json" }),
-        mime: "application/json",
-        version: 1,
-      });
+      fileRead.resolve(fileVersion(1));
     });
     expect(await screen.findByText("Could not load versions to compare.")).toBeInTheDocument();
     expect(screen.queryByText("Loading versions to compare…")).not.toBeInTheDocument();

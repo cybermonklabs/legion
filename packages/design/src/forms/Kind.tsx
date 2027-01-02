@@ -1,8 +1,9 @@
-import type { KindName } from "./kind-signs";
-import { Sign } from "./Sign";
+import type { KindName } from "../ui/kind-signs";
+import { Sign } from "../ui/Sign";
 import type { KindValue } from "./types";
 
 const COLOURS = {
+  agent: "text-page-quiet",
   approval: "text-page-question",
   callout: "text-page-issue",
   check: "text-page-check",
@@ -35,20 +36,13 @@ export interface KindProps {
 export function Kind({ value, markOnly = false, quiet = false }: KindProps) {
   const colour = quiet ? "text-page-quiet" : COLOURS[value.kind];
   if (markOnly) {
-    return (
-      <Sign
-        className={`size-4 shrink-0 ${colour}`}
-        data-kind-mark={value.kind}
-        name={value.word}
-        sign={value.kind}
-      />
-    );
+    return <Sign className={`size-4 shrink-0 ${colour}`} name={value.word} sign={value.kind} />;
   }
   return (
     <span
       className={`inline-flex items-baseline gap-1 text-xs font-semibold whitespace-nowrap ${colour}`}
     >
-      <Sign className="size-3 shrink-0 self-center" data-kind-mark={value.kind} sign={value.kind} />
+      <Sign className="size-3 shrink-0 self-center" sign={value.kind} />
       <span {...value.dataAttributes}>{value.word}</span>
     </span>
   );

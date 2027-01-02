@@ -1,20 +1,12 @@
+//go:build testhooks
+
 package store
 
 import (
 	"fmt"
+	"slices"
 	"strings"
-
-	"github.com/sjawhar/envoy/commitid"
 )
-
-// CadenceRecordLineForms are the first lines of the comments that record a step of an agent's work and are no word to a
-// person. PostgreSQL and Go read them alike.
-//
-// A database function writes them out and takes none from its caller: PostgreSQL can test a pattern before the policy, so
-// the error of a wrong pattern would tell the words of a hidden comment.
-var CadenceRecordLineForms = []string{
-	`^Accepted for the merge train: [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+ at ` + commitid.EitherCasePattern() + `$`,
-}
 
 type eventKeyRead struct{ function, parameters, arguments, body string }
 
@@ -87,6 +79,9 @@ var eventKeyReads = []eventKeyRead{
      and (t.type <> 'comment.created' or not coalesce(split_part(t.payload->>'body', E'\n', 1) ~ any(array[`+QuoteLiterals(CadenceRecordLineForms)+`]), false))`) + `
    order by t.id desc
    limit most`},
+}
+
+var droppedEventKeyReads = []eventKeyRead{
 	{"dispatch_person_words_event_keys", "topic text, since timestamptz, through timestamptz", "text, timestamptz, timestamptz", eventsWhere(`t.actor->>'kind' = 'user' and t.type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')
      and t.published_destinations @> array[topic]
      and t.created_at >= since and t.created_at <= through`)},
@@ -102,6 +97,8 @@ var eventKeyReads = []eventKeyRead{
    where found.created_at >= since and found.created_at <= through`},
 }
 
+var eventKeyReadsAsMade = slices.Concat(eventKeyReads, droppedEventKeyReads)
+
 const eventKeyHeader = `-- The operators that read inside an event's payload, its actor and its destinations are not leakproof, so a policy
 -- keeps a request's condition on them out of the indexes of events. Each function searches one of those indexes as the
 -- owner and gives only the ids of the events that the caller's policy admits. The owner's own work, which no policy
@@ -112,6 +109,8 @@ const eventKeyHeader = `-- The operators that read inside an event's payload, it
 // destinations name. Each serves one partial index of events and writes out that index's predicate, which the planner
 // cannot prove from a parameter. One that takes an array of names keeps one plan, because PostgreSQL would plan its search
 // again at each call, and a read at a cut calls once a row.
+//
+// It renders the file that made them, so it also writes those that a later migration drops (droppedEventKeyReads).
 func RowSecurityEventKeySQL(classes RowSecurityList) (string, error) {
 	predicate, err := RowSecurityPredicate(classes, "events", "t", requestRowViewer.forFewRows())
 	if err != nil {
@@ -120,13 +119,16 @@ func RowSecurityEventKeySQL(classes RowSecurityList) (string, error) {
 	readable := "not (select public.dispatch_request_role()) or (" + predicate + ")"
 	var sql strings.Builder
 	sql.WriteString(eventKeyHeader)
-	for _, read := range eventKeyReads {
+	for _, read := range eventKeyReadsAsMade {
 		plan := ""
 		if strings.HasPrefix(read.arguments, "text[]") {
 			plan = "\nset plan_cache_mode = force_generic_plan"
 		}
-		sql.WriteString(requestReadSQL(read.function, read.parameters, read.arguments, "table (id bigint)", plan,
-			fmt.Sprintf(read.body, readable)))
+		body := fmt.Sprintf(read.body, readable)
+		if posts := directPostEventArms[read.function]; posts != "" && classes.holdDirectPosts() {
+			body += "\n  union all\n" + fmt.Sprintf(eventsWhere(posts), readable)
+		}
+		sql.WriteString(requestReadSQL(read.function, read.parameters, read.arguments, "table (id bigint)", plan, body))
 	}
 	return sql.String(), nil
 }
@@ -134,7 +136,7 @@ func RowSecurityEventKeySQL(classes RowSecurityList) (string, error) {
 // RowSecurityEventKeyDownSQL drops what RowSecurityEventKeySQL creates.
 func RowSecurityEventKeyDownSQL() string {
 	var sql strings.Builder
-	for _, read := range eventKeyReads {
+	for _, read := range eventKeyReadsAsMade {
 		fmt.Fprintf(&sql, "drop function public.%s(%s);\n", read.function, read.arguments)
 	}
 	return sql.String()

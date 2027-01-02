@@ -1,3 +1,4 @@
+import { AGENT_TOPIC_PREFIX } from "@legion/contracts";
 import type {
   CanonicalScope,
   SessionGivenCopy,
@@ -12,6 +13,7 @@ import { maySee } from "./copies";
 import { givenOf } from "./given-again";
 import { inheritedBy } from "./handover-view";
 import type { Ledger } from "./ledger";
+import { isClosedLane } from "./topics";
 import type { CopyEntry, Entry, SessionRecord } from "./types";
 
 const bytes = new TextEncoder();
@@ -22,8 +24,9 @@ const MOST_GIVEN_AGAIN = 16;
 const MOST_BYTES = 1_048_576;
 const MOST_INHERITED = 64;
 
-/** @internal How long a page asks its reader to wait, but for a copy so young that fan-out's row can be behind it. */
+/** @internal How long a page asks its reader to wait, but for a copy or a handover so young that fan-out can be behind it. */
 export const PAGE_WAIT_MS = 5_000;
+const YOUNG_WAIT_MS = 1_000;
 
 /** @internal Why the reading of a mailbox stopped: at its end, where the page is full, or before a copy that nobody can judge yet. */
 type Stop = "end" | "full" | { readonly retry: number };
@@ -35,14 +38,26 @@ function sizeOf({ body, origin_subject, publisher }: CopyEntry["message"]): numb
   );
 }
 
+const cameByTopic = ({ copy, message }: CopyEntry): boolean =>
+  !message.mentions.includes(copy.session) &&
+  !message.origin_subject.startsWith(AGENT_TOPIC_PREFIX) &&
+  !isClosedLane(message.origin_subject);
+
 function elsewhere(
-  { woke, others_place, maybe_up_to = 0n }: SessionRecord,
-  { seq, message }: CopyEntry,
+  { woke, others_place, maybe_up_to = 0n, former_handled }: SessionRecord,
+  entry: CopyEntry,
   isOwn: boolean
 ): SessionHandledElsewhere {
+  const { seq, message } = entry;
   if (message.isInstruction || (isOwn && woke !== true)) return "no";
   if (seq <= maybe_up_to) return "maybe";
-  return isOwn && seq <= (others_place?.seq ?? 0n) ? "yes" : "no";
+  if (!isOwn) return "no";
+  if (seq <= (others_place?.seq ?? 0n)) return "yes";
+  const isMaybe =
+    former_handled?.log_id === message.log_id &&
+    message.log_seq <= former_handled.log_seq &&
+    cameByTopic(entry);
+  return isMaybe ? "maybe" : "no";
 }
 
 /** @internal One page over the mailboxes of the replaced sessions and then the own one, which share its room. */
@@ -68,10 +83,13 @@ export class Page {
     for (const { session, from } of inherited) this.#begin(session, from, after.get(session));
     let stop: Stop = "end";
     for (const { session } of inherited) if (stop === "end") stop = this.#read(session);
-    const isOwnHeld = all.some(
-      ({ isPassed, awaitedUntil }, i) => now < awaitedUntil && !(isPassed && i < MOST_INHERITED)
-    );
-    if (stop === "end" && isOwnHeld) stop = { retry: PAGE_WAIT_MS };
+    const behind = all.filter(({ isPassed }, i) => !isPassed || i >= MOST_INHERITED);
+    if (stop === "end" && behind.some(({ awaitedUntil }) => now < awaitedUntil)) {
+      const waiting = inherited.filter(({ isPassed }) => !isPassed);
+      const isYoung =
+        waiting.length > 0 && waiting.every(({ takenAt }) => now - takenAt < YOUNG_MS);
+      stop = { retry: isYoung ? YOUNG_WAIT_MS : PAGE_WAIT_MS };
+    }
     if (stop === "end") {
       this.#begin(this.session, record.place, after.get(this.session));
       stop = this.#read(this.session);
@@ -173,6 +191,6 @@ export class Page {
     const missing = this.ledger.entries(this.session).find(({ seq }) => seq > through);
     const storedAt = missing?.type === "gap" ? missing.first_at : missing?.storedAt;
     const isYoung = storedAt !== undefined && this.ledger.clock.now() - storedAt < YOUNG_MS;
-    return { retry: isYoung ? 1_000 : PAGE_WAIT_MS };
+    return { retry: isYoung ? YOUNG_WAIT_MS : PAGE_WAIT_MS };
   }
 }

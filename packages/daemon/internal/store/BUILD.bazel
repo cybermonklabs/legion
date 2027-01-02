@@ -29,6 +29,7 @@ go_library(
         "left_sessions.go",
         "merged_heads.go",
         "p0_bound.go",
+        "parked_task_ends.go",
         "pause.go",
         "pause_stops.go",
         "phase_work.go",
@@ -44,6 +45,7 @@ go_library(
         "scoped.go",
         "selected_claims.go",
         "start_queued.go",
+        "stopped_steps.go",
         "store.go",
         "task_custody.go",
         "task_launch_branch.go",
@@ -166,4 +168,12 @@ exports_files(
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/record:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    [
+        "scoped.go",
+    ],
+    visibility = ["//tools/models/internal/runner:__pkg__"],
 )

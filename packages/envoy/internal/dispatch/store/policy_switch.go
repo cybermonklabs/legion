@@ -16,7 +16,7 @@ var ErrRowSecurityNotReady = errors.New("nobody can be limited yet")
 
 type rowSecurityCondition func(context.Context, Queryer) ([]string, error)
 
-var rowSecurityConditions = []rowSecurityCondition{keyFillsLeft, partitionsLeftOpen, tablesLeftOpen(RowSecurityClasses), keyChecksMissing}
+var rowSecurityConditions = []rowSecurityCondition{requestRolesUnusable, keyFillsLeft, partitionsLeftOpen, tablesLeftOpen(RowSecurityClasses), keyChecksMissing}
 
 func keyChecksMissing(context.Context, Queryer) ([]string, error) {
 	return []string{"the database has no validated checks of the stored keys"}, nil
@@ -55,7 +55,7 @@ func RequireRowSecurity(ctx context.Context, tx pgx.Tx) error {
 
 // RowSecurityGaps answers since when row security is on, null while it is off, and all that Dispatch finds in the way of
 // the first limited person, in words for the operator. RequireRowSecurity asks for less: it holds back only what would
-// show a hidden row, and the operator sees to the rest. A private project waits for none of it.
+// show a hidden row, and the operator sees to the rest.
 func (s *Store) RowSecurityGaps(ctx context.Context) (since *time.Time, gaps []string, err error) {
 	return s.rowSecurityGaps(ctx, rowSecurityConditions)
 }

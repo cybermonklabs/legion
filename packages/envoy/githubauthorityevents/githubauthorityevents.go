@@ -1,5 +1,6 @@
 // Package githubauthorityevents reads the webhook listener's GitHub authority events for a Go
-// module that cannot import this module's internal/contracts, such as the Legion daemon.
+// module or a tree that cannot import this module's internal/contracts: the Legion daemon and
+// Dispatch.
 package githubauthorityevents
 
 import (
@@ -19,6 +20,9 @@ const (
 	KindInstallationRepositories = contracts.GitHubAuthorityKindInstallationRepositories
 	KindAuthorization            = contracts.GitHubAuthorityKindAuthorization
 )
+
+// IsKind reports whether kind is one of the kinds above.
+func IsKind(kind string) bool { return contracts.IsGitHubAuthorityKind(kind) }
 
 // Decode reads envelope as a GitHub authority event. It answers false and no error for an
 // envelope that is no authority event, and an error for an authority event whose payload it

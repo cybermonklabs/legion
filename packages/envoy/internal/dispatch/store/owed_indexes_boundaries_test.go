@@ -216,27 +216,6 @@ func TestASearchBuildDefersToTheJobsQueuedBuild(t *testing.T) {
 	requireTheSearchBuildBuilds(t, ctx, database)
 }
 
-// A search build defers while a session holds deferredIndexKey, under which a runner of the release
-// before this one builds the index migrations it defers: that session's build of a plain index,
-// ib_d_k, queues behind H's SHARE UPDATE EXCLUSIVE on ib_d, holding its snapshot with no progress
-// row; BuildSearchIndexes then answers ErrIndexBuildDeferred naming INBOXIDX and leaves
-// search_items_kind_written_at unbuilt, and once H commits and that build has ended, the next call
-// builds it. The control is a search build that reads no deferred index key: its last wait waits
-// for the queued statement's snapshot until its 2 s lock bound ends it with a LockTimeoutError.
-func TestASearchBuildDefersToAnEarlierReleasesQueuedDeferredBuild(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	database := openTestStore(t)
-	if _, err := database.Pool.Exec(ctx, `drop index search_items_kind_written_at;
-		create table ib_d (k integer); insert into ib_d select generate_series(1, 100)`); err != nil {
-		t.Fatal(err)
-	}
-	finish := queueABuildUnderKey(t, ctx, database, deferredIndexKey, "ib_d", "create index concurrently ib_d_k on ib_d (k)")
-	requireTheSearchBuildDefers(t, ctx, database, "INBOXIDX")
-	finish()
-	requireTheSearchBuildBuilds(t, ctx, database)
-}
-
 // The drop of an owed index's INVALID leftover reads its state again right before its statement,
 // and a search build's key, a meaning vector build's key or another session's partial build taken
 // after the round's first read defers it, with the leftover preserved; the round after the

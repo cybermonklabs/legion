@@ -165,7 +165,7 @@ func (r *recordReader) texts(key string) []string {
 func (r *recordReader) words(key string) []string {
 	words := r.texts(key)
 	for i, word := range words {
-		if !sessionWordPattern.MatchString(word) {
+		if !sessionWordPattern().MatchString(word) {
 			r.fail("%s %d is not %s", key, i, sessionWordForm)
 		}
 	}
@@ -176,7 +176,7 @@ func (r *recordReader) takenOff() map[string][]string {
 	topics := r.object("taken_off", r.fields["taken_off"])
 	takenOff := make(map[string][]string, len(topics.fields))
 	for _, reason := range slices.Sorted(maps.Keys(topics.fields)) {
-		if !sessionWordPattern.MatchString(reason) {
+		if !sessionWordPattern().MatchString(reason) {
 			topics.fail("a reason is not %s", sessionWordForm)
 		}
 		takenOff[reason] = topics.texts(reason)
@@ -218,7 +218,7 @@ func (r *recordReader) pathChangeSaved() string {
 	if !r.has("path_change_saved") {
 		return ""
 	}
-	return r.matching("path_change_saved", sessionPathChangeSavedPattern.MatchString,
+	return r.matching("path_change_saved", sessionPathChangeSavedPattern().MatchString,
 		fmt.Sprintf("1 to %d letters, digits, dots, hyphens and underscores", SessionPathChangeSavedMaxBytes))
 }
 
@@ -424,12 +424,8 @@ func (r *recordReader) listResult() SessionListResult {
 	result.Added = r.texts("added")
 	for i, value := range r.array("refused") {
 		topic := r.object("refused "+strconv.Itoa(i), value)
-		refusal := SessionTopicRefusal{Topic: topic.anyText("topic"), Reason: topic.sessionWord("reason")}
-		if topic.has("instead") {
-			if refusal.Instead = topic.anyText("instead"); refusal.Instead == "" {
-				topic.fail("instead is empty")
-			}
-		}
+		refusal := SessionTopicRefusal{Topic: topic.anyText("topic")}
+		refusal.Reason, refusal.Instead = topic.topicReason()
 		result.Refused = append(result.Refused, refusal)
 	}
 	if r.has("later") {
@@ -447,6 +443,24 @@ func (r *recordReader) listResult() SessionListResult {
 	}
 	result.PathChangeSaved = r.pathChangeSaved()
 	return result
+}
+
+func (r *recordReader) topicReason() (reason, instead string) {
+	reason = r.sessionWord("reason")
+	if r.has("instead") {
+		if instead = r.anyText("instead"); instead == "" {
+			r.fail("instead is empty")
+		}
+	}
+	return reason, instead
+}
+
+func (o *markObject) topicReason(reason, instead string) *markObject {
+	o.text("reason", reason)
+	if instead != "" {
+		o.text("instead", instead)
+	}
+	return o
 }
 
 func (r *recordReader) sessionReplaced() SessionReplaced {
@@ -495,11 +509,7 @@ func (s SessionListResult) object() *markObject {
 		return o
 	}
 	o.texts("added", s.Added).raw("refused", markList(s.Refused, func(t SessionTopicRefusal) []byte {
-		refusal := newMarkObject().text("topic", t.Topic).text("reason", t.Reason)
-		if t.Instead != "" {
-			refusal.text("instead", t.Instead)
-		}
-		return refusal.bytes()
+		return newMarkObject().text("topic", t.Topic).topicReason(t.Reason, t.Instead).bytes()
 	}))
 	if later := s.Later.orNil(); later != nil {
 		o.object("later", newMarkObject().texts("topics", later.Topics).number("retry_after_ms", later.RetryAfterMs))

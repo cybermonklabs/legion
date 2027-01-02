@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -46,7 +45,7 @@ const (
 // node and text; set takes node and any of fields, serves and informed_by, serves and informed_by
 // each replacing the whole list and an empty field value clearing the field; move takes node, under
 // and after; settle, unsettle, delete and restore take node. Only a check takes serves, and only a
-// requirement takes informed_by: the asks, comments, messages and constraints of its issue that
+// requirement takes informed_by: the asks, comments and constraints of its issue that
 // informed it beside its source, each one the writer reads. after is the address of the node that
 // stands right above the node's place under its parent, or the parent's own address for the first
 // place, a rejected or withdrawn node included, since it stays on the page; a create without it
@@ -63,7 +62,7 @@ const (
 // issue sees (dispatch://ISSUE/ask/<uuid>, dispatch://ISSUE/comment/<uuid>), and gives it a new
 // place in the tree (movePost): no other op takes one.
 // A create of a supersession (graphstore.KindSupersession) takes kind, under and of alone. under is the
-// head of the branch it supersedes, an ask, a comment or a message of the issue that every reader sees,
+// head of the branch it supersedes, an ask or a comment of the issue that every reader sees,
 // and of, answer, makes the head the current answer of the ask under names. It is written proposed for
 // every writer: settle is the agreement of a person, and there node may be op:N, the supersession that
 // op N of the same write created. A supersession takes no text, set or move.
@@ -94,29 +93,6 @@ func (w Written) Address() string {
 		return Address(w.Kind, w.ID)
 	}
 	return PostAddress(w.Issue, w.Kind, w.ID)
-}
-
-// Address is the address of the requirement, check or supersession kind/id.
-func Address(kind, id string) string { return "dispatch://" + kind + "/" + id }
-
-// PostAddress is the address of the ask or comment kind/id of issue.
-func PostAddress(issue, kind, id string) string { return "dispatch://" + issue + "/" + kind + "/" + id }
-
-// Refusal is a write refused for a reason of its caller's: Code answers it, Detail says why. A
-// NODE_CHANGED refusal names the node and its current revision, and a REQUIREMENT_HAS_CHECKS one the
-// checks that would serve nothing.
-type Refusal struct {
-	Code            apicode.Code
-	Detail          string
-	Node            string
-	CurrentRevision string
-	Checks          []string
-}
-
-func (r *Refusal) Error() string { return r.Detail }
-
-func refuse(code apicode.Code, format string, args ...any) *Refusal {
-	return &Refusal{Code: code, Detail: fmt.Sprintf(format, args...)}
 }
 
 type nodeKey struct{ kind, id string }
@@ -156,8 +132,7 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 		before: map[nodeKey]string{}, ops: ops, made: make([]nodeKey, len(ops)),
 	}
 	var open bool
-	err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue),
-		`select project_key, closed_at is null from issues where key = $1`, []any{issue}, &b.project, &open)
+	err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(issue), store.IssueProjectAndOpenSQL, []any{issue}, &b.project, &open)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, refuse(apicode.IssueNotFound, "no issue %s", issue)
 	}
@@ -207,69 +182,14 @@ func writtenState(ctx context.Context, tx pgx.Tx, key nodeKey) (string, error) {
 		return held.State, err
 	}
 	var state string
-	if err := tx.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2`, key.kind, key.id).Scan(&state); err != nil {
+	err := tx.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2`, key.kind, key.id).Scan(&state)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows) && key.kind == graphstore.KindComment:
+		return graphstore.StateLive, nil
+	case err != nil:
 		return "", fmt.Errorf("read the state of the %s %s: %w", key.kind, key.id, err)
 	}
 	return state, nil
-}
-
-func opRefusal(index int, op NodeOperation, err error) error {
-	err = StoreRefusal(err)
-	var refusal *Refusal
-	if errors.As(err, &refusal) {
-		named := *refusal
-		named.Detail = fmt.Sprintf("op %d (%s): %s", index+1, op.Op, refusal.Detail)
-		return &named
-	}
-	return fmt.Errorf("op %d (%s): %w", index+1, op.Op, err)
-}
-
-// StoreRefusal is err as a refusal of its caller's where the store's writer refused a write of a
-// requirement or a check for a reason of the caller's: a state the credential may not give
-// (SETTLE_NOT_PERMITTED, DELETE_NOT_PERMITTED), a move no write makes (NODE_NOT_PROPOSED,
-// NODE_GONE), a part_of to no source or a check under a requirement it does not serve
-// (NODE_NEEDS_SOURCE), a serves to no requirement (NODE_OPERATION_INPUT), and checks left serving
-// no requirement that is not gone (409 REQUIREMENT_HAS_CHECKS, naming them). Any other error is
-// err itself.
-func StoreRefusal(err error) error {
-	var permission *graphstore.ConversationPermissionError
-	var move *graphstore.ConversationMoveError
-	var link *graphstore.ConversationLinkError
-	var unserved *graphstore.CheckUnservedError
-	var stranded *graphstore.ChecksServingNothingError
-	switch {
-	case errors.As(err, &permission):
-		code := apicode.SettleNotPermitted
-		if permission.To == graphstore.StateGone || permission.From == graphstore.StateGone {
-			code = apicode.DeleteNotPermitted
-		}
-		return &Refusal{Code: code, Detail: permission.Error()}
-	case errors.As(err, &move):
-		code := apicode.NodeNotProposed
-		if move.From == graphstore.StateGone {
-			code = apicode.NodeGone
-		}
-		return &Refusal{Code: code, Detail: move.Error()}
-	case errors.As(err, &link) && link.Link == graphstore.TupleServes:
-		return &Refusal{Code: apicode.NodeOperationInput, Detail: link.Error()}
-	case errors.As(err, &link):
-		return &Refusal{Code: apicode.NodeNeedsSource, Detail: link.Error()}
-	case errors.As(err, &unserved):
-		return refuse(apicode.NodeNeedsSource, "the check %s stands under the requirement %s, which it does not serve: "+
-			"a check stands under a requirement only one it serves", Address(graphstore.KindCheck, unserved.ID),
-			Address(graphstore.KindRequirement, unserved.Requirement))
-	case errors.As(err, &stranded):
-		checks := make([]string, len(stranded.Checks))
-		for index, id := range stranded.Checks {
-			checks[index] = Address(graphstore.KindCheck, id)
-		}
-		return &Refusal{
-			Code: apicode.RequirementHasChecks, Checks: checks,
-			Detail: fmt.Sprintf("this write leaves checks of %s that serve no requirement that is not gone: %s; "+
-				"delete or move them in the same write, or keep a requirement they serve", stranded.Issue, strings.Join(checks, ", ")),
-		}
-	}
-	return err
 }
 
 func (b *batch) apply(ctx context.Context, op NodeOperation) (nodeKey, error) {
@@ -401,9 +321,16 @@ func (b *batch) lock(ctx context.Context, key nodeKey) (graphstore.ConversationH
 	return held, nil
 }
 
-func (b *batch) tuple(key nodeKey, kind, toKind, toID string, asserted bool) graphstore.Tuple {
+func (b *batch) link(key nodeKey, kind graphstore.LinkKind, toKind, toID string, asserted bool) graphstore.Tuple {
 	return graphstore.Tuple{
 		FromKind: key.kind, FromID: key.id, Kind: kind, ToKind: toKind, ToID: toID,
+		At: b.at, Who: b.writer, SourceEvent: graphstore.NoEvent, Asserted: asserted,
+	}
+}
+
+func (b *batch) value(key nodeKey, attribute, value string, asserted bool) graphstore.Tuple {
+	return graphstore.Tuple{
+		FromKind: key.kind, FromID: key.id, Attribute: attribute, ToKind: graphstore.KindValue, ToID: value,
 		At: b.at, Who: b.writer, SourceEvent: graphstore.NoEvent, Asserted: asserted,
 	}
 }
@@ -460,40 +387,44 @@ func (b *batch) create(ctx context.Context, op NodeOperation) (nodeKey, error) {
 	if graphstore.MaySettleConversationNode(b.writer) {
 		state = graphstore.StateSettled
 	}
-	tuples := []graphstore.Tuple{b.tuple(key, graphstore.AttributeText, graphstore.KindValue, words, true)}
+	tuples := []graphstore.Tuple{b.value(key, graphstore.AttributeText, words, true)}
 	if op.After != "" || b.placed[parent] {
 		position, err := b.place(ctx, key, parent, under, op.After)
 		if err != nil {
 			return key, err
 		}
-		tuples = append(tuples, b.tuple(key, graphstore.AttributePlace, graphstore.KindValue, position, true))
+		tuples = append(tuples, b.value(key, graphstore.AttributePlace, position, true))
 	}
 	b.placed[parent] = true
 	for _, name := range slices.Sorted(maps.Keys(fields)) {
-		tuples = append(tuples, b.tuple(key, name, graphstore.KindValue, fields[name], true))
+		tuples = append(tuples, b.value(key, name, fields[name], true))
 	}
 	for _, requirement := range serves {
-		tuples = append(tuples, b.tuple(key, graphstore.TupleServes, graphstore.KindRequirement, requirement, true))
+		tuples = append(tuples, b.link(key, graphstore.LinkServes, graphstore.KindRequirement, requirement, true))
 	}
 	for _, source := range informed {
-		tuples = append(tuples, b.tuple(key, graphstore.TupleInformedBy, source.kind, source.id, true))
+		tuples = append(tuples, b.link(key, graphstore.LinkInformedBy, source.kind, source.id, true))
 	}
-	return key, b.writeNew(key, parent, state, tuples)
+	nodeType, declared := graphstore.DeclaredType(op.Kind, op.Kind)
+	if !declared {
+		return key, fmt.Errorf("create a node of the kind %q, which has no type of its own name", op.Kind)
+	}
+	return key, b.writeNew(nodeType, key, parent, state, tuples)
 }
 
-func (b *batch) writeNew(key, parent nodeKey, state string, values []graphstore.Tuple) error {
+func (b *batch) writeNew(nodeType graphstore.NodeType, key, parent nodeKey, state string, values []graphstore.Tuple) error {
 	nodes, facts, named := graphstore.AuthorFacts(key.kind, key.id, b.writer, b.at, graphstore.NoEvent)
 	for index := range nodes {
 		nodes[index].Restates = true
 	}
 	nodes = append(nodes, graphstore.Node{
-		Kind: key.kind, ID: key.id, Supertag: key.kind, Visibility: graphstore.VisibilityProject, State: state,
+		Type: nodeType, ID: key.id, Visibility: graphstore.VisibilityProject, State: state,
 		Project: b.project, Attributes: graphstore.NoAttributes{}, MadeAt: b.at, MadeBy: b.writer,
 		SourceEvent: graphstore.NoEvent, Changed: true,
 	})
 	tuples := append([]graphstore.Tuple{
-		b.tuple(key, graphstore.TupleOfIssue, graphstore.KindIssue, b.issue, true),
-		b.tuple(key, graphstore.TuplePartOf, parent.kind, parent.id, true),
+		b.link(key, graphstore.LinkOfIssue, graphstore.KindIssue, b.issue, true),
+		b.link(key, graphstore.LinkPartOf, parent.kind, parent.id, true),
 	}, values...)
 	if named {
 		tuples = append(tuples, facts...)
@@ -517,7 +448,7 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 			return err
 		}
 		if words != values[graphstore.AttributeText] {
-			changes = append(changes, b.tuple(key, graphstore.AttributeText, graphstore.KindValue, words, true))
+			changes = append(changes, b.value(key, graphstore.AttributeText, words, true))
 		}
 	case OpSet:
 		if op.Under != "" || op.After != "" || op.Text != "" || op.Serves == nil && op.InformedBy == nil && op.Fields == nil {
@@ -530,9 +461,9 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 		for _, name := range slices.Sorted(maps.Keys(fields)) {
 			switch was, value := values[name], fields[name]; {
 			case value == "" && was != "":
-				changes = append(changes, b.tuple(key, name, graphstore.KindValue, was, false))
+				changes = append(changes, b.value(key, name, was, false))
 			case value != "" && value != was:
-				changes = append(changes, b.tuple(key, name, graphstore.KindValue, value, true))
+				changes = append(changes, b.value(key, name, value, true))
 			}
 		}
 		if op.Serves != nil {
@@ -570,11 +501,11 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 		}
 		stays := false
 		for _, was := range placed {
-			if was.ToKind == parent.kind && was.ToID == parent.id {
+			if (nodeKey{kind: graphstore.PostKind(was.ToKind), id: was.ToID}) == parent {
 				stays = true
 				continue
 			}
-			changes = append(changes, b.tuple(key, graphstore.TuplePartOf, was.ToKind, was.ToID, false))
+			changes = append(changes, b.link(key, graphstore.LinkPartOf, was.ToKind, was.ToID, false))
 		}
 		if stays {
 			if there, err := b.standsThere(ctx, key, parent, op.Under, op.After); err != nil || there {
@@ -586,9 +517,9 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 			return err
 		}
 		if !stays {
-			changes = append(changes, b.tuple(key, graphstore.TuplePartOf, parent.kind, parent.id, true))
+			changes = append(changes, b.link(key, graphstore.LinkPartOf, parent.kind, parent.id, true))
 		}
-		changes = append(changes, b.tuple(key, graphstore.AttributePlace, graphstore.KindValue, position, true))
+		changes = append(changes, b.value(key, graphstore.AttributePlace, position, true))
 		b.placed[parent] = true
 	}
 	if len(changes) == 0 && len(notes) == 0 {
@@ -614,7 +545,7 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 			return err
 		}
 		nodes = []graphstore.Node{node}
-		changes = append(changes, b.tuple(key, graphstore.AttributeState, graphstore.KindValue, graphstore.StateSettled, true))
+		changes = append(changes, b.value(key, graphstore.AttributeState, graphstore.StateSettled, true))
 	}
 	return b.write(nodes, append(changes, notes...))
 }
@@ -622,8 +553,8 @@ func (b *batch) change(ctx context.Context, op NodeOperation, key nodeKey, held 
 func (b *batch) refuseUnseen(ctx context.Context, key nodeKey, changes []graphstore.Tuple) error {
 	var kinds []string
 	for _, change := range changes {
-		if !slices.Contains(kinds, change.Kind) {
-			kinds = append(kinds, change.Kind)
+		if !slices.Contains(kinds, change.Name()) {
+			kinds = append(kinds, change.Name())
 		}
 	}
 	rows, err := b.tx.Query(ctx, graphstore.NewestWritersSQL, key.kind, key.id, kinds)

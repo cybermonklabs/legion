@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
 type uploadAnchor struct {
@@ -126,7 +127,7 @@ func sameMarkAttrs(t *testing.T, markType string, got, want pmdoc.MarkAttrs) boo
 	t.Helper()
 	encoded := func(attrs pmdoc.MarkAttrs) string {
 		node := pmdoc.Node{Type: "text", Marks: []pmdoc.Mark{{Type: markType, Attrs: attrs}}}
-		raw, err := node.JSON()
+		raw, err := wholeTree(&node)
 		if err != nil {
 			t.Fatalf("encode mark attributes: %v", err)
 		}
@@ -326,14 +327,14 @@ func TestAnUploadLeavesTheAnchorsOnTheTextItKeeps(t *testing.T) {
 					}
 					continue
 				}
-				from := anchor.range_.From
-				want, err := pmdoc.FindQuote(target, anchor.quote, nil, &from)
+				matches, err := pmdoctest.NearestFirst(pmdoc.NewQuoteFinder(target), anchor.quote, anchor.range_.From)
 				if errors.Is(err, pmdoc.ErrTargetNotFound) {
 					t.Fatalf("the upload drops %q, which the case does not expect to orphan", anchor.quote)
 				}
 				if err != nil {
 					t.Fatalf("find %q in the upload: %v", anchor.quote, err)
 				}
+				want := matches[0]
 				got, quote, found := pmdoc.FindMark(after, string(anchor.kind), anchor.id)
 				if !found || got != want || quote != anchor.quote {
 					t.Errorf("%s %s after the upload covers %q at %+v found=%t, want %q at %+v",

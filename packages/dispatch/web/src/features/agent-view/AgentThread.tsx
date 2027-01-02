@@ -15,7 +15,13 @@ import {
   useAuiState,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
-import { Button, CONTROL_GAP, GrowingTextarea, IconButton } from "@legion/design/ui";
+import {
+  Button,
+  CONTROL_GAP,
+  DisclosureButton,
+  GrowingTextarea,
+  IconButton,
+} from "@legion/design/ui";
 import { armsListTabExit, cancelListTabExit } from "@legion/proof-editor/list-tab-exit";
 import type { TextRange } from "@legion/proof-editor/textarea-history";
 import {
@@ -37,12 +43,12 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { armHeldClick, useReadPress } from "../../components/held-press";
 import { JumpToLatest } from "../../components/JumpToLatest";
 import { ROW_MARKER } from "../../components/row-marker";
 import { TruncatedText } from "../../components/TruncatedText";
 import { resetTextareaHistory, useTextareaHistory } from "../../hooks/textarea-history";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, useNearCards } from "../../lib/near-cards";
 import { rumTracking } from "../../lib/rum";
@@ -55,14 +61,7 @@ import {
 } from "../../lib/textarea-edit";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
-import {
-  cardHoverBorder,
-  selectedCardBg,
-  selectedCardBorder,
-  textMutedOnCanvas,
-  textOptionDescription,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { textMutedOnCanvas, textOptionDescription } from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -77,14 +76,12 @@ import { PendingSendLabel, PendingSendStatus } from "../conversation/PendingSend
 import { textareaListNewline } from "../conversation/textarea-list-keys";
 import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
-import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
-import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { ActivityPills } from "./ActivityPills";
 import type { Activity } from "./activity";
 import {
@@ -101,6 +98,7 @@ import { type ReferenceKeys, ReferenceTriggers, writeTriggerPick } from "./Refer
 import { ReasoningBody, ReasoningThread, ReasoningTurn, useColumnWidth } from "./reasoning-body";
 import { settleDraftAttachment } from "./settle-draft-attachment";
 import { SHELL_OUTPUT_PART, ShellOutputPart } from "./shell-output-part";
+import { TriggerList, TriggerRow } from "./TriggerList";
 import { ToolPart } from "./tool-parts";
 import { ToolRunsProvider, useMessageRuns } from "./tool-run-store";
 import { ToolRunParts } from "./tool-runs";
@@ -149,15 +147,14 @@ const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
   const wordsId = useId();
   return (
     <div className={`my-1 text-xs ${textMutedOnCanvas}`} data-testid="agent-reasoning">
-      <DisclosureToggle
-        controls={wordsId}
-        expanded={expanded}
-        label={
-          thinking ? "Thinking…" : seconds === undefined ? "Reasoning" : `Thought for ${seconds} s`
-        }
-        onToggle={() => setExpanded((open) => !open)}
-        testId="agent-reasoning-toggle"
-      />
+      <DisclosureButton
+        aria-controls={wordsId}
+        data-testid="agent-reasoning-toggle"
+        onClick={() => setExpanded((open) => !open)}
+        open={expanded}
+      >
+        {thinking ? "Thinking…" : seconds === undefined ? "Reasoning" : `Thought for ${seconds} s`}
+      </DisclosureButton>
       {expanded ? <ReasoningBody id={wordsId} text={text} /> : <div id={wordsId} />}
     </div>
   );
@@ -464,12 +461,6 @@ function matchingCommands(
 }
 
 function CommandItem({ index, item }: { index: number; item: Unstable_TriggerItem }): ReactNode {
-  const highlighted = unstable_useTriggerPopoverScopeContext().highlightedIndex === index;
-  const row = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const highlightedRow = row.current;
-    if (highlighted && highlightedRow !== null) placeInView(highlightedRow, { block: "nearest" });
-  }, [highlighted]);
   const note =
     itemMode(item) !== undefined
       ? "delivery mode"
@@ -477,25 +468,19 @@ function CommandItem({ index, item }: { index: number; item: Unstable_TriggerIte
         ? "terminal only"
         : undefined;
   return (
-    <ComposerPrimitive.Unstable_TriggerPopoverItem
-      className={`flex min-h-11 w-full flex-col rounded-lg border px-3 py-2 text-left text-sm ${cardHoverBorder} ${
-        highlighted ? `${selectedCardBg} ${selectedCardBorder}` : card
-      }`}
-      index={index}
-      item={item}
-      onMouseDown={(event) => event.preventDefault()}
-      ref={row}
-    >
-      <span className="flex items-baseline gap-2 self-stretch">
-        <span className={`font-medium ${textPrimaryOnSurface}`}>{item.label}</span>
-        {note === undefined ? null : (
-          <span className={`text-xs ${textOptionDescription}`}>{note}</span>
+    <TriggerRow index={index} item={item}>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex items-baseline gap-2">
+          <span className="min-w-0 font-medium wrap-anywhere">{item.label}</span>
+          {note === undefined ? null : (
+            <span className={`text-xs ${textOptionDescription}`}>{note}</span>
+          )}
+        </span>
+        {item.description === undefined ? null : (
+          <span className={`text-xs ${textOptionDescription}`}>{item.description}</span>
         )}
       </span>
-      {item.description === undefined ? null : (
-        <span className={`self-stretch text-xs ${textOptionDescription}`}>{item.description}</span>
-      )}
-    </ComposerPrimitive.Unstable_TriggerPopoverItem>
+    </TriggerRow>
   );
 }
 
@@ -591,13 +576,7 @@ function SlashCommands({
   );
   const matcher = useMemo(() => slashAtCaret(commands, modes, triggerOffset), [commands, modes]);
   return (
-    <ComposerPrimitive.Unstable_TriggerPopover
-      adapter={adapter}
-      aria-label="Slash commands"
-      char={SLASH}
-      className={`absolute right-0 bottom-full left-0 z-(--layer-popup) mb-2 flex max-h-72 flex-col gap-1 overflow-y-auto rounded-lg border p-1 shadow-lg ${card}`}
-      matcher={matcher}
-    >
+    <TriggerList adapter={adapter} aria-label="Slash commands" char={SLASH} matcher={matcher}>
       <ComposerPrimitive.Unstable_TriggerPopover.Directive formatter={formatter} />
       <SlashPicks
         formatter={formatter}
@@ -610,7 +589,7 @@ function SlashCommands({
           items.map((item, index) => <CommandItem index={index} item={item} key={item.id} />)
         }
       </ComposerPrimitive.Unstable_TriggerPopoverItems>
-    </ComposerPrimitive.Unstable_TriggerPopover>
+    </TriggerList>
   );
 }
 
@@ -618,19 +597,25 @@ function HistoryPageButton({
   disabled,
   label,
   load,
+  retryName,
 }: {
   disabled: boolean;
   label: string;
   load?: (() => Promise<void>) | undefined;
+  retryName?: string | undefined;
 }): ReactNode {
   const { onClick } = useReadPress(disabled, () => load?.());
+  const retries = retryName !== undefined;
   return (
-    <div className="mt-1 xl:any-pointer-coarse:mt-2">
+    <div
+      className={`mt-1 xl:any-pointer-coarse:mt-2 ${retries ? "flex items-center any-pointer-coarse:min-h-11" : ""}`}
+    >
       <Button
+        aria-label={retryName}
         onClick={onClick}
         pending={disabled}
         tabIndex={disabled ? -1 : undefined}
-        variant="secondary"
+        variant={retries ? "link" : "secondary"}
       >
         {label}
       </Button>
@@ -668,19 +653,21 @@ function EarlierTurnsControl({
 
 function MissingTurnsControl({ control }: { control: GapControl }): ReactNode {
   const error = control.kind === "gap" && control.error;
+  const refused = control.kind === "gap" && control.refused === true;
   return (
     <div className="pb-2" data-testid="agent-history-gap">
       <div className={`text-sm ${error ? dangerText : textMutedOnCanvas}`} role="status">
         <p>{error ? "Could not load missing turns." : "Some turns may be missing."}</p>
         {control.kind === "unavailable" ? <p>This session cannot send earlier turns.</p> : null}
       </div>
-      {control.kind !== "unavailable" ? (
+      {control.kind === "unavailable" || refused ? null : (
         <HistoryPageButton
           disabled={control.kind !== "gap" || control.disabled}
-          label={error ? "Retry missing turns" : "Load missing turns"}
+          label={error ? "Retry" : "Load missing turns"}
           load={control.kind === "gap" ? control.load : undefined}
+          retryName={error ? "Retry missing turns" : undefined}
         />
-      ) : null}
+      )}
     </div>
   );
 }
@@ -691,7 +678,7 @@ function historyRowsKey(
 ): string {
   const rows = [top === undefined ? "" : `${top.kind} ${top.kind === "page" && top.error}`];
   for (const [id, gap] of gaps ?? []) {
-    rows.push(`${id} ${gap.kind} ${gap.kind === "gap" && gap.error}`);
+    rows.push(`${id} ${gap.kind} ${gap.kind === "gap" && `${gap.error} ${gap.refused}`}`);
   }
   return rows.join("\n");
 }
@@ -829,8 +816,13 @@ export function AgentTranscript({
   });
   const columnWidth = useColumnWidth(turnList);
   const reasoningThread = useMemo(
-    () => ({ holdLine: follow.holdLine, turns: nearTurns, width: columnWidth }),
-    [columnWidth, follow.holdLine, nearTurns]
+    () => ({
+      holdLine: follow.holdLine,
+      landOn: follow.landOn,
+      turns: nearTurns,
+      width: columnWidth,
+    }),
+    [columnWidth, follow.holdLine, follow.landOn, nearTurns]
   );
   const renderMessage = useCallback(
     ({ message }: { message: MessageState }) => {
@@ -912,8 +904,11 @@ export function AgentTranscript({
             ref={floorSpacer}
           />
         </ThreadPrimitive.Viewport>
-        {follow.atEnd ? null : (
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2" ref={jumpRef}>
+        <div
+          className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2"
+          ref={jumpRef}
+        >
+          {follow.atEnd ? null : (
             <JumpToLatest
               fresh={follow.newCount}
               jump={() => {
@@ -921,8 +916,8 @@ export function AgentTranscript({
                 return null;
               }}
             />
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </ErrorBoundary>
   );
@@ -1157,16 +1152,14 @@ export function AgentThread({
               />
               {}
               {phone && (typing || !boxEmpty) ? (
-                <span className={`inline-flex shrink-0 ${typing ? "" : "rotate-180"}`}>
-                  <IconButton
-                    icon="chevron-down"
-                    label={keyboardLabel}
-                    onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
-                    onMouseDown={(event) => event.preventDefault()}
-                    title={keyboardLabel}
-                    variant="secondary"
-                  />
-                </span>
+                <IconButton
+                  icon={typing ? "chevron-down" : "chevron-up"}
+                  label={keyboardLabel}
+                  onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
+                  onMouseDown={(event) => event.preventDefault()}
+                  title={keyboardLabel}
+                  variant="secondary"
+                />
               ) : null}
               {}
               <Button

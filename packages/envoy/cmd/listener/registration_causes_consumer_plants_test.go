@@ -52,7 +52,7 @@ func plantFilterUnconfirmed(t *testing.T) {
 		}
 	})
 	unjudged = b.logCount(causeFilterUnjudged, s.id)
-	if err := c.a.consumers.UpdateFilter(testwait.Context(t), s.id, []string{contracts.LegacyAgentSubject(s.id)}); err != nil {
+	if _, err := c.a.consumers.UpdateFilter(testwait.Context(t), s.id, []string{contracts.LegacyAgentSubject(s.id)}); err != nil {
 		t.Fatalf("set the consumer's filter before B's refollow: %v", err)
 	}
 	if err := b.deps.consumers.refollow(testwait.Context(t), b.deps, s.id); err != nil {
@@ -190,11 +190,11 @@ func plantConsumerRecreated(t *testing.T) {
 	c.register(t, s, "the heartbeat after that full registration", wantUnchangedPath)
 
 	b := c.second(t, causeRigConfig{})
-	js := c.js(t)
+	conn := c.connect(t)
 	var deleted atomic.Bool
 	b.hooks.afterRepairPlan.set(func(string) {
 		if deleted.CompareAndSwap(false, true) {
-			if err := js.DeleteConsumer(bus.Stream, s.consumer); err != nil {
+			if err := deleteStoredConsumer(t, conn, s.consumer); err != nil {
 				t.Errorf("delete the consumer of %s under the second listener's repair: %v", s.id, err)
 			}
 		}

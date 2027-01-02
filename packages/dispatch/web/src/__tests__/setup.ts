@@ -15,9 +15,7 @@ import { loadPanelParts } from "../components/panel-parts-store";
 import { resetSendTakes } from "../features/agent-view/send-takes";
 import { resetTreeLineStores } from "../features/conversation-tree/tree-line-store";
 import { resetFormRefusals } from "../features/doc/form-refusals";
-import { resetWhereThePageLeftIt } from "../features/doc/readers-place";
 import { resetAnswerDrafts } from "../features/inbox/answer-drafts";
-import { resetDraftStorage } from "../features/inbox/draft-store";
 import { resetReplyDrafts } from "../features/inbox/reply-drafts";
 import { resetPinState } from "../features/issue/pin-write";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
@@ -25,10 +23,12 @@ import { resetKnownSessions } from "../features/refs/known-sessions";
 import { resetOpenedHits } from "../features/search/opened-hits";
 import { loadDialogParts } from "../features/shell/dialog-parts-store";
 import { resetQuotes } from "../features/threads/quote-reply";
+import { resetDraftStorage } from "../features/writes/draft-store";
 import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
 import { resetFirstLoads } from "../lib/first-load";
 import { resetReadObservation } from "../lib/read-observation";
+import { resetWhereThePageLeftIt } from "../lib/readers-place";
 import { readAppStyles } from "../theme/read-app-styles";
 import {
   failOnActMessages,

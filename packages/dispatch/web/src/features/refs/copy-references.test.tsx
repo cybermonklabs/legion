@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type { CommentRead, IssueReferenceSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -6,7 +7,6 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree, snippetTree } from "../../__tests__/display-trees";
 import { TEST_ORIGIN } from "../../__tests__/register-dom";
 import { ApiError, api } from "../../api/client";
-import type { CommentRead, IssueReferenceSummary } from "../../api/types";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { Publisher, publishedNames } from "../issue-page/projection-fixture";
 import { RowText } from "../issue-page/RowText";
@@ -207,7 +207,7 @@ test("formatted agent prose localizes as one instant and keeps a split filename 
   const filename = "snapshot-2026-03-08T06:30:00Z.log";
   const markdown =
     "Set for 2026-03-08 **06:30:00 UTC**. See snapshot-**2026-03-08T06:30:00Z**.log.";
-  const source = textSourceOf("message", COMMENT_ID, undefined, undefined, "session");
+  const source = textSourceOf("comment", COMMENT_ID, undefined, undefined, "session");
   const view = page(
     <>
       <div data-testid="heading">

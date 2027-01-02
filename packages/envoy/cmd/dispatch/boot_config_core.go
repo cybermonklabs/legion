@@ -108,8 +108,8 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot = collectBootTextversionsCore(env, boot, problems)
 	boot = collectBootDocumentsCore(env, boot, problems)
 	boot = collectBootVersionsCore(env, boot, problems)
+	boot = collectBootTableCopies(env, boot, problems)
 	boot = collectBootTextversionsPause(env, boot, problems)
-	boot = collectBootSearchHedge(env, boot, problems)
 	boot = collectBootSearchMeaning(env, boot, problems)
 	boot = collectBootIssuesStreamBound(env, boot, problems)
 	boot = collectBootSearchCore(env, boot, problems)
@@ -160,8 +160,6 @@ func fillOff(env settingValues, name string) (bool, error) {
 	value, err := onOffSetting(env, name)
 	return value == "off", err
 }
-
-var errHedgeBesideTheArms = errors.New("DISPATCH_SEARCH_HEDGE_AFTER and DISPATCH_MEANING_VECTOR_ARMS=on are both set: with the arms on, a search already runs its keyword read beside its vector arms on a second connection, and the hedge would repeat that read on a third; unset DISPATCH_SEARCH_HEDGE_AFTER or set DISPATCH_MEANING_VECTOR_ARMS=off")
 
 func settingOn(env settingValues, name string) (bool, error) {
 	value, err := onOffSetting(env, name)

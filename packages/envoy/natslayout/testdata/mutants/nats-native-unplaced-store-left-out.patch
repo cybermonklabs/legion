@@ -1,0 +1,14 @@
+# nats-native-unplaced-store-left-out: a store of the new servers that has no account is left out without an error.
+# package: ./natslayout/
+# must fail: TestAnUnknownStoreStopsTheNativeLayout/a-store-without-an-account
+--- a/packages/envoy/natslayout/native.go
++++ b/packages/envoy/natslayout/native.go
+@@ -52,7 +52,7 @@
+ 	}
+ 	for _, stream := range streams {
+ 		if !slices.ContainsFunc(placed, func(st nativeStore) bool { return st.stream == stream && st.account != "" }) {
+-			return nil, fmt.Errorf("natslayout: %s stands on the new servers, and %s gives it no account", stream, StepNative)
++			continue
+ 		}
+ 	}
+ 	return slices.DeleteFunc(placed, func(st nativeStore) bool { return !slices.Contains(streams, st.stream) }), nil

@@ -14,7 +14,7 @@ import (
 
 const databaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
-// A cut is due when the count in the log of coldmigration_test reaches the 12 s figure, which the
+// A cut is due when the count in the log of coldmigration_test reaches the figure of Mark, which the
 // log gives too: above the bound, coldmigration_test fails in main's own run
 // (.github/workflows/main-cache.yaml) for each change that reaches the store, and a cut can have to
 // wait for a deploy. A baseline takes many blocks of its own, so a cut gains little until many files

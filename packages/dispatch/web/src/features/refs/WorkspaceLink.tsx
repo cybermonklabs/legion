@@ -2,13 +2,13 @@ import {
   createContext,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
+  type Ref,
   useContext,
   useEffect,
 } from "react";
 import { Link, type LinkProps } from "react-router-dom";
-
+import { isPlainClick, opensInThisTab } from "../../lib/plain-click";
 import { parseAgentLivePath } from "./page-routes";
-import { isPlainClick, opensInThisTab } from "./picture-lightbox";
 
 export interface AgentWorkspaceLinkState {
   activeSession: string | null;
@@ -65,7 +65,10 @@ export function useWorkspaceDocumentLinks(workspace: AgentWorkspaceLinkState): v
   }, [workspace]);
 }
 
-export function WorkspaceLink({ onClick, ...props }: LinkProps): ReactNode {
+export function WorkspaceLink({
+  onClick,
+  ...props
+}: LinkProps & { readonly ref?: Ref<HTMLAnchorElement> }): ReactNode {
   const workspace = useContext(AgentWorkspaceNavigation);
   return (
     <Link

@@ -79,7 +79,7 @@ export default function DashboardTab({
     .slice(0, drawn)
     .flatMap((item) => (item.kind === "thread" ? [item.row] : []));
   const threads = useQueries({
-    queries: shownThreads.map((row) => threadQuery(issueKey, row)),
+    queries: shownThreads.map((row) => threadQuery(row)),
     combine: threadReads,
   });
   const texts = useMemo(
@@ -135,7 +135,7 @@ export default function DashboardTab({
       <NoTooltips>
         <PublishedReferenceNames published={names.published}>
           <div
-            className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
+            className={`space-y-6 rounded-lg border p-4 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
             ref={walkRoot}
           >
             <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />

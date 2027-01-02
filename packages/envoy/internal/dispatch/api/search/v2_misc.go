@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -76,7 +77,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"For a search at a past time, use GET /api/v1/search/results with as_of. "+
 	"That search finds comments and documents by their words alone, without own-window meaning scores or block_id. "+
 	"A past-time search of those kinds alone takes no meaning slot, makes no embedding call and answers with no degraded marker. "+
-	"Issues, asks and messages at a past time still match by words and meaning. degraded names why a search that wanted meaning answered "+
+	"Issues and asks at a past time still match by words and meaning. degraded names why a search that wanted meaning answered "+
 	"by keywords alone, or says that a search index is still being built. Ordered by score, then "+
 	"recency, then id, unless a reranker orders them. limit 1 to %d (default %d) and offset. "+
 	"A q under 2 characters that is not a digit, or a from not before to, is 400 INVALID_QUERY. A q over "+
@@ -156,7 +157,7 @@ func (s *Server) searchResultsV2(w http.ResponseWriter, r *http.Request) {
 	if parameters.Until != nil {
 		filters.To = parameters.Until.Format(time.RFC3339Nano)
 	}
-	core.WriteJSON(w, http.StatusOK, searchResultsV2{
+	routing.WriteJSON(w, http.StatusOK, searchResultsV2{
 		Page:      core.NewPage(response.Results, response.Total, query.PageQuery),
 		Reachable: response.Reachable, TotalCapped: response.TotalCapped, TookMS: response.TookMS, Degraded: response.Degraded,
 		RerankFallback: response.RerankFallback,

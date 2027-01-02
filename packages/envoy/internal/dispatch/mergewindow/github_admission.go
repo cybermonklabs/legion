@@ -13,10 +13,11 @@ import (
 
 // AdmissionProducer names the check runs of Dispatch's own that the admission treats apart. App and
 // Check are the check the caller will publish after admission: App identifies that producer, not
-// the App that reads the pull request, and no source is exempt when App is zero. DispatchApp is
-// Dispatch's own GitHub App, which the setting DISPATCH_APP_ID names: a required `Dispatch
-// verification` counts only from it, beside each App the rules take it from, and with
-// DispatchApp zero it never passes.
+// the App that reads the pull request, and with App zero no source of Check is exempt. DispatchApp
+// is Dispatch's own GitHub App, which the setting DISPATCH_APP_ID names: a required `Dispatch
+// verification` counts only from it, beside each App the rules take it from, and with DispatchApp
+// zero it never passes. Readiness counts no `merge-window` run from DispatchApp, the App the window
+// posts that check with.
 type AdmissionProducer struct {
 	App         int64
 	Check       string
@@ -40,6 +41,16 @@ func (p AdmissionProducer) ownsName(name string) bool {
 	return p.App > 0 && p.Check != "" && name == p.Check
 }
 
+func (p AdmissionProducer) ownApp(name string) int64 {
+	switch {
+	case p.ownsName(name):
+		return p.App
+	case name == checknames.MergeWindowCheck && p.DispatchApp > 0:
+		return p.DispatchApp
+	}
+	return 0
+}
+
 // WindowReadiness applies the GitHub rule without withdrawing a confirmed queue entry.
 func WindowReadiness(pr PullRequest, base string, producer AdmissionProducer, policy AdmissionPolicy) Readiness {
 	if queuedAndRead(&pr) {
@@ -55,7 +66,7 @@ func WindowReadiness(pr PullRequest, base string, producer AdmissionProducer, po
 func (pr *PullRequest) gitHubReadinessAt(base string) *GitHubReadiness {
 	o := pr.GitHubReadiness
 	if o == nil || pr.Head == "" || o.Head != pr.Head || o.BaseRef != pr.BaseRef ||
-		base == "" || o.Base != base && !pr.ReadinessBeforePush || slices.Contains(pr.Unread, UnreadState) || pr.ReadOwedSince != nil {
+		base == "" || (o.Base != base || o.BaseBehindRead) && !pr.ReadinessBeforePush || StateUnread(*pr) {
 		return nil
 	}
 	return o
@@ -63,6 +74,13 @@ func (pr *PullRequest) gitHubReadinessAt(base string) *GitHubReadiness {
 
 func (pr PullRequest) owedReadFact() string {
 	return fmt.Sprintf("the GitHub facts of #%d, not read since %s", pr.Number, pr.ReadOwedSince.UTC().Format(time.RFC3339))
+}
+
+// StateUnread is whether p's GitHub state is not read now: its last read failed (UnreadState), or
+// a read it owes has passed GitHubReadBound (ReadOwedSince). Its draft flag is then the last
+// read's, and GitHub may have changed it since.
+func StateUnread(p PullRequest) bool {
+	return slices.Contains(p.Unread, UnreadState) || p.ReadOwedSince != nil
 }
 
 // GitHubAdmission evaluates only the observed GitHub facts. It cannot authorize an enqueue,
@@ -125,8 +143,7 @@ func admissionChecks(pr PullRequest, o *GitHubReadiness, producer AdmissionProdu
 		if verification && producer.DispatchApp > 0 && !slices.Contains(pins, producer.DispatchApp) {
 			pins = append(slices.Clone(pins), producer.DispatchApp)
 		}
-		own := producer.ownsName(name)
-		if own && len(pins) == 1 && pins[0] == producer.App {
+		if app := producer.ownApp(name); app > 0 && len(pins) == 1 && pins[0] == app {
 			continue
 		}
 		if o.HeadChecks == nil || o.HeadChecks.Commit != pr.Head || o.MergeChecks == nil || o.MergeChecks.Commit == "" {
@@ -148,10 +165,7 @@ func admissionChecks(pr PullRequest, o *GitHubReadiness, producer AdmissionProdu
 			}
 			checks = o.MergeChecks.Contexts
 		}
-		app := int64(0)
-		if own {
-			app = producer.App
-		}
+		app := producer.ownApp(name)
 		if why := requiredGitHubCheck(name, pins, app, checks); why != "" {
 			return Readiness{Failed: name, Reason: "the required check " + name + " " + why, Copied: true}
 		}

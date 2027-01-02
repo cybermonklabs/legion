@@ -14,8 +14,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -41,8 +39,8 @@ func startRightHub(t *testing.T) *rightHub {
 			now := time.Now()
 			return rightAccount, false, now, now.Add(50 * time.Minute), nil
 		},
-		func(ctx context.Context, deps natscallout.Deps, services []config.NATSService, request natscallout.Request) (natscallout.Decision, error) {
-			decision, err := natscallout.Decide(ctx, deps, services, request)
+		func(ctx context.Context, deps testnatscallout.Deps, services []testnatscallout.Service, request testnatscallout.Request) (testnatscallout.Decision, error) {
+			decision, err := testnatscallout.Decide(ctx, deps, services, request)
 			if h.refuses.Load() {
 				decision.Grant.SubscribeDeny = append(slices.Clone(decision.Grant.SubscribeDeny), rightReplies)
 			}

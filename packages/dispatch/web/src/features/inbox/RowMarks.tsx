@@ -1,15 +1,23 @@
-import { KindGlyph } from "@legion/design/ui";
+import type { ApprovalGateLine, ArtifactApproval, InboxThreadType } from "@legion/contracts";
+import { Sign, type SignProps } from "@legion/design/forms";
 import type { ReactNode } from "react";
 
-import type { ApprovalGateLine, ArtifactApproval, InboxThreadType } from "../../api/types";
-import { approvalPillClassName } from "../../components/Pill";
 import { badgeMed } from "../../theme/classes";
-import { APPROVAL_NOT_REQUESTED_LABEL, approvalLabel } from "../doc/ApprovalChip";
+import {
+  APPROVAL_NOT_REQUESTED_LABEL,
+  ApprovalText,
+  approvalLabel,
+  approvalRequested,
+} from "../doc/ApprovalChip";
 import { gateStepLabel } from "../issue/gated-steps";
-import { inboxFilterType } from "../refs/routes";
+import { type InboxRowType, inboxFilterType } from "../refs/routes";
 import { TYPE_LABELS } from "./grouping";
 
-export function RowKindIcon({ type }: { type: InboxThreadType }): ReactNode {
+export function threadSign(type: InboxThreadType): SignProps["sign"] {
+  return type === "check-in" ? "comment" : type;
+}
+
+export function RowKindIcon({ type }: { type: InboxRowType }): ReactNode {
   return (
     <span
       aria-label={TYPE_LABELS[inboxFilterType(type)]}
@@ -18,16 +26,16 @@ export function RowKindIcon({ type }: { type: InboxThreadType }): ReactNode {
       role="img"
     >
       <span aria-hidden="true" className="grid">
-        <KindGlyph kind={type} />
+        <Sign sign={threadSign(type)} />
       </span>
     </span>
   );
 }
 
 export function gateLineWords(approval: ArtifactApproval | null, showScope = true): string {
-  return approval === null || approval.state === "draft"
-    ? APPROVAL_NOT_REQUESTED_LABEL
-    : approvalLabel(approval, undefined, showScope);
+  return approvalRequested(approval)
+    ? approvalLabel(approval, undefined, showScope)
+    : APPROVAL_NOT_REQUESTED_LABEL;
 }
 
 export function gateLineState(state: ArtifactApproval["state"]): string {
@@ -36,8 +44,10 @@ export function gateLineState(state: ArtifactApproval["state"]): string {
 
 export function RowApprovalMark({
   gate,
+  tooltip,
 }: {
   gate: readonly ApprovalGateLine[] | undefined;
+  tooltip: boolean;
 }): ReactNode {
   if (gate === undefined) return null;
   const line = gate.find((line) => line.approval?.state !== "approved") ?? gate.at(-1);
@@ -45,12 +55,13 @@ export function RowApprovalMark({
   const state = line.approval?.state ?? "draft";
   const step = gate.length > 1 ? gateStepLabel(line.step) : undefined;
   const words = gateLineWords(line.approval, false);
+  const label = step === undefined ? words : `${step} · ${words}`;
   return (
-    <span
-      className={`${approvalPillClassName(state, "compact")} shrink-0 whitespace-nowrap`}
+    <ApprovalText
       data-inbox-approval={gateLineState(state)}
-    >
-      {step === undefined ? words : `${step} · ${words}`}
-    </span>
+      label={label}
+      state={state}
+      title={tooltip ? label : undefined}
+    />
   );
 }

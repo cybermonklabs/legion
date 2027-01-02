@@ -181,7 +181,7 @@ func TestAFinalJobListingProofAloneLogsNoDeliveryChange(t *testing.T) {
 	}
 	before := latestChange(t, ctx, pool)
 
-	if err := UpsertRunJobs(ctx, pool, run.Repo, run.RunID, run.RunAttempt, jobs, ListedAfterEnd(run.RunAttempt)); err != nil {
+	if err := UpsertRunJobs(ctx, pool, run.Repo, run.RunID, run.RunAttempt, jobs, listedAfterEndNaming(run.RunAttempt)); err != nil {
 		t.Fatalf("store the final listing of the same jobs: %v", err)
 	}
 	requireStoredFinalJobAttempt(t, ctx, pool, runID, 1)

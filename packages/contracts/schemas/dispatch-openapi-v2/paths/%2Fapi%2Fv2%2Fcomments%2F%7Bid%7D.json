@@ -140,6 +140,7 @@
     },
     "x-auth": "any",
     "x-refusal-codes": {
+      "ACTOR_SESSION_MISMATCH": 403,
       "APPROVE_ONLY_TOKEN": 403,
       "AS_OF_TOKEN_NOT_SERVED": 403,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
@@ -150,6 +151,7 @@
       "BROKER_UNAVAILABLE": 503,
       "COMMENT_NOT_FOUND": 404,
       "DEPLOYS_ONLY_TOKEN": 403,
+      "ENVOY_UNAVAILABLE": 503,
       "IDENTITY_ERROR": 500,
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
@@ -164,6 +166,7 @@
       "READ_ONLY_TOKEN": 403,
       "REQUEST_TIMEOUT": 503,
       "RESULTS_ONLY_TOKEN": 403,
+      "SESSION_REQUIRED": 400,
       "SIGNIN_UNAVAILABLE": 503,
       "THREAD_FORBIDDEN": 403,
       "TOKEN_EXPIRED": 401,
@@ -330,6 +333,32 @@
             }
           }
         }
+      },
+      "410": {
+        "description": "Gone",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ArtifactDeletedBodyProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
+                }
+              ]
+            }
+          }
+        }
       }
     },
     "x-auth": "any",
@@ -338,6 +367,7 @@
       "ACTOR_SESSION_MISMATCH": 403,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
+      "ARTIFACT_DELETED": 410,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
       "BROKER_TOKEN_NOT_ACTIVE": 401,
       "BROKER_TOKEN_NOT_A_SESSION": 401,
@@ -361,6 +391,7 @@
       "ID_AMBIGUOUS": 409,
       "INTERNAL": 500,
       "INVALID_JSON": 400,
+      "INVALID_MARKDOWN": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
       "JSON_CONTENT_TYPE": 415,
@@ -369,6 +400,7 @@
       "KEY_IN_FLIGHT": 409,
       "KEY_REUSED": 422,
       "LOGIN_CHANGED": 409,
+      "NOT_AN_ISSUE_MESSAGE": 409,
       "NOT_AUTHOR": 403,
       "NOT_FOUND": 404,
       "NO_IDENTITY": 401,
@@ -389,11 +421,11 @@
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "STALE_EPOCH": 409,
-      "THREAD_FORBIDDEN": 403,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   },
@@ -588,6 +620,7 @@
       "INTERNAL": 500,
       "INVALID_COMMENT": 400,
       "INVALID_JSON": 400,
+      "INVALID_MARKDOWN": 400,
       "INVALID_QUERY": 400,
       "INVALID_UTF8": 400,
       "JSON_CONTENT_TYPE": 415,
@@ -597,6 +630,7 @@
       "KEY_REUSED": 422,
       "LOGIN_CHANGED": 409,
       "NODE_CHANGED": 409,
+      "NOT_AN_ISSUE_MESSAGE": 409,
       "NOT_AUTHOR": 403,
       "NOT_FOUND": 404,
       "NO_IDENTITY": 401,
@@ -615,11 +649,11 @@
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "STALE_EPOCH": 409,
-      "THREAD_FORBIDDEN": 403,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
       "TRANSACTION_TIMEOUT": 503,
-      "UNAUTHORIZED": 401
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

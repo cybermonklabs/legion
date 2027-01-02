@@ -38,6 +38,8 @@ func TestFakeChecksFail(t *testing.T) {
 		{"same", "fake-field socket POST /send /key same"},
 		{"distinct", "fake-field socket POST /send /m distinct"},
 		{"contact gaps", "fake-contact-gaps socket 60000 70000"},
+		{"contact gaps of the first two", "fake-contact-gaps socket 60000 70000 2"},
+		{"fewer contacts than the first", "fake-contact-gaps socket 0 70000 5"},
 		{"request gaps", "fake-request-gaps socket POST /send 60000 70000"},
 		{"one instant", "fake-request-gaps socket POST /other 0 70000"},
 		{"present", "! fake-field socket POST /send /key 1"},

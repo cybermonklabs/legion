@@ -445,6 +445,34 @@ func TestAnUnreadKnownRecordCannotAuthorizePrivateCleanup(t *testing.T) {
 	}
 }
 
+func TestASessionWithNoTokenIsGrantedNoPrivateTopicWhileTheKnownStoreIsClosed(t *testing.T) {
+	t.Parallel()
+	const open, followed = "ses_shared_while_the_store_is_closed", "notifications.team.open"
+	for _, state := range []string{knownStoreGone, knownStoreNotOpen} {
+		t.Run(state, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			requireStatus(t, rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(open, "epoch-1", followed)), http.StatusOK, "register the session with no token of its own")
+			rig.makePrivate(t, "PRIV")
+			mailAuthorizationKnownStore(t, rig, state)
+			before, filters := mailAuthorizationState(t, rig, open), mailAuthorizationFilters(t, rig, open)
+
+			answer := rig.callShared(t, http.MethodPost, subscribeRoute, consumerRegistration(open, "epoch-1", followed, privTopic))
+
+			requireStatus(t, answer, http.StatusServiceUnavailable, "the registration that asks for a private project's topic")
+			if retry := answer.Header().Get("Retry-After"); retry != "1" || !strings.Contains(answer.Body.String(), listenerwire.CodeKnownRecordUnreadable) {
+				t.Errorf("the registration is answered %s with Retry-After %q, want %s with Retry-After 1", answer.Body.String(), retry, listenerwire.CodeKnownRecordUnreadable)
+			}
+			if after := mailAuthorizationState(t, rig, open); !reflect.DeepEqual(after, before) {
+				t.Errorf("the refused registration changed the stored state: before %+v, after %+v", before, after)
+			}
+			if after := mailAuthorizationFilters(t, rig, open); !slices.Equal(after, filters) {
+				t.Errorf("the refused registration changed the consumer: %v -> %v", filters, after)
+			}
+		})
+	}
+}
+
 func TestAnAuthorizedPrivateRefusalPreservesPublicFollowsAndCanRegisterAgain(t *testing.T) {
 	t.Parallel()
 	for _, proof := range []bool{false, true} {
@@ -829,17 +857,22 @@ func TestAnOwnedSubagentRepeatKeepsItsStoredCopy(t *testing.T) {
 	rig.makePrivate(t, "PRIV")
 	rig.makePrivate(t, "OTHER")
 	var first contracts.Envelope
-	for i, words := range []string{"the original words", "replacement words"} {
+	for i, words := range []string{"the original words", "the original words", "replacement words"} {
 		answer := rig.call(t, http.MethodPost, owner, sendRoute, fmt.Sprintf(`{"target_session":"ses_authorization_recipient","source_session":%q,"message":%q,"idempotency_key":"authorization-alias-repeat"}`, alias, words))
 		requireStatus(t, answer, http.StatusOK, "send by the owner's subagent")
 		var response listenerwire.SendResponse
 		if err := json.Unmarshal(answer.Body.Bytes(), &response); err != nil {
 			t.Fatal(err)
 		}
-		if i == 0 {
+		switch {
+		case i == 0:
 			first = response.Envelope
-		} else if !response.Duplicate || response.EventID != first.EventID || response.PayloadSummary != first.PayloadSummary {
-			t.Errorf("the owner's repeat did not return its stored copy: %s", answer.Body.String())
+		case words == first.PayloadSummary:
+			if !response.Duplicate || response.EventID != first.EventID || response.PayloadSummary != first.PayloadSummary {
+				t.Errorf("the owner's repeat did not return its stored copy: %s", answer.Body.String())
+			}
+		case !response.Duplicate || strings.Contains(answer.Body.String(), first.PayloadSummary):
+			t.Errorf("the owner's other words under its key were answered %s, want the key taken and nothing of the stored copy", answer.Body.String())
 		}
 	}
 }

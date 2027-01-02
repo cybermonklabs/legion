@@ -1,9 +1,9 @@
 import { afterEach, expect, jest, test } from "bun:test";
+import type { MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
-
 import { jump } from "../../__tests__/fake-clock";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
@@ -11,7 +11,6 @@ import { answerRequests } from "../../__tests__/network";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { ApiError } from "../../api/client";
 import { myRepliesOwnerQuery, whoAmIQuery } from "../../api/queries";
-import type { MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { replyRow as row } from "./replies-fixture";
 import { useMarkThreadRead } from "./useMarkThreadRead";
 

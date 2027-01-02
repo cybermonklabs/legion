@@ -2,7 +2,7 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { act, render } from "@testing-library/react";
 import { type ReactNode, useState } from "react";
 
-import { thePageLeftItThere } from "../doc/readers-place";
+import { thePageLeftItThere } from "../../lib/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { useFollowLatest } from "./use-follow-latest";
 
@@ -14,7 +14,9 @@ const COMPOSER_HEIGHT = 140;
 const NEWEST_TURN_DOC_TOP = 300;
 const RESTING_SCROLL_Y = NEWEST_TURN_DOC_TOP - COMPOSER_HEIGHT;
 
-function installScrollLayoutMocks(): { restore: () => void } {
+function installScrollLayoutMocks(
+  bottomOf: (element: Element) => number | undefined = () => undefined
+): { restore: () => void } {
   const rectSpy = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
@@ -24,7 +26,7 @@ function installScrollLayoutMocks(): { restore: () => void } {
     const height = isComposer ? COMPOSER_HEIGHT : isTurn ? 50 : 0;
     const top = docTop - window.scrollY;
     return {
-      bottom: top + height,
+      bottom: (bottomOf(this) ?? docTop + height) - window.scrollY,
       height,
       left: 0,
       right: 100,
@@ -99,6 +101,43 @@ test("puts the newest turn at the top of the viewport when the composer is fixed
   } finally {
     unmount?.();
     layout.restore();
+    if (scrollY === undefined) {
+      Reflect.deleteProperty(window, "scrollY");
+    } else {
+      Object.defineProperty(window, "scrollY", scrollY);
+    }
+  }
+});
+
+test("a short conversation lands where its own end lets it, as if nothing stood at the page's foot", () => {
+  const scrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+  const layout = installScrollLayoutMocks((element) => {
+    if (element.hasAttribute("data-page-foot")) return 1_000;
+    return element.getAttribute("aria-label") === "Conversation" ? 900 : undefined;
+  });
+  const page = document.documentElement;
+  const sizes = { clientHeight: 800, scrollHeight: 1_100 };
+  for (const [name, value] of Object.entries(sizes)) {
+    Object.defineProperty(page, name, { configurable: true, value });
+  }
+  let unmount: (() => void) | undefined;
+
+  try {
+    Object.defineProperty(window, "scrollY", { configurable: true, value: 0, writable: true });
+    unmount = render(
+      <>
+        <section aria-label="Conversation">
+          <Harness composerAtFoot itemSeqs={[1]} ownSendCount={0} />
+        </section>
+        <div data-page-foot="" />
+      </>
+    ).unmount;
+
+    expect(window.scrollY).toBe(200);
+  } finally {
+    unmount?.();
+    layout.restore();
+    for (const name of Object.keys(sizes)) Reflect.deleteProperty(page, name);
     if (scrollY === undefined) {
       Reflect.deleteProperty(window, "scrollY");
     } else {

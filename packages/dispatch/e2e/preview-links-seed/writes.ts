@@ -1,4 +1,4 @@
-import type { GraphEdge } from "../../web/src/api/types";
+import type { GraphEdge } from "@legion/contracts";
 import { issueProject } from "../../web/src/lib/issue-key";
 import {
   devSignInCookie,
@@ -70,6 +70,10 @@ export class Preview {
     return this.request(method, `/api/v1/${path}`, body);
   }
 
+  writeLens(issue: string, lens: object): Promise<unknown> {
+    return this.request("POST", `/api/v2/issues/${issue}/lenses`, lens);
+  }
+
   private async request(method: string, route: string, body?: object): Promise<unknown> {
     const response = await fetch(new URL(route, this.base), {
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -111,13 +115,13 @@ export class Preview {
   }
 
   async lensKind(): Promise<string> {
-    const answer = await this.request("GET", "/api/v2/lens-kinds");
+    const answer = await this.request("GET", "/api/v2/schema");
     const first =
       typeof answer === "object" &&
       answer !== null &&
-      "items" in answer &&
-      Array.isArray(answer.items)
-        ? (answer.items[0] as unknown)
+      "lens_kinds" in answer &&
+      Array.isArray(answer.lens_kinds)
+        ? (answer.lens_kinds[0] as unknown)
         : undefined;
     if (
       typeof first === "object" &&
@@ -321,7 +325,7 @@ export async function writePlan(
       }
       for (let index = 0; index < (links["part_of from lens"] ?? 0); index++) {
         lensKind ??= await preview.lensKind();
-        await preview.send("POST", `issues/${standIn}/lenses`, {
+        await preview.writeLens(standIn, {
           kind: lensKind,
           on: `dispatch://${standIn}`,
           verdict: "A seeded lens on the stand-in.",

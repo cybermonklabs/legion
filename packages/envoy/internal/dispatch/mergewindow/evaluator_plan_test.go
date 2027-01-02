@@ -428,6 +428,129 @@ func TestEvaluatorReplacesOnlyTheLegacyUnreadSuccessDuringRetention(t *testing.T
 	}
 }
 
+// A head that waits for facts keeps its posted run, unless that run is a confirmed give-way: the
+// give-way's title names a read date that a later complete read made false. The give-way is
+// action_required, as the wait is, so the plan patches its title and summary to the wait, and the
+// head does not count as waiting. A give-way the journal holds unconfirmed may already be
+// overwritten on GitHub, by a success whose answer was lost, so it waits as any other run.
+//
+// Fails where a waiting head keeps every posted run: the give-way plans no patch; and where an
+// unconfirmed give-way is replaced: the plan creates a run.
+func TestEvaluatorPatchesAGiveWayRunToItsHeadsWait(t *testing.T) {
+	t.Parallel()
+	const fact = "the merge bot's groups"
+	gaveWay := gaveWayPrefix + "GitHub not read since 2026-12-07T23:36:13Z"
+	for _, tc := range []struct {
+		name, conclusion, title string
+		unconfirmed, patched    bool
+	}{
+		{name: "give_way", conclusion: "action_required", title: gaveWay, patched: true},
+		{name: "give_way_unconfirmed", conclusion: "action_required", title: gaveWay, unconfirmed: true},
+		{name: "not_judged", conclusion: "action_required", title: notJudgedPrefix + "#1 waits for its required checks"},
+		{name: "held", conclusion: "failure", title: heldPrefix + "#2"},
+		{name: "free", conclusion: "success", title: "No ready pull request of higher delivery rank conflicts with #1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			v := HeadVerdict{Head: "head", Conclusion: "action_required", Title: notJudgedPrefix + "#1 waits for " + fact, Summary: "#1 waits for " + fact,
+				PullRequests: []PullRequestVerdict{{Number: 1, Kind: NotJudged, Unread: []string{fact}}}, waitsFor: []string{fact}}
+			rows := map[string]verdictRow{v.Head: {id: 17, conclusion: tc.conclusion, title: tc.title, summary: summarySHA("before"), confirmed: !tc.unconfirmed}}
+			creates, patches, _, _, waiting := planPosts([]HeadVerdict{v}, rows, nil, nil)
+			switch {
+			case len(creates) != 0:
+				t.Fatalf("the plan creates %+v, want no new run at a waiting head", creates)
+			case !tc.patched && (len(patches) != 0 || waiting != 1):
+				t.Fatalf("the plan patches %+v and counts %d waiting, want the run %q kept while the head waits", patches, waiting, tc.title)
+			case tc.patched && (len(patches) != 1 || patches[0].verdict.Title != v.Title || patches[0].summary != summarySHA(v.Summary) || waiting != 0):
+				t.Fatalf("the plan patches %+v and counts %d waiting, want the give-way patched to %q with the wait's summary", patches, waiting, v.Title)
+			}
+		})
+	}
+}
+
+// A head that waits for facts beside a pull request that waits for the queue cap has a failing
+// verdict, and the fact wait is there so that no pass writes a verdict before the facts it lacks are
+// read. Where such a head replaces a confirmed give-way, the plan writes its verdict as
+// action_required, a patch of the give-way's title and summary; the failure comes when the wait
+// ends, and the control shows that it still comes then.
+//
+// Fails where a waiting head writes its failing verdict over the give-way: the plan creates a
+// failure run before the fact is read.
+func TestAWaitingHeadBesideACapWaitReplacesAGiveWayWithNoFailure(t *testing.T) {
+	t.Parallel()
+	const fact = "the merge bot's groups"
+	gaveWay := gaveWayPrefix + "GitHub not read since 2026-12-07T23:36:13Z"
+	for _, tc := range []struct {
+		name  string
+		waits bool
+	}{
+		{name: "while_the_fact_is_missing", waits: true},
+		{name: "control_after_the_wait", waits: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			v := HeadVerdict{Head: "head", Conclusion: "failure", Title: notJudgedPrefix + "#1 waits for " + fact, Summary: "#1 waits for " + fact,
+				PullRequests: []PullRequestVerdict{{Number: 1, Kind: NotJudged, Unread: []string{fact}}, {Number: 2, Kind: WaitsForCap}}}
+			if tc.waits {
+				v.waitsFor = []string{fact}
+			}
+			rows := map[string]verdictRow{v.Head: {id: 17, conclusion: unreadConclusion, title: gaveWay, summary: summarySHA("before"), confirmed: true}}
+			creates, patches, _, _, waiting := planPosts([]HeadVerdict{v}, rows, nil, nil)
+			if !tc.waits {
+				if len(creates) != 1 || len(patches) != 0 || creates[0].verdict.Conclusion != "failure" {
+					t.Fatalf("after the wait the plan creates %+v and patches %+v, want one failure run", creates, patches)
+				}
+				return
+			}
+			if len(creates) != 0 || len(patches) != 1 || waiting != 0 {
+				t.Fatalf("while %q is missing the plan creates %+v, patches %+v and counts %d waiting, want one patch of the give-way", fact, creates, patches, waiting)
+			}
+			got := patches[0].verdict
+			if got.Conclusion != unreadConclusion || got.Title != v.Title {
+				t.Fatalf("while %q is missing the plan patches the give-way to %s %q, want %s %q", fact, got.Conclusion, got.Title, unreadConclusion, v.Title)
+			}
+			patched := map[string]verdictRow{v.Head: {id: 17, conclusion: got.Conclusion, title: got.Title, summary: patches[0].summary, confirmed: true}}
+			v.waitsFor = nil
+			creates, patches, _, _, _ = planPosts([]HeadVerdict{v}, patched, nil, nil)
+			if len(creates) != 1 || len(patches) != 0 || creates[0].verdict.Conclusion != "failure" {
+				t.Fatalf("once %q is read the plan creates %+v and patches %+v over the patched run, want one failure run", fact, creates, patches)
+			}
+		})
+	}
+}
+
+// A queue stay keeps the run published at its head, except a confirmed give-way, whose read date
+// a later complete read made false: as with a legacy unread success, the plan says instead that
+// the head waits for its place in the merge queue. Both are action_required, so it patches.
+//
+// Fails where a queue stay keeps a give-way: the plan patches only the stay's summary and keeps the
+// give-way's title.
+func TestEvaluatorReplacesAGiveWayAtAQueueStay(t *testing.T) {
+	t.Parallel()
+	gaveWay := gaveWayPrefix + "GitHub not read since 2026-12-07T23:36:13Z"
+	for _, tc := range []struct {
+		name, title, want string
+		stay              bool
+	}{
+		{name: "give_way", title: gaveWay, want: notJudgedPrefix + "#2 waits for its place in the merge queue"},
+		{name: "not_judged", title: notJudgedPrefix + "#1 waits for its required checks", want: notJudgedPrefix + "#1 waits for its required checks", stay: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			v := HeadVerdict{Head: "head", Conclusion: "success", Title: "No ready pull request of higher delivery rank conflicts with #1",
+				PullRequests: []PullRequestVerdict{{Number: 1, Kind: Free}}}
+			rows := map[string]verdictRow{v.Head: {id: 17, conclusion: "action_required", title: tc.title, summary: summarySHA("before"), confirmed: true}}
+			creates, patches, _, _, _ := planPosts([]HeadVerdict{v}, rows, nil, map[string][]int{v.Head: {2}})
+			if len(creates) != 0 || len(patches) != 1 {
+				t.Fatalf("creates=%+v patches=%+v, want one patch of the run at the head", creates, patches)
+			}
+			if got := patches[0]; got.stay != tc.stay || got.verdict.Conclusion != "action_required" || got.verdict.Title != tc.want {
+				t.Fatalf("the plan patches %+v, want action_required titled %q (a queue stay: %t)", got, tc.want, tc.stay)
+			}
+		})
+	}
+}
+
 // TestEvaluatorGivesAnUnreadQueueWaitTheFullWriteAllowance checks that a failure which told its
 // pull request to wait for the queue or for a lower layer is replaced within the full write
 // allowance once the window cannot judge it, and any other failure within half of it.
@@ -498,7 +621,8 @@ func TestEvaluatorAddsTheHistoryNoticeOnlyWithAnotherChange(t *testing.T) {
 
 func TestQueueStaySummaryKeepsTheHistoryNoticeAtTheBound(t *testing.T) {
 	t.Parallel()
-	v := HeadVerdict{Summary: summary([]PullRequestVerdict{{Line: strings.Repeat("界", 40_000)}})}
+	v := HeadVerdict{PullRequests: []PullRequestVerdict{{Line: strings.Repeat("界", 40_000)}}}
+	v.Summary = summary(v.PullRequests)
 	got := queueStaySummary(v, []int{1, 2})
 	if len(got) > 60_000 || strings.Count(got, "filter=all") != 1 ||
 		!strings.Contains(got, "check_name=merge-window") || !strings.Contains(got, "#1 and #2") {

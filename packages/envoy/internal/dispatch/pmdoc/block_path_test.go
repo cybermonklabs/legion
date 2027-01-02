@@ -23,7 +23,7 @@ func TestBlockPathOfPlacesBlocksInTablesAndContainers(t *testing.T) {
 	doc := parseFixture(t, "Intro.\n\n| # | Line | Due |\n| --- | --- | --- |\n| 1 | GDM backfill | Oct 1 |\n| 2 | Red-teamer loop | Today |\n\n- item\n  - nested\n")
 	blockOf := func(quote string) string {
 		t.Helper()
-		r, err := FindQuote(doc, quote, nil, nil)
+		r, err := FindQuote(doc, quote, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -267,69 +267,62 @@ func placementDocuments(t *testing.T) map[string]*Node {
 	return documents
 }
 
-func TestTableRowsPlacesEveryRowAndCellAsBlockPathOfDoes(t *testing.T) {
+func TestTableRowsPlacesEveryRowAndCellWhereItsPathDoes(t *testing.T) {
 	t.Parallel()
-	documents := placementDocuments(t)
-	counts := make([]int, len(documents))
-	t.Run("documents", func(t *testing.T) {
-		for index, name := range slices.Sorted(maps.Keys(documents)) {
-			doc := documents[name]
-			t.Run(name, func(t *testing.T) {
-				listed, err := TableRows(doc)
-				if err != nil {
-					t.Fatalf("%s: %v", name, err)
-				}
-				paths, rows, err := BlockPathsAndTableRows(doc)
-				if err != nil || !reflect.DeepEqual(rows, listed) {
-					t.Fatalf("%s: BlockPathsAndTableRows lists other rows than TableRows (err=%v)", name, err)
-				}
-				Walk(doc, func(node *Node) bool {
-					tableID := node.ID()
-					if node.Type != "table" || tableID == "" {
-						return true
-					}
-					counts[index]++
-					want := make([]TableRow, len(node.Children))
-					for rowIndex, row := range node.Children {
-						rowID := row.ID()
-						if rowID != "" {
-							path, held := paths[rowID]
-							if !held || *path.Table.Row != rowIndex {
-								t.Fatalf("%s: the path of row %q is %#v (present %t), want row %d", name, rowID, path.Table, held, rowIndex)
-							}
-						}
-						want[rowIndex] = TableRow{ID: rowID, Index: rowIndex, Cells: make([]TableCell, len(row.Children))}
-						for column, cell := range row.Children {
-							cellID := cell.ID()
-							entry := TableCell{ID: cellID, Row: rowIndex, Column: column, Text: openingWords(oneLineText(cell))}
-							if cellID != "" {
-								place, held := paths[cellID]
-								if !held {
-									t.Fatalf("%s: cell %q has no path", name, cellID)
-								}
-								entry.Row, entry.Column, entry.Header = *place.Table.Row, *place.Table.Column, openingWords(*place.Table.Header)
-							} else {
-								entry.Header = openingWords(*tablePosition(doc, node, tableID, []int{rowIndex, column}).Header)
-							}
-							want[rowIndex].Cells[column] = entry
-						}
-					}
-					if got := listed[tableID]; !reflect.DeepEqual(got, want) {
-						t.Fatalf("%s: TableRows[%q] = %#v, want its blocks' paths, %#v", name, tableID, got, want)
-					}
+	documents, tables := placementDocuments(t), 0
+	for _, name := range slices.Sorted(maps.Keys(documents)) {
+		doc := documents[name]
+		t.Run(name, func(t *testing.T) {
+			listed, err := TableRows(doc)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			paths, rows, err := BlockPathsAndTableRows(doc)
+			if err != nil || !reflect.DeepEqual(rows, listed) {
+				t.Fatalf("%s: BlockPathsAndTableRows lists other rows than TableRows (err=%v)", name, err)
+			}
+			Walk(doc, func(node *Node) bool {
+				tableID := node.ID()
+				if node.Type != "table" || tableID == "" {
 					return true
-				})
-				for id := range listed {
-					if path := paths[id]; path.Type != "table" {
-						t.Fatalf("%s: TableRows lists %q, which no table carries", name, id)
+				}
+				tables++
+				want := make([]TableRow, len(node.Children))
+				for rowIndex, row := range node.Children {
+					rowID := row.ID()
+					if rowID != "" {
+						path, held := paths[rowID]
+						if !held || *path.Table.Row != rowIndex {
+							t.Fatalf("%s: the path of row %q is %#v (present %t), want row %d", name, rowID, path.Table, held, rowIndex)
+						}
+					}
+					want[rowIndex] = TableRow{ID: rowID, Index: rowIndex, Cells: make([]TableCell, len(row.Children))}
+					for column, cell := range row.Children {
+						cellID := cell.ID()
+						entry := TableCell{ID: cellID, Row: rowIndex, Column: column, Text: openingWords(oneLineText(cell))}
+						if cellID != "" {
+							place, held := paths[cellID]
+							if !held {
+								t.Fatalf("%s: cell %q has no path", name, cellID)
+							}
+							entry.Row, entry.Column, entry.Header = *place.Table.Row, *place.Table.Column, openingWords(*place.Table.Header)
+						} else {
+							entry.Header = openingWords(*tablePosition(doc, node, tableID, []int{rowIndex, column}).Header)
+						}
+						want[rowIndex].Cells[column] = entry
 					}
 				}
+				if got := listed[tableID]; !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s: TableRows[%q] = %#v, want its blocks' paths, %#v", name, tableID, got, want)
+				}
+				return true
 			})
-		}
-	})
-	tables := 0
-	for _, count := range counts {
-		tables += count
+			for id := range listed {
+				if path := paths[id]; path.Type != "table" {
+					t.Fatalf("%s: TableRows lists %q, which no table carries", name, id)
+				}
+			}
+		})
 	}
 	if tables < 3 {
 		t.Fatalf("the placement documents hold %d tables with a block id, want the spanned and the wide ones at least", tables)

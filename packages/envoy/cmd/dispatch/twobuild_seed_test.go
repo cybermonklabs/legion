@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -77,7 +78,7 @@ func seedThroughTheEarlierBuild(t *testing.T, p *dispatchProcess, url string) (i
 	seedAgentCall(t, p, http.MethodPut, "/api/v1/asks/"+ask+"/followers/"+seedFollower, map[string]any{
 		"actor": seedSession(seedFollower),
 	}, http.StatusNoContent)
-	notes := seedProjectDocument(t, p, "upgrade-notes.md", "# Notes\n\nA document of the project's own, which no issue holds.\n")
+	notes := seedProjectDocument(t, p, seedProject, "upgrade-notes.md", "# Notes\n\nA document of the project's own, which no issue holds.\n")
 	p.call(t, http.MethodPost, "/api/v1/artifacts/"+notes+"/comments",
 		jsonBody(t, map[string]string{"body": "A comment a person wrote on the project's own document."}), http.StatusCreated)
 	p.call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"status":"todo"}`, http.StatusOK)
@@ -86,7 +87,7 @@ func seedThroughTheEarlierBuild(t *testing.T, p *dispatchProcess, url string) (i
 	testwait.Until(t, "the earlier build to publish every event the seed's writes appended", func() (withOutput[string], bool) {
 		var unpublished int
 		if err := conn.QueryRow(reading, `
-			select count(*) from events
+			select count(*) from event_delivery
 			where published_at is null and (payload ->> 'pending') is distinct from 'true'
 		`).Scan(&unpublished); err != nil {
 			return readWith("count the lane database's unpublished events: "+err.Error(), p.Output), false
@@ -118,8 +119,12 @@ func seededTablesWithoutGrowth(before, after map[string]int64) []string {
 
 func tableRowCounts(t *testing.T, conn *pgx.Conn) map[string]int64 {
 	t.Helper()
-	ctx := context.Background()
-	rows, err := conn.Query(ctx, `
+	return countRows(t, conn, censusTables(t, conn))
+}
+
+func censusTables(t *testing.T, conn *pgx.Conn) []string {
+	t.Helper()
+	rows, err := conn.Query(context.Background(), `
 		select c.relname
 		from pg_catalog.pg_class c
 		join pg_catalog.pg_namespace n on n.oid = c.relnamespace
@@ -133,10 +138,19 @@ func tableRowCounts(t *testing.T, conn *pgx.Conn) map[string]int64 {
 	if err != nil {
 		t.Fatalf("list the lane database's tables: %v", err)
 	}
+	return tables
+}
+
+func countRows(t *testing.T, conn *pgx.Conn, tables []string) map[string]int64 {
+	t.Helper()
 	counts := make(map[string]int64, len(tables))
 	for _, table := range tables {
 		var count int64
-		if err := conn.QueryRow(ctx, "select count(*) from "+pgx.Identifier{"public", table}.Sanitize()).Scan(&count); err != nil {
+		err := conn.QueryRow(context.Background(), "select count(*) from "+pgx.Identifier{"public", table}.Sanitize()).Scan(&count)
+		if store.ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
+			continue
+		}
+		if err != nil {
 			t.Fatalf("count the rows of %s: %v", table, err)
 		}
 		counts[table] = count
@@ -157,9 +171,9 @@ func seedAgentCall(t *testing.T, p *dispatchProcess, method, path string, body a
 	return answer.body
 }
 
-func seedProjectDocument(t *testing.T, p *dispatchProcess, name, markdown string) string {
+func seedProjectDocument(t *testing.T, p *dispatchProcess, project, name, markdown string) string {
 	t.Helper()
-	answer := p.call(t, http.MethodPost, "/api/v1/projects/"+seedProject+"/artifacts",
+	answer := p.call(t, http.MethodPost, "/api/v1/projects/"+project+"/artifacts",
 		jsonBody(t, map[string]string{"name": name, "content": markdown}), http.StatusCreated)
 	var uploaded struct {
 		Artifact struct {

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package advisorystore
 
 import (
@@ -13,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore/lockrecords"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -30,8 +33,7 @@ func (unencodable) Value() (driver.Value, error) { return nil, errUnencodable }
 // testdata/keys_at_base.txt records for its row's statement of that mode, for every row's
 // statement held for a transaction: a caller's own statement over TakeKey locks what the registry's
 // statements lock. So does the registry's statement over the key (TryKeys, WaitKeys) in that mode:
-// a wait of an exclusive or a shared statement's key, an exclusive try of a try's key, and a shared
-// try of a shared statement's key where the row tries shared.
+// a wait of an exclusive or a shared statement's key, and a try in its mode of a try's key.
 func TestEveryTakeKeyTakesItsRowsKey(t *testing.T) {
 	t.Parallel()
 	pool := testPool(t, true)
@@ -41,11 +43,12 @@ func TestEveryTakeKeyTakesItsRowsKey(t *testing.T) {
 			if statement.Scope != Transaction || statement.sql == "" || statement.sql == ownerWriteLock {
 				continue
 			}
-			want, exists := fixtures[fixtureKey{row.Name, modeName(statement.Mode), scopeName(statement.Scope)}]
+			mode := captureMode(statement)
+			want, exists := fixtures[fixtureKey{row.Name, modeName(mode), scopeName(statement.Scope)}]
 			if !exists {
 				continue
 			}
-			t.Run(row.Name+"/"+modeName(statement.Mode), func(t *testing.T) {
+			t.Run(row.Name+"/"+modeName(mode), func(t *testing.T) {
 				ctx := t.Context()
 				pooled, err := pool.Acquire(ctx)
 				must(t, err)
@@ -62,7 +65,7 @@ func TestEveryTakeKeyTakesItsRowsKey(t *testing.T) {
 					t.Fatalf("a take of one input gives %d keys, want 1", len(keys))
 				}
 				function := "pg_catalog.pg_advisory_xact_lock"
-				if statement.Mode == Shared {
+				if statement.Mode == Shared || statement.triesShared() {
 					function += "_shared"
 				}
 				locked := func(send func(tx pgx.Tx)) []lockSnapshot {
@@ -88,16 +91,15 @@ func TestEveryTakeKeyTakesItsRowsKey(t *testing.T) {
 				}
 				statements := map[string]KeyStatement{}
 				switch {
+				case statement.triesShared():
+					statements["a shared try"] = TryKeys(Shared, keys...)
 				case statement.Mode == Tried:
 					statements["an exclusive try"] = TryKeys(Exclusive, keys...)
-				case row.takesKeysByText:
+				case keyRules[row].takesKeysByText:
 				case statement.Mode == Exclusive:
 					statements["an exclusive wait"] = WaitKeys(keys, []Mode{Exclusive})
 				case statement.Mode == Shared:
 					statements["a shared wait"] = WaitKeys(keys, []Mode{Shared})
-				}
-				if statement.Mode == Shared && row.triesShared {
-					statements["a shared try"] = TryKeys(Shared, keys...)
 				}
 				for name, s := range statements {
 					var answer *KeyAnswer
@@ -172,7 +174,7 @@ func recordLines(records []Record) []recordLine {
 func (r timerTest) records(dir string) []recordLine {
 	r.t.Helper()
 	stopRecording()
-	records, _, err := ReadRecords(dir)
+	records, _, err := lockrecords.Read[Record](dir)
 	must(r.t, err)
 	return recordLines(records)
 }

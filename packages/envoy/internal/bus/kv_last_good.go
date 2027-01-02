@@ -16,6 +16,16 @@ import (
 // can have stood there before them.
 var ErrNoGoodValue = errors.New("no value that the bucket still has of the key is good")
 
+// ErrStreamAnswered is wrapped by an error of LastGood that came after the stream had answered its first question.
+// The error keeps its own cause and text.
+var ErrStreamAnswered = errors.New("the stream has answered")
+
+type afterFirstAnswer struct{ error }
+
+func (e afterFirstAnswer) Unwrap() error { return e.error }
+
+func (e afterFirstAnswer) Is(target error) bool { return target == ErrStreamAnswered }
+
 // LastGood reads the newest good value of key at the leader of its stream. It is for a bucket that keeps
 // several values of a key because one can be spoiled: whoever may ask the server something can have the
 // answer stored under any key, over the value that stood there. It needs the rights to ask STREAM.INFO and
@@ -31,7 +41,16 @@ var ErrNoGoodValue = errors.New("no value that the bucket still has of the key i
 // if key had no value before the spoiled ones. The error is ErrNoGoodValue if nobody can know that, and
 // ErrUnreadableSubject if the leader lists a value that it does not return.
 func (kv KeyValue) LastGood(ctx context.Context, key string, good func(LeaderEntry) bool) (last LeaderEntry, newest uint64, err error) {
-	isGood := func(e LeaderEntry) bool { return e.Kind == LeaderPut && good(e) }
+	answered := false
+	defer func() {
+		if err != nil && answered {
+			err = afterFirstAnswer{err}
+		}
+	}()
+	isGood := func(e LeaderEntry) bool {
+		answered = true
+		return e.Kind == LeaderPut && good(e)
+	}
 	for range 2 {
 		now, err := kv.valueFromLeader(ctx, key, 0)
 		if err != nil && !errors.Is(err, nats.ErrMsgNotFound) || isGood(now) {

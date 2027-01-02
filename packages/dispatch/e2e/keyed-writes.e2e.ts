@@ -652,6 +652,8 @@ for (const { label, press, recorded, refusal, stopped } of [
         );
         if (way === "its Retry") {
           network.end();
+          await expect(card.getByRole("combobox", { name: "Version 2" })).toBeVisible();
+          await page.clock.fastForward(AFTER_A_NEW_VERSION_MS);
           await card.getByRole("button", { exact: true, name: "Retry" }).click();
         } else {
           await page.reload();
@@ -1007,6 +1009,7 @@ test("a 20 MB upload repeated while its first request runs is answered 409 KEY_I
     await slowWrites("POST", path, 5_000);
     const page = await alice.newPage();
     const attempts = await recordUploadAttempts(page, path);
+    await page.route("**/api/v2/request-keys/*/received", (route) => route.abort());
     await page.clock.install();
     await page.goto(`/issues/${issue.key}`);
     await page.getByRole("tab", { name: "Artifacts" }).click();
@@ -1380,7 +1383,7 @@ test("a pin on a turn pressed during an outage survives a reload and lands once 
       .getByRole("list", { name: "Conversation turns" })
       .locator(":scope > li")
       .filter({ has: page.getByText("Pinned through the outage", { exact: true }) })
-      .getByRole("button", { name: "Pin" })
+      .getByRole("button", { exact: true, name: "Pin" })
       .click();
     await expect(pendingWrites(page)).toBeVisible();
     await expect.poll(() => keptWrites(page)).toBe(1);

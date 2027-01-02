@@ -1,13 +1,15 @@
 import { expect, mock, test } from "bun:test";
-import { act, screen } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { disarm } from "../../__tests__/armed-press";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { lateEndings } from "../../__tests__/late-endings";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import { SendStoppedError } from "../writes/keyed-write";
+import { ApiError } from "../../api/client";
+import { leftOpenBy, SendStoppedError, stoppedNote } from "../writes/keyed-write";
 import { BroadcastSends } from "./BroadcastSends";
 import type { BroadcastSendRow } from "./broadcast-queue";
 
@@ -24,7 +26,51 @@ const QUEUED: BroadcastSendRow = {
   status: "queued",
   submittedAt: 1,
 };
-const STOPPED: BroadcastSendRow = { ...QUEUED, error: new SendStoppedError(), status: "failed" };
+const ended = (error: Error): BroadcastSendRow => ({ ...QUEUED, error, status: "failed" });
+const STOPPED = ended(new SendStoppedError());
+
+test.each([
+  ...lateEndings.map(
+    ([ending, { stopped }]) => [ending, stopped, ["Retry", "Restore draft", "Discard"]] as const
+  ),
+  [
+    "Dispatch refused for good after a try under another key",
+    leftOpenBy(
+      new ApiError(413, { code: "CAP_EXCEEDED", error: "The message is too long" }),
+      "elsewhere"
+    ),
+    ["Restore draft", "Discard"],
+  ],
+] as const)(
+  "a broadcast %s says that it may have been delivered, with a Retry only where one can help",
+  (_ending, error, presses) => {
+    const view = renderWithQueries(
+      <MemoryRouter>
+        <BroadcastSends
+          onDiscard={() => {}}
+          onRestore={() => {}}
+          onRetry={() => {}}
+          onStop={() => {}}
+          restoreRefusal={null}
+          rows={[ended(error)]}
+        />
+      </MemoryRouter>
+    );
+    try {
+      const row = within(screen.getByRole("region", { name: "Sends" }));
+      const lead =
+        error instanceof SendStoppedError
+          ? "Stopped sending to 1 agent: "
+          : "Sending to 1 agent ended: ";
+      expect(row.getByText(lead, { exact: false }).textContent).toBe(
+        `${lead}${stoppedNote({ error, method: "POST" }, "your message", "delivered")}`
+      );
+      expect(row.getAllByRole("button").map((button) => button.textContent)).toEqual([...presses]);
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 test.each([
   ["waits", QUEUED],

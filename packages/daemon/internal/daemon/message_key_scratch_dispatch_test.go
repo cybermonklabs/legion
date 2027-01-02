@@ -602,8 +602,8 @@ func TestANoticeAnOlderDaemonPostedAsAMessageIsNotPostedAgain(t *testing.T) {
 		t.Errorf("the upgraded daemon sent %q, want no post of a notice already on the issue", posts)
 	}
 	for _, id := range []int64{keyedID, unkeyedID} {
-		if got := markedEvents(t, d.base, d.token, issue, record.MessageMarker(id)); !slices.Equal(got, []string{"message.created"}) {
-			t.Errorf("the events that carry row %d's marker = %q, want the older daemon's one message.created", id, got)
+		if got := markedEvents(t, d.base, d.token, issue, record.MessageMarker(id)); !slices.Equal(got, []string{"comment.created"}) {
+			t.Errorf("the events that carry row %d's marker = %q, want the comment that Dispatch keeps of the older daemon's one message", id, got)
 		}
 	}
 }
@@ -786,7 +786,7 @@ func TestAnUploadTheListDoesNotShowNeverReplacesADocument(t *testing.T) {
 		refusal   string
 	}{
 		{name: "its own document, whose reply was lost", document: "own-list", row: 42, loseReply: true, uploads: 2},
-		{name: "another writer's document", document: "others-list", row: 43, others: true, uploads: 1, refusal: "with status 400 and code PRECONDITION_REQUIRED"},
+		{name: "another writer's document", document: "others-list", row: 43, others: true, uploads: 1, refusal: "with status 428 and code PRECONDITION_REQUIRED"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.others {

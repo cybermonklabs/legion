@@ -85,8 +85,8 @@ func runSharedCase(t *testing.T, r *rig, tc mergegroupcanceltest.Case) {
 	r.requirePosts(tc.Cancels...)
 	outcome := decision(t, r.db.Pool, id)
 	switch {
-	case tc.Unknown && outcome != string(cancel.OutcomeHandedOff):
-		t.Fatalf("an unknown decision's event is %q, want handed_off", outcome)
+	case tc.Unknown && outcome != string(cancel.OutcomeFailed):
+		t.Fatalf("an unknown decision's event is %q, want failed", outcome)
 	case len(tc.Cancels) > 0 && outcome != string(cancel.OutcomeCancelled):
 		t.Fatalf("the event is %q, want cancelled", outcome)
 	case len(tc.Cancels) == 0 && outcome == string(cancel.OutcomeCancelled):

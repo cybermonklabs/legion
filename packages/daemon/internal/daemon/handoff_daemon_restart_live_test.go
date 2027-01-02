@@ -106,7 +106,7 @@ func TestHandoffRecordsAcrossDaemonRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject := "notifications.dispatch.issue." + issue + ".workflow.report.accepted"
+	subject := "notifications.dispatch.issue." + r.cfg.Project + "." + issue + ".workflow.report.accepted"
 	var eventID int64
 	if err := db.QueryRow(ctx, `select id from events where issue_key = $1 and type = 'workflow.report.accepted' and payload->>'receipt' = $2`,
 		issue, receipt.ID).Scan(&eventID); err != nil || eventID <= 0 {

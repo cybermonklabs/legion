@@ -99,7 +99,7 @@ const ResultsComputationConcurrencyForTest = resultsComputationConcurrency
 func (s *Server) ResultsReadSlotsUsedForTest() int { return len(s.ResultsReads.slots) }
 
 func (s *Server) SetResultsReadWaitForTest(wait func(context.Context)) {
-	s.ResultsReads.waiting.Store(&wait)
+	s.ResultsReads.hooks.waiting.Store(&wait)
 }
 
 var SpecFormApprovedSpecTextsForTest = SpecForm.approvedSpecTexts

@@ -131,7 +131,7 @@ func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id
 		framesOf = heldInteractionFramesOf()
 	}
 	asked := ""
-	if mark := access.TokenMark(who); mark != nil && who.Viewer.AnyPrivate {
+	if mark := access.TokenMark(who); mark != nil && !access.SeesEveryRow(*who.Viewer) {
 		args = append(args, *mark)
 		asked = ` and exists (select 1 from going_requests asked where asked.id = run.id and asked.asked_by = $` + strconv.Itoa(len(args)) + `)`
 	}

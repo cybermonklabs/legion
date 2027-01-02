@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -24,9 +25,16 @@ func (*Server) JudgeOwnerRules(ctx context.Context, _ core.Queryer, _ core.RuleC
 func ownerRulesOf(route core.ApiRoute) func(context.Context) context.Context {
 	name := route.Method + " " + route.Pattern
 	rules := append(slices.Clone(everyRouteOwnerRules), route.OwnerRules...)
+	if RouteWrites(route) {
+		rules = append(rules, store.OwnerMaintainsRequestKeys)
+	}
 	return func(ctx context.Context) context.Context {
 		return store.WithOwnerRules(ctx, name, rules)
 	}
 }
 
-var everyRouteOwnerRules = []store.OwnerRule{store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, store.OwnerRecordsSessionUse, legion.OwnerReadsFence}
+var everyRouteOwnerRules = []ownerrule.Rule{
+	store.OwnerReadsAccess, store.OwnerFiltersIssueKeys, store.OwnerRecordsSessionUse, legion.OwnerReadsFence,
+	store.OwnerWritesTextReferences, store.OwnerStatesDerivedGraph, store.OwnerJudgesSpecForm,
+	store.OwnerPublishesRankOrders,
+}

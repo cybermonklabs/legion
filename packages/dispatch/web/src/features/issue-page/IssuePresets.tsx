@@ -3,6 +3,8 @@ import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState 
 import { useLocation, useNavigate } from "react-router-dom";
 import { CountSignal, type CountSignalLine } from "../../components/CountSignal";
 import { DisplayMenu } from "../../components/DisplayMenu";
+import { keepFocusOnPress } from "../../components/held-press";
+import { useMediaQuery } from "../../hooks/useDialog";
 import { pageHairBorder, pageInkBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderTransparent,
@@ -10,9 +12,7 @@ import {
   pageInkText,
   pageMutedText,
 } from "../../theme/shell-classes";
-import { keepFocusOnPress } from "../conversation/MentionComposer";
 import { buildIssuePath } from "../refs/page-routes";
-import { useMediaQuery } from "../shell/useDialog";
 import { DetailsControl } from "./DetailsControl";
 import {
   DETAILS_IN_VIEW_ROW_QUERY,
@@ -232,6 +232,15 @@ export function IssuePresets({
       <span className="flex-1" />
       <div className="mb-1">{atTheEnd}</div>
     </div>
+  );
+}
+
+export function drawnPreset(): HTMLElement | null {
+  const row = document.querySelector(`[${FILTER_ROW_ATTRIBUTE}]`);
+  return (
+    row?.querySelector<HTMLElement>('[role="toolbar"] [aria-pressed="true"]') ??
+    row?.querySelector("button") ??
+    null
   );
 }
 

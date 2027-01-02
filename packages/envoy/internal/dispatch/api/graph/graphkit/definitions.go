@@ -236,14 +236,15 @@ type SideQuestionClaim struct {
 func (s *Server) ClaimSideQuestion(ctx context.Context, id string) (SideQuestionClaim, error) {
 	claim := SideQuestionClaim{id: id}
 	err := s.Deps.Store.Pool.QueryRow(ctx, `
-		with `+access.HiddenProjectsCTE+`
+		with `+access.HiddenProjectsCTE+`, `+access.LimitedPeopleCTE+`
 		update definitions set question_owed = false, side_question_claimed_at = clock_timestamp()
 		where id = $1::uuid and agent_answer is null and created_at + $2::interval > now()
 		  and `+SideQuestionClaimable+`
 		returning coalesce(writer, ''), coalesce(agent_question, ''), side_question_claimed_at,
-		  `+access.ProtectedProjectsSQL("definitions.subject_project", "definitions.owner", "definitions.target_project_keys", "definitions.copied_project_keys"),
+		  `+access.ProtectedProjectsSQL("definitions.subject_project", "definitions.owner", "definitions.target_project_keys", "definitions.copied_project_keys")+`,
+		  `+access.LoginProjectsSQL("array[public.user_threads_login(definitions.person)]", "definitions.subject_project"),
 		id, conversationkit.IntervalOf(core.SideQuestionWait), conversationkit.IntervalOf(SideQuestionClaimBound)).
-		Scan(&claim.writer, &claim.question, &claim.at, &claim.protected.Keys, &claim.protected.Undecided)
+		Scan(&claim.writer, &claim.question, &claim.at, &claim.protected.Keys, &claim.protected.Undecided, &claim.protected.Login)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return claim, nil
 	}
@@ -308,14 +309,13 @@ func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		return errors.New("no listener reaches the writer session")
 	}
 	target := "session:" + frame.writer
-	message := model.Message{
-		ID: frame.id, Author: conversationkit.ReviewerActor, Body: frame.body, Target: &target, CreatedAt: time.Now().UTC(),
-		Deliveries: []model.MessageDelivery{},
+	question := model.Comment{
+		ID: frame.id, DirectSessionID: &frame.writer, Author: conversationkit.ReviewerActor, Body: frame.body, CreatedAt: time.Now().UTC(),
+		Mentions: []model.Mention{{Target: target, Delivery: frame.mode, SessionID: &frame.writer}},
 	}
 	encoded, err := json.Marshal(model.DeliveryFrame{
-		Event: conversationkit.MessageEvent(message, model.MessageCreated, conversationkit.ReviewerActor,
-			conversationkit.MessageReplyThread{}.Payload(message, model.ReferenceChanges{})),
-		Delivery: model.FrameDelivery{Attempt: 1, Mode: frame.mode},
+		Event:    model.Event{Type: model.CommentCreated.Type(), Actor: conversationkit.ReviewerActor, Payload: core.DirectPostPayloadOf(question)},
+		Delivery: model.FrameDelivery{Attempt: 1, CommentID: frame.id, Mode: frame.mode, Target: target},
 	})
 	if err != nil {
 		return fmt.Errorf("encode the frame: %w", err)

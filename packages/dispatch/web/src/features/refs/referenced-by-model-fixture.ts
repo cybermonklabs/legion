@@ -1,12 +1,12 @@
 import { jest } from "bun:test";
+import type { DispatchEvent, GraphEdge } from "@legion/contracts";
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
-
 import { referencedByPageAt } from "../../__tests__/graph-fixture";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { refreshQueries } from "../../api/query-refresh";
-import type { DispatchEvent, GraphEdge } from "../../api/types";
 import {
+  ACCESS_CHANGE,
   CITATION,
   CREATED_AT,
   comment,
@@ -64,6 +64,7 @@ export interface Observed {
   readonly open: boolean;
   readonly loading: boolean;
   readonly empty: boolean;
+  readonly filling?: boolean;
   readonly rows: readonly number[];
   readonly window: number;
   readonly more: { readonly left: number | undefined; readonly disabled: boolean } | undefined;
@@ -111,6 +112,7 @@ export interface DriverMaker {
 }
 
 export type ModelEvent =
+  | { readonly kind: "access" }
   | { readonly kind: "add-first" }
   | { readonly kind: "add-last" }
   | { readonly kind: "close" }
@@ -143,6 +145,7 @@ export function readName(read: Pick<SentRead, "kind" | "offset" | "seq">): strin
 }
 
 const REFRESHES: readonly ModelEvent["kind"][] = [
+  "access",
   "add-first",
   "add-last",
   "move-last",
@@ -295,6 +298,7 @@ class ReaderModel {
   neededWalk: number | undefined;
   upTo: number | undefined;
   readonly reach = new Map<number, number>();
+  readonly asked = new Set<number>();
   refetch: { readonly seq: number; next: number; readonly extent: number } | undefined;
   walkOffsets = new Set<number>();
   press: Press | undefined;
@@ -307,7 +311,7 @@ class ReaderModel {
   sinceClose = { answered: false, refreshed: false };
   lastRefresh = 0;
 
-  constructor(readonly since = 0) {}
+  constructor(public since = 0) {}
 }
 
 export class Model {
@@ -361,7 +365,7 @@ export class Model {
     }
     events.push({ kind: "add-first" }, { kind: "add-last" });
     if (this.server.list.length > 1) events.push({ kind: "remove-first" }, { kind: "move-last" });
-    events.push({ kind: "count-refresh" });
+    events.push({ kind: "count-refresh" }, { kind: "access" });
     if (pageReads(pending).length > 0 && pages?.rows[0] !== undefined) {
       events.push({ kind: "edit" });
     }
@@ -436,6 +440,11 @@ export class Model {
         await this.driver.run(() => markCorrectedPost(client, edit));
         break;
       }
+      case "access":
+        await this.driver.run(() =>
+          refreshQueries(client, eventRefreshTargets(ACCESS_CHANGE, "alice"))
+        );
+        break;
       case "sign-out":
         await this.driver.run(() => this.driver.signOut());
         break;
@@ -518,10 +527,16 @@ export class Model {
       }
     }
 
-    if (event.kind === "evict") {
+    if (event.kind === "access") {
+      this.#reader.since = before.sent.length;
+      this.#reader.latestCount = undefined;
+      this.#reader.countFailed = undefined;
+      if (this.#reader.failure?.target === undefined) this.#reader.failure = undefined;
+    }
+    if (event.kind === "evict" || event.kind === "access") {
       this.#reader.refetch = undefined;
       this.#reader.walkOffsets = new Set();
-      this.#reader.again = undefined;
+      if (this.#reader.press?.gone !== false) this.#reader.again = undefined;
       if (this.#reader.failure?.refresh === true) this.#reader.failure = undefined;
       else if (this.#reader.failure !== undefined)
         this.#reader.failure = { ...this.#reader.failure, restart: 0 };
@@ -632,7 +647,7 @@ export class Model {
     const kept =
       standing?.target !== undefined
         ? standing
-        : silent || before.pages === undefined
+        : silent || (before.pages === undefined && !this.#reader.asked.has(read.seq))
           ? { again: undefined, target: undefined }
           : {
               again: this.#reader.again,
@@ -888,7 +903,7 @@ export class Model {
             `${readName(read)} reads the first page again where no refresh, open, press or Retry asks for it`
           );
         }
-        const held = after.pages ?? before.pages;
+        const held = event.kind === "access" ? undefined : (after.pages ?? before.pages);
         const byRefresh =
           this.#reader.owePage !== undefined ||
           (event.kind === "open" && this.#reader.stale !== undefined);
@@ -915,6 +930,9 @@ export class Model {
           read.seq,
           this.#reader.openedWalk === read.seq ? 0 : this.#reach(after)
         );
+        if (held === undefined && this.#reach(after) > this.#reader.window) {
+          this.#reader.asked.add(read.seq);
+        }
         if (this.#reader.owePage !== undefined && read.seq > this.#reader.owePage)
           this.#reader.owePage = undefined;
         continue;
@@ -1169,6 +1187,12 @@ export class Model {
         `the list ${observed.loading ? "draws" : "does not draw"} "Loading references…" (${loading ? "no pages held, a page read out and no failure standing" : observed.open && failure ? "a failure standing" : "nothing loading"})`
       );
     }
+    if (observed.filling === true && pageReads(pending).length === 0) {
+      fail("loading", "the list waits for its rows with no page read out");
+    }
+    if (observed.filling === false && pages === undefined && pageReads(pending).length > 0) {
+      fail("loading", "the list does not wait for its rows with no pages held and a page read out");
+    }
     const empty = observed.open && pages !== undefined && pages.rows.length === 0 && !pages.follows;
     if (observed.empty !== empty) {
       fail(
@@ -1385,7 +1409,10 @@ export class Model {
       rank(this.#reader.openedWalk),
       rank(this.#reader.neededWalk),
       this.#reader.upTo ?? null,
-      pageReads(pending).map((read) => this.#reader.reach.get(read.seq) ?? null),
+      pageReads(pending).map((read) => [
+        this.#reader.reach.get(read.seq) ?? null,
+        this.#reader.asked.has(read.seq),
+      ]),
       this.#reader.refetch === undefined
         ? null
         : [rank(this.#reader.refetch.seq), this.#reader.refetch.next, this.#reader.refetch.extent],

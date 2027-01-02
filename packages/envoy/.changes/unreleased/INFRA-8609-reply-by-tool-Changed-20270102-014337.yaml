@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `envoy-agent` tells the agent to answer a message with the tool `envoy_send`, and no longer with a command that no image has.
+  It does not register the ability `aside` until it can answer a side question.
+  Its flag `-title` sets the name that Envoy and Dispatch show.
+time: 2027-01-02T01:43:37Z
+custom:
+  Issue: INFRA-8609

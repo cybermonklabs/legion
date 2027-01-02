@@ -1,26 +1,23 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools-constants";
-import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
-import type { Window as HappyDOMWindow } from "happy-dom";
-
-import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { countEngineParses, displayTree } from "../../__tests__/display-trees";
-import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
-import { graphNode } from "../../__tests__/graph-fixture";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
-import { ApiError, api } from "../../api/client";
 import type {
   AskRead,
   CommentRead,
   IssueAskRow,
   IssueReferenceSummary,
-  MessageRead,
   ReferenceQuestions,
-} from "../../api/types";
+} from "@legion/contracts";
+import { DISPATCH_BLOCK_UNITS } from "@legion/contracts/dispatch-tools-constants";
+import { GITHUB_ADDRESSES } from "@legion/contracts/github-addresses";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import type { Window as HappyDOMWindow } from "happy-dom";
+import { appQueryClient, inABrowser } from "../../__tests__/app-query-client";
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { countEngineParses, displayTree } from "../../__tests__/display-trees";
+import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
+import { graphNode } from "../../__tests__/graph-fixture";
+import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
+import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { Unfurl } from "./Unfurl";
 
@@ -685,27 +682,31 @@ test("Unfurl cards a #id against the document the body's text belongs to", async
   }
 });
 
-test("a message's card names the #id in its body from the document its read names", async () => {
+test("a former message's card names the #id in its body from the document its read names", async () => {
   await warmMarkdownRenderer();
-  const messageRead: MessageRead = {
-    message: {
-      ...messageCorrectionFields(),
+  const commentRead: CommentRead = {
+    comment: {
+      ...commentDeliveryFields(),
+      anchor: null,
+      ask_id: null,
       author: { id: "alice", kind: "user" },
       body: "Deploy where #q1 says.",
       body_tree: displayTree("Deploy where #q1 says."),
-      broadcast_id: null,
       created_at: "2026-09-09T00:00:00Z",
-      deliveries: [],
+      edited_at: null,
       id: "message-7",
-      in_reply_to: null,
       issue_key: "CORE-1",
       question_document: "artifact-1",
-      reply_block: null,
-      target: null,
+      reply_to: null,
+      resolved: false,
+      resolved_at: null,
+      resolved_by: null,
+      suggestion: null,
+      turn: null,
     },
     replies: [],
   };
-  const getMessage = spyOn(api, "getMessage").mockResolvedValue(messageRead);
+  const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead);
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue(
     specQuestions
   );
@@ -717,7 +718,7 @@ test("a message's card names the #id in its body from the document its read name
     await waitFor(() => expect(card.textContent).toContain("Which region do we deploy to?"));
     expect(getReferenceQuestions.mock.calls).toEqual([["artifact", "artifact-1"]]);
   } finally {
-    getMessage.mockRestore();
+    getComment.mockRestore();
     getAsk.mockRestore();
     getReferenceQuestions.mockRestore();
     view.unmount();

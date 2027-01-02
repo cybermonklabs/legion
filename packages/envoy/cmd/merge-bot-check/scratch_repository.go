@@ -8,33 +8,42 @@ import (
 	"strings"
 )
 
-const (
-	productionRepo   = "cybermonklabs/legion"
-	productionRepoID = 1146927990
-)
+type repositoryMeta struct {
+	ID            int64  `json:"id"`
+	FullName      string `json:"full_name"`
+	DefaultBranch string `json:"default_branch"`
+}
 
-func (c *apiClient) guardScratchRepository(ctx context.Context, repo string) error {
+// guardScratchRepository refuses a run on the operator's production repository, by name and by
+// GitHub's repository ID, so that a scratch name that resolves to the production repository is
+// refused too. When GitHub answers the production repository 404, the token cannot see it, so it
+// cannot write to it either, and the name checks alone apply.
+func (c *apiClient) guardScratchRepository(ctx context.Context, repo, branch, production string) error {
 	c.refuseWriteRedirects()
-	if strings.EqualFold(repo, productionRepo) {
+	if strings.EqualFold(repo, production) {
 		return fmt.Errorf("%s is the production repository: name a scratch repository", repo)
 	}
-	var meta struct {
-		ID            int64  `json:"id"`
-		FullName      string `json:"full_name"`
-		DefaultBranch string `json:"default_branch"`
+	var prod, meta repositoryMeta
+	var status *statusError
+	switch err := c.get(ctx, "/repos/"+production, &prod); {
+	case errors.As(err, &status) && status.status == http.StatusNotFound:
+	case err != nil:
+		return fmt.Errorf("the production repository %s: %w", production, err)
+	case prod.ID == 0:
+		return fmt.Errorf("GitHub answered the production repository %s with no id", production)
 	}
 	if err := c.get(ctx, "/repos/"+repo, &meta); err != nil {
 		return err
 	}
 	switch {
-	case meta.ID == productionRepoID || strings.EqualFold(meta.FullName, productionRepo):
-		return fmt.Errorf("%s is cybermonklabs/legion on GitHub (%s, id %d): the production repository is refused", repo, meta.FullName, meta.ID)
+	case prod.ID != 0 && meta.ID == prod.ID, strings.EqualFold(meta.FullName, production), prod.FullName != "" && strings.EqualFold(meta.FullName, prod.FullName):
+		return fmt.Errorf("%s is %s on GitHub (%s, id %d): the production repository is refused", repo, production, meta.FullName, meta.ID)
 	case meta.ID == 0 || meta.FullName == "":
 		return fmt.Errorf("GitHub answered %s with no full name or id", repo)
 	case !strings.EqualFold(meta.FullName, repo):
 		return fmt.Errorf("GitHub answers %s as %s: name the scratch repository as GitHub does", repo, meta.FullName)
-	case meta.DefaultBranch != "main":
-		return fmt.Errorf("scratch repository default branch must be main, not %q", meta.DefaultBranch)
+	case meta.DefaultBranch != branch:
+		return fmt.Errorf("scratch repository default branch must be %s, not %q", branch, meta.DefaultBranch)
 	}
 	return nil
 }
@@ -58,8 +67,8 @@ func (c *apiClient) refuseWriteRedirects() {
 	c.http = &client
 }
 
-func (c *apiClient) mainHead(ctx context.Context, repo string) (string, string, error) {
-	sha, err := c.mainSHA(ctx, repo)
+func (c *apiClient) mainHead(ctx context.Context, repo, branch string) (string, string, error) {
+	sha, err := c.mainSHA(ctx, repo, branch)
 	if err != nil {
 		return "", "", err
 	}

@@ -235,7 +235,7 @@ func newMeasuredSearchWorker(t *testing.T, database *store.Store, application st
 
 func (w *measuredSearchWorker) start(t *testing.T) {
 	t.Helper()
-	wake := hubtest.Wakes(t, w.database, events.EventsChannel)[0]
+	wake := hubtest.Wakes(t, w.database, events.SearchQueueChannel)[0]
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {

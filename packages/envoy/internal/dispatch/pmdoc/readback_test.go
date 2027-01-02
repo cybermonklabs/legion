@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -399,6 +400,26 @@ func TestAHeadingsIDLeavesTheBlocksPairedAsTheyWere(t *testing.T) {
 	}
 }
 
+func TestARefusedUploadReadsAlikeWithAndWithoutTheIDThatAPageGaveAHeading(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, live, upload string }{
+		{"a heading of the document", "# Plan\n\nText.\n", "# Plan\n\nx <!a\nz>\n===\n"},
+		{"a heading in a quote", "> # Plan\n>\n> Text.\n", "> # Plan\n>\n> x <!a\n> z>\n> ===\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			live := parsedDoc(t, test.live)
+			_, bare := ParseForWrite(test.upload, live)
+			if !errors.Is(bare, ErrMisreadRendering) {
+				t.Fatalf("ParseForWrite(%q) = %v, want %v", test.upload, bare, ErrMisreadRendering)
+			}
+			if _, err := ParseForWrite(test.upload, nameHeadings(live, "plan")); err == nil || err.Error() != bare.Error() {
+				t.Errorf("over a heading that a page named, ParseForWrite(%q) = %v, want %v", test.upload, err, bare)
+			}
+		})
+	}
+}
+
 func TestAPartOfEmptyParagraphsAloneReadsBack(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
@@ -582,6 +603,184 @@ func TestAnEditedCellKeepsEachOldDifference(t *testing.T) {
 		verdict, err := RefuseMisreadStored(pasted, previous, after, rendered, nil)
 		if err != nil || (verdict.Refusal != nil) != test.refused {
 			t.Errorf("a cell that loses its old alignment and holds %s: refused %v (%v), want refused %t", test.name, verdict.Refusal, err, test.refused)
+		}
+	}
+}
+
+func textParagraph(id, text string, marks ...Mark) *Node {
+	return &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(id)}, Children: []*Node{{Type: "text", Text: text, Marks: marks}}}
+}
+
+func unlinkedAddresses(count int) []*Node {
+	blocks := make([]*Node, count)
+	for index := range blocks {
+		blocks[index] = textParagraph(fmt.Sprintf("address-%d", index), fmt.Sprintf("https://example.com/%d", index))
+	}
+	return blocks
+}
+
+func blocksReadAsOneCodeBlock() []*Node {
+	return []*Node{textParagraph("struck", "x", Mark{Type: "strike_through"}, Mark{Type: "strike_through"}), textParagraph("last", "Last.")}
+}
+
+var longParagraph = "https://example.com/long " + strings.Repeat("word ", 20_000) + "end."
+
+func documentBesideMisreadBlocks(short int, tail ...*Node) *Node {
+	doc := &Node{Type: "doc", Children: append([]*Node{textParagraph("long", longParagraph)}, unlinkedAddresses(8)...)}
+	for index := range short {
+		doc.Children = append(doc.Children, textParagraph(fmt.Sprintf("short-%d", index), fmt.Sprintf("Short %d.", index)))
+	}
+	doc.Children = append(doc.Children, tail...)
+	return doc
+}
+
+func bytesAllocatedBy(run func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	run()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+//nolint:paralleltest // it reads the process's allocation counters (runtime.ReadMemStats), which tests running beside it would move.
+func TestAnEditBesideMisreadBlocksQuotesThemForNoOtherBlock(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		tail     []*Node
+		unpaired bool
+	}{
+		{"as many blocks read back", nil, false},
+		{"another number of blocks reads back", blocksReadAsOneCodeBlock(), true},
+	} {
+		allocated := func(short int) uint64 {
+			t.Helper()
+			before := documentBesideMisreadBlocks(short, test.tail...)
+			after := cloneNode(before)
+			after.Children[9].Children[0].Text = "Edited 0."
+			previous, markdown := renderedMarkdown(t, before), renderedMarkdown(t, after)
+			var writeErr, storedErr error
+			var verdict StoredVerdict
+			bytes := bytesAllocatedBy(func() {
+				writeErr = RefuseMisreadWrite(before, after, nil)
+				verdict, storedErr = RefuseMisreadStored(before, previous, after, markdown, nil)
+			})
+			if writeErr != nil || storedErr != nil || verdict.Refusal != nil {
+				t.Fatalf("%s, %d short paragraphs: the edit is refused: %.200v, %.200v, %v", test.name, short, writeErr, verdict.Refusal, storedErr)
+			}
+			misread := 9
+			if test.unpaired {
+				misread = len(after.Children)
+			}
+			if len(verdict.Excused) != misread {
+				t.Fatalf("%s, %d short paragraphs: %d blocks read back otherwise, want %d", test.name, short, len(verdict.Excused), misread)
+			}
+			return bytes
+		}
+		fewer, more := allocated(1_000), allocated(2_000)
+		t.Logf("%s: the edit allocates %d bytes beside 1,000 short paragraphs and %d beside 2,000", test.name, fewer, more)
+		if most := fewer + 1_000*uint64(len(longParagraph)); more > most {
+			t.Errorf("%s: the edit allocates %d bytes beside 1,000 short paragraphs and %d beside 2,000, want at most %d: less than the long paragraph for each short one",
+				test.name, fewer, more, most)
+		}
+	}
+}
+
+//nolint:paralleltest // it reads the process's allocation counters (runtime.ReadMemStats), which tests running beside it would move.
+func TestMisreadBlocksAreFoundWithNoCopyOfTheirText(t *testing.T) {
+	doc := documentBesideMisreadBlocks(0, blocksReadAsOneCodeBlock()...)
+	markdown, written := renderedMarkdown(t, doc), asWritten(doc)
+	var kept WrittenReadBack
+	if reading, refused, err := storedMisread(doc, markdown, &kept); len(reading.found) != len(doc.Children) || refused != nil || err != nil {
+		t.Fatalf("%d blocks read back otherwise (%v, %v), want all %d", len(reading.found), refused, err, len(doc.Children))
+	}
+	for name, find := range map[string]func(){
+		"the blocks of a text that is already read": func() { _, _, _ = storedMisread(doc, markdown, &kept) },
+		"the attributes that drift":                 func() { attributeDrift(written, kept.Tree) },
+	} {
+		if allocated := bytesAllocatedBy(find); allocated >= uint64(len(longParagraph)) {
+			t.Errorf("finding %s allocates %d bytes, want fewer than the %d of the long paragraph", name, allocated, len(longParagraph))
+		}
+	}
+}
+
+func TestAnUnpairedBlockIsRefusedInTheWordsOfItsOwnComparison(t *testing.T) {
+	t.Parallel()
+	document := func(blocks ...*Node) *Node { return &Node{Type: "doc", Children: blocks} }
+	one, two, three := textParagraph("one", "One."), textParagraph("two", "Two."), textParagraph("three", "Three.")
+	for _, test := range []struct {
+		name, markdown string
+		doc            *Node
+		block, says    string
+	}{
+		{"a text that holds a block more names the block before it and quotes the one after", "One.\n\nMore.\n\nTwo.\n", document(one, two), "one", `a paragraph reads back holding "More.", not "Two."`},
+		{"a text that holds a block less names that block", "One.\n\nThree.\n", document(one, two, three), "two", `a paragraph reads back holding "Three.", not "Two."`},
+		{"a text that ends early", "One.\n\nTwo.\n", document(one, two, three), "three", "a paragraph reads back as nothing"},
+		{"a text that ends late", "One.\n\nTwo.\n", document(one), "one", "the document's end reads back as a paragraph"},
+	} {
+		verdict, err := RefuseMisreadStored(nil, "", test.doc, test.markdown, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := ErrMisreadRendering.Error() + " (" + test.says + ")"; verdict.Block != test.block || verdict.Refusal == nil || verdict.Refusal.Error() != want {
+			t.Errorf("%s: refused %v at the block %q, want %q at %q", test.name, verdict.Refusal, verdict.Block, want, test.block)
+		}
+	}
+	whole := document(append([]*Node{one}, blocksReadAsOneCodeBlock()...)...)
+	if err, want := RefuseMisreadDocument(whole), ErrMisreadRendering.Error()+" (a paragraph reads back as a code block)"; err == nil || err.Error() != want {
+		t.Errorf("a document whose last two blocks read back as one is refused as %v, want %q", err, want)
+	}
+}
+
+func TestABlockThatEditsAddPastTheAlignmentIsRefusedInTheWordsOfItsOwnComparison(t *testing.T) {
+	t.Parallel()
+	tightListOfTwoParagraphs := func(id string, first *Node) *Node {
+		item := &Node{
+			Type:     "list_item",
+			Attrs:    Attrs{BlockID: Some(id + "-item"), Core: ListItemAttrs{Checked: Null[bool](), Label: Some("•"), ListType: Some("bullet"), Spread: Some(false)}},
+			Children: []*Node{first, textParagraph(id+"-second", "Second.")},
+		}
+		return &Node{Type: "bullet_list", Attrs: Attrs{BlockID: Some(id), Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{item}}
+	}
+	linkedAddress := textParagraph("linked", "https://example.com/0", Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com/0"), Title: Null[string]()}}})
+	lists := append([]*Node{
+		tightListOfTwoParagraphs("paired", textParagraph("paired-first", "First.")),
+		tightListOfTwoParagraphs("unpaired", textParagraph("unpaired-first", "https://example.com/list")),
+	}, unlinkedAddresses(8)...)
+	for _, test := range []struct {
+		name          string
+		held, added   []*Node
+		write, stored string
+		block         string
+	}{
+		{"a block alike the one it is compared with", unlinkedAddresses(9), []*Node{linkedAddress}, "", "", "linked"},
+		{
+			"another block after one alike", unlinkedAddresses(9), []*Node{linkedAddress, textParagraph("new", "New.")},
+			"", `a paragraph reads back holding "https://example.com/0", not "New."`, "new",
+		},
+		{
+			"another block alone", unlinkedAddresses(9), []*Node{textParagraph("new", "New.")},
+			`a paragraph reads back holding "https://example.com/0", not "New."`, `a paragraph reads back holding "https://example.com/0", not "New."`, "new",
+		},
+		{
+			"a list beside one whose spacing already read back otherwise", lists, []*Node{tightListOfTwoParagraphs("new", textParagraph("new-first", "New."))},
+			`a paragraph reads back holding "https://example.com/list", not "New."`, "a list item reads back with spread true, not false", "new",
+		},
+	} {
+		document := func(added ...*Node) *Node {
+			return &Node{Type: "doc", Children: slices.Concat(test.held, added, blocksReadAsOneCodeBlock())}
+		}
+		before, after := document(), document(test.added...)
+		refusal := func(says string) string {
+			if says == "" {
+				return fmt.Sprint(nil)
+			}
+			return ErrMisreadRendering.Error() + " (" + says + ")"
+		}
+		if err := RefuseMisreadWrite(before, after, nil); fmt.Sprint(err) != refusal(test.write) {
+			t.Errorf("%s: the operation answers %v, want %s", test.name, err, refusal(test.write))
+		}
+		if _, verdict := judgeEditedText(t, before, after); fmt.Sprint(verdict.Refusal) != refusal(test.stored) || verdict.Block != test.block {
+			t.Errorf("%s: the stored text answers %v at the block %q, want %s at %q", test.name, verdict.Refusal, verdict.Block, refusal(test.stored), test.block)
 		}
 	}
 }

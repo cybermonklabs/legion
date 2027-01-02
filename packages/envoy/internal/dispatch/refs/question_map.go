@@ -150,6 +150,26 @@ func QuestionMap(ctx context.Context, q store.Queryer, who model.Actor, doc stri
 	return documentQuestions(ctx, q, &who, doc, cache)
 }
 
+// QuestionMapSeen reads the map of a document and what caller may see in one statement.
+func QuestionMapSeen(ctx context.Context, q store.Queryer, caller model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, model.Viewer, error) {
+	credential, err := access.CredentialArgument(caller)
+	if err != nil {
+		return QuestionMapMeta{}, model.Viewer{}, err
+	}
+	who := caller.Recorded()
+	read, send := documentQuestionsStatement(ctx, q, &who, doc, cache, credential)
+	if !send {
+		return QuestionMapMeta{}, model.Viewer{}, nil
+	}
+	var argument []byte
+	meta, err := read.scan(read.row, &argument)
+	if err != nil {
+		return QuestionMapMeta{}, model.Viewer{}, err
+	}
+	viewer, err := access.ArgumentViewer(argument)
+	return meta, viewer, err
+}
+
 // QuestionMapCopies reads the questions that the document's blocks were copied from, into the map of the
 // document's own. A source that reads may not see stands as one that no row holds.
 func QuestionMapCopies(ctx context.Context, q store.Queryer, reads model.Viewer, who model.Actor, meta QuestionMapMeta) (QuestionMapMeta, error) {
@@ -157,7 +177,7 @@ func QuestionMapCopies(ctx context.Context, q store.Queryer, reads model.Viewer,
 }
 
 func QueueQuestionMap(ctx context.Context, b *pgx.Batch, who model.Actor, doc string, cache *QuestionBlocksCache, meta *QuestionMapMeta) {
-	read, send := documentQuestionsStatement(ctx, nil, &who, doc, cache)
+	read, send := documentQuestionsStatement(ctx, nil, &who, doc, cache, nil)
 	if !send {
 		*meta = QuestionMapMeta{}
 		return
@@ -191,7 +211,7 @@ func questionMap(ctx context.Context, q store.Queryer, doc string, cache *Questi
 }
 
 func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (QuestionMapMeta, error) {
-	read, send := documentQuestionsStatement(ctx, q, who, doc, cache)
+	read, send := documentQuestionsStatement(ctx, q, who, doc, cache, nil)
 	if !send {
 		return QuestionMapMeta{}, nil
 	}
@@ -206,7 +226,6 @@ type documentQuestionsRead struct {
 	queued        bool
 	blocks        []pmdoc.QuestionBlock
 	cachedByNum   map[int32]cachedVersionBlocks
-	generation    uint64
 	sql           string
 	args          []any
 	row           pgx.Row
@@ -219,10 +238,11 @@ func (r *documentQuestionsRead) query(ctx context.Context, q store.Queryer, sql 
 	}
 }
 
-func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache) (documentQuestionsRead, bool) {
+func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model.Actor, doc string, cache *QuestionBlocksCache, credential []byte) (documentQuestionsRead, bool) {
 	if cache == nil {
 		panic("refs: a question-map read takes a QuestionBlocksCache: DefaultQuestionBlocksCache, or a test's own")
 	}
+	cache = cache.testHooks.aroundRead(cache)
 	read := documentQuestionsRead{who: who, doc: doc, cacheKey: doc, cache: cache, pending: pendingOf(ctx)}
 	if canonical, ok := canonicalUUID(doc); ok {
 		read.cacheKey = canonical
@@ -232,7 +252,7 @@ func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model
 		markdown, read.queued = read.pending.PendingMarkdown(doc)
 	}
 	if read.queued {
-		cache.recordParse()
+		cache.testHooks.beforeParse()
 		if read.blocks = pmdoc.QuestionBlocks(markdown); len(read.blocks) == 0 {
 			return documentQuestionsRead{}, false
 		}
@@ -248,7 +268,7 @@ func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model
 	if read.queued {
 		latestSelect = `null::integer, 0::bigint, false, null::text`
 	} else {
-		cachedNumbers, cachedStamps, read.cachedByNum, read.generation = cache.snapshot(read.cacheKey, pmdoc.ServedSchema())
+		cachedNumbers, cachedStamps, read.cachedByNum = cache.snapshot(read.cacheKey, pmdoc.ServedSchema())
 		numParam := args.param(cachedNumbers)
 		stampParam := args.param(cachedStamps)
 		skipped := `not dv.visible`
@@ -280,8 +300,12 @@ func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model
 	}
 	docVisible := args.visible(who, "artifact", `a.ref_key`)
 	askVisible := args.andVisible(who, "ask", `k.id::text`)
+	viewer := ""
+	if credential != nil {
+		viewer = access.ResolveArgumentSQL(args.param(credential)) + `, `
+	}
 	read.query(ctx, q, `
-		select dv.visible, a.id is not null, a.project_key, coalesce(a.slug, ''),
+		select `+viewer+`dv.visible, a.id is not null, a.project_key, coalesce(a.slug, ''),
 		       a.issue_key, coalesce(a.name, ''), a_deletion.deleted_at, a_deletion.deleted_by,
 		       `+documentRevisionSQL(`d.id`)+`,
 		       `+ownerRevisionSQL(`a.issue_key`, `case when a.issue_key is null then a.id end`)+`,
@@ -310,7 +334,7 @@ func documentQuestionsStatement(ctx context.Context, q store.Queryer, who *model
 	return read, true
 }
 
-func (r documentQuestionsRead) scan(row pgx.Row) (QuestionMapMeta, error) {
+func (r documentQuestionsRead) scan(row pgx.Row, before ...any) (QuestionMapMeta, error) {
 	var (
 		visible, stored              bool
 		project, docIssueKey         *string
@@ -326,12 +350,12 @@ func (r documentQuestionsRead) scan(row pgx.Row) (QuestionMapMeta, error) {
 		issueKeys                    []*string
 		copiedBlockIDs, copiedAskIDs []string
 	)
-	if err := row.Scan(
+	if err := row.Scan(append(before,
 		&visible, &stored, &project, &slug, &docIssueKey, &name, &deletedAt, &deletedBy,
 		&docRev, &ownerRev, &projectRev,
 		&versionNumber, &versionStamp, &versionOwn, &storedMarkdown,
 		&blockIDs, &askIDs, &issueKeys, &copiedBlockIDs, &copiedAskIDs,
-	); err != nil {
+	)...); err != nil {
 		return QuestionMapMeta{}, fmt.Errorf("read the question map of document %s: %w", r.doc, err)
 	}
 	meta := QuestionMapMeta{
@@ -369,7 +393,7 @@ func (r documentQuestionsRead) scan(row pgx.Row) (QuestionMapMeta, error) {
 		}
 		meta.version = int(*versionNumber)
 		var err error
-		if blocks, err = r.cache.versionBlocks(r.cacheKey, *versionNumber, versionStamp, storedMarkdown, !versionOwn && stored, r.cachedByNum, r.generation); err != nil {
+		if blocks, err = r.cache.versionBlocks(r.cacheKey, *versionNumber, versionStamp, storedMarkdown, !versionOwn && stored, r.cachedByNum); err != nil {
 			return QuestionMapMeta{}, err
 		}
 		if len(blocks) == 0 {

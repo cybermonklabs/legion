@@ -24,21 +24,14 @@ import type {
 } from "../forms/types";
 import { buttonLook, PressButton } from "../ui/Button";
 import { Checkbox } from "../ui/Checkbox";
-import {
-  Combobox,
-  ComboboxEmpty,
-  ComboboxInput,
-  ComboboxItem,
-  ComboboxList,
-  ComboboxPopup,
-  ComboboxTrigger,
-} from "../ui/Combobox";
 import { CONTROL_FACE, CONTROL_ROW, CONTROL_TARGET } from "../ui/control-size";
 import { Icon } from "../ui/Icon";
-import { KindGlyph, type KindGlyphName } from "../ui/KindGlyph";
+import { Listbox, ListboxHead, ListboxNote, ListboxOption, ListboxSearch } from "../ui/Listbox";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/Popover";
 import { pressOnce } from "../ui/press-once";
+import { Sign } from "../ui/Sign";
 import { useTooltipsOn } from "../ui/TooltipsOff";
+import { useListbox } from "../ui/use-listbox";
 import { type KindParts, useFittedTitle, watchCompactKind } from "./card-head-fit";
 import {
   type ButtonActionValue,
@@ -87,8 +80,6 @@ export type CardHeaderWho =
       readonly avatar?: boolean;
     }
   | { readonly words: string };
-
-export type CardHeaderKind = Omit<KindValue, "kind"> & { readonly kind: KindGlyphName };
 
 export type CardHeaderPriorityWrite =
   | { readonly kind: "pending" }
@@ -152,7 +143,7 @@ export interface CardHeaderProps {
   readonly replied?: string;
   readonly actions?: CardHeaderActions;
   readonly steps?: CardHeaderSteps;
-  readonly kind?: CardHeaderKind;
+  readonly kind?: KindValue;
   readonly who?: CardHeaderWho;
   readonly time?: TimeValue;
   readonly snooze?: CardHeaderSnooze;
@@ -227,6 +218,63 @@ const AFTER_MARK =
 const PRESS_WIDTH =
   "any-pointer-coarse:[&_button]:min-w-11 @max-card-head-tight/cardhead:any-pointer-coarse:[&_button]:min-w-9";
 const PRIORITY_LEVEL = { Unset: null, P0: 0, P1: 1, P2: 2, P3: 3 } as const;
+type PriorityWord = (typeof PRIORITIES)[number];
+
+const itself = (word: string) => word;
+const fold = (words: string) => words.trim().toLowerCase();
+
+function PriorityList({
+  onPick,
+  selected,
+}: {
+  readonly onPick: (word: PriorityWord) => void;
+  readonly selected: PriorityWord;
+}) {
+  const id = useId();
+  const pick = (word: string) => {
+    const picked = PRIORITIES.find((priority) => priority === word);
+    if (picked !== undefined) onPick(picked);
+  };
+  const list = useListbox({
+    labelOf: itself,
+    normalize: fold,
+    onPick: pick,
+    options: PRIORITIES,
+    startOn: selected,
+  });
+  return (
+    <>
+      <ListboxHead htmlFor={`${id}-search`}>
+        <ListboxSearch
+          aria-activedescendant={list.active === undefined ? undefined : `${id}-${list.active}`}
+          aria-controls={`${id}-list`}
+          aria-label="Search priorities"
+          id={`${id}-search`}
+          onChange={(event) => list.search(event.target.value)}
+          onKeyDown={(event) => list.keys(event)}
+          placeholder="Search priorities"
+          value={list.query}
+        />
+      </ListboxHead>
+      <Listbox aria-label="Priorities" id={`${id}-list`}>
+        {list.visible.map((word) => (
+          <ListboxOption
+            active={word === list.active}
+            id={`${id}-${word}`}
+            key={word}
+            mark="check"
+            onClick={() => pick(word)}
+            selected={word === selected}
+            tabIndex={-1}
+          >
+            {word}
+          </ListboxOption>
+        ))}
+      </Listbox>
+      {list.visible.length > 0 ? null : <ListboxNote>No priority matches that.</ListboxNote>}
+    </>
+  );
+}
 
 function PriorityPlace({
   afterMark,
@@ -244,17 +292,13 @@ function PriorityPlace({
   const pending = write?.kind === "pending";
   const word = level === null ? "No priority" : `P${level}`;
   const selected = source !== undefined || level === null ? "Unset" : (`P${level}` as const);
+  const [open, setOpen] = useState(false);
   return (
-    <Combobox<(typeof PRIORITIES)[number]>
-      items={PRIORITIES}
-      onValueChange={(choice) => {
-        if (choice !== null && choice !== selected) onPriorityChange(PRIORITY_LEVEL[choice]);
-      }}
-      value={selected}
-    >
-      <ComboboxTrigger
+    <Popover onOpenChange={setOpen} open={open}>
+      <PopoverTrigger
         aria-busy={pending || undefined}
         aria-describedby={source === undefined ? undefined : sourceId}
+        aria-haspopup="listbox"
         aria-label={`${issueKey === undefined ? "Priority" : `Priority of ${issueKey}`}: ${word}`}
         className={`${buttonLook("ghost", false)} gap-1! px-1! font-semibold md:-mx-2 md:border-0 md:px-2! md:@max-card-head-tight/cardhead:-mr-1 ${afterMark ? AFTER_MARK : ""} ${
           reading ? "@max-card-head-tight/cardhead:max-md:px-0!" : ""
@@ -283,7 +327,7 @@ function PriorityPlace({
             <Icon name="chevron-down" />
           </span>
         ) : null}
-      </ComboboxTrigger>
+      </PopoverTrigger>
       {source === undefined ? null : (
         <span className="text-sm text-text-muted" id={sourceId}>
           <span aria-hidden="true"> · </span>
@@ -297,18 +341,16 @@ function PriorityPlace({
           )}
         </span>
       )}
-      <ComboboxPopup align="start" className="w-48" initialFocus>
-        <ComboboxInput aria-label="Search priorities" placeholder="Search priorities" />
-        <ComboboxEmpty>No priority matches that.</ComboboxEmpty>
-        <ComboboxList aria-label="Priorities">
-          {(option: (typeof PRIORITIES)[number]) => (
-            <ComboboxItem key={option} value={option}>
-              {option}
-            </ComboboxItem>
-          )}
-        </ComboboxList>
-      </ComboboxPopup>
-    </Combobox>
+      <PopoverPopup align="start" aria-label="Priority" className="w-48">
+        <PriorityList
+          onPick={(word) => {
+            setOpen(false);
+            if (word !== selected) onPriorityChange(PRIORITY_LEVEL[word]);
+          }}
+          selected={selected}
+        />
+      </PopoverPopup>
+    </Popover>
   );
 }
 
@@ -825,7 +867,7 @@ export function CardHeader({
                   aria-hidden="true"
                   className="hidden size-5 items-center justify-center md:@max-card-head-replied-word/cardhead:inline-flex"
                 >
-                  <KindGlyph kind="agent" />
+                  <Sign sign="agent" />
                 </span>
               </span>
             )}
@@ -846,7 +888,7 @@ export function CardHeader({
                 className="inline-flex size-5 shrink-0 items-center justify-center rounded-md border border-border text-xs font-semibold text-text-muted"
                 data-kind-mark=""
               >
-                <KindGlyph kind={kind.kind} />
+                <Sign sign={kind.kind} />
               </span>
               <span
                 {...kind.dataAttributes}

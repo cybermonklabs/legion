@@ -158,8 +158,8 @@ func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 		{"an issue comment", Target{"comment", issueComment}, spec},
 		{"a reply to an issue comment", Target{"comment", issueThreadReply}, spec},
 		{"a reply looping on itself", Target{"comment", loopingReply}, ""},
-		{"an issue message", Target{"message", issueMessage}, spec},
-		{"a direct message", Target{"message", directMessage}, ""},
+		{"an issue message, as its comment", Target{"comment", issueMessage}, spec},
+		{"a direct message, as its comment", Target{"comment", directMessage}, ""},
 	}
 	want := map[string][]Target{spec: {}, notes: {}, project: {}}
 	for _, shape := range shapes {
@@ -184,6 +184,13 @@ func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, sources) {
 			t.Errorf("scope sources of %s = %v; want %v", doc, got, sources)
+		}
+	}
+	for _, message := range []struct {
+		name, id, scope string
+	}{{"an issue message", issueMessage, spec}, {"a direct message", directMessage, ""}} {
+		if got, err := ScopeOf(ctx, tx, model.Actor{}, "message", message.id); err != nil || got.Document != message.scope {
+			t.Errorf("scope of %s read as a message = %q, %v; want its comment's, %q", message.name, got.Document, err, message.scope)
 		}
 	}
 	if got, err := ScopeOf(ctx, tx, model.Actor{}, "comment", "c1"); err != nil || got.Document != "" {
@@ -327,7 +334,7 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	privateAskReply := askReplyOf(t, tx, privateAsk)
 	reserveForAuthor(t, tx, "ask", privateAsk)
 	privateMessage := insertScopeMessage(t, tx, issue)
-	reserveForAuthor(t, tx, "message", privateMessage)
+	reserveForAuthor(t, tx, "comment", privateMessage)
 	secretIssueAsk := insertScopeAsk(t, tx, secretIssue, "", nil)
 	secretIssueComment := insertScopeComment(t, tx, scopeComment{issueKey: secretIssue})
 	secretIssueReply := insertScopeComment(t, tx, scopeComment{issueKey: secretIssue, replyTo: secretIssueComment})
@@ -776,16 +783,6 @@ func TestPendingScopeAgreesWithScopeOf(t *testing.T) {
 			PendingSource{IssueKey: &issue}, issueComment, spec},
 		{"a reply to a comment whose thread loops", "comment",
 			PendingSource{IssueKey: &issue, ReplyTo: &loopingReply}, replyToOf(t, tx, loopingReply), ""},
-		{"a message on an issue", "message",
-			PendingSource{IssueKey: &issue}, insertScopeRow(t, tx, "issue message", `
-				insert into messages (issue_key, author, body) values ('ACME-1', '{"kind":"session","id":"s1"}', 'hello')
-				returning id::text
-			`), spec},
-		{"a message on no issue", "message",
-			PendingSource{}, insertScopeRow(t, tx, "direct message", `
-				insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'hello', 'session:s1')
-				returning id::text
-			`), ""},
 	} {
 		pending, err := NewPendingDocument(shape.kind, shape.pending).Scope(ctx, tx)
 		if err != nil {
@@ -888,7 +885,9 @@ func TestQuestionMapReadsTheLatestVersionsQuestionBlocks(t *testing.T) {
 		"```\n"+copiedFrom("unclosed", source))
 	insertScopeVersion(t, tx, handbook, 1, ":::ask{#rule}\nWhich?\n:::\n")
 
-	issueAsk := func(id string) text.Ref { return text.Extract("dispatch://ACME-1/ask/"+id, text.Origins{})[0] }
+	issueAsk := func(id string) text.Ref {
+		return text.Refs(text.ExtractAt("dispatch://ACME-1/ask/"+id, text.Origins{}))[0]
+	}
 	for doc, want := range map[string]map[string]text.Ref{
 		spec: {
 			"q1":        issueAsk(q1),
@@ -899,7 +898,7 @@ func TestQuestionMapReadsTheLatestVersionsQuestionBlocks(t *testing.T) {
 			"noteblock": issueAsk(source),
 		},
 		record:   nil,
-		handbook: {"rule": text.Extract("dispatch://ACME/artifact/handbook/ask/"+projectQuestion, text.Origins{})[0]},
+		handbook: {"rule": text.Refs(text.ExtractAt("dispatch://ACME/artifact/handbook/ask/"+projectQuestion, text.Origins{}))[0]},
 	} {
 		got := readQuestionMap(t, ctx, tx, model.Actor{}, doc)
 		if len(got) != len(want) || (len(want) > 0 && !reflect.DeepEqual(got, want)) {
@@ -927,8 +926,8 @@ func TestQuestionMapReadsABlockIDWrittenQuoted(t *testing.T) {
 
 	got := readQuestionMap(t, ctx, tx, model.Actor{}, spec)
 	want := map[string]text.Ref{
-		"q1":  text.Extract("dispatch://ACME-1/ask/"+shortcut, text.Origins{})[0],
-		"q 2": text.Extract("dispatch://ACME-1/ask/"+quoted, text.Origins{})[0],
+		"q1":  text.Refs(text.ExtractAt("dispatch://ACME-1/ask/"+shortcut, text.Origins{}))[0],
+		"q 2": text.Refs(text.ExtractAt("dispatch://ACME-1/ask/"+quoted, text.Origins{}))[0],
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("question map of the spec = %#v; want %#v", got, want)
@@ -995,7 +994,9 @@ func TestAQueuedVersionsQuestionMapSendsOnlyWhatItNeeds(t *testing.T) {
 		newDocument = "00000000-0000-4000-8000-0000000000d1"
 	)
 	issueKey := "ACME-1"
-	issueAsk := func(id string) text.Ref { return text.Extract("dispatch://ACME-1/ask/"+id, text.Origins{})[0] }
+	issueAsk := func(id string) text.Ref {
+		return text.Refs(text.ExtractAt("dispatch://ACME-1/ask/"+id, text.Origins{}))[0]
+	}
 	for _, row := range []struct {
 		name       string
 		queued     queuedDocument
@@ -1070,7 +1071,7 @@ func TestAQueuedVersionsCopyResolvesToTheSourceItsLineNames(t *testing.T) {
 		_, _, write, err := IndexBlocks(ctx, tx, versions.HeadForm, document.artifact, 1, record.at, version.markdown, version.blocks, version.located, version.pointers, text.Origins{}, TypedFacts{})
 		for _, block := range []string{"c", "d"} {
 			write.Tuples = append(write.Tuples, graphstore.UncausedTuple{Tuple: graphstore.Tuple{
-				FromKind: BlockNodeKind, FromID: document.address(block), Kind: graphstore.TupleCopiedFrom,
+				FromKind: BlockNodeKind, FromID: document.address(block), Kind: graphstore.LinkCopiedFrom,
 				ToKind: graphstore.KindAsk, ToID: first, At: record.at, Who: alice, Asserted: true,
 			}})
 		}
@@ -1078,7 +1079,7 @@ func TestAQueuedVersionsCopyResolvesToTheSourceItsLineNames(t *testing.T) {
 	}, record.event)
 
 	ref := func(ask string) text.Ref {
-		return text.Extract("dispatch://"+document.issue+"/ask/"+ask, text.Origins{})[0]
+		return text.Refs(text.ExtractAt("dispatch://"+document.issue+"/ask/"+ask, text.Origins{}))[0]
 	}
 	for _, read := range []struct {
 		name string

@@ -1,12 +1,3 @@
-/**
- * Dispatch's API contract as the tests and the fake read it: the OpenAPI documents the Go route
- * table renders (`packages/contracts/schemas/dispatch-openapi.json` for `/api/v1`,
- * `dispatch-openapi-v2.json` for `/api/v2`; `bun ../contracts/scripts/gen-api.ts` writes them
- * from the committed per-path files). `e2e/stub/recordings-contract.test.ts` checks every
- * committed recording with these readers, and the fake of `server.ts` checks each answer it sends
- * with `offContract`, so both read the contract one way.
- */
-
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Ajv2020 } from "ajv/dist/2020";
@@ -14,6 +5,11 @@ import { Ajv2020 } from "ajv/dist/2020";
 import { segmentOf } from "./endpoint";
 
 export interface OpenApiOperation {
+  parameters?: readonly {
+    readonly in?: string;
+    readonly name?: string;
+    readonly required?: boolean;
+  }[];
   requestBody?: unknown;
   responses?: Record<string, { content?: Record<string, { schema?: unknown } | undefined> }>;
 }
@@ -27,7 +23,6 @@ export interface RouteTable {
   readonly routes: readonly {
     readonly route: string;
     readonly segments: readonly string[];
-    /** The methods the route declares, in lower case. */
     readonly methods: ReadonlySet<string>;
   }[];
 }
@@ -45,10 +40,6 @@ export function routeTable(document: OpenApiDocument): RouteTable["routes"] {
   }));
 }
 
-/** The templated route `path` is an instance of, or undefined where none is. A `{name}` segment
- *  takes one nonempty path segment; the route with the most literal segments wins, as the most
- *  specific pattern wins in Go's router. Given `method`, only routes that declare it count, so
- *  `PATCH /asks/open` is `PATCH /asks/{id}` even where `GET /asks/open` exists. */
 export function routeOf({ routes }: RouteTable, path: string, method?: string): string | undefined {
   const wanted = path.split("/");
   const lower = method?.toLowerCase();
@@ -97,26 +88,24 @@ export function schemaPointer(
   );
 }
 
-/** The media type of a `Content-Type` value, without its parameters, in lower case. */
 export function mediaTypeOf(contentType: string): string {
   return (contentType.split(";")[0] ?? "").trim().toLowerCase();
 }
 
-/** Whether a body of `media` is JSON: `application/json` or a `+json` type. */
 export function isJsonMediaType(media: string): boolean {
   return media === "application/json" || media.endsWith("+json");
 }
 
-/** The declared media range that takes `media`, the most specific first: the type itself, then
- *  its family (such as `text/` with a star), then any type. */
 function declaredRange(declared: readonly string[], media: string): string | undefined {
   const lower = new Map(declared.map((range) => [range.toLowerCase(), range]));
   const family = `${media.split("/")[0] ?? ""}/*`;
   return lower.get(media) ?? lower.get(family) ?? lower.get("*/*");
 }
 
-function underRoot(path: string, root: string): boolean {
-  return path === root || path.startsWith(`${root}/`);
+export function underRoot(path: string, root: string): boolean {
+  const given = path.split("/").map(segmentOf);
+  const wanted = root.split("/");
+  return given.length >= wanted.length && wanted.every((part, index) => given[index] === part);
 }
 
 const DISPATCH_CONTRACTS = [
@@ -124,14 +113,12 @@ const DISPATCH_CONTRACTS = [
   { file: "dispatch-openapi-v2.json", id: "dispatch-v2", root: "/api/v2" },
 ] as const;
 
-/** Whether Dispatch's contract covers `path`: each API root and every path under it. */
 export function coveredByContract(path: string): boolean {
   return DISPATCH_CONTRACTS.some(({ root }) => underRoot(path, root));
 }
 
 export interface ContractDocument {
   readonly id: string;
-  /** The API root the document describes, such as `/api/v2`: the root and every path under it. */
   readonly root: string;
   readonly document: OpenApiDocument;
 }
@@ -141,21 +128,17 @@ type OffContract = (
   path: string,
   status: number,
   body: unknown,
-  /** The answer's `Content-Type`; a body goes out as `application/json` unless it names another. */
-  contentType?: string
+  contentType?: string,
+  responseCode?: "default"
 ) => string | undefined;
 
-/** The reader of answers against `documents`. A path under no document's root is not checked.
- *  A path no route takes is a draft: the page needs a route the Go route table does not have
- *  yet. A media type the response does not declare, or a declared schema that does not compile,
- *  is off the contract, not a pass. */
 export function contractReader(documents: readonly ContractDocument[]): OffContract {
   const ajv = new Ajv2020({ allErrors: false, strict: false, validateFormats: false });
   const contracts = documents.map((given) => {
     ajv.addSchema({ $id: given.id, ...given.document });
     return { ...given, routes: routeTable(given.document) };
   });
-  return (method, path, status, body, contentType = "application/json") => {
+  return (method, path, status, body, contentType = "application/json", responseCode) => {
     const contract = contracts.find(({ root }) => underRoot(path, root));
     if (contract === undefined) return undefined;
     const upper = method.toUpperCase();
@@ -170,7 +153,8 @@ export function contractReader(documents: readonly ContractDocument[]): OffContr
     const operation = contract.document.paths[route]?.[lower];
     if (operation === undefined) return `${where}: the contract declares no ${upper} on ${route}`;
     const declared = operation.responses ?? {};
-    const code = declared[String(status)] === undefined ? "default" : String(status);
+    const code =
+      responseCode ?? (declared[String(status)] === undefined ? "default" : String(status));
     if (declared[code] === undefined) {
       return `${where}: the contract declares no ${status} and no default for ${upper} ${route}`;
     }
@@ -202,17 +186,16 @@ export function contractReader(documents: readonly ContractDocument[]): OffContr
 
 let dispatchReader: OffContract | undefined;
 
-/** Why Dispatch's contract does not hold this answer, or undefined where it does or does not
- *  cover the path (`/auth`, the live socket). */
 export function offContract(
   method: string,
   path: string,
   status: number,
   body: unknown,
-  contentType?: string
+  contentType?: string,
+  responseCode?: "default"
 ): string | undefined {
   dispatchReader ??= contractReader(
     DISPATCH_CONTRACTS.map(({ file, id, root }) => ({ document: readDocument(file), id, root }))
   );
-  return dispatchReader(method, path, status, body, contentType);
+  return dispatchReader(method, path, status, body, contentType, responseCode);
 }

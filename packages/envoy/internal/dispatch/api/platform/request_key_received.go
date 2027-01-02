@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type requestKeyReceived struct {
@@ -37,5 +38,5 @@ func (s *Server) getRequestKeyReceived(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.KeyNotReceiving, "this Dispatch process is reading no body of yours under that key")
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, requestKeyReceived{Received: read, Length: length})
+	routing.WriteJSON(w, http.StatusOK, requestKeyReceived{Received: read, Length: length})
 }

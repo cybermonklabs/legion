@@ -15,6 +15,7 @@ import (
 	"github.com/gowebpki/jcs"
 	"github.com/rogpeppe/go-internal/testscript"
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/clikit/compat"
 	"github.com/sjawhar/envoy/clitest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -111,12 +112,45 @@ func TestCatalogueSchemaDigestAndBuild(t *testing.T) {
 
 // TestEnvoyCatalogueHoldsNoRemovedCapabilityCheck is c-contract-output part (2)'s sentence on the
 // removed capability check for envoy: clikit's catalogue check of envoy's own program reads its
-// catalogue and the request templates of its declarations, finds no verdict allowed, denied or
-// at-call and no reference to POST /me/capability-checks, and fails with UNKNOWN when it reads no
-// entry or no template.
+// catalogue and the request templates of its declarations and finds no verdict allowed, denied or
+// at-call and no reference to POST /me/capability-checks. The test fails UNKNOWN when the catalogue
+// of that program lists no command or no request template (operation, step or client check).
 func TestEnvoyCatalogueHoldsNoRemovedCapabilityCheck(t *testing.T) {
-	if err := newProgram(migration).Check(); err != nil {
+	program := newProgram(migration)
+	if err := program.Check(); err != nil {
 		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	program.Root.SetOut(&stdout)
+	program.Root.SetErr(&stderr)
+	if exit := program.Run(t.Context(), []string{"help", "--json"}); exit != 0 {
+		t.Fatalf("envoy help --json: exit %d, stderr %q", exit, stderr.String())
+	}
+	var catalogue struct {
+		Commands []struct {
+			Path      []string          `json:"path"`
+			Kind      clikit.Kind       `json:"kind"`
+			Operation string            `json:"operation"`
+			Steps     []json.RawMessage `json:"steps"`
+			Checks    []json.RawMessage `json:"checks"`
+		} `json:"commands"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &catalogue); err != nil {
+		t.Fatal(err)
+	}
+	entries, templates := 0, 0
+	for _, command := range catalogue.Commands {
+		if command.Kind == clikit.Group || len(command.Path) == 0 || command.Path[0] == "help" || command.Path[0] == "completion" {
+			continue
+		}
+		entries++
+		templates += len(command.Steps) + len(command.Checks)
+		if command.Operation != "" {
+			templates++
+		}
+	}
+	if entries == 0 || templates == 0 {
+		t.Fatalf("the check passed a catalogue of %d envoy commands and %d request templates, so it read nothing to refuse: UNKNOWN", entries, templates)
 	}
 }
 

@@ -8,11 +8,12 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchsettings"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) getLegionSetting(w http.ResponseWriter, r *http.Request) {
@@ -23,13 +24,13 @@ func (s *Server) getLegionSetting(w http.ResponseWriter, r *http.Request) {
 	settings, err := legion.GetSettings(r.Context(), s.Deps.Store.Pool, project)
 	if err != nil {
 		if errors.Is(err, legion.ErrNoSettings) {
-			core.WriteJSON(w, http.StatusOK, nil)
+			routing.WriteJSON(w, http.StatusOK, nil)
 			return
 		}
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, settings)
+	routing.WriteJSON(w, http.StatusOK, settings)
 }
 
 type putLegionSettingInput struct {
@@ -64,7 +65,7 @@ func (s *Server) putLegionSetting(w http.ResponseWriter, r *http.Request) {
 	if err := legion.NotifySettings(r.Context(), s.Deps.Store.Pool); err != nil {
 		slog.Warn("dispatch: announce a Legion setting write", "project", project, "error", err)
 	}
-	core.WriteJSON(w, http.StatusOK, settings)
+	routing.WriteJSON(w, http.StatusOK, settings)
 }
 
 func (s *Server) DeleteLegionSetting(w http.ResponseWriter, r *http.Request) {
@@ -148,7 +149,7 @@ func (s *Server) legionProject(w http.ResponseWriter, r *http.Request) (string, 
 }
 
 func legionStateURL(raw string) (string, string) {
-	stateURL, refusal := statetoken.StateURL(raw)
+	stateURL, refusal := dispatchsettings.StateURL(raw)
 	if refusal != "" {
 		return "", "state_url " + refusal
 	}

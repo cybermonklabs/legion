@@ -1,16 +1,18 @@
-import { Badge, Button, IconButton } from "@legion/design/ui";
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type Ref, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
-import { issueQuery } from "../../api/queries";
 import type {
   ArchitectureComponentRead,
   ArchitectureTree,
   ArchitectureTreeIssue,
-} from "../../api/types";
+} from "@legion/contracts/dispatch-api-v2";
+import { Badge, DisclosureButton, IconButton } from "@legion/design/ui";
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, type Ref, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { issueQuery } from "../../api/queries";
 import { Timestamp } from "../../components/list/age";
 import { StatusPill } from "../../components/list/status";
 import { TruncatedText } from "../../components/TruncatedText";
+import { statusText } from "../../lib/issue-status";
+import { placeInView } from "../../lib/readers-place";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -23,9 +25,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { classifyIssueQueryParagraph } from "../doc/document-paragraphs";
-import { placeInView } from "../doc/readers-place";
 import { GitHubLink } from "../issue/GitHubLink";
-import { statusText } from "../project/board-model";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
@@ -149,14 +149,15 @@ export function ComponentDetails({
           )}
           {done.length === 0 ? null : (
             <div className="mt-2">
-              <Button
-                aria-expanded={showDone}
-                icon={showDone ? "chevron-down" : "chevron-right"}
-                onClick={() => setShowDone((current) => !current)}
-                variant="ghost"
-              >
-                {`${showDone ? "Hide" : "Show"} ${done.length} done`}
-              </Button>
+              <div className={`flex text-sm ${textSecondaryOnSurface}`}>
+                <DisclosureButton
+                  onClick={() => setShowDone((current) => !current)}
+                  open={showDone}
+                  size="page"
+                >
+                  {`${showDone ? "Hide" : "Show"} ${done.length} done`}
+                </DisclosureButton>
+              </div>
               {showDone ? (
                 <ul
                   aria-label={`Done work on ${component.title}`}
@@ -266,7 +267,7 @@ function WorkRow({
       >
         <IconButton
           aria-expanded={expanded}
-          icon={expanded ? "chevron-down" : "chevron-right"}
+          icon={expanded ? "triangle-down" : "triangle-right"}
           label={expanded ? `Collapse children of ${issue.key}` : `Expand children of ${issue.key}`}
           onClick={onToggle}
         />

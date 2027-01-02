@@ -1,33 +1,21 @@
+import type { Agent, Artifact, ArtifactApproval, Ask, AskRead } from "@legion/contracts";
+import type { ArchitectureTree, Definition, PriorityRow } from "@legion/contracts/dispatch-api-v2";
 import { COLOR_FAMILIES, isRawColorUtility } from "@legion/design/checks";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { hashKey, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { act, type RenderResult } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { onRealTurns } from "../../__tests__/fake-clock";
 import { prioritiesAnswer } from "../../__tests__/priorities-answer";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { renderWithQueries } from "../../__tests__/query-provider";
-import type {
-  Agent,
-  ArchitectureTree,
-  Artifact,
-  ArtifactApproval,
-  Ask,
-  AskRead,
-  Definition,
-  PriorityRow,
-} from "../../api/types";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import {
-  focusBorder,
   focusRing,
-  groupFocusVisibleRing,
   hasFocusVisibleRing,
   PAGE_COLORS,
-  pageField,
   THEME_COLORS,
   THEME_TINTS,
 } from "../../theme/classes";
@@ -131,14 +119,7 @@ const FOCUS_VARIANTS: readonly string[] = [
 ];
 
 const KEPT_FOCUS_TOKENS: ReadonlySet<string> = new Set(
-  [
-    focusBorder,
-    focusRing,
-    focusVisibleRing,
-    groupFocusVisibleRing,
-    hasFocusVisibleRing,
-    ...tokens(pageField).filter((token) => token.startsWith("focus:")),
-  ].flatMap(tokens)
+  ["focus:border-focus", focusRing, focusVisibleRing, hasFocusVisibleRing].flatMap(tokens)
 );
 
 const FOCUS_INDICATOR = /^(?:border(?:-[xytrblse])?|ring(?:-offset)?|outline)-/;
@@ -436,7 +417,6 @@ export const idlePriorityWrite: IssuePriorityWrite = {
   pending: false,
   retry: () => undefined,
   shown: issuePriority({ priority: null }),
-  stopped: undefined,
   submit: () => undefined,
 };
 

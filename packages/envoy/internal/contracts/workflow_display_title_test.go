@@ -27,7 +27,7 @@ func TestAWorkflowEnvelopeCarriesItsRunsDisplayTitle(t *testing.T) {
 		{name: "a run on the default branch, with its copy", fixture: "workflow-run-default-branch-schedule", topics: 2},
 		{
 			name: "a run on the default branch that GitHub associates with a pull request", fixture: "workflow-run-default-branch-schedule",
-			pullRequests: []any{map[string]any{"number": float64(7)}}, topics: 2,
+			pullRequests: []any{map[string]any{"number": float64(7)}}, topics: 3,
 		},
 	} {
 		for _, state := range []struct {

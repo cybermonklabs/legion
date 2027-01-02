@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -57,26 +59,6 @@ func (l RowSecurityList) stampsAgain(name string, source stampSource) bool {
 	}
 	return source.reversed && l[source.Table].passesKeys() && l[name].installed() &&
 		slices.ContainsFunc(l[source.Table].Changes, func(changed RowSecurityParent) bool { return changed.Table == name })
-}
-
-func (t RowSecurityTable) passesKeys() bool {
-	return t.Keyed() && (!t.Unkeyed || t.TargetOnly) && !t.View && t.PartitionOf == "" && len(t.CustomKeyColumns) == 0
-}
-
-func (l RowSecurityList) liveEdges(parent, child string) []RowSecurityParent {
-	above, below := l[parent], l[child]
-	if !above.passesKeys() || !below.Keyed() || below.View || below.PartitionOf != "" || len(below.CustomKeyColumns) != 0 {
-		return nil
-	}
-	var edges []RowSecurityParent
-	for _, edge := range below.edges() {
-		if edge.Table != parent || edge.Copy || above.FixedKeys != "" && !edge.Late || above.TargetOnly && !edge.Second ||
-			slices.ContainsFunc(edges, func(held RowSecurityParent) bool { return held.On == edge.On }) {
-			continue
-		}
-		edges = append(edges, edge)
-	}
-	return edges
 }
 
 func (l RowSecurityList) rowOrder(name string) ([]string, error) {

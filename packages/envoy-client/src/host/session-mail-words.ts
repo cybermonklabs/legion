@@ -1,9 +1,14 @@
-import type { SessionMailPageGap, SessionTopicGap } from "@legion/contracts/envoy-native";
+import {
+  AGENT_INPUT_IN_FAMILY,
+  parseAgentInputSubject,
+  type SessionMailPageGap,
+  type SessionTopicGap,
+} from "@legion/contracts/envoy-native";
 import { inboundTimestamp as at } from "../delivery";
-import type { RoleName, RoleNotice } from "../native/host";
+import type { CiWithoutText, RoleName, RoleNotice } from "../native/host";
 import type { SessionMailNotice } from "../native/session-state";
 import type { MissingSince, ReplacedAnswer } from "./records-native";
-import type { CiWithoutText, SessionItem, SessionNews, SessionWord } from "./session-mail";
+import type { SessionItem, SessionNews, SessionWord } from "./session-mail";
 
 export const RECORD_LOST =
   "This session's record of the messages that it handled was lost. A message can come again, and then says so. Commands from before do not run.";
@@ -18,6 +23,13 @@ export const HANDLED_ELSEWHERE =
 export const GIVEN_AGAIN = "An operator gives this message again. You may have handled it before.";
 export const COMMAND_NOT_RUN =
   "This command did not run now. It may have run before. Send it again to run it.";
+
+export function daemonLines(verifiedSubject: string): readonly string[] {
+  const parsed = parseAgentInputSubject(verifiedSubject);
+  return parsed.class === AGENT_INPUT_IN_FAMILY
+    ? [`Legion's daemon for ${parsed.input.project} sent this, and Envoy confirms it.`]
+    : [];
+}
 
 const REFUSED_BECAUSE: Readonly<Record<string, string>> = {
   not_a_topic: "it is not written as a topic",
@@ -41,6 +53,8 @@ const NOT_BROUGHT: Readonly<Record<string, string>> = {
     "messages outside this session's projects (another public project, teams, meetings, a Slack channel)",
   ci_events: "the CI events of a repository",
   direct_mail: "messages addressed to one session, to a role or to Envoy itself",
+  not_stored:
+    "any message, because Envoy stores none under a name that it matches. Agents publish under notifications.team.<name>, which a session gets only if it works for a full member",
 };
 
 type SignInDiffers = NonNullable<

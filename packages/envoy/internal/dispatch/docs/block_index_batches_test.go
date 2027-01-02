@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -449,12 +450,28 @@ func retyped(t *testing.T, node *pmdoc.Node) *pmdoc.Node {
 
 const batchedRuns = 24
 
-func TestBatchesLeaveTheIndexOfOnePass(t *testing.T) {
+var batchedStarts = []string{"never indexed", "indexed empty", "indexed whole"}
+
+func TestBatchesOfADocumentNeverIndexedLeaveTheIndexOfOnePass(t *testing.T) {
 	t.Parallel()
+	requireIndexesOfOnePass(t, "never indexed")
+}
+
+func TestBatchesOfADocumentIndexedEmptyLeaveTheIndexOfOnePass(t *testing.T) {
+	t.Parallel()
+	requireIndexesOfOnePass(t, "indexed empty")
+}
+
+func TestBatchesOfADocumentIndexedWholeLeaveTheIndexOfOnePass(t *testing.T) {
+	t.Parallel()
+	requireIndexesOfOnePass(t, "indexed whole")
+}
+
+func requireIndexesOfOnePass(t *testing.T, start string) {
+	t.Helper()
 	database, service := batchService(t)
-	batchesOfATextThatAnotherBlockHeld(t, database, service)
-	inBatches := 0
-	for run := range batchedRuns {
+	runs, inBatches := batchedRuns/len(batchedStarts), 0
+	for run := slices.Index(batchedStarts, start); run < batchedRuns; run += len(batchedStarts) {
 		if randomBatches(t, database, service, run) {
 			inBatches++
 		}
@@ -462,15 +479,16 @@ func TestBatchesLeaveTheIndexOfOnePass(t *testing.T) {
 			return
 		}
 	}
-	if inBatches < batchedRuns/2 {
-		t.Fatalf("%d of %d runs committed more than once, so this test proves little", inBatches, batchedRuns)
+	if inBatches < runs/2 {
+		t.Fatalf("%d of %d runs committed more than once, so this test proves little", inBatches, runs)
 	}
 }
 
 // A batch records the second text of a block at version 2. Version 3 gives the block a text that another block has held
 // since version 1, and a reader takes the newest row of a block.
-func batchesOfATextThatAnotherBlockHeld(t *testing.T, database *store.Store, service *Service) {
-	t.Helper()
+func TestBatchesOfATextThatAnotherBlockHeldLeaveTheIndexOfOnePass(t *testing.T) {
+	t.Parallel()
+	database, service := batchService(t)
 	d := newBatchedDocument(t, database, service, "overtaken-text", "The first text.\n\nThe second text.\n")
 	d.edit(t, reworded(t, 0, "A new text."))
 	keepRows(t, database, d.id, "before", indexRows)
@@ -566,7 +584,7 @@ func randomBatches(t *testing.T, database *store.Store, service *Service, run in
 	t.Helper()
 	ctx := testwait.Context(t)
 	random := rand.New(rand.NewPCG(uint64(run), 7364))
-	start := []string{"never indexed", "indexed empty", "indexed whole"}[run%3]
+	start := batchedStarts[run%len(batchedStarts)]
 	what := fmt.Sprintf("run %d, %s", run, start)
 	slug := fmt.Sprintf("batches-%d", run)
 	service.blockBatchSize = defaultBlockBatchSize
@@ -596,9 +614,13 @@ func randomBatches(t *testing.T, database *store.Store, service *Service, run in
 	keepRows(t, database, d.id, "before", indexRows)
 
 	d.batches, service.blockBatchSize = 0, 1+random.IntN(6)
-	edits, kills, edited := random.IntN(5), random.IntN(4), false
+	edits, kills, edited, counted := random.IntN(5), random.IntN(4), false, false
 	d.between = func() error {
 		d.look(t)
+		if !counted {
+			counted = true
+			requireBlockCensus(t, database, what+", between two batches")
+		}
 		switch turn := random.IntN(3); {
 		case turn == 0 && kills > 0:
 			kills--
@@ -625,6 +647,20 @@ func randomBatches(t *testing.T, database *store.Store, service *Service, run in
 	d.requireIndexOfOnePass(t, what, edited)
 	t.Logf("%s: %d batches of at most %d writes, %d versions, edited between batches: %t", what, d.batches, service.blockBatchSize, len(d.versions), edited)
 	return d.batches > 1
+}
+
+func requireBlockCensus(t *testing.T, database *store.Store, what string) {
+	t.Helper()
+	report, err := graphcensus.StoreCensus(testwait.Context(t), database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatalf("%s: take the store census: %v", what, err)
+	}
+	for _, kind := range report.Kinds {
+		if kind.Kind == refs.BlockNodeKind && (kind.Rows == 0 || kind.RowDifferences+kind.NodeDifferences != 0) {
+			t.Errorf("%s: the census of %d block rows reads the differences %+v and %+v, want rows and no difference",
+				what, kind.Rows, kind.ReportedRows, kind.ReportedNodes)
+		}
+	}
 }
 
 func TestEachBatchPublishesItsOwnEventAfterItsCommit(t *testing.T) {

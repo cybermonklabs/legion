@@ -1,0 +1,27 @@
+{
+  "id": "20270101160000-dispatch-results-comparison-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/api/core/checkkit/results_comparison.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/api/core/checkkit/results_branch_bases.go",
+    "packages/envoy/internal/dispatch/api/core/checkkit/results_commit_pull_reads.go",
+    "packages/envoy/internal/dispatch/api/core/checkkit/results_commit_pulls.go",
+    "packages/envoy/internal/dispatch/api/core/checkkit/results_commit_stands.go"
+  ],
+  "splitter": ["go", "run", "split.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/core/checkkit/results_comparison.go"],
+  "joiner": ["go", "run", "join.go", "common.go", "-local", "github.com/sjawhar/envoy", "table", "packages/envoy/internal/dispatch/api/core/checkkit/results_comparison.go"],
+  "reads": [
+    "packages/envoy/internal/dispatch/api/core/checkkit/results_comparison.go",
+    "packages/envoy/internal/dispatch/api/core/checkkit/BUILD.bazel"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/api/core/checkkit/results_comparison.go",
+    "packages/envoy/internal/dispatch/api/core/checkkit/results_branch_bases.go",
+    "packages/envoy/internal/dispatch/api/core/checkkit/results_commit_pull_reads.go",
+    "packages/envoy/internal/dispatch/api/core/checkkit/results_commit_pulls.go",
+    "packages/envoy/internal/dispatch/api/core/checkkit/results_commit_stands.go",
+    "packages/envoy/internal/dispatch/api/core/checkkit/BUILD.bazel"
+  ],
+  "patches": ["diffs/build.diff"],
+  "patches_base": "fd243e5717e4274d883c779e594584e286fc1781"
+}

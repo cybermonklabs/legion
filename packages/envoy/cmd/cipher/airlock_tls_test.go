@@ -455,7 +455,7 @@ const tlsClientURLVar = "CIPHER_TEST_TLS_CLIENT_URL"
 func TestAirlockTLSGoClientChild(t *testing.T) {
 	target := os.Getenv(tlsClientURLVar)
 	if target == "" {
-		t.Skip("subprocess of TestACommandReachesAnOriginThroughTheAirlocksTLSPort")
+		t.Fatal("subprocess of TestACommandReachesAnOriginThroughTheAirlocksTLSPort")
 	}
 	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}, Timeout: 30 * time.Second}
 	answer, err := client.Get(target)

@@ -4,8 +4,7 @@
  */
 import { type AddressInfo, createServer, type Socket } from "node:net";
 
-import { INBOX_DISMISSED_PAGE } from "@legion/contracts";
-import type { RecordResponse } from "../web/src/api/types";
+import { INBOX_DISMISSED_PAGE, type RecordResponse } from "@legion/contracts";
 import { ANSWER_LINES } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { KEPT_SEND_RESUME_MS, type KeptWrite } from "../web/src/features/writes/write-storage";
@@ -17,7 +16,6 @@ import {
   createAsk,
   createComment,
   createIssue,
-  createMessage,
   createProject,
   editArtifact,
   getArtifact,
@@ -60,7 +58,7 @@ import {
   seedBulkReplyThreads,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { openIssueDetails } from "./issue-details";
+import { issueFootReferences } from "./issue-details";
 import { nodeRow } from "./issue-page-g";
 import { openPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
@@ -89,7 +87,7 @@ const agent = {
 const button = (surface: Page | Locator, name: string | RegExp) =>
   surface.getByRole("button", { exact: true, name });
 const issueURL = (key: string, suffix = "") => new RegExp(`/api/v1/issues/${key}${suffix}$`);
-const versions = /\/api\/v1\/artifacts\/[^/]+\/versions$/;
+const versions = /\/api\/v2\/artifacts\/[^/]+\/versions$/;
 
 interface PressOptions {
   key?: string;
@@ -354,7 +352,7 @@ test("Rebuild this document keeps keyboard focus while rebuilding", async ({ pag
     "Rebuild",
     /Rebuilding/,
     "POST",
-    /\/api\/v1\/artifacts\/[^/]+\/rebuild$/
+    /\/api\/v2\/artifacts\/[^/]+\/rebuilds$/
   );
 });
 
@@ -740,12 +738,12 @@ for (const [label, field] of [
   test(`Issue thread ${label} keeps keyboard focus while sending`, async ({ page }) => {
     await setLiveSessions([plannerSession]);
     const issue = await seedIssue("Message thread");
-    const root = await createMessage(
+    const root = await createComment(
       issue.key,
       {
         body: "Planner root message.",
         delivery: "aside",
-        target: `session:${plannerSession.session_id}`,
+        mentions: [{ target: `session:${plannerSession.session_id}` }],
       },
       agent
     );
@@ -759,7 +757,7 @@ for (const [label, field] of [
       label,
       /Sending/,
       "POST",
-      issueURL(issue.key, "/messages"),
+      issueURL(issue.key, "/comments"),
       field ? { busyIn: button(foot, "Sending…"), key: modEnter } : {}
     );
   });
@@ -1039,7 +1037,12 @@ test("Issue-page Kept Send change keeps focus through removal", async ({ page })
   expect((await keptAges(page))[0]?.age).toBeGreaterThan(KEPT_SEND_RESUME_MS);
   await page.reload();
   await expect(row).toHaveCount(1);
-  await expect(row.getByText(ANSWER_LINES.change_not_confirmed, { exact: true })).toBeVisible();
+  await expect(
+    row.getByText(
+      "Dispatch has not confirmed your change: it may have been posted. Send posts it again as a new comment.",
+      { exact: true }
+    )
+  ).toBeVisible();
   const keptSend = button(row, "Send change");
   await expect(keptSend).toBeVisible();
   await expect(composer).toHaveCount(0);
@@ -1283,8 +1286,7 @@ test("Referenced by Retry keeps keyboard focus while reading references again", 
   };
   await page.route(url, refuse);
   await page.goto(`/issues/${issue.key}`);
-  await openIssueDetails(page);
-  await button(page, /^Referenced by/).press("Enter");
+  await button(issueFootReferences(page), /^Referenced by/).press("Enter");
   await expect(
     page.getByText("Referenced by unavailable."),
     "Referenced by Retry: initial read failed"

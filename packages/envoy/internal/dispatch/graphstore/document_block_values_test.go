@@ -56,7 +56,7 @@ func blockValuesWriters() []blockValuesWriter {
 
 func blockValuesNode(id, project string, parties ...string) Node {
 	return Node{
-		Kind: blockKind, ID: id, Supertag: blockKind, Visibility: VisibilityProject, State: StateLive,
+		Type: TypeBlock, ID: id, Visibility: VisibilityProject, State: StateLive,
 		Project: project, Parties: parties, MadeAt: blockValuesAt, MadeBy: blockValuesWho, SourceEvent: blockValuesCause,
 	}
 }
@@ -166,7 +166,7 @@ func TestAProjectABlockTakesLaterIsAlwaysStated(t *testing.T) {
 	fill := blockValuesWriter{"FillScopes", "BVF", func(ctx context.Context, tx pgx.Tx, nodes []Node) error {
 		scopes := make([]Scope, len(nodes))
 		for index, node := range nodes {
-			scopes[index] = Scope{Kind: node.Kind, ID: node.ID, Project: node.Project}
+			scopes[index] = Scope{Kind: node.Type.Kind(), ID: node.ID, Project: node.Project}
 		}
 		_, err := FillScopes(ctx, tx, scopes)
 		return err

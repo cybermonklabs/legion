@@ -153,7 +153,7 @@ const MESSAGE_ATTEMPTS = `
 const eventsOf = (types: string): string => `
   select id, case when type like '%.edited' then 'comment.edited' else 'comment.created' end as type,
     created_at, published_at, published_destinations, refused_destinations
-  from events
+  from event_delivery
   where type in (${types}) and payload ->> 'id' = p.id::text`;
 
 const recordsOf = (

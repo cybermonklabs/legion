@@ -16,8 +16,6 @@ func (*testHooks) countRoomFailure(string) {}
 
 func (*testHooks) countLockWaitingCompaction(string) {}
 
-func (*testHooks) countRoomClose(string) {}
-
 func (*testHooks) recordCaughtUpHead(*Service, string, catchUpCause, *crdt.Doc) {}
 
 func (*testHooks) carryCatchUpCause(string, catchUpCause) {}
@@ -40,11 +38,17 @@ func (*testHooks) countSettlementResumption([]string, time.Time) {}
 
 func (*testHooks) awaitPersistenceHold(context.Context, string) {}
 
+func (*testHooks) awaitEvictionHold(string) {}
+
 func (*testHooks) parkBeforeLock(*slog.Logger, string) {}
 
 func (*testHooks) parkAfterFirstAppend(*slog.Logger, string) {}
 
 func (*testHooks) parkAfterCommit(*slog.Logger, string) {}
+
+func (*testHooks) loseAnswer(_ []string, commit func(context.Context) error) func(context.Context) error {
+	return commit
+}
 
 type answerVerdict struct{}
 

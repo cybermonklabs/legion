@@ -104,7 +104,7 @@ func TestCommitStatusListStopsOnceEveryWantedContextIsSeen(t *testing.T) {
 			}}
 			client := fake.serve(t)
 			befores := 0
-			statuses, end, err := client.CommitStatusList(context.Background(), "ghs_list", "acme", "widgets", "abc", c.want, 10, func() { befores++ })
+			statuses, end, err := client.CommitStatusList(context.Background(), "ghs_list", "acme", "widgets", "abc", c.want, 10, func() error { befores++; return nil })
 			if err != nil || end != c.end {
 				t.Fatalf("CommitStatusList = end %v, %v; want end %v", end, err, c.end)
 			}

@@ -102,6 +102,7 @@ TOOLS = {
     "codex": struct(path = ["//bazel/tools:codex"], files = {"LEGION_TEST_CODEX": "//bazel/tools:codex"}),
     "conftest": struct(path = ["//bazel/tools:conftest"]),
     "crane": struct(path = ["//bazel/tools:crane"]),
+    "curl": struct(path = ["//bazel/tools:curl"]),
     "dispatch_script_shells": struct(files = {
         "DISPATCH_TEST_BASH": "@dispatch_script_shells//:bash",
         "DISPATCH_TEST_BUSYBOX": "@dispatch_script_shells//:root/usr/bin/busybox",
@@ -110,7 +111,6 @@ TOOLS = {
     "docker_compose_2_12_2": struct(files = {"DOCKER_COMPOSE_2_12_2": "//bazel/tools:docker_compose_2_12_2"}),
     "docker_compose_2_40_3": struct(files = {"DOCKER_COMPOSE_2_40_3": "//bazel/tools:docker_compose_2_40_3"}),
     "envoy_stack": struct(files = {"LEGION_ENVOY_STACK_BIN": "//packages/envoy:envoy_stack_binaries"}),
-    "envoy_strace": struct(files = {"LEGION_PREPUSH_STRACE": "//bazel/tools:envoy_strace"}),
     "gh": struct(path = ["//bazel/tools:gh"], files = {"LEGION_TEST_GH": "//bazel/tools:gh"}),
     "git": struct(
         path = ["//bazel/tools:git"],
@@ -228,6 +228,10 @@ TOOLS = {
         ],
     ),
     "pulumi": struct(path = ["//bazel/tools:pulumi"]),
+    "python": struct(
+        files = {"LEGION_TEST_PYTHON": "@python_3_11//:python3"},
+        data = ["@python_3_11//:files"],
+    ),
     "pyyaml": struct(
         dirs = {"PYTHONPATH": "//bazel/tools:pyyaml_row"},
         data = ["@pyyaml//:yaml"],
@@ -265,6 +269,7 @@ TOOLS = {
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
     "sqruff": struct(path = ["//bazel/tools:sqruff"]),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
+    "strace": struct(files = {"LEGION_STRACE": "//bazel/tools:strace"}),
     "tar": struct(path = ["@tar//:tar"]),
     "tmux": struct(path = ["@tmux//:tmux"], files = {"LEGION_TEST_TMUX": "@tmux//:tmux"}),
     "uv": struct(path = ["//bazel/tools:uv"], files = {"LEGION_TEST_UV": "//bazel/tools:uv"}),

@@ -4,7 +4,7 @@ import { type ReactNode, useCallback, useRef, useState } from "react";
 
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { installResizeObserver } from "../../__tests__/scroll-box";
-import { thePageLeftItThere } from "../doc/readers-place";
+import { thePageLeftItThere } from "../../lib/readers-place";
 import type { LivePlace } from "./live-views";
 import {
   atLiveEnd,
@@ -245,6 +245,7 @@ interface LiveFollowHarness {
   readonly count: () => number;
   readonly holdLine: () => () => void;
   readonly jumpToEnd: () => void;
+  readonly landOn: (shown: HTMLElement) => void;
   readonly layout: (change: Partial<Geometry>) => void;
   readonly placed: () => boolean;
   readonly position: () => number;
@@ -316,6 +317,11 @@ function startHarness(
     jumpToEnd: () => {
       act(() => {
         read().jumpToEnd();
+      });
+    },
+    landOn: (shown) => {
+      act(() => {
+        read().landOn(shown);
       });
     },
     layout,
@@ -1655,6 +1661,71 @@ test("a following view reserves no range behind the front view and takes the rea
     expect(live.position()).toBe(310);
     live.layout({ extraHeight: -36 });
     expect(live.position()).toBe(310);
+  } finally {
+    live.stop();
+  }
+});
+
+function partOf(live: LiveFollowHarness, id: string): HTMLElement {
+  const part = live
+    .viewport()
+    .querySelector<HTMLElement>(`[data-message-id="${id}"] > [data-height]`);
+  if (part === null) throw new Error(`the harness draws no part in turn ${id}`);
+  return part;
+}
+
+test("a call that a find opens above the screen while the view follows the end is landed on whole, and stays there, unfollowed, as a row arrives", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    expect(live.position()).toBe(300);
+    live.update({ heights: { b: 250 } });
+    const call = partOf(live, "b");
+    live.landOn(call);
+    expect(call.getBoundingClientRect().top).toBe(VIEWPORT_TOP);
+    expect(live.atEnd()).toBe(false);
+
+    live.update({ contentIds: [...SIX, "g"] });
+    live.resize();
+    expect(call.getBoundingClientRect().top).toBe(VIEWPORT_TOP);
+    expect(live.atEnd()).toBe(false);
+    expect(live.count()).toBe(1);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a call taller than the viewport that a find opens is landed on at its top", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.update({ heights: { e: 700 } });
+    const call = partOf(live, "e");
+    live.landOn(call);
+    expect(call.getBoundingClientRect().top).toBe(VIEWPORT_TOP);
+    expect(live.atEnd()).toBe(false);
+  } finally {
+    live.stop();
+  }
+});
+
+test("a find that opens the last call lands on it at the live end, and the view does not follow from there when its scroll is heard and a row arrives", () => {
+  const live = startHarness([...SIX]);
+
+  try {
+    live.update({ heights: { f: 150 } });
+    const call = partOf(live, "f");
+    live.landOn(call);
+    expect(live.position()).toBe(350);
+    expect(call.getBoundingClientRect().bottom).toBe(VIEWPORT_TOP + VIEWPORT_HEIGHT);
+    expect(live.atEnd()).toBe(false);
+
+    live.scroll();
+    live.update({ contentIds: [...SIX, "g"] });
+    live.resize();
+    expect(live.position()).toBe(350);
+    expect(call.getBoundingClientRect().bottom).toBe(VIEWPORT_TOP + VIEWPORT_HEIGHT);
+    expect(live.atEnd()).toBe(false);
   } finally {
     live.stop();
   }

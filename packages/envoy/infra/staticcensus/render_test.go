@@ -72,6 +72,9 @@ func TestTheStaticUserCensusReadsEachRenderedAuthConf(t *testing.T) {
 		}
 		hubs[string(step)] = a
 	}
+	native := withCallout(t, core.Authorization{})
+	native.Layout = natslayout.StepNative
+	hubs[string(native.Layout)] = native
 	for _, level := range []int{0, natslevel.Newest()} {
 		a := withCallout(t, hub(t))
 		a.LoginLevel = &level

@@ -13,6 +13,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -62,7 +63,7 @@ func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
 // connections. The control is a demand that keeps a set size as set, 115.
 func TestAWorkerEntrysSharedSizeHoldsTheBackgroundIndexBuildsPool(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, 109, dispatchRoleDemand(roles.Of(roles.Worker), &DispatchPoolSizesArgs{Shared: pulumi.IntRef(16)}))
+	require.Equal(t, 109, dispatchRoleDemand(rolestest.Of(roles.Worker), &DispatchPoolSizesArgs{Shared: pulumi.IntRef(16)}))
 }
 
 func TestTheREADMEsConnectionBaselineFitsCurrentAndRollback(t *testing.T) {
@@ -72,7 +73,7 @@ func TestTheREADMEsConnectionBaselineFitsCurrentAndRollback(t *testing.T) {
 	text := string(readme)
 	const replicas, pods = 2, 5
 	bridgeReleaseConnections := map[string]int{"64.4.0": 144, "65.7.0": 145, "65.8.0": 145, "65.9.0": 145, "66.1.0": 144}
-	const today = 800 - 165 - postgresReservedConnections
+	const today = 800 - 171 - postgresReservedConnections
 	perProcess := max(store.ConnectionsPerProcess, slices.Max(slices.Collect(maps.Values(bridgeReleaseConnections))))
 
 	block := regexp.MustCompile("(?s)```yaml\n(connectionBudget:\n.*?)```").FindStringSubmatch(text)

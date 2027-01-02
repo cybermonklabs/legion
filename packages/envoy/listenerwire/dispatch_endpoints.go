@@ -56,7 +56,7 @@ func ReadDispatchRequestNames(raw []byte) DispatchRequestNames {
 	}
 	_ = json.Unmarshal(raw, &body)
 	names := DispatchRequestNames{Acts: body.ReadOnly == false}
-	if id, _ := body.RequestID.(string); dispatchRequestIDPattern.MatchString(id) {
+	if id, _ := body.RequestID.(string); dispatchRequestIDPattern().MatchString(id) {
 		names.RequestID = id
 	}
 	names.SessionID, _ = body.SessionID.(string)
@@ -66,6 +66,10 @@ func ReadDispatchRequestNames(raw []byte) DispatchRequestNames {
 	}
 	return names
 }
+
+// NoLoginForPost is the reason of a send to a session of which no login gives it the post. The listener and Dispatch both
+// answer it in these words.
+const NoLoginForPost = "not sent: no login of this session names a project that gives it this post"
 
 type bodyKind uint8
 

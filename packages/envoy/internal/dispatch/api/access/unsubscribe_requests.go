@@ -46,7 +46,7 @@ var unseenUnsubscribeRequestsStatement = `
 	select coalesce(array_agg(request.id), '{}') from events request
 	left join artifacts document on document.id = request.artifact_id
 	where request.id = any($1::bigint[])
-	  and ` + access.HiddenPrivateProjectClause("coalesce("+access.KeyProjectSQL("request.issue_key")+", document.project_key)", "$2")
+	  and ` + access.HiddenProjectClause("coalesce("+access.KeyProjectSQL("request.issue_key")+", document.project_key)", "$2")
 
 func (s *Server) unsubscribeRequestsSession(w http.ResponseWriter, r *http.Request, named *model.Actor) (session model.Actor, viewer model.Viewer, hidden, ok bool) {
 	viewer = *model.ServerViewer
@@ -145,34 +145,34 @@ func (s *Server) reportUnsubscribeRequest(ctx context.Context, session model.Act
 	if hidden || !wellFormed {
 		return nil, missing
 	}
-	tx, err := s.Begin(ctx)
+	var own core.Owner
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		own = core.Owner{}
+		err := tx.QueryRow(ctx, `
+			select issue_key, artifact_id::text from events
+			where id = $1 and (issue_key is not null or artifact_id is not null)
+			  and type in ('subscription.removed', 'subscription.remove_requested') and `+subscriptionSessionColumn+` = $2
+			  and payload -> 'reported' is distinct from 'true'::jsonb
+		`, requestID, session.ID).Scan(&own.IssueKey, &own.ArtifactID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return missing
+		}
+		if err != nil {
+			return fmt.Errorf("read the owner of event %d: %w", requestID, err)
+		}
+		unseen, err := unseenUnsubscribeRequests(ctx, tx, viewer, []int64{requestID})
+		if err != nil {
+			return err
+		}
+		if len(unseen) != 0 {
+			return missing
+		}
+		return s.Deps.Events.LockOwners(ctx, tx, own.Event(session))
+	})
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	var own core.Owner
-	err = tx.QueryRow(ctx, `
-		select issue_key, artifact_id::text from events
-		where id = $1 and (issue_key is not null or artifact_id is not null)
-		  and type in ('subscription.removed', 'subscription.remove_requested') and `+subscriptionSessionColumn+` = $2
-		  and payload -> 'reported' is distinct from 'true'::jsonb
-	`, requestID, session.ID).Scan(&own.IssueKey, &own.ArtifactID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, missing
-	}
-	if err != nil {
-		return nil, fmt.Errorf("read the owner of event %d: %w", requestID, err)
-	}
-	unseen, err := unseenUnsubscribeRequests(ctx, tx, viewer, []int64{requestID})
-	if err != nil {
-		return nil, err
-	}
-	if len(unseen) != 0 {
-		return nil, missing
-	}
-	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event(session)); err != nil {
-		return nil, err
-	}
 	column, value, err := core.SubscriptionOwnerColumn(own)
 	if err != nil {
 		return nil, err

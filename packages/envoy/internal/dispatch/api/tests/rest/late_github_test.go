@@ -58,7 +58,7 @@ func TestGitHubWritesWhoseSignInEndsWhileGitHubIsHeldStoreNothing(t *testing.T) 
 					core.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.HeadCommit})
 				})
 				target = "/api/v2/issues/" + rig.Issue.Key + "/results"
-				body = apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"role": ""})
+				body = apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)
 				written = `select count(*) from check_results`
 			}
 			caller, end, code := pair.Cookie, pair.A.SignOut, "NO_IDENTITY"
@@ -159,7 +159,7 @@ func TestAResultWhoseSignInEndsInItsSecondGitHubWaitStoresNothing(t *testing.T) 
 				core.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.HeadCommit})
 			})
 			write := func() *http.Request {
-				request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues/"+rig.Issue.Key+"/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{"role": ""}), "")
+				request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues/"+rig.Issue.Key+"/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil), "")
 				request.Header = pair.Cookie.Clone()
 				request.Header.Set("Content-Type", "application/json")
 				request.Header.Set(contracts.IdempotencyKeyHeader, "second-github-wait")
@@ -374,7 +374,8 @@ func TestAVerifiedCloseWhoseSignInEndsAfterItsNoticeKeepsNoAnswer(t *testing.T) 
 				map[string]any{"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect}}})), http.StatusOK)
 			notices := func() int64 {
 				t.Helper()
-				return apitest.CountRows(t, rig.Database, `select count(*) from messages where issue_key = $1 and target = $2`, rig.Issue, "session:"+architect)
+				return apitest.CountRows(t, rig.Database, `
+					select count(*) from comments c join comment_mentions m on m.comment_id = c.id where c.issue_key = $1 and m.target = $2`, rig.Issue, "session:"+architect)
 			}
 			if told := notices(); told != 0 {
 				t.Fatalf("the architect has %d notices before the close, want none", told)

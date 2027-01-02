@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -38,6 +40,14 @@ func NewTaskWorkflowRig(t *testing.T) TaskWorkflowRig {
 		tour = NewRouteTour(t)
 		issue = tour.Issue(t)
 	}
+	return TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
+}
+
+// NewTaskWorkflowRigOnStore serves task workflow routes on the supplied database.
+func NewTaskWorkflowRigOnStore(t *testing.T, database *store.Store) TaskWorkflowRig {
+	t.Helper()
+	tour := newRouteTourOnStore(t, nil, nil, database)
+	issue := tour.Issue(t)
 	return TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
 }
 
@@ -69,7 +79,9 @@ func (rig TaskWorkflowRig) ServeRepositoryRead(repo string) {
 
 func (rig TaskWorkflowRig) RequestFor(t *testing.T, method, path string, caller TourCaller, body any) *http.Request {
 	t.Helper()
-	return rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: method, Pattern: "/api/v2/issues/" + rig.Issue.Key + path}}), TourRequest{As: caller, Body: body}, "")
+	request := rig.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: method, Pattern: "/api/v2/issues/" + rig.Issue.Key + path}}), TourRequest{As: caller, Body: body}, "")
+	request.Header.Set(report.TaskReturnModeHeader, report.GroupedTaskReturnMode)
+	return request
 }
 
 func (rig TaskWorkflowRig) Call(t *testing.T, method, path string, caller TourCaller, body any) *httptest.ResponseRecorder {
@@ -87,6 +99,19 @@ func (rig TaskWorkflowRig) SetPlan(t *testing.T, tasks ...map[string]any) {
 func (rig TaskWorkflowRig) Snapshot(t *testing.T) apitest.TaskWorkflowSnapshot {
 	t.Helper()
 	return apitest.DecodeBody[apitest.TaskWorkflowSnapshot](t, apitest.WantStatus(t, "read the intended issue's workflow", rig.Call(t, http.MethodGet, "/workflow", TourPerson("alice"), nil), http.StatusOK))
+}
+
+// KeepStatementPlans makes each connection to the rig's database plan a statement once and keep
+// that plan. By default PostgreSQL can plan a statement again at each call, and the read of a task
+// workflow takes longer to plan than to run.
+func (rig TaskWorkflowRig) KeepStatementPlans(t *testing.T) {
+	t.Helper()
+	conn := apitest.ConnectOwn(t, rig.Database)
+	if _, err := conn.Exec(t.Context(), "alter database "+pgx.Identifier{conn.Config().Database}.Sanitize()+
+		" set plan_cache_mode = force_generic_plan"); err != nil {
+		t.Fatalf("keep the plan of each statement: %v", err)
+	}
+	rig.Database.Pool.Reset()
 }
 
 // HeldWorkflow reads the issue's task workflow, holds the answer to the route's schema and decodes it

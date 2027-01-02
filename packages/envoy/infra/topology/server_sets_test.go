@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -131,7 +132,7 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 		h.refusesOtherSets(t, watch, "envoy-test", []string{"--set", "native"})
 	})
 	t.Run("makes_no_native_store", func(t *testing.T) {
-		require.Equal(t, setRun{stdout: madeLines()}, h.run(t, "apply"))
+		require.Equal(t, setRun{stdout: appliedLines()}, h.run(t, "apply"))
 		require.ElementsMatch(t, append(namesOf(today), "ENVOY_NOTIFICATIONS"), h.streams(t))
 	})
 	h.settle(t, today...)
@@ -144,9 +145,9 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 		require.NoError(t, err)
 		testnats.AwaitStreamCopies(t, h.admin, nativeRecords, 3)
 		watch.take(t)
-		for _, word := range []string{"apply", "check"} {
-			require.Equal(t, setRun{stdout: []string{"stream " + nativeRecords + " stands here and belongs on the native servers: left as it is"}}, h.run(t, word), word)
-		}
+		stands := "stream " + nativeRecords + " stands here and belongs on the native servers: left as it is"
+		require.Equal(t, setRun{stdout: []string{logHolds, stands}}, h.run(t, "apply"))
+		require.Equal(t, setRun{stdout: []string{stands}}, h.run(t, "check"))
 		require.Empty(t, watch.take(t))
 		left, err := h.admin.StreamInfo(nativeRecords, nats.Context(testwait.Context(t)))
 		require.NoError(t, err)
@@ -155,7 +156,7 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 		require.NoError(t, h.admin.DeleteStream(nativeRecords, nats.Context(testwait.Context(t))))
 	})
 	t.Run("one_set_of_servers_takes_every_row", func(t *testing.T) {
-		require.Equal(t, setRun{stdout: madeUnder(0, native)}, h.run(t, "apply", "--set", "one"))
+		require.Equal(t, setRun{stdout: append(madeUnder(0, native), logHolds)}, h.run(t, "apply", "--set", "one"))
 		h.settle(t, defaultRows()...)
 		require.Equal(t, setRun{}, h.run(t, "check", "--set", "one"))
 	})
@@ -173,7 +174,7 @@ func TestTopologyOnTodaysServersKeepsToTheirStores(t *testing.T) {
 			missing := h.run(t, "check", named...)
 			require.Equal(t, 1, missing.code)
 			require.Len(t, missing.stdout, len(readerLines()))
-			require.Equal(t, setRun{stdout: readerLines()}, h.run(t, "apply", named...))
+			require.Equal(t, setRun{stdout: append(readerLines(), logHolds)}, h.run(t, "apply", named...))
 			h.settle(t)
 			require.Equal(t, setRun{}, h.run(t, "check", named...))
 		}
@@ -212,15 +213,36 @@ func TestTopologyOnTheNativeServersKeepsToTheirStores(t *testing.T) {
 	t.Run("every_other_run_ends_before_any_change", func(t *testing.T) {
 		h.refusesOtherSets(t, watch, "envoy-native-test", nil, []string{"--set", "today"}, []string{"--set", "one"})
 	})
-	const limit = 64 << 20
+	const limit = 20_000_000_000
 	capped := []string{"--set", "native", "--max-store-bytes", strconv.Itoa(limit)}
 	t.Run("makes_only_native_stores", func(t *testing.T) {
 		got := h.run(t, "apply", capped...)
 		require.Equal(t, setRun{stdout: madeUnder(limit, native)}, got)
-		require.Contains(t, got.stdout, "made stream "+nativeRecords+" with max_bytes 67108864, below the declared 68719476736")
+		require.Contains(t, got.stdout, "made stream "+nativeRecords+" with max_bytes 20000000000, below the declared 68719476736")
 		require.ElementsMatch(t, namesOf(native), h.streams(t))
 	})
 	h.settleRows(t, native...)
+	t.Run("makes_the_mailboxes_with_their_reader", func(t *testing.T) {
+		made, err := h.admin.StreamInfo("ENVOY_MAILBOXES", nats.Context(testwait.Context(t)))
+		require.NoError(t, err)
+		require.NotEmpty(t, made.Config.Metadata["envoy_stream_id"])
+		made.Config.Metadata = nil
+		require.Equal(t, nats.StreamConfig{
+			Name: "ENVOY_MAILBOXES", Subjects: []string{"notifications.envoy.mailbox.session.>"},
+			MaxBytes: 20_000_000_000, MaxAge: 72 * time.Hour, Duplicates: 2 * time.Minute, Discard: nats.DiscardNew, Replicas: 3,
+			MaxConsumers: -1, MaxMsgs: -1, MaxMsgsPerSubject: -1, MaxMsgSize: -1,
+			RePublish: &nats.RePublish{Source: "notifications.envoy.mailbox.session.>", Destination: "envoy.live.session.>"},
+		}, made.Config)
+		reader, err := h.admin.ConsumerInfo("ENVOY_MAILBOXES", "catchup-old-mail", nats.Context(testwait.Context(t)))
+		require.NoError(t, err)
+		require.True(t, reader.Config.MemoryStorage)
+		require.Equal(t, 3, reader.Config.Replicas)
+	})
+	t.Run("a_second_run_changes_nothing", func(t *testing.T) {
+		watch.take(t)
+		require.Equal(t, setRun{}, h.run(t, "apply", capped...))
+		require.Empty(t, watch.take(t))
+	})
 	t.Run("misses_no_other_store", func(t *testing.T) {
 		require.Equal(t, setRun{}, h.run(t, "check", capped...))
 		require.Equal(t, setRun{}, h.run(t, "check", append(capped, "--stores", nativeRecords)...))

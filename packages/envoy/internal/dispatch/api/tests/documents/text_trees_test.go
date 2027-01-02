@@ -190,7 +190,7 @@ func TestABroadcastStoresTheOneTreeOfItsBody(t *testing.T) {
 	created := apitest.DecodeBody[apitest.BroadcastResponse](t, sent)
 	testserver.AwaitBroadcastDeliveries(t, handler, created.ID)
 	testserver.RequireStoredBodyTree(t, database, "a broadcast's body", body)
-	sum := pmdoc.TextSum(body)
+	sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(body))
 	var rows int
 	if err := database.Pool.QueryRow(context.Background(),
 		`select count(*) from text_trees where sum = $1`, sum[:]).Scan(&rows); err != nil {
@@ -376,7 +376,7 @@ func TestNoReadOfADeletedPostServesTheTreeOfItsOldText(t *testing.T) {
 		{"the comment's thread", "/api/v1/comments/" + comment.ID, "comment.body_tree"},
 		{"the issue's comment list", "/api/v1/issues/" + issue.Key + "/comments", "0.body_tree"},
 		{"the message's thread", "/api/v1/messages/" + message.ID, "message.body_tree"},
-		{"the issue's message list", "/api/v1/issues/" + issue.Key + "/messages", "0.message.body_tree"},
+		{"the message in the issue's comment list", "/api/v1/issues/" + issue.Key + "/comments", "1.body_tree"},
 	}
 	for _, read := range reads {
 		if _, held := apitest.ValueAt(t, apitest.TreesRequest(t, handler, read.target, true), read.treePath); !held {

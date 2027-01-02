@@ -371,7 +371,8 @@ func TestMigrateReleasesTheVersionTablesAlterLockBeforeItsMigrations(t *testing.
 				t.Fatalf("create the version table: %v", err)
 			}
 			set := fstest.MapFS{"migrations/0001_lock_probe.up.sql": {Data: []byte(
-				"create table lock_probe as select count(*) as held from pg_locks where relation = 'broker_schema_migrations'::regclass and mode = 'AccessExclusiveLock' and granted")}}
+				"create table lock_probe as select count(*) as held from pg_locks where relation = 'broker_schema_migrations'::regclass and mode = 'AccessExclusiveLock' and granted" +
+					" and database = (select oid from pg_database where datname = current_database())")}}
 			if err := s.migrate(ctx, set); err != nil {
 				t.Fatalf("migrate: %v", err)
 			}

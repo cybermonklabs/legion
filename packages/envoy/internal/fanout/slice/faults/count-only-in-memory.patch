@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/fanout/slice/place.go b/packages/envoy/internal/fanout/slice/place.go
+--- a/packages/envoy/internal/fanout/slice/place.go
++++ b/packages/envoy/internal/fanout/slice/place.go
+@@ -180,7 +180,9 @@
+ 		if w.end {
+ 			answer, err = c.d.State.EndBehind(ctx, c.cfg.Slice, w.s.name, owner)
+ 		} else {
+-			answer, err = c.d.State.WriteBehind(ctx, c.cfg.Slice, w.s.name, mark, owner)
++			stored := mark
++			stored.NewSession = nil
++			answer, err = c.d.State.WriteBehind(ctx, c.cfg.Slice, w.s.name, stored, owner)
+ 		}
+ 		return func() {
+ 			c.ownerBusy = false

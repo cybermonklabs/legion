@@ -9,8 +9,9 @@
 
 
 set -Eeuo pipefail
+case ${BASH_SOURCE[0]} in */*) e2e_script_dir=${BASH_SOURCE[0]%/*} ;; *) e2e_script_dir=. ;; esac
 # shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
-. "$(dirname "$0")/lib/subreaper.sh"
+. "$e2e_script_dir/lib/subreaper.sh"
 
 usage() {
   printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|relay-control|tree-stop --source CHECKOUT [--kit DIR] [--control CONTROL]' \
@@ -109,7 +110,6 @@ listener_host=
 dispatch_base=
 
 dispatch_actor=
-rig_path=$PATH
 issue=
 run_dir=
 run_dirs=()
@@ -134,6 +134,7 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/rig-services.sh
 . "$root/scripts/e2e/lib/rig-services.sh"
+rig_path=$PATH
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-broker.sh
@@ -287,19 +288,21 @@ github_read_back() {
 
 
 remove_container() {
-  local ref=$1 attempt out
+  local ref=$1 attempt out inspect_status
   for attempt in 1 2 3 4 5 6; do
-    docker rm -f -v "$ref" >/dev/null 2>&1 || true
-    if out=$(docker container inspect "$ref" 2>&1 >/dev/null); then
-      :
-    elif [[ ${out,,} == *"no such container"* ]]; then
-      return 0
-    else
-      printf 'docker could not say whether %s is gone: %s\n' "$ref" "$out" >&2
+    rig_docker rm -f -v "$ref" >/dev/null 2>&1 || true
+    inspect_status=0 rig_docker_complete=no rig_docker_reason=
+    rig_docker container inspect "$ref" >/dev/null 2>"$work/remove-container-inspect.err" || inspect_status=$?
+    if [[ $rig_docker_complete != yes || $inspect_status != 0 ]]; then
+      out=$(<"$work/remove-container-inspect.err")
+      if [[ $rig_docker_complete == yes && $inspect_status == 1 && ${out,,} == *"no such container"* ]]; then return 0; fi
+      printf 'docker container inspect could not say whether %s is gone: status %s (%s, bound %s s): %s\n' \
+        "$ref" "$inspect_status" "${rig_docker_reason:-unreported}" "$rig_docker_wait" "$out" >&2
+      [ "$rig_docker_complete" = yes ] || return 1
     fi
     [ "$attempt" = 6 ] || sleep 10
   done
-  printf 'docker still holds %s\n' "$ref" >&2
+  if [ "$inspect_status" = 0 ]; then printf 'docker still holds %s\n' "$ref" >&2; fi
   return 1
 }
 
@@ -326,13 +329,13 @@ remove_postgres() {
 remove_envoy() {
   local containers volumes images
   [ -n "$envoy_compose_started" ] || return 0
-  docker logs "$listener_container" >"$evidence/logs/listener.log" 2>&1 || true
-  ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID=unused envoy_compose down -v --rmi local --remove-orphans --timeout 30 \
+  rig_docker logs "$listener_container" >"$evidence/logs/listener.log" 2>&1 || true
+  ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID=unused envoy_compose "$rig_service_wait" down -v --rmi local --remove-orphans --timeout 30 \
     >>"$evidence/logs/envoy-compose.log" 2>&1 ||
     printf 'docker compose down of %s failed (logs/envoy-compose.log)\n' "$compose_project" >&2
-  if ! containers=$(docker ps -aq --filter "label=com.docker.compose.project=$compose_project") ||
-    ! volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$compose_project") ||
-    ! images=$(docker image ls -q --filter "reference=$compose_project-*"); then
+  if ! containers=$(rig_docker ps -aq --filter "label=com.docker.compose.project=$compose_project" && [ "$rig_docker_complete" = yes ]) ||
+    ! volumes=$(rig_docker volume ls -q --filter "label=com.docker.compose.project=$compose_project" && [ "$rig_docker_complete" = yes ]) ||
+    ! images=$(rig_docker image ls -q --filter "reference=$compose_project-*" && [ "$rig_docker_complete" = yes ]); then
     printf 'docker could not list what compose project %s holds\n' "$compose_project" >&2
     return 1
   fi
@@ -354,6 +357,9 @@ remove_envoy() {
 
 teardown() {
   local failed=0 attempt swept
+  # An exit inside until_true (rig.sh) runs this with its poll context still set, and docker_call
+  # then refuses each call as a poll's: the removals below are no poll.
+  rig_docker_registration_file='' rig_docker_poll_id='' rig_docker_poll_result_file='' rig_docker_registration_error_fd=''
   [ -z "$teardown_done" ] || return "$teardown_status"
   teardown_done=1
   rm -f "$secrets/agent-model-key" "$secrets/agent-key-header" "$work/store-dsn"
@@ -394,6 +400,8 @@ teardown() {
 cleanup() {
   local status=$? removed=0
   set +e
+  # A second signal would cut the removals short.
+  trap '' HUP INT TERM
   trap 'printf "cleanup warning: line %s exited %s\n" "$LINENO" "$?" >&2' ERR
   teardown || removed=$?
   if [ -n "${ok:-}" ] && [ "$removed" = 0 ]; then rm -rf "$work"; else printf "the run's scratch workspace is %s\n" "$work" >&2; fi
@@ -414,8 +422,11 @@ trap 'exit 143' TERM
 
 free_port() { python3 -c 'import socket, sys; s = socket.socket(); s.bind((sys.argv[1], 0)); print(s.getsockname()[1])' "$nats_host"; }
 
+# The compose project's calls, bounded at $1 seconds.
 envoy_compose() {
-  docker compose -p "$compose_project" -f "$envoy_compose_file" -f "$work/envoy.compose.yml" "$@"
+  local seconds=$1
+  shift
+  rig_docker --within "$seconds" compose -p "$compose_project" -f "$envoy_compose_file" -f "$work/envoy.compose.yml" "$@"
 }
 
 
@@ -423,18 +434,22 @@ envoy_compose() {
 
 
 build_envoy_image() {
-  local commit label
+  local commit label out inspect_status=0 rig_docker_complete=no rig_docker_reason=
   commit=$(git -C "$source_root" rev-parse HEAD) || fail "--source is no git checkout"
   [ -z "$(git -C "$source_root" status --porcelain)" ] ||
     fail "--source holds changes no commit holds, so an Envoy image of it would carry them under $commit"
   envoy_image=legion-sna-envoy:$commit
-  if ! docker image inspect "$envoy_image" >/dev/null 2>&1; then
+  rig_docker image inspect "$envoy_image" >/dev/null 2>"$work/envoy-image-inspect.err" || inspect_status=$?
+  if [[ $rig_docker_complete != yes || $inspect_status != 0 ]]; then
+    out=$(<"$work/envoy-image-inspect.err")
+    [[ $rig_docker_complete == yes && $inspect_status == 1 && ${out,,} == *"no such image"* ]] ||
+      fail "docker image inspect of $envoy_image returned $inspect_status (${rig_docker_reason:-unreported}, bound $rig_docker_wait s): $out"
     note "building $envoy_image from --source's packages/envoy/docker/Dockerfile (logs/envoy-image.log)"
-    docker build -f "$source_root/packages/envoy/docker/Dockerfile" --build-arg "LEGION_COMMIT=$commit" \
+    rig_docker --within "$rig_build_wait" build -f "$source_root/packages/envoy/docker/Dockerfile" --build-arg "LEGION_COMMIT=$commit" \
       -t "$envoy_image" "$source_root" >"$evidence/logs/envoy-image.log" 2>&1 ||
       fail "the Envoy image of $commit did not build; see logs/envoy-image.log"
   fi
-  label=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$envoy_image") ||
+  label=$(rig_docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$envoy_image") ||
     fail "docker could not read $envoy_image's labels"
   [ "$label" = "$commit" ] || fail "$envoy_image is labelled with revision '$label', not $commit"
   note "the listener image $envoy_image, labelled with --source's commit"
@@ -481,6 +496,15 @@ start_envoy() {
   port_listener=$(free_port)
   [ "$port_nats" != "$monitor" ] && [ "$port_nats" != "$port_listener" ] && [ "$monitor" != "$port_listener" ] ||
     fail "the kernel gave the same free port twice ($port_nats, $monitor, $port_listener); run again"
+  # Dispatch's identity at the listener (dispatch_identity_start) goes into the override below, as
+  # more of the listener's own settings. Compose reads each value as a double-quoted YAML scalar and
+  # interpolates it, so none may hold a quote, a backslash, a dollar sign or a line break. Check them
+  # all before the override is written.
+  local setting setting_grammar=$'^[A-Z_]+=[^"\\$\n]*$'
+  for setting in "${dispatch_identity_listener_env[@]}"; do
+    [[ $setting =~ $setting_grammar ]] ||
+      fail "Dispatch's identity setting ${setting%%=*} cannot be written into $work/envoy.compose.yml"
+  done
   cat >"$work/envoy.compose.yml" <<EOF
 services:
   nats:
@@ -508,14 +532,17 @@ services:
       ENVOY_GITHUB_WEBHOOK_SECRET: \${ENVOY_GITHUB_WEBHOOK_SECRET:-}
       ENVOY_VERDICT_APP_ID: "$verdict_app_id"
 EOF
+  for setting in "${dispatch_identity_listener_env[@]}"; do
+    printf '      %s: "%s"\n' "${setting%%=*}" "${setting#*=}"
+  done >>"$work/envoy.compose.yml"
   envoy_compose_started=1
-  local up=0
+  local up=0 rig_docker_complete=no
   if [ -n "$ci_delivery" ]; then
     printf '%s\n' '      ENVOY_GITHUB_CI_COPIES: "on"' '      ENVOY_CI_LANE: "on"' >>"$work/envoy.compose.yml"
-    ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID=unused envoy_compose up -d --wait \
+    ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID=unused envoy_compose "$((rig_service_wait + rig_docker_wait))" up -d --wait \
       --wait-timeout "$rig_service_wait" nats >>"$evidence/logs/envoy-compose.log" 2>&1 || up=$?
-    envoy_compose_answered=1
-    [ "$up" = 0 ] || fail "NATS did not come up; see logs/envoy-compose.log"
+    [ "$rig_docker_complete" != yes ] || envoy_compose_answered=1
+    [[ $rig_docker_complete == yes && $up == 0 ]] || fail "NATS did not come up; see logs/envoy-compose.log"
     provision_ci_streams >>"$evidence/logs/envoy-compose.log" 2>&1 ||
       fail "the CI streams or Dispatch durables did not provision; see logs/envoy-compose.log"
   fi
@@ -523,11 +550,12 @@ EOF
   ENVOY_IMAGE_TAG=unused ENVOY_MACHINE_ID="legion-sna-$$" NATS_PORT="$port_nats" NATS_MONITOR_PORT="$monitor" \
     ENVOY_LISTENER_PORT="$port_listener" ENVOY_API_TOKEN="$(cat "$work/envoy-token")" \
     ENVOY_GITHUB_WEBHOOK_SECRET="$(cat "$work/webhook-secret")" \
-    env "${dispatch_identity_listener_env[@]}" docker compose -p "$compose_project" -f "$envoy_compose_file" \
-    -f "$work/envoy.compose.yml" up -d --wait --wait-timeout "$rig_service_wait" >>"$evidence/logs/envoy-compose.log" 2>&1 ||
-    up=$?
-  envoy_compose_answered=1
-  [ "$up" = 0 ] || fail "the compose project $compose_project did not come up; see logs/envoy-compose.log"
+    envoy_compose "$((rig_service_wait + rig_docker_wait))" up -d --wait --wait-timeout "$rig_service_wait" \
+    >>"$evidence/logs/envoy-compose.log" 2>&1 || up=$?
+  # An unfinished Compose call may still have asked the daemon to create containers.
+  [ "$rig_docker_complete" != yes ] || envoy_compose_answered=1
+  [[ $rig_docker_complete == yes && $up == 0 ]] ||
+    fail "the compose project $compose_project did not come up; see logs/envoy-compose.log"
   until_true 60 "the Envoy listener to answer /v1/sessions" listener_answers
 }
 
@@ -808,7 +836,7 @@ agent_turns() {
     done
 }
 
-counter_db() { docker exec "$rig_postgres_id" psql -X -v ON_ERROR_STOP=1 -U legion -d legion -tAc "$1"; }
+counter_db() { rig_psql legion -X -v ON_ERROR_STOP=1 -tAc "$1"; }
 counter_park_queued() {
   local seen
   seen=$(counter_db "select 1 from single_node_outbox_audit where op = 'INSERT' and row->>'issue' = '$issue'
@@ -1088,7 +1116,7 @@ start_fixture_dispatch() {
 
 relay_control_applied() {
   local ledger expected="$evidence/relay-expected.json"
-  ledger=$(docker exec -i "$rig_postgres_id" psql -X -qAt -v ON_ERROR_STOP=1 -U legion -d dispatch \
+  ledger=$(rig_psql -i dispatch -X -qAt -v ON_ERROR_STOP=1 \
     -v repo="$repo" -v head="$probe_sha" <<'SQL'
 select jsonb_build_object(
   'suites', (select coalesce(jsonb_agg(jsonb_build_object('id', check_suite_id, 'delivery', delivery)), '[]')
@@ -1115,7 +1143,7 @@ SQL
 }
 
 relay_control_settled() {
-  docker logs "$listener_container" 2>&1 | jq -Rce \
+  rig_docker logs "$listener_container" 2>&1 | jq -Rce \
     --arg owner "${repo%/*}" --arg repo "${repo#*/}" --arg number "$probe_pull" --arg sha "$probe_sha" '
       fromjson? | select(.msg == "checks settlement published" and
         (.owner | ascii_downcase) == ($owner | ascii_downcase) and
@@ -1166,9 +1194,11 @@ fi
 
 
 app_credential_unsets "$implement_app_secret" ${review_app_secret:+"$review_app_secret"}
+choose_rig_backend
 refuse_leftovers legion-sna
-for tool in jq curl python3 tmux bun mise gh jj git docker agent-secrets; do command -v "$tool" >/dev/null || fail "$tool is required"; done
-docker compose version >/dev/null 2>&1 || fail "docker compose is required"
+for tool in jq curl python3 tmux bun mise gh jj git agent-secrets; do command -v "$tool" >/dev/null || fail "$tool is required"; done
+[ "$rig_backend" = docker ] || fail "Docker is unavailable after a $rig_docker_wait s server-version probe: this rig runs Postgres and Envoy Compose in Docker"
+rig_docker compose version >/dev/null || fail "docker compose is required (above)"
 if [ "$model_route" = key-file ]; then
   (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$secrets/agent-model-key")
   [ -s "$secrets/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE holds no key"
@@ -1176,8 +1206,11 @@ if [ "$model_route" = key-file ]; then
   rm -f "$secrets/agent-model-key"
 fi
 write_role_apps
-bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
-if [ ! -r "$root/packages/dispatch/node_modules/@legion/contracts/package.json" ]; then
+bun_bin=$(pinned_bun "the run starts this checkout's scripts/e2e/lib/single-node-dispatch-github.ts and scripts/e2e/lib/github-relay.ts on it") || exit 1
+# pinned_bun prints an absolute path. Spelling its leading / out lets the source scan of
+# scripts/e2e/lib/start-settings.test.ts see that "$bun_bin" cannot name `source`.
+bun_bin=/${bun_bin#/}
+if [ ! -r "$root/scripts/node_modules/@nats-io/jetstream/package.json" ]; then
   (cd "$root" && exec "$bun_bin" install --frozen-lockfile --ignore-scripts) >"$evidence/logs/driver-dependencies.log" 2>&1 ||
     fail "could not install the driver's Bun dependencies; see logs/driver-dependencies.log"
 fi
@@ -1249,44 +1282,37 @@ listener_host=$nats_host
 start_envoy
 note "Envoy: compose project $compose_project, NATS on $nats_host:$port_nats, the listener on $listener_host:$port_listener"
 start_fixture_dispatch
-if [ "$scenario" = relay-control ]; then
-  pass
-  begin relay-control
-  run_relay_control
-  pass
-  begin teardown
-  teardown || fail "what the run made was not all removed (above)"
-  pass
-  ok=1
-  echo "single-node acceptance $scenario: PASS (evidence: $evidence)"
-  exit 0
-fi
-dispatch_human POST /api/v2/projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
-dispatch_human PATCH "/api/v2/projects/$project" "$(jq -cn --arg repo "$repo" '{default_repository:$repo}')" >/dev/null
+if [ "$scenario" != relay-control ]; then
+  dispatch_human POST /api/v2/projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
+  dispatch_human PATCH "/api/v2/projects/$project" "$(jq -cn --arg repo "$repo" '{default_repository:$repo}')" >/dev/null
 
-[ -d "$source_root/node_modules" ] || (cd "$source_root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
-pin=$(<"$source_root/.omp-pin")
-mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
-for package in pi-envoy pi-legion; do
-  (cd "$source_root" && bash scripts/e2e/lib/install-plugin-profile.sh --package "$package" --profile "$profile" --home "$omp_home" \
-    --dest "$work/$package" --omp "$pin") >"$work/$package.manifest"
-done
-case $scenario in counter-control) instructions_for_control ;; tree-stop) instructions_for_tree_stop ;; *) instructions_for_work ;; esac
-start_daemon
-bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
-start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
-  --listener "http://$listener_host:$port_listener" --secret-file "$work/webhook-secret" --log "$evidence/relay.jsonl"
-note "project $project, profile $profile, Oh My Pi $pin, Dispatch/listener/daemon ports $port_dispatch/$port_listener/$port_daemon"
-pass
-
-if [ "$expect" = two-merges ]; then
-  begin dispatch-app-installation
-  foreign_repo="${repo%/*}/${ptoken}-outside-fixture"
-  dispatch_get_v2 "repositories/$foreign_repo/app-installation" | jq -e '.installed == false' >/dev/null ||
-    fail "scratch Dispatch did not report the fixture App absent from $foreign_repo"
-  dispatch_get_v2 "repositories/$repo/app-installation" | jq -e '.installed == true' >/dev/null ||
-    fail "scratch Dispatch did not report the fixture App installed on $repo"
+  [ -d "$source_root/node_modules" ] || (cd "$source_root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
+  pin=$(<"$source_root/.omp-pin")
+  mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
+  for package in pi-envoy pi-legion; do
+    (
+      cd "$source_root" &&
+        bash "$source_root/scripts/e2e/lib/install-plugin-profile.sh" --package "$package" --profile "$profile" --home "$omp_home" \
+          --dest "$work/$package" --omp "$pin"
+    ) >"$work/$package.manifest"
+  done
+  case $scenario in counter-control) instructions_for_control ;; tree-stop) instructions_for_tree_stop ;; *) instructions_for_work ;; esac
+  start_daemon
+  bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
+  start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
+    --listener "http://$listener_host:$port_listener" --secret-file "$work/webhook-secret" --log "$evidence/relay.jsonl"
+  note "project $project, profile $profile, Oh My Pi $pin, Dispatch/listener/daemon ports $port_dispatch/$port_listener/$port_daemon"
   pass
+
+  if [ "$expect" = two-merges ]; then
+    begin dispatch-app-installation
+    foreign_repo="${repo%/*}/${ptoken}-outside-fixture"
+    dispatch_get_v2 "repositories/$foreign_repo/app-installation" | jq -e '.installed == false' >/dev/null ||
+      fail "scratch Dispatch did not report the fixture App absent from $foreign_repo"
+    dispatch_get_v2 "repositories/$repo/app-installation" | jq -e '.installed == true' >/dev/null ||
+      fail "scratch Dispatch did not report the fixture App installed on $repo"
+    pass
+  fi
 fi
 
 
@@ -1528,8 +1554,8 @@ EOF
 First run: gh api --method POST 'repos/$repo/pulls/$pr/reviews' -f event=COMMENT -f body='$direct' -f commit_id=\"\$LEGION_REVIEW_HEAD\".
 Once GitHub accepts it, call the legion tool with op submit_review, event comment, and exact body '$posted'.
 Give no approval, request no changes, and do not call handoff_complete. Stop after the two writes."
-  dispatch_human POST "issues/$issue/messages" "$(jq -cn --arg body "$message" --arg session "$reviewer" \
-    '{body:$body,target:("session:" + $session),delivery:"steer"}')" >/dev/null
+  dispatch_human POST "issues/$issue/comments" "$(jq -cn --arg body "$message" --arg session "$reviewer" \
+    '{body:$body,mentions:[{target:("session:" + $session)}],delivery:"steer"}')" >/dev/null
   until_true 300 "GitHub to show both comment reviews on $repo#$pr" counter_reviews_visible "$pr" "$direct" "$posted"
   until_true 300 "the daemon to record the submitted review ID of $repo#$pr" \
     counter_review_recorded "$pr"
@@ -1731,7 +1757,7 @@ tree_stop_watch_stop() {
 
 tree_stop_applied() {
   printf '%s\n' "select count(*) filter (where event_id = :'id'), count(*) from processed_events where source = 'dispatch'" |
-    docker exec -i "$rig_postgres_id" psql -X -v ON_ERROR_STOP=1 -U legion -d legion -tA -v id="$1" -f - 2>&1
+    rig_psql -i legion -X -v ON_ERROR_STOP=1 -tA -v id="$1" -f - 2>&1
 }
 
 tree_stop_applied_late() {
@@ -1902,6 +1928,7 @@ run_tree_stop() {
 }
 
 case $scenario in
+  relay-control) pass; begin relay-control; run_relay_control; pass ;;
   two-merges) begin two-merges; run_two_merges; pass ;;
   counter-control) run_counter_control ;;
   tree-stop) run_tree_stop ;;

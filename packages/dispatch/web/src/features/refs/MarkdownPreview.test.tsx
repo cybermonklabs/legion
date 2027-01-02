@@ -1,13 +1,13 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { DisplayTree, IssueReferenceSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
 import type { ComponentProps, ReactNode } from "react";
-
 import { displayTree, snippetSource, snippetTree } from "../../__tests__/display-trees";
+import { pictureDocument } from "../../__tests__/document-rows";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { api } from "../../api/client";
-import type { DisplayTree, IssueReferenceSummary } from "../../api/types";
 import fixtures from "./__fixtures__/display-trees.json";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -36,6 +36,11 @@ const issue: IssueReferenceSummary = {
   project: "CORE",
   status: "in_progress",
   title: "Design decision",
+};
+
+const pictured: IssueReferenceSummary = {
+  ...issue,
+  documents: [pictureDocument("shot-png")],
 };
 
 type PreviewProps = Omit<ComponentProps<typeof MarkdownPreview>, "taskComments"> & {
@@ -80,38 +85,65 @@ afterEach(() => {
   cleanup();
 });
 
-test("only the preview with a session author converts the message's UTC timestamp", async () => {
-  const utc = "2026-03-08T06:30:00Z";
-  const markdown = `**Start** at ${utc}.`;
-  const selector = `time[datetime="${utc}"]`;
-  const identity = {
-    document: undefined,
-    id: "message-1",
-    issue: undefined,
-    kind: "message",
-  } as const;
-  const session = renderPreview({
-    lines: 1,
-    markdown,
-    source: { ...identity, authorKind: "session" },
+for (const kind of ["comment", "message"] as const) {
+  test(`only the preview with a session author converts the UTC timestamp of a ${kind}`, async () => {
+    const utc = "2026-03-08T06:30:00Z";
+    const markdown = `**Start** at ${utc}.`;
+    const selector = `time[datetime="${utc}"]`;
+    const identity = {
+      document: undefined,
+      id: "post-1",
+      issue: undefined,
+      kind,
+    } as const;
+    const session = renderPreview({
+      lines: 1,
+      markdown,
+      source: { ...identity, authorKind: "session" },
+    });
+    const unknown = renderPreview({
+      lines: 1,
+      markdown,
+      source: { ...identity, authorKind: undefined },
+    });
+    try {
+      await waitFor(() => {
+        const time = session.preview().querySelector(selector);
+        expect(time?.textContent).toBeTruthy();
+        expect(time?.textContent).not.toBe(utc);
+        expect(unknown.preview().querySelector("strong")?.textContent).toBe("Start");
+        expect(words(unknown.preview())).toBe(`Start at ${utc}.`);
+        expect(unknown.preview().querySelector(selector)).toBeNull();
+      });
+    } finally {
+      session.view.unmount();
+      unknown.view.unmount();
+    }
   });
-  const unknown = renderPreview({
-    lines: 1,
-    markdown,
-    source: { ...identity, authorKind: undefined },
+}
+
+test("an agent's preview converts a UTC timestamp in plain words and keeps the blocks before it in one run of text", async () => {
+  const utc = "2026-03-08T06:30:00Z";
+  const { preview, view } = renderPreview({
+    lines: 3,
+    markdown: `- one\n- two\n\nBuilt at ${utc}.`,
+    source: {
+      authorKind: "session",
+      document: undefined,
+      id: "post-1",
+      issue: undefined,
+      kind: "comment",
+    },
   });
   try {
-    await waitFor(() => {
-      const time = session.preview().querySelector(selector);
-      expect(time?.textContent).toBeTruthy();
-      expect(time?.textContent).not.toBe(utc);
-      expect(unknown.preview().querySelector("strong")?.textContent).toBe("Start");
-      expect(words(unknown.preview())).toBe(`Start at ${utc}.`);
-      expect(unknown.preview().querySelector(selector)).toBeNull();
-    });
+    await waitFor(() =>
+      expect(preview().querySelector(`time[datetime="${utc}"]`)?.textContent).toBeTruthy()
+    );
+    expect(preview().firstChild?.textContent).toBe("one two ");
+    expect(words(preview())).toMatch(/^one two Built at .+\.$/);
+    expect(words(preview())).not.toContain(utc);
   } finally {
-    session.view.unmount();
-    unknown.view.unmount();
+    view.unmount();
   }
 });
 
@@ -275,6 +307,7 @@ test("a trail stands after the text as the app's own mark, and a preview given n
 });
 
 test("a Dispatch picture shows as its thumbnail beside its caption, a link only where its host links", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(pictured);
   const testWindow = window as unknown as HappyDOMWindow;
   const pageBefore = window.location.href;
   testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
@@ -283,9 +316,7 @@ test("a Dispatch picture shows as its thumbnail beside its caption, a link only 
   try {
     await waitFor(() => expect(preview().querySelector("img")).not.toBeNull());
     const thumbnail = preview().querySelector("img");
-    expect(thumbnail?.getAttribute("src")).toBe(
-      "/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"
-    );
+    expect(thumbnail?.getAttribute("src")).toBe("/api/v2/artifacts/artifact-shot-png/versions/1");
     expect(thumbnail?.className.split(" ")).toEqual(
       expect.arrayContaining(["h-10", "w-10", "object-cover"])
     );
@@ -299,13 +330,14 @@ test("a Dispatch picture shows as its thumbnail beside its caption, a link only 
       "/issues/CORE-1/artifacts/shot-png?v=1"
     );
   } finally {
+    getIssueSummary.mockRestore();
     view.unmount();
     testWindow.happyDOM.setURL(pageBefore);
   }
 });
 
 test("a linked picture in a preview inside another control is inert, as a text link there is, and keeps its picture", async () => {
-  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(pictured);
   const testWindow = window as unknown as HappyDOMWindow;
   const pageBefore = window.location.href;
   testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-1/conversation");
@@ -324,7 +356,7 @@ test("a linked picture in a preview inside another control is inert, as a text l
   try {
     await waitFor(() =>
       expect(
-        preview().querySelector('img[src="/api/v1/issues/CORE-1/artifacts/shot-png/versions/1"]')
+        preview().querySelector('img[src="/api/v2/artifacts/artifact-shot-png/versions/1"]')
       ).not.toBeNull()
     );
     expect(preview().querySelector('img[src="https://example.com/a.png"]')).not.toBeNull();

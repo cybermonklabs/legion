@@ -2,12 +2,17 @@ package calls
 
 import (
 	"context"
+	"hash/fnv"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/catchup/forms"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
+
+const turnEvery = 10 * time.Minute
 
 type inheritance struct {
 	newest     map[string]uint64
@@ -24,7 +29,8 @@ func (c *Calls) inherited(ctx context.Context, store *stores.Store, at lists.Sta
 		return out, err
 	}
 	out.read = read
-	if out.look, err = looked(read, c.settings.Clock.Now().UnixMilli()); err != nil {
+	now := c.settings.Clock.Now().UnixMilli()
+	if out.look, err = looked(read, now); err != nil {
 		return out, err
 	}
 	for _, each := range read {
@@ -37,9 +43,20 @@ func (c *Calls) inherited(ctx context.Context, store *stores.Store, at lists.Sta
 		}
 		out.newest[each.Session] = newestIn(each.At.State)
 		out.gaps = out.gaps || len(numbers.Gaps) != 0
-		out.givenAgain = out.givenAgain || givesSomeAgain(numbers)
+		out.givenAgain = out.givenAgain || givesSomeAgain(numbers) || inTurn(at.Session, now) && canBringMore(numbers, true, now)
 	}
 	return out, nil
+}
+
+func inTurn(session string, now int64) bool {
+	id := fnv.New64a()
+	_, _ = id.Write([]byte(session))
+	every := turnEvery.Milliseconds()
+	return (now+int64(id.Sum64()%uint64(every)))%every < contracts.SessionHeartbeat.Milliseconds()
+}
+
+func canBringMore(numbers mailrules.MailboxNumbers, replaced bool, now int64) bool {
+	return numbers.MoveLost != 0 || len(numbers.MayComeLate(replaced, now)) != 0
 }
 
 func givesSomeAgain(numbers mailrules.MailboxNumbers) bool {

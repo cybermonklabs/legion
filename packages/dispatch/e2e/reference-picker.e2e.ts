@@ -3,11 +3,12 @@
 import {
   DISPATCH_WRITING_BOXES,
   type DispatchWritingBox,
+  type Issue,
   type IssueStatus,
+  type SearchResultKind,
 } from "@legion/contracts";
-
+import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { searchResponse } from "../web/src/__tests__/search-fixture";
-import type { Issue, SearchResult, SearchResultKind } from "../web/src/api/types";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { REF_PICKER_PARTY_WORDS, REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
 import { MEANING_PAUSE_MS } from "../web/src/features/search/useTieredSearch";
@@ -450,8 +451,12 @@ test("spaces keep matching queries open, and Escape dismisses the current trigge
     await expect(page.getByRole("dialog", { name: "Search" })).toBeVisible();
     await expect(page.getByRole("combobox", { name: "Search" })).toBeFocused();
     await expect(page.getByRole("dialog")).toHaveCount(1);
-    await expect(list).toHaveCount(0);
-    await expect(field).toHaveValue("@ca");
+    await expect(
+      page.getByRole("listbox", { includeHidden: true, name: "References" })
+    ).toHaveCount(0);
+    await expect(
+      page.getByRole("textbox", { exact: true, includeHidden: true, name: "Comment" }).last()
+    ).toHaveValue("@ca");
   } finally {
     longer.resolve();
     emptied.resolve();

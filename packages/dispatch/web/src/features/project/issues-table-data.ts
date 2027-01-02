@@ -1,13 +1,21 @@
+import type { IssueSummary } from "@legion/contracts";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { issueListingQuery, listingFirstPageQuery } from "../../api/queries";
-import type { IssueSummary } from "../../api/types";
 import { claimIsTakeable } from "../../components/list/holder";
-import { useAgentText } from "../refs/AgentName";
+import { openIssueStatuses } from "../../lib/issue-status";
+import { actorLabelText, useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
-import { openIssueStatuses } from "./board-model";
 import { claimHolders } from "./issue-filters";
-import { buildItems } from "./issues-table-model";
+import { buildItems, createdBy } from "./issues-table-model";
+
+const agentsOf = (issues: readonly IssueSummary[]): readonly string[] => [
+  ...issues.flatMap((issue) => {
+    const creator = createdBy(issue);
+    return creator?.kind === "session" ? [creator.id] : [];
+  }),
+  ...claimHolders(issues),
+];
 
 export type IssueListing = { readonly project: string } | AdvancesListing;
 
@@ -42,6 +50,8 @@ export interface ListingRead {
   readonly total: number | undefined;
   readonly isPending: boolean;
   readonly isError: boolean;
+  readonly error: Error | null;
+  readonly retrying: boolean;
   readonly refetch: () => Promise<unknown>;
 }
 
@@ -56,7 +66,8 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
   const rows = whole.data ?? page?.issues ?? undefined;
   const allIn = whole.data !== undefined || complete;
   const total = whole.data?.length ?? page?.total;
-  const { isError, refetch } = whole;
+  const { error, isError, refetch } = whole;
+  const retrying = isError && whole.isFetching;
   return useMemo(
     () => ({
       data: rows,
@@ -64,9 +75,11 @@ export function useListingRead(listing: IssueListing, open: boolean, enabled = t
       total,
       isPending: rows === undefined && !isError,
       isError,
+      error,
+      retrying,
       refetch: () => refetch(),
     }),
-    [rows, allIn, total, isError, refetch]
+    [rows, allIn, total, isError, error, retrying, refetch]
   );
 }
 
@@ -83,9 +96,15 @@ export function useIssueTableItems(
   listing: IssueListing,
   {
     openRead,
+    readsNames,
     readsRegistry,
     wantsDone,
-  }: { openRead: ListingRead | undefined; readsRegistry: boolean; wantsDone: boolean }
+  }: {
+    openRead: ListingRead | undefined;
+    readsNames: boolean;
+    readsRegistry: boolean;
+    wantsDone: boolean;
+  }
 ) {
   const everyIssue = useListingRead(listing, false, wantsDone);
   const doneLoaded = wantsDone && everyIssue.data !== undefined;
@@ -94,22 +113,26 @@ export function useIssueTableItems(
   const listingError =
     wantsDone && everyIssue.isError ? everyIssue : issues.isError ? issues : undefined;
   const all = useMemo(() => issues.data ?? [], [issues.data]);
-  const text = useAgentText(all);
+  const text = useAgentText(all, readsNames);
+  const label = readsNames ? text.label : actorLabelText;
+  const agents = useMemo(() => (readsNames ? agentsOf(all) : []), [all, readsNames]);
+  const names = useAgentRegistry({ sessions: agents }, readsNames);
   const holders = useMemo(() => (readsRegistry ? claimHolders(all) : []), [all, readsRegistry]);
   const registry = useAgentRegistry({ sessions: holders }, readsRegistry);
   const allItems = useMemo(
     () =>
       buildItems(
         all,
-        text.label,
+        label,
         (issue) =>
           issue.claim === null ||
           claimIsTakeable(issue.claim, registry, undefined, issue.claim_liveness)
       ),
-    [all, text, registry]
+    [all, label, registry]
   );
   return {
     allItems,
+    awaitsNames: !names.known && !names.isError,
     doneLoaded,
     everyIssue,
     issues,

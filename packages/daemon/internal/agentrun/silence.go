@@ -17,7 +17,11 @@ const (
 func (r *runner) ask(conn *acpclient.Conn, session *acpclient.Session) {
 	for backoff.Sleep(r.life, askEvery) == nil {
 		asked, answer := time.Now(), make(chan error, 1)
-		go func() { answer <- r.program.Ask(r.life, conn, session) }()
+		go func() {
+			r.setting.Lock()
+			defer r.setting.Unlock()
+			answer <- r.program.Ask(r.life, conn, session)
+		}()
 		var err error
 		silent := false
 		select {

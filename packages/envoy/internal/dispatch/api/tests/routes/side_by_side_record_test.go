@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside/generate"
@@ -55,7 +56,7 @@ func proofKeyID(proof string) (string, error) {
 
 // TestSideBySideRecord records, with -side-by-side-record, every request the drives of the mounts
 // the run selected send on the world it selected (sideBySideWorlds): each mount the world's server
-// sends (callerServer.sends) as each kind of caller (capturedCallers), as the capture sends them
+// sends (callerfixture.CallerServer.sends) as each kind of caller (callerfixture.CapturedCallers), as the capture sends them
 // (callerRun.answers), and on the writes worlds that tour (sideBySideWorld.tours) each step of the
 // v2 tour (tourSteps) as the caller its request names. Each request a drive's Setup sends before its
 // own is recorded too, in order, each with its server's answer, from which the run learns which id
@@ -82,8 +83,8 @@ func TestSideBySideRecord(t *testing.T) {
 		t.Fatalf("the selection names the world %q, which is none of %v", selection.World, worlds)
 	}
 	building, name := worlds[at], selection.World
-	mounts := callerMounts(t)
-	requests := callerRequests(t, mounts)
+	mounts := callerfixture.CallerMounts(t)
+	requests := callerfixture.CallerRequests(t, mounts)
 	record := sidebyside.Record{Form: sidebyside.Form, Keys: map[string]string{}}
 	steps, unsentSteps := sideBySideSteps(selection, building, withinRuns(testserver.WrittenSteps()))
 	steps, unsentSteps = shareSteps(building, steps, unsentSteps)
@@ -111,8 +112,8 @@ func TestSideBySideRecord(t *testing.T) {
 	}
 }
 
-func recordSideBySideWorld(t *testing.T, dir string, building sideBySideWorld, selection sidebyside.Selection, sent []callerMount, steps map[string][]testserver.TourStep,
-	requests map[string]callerRequest, record *sidebyside.Record) {
+func recordSideBySideWorld(t *testing.T, dir string, building sideBySideWorld, selection sidebyside.Selection, sent []callerfixture.CallerMount, steps map[string][]testserver.TourStep,
+	requests map[string]callerfixture.CallerRequest, record *sidebyside.Record) {
 	t.Helper()
 	create := func(name string) *os.File {
 		file, err := os.Create(filepath.Join(dir, name))
@@ -125,21 +126,21 @@ func recordSideBySideWorld(t *testing.T, dir string, building sideBySideWorld, s
 	written, progress := create(sidebyside.RequestsFile), create(sidebyside.ProgressFile)
 	note := func(format string, args ...any) { _, _ = fmt.Fprintf(progress, format+"\n", args...) }
 	logs := slog.New(generate.ServerLog(create(sidebyside.ServerLogFile)))
-	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
-	var world *callerWorld
+	service, iap := apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t)
+	var world *callerfixture.CallerWorld
 	if building.reads {
-		world = newCallerReads(t, building.server, service, iap, logs)
+		world = callerfixture.NewCallerReads(t, building.server, service, iap, logs)
 	} else {
-		world = newCallerWrites(t, building.server, service, iap, logs)
+		world = callerfixture.NewCallerWrites(t, building.server, service, iap, logs)
 	}
-	rec := world.recordSideBySide(t, building, dir, written)
+	rec := callerWorldRecordSideBySide(world, t, building, dir, written)
 	record.World = &rec.world
 	name := building.String()
 	for _, mount := range sent {
 		note("%s", mount.Name())
 		if !t.Run(name+": "+mount.Name(), func(t *testing.T) {
 			rec.drive(t, mount.Name(), "", mount.Writes())
-			answers := rec.Callers(t, world, mount, requests[mount.Name()], capturedCallers)
+			answers := rec.Callers(t, world, mount, requests[mount.Name()], callerfixture.CapturedCallers())
 			if building.generates() {
 				rec.generate(t, world, mount, requests[mount.Name()], answers)
 			}
@@ -158,7 +159,7 @@ func recordSideBySideWorld(t *testing.T, dir string, building sideBySideWorld, s
 	}
 	record.Unbuilt = append(record.Unbuilt, rec.sendSteps(t, world, steps, note)...)
 	if building.tours() && !building.generates() {
-		rec.recordRefusals(t, world.tour, steps, record.Unbuilt, note)
+		rec.recordRefusals(t, world.Tour, steps, record.Unbuilt, note)
 	}
 	record.Unmade = rec.unmade
 	if err := written.Close(); err != nil {
@@ -181,7 +182,7 @@ var sideBySideUnsettled = func() map[string]string {
 func sideBySideSteps(selection sidebyside.Selection, building sideBySideWorld, tour []testserver.TourStep) (map[string][]testserver.TourStep, []sidebyside.Unbuilt) {
 	steps := map[string][]testserver.TourStep{}
 	var unsent []sidebyside.Unbuilt
-	hooked := !building.reads && building.server.hooks
+	hooked := !building.reads && building.server.Hooks
 	for _, step := range tour {
 		if step.Hook() && !hooked || !step.Hook() && !building.tours() || !slices.Contains(selection.Mounts, step.Route()) {
 			continue
@@ -193,7 +194,7 @@ func sideBySideSteps(selection sidebyside.Selection, building sideBySideWorld, t
 			why = "the step sets up a tour of its own, whose world the run does not serve"
 		case step.Unserved != "":
 			why = step.Unserved
-		case step.Unowned && !building.server.public:
+		case step.Unowned && !building.server.Public:
 			why = "no project holds the step's session, so only a world whose projects are public serves it"
 		default:
 			steps[step.Route()] = append(steps[step.Route()], step)
@@ -204,11 +205,11 @@ func sideBySideSteps(selection sidebyside.Selection, building sideBySideWorld, t
 	return steps, unsent
 }
 
-func sideBySideSends(selection sidebyside.Selection, server callerServer, reads bool, mounts []callerMount) ([]callerMount, map[string]string) {
-	var sent []callerMount
+func sideBySideSends(selection sidebyside.Selection, server callerfixture.CallerServer, reads bool, mounts []callerfixture.CallerMount) ([]callerfixture.CallerMount, map[string]string) {
+	var sent []callerfixture.CallerMount
 	unsent := map[string]string{}
 	for _, mount := range mounts {
-		if !slices.Contains(selection.Mounts, mount.Name()) || !server.sends(mount) || (mount.method == http.MethodGet) != reads {
+		if !slices.Contains(selection.Mounts, mount.Name()) || !callerServerSends(server, mount) || (mount.Method == http.MethodGet) != reads {
 			continue
 		}
 		if why, unsettled := sideBySideUnsettled[mount.Name()]; unsettled {
@@ -251,16 +252,16 @@ type sideBySideRecording struct {
 	leaves []sidebyside.Kind
 }
 
-func (w *callerWorld) recordSideBySide(t *testing.T, building sideBySideWorld, dir string, written io.Writer) *sideBySideRecording {
+func callerWorldRecordSideBySide(w *callerfixture.CallerWorld, t *testing.T, building sideBySideWorld, dir string, written io.Writer) *sideBySideRecording {
 	t.Helper()
 	name, server := building.String(), building.server
 	for _, scopes := range [][]string{nil, {model.ScopePerson}, {model.ScopePerson, model.ScopeApprove}} {
-		w.personalToken(t, scopes...)
+		w.PersonalToken(t, scopes...)
 	}
-	w.endedTokens(t)
-	sideBySideSettle(t, w.served, w.database)
-	apitest.SeedExec(t, w.database, "the personal tokens' last uses cleared", `update agent_tokens set last_used_at = null`)
-	encoded, err := json.Marshal(w.fakes)
+	callerWorldEndedTokens(w, t)
+	sideBySideSettle(t, w.Served, w.Database)
+	apitest.SeedExec(t, w.Database, "the personal tokens' last uses cleared", `update agent_tokens set last_used_at = null`)
+	encoded, err := json.Marshal(w.Fakes)
 	if err != nil {
 		t.Fatalf("encode the fakes of %s: %v", name, err)
 	}
@@ -270,22 +271,22 @@ func (w *callerWorld) recordSideBySide(t *testing.T, building sideBySideWorld, d
 	}
 	rec := &sideBySideRecording{
 		world: sidebyside.World{
-			Name: name, Writes: !building.reads, Hooks: server.hooks, IssueCreateScope: server.issueCreateScope, Public: server.public,
-			Database: w.database.Pool.Config().ConnConfig.Database, Fakes: fakes, AppKey: w.appKey, Origin: apitest.TestServerURL, Armed: w.armed,
-			Rooms: openSideBySideRooms(t, w.served), GitHubTokenKey: sideBySideTokenKey(),
-			Unset: sideBySideUnset((*api.ServerDepsForTest(w.served))),
+			Name: name, Writes: !building.reads, Hooks: server.Hooks, IssueCreateScope: server.IssueCreateScope, Public: server.Public,
+			Database: w.Database.Pool.Config().ConnConfig.Database, Fakes: fakes, AppKey: w.AppKey, Origin: apitest.TestServerURL, Armed: w.Armed,
+			Rooms: openSideBySideRooms(t, w.Served), GitHubTokenKey: sideBySideTokenKey(),
+			Unset: sideBySideUnset((*api.ServerDepsForTest(w.Served))),
 		},
 		lines: json.NewEncoder(written),
-		tags:  captureSideBySideQuestionMaps(w.served),
+		tags:  captureSideBySideQuestionMaps(w.Served),
 	}
-	rec.settle = func(t *testing.T) { sideBySideSettle(t, w.served, w.database) }
+	rec.settle = func(t *testing.T) { sideBySideSettle(t, w.Served, w.Database) }
 	writeSideBySide(t, filepath.Join(dir, sidebyside.WorldFile), rec.world)
 	cloned := filepath.Join(dir, sidebyside.ClonedFile)
 	testwait.Until(t, "the run's copy of the database of "+name, func() (bool, bool) {
 		_, err := os.Stat(cloned)
 		return err == nil, err == nil
 	})
-	logPool, err := pgxpool.New(t.Context(), w.database.Pool.Config().ConnString())
+	logPool, err := pgxpool.New(t.Context(), w.Database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("connect to the database of %s: %v", name, err)
 	}
@@ -298,20 +299,20 @@ func (w *callerWorld) recordSideBySide(t *testing.T, building sideBySideWorld, d
 		t.Fatal(err)
 	}
 	if !building.reads {
-		for _, kind := range []capturedCaller{{id: generate.SignInCookie}, {id: generate.SignInIAP}} {
-			w.forCaller(t, callerMount{method: http.MethodPut, pattern: "/api/v2/going-runs/{id}/plan-review"}, kind)
+		for _, kind := range []callerfixture.CapturedCaller{{Id: generate.SignInCookie}, {Id: generate.SignInIAP}} {
+			w.ForCaller(t, callerfixture.CallerMount{Method: http.MethodPut, Pattern: "/api/v2/going-runs/{id}/plan-review"}, kind)
 		}
 	}
-	w.note, w.handler, w.socketServed = rec.noteState, rec.Handler(w.handler, ""), rec.socketServed
-	if w.tour != nil {
-		w.tour.Note, w.tour.Secrets.Note, w.tour.Handler = rec.noteState, rec.noteState, w.handler
+	w.Note, w.Handler, w.SocketServed = rec.noteState, rec.Handler(w.Handler, ""), rec.socketServed
+	if w.Tour != nil {
+		w.Tour.Note, w.Tour.Secrets.Note, w.Tour.Handler = rec.noteState, rec.noteState, w.Handler
 	}
-	if w.drive != nil {
-		w.drive.Rig.Handler = w.handler
+	if w.Drive != nil {
+		w.Drive.Rig.Handler = w.Handler
 	}
-	for name, signIn := range w.signIns {
-		rec.tags.Watch(signIn.served)
-		signIn.handler = rec.Handler(signIn.handler, name)
+	for name, signIn := range w.SignIns {
+		rec.tags.Watch(signIn.Served)
+		signIn.Handler = rec.Handler(signIn.Handler, name)
 	}
 	return rec
 }
@@ -329,6 +330,7 @@ func (rec *sideBySideRecording) drive(t *testing.T, mount, step string, writes b
 func (rec *sideBySideRecording) Setup(caller string) {
 	rec.caller, rec.setups, rec.own = caller, 0, false
 }
+
 func (rec *sideBySideRecording) sends(caller string) { rec.caller, rec.own = caller, true }
 
 // end records what the drive's Setup wrote through the store after its last request.
@@ -549,36 +551,36 @@ func (tee *sideBySideTee) Unwrap() http.ResponseWriter { return tee.ResponseWrit
 // callers sends the mount's request as each kind of caller, as the capture does
 // (callerRun.answers): a write's request built afresh after a caller's write spent its target. It
 // answers what each caller was answered.
-func (rec *sideBySideRecording) Callers(t *testing.T, w *callerWorld, mount callerMount, request callerRequest, kinds []capturedCaller) map[string]sidebyside.Answer {
+func (rec *sideBySideRecording) Callers(t *testing.T, w *callerfixture.CallerWorld, mount callerfixture.CallerMount, request callerfixture.CallerRequest, kinds []callerfixture.CapturedCaller) map[string]sidebyside.Answer {
 	t.Helper()
 	answers := map[string]sidebyside.Answer{}
-	build := w.builds(request(t, w, mount))
-	var built callerBuilt
+	build := callerWorldBuilds(w, request(t, w, mount))
+	var built callerfixture.CallerBuilt
 	untouched := false
 	for _, kind := range kinds {
-		if kind.only != nil && !slices.Contains(kind.only, mount.Name()) {
+		if kind.Only != nil && !slices.Contains(kind.Only, mount.Name()) {
 			continue
 		}
 		if untouched {
-			built.send = built.send.rekeyed()
+			built.Send = callerSendRekeyed(built.Send)
 		} else {
-			rec.Setup(kind.id)
+			rec.Setup(kind.Id)
 			built = build(t)
 		}
-		selected, bound := w.forCaller(t, mount, kind)
-		sending := kind.present(t, selected, callerReleaseProof(t, mount, kind, built.send), built.target)
-		rec.sends(kind.id)
+		selected, bound := w.ForCaller(t, mount, kind)
+		sending := kind.Present(t, selected, callerReleaseProof(t, mount, kind, built.Send), built.Target)
+		rec.sends(kind.Id)
 		reply := selected.Send(t, bound, sending)
-		untouched = !mount.Writes() || reply.leavesItsTarget()
-		if mount.socket {
-			rec.answered = sidebyside.Answer{Status: reply.status}
+		untouched = !mount.Writes() || callerReplyLeavesItsTarget(reply)
+		if mount.Socket {
+			rec.answered = sidebyside.Answer{Status: reply.Status}
 		}
-		answers[kind.id] = rec.answered
+		answers[kind.Id] = rec.answered
 	}
 	return answers
 }
 
-func (rec *sideBySideRecording) sendSteps(t *testing.T, world *callerWorld, steps map[string][]testserver.TourStep, note func(format string, args ...any)) []sidebyside.Unbuilt {
+func (rec *sideBySideRecording) sendSteps(t *testing.T, world *callerfixture.CallerWorld, steps map[string][]testserver.TourStep, note func(format string, args ...any)) []sidebyside.Unbuilt {
 	t.Helper()
 	var unbuilt []sidebyside.Unbuilt
 	for _, route := range slices.Sorted(maps.Keys(steps)) {
@@ -587,8 +589,8 @@ func (rec *sideBySideRecording) sendSteps(t *testing.T, world *callerWorld, step
 			answered, why := 0, ""
 			sent := t.Run(rec.world.Name+": "+step.NameMethod(), func(t *testing.T) {
 				rec.drive(t, route, step.Name, step.Method != http.MethodGet)
-				world.stopQueuedRuns(t)
-				answered = rec.sendStep(t, world.tour, step)
+				callerWorldStopQueuedRuns(world, t)
+				answered = rec.sendStep(t, world.Tour, step)
 			})
 			switch {
 			case !sent:

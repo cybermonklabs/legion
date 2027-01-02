@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/hubfile"
+	"github.com/sjawhar/envoy/infra/internal/natschart"
 	"github.com/sjawhar/envoy/infra/internal/providers"
 	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -35,6 +36,8 @@ const (
 	minClusteredHubTailnetReplicas     = 2
 	defaultClusteredHubListenerCPU     = "500m"
 	defaultClusteredHubListenerMemory  = "1Gi"
+
+	clusteredHubPulumiVersion = "3.217.0"
 
 	clusteredHubReloaderCPU    = "50m"
 	clusteredHubReloaderMemory = "64Mi"
@@ -87,6 +90,10 @@ func clusteredHubSelector(release string) map[string]string {
 // differs, or a GkeCluster value is unknown in the preview, the provider plans to replace every
 // object of the hub; read the preview first.
 //
+// ReloaderImage needs /bin/sh, as each release of NATS's own reloader image has: the pods' first
+// container runs on it too, and chooses the file that the server starts with (docs/nats-hub.md,
+// "Closing the servers while lost stores are copied back").
+//
 // StreamsOperatorMade says that the operator and the topology Job make the hub's streams: true
 // renders ENVOY_STREAMS_OPERATOR_MADE=1 on the session listener, whose start then reads its streams
 // and makes none, and beside AuthCallout it narrows the static users
@@ -100,10 +107,13 @@ func clusteredHubSelector(release string) map[string]string {
 //
 // AccountLayout is the account layout step the hub's auth.conf declares, as natslayout.ParseStep
 // reads it: unset or "", the single-account text with no step tag; first-hold or containment,
-// that step's accounts block, its callout account and its server tag, which need AuthCallout. Any
-// other value is refused. With a step, auth.conf stands in an immutable ConfigMap of its own whose
+// that step's accounts block, its callout account and its server tag, which need AuthCallout; native,
+// the same for servers that start with it, whose one user is the auth service's. Any other value is
+// refused. With a step, auth.conf stands in an immutable ConfigMap of its own whose
 // name holds its hash, and nats.conf in the pod template, so each change of either rolls the pods
-// and no server reloads it. An auth.conf with a step or a LoginLevel also names itself to the
+// and no server reloads it. A hub has a step from its first start or never: a deploy that gives one to
+// a hub that runs without, or takes it from one that runs with it, is refused, in the preview too.
+// An auth.conf with a step or a LoginLevel also names itself to the
 // servers, by natslayout.FileEntryKey; without a step that entry rolls no pod. A step is refused beside
 // Listener and Tailnet, in the preview too: the hub's own session listener starts with the servers, so
 // before a deploy can compare their accounts with the file (docs/nats-hub.md, "The comparison in a
@@ -127,12 +137,11 @@ func clusteredHubSelector(release string) map[string]string {
 // rolls the pods, since a server takes a level only when it starts. Lower a hub that has had a level
 // to 0, never to unset, except to take its first raise back (infra/docs/nats-hub.md, "The login level").
 //
-// DropSharedAuthConf takes auth.conf out of the chart's own ConfigMap on a hub with an AccountLayout.
-// The servers read it there before the roll that brings the first step, so the component leaves it there
-// until this is set. It is refused, in a preview too, while a server can still need it: until the key
-// natsproof.LayoutKey of the ConfigMap natsproof.ProofsConfigMap is the digest of the file that
-// the StatefulSet names, and the StatefulSet's status shows that every server has its pod template. Once
-// the text is gone, nothing asks again.
+// LoginJudge lets a second program that holds the login user's key see each sign-in, in a queue of its own,
+// while the auth service answers (core.Authorization.LoginJudge). It needs AuthCallout. Unset or false, the
+// render is as if the input did not exist. Either change rolls the pods. On a hub without a LoginLevel, first
+// see that the auth service listens in the queue envoy-auth: no other answers a sign-in from then on
+// (infra/docs/nats-hub.md, "The judge's queue").
 type ClusteredNatsHubArgs struct {
 	Kubeconfig                pulumi.StringInput                  `pulumi:"kubeconfig,optional" provider:"secret"`
 	GkeCluster                *ClusteredHubGkeClusterArgs         `pulumi:"gkeCluster,optional"`
@@ -176,8 +185,7 @@ type ClusteredNatsHubArgs struct {
 
 	StaticPublishDeny []string `pulumi:"staticPublishDeny,optional"`
 	LoginLevel        *int     `pulumi:"loginLevel,optional"`
-
-	DropSharedAuthConf bool `pulumi:"dropSharedAuthConf,optional"`
+	LoginJudge        bool     `pulumi:"loginJudge,optional"`
 }
 
 type ClusteredHubWebsocketArgs struct {
@@ -258,6 +266,7 @@ type ClusteredNatsHub struct {
 	TailnetEnvoyUrl   pulumi.StringPtrOutput `pulumi:"tailnetEnvoyUrl"`
 	Accounts          pulumi.StringOutput    `pulumi:"accounts"`
 	FileConfigMapName pulumi.StringOutput    `pulumi:"fileConfigMapName"`
+	ChartValuesHash   pulumi.StringPtrOutput `pulumi:"chartValuesHash"`
 }
 
 type clusteredHubSettings struct {
@@ -275,8 +284,9 @@ type clusteredHubSettings struct {
 	monitorNamespaces            []string
 	metricsNamespaces            []string
 	authConf                     string
+	recoveryConfTemplate         string
 	fileConfigMap                string
-	dropSharedAuthConf           bool
+	chartValuesHash              string
 	podAnnotations               map[string]string
 	privateProjects              bool
 	websocket                    *ClusteredHubWebsocketArgs
@@ -398,13 +408,12 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	return "", false
 }
 
-func refuseClusteredHubCluster(args *ClusteredNatsHubArgs) error {
-	g := args.GkeCluster
+func refuseCluster(component string, kubeconfig pulumi.StringInput, g *ClusteredHubGkeClusterArgs) error {
 	switch {
-	case args.Kubeconfig != nil && g != nil:
-		return core.InputErrorf("gkeCluster", "kubeconfig and gkeCluster are both set: the hub builds its own Kubernetes provider from one of them, so set one alone")
-	case args.Kubeconfig == nil && g == nil:
-		return core.InputErrorf("kubeconfig", "kubeconfig or gkeCluster is required: the hub builds its own Kubernetes provider from one of them")
+	case kubeconfig != nil && g != nil:
+		return core.InputErrorf("gkeCluster", "kubeconfig and gkeCluster are both set: %s builds its own Kubernetes provider from one of them, so set one alone", component)
+	case kubeconfig == nil && g == nil:
+		return core.InputErrorf("kubeconfig", "kubeconfig or gkeCluster is required: %s builds its own Kubernetes provider from one of them", component)
 	case g == nil:
 		return nil
 	}
@@ -415,7 +424,7 @@ func refuseClusteredHubCluster(args *ClusteredNatsHubArgs) error {
 		{"gkeCluster.endpoint", g.Endpoint}, {"gkeCluster.clusterCaCertificate", g.ClusterCaCertificate}, {"gkeCluster.name", g.Name},
 	} {
 		if in.value == nil {
-			return core.InputErrorf(in.input, "%s is required with gkeCluster: the hub renders its kubeconfig from the cluster's endpoint, CA certificate and name", in.input)
+			return core.InputErrorf(in.input, "%s is required with gkeCluster: %s renders its kubeconfig from the cluster's endpoint, CA certificate and name", in.input, component)
 		}
 	}
 	return nil
@@ -425,7 +434,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if input, ok := clusteredHubSeededInput(args); ok {
 		return clusteredHubSettings{}, core.InputErrorf(seedInput(input), "%w", core.SeedRefusal(input))
 	}
-	if err := refuseClusteredHubCluster(args); err != nil {
+	if err := refuseCluster("the hub", args.Kubeconfig, args.GkeCluster); err != nil {
 		return clusteredHubSettings{}, err
 	}
 	if len(args.Name) > maxClusteredHubNameBytes || !dns1035LabelRule.MatchString(args.Name) {
@@ -568,6 +577,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	auth.LoginLevel = args.LoginLevel
 	auth.PrivateProjectsDaemon = args.PrivateProjectsDaemon
 	auth.StaticUsersTCPOnly = s.websocket != nil
+	auth.LoginJudge = args.LoginJudge
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}
@@ -583,12 +593,17 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 		}
 		s.authConf = string(named)
 	}
-	s.dropSharedAuthConf = args.DropSharedAuthConf
 	if err := refuseClusteredHubFile(s, natsversion.CurrentHubRule()); err != nil {
 		return clusteredHubSettings{}, err
 	}
 	if s.podAnnotations, err = core.PodTemplateAnnotations(auth); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
+	}
+	if s.recoveryConfTemplate, err = clusteredHubRecoveryConfTemplate(s); err != nil {
+		return clusteredHubSettings{}, err
+	}
+	if s.fileConfigMap != "" {
+		s.chartValuesHash = chartValuesDigest(pulumi.Map{"chart": pulumi.String(natschart.Archive), "values": clusteredHubChartValues(s)})
 	}
 	return s, nil
 }
@@ -829,6 +844,10 @@ func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHu
 		return nil, fmt.Errorf("%s %s: %w", clusteredHubType, name, err)
 	}
 
+	if err := ctx.RequirePulumiVersion(">=" + clusteredHubPulumiVersion); err != nil {
+		return nil, fmt.Errorf("%s %s needs version %s or later of the Pulumi CLI: %w", clusteredHubType, name, clusteredHubPulumiVersion, err)
+	}
+
 	comp := &ClusteredNatsHub{}
 	if err := ctx.RegisterComponentResource(clusteredHubType, name, comp, opts...); err != nil {
 		return nil, err
@@ -838,6 +857,10 @@ func NewClusteredNatsHub(ctx *pulumi.Context, name string, args *ClusteredNatsHu
 	comp.StatefulSetName = pulumi.String(s.name).ToStringOutput()
 	comp.Accounts = pulumi.String(accounts).ToStringOutput()
 	comp.FileConfigMapName = pulumi.String(s.fileHolder()).ToStringOutput()
+	comp.ChartValuesHash = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
+	if s.chartValuesHash != "" {
+		comp.ChartValuesHash = pulumi.StringPtr(s.chartValuesHash).ToStringPtrOutput()
+	}
 	comp.TailnetNatsUrl = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
 	comp.TailnetEnvoyUrl = pulumi.ToOutput((*string)(nil)).(pulumi.StringPtrOutput)
 	if t := s.tailnet; t != nil {

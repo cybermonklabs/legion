@@ -1,9 +1,8 @@
 import { CONTROL_CLEARANCE, PaletteScope } from "@legion/design/ui";
 import type { ReactNode } from "react";
-
+import { useMediaQuery } from "../../hooks/useDialog";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { ShellNavigationButton } from "../shell/shell-navigation";
-import { useMediaQuery } from "../shell/useDialog";
 import { DetailsControl } from "./DetailsControl";
 import { HeaderPath } from "./HeaderPath";
 import type { HeaderAncestor } from "./header-ancestors";

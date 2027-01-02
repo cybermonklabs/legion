@@ -1,27 +1,28 @@
 import { afterEach, beforeAll, expect, type Mock, spyOn } from "bun:test";
+import type {
+  Agent,
+  ArtifactWithTrees,
+  DisplayTree,
+  GraphReferences,
+  IssueCollaborators,
+} from "@legion/contracts";
+import type {
+  ArchitectureTree,
+  SearchResult,
+  SearchResultsV2,
+} from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { plannerAgent, RELAY_OWNER, searchResponse } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
-import type {
-  Agent,
-  ArchitectureTree,
-  ArtifactWithTrees,
-  DisplayTree,
-  GraphReferences,
-  IssueCollaborators,
-  SearchResult,
-  SearchResultsV2,
-} from "../../api/types";
-import * as readersPlace from "../doc/readers-place";
-import * as readersScroll from "../doc/readers-scroll";
+import * as readersPlace from "../../lib/readers-place";
+import * as readersScroll from "../../lib/readers-scroll";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -646,21 +647,9 @@ function drawnIcons(): DrawnIcon[] {
     .getAllByRole("option")
     .map((option) => {
       const kind = option.getAttribute("data-ref-kind") as RefPickerKind;
-      const icon = Array.from(option.children).find(
-        (child) => child.tagName.toLowerCase() === "svg"
-      );
-      const parts = Array.from(icon?.children ?? []);
-      const label = parts.find((part) => part.tagName.toLowerCase() === "title")?.textContent ?? "";
-      const glyph = parts
-        .filter((part) => part.tagName.toLowerCase() !== "title")
-        .map((shape) => {
-          const attributes = shape
-            .getAttributeNames()
-            .sort()
-            .map((name) => `${name}=${shape.getAttribute(name)}`);
-          return `${shape.tagName.toLowerCase()}(${attributes.join(" ")})`;
-        })
-        .join(" ");
+      const icon = option.querySelector("svg");
+      const glyph = icon?.querySelector("path")?.getAttribute("d") ?? "";
+      const label = icon?.parentElement?.getAttribute("title") ?? "";
       return { glyph, kind, label };
     });
 }
