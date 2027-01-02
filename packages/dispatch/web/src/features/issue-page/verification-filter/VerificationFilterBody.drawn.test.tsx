@@ -2012,7 +2012,9 @@ test("a statement's parent line reads a reference as its target's name, and as i
   const address = "dispatch://CORE-2/spec#b-r1";
   const words = `See ${address} first.`;
   const name = "the queue's drain";
-  const getReferences = spyOn(api, "getReferences").mockImplementation(() => new Promise(() => {}));
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation(
+    () => new Promise(() => {})
+  );
   const served = passing("c-one");
   const statement = statementNode("r1", "The page draws it.", [checkNode(served)]);
   const parent = node({ children: [statement], id: "comment-1", text: words, type: "comment" });
@@ -2026,7 +2028,7 @@ test("a statement's parent line reads a reference as its target's name, and as i
       `${NODE_TYPE_NAMES.comment}${words}`
     );
     expect(
-      getReferences,
+      getReferenceNode,
       "the parent line read the reference the page asks for"
     ).not.toHaveBeenCalled();
     view.rerender(drawn(publishedNames(new Map([[address, name]]))));
@@ -2036,11 +2038,11 @@ test("a statement's parent line reads a reference as its target's name, and as i
       )
     );
     expect(
-      getReferences,
+      getReferenceNode,
       "the parent line read the reference the page named"
     ).not.toHaveBeenCalled();
   } finally {
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     view.unmount();
   }
 });
@@ -2049,7 +2051,9 @@ test("a row of the view waits on the page's read for a reference the page asks f
   const address = "dispatch://CORE-2/spec#b-r1";
   const words = `See ${address} first.`;
   const name = "the queue's drain";
-  const getReferences = spyOn(api, "getReferences").mockImplementation(() => new Promise(() => {}));
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation(
+    () => new Promise(() => {})
+  );
   const served = passing("c-one");
   const statement = statementNode("r1", words, [checkNode(served)]);
   const client = testClient();
@@ -2062,12 +2066,12 @@ test("a row of the view waits on the page's read for a reference the page asks f
     await waitFor(() =>
       expect(statementWords()).toContain(`See ${NODE_TYPE_NAMES.document} first.`)
     );
-    expect(getReferences, "a row read the reference the page asks for").not.toHaveBeenCalled();
+    expect(getReferenceNode, "a row read the reference the page asks for").not.toHaveBeenCalled();
     view.rerender(drawn(publishedNames(new Map([[address, name]]))));
     await waitFor(() => expect(statementWords()).toContain(`See ${name} first.`));
-    expect(getReferences, "a row read the reference the page named").not.toHaveBeenCalled();
+    expect(getReferenceNode, "a row read the reference the page named").not.toHaveBeenCalled();
   } finally {
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     view.unmount();
   }
 });

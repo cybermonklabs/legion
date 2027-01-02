@@ -102,8 +102,7 @@ const SHORT_ID = "1a2b3c4d";
 const WHOLE_ID = "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
 
 async function wholeRoute(origin: string) {
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockResolvedValue({
     node: graphNode({
       id: WHOLE_ID,
       kind: "comment",
@@ -123,7 +122,7 @@ async function wholeRoute(origin: string) {
     return hook.result.current.route;
   } finally {
     hook.unmount();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
   }
 }
 

@@ -500,12 +500,11 @@ test("a comment card's title reads each dispatch:// reference in it as its short
 test("an ask part's card links the key after the byte order mark its text opens with, and a comment block's card of the same text links nothing", async () => {
   const ask = "22222222-2222-4222-8222-222222222222";
   const comment = "11111111-1111-4111-8111-111111111111";
-  const getReferences = spyOn(api, "getReferences").mockImplementation(async (reference) => {
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation(async (reference) => {
     const [holder, id] = reference.includes("/ask/")
       ? (["ask", ask] as const)
       : (["comment", comment] as const);
     return {
-      edges: [],
       node: graphNode({
         block_id: "b1",
         id: `${holder}/${id}#b1`,
@@ -544,7 +543,7 @@ test("an ask part's card links the key after the byte order mark its text opens 
   } finally {
     view.unmount();
     getIssueSummary.mockRestore();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
   }
 });
 

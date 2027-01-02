@@ -1,5 +1,4 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { GraphReferences } from "@legion/contracts";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -27,6 +26,7 @@ import { answerAgentStates } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
+import type { ReferenceLinks } from "./api/reference-links";
 import { aliceWrite, type OtherTab, otherTab, renderApp } from "./app-sign-out-fixture";
 import { type LiveViews, liveViewsOf } from "./features/agent-view/live-views";
 import { unsentDraftsOf } from "./features/conversation/unsent-drafts";
@@ -379,7 +379,7 @@ test("another person signed in from another tab with no 401 draws none of the re
   });
   const bobPage = Promise.withResolvers<ReferencedByPage>();
   const bobCount = Promise.withResolvers<ReferencedByCount>();
-  const bobWhole = Promise.withResolvers<GraphReferences>();
+  const bobWhole = Promise.withResolvers<ReferenceLinks>();
   const pageReads: string[] = [];
   const reads = [
     spyOn(api, "getReferencedByPage").mockImplementation((query) => {

@@ -3501,7 +3501,7 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
       for (const path of [
         `/api/v1/issues/${seeded.key}/events`,
         `/api/v1/issues/${seeded.key}/collaborators`,
-        "/api/v1/references",
+        "/api/v2/references",
         "/api/v2/reference-rows",
         "/api/v2/reference-row-count",
       ]) {
@@ -4027,7 +4027,7 @@ async function afterTo(
     await held.log;
     await route.continue();
   });
-  await page.route("**/api/v1/references?**", async (route) => {
+  await page.route("**/api/v2/references?**", async (route) => {
     if (new URL(route.request().url()).searchParams.get("kind") === "blocked_by") {
       await held.waiting;
     }
@@ -5062,7 +5062,7 @@ test("what references the focused row opens from its facts, and each row leads t
       page.on("request", (request) => {
         const url = new URL(request.url());
         if (
-          url.pathname === "/api/v1/references" &&
+          url.pathname === "/api/v2/references" &&
           url.searchParams.get("to") === seeded.reference
         ) {
           references.push(request.url());
@@ -5128,7 +5128,7 @@ test("what references the focused row opens from its facts, and each row leads t
       await page.mouse.move(0, 0);
       await expect.poll(() => focusedNodeId(page)).toBe(seeded.comment);
 
-      await page.route("**/api/v1/references?**", (route) =>
+      await page.route("**/api/v2/references?**", (route) =>
         new URL(route.request().url()).searchParams.get("to") === seeded.reference
           ? route.fulfill({
               body: JSON.stringify({ code: "INTERNAL", error: "refused" }),

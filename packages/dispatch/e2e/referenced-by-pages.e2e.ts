@@ -65,7 +65,7 @@ function readsTheList(reference: string): (request: Request) => boolean {
     if (url.searchParams.get("to") !== reference) return false;
     return (
       url.pathname === PAGE_ROUTE ||
-      (url.pathname === "/api/v1/references" && !url.searchParams.has("kind"))
+      (url.pathname === "/api/v2/references" && !url.searchParams.has("kind"))
     );
   };
 }

@@ -13,7 +13,6 @@ import type {
   DispatchEvent,
   DisplayTree,
   GraphEdge,
-  GraphReferences,
   IDCandidate,
   IssueDetails,
   IssueReferencesAnswer,
@@ -41,6 +40,7 @@ import { ApiError, ambiguousItems } from "./client";
 import { isBlockOfPost, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
 import type { AgentCommentRow } from "./read-shapes";
+import type { ReferenceLinks, ReferenceNode } from "./reference-links";
 
 export type PostMark =
   | { readonly kind: "edited"; readonly at: string }
@@ -435,14 +435,15 @@ function markedCandidate(item: IDCandidate, mark: PostMark): IDCandidate {
 }
 
 export function markedGraphRead(
-  read: GraphReferences,
+  read: ReferenceLinks | ReferenceNode,
   post: CorrectedPost
-): GraphReferences | undefined {
+): ReferenceLinks | ReferenceNode | undefined {
   const node = markedGraphNode(read.node, post);
-  const edges = markEach(read.edges, (edge) => markedEdge(edge, post));
+  const edges =
+    "edges" in read ? markEach(read.edges, (edge) => markedEdge(edge, post)) : undefined;
   return node === undefined && edges === undefined
     ? undefined
-    : { ...read, edges: edges ?? read.edges, node: node ?? read.node };
+    : { ...read, ...(edges === undefined ? {} : { edges }), node: node ?? read.node };
 }
 
 export function markedReferencedByPage(
@@ -454,7 +455,7 @@ export function markedReferencedByPage(
 }
 
 function markedEdge(edge: GraphEdge, post: CorrectedPost): GraphEdge | undefined {
-  const node = markedGraphNode(edge.node as GraphReferences["node"], post);
+  const node = markedGraphNode(edge.node as ReferenceNode["node"], post);
   if (node === undefined) {
     return undefined;
   }
@@ -478,7 +479,7 @@ export function markedIssueReferences(
 }
 
 function markedReferenceLink(row: ReferenceLink, post: CorrectedPost): ReferenceLink | undefined {
-  const node = markedGraphNode(row.node as GraphReferences["node"], post);
+  const node = markedGraphNode(row.node as ReferenceNode["node"], post);
   if (node === undefined) {
     return undefined;
   }
@@ -490,9 +491,9 @@ function markedReferenceLink(row: ReferenceLink, post: CorrectedPost): Reference
 }
 
 function markedGraphNode(
-  node: GraphReferences["node"],
+  node: ReferenceNode["node"],
   post: CorrectedPost
-): GraphReferences["node"] | undefined {
+): ReferenceNode["node"] | undefined {
   const ofPost = node.kind === "block" ? isBlockOfPost(node.id, post.id) : node.id === post.id;
   if (!ofPost) {
     return undefined;

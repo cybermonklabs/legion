@@ -163,14 +163,14 @@ export async function foundExcerpts(
   await answers.settled();
   const found: FoundExcerpt[] = [];
   for (const answer of answers.answers) {
-    if (answer.path !== "/api/v1/references") continue;
+    if (answer.path !== "/api/v2/references") continue;
     const query = new URLSearchParams(answer.query);
     const to = query.get("to") ?? "";
     const kind = query.get("kind") || null;
     if (kind !== read.kind || !to.endsWith(read.of)) continue;
     const body = answer.body;
     const edges =
-      body !== null && typeof body === "object" && "edges" in body ? body.edges : undefined;
+      body !== null && typeof body === "object" && "items" in body ? body.items : undefined;
     for (const edge of Array.isArray(edges) ? edges : []) {
       if (edge === null || typeof edge !== "object" || !("node" in edge)) continue;
       const node: ReadNode = edge.node ?? {};

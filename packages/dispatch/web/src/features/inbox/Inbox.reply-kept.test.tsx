@@ -1,12 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type {
-  Ask,
-  Comment,
-  GraphReferences,
-  InboxRow,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "@legion/contracts";
+import type { Ask, Comment, InboxRow, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -21,6 +14,7 @@ import {
 } from "../../__tests__/send-answers";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
+import type { ReferenceLinks } from "../../api/reference-links";
 import { composerNameOf } from "../conversation/composer-names";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -989,7 +983,7 @@ test.each(["listed", "kept"] as const)(
     const width = widenToReadingPane();
     const reads = openQuestions({ referenced_by_count: 1 });
     apiMocks.getReferences.mockRejectedValue(new Error("offline"));
-    const references = Promise.withResolvers<GraphReferences>();
+    const references = Promise.withResolvers<ReferenceLinks>();
     const { queryClient, unmount } = renderInbox("/?group=none&item=ask-a", { main: true });
     try {
       const pane = await screen.findByTestId("inbox-pane");

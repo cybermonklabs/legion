@@ -444,7 +444,7 @@ test("an Inbox of twenty asks reads no backlinks until a card is opened", async 
 
   let referenceReads = 0;
   page.on("request", (request) => {
-    if (new URL(request.url()).pathname === "/api/v1/references") {
+    if (new URL(request.url()).pathname === "/api/v2/references") {
       referenceReads += 1;
     }
   });

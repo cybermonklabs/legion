@@ -2,10 +2,10 @@ import type {
   CommentWithTrees,
   DisplayTree,
   GraphEdge,
-  GraphReferences,
   IssueAskRow,
   ReferenceTarget,
 } from "@legion/contracts";
+import type { ReferenceLinks } from "../../../api/reference-links";
 import { LINE_FEED } from "../../decision-card/stored-reading";
 import { isBlockItemKind } from "../../refs/block-reference";
 import { edgeCase } from "../../refs/edge-names";
@@ -25,7 +25,7 @@ import {
 
 const MENTIONS = "mentions";
 
-type ReadEdge = NonNullable<GraphReferences["edges"]>[number];
+type ReadEdge = NonNullable<ReferenceLinks["edges"]>[number];
 
 type RowLine = Pick<ReferenceRow, "code" | "words">;
 

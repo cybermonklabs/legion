@@ -4,7 +4,7 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import type { AgentStreamCommand, ArtifactWithTrees, GraphReferences } from "@legion/contracts";
+import type { AgentStreamCommand, ArtifactWithTrees } from "@legion/contracts";
 import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 // biome-ignore lint/style/noRestrictedImports: the plain Enter goes the way the input method's Enters went (`pressInputMethodKey`), so only the composition mark differs
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
@@ -17,6 +17,7 @@ import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { plannerAgent, RELAY_OWNER, searchResponse } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
+import type { ReferenceLinks } from "../../api/reference-links";
 import { NO_SESSION_SENDS } from "../conversation/useSessionSends";
 import * as listUnderField from "../refs/list-under-field";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -57,7 +58,7 @@ const hitRows: SearchResult[] = [
   },
 ];
 
-const messageBlocks: GraphReferences = {
+const messageBlocks: ReferenceLinks = {
   edges: [
     {
       created_at: "2026-11-01T00:00:00Z",

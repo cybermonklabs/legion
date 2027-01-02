@@ -235,8 +235,7 @@ function route(): string {
 test("a `?comment=` written short resolves, selects the whole-id comment and replaces the address", async () => {
   const user = userEvent.setup();
   const comment = anchoredComment(WHOLE_COMMENT);
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockResolvedValue({
     node: graphNode({
       id: WHOLE_COMMENT,
       kind: "comment",
@@ -257,10 +256,8 @@ test("a `?comment=` written short resolves, selects the whole-id comment and rep
 
   try {
     await waitFor(() => expect(route()).toBe(`/issues/CORE-1/spec?comment=${WHOLE_COMMENT}`));
-    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${SHORT_COMMENT}`, {
-      view: "node",
-    });
-    expect(getReferences).toHaveBeenCalledTimes(1);
+    expect(getReferenceNode).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${SHORT_COMMENT}`);
+    expect(getReferenceNode).toHaveBeenCalledTimes(1);
     await waitFor(() =>
       expect(screen.getByLabelText("Selected margin item").textContent).toBe(WHOLE_COMMENT)
     );
@@ -270,15 +267,14 @@ test("a `?comment=` written short resolves, selects the whole-id comment and rep
     view.unmount();
     listComments.mockRestore();
     listCommentThreads.mockRestore();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
   }
 });
 
 test("a project document's `?ask=` written short reads the ask under its whole id alone", async () => {
   const ask = documentAsk(WHOLE_ASK);
   const reference = `dispatch://CORE/artifact/plan-md/ask/${SHORT_ASK}`;
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockResolvedValue({
     node: graphNode({
       id: WHOLE_ASK,
       kind: "ask",
@@ -294,17 +290,17 @@ test("a project document's `?ask=` written short reads the ask under its whole i
 
   try {
     await waitFor(() => expect(route()).toBe(`/projects/CORE/documents/plan-md?ask=${WHOLE_ASK}`));
-    expect(getReferences).toHaveBeenCalledWith(reference, { view: "node" });
+    expect(getReferenceNode).toHaveBeenCalledWith(reference);
     await waitFor(() => expect(getAsk.mock.calls.map(([id]) => id)).toEqual([WHOLE_ASK]));
   } finally {
     view.unmount();
     getAsk.mockRestore();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
   }
 });
 
 test("an ambiguous `?comment=` lists the matches instead of the document", async () => {
-  const getReferences = spyOn(api, "getReferences").mockRejectedValue(
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockRejectedValue(
     new ApiError(409, {
       candidates: [
         {
@@ -342,7 +338,7 @@ test("an ambiguous `?comment=` lists the matches instead of the document", async
   } finally {
     view.unmount();
     listComments.mockRestore();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
   }
 });
 
@@ -352,7 +348,7 @@ test.each([
 ])(
   "a `?comment=` %s that names nothing leaves the document as an unknown id does",
   async (_name, id, resolves) => {
-    const getReferences = spyOn(api, "getReferences").mockRejectedValue(
+    const getReferenceNode = spyOn(api, "getReferenceNode").mockRejectedValue(
       new ApiError(404, { code: "NOT_FOUND", error: `no comment at ${id}` })
     );
     const listComments = spyOn(api, "listComments").mockResolvedValue([
@@ -365,11 +361,11 @@ test.each([
       await waitFor(() => expect(listComments).toHaveBeenCalled());
       expect(screen.queryByText("Several items match that link")).not.toBeInTheDocument();
       expect(route()).toBe(`/issues/CORE-1/spec?comment=${id}`);
-      expect(getReferences.mock.calls.length > 0).toBe(resolves);
+      expect(getReferenceNode.mock.calls.length > 0).toBe(resolves);
     } finally {
       view.unmount();
       listComments.mockRestore();
-      getReferences.mockRestore();
+      getReferenceNode.mockRestore();
     }
   }
 );

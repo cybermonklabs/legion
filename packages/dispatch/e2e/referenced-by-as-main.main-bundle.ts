@@ -342,7 +342,9 @@ function watchReferenceReads(page: Page): { readonly whole: string[]; readonly p
   const reads = { paged: [] as string[], whole: [] as string[] };
   page.on("request", (request) => {
     const url = new URL(request.url());
-    if (url.pathname === "/api/v1/references") reads.whole.push(url.searchParams.get("to") ?? "");
+    if (["/api/v1/references", "/api/v2/references"].includes(url.pathname)) {
+      reads.whole.push(url.searchParams.get("to") ?? "");
+    }
     if (url.pathname === PAGE_ROUTE || url.pathname === COUNT_ROUTE) reads.paged.push(url.href);
   });
   return reads;
@@ -787,7 +789,7 @@ test("the focused node's, an ask's, a document's and a block's lists, a block's 
         ] as const) {
           expect(
             sent.whole.filter(surface.reads),
-            `${bundle} ${what} sent no GET /api/v1/references of its own`
+            `${bundle} ${what} sent no GET of its own for the links`
           ).not.toEqual([]);
           expect(sent.paged, `${bundle} ${what} read a list a page at a time`).toEqual([]);
         }

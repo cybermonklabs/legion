@@ -1,11 +1,5 @@
 import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import type {
-  Agent,
-  Ask,
-  AskRead,
-  GraphReferences,
-  IssueReferenceSummary,
-} from "@legion/contracts";
+import type { Agent, Ask, AskRead, IssueReferenceSummary } from "@legion/contracts";
 import type { OfferedReference } from "@legion/proof-editor";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
@@ -27,6 +21,7 @@ import {
 } from "../../__tests__/proof-document";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
+import type { ReferenceNode } from "../../api/reference-links";
 import { statusGlyphElement } from "../../components/list/status-glyph";
 import { MarginAskCard } from "../margin/CommentsTab";
 import { comment as commentFixture } from "../margin/margin-fixture";
@@ -803,10 +798,10 @@ test("a shortened link's record is read with the page's records, however late it
   jest.useFakeTimers();
   await warmMarkdownRenderer();
   const keys = [...LINKED_COMMENTS.map((id) => `dispatch://CORE-1/comment/${id}`), SHORTENED];
-  const graphRead = Promise.withResolvers<GraphReferences>();
-  const ownGetReferences = api.getReferences.bind(api);
-  const getReferences = spyOn(api, "getReferences").mockImplementation((reference, options) =>
-    reference === SHORTENED ? graphRead.promise : ownGetReferences(reference, options)
+  const graphRead = Promise.withResolvers<ReferenceNode>();
+  const ownGetReferenceNode = api.getReferenceNode.bind(api);
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation((reference) =>
+    reference === SHORTENED ? graphRead.promise : ownGetReferenceNode(reference)
   );
   const getComment = spyOn(api, "getComment");
   const getReferenceReads = answerCommentReadsTogether();
@@ -818,14 +813,13 @@ test("a shortened link's record is read with the page's records, however late it
       editors[0]?.references?.onKeys(plain(keys));
     });
     await waitFor(() =>
-      expect(getReferences.mock.calls.some(([reference]) => reference === SHORTENED)).toBe(true)
+      expect(getReferenceNode.mock.calls.some(([reference]) => reference === SHORTENED)).toBe(true)
     );
     await tick(60_000);
     expect(getReferenceReads).not.toHaveBeenCalled();
 
     await act(async () => {
       graphRead.resolve({
-        edges: [],
         node: graphNode({
           id: SHORTENED_WHOLE,
           kind: "comment",
@@ -843,7 +837,7 @@ test("a shortened link's record is read with the page's records, however late it
   } finally {
     realClock();
     view.unmount();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     getReferenceReads.mockRestore();
     getComment.mockRestore();
   }

@@ -8377,7 +8377,9 @@ test("a crumb reads a reference in its node's line as its target's name, and as 
   const address = "dispatch://CORE-2/spec#b-r1";
   const name = "the queue's drain";
   const words = `See ${address} first.`;
-  const getReferences = spyOn(api, "getReferences").mockImplementation(() => new Promise(() => {}));
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation(
+    () => new Promise(() => {})
+  );
   const root = node({
     children: [
       node({
@@ -8410,9 +8412,12 @@ test("a crumb reads a reference in its node's line as its target's name, and as 
     await waitFor(() =>
       expect(crumb()?.textContent, "the crumb did not name the target").toBe(`See ${name} first.`)
     );
-    expect(getReferences, "the crumb read the reference the page asks for").not.toHaveBeenCalled();
+    expect(
+      getReferenceNode,
+      "the crumb read the reference the page asks for"
+    ).not.toHaveBeenCalled();
   } finally {
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     view.unmount();
   }
 });
@@ -8422,7 +8427,9 @@ test("a row of the outline waits on the page's read for a reference the page ask
   const address = "dispatch://CORE-2/spec#b-r1";
   const name = "the queue's drain";
   const words = `See ${address} first.`;
-  const getReferences = spyOn(api, "getReferences").mockImplementation(() => new Promise(() => {}));
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation(
+    () => new Promise(() => {})
+  );
   const comment = (id: string) => node({ id, text: words, type: "comment" });
   const tree = (...children: TreeNode[]) => node({ children, id: KEY, type: "issue" });
   const view = renderTree(tree(comment("comment-1")), {
@@ -8433,16 +8440,16 @@ test("a row of the outline waits on the page's read for a reference the page ask
     await waitFor(() =>
       expect(rowWords("comment-1")).toContain(`See ${NODE_TYPE_NAMES.document} first.`)
     );
-    expect(getReferences, "a row read the reference the page asks for").not.toHaveBeenCalled();
+    expect(getReferenceNode, "a row read the reference the page asks for").not.toHaveBeenCalled();
     view.publish(publishedNames(new Map([[address, name]])));
     await waitFor(() => expect(rowWords("comment-1")).toContain(`See ${name} first.`));
     view.reread(tree(comment("comment-1"), comment("comment-2")));
     expect(rowWords("comment-2"), "a row drawn after the name came drew it later").toContain(
       `See ${name} first.`
     );
-    expect(getReferences, "a row read the reference the page named").not.toHaveBeenCalled();
+    expect(getReferenceNode, "a row read the reference the page named").not.toHaveBeenCalled();
   } finally {
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     view.unmount();
   }
 });
@@ -12913,7 +12920,7 @@ test("a Retry whose read answers that the id names several items leaves the focu
   setViewport(1440);
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
-  const read = spyOn(api, "getReferences").mockRejectedValueOnce(serverDown());
+  const read = spyOn(api, "getReferenceNode").mockRejectedValueOnce(serverDown());
   const short = GONE_COMMENT.slice(0, 8);
   const match = (id: string, first_line: string): IDCandidate => ({
     first_line,
@@ -12979,7 +12986,7 @@ test("a match deleted after the list of an id's matches was drawn is drawn delet
     kind: "comment",
     ref: buildDispatchReference({ id, key: KEY, kind: "comment" }),
   });
-  const read = spyOn(api, "getReferences").mockRejectedValueOnce(
+  const read = spyOn(api, "getReferenceNode").mockRejectedValueOnce(
     new ApiError(409, {
       candidates: [
         match(GONE_COMMENT, "The first note"),
@@ -13130,7 +13137,7 @@ test("a failed read of an id written short, of an ask and of a message draws a R
     {
       name: "a comment's id written short",
       path: buildIssuePath({ id: GONE_COMMENT.slice(0, 8), key: KEY, kind: "comment" }),
-      read: spyOn(api, "getReferences"),
+      read: spyOn(api, "getReferenceNode"),
     },
     {
       name: "an ask",

@@ -5,7 +5,6 @@ import type {
   ArtifactWithTrees,
   CommentRead,
   DocumentReferenceSummary,
-  GraphReferences,
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,
   ReferenceQuestions,
@@ -29,6 +28,7 @@ import { ApiError, api, isNoRoute, isNotOfferedYet } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
 import { routeUrl } from "../../api/paths";
 import { owesRefresh } from "../../api/query-refresh";
+import { type ReferenceNode, referenceNodeOf } from "../../api/reference-links";
 import { isDocumentBlock, itemOfBlock } from "./block-reference";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
@@ -261,7 +261,6 @@ export const referencesQuery = (reference: string | undefined) =>
   queryOptions({
     queryKey: ["references", "to", reference] as const,
     queryFn: () => api.getReferences(reference ?? ""),
-    ...singleRead("/api/v1/references", {}, { to: reference }),
   });
 
 export const referencesOfKindQuery = (
@@ -276,8 +275,13 @@ export const referencesOfKindQuery = (
 export const referenceNodeQuery = (reference: string | undefined) =>
   queryOptions({
     queryKey: ["references", "to", reference, "node"] as const,
-    queryFn: () => api.getReferences(reference ?? "", { view: "node" }),
-    ...singleRead("/api/v1/references", {}, { to: reference, view: "node" }),
+    queryFn: () => api.getReferenceNode(reference ?? ""),
+    ...singleRead(
+      "/api/v2/references",
+      {},
+      { to: reference, limit: "1" },
+      { answer: referenceNodeOf }
+    ),
   });
 
 export const blockQuery = (reference: string | undefined) => {
@@ -441,7 +445,7 @@ export function blockReferenceOf(route: DispatchReferenceRoute | undefined): str
 }
 
 export function resolvedPrefixItems(
-  answer: GraphReferences | undefined
+  answer: ReferenceNode | undefined
 ): Readonly<Record<string, string>> {
   const node = answer?.node;
   const reference = node?.ref;
@@ -454,7 +458,7 @@ export function resolvedPrefixItems(
 
 export interface WholeRouteRead {
   readonly prefix: string | undefined;
-  readonly resolution: UseQueryResult<GraphReferences>;
+  readonly resolution: UseQueryResult<ReferenceNode>;
   readonly route: DispatchReferenceRoute | undefined;
 }
 

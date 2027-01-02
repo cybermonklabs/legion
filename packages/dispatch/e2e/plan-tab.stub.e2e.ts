@@ -56,7 +56,7 @@ test("the Plan view shows each plan task with the requirements it serves and the
   page.on("response", (response) => {
     const url = new URL(response.url());
     if (
-      (url.pathname === "/api/v1/references" &&
+      (url.pathname === "/api/v2/references" &&
         url.searchParams.get("to")?.startsWith(`dispatch://${scene.issue}/`)) ||
       (url.pathname === "/api/v1/reference-targets" &&
         url.searchParams.getAll("ref").some((ref) => ref.startsWith(`dispatch://${scene.issue}/`)))

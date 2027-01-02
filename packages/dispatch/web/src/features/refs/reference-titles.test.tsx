@@ -368,12 +368,11 @@ test("a reference whose target is missing reads as the words its author wrote", 
 
 test("a reference whose id is a prefix reads the item under the whole id, caching nothing under the prefix", async () => {
   const whole = `dispatch://CORE-1/ask/${ASK_ID}`;
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockResolvedValue({
     node: graphNode({ id: ASK_ID, kind: "ask", ref: whole }),
   });
   const getAsk = spyOn(api, "getAsk").mockResolvedValue(askRead(ASK_ID, "Ship it?"));
-  spies.push(getReferences, getAsk);
+  spies.push(getReferenceNode, getAsk);
   const queryClient = freshClient();
   const view = render(
     withQueries(
@@ -386,7 +385,7 @@ test("a reference whose id is a prefix reads the item under the whole id, cachin
     const link = () => view.container.querySelector("a");
     await waitFor(() => expect(link()?.textContent).toBe("CORE-1 · question by session:planner…"));
     expect(link()?.getAttribute("data-dispatch-ref")).toBe(whole);
-    expect(getReferences).toHaveBeenCalledWith("dispatch://CORE-1/ask/2a7f1c90", { view: "node" });
+    expect(getReferenceNode).toHaveBeenCalledWith("dispatch://CORE-1/ask/2a7f1c90");
     expect(getAsk).toHaveBeenCalledWith(ASK_ID);
     expect(getAsk).not.toHaveBeenCalledWith("2a7f1c90");
     expect(queryClient.getQueryData(["ask", ASK_ID])).toBeDefined();

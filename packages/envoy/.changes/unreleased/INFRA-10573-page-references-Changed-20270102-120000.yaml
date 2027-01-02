@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's pages read the links into a record, and the text of a cited block, from `/api/v2`. A page shows the same links as before, and reads more than 200 of them in parts.
+time: 2027-01-02T12:00:00Z
+custom:
+  Issue: INFRA-10573

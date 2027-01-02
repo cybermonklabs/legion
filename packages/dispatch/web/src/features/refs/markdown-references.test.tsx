@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import type { GraphReferences, IssueReferenceSummary, ReferenceQuestions } from "@legion/contracts";
+import type { IssueReferenceSummary, ReferenceQuestions } from "@legion/contracts";
 import { DISPATCH_TEXT_REFERENCES } from "@legion/contracts/dispatch-text-references";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
@@ -9,6 +9,7 @@ import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { api } from "../../api/client";
+import type { ReferenceNode } from "../../api/reference-links";
 import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
@@ -82,7 +83,7 @@ function questionsOf(questions: Readonly<Record<string, string>>): ReferenceQues
 function prefixAnswer(
   reference: string,
   items: Readonly<Record<string, string>>
-): GraphReferences | undefined {
+): ReferenceNode | undefined {
   const matches = Object.entries(items).filter(([, whole]) =>
     whole.toLowerCase().startsWith(reference.toLowerCase())
   );
@@ -93,7 +94,6 @@ function prefixAnswer(
   const [id, whole] = found;
   const block = whole.includes("#b-");
   return {
-    edges: [],
     node: block
       ? graphNode({ block_id: id, id: "spec-1", kind: "block", ref: whole })
       : graphNode({ id, kind: "ask", ref: whole }),
@@ -155,7 +155,7 @@ test.each(
 )("%s links, rendered against %s, its row's links", async (body, server, row, links) => {
   testWindow.happyDOM.setURL(`${server}/issues/CORE-1`);
   const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(stillOut);
-  const getReferences = spyOn(api, "getReferences").mockImplementation(stillOut);
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation(stillOut);
   const restoreTitleReads = spyTitleReads();
   const getArchitecture = spyOn(api, "getArchitecture").mockImplementation(stillOut);
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions").mockResolvedValue(
@@ -187,7 +187,7 @@ test.each(
     bodyView.unmount();
     previewView.unmount();
     getIssueSummary.mockRestore();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     getReferenceQuestions.mockRestore();
     getArchitecture.mockRestore();
     restoreTitleReads();

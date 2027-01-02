@@ -7,7 +7,6 @@ import type {
   DocumentReferenceSummary,
   EventType,
   GraphEdge,
-  GraphReferences,
   InboxRow,
   IssueDetails,
   IssueReferenceSummary,
@@ -57,6 +56,7 @@ import {
 } from "./queries";
 import { answeredNotFound, type RefreshCheck, type RefreshTarget } from "./query-refresh";
 import type { AgentCommentRow, ShownArtifact } from "./read-shapes";
+import type { ReferenceLinks, ReferenceNode } from "./reference-links";
 import { isViewer } from "./write-events";
 
 const projectsKey = projectsQuery().queryKey;
@@ -396,7 +396,7 @@ function architectureListing(project: string, key: string): RefreshTarget {
   };
 }
 
-type NodeTest = (node: GraphReferences["node"]) => boolean;
+type NodeTest = (node: ReferenceNode["node"]) => boolean;
 
 type EdgeTest = (edge: GraphEdge) => boolean;
 
@@ -404,7 +404,7 @@ function heldPagesChosen(data: unknown, node: NodeTest, edge: EdgeTest | undefin
   const pages = rowsOf(field(data, "pages"));
   const issue = field(pages[0], "node");
   if (typeof issue !== "object" || issue === null) return false;
-  if (node(issue as GraphReferences["node"])) return true;
+  if (node(issue as ReferenceNode["node"])) return true;
   return (
     edge !== undefined && pages.some((page) => rowsOf<GraphEdge>(field(page, "items")).some(edge))
   );
@@ -421,10 +421,11 @@ function referencePanels(node: NodeTest, edge?: EdgeTest): RefreshTarget[] {
     {
       queryKey: ["references", "to"],
       when: (data) => {
-        const read = data as GraphReferences | undefined;
+        const read = data as ReferenceLinks | ReferenceNode | undefined;
         return (
           read !== undefined &&
-          (node(read.node) || (edge !== undefined && (read.edges ?? []).some(edge)))
+          (node(read.node) ||
+            (edge !== undefined && "edges" in read && (read.edges ?? []).some(edge)))
         );
       },
     },

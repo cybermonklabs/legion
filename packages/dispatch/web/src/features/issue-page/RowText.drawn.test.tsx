@@ -1,16 +1,16 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
-import { type GraphReferences, ID_AMBIGUOUS } from "@legion/contracts";
+import { ID_AMBIGUOUS } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { stepPageTasks } from "../../__tests__/page-tasks";
 import { architectureTree } from "../../__tests__/search-fixture";
 import { ApiError, api } from "../../api/client";
+import type { ReferenceNode } from "../../api/reference-links";
 import { useKeymapScope } from "../../hooks/keymap";
 import { artifactVersionUrl } from "../artifacts/version-address";
 import { LinkClickHost } from "../refs/link-open";
@@ -423,8 +423,8 @@ interface HeldRead {
 const notFound = () =>
   Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "names nothing" }));
 
-const blockRead = (answer: () => Promise<GraphReferences>) => (asked: Promise<void>) =>
-  spyOn(api, "getReferences").mockImplementation(() => asked.then(answer));
+const blockRead = (answer: () => Promise<ReferenceNode>) => (asked: Promise<void>) =>
+  spyOn(api, "getReferenceNode").mockImplementation(() => asked.then(answer));
 
 test.each<[string, HeldRead]>([
   [
@@ -448,7 +448,6 @@ test.each<[string, HeldRead]>([
       kind: PRESET_NAMES.spec,
       read: blockRead(() =>
         Promise.resolve({
-          edges: [],
           node: graphNode({
             block_id: "r1",
             document: "dispatch://CORE-1/spec",

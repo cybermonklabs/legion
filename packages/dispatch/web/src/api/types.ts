@@ -112,7 +112,6 @@ export type {
   GoingEvent,
   GoingItemEvent,
   GraphEdge,
-  GraphReferences,
   Handoff,
   HandoffBodies,
   HandoffBody,

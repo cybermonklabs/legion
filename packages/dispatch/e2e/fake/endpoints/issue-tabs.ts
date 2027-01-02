@@ -36,17 +36,10 @@ interface HeldSpec {
 }
 
 const documentReads = new WeakMap<World, Map<string, DocumentRead>>();
-const DEPENDENCY_KINDS = ["build", "runtime"];
 const SPEC_REFERENCE = /^dispatch:\/\/([A-Z][A-Z0-9]*-[0-9]+)\/spec$/u;
 
 function goTrimmed(value: string): string {
   return value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
-}
-
-function goEventId(value: string): boolean {
-  if (!/^[+-]?[0-9]+$/u.test(value)) return false;
-  const id = BigInt(value);
-  return id >= 0n && id <= 9_223_372_036_854_775_807n;
 }
 
 function issueOf(world: World, key: string | undefined): Issue {
@@ -251,41 +244,17 @@ export function issueTabReads(
       const key = SPEC_REFERENCE.exec(to)?.[1];
       if (key === undefined)
         throw new UnmodelledQuery("the fake reads only to=dispatch://KEY/spec");
-      const dependency = ask.query.getAll("dependency_kind");
-      if (dependency.length > 1) {
-        return refusal(
-          "INVALID_QUERY",
-          `dependency_kind is given ${dependency.length} times; it takes one value`,
-          400
-        );
-      }
-      const [given] = dependency;
-      if (given !== undefined && !DEPENDENCY_KINDS.includes(given)) {
-        if (!/^[\x20-\x7e]*$/u.test(given)) throw new UnmodelledQuery("dependency_kind");
-        return refusal(
-          "INVALID_QUERY",
-          `dependency_kind takes ${DEPENDENCY_KINDS.join(", ")}; ${JSON.stringify(given)} is none of them`,
-          400
-        );
-      }
-      const since = goTrimmed(ask.query.get("since") ?? "");
-      if (since !== "" && !goEventId(since)) {
-        return refusal("INVALID_SINCE", "since must be an event id", 400);
-      }
-      const view = ask.query.getAll("view");
-      if (view.length > 1 || (view.length === 1 && view[0] !== "node")) {
-        return refusal("INVALID_QUERY", "view must be given once, as node", 400);
-      }
-      if (view.length === 1 || given !== undefined || since !== "") {
-        throw new UnmodelledQuery("view=node, dependency_kind and since");
-      }
       if (ask.query.getAll("kind").join("&") !== "part_of") {
         throw new UnmodelledQuery("expected kind=part_of");
+      }
+      if (singleQuery(ask, "limit") !== "200" || singleQuery(ask, "offset") !== "0") {
+        throw new UnmodelledQuery("expected limit=200 and offset=0");
       }
       const spec = specOfIssue(world, key);
       const { artifact, latest } = spec;
       return answers({
-        edges: [...spec.blocks],
+        items: [...spec.blocks],
+        limit: 200,
         node: {
           changed_at: latest.created_at,
           changed_by: [...latest.authors],
@@ -307,11 +276,13 @@ export function issueTabReads(
           state: "live",
           visibility: "project",
         },
-      } satisfies Result<"/api/v1/references", "get">);
+        offset: 0,
+        total: spec.blocks.length,
+      } satisfies Result<"/api/v2/references", "get">);
     },
     method: "GET",
-    path: "/api/v1/references",
-    queries: ["dependency_kind", "from", "kind", "since", "to", "view"],
+    path: "/api/v2/references",
+    queries: ["from", "kind", "limit", "offset", "to"],
   };
 
   return [

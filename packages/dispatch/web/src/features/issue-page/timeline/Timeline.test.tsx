@@ -3863,8 +3863,7 @@ test("under a words filter the one row drawn keeps the forecast the whole plan g
 test("a task's name reads a Dispatch reference in its line by the name of what it points to", async () => {
   const block = "dispatch://CORE-2/spec#b-r1";
   const text = "Drain the queue";
-  const references = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+  const references = spyOn(api, "getReferenceNode").mockResolvedValue({
     node: graphNode({
       block_id: "r1",
       document: "dispatch://CORE-2/spec",

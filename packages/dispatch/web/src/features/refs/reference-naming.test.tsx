@@ -614,8 +614,7 @@ const shipIt = {
 function answerTheAsk(): void {
   spies.push(
     spyOn(api, "getAsk").mockResolvedValue(shipIt),
-    spyOn(api, "getReferences").mockResolvedValue({
-      edges: [],
+    spyOn(api, "getReferenceNode").mockResolvedValue({
       node: graphNode({ id: ASK_ID, kind: "ask", ref: ASK }),
     }),
     spyOn(api, "getReferenceQuestions").mockResolvedValue({

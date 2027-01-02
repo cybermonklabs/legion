@@ -74,8 +74,7 @@ const CORE_2: IssueReferenceSummary = {
 test("a plain line and a link name another issue's block the batch answered with no words alike, by one read", async () => {
   const block = "dispatch://CORE-2/spec#b-r1";
   const text = "Keep the queue drained.";
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockResolvedValue({
     node: {
       ...graphNodeFields(),
       block_id: "r1",
@@ -89,7 +88,7 @@ test("a plain line and a link name another issue's block the batch answered with
       text_tree: displayTree(text),
     },
   });
-  spies.push(getReferences, spyOn(api, "getIssueSummary").mockResolvedValue(CORE_2));
+  spies.push(getReferenceNode, spyOn(api, "getIssueSummary").mockResolvedValue(CORE_2));
   const markdown = `See ${block} first`;
   const view = render(
     page(
@@ -106,7 +105,7 @@ test("a plain line and a link name another issue's block the batch answered with
   try {
     await within(view.container).findByRole("link", { name: text });
     await waitFor(() => expect(view.getByTestId("line").textContent).toBe(`See ${text} first`));
-    expect(getReferences, "the line and the link read the block twice").toHaveBeenCalledTimes(1);
+    expect(getReferenceNode, "the line and the link read the block twice").toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
   }

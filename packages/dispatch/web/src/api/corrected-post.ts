@@ -7,7 +7,6 @@ import type {
   CommentRead,
   CommentThreadPage,
   DispatchEvent,
-  GraphReferences,
   IssueDetails,
   IssueReferencesAnswer,
   MyAnswersResponse,
@@ -60,6 +59,7 @@ import {
 import { correctedPostAddresses, rowsOf } from "./event-refresh";
 import type { ReferenceTargetsAnswer } from "./queries";
 import { keepingUnanswered, replaceQueryData } from "./query-client";
+import type { ReferenceLinks, ReferenceNode } from "./reference-links";
 import { byViewer } from "./write-events";
 
 type RefusalWrite = (refusal: ApiError, post: CorrectedPost) => ApiError | undefined;
@@ -131,7 +131,8 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
     isPages<ReferencedByRowsV2>(answer)
       ? markedPages(answer, (page) => markedReferencedByPage(page, post))
       : undefined,
-  "references to": (answer, post) => markedGraphRead(answer as GraphReferences, post),
+  "references to": (answer, post) =>
+    markedGraphRead(answer as ReferenceLinks | ReferenceNode, post),
   search: (answer, post) => markedSearch(answer as SearchResultsV2, post),
 };
 

@@ -1,11 +1,5 @@
 import { afterEach, beforeAll, expect, type Mock, spyOn } from "bun:test";
-import type {
-  Agent,
-  ArtifactWithTrees,
-  DisplayTree,
-  GraphReferences,
-  IssueCollaborators,
-} from "@legion/contracts";
+import type { Agent, ArtifactWithTrees, DisplayTree, IssueCollaborators } from "@legion/contracts";
 import type {
   ArchitectureTree,
   SearchResult,
@@ -21,6 +15,7 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { plannerAgent, RELAY_OWNER, searchResponse } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
+import type { ReferenceLinks } from "../../api/reference-links";
 import * as readersPlace from "../../lib/readers-place";
 import * as readersScroll from "../../lib/readers-scroll";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -141,7 +136,7 @@ const hitRows: SearchResult[] = [
   },
 ];
 
-const blocks: GraphReferences = {
+const blocks: ReferenceLinks = {
   edges: [
     {
       created_at: "2026-11-01T00:00:00Z",

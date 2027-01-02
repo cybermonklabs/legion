@@ -98,7 +98,7 @@ async function coveredAtTheEnd(page: Page): Promise<string | null> {
 function readsReferences(path: string, issue: string): boolean {
   const { pathname, searchParams } = new URL(path, "http://dispatch");
   return (
-    [PAGE_ROUTE, COUNT_ROUTE, "/api/v1/references"].includes(pathname) &&
+    [PAGE_ROUTE, COUNT_ROUTE, "/api/v2/references"].includes(pathname) &&
     searchParams.get("to") === `dispatch://${issue}`
   );
 }

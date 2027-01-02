@@ -1,11 +1,12 @@
-import type { GraphEdge, GraphReferences } from "@legion/contracts";
+import type { GraphEdge } from "@legion/contracts";
+import type { ReferenceEdge, ReferenceNode, ReferencePage } from "../api/reference-links";
 import { edgesBySource } from "../features/refs/referenced-by-keys";
 import {
   REFERENCED_BY_PAGE_ROWS,
   type ReferencedByPage,
 } from "../features/refs/referenced-by-pages";
 
-export type GraphNode = GraphReferences["node"];
+export type GraphNode = ReferenceNode["node"];
 
 export function graphNode(fields: Partial<GraphNode> & Pick<GraphNode, "id" | "kind">): GraphNode {
   return { ...graphNodeFields(), ...fields };
@@ -54,4 +55,8 @@ export function referencedByPageAt(
     })),
     total: null,
   };
+}
+
+export function referencePage(node: GraphNode, items: ReferenceEdge[] = []): ReferencePage {
+  return { items, limit: 200, node, offset: 0, total: items.length };
 }

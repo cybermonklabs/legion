@@ -5,7 +5,6 @@ import type {
   CommentRead,
   DispatchEvent,
   DocumentReferenceSummary,
-  GraphReferences,
   IssueDetails,
   IssueReferenceSummary,
 } from "@legion/contracts";
@@ -31,6 +30,7 @@ import { artifactAtAddress } from "../../api/issue-cache";
 import { whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
+import type { ReferenceNode } from "../../api/reference-links";
 import { artifact as artifactFixture } from "../issue-page/decisions-filter/decisions-fixtures";
 import { appClient, refocus } from "../issue-page/window-focus-fixture";
 import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";
@@ -108,8 +108,7 @@ function spyReads() {
       project: "CORE",
       slug: "runbook-md",
     }),
-    getReferences: spyOn(api, "getReferences").mockResolvedValue({
-      edges: [],
+    getReferenceNode: spyOn(api, "getReferenceNode").mockResolvedValue({
       node: { id: "CORE-1/spec#intro", kind: "block" },
     } as never),
     getReferenceTargets: spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
@@ -182,7 +181,7 @@ test("a summary or block read that failed is fetched again when the window regai
   );
   await expectFocusRecoversFailedRead(
     blockQuery("dispatch://CORE-1/spec#intro"),
-    reads.getReferences
+    reads.getReferenceNode
   );
 });
 
@@ -572,9 +571,8 @@ test("hovering a block of a comment or message warms its graph read alone, no su
   expect(reads.getComment).not.toHaveBeenCalled();
 });
 
-function blockRead(text: string | undefined, pin?: NonNullable<GraphReferences["node"]["pin"]>) {
+function blockRead(text: string | undefined, pin?: NonNullable<ReferenceNode["node"]["pin"]>) {
   return {
-    edges: [],
     node: {
       ...graphNodeFields(),
       block_id: "b2",
@@ -584,7 +582,7 @@ function blockRead(text: string | undefined, pin?: NonNullable<GraphReferences["
       text,
       text_tree: text === undefined ? undefined : displayTree(text),
     },
-  } satisfies GraphReferences;
+  } satisfies ReferenceNode;
 }
 
 const blockDocumentDeletion = {
@@ -653,7 +651,7 @@ test.each([
           }
         : undefined;
     const answer = typeof refresh === "function" ? refresh() : refresh;
-    const getReferences = spyOn(api, "getReferences")
+    const getReferenceNode = spyOn(api, "getReferenceNode")
       .mockResolvedValueOnce(blockRead("Beta as written.", pin))
       .mockImplementationOnce(() =>
         answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer)
@@ -661,7 +659,7 @@ test.each([
     const standing = { body: "Beta as written.", deleted_at: null, deleted_by: null };
     const getComment = spyOn(api, "getComment").mockResolvedValue({ comment: standing } as never);
     restore = () => {
-      getReferences.mockRestore();
+      getReferenceNode.mockRestore();
       getComment.mockRestore();
     };
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -673,7 +671,7 @@ test.each([
       await waitFor(() => expect(hook.result.current.title).toBe("Beta as written."));
 
       await act(() => queryClient.refetchQueries({ queryKey: ["references", "to"] }));
-      expect(getReferences).toHaveBeenCalledTimes(2);
+      expect(getReferenceNode).toHaveBeenCalledTimes(2);
       await waitFor(() => expect(hook.result.current.title).toBe(kept));
       if (answer instanceof ApiError && answer.code === "ARTIFACT_DELETED") {
         expect(hook.result.current.deleted).toEqual({
@@ -709,7 +707,7 @@ test.each([
   ],
 ] as const)("a link to %s whose read answers 410 gives no block text", async (_case, route) => {
   const reads = spyReads();
-  reads.getReferences.mockRejectedValue(new ApiError(410, blockDocumentDeletion));
+  reads.getReferenceNode.mockRejectedValue(new ApiError(410, blockDocumentDeletion));
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const hook = renderHook(() => useReferenceTarget(route, { text: false }), {
     wrapper: ({ children }: { children: ReactNode }) =>
@@ -750,7 +748,7 @@ test("a reference answers the edit and the deletion of the post it names, or who
   const commentReadIds = () => reads.getComment.mock.calls.map(([id]) => id);
   const standing = blockRead("Beta as written.");
   let m1Deleted = false;
-  reads.getReferences.mockImplementation((reference) =>
+  reads.getReferenceNode.mockImplementation((reference) =>
     reference.includes("/message/m-2#")
       ? Promise.reject(
           new ApiError(404, {
@@ -860,11 +858,10 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
           replies: [],
         })
   );
-  const getReferences = spyOn(api, "getReferences").mockImplementation(() =>
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation(() =>
     failing
       ? refuse()
       : Promise.resolve({
-          edges: [],
           node: graphNode({
             block_id: "b2",
             id: `comment/${CITED_COMMENT}#b2`,
@@ -877,7 +874,7 @@ test("a post's reference whose refetch fails after its edit and delete reads as 
   );
   restore = () => {
     getComment.mockRestore();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
   };
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(whoAmIQuery().queryKey, {

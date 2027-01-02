@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import type { GraphEdge, GraphReferences } from "@legion/contracts";
+import type { GraphEdge } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -11,6 +11,7 @@ import { graphNode, graphNodeFields, referencedByPageAt } from "../../__tests__/
 import { pressHeld, pressWithoutConnection } from "../../__tests__/held-press";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { ApiError, api } from "../../api/client";
+import type { ReferenceLinks } from "../../api/reference-links";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { LIST_MORE_WORDS } from "../issue-page/details-leaves";
 import type { BlockItemKind } from "./block-reference";
@@ -53,7 +54,7 @@ function blockEdge(
   } satisfies GraphEdge;
 }
 
-function renderPanel(read: GraphReferences, reference = "dispatch://CORE-1") {
+function renderPanel(read: ReferenceLinks, reference = "dispatch://CORE-1") {
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(read);
   const getReferencedByPage = spyOn(api, "getReferencedByPage").mockResolvedValue(
     referencedByPageAt(read.node, read.edges ?? [])
@@ -160,7 +161,7 @@ for (const [name, list] of RETRIED_LISTS) {
       const reads = [
         spyOn(api, "getReferences")
           .mockRejectedValueOnce(unavailable)
-          .mockResolvedValue({ edges: [], node: graphNodeFields() } as unknown as GraphReferences),
+          .mockResolvedValue({ edges: [], node: graphNodeFields() } as unknown as ReferenceLinks),
         spyOn(api, "getReferencedByPage")
           .mockRejectedValueOnce(unavailable)
           .mockResolvedValue(referencedByPageAt(graphNode({ id: "CORE-1", kind: "issue" }), [])),
@@ -866,7 +867,7 @@ test("a link reads the same under either of its names, told apart by what it com
 });
 
 test("Retry keeps the focus while the read it sent is out, and a press then sends nothing", async () => {
-  const read: GraphReferences = {
+  const read: ReferenceLinks = {
     edges: [],
     node: {
       ...graphNodeFields(),

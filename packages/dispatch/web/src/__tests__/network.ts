@@ -9,6 +9,7 @@ import { ApiError, api, type MyInboxRead } from "../api/client";
 import { rowLabelsOf } from "../api/inbox-one-read";
 import type { ReadMember } from "../features/refs/reference-reads-together";
 import { askAnswer } from "./ask-answers";
+import { referencePage } from "./graph-fixture";
 import { prioritiesAnswer } from "./priorities-answer";
 import { TEST_ORIGIN } from "./register-dom";
 
@@ -112,7 +113,7 @@ const SINGLE_READS = [
   "v1/issues/*/summary",
   "v1/projects/*/artifacts/*/summary",
   "v1/reference-targets",
-  "v1/references",
+  "v2/references",
   "v1/references/questions",
   "v1/agents/*/artifacts/*",
 ] as const;
@@ -162,8 +163,8 @@ async function answerSingleRead(read: string): Promise<ReadMember> {
         return api.getProjectDocumentSummary(id, slug);
       case "v1/reference-targets":
         return api.getReferenceTargets(query.getAll("ref"));
-      case "v1/references":
-        return api.getReferences(query.get("to") ?? "", { kind: query.get("kind") ?? undefined });
+      case "v2/references":
+        return referencePage((await api.getReferenceNode(query.get("to") ?? "")).node);
       case "v1/references/questions": {
         const kind = query.get("kind") as Parameters<typeof api.getReferenceQuestions>[0];
         return api.getReferenceQuestions(kind, query.get("id") ?? "");

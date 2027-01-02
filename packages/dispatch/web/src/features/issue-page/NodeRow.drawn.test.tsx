@@ -1010,8 +1010,7 @@ test("a two-paragraph block reads alike in a plain line and a link, and its chip
     }),
     { body: false, published: { ...targetNaming(reads), asked: new Set([block]) } }
   );
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockResolvedValue({
     node: {
       ...graphNodeFields(),
       block_id: "r1",
@@ -1049,7 +1048,7 @@ test("a two-paragraph block reads alike in a plain line and a link, and its chip
       expect(view.container.querySelector("[data-chip-name]")?.textContent).toBe("Keep it");
     });
   } finally {
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     getIssueSummary.mockRestore();
     body.unmount();
     view.unmount();

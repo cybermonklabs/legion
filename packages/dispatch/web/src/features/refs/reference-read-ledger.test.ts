@@ -5,7 +5,6 @@ import type {
   CommentRead,
   DispatchEvent,
   EventType,
-  GraphReferences,
   IssueReferenceSummary,
 } from "@legion/contracts";
 import {
@@ -23,6 +22,7 @@ import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
+import { type ReferenceLinks, referenceNodeOf } from "../../api/reference-links";
 import { issueProject } from "../../lib/issue-key";
 import { refocus, restoreWindowFocus } from "../issue-page/window-focus-fixture";
 import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";
@@ -53,9 +53,9 @@ function issueNode(key: string) {
   return graphNode({ id: key, issue_key: key, kind: "issue", project: issueProject(key) });
 }
 
-type GraphEdge = NonNullable<GraphReferences["edges"]>[number];
+type GraphEdge = NonNullable<ReferenceLinks["edges"]>[number];
 
-function edgeFrom(kind: string, node: GraphReferences["node"]): GraphEdge {
+function edgeFrom(kind: string, node: ReferenceLinks["node"]): GraphEdge {
   return {
     created_at: "2026-11-29T00:00:00Z",
     direction: "in",
@@ -84,7 +84,7 @@ const DRAFT = graphNode({
   project: "CORE",
 });
 
-const GRAPH: Readonly<Record<string, GraphReferences>> = {
+const GRAPH: Readonly<Record<string, ReferenceLinks>> = {
   "dispatch://CORE-1": { edges: [], node: issueNode("CORE-1") },
   "dispatch://CORE-0": {
     edges: [edgeFrom("child_of", issueNode("CORE-1"))],
@@ -219,6 +219,12 @@ function commentReadOf(id: string): CommentRead {
 
 function stubReads(): string[] {
   const sent: string[] = [];
+  const graphRead = async (read: "block" | "references", reference: string) => {
+    sent.push(`${read} ${reference}`);
+    const answer = GRAPH[reference];
+    if (answer === undefined) throw new Error(`no graph read of ${reference} in this page`);
+    return answer;
+  };
   const spies = [
     spyOn(api, "getIssueSummary").mockImplementation((key) => {
       sent.push(`summary ${key}`);
@@ -232,13 +238,12 @@ function stubReads(): string[] {
       sent.push(`comment ${id}`);
       return Promise.resolve(commentReadOf(id));
     }),
-    spyOn(api, "getReferences").mockImplementation((reference) => {
-      sent.push(`references ${reference}`);
-      const answer = GRAPH[reference];
-      return answer === undefined
-        ? Promise.reject(new Error(`no graph read of ${reference} in this page`))
-        : Promise.resolve(answer);
-    }),
+    spyOn(api, "getReferences").mockImplementation((reference) =>
+      graphRead("references", reference)
+    ),
+    spyOn(api, "getReferenceNode").mockImplementation(async (reference) =>
+      referenceNodeOf(await graphRead("block", reference))
+    ),
     spyOn(api, "getArtifactText").mockImplementation((id) => {
       sent.push(`text ${id}`);
       return Promise.resolve({ id, markdown: "" } as unknown as ArtifactText);
@@ -295,15 +300,15 @@ const PAGE = {
   },
   specBlock: {
     options: blockQuery("dispatch://CORE-1/spec#b-intro"),
-    request: "references dispatch://CORE-1/spec#b-intro",
+    request: "block dispatch://CORE-1/spec#b-intro",
   },
   notesBlock: {
     options: blockQuery("dispatch://CORE-1/artifact/notes-md#b-lead"),
-    request: "references dispatch://CORE-1/artifact/notes-md#b-lead",
+    request: "block dispatch://CORE-1/artifact/notes-md#b-lead",
   },
   commentBlock: {
     options: blockQuery("dispatch://CORE-1/comment/comment-1#b-b2"),
-    request: "references dispatch://CORE-1/comment/comment-1#b-b2",
+    request: "block dispatch://CORE-1/comment/comment-1#b-b2",
   },
 } satisfies Record<string, PageRead>;
 
@@ -663,7 +668,7 @@ function renderLink(client: QueryClient, route: DispatchReferenceRoute) {
 
 const LINKS = [
   ["an issue's summary", "dispatch://CORE-1/artifact/notes-md", "summary CORE-1"],
-  ["a block's read", "dispatch://CORE-1/spec#b-intro", "references dispatch://CORE-1/spec#b-intro"],
+  ["a block's read", "dispatch://CORE-1/spec#b-intro", "block dispatch://CORE-1/spec#b-intro"],
   ["an ask's read", "dispatch://CORE-1/ask/ask-1", "ask ask-1"],
   ["a comment's read", "dispatch://CORE-1/comment/comment-1", "comment comment-1"],
   ["a message's read", "dispatch://CORE-1/message/m-1", "comment m-1"],

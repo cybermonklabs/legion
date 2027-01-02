@@ -1,11 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import type {
-  Artifact,
-  ArtifactApproval,
-  ArtifactBlock,
-  GraphReferences,
-  IssueSteps,
-} from "@legion/contracts";
+import type { Artifact, ArtifactApproval, ArtifactBlock, IssueSteps } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event cannot dispatch wheel or scroll events.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -15,6 +9,7 @@ import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
 import { issueStepsQuery } from "../../api/queries";
+import type { ReferenceNode } from "../../api/reference-links";
 import { theReaderIsScrolling } from "../../lib/readers-scroll";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stepRecord } from "../steps/step-record-fixture";
@@ -30,9 +25,8 @@ const BLOCK_TEXT: Record<string, string> = {
   "dispatch://CORE-1/spec#b-r1": "Every issue page shows a Plan tab.",
 };
 
-function references(reference: string): GraphReferences {
+function references(reference: string): ReferenceNode {
   return {
-    edges: [],
     node: graphNode({
       block_id: reference.split("#b-")[1] ?? "",
       id: reference.slice("dispatch://".length),
@@ -95,8 +89,8 @@ function renderTab(
   const getArtifactBlocks = spyOn(api, "getArtifactBlocks");
   if (artifactBlocks instanceof ApiError) getArtifactBlocks.mockRejectedValue(artifactBlocks);
   else getArtifactBlocks.mockResolvedValue([...artifactBlocks]);
-  const getReferences = spyOn(api, "getReferences").mockImplementation(async (reference: string) =>
-    references(reference)
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation(
+    async (reference: string) => references(reference)
   );
   const names = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => ({
     targets: refs.map((ref) => ({
@@ -120,10 +114,10 @@ function renderTab(
   restore = () => {
     view.unmount();
     names.mockRestore();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     getArtifactBlocks.mockRestore();
   };
-  return { client, getArtifactBlocks, getReferences, names };
+  return { client, getArtifactBlocks, getReferenceNode, names };
 }
 
 function TestNavigation() {
@@ -185,7 +179,7 @@ test("a Plan pointer to a deleted document names its deletion", async () => {
 });
 
 test("the Plan tab requests each task and pointer name once without reading graphs", async () => {
-  const { names, getReferences } = renderTab(plan(), [
+  const { names, getReferenceNode } = renderTab(plan(), [
     {
       attributes: [{ kind: "block[]", name: "serves", value: "dispatch://CORE-1/spec#b-r1" }],
       from: 0,
@@ -207,7 +201,7 @@ test("the Plan tab requests each task and pointer name once without reading grap
       ],
     ],
   ]);
-  expect(getReferences).not.toHaveBeenCalled();
+  expect(getReferenceNode).not.toHaveBeenCalled();
 });
 
 test("a plan task shows the requirements it serves and the tasks it needs", async () => {
@@ -305,7 +299,7 @@ test.each(["t8", "gone"])(
 test("a value naming a block of a comment or a message is no pointer, and the tab reads and prints no post", async () => {
   const comment = "dispatch://CORE-1/comment/11111111-1111-4111-8111-111111111111#b-b1";
   const message = "dispatch://CORE-1/message/22222222-2222-4222-8222-222222222222#b-b1";
-  const { names, getReferences } = renderTab(plan(), [
+  const { names, getReferenceNode } = renderTab(plan(), [
     {
       attributes: [
         { kind: "block[]", name: "serves", value: comment },
@@ -325,7 +319,7 @@ test("a value naming a block of a comment or a message is no pointer, and the ta
   expect(task.getByTestId("plan-task-serves").textContent).toBe("Servesnone");
   expect(task.getByTestId("plan-task-needs").textContent).toBe("Needsnone");
   expect(names.mock.calls).toEqual([[["dispatch://CORE-1/artifact/plan-md#b-t1"]]]);
-  expect(getReferences).not.toHaveBeenCalled();
+  expect(getReferenceNode).not.toHaveBeenCalled();
 });
 
 test("a task that serves a requirement of the conversation tree shows its address beside the requirement blocks, and asks no name for it", async () => {
@@ -398,7 +392,7 @@ test("an issue with no plan document shows the command that makes one", () => {
 
 test("a Plan with 300 distinct pointers reads two bounded batches", async () => {
   const refs = Array.from({ length: 299 }, (_, index) => `dispatch://CORE-1/spec#b-r${index}`);
-  const { names, getReferences } = renderTab(plan(), [
+  const { names, getReferenceNode } = renderTab(plan(), [
     {
       attributes: [{ kind: "block[]", name: "serves", value: refs.join(" ") }],
       from: 0,
@@ -414,7 +408,7 @@ test("a Plan with 300 distinct pointers reads two bounded batches", async () => 
   expect(names.mock.calls.flat(2).sort()).toEqual(
     ["dispatch://CORE-1/artifact/plan-md#b-t1", ...refs].sort()
   );
-  expect(getReferences).not.toHaveBeenCalled();
+  expect(getReferenceNode).not.toHaveBeenCalled();
 });
 
 const defaultFlow = {

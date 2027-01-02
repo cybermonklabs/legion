@@ -3245,7 +3245,7 @@ test("the Inbox card's Referenced by Retry keeps the keyboard focus while its re
   const reads = { held: [] as Route[], mode: "answer" as "answer" | "fail" | "hold", target: "" };
   await page.route(
     (url) =>
-      url.pathname === "/api/v1/references" &&
+      url.pathname === "/api/v2/references" &&
       reads.target !== "" &&
       (url.searchParams.get("to") ?? "").includes(reads.target),
     async (route) => {

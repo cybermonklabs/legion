@@ -76,7 +76,7 @@ test("a first line longer than the row is cut at a word with an ellipsis", async
 test("a row's first line reads a reference in its root's words as its target's name", async () => {
   const cited = "dispatch://CORE-2/spec#b-r1";
   const name = "the queue's drain";
-  const references = spyOn(api, "getReferences").mockImplementation(() => new Promise(() => {}));
+  const references = spyOn(api, "getReferenceNode").mockImplementation(() => new Promise(() => {}));
   const base = record("b5979723");
   const shown = {
     ...base,

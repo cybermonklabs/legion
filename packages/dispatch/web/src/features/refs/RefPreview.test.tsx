@@ -3,7 +3,6 @@ import type {
   AskRead,
   BlockPin,
   CommentRead,
-  GraphReferences,
   IssueDetails,
   IssueReferenceSummary,
 } from "@legion/contracts";
@@ -28,6 +27,7 @@ import { statesOf } from "../../__tests__/registry-states";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
+import type { ReferenceNode } from "../../api/reference-links";
 import { AnchoredPanel } from "../../components/AnchoredPanel";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../../lib/ref-preview-card";
 import { DefinePopover } from "../inbox/DefinePopover";
@@ -1497,9 +1497,8 @@ function summaryWithSpec(): IssueReferenceSummary {
   };
 }
 
-function pinnedRead(pin: Omit<BlockPin, "ref" | "version">): GraphReferences {
+function pinnedRead(pin: Omit<BlockPin, "ref" | "version">): ReferenceNode {
   return {
-    edges: [],
     node: {
       ...graphNodeFields(),
       block_id: "p1",
@@ -1533,7 +1532,7 @@ test.each([
   async (_state, read, standing) => {
     const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(summaryWithSpec());
     const getIssue = spyOn(api, "getIssue");
-    const getReferences = spyOn(api, "getReferences").mockResolvedValue(read);
+    const getReferenceNode = spyOn(api, "getReferenceNode").mockResolvedValue(read);
     const route = { block: { id: "p1", pin: "2" }, key: "CORE-1", kind: "spec" as const };
     const view = render(
       <Harness>
@@ -1548,9 +1547,7 @@ test.each([
       });
       const card = screen.getByRole("tooltip");
       await waitFor(() => expect(card).toHaveTextContent("Design.md"));
-      expect(getReferences).toHaveBeenCalledWith("dispatch://CORE-1/spec#b-p1@v2", {
-        view: "node",
-      });
+      expect(getReferenceNode).toHaveBeenCalledWith("dispatch://CORE-1/spec#b-p1@v2");
       expect(card).toHaveTextContent("CORE-1 · Design.md");
       expect(card).toHaveTextContent("Version 2");
       expect(card).toHaveTextContent(standing);
@@ -1564,7 +1561,7 @@ test.each([
       );
     } finally {
       view.unmount();
-      getReferences.mockRestore();
+      getReferenceNode.mockRestore();
       getIssue.mockRestore();
       getIssueSummary.mockRestore();
     }
@@ -1574,7 +1571,7 @@ test.each([
 test("an unpinned block's card shows its current text, and a block that cannot be read its short form", async () => {
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(summaryWithSpec());
   const current = pinnedRead({ state: "changed", text: "unused" });
-  const getReferences = spyOn(api, "getReferences").mockImplementation((reference) =>
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation((reference) =>
     reference === "dispatch://CORE-1/spec#b-p1"
       ? Promise.resolve({ ...current, node: { ...current.node, pin: undefined } })
       : Promise.reject(new Error("no block"))
@@ -1606,13 +1603,13 @@ test("an unpinned block's card shows its current text, and a block that cannot b
       screen.getByRole("link", { name: "the deleted block" }).focus();
     });
     await waitFor(() =>
-      expect(getReferences).toHaveBeenCalledWith("dispatch://CORE-1/spec#b-gone", { view: "node" })
+      expect(getReferenceNode).toHaveBeenCalledWith("dispatch://CORE-1/spec#b-gone")
     );
     await act(async () => {});
     expect(screen.getByRole("tooltip").textContent).toBe("CORE-1 spec block");
   } finally {
     view.unmount();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     getIssueSummary.mockRestore();
   }
 });
@@ -1653,7 +1650,7 @@ test.each([
     const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(summaryWithSpec());
     const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead());
     const first = pinnedRead({ state: "unchanged", text: "Ship it on Friday." });
-    const getReferences = spyOn(api, "getReferences")
+    const getReferenceNode = spyOn(api, "getReferenceNode")
       .mockResolvedValueOnce({
         ...first,
         node: {
@@ -1685,7 +1682,7 @@ test.each([
       await waitFor(() => expect(card).toHaveTextContent("Ship it on Friday."));
 
       await act(() => queryClient.refetchQueries({ queryKey: ["references", "to"] }));
-      expect(getReferences).toHaveBeenCalledTimes(2);
+      expect(getReferenceNode).toHaveBeenCalledTimes(2);
       const after = screen.getByRole("tooltip");
       if (kept === undefined) {
         await waitFor(() => expect(after.textContent).toBe(shortForm(route)));
@@ -1696,7 +1693,7 @@ test.each([
       }
     } finally {
       view.unmount();
-      getReferences.mockRestore();
+      getReferenceNode.mockRestore();
       getComment.mockRestore();
       getIssueSummary.mockRestore();
     }
@@ -1710,11 +1707,10 @@ test("a comment or message block's card names its item and author, a comment's p
   const getComment = spyOn(api, "getComment");
   const getIssueSummary = spyOn(api, "getIssueSummary");
   const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary");
-  const getReferences = spyOn(api, "getReferences").mockImplementation((reference) =>
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation((reference) =>
     Promise.resolve(
       reference.includes("/comment/")
         ? {
-            edges: [],
             node: {
               ...graphNodeFields(),
               block_id: "b2",
@@ -1736,7 +1732,6 @@ test("a comment or message block's card names its item and author, a comment's p
             },
           }
         : {
-            edges: [],
             node: {
               ...graphNodeFields(),
               block_id: "b1",
@@ -1796,9 +1791,7 @@ test("a comment or message block's card names its item and author, a comment's p
     });
     const card = screen.getByRole("tooltip");
     await waitFor(() => expect(card).toHaveTextContent("Beta, as first written."));
-    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${comment}#b-b2@v1`, {
-      view: "node",
-    });
+    expect(getReferenceNode).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${comment}#b-b2@v1`);
     expect(card).toHaveTextContent("CORE-1 · Comment · alice");
     expect(card).toHaveTextContent("Revision 1");
     expect(card).toHaveTextContent("Changed in revision 2");
@@ -1826,9 +1819,8 @@ test("a comment or message block's card names its item and author, a comment's p
       screen.getByRole("link", { name: "the document comment block" }).focus();
     });
     await waitFor(() => expect(screen.getByRole("tooltip")).toHaveTextContent("Comment · alice"));
-    expect(getReferences).toHaveBeenCalledWith(
-      `dispatch://CORE/artifact/plan-md/comment/${comment}#b-b2`,
-      { view: "node" }
+    expect(getReferenceNode).toHaveBeenCalledWith(
+      `dispatch://CORE/artifact/plan-md/comment/${comment}#b-b2`
     );
     expect(getComment).not.toHaveBeenCalled();
     expect(getIssue).not.toHaveBeenCalled();
@@ -1836,7 +1828,7 @@ test("a comment or message block's card names its item and author, a comment's p
     expect(getProjectDocumentSummary).not.toHaveBeenCalled();
   } finally {
     view.unmount();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     getProjectDocumentSummary.mockRestore();
     getIssueSummary.mockRestore();
     getComment.mockRestore();
@@ -1848,8 +1840,7 @@ test("a comment block's card reads a #id in its text against the document its pa
   const comment = "11111111-1111-4111-8111-111111111111";
   const getIssue = mockIssues();
   const answers = answerQuestionOf("comment", comment);
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockResolvedValue({
     node: {
       ...graphNodeFields(),
       block_id: "b2",
@@ -1897,7 +1888,7 @@ test("a comment block's card reads a #id in its text against the document its pa
     expect(answers.questions.mock.calls).toEqual([["artifact", NAMED_DOCUMENT]]);
   } finally {
     view.unmount();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     answers.restore();
     getIssue.mockRestore();
   }
@@ -1908,8 +1899,7 @@ test("an ask part's card names the ask and its author, its pin a revision, and t
   const getIssue = mockIssues();
   const getAsk = spyOn(api, "getAsk");
   const getIssueSummary = spyOn(api, "getIssueSummary");
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockResolvedValue({
     node: {
       ...graphNodeFields(),
       block_id: "b3",
@@ -1951,9 +1941,7 @@ test("an ask part's card names the ask and its author, its pin a revision, and t
     });
     const card = screen.getByRole("tooltip");
     await waitFor(() => expect(card).toHaveTextContent("Tuesday — Ship once the review lands."));
-    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/ask/${ask}#b-b3@v1`, {
-      view: "node",
-    });
+    expect(getReferenceNode).toHaveBeenCalledWith(`dispatch://CORE-1/ask/${ask}#b-b3@v1`);
     expect(card).toHaveTextContent("CORE-1 · Ask · alice");
     expect(card).toHaveTextContent("Revision 1");
     expect(card).toHaveTextContent("Changed in revision 2");
@@ -1963,7 +1951,7 @@ test("an ask part's card names the ask and its author, its pin a revision, and t
     expect(getIssueSummary).not.toHaveBeenCalled();
   } finally {
     view.unmount();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     getIssueSummary.mockRestore();
     getAsk.mockRestore();
     getIssue.mockRestore();
@@ -1973,12 +1961,11 @@ test("an ask part's card names the ask and its author, its pin a revision, and t
 test("an ask part's card links the key after the byte order mark its text opens with, and a comment block's card of the same text links nothing", async () => {
   const ask = "22222222-2222-4222-8222-222222222222";
   const comment = "11111111-1111-4111-8111-111111111111";
-  const getReferences = spyOn(api, "getReferences").mockImplementation(async (reference) => {
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation(async (reference) => {
     const [holder, id] = reference.includes("/ask/")
       ? (["ask", ask] as const)
       : (["comment", comment] as const);
     return {
-      edges: [],
       node: {
         ...graphNodeFields(),
         block_id: "b1",
@@ -2052,7 +2039,7 @@ test("an ask part's card links the key after the byte order mark its text opens 
   } finally {
     view.unmount();
     getIssueSummary.mockRestore();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
   }
 });
 
@@ -2279,8 +2266,7 @@ test("a block card marks its post's edit, and a block of a deleted post says the
         : commentRead({ id })
     )
   );
-  const blockNode = (block: string, editedAt: string | undefined): GraphReferences => ({
-    edges: [],
+  const blockNode = (block: string, editedAt: string | undefined): ReferenceNode => ({
     node: {
       ...graphNodeFields(),
       block_id: block,
@@ -2295,7 +2281,7 @@ test("a block card marks its post's edit, and a block of a deleted post says the
       text: `Text of ${block}.`,
     },
   });
-  const getReferences = spyOn(api, "getReferences").mockImplementation((reference) => {
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation((reference) => {
     if (reference.endsWith("#b-b1"))
       return Promise.resolve(blockNode("b1", "2026-09-09T01:00:00Z"));
     if (reference.endsWith("#b-b2")) return Promise.resolve(blockNode("b2", undefined));
@@ -2353,7 +2339,7 @@ test("a block card marks its post's edit, and a block of a deleted post says the
     );
   } finally {
     view.unmount();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     getComment.mockRestore();
     getIssue.mockRestore();
   }
@@ -2362,7 +2348,7 @@ test("a block card marks its post's edit, and a block of a deleted post says the
 function drawGoneBlock(comment: CommentRead) {
   const getIssue = mockIssues();
   const getComment = spyOn(api, "getComment").mockResolvedValue(comment);
-  const getReferences = spyOn(api, "getReferences").mockRejectedValue(
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockRejectedValue(
     new ApiError(404, { code: "NOT_FOUND", error: "block gone" })
   );
   const view = render(
@@ -2378,7 +2364,7 @@ function drawGoneBlock(comment: CommentRead) {
     view,
     restore() {
       view.unmount();
-      getReferences.mockRestore();
+      getReferenceNode.mockRestore();
       getComment.mockRestore();
       getIssue.mockRestore();
     },
@@ -2421,7 +2407,9 @@ test("a link and its hover card mark the block of a deleted document as deleted"
     ...summaryWithSpec(),
     documents: [],
   });
-  const getReferences = spyOn(api, "getReferences").mockRejectedValue(new ApiError(410, payload));
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockRejectedValue(
+    new ApiError(410, payload)
+  );
   const view = render(
     <Harness>
       <MarkdownBody
@@ -2443,7 +2431,7 @@ test("a link and its hover card mark the block of a deleted document as deleted"
     expect(link).toHaveAttribute("aria-describedby", screen.getByRole("tooltip").id);
   } finally {
     view.unmount();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     getIssueSummary.mockRestore();
   }
 });

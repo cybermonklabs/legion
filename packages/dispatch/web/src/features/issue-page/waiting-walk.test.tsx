@@ -2,7 +2,6 @@ import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test"
 import type {
   Comment,
   DecisionEntry,
-  GraphReferences,
   IssueAskRow,
   IssueCoverage,
   IssueDecisions,
@@ -18,7 +17,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 import { documentReadHandler } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { graphNode } from "../../__tests__/graph-fixture";
+import { graphNode, referencePage } from "../../__tests__/graph-fixture";
 import { type FakeLiveSockets, installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -182,14 +181,15 @@ function serve(store: Store): void {
         truncated: false,
       } satisfies IssueReferences)
     ),
-    http.get("/api/v1/references", ({ request }) =>
-      Response.json({
-        edges: [],
-        node: graphNode({
-          id: new URL(request.url).searchParams.get("to") ?? "",
-          kind: "artifact",
-        }),
-      } satisfies GraphReferences)
+    http.get("/api/v2/references", ({ request }) =>
+      Response.json(
+        referencePage(
+          graphNode({
+            id: new URL(request.url).searchParams.get("to") ?? "",
+            kind: "artifact",
+          })
+        )
+      )
     ),
     ...decisionsAndReadMarkHandlers()
   );

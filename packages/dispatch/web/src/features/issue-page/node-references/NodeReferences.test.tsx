@@ -2,7 +2,6 @@ import { afterEach, beforeEach, expect, type Mock, setSystemTime, spyOn, test } 
 import type {
   CommentWithTrees,
   GraphEdge,
-  GraphReferences,
   ReferenceTarget,
   ReferenceTargets,
 } from "@legion/contracts";
@@ -16,6 +15,7 @@ import { api } from "../../../api/client";
 import { accessChangeReads } from "../../../api/event-refresh";
 import { referenceTargetsQuery } from "../../../api/queries";
 import { refreshQueries } from "../../../api/query-refresh";
+import type { ReferenceLinks } from "../../../api/reference-links";
 import { markdownClassName } from "../../refs/markdown-engine";
 import { emulateChromiumFocusFixup } from "../chromium-focus-fixup";
 import { MarginSlotProvider } from "../margin-slot";
@@ -28,7 +28,7 @@ import { blockTarget, servingTask } from "./serving-task-fixture";
 
 const STATEMENT = "dispatch://LAY-2/spec#b-r1";
 
-const ANSWER: GraphReferences = {
+const ANSWER: ReferenceLinks = {
   edges: [
     {
       created_at: "2026-11-15T10:00:00Z",
@@ -299,7 +299,7 @@ test("a refresh that fails over the references held draws no line, and their Ret
     await screen.findByRole("link", { name: MENTION });
     await failRefreshThenFirstRead({ client, getReferences });
     const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
-    const again = Promise.withResolvers<GraphReferences>();
+    const again = Promise.withResolvers<ReferenceLinks>();
     getReferences.mockImplementationOnce(() => again.promise);
 
     retry.focus();
@@ -356,7 +356,7 @@ test("a first read of the references that failed keeps its line and its Retry, w
     const failed = await screen.findByRole("alert");
     expect(failed.textContent).toBe(ANSWER_LINES.references_unreadable);
     const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
-    const again = Promise.withResolvers<GraphReferences>();
+    const again = Promise.withResolvers<ReferenceLinks>();
     getReferences.mockImplementationOnce(() => again.promise);
 
     act(() => retry.focus());
@@ -708,7 +708,7 @@ test("a citing block whose names read has not answered, or answered it gone, is 
   ).toBe(NODE_REFERENCES_WORDS.edges.serves);
 });
 
-function servedBy(count: number): GraphReferences {
+function servedBy(count: number): ReferenceLinks {
   const [, check] = ANSWER.edges ?? [];
   if (check === undefined) throw new Error("the answer lost its check");
   const edges = Array.from(

@@ -76,7 +76,7 @@ beforeEach(() => {
   spies.push(
     spyOn(api, "getComment").mockResolvedValue(commentRead()),
     spyOn(api, "getIssueSummary").mockResolvedValue(CORE_1),
-    spyOn(api, "getReferences").mockRejectedValue(
+    spyOn(api, "getReferenceNode").mockRejectedValue(
       new ApiError(404, { code: "NOT_FOUND", error: "no block" })
     ),
     spyOn(api, "listUsers").mockResolvedValue([{ login: "dana@example.test" }])

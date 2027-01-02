@@ -1963,7 +1963,7 @@ test("a saved project quote links to the saved block without anchoring to its li
   const stored = await response.json();
   expect(stored).toMatchObject({ anchor: null, body: expect.stringContaining(reference) });
   const preview = await page.request.get(
-    `/api/v1/references?${new URLSearchParams({ to: reference, view: "node" })}`,
+    `/api/v2/references?${new URLSearchParams({ to: reference, limit: "1" })}`,
     { headers: { "Dispatch-Trees": "1" } }
   );
   expect(preview.status()).toBe(200);

@@ -5817,11 +5817,10 @@ test("draft Dispatch references stay inert until the assistant turn settles", as
   const askAddress = "dispatch://CORE-1/ask/";
   const prefix = `${askAddress}${askId.slice(0, 8)}`;
   const getAsk = mockAskReads([issueAsk({ id: askId })]);
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockResolvedValue({
     node: graphNode({ id: askId, kind: "ask", ref: `${askAddress}${askId}` }),
   });
-  spies.push(getAsk, getReferences);
+  spies.push(getAsk, getReferenceNode);
   const view = renderLiveView({
     agentState: {},
     messages: [],
@@ -5864,7 +5863,7 @@ test("draft Dispatch references stay inert until the assistant turn settles", as
     expect(guide).toHaveAttribute("href", "https://example.com/guide");
     expect(turn.getAllByRole("link")).toEqual([guide]);
     expect(getAsk).not.toHaveBeenCalled();
-    expect(getReferences).not.toHaveBeenCalled();
+    expect(getReferenceNode).not.toHaveBeenCalled();
 
     send(2, askId, false);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -5876,7 +5875,7 @@ test("draft Dispatch references stay inert until the assistant turn settles", as
       expect(links.filter((link) => link.getAttribute("href") === href)).toHaveLength(3);
       expect(getAsk).toHaveBeenCalledWith(askId);
     });
-    expect(getReferences).toHaveBeenCalledWith(prefix, { view: "node" });
+    expect(getReferenceNode).toHaveBeenCalledWith(prefix);
     expect(getAsk).not.toHaveBeenCalledWith("41");
   } finally {
     cleanup();

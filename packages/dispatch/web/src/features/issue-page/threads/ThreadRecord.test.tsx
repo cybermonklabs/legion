@@ -1123,7 +1123,9 @@ describe("the renderer of an entry (R9)", () => {
     const window = stubWindow(1440);
     const cited = "dispatch://CORE-2/spec#b-r1";
     const name = "the queue's drain";
-    const references = spyOn(api, "getReferences").mockImplementation(() => new Promise(() => {}));
+    const references = spyOn(api, "getReferenceNode").mockImplementation(
+      () => new Promise(() => {})
+    );
     const [planner] = REMARK.replies ?? [];
     answerThreads({
       comments: () => ({

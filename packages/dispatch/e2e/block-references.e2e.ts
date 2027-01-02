@@ -90,8 +90,8 @@ test("the Spec names a block without fetching the block's backlinks", async ({ p
         ? outer.searchParams.getAll("read").map((read) => new URL(read, outer))
         : [outer];
     for (const member of members) {
-      if (member.pathname === "/api/v1/references" && member.searchParams.get("to") === ref) {
-        requested.push(member.searchParams.get("view"));
+      if (member.pathname === "/api/v2/references" && member.searchParams.get("to") === ref) {
+        requested.push(member.searchParams.get("limit"));
       }
     }
   });
@@ -99,7 +99,7 @@ test("the Spec names a block without fetching the block's backlinks", async ({ p
   const citation = page.getByRole("link", { name: "The staging run is required." });
   await expect(citation).toHaveAttribute("data-dispatch-href", ref);
   expect(requested.length, "the browser must actually request this block").toBeGreaterThan(0);
-  expect([...new Set(requested)]).toEqual(["node"]);
+  expect([...new Set(requested)], "the block was read with its links").toEqual(["1"]);
 });
 
 test("a pinned link keeps the text of the version it pins, says how the block stands since, and opens that version", async ({

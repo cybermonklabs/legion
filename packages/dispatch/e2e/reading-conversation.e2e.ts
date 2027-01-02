@@ -164,7 +164,7 @@ test("node-row-words: a comment's row on the new issue page draws every form but
   const askedAlone: string[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
-    if (url.pathname === "/api/v1/references") askedAlone.push(url.searchParams.get("to") ?? "");
+    if (url.pathname === "/api/v2/references") askedAlone.push(url.searchParams.get("to") ?? "");
   });
 
   await withIssuePage(page.context(), READER);

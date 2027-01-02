@@ -5,7 +5,6 @@ import type {
   AskRead,
   DispatchEvent,
   DocumentReferenceSummary,
-  GraphReferences,
   IssueReferenceSummary,
   ReferenceQuestions,
   Version,
@@ -19,7 +18,7 @@ import { askAnswer } from "../../__tests__/ask-answers";
 import { commentAnswer } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, tick } from "../../__tests__/fake-clock";
-import { graphNode } from "../../__tests__/graph-fixture";
+import { graphNode, referencePage } from "../../__tests__/graph-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { architectureTree } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
@@ -27,6 +26,7 @@ import { eventRefreshTargets } from "../../api/event-refresh";
 import { referenceTargetsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
+import type { ReferenceNode } from "../../api/reference-links";
 import { getAskThread } from "../ask-body/ask-writes";
 import { useAskThreadRead } from "../inbox/useAskThreadRead";
 import {
@@ -889,8 +889,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
         },
       ],
     };
-    const graph: GraphReferences = {
-      edges: [],
+    const graph: ReferenceNode = {
       node: graphNode({
         block_id: pin.id,
         changed_version: pin.version + 1,
@@ -907,7 +906,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
     return {
       ...pin,
       graph,
-      graphRead: `/api/v1/references?${new URLSearchParams({ to: reference, view: "node" })}`,
+      graphRead: `/api/v2/references?${new URLSearchParams({ to: reference, limit: "1" })}`,
       reference,
       summary,
       summaryRead: issueSummaryRead(pin.key),
@@ -921,7 +920,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
   };
   const bodies: { [read: string]: unknown } = { [marginRead]: commentAnswer(marginBody) };
   for (const pin of pins) {
-    bodies[pin.graphRead] = pin.graph;
+    bodies[pin.graphRead] = referencePage(pin.graph.node);
     bodies[pin.summaryRead] = pin.summary;
   }
   const refused = issueSummaryRead("CORE-1");
@@ -932,7 +931,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
     if (pin === undefined) throw new Error(`this row has no summary for ${key}`);
     return pin.summary;
   });
-  const getReferences = spyOn(api, "getReferences").mockImplementation(async (reference) => {
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation(async (reference) => {
     const pin = pins.find((candidate) => candidate.reference === reference);
     if (pin === undefined) throw new Error(`this row has no block for ${reference}`);
     return pin.graph;
@@ -1011,7 +1010,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
     await afterLoaderTurn();
     expect(reads.mock.calls.slice(sent)).toEqual([[[refused]]]);
     expect(getIssueSummary).not.toHaveBeenCalled();
-    expect(getReferences).not.toHaveBeenCalled();
+    expect(getReferenceNode).not.toHaveBeenCalled();
     expect(getComment).not.toHaveBeenCalled();
     expect(view.getByLabelText(marginId)).toHaveTextContent("Beside the specs.");
   } finally {
@@ -1022,7 +1021,7 @@ test("pinned spec block links share the page's opening reads and retry only a fa
     restoreWindowFocus();
     reads.mockRestore();
     getIssueSummary.mockRestore();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     getComment.mockRestore();
   }
 });
@@ -1166,8 +1165,8 @@ const SHORTENED_READ = `/api/v2/comments/${SHORTENED_WHOLE}`;
 test("a read made while a text's shortened id is out waits, and goes in one request with the record its graph read names", async () => {
   await warmMarkdownRenderer();
   const client = appClient();
-  const graphRead = Promise.withResolvers<GraphReferences>();
-  const getReferences = spyOn(api, "getReferences").mockImplementation((reference) =>
+  const graphRead = Promise.withResolvers<ReferenceNode>();
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation((reference) =>
     reference === SHORTENED
       ? graphRead.promise
       : Promise.reject(
@@ -1203,7 +1202,7 @@ test("a read made while a text's shortened id is out waits, and goes in one requ
   const view = render(tree(false));
   try {
     await waitFor(() =>
-      expect(getReferences.mock.calls.map(([reference]) => reference)).toEqual([SHORTENED])
+      expect(getReferenceNode.mock.calls.map(([reference]) => reference)).toEqual([SHORTENED])
     );
     view.rerender(tree(true));
     await waitFor(() =>
@@ -1213,7 +1212,6 @@ test("a read made while a text's shortened id is out waits, and goes in one requ
     expect(reads).not.toHaveBeenCalled();
     await act(async () => {
       graphRead.resolve({
-        edges: [],
         node: graphNode({
           id: SHORTENED_WHOLE,
           kind: "comment",
@@ -1233,7 +1231,7 @@ test("a read made while a text's shortened id is out waits, and goes in one requ
   } finally {
     view.unmount();
     client.clear();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     reads.mockRestore();
   }
 });

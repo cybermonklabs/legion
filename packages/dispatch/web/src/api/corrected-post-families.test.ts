@@ -3,7 +3,6 @@ import {
   type Artifact,
   type CommentWithTrees,
   type DispatchEvent,
-  type GraphReferences,
   ID_AMBIGUOUS,
   type IDCandidate,
   type IssueReferences,
@@ -48,6 +47,7 @@ import { useEventFeed } from "./event-feed";
 import { referenceTargetsQuery, whoAmIQuery } from "./queries";
 import { DispatchQueryClient, hearLiveEvent } from "./query-client";
 import { backgroundRead, readContext, readingAs } from "./read-purpose";
+import type { ReferenceLinks } from "./reference-links";
 
 const POST = "5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b";
 const OTHER = "6f7a8b9c-0d1e-4f2a-8b3c-4d5e6f7a8b9c";
@@ -941,7 +941,7 @@ test("references to: a delete writes its mark into an answer a refused prefix re
   const unsubscribe = page.subscribe(() => {});
   const held = () => {
     const state = client.getQueryState(PREFIX_READ);
-    const node = (state?.data as GraphReferences | undefined)?.node;
+    const node = (state?.data as ReferenceLinks | undefined)?.node;
     return {
       isError: page.getCurrentResult().isError,
       items: refusedItems(client)?.map((item) => [item.id, item.first_line, item.deleted_at]),

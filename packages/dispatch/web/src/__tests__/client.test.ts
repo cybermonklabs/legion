@@ -38,6 +38,7 @@ import {
 import { QUERY_RETRY_DELAY_MS, queryRetryDelay } from "../api/query-client";
 import { FIRST_BACKOFF_MS, writeUnderKey } from "../features/writes/keyed-write";
 import { onFakeClock, settle } from "./fake-clock";
+import { graphNode } from "./graph-fixture";
 
 type Api = ReturnType<typeof createApiClient>;
 
@@ -1984,6 +1985,55 @@ test("API client reads every live grant of the reader, page by page", async () =
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v2/credential-grants?limit=200&offset=0"],
     ["GET", "/api/v2/credential-grants?limit=200&offset=199"],
+  ]);
+});
+
+test("API client reads every link to a record, page by page, two at one comment's two blocks included", async () => {
+  const node = graphNode({ id: "artifact-1", kind: "artifact" });
+  const links = Array.from({ length: 450 }, (_, index) => ({
+    block: graphNode({ block_id: `b${index % 2}`, id: "artifact-1", kind: "block" }),
+    created_at: "2026-11-11T00:00:00Z",
+    direction: "in",
+    kind: "mentions",
+    node: graphNode({ id: `comment-${Math.floor(index / 2)}`, kind: "comment" }),
+    source_seq: index,
+  }));
+  const stub = stubFetch(({ path }) => {
+    const query = new URL(path, "http://dispatch.test").searchParams;
+    const offset = Number(query.get("offset"));
+    const limit = Number(query.get("limit"));
+    return Response.json({
+      items: links.slice(offset, offset + limit),
+      limit,
+      node,
+      offset,
+      total: links.length,
+    });
+  });
+
+  const read = await createApiClient(stub.fetch).getReferences("dispatch://CORE-1/spec", {
+    kind: "part_of",
+  });
+  expect(read).toEqual({ edges: links, node });
+  const asked = "/api/v2/references?kind=part_of&to=dispatch%3A%2F%2FCORE-1%2Fspec&limit=200";
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    `${asked}&offset=0`,
+    `${asked}&offset=199`,
+    `${asked}&offset=398`,
+  ]);
+});
+
+test("API client reads what a reference names without its links", async () => {
+  const node = graphNode({ id: "artifact-1", kind: "artifact" });
+  const stub = stubFetch(() =>
+    Response.json({ items: [], limit: 1, node, offset: 0, total: 2_500 })
+  );
+
+  expect(await createApiClient(stub.fetch).getReferenceNode("dispatch://CORE-1/spec")).toEqual({
+    node,
+  });
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/references?to=dispatch%3A%2F%2FCORE-1%2Fspec&limit=1",
   ]);
 });
 

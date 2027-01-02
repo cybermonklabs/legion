@@ -1,14 +1,8 @@
-import type {
-  Artifact,
-  ArtifactText,
-  GraphReferences,
-  IssueCoverage,
-  IssueReferences,
-} from "@legion/contracts";
+import type { Artifact, ArtifactText, IssueCoverage, IssueReferences } from "@legion/contracts";
 import type { IssueTimeline } from "@legion/contracts/dispatch-api-v2";
 import { http, type RequestHandler } from "msw";
 import { documentReadHandler } from "./document-rows";
-import { type GraphNode, graphNode } from "./graph-fixture";
+import { type GraphNode, graphNode, referencePage } from "./graph-fixture";
 import { answerRequests } from "./network";
 import { artifactRecordHandler, decisionsAndReadMarkHandlers } from "./proof-document";
 
@@ -65,12 +59,9 @@ export function answerIssuePageReads(
         truncated: false,
       } satisfies IssueReferences)
     ),
-    http.get("/api/v1/references", ({ request }) => {
+    http.get("/api/v2/references", ({ request }) => {
       const to = new URL(request.url).searchParams.get("to") ?? "";
-      return Response.json({
-        edges: [],
-        node: resolve?.(to) ?? graphNode({ id: to, kind: "artifact" }),
-      } satisfies GraphReferences);
+      return Response.json(referencePage(resolve?.(to) ?? graphNode({ id: to, kind: "artifact" })));
     }),
     emptyTimelineHandler(),
     documentReadHandler(recordOf),

@@ -1348,8 +1348,8 @@ test("the Spec tab's reads refuse as Dispatch refuses a version and a view", asy
 
 test("the Spec tab's part_of read answers each spec's node beside the blocks of its blocks read, and refuses as Dispatch refuses", async () => {
   const { running } = shell();
-  const read = (query: string) => call(running, "GET", `/api/v1/references?${query}`);
-  const invalid = (code: string, error: string) => ({ body: { code, error }, status: 400 });
+  const read = (query: string) => call(running, "GET", `/api/v2/references?${query}`);
+  const page = "limit=200&offset=0";
 
   for (const [key, spec] of SHELL_SPECS) {
     const blocks = (await call(running, "GET", `/api/v2/artifacts/${spec}?include=blocks`))
@@ -1360,9 +1360,12 @@ test("the Spec tab's part_of read answers each spec's node beside the blocks of 
       latest_version_at: string;
       project: string;
     };
-    expect(await read(`kind=part_of&to=${encodeURIComponent(`dispatch://${key}/spec`)}`)).toEqual({
+    expect(
+      await read(`kind=part_of&to=${encodeURIComponent(`dispatch://${key}/spec`)}&${page}`)
+    ).toEqual({
       body: {
-        edges: blocks.blocks,
+        items: blocks.blocks,
+        limit: 200,
         node: {
           changed_at: blocks.latest_version_at,
           changed_by: [blocks.created_by],
@@ -1379,6 +1382,8 @@ test("the Spec tab's part_of read answers each spec's node beside the blocks of 
           state: "live",
           visibility: "project",
         },
+        offset: 0,
+        total: blocks.blocks.length,
       },
       status: 200,
     });
@@ -1389,41 +1394,28 @@ test("the Spec tab's part_of read answers each spec's node beside the blocks of 
     "to=%20&from=%C2%85",
     `${to}&from=dispatch%3A%2F%2FCORE-12`,
   ]) {
-    expect(await read(query)).toEqual(
-      invalid("INVALID_REFERENCE", "exactly one of to or from is required")
-    );
+    expect(await read(query)).toMatchObject({
+      body: { code: "INVALID_REFERENCE", error: "exactly one of to or from is required" },
+      status: 400,
+    });
   }
-  expect(await read(`${to}&kind=part_of&dependency_kind=build&dependency_kind=build`)).toEqual(
-    invalid("INVALID_QUERY", "dependency_kind is given 2 times; it takes one value")
-  );
-  expect(await read(`${to}&kind=part_of&dependency_kind=both&since=-1`)).toEqual(
-    invalid("INVALID_QUERY", 'dependency_kind takes build, runtime; "both" is none of them')
-  );
-  for (const since of ["-1", "one", "1.0", "9223372036854775808"]) {
-    expect(await read(`${to}&kind=part_of&since=${since}&view=all`)).toEqual(
-      invalid("INVALID_SINCE", "since must be an event id")
-    );
-  }
-  for (const view of ["view=all", "view=node&view=node"]) {
-    expect(await read(`${to}&kind=part_of&${view}`)).toEqual(
-      invalid("INVALID_QUERY", "view must be given once, as node")
-    );
-  }
-  for (const query of [
-    `${to}&kind=part_of&view=node`,
-    `${to}&kind=part_of&since=%C2%859223372036854775807`,
-    `${to}&kind=part_of&dependency_kind=runtime`,
-    to,
-    `${to}&kind=part_of,depends_on`,
-    `from=${encodeURIComponent("dispatch://CORE-12/spec")}&kind=part_of`,
-    `to=${encodeURIComponent("dispatch://CORE-404/spec")}&kind=part_of`,
-    `to=${encodeURIComponent("dispatch://CORE-12")}&kind=part_of`,
-  ]) {
+  const unanswered = [
+    `${to}&kind=part_of`,
+    `${to}&kind=part_of&limit=1&offset=0`,
+    `${to}&kind=part_of&limit=200&offset=199`,
+    `${to}&kind=part_of&dependency_kind=runtime&${page}`,
+    `${to}&${page}`,
+    `${to}&kind=part_of,depends_on&${page}`,
+    `from=${encodeURIComponent("dispatch://CORE-12/spec")}&kind=part_of&${page}`,
+    `to=${encodeURIComponent("dispatch://CORE-404/spec")}&kind=part_of&${page}`,
+    `to=${encodeURIComponent("dispatch://CORE-12")}&kind=part_of&${page}`,
+  ];
+  for (const query of unanswered) {
     expect({ query, status: (await read(query)).status }).toEqual({ query, status: 501 });
   }
   const seen = await report(running);
   expect(seen.offContract).toEqual([]);
-  expect(seen.unanswered).toHaveLength(8);
+  expect(seen.unanswered).toHaveLength(unanswered.length);
 });
 
 test("a read-mark PUT is read back for its document and its person alone", async () => {

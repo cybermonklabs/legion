@@ -3,7 +3,6 @@ import type {
   Actor,
   AskRead,
   CommentRead,
-  GraphReferences,
   IssueReferenceSummary,
   MessageWithTrees,
   ReferenceTarget,
@@ -15,6 +14,7 @@ import { movedMessage } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
+import type { ReferenceNode } from "../../api/reference-links";
 import { issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { namesOf, Publisher } from "../issue-page/projection-fixture";
@@ -180,10 +180,9 @@ function blockRead(
   parent: { id: string; kind: string },
   words: string,
   maker: Actor
-): GraphReferences {
+): ReferenceNode {
   const block = reference.slice(reference.indexOf("#b-") + 3);
   return {
-    edges: [],
     node: graphNode({
       block_id: block,
       id: `${parent.kind}/${parent.id}#${block}`,
@@ -197,7 +196,7 @@ function blockRead(
   };
 }
 
-const BLOCKS: ReadonlyMap<string, GraphReferences> = new Map([
+const BLOCKS: ReadonlyMap<string, ReferenceNode> = new Map([
   [
     `${COMMENT}#b-b2`,
     blockRead(`${COMMENT}#b-b2`, { id: COMMENT_ID, kind: "comment" }, COMMENT_BODY, ALICE),
@@ -260,7 +259,7 @@ beforeEach(() => {
           ? Promise.reject(new ApiError(500, { code: "INTERNAL", error: "the store broke" }))
           : Promise.reject(new ApiError(409, { code: "ID_AMBIGUOUS", error: "two asks share it" }))
     ),
-    spyOn(api, "getReferences").mockImplementation((reference: string) => {
+    spyOn(api, "getReferenceNode").mockImplementation((reference: string) => {
       const read = BLOCKS.get(reference);
       return read === undefined
         ? Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no block" }))

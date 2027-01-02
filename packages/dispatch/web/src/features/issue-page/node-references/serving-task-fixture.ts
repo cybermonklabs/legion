@@ -1,12 +1,13 @@
-import type { DisplayTree, GraphReferences, ReferenceTarget } from "@legion/contracts";
+import type { DisplayTree, ReferenceTarget } from "@legion/contracts";
 import { graphNode } from "../../../__tests__/graph-fixture";
+import type { ReferenceLinks } from "../../../api/reference-links";
 
 const STATEMENT = "dispatch://LAY-2/spec#b-r1";
 
 const EXCERPT_RUNES = 480;
 
 export interface ServingTask {
-  readonly edge: NonNullable<GraphReferences["edges"]>[number];
+  readonly edge: NonNullable<ReferenceLinks["edges"]>[number];
   readonly target: ReferenceTarget;
 }
 

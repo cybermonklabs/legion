@@ -6,7 +6,6 @@ import {
   type DispatchEvent,
   type DisplayTree,
   type GraphEdge,
-  type GraphReferences,
   type Issue,
   type IssueDetails,
   MAX_ISSUE_ADVANCES,
@@ -44,6 +43,7 @@ import { accessChangeReads, eventRefreshTargets } from "../../api/event-refresh"
 import { primarySpec } from "../../api/issue-cache";
 import { issueQuery, referenceTargetsQuery, userStateQuery } from "../../api/queries";
 import { isLiveQuery, refreshQueries } from "../../api/query-refresh";
+import type { ReferenceLinks } from "../../api/reference-links";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { appKeymap, useKeymapScope } from "../../hooks/keymap";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
@@ -141,7 +141,7 @@ function withNotes(count: number): IssueDetails {
   return { ...issue, artifacts: [specArtifact, ...notes] };
 }
 
-const NOTHING_REFERENCES: GraphReferences = {
+const NOTHING_REFERENCES: ReferenceLinks = {
   edges: [],
   node: graphNode({
     id: "CORE-1",
@@ -151,7 +151,7 @@ const NOTHING_REFERENCES: GraphReferences = {
   }),
 };
 
-const WAITER_REFERENCES: GraphReferences = {
+const WAITER_REFERENCES: ReferenceLinks = {
   ...NOTHING_REFERENCES,
   edges: [waitingEdge("CORE-5", "Ship the release")],
 };
@@ -159,7 +159,7 @@ const WAITER_REFERENCES: GraphReferences = {
 async function readWhatWaits(
   queryClient: QueryClient,
   getReferences: Mock<typeof api.getReferences>,
-  answer: GraphReferences | ApiError
+  answer: ReferenceLinks | ApiError
 ): Promise<void> {
   if (answer instanceof ApiError) getReferences.mockRejectedValueOnce(answer);
   else getReferences.mockResolvedValue(answer);
@@ -1227,7 +1227,7 @@ test("Details' Blocks is read again when another issue starts waiting on this on
   const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const node = graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference });
-  let edges: GraphReferences["edges"] = [];
+  let edges: ReferenceLinks["edges"] = [];
   const getReferences = spyOn(api, "getReferences").mockImplementation(async () => ({
     edges,
     node,
@@ -1312,7 +1312,7 @@ test("Details' Blocks keeps the titles it drew while the names read of a changed
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
   const waiter = buildDispatchReference({ key: "CORE-5", kind: "issue" });
   const newcomer = buildDispatchReference({ key: "CORE-6", kind: "issue" });
-  let edges: GraphReferences["edges"] = [waitingEdge("CORE-5", "Ship the release")];
+  let edges: ReferenceLinks["edges"] = [waitingEdge("CORE-5", "Ship the release")];
   const getReferences = spyOn(api, "getReferences").mockImplementation(async () => ({
     edges,
     node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
@@ -1440,7 +1440,7 @@ test("Blocked by keeps the titles it drew while the names read of a changed list
 test("Details' Blocks says nothing while its read is out, and None once it answers with none", async () => {
   const { restore } = stubIssueApi();
   const reference = buildDispatchReference({ key: "CORE-1", kind: "issue" });
-  const answer = Promise.withResolvers<GraphReferences>();
+  const answer = Promise.withResolvers<ReferenceLinks>();
   const getReferences = spyOn(api, "getReferences").mockImplementation(() => answer.promise);
   const { unmount } = renderDetails(undefined, OPEN_DRAWER);
 
@@ -1636,7 +1636,7 @@ test("a read that failed on its first load keeps its Retry, with the focus, whil
     ).toBe(blockedBy().getByRole("button", { name: blockedByControlName("CORE-1", 1) }));
 
     const blocksRetry = await blocksRow().findByRole("button", { name: CONTROL_LABELS.retry });
-    const blocksHeld = Promise.withResolvers<GraphReferences>();
+    const blocksHeld = Promise.withResolvers<ReferenceLinks>();
     getReferences.mockImplementationOnce(() => blocksHeld.promise);
     act(() => blocksRetry.focus());
     await user.keyboard("{Enter}");
@@ -6324,7 +6324,7 @@ test.each(TAKEN_AWAY)(
       const state = pinnedState(
         ...(held.pins ?? []).map((id) => conversationItemId("comment", id))
       );
-      const blocking: GraphReferences = {
+      const blocking: ReferenceLinks = {
         edges: (held.waiting ?? []).map((key) => waitingEdge(key, `Waits for ${key}`)),
         node: graphNode({ id: "CORE-1", issue_key: "CORE-1", kind: "issue", ref: reference }),
       };

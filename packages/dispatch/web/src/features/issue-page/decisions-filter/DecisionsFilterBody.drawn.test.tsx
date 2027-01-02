@@ -1242,7 +1242,9 @@ test("a declined ask's note is drawn through the renderer, a reference in it rea
   await warmMarkdownRenderer();
   const cited = "dispatch://CORE-2/spec#b-r1";
   const name = "the queue's drain";
-  const getReferences = spyOn(api, "getReferences").mockImplementation(() => new Promise(() => {}));
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation(
+    () => new Promise(() => {})
+  );
   const view = renderBody(
     {
       ...wholeIssue(),
@@ -1261,7 +1263,7 @@ test("a declined ask's note is drawn through the renderer, a reference in it rea
     await waitFor(() => expect(note()?.textContent).toBe(`Ask about ${name} first.`));
     expect(note()?.querySelector("strong")?.textContent).toBe("first");
   } finally {
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     view.unmount();
   }
 });
@@ -1338,7 +1340,9 @@ test("a decision reaches each statement it shaped, and every entry links to its 
 test("an entry's parent line reads a reference in its parent's words by its target's name", async () => {
   await warmMarkdownRenderer();
   const address = "dispatch://CORE-2/spec#b-r1";
-  const getReferences = spyOn(api, "getReferences").mockImplementation(() => new Promise(() => {}));
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation(
+    () => new Promise(() => {})
+  );
   const view = renderBody(
     {
       children: [
@@ -1357,7 +1361,7 @@ test("an entry's parent line reads a reference in its parent's words by its targ
   try {
     await waitFor(() => expect(line()).toBe("Serve The rows hold first."));
   } finally {
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     view.unmount();
   }
 });
@@ -1436,7 +1440,9 @@ test("a decision's row waits on the page's read for a reference the page asks fo
   const address = "dispatch://CORE-2/spec#b-r1";
   const written = `See ${address} first.`;
   const name = "the queue's drain";
-  const getReferences = spyOn(api, "getReferences").mockImplementation(() => new Promise(() => {}));
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation(
+    () => new Promise(() => {})
+  );
   const view = renderBody(
     {
       children: [statement("s1"), decisionNode("first", { text: written })],
@@ -1448,12 +1454,12 @@ test("a decision's row waits on the page's read for a reference the page asks fo
     rowOf(view, D("first")).querySelector("[data-node-words]")?.textContent ?? "";
   try {
     await waitFor(() => expect(rowWords()).toContain(`See ${NODE_TYPE_NAMES.document} first.`));
-    expect(getReferences, "a row read the reference the page asks for").not.toHaveBeenCalled();
+    expect(getReferenceNode, "a row read the reference the page asks for").not.toHaveBeenCalled();
     view.again({ published: publishedNames(new Map([[address, name]])) });
     await waitFor(() => expect(rowWords()).toContain(`See ${name} first.`));
-    expect(getReferences, "a row read the reference the page named").not.toHaveBeenCalled();
+    expect(getReferenceNode, "a row read the reference the page named").not.toHaveBeenCalled();
   } finally {
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     view.unmount();
   }
 });

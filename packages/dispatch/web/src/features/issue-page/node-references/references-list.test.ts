@@ -1,6 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
-import type { DisplayTree, GraphEdge, GraphReferences, ReferenceTarget } from "@legion/contracts";
+import type { DisplayTree, GraphEdge, ReferenceTarget } from "@legion/contracts";
 import { graphNode } from "../../../__tests__/graph-fixture";
+import type { ReferenceLinks } from "../../../api/reference-links";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { buildDispatchReference } from "../../refs/routes";
 import type { LineNames } from "../one-line";
@@ -70,7 +71,7 @@ function taskRows(tasks: readonly ServingTask[], known: LineNames = NO_KNOWN) {
   );
 }
 
-type ReadEdge = NonNullable<GraphReferences["edges"]>[number];
+type ReadEdge = NonNullable<ReferenceLinks["edges"]>[number];
 
 function edge(fields: {
   at?: string;

@@ -4,7 +4,6 @@ import type {
   ArtifactBlock,
   DecisionLink,
   DocumentRead,
-  GraphReferences,
   IssueDecisions,
   Version,
 } from "@legion/contracts";
@@ -19,6 +18,7 @@ import {
 } from "../../__tests__/proof-document";
 import { answerRoute } from "../../__tests__/send-answers";
 import { api, type WriteBounds } from "../../api/client";
+import type { ReferenceLinks } from "../../api/reference-links";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import type { DecisionsRead } from "../issue/decision-entries";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -115,7 +115,7 @@ function part(blockId: string, changedVersion: number, text: string) {
   };
 }
 
-const parts: GraphReferences = {
+const parts: ReferenceLinks = {
   edges: [
     part("h-plan", 1, "## Plan"),
     part("p-plan", 2, "Ship it in two steps."),

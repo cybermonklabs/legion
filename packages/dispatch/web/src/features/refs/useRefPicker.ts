@@ -1,4 +1,4 @@
-import type { ArtifactWithTrees, GraphReferences } from "@legion/contracts";
+import type { ArtifactWithTrees } from "@legion/contracts";
 import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { useListboxRows } from "@legion/design/ui";
@@ -7,6 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
+import type { ReferenceLinks } from "../../api/reference-links";
 import { issueProject } from "../../lib/issue-key";
 import { readRecents } from "../search/recents";
 import { searchResultKind, searchResultProse, searchResultTitle } from "../search/search-model";
@@ -234,7 +235,7 @@ function blockDetail(
 function blockRows(
   holder: Pick<RefPickerRow, "kind" | "label">,
   address: string,
-  references: GraphReferences
+  references: ReferenceLinks
 ): RefPickerRow[] {
   const route = parseNodeReference(address);
   if (route === undefined) return [];

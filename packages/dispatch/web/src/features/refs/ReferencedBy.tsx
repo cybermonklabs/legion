@@ -1,9 +1,10 @@
-import type { DisplayTree, GraphEdge, GraphReferences } from "@legion/contracts";
+import type { DisplayTree, GraphEdge } from "@legion/contracts";
 import { Button, DisclosureButton, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { Ref, RefObject } from "react";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import type { ReferenceLinks } from "../../api/reference-links";
 import { Timestamp } from "../../components/list/age";
 import { QueryError, type QueryErrorProps } from "../../components/QueryError";
 import { ListMoreControl, type ListMoreValue, ShowMore } from "../../components/ShowMore";
@@ -101,7 +102,7 @@ function referencePath(reference: string | undefined, block?: string): SourcePat
   };
 }
 
-type ReadEdge = NonNullable<GraphReferences["edges"]>[number];
+type ReadEdge = NonNullable<ReferenceLinks["edges"]>[number];
 
 interface SourceGroup {
   readonly edges: ReadEdge[];

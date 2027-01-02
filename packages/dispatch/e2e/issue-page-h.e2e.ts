@@ -229,7 +229,7 @@ test("Details opens on the properties and holds no conversation @phone", async (
       const urls = traffic.urls;
       const threeRef = `ref=${buildDispatchReference({ key: three, kind: "issue" })}`;
       const blocksRead = (url: string) =>
-        url.includes("/api/v1/references?") && url.includes("kind=blocked_by");
+        url.includes("/api/v2/references?") && url.includes("kind=blocked_by");
       const titlesRead = (url: string) =>
         url.includes("/api/v1/reference-targets?") && url.includes(threeRef);
       const githubRead = (url: string) => new URL(url).pathname.startsWith("/api/github/rest/");

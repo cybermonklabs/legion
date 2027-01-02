@@ -5158,7 +5158,7 @@ function renderLandingHistory(entries: string[]) {
 
 test("IssuePage reads an item whose address writes its id whole without resolving anything", async () => {
   const restore = stubIssuePage(issue);
-  const getReferences = spyOn(api, "getReferences");
+  const getReferenceNode = spyOn(api, "getReferenceNode");
   const getComment = spyOn(api, "getComment").mockResolvedValue({
     comment: shortIdComment,
     replies: [],
@@ -5169,14 +5169,14 @@ test("IssuePage reads an item whose address writes its id whole without resolvin
     await waitFor(() => expect(getComment).toHaveBeenCalledWith(WHOLE_ID));
     await screen.findByRole("tab", { name: /Conversation/ });
     expect(getComment.mock.calls).toEqual([[WHOLE_ID]]);
-    expect(getReferences).not.toHaveBeenCalled();
+    expect(getReferenceNode).not.toHaveBeenCalled();
     expect(screen.getByTestId("current-route").textContent).toBe(
       `/issues/CORE-1/comments/${WHOLE_ID}`
     );
   } finally {
     view.unmount();
     getComment.mockRestore();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     restore();
   }
 });
@@ -5184,8 +5184,7 @@ test("IssuePage reads an item whose address writes its id whole without resolvin
 test("IssuePage resolves an address that writes an id short and replaces it with the whole id", async () => {
   const user = userEvent.setup();
   const restore = stubIssuePage(issue);
-  const getReferences = spyOn(api, "getReferences").mockResolvedValue({
-    edges: [],
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockResolvedValue({
     node: graphNode({
       id: WHOLE_ID,
       kind: "comment",
@@ -5204,9 +5203,7 @@ test("IssuePage resolves an address that writes an id short and replaces it with
         `/issues/CORE-1/comments/${WHOLE_ID}`
       )
     );
-    expect(getReferences).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${SHORT_ID}`, {
-      view: "node",
-    });
+    expect(getReferenceNode).toHaveBeenCalledWith(`dispatch://CORE-1/comment/${SHORT_ID}`);
     await waitFor(() => expect(getComment.mock.calls).toEqual([[WHOLE_ID]]));
     await user.click(screen.getByRole("button", { name: "Go back" }));
     await waitFor(() =>
@@ -5215,14 +5212,14 @@ test("IssuePage resolves an address that writes an id short and replaces it with
   } finally {
     view.unmount();
     getComment.mockRestore();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     restore();
   }
 });
 
 test("IssuePage lists every item an ambiguous id names, each linking to its whole id", async () => {
   const restore = stubIssuePage(issue);
-  const getReferences = spyOn(api, "getReferences").mockRejectedValue(
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockRejectedValue(
     new ApiError(409, {
       candidates: [
         {
@@ -5260,14 +5257,14 @@ test("IssuePage lists every item an ambiguous id names, each linking to its whol
   } finally {
     view.unmount();
     getComment.mockRestore();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     restore();
   }
 });
 
 test("IssuePage lists a match the reader cannot open by its kind alone, with no empty line", async () => {
   const restore = stubIssuePage(issue);
-  const getReferences = spyOn(api, "getReferences").mockRejectedValue(
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockRejectedValue(
     new ApiError(409, {
       candidates: [
         {
@@ -5294,7 +5291,7 @@ test("IssuePage lists a match the reader cannot open by its kind alone, with no 
     expect(unreadable.querySelector("a")).toBeNull();
   } finally {
     view.unmount();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     restore();
   }
 });
@@ -5302,7 +5299,7 @@ test("IssuePage lists a match the reader cannot open by its kind alone, with no 
 test("IssuePage lists a deleted match as deleted and marks an edited one", async () => {
   const restore = stubIssuePage(issue);
   const thirdId = "4c9f3e12-9999-4aaa-8bbb-cccccccccccc";
-  const getReferences = spyOn(api, "getReferences").mockRejectedValue(
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockRejectedValue(
     new ApiError(409, {
       candidates: [
         {
@@ -5356,14 +5353,14 @@ test("IssuePage lists a deleted match as deleted and marks an edited one", async
     expect(standing.row.querySelector("[data-post-deleted]")).toBeNull();
   } finally {
     view.unmount();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     restore();
   }
 });
 
 test("IssuePage marks a match deleted, and another edited, once their corrections reach the list it drew before them", async () => {
   const restore = stubIssuePage(issue);
-  const getReferences = spyOn(api, "getReferences").mockRejectedValue(
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockRejectedValue(
     new ApiError(409, {
       candidates: [
         {
@@ -5399,7 +5396,7 @@ test("IssuePage marks a match deleted, and another edited, once their correction
 
   try {
     await screen.findByRole("link", { name: "The first note" });
-    const reads = getReferences.mock.calls.length;
+    const reads = getReferenceNode.mock.calls.length;
     act(() => {
       markCorrectedPost(queryClient, correction("comment", WHOLE_ID, false));
       markCorrectedPost(queryClient, correction("comment", OTHER_ID, true));
@@ -5409,7 +5406,7 @@ test("IssuePage marks a match deleted, and another edited, once their correction
       deletedWords: view.container.textContent?.includes("The first note"),
       edited: row(OTHER_ID)?.textContent,
       list: screen.queryByText("Several items match that link") !== null,
-      reads: getReferences.mock.calls.length,
+      reads: getReferenceNode.mock.calls.length,
     }).toEqual({
       deletedWords: false,
       edited: "CommentCORE-1 · editedThe other note",
@@ -5418,14 +5415,14 @@ test("IssuePage marks a match deleted, and another edited, once their correction
     });
   } finally {
     view.unmount();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     restore();
   }
 });
 
 test("IssuePage shows its not-found view for an id prefix that names nothing", async () => {
   const restore = stubIssuePage(issue);
-  const getReferences = spyOn(api, "getReferences").mockRejectedValue(
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockRejectedValue(
     new ApiError(404, { code: "NOT_FOUND", error: `no comment at ${SHORT_ID}` })
   );
   const getComment = spyOn(api, "getComment");
@@ -5437,7 +5434,7 @@ test("IssuePage shows its not-found view for an id prefix that names nothing", a
   } finally {
     view.unmount();
     getComment.mockRestore();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     restore();
   }
 });

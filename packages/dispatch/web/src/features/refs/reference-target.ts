@@ -3,7 +3,6 @@ import type {
   AskRead,
   CommentRead,
   DisplayTree,
-  GraphReferences,
   IssueReferenceSummary,
 } from "@legion/contracts";
 import type { ArchitectureComponentRead } from "@legion/contracts/dispatch-api-v2";
@@ -30,6 +29,7 @@ import {
   usersQuery,
 } from "../../api/queries";
 import { useFailedRead } from "../../api/query-client";
+import type { ReferenceNode } from "../../api/reference-links";
 import { artifactVersionUrl } from "../artifacts/version-address";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { useAgentText } from "./AgentName";
@@ -165,7 +165,7 @@ export interface ReferenceData {
   readonly ask: AskRead | undefined;
   readonly comment: CommentRead | undefined;
   readonly message: CommentRead | undefined;
-  readonly block: GraphReferences | undefined;
+  readonly block: ReferenceNode | undefined;
   readonly component: ArchitectureComponentRead | undefined;
   readonly sessionTitle: string | undefined;
   readonly sessionKnown: boolean;
@@ -515,11 +515,11 @@ export function useReferenceData(
   };
 }
 
-export function blockText(node: GraphReferences["node"]): string | undefined {
+export function blockText(node: ReferenceNode["node"]): string | undefined {
   return node.pin === undefined ? node.text : node.pin.text;
 }
 
-export function blockTextTree(node: GraphReferences["node"]): DisplayTree | undefined {
+export function blockTextTree(node: ReferenceNode["node"]): DisplayTree | undefined {
   return node.pin === undefined ? node.text_tree : node.pin.text_tree;
 }
 

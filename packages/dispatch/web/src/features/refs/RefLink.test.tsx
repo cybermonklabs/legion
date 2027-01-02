@@ -51,8 +51,7 @@ beforeAll(async () => {
 beforeEach(() => {
   spies.push(
     spyOn(api, "getIssueSummary").mockResolvedValue(summary),
-    spyOn(api, "getReferences").mockResolvedValue({
-      edges: [],
+    spyOn(api, "getReferenceNode").mockResolvedValue({
       node: graphNode({
         block_id: "p1",
         id: "core-spec",
@@ -212,7 +211,7 @@ test.each([
   "dispatch://CORE-1/artifact/design#b-p1@v3",
   "dispatch://CORE-1/artifact/absent",
 ])("a linked picture of missing target %s is not a link", async (reference) => {
-  const getReferences = spyOn(api, "getReferences").mockRejectedValue(
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockRejectedValue(
     new ApiError(404, { code: "NOT_FOUND", error: "No block p1" })
   );
   const view = body(`See [![badge](https://example.com/badge.png)](${reference}) here.`);
@@ -223,7 +222,7 @@ test.each([
     expect(image).toHaveAttribute("src", "https://example.com/badge.png");
   } finally {
     view.unmount();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
   }
 });
 
@@ -234,7 +233,7 @@ test.each([
   ["dispatch://CORE-1/artifact/design#b-p1@v9", null],
   ["dispatch://CORE-1/artifact/absent#b-p1@v1", null],
 ])("words linked to %s, whose block is not found, open %p", async (reference, href) => {
-  const getReferences = spyOn(api, "getReferences").mockRejectedValue(
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockRejectedValue(
     new ApiError(404, { code: "NOT_FOUND", error: "No block p1" })
   );
   const view = body(
@@ -243,13 +242,13 @@ test.each([
   try {
     const source = within(view.container).getByText("Source document").closest("a");
     const absent = within(view.container).getByText("no document").closest("a");
-    await waitFor(() => expect(getReferences).toHaveBeenCalled());
+    await waitFor(() => expect(getReferenceNode).toHaveBeenCalled());
     await waitFor(() => expect(absent).not.toHaveAttribute("href"));
     await waitFor(() => expect(source?.getAttribute("href") ?? null).toBe(href));
     expect(within(view.container).getByText("The words that were quoted")).toBeVisible();
   } finally {
     view.unmount();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
   }
 });
 

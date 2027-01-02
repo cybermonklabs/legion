@@ -1,11 +1,12 @@
 import { afterEach, beforeAll, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
-import type { GraphEdge, GraphReferences } from "@legion/contracts";
+import type { GraphEdge } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
+import type { ReferenceLinks } from "../../api/reference-links";
 import {
   borderDefault,
   linkHoverText,
@@ -89,7 +90,7 @@ function itemEdge(issueKey: string, kind: BlockItemKind, id: string, text: strin
 
 const OWN_COMMENT_REFERENCE = `dispatch://CORE-1/comment/${OWN_COMMENT}`;
 
-const READ: GraphReferences = {
+const READ: ReferenceLinks = {
   edges: [
     itemEdge("CORE-1", "comment", OWN_COMMENT, WORDS.ownComment),
     {

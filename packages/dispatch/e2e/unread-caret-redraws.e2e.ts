@@ -148,7 +148,7 @@ for (const path of paths) {
         answer = await holdReads(
           page,
           (read) =>
-            read.pathname === "/api/v1/references" &&
+            read.pathname === "/api/v2/references" &&
             read.searchParams.get("kind") === "part_of" &&
             read.searchParams.get("to") === `dispatch://${issue.key}/spec`
         );

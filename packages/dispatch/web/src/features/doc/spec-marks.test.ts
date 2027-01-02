@@ -1,12 +1,7 @@
 import { expect, test } from "bun:test";
-import type {
-  ArtifactBlock,
-  DecisionEntry,
-  DecisionLink,
-  GraphReferences,
-  IssueDecisions,
-} from "@legion/contracts";
+import type { ArtifactBlock, DecisionEntry, DecisionLink, IssueDecisions } from "@legion/contracts";
 import { graphNode } from "../../__tests__/graph-fixture";
+import type { ReferenceLinks } from "../../api/reference-links";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import {
   changedSinceRead,
@@ -133,7 +128,7 @@ test("a block is marked by its link's stale alone, never by its own change since
   expect(staleSpecBlocks(changedSinceTie, "CORE-1/spec")).toEqual([]);
 });
 
-const references: GraphReferences = {
+const references: ReferenceLinks = {
   edges: [
     {
       created_at: "2026-10-01T00:00:00Z",

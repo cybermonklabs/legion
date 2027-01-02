@@ -1,15 +1,11 @@
-import type {
-  ArtifactBlock,
-  DecisionEntry,
-  GraphReferences,
-  IssueDecisions,
-} from "@legion/contracts";
+import type { ArtifactBlock, DecisionEntry, IssueDecisions } from "@legion/contracts";
 import type { BlockMark } from "@legion/proof-editor";
 import { replaceEqualDeep, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { api, documentReadRequest } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { ShownArtifact } from "../../api/read-shapes";
+import type { ReferenceLinks } from "../../api/reference-links";
 import { changedSinceReadMark, staleBlockMark } from "../../theme/classes";
 import { isDecisionEntry, withEntries } from "../issue/decision-entries";
 import { referencesOfKindQuery } from "../refs/reference-queries";
@@ -79,7 +75,7 @@ export function staleSpecBlocks(decisions: IssueDecisions | undefined, refKey?: 
   return stale;
 }
 
-export function specBlockParts(references: GraphReferences): SpecBlockPart[] {
+export function specBlockParts(references: ReferenceLinks): SpecBlockPart[] {
   return (references.edges ?? []).flatMap((edge) => {
     const blockId = edge.node.block_id;
     if (edge.kind !== "part_of" || edge.node.kind !== "block" || blockId === undefined) return [];

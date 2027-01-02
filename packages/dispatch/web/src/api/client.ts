@@ -81,7 +81,7 @@ import type {
   CommentBodyV2,
   MeInbox,
 } from "@legion/contracts/dispatch-api-v2";
-import { everyRow, type ListPage } from "@legion/contracts/whole-list";
+import { everyRow, type ListPage, WHOLE_LIST_PAGE } from "@legion/contracts/whole-list";
 import {
   type BrowserRequestTiming,
   type InboxPressRoute,
@@ -115,8 +115,16 @@ import {
 import { reachable, routeOf, unreachable } from "./reachability";
 import { type ReadContext, readContext, sameRead, waitForStart } from "./read-purpose";
 import type { AgentCommentRow, DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
+import {
+  type ReferenceLinks,
+  type ReferenceNode,
+  type ReferencePage,
+  referenceEdgeKey,
+  referenceNodeOf,
+} from "./reference-links";
 import { webRequestHeaders } from "./request-context";
 import type { AskRead, CommentRead } from "./types";
+import { wholeList } from "./whole-list";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
@@ -1202,6 +1210,13 @@ export interface MyInboxRead {
   readonly answer: MeInbox;
   readonly asOf: string;
 }
+
+const wholeReferences = wholeList({
+  keptChanging: LIST_KEPT_CHANGING,
+  keyOf: referenceEdgeKey,
+  limit: WHOLE_LIST_PAGE,
+  rowsOf: ({ items }: ReferencePage) => items,
+});
 
 function everyListRow<Row>(
   readPage: (page: { limit: number; offset: number }) => Promise<ListPage<Row>>,
@@ -2708,12 +2723,16 @@ export class DispatchApiClient {
     }
   }
 
-  getReferences(reference: string, options: { kind?: string; view?: "node" } = {}) {
-    return this.read(
-      "/api/v1/references",
-      {},
-      { kind: options.kind, to: reference, view: options.view }
+  async getReferences(reference: string, options: { kind?: string } = {}): Promise<ReferenceLinks> {
+    const kind = options.kind === undefined ? undefined : [options.kind];
+    const { first, rows } = await wholeReferences((page) =>
+      this.read("/api/v2/references", {}, { kind, to: reference, ...page })
     );
+    return { ...referenceNodeOf(first), edges: rows };
+  }
+
+  async getReferenceNode(reference: string): Promise<ReferenceNode> {
+    return referenceNodeOf(await this.read("/api/v2/references", {}, { to: reference, limit: 1 }));
   }
 
   getReferencedByPage(

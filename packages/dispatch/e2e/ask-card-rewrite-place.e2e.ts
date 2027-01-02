@@ -2576,7 +2576,7 @@ for (const { action, place, fits } of [
           afterReload((url) => readsBlocks(url, seeded.artifactId)),
           afterReload(
             (url) =>
-              url.pathname === "/api/v1/references" &&
+              url.pathname === "/api/v2/references" &&
               url.searchParams.get("kind") === "part_of" &&
               url.searchParams.get("to") === `dispatch://${seeded.issueKey}/spec`
           ),

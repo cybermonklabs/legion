@@ -1535,11 +1535,10 @@ test("a block reference reads as the headline of its text: the pinned version's,
     text: "Ship it on **Monday**.",
     text_tree: displayTree("Ship it on **Monday**."),
   };
-  const getReferences = spyOn(api, "getReferences").mockImplementation((reference) =>
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation((reference) =>
     Promise.resolve(
       reference.endsWith("@v2")
         ? {
-            edges: [],
             node: {
               ...node,
               pin: {
@@ -1551,7 +1550,7 @@ test("a block reference reads as the headline of its text: the pinned version's,
               },
             },
           }
-        : { edges: [], node }
+        : { node }
     )
   );
   const view = render(
@@ -1573,7 +1572,7 @@ test("a block reference reads as the headline of its text: the pinned version's,
     expect(pinned).toHaveAttribute("data-dispatch-ref", "dispatch://CORE-1/spec#b-p1@v2");
     expect(getIssue).not.toHaveBeenCalled();
   } finally {
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     getIssue.mockRestore();
     getIssueSummary.mockRestore();
     view.unmount();
@@ -1585,7 +1584,6 @@ test("a block reference to a deleted post keeps the words its author wrote, and 
   const comment = "11111111-1111-4111-8111-111111111111";
   const block = (id: string) => `dispatch://CORE-1/comment/${comment}#b-${id}`;
   const node = (id: string, fields: Record<string, unknown>) => ({
-    edges: [],
     node: {
       ...graphNodeFields(),
       block_id: id,
@@ -1598,7 +1596,7 @@ test("a block reference to a deleted post keeps the words its author wrote, and 
       ...fields,
     },
   });
-  const getReferences = spyOn(api, "getReferences").mockImplementation((reference) => {
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation((reference) => {
     if (reference === block("b1")) {
       return Promise.resolve(
         node("b1", {
@@ -1645,12 +1643,12 @@ test("a block reference to a deleted post keeps the words its author wrote, and 
   try {
     await waitFor(() => expect(link("b1")).toBe("CORE-1 · block of a comment by alice · edited"));
     await waitFor(() => expect(getComment).toHaveBeenCalledWith(comment));
-    expect(getReferences).toHaveBeenCalledWith(block("b2"), { view: "node" });
+    expect(getReferenceNode).toHaveBeenCalledWith(block("b2"));
     expect(link("b2")).toBe(block("b2"));
     expect(link("b3")).toBe(block("b3"));
   } finally {
     getComment.mockRestore();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     view.unmount();
   }
 });
@@ -3947,8 +3945,8 @@ test("a link whose title is cut draws no second full stop after its …, and dra
     text_tree: displayTree(text),
   };
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issueSummary([]));
-  const read = Promise.withResolvers<Awaited<ReturnType<typeof api.getReferences>>>();
-  const getReferences = spyOn(api, "getReferences").mockReturnValue(read.promise);
+  const read = Promise.withResolvers<Awaited<ReturnType<typeof api.getReferenceNode>>>();
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockReturnValue(read.promise);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MarkdownBody
@@ -3967,7 +3965,7 @@ test("a link whose title is cut draws no second full stop after its …, and dra
   try {
     const link = await view.findByRole("link", { name: reference });
     expect(view.container.textContent).toBe(`Asked in ${reference}. Pick one.`);
-    read.resolve({ edges: [], node });
+    read.resolve({ node });
     await waitFor(() =>
       expect(link.textContent).toBe("Does a reply in the side panel start a new turn, or is it th…")
     );
@@ -3987,7 +3985,7 @@ test("a link whose title is cut draws no second full stop after its …, and dra
     expect(view.container.textContent).toBe(`Asked in ${reworded}. Pick one.`);
   } finally {
     view.unmount();
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     getIssueSummary.mockRestore();
   }
 });

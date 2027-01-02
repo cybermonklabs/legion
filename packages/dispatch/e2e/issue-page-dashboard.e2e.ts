@@ -683,7 +683,7 @@ test("Details on a focused ask reads that ask and its references", async ({ brow
         const url = new URL(sent.path, "http://dashboard");
         return (
           sent.method === "GET" &&
-          url.pathname === "/api/v1/references" &&
+          url.pathname === "/api/v2/references" &&
           url.searchParams.get("to") === reference
         );
       }).length;
@@ -725,7 +725,7 @@ test("Details on a focused ask reads that ask and its references", async ({ brow
     await expect(references).toHaveAttribute("aria-expanded", "true");
     await expect
       .poll(referenceReads, {
-        message: `opening the question's references sent no GET /api/v1/references?to=${reference}`,
+        message: `opening the question's references sent no GET /api/v2/references?to=${reference}`,
       })
       .toBeGreaterThan(0);
   });

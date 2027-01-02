@@ -932,19 +932,21 @@ test("a step's row waits on the page's read for a reference the page asks for", 
   const address = "dispatch://CORE-2/spec#b-r1";
   const words = `See ${address} first.`;
   const name = "the queue's drain";
-  const getReferences = spyOn(api, "getReferences").mockImplementation(() => new Promise(() => {}));
+  const getReferenceNode = spyOn(api, "getReferenceNode").mockImplementation(
+    () => new Promise(() => {})
+  );
   const root = issue([{ ...task("t1"), text: words }]);
   const view = renderBody(root, { published: publishedNames(new Map(), { asked: [address] }) });
   const rowWords = () => rowOf(view, "t1").querySelector("[data-node-words]")?.textContent ?? "";
   try {
     await showSteps(view);
     await waitFor(() => expect(rowWords()).toContain(`See ${NODE_TYPE_NAMES.document} first.`));
-    expect(getReferences, "a row read the reference the page asks for").not.toHaveBeenCalled();
+    expect(getReferenceNode, "a row read the reference the page asks for").not.toHaveBeenCalled();
     view.redraw(root, ANSWERED, publishedNames(new Map([[address, name]])));
     await waitFor(() => expect(rowWords()).toContain(`See ${name} first.`));
-    expect(getReferences, "a row read the reference the page named").not.toHaveBeenCalled();
+    expect(getReferenceNode, "a row read the reference the page named").not.toHaveBeenCalled();
   } finally {
-    getReferences.mockRestore();
+    getReferenceNode.mockRestore();
     view.unmount();
   }
 });
