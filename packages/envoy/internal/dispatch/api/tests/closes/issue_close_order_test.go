@@ -17,7 +17,7 @@ import (
 
 func TestACloseReadsNoOrder(t *testing.T) {
 	t.Parallel()
-	const spread = 50
+	const spread, ceiling = 50, 300
 	orders := map[string]int{"FEW": 20, "MANY": 600}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	closing := map[string][]string{}
@@ -44,9 +44,9 @@ func TestACloseReadsNoOrder(t *testing.T) {
 				apitest.RequireTaken(t, "close "+closing[project][at], route.send(t, closer, closing[project][at], "done"), http.StatusOK)
 				read[project] = apitest.TableRowsRead(t, single, "issues") - before
 			}
-			if few, many := read["FEW"], read["MANY"]; few <= 0 || many <= 0 || max(few, many)-min(few, many) > spread {
-				t.Errorf("a close read %d rows of issues with %d in the order and %d with %d, want both above zero and at most %d apart",
-					few, orders["FEW"], many, orders["MANY"], spread)
+			if few, many := read["FEW"], read["MANY"]; few <= 0 || many <= 0 || max(few, many) > ceiling || max(few, many)-min(few, many) > spread {
+				t.Errorf("a close read %d rows of issues with %d in the order and %d with %d, want each above zero and at most %d, and the two at most %d apart",
+					few, orders["FEW"], many, orders["MANY"], ceiling, spread)
 			}
 		})
 	}
