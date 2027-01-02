@@ -13,6 +13,7 @@ The script reads it there, and takes only the part of that command.
 
 The issue texts are in `scripts/e2e/agent-report-texts/`: `refused.md` and `replaced-waiting.md` for the cases of those names, `no-answer.md` for `no-answer-pull`, `waiting.md` for the cases whose names begin with `wait`, `work.md` for every other case.
 The fault starts when the implementer has its task, because it reads the task from Dispatch.
+In `refused` it starts when the implementer has also read the ask block in the issue: a plan cannot hold an ask block, so the task sends the agent to the issue for it.
 
 **Two controls come first.**
 Run them before every other case of a slot, and run no other case when one of them does not hold.
