@@ -1569,7 +1569,9 @@ func TestListenerReadyWaitsUntriedWhileEveryFirstTryIsTaken(t *testing.T) {
 		rig.deps.wakes.slots <- struct{}{}
 	}
 	next := rig.clock.Now().Add(interval)
-	startListenerReadyReports(t.Context(), rig.deps.wakes, rig.cfg.logger, interval)
+	raising, stopRaising := context.WithCancel(t.Context())
+	defer stopRaising()
+	startListenerReadyReports(raising, rig.deps.wakes, rig.cfg.logger, interval)
 	key := ""
 	for tick := range ticks {
 		rig.clock.AwaitArmedAt(t, fmt.Sprintf("the loop's wait after tick %d", tick), next)
@@ -1581,6 +1583,14 @@ func TestListenerReadyWaitsUntriedWhileEveryFirstTryIsTaken(t *testing.T) {
 		rig.clock.Set(next)
 		next = next.Add(interval)
 	}
+	// A loop that looks once the keeper has sent the report raises another, which waits for a pass
+	// that no later move of the clock brings.
+	rig.clock.AwaitArmedAt(t, "the loop's wait after the last tick", next)
+	stopRaising()
+	testwait.Until(t, "the loop to end", func() ([]time.Time, bool) {
+		armed := rig.clock.Armed()
+		return armed, !slices.ContainsFunc(armed, next.Equal)
+	})
 	rig.nextPass(t)
 	awaitNothingUnsent(t, rig.keeper)
 	if stored := storedWakeCopies(t, rig.client, wakeKindReady, "")[bus.LegionWakeTopic]; len(stored) == 0 || stored[0].msgID != key {
