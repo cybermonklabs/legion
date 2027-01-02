@@ -39,7 +39,7 @@ type recordProof struct {
 }
 
 // schemaObject is one object of a database's schema as readSchema reads it: its kind, its name, and
-// a definition that differs whenever the object does.
+// its definition, which holds what catalogSchema takes of the object.
 type schemaObject struct{ kind, name, definition string }
 
 // readSchema is readCatalogSchema; a test replaces it to make the read fail.
@@ -309,9 +309,11 @@ var countedCatalogs = []string{
 const countKind = "count"
 
 // catalogSchema reads, as rows of kind, name and definition, the schema of the database in every
-// namespace, pg_catalog, information_schema and pg_toast among them. Each row kind reads the whole
-// catalog row of its object, as the MD5 of the row's jsonb less the columns named below, beside the
-// parts it reads by name:
+// namespace, pg_catalog, information_schema and pg_toast among them. Each row kind but those of the
+// settings, comments, security labels, initial privileges and dependencies takes the whole catalog row
+// of its object, beside the parts it reads by name: as the MD5 of the row's jsonb less the columns
+// named below; as the MD5 of the row's text, for a function and a rule; or as the row's text, for a
+// type and for each row of schemaCatalogs. It reads:
 //   - each schema, and each temporary schema (pg_temp_N, pg_toast_temp_N) whose owner is not the
 //     bootstrap superuser (OID 10) or that has privileges;
 //   - each relation other than an index or TOAST table, with its sequence parameters, partition key,
@@ -319,27 +321,41 @@ const countKind = "count"
 //     its row type and that type's array type, and its TOAST table with the TOAST table's columns;
 //   - each column with its default;
 //   - each index with its pg_class row, its columns and its parents;
-//   - each table and domain constraint, each trigger, internal or not, each policy, and each rule as the
-//     MD5 of its row;
-//   - each function as the MD5 of its pg_proc row, with pg_get_functiondef where the database made it,
-//     and with its pg_aggregate row where it is an aggregate;
+//   - each table and domain constraint, each trigger, internal or not, each policy, and each rule;
+//   - each function, with pg_get_functiondef where the database made it and it is no aggregate, and
+//     with its pg_aggregate row where it is an aggregate;
 //   - each type other than a relation's row type or an array type, with its enum labels, range and
 //     array type;
-//   - each event trigger and extension; each comment, security label and initial privilege in
-//     pg_description, pg_seclabel and pg_init_privs; each text search mapping; and the owner and
-//     privileges of each large object;
-//   - each dependency, by the names of both objects, or by their IDs where an object does not exist;
-//     and each shared dependency, of every database and of shared objects (dbid 0), in the same way,
-//     with the name of its database where that is another, and with its object by its IDs where the
-//     object is in another database's catalogs, which this read cannot see;
-//   - this database, each of its settings, each role's setting in every database, and each
-//     subscription of this database;
-//   - each comment and security label on a shared object but those on a database other than this one
-//     and on a subscription other than this database's, with the object by its IDs where it is no
-//     shared object;
+//   - each event trigger and extension; each text search mapping; and the owner and privileges of
+//     each large object;
+//   - this database; each of its settings, and each role's setting in every database, by the role and
+//     the settings;
+//   - each subscription of this database;
 //   - each role through pg_roles, which holds no password, and each role membership, tablespace and
 //     privilege on a parameter;
-//   - every row of schemaCatalogs.
+//   - every row of schemaCatalogs, by pg_describe_object's name;
+//   - each comment, security label and initial privilege in pg_description, pg_seclabel and
+//     pg_init_privs, and each comment and security label on a shared object but those on a database
+//     other than this one and on a subscription other than this database's: of the row it takes only
+//     the name of its object, and the comment, the label with its provider, or the privilege type and
+//     privileges;
+//   - each dependency, by the names of both objects, and each shared dependency, of every database and
+//     of shared objects (dbid 0), by the names of both objects, with the name of its database where
+//     that is another: of the row it takes only those names and the dependency type.
+//
+// A row of pg_description, pg_seclabel, pg_init_privs or pg_depend names each object with
+// pg_describe_object and the row's sub-ID. A row of pg_shdescription, pg_shseclabel or pg_shdepend
+// names an object with pg_describe_object where its class is one of sharedClasses, or, for the object
+// of a shared dependency of this database, a catalog of this database; the object of a shared
+// dependency takes the row's objsubid, and each other object, whose row holds no sub-ID, takes 0. Each
+// row names any other object by its IDs, such as an object in another database's catalogs, which this
+// read cannot see, and names an object by its IDs where pg_describe_object gives no name. So the read
+// cannot see two in-place edits, which only a direct write of a catalog makes and which change no
+// count: an edit of objsubid or refobjsubid, for a class with no sub-objects, on a row that it names
+// with pg_describe_object, in pg_depend, pg_shdepend, pg_description, pg_seclabel and pg_init_privs,
+// since pg_describe_object gives such an object the same name whatever the sub-ID; and a pg_shdepend
+// dbid changed from 0 to this database, or back, where the object is a shared object, since the name
+// holds a database only where that is another.
 //
 // The columns it leaves out change without a schema change: a relation's relfilenode, relpages,
 // reltuples, relallvisible, relallfrozen, relfrozenxid and relminmxid, which VACUUM, ANALYZE and a

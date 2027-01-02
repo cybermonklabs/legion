@@ -36,7 +36,8 @@ import (
 // namespace, with the roles, settings and privileges of the database, a count of the rows of each
 // catalog it reads, and, for each cell of the references that the shared catalogs' rows hold, a count
 // of the rows whose reference names no object; catalogSchema in proof.go says which rows it reads
-// and counts, and which it leaves out and why. Without -replay, a standalone check refuses, and a
+// and counts, what it takes of each row it reads, which rows it leaves out and why, and which two
+// in-place edits of a catalog it cannot see. Without -replay, a standalone check refuses, and a
 // --static check lists the proof as left to the replay. Such a record suits a migration that changes
 // nothing in the schema of each previous release that it can meet, such as one that makes an object
 // only where it is missing.
