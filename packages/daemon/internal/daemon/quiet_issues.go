@@ -49,9 +49,13 @@ type quietOwe func(ctx context.Context, tx pgx.Tx, key string) (bool, error)
 // between half of it and all of it. It is a variable so that a test can shorten it.
 var quietBootRetry = 30 * time.Second
 
+// quietBootFailed is the log line of a boot read of the owner records that failed.
+const quietBootFailed = "quiet: the boot read of the owner records failed; it is tried again, and until then a wake only writes the resume it owes into the owner record, which the boot read finds"
+
 // startQuiet starts the quiet decision of the runtime's issues, fed by the agents' launchers and the own-job read,
 // and reads what is recorded of their sleep, again after each failure until it is read or life ends. Until then the
-// decision arms no timer and keeps each wake unacknowledged. It ends with life.
+// decision arms no timer and starts no settle: a wake is acknowledged once its transaction has written the resume
+// that it owes into the owner record (issueWake), and the boot read resumes that actor. It ends with life.
 func startQuiet(life context.Context, cfg quiet.Config, own *ownJobPods, runs *taskwayRuns, owe quietOwe) *quiet.Decider {
 	if runs == nil {
 		return nil
@@ -66,7 +70,7 @@ func startQuiet(life context.Context, cfg quiet.Config, own *ownJobPods, runs *t
 			if err == nil || errors.Is(err, quiet.ErrClosed) {
 				return
 			}
-			cfg.Log.Error("quiet: the boot read of the issues recorded asleep failed; it is tried again, and no wake is acknowledged until it is read", "error", err)
+			cfg.Log.Error(quietBootFailed, "error", err)
 			if backoff.Sleep(life, backoff.Wait(quietBootRetry, 1)) != nil {
 				return
 			}
