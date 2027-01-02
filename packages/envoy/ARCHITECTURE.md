@@ -6039,6 +6039,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Within them, one that lets somebody in counts only while the losses of its person and of its project are as many as before its question (`basis.takes` in `internal/cipher/projectaccess`), and otherwise the copy asks Dispatch again.
   So a release, a request and the decision on it, a list, an airlock's connection, a check of the model judge and an enrolment go by no answer from before a loss, also in a copy that was not told of it.
   One that refuses stands for its 30 seconds, and a copy that cannot read the counts asks Dispatch.
+  Requests that ask a copy about the same person and project at the same moment share one question to Dispatch and one write of its answer (`Client.askTogether`).
+  Who joined that question takes its answer by the same rule as one in memory, and otherwise asks once more, again together with the others, and takes that answer, since its question began after all of them had come.
+  Who comes two seconds after a question began, or later, does not wait for it and goes on as where Dispatch does not answer.
   A request reads the counts of all its people and projects in one statement (`projectaccess.Expect`).
   A decision that rests on several answers reads them once more at its verdict (`projectaccess.Settle`), since a loss can come while it waits for a later answer, and is made anew where one has moved.
   A list judges all its rows by the counts from its start.
