@@ -1,6 +1,13 @@
 import type { WriteMethod } from "../api/client";
 import type { KeptFiles } from "../features/writes/kept-files";
 import {
+  laterReplayTime,
+  type ReplayLedger,
+  type ReplayStamp,
+  type ReplayTime,
+  replayRefuses,
+} from "../features/writes/replay-ledger";
+import {
   KEPT_SEND_RESUME_MS,
   type KeptState,
   resetWriteStorage,
@@ -38,6 +45,71 @@ export function memoryFiles(): MemoryFiles {
   };
 }
 
+interface MemoryTake {
+  readonly login: string;
+  readonly permit: ReplayTime;
+}
+
+export class MemoryReplayLedger implements ReplayLedger {
+  readonly #taken = new Map<string, MemoryTake>();
+  readonly #fences = new Map<string, ReplayTime>();
+  readonly #closed = new Map<string, ReplayTime>();
+  refuseTakes = false;
+  refuseFences = false;
+  refuseCloses = false;
+  takes = 0;
+
+  copy(): MemoryReplayLedger {
+    const copy = new MemoryReplayLedger();
+    for (const [id, take] of this.#taken) copy.#taken.set(id, take);
+    for (const [login, at] of this.#fences) copy.#fences.set(login, at);
+    for (const [key, at] of this.#closed) copy.#closed.set(key, at);
+    return copy;
+  }
+
+  #refuses(key: string, login: string, stamp: ReplayStamp): boolean {
+    return (
+      replayRefuses(this.#fences.get(login), stamp) || replayRefuses(this.#closed.get(key), stamp)
+    );
+  }
+
+  async mayReplay(key: string, login: string, stamp: ReplayStamp): Promise<boolean> {
+    return !this.refuseTakes && !this.#refuses(key, login, stamp);
+  }
+
+  close(key: string, now: ReplayTime): boolean {
+    if (this.refuseCloses) return false;
+    this.#closed.set(key, laterReplayTime(now, this.#closed.get(key)));
+    return true;
+  }
+
+  async take(key: string, login: string, permit: ReplayTime): Promise<boolean> {
+    this.takes += 1;
+    const id = JSON.stringify([key, permit.clock]);
+    if (this.refuseTakes || this.#refuses(key, login, permit) || this.#taken.has(id)) {
+      return false;
+    }
+    this.#taken.set(id, { login, permit });
+    return true;
+  }
+
+  evict(): void {
+    this.#taken.clear();
+    this.#fences.clear();
+    this.#closed.clear();
+  }
+
+  async signedOut(login: string, now: ReplayTime): Promise<boolean> {
+    if (this.refuseFences) return false;
+    const fence = laterReplayTime(now, this.#fences.get(login));
+    this.#fences.set(login, fence);
+    for (const [id, take] of this.#taken) {
+      if (take.login === login && replayRefuses(fence, take.permit)) this.#taken.delete(id);
+    }
+    return true;
+  }
+}
+
 export class UnloadTarget extends EventTarget {
   listeners = 0;
 
@@ -68,12 +140,13 @@ export class UnloadTarget extends EventTarget {
 
 export interface KeptTab {
   readonly storage: Storage;
+  readonly ledger: MemoryReplayLedger;
   page: (unload?: EventTarget) => WriteStorage;
   kept: (key: string) => unknown;
   close: () => void;
 }
 
-export function keptTab(): KeptTab {
+export function keptTab(ledger = new MemoryReplayLedger()): KeptTab {
   const items = new Map<string, string>();
   const storage: Storage = {
     clear: () => items.clear(),
@@ -98,8 +171,9 @@ export function keptTab(): KeptTab {
       const value = items.get(`dispatch.write:${key}`);
       return value === undefined ? undefined : JSON.parse(value);
     },
+    ledger,
     page: (unload = new UnloadTarget()) => {
-      const page = new WriteStorage(storage, unload);
+      const page = new WriteStorage(storage, unload, ledger);
       pages.push(page);
       return page;
     },

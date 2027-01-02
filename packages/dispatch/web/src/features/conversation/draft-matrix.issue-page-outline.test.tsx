@@ -15,6 +15,7 @@ import {
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
 import { nextFrame } from "../../__tests__/frames";
+import { installRefusingCloses } from "../../__tests__/refusing-closes-storage";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { test } from "../../__tests__/unmounting-test";
 import { api } from "../../api/client";
@@ -46,6 +47,7 @@ import type { TreeNode } from "../issue-page/issue-tree";
 import type { OutlineWriter } from "../issue-page/outline-writer";
 import { COMPOSER_ANSWER_WORDS, CONTROL_LABELS } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { EARLIER_TRY_KEPT_TEXT } from "../writes/write-words";
 import type { ReplyTarget } from "./composer-model";
 import { composerNameOf } from "./composer-names";
 import { heldSends } from "./held-sends";
@@ -627,3 +629,16 @@ for (const held of HELD) {
     await waitFor(() => expect(editHeld()).toEqual(expectedBack(held)));
   });
 }
+
+test(`${HOST} · a new Send that cannot retire the refused one says the earlier try is kept, and keeps the new words`, async () => {
+  const box = await openBox();
+  await holdOnIssue(box, "refused");
+  await box.user.click(writeField());
+  await box.user.keyboard("{Control>}a{/Control}");
+  await box.user.paste(OTHER_OWN_WORDS);
+  restores.push(installRefusingCloses());
+  await box.user.click(within(composerBox()).getByRole("button", { name: CONTROL_LABELS.retry }));
+  await within(composerBox()).findByText(EARLIER_TRY_KEPT_TEXT);
+  expect(writeField().value).toBe(OTHER_OWN_WORDS);
+  expect(createComment).toHaveBeenCalledTimes(1);
+});

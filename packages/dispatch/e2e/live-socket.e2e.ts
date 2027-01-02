@@ -844,7 +844,7 @@ test.describe("page names its build", () => {
       await alice.close();
     }
   });
-  test("a page that loads no entry chunk names a build the cutover admits", async ({ browser }) => {
+  test("a page with no entry names its fallback only on the live socket", async ({ browser }) => {
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", title: "No-entry fallback build" });
 
@@ -899,6 +899,10 @@ test.describe("page names its build", () => {
       await expect(page.getByText("No-entry fallback build", { exact: true })).toBeVisible();
       await untilFeedStarts(sockets);
       await waitForReads(traffic);
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await expect
+        .poll(() => apiBuilds.some((entry) => entry.path === "GET /api/v1/dashboard/builds"))
+        .toBe(true);
 
       const scripts = await loadedModuleScripts(page);
       expect(scripts).toEqual([]);
@@ -910,9 +914,9 @@ test.describe("page names its build", () => {
       expect(socketBuild).not.toMatch(DASHBOARD_ENTRY_CHUNK_PATTERN);
       expect(
         apiBuilds.length,
-        "UNKNOWN: the no-entry page made no /api/ request to verify fallback build headers"
+        "UNKNOWN: the no-entry page made no /api/ request to verify build headers"
       ).toBeGreaterThan(0);
-      expect(apiBuilds.filter((entry) => entry.webBuild !== socketBuild)).toEqual([]);
+      expect(apiBuilds.filter((entry) => entry.webBuild !== null)).toEqual([]);
     } finally {
       await alice.close();
     }
