@@ -16,7 +16,7 @@
 **Proven by:**
 
 - `sends_live_test.go`, on three real servers of which one answer is lost: the message goes out again and is stored once. Under a session's real right, a message outside the right is refused, and so is one that the role service answers with 403.
-- The @@N@@ tests `TestOwnSend_…`: repeats, pauses, a full store, one lost project and a second one, new rights and rights that can't be read, the limits of a message and the closing.
+- The 30 tests `TestOwnSend_…`: repeats, pauses, a full store, one lost project and a second one, new rights and rights that can't be read, the limits of a message and the closing.
 - `TestOwnSend_NobodyCanTellWhereItsAnswerIsAwaited`: the same message, played twice at the same times, waits for the log's answer at other addresses. So nobody can aim a false answer at it. With an address made of the message's name and the time, this test fails.
 - `TestALateGoodbyeSparesTheRecordOfTheNextProcess` and `TestAGoodbyeSparesARecordThatComesWhileItRuns`, on a real server.
 - `TestSessionMail_SU18_TheEndsGoOnAfterTheReturn` now wants the try that gets an answer.
@@ -43,8 +43,8 @@
 | `nativeclient` (17 targets), the read service's `internal/catchup` with real servers, Gazelle, and `go vet` for both platforms | build cluster, run `20270102T083014Z-65b25273352b-3197` at `65b2527335` | 50 of 50 pass. Since then part 2's shortened test came in, and one test here |
 | `nativeclient`, the mail's contracts, the read service, the broker's sign-in, the lists of TypeScript and Go, and Dispatch's conversation and agent pages (118 targets) | build cluster at `7546df77bd`, runs `20270102T102638Z-7546df77bd85-b1e7`, `20270102T102630Z-7546df77bd85-9777`, `20270102T102630Z-7546df77bd85-c0a5`, `20270102T102630Z-7546df77bd85-30e6` | 111 pass. One failure was real: `internal/contracts` named a sender that isn't a full member. `31abe24d85` repairs it, and the package passes there in the issue's pod. The other six are Dispatch page tests that ran out of their 60 seconds beside 50 others. In two small runs at the same head, `20270102T105034Z-7546df77bd85-c264` and `20270102T105032Z-7546df77bd85-a578`, all six pass |
 | The auth service, `natsgrant` and the live sends on real servers (122 targets) | build cluster at `7546df77bd`, runs `20270102T102708Z-7546df77bd85-61b1` and `20270102T102708Z-7546df77bd85-638f` | all pass |
-| After the review: the repairs of a second lost project, of a send that fails without a word, and of the daemon's test | @@WHERE@@ | @@RESULT@@ |
+| After the review: the repairs of a second lost project, of a send that fails without a word, and of the daemon's test | build cluster at `2443567707`, runs `20270102T112548Z-2443567707b7-6da2` and `20270102T113133Z-2443567707b7-d7b4` | first run: 30 of 30 targets pass: `nativeclient`, fan-out's test client, `presence`, Gazelle, and `go vet` of both modules, which compiles the daemon's tests. Second run, of `TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass` alone: it passes in each of the 110 shards of `daemon_test`. Six small targets, which don't hold this test, fail when told to run it, since they have no database or role service |
 | The deliberate faults | the issue's pod, `go test -overlay` with one fault at a time | each one fails a named test. 12 ran at `54a7e9ed4a`, where the same tests pass without a fault. The others ran on earlier states of this branch and were not repeated |
 
-Checks: dispatch results --issue INFRA-7055; @@HEAD@@
+Checks: dispatch results --issue INFRA-7055; 2443567707b7930e49f4e090b3ca6d1ab9bc85fe
 

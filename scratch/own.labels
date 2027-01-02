@@ -41,6 +41,7 @@
 //packages/envoy/cmd/cipherd:cipherd_websocket_bound_test
 //packages/envoy/infra/core:core_natslive_test
 //packages/envoy/infra/core:core_test_shard_1
+//packages/envoy/infra/core:core_test_shard_2
 //packages/envoy/infra/core:layoutlive_broker_wake_test
 //packages/envoy/infra/core:layoutlive_census_reload_test
 //packages/envoy/infra/core:layoutlive_census_test
