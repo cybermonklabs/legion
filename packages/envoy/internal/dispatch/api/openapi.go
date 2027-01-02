@@ -913,6 +913,7 @@ type authorityExtension struct {
 func CallerCodes() []apicode.Code {
 	return []apicode.Code{
 		apicode.Unauthorized, apicode.TokenRevoked, apicode.TokenExpired, apicode.OIDCTokenInvalid, apicode.OIDCIssuerUnavailable,
+		apicode.ServiceCallerEnded, apicode.ServiceCallerUnchecked,
 		apicode.BrokerTokenNotActive, apicode.BrokerTokenKeyMismatch, apicode.BrokerTokenProofInvalid,
 		apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable,
 		apicode.ProofStoreUnavailable, apicode.TransactionTimeout,

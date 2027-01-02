@@ -52,6 +52,7 @@ type Claims struct {
 	Subject       string
 	Issuer        string
 	Audience      []string
+	IssuedAt      time.Time
 	Expiry        time.Time
 	Username      string
 	Groups        []string
@@ -197,6 +198,7 @@ func (v *Verifier) verify(ctx context.Context, raw string) (*gooidc.IDToken, Cla
 		Subject:   token.Subject,
 		Issuer:    token.Issuer,
 		Audience:  token.Audience,
+		IssuedAt:  token.IssuedAt,
 		Expiry:    token.Expiry,
 		Username:  person.Username,
 		Groups:    person.Groups,

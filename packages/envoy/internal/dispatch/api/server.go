@@ -67,6 +67,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/serviceend"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -840,7 +841,7 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 		// handler's own - and reads whatever value the handler resolved for it (v1_successor.go).
 		served = requestkit.LinkSuccessor(route, served)
 	}
-	return withMountedRoute(route, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, apiusecases.NameCaller(served))
+	return serviceend.Running(0, withMountedRoute(route, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, apiusecases.NameCaller(served)))
 }
 
 // routeLayers is the part of routeHandler's chain that decides what one route answers: the

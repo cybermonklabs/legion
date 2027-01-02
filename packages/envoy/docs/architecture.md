@@ -530,6 +530,7 @@ The listener decides a message past either limit from the copies as they are, an
 Fresh naming also needs an admitted selection; fixed naming has no selection gate.
 A pod with a lease must have held it or observed another holder's current unreleased record advance in revision.
 No-lease and edge listeners have no lease-readiness condition.
+A listener that asks the secrets broker about ended pods waits for the broker's first answer while another copy behind `ENVOY_OWN_SERVICE_URL` admits services.
 Waiting for the durable's old subscription does not block first readiness.
 Later losses are reported without repeating that first-readiness wait; a stopped cache watcher still answers `503 unhealthy`.
 See [readiness](../cmd/listener/README.md#readiness-healthz) for the first-readiness conditions and later degraded answers.
@@ -733,7 +734,8 @@ and otherwise names the bus's answer as a `/v1` route names it (`webhook.failure
 | `refilling` | 503 | A list read one of whose copies cannot be served: the sessions, the interests or, with `include=unresponsive`, the known sessions |
 | `broker_unreachable` | 503 | The secrets broker gave no usable answer to a token's introspection: none, a status other than `200` (its own `503` among them), or a `200` the listener cannot use |
 | `token_unchecked` | 503 | The token's check failed, and neither the token nor the broker is known to be at fault (a spent-proof store that did not answer, for one) |
-| `identity_unchecked` | 503 | An identity token whose issuer's discovery or key set could not be read |
+| `identity_unchecked` | 503 | An identity token whose issuer's discovery or key set could not be read, or whose pod or Google account the secrets broker does not say has ended or not |
+| `service_ended` | 401 | The operator has ended the pod or the Google account of the identity token |
 | `BROKER_UNAVAILABLE` | 503 | The broker's answer that the token's person is not held has lapsed |
 | `BROKER_TOKEN_NOT_ACTIVE` | 401 | The broker says the token is not live |
 | `MEMBERSHIP_HELD` | 401 | Dispatch holds the token's person |
@@ -2788,6 +2790,10 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 - `identity_issuer_unavailable` (`refuseIdentityToken`): an identity token the listener could not check, because its issuer's discovery or key set could not be read, answered 503.
 
 - `identity_token_refused` (`refuseIdentityToken`): an identity token the verifier did not admit, answered 401.
+
+- `service_ended` (`refuseIdentityToken`): an identity token the listener admits otherwise, whose pod or Google account the operator has ended, answered 401.
+
+- `service_end_unknown` (`refuseIdentityToken`): an identity token the listener admits otherwise, while the secrets broker has not said for ten minutes, or never to this process, whether any pod or account has ended, answered 503 `identity_unchecked`.
 
 - `broker_token_required` (`apiAuth`): a listener whose only credential is a broker token it requires, one bound off loopback without `ENVOY_API_ALLOW_UNAUTHENTICATED=1` (`listenerRequiresBrokerToken`), gets a request from a peer outside `ENVOY_TRUSTED_PROXY_RANGES` that presents no broker token, whatever its `Authorization` header holds, answered 401.
 

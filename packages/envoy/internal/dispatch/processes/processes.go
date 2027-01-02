@@ -20,7 +20,8 @@
 // and the owner lock protocol it serialises an owner's writers by (migration 20261115100924).
 // The database refuses registrations at protocol 0 (migration 20261221082654). The row also
 // records that the process takes the Legion daemons' observations from their state events
-// (LegionStateIntake, migration 20261118212431). These registration tables hold
+// (LegionStateIntake, migration 20261118212431), and each heartbeat records in it whether the process
+// admits other services (Process.AdmitsServices, migration 20270102041100). These registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
@@ -126,10 +127,13 @@ type Instance struct {
 	EmbedderIdentity string
 	FileStore        bool
 	GoingRunShape    int
+	AdmitsServices   func() bool
 	Clock            clock.Clock
 	HeartbeatTimeout time.Duration
 	instanceHooks
 }
+
+func (i Instance) admitsServices() bool { return i.AdmitsServices != nil && i.AdmitsServices() }
 
 // Process is one row of the registry.
 type Process struct {
@@ -146,6 +150,7 @@ type Process struct {
 	ExcerptsOwedByDocument bool
 	VersionForms           int
 	SearchUpkeep           bool
+	AdmitsServices         bool
 }
 
 // PredatesFleetColumns reports whether p is a process of a build that predates the columns migration
@@ -165,7 +170,8 @@ const selectLive = `
 		schema_version, schema_creatable, embedder_identity, coalesce(file_store, false),
 		exists (select from server_process_excerpts_owed_by_document e where e.instance = server_processes.instance),
 		coalesce((select f.version_forms from server_process_version_forms f where f.instance = server_processes.instance), 0),
-		exists (select from server_process_search_upkeep s where s.instance = server_processes.instance)
+		exists (select from server_process_search_upkeep s where s.instance = server_processes.instance),
+		coalesce(admits_services, false)
 	from server_processes
 	where heartbeat_at > now() - make_interval(secs => $1)
 	order by started_at, instance`
@@ -258,7 +264,7 @@ func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 		var p Process
 		if err := rows.Scan(&p.ID, &p.Commit, &p.DashboardBuild, &p.SigningKeys, &p.StartedAt, &p.HeartbeatAt,
 			&p.SchemaVersion, &p.SchemaCreatable, &p.EmbedderIdentity, &p.FileStore,
-			&p.ExcerptsOwedByDocument, &p.VersionForms, &p.SearchUpkeep); err != nil {
+			&p.ExcerptsOwedByDocument, &p.VersionForms, &p.SearchUpkeep, &p.AdmitsServices); err != nil {
 			return nil, fmt.Errorf("read the live server processes: %w", err)
 		}
 		live = append(live, p)
@@ -550,9 +556,9 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		with registered as (
 			insert into server_processes (instance, commit, dashboard_build, signing_keys,
 				schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
-				legion_state_intake, going_run_shape)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($14::integer, 0))
-			on conflict (instance) do update set heartbeat_at = now()
+				legion_state_intake, going_run_shape, admits_services)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, nullif($14::integer, 0), $16)
+			on conflict (instance) do update set heartbeat_at = now(), admits_services = excluded.admits_services
 			returning instance
 		), ranks as (
 			insert into server_process_rank_lock_order (instance, rank_lock_order)
@@ -580,7 +586,8 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 		on conflict (instance) do nothing`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, RankLockOrder, instance.GoingRunShape, SessionRecording); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, VersionForms, RankLockOrder, instance.GoingRunShape, SessionRecording,
+		instance.admitsServices()); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -672,7 +679,8 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 		return nil, err
 	}
 	if live {
-		if _, err := tx.Exec(ctx, `update server_processes set heartbeat_at = now() where instance = $1`, r.ID); err != nil {
+		if _, err := tx.Exec(ctx, `update server_processes set heartbeat_at = now(), admits_services = $2 where instance = $1`,
+			r.ID, r.instance.admitsServices()); err != nil {
 			return nil, err
 		}
 		return nil, tx.Commit(ctx)

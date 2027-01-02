@@ -137,6 +137,12 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   Only an enabled input renders `ENVOY_LISTENER_SOURCE_CHECK=true`, only in the listener's environment.
   The one-machine hub and AWS components expose no such input; one-machine Dispatch refuses it as cluster-only.
 
+- `gcp:Dispatch.listenerAsksServiceEnds` gives the listener the secrets broker's address and a token of its own account, and no address of its own for broker tokens (`ENVOY_PUBLIC_URL`).
+  That listener's NATS user cannot read which projects are private, so it may take no broker token, and it only asks whether the pod that calls it has ended.
+  Its NetworkPolicy then admits the listener's own pods, because a new copy reads through the Service whether another copy still admits Dispatch.
+  `aws:WebhookListener` and the listener of `gcp:NatsHub` need no such input, because neither takes a token issuer, so no service gets in there by its platform token.
+  A `gcp:ClusteredNatsHub` deployment with a token issuer gives its listener the broker's address, its own token file and `ENVOY_OWN_SERVICE_URL` through a transform.
+
 ## NATS authorization
 
 - The AWS and Google hub assemblies build static grants in `core.HubAuthorization` and refuse static users whose publish rules admit a protected stream barrier or flow-control subject.

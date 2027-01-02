@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/serviceend"
 
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -154,6 +155,7 @@ func (s *Server) WhileCallerResolves(stillResolves, readsRoom func(*http.Request
 				errors.Is(err, identity.ErrStaleAnswer) || errors.Is(err, ciphertoken.ErrBrokerUnreachable) {
 				closeConnection(core.ErrCredentialExpired)
 			} else {
+				serviceend.DropUnsent(ctx)
 				closeConnection(nil)
 			}
 		}

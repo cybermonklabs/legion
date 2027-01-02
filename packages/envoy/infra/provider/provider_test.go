@@ -456,7 +456,8 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.Equal(t, "string", dispatch.InputProperties["consumerNames"].Type)
 	require.Equal(t, "boolean", dispatch.InputProperties["replaceUnderHold"].Type)
 	require.Equal(t, "boolean", dispatch.InputProperties["sourceCheck"].Type)
-	for _, input := range []string{"consumerNames", "replaceUnderHold", "sourceCheck"} {
+	require.Equal(t, "boolean", dispatch.InputProperties["listenerAsksServiceEnds"].Type)
+	for _, input := range []string{"consumerNames", "replaceUnderHold", "sourceCheck", "listenerAsksServiceEnds"} {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}

@@ -703,19 +703,32 @@ Before the process first reaches NATS it has asked for no subscription, so `/rea
 Once NATS has admitted the subscription, `/readyz` does not name it again: a right that goes away later takes no server out.
 Whenever NATS refuses it, Dispatch logs the error `dispatch: NATS access is missing` once a minute, with `role_service_replies` in `access` and NATS's words in `error`.
 
+### The first answer about ended pods
+
+A server with `DISPATCH_AGENT_SECRETS_URL` and `DISPATCH_OIDC_ISSUER` asks the secrets broker whether the pod of a service-account token has ended, or its Google account where `DISPATCH_OIDC_ISSUER` names Google.
+A Google token that does not name its account's email is then refused with `401 OIDC_TOKEN_INVALID`.
+Until the broker has answered it once, it refuses every service with `503 SERVICE_CALLER_UNCHECKED`.
+So a new server with the `api` role stays out of traffic while another live server still admits services: `/readyz` answers `503` with `service_ends` in `missing`, and `/healthz` answers `503`.
+A deploy in an outage of the broker therefore waits, and the servers from before go on.
+Where no live server admits services, as when all of them start anew in the outage, each gets ready without the answer: people get in, and services once the broker answers.
+A server that got ready that way does not leave traffic again for this.
+The table `server_processes` says in `admits_services` which servers admit services.
+A server of a release before that column counts as one that does not, so the first deploy of the column is not held.
+
 ### Dependencies and build
 
 Use `GET /healthz` for dependency and build diagnostics. Before a step-on server opens
 application routes, `/healthz` and those routes answer `503 NOT_READY`, a body with none of the
-fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers and
-the outbox's reply path is ready, as `/readyz` reads it:
+fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers,
+the outbox's reply path is ready and the server waits for no [first answer about ended
+pods](#the-first-answer-about-ended-pods), as `/readyz` reads them:
 
 ```json
-{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null,"missing_streams":null,"role_delivery":"listener","role_service_replies":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":20261221120305,"outbox_publisher":false,"idempotency_keys":true}
+{"ok":true,"db":true,"nats":null,"outbox_nats":null,"outbox_inbox":null,"outbox_inbox_refused":null,"outbox_one_at_a_time":null,"missing_streams":null,"role_delivery":"listener","role_service_replies":null,"files":null,"signin":null,"service_tokens":null,"service_ends":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":20261221120305,"outbox_publisher":false,"idempotency_keys":true}
 ```
 
-- `ok` is whether this server can serve requests: `db` is true and the outbox's reply path is
-  ready, as `/readyz` reads it. `envoy-infra`'s `gcp:Dispatch` readiness probe without
+- `ok` is whether this server can serve requests: `db` is true, the outbox's reply path is
+  ready and the server waits for no first answer about ended pods, as `/readyz` reads them. `envoy-infra`'s `gcp:Dispatch` readiness probe without
   `migrateStep`, `aws:Dispatch`'s load balancer target group, the Compose health check and its
   auto-deployer read this status, so while NATS is up a release whose grant lacks the outbox's
   inbox does not pass them.
@@ -756,6 +769,9 @@ the outbox's reply path is ready, as `/readyz` reads it:
 - `signin` and `service_tokens` are whether the sign-in issuer and the service-account token issuer
   have been reached, or `null` when the issuer is not set or the process has no `api` role.
   Neither decides `ok` or the status.
+- `service_ends` is whether the secrets broker has answered this server once whether a pod has ended.
+  It is `null` when the server asks nobody: without `DISPATCH_AGENT_SECRETS_URL`, without `DISPATCH_OIDC_ISSUER`, or without the `api` role.
+  While it is `false`, [the rule above](#the-first-answer-about-ended-pods) says when the answer is `503`.
 - `github` names each GitHub read the server makes in the background, with how its newest attempt
   went, or is `null` when no GitHub App is configured or the process has no `worker` role.
   It never decides `ok` or the status.

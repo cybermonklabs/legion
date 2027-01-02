@@ -164,6 +164,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"natsAudience", func(a *gcp.DispatchArgs) { a.NatsAudience = dispatchNatsAudience }},
 		{"agentSecretsUrl", func(a *gcp.DispatchArgs) { a.AgentSecretsUrl = "https://example-broker.internal.example" }},
 		{"agentSecretsAudience", func(a *gcp.DispatchArgs) { a.AgentSecretsAudience = "example-broker-audience" }},
+		{"listenerAsksServiceEnds", func(a *gcp.DispatchArgs) { a.ListenerAsksServiceEnds = true }},
 		{"githubReadBrokerProfile", func(a *gcp.DispatchArgs) { a.GitHubReadBrokerProfile = "EXAMPLE_GITHUB_READ" }},
 		{"githubReadRepository", func(a *gcp.DispatchArgs) { a.GitHubReadRepository = "example/widgets" }},
 		{"githubReadBrokerService", func(a *gcp.DispatchArgs) { a.GitHubReadBrokerService = "example-dispatch-reader" }},

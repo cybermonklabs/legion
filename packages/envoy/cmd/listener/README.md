@@ -515,6 +515,26 @@ None of them keeps the pod unready, and none ends it: the pod serves, keeps last
 A try the shutdown cut logs nothing.
 An edge listener opens no last-seen bucket: its grant holds no call of it (`natsgrant.Edge`), so it logs `last-seen bucket not opened: an edge listener's grant holds no last-seen bucket; keeping last-seen in process` at INFO once and keeps last-seen times in process.
 
+## Ended pods and accounts
+
+An operator ends one pod or one Google account at the secrets broker when its token has leaked ([the broker's guide](https://cybermonklabs.github.io/legion/broker/operate/)).
+A listener with `ENVOY_AGENT_SECRETS_URL` and an `ENVOY_OIDC_*` pair asks the broker about the pod or the account of each identity token that it admits otherwise (`service_ends.go`).
+
+- The question names the pod's uid or the account's address, and never carries the token.
+  A token that the listener refuses by itself, from a stranger or an unlisted account, causes no question.
+- An ended pod is refused `401 service_ended` with every token.
+  An ended Google account is refused with each token from before its end or from the same second, and gets in with a newer one.
+- An answer stands for 6 seconds, and a question adds at most 1 second to a request.
+  A request that runs longer is judged again each second, and so is one whose answer the caller has not read yet.
+  Within ten seconds of its service's end the listener closes its connection, and a wait for checks is first answered `401 service_ended`.
+- While the broker does not answer, the listener goes on by what it knows: an ended pod stays out, and the others get in for ten minutes after the last answer to any question, and a request that runs then ends within a minute.
+  After that each is refused `503 identity_unchecked` with `Retry-After: 1` until the broker answers.
+  The listener asks about itself once a minute, so a quiet hour does not count as silence.
+- A broker of a release that does not know the question refuses nobody here, and the listener logs that once.
+
+The broker must list the listener's own account under `listener` in `BROKER_API_ACCOUNTS`.
+A listener with an `ENVOY_OIDC_*` pair may leave `ENVOY_PUBLIC_URL` unset: it then asks these questions and takes no broker token.
+
 ## Readiness: `/healthz`
 
 `/healthz` takes no credential and answers within 5 s (`healthzDeadline`): a check that has not answered by then makes the answer `503 {"status":"unhealthy"}`.
@@ -524,12 +544,16 @@ An edge listener opens no last-seen bucket: its grant holds no call of it (`nats
   Fresh naming also needs one admitted selection; fixed naming has no selection gate.
   A pod with a lease must have held it once or observed another holder's current unreleased record advance in revision since its first observation; an unchanged dead record does not admit readiness.
   No-lease and edge listeners have no lease-readiness condition.
+  A listener that asks the secrets broker whether a caller's pod or account has ended refuses every such caller until the broker has answered it once ([Ended pods and accounts](#ended-pods-and-accounts)).
+  So with `ENVOY_OWN_SERVICE_URL` set it stays `starting` while another copy behind that address answers `/healthz` `200` and can admit them: one whose `service_ends` is `true` or absent.
+  A copy that gets no such answer there is ready without the broker, as when every copy starts anew in the broker's outage, and does not leave its Service again for this.
   The durable need not be subscribed: a holder waiting out an old build must be ready so the roll can retire that build.
   An unanswered start read keeps the process live and unready.
   The answer carries any reported failure in `error`, `receive_failing_ms` and `missing_buckets`, without a `role`.
   An unadmitted fresh selection answers `503 not_ready`, with `bucket`, `key`, `reason` and `cutover`; one that the listener cannot read answers `503 starting`, with the error once `/v1` is open.
   An identity token issuer it has not read yet keeps it nowhere: the pod becomes ready, reads the issuer in the background, and answers that issuer's tokens `503` with `Retry-After: 1` and the code `identity_unchecked` until it has read it (`refuseIdentityToken`), a check made in `apiAuth` before any route runs.
   Every answer, `starting` included, carries `oidc` and `google`: `false` until the listener has read that issuer, `true` after, `null` for a pair not configured; they never decide the status (`issuer_health.go`).
+  `service_ends` is whether the secrets broker has answered this process once whether a pod or an account has ended; a listener that asks nobody leaves it out.
   The start's cache warm-up waits are bounded at 30 s each and can open `/v1` with an incomplete interest or session copy.
   Routes that need that copy answer `503 refilling` while first readiness still waits for both copies' first usable reads.
   Once each fact has been proved, a later loss is reported without closing first readiness again.

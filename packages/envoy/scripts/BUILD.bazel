@@ -1107,6 +1107,7 @@ sh_binary(
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",
         "//packages/envoy/internal/dispatch/refs:__pkg__",
         "//packages/envoy/internal/holdrecord:__pkg__",
+        "//packages/envoy/internal/serviceend:__pkg__",
     ],
 )
 

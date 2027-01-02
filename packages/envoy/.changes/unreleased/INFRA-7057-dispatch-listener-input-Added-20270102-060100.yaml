@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `gcp:Dispatch` takes `listenerAsksServiceEnds`. With it, the listener beside Dispatch asks the broker of `agentSecretsUrl` whether the pod that calls it has ended, and refuses an ended one. The component then gives the listener the broker's address, a token of its own account for `agentSecretsAudience`, and the address of its own Service, which its NetworkPolicy opens to the listener's own pods.
+
+  The input is off by default, and then nothing of the listener changes. Before you set it, run a Cipher of this release, list `system:serviceaccount:<namespace>:<hostname>-listener` under `listener` in its `BROKER_API_ACCOUNTS`, and pin an `envoyImage` of this release: an older listener refuses to start with these settings.
+time: 2027-01-02T06:01:00Z
+custom:
+    Issue: INFRA-7057

@@ -145,13 +145,16 @@ type Deps struct {
 	RereadRate *RereadRate
 	// TokenLimit bounds POST /v1/oauth/token per source address; nil means DefaultTokenLimit.
 	TokenLimit *ratelimit.Limit
-	// AccountLimit bounds non-introspection account routes, the service, operator and
+	// AccountLimit bounds the account routes without a bucket of their own, the service, operator and
 	// edge-listener classes, and the approval and sign-in routes per source address.
 	// It is spent before verification or page reads. Nil means DefaultAccountLimit.
 	AccountLimit *ratelimit.Limit
 	// IntrospectionLimit bounds routes declaring readsTokensBack per source address.
 	// It is spent once before caller verification. Nil means DefaultIntrospectionLimit.
 	IntrospectionLimit *ratelimit.Limit
+	// ServiceEndLimit bounds GET /v1/service-ends, the route declaring asksServiceEnds, per source
+	// address. It is spent once before caller verification. Nil means DefaultServiceEndLimit.
+	ServiceEndLimit *ratelimit.Limit
 	// TrustedProxyHeader names a request header (e.g. "X-Forwarded-For") the rate limiters'
 	// per-address buckets trust for the real client address; empty means keying on r.RemoteAddr,
 	// correct only when the broker is reached directly rather than through a reverse proxy or load
@@ -286,8 +289,10 @@ type server struct {
 	// accountLimiter is the bucket approval traffic and non-introspection bearer traffic share.
 	tokenLimiter   *ratelimit.Keyed
 	accountLimiter *ratelimit.Keyed
-	// introspectionLimiter is independent of accountLimiter, keyed on the same address rule.
+	// introspectionLimiter and serviceEndLimiter are independent of accountLimiter and of each other,
+	// keyed on the same address rule.
 	introspectionLimiter *ratelimit.Keyed
+	serviceEndLimiter    *ratelimit.Keyed
 	// holdFloors is this process's floor of each NATS writer hold record (recordFloors), kept
 	// for as long as the routes Register mounted serve. holdRowFloor is its floor of the hold row
 	// (NATSHold.RowFloor, which the auth service's hold view shares): the highest verified row
@@ -383,6 +388,10 @@ func Register(mux *http.ServeMux, deps Deps) {
 	if deps.IntrospectionLimit != nil {
 		introspection = *deps.IntrospectionLimit
 	}
+	serviceEnd := DefaultServiceEndLimit
+	if deps.ServiceEndLimit != nil {
+		serviceEnd = *deps.ServiceEndLimit
+	}
 	address := func(r *http.Request) string { return clientAddress(r, deps.TrustedProxyHeader) }
 	s := &server{
 		deps:                 deps,
@@ -392,6 +401,7 @@ func Register(mux *http.ServeMux, deps Deps) {
 		tokenLimiter:         ratelimit.NewKeyed(token),
 		accountLimiter:       ratelimit.NewKeyed(account),
 		introspectionLimiter: ratelimit.NewKeyed(introspection),
+		serviceEndLimiter:    ratelimit.NewKeyed(serviceEnd),
 		holdFloors:           newRecordFloors(),
 		holdRowFloor:         deps.NATSHold.RowFloor,
 		address:              address,
@@ -468,8 +478,9 @@ const (
 // one a listed caller's token does (accountAuth), or the operator's beside it
 // (accountOrOperatorAuth), one a service's own login token does (serviceAuth) and one an edge
 // listener's token does (edgeListenerAuth) — first spends its source address's bucket. A route
-// declaring readsTokensBack spends DefaultIntrospectionLimit, and the other classes spend
-// DefaultAccountLimit. Either bucket's refusal is 429 RATE_LIMITED with Retry-After. Forged tokens
+// declaring readsTokensBack spends DefaultIntrospectionLimit, the one declaring asksServiceEnds
+// DefaultServiceEndLimit, and the other routes and classes spend
+// DefaultAccountLimit. Each bucket's refusal is 429 RATE_LIMITED with Retry-After. Forged tokens
 // past the bucket cost no verification and no fetch of the issuer's keys.
 // A sound token of a pod or an account that the operator has ended is 403 service_ended on each of
 // these routes, and 503 while the broker cannot read that.
@@ -1333,7 +1344,7 @@ type signInStatusResponse struct {
 // signInStatus answers the broker's sign-in status to any caller. It is read from Postgres on
 // every call rather than from this process's memory, so every replica and every restart answers
 // the same thing. It spends its source address's bucket first, the one the approval page's
-// routes and the non-introspection bearer routes share (accountAddressAllows,
+// routes and the bearer routes without a bucket of their own share (accountAddressAllows,
 // DefaultAccountLimit), so no caller drives this read unmetered. The route takes no credential,
 // so nothing else bounds it. Being JSON and public, it refuses in JSON, but names the address
 // rather than the ServiceAccount token refuseAccountAddress names: this caller sent none.

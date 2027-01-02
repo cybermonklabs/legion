@@ -20,12 +20,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const RefusalMessage = "broker: answer refused"
 
-const Header = "X-Broker-Answer-Id"
+const Header = wire.HeaderAnswerID
 
 const correlationHeader = "X-Correlation-Id"
 

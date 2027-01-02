@@ -1,0 +1,3 @@
+v1 v2 SERVICE_CALLER_ENDED 401, v1 SERVICE_CALLER_ENDED 401	401	application/json	{}	{"code":"SERVICE_CALLER_ENDED","error":"m"}
+v2 problem v2 SERVICE_CALLER_ENDED 401, v1 SERVICE_CALLER_ENDED 401	401	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#service_caller_ended","title":"Unauthorized","status":401,"detail":"m","code":"SERVICE_CALLER_ENDED","error":"m"}
+v2 v2 SERVICE_CALLER_ENDED 401, v1 SERVICE_CALLER_ENDED 401	401	application/json	{}	{"code":"SERVICE_CALLER_ENDED","error":"m"}

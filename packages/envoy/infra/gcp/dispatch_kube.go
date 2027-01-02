@@ -31,9 +31,21 @@ import (
 
 const dispatchSOCKS5Port = 1055
 
-const agentSecretsTokenSeconds = 3600
+const (
+	agentSecretsTokenName    = "agent-secrets-account-token"
+	agentSecretsTokenDir     = "/var/run/secrets/dispatch"
+	agentSecretsTokenFile    = agentSecretsTokenDir + "/" + agentSecretsTokenName
+	agentSecretsTokenSeconds = 3600
+)
 
 const dispatchMergeBotRunnerAccount = "merge-bot-runner"
+
+func agentSecretsTokenVolume(audience string) (corev1.VolumeMountArgs, corev1.VolumeArgs) {
+	return corev1.VolumeMountArgs{Name: pulumi.String(agentSecretsTokenName), MountPath: pulumi.String(agentSecretsTokenDir), ReadOnly: pulumi.Bool(true)},
+		corev1.VolumeArgs{Name: pulumi.String(agentSecretsTokenName), Projected: &corev1.ProjectedVolumeSourceArgs{Sources: corev1.VolumeProjectionArray{
+			corev1.VolumeProjectionArgs{ServiceAccountToken: &corev1.ServiceAccountTokenProjectionArgs{Audience: pulumi.String(audience), ExpirationSeconds: pulumi.Int(agentSecretsTokenSeconds), Path: pulumi.String(agentSecretsTokenName)}},
+		}}}
+}
 
 func clusterLocal(name, namespace string) string {
 	return name + "." + namespace + ".svc.cluster.local"
@@ -521,7 +533,11 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", dispatch, err)
 		}
-		return append(env, dispatchListenerIdentityEnv(s, parts[1], listenerURL)...), nil
+		env = append(env, dispatchListenerIdentityEnv(s, parts[1], listenerURL)...)
+		if s.listenerAsksServiceEnds {
+			env = append(env, dispatchListenerServiceEndsEnv(s)...)
+		}
+		return env, nil
 	}).(corev1.EnvVarArrayOutput)
 
 	var priorityClassName pulumi.StringPtrInput
@@ -678,14 +694,19 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		frontDoor := pulumi.DependsOn(frontDoorResources)
 		listenerGrants := pulumi.DependsOn(nats.listenerGrants)
 
+		listenerMounts, listenerVolumes := corev1.VolumeMountArray{natsMount}, corev1.VolumeArray{nats.volume}
+		if s.listenerAsksServiceEnds {
+			mount, volume := agentSecretsTokenVolume(s.agentSecretsAudience)
+			listenerMounts, listenerVolumes = append(listenerMounts, mount), append(listenerVolumes, volume)
+		}
 		listenerContainer := corev1.ContainerArgs{
-			Name: pulumi.String("envoy-listener"), Image: pulumi.String(s.images.envoy), Resources: resources("500m", "512Mi"), Env: listenerEnv, VolumeMounts: corev1.VolumeMountArray{natsMount},
+			Name: pulumi.String("envoy-listener"), Image: pulumi.String(s.images.envoy), Resources: resources("500m", "512Mi"), Env: listenerEnv, VolumeMounts: listenerMounts,
 			Lifecycle: sleepPreStop(5), StartupProbe: answersProbe(core.DefaultListenerPort, 5, 60), LivenessProbe: answersProbe(core.DefaultListenerPort, 10, 3), ReadinessProbe: readyProbe(core.DefaultListenerPort, 5, 6, 2),
 		}
 		listenerPod := corev1.PodSpecArgs{
 			ServiceAccountName: pulumi.String(listenerName), TerminationGracePeriodSeconds: pulumi.Int(40), EnableServiceLinks: pulumi.Bool(false),
 			Containers: corev1.ContainerArray{listenerContainer},
-			Volumes:    corev1.VolumeArray{nats.volume},
+			Volumes:    listenerVolumes,
 		}
 		if nats.seeded {
 			listenerPod.InitContainers = corev1.ContainerArray{seedStatContainer(listenerContainer, natsMount)}
@@ -849,11 +870,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	appVolumes = append(appVolumes, tokenVolume)
 	appGrants := nats.appGrants
 	if s.agentSecretsURL != "" {
-		appEnv = append(appEnv, valueEnv("DISPATCH_AGENT_SECRETS_URL", s.agentSecretsURL), valueEnv("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", "/var/run/secrets/dispatch/agent-secrets-account-token"))
-		appMounts = append(appMounts, corev1.VolumeMountArgs{Name: pulumi.String("agent-secrets-account-token"), MountPath: pulumi.String("/var/run/secrets/dispatch"), ReadOnly: pulumi.Bool(true)})
-		appVolumes = append(appVolumes, corev1.VolumeArgs{Name: pulumi.String("agent-secrets-account-token"), Projected: &corev1.ProjectedVolumeSourceArgs{Sources: corev1.VolumeProjectionArray{
-			corev1.VolumeProjectionArgs{ServiceAccountToken: &corev1.ServiceAccountTokenProjectionArgs{Audience: pulumi.String(s.agentSecretsAudience), ExpirationSeconds: pulumi.Int(agentSecretsTokenSeconds), Path: pulumi.String("agent-secrets-account-token")}},
-		}}})
+		appEnv = append(appEnv, valueEnv("DISPATCH_AGENT_SECRETS_URL", s.agentSecretsURL), valueEnv("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", agentSecretsTokenFile))
+		mount, volume := agentSecretsTokenVolume(s.agentSecretsAudience)
+		appMounts, appVolumes = append(appMounts, mount), append(appVolumes, volume)
 	}
 	brokerEnv, brokerMounts, brokerVolumes := s.broker.pod()
 	appEnv = append(appEnv, brokerEnv...)
@@ -1153,8 +1172,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if err := policy(s.hostname, appIngress); err != nil {
 		return dispatchAccountUIDs{}, err
 	}
+	listenerPeers := appPeers
+	if s.listenerAsksServiceEnds {
+		listenerPeers = append(slices.Clip(listenerPeers), podPeer(listenerName))
+	}
 	if err := policy(listenerName, networkingv1.NetworkPolicyIngressRuleArray{
-		ingressFrom(core.DefaultListenerPort, appPeers),
+		ingressFrom(core.DefaultListenerPort, listenerPeers),
 	}); err != nil {
 		return dispatchAccountUIDs{}, err
 	}

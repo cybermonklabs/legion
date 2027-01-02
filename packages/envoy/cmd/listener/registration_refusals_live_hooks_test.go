@@ -50,7 +50,7 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 			refusal.RateLimited,
 		}, run: brokerRefusals},
 		{name: "a listener taking an issuer's identity tokens", causes: []refusal.Cause{
-			refusal.Unauthorized, refusal.IdentityIssuerUnavailable, refusal.IdentityToken,
+			refusal.Unauthorized, refusal.IdentityIssuerUnavailable, refusal.IdentityToken, refusal.ServiceEndUnknown, refusal.ServiceEnded,
 		}, run: identityRefusals},
 		{name: "a listener whose only credential is a broker token it requires", causes: []refusal.Cause{refusal.BrokerTokenRequired}, run: brokerRequiredRefusals},
 		{name: "a listener whose grant manages no session consumer", causes: []refusal.Cause{refusal.NoGrant}, run: grantRefusals},

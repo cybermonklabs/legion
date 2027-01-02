@@ -9,6 +9,7 @@ go_library(
         "outage.go",
         "profilenames.go",
         "rows.go",
+        "serviceends.go",
         "tokens.go",
     ],
     importpath = "github.com/sjawhar/envoy/cipherfake",

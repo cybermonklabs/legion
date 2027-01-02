@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  Dispatch and the Envoy listener refuse a service whose pod or Google account an operator has ended at Cipher, the secrets broker, within ten seconds.
+
+  - Cipher answers a new question, `GET /v1/service-ends`, to the accounts that `BROKER_API_ACCOUNTS` lists as `dispatch` or `listener`. The question names a pod's uid or an account's address, and never carries the token.
+  - Dispatch asks it where `DISPATCH_AGENT_SECRETS_URL` and `DISPATCH_OIDC_ISSUER` are set. It answers an ended service `401 SERVICE_CALLER_ENDED`. When it closes an open socket because the caller is refused, it no longer sends what the client has not read yet.
+  - The listener asks it where `ENVOY_AGENT_SECRETS_URL` and an `ENVOY_OIDC_*` pair are set. It answers an ended service `401 service_ended`. Such a listener no longer needs `ENVOY_PUBLIC_URL`, and without it takes no broker token.
+  - Both also close the connection of a service's request that still runs when its pod or account ends, or whose answer the service has not read yet. A wait for checks at the listener is answered `401 service_ended` first.
+  - While Cipher does not answer, both go on by its last answers for ten minutes. After that they refuse every service with a 503 (`SERVICE_CALLER_UNCHECKED`, `identity_unchecked`) until it answers, and end within a minute each request of a service that still runs. A new copy stays unready in an outage of Cipher while another copy still admits services. At the listener this needs the new setting `ENVOY_OWN_SERVICE_URL`, the address of its own Service.
+  - `/healthz` of both shows in `service_ends` whether Cipher has answered once. An older Cipher, which does not know the question, refuses nobody.
+
+  What operators do: update Cipher first. Then check that it lists the accounts of Dispatch and of each listener that has its address, since one that it does not list counts as an outage.
+time: 2027-01-02T06:00:00Z
+custom:
+    Issue: INFRA-7057

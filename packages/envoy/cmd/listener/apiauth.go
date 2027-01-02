@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/refusal"
+	"github.com/sjawhar/envoy/internal/serviceend"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -64,6 +65,7 @@ type listenerAPIAuth struct {
 	verifier       *oidc.LazyVerifier
 	accounts       []string
 	google         *googleIdentities
+	ends           *serviceend.Checker
 	brokers        *brokerTokens
 	brokerRequired bool
 	edgeProjects   []string
@@ -100,7 +102,7 @@ type googleIdentities struct {
 	accounts []string
 }
 
-func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, time.Time, error) {
+func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (serviceCaller, error) {
 	claims, err := identityCheck(r, a.clk(), a.google.verifier, a.google.verifier.VerifyGoogleIdentity, raw)
 	account := fold.ASCII(claims.Email)
 	var reason string
@@ -114,32 +116,41 @@ func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, time
 	case !slices.Contains(a.google.accounts, account):
 		reason = "not_listed"
 	default:
-		return account, claims.Expiry, nil
+		return serviceCaller{principal: account, service: serviceend.Service{Account: account}, issued: claims.IssuedAt, expires: claims.Expiry}, nil
 	}
 	attrs := []slog.Attr{slog.String("reason", reason), requestPath(r)}
 	if account != "" {
 		attrs = append(attrs, slog.String("account", account))
 	}
 	a.logger.Warn("listener: Google identity token rejected", attrs...)
-	return "", time.Time{}, identityRefusal(err, reason)
+	return serviceCaller{}, identityRefusal(err, reason)
 }
 
-func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (string, time.Time, error) {
-	claims, err := identityCheck(r, a.clk(), a.verifier, a.verifier.Verify, raw)
+func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (serviceCaller, error) {
+	var bound struct {
+		Kubernetes struct {
+			Pod struct {
+				UID string `json:"uid"`
+			} `json:"pod"`
+		} `json:"kubernetes.io"`
+	}
+	claims, err := identityCheck(r, a.clk(), a.verifier, func(ctx context.Context, raw string) (oidc.Claims, error) {
+		return a.verifier.VerifyClaims(ctx, raw, &bound)
+	}, raw)
 	if err != nil {
 		a.logger.Warn("listener: service-account token rejected",
 			slog.String("reason", oidc.Reason(err)),
 			requestPath(r))
-		return "", time.Time{}, err
+		return serviceCaller{}, err
 	}
 	if len(a.accounts) > 0 && !slices.Contains(a.accounts, claims.Subject) {
 		a.logger.Warn("listener: service-account token rejected",
 			slog.String("reason", "not_listed"),
 			requestPath(r),
 			slog.String("account", claims.Subject))
-		return "", time.Time{}, identityRefusal(nil, "not_listed")
+		return serviceCaller{}, identityRefusal(nil, "not_listed")
 	}
-	return claims.Subject, claims.Expiry, nil
+	return serviceCaller{principal: claims.Subject, service: serviceend.Service{Pod: bound.Kubernetes.Pod.UID}, issued: claims.IssuedAt, expires: claims.Expiry}, nil
 }
 
 const identityBudget = 4 * time.Second
@@ -194,6 +205,14 @@ func identityRefusal(err error, reason string) error {
 }
 
 func refuseIdentityToken(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, err error) {
+	if errors.Is(err, serviceend.ErrEnded) || errors.Is(err, serviceend.ErrUnanswered) {
+		status, cause, answer := serviceRefusal(err)
+		if status == http.StatusServiceUnavailable {
+			w.Header().Set("Retry-After", "1")
+		}
+		refusals.writeJSON(w, r, cause, status, answer)
+		return
+	}
 	if errors.Is(err, oidc.ErrIssuerUnavailable) {
 		w.Header().Set("Retry-After", "1")
 		refusals.writeJSON(w, r, refusal.IdentityIssuerUnavailable, http.StatusServiceUnavailable, listenerwire.APIError{
@@ -486,27 +505,22 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			return
 		}
 
-		if raw, ok := strings.CutPrefix(authorization, bearerPrefix); ok && oidc.LooksLikeJWT(raw) {
-			switch {
-			case auth.google != nil && (auth.verifier == nil || auth.google.verifier.Issues(raw)):
-				account, expires, err := auth.admitsGoogle(r, raw)
-				if err == nil {
-					ctx := withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), account), expires)
-					admit(w, r.WithContext(ctx), credentialGoogle)
-					return
-				}
-				refuseIdentityToken(w, r, auth.refusals, err)
-				return
-			case auth.verifier != nil:
-				subject, expires, err := auth.admitsServiceAccount(r, raw)
-				if err == nil {
-					ctx := withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), subject), expires)
-					admit(w, r.WithContext(ctx), credentialOIDC)
-					return
-				}
+		if raw, ok := strings.CutPrefix(authorization, bearerPrefix); ok && oidc.LooksLikeJWT(raw) && (auth.google != nil || auth.verifier != nil) {
+			credential, admits := credentialOIDC, auth.admitsServiceAccount
+			if auth.google != nil && (auth.verifier == nil || auth.google.verifier.Issues(raw)) {
+				credential, admits = credentialGoogle, auth.admitsGoogle
+			}
+			caller, err := admits(r, raw)
+			if err == nil {
+				err = auth.judgeService(r, caller)
+			}
+			if err != nil {
 				refuseIdentityToken(w, r, auth.refusals, err)
 				return
 			}
+			ctx := withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), caller.principal), caller.expires)
+			auth.serveService(caller, func(w http.ResponseWriter, r *http.Request) { admit(w, r, credential) })(w, r.WithContext(ctx))
+			return
 		}
 
 		if auth.brokerRequired {

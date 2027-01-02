@@ -423,6 +423,9 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "an agent secrets URL without its audience", input: "agentSecretsAudience", edit: func(a *gcp.DispatchArgs) {
 			a.AgentSecretsUrl = "https://example-broker.internal.example"
 		}, err: []string{"agentSecretsAudience", "required when agentSecretsUrl is set"}},
+		{name: "a listener that asks about service ends without a broker", input: "agentSecretsUrl", edit: func(a *gcp.DispatchArgs) {
+			a.ListenerAsksServiceEnds = true
+		}, err: []string{"agentSecretsUrl", "required when listenerAsksServiceEnds is true"}},
 		{name: "an app client ID alone", input: "appId", edit: func(a *gcp.DispatchArgs) { a.AppClientId = "example-app-client-id" }, err: []string{"appId, appPrivateKeySecretName, appPrivateKeySecretKey", "required when appClientId is set"}},
 		{name: "an app private key secret name alone", input: "appClientId", edit: func(a *gcp.DispatchArgs) { a.AppPrivateKeySecretName = "example-app-key" }, err: []string{"appClientId, appId, appPrivateKeySecretKey", "required when appPrivateKeySecretName is set"}},
 		{name: "an app without its ID", input: "appId", edit: func(a *gcp.DispatchArgs) {

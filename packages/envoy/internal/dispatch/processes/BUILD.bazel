@@ -31,6 +31,7 @@ go_library(
 go_test(
     name = "processes_test",
     srcs = [
+        "admits_services_test.go",
         "deregistration_testhooks_test.go",
         "excerpt_registration_test.go",
         "heartbeat_rollback_cancellation_test.go",

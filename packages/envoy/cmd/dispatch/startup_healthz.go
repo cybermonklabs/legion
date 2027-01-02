@@ -79,7 +79,7 @@ func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metr
 	issuers issuers, reads *gitHubReads) {
 	healthzPath.Handle(mux, healthzHandler(database, clock.Real(), d, nats, publisher, fileStore, commit, announcer,
 		issuers, reads))
-	readyzPath.HandleFunc(mux, readyzHandler(database, release, nats.outbox, nats.access))
+	readyzPath.HandleFunc(mux, readyzHandler(database, release, nats.outbox, nats.access, issuers.serviceEnds))
 	livezPath.HandleFunc(mux, livez)
 	metricsPath.Handle(mux, registry.Handler())
 	routerPath.Handle(mux, handler)
@@ -113,6 +113,7 @@ func refuseContentSniffing(next http.Handler) http.Handler {
 type issuers struct {
 	signIn        *oidc.CodeFlow
 	serviceTokens *oidc.VerifierSet
+	serviceEnds   *serviceEndsGate
 }
 
 type gitHubReads struct {
@@ -223,7 +224,7 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			natsOK = &connected
 		}
 		outboxReady, outbox := outboxProbe(nats.outbox, publisher.OneAtATime())
-		var signInOK, serviceTokensOK *bool
+		var signInOK, serviceTokensOK, serviceEndsOK *bool
 		if issuers.signIn != nil {
 			discovered := issuers.signIn.Discovered()
 			signInOK = &discovered
@@ -232,8 +233,12 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			discovered := issuers.serviceTokens.Discovered()
 			serviceTokensOK = &discovered
 		}
+		if issuers.serviceEnds != nil {
+			answered := issuers.serviceEnds.ends.AnsweredOnce()
+			serviceEndsOK = &answered
+		}
 		<-filesProbed
-		ok := databaseOK && outboxReady
+		ok := databaseOK && outboxReady && !issuers.serviceEnds.waits(req.Context())
 		status := http.StatusOK
 		if !ok {
 			status = http.StatusServiceUnavailable
@@ -258,6 +263,7 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			Files              *bool                `json:"files"`
 			SignIn             *bool                `json:"signin"`
 			ServiceTokens      *bool                `json:"service_tokens"`
+			ServiceEnds        *bool                `json:"service_ends"`
 			GitHub             *gitHubReadsMember   `json:"github"`
 			Commit             *string              `json:"commit"`
 			FleetCommit        *string              `json:"fleet_commit"`
@@ -267,7 +273,7 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 		}{
 			OK: ok, DB: databaseOK, NATS: natsOK, outboxBody: outbox, MissingStreams: missingStreams,
 			RoleDelivery: nats.roleDelivery, RoleServiceReplies: nats.access.stateOf(roleServiceReplies),
-			Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
+			Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK, ServiceEnds: serviceEndsOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,
 		})

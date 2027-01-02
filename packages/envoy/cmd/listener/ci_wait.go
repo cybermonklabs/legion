@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/serviceend"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -135,7 +136,11 @@ func checkWaitHandler(d *listenerDeps, logger *logging.Logger, current checkWait
 				}()
 			}
 		}
+		refused := context.Cause(r.Context())
 		switch {
+		case errors.Is(refused, serviceend.ErrEnded), errors.Is(refused, serviceend.ErrUnanswered):
+			status, _, answer := serviceRefusal(refused)
+			writeJSON(w, status, answer)
 		case r.Context().Err() != nil:
 			return
 		case errors.Is(context.Cause(ctx), errCheckWaitCredential):
