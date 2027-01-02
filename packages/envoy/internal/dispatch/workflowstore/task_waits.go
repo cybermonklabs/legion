@@ -45,43 +45,74 @@ func (w *TaskWorkflow) TaskWaits(ctx context.Context, q store.Queryer) ([]report
 	})
 }
 
-// DeclareTaskWait reports whether the row changed and whether that change first declared the wait.
-func (w *TaskWorkflow) DeclareTaskWait(ctx context.Context, tx pgx.Tx, id string, in report.TaskWaitDeclaration, now time.Time) (report.TaskWait, bool, bool, error) {
+// DeclaredTaskWait is what DeclareTaskWait committed: the wait, whether its row changed, whether that change first
+// declared it, and each earlier wait of the same launch that the first declaration ended, as stored.
+type DeclaredTaskWait struct {
+	Wait     report.TaskWait
+	Changed  bool
+	Created  bool
+	Replaced []report.TaskWait
+}
+
+// DeclareTaskWait declares the wait id or repeats its declaration. A first declaration ends every standing wait of
+// the same launch.
+func (w *TaskWorkflow) DeclareTaskWait(ctx context.Context, tx pgx.Tx, id string, in report.TaskWaitDeclaration, now time.Time) (DeclaredTaskWait, error) {
 	wait, err := scanTaskWait(tx.QueryRow(ctx, taskWaitRows+` and w.id = $2::uuid`, w.Issue, id))
 	if err == nil {
 		if wait.Attempt != in.Attempt || wait.Launch != in.Launch || wait.Session != in.Session ||
 			wait.WaitingOn != in.WaitingOn || !wait.WakeAt.Equal(in.WakeAt) ||
 			wait.OwnJob != nil && in.OwnJob != nil && *wait.OwnJob != *in.OwnJob {
-			return report.TaskWait{}, false, false, ErrTaskStale
+			return DeclaredTaskWait{}, ErrTaskStale
 		}
 		learned := wait.OwnJob == nil && in.OwnJob != nil
 		if learned {
 			if _, err := tx.Exec(ctx, `update workflow_task_waits set own_job = $3 where issue_key = $1 and id = $2::uuid`,
 				w.Issue, id, in.OwnJob); err != nil {
-				return report.TaskWait{}, false, false, err
+				return DeclaredTaskWait{}, err
 			}
 			wait.OwnJob = in.OwnJob
 		}
 		wait.Current = w.taskWaitCurrent(wait)
-		return wait, learned, false, nil
+		return DeclaredTaskWait{Wait: wait, Changed: learned}, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return report.TaskWait{}, false, false, err
+		return DeclaredTaskWait{}, err
 	}
-	if _, err := tx.Exec(ctx, `update workflow_task_waits set ended_at = $4
-		where issue_key = $1 and attempt = $2::uuid and launch = $3 and ended_at is null`,
-		w.Issue, in.Attempt, in.Launch, now); err != nil {
-		return report.TaskWait{}, false, false, err
+	rows, err := tx.Query(ctx, `update workflow_task_waits set ended_at = $4
+		where issue_key = $1 and attempt = $2::uuid and launch = $3 and ended_at is null
+		returning id::text`,
+		w.Issue, in.Attempt, in.Launch, now)
+	if err != nil {
+		return DeclaredTaskWait{}, err
+	}
+	ended, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return DeclaredTaskWait{}, err
 	}
 	if _, err := tx.Exec(ctx, `insert into workflow_task_waits
 		(issue_key, id, attempt, launch, session, waiting_on, wake_at, own_job, declared_at)
 		values ($1, $2::uuid, $3::uuid, $4, $5, $6, $7, $8, $9)`,
 		w.Issue, id, in.Attempt, in.Launch, in.Session, in.WaitingOn, in.WakeAt, in.OwnJob, now); err != nil {
-		return report.TaskWait{}, false, false, err
+		return DeclaredTaskWait{}, err
 	}
-	wait, err = scanTaskWait(tx.QueryRow(ctx, taskWaitRows+` and w.id = $2::uuid`, w.Issue, id))
-	wait.Current = err == nil && w.taskWaitCurrent(wait)
-	return wait, err == nil, err == nil, err
+	declared := DeclaredTaskWait{Changed: true, Created: true}
+	if declared.Wait, err = scanTaskWait(tx.QueryRow(ctx, taskWaitRows+` and w.id = $2::uuid`, w.Issue, id)); err != nil {
+		return DeclaredTaskWait{}, err
+	}
+	declared.Wait.Current = w.taskWaitCurrent(declared.Wait)
+	if len(ended) == 0 {
+		return declared, nil
+	}
+	rows, err = tx.Query(ctx, taskWaitRows+` and w.id = any($2::text[]::uuid[]) order by w.declared_at, w.id`, w.Issue, ended)
+	if err != nil {
+		return DeclaredTaskWait{}, err
+	}
+	if declared.Replaced, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (report.TaskWait, error) {
+		return scanTaskWait(row)
+	}); err != nil {
+		return DeclaredTaskWait{}, err
+	}
+	return declared, nil
 }
 
 func ReadTaskWaitAttemptIdentity(ctx context.Context, q store.Queryer, issue, attempt string) (task, project, teamRun string, err error) {

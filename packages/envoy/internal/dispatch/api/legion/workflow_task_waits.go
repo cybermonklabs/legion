@@ -65,7 +65,8 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, e
 	}
 	now := s.Clock().Now().UTC().Truncate(time.Microsecond)
 	var wait report.TaskWait
-	var changed, created bool
+	var changed bool
+	var declared workflowstore.DeclaredTaskWait
 	if declaration == nil {
 		wait, changed, err = workflow.EndTaskWait(ctx, tx, id, end, now)
 	} else {
@@ -73,7 +74,8 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, e
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		wait, changed, created, err = workflow.DeclareTaskWait(ctx, tx, id, *declaration, now)
+		declared, err = workflow.DeclareTaskWait(ctx, tx, id, *declaration, now)
+		wait, changed = declared.Wait, declared.Changed
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, legionkit.TaskWriteError(err))
@@ -89,8 +91,10 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, e
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if created {
-			s.logTaskWaitDeclared(ctx, issue, wait)
+		if declaration == nil {
+			s.logTaskWaitEnded(ctx, issue, wait, "", writer.Actor)
+		} else {
+			s.logTaskWaitDeclared(ctx, issue, declared, writer.Actor)
 		}
 		s.Publish(ctx, event)
 	} else if err := tx.Commit(ctx); err != nil {
@@ -100,9 +104,28 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, e
 	routing.WriteJSON(w, http.StatusOK, workflowstore.WorkflowWait{ID: id, Current: wait.Current, TaskWait: &wait})
 }
 
-func (s *Server) logTaskWaitDeclared(ctx context.Context, issue string, wait report.TaskWait) {
-	s.Log().InfoContext(ctx, "a native task wait was recorded", "issue", issue, "attempt", wait.Attempt, "launch", wait.Launch,
-		"wait", wait.ID, "declared_at", wait.DeclaredAt, "wake_at", wait.WakeAt)
+func (s *Server) logTaskWaitDeclared(ctx context.Context, issue string, declared workflowstore.DeclaredTaskWait, actor model.Actor) {
+	wait := declared.Wait
+	if declared.Created {
+		s.Log().InfoContext(ctx, "a native task wait was recorded", "issue", issue, "attempt", wait.Attempt, "launch", wait.Launch,
+			"wait", wait.ID, "owner", wait.Session, "actor_kind", actor.Kind, "actor", actor.ID,
+			"declared_at", wait.DeclaredAt, "wake_at", wait.WakeAt)
+	}
+	for _, replaced := range declared.Replaced {
+		s.logTaskWaitEnded(ctx, issue, replaced, wait.ID, actor)
+	}
+}
+
+func (s *Server) logTaskWaitEnded(ctx context.Context, issue string, wait report.TaskWait, replacedBy string, actor model.Actor) {
+	if wait.EndedAt == nil {
+		return
+	}
+	fields := []any{"issue", issue, "attempt", wait.Attempt, "launch", wait.Launch, "wait", wait.ID, "owner", wait.Session,
+		"end_reason", string(wait.EndReason), "ended_at", *wait.EndedAt, "actor_kind", actor.Kind, "actor", actor.ID}
+	if replacedBy != "" {
+		fields = append(fields, "replaced_by", replacedBy)
+	}
+	s.Log().InfoContext(ctx, "a native task wait ended", fields...)
 }
 
 func normalizeTaskWait(declaration *report.TaskWaitDeclaration, now time.Time) error {
