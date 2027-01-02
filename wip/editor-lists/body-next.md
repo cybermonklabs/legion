@@ -9,8 +9,9 @@
 - An item that holds such a list keeps its own spacing: a blank line that belongs to the inner list no longer counts for it.
 - In a tight item, a paragraph, a table or an underlined heading stays apart from the list or the footnote above it. Where that list ends in a block of HTML, nothing has to stay apart; the engine's own reader says what such a block is.
 - A text that reads back right today keeps its bytes.
+- The server stores those texts. Its own writer writes the same lists with the same spacing; before, it refused some of them or spaced them otherwise.
 
-The rules are in `packages/proof-editor/src/quoted-list-spacing.ts`. `markdown-writer.ts` only lists them. The root step wraps the footnote handler that the writer holds, because a join is asked only between two blocks, and a list can end a footnote that ends its quote.
+The page's rules are in `packages/proof-editor/src/quoted-list-spacing.ts`, and `markdown-writer.ts` only lists them. The handlers of lists and footnotes are wrapped too, because a join is asked only between two blocks, and a list can end its quote. The server's rules are in `packages/envoy/internal/dispatch/pmdoc/list_marking.go`, under the same names.
 
 **Proven by:** `tests/written-lists.test.ts` writes each form with the headless engine, reads it back as an equal document, and gets the same text from a live editor. Broken on purpose in 60 ways, one at a time, the code fails a test in 57 of them. The other three are conditions for an item that opens with a footnote. They change a text only once #22544 is merged too, where they keep right texts as they are.
 
@@ -34,7 +35,6 @@ Very large documents take about as long as before: nine shapes of 24,000 to 312,
 - An item whose only block is a panel, with a blank line before the panel's closing line, still loses its spacing. #22544 at `d5c5fe5a8f` repairs it, also where a footnote stands between the item and the panel.
 - A numbered list that passes 999999999 is written with a number that Markdown does not read as an item, as before this change.
 - The branch also carries #22261. With its reader, four of the 113,638 texts that hold a link definition in an item that opens with a block read back differently. This change writes them byte for byte as the writer without it does. They are cause 43 of the plan.
-- One of the 113,638 texts is now refused by Go: a tight list that ends a footnote in a quote, with a quote right below. The page writes it right, and Go's own writer then spreads the list and refuses the result. Before, the page spread that list itself. The repair belongs to Go's writer.
 - All texts run once more after the next merge of #22303, and the counts follow as a comment.
 
 ## Read it from here
@@ -49,9 +49,10 @@ The changed contract is the Markdown that the editor and the headless engine wri
 
 - **Producers:** `src/lib.ts` (the page) and `src/lib-headless.ts`. Both take their settings from `markdownWriterSettings` in `src/markdown-writer.ts`, where the new join and handlers stand. The web app's `PriorityDescription.tsx` takes the page's text from `src/lib.ts`.
 - **Callers of the headless writer** (`serializeMarkdown`): the web app's `markdown-serializer.ts`, and `gen.ts` and `compare-writers.ts` of `pmdoc/gen`. None holds a spelling of its own.
-- **Readers of the text:** Go's `pmdoc.Parse` and the editor. Neither changes: both read the new blank lines as the spacing they say.
-- **Readers of the fixtures** (`rendered_by_milkdown`): Go's `render_test.go` and the web app's `pmdoc-fixtures.ts`. Fifteen documents of `pmdoc/testdata/fixtures.json` hold the new spelling. None read back right before, 10 do now, and the other 5 need repairs of other pull requests.
-- **Rollout:** no order. An older page goes on writing as before, and every reader takes both spellings.
+- **Go's writer:** `pmdoc`'s `list_marking.go`, `render_list_spacing.go`, `render.go` and `render_scope.go`. `RendererVersion` is 17, because a few documents get one empty quote line fewer.
+- **Readers of the text:** Go's `pmdoc.Parse` and the editor. Neither changes: both read the new blank lines as the spacing they say. Go's check of a write, which renders the document again, now takes these texts.
+- **Readers of the fixtures** (`rendered_by_milkdown`): Go's `render_test.go` and the web app's `pmdoc-fixtures.ts`. Eighteen documents of `pmdoc/testdata/fixtures.json` hold the new spelling. None read back right on `main`, and 15 do now. Two of the 15 already did at the joined head below, in another form. The other 3 need repairs of other pull requests.
+- **Rollout:** one release of Dispatch carries the page and the server. An older page that is still open goes on writing as before, and the server stores both spellings.
 
 ## Verification
 
