@@ -1,4 +1,4 @@
-Product fault 9
+Fault: Change the receipt status when replaying identical report facts.
 Expect: replay returned a different merger defect receipt
 
 diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go

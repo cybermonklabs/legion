@@ -1,4 +1,4 @@
-Product fault 7
+Fault: Let a bound merger blame work delivered by a different task.
 Expect: refuse a merger of another delivery naming task a
 
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go

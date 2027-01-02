@@ -327,7 +327,8 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 			continue
 		}
 		decision, serial, tested := w.testingDecision(a, placement, head, false, evidence.Read)
-		if !relevant && len(tested.FailureResults) == 0 {
+		resultIDs := unionTaskIDs(tested.passResults, tested.FailureResults)
+		if !relevant && len(resultIDs) == 0 {
 			continue
 		}
 		if decision == report.TaskWaiting && saved == report.TaskWaiting && w.testedPullsClosed(a, placement, head) {
@@ -344,14 +345,24 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 		if err != nil || saved == outcome.decision && serial == a.CheckSerial {
 			continue
 		}
-		if len(tested.FailureResults) != 0 {
+		if len(resultIDs) != 0 {
 			var current bool
 			err := store.AsOwnerIn(ctx, tx, store.OwnerJudgesChecks, func(q store.Queryer) error {
 				return q.QueryRow(ctx, `select count(*) = cardinality($2::uuid[])
 					from check_results r where r.issue_key = $1 and r.id = any($2::uuid[])
-						and r.verdict = 'fail' and not exists (
-							select from check_result_retractions retracted where retracted.result_id = r.id)`,
-					w.Issue, tested.FailureResults).Scan(&current)
+						and r.verdict = case when r.id = any($5::uuid[]) then 'pass' else 'fail' end
+						and not r.ci_absent and not exists (
+							select from check_result_retractions retracted where retracted.result_id = r.id)
+						and not exists (
+							select from check_results other
+							where other.issue_key = r.issue_key and other.check_artifact_id = r.check_artifact_id
+								and other.check_block_id = r.check_block_id and other.commit_sha = r.commit_sha
+								and lower(coalesce(other.commit_repo, $4)) = lower(coalesce(r.commit_repo, $4))
+								and (other.check_version = $3 or other.check_version = r.check_version or other.check_sha256 = r.check_sha256)
+								and other.verdict in ('pass', 'fail') and other.verdict <> r.verdict
+								and not other.ci_absent and other.event_seq > coalesce(r.event_seq, 0)
+								and not exists (select from check_result_retractions retracted where retracted.result_id = other.id))`,
+					w.Issue, resultIDs, evidence.Version, evidence.Repository, tested.passResults).Scan(&current)
 			})
 			if err != nil {
 				return nil, nil, err

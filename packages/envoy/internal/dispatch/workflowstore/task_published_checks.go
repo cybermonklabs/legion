@@ -330,9 +330,16 @@ type DeliveredTestingSubject struct {
 }
 
 type DeliveredTestingEvidence struct {
-	Artifact string
-	Version  int
-	Read     func(DeliveredTestingSubject) ([]TaskCheck, []string)
+	Artifact   string
+	Version    int
+	Repository string
+	Read       func(DeliveredTestingSubject) DeliveredTestingChecks
+}
+
+type DeliveredTestingChecks struct {
+	Checks        []TaskCheck
+	PassResults   []string
+	FailedResults []string
 }
 
 func (w *TaskWorkflow) deliveredTestingSubject(a *TaskAttempt, pull *TaskPull, head string, owners []string) (DeliveredTestingSubject, bool) {
@@ -364,7 +371,7 @@ func (w *TaskWorkflow) TestingDecision(a *TaskAttempt, placement *report.Placeme
 	return w.testingDecision(a, placement, head, false, nil)
 }
 
-func (w *TaskWorkflow) testingDecision(a *TaskAttempt, placement *report.Placement, head string, usePublishedScope bool, deliveredChecks func(DeliveredTestingSubject) ([]TaskCheck, []string)) (report.TaskDecision, int64, TestingResult) {
+func (w *TaskWorkflow) testingDecision(a *TaskAttempt, placement *report.Placement, head string, usePublishedScope bool, deliveredChecks func(DeliveredTestingSubject) DeliveredTestingChecks) (report.TaskDecision, int64, TestingResult) {
 	var serial int64
 	result := TestingResult{Head: head}
 	var notPassed, failedInputs []string
@@ -384,10 +391,11 @@ func (w *TaskWorkflow) testingDecision(a *TaskAttempt, placement *report.Placeme
 		owners := w.attestedPullOwners(a, pull)
 		if deliveredChecks != nil {
 			if subject, ok := w.deliveredTestingSubject(a, pull, head, owners); ok {
-				if checks, failures := deliveredChecks(subject); len(failures) != 0 {
+				if evidence := deliveredChecks(subject); len(evidence.PassResults)+len(evidence.FailedResults) != 0 {
 					serial = max(serial, a.CheckSerial)
-					result.FailureResults = unionTaskIDs(result.FailureResults, failures)
-					read(&TaskCheckSet{Checks: checks}, nil, owners)
+					result.passResults = unionTaskIDs(result.passResults, evidence.PassResults)
+					result.FailureResults = unionTaskIDs(result.FailureResults, evidence.FailedResults)
+					read(&TaskCheckSet{Checks: evidence.Checks}, nil, owners)
 					return
 				}
 			}

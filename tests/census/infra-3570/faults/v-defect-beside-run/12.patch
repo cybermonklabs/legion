@@ -1,5 +1,5 @@
-Product fault 12
-Expect: Dispatch found no failed check after the merge of a
+Fault: Settle tester reports without reading failures of delivered checks.
+Expect: the failed check after the merge is not on the issue at the first read after it came
 
 diff --git a/packages/envoy/internal/dispatch/api/delivery/check_states_publish.go b/packages/envoy/internal/dispatch/api/delivery/check_states_publish.go
 --- a/packages/envoy/internal/dispatch/api/delivery/check_states_publish.go

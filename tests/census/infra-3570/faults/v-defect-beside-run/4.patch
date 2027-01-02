@@ -1,4 +1,4 @@
-Product fault 4
+Fault: Send each delivered defect notice twice.
 Expect: the architect holds defect messages
 
 diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/task_dependent_notices.go b/packages/envoy/internal/dispatch/api/core/legionkit/task_dependent_notices.go

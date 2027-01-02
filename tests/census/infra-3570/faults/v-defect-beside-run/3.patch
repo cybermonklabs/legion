@@ -1,4 +1,4 @@
-Product fault 3
+Fault: Clear the delivered task slot when its merger reports a defect.
 Expect: the merger's defect returned delivered work
 
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go

@@ -1,4 +1,4 @@
-Product fault 10
+Fault: Replay a report under the same identity after its facts change.
 Expect: refuse changed facts under the same merger report identity
 
 diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go

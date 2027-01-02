@@ -50,12 +50,6 @@ func TestBoundMergerDefectRequiresItsOwnDeliveryAndIsRecordedOnce(t *testing.T) 
 			TeamRun: f.Team, Session: aWorker.Token, BindingID: binding, Repository: apitest.SettlementRepo,
 			Revision: a.head, PullRequest: a.pull, ReadinessRevision: f.LaunchRevision(t, aMerger),
 		}), http.StatusOK)
-	a.merged(t, f)
-	b.merged(t, f)
-	before := f.Workflow(t)
-	if !apitest.TaskAttemptIn(t, before, aRun).Delivered || !apitest.TaskAttemptIn(t, before, bRun).Delivered {
-		t.Fatal("fixture requires two independent protected deliveries")
-	}
 
 	facts := report.Facts{Summary: "Empty input loses its error.", Verdict: "fail", Commit: a.head, FailedTasks: []string{"a"}}
 	input := report.Submission{Launch: 2, BindingID: binding, Facts: facts}
@@ -63,15 +57,26 @@ func TestBoundMergerDefectRequiresItsOwnDeliveryAndIsRecordedOnce(t *testing.T) 
 		t.Helper()
 		return f.Serve(f.ReportRequest(t, run, worker, input, key))
 	}
-	refuse := func(label, run string, worker testserver.TourCaller, rejected report.Submission, status int) {
+	refuse := func(label, run string, worker testserver.TourCaller, rejected report.Submission, status int) *httptest.ResponseRecorder {
 		t.Helper()
-		apitest.WantStatus(t, label, send(run, worker, rejected, uuid.NewString()), status)
+		response := apitest.WantStatus(t, label, send(run, worker, rejected, uuid.NewString()), status)
 		if defects := f.Workflow(t).Defects; len(defects) != 0 {
 			t.Fatalf("%s left defects: %+v", label, defects)
 		}
 		if count := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_reports where issue_key = $1 and run_id = $2`, f.Issue.Key, run); count != 0 {
 			t.Fatalf("%s left %d report receipts", label, count)
 		}
+		return response
+	}
+	early := refuse("refuse a defect before the merge", aMerger, aWorker, input, http.StatusConflict)
+	if !strings.Contains(early.Body.String(), "wait until Dispatch records the merge, then send the defect report again") {
+		t.Fatalf("the early defect refusal did not tell the merger when to send it again: %s", early.Body)
+	}
+	a.merged(t, f)
+	b.merged(t, f)
+	before := f.Workflow(t)
+	if !apitest.TaskAttemptIn(t, before, aRun).Delivered || !apitest.TaskAttemptIn(t, before, bRun).Delivered {
+		t.Fatal("fixture requires two independent protected deliveries")
 	}
 	refuse("refuse another session for the merger's launch", aMerger, architect, input, http.StatusForbidden)
 	refuse("refuse the assigned reviewer in place of the merger", aMerger, reviewer, input, http.StatusForbidden)
@@ -87,6 +92,14 @@ func TestBoundMergerDefectRequiresItsOwnDeliveryAndIsRecordedOnce(t *testing.T) 
 	badHead := input
 	badHead.Commit = b.head
 	refuse("refuse a merger's report of another delivered head", aMerger, aWorker, badHead, http.StatusBadRequest)
+
+	apitest.SeedExec(t, f.Database, "remove the protected flag from A's finalization",
+		`update events set payload = jsonb_set(payload, '{protected}', 'false')
+		where issue_key = $1 and type = 'pull_request.finalized' and payload->>'head' = $2`, f.Issue.Key, a.head)
+	refuse("refuse a merger defect with no matching protected finalization", aMerger, aWorker, input, http.StatusConflict)
+	apitest.SeedExec(t, f.Database, "restore A's protected finalization",
+		`update events set payload = jsonb_set(payload, '{protected}', 'true')
+		where issue_key = $1 and type = 'pull_request.finalized' and payload->>'head' = $2`, f.Issue.Key, a.head)
 
 	key := uuid.NewString()
 	first := apitest.WantStatus(t, "accept the assigned merger's report after delivery", send(aMerger, aWorker, input, key), http.StatusOK)

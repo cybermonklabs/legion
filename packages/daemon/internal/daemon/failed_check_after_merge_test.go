@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,13 +18,18 @@ import (
 // TestDispatchFindsAFailedCheckAfterTheMergeOfADeliveredTask is the second defect source of the
 // check v-defect-beside-run, "Dispatch finds a failed check after the merge", with the fake runtime,
 // a GitHub stand-in and a scratch Dispatch. It reads those words as a failed result of A's approved
-// before_merge check, recorded after A merged at A's reported head and at its merge commit, while a
-// tester's pass of A at A's head waits for that check. The test requires Dispatch to record the
-// tester's report as a defect of A's delivered attempt.
+// before_merge check, recorded after A merged at A's reported head before the tester reports, and
+// at the merge commit after the tester reports. Dispatch records a defect for A's delivered attempt.
 func TestDispatchFindsAFailedCheckAfterTheMergeOfADeliveredTask(t *testing.T) {
 	t.Parallel()
-	t.Run("reported_head", func(t *testing.T) { checkFailureAfterDelivery(t, false) })
-	t.Run("merge_commit", func(t *testing.T) { checkFailureAfterDelivery(t, true) })
+	t.Run("reported_head", func(t *testing.T) {
+		t.Parallel()
+		checkFailureAfterDelivery(t, false)
+	})
+	t.Run("merge_commit", func(t *testing.T) {
+		t.Parallel()
+		checkFailureAfterDelivery(t, true)
+	})
 }
 
 func checkFailureAfterDelivery(t *testing.T, atMerge bool) {
@@ -59,9 +65,13 @@ a passes on its reported revision.
 	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
 	updateTypedPlan(r, artifact, 2, current+s.afterMerge("a-test", "tester", a, "Test a's merged work."), http.StatusOK)
 	tester := takeAttestationTask(r, client, "a-test", claim.RoleTester, a.head, a.pull, 0)
-	testReport := tester.submit(t, client, report.Facts{Summary: "Tested a.", Verdict: "pass", Commit: a.head, Body: "{}"})
-	if decision := attestationAttempt(t, readTypedPlan(t, client, issue), tester.start.Run).Decision; decision != "waiting" {
-		t.Fatalf("UNKNOWN: the tester's report of a was decided %q before its check ran, want waiting", decision)
+	facts := report.Facts{Summary: "Tested a.", Verdict: "pass", Commit: a.head, Body: "{}"}
+	var testReport report.Receipt
+	if atMerge {
+		testReport = tester.submit(t, client, facts)
+		if decision := attestationAttempt(t, readTypedPlan(t, client, issue), tester.start.Run).Decision; decision != "waiting" {
+			t.Fatalf("UNKNOWN: the tester's report of a was decided %q before its check ran, want waiting", decision)
+		}
 	}
 	commit := a.head
 	if atMerge {
@@ -80,14 +90,29 @@ a passes on its reported revision.
 	if resultID == "" {
 		t.Fatal("the failed check did not return its recorded result ID")
 	}
+	db, err := pgx.Connect(t.Context(), r.dispatch.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close(testwait.Context(t)) }()
+	if !atMerge {
+		testwait.WithinPolling(t, testwait.Bounded(t, 25*time.Second, testwait.Margin()), 100*time.Millisecond, "Dispatch to settle the result before the tester reports", func() bool {
+			var pending bool
+			if err := db.QueryRow(t.Context(), `select exists(select from check_states_owed where issue_key = $1)`, issue).Scan(&pending); err != nil {
+				t.Fatal(err)
+			}
+			return !pending
+		})
+		testReport = tester.submit(t, client, facts)
+	}
 
 	want := dispatch.WorkflowDefect{Attempt: s.aRun, Receipt: testReport.ID}
 	var view dispatch.WorkflowSnapshot
-	if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool {
+	if !testwait.Holds(testwait.Bounded(t, 35*time.Second, testwait.Margin()), testwait.Poll, func() bool {
 		view = readTypedPlan(t, client, issue)
 		return slices.Contains(view.Defects, want)
 	}) {
-		t.Fatalf("Dispatch found no failed check after the merge of a: defects %+v, want %+v; the tester's report is decided %q; the issue's checks are %+v",
+		t.Fatalf("the failed check after the merge is not on the issue at the first read after it came: defects %+v, want %+v; the tester's report is decided %q; the issue's checks are %+v",
 			view.Defects, want, attestationAttempt(t, view, tester.start.Run).Decision, view.Checks)
 	}
 	aAttempts := 0
@@ -110,11 +135,6 @@ a passes on its reported revision.
 			t.Fatalf("the closed pull gained a published check set at %s", state.Head)
 		}
 	}
-	db, err := pgx.Connect(t.Context(), r.dispatch.database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close(testwait.Context(t)) }()
 	var evidence []string
 	if err := db.QueryRow(t.Context(), `select task #> '{tested_failure,results}' from workflow_task_attempts where issue_key = $1 and id = $2`,
 		issue, tester.start.Run).Scan(&evidence); err != nil {

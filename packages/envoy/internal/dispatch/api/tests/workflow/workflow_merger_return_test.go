@@ -449,7 +449,8 @@ func TestABoundMergerReturnRefusesAnyOtherCallerOrCause(t *testing.T) {
 	facts := m.returnFacts(t)
 	refuse("refuse the merger's defect alone while every required check passes",
 		m.Submit(t, m.merger, m.binding, m.mergerWorker, facts), http.StatusConflict, refusal{"RUN_REPORT_CONFLICT",
-			"Dispatch has recorded no required check that failed at " + apitest.TaskWorkflowHead + "; a merger reports an incidental defect without returning work"})
+			"Dispatch has recorded no required check that failed at " + apitest.TaskWorkflowHead +
+				"; for a defect in the delivery, wait until Dispatch records the merge, then send the defect report again"})
 
 	m.publish("no", "fail", "failure")
 	m.requireHeldFailure(t)

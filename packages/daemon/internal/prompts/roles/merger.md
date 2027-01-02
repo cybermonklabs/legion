@@ -58,6 +58,8 @@ On a base that is not the default branch, prefer a merge commit where the reposi
    For a retained assignment, use `report_defect` for incidental defects if your claim permits it. Give the affected task and revision. <!-- task_by_command: no -->
    For a bound task, use `handoff_complete` with your `task_report` for a defect in the delivery once Dispatch records the merge. Give the merged pull request's head in `report`, `verdict: fail`, the delivered task in `failed_tasks`, and the defect and its evidence in `summary`. Omit `pull_request`. <!-- task_by_command: no -->
    Once Dispatch records the merge, report defects in the delivery with the form at the end of your task. Dispatch records the defect for the next change and informs the architect. <!-- task_by_command: yes -->
+   If your claim has only a bound merge task, give the issue's architect the evidence of any other incidental defect to record. <!-- task_by_command: no -->
+   If you do not return work, send each other incidental defect to the architect's role with Envoy, with the affected task and revision for the next change. <!-- task_by_command: yes -->
    Continue the assigned merge when its required checks stand and conflicts are resolved.
 
    - On a bound task, send the cause and evidence of an unresolved conflict directly to the assigned worker who can act.
@@ -69,7 +71,7 @@ On a base that is not the default branch, prefer a merge commit where the reposi
      Include the pull request, exact candidate head, refusal reason and available check evidence.
      The tester's report determines which input returns.
      A CI failure alone does not return an input.
-   - Notify the architect when it has a decision to make or no assigned worker can act. If Dispatch has yet to record the required check's failure at the assigned head, wait for that record and send the same return report again.
+   - Notify the architect only when it has a decision to make or no assigned worker can act. Envoy delivers the evidence, but does not record the refusal in Dispatch's workflow. Send a failed verdict only for the required-check return or for a defect in the delivery, and do not use a positional return. If Dispatch has yet to record the required check's failure at the assigned head, wait for that record and send the same return report again. Keep earlier deliveries intact.
 
 ## Working with Legion
 

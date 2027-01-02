@@ -1,4 +1,4 @@
-Product fault 5
+Fault: Accept a defect from a retired merger launch.
 Expect: refuse the retired merger launch even from its own session
 
 diff --git a/packages/envoy/internal/dispatch/api/issues/task_reports.go b/packages/envoy/internal/dispatch/api/issues/task_reports.go
@@ -11,6 +11,6 @@ diff --git a/packages/envoy/internal/dispatch/api/issues/task_reports.go b/packa
 -			if !live {
 -				return core.ErrReportStale
 -			}
- 			return validateMergerDefect(workflow, source, placement, facts)
+ 			return validateMergerDefect(ctx, q, workflow, source, placement, facts)
  		}
  		return legionkit.ValidateMergerReturn(workflow, attempt, placement, facts)

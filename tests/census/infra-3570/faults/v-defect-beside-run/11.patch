@@ -1,4 +1,4 @@
-Product fault 11
+Fault: Ignore the binding of a placed merger launch.
 Expect: refuse a different binding for the current launch
 
 diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go

@@ -89,6 +89,12 @@ func TestTheTextOfATaskByCommandEndsWithTheReportCommand(t *testing.T) {
 			t.Fatal(err)
 		}
 		task := taskway.Task{Role: role, Revision: head, Repository: "acme/widgets", PullRequest: 17, Judges: []string{"prepare"}, Delivers: role == "merger"}
+		if role == "merger" {
+			task.DeliveredTask = "prepare"
+			if !strings.Contains(got, "`failed_tasks` with `[\"prepare\"]`") {
+				t.Errorf("the merger's task text does not give the delivered task's exact failed_tasks value:\n%s", got)
+			}
+		}
 		rules, ends := strings.CutSuffix(got, "\n\n"+task.ReportSection())
 		rules, starts := strings.CutPrefix(rules, work)
 		if !starts || !ends || (rules != "") != (role == "merger") {

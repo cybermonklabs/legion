@@ -1,4 +1,4 @@
-Product fault 1
+Fault: Treat an incidental defect of delivered work as a return of unmerged work.
 Expect: the work this merger merges is no longer current and passing, so it has no unmerged work to return
 
 diff --git a/packages/envoy/internal/dispatch/api/issues/task_reports.go b/packages/envoy/internal/dispatch/api/issues/task_reports.go
@@ -8,7 +8,7 @@ diff --git a/packages/envoy/internal/dispatch/api/issues/task_reports.go b/packa
  			if !live {
  				return core.ErrReportStale
  			}
--			return validateMergerDefect(workflow, source, placement, facts)
+-			return validateMergerDefect(ctx, q, workflow, source, placement, facts)
 +			return legionkit.ValidateMergerReturn(workflow, attempt, placement, facts)
  		}
  		return legionkit.ValidateMergerReturn(workflow, attempt, placement, facts)

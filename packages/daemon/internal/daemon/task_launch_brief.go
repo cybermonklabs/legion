@@ -263,9 +263,18 @@ func reportedTask(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 		task.Type = "reviewing"
 		task.ReportOwnPull = definition.Merges != nil && *definition.Merges
 	}
-	task.Delivers = slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
-		return slot.Key == attempt.TaskKey && slot.Serves != nil
-	})
+	for _, slot := range snapshot.Tasks {
+		if slot.Key == attempt.TaskKey && slot.Serves != nil {
+			task.Delivers = true
+			for _, input := range attempt.Inputs {
+				if source, found := taskAttemptOf(snapshot, input.Attempt); found && source.TaskKey == *slot.Serves {
+					task.DeliveredTask = source.Task
+					break
+				}
+			}
+			break
+		}
+	}
 	for _, input := range attempt.Inputs {
 		if source, found := taskAttemptOf(snapshot, input.Attempt); found && input.Attests {
 			task.Judges = append(task.Judges, source.Task)

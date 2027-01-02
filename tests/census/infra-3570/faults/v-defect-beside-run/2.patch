@@ -1,4 +1,4 @@
-Product fault 2
+Fault: Accept a delivered defect but omit its stored row.
 Expect: the accepted report left no exact defect at the first read
 
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go

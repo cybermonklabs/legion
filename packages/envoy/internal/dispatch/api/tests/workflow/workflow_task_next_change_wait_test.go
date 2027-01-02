@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -533,21 +534,22 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 
 	current = append(current,
 		map[string]any{"id": "a-test", "role": "tester", "attests": []string{"a"}})
-	selectPlan(current)
-	tester, testBinding, testWorker := a.launch(t, f, "a-test", "session-a-test")
-	check := *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "no", Reason: "no_result", Version: 1})
-	f.PublishAt(t, a.head, nil, check)
-	testReport := f.ReportFor(t, tester, testBinding, testWorker, report.Facts{Summary: "Tested a", Verdict: "pass", Commit: a.head, Body: "{}"})
-	f.RequireStoredDecision(t, testReport.ID, "waiting")
-
-	(*apidelivery.CheckStateAtReasonForTest(&check)) = "fail"
-	f.PublishAt(t, a.head, nil, check)
-	record("the failed check after the merge", testReport.ID)
-	endLaunch(tester, testBinding)
-
 	closing := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
 	const deployedCheck = "deployed-health"
-	closing.ApproveVerification(t, ":::check{#"+deployedCheck+" when=\"after_merge\"}\nGET /healthz on the deployed build returns HTTP 200.\n:::\n")
+	closing.ApproveVerification(t, ":::check{#proof when=\"before_merge\"}\nExercise the delivered work.\n:::\n\n"+
+		":::check{#"+deployedCheck+" when=\"after_merge\"}\nGET /healthz on the deployed build returns HTTP 200.\n:::\n")
+	selectPlan(current)
+	tester, testBinding, testWorker := a.launch(t, f, "a-test", "session-a-test")
+	testReport := f.ReportFor(t, tester, testBinding, testWorker, report.Facts{Summary: "Tested a", Verdict: "pass", Commit: a.head, Body: "{}"})
+	if decision := apitest.TaskAttemptIn(t, f.Workflow(t), tester).Decision; decision != report.TaskWaiting {
+		t.Fatalf("tester report %s decided %q before the check ran, want waiting", testReport.ID, decision)
+	}
+
+	recordDeliveredTaskCheck(t, f, "fail", a.head)
+	settleDeliveredCheckMarks(t, f)
+	requireNoDeliveredCheckSet(t, f, a)
+	record("the failed check after the merge", testReport.ID)
+	endLaunch(tester, testBinding)
 
 	deployed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet || r.URL.Path != "/healthz" {
@@ -739,6 +741,180 @@ func TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered(t *tes
 	}
 	if slot := apitest.TaskSlotIn(t, f.Workflow(t), deployedFix.ID); slot.Attempt != grant.Attempt || !slot.LaunchReady {
 		t.Fatalf("the deployed check's fix is not launch-ready after Y and W delivered: %+v", slot)
+	}
+}
+
+func TestDeliveredCheckFailureRecordedBeforeTheTesterReportBecomesADefect(t *testing.T) {
+	t.Parallel()
+	for _, verdict := range []string{"pass", "fail"} {
+		t.Run(verdict, func(t *testing.T) {
+			t.Parallel()
+			f, work, attempt, _ := newDeliveredTesterFixture(t, false)
+			recordDeliveredTaskCheck(t, f, "fail", work.head)
+			tester, testBinding, testWorker := work.launch(t, f, "test", "session-delivered-tester")
+			settleDeliveredCheckMarks(t, f)
+			var owed int
+			if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from check_states_owed where issue_key = $1`, f.Issue.Key).Scan(&owed); err != nil || owed != 0 {
+				t.Fatalf("the result's settlement left %d marks before the tester reported (%v)", owed, err)
+			}
+			requireNoDeliveredCheckSet(t, f, work)
+
+			facts := report.Facts{Summary: "Tested the delivered work", Verdict: verdict, Commit: work.head, Body: "{}"}
+			if verdict == "fail" {
+				facts.FailedTasks = []string{"work"}
+			}
+			receipt := f.ReportFor(t, tester, testBinding, testWorker, facts)
+			settleDeliveredCheckMarks(t, f)
+			read := f.Workflow(t)
+			want := []report.TaskDefect{{Attempt: attempt, Receipt: receipt.ID}}
+			if !slices.Equal(read.Defects, want) || !apitest.TaskAttemptIn(t, read, attempt).Delivered {
+				t.Fatalf("the tester's %s report after the check settled recorded defects %+v, want %+v with the work delivered", verdict, read.Defects, want)
+			}
+			if decision := apitest.TaskAttemptIn(t, read, tester).Decision; decision != report.TaskPass {
+				t.Fatalf("tester report %s decided %q after the delivered failure, want pass with a defect", receipt.ID, decision)
+			}
+			requireNoDeliveredCheckSet(t, f, work)
+		})
+	}
+}
+
+func TestDeliveredTesterSettlesWhenItsOnlyCheckPasses(t *testing.T) {
+	t.Parallel()
+	f, work, attempt, _ := newDeliveredTesterFixture(t, false)
+	tester, binding, worker := work.launch(t, f, "test", "session-delivered-tester")
+	f.ReportFor(t, tester, binding, worker,
+		report.Facts{Summary: "Tested the delivered work", Verdict: "pass", Commit: work.head, Body: "{}"})
+	settleDeliveredCheckMarks(t, f)
+	if decision := apitest.TaskAttemptIn(t, f.Workflow(t), tester).Decision; decision != report.TaskWaiting {
+		t.Fatalf("the delivered tester decided %q before the check passed", decision)
+	}
+	recordDeliveredTaskCheck(t, f, "pass", work.head)
+	settleDeliveredCheckMarks(t, f)
+	read := f.Workflow(t)
+	if decision := apitest.TaskAttemptIn(t, read, tester).Decision; decision != report.TaskPass {
+		t.Fatalf("the delivered tester decided %q after its only check passed, want pass", decision)
+	}
+	if len(read.Defects) != 0 || !apitest.TaskAttemptIn(t, read, attempt).Delivered {
+		t.Fatalf("the passed check left defects %+v or changed the delivery", read.Defects)
+	}
+	requireNoDeliveredCheckSet(t, f, work)
+}
+
+func TestDeliveredTesterRequiresAStandingFailureOfItsOwnCheck(t *testing.T) {
+	t.Parallel()
+	for _, wrong := range []string{"before merge", "retracted", "other issue", "other commit", "unapproved version", "retracted during settlement", "pass during settlement"} {
+		t.Run(wrong, func(t *testing.T) {
+			t.Parallel()
+			f, work, attempt, close := newDeliveredTesterFixture(t, wrong == "before merge")
+			commit := work.head
+			if wrong == "other commit" {
+				commit = apitest.LifecycleNextHead
+			}
+			failure := recordDeliveredTaskCheck(t, f, "fail", commit)
+			if wrong == "before merge" {
+				work.merged(t, f)
+			}
+			retract := func() {
+				t.Helper()
+				apitest.WantStatus(t, "retract the failure", apitest.RetractAsPerson(t, f.Handler, failure, "The test result was invalid."), http.StatusCreated)
+			}
+			ranDuringSettle := false
+			duringSettle := func(record func()) {
+				t.Helper()
+				hook := core.CheckStatesHooksAfterComputeForTest(apidelivery.CheckStatesSettlerHooksForTest(f.Settler))
+				*hook = func(issue string) {
+					if issue == f.Issue.Key {
+						*hook = nil
+						ranDuringSettle = true
+						record()
+					}
+				}
+			}
+			switch wrong {
+			case "retracted":
+				retract()
+			case "other issue":
+				foreign := testserver.NewDependencyPlanIssue(t, f.RouteTour, "foreign")
+				apitest.SeedExec(t, f.Database, "the failure of another issue's run of this check",
+					`update check_results set issue_key = $2 where id = $1::uuid`, failure, foreign.Issue.Key)
+			case "unapproved version":
+				apitest.PublishGatedSteps(t, f.Handler, close.Project, []string{model.GatedStepCriteria})
+				artifact := close.Verification(t, ":::check{#proof when=\"before_merge\"}\nExercise only the replacement behavior.\n:::\n")
+				testserver.AwaitSettled(t, f.Database, artifact)
+				apitest.SeedExec(t, f.Database, "the failure of the changed check in the unapproved version",
+					`update check_results r set check_version = b.changed_version, check_sha256 = b.text_sha256
+					from document_blocks b where r.id = $1::uuid and b.artifact_id = r.check_artifact_id and b.block_id = r.check_block_id`,
+					failure)
+				if count := apitest.CountRows(t, f.Database, `select count(*) from check_results where id = $1::uuid and check_version = 2`, failure); count != 1 {
+					t.Fatal("the fixture did not attach the failed result to unapproved version 2")
+				}
+			case "retracted during settlement":
+				duringSettle(retract)
+			case "pass during settlement":
+				duringSettle(func() { recordDeliveredTaskCheck(t, f, "pass", commit) })
+			}
+			tester, binding, worker := work.launch(t, f, "test", "session-delivered-tester")
+			receipt := f.ReportFor(t, tester, binding, worker,
+				report.Facts{Summary: "Tested the delivered work", Verdict: "pass", Commit: work.head, Body: "{}"})
+			settleDeliveredCheckMarks(t, f)
+			if strings.HasSuffix(wrong, "during settlement") && !ranDuringSettle {
+				t.Fatal("the concurrent result was never recorded during the settle")
+			}
+			read := f.Workflow(t)
+			if len(read.Defects) != 0 || !apitest.TaskAttemptIn(t, read, attempt).Delivered {
+				t.Fatalf("%s produced defects %+v for tester receipt %s or changed the delivery", wrong, read.Defects, receipt.ID)
+			}
+			if decision := apitest.TaskAttemptIn(t, read, tester).Decision; decision != report.TaskWaiting {
+				t.Fatalf("tester report %s decided %q with %s, want waiting", receipt.ID, decision, wrong)
+			}
+			requireNoDeliveredCheckSet(t, f, work)
+		})
+	}
+}
+
+func newDeliveredTesterFixture(t *testing.T, beforeMerge bool) (testserver.TaskSettlementFixture, nextChangeWork, string, testserver.CloseRig) {
+	t.Helper()
+	work := nextChangeWork{head: apitest.TaskWorkflowHead, merge: apitest.MergeCommit, pull: apitest.SettlementPull}
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer", "merges": true},
+		map[string]any{"id": "test", "role": "tester", "attests": []string{"work"}})
+	openNextChangePulls(t, f, work)
+	attempt, binding, worker := work.launch(t, f, "work", "session-delivered-work")
+	f.ReportFor(t, attempt, binding, worker, work.published("Published work"))
+	if !beforeMerge {
+		work.merged(t, f)
+		if !apitest.TaskAttemptIn(t, f.Workflow(t), attempt).Delivered {
+			t.Fatal("the work did not deliver before its check")
+		}
+	}
+	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+	close.ApproveVerification(t, ":::check{#proof when=\"before_merge\"}\nExercise the delivered work.\n:::\n")
+	return f, work, attempt, close
+}
+
+func recordDeliveredTaskCheck(t *testing.T, f testserver.TaskSettlementFixture, verdict, commit string) string {
+	t.Helper()
+	serveVerificationCommit(f, commit, func(w http.ResponseWriter, _ *http.Request) {
+		core.WriteJSON(w, http.StatusOK, map[string]any{"status": "behind"})
+	})
+	return testserver.RecordAfterMerge(t, f.Handler, f.Issue.Key, "proof", "", verdict, commit)
+}
+
+func settleDeliveredCheckMarks(t *testing.T, f testserver.TaskSettlementFixture) {
+	t.Helper()
+	apitest.SeedExec(t, f.Database, "take all owed check marks",
+		`update check_states_owed set due_at = now() where issue_key = $1`, f.Issue.Key)
+	if _, err := apidelivery.CheckStatesSettlerSettleRoundForTest(f.Settler, t.Context(), f.Issue.Key); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requireNoDeliveredCheckSet(t *testing.T, f testserver.TaskSettlementFixture, work nextChangeWork) {
+	t.Helper()
+	for _, check := range f.Workflow(t).Checks {
+		if check.Head == work.head || check.Head == work.merge {
+			t.Fatalf("the closed pull gained a published check set at %s", check.Head)
+		}
 	}
 }
 

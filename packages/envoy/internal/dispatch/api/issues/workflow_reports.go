@@ -699,9 +699,14 @@ func (s *Server) acceptRunReport(write *runReportWrite) (any, error) {
 			}
 		}
 		joinOwed := taskReport.Decision == report.TaskPass && legionkit.HasJoinedMerge(taskReport.workflow)
-		reviewOwed := taskReport.Decision == report.TaskWaiting && receipt.Verdict == "pass" &&
-			taskReport.workflow.TaskForAttempt(taskReport.attempt).ReviewsWork()
-		if joinOwed || reviewOwed {
+		waiting := taskReport.Decision == report.TaskWaiting
+		reviewOwed := waiting && receipt.Verdict == "pass" && taskReport.task.ReviewsWork()
+		testingOwed := waiting && taskReport.task.Testing() &&
+			slices.ContainsFunc(taskReport.attempt.Inputs, func(edge workflowstore.AttemptInput) bool {
+				input := taskReport.workflow.Attempt(edge.Attempt)
+				return edge.Attests && input != nil && input.Delivered
+			})
+		if joinOwed || reviewOwed || testingOwed {
 			if _, err := write.tx.Exec(ctx, `select check_states_owe($1)`, write.Issue); err != nil {
 				return nil, err
 			}

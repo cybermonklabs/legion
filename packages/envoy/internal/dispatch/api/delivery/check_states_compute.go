@@ -329,18 +329,17 @@ func (c *checkStatesComputed) deliveredTestingEvidence() workflowstore.Delivered
 		return workflowstore.DeliveredTestingEvidence{}
 	}
 	return workflowstore.DeliveredTestingEvidence{
-		Artifact: *c.artifact, Version: c.ordinary.verificationVersion, Read: c.ordinary.deliveredTestingChecks,
+		Artifact: *c.artifact, Version: c.ordinary.verificationVersion, Repository: c.ordinary.ownRepo, Read: c.ordinary.deliveredTestingChecks,
 	}
 }
 
-func (inputs *ordinaryCheckInputs) deliveredTestingChecks(subject workflowstore.DeliveredTestingSubject) ([]workflowstore.TaskCheck, []string) {
+func (inputs *ordinaryCheckInputs) deliveredTestingChecks(subject workflowstore.DeliveredTestingSubject) workflowstore.DeliveredTestingChecks {
 	ids := checkapply.ChecksForPR(inputs.doc, strings.ToLower(subject.HeadRepository), subject.Branch)
 	bases := []model.CheckBasis{
 		{Kind: model.CheckBasisNamed, Repo: subject.Repository, Commit: subject.Merge},
 		{Kind: model.CheckBasisNamed, Repo: subject.HeadRepository, Commit: subject.Head},
 	}
-	var checks []workflowstore.TaskCheck
-	var failures []string
+	var evidence workflowstore.DeliveredTestingChecks
 	for _, check := range inputs.checks {
 		if !slices.Contains(ids, check.BlockID) || docs.CarriesCICheck(docs.CheckAttributesOfBlock(check)) {
 			continue
@@ -348,15 +347,12 @@ func (inputs *ordinaryCheckInputs) deliveredTestingChecks(subject workflowstore.
 		scoped := check
 		scoped.Results = nil
 		for _, result := range check.Results {
-			recorded := result.RecordedAt
-			if recorded.IsZero() {
-				recorded = result.CreatedAt
-			}
-			if result.IssueKey == inputs.issue && (result.Verdict == "pass" || recorded.After(subject.MergedAt)) {
+			if result.IssueKey == inputs.issue && (result.Verdict == "pass" || result.OrderTime().After(subject.MergedAt)) {
 				scoped.Results = append(scoped.Results, result)
 			}
 		}
 		settled := workflowstore.TaskCheck{ID: check.BlockID}
+		var passing []string
 		for _, basis := range bases {
 			state := ordinaryStateAtRevision(scoped, basis, inputs.ownRepo)
 			cursor := int64(0)
@@ -369,14 +365,19 @@ func (inputs *ordinaryCheckInputs) deliveredTestingChecks(subject workflowstore.
 				continue
 			}
 			settled = workflowstore.TaskCheck{ID: check.BlockID, State: state.state, Reason: state.reason, Cursor: cursor}
+			passing = nil
+			if state.state == model.PassStandsYes {
+				passing = state.results
+			}
 			if state.reason == model.PassSubjectReasonFail {
-				failures = append(failures, state.results...)
+				evidence.FailedResults = append(evidence.FailedResults, state.results...)
 				break
 			}
 		}
-		checks = append(checks, settled)
+		evidence.Checks = append(evidence.Checks, settled)
+		evidence.PassResults = append(evidence.PassResults, passing...)
 	}
-	return checks, failures
+	return evidence
 }
 
 func stateAtSubject(check displaymodel.CheckBlock, subject checkkit.CheckStateSubject, read checkkit.CheckStateCI, proved bool, derivedThere []displaymodel.CheckResult) checkStateAt {

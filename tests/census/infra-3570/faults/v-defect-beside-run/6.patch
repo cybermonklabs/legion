@@ -1,4 +1,4 @@
-Product fault 6
+Fault: Let a different session report on a bound merger launch.
 Expect: refuse another session for the merger's launch
 
 diff --git a/packages/envoy/internal/dispatch/api/issues/workflow_reports.go b/packages/envoy/internal/dispatch/api/issues/workflow_reports.go

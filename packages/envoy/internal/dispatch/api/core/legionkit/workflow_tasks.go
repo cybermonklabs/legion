@@ -375,7 +375,7 @@ func ValidateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflo
 	}
 	if len(failed) == 0 && !workflow.MergerHasCurrentConflict(source, pull, placement) {
 		return core.Errorf(apicode.RunReportConflict, "Dispatch has recorded no required check that failed at %s; "+
-			"a merger reports an incidental defect without returning work", pull.Head)
+			"for a defect in the delivery, wait until Dispatch records the merge, then send the defect report again", pull.Head)
 	}
 	return nil
 }

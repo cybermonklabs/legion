@@ -1,10 +1,10 @@
-Product fault 8
+Fault: Accept a defect report for another merged head.
 Expect: refuse a merger's report of another delivered head
 
 diff --git a/packages/envoy/internal/dispatch/api/issues/task_reports.go b/packages/envoy/internal/dispatch/api/issues/task_reports.go
 --- a/packages/envoy/internal/dispatch/api/issues/task_reports.go
 +++ b/packages/envoy/internal/dispatch/api/issues/task_reports.go
-@@ -89,9 +89,6 @@
+@@ -93,9 +93,6 @@
  		placement.RepositoryID != 0 && pull.RepositoryID != placement.RepositoryID ||
  		placement.PullID != 0 && pull.PullID != placement.PullID {
  		return core.Errorf(apicode.RunReportConflict, "a merger reports a defect only in the delivery of its assigned pull request")
@@ -12,5 +12,5 @@ diff --git a/packages/envoy/internal/dispatch/api/issues/task_reports.go b/packa
 -	if facts.Commit != pull.Head {
 -		return core.Errorf(apicode.RunReportInput, "a merger's defect report names the merged pull request's head %s", pull.Head)
  	}
- 	return nil
+ 	return requireProtectedFinalization(ctx, q, workflow.Issue, pull)
  }
