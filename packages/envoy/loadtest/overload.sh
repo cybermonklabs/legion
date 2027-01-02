@@ -540,6 +540,21 @@ look() {
   python3 -I "$here/job/overload_lab.py" session-writes "$OVERLOAD_OUT" "$from" "$to" || true
 }
 
+# each_window RUN BUILD: the run judged again with each five minutes of it as a step of its own, and where
+# the slowest references reads of each spent their time. It needs the build's server logs of that run.
+each_window() {
+  local d=$RUNS/$1-windows logs=$OV/servers-$2
+  rm -rf "$d"
+  cp -r "$RUNS/$1" "$d"
+  python3 -I "$here/job/overload_lab.py" split "$d"
+  "$LOADGEN" overload-judge -run "$d" -pods-events "$OV/pods-events.jsonl" -samples "$OV/samples.jsonl" -pools "$OV/pools.jsonl" -logs "$logs/server-0.log,$logs/server-1.log" \
+    -left-out "@$OV/left-out.txt" -failures-alone "$(state '.failures_alone // ""' || true)" \
+    -cpus "server=$((2 * CPU_COUNT[server])),worker=${CPU_COUNT[worker]},postgres=${CPU_COUNT[postgres]},generator=${CPU_COUNT[generator]},address=${CPU_COUNT[address]},proxy=${CPU_COUNT[proxy]},rest=${CPU_COUNT[rest]}" >"$d/judge.log" 2>&1 || true
+  jq -r --arg r "$1" '.lines[] | select(.limits) | "window \($r) \(.step) \(if .pass then "holds" else "FAILS" end): \(.says) | " + (.limits | map(select(.p95_ms > 0) | "\(.of) \(.p95_ms)/\(.p99_ms)") | join(", "))' "$d/overload-judge.json" || tail -n 5 "$d/judge.log"
+  python3 -I "$here/job/overload_lab.py" where "$RUNS/$1" "$logs/server-0.log" "$logs/server-1.log"
+  pg dispatch -At -F ' ' -c "select 'table', relname, 'rows', n_live_tup, 'dead', n_dead_tup, 'new since a vacuum', n_ins_since_vacuum, 'last vacuum', coalesce(to_char(last_autovacuum at time zone 'UTC', 'HH24:MI:SS'), 'none') from pg_stat_user_tables order by n_dead_tup + n_ins_since_vacuum desc limit 12"
+}
+
 # session_rows: the rows that Dispatch keeps for sessions, and the writes of them since Postgres counts.
 session_rows() {
   pg dispatch -At -F ' ' -c "select to_char(now() at time zone 'UTC', 'HH24:MI:SS'), relname, 'rows', n_live_tup, 'inserted', n_tup_ins, 'updated', n_tup_upd from pg_stat_user_tables where relname in ('agent_sessions', 'session_owners') order by 2" \

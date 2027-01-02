@@ -10,3 +10,4 @@ for r in series-head series-head-cdd3f42d series-base; do [ ! -s "$RUNS/$r/attem
 o rebuild head 022c5d2a3fefdebbc3d74c2a284b50bcc886f916; grep -c WAIT_FIRST "$OV"/server-0.env
 o install head; warm_up head 9.922; RUN_WARMUP=1m o run steady-head 9.922 search=20m@1; python3 -I "$here/job/overload_lab.py" windows "$RUNS/steady-head"
 o install base; warm_up base 9.922; RUN_WARMUP=1m o run steady-base 9.922 search=20m@1; python3 -I "$here/job/overload_lab.py" windows "$RUNS/steady-base"
+each_window steady-base base; each_window steady-head head
