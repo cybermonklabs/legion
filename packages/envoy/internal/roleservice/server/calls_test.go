@@ -390,7 +390,6 @@ func TestACallThatAListenerPassedOnIsKnownAsOne(t *testing.T) {
 	require.False(t, callerOf(Caller{Subject: native.RoleServiceCaller{Kind: native.RoleCallerSession, Identity: "ses_a"}, Verified: verified}).Passed)
 }
 
-// TestAForeignInboxGetsNoAnswer sends a call whose answer would go to somebody else, and the question of
 // TestAForeignInboxGetsNoAnswer sends a call whose answer would go to somebody else, the question of
 // Dispatch alone, who holds every role, from a session, and a listener's question whose answer would go
 // to an inbox that the listener keeps for something else.

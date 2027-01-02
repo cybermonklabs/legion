@@ -27,30 +27,16 @@ const (
 	capturedServer        = "nats-server v" + capturedServerVersion
 )
 
-// consumerNamesFile holds the answers of nats-server v2.15.1 to the page requests of the
-// stream's consumer names that consumerNamesOn sends: TestCaptureConsumerNamesPages writes it, and
-// TestTheConsumerNamesPagesAreReadAsTheServerAnswersThem reads it as a start reads each page.
 const consumerNamesFile = "consumer-names-v" + capturedServerVersion + ".json"
 
-// namesPastAPage is how many consumers the stream holds in the tests of a listing longer than one
-// page: more than the 1024 names nats-server v2.15.1 answers a page (JSApiNamesLimit), so the list
-// takes a full page and a last page of 16.
 const namesPastAPage = 1040
 
-// namesPage is the most names nats-server v2.15.1 answers a page of the consumer names
-// (server/jetstream_api.go:513, JSApiNamesLimit), where a page of the consumer list holds 256.
 const namesPage = 1024
 
-// namesConsumer is the name of the index'th consumer a test of the listing makes. The server lists
-// names in name order, and these sort by index.
 func namesConsumer(index int) string {
 	return fmt.Sprintf("names-%04d", index)
 }
 
-// consumerNamesFixture is consumerNamesFile: the command that captures it, the server, how many
-// consumers the stream held for its two full-list answers, and the server's answer to each request:
-// on a stream the account does not hold, on the stream with no consumer, and at offsets 0 and 1024
-// of the stream with namesPastAPage consumers.
 type consumerNamesFixture struct {
 	Capture       string          `json:"capture"`
 	Server        string          `json:"server"`
@@ -61,10 +47,6 @@ type consumerNamesFixture struct {
 	Last          json.RawMessage `json:"last"`
 }
 
-// streamWithConsumers creates the stream on conn's account, carrying notifications.>, which takes
-// the role lanes, in memory, with room for n consumers, and n pull consumers named namesConsumer(0)
-// to namesConsumer(n-1): each with no filter, but those whose index legacy names, which filter
-// notifications.>, as a consumer of a stream an older listener made does.
 func streamWithConsumers(t *testing.T, conn *nats.Conn, n int, legacy ...int) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -215,8 +197,6 @@ func TestTheConsumerNamesPagesAreReadAsTheServerAnswersThem(t *testing.T) {
 	}
 }
 
-// namesClient connects a client to the server at uri for a test of the migration's listing, with
-// options besides its name.
 func namesClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 	t.Helper()
 	client, err := Connect([]string{uri}, answered(t, append([]ConnectOption{WithName(t.Name())}, options...)...)...)
@@ -263,10 +243,6 @@ func TestTheMigrationListsEveryPageOfNamesAndAFailedPageFailsTheStart(t *testing
 		}
 	})
 
-	// legacyStart runs a start within ctx of the stream as a stream an older listener made holds
-	// it, its one subject notifications.> taking the role lanes, read through a fake JetStream
-	// context, with pages, a client's page sender: a start whose migration lists the consumers
-	// first.
 	legacyStart := func(ctx context.Context, pages consumerNamesPages) (*streamInfoJetStream, error) {
 		legacy := *streamCfg
 		legacy.Subjects = []string{"notifications.>"}
@@ -274,8 +250,6 @@ func TestTheMigrationListsEveryPageOfNamesAndAFailedPageFailsTheStart(t *testing
 		_, err := ensureStreamWithConfig(ctx, slog.Default(), plainCalls{js}, pages, streamCfg, capsAnUnsetStream, atStart)
 		return js, err
 	}
-	// wentNoFurther fails the test unless the start whose fake js is left the stream as it found
-	// it: it purged nothing and updated nothing after its failed page.
 	wentNoFurther := func(t *testing.T, js *streamInfoJetStream) {
 		t.Helper()
 		if len(js.purgedSubjects) != 0 || !slices.Equal(js.config.Subjects, []string{"notifications.>"}) {
@@ -308,11 +282,6 @@ func TestTheMigrationListsEveryPageOfNamesAndAFailedPageFailsTheStart(t *testing
 	t.Run("a held page", func(t *testing.T) {
 		t.Parallel()
 		relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), StreamConsumerNamesSubject)
-		// The client's request wait runs on the wall clock from before the page is sent, and the
-		// relay counts the page only once it has read it whole, so that wait is left at the give-up
-		// and the page waits a second of fake in its place, which passes only once the relay holds
-		// the page. The start's wait runs on fake too and never passes, so the error the start
-		// returns is the page's.
 		client := namesClient(t, relay.URL(), WithRequestWait(untilGiveUp(t)))
 		pages := consumerNamesOn(client, client.Connection())
 		start := time.Now()
@@ -375,8 +344,6 @@ func TestAnOwningStartListsTheConsumersOnTheConnectionItIsInstalling(t *testing.
 		client, err := ConnectOwningStream([]string{relay.URL()}, options...)
 		start <- started{client, err}
 	}()
-	// The row's end releases the page and closes the client the start returns, whenever the row
-	// ends: a start whose page stays held never returns.
 	var got started
 	taken := false
 	t.Cleanup(func() {

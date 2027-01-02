@@ -134,18 +134,6 @@
   {
     "kind": "listener",
     "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
-    "crosses": true
-  },
-  {
-    "kind": "listener",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
-    "crosses": true
-  },
-  {
-    "kind": "listener",
-    "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS",
     "crosses": true,
     "steps": ["first-hold"]

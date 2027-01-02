@@ -69,8 +69,6 @@ type Keep struct {
 	Copy        *KeptCopyIdentity
 	CopyInvalid bool
 	WriterCopy  *KeptCopyIdentity
-	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
-	// header took it past the server's max payload, and is given that copy. No header carries it.
 	OriginDropped func(contracts.Envelope)
 }
 
@@ -86,8 +84,6 @@ const (
 
 type KeptReceipt struct {
 	ID, Key, Role string
-	// Project is the authenticated recipient of a take receipt for an anonymous daemon outbox frame.
-	// Older stored receipts have no project header and still name their sender in the frame.
 	Project string
 }
 

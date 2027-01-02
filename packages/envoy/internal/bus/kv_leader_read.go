@@ -137,10 +137,6 @@ func serverWroteHeaders(header nats.Header) bool {
 	return false
 }
 
-// readStoredHeaders reads block, a header block as the stream stores it, as nats.go does, and says whether
-// the NATS server wrote it. A block in any other form than the one that listenerwire.ParseStoredHeaderBlock
-// reads counts as the server's: nats.go shows no header after the block's first empty line, and none at all
-// of a block that it cannot decode.
 func readStoredHeaders(block []byte) (header nats.Header, servers bool) {
 	if len(block) == 0 {
 		return nil, false

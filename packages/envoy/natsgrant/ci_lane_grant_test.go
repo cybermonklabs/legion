@@ -226,14 +226,14 @@ func TestOnlyWebhookListenersPublishPrivateCICopies(t *testing.T) {
 	}
 }
 
-func TestTheCopyGetIsAListenerGrantNotABaseGrant(t *testing.T) {
+func TestNoListenerNorDispatchGetsACICopy(t *testing.T) {
 	t.Parallel()
 	const (
 		stream = "ENVOY_CI_COPIES"
 		get    = "$JS.API.STREAM.MSG.GET." + stream
 	)
-	host, dispatch := natsgrant.Host("copy-get-host"), natsgrant.Dispatch("copy-get-dispatch", storeWords)
-	withBaseGrantFault := func(grant natsgrant.Permissions) natsgrant.Permissions {
+	listener, dispatch := natsgrant.Listener("copy-get-listener", storeWords), natsgrant.Dispatch("copy-get-dispatch", storeWords)
+	withTheGet := func(grant natsgrant.Permissions) natsgrant.Permissions {
 		grant.Publish = append(slices.Clone(grant.Publish), get)
 		return grant
 	}
@@ -242,12 +242,13 @@ func TestTheCopyGetIsAListenerGrantNotABaseGrant(t *testing.T) {
 		grant natsgrant.Permissions
 		gets  bool
 	}{
-		{"listener", natsgrant.Listener("copy-get-listener", storeWords), true},
+		{"listener", listener, false},
+		{"webhook", natsgrant.WebhookListener("copy-get-webhook", storeWords), false},
 		{"dispatch's listener", natsgrant.DispatchListener("copy-get-dispatch", storeWords), false},
-		{"host", host, false},
+		{"host", natsgrant.Host("copy-get-host"), false},
 		{"dispatch", dispatch, false},
-		{"host with base row fault", withBaseGrantFault(host), true},
-		{"dispatch with base row fault", withBaseGrantFault(dispatch), true},
+		{"control: listener with the get", withTheGet(listener), true},
+		{"control: dispatch with the get", withTheGet(dispatch), true},
 	}
 	seeds := make([]string, len(users))
 	grants := make([]testnats.GrantedUser, len(users))
@@ -302,7 +303,7 @@ func TestTheCopyGetIsAListenerGrantNotABaseGrant(t *testing.T) {
 	}
 }
 
-func TestCopyMetadataIsReadableByListenersAndDispatchAlone(t *testing.T) {
+func TestCopyMetadataIsReadableByTheWebhookListenerAndDispatchAlone(t *testing.T) {
 	t.Parallel()
 	const info = "$JS.API.STREAM.INFO.ENVOY_CI_COPIES"
 	session, err := natsgrant.Session("ses_copy_info")
@@ -314,7 +315,7 @@ func TestCopyMetadataIsReadableByListenersAndDispatchAlone(t *testing.T) {
 		grant natsgrant.Permissions
 		reads bool
 	}{
-		{"listener", natsgrant.Listener("copy-info-listener", storeWords), true},
+		{"listener", natsgrant.Listener("copy-info-listener", storeWords), false},
 		{"webhook", natsgrant.WebhookListener("copy-info-webhook", storeWords), true},
 		{"dispatch's listener", natsgrant.DispatchListener("copy-info-dispatch", storeWords), false},
 		{"dispatch", natsgrant.Dispatch("copy-info-dispatch", storeWords), true},
@@ -374,7 +375,7 @@ func TestCopyMetadataIsReadableByListenersAndDispatchAlone(t *testing.T) {
 			case <-testnats.Context(t).Done():
 				t.Fatal("copy metadata drew neither a response nor a grant refusal")
 			}
-			if user.name != "listener" {
+			if user.name != "webhook" {
 				return
 			}
 			for _, subject := range []string{
@@ -384,7 +385,6 @@ func TestCopyMetadataIsReadableByListenersAndDispatchAlone(t *testing.T) {
 				"$JS.API.STREAM.PURGE.ENVOY_CI_COPIES",
 				"$JS.API.STREAM.MSG.DELETE.ENVOY_CI_COPIES",
 				"$JS.API.DIRECT.GET.ENVOY_CI_COPIES",
-				"envoy.ci.copies.acme.widgets.workflow_job.completed",
 			} {
 				if err := conn.Publish(subject, []byte(`{}`)); err != nil {
 					t.Fatal(err)

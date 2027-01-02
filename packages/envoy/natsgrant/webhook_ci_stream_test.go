@@ -19,7 +19,7 @@ func ciEventsAdmits(publish []string, subject string) bool {
 func TestTheWebhookListenersGrantsCreateTheCIEventsStreamAndChangeNothingOfIt(t *testing.T) {
 	t.Parallel()
 	const stream = topology.CIEventsStream
-	created := []string{topology.CICopiesSubjects, topology.CIReceiptsSubjects, "$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.CREATE." + stream}
+	created := []string{topology.CICopiesSubjects, topology.CIReceiptsSubjects, "$JS.API.STREAM.INFO." + topology.CICopiesStream, "$JS.API.STREAM.INFO." + stream, "$JS.API.STREAM.CREATE." + stream}
 	forbidden := []string{
 		"$JS.API.STREAM.UPDATE." + stream,
 		"$JS.API.STREAM.MSG.GET." + stream,
@@ -92,9 +92,7 @@ func TestCopyIncarnationAdvisoriesReachOnlyWebhookListeners(t *testing.T) {
 		"Host": Host("test-host"), "Dispatch": Dispatch("test-dispatch", nil), "Session": session,
 	} {
 		require.False(t, subscribes(grant), "%s receives a copy-stream advisory", name)
-		if name == "Host" || name == "Session" {
-			require.False(t, ciEventsAdmits(grant.Publish, info), "%s can read copy-stream metadata", name)
-		}
+		require.Equal(t, name == "Dispatch", ciEventsAdmits(grant.Publish, info), "%s can read copy-stream metadata", name)
 	}
 	webhook := WebhookListener("test-webhook", nil)
 	require.Contains(t, webhook.Publish, info)

@@ -102,8 +102,8 @@ func checkWaitCalls() []string {
 //
 // It then holds the calls of its own buckets (bus.ListenerBuckets), the merge-state bucket's purge,
 // which retires a record's earlier generations without leaving a tombstone in that unexpiring bucket
-// (internal/mergestate), the reads of the CI copies, and the reads of the sessions' presence and of the
-// records of session moves (TransferReads), of which it writes none.
+// (internal/mergestate), and the reads of the sessions' presence and of the records of session moves
+// (TransferReads), of which it writes none.
 //
 // It has a direct get of no store that it writes. The server answers a direct get with the stored message
 // itself, on whatever reply subject the asker names, so a login with both rights could put a message of its
@@ -126,11 +126,7 @@ func Listener(machineID string, storeWords []string) Permissions {
 		grant.Publish = append(grant.Publish, kvWriteFromLeader(bucket)...)
 	}
 	grant.Publish = append(grant.Publish, spentProofCalls()...)
-	grant.Publish = append(grant.Publish,
-		jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket,
-		jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream,
-		jsAPI+"STREAM.INFO."+topology.CICopiesStream,
-	)
+	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	grant.Publish = append(grant.Publish, durableUpkeep()...)
 	grant.Publish = append(grant.Publish, checkWaitCalls()...)
 	return built(grant)

@@ -143,8 +143,6 @@ func flushWithin(ctx context.Context, timeouts clock.Timeouts, conn *nats.Conn, 
 }
 
 func flushUnder(ctx context.Context, conn *nats.Conn) error {
-	// nats.go's flush waits for its connection lock once more after ctx has ended, and a reconnect
-	// holds that lock through its dial and its handshake.
 	err, answered := readWithin(ctx, func() error { return conn.FlushWithContext(ctx) })
 	if !answered {
 		return ctx.Err()
@@ -155,7 +153,6 @@ func flushUnder(ctx context.Context, conn *nats.Conn) error {
 func publishUnder(ctx context.Context, conn *nats.Conn, msg *nats.Msg) error {
 	err, answered := readWithin(ctx, func() error { return conn.PublishMsg(msg) })
 	if !answered {
-		// The publish that is left behind can still go out once nats.go's connection lock is free.
 		return flushFailed{subject: msg.Subject, err: ctx.Err()}
 	}
 	return err

@@ -488,7 +488,7 @@
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",
-    "Test": "internal/cistore.TestTheCASAndTheAgeReadLostWithTheirConnectionAnswerTheLoss",
+    "Test": "internal/cistore.TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss",
     "Source": "INFRA-8447"
   },
   {
@@ -500,7 +500,7 @@
     "Kind": "write",
     "OnLoss": "answers-loss",
     "Holds": "none",
-    "Test": "internal/cistore.TestTheCASAndTheAgeReadLostWithTheirConnectionAnswerTheLoss",
+    "Test": "internal/cistore.TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss",
     "Source": "INFRA-8447"
   },
   {
@@ -512,7 +512,7 @@
     "Kind": "read",
     "OnLoss": "answers-loss",
     "Holds": "none",
-    "Test": "internal/cistore.TestTheCASAndTheAgeReadLostWithTheirConnectionAnswerTheLoss",
+    "Test": "internal/cistore.TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss",
     "Source": "INFRA-8447"
   },
   {

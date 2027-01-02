@@ -13,18 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
-// publishersBeside is how many windows of the timed sends' client publish beside them, each
-// sending its next envelope once the stream answers its last, so nats.go's connection lock and its
-// flusher are busy with other sends whenever a timed call takes them.
 const publishersBeside = 8
 
-// timedInFlight bounds the timed sends the stream has not yet answered, about what the outbox's
-// scan of 100 rows has waiting, and far below nats.go's pending limit (PublishAsyncMaxPending,
-// 4000), so no timed send waits on that limit. The wait for room comes outside the timed call.
 const timedInFlight = 100
 
-// windowBenchPayload is the size and shape of a Dispatch event's payload: a comment's event as the
-// outbox encodes it (internal/dispatch/outbox envelope).
 const windowBenchPayload = `{"id":4711,"type":"comment.created","issue_key":"INFRA-1",` +
 	`"project":"INFRA","actor":{"kind":"session","id":"ses_window_bench"},` +
 	`"payload":{"id":"9b1c2f4e-5d6a-4b7c-8e9f-0a1b2c3d4e5f","body":"The window sends a lane's ` +
@@ -87,10 +79,6 @@ func BenchmarkAWindowSendBesideConcurrentPublishes(b *testing.B) {
 	})
 }
 
-// timeWindowSends times send, a send of one envelope on a pinned window, beside the publishers of
-// besidePublishes. The window is pinned before the first timed send, so each timed send is one
-// that follows a window's first. The stream's answers are read on a goroutine of their own, each
-// checked, and all of them before timeWindowSends returns.
 func timeWindowSends(b *testing.B, client *Client, next func() contracts.Envelope, send func(*window, contracts.Envelope) (sendOutcome, error)) {
 	stop := besidePublishes(b, client, next)
 	defer stop()
@@ -127,9 +115,6 @@ func timeWindowSends(b *testing.B, client *Client, next func() contracts.Envelop
 	reportTimed(b, spent)
 }
 
-// besidePublishes purges the stream, then starts publishersBeside goroutines that each publish
-// through a window of client's own (PublishAsync) and read each answer before the next send, and
-// returns what stops them: it waits until each has read its last answer and returned.
 func besidePublishes(b *testing.B, client *Client, next func() contracts.Envelope) (stop func()) {
 	b.Helper()
 	if err := client.JS().PurgeStream(Stream); err != nil {
@@ -160,14 +145,10 @@ func besidePublishes(b *testing.B, client *Client, next func() contracts.Envelop
 	}
 }
 
-// reportTimed replaces the row's ns/op, which the framework reads across the whole loop, with
-// spent, the time inside the timed calls, over the row's calls.
 func reportTimed(b *testing.B, spent time.Duration) {
 	b.ReportMetric(float64(spent.Nanoseconds())/float64(b.N), "ns/op")
 }
 
-// windowBenchEnvelope is the n-th envelope of the benchmark, built as the outbox builds an issue
-// event's (internal/dispatch/outbox envelope), with an event id and dedupe key of its own.
 func windowBenchEnvelope(n uint64) contracts.Envelope {
 	id := "dispatch-" + strconv.FormatUint(n, 10)
 	return contracts.Envelope{

@@ -572,7 +572,6 @@ func TestADamagedNewestMessageHidesNoneBeforeIt(t *testing.T) {
 		previous := client.Connection()
 		before := previous.Stats().Reconnects
 		server.FlipStored(t, bus.Stream, []byte(damaged))
-		// The server can start before the client has noticed its old socket closed.
 		testwait.Until(t, "the client to reconnect after the broker restart", func() (uint64, bool) {
 			connected := client.ConnectedConn()
 			reconnects := previous.Stats().Reconnects

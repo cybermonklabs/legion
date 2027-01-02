@@ -47,8 +47,6 @@
       "$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
       "$KV.envoy_dpop_proofs.>",
       "$JS.API.STREAM.PURGE.KV_envoy_merge_state",
-      "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
-      "$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
       "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.clickhouse-notifications",
       "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.keep-to-max-age-g11",
       "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.keep-to-max-age-g1",

@@ -1834,6 +1834,8 @@ records and role claims of sessions out of `ListenerPermissions` and the sets bu
 the outage below, and a hub with none of them keeps its VM. A clustered hub without accounts reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)). Update each listener of the hub first: an
 older one loses the rights with which it gives the sessions their mail.
+No listener keeps the stored-message get of `ENVOY_CI_COPIES`, since the read service alone gives a session a CI copy.
+`WebhookListenerPermissions` keeps the read of that stream's info, and `ListenerPermissions` loses it.
 `ListenerHostPermissions`, `WebhookListenerHostPermissions` and `EdgePermissions`, which the
 paragraphs above name, go with it: a `listenerMachineId` user gets `ListenerPermissions`, or with
 `githubWebhook` `WebhookListenerPermissions`, and no kind of user is an edge listener's.
@@ -3353,8 +3355,9 @@ Below that level the hub can sign in an auth service without the kind, a release
 On a hub that has ENVOY_NOTIFICATIONS, the check always fails for a step from level 4 or higher to a level below 4 and for a step from any level to 0.
 Never take one there.
 A step over several levels has the conditions and the costs of each step between them.
-From level 8 to 7 it passes, since both deny the same subjects.
-Below level 8 an auth service of an earlier release can answer a sign-in again.
+From level 9 to 8 and from level 8 to 7 it passes, since the three deny the same subjects.
+At level 8 or lower an auth service of an earlier release can answer a sign-in again, and it then gives the listeners their older rights.
+Below level 8 one from before level 8 can answer too.
 It refuses the topology step the consumer `catchup-old-mail`, and the read service each of its consumers.
 From level 7 to 6 it passes where no auth service lists a `session-watch` entry and no stored stream captures the subjects of the session watch's durable: level 6 lacks only the denies of that durable.
 From level 6 to 5 it passes: level 5 lacks only the denies of fan-out's 24 readers.

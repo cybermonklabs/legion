@@ -1053,8 +1053,6 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, request *na
 	if err != nil {
 		return nil, c.refusedAtSend(subject, err)
 	}
-	// The unsubscribe needs nats.go's connection lock, which another write can hold for seconds, and an
-	// answer that has arrived does not wait for it.
 	defer endReplies(subscription, false)
 	err = publish(requestCtx, request)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {

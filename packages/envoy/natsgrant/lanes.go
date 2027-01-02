@@ -21,8 +21,9 @@ const (
 const DaemonEngineSubjects = bus.DispatchTopicPrefix + "engine.>"
 
 // WebhookListener is the static part of the grant of a listener that receives GitHub's webhook: Listener's
-// without the denies of GitHub's lane and the CI lane, and what the intake of that webhook keeps.
-// ListenerEntry adds the rest, as it does for Listener.
+// without the denies of GitHub's lane and the CI lane, and what the intake of that webhook keeps. Of the CI
+// copies it reads the stream's info alone, whose creation time each receipt names: the read service gives a
+// session the copy itself. ListenerEntry adds the rest, as it does for Listener.
 func WebhookListener(machineID string, storeWords []string) Permissions {
 	return webhookListener(Listener(machineID, storeWords), topology.Declared())
 }
@@ -41,7 +42,8 @@ func webhookListener(grant Permissions, table []topology.Store) Permissions {
 	grant = publishing(grant, githubLane, ciLane)
 	grant.Publish = append(grant.Publish, topology.CICopiesSubjects, topology.CIReceiptsSubjects)
 	grant.Subscribe = append(grant.Subscribe, CICopyAdvisories()...)
-	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+topology.CIEventsStream, jsAPI+"STREAM.CREATE."+topology.CIEventsStream)
+	grant.Publish = append(grant.Publish, jsAPI+"STREAM.INFO."+topology.CICopiesStream,
+		jsAPI+"STREAM.INFO."+topology.CIEventsStream, jsAPI+"STREAM.CREATE."+topology.CIEventsStream)
 	for _, store := range table {
 		if store.Name() == topology.CIEventsStream {
 			grant.Publish = append(grant.Publish, declaredConsumerCalls(store)...)
