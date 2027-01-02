@@ -104,6 +104,9 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 			return nil, err
 		}
 		for i := range proved {
+			if reader.closed[proved[i].scope] {
+				continue
+			}
 			set := sets[proved[i].scope]
 			proved[i].heads, proved[i].unordered = set.heads, !set.ordered
 		}
@@ -143,7 +146,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 	}
 	for i := range proved {
 		p := &proved[i]
-		if reader.at != NoCommitNamed {
+		if reader.at != NoCommitNamed && !reader.closed[p.scope] {
 			for key, subject := range bridgeSubjects {
 				if key.commit == reader.at && (p.scope == "" || p.scope == key.repo) &&
 					HasCIAbsenceAt(p.check, key.repo, key.commit) {

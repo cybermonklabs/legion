@@ -5,7 +5,8 @@ import "github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 // OwnerReadsCommitRecords reads what Dispatch keeps about the commits of repositories: their checks, the map that names
 // those checks, the branches and the merges that hold them, and their deploys. Such a row names no project, so no request
 // may read the tables. The caller has read the issue or the repository that it asks for. A judgement over these rows counts
-// each of them, those of pull requests that the caller may not see included, so that it is one for all.
+// each of them, those of pull requests that the caller may not see included, so that it is one for all. The same rule asks
+// which pull requests and commits an answer then leaves out.
 const OwnerReadsCommitRecords ownerrule.Rule = "judge by the checks, branches and deploys of commits"
 
 // OwnerKeepsCommitAnswers keeps what GitHub answered about a commit while a request asked: which branch and which merge hold

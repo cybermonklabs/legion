@@ -15,7 +15,8 @@ export function dispatch_deploy() {
       "Dispatch records the writer from that credential. " +
       "For a new record, Dispatch refuses if GitHub confirms the commit is absent. A failed GitHub read does not block recording. " +
       "Recording the current commit again leaves the deployment and its time unchanged. " +
-      "DEPLOY_NOT_NEWEST names the current build when you report a different build with an older time.",
+      "DEPLOY_NOT_NEWEST names the current build when you report a different build with an older time. " +
+      "It names none where the repository's deploys are closed to you; then ask the program's configured recorder.",
     arguments: (z) => ({
       repo: z.string().describe("The deployed repository, owner/repo."),
       program: z

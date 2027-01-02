@@ -33,7 +33,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"stored, not that it is current: order_outcome below says which. 400 " +
 			"DEPLOY_INPUT for a value the record does not take, 400 DEPLOY_COMMIT_UNKNOWN where GitHub proves the " +
 			"repository holds no such commit, and 409 DEPLOY_NOT_NEWEST for a deploy older than the program's " +
-			"current one, a new generation among them, or a generation below the program's newest. A repeat, the " +
+			"current one, a new generation among them, or a generation below the program's newest. Where only projects " +
+			"hidden from the caller name the repository, the same 409 refuses each deploy of it, before anything is compared " +
+			"and before GitHub is asked, but for the program's configured recorder. A repeat, the " +
 			"program's current commit again or a stored generation at its own commit, is answered from the stored " +
 			"row with no GitHub read, even where GitHub no longer holds the commit. A new deploy (201) appends one " +
 			"deploy.written in the same transaction on each project that names the repository as its default or as " +

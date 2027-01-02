@@ -2,15 +2,14 @@ package checkkit
 
 import (
 	"context"
-
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-func withholdUnseenResults(ctx context.Context, check *displaymodel.CheckBlock, compared comparison) {
-	seen := core.SeenResults(ctx, check.Results)
+func withholdUnseenResults(ctx context.Context, check *displaymodel.CheckBlock, compared comparison, derived map[string]bool) {
+	seen := slices.DeleteFunc(core.SeenResults(ctx, check.Results), func(result displaymodel.CheckResult) bool { return derived[result.ID] })
 	if len(seen) == len(check.Results) {
 		return
 	}

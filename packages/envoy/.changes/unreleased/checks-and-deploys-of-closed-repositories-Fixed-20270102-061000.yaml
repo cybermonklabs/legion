@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  An issue's checks and results leave out the pull requests that their caller does not see and what CI
+  said at their heads. Where only projects hidden from the caller name a check's `ci_repo`, the check is
+  compared with nothing, and `POST /api/v2/deploys` refuses each deploy of such a repository with the
+  same `DEPLOY_NOT_NEWEST`, except one by the program's configured recorder.
+time: 2027-01-02T06:10:00Z
+custom:
+  Issue: checks-and-deploys-of-closed-repositories

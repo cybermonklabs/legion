@@ -529,6 +529,9 @@ func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDe
 	if err := checkkit.SeedPreparedCheckWords(reader, projection, checks); err != nil {
 		return nil, err
 	}
+	if err := reader.CloseRepositories(ctx, checks); err != nil {
+		return nil, err
+	}
 	reader.Learn(ctx, checks)
 	if err := reader.PrepareAnswers(ctx, issueKey, checks, nil); err != nil {
 		return nil, err

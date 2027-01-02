@@ -100,7 +100,11 @@ func (c *ComparisonReader) headBases(ctx context.Context, check displaymodel.Che
 	if len(bases) == 0 {
 		return c.noHeadBases(ctx, issueKey, unread)
 	}
-	return comparison{bases: bases, unread: unread, subjects: subjects, unordered: !ordered}
+	pulls := make([]delivery.PullRequestKey, len(heads))
+	for index, head := range heads {
+		pulls[index] = delivery.PullRequestKey{Repo: head.RowRepo(), Number: head.Number}
+	}
+	return comparison{bases: bases, pulls: pulls, unread: unread, subjects: subjects, unordered: !ordered}
 }
 
 func (c *ComparisonReader) noHeadBases(ctx context.Context, issueKey, unread string) comparison {
