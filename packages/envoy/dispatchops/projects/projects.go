@@ -1,6 +1,6 @@
-// Package projects declares the operations on one project of Dispatch, on its people and on its sources, the
+// Package projects declares the operations on one project of Dispatch, on its access and its people, and on its sources, the
 // repositories that it reads its architecture and its spec from. In internal/dispatch/api package access holds the
-// handlers of the people, package checks those of the sources and package usecases the read of the project, each
+// handlers of the access and the people, package checks those of the sources and package usecases the read of the project, each
 // under ProjectOperations.
 package projects
 
@@ -66,6 +66,60 @@ var RemoveSource = routing.Declare(Operations, routing.Operation[RemoveSourceInp
 	Policy: sourceWrite(projectMissing, sourceMissing, sessionMismatch),
 })
 
+var ReadAccess = routing.Declare(Operations, routing.Operation[AccessInput, AccessAnswer]{
+	Huma: huma.Operation{
+		Method: http.MethodGet,
+		Path:   "/projects/{key}/access",
+		Description: "Read who may see the project and who changes that: its owner, its visibility (public or private), " +
+			"the people and groups its list names, the people it names who have not signed in, and its Slack channels. " +
+			"A restricted member reads only their own entry and the owner's: `people` names at most the two of them, " +
+			"and `groups`, `not_signed_in` and `slack_channels` are empty. `slack_channels_changed_at` is null. " +
+			"A project the caller does not see is 404 PROJECT_NOT_FOUND, as a key no project holds. An administrator " +
+			"(DISPATCH_ADMINS) signed in as themselves reads every project's record; an agent credential acting for one " +
+			"reads the record of a project its own list names, and of any public project, as every full member's " +
+			"credential does. The record is not the content: an administrator reads none of a private project's issues, " +
+			"documents or sessions unless its list names them.",
+	},
+	Policy: routing.Policy{
+		Resource:    "access",
+		Kind:        routing.KindSingleton,
+		Caller:      routing.Caller{Kind: routing.CallerPerson},
+		Sight:       routing.SightPath,
+		AdminsReach: true,
+		Read:        routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
+		Refusals:    []apicode.Refusal{projectMissing},
+	},
+})
+
+var ChangeAccess = routing.Declare(Operations, routing.Operation[ChangeAccessInput, AccessAnswer]{
+	Huma: huma.Operation{
+		Method: http.MethodPut,
+		Path:   "/projects/{key}/access",
+		Description: "Change the project's visibility, its owner, or both, in one write, as its owner or an administrator " +
+			"(DISPATCH_ADMINS), each a full member. An administrator's agent credential writes only a project its own list " +
+			"names, whatever its visibility; any other caller who sees the project is 403 PROJECT_OWNER_REQUIRED. " +
+			"visibility public shows the project to every full member. visibility private hides it at once from everyone its list does not name, " +
+			"and answers once Envoy holds the project as private too, some seconds later. When Envoy's list of private projects does not hold it " +
+			"within 10 seconds, the project is private and the answer is 409 PRIVATE_LIST_BEHIND; the same request with a new Idempotency-Key waits again. " +
+			"visibility private is refused 409 PRIVATE_SWITCH_UNAVAILABLE, with nothing changed, unless DISPATCH_PRIVATE_SWITCH names the project. " +
+			"owner gives the project to a full member who has signed in (400 OWNER_NOT_ALLOWED otherwise). " +
+			"A body that names neither is 400 PROJECT_ACCESS_INPUT. Each change appends project.access_changed naming the caller. " +
+			"A value the project has already is no change and writes nothing, except that visibility public cancels a switch " +
+			"to private that is not cancelled yet. Answers the project's access as the write left it.",
+	},
+	Policy: routing.Policy{
+		Resource:    "access",
+		Kind:        routing.KindSingleton,
+		Caller:      routing.Caller{Kind: routing.CallerPersonApprove},
+		Sight:       routing.SightPath,
+		AdminsReach: true,
+		OwnerRules:  []ownerrule.Rule{ownerrule.RecordsReachedProjects},
+		Scope:       routing.ScopeProject,
+		ProjectOf:   routing.ProjectPathProject,
+		Refusals:    []apicode.Refusal{ownerBusy, projectMissing, accessNotOwned, accessInvalid, ownerNotAllowed, switchUnavailable, privateListBehind},
+	},
+})
+
 var AddPerson = routing.Declare(Operations, routing.Operation[PersonInput, AccessAnswer]{
 	Huma: huma.Operation{
 		Method: http.MethodPut,
@@ -105,6 +159,11 @@ var (
 	accessNotOwned   = apicode.Refusal{Condition: apicode.AccessNotOwned, Code: apicode.ProjectOwnerRequired}
 	accessListFull   = apicode.Refusal{Condition: apicode.AccessListAtCapacity, Code: apicode.AccessListFull}
 	approvalInFlight = apicode.Refusal{Condition: apicode.MachineApprovalPending, Code: apicode.MachineLoginApprovalInFlight}
+
+	accessInvalid     = apicode.Refusal{Condition: apicode.AccessInputInvalid, Code: apicode.ProjectAccessInput}
+	ownerNotAllowed   = apicode.Refusal{Condition: apicode.AccessOwnerNotAllowed, Code: apicode.OwnerNotAllowed}
+	switchUnavailable = apicode.Refusal{Condition: apicode.PrivateSwitchOff, Code: apicode.PrivateSwitchUnavailable}
+	privateListBehind = apicode.Refusal{Condition: apicode.PrivateListPending, Code: apicode.PrivateListBehind}
 )
 
 func sourceWrite(refusals ...apicode.Refusal) routing.Policy {
@@ -162,6 +221,17 @@ type RemoveSourceInput struct {
 	Body  *resource.ActorInput
 }
 
+type AccessInput struct {
+	routing.Chain
+	Key string `path:"key"`
+}
+
+type ChangeAccessInput struct {
+	routing.Chain
+	Key  string `path:"key"`
+	Body ProjectAccessInput
+}
+
 type PersonInput struct {
 	routing.Chain
 	Key   string `path:"key"`
@@ -173,6 +243,11 @@ type Answer struct{ Body Project }
 type SourceAnswer struct{ Body Source }
 
 type AccessAnswer struct{ Body model.ProjectAccess }
+
+type ProjectAccessInput struct {
+	Owner      *string `json:"owner,omitempty" doc:"The email of the full member, signed in, to give the project to."`
+	Visibility *string `json:"visibility,omitempty" enum:"public,private" doc:"public: every full member sees the project. private: its owner and the people its list names alone see it; refused 409 PRIVATE_SWITCH_UNAVAILABLE unless DISPATCH_PRIVATE_SWITCH names the project."`
+}
 
 type SourceChange struct {
 	Architecture *SourceBranch `json:"architecture" required:"true" ornull:"true" doc:"The branch that the project imports its architecture from, or null for none."`

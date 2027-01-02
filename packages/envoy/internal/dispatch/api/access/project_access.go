@@ -17,38 +17,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type projectAccessInput struct {
-	Owner      *string `json:"owner,omitempty" description:"The email of the full member, signed in, to give the project to."`
-	Visibility *string `json:"visibility,omitempty" enum:"public,private" description:"public: every full member sees the project. private: its owner and the people its list names alone see it; refused 409 PRIVATE_SWITCH_UNAVAILABLE unless DISPATCH_PRIVATE_SWITCH names the project."`
-}
-
-func (s *Server) getProjectAccess(w http.ResponseWriter, r *http.Request) {
-	_, viewer, ok := s.ActingViewer(w, r)
+func (s *Server) projectAccess(ctx context.Context, key string, viewerOf func(context.Context, model.Actor) (model.Viewer, error)) (model.ProjectAccess, error) {
+	caller, ownSignIn, ok := core.AdmittedCallerIn(ctx)
 	if !ok {
-		return
+		return model.ProjectAccess{}, core.ErrNoAdmittedCaller
 	}
-	answer, err := s.accessRecord(r, viewer)
-	if err != nil {
-		s.writeAccessError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, answer)
-}
-
-func (s *Server) accessRecord(r *http.Request, viewer model.Viewer) (model.ProjectAccess, error) {
-	key, reads := r.PathValue("key"), viewer
-	if s.AdminReaches(r, viewer, key) {
-		reads = *model.ServerViewer
-	}
-	pool, err := s.ReadyPool()
+	viewer, err := viewerOf(ctx, caller)
 	if err != nil {
 		return model.ProjectAccess{}, err
 	}
-	record, err := access.ReadProject(r.Context(), pool, key, access.VisibilityArgument(reads))
-	if err == nil && viewer.Restricted {
+	reads := viewer
+	if core.AdminReachesCaller(viewer, caller, ownSignIn, key, s.Deps.Admins) {
+		reads = *model.ServerViewer
+	}
+	record, err := access.ReadProject(ctx, s.StoreOf(ctx).Pool, key, access.VisibilityArgument(reads))
+	if err != nil {
+		return model.ProjectAccess{}, accessRefusal(err)
+	}
+	if viewer.Restricted {
 		record = limitedAccessRecord(record, viewer.Person)
 	}
-	return record, err
+	return record, nil
 }
 
 func limitedAccessRecord(record model.ProjectAccess, person string) model.ProjectAccess {
@@ -71,27 +60,22 @@ func limitedAccessRecord(record model.ProjectAccess, person string) model.Projec
 	}
 }
 
-func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
-	by, ok := s.projectAccessWriter(w, r)
-	if !ok {
-		return
+func (s *Server) writeProjectAccess(ctx context.Context, by model.Actor, key string, owner, visibility *string) (model.ProjectAccess, error) {
+	if err := s.mayChangeAccess(ctx, by, key); err != nil {
+		return model.ProjectAccess{}, err
 	}
-	input := core.V2Body[projectAccessInput](r)
-	if input.Owner == nil && input.Visibility == nil {
-		core.WriteError(w, r, apicode.ProjectAccessInput, "name the owner, the visibility, or both")
-		return
+	if owner == nil && visibility == nil {
+		return model.ProjectAccess{}, core.Errorf(apicode.ProjectAccessInput, "name the owner, the visibility, or both")
 	}
-	private := input.Visibility != nil && *input.Visibility == model.ProjectPrivate
-	if private && !slices.Contains(s.Deps.PrivateSwitch, r.PathValue("key")) {
-		core.WriteError(w, r, apicode.PrivateSwitchUnavailable, "this Dispatch does not let the project be made private")
-		return
+	private := visibility != nil && *visibility == model.ProjectPrivate
+	if private && !slices.Contains(s.Deps.PrivateSwitch, key) {
+		return model.ProjectAccess{}, core.Errorf(apicode.PrivateSwitchUnavailable, "this Dispatch does not let the project be made private")
 	}
-	key := r.PathValue("key")
-	answer, err := s.changeProjectAccess(r.Context(), by, key, "", func(ctx context.Context, tx pgx.Tx) (model.ProjectAccess, []model.Event, error) {
+	answer, err := s.changeProjectAccess(ctx, by, key, "", func(ctx context.Context, tx pgx.Tx) (model.ProjectAccess, []model.Event, error) {
 		var answer model.ProjectAccess
 		var appended []model.Event
-		if input.Visibility != nil {
-			written, event, err := access.SetVisibility(ctx, tx, s.Deps.Events, key, *input.Visibility, by)
+		if visibility != nil {
+			written, event, err := access.SetVisibility(ctx, tx, s.Deps.Events, key, *visibility, by)
 			if err != nil {
 				return model.ProjectAccess{}, nil, err
 			}
@@ -100,8 +84,8 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 				appended = append(appended, event)
 			}
 		}
-		if input.Owner != nil {
-			written, event, err := access.SetOwner(ctx, tx, s.Deps.Events, key, *input.Owner, by)
+		if owner != nil {
+			written, event, err := access.SetOwner(ctx, tx, s.Deps.Events, key, *owner, by)
 			if err != nil {
 				return model.ProjectAccess{}, nil, err
 			}
@@ -112,47 +96,31 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 		}
 		return answer, appended, nil
 	})
+	if err != nil || !private || s.Deps.AwaitPrivateListed == nil {
+		return answer, err
+	}
+	listed, err := s.Deps.AwaitPrivateListed(ctx, answer.Project)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		slog.WarnContext(ctx, "dispatch: a person made a project private, and Envoy's list of private projects does not hold it yet",
+			"project", answer.Project, "error", err)
+		return model.ProjectAccess{}, core.Errorf(apicode.PrivateListBehind, "the project is private in Dispatch, but Envoy's list of private projects does not hold it yet; "+
+			"Dispatch goes on adding it, and the same request with a new Idempotency-Key waits again")
 	}
-	if private && s.Deps.AwaitPrivateListed != nil {
-		visibility, err := s.Deps.AwaitPrivateListed(r.Context(), answer.Project)
-		if err != nil {
-			slog.WarnContext(r.Context(), "dispatch: a person made a project private, and Envoy's list of private projects does not hold it yet",
-				"project", answer.Project, "error", err)
-			core.WriteError(w, r, apicode.PrivateListBehind, "the project is private in Dispatch, but Envoy's list of private projects does not hold it yet; "+
-				"Dispatch goes on adding it, and the same request with a new Idempotency-Key waits again")
-			return
-		}
-		answer = s.accessAfterWait(r, answer)
-		answer.Visibility = visibility
-	}
-	routing.WriteJSON(w, http.StatusOK, answer)
+	answer = s.accessAfterWait(ctx, answer)
+	answer.Visibility = listed
+	return answer, nil
 }
 
-func (s *Server) accessAfterWait(r *http.Request, written model.ProjectAccess) model.ProjectAccess {
-	now, err := s.accessRecordNow(r)
-	switch {
-	case err == nil:
+func (s *Server) accessAfterWait(ctx context.Context, written model.ProjectAccess) model.ProjectAccess {
+	now, err := s.projectAccess(ctx, written.Project, s.ViewerOf)
+	if err == nil {
 		return now
-	case !errors.Is(err, access.ErrProjectNotFound):
-		slog.WarnContext(r.Context(), "dispatch: read a project's access record again after a switch to private; the answer is the record as the switch left it",
+	}
+	if refused := (*apicode.Refused)(nil); !errors.As(err, &refused) || refused.Code != apicode.ProjectNotFound {
+		slog.WarnContext(ctx, "dispatch: read a project's access record again after a switch to private; the answer is the record as the switch left it",
 			"project", written.Project, "error", err)
 	}
 	return written
-}
-
-func (s *Server) accessRecordNow(r *http.Request) (model.ProjectAccess, error) {
-	caller, _, ok := core.AdmittedCallerOf(r)
-	if !ok {
-		return model.ProjectAccess{}, core.ErrNoAdmittedCaller
-	}
-	viewer, err := s.ViewerOf(r.Context(), caller)
-	if err != nil {
-		return model.ProjectAccess{}, err
-	}
-	return s.accessRecord(r, viewer)
 }
 
 func (s *Server) putProjectAccessPerson(w http.ResponseWriter, r *http.Request) {
@@ -221,18 +189,6 @@ func (s *Server) removeProjectPerson(ctx context.Context, by model.Actor, key, e
 		}
 		return answer, []model.Event{event}, nil
 	})
-}
-
-func (s *Server) projectAccessWriter(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	by, ok := s.ActingPerson(w, r)
-	if !ok {
-		return model.Actor{}, false
-	}
-	if err := s.mayChangeAccess(r.Context(), by, r.PathValue("key")); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.Actor{}, false
-	}
-	return by, true
 }
 
 func (s *Server) mayChangeAccess(ctx context.Context, by model.Actor, key string) error {

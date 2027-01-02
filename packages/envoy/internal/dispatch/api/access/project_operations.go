@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// ProjectOperations binds the operations on the people of a project to handlers that run on the server that
+// ProjectOperations binds the operations on the access and the people of a project to handlers that run on the server that
 // server answers.
 func ProjectOperations(server func() *core.Server) []routing.Binding {
 	handle := projectHandlers{server}
@@ -22,12 +22,35 @@ func ProjectOperations(server func() *core.Server) []routing.Binding {
 		return requestkit.Of(s).ProjectOfProject(ctx, s.Database(), path)
 	}}
 	return []routing.Binding{
+		routing.Bind(projects.ReadAccess, handle.readAccess, routing.Hooks{}),
+		routing.Bind(projects.ChangeAccess, handle.changeAccess, writes),
 		routing.Bind(projects.AddPerson, handle.addPerson, writes),
 		routing.Bind(projects.RemovePerson, handle.removePerson, writes),
 	}
 }
 
 type projectHandlers struct{ server func() *core.Server }
+
+func (h projectHandlers) readAccess(ctx context.Context, in *projects.AccessInput) (*projects.AccessAnswer, error) {
+	s := &Server{Server: h.server()}
+	answer, err := s.projectAccess(ctx, in.Key, s.ViewerAt)
+	if err != nil {
+		return nil, err
+	}
+	return &projects.AccessAnswer{Body: answer}, nil
+}
+
+func (h projectHandlers) changeAccess(ctx context.Context, in *projects.ChangeAccessInput) (*projects.AccessAnswer, error) {
+	by, err := in.Callers().Person()
+	if err != nil {
+		return nil, err
+	}
+	answer, err := (&Server{Server: h.server()}).writeProjectAccess(ctx, by.(model.Actor), in.Key, in.Body.Owner, in.Body.Visibility)
+	if err != nil {
+		return nil, err
+	}
+	return &projects.AccessAnswer{Body: answer}, nil
+}
 
 func (h projectHandlers) addPerson(ctx context.Context, in *projects.PersonInput) (*projects.AccessAnswer, error) {
 	return h.changePerson(ctx, in, (&Server{Server: h.server()}).addProjectPerson)

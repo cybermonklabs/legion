@@ -8,11 +8,8 @@ import (
 var (
 	accessInputRefusal      = apicode.Refusal{Condition: apicode.AccessInputInvalid, Code: apicode.ProjectAccessInput}
 	accessNotOwnedRefusal   = apicode.Refusal{Condition: apicode.AccessNotOwned, Code: apicode.ProjectOwnerRequired}
-	accessOwnerRefusal      = apicode.Refusal{Condition: apicode.AccessOwnerNotAllowed, Code: apicode.OwnerNotAllowed}
 	defaultAssigneeRefusal  = apicode.Refusal{Condition: apicode.DefaultAssigneeNotOwner, Code: apicode.AssigneeNotAllowed}
 	accessListFullRefusal   = apicode.Refusal{Condition: apicode.AccessListAtCapacity, Code: apicode.AccessListFull}
-	privateSwitchRefusal    = apicode.Refusal{Condition: apicode.PrivateSwitchOff, Code: apicode.PrivateSwitchUnavailable}
-	privateListRefusal      = apicode.Refusal{Condition: apicode.PrivateListPending, Code: apicode.PrivateListBehind}
 	restrictedMemberRefusal = apicode.Refusal{Condition: apicode.RestrictedMemberOff, Code: apicode.RestrictedMemberUnavailable}
 	approvalInFlightRefusal = apicode.Refusal{Condition: apicode.MachineApprovalPending, Code: apicode.MachineLoginApprovalInFlight}
 	adminRequiredRefusal    = apicode.Refusal{Condition: apicode.AdminMissing, Code: apicode.AdminRequired}
