@@ -1,0 +1,15 @@
+Fault: the time a project pause lasts counts toward the three hours of a hold.
+Expect: the requests a second before the bounds were refused with
+diff --git a/packages/daemon/internal/store/pod_update_room.go b/packages/daemon/internal/store/pod_update_room.go
+index 26dca316b0ba..9af65b8f5bd1 100644
+--- a/packages/daemon/internal/store/pod_update_room.go
++++ b/packages/daemon/internal/store/pod_update_room.go
+@@ -59,7 +59,7 @@ func (s *Store) ReadPodUpdateRoom(ctx context.Context, project, issue, pod strin
+ 		}
+ 		if since != nil {
+ 			room.Since = *since
+-			room.ActiveFor = now.Sub(room.Since) - time.Duration(pausedMicros)*time.Microsecond
++			room.ActiveFor = now.Sub(room.Since) + 0*time.Duration(pausedMicros)*time.Microsecond
+ 		}
+ 		return room, nil
+ 	})

@@ -1,0 +1,15 @@
+Fault: an issue pod of another project counts as a pod of this project waiting for room.
+Expect: with a pod of another project the sweep
+diff --git a/packages/daemon/internal/runtime/sandbox/observe.go b/packages/daemon/internal/runtime/sandbox/observe.go
+index e0e90909e2f7..cb76586a392b 100644
+--- a/packages/daemon/internal/runtime/sandbox/observe.go
++++ b/packages/daemon/internal/runtime/sandbox/observe.go
+@@ -62,7 +62,7 @@ func (r *Runtime) WaitingForClusterRoom() (int, error) {
+ 	waiting := 0
+ 	for _, obj := range r.pods.GetStore().List() {
+ 		pod := obj.(*corev1.Pod)
+-		if pod.Labels[labelProject] != r.project || pod.Labels[labelIssue] == "" ||
++		if pod.Labels[labelIssue] == "" ||
+ 			!r.schedulingBlock(pod).waitingForRoom(now, r.bootTimeout) {
+ 			continue
+ 		}

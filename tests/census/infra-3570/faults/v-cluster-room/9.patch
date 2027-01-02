@@ -1,0 +1,15 @@
+Fault: a pod the scheduler refused less than the boot timeout ago counts as a pod waiting for room.
+Expect: with a refusal younger than the boot timeout the sweep
+diff --git a/packages/daemon/internal/runtime/sandbox/probe.go b/packages/daemon/internal/runtime/sandbox/probe.go
+index 36e4a0247130..e4c77da62fd5 100644
+--- a/packages/daemon/internal/runtime/sandbox/probe.go
++++ b/packages/daemon/internal/runtime/sandbox/probe.go
+@@ -675,7 +675,7 @@ func scheduledSince(pod *corev1.Pod, condition *corev1.PodCondition) time.Time {
+ }
+ 
+ func (s schedulingBlock) waitingForRoom(now time.Time, boot time.Duration) bool {
+-	return s.kind == schedulingCapacity && now.Sub(s.since) > boot
++	return s.kind == schedulingCapacity
+ }
+ 
+ func (s schedulingBlock) roomDetail(pod *corev1.Pod) string {

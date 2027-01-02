@@ -1,0 +1,15 @@
+Fault: a round that ends while the cluster is full replaces the working pod instead of withdrawing.
+Expect: \S+ left its hold at .*replacements [1-9]
+diff --git a/packages/daemon/internal/daemon/podupdate_room.go b/packages/daemon/internal/daemon/podupdate_room.go
+index e26a85ba8578..f2a6dfb68ff4 100644
+--- a/packages/daemon/internal/daemon/podupdate_room.go
++++ b/packages/daemon/internal/daemon/podupdate_room.go
+@@ -192,7 +192,7 @@ func (s *supervision) roundRoomLastWord(ctx context.Context, issue, wire string,
+ 			"limit_at_if_unpaused", now.Add(podUpdateRoomBound-room.ActiveFor).UTC(), "error", roomReadErr)
+ 		return fmt.Errorf("%w: read cluster room: %w", errReplacementNotDue, roomReadErr)
+ 	}
+-	if waits == 0 {
++	if waits >= 0 {
+ 		return nil
+ 	}
+ 	text := fmt.Sprintf("Update round %s for %s was withdrawn because the cluster has no room. Your pod stays. Continue your work.", wire, issue)

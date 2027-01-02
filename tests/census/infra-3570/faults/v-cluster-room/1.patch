@@ -1,0 +1,16 @@
+Fault: a refused placement spends one of the agent's launch tries.
+Expect: the refused placement left the claim \S+ with the budgets
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index e2fd605e894d..41b0360cd5f6 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -1599,6 +1599,9 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
+ 		errors.Is(err, runtime.ErrAwaitingPodRound) || errors.Is(err, runtime.ErrReportsWait) || errors.Is(err, runtime.ErrProcessStartStopped)
+ 	if held {
+ 		ctx = starting
++		if infrastructure != nil {
++			m.claim.Budgets.LaunchFailures++
++		}
+ 		m.claim.State = StateQueued
+ 		if freshPodWait {
+ 			m.wantPodRound()

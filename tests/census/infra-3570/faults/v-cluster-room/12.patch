@@ -1,0 +1,15 @@
+Fault: a pod whose volume another pod holds counts as a pod waiting for room.
+Expect: with a volume another pod holds the sweep
+diff --git a/packages/daemon/internal/runtime/sandbox/probe.go b/packages/daemon/internal/runtime/sandbox/probe.go
+index 36e4a0247130..d9c1ac350c2a 100644
+--- a/packages/daemon/internal/runtime/sandbox/probe.go
++++ b/packages/daemon/internal/runtime/sandbox/probe.go
+@@ -650,7 +650,7 @@ func schedulingBlockOf(pod *corev1.Pod, volumes []corev1.Volume) schedulingBlock
+ 	case strings.Contains(c.Message, unboundClaims) && mountsBlockClaim(volumes):
+ 		block.kind = schedulingUnboundClaims
+ 	case strings.Contains(c.Message, readWriteOncePodInUse) && mountsBlockClaim(volumes):
+-		block.kind = schedulingClaimInUse
++		block.kind = schedulingCapacity
+ 	case schedulerLacksCapacity(c.Message):
+ 		block.kind = schedulingCapacity
+ 	}

@@ -1,0 +1,15 @@
+Fault: the project's pods share one hold that starts with the first, so every pod is released at the first pod's bound.
+Expect: a second before its own bound \S+ holds round
+diff --git a/packages/daemon/internal/store/pod_update_room.go b/packages/daemon/internal/store/pod_update_room.go
+index 26dca316b0ba..762ab587d707 100644
+--- a/packages/daemon/internal/store/pod_update_room.go
++++ b/packages/daemon/internal/store/pod_update_room.go
+@@ -44,7 +44,7 @@ func (s *Store) ReadPodUpdateRoom(ctx context.Context, project, issue, pod strin
+ 		var room PodUpdateRoom
+ 		var since *time.Time
+ 		var pausedMicros int64
+-		err := tx.QueryRow(ctx, `select nullif(room.began_at, '-infinity'::timestamptz), room.withdrawals, room.expiry_seen,
++		err := tx.QueryRow(ctx, `select nullif((select min(r.began_at) from pod_update_room r where r.project = room.project and isfinite(r.began_at)), '-infinity'::timestamptz), room.withdrawals, room.expiry_seen,
+ 			coalesce((select (extract(epoch from sum(greatest(interval '0',
+ 				least(coalesce(p.ended_at, $4::timestamptz), $4) - greatest(p.began_at, room.began_at)))) * 1000000)::bigint
+ 				from project_pauses p where isfinite(room.began_at) and p.project = upper(room.project) and p.began_at < $4

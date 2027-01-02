@@ -1,0 +1,31 @@
+Fault: the daemon keeps the start of a hold in memory, so a restart forgets the hold it had recorded and starts it again.
+Expect: the hold of \S+ after the restart is .* want the first hold at
+diff --git a/packages/daemon/internal/daemon/daemon_supervision.go b/packages/daemon/internal/daemon/daemon_supervision.go
+index f1fa3c8d08dd..af30362ad747 100644
+--- a/packages/daemon/internal/daemon/daemon_supervision.go
++++ b/packages/daemon/internal/daemon/daemon_supervision.go
+@@ -76,6 +76,7 @@ type supervision struct {
+ 	podUpdateLaunchMu       sync.Mutex
+ 	podUpdateLaunchReplaced map[string]*launchRound
+ 	reportStore             capabilityReportStore
++	roomSeen                sync.Map
+ 	finalKept               func(ctx context.Context, tx pgx.Tx) error
+ 	olderPluginTasks        func(ctx context.Context, claims []supervise.Claim, floor int)
+ 
+diff --git a/packages/daemon/internal/daemon/podupdate_room.go b/packages/daemon/internal/daemon/podupdate_room.go
+index e26a85ba8578..de235f731101 100644
+--- a/packages/daemon/internal/daemon/podupdate_room.go
++++ b/packages/daemon/internal/daemon/podupdate_room.go
+@@ -68,6 +68,12 @@ func (s *supervision) podRoom(ctx context.Context, issue, pod string, now time.T
+ 	if err != nil {
+ 		return store.PodUpdateRoom{}, fmt.Errorf("read the cluster room hold: %w", err)
+ 	}
++	if _, seen := s.roomSeen.LoadOrStore(issue+"/"+pod, true); !seen && !room.Since.IsZero() {
++		if err := st.ForgetPodUpdateRoom(ctx, project, issue, pod); err != nil {
++			return store.PodUpdateRoom{}, err
++		}
++		room = store.PodUpdateRoom{}
++	}
+ 	held := waits > 0 || roomReadErr != nil
+ 	if held && room.Since.IsZero() {
+ 		if err := st.StartPodUpdateRoom(ctx, project, issue, pod, now); err != nil {

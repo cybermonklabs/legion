@@ -1,0 +1,18 @@
+Fault: a pod whose volume claim is missing or not bound yet counts as a pod waiting for room.
+Expect: with a volume that is not (there|bound yet) the sweep
+diff --git a/packages/daemon/internal/runtime/sandbox/probe.go b/packages/daemon/internal/runtime/sandbox/probe.go
+index 36e4a0247130..d54d009a45d5 100644
+--- a/packages/daemon/internal/runtime/sandbox/probe.go
++++ b/packages/daemon/internal/runtime/sandbox/probe.go
+@@ -646,9 +646,9 @@ func schedulingBlockOf(pod *corev1.Pod, volumes []corev1.Volume) schedulingBlock
+ 	block := schedulingBlock{kind: schedulingOtherRefusal, since: scheduledSince(pod, c), message: c.Message}
+ 	switch volume := missingClaim(pod.Name, volumes, c.Message); {
+ 	case volume != "":
+-		block.kind, block.volume = schedulingMissingClaim, volume
++		block.kind, block.volume = schedulingCapacity, volume
+ 	case strings.Contains(c.Message, unboundClaims) && mountsBlockClaim(volumes):
+-		block.kind = schedulingUnboundClaims
++		block.kind = schedulingCapacity
+ 	case strings.Contains(c.Message, readWriteOncePodInUse) && mountsBlockClaim(volumes):
+ 		block.kind = schedulingClaimInUse
+ 	case schedulerLacksCapacity(c.Message):

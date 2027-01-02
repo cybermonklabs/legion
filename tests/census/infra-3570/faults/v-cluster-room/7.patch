@@ -1,0 +1,15 @@
+Fault: a sweep opens an update round although a pod of the project waits for room.
+Expect: \S+ left its hold at .*round \"pod:
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index a7d3dde58645..7d79e8aa85d7 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -1876,7 +1876,7 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
+ 		return podOpeningStep{roomErr: sweep.roomErr}
+ 	}
+ 	round, wire := supervise.PodRound(pod), supervise.PodRoundAfter(pod, room.Withdrawals)
+-	if sweep.roomWaits > 0 && room.ActiveFor < podUpdateRoomBound {
++	if false && sweep.roomWaits > 0 && room.ActiveFor < podUpdateRoomBound {
+ 		s.log.Info("supervise: no update round opens because "+podUpdateRoomReason,
+ 			"issue", issue, "pod", pod, "since", room.Since, "limit_at_if_unpaused", clock.now.Add(podUpdateRoomBound-room.ActiveFor).UTC(),
+ 			"waits", sweep.roomWaits, "reasons", reasons)
