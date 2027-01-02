@@ -266,8 +266,8 @@ const server = Bun.serve({
       if (pathname === `/api/v1/comments/${COMMENT_ID}`) {
         return Response.json({ comment: systemComment, replies: [] });
       }
-      if (pathname === "/api/v1/references") {
-        return Response.json({ node: { kind: "comment", id: COMMENT_ID }, edges: [] });
+      if (pathname === "/api/v2/references") {
+        return Response.json({ node: { kind: "comment", id: COMMENT_ID }, items: [], total: 0 });
       }
       return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
     },

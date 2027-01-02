@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 func (s *session) dial(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
@@ -22,9 +23,18 @@ func (s *session) dial(ctx context.Context, rights nativeclient.Rights, events n
 		s.hears(time.Now(), "connection lost", err.Error())
 		lost(err)
 	}
-	conn, err := nativeclient.NATS(nativeclient.NATSConfig{Servers: s.d.cfg.Servers, Session: s.name, Name: "driver"})(ctx, rights, events)
+	servers := s.d.cfg.Servers
+	server := servers[s.dials.Add(1)%uint64(len(servers))]
+	rights.NATS = append(slices.Clone(rights.NATS), nats.IgnoreDiscoveredServers())
+	if slices.ContainsFunc(servers, natsurl.AsksForTLS) {
+		rights.NATS = append(rights.NATS, nats.Secure())
+	}
+	conn, err := nativeclient.NATS(nativeclient.NATSConfig{Servers: []string{server}, Session: s.name, Name: "driver"})(ctx, rights, events)
 	if err != nil {
 		s.hears(time.Now(), "no connection", err.Error())
+		if s.login != nil {
+			s.login.keeper.Failed(err)
+		}
 		return nil, err
 	}
 	s.d.record.signIns.line(s.name, time.Now(), rights.Context)
@@ -38,11 +48,14 @@ type connection struct {
 
 // Send hands the request on, and lets the session read the answer to a list, a page or a receipt before the library does.
 func (c connection) Send(subject string, header nats.Header, body []byte, id string) (nativeclient.Pending, error) {
+	verb, _, _ := strings.Cut(strings.TrimPrefix(subject, native.CatchupPrefix), ".")
+	if verb == native.SessionCallVerbList {
+		c.s.asksForList(body, time.Now())
+	}
 	pending, err := c.Connection.Send(subject, header, body, id)
 	if err != nil {
 		return nil, err
 	}
-	verb, _, _ := strings.Cut(strings.TrimPrefix(subject, native.CatchupPrefix), ".")
 	switch verb {
 	case native.SessionCallVerbMail:
 		return answered{pending, func(raw []byte) {

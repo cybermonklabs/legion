@@ -13,16 +13,17 @@ import {
   useNavigate,
 } from "react-router-dom";
 import { ApiError, api } from "../../../api/client";
+import { KeymapProvider } from "../../../components/KeymapProvider";
 import { KEY } from "../../decision-card/decision-fixture";
 import { MarginProvider } from "../../margin/margin-context";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
 import { parseIssuePath } from "../../refs/page-routes";
 import { ReferenceNamesProvider } from "../../refs/reference-names";
-import { KeymapProvider } from "../../shell/KeymapProvider";
 import { decisionsRead, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import type { Preset } from "../page-words";
 import { FollowingReaderActsProvider } from "../reader-acts";
+import { timelineRead } from "../timeline/timeline-fixture";
 import { FAILED_READ_RETRY } from "../tree-focus";
 import { ProvidersSlot } from "./providers";
 import { type SlotsFilled, StageSlot, type ViewSlots } from "./stage";
@@ -283,5 +284,7 @@ export function stubReads({ results = true } = {}): { mockRestore(): void }[] {
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
     spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
+    spyOn(api, "getIssueTimeline").mockResolvedValue(timelineRead()),
+    spyOn(api, "getIssueMilestones").mockResolvedValue([]),
   ];
 }

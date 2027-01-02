@@ -1,7 +1,7 @@
 import type { CommentDelivery, CommentWithTrees } from "@legion/contracts";
 import { type QueryKey, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import type { AgentCommentRow } from "../../api/types";
+import type { AgentCommentRow } from "../../api/read-shapes";
 import { failedMentions, withAnswer } from "../conversation/delivery";
 import { MentionFailures } from "../conversation/MentionFailures";
 import { postDeletion } from "../refs/post-marks";

@@ -1,0 +1,27 @@
+diff --git a/packages/envoy/internal/dispatch/mergewindow/BUILD.bazel b/packages/envoy/internal/dispatch/mergewindow/BUILD.bazel
+index 0b3ea96451bbce2b83313acef4d69845fdae0d71..d649182491b80f81596699a4466e0c061884f2bd 100644
+--- a/packages/envoy/internal/dispatch/mergewindow/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/mergewindow/BUILD.bazel
+@@ -19,17 +19,22 @@ go_library(
+         "github_admission.go",
+         "github_readiness.go",
+         "information.go",
++        "judge.go",
+         "model.go",
+         "nohooks.go",
+         "publisher.go",
++        "questions.go",
+         "queuecap.go",
+         "rank.go",
+         "ready.go",
+         "running_holder.go",
+         "snapshot.go",
++        "stack_ranks.go",
+         "stack_wait.go",
+         "tail.go",
+         "testhooks.go",
++        "unread_facts.go",
++        "verdict.go",
+         "window.go",
+     ],
+     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow",
