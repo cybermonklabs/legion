@@ -463,6 +463,7 @@ func TestAnAPIV2ListOfAsksRefusesAtACutWhatNoOldRouteAnswers(t *testing.T) {
 		{"/api/v2/asks?project=ASVF", "sort"},
 		{"/api/v2/asks?project=ASVF&sort=priority", "sort"},
 		{"/api/v2/asks?project=ASVF&sort=-created_at", "sort"},
+		{"/api/v2/asks?issue=" + issue.Key + "&sort=last_activity_at", "sort"},
 		{served + "&state=answered", "state=answered"},
 		{served + "&state=resolved", "state=resolved"},
 		{served + "&state=all", "state=all"},

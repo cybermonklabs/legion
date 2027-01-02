@@ -41,8 +41,11 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 			"no document is 404 NOT_FOUND and a prefix two sources carry 409 ID_AMBIGUOUS (any other source is 400 " +
 			"INVALID_QUERY). " + RowText + " sort=priority (the issue's priority, unset last, then whose " +
 			"turn it is, the person's before the agent's, then the latest activity, newest first) or created_at (oldest " +
-			"first), each reversed after a -; without sort the list is in the order of priority, and under issue=, artifact= or ids= in that of created_at. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=thread, and offset; " +
-			"in the order of created_at the answer has next, the address of the page behind its last ask, to be sent as it stands, and null on the last page (its page_token is 400 INVALID_QUERY in the other orders); " +
+			"first), each reversed after a -, or, with issue= or artifact= (without them 400 INVALID_INPUT), last_activity_at: the time of the newest among the ask, " +
+			"the comments in its thread, its answer and its resolution, the longest ago first, or after a - the newest first. Each ask then has last_activity_at, and author=<login or session ID> " +
+			"keeps those that this person or session asked, answered, resolved or replied to (400 INVALID_INPUT in every other order). An ask whose thread gets an entry between two pages moves: " +
+			"the longest ago first gives it later, or a second time, and leaves none out; the newest first has it in front of the place, so read the first page again. Without sort the list is in the order of priority, and under issue=, artifact= or ids= in that of created_at. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=thread, and offset; " +
+			"in the orders of created_at and last_activity_at the answer has next, the address of the page behind its last ask, to be sent as it stands, and null on the last page (its page_token is 400 INVALID_QUERY in the order of priority); " +
 			"{items, total, limit, offset, count, " +
 			"waiting_on_human, waiting_on_agent, as_of}: count the rows the filters keep, as total does (under source=, " +
 			"one per question block, so an ask two blocks hold counts twice), waiting_on_human and waiting_on_agent " +
@@ -65,7 +68,7 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 				"total, count, waiting_on_human and waiting_on_agent count the asks open then, and as_of is the cut. sort=created_at is the one order: " +
 				"every other sort, the default among them, is 400 " + contracts.DispatchAsOfNotServed + ", and so are waiting_on, source, from, to, a state other than open, " +
 				"and a request that names neither a project nor a session, both, or more than one project. With issue=, artifact= or ids=, and neither a project nor a session, the list holds the asks " +
-				"that it names as they were then, in each state, the oldest first; an issue or a document made after the cut is 404, and an issue's document is 400 " + contracts.DispatchAsOfNotServed + ".",
+				"that it names as they were then, in each state, the oldest first; sort=last_activity_at is 400 " + contracts.DispatchAsOfNotServed + ", an issue or a document made after the cut is 404, and an issue's document is 400 " + contracts.DispatchAsOfNotServed + ".",
 		},
 		AbsentFields: absent.AskV2Fields("/items/*"),
 		Authorities: []routing.AuthorityRule{
@@ -108,11 +111,12 @@ type ListInput struct {
 	Project       []string                    `query:"project,explode"`
 	WaitingOn     routing.QueryFilter[string] `query:"waiting_on"`
 	AuthorSession string                      `query:"author_session"`
+	Author        string                      `query:"author"`
 	Source        string                      `query:"source"`
 	From          routing.Optional[time.Time] `query:"from"`
 	To            routing.Optional[time.Time] `query:"to"`
 	Include       []string                    `query:"include" enum:"thread,mark" renders:"thread"`
-	Sort          string                      `query:"sort" enum:"priority,-priority,created_at,-created_at" default:"priority"`
+	Sort          string                      `query:"sort" enum:"priority,-priority,created_at,-created_at,last_activity_at,-last_activity_at" default:"priority"`
 }
 
 // Query is the page that the input names.
@@ -147,6 +151,6 @@ func (next *NextPage) UnmarshalJSON(data []byte) error { return json.Unmarshal(d
 func (NextPage) Schema(huma.Registry) *huma.Schema {
 	return &huma.Schema{
 		Type: huma.TypeString, Nullable: true,
-		Description: "The address of the next page, to be sent as it stands, or null on the last one. It is there where the list is in the order of created_at.",
+		Description: "The address of the next page, to be sent as it stands, or null on the last one. It is there where the list is in the order of created_at or of last_activity_at.",
 	}
 }

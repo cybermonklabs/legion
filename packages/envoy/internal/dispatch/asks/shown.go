@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -164,6 +165,7 @@ type Shown struct {
 	// ScopeDocument is the document that the ask's text belongs to, or nil.
 	ScopeDocument *string
 	SnoozedUntil  *time.Time
+	LastActivity  *time.Time
 }
 
 // OnIssue is the issue that an ask stands on. ResolvedPriority and PriorityFrom are what Waiting,
@@ -371,7 +373,8 @@ func OpenQuestions(key, spec string) Case {
 // alone, so an open ask of a closed issue is open. Document narrows the asks of Issue to those of the
 // document's blocks and quotes, with the sources of the questions that it copied. Kind is approval for the requests
 // for an approval, or question for all other asks. Behind is the condition of the asks of a page and of all
-// later ones: its first argument is $first, and Answer.Rest counts them.
+// later ones: its first argument is $first, and Answer.Rest counts them. Active orders by the newest entry of
+// each thread, and Author keeps the asks that this login or session asked, answered, resolved or replied to.
 type Filter struct {
 	Issue, Artifact string
 	Document        string
@@ -388,6 +391,8 @@ type Filter struct {
 	IDs []string
 	// Created orders by the time of the ask alone, and Descending the other way round.
 	Created, Descending bool
+	Active              bool
+	Author              string
 	Behind              func(first int) (condition string, arguments []any)
 }
 
@@ -395,6 +400,16 @@ type Filter struct {
 var ByCreation = keyset.Order{Name: "created_at", Fixed: true, Columns: []keyset.Column{
 	{SQL: "a.created_at", Type: keyset.Time}, {SQL: "a.id", Type: keyset.UUID},
 }}
+
+// ByActivity is the order of a Filter that is Active. An ask moves in it when its thread gets an entry.
+var ByActivity = keyset.Order{Name: "last_activity_at", Columns: []keyset.Column{
+	{SQL: threadActivity, Type: keyset.Time}, {SQL: "a.id", Type: keyset.UUID},
+}}
+
+var (
+	threadActivity = lastActivity(`(select max(c.created_at) from comments c where c.ask_id = a.id)`)
+	activityReads  = []rows.Column{rows.CreatedAt, rows.AnsweredAtText, rows.Resolution}
+)
 
 // Across reads the asks of every project that the reader finds in a list. An open one is open by
 // its row and by the graph, on an issue that is open too. credential is the request's. The case is
@@ -446,7 +461,20 @@ func Across(credential []byte, filter Filter, page *Page) Case {
 		if filter.IDs != nil {
 			s.where(`a.id = any(` + s.arg(filter.IDs) + `::uuid[])`)
 		}
+		if filter.Author != "" {
+			who := s.arg(filter.Author)
+			s.where(`(`+threadpage.ActorIs(`a.author`, who)+`
+			or exists (select 1 from comments c where c.ask_id = a.id and `+threadpage.ActorIs(`c.author`, who)+`)
+			or user_threads_login(a.answered_by) = user_threads_login(`+who+`)
+			or `+threadpage.ActorIs(`(a.resolution->'actor')`, who)+`)`, rows.Author, rows.AnsweredBy, rows.Resolution)
+		}
 		switch {
+		case filter.Active && filter.Descending:
+			s.active = true
+			s.orderBy(ByActivity.Reversed().Terms(), activityReads...)
+		case filter.Active:
+			s.active = true
+			s.orderBy(ByActivity.Terms(), activityReads...)
 		case filter.Created && filter.Descending:
 			s.orderBy(`a.created_at desc, a.id desc`, rows.CreatedAt)
 		case filter.Created:
@@ -502,6 +530,7 @@ type statement struct {
 	listed     bool
 	resolved   bool
 	open       bool
+	active     bool
 	cut        *time.Time
 	behind     func(first int) (condition string, arguments []any)
 }
@@ -636,8 +665,12 @@ func (s *statement) list(reader Reader, c Case) string {
 	} else if c.page != nil {
 		s.pick(c.page)
 	}
-	return s.with() + wholeSelect + priority + `, ` + snoozed + `, ` + scopeDocument + `, ` + scope + `, ` + viewer +
-		s.from(slices.Clone(wholeColumns)) + scopeJoin + s.joins + s.filter() + `
+	columns, activity := slices.Clone(wholeColumns), ``
+	if s.active {
+		columns, activity = append(columns, activityReads...), `, `+threadActivity
+	}
+	return s.with() + wholeSelect + priority + `, ` + snoozed + `, ` + scopeDocument + `, ` + scope + `, ` + viewer + activity +
+		s.from(columns) + scopeJoin + s.joins + s.filter() + `
 	order by ` + s.order
 }
 
@@ -748,7 +781,12 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 		for found.Next() {
 			var holder, scope *string
 			var viewer []byte
-			shown, err := ScanShown(found, &holder, &scope, &viewer)
+			var activity *time.Time
+			extra := []any{&holder, &scope, &viewer}
+			if s.active {
+				extra = append(extra, &activity)
+			}
+			shown, err := ScanShown(found, extra...)
 			if undecodable, ok := errors.AsType[*UndecodableError](err); ok && c.lenient {
 				answer.Undecoded = append(answer.Undecoded, undecodable)
 				continue
@@ -766,7 +804,7 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 			if s.open && shown.State != rows.StateOpen || s.cut != nil && c.waits && shown.WaitingOnPerson == "" {
 				continue
 			}
-			shown.ScopeDocument = holder
+			shown.ScopeDocument, shown.LastActivity = holder, activity
 			if !c.unscoped {
 				shown.Scope = model.ScopeNamed(scope)
 			}

@@ -122,6 +122,7 @@ type AskV2 struct {
 	PriorityFrom     *string    `json:"priority_from"`
 	Thread           *AskThread `json:"thread,omitempty"`
 	Mark             *AskMarkV2 `json:"mark,omitempty"`
+	LastActivityAt   string     `json:"last_activity_at,omitempty"`
 }
 
 type AskMarkV2 struct {

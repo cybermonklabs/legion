@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -78,6 +79,12 @@ func (threads askThreads) require(t *testing.T, query string, total int, want ..
 	}
 	if !slices.Equal(ids, want) || log.Total != total {
 		t.Fatalf("?%s: threads %v of a total of %d, want %v of %d", query, ids, log.Total, want, total)
+	}
+	if !strings.Contains(query, "before=") && !strings.Contains(query, "after=") {
+		listed := apitest.OutsideRead[askThreadLog](t, threads.handler, "/api/v2/asks?issue="+threads.issue+"&sort=-last_activity_at&"+query)
+		if !reflect.DeepEqual(listed.Items, log.Items) || listed.Total != total {
+			t.Errorf("?%s: the list of asks holds %+v of a total of %d, want %+v of %d", query, listed.Items, listed.Total, log.Items, total)
+		}
 	}
 	return log.Items
 }

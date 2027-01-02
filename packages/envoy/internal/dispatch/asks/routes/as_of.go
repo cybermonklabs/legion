@@ -38,6 +38,8 @@ func refuseListAtCut(ctx context.Context, in *askops.ListInput) error {
 		return refused
 	case scopes != 1 || slices.Contains(in.Project, ""):
 		return apicode.Refuse(apicode.AsOfNotServed, "project, author_session, issue, artifact, ids: a list at a past time is of one project, of one session, of one issue, of one document or of the asks that ids names; send one of them alone")
+	case named && byActivity(in):
+		return apicode.Refuse(apicode.AsOfNotServed, "sort: the last activity in a thread is read at the present only, and a list at a past time is in the order of created_at; send sort=created_at")
 	case !named && in.Sort != "created_at":
 		return apicode.Refuse(apicode.AsOfNotServed, "sort: a list at a past time is in the order of created_at, the oldest first, and the default is sort=priority; send sort=created_at")
 	}

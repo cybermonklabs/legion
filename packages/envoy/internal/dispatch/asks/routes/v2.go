@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/threadpage"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -112,7 +113,7 @@ func NoAsk(id string) *apicode.Refused { return askops.NoAsk(id) }
 
 // ListV2 lists the asks that the caller may open, on /api/v2.
 func (h *Routes) ListV2(r *http.Request, in *askops.ListInput) (AskListV2, error) {
-	if err := refuseNamed(in); err != nil {
+	if err := cmp.Or(refuseNamed(in), refuseUnordered(in)); err != nil {
 		return AskListV2{}, err
 	}
 	if err := refuseListAtCut(r.Context(), in); err != nil {
@@ -132,7 +133,7 @@ func (h *Routes) ListV2(r *http.Request, in *askops.ListInput) (AskListV2, error
 	}
 	list := asking.List{Page: asks.Page(in.Query()), Snoozes: include.marks, Show: include.showing(), Filter: asks.Filter{
 		Issue: in.Issue, Artifact: in.Artifact, Kind: in.Kind, State: in.State, Projects: in.Project, Session: in.AuthorSession, From: given(in.From), To: given(in.To),
-		Created: sort == "created_at", Descending: descending,
+		Created: sort == "created_at", Active: byActivity(in), Author: in.Author, Descending: descending,
 	}}
 	if namesAsks(in) {
 		list.Filter.State, list.Filter.OwnState = cmp.Or(list.Filter.State, asks.StateAll), true
@@ -159,7 +160,7 @@ func (h *Routes) ListV2(r *http.Request, in *askops.ListInput) (AskListV2, error
 		}
 		list.Show.Held = place.Held
 	}
-	paged, err := pageByCreation(r.Context(), in, list.Filter)
+	paged, err := pageBehind(r.Context(), in, list.Filter)
 	if err != nil {
 		return AskListV2{}, err
 	}
@@ -214,29 +215,29 @@ func (h *Routes) ListV2(r *http.Request, in *askops.ListInput) (AskListV2, error
 	return answer, err
 }
 
-var oldestFirst, newestFirst = resource.PagedBy(asks.ByCreation), resource.PagedBy(asks.ByCreation.Reversed())
-
-func pageByCreation(ctx context.Context, in *askops.ListInput, filter asks.Filter) (*resource.PlacePage, error) {
-	if !filter.Created || in.Source != "" {
+func pageBehind(ctx context.Context, in *askops.ListInput, filter asks.Filter) (*resource.PlacePage, error) {
+	if !filter.Created && !filter.Active || in.Source != "" {
 		if in.PageToken.Set {
-			return nil, apicode.Refuse(apicode.InvalidQuery, "page_token: only a list in the order of created_at goes on behind a place; send sort=created_at, or page by offset")
+			return nil, apicode.Refuse(apicode.InvalidQuery, "page_token: only a list in the order of created_at or of last_activity_at goes on behind a place; send sort=created_at, or page by offset")
 		}
 		return nil, nil
 	}
-	paging := oldestFirst
+	order := asks.ByCreation
+	if filter.Active {
+		order = asks.ByActivity
+	}
 	if filter.Descending {
-		paging = newestFirst
+		order = order.Reversed()
 	}
 	request, given := routing.RequestOf(ctx)
 	if !given {
 		return nil, errors.New("the list of asks has no request to open its page for")
 	}
-	opened, err := request.OpenPage(nil, paging.Orders()[0], in.Limit)
+	opened, err := request.OpenPage(nil, order, in.Limit)
 	if err != nil {
 		return nil, err
 	}
-	page, err := paging.Open(opened)
-	return &page, err
+	return &resource.PlacePage{Page: *opened, Order: order}, nil
 }
 
 func nextPage(page resource.PlacePage, offset int, listed asking.Listed) (*askops.NextPage, error) {
@@ -246,7 +247,11 @@ func nextPage(page resource.PlacePage, offset int, listed asking.Listed) (*askop
 		if err != nil {
 			return nil, fmt.Errorf("read the place of ask %s: %w", ask.ID, err)
 		}
-		places = append(places, keyset.Place{keyset.IntegerValue(ask.CreatedAt.UnixMicro()), keyset.UUIDValue(id)})
+		at := ask.CreatedAt
+		if ask.LastActivity != nil {
+			at = *ask.LastActivity
+		}
+		places = append(places, keyset.Place{keyset.IntegerValue(at.UnixMicro()), keyset.UUIDValue(id)})
 	}
 	if listed.Rest > offset+len(listed.Asks) {
 		places = append(places, nil)
@@ -273,6 +278,22 @@ func refuseNamed(in *askops.ListInput) error {
 		return apicode.Refuse(apicode.InvalidQuery, "source: the questions of a document are read without issue, artifact and ids; send source alone")
 	case in.Address().Query().Has("sort") && strings.TrimPrefix(in.Sort, "-") == "priority":
 		return apicode.Refuse(apicode.InvalidQuery, "sort: the asks of an issue or a document, and those that ids names, are in the order of created_at; send sort=created_at, sort=-created_at or no sort")
+	}
+	return nil
+}
+
+func byActivity(in *askops.ListInput) bool {
+	return strings.TrimPrefix(in.Sort, "-") == asks.ByActivity.Name
+}
+
+func refuseUnordered(in *askops.ListInput) error {
+	switch author := in.Address().Query().Has("author"); {
+	case byActivity(in) && in.Issue == "" && in.Artifact == "":
+		return apicode.RefuseInput("sort", apicode.InvalidInput, "sort: last_activity_at is an order of the asks of one issue or of one document; send issue or artifact with it")
+	case author && !byActivity(in):
+		return apicode.RefuseInput("author", apicode.InvalidInput, "author: it narrows the order of last_activity_at alone; send sort=last_activity_at or sort=-last_activity_at with it")
+	case author && in.Author == "":
+		return apicode.RefuseInput("author", apicode.InvalidInput, "author: send one login or one session ID")
 	}
 	return nil
 }
@@ -483,6 +504,9 @@ func rowsV2(shown []asks.Shown, marked bool) []displaymodel.AskV2 {
 		}
 		if read.Document != nil {
 			row.Document = new(displaymodel.InboxDocument(*read.Document))
+		}
+		if read.LastActivity != nil {
+			row.LastActivityAt = read.LastActivity.UTC().Format(threadpage.ActivityTime)
 		}
 		if marked {
 			row.Mark = &displaymodel.AskMarkV2{Kind: "ask", ID: read.ID}
