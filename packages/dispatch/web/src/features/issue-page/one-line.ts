@@ -3,7 +3,6 @@ import { type RefObject, useLayoutEffect, useMemo, useState } from "react";
 import { remPixels } from "../../lib/rem-pixels";
 import { type AgentText, useAgentText } from "../refs/AgentName";
 import { type KnownReferences, useKnownReferences } from "../refs/reference-names";
-import { drawnLine, firstLineOf } from "./first-line";
 import { withoutDirectiveLines } from "./RowText";
 import {
   knownIssueKeys,
@@ -71,68 +70,6 @@ export function useOneLineBox(tree: RefObject<HTMLElement | null>): OneLineBox |
     };
   }, [tree]);
   return box;
-}
-
-export interface OneLineCut {
-  readonly cut: boolean;
-  readonly line: string;
-  readonly sentence: boolean;
-  readonly under: boolean;
-  readonly wraps: boolean;
-}
-
-const ROUNDING = 1;
-
-export function oneLineCut({
-  after,
-  before,
-  room,
-  text,
-  widthOf,
-}: {
-  after: number;
-  before: number;
-  room: number;
-  text: string;
-  widthOf: (text: string) => number;
-}): OneLineCut {
-  const first = firstLineOf(text);
-  if (first.line === "") return { ...first, under: false, wraps: false };
-  const ends: number[] = [];
-  for (let at = first.line.indexOf(" "); at > 0; at = first.line.indexOf(" ", at + 1)) {
-    ends.push(at);
-  }
-  const fitting = (
-    budget: number
-  ): { cut: boolean; line: string; sentence: boolean } | undefined => {
-    if (widthOf(drawnLine(first)) <= budget) return first;
-    let found: number | undefined;
-    let low = 0;
-    let high = ends.length - 1;
-    while (low <= high) {
-      const middle = Math.floor((low + high) / 2);
-      const end = ends[middle] ?? 0;
-      if (
-        widthOf(drawnLine({ cut: true, line: first.line.slice(0, end), sentence: false })) <= budget
-      ) {
-        found = end;
-        low = middle + 1;
-      } else {
-        high = middle - 1;
-      }
-    }
-    return found === undefined
-      ? undefined
-      : { cut: true, line: first.line.slice(0, found), sentence: false };
-  };
-  const beside = fitting(room - before - after - ROUNDING);
-  if (beside !== undefined) return { ...beside, under: false, wraps: false };
-  const under = fitting(room - after - ROUNDING);
-  if (under !== undefined) return { ...under, under: true, wraps: false };
-  const word = ends[0];
-  return word === undefined
-    ? { ...first, under: true, wraps: true }
-    : { cut: true, line: first.line.slice(0, word), sentence: false, under: true, wraps: true };
 }
 
 export interface ReferenceStandIns {

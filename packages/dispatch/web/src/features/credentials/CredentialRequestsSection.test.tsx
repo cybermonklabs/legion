@@ -5,6 +5,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
@@ -15,7 +16,6 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, REQUEST_DEADLINE_MS } from "../../api/client";
 import { type CredentialRequests, useCredentialRequests } from "../../api/credential-pending";
 import { DispatchQueryClient } from "../../api/query-client";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";

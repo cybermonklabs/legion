@@ -281,37 +281,32 @@ test("a desktop link to a comment's node marks its card without expanding its th
   const restoreRects = stubRects(() => 900);
   const scrollTo = stubScrollTo();
   try {
-    for (const path of [
-      buildIssuePath({ id: comment.id, key: issue.key, kind: "comment" }),
-      `${buildIssuePath({ key: issue.key, kind: "spec" })}?comment=${comment.id}`,
-    ]) {
-      scrollTo.mockClear();
-      const view = render(
-        <MemoryRouter initialEntries={[path]}>
-          <QueryClientProvider client={landingClient([comment])}>
-            <MarginProvider>
-              <Details fills open>
-                <SelectedItemLabel />
-                <Margin />
-              </Details>
-            </MarginProvider>
-          </QueryClientProvider>
-        </MemoryRouter>
+    const path = buildIssuePath({ id: comment.id, key: issue.key, kind: "comment" });
+    const view = render(
+      <MemoryRouter initialEntries={[path]}>
+        <QueryClientProvider client={landingClient([comment])}>
+          <MarginProvider>
+            <Details fills open>
+              <SelectedItemLabel />
+              <Margin />
+            </Details>
+          </MarginProvider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      await waitFor(() =>
+        expect(screen.getByLabelText("Selected margin item").textContent).toBe(comment.id)
       );
-      try {
-        await waitFor(() =>
-          expect(screen.getByLabelText("Selected margin item").textContent).toBe(comment.id)
-        );
-        await marginSettled();
-        expect(
-          screen.getByTestId(`margin-comment-${comment.id}`).getAttribute("aria-expanded"),
-          `${path} expands the comment's thread`
-        ).toBe("false");
-        expect(screen.queryByRole("textbox", { name: "Reply" })).not.toBeInTheDocument();
-        expect(scrollTo, `${path} scrolls the margin to the comment's card`).not.toHaveBeenCalled();
-      } finally {
-        view.unmount();
-      }
+      await marginSettled();
+      expect(
+        screen.getByTestId(`margin-comment-${comment.id}`).getAttribute("aria-expanded"),
+        `${path} expands the comment's thread`
+      ).toBe("false");
+      expect(screen.queryByRole("textbox", { name: "Reply" })).not.toBeInTheDocument();
+      expect(scrollTo, `${path} scrolls the margin to the comment's card`).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
     }
   } finally {
     restoreMatchMedia();
@@ -328,7 +323,8 @@ test("a link to a card beside its document opens Details on it, and a link to a 
     for (const [path, opens] of [
       [markedCommentPath(comment.id), true],
       [buildIssuePath({ id: comment.id, key: issue.key, kind: "comment" }), false],
-      [`${buildIssuePath({ key: issue.key, kind: "spec" })}?comment=${comment.id}`, false],
+      [`${buildIssuePath({ key: issue.key, kind: "spec" })}?comment=${comment.id}`, true],
+      [`${buildIssuePath({ key: issue.key, kind: "issue" })}?comment=${comment.id}`, false],
     ] as const) {
       const view = render(
         <MemoryRouter initialEntries={[path]}>

@@ -31,7 +31,7 @@ import { issueQuery } from "../../api/queries";
 import { AnchoredPanel } from "../../components/AnchoredPanel";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../../lib/ref-preview-card";
 import { DefinePopover } from "../inbox/DefinePopover";
-import { artifact } from "../issue-page/decisions-filter/decisions-fixtures";
+import { artifact } from "../issue-page/issue-read-fixtures";
 import { MarkdownBody } from "./MarkdownBody";
 import { loadedEngine, warmMarkdownRenderer } from "./markdown-engine";
 import { closeRefPreview, RefPreviewHost } from "./RefPreview";

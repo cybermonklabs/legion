@@ -13,17 +13,19 @@ import { pageMenu, pageMenuItem } from "../../theme/classes";
 import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
 
-export const ISSUE_ACTIONS_BUTTON = `button[aria-label="${CONTROL_LABELS.issue_actions}"]`;
+export const ISSUE_ACTIONS_BUTTON = "button[data-issue-actions]";
+
+const MARK_UNIT = "failed";
 
 export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] }): ReactNode {
   const [open, setOpen] = useState(false);
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
-  const wrapper = useRef<HTMLDivElement>(null);
   const control = useRef<HTMLButtonElement>(null);
   const openField = useRef<(() => void) | null>(null);
   usePanelNesting(popup, control, () => setOpen(false));
+  const marks = actions.filter((action) => action.marked === true).length;
   return (
-    <div className="relative flex shrink-0" ref={wrapper}>
+    <div className="flex shrink-0">
       <PaletteScope name="page">
         <Menu
           onOpenChange={(next) => {
@@ -41,23 +43,32 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
         >
           <MenuTrigger
             ref={control}
-            render={<IconButton icon="dots" label={CONTROL_LABELS.issue_actions} variant="ghost" />}
+            render={
+              <IconButton
+                data-issue-actions=""
+                icon="dots"
+                label={CONTROL_LABELS.issue_actions}
+                variant="ghost"
+                {...(marks === 0 ? {} : { count: { unit: MARK_UNIT, value: marks } })}
+              />
+            }
           />
           <MenuPopup
             align="start"
             aria-label={CONTROL_LABELS.issue_actions}
             className={pageMenu}
-            container={wrapper}
             onBlur={({ relatedTarget }) => {
-              if (relatedTarget !== null && wrapper.current?.contains(relatedTarget) === false) {
-                setOpen(false);
-              }
+              if (relatedTarget === null || relatedTarget.matches("[data-base-ui-focus-guard]"))
+                return;
+              const inside =
+                popup?.contains(relatedTarget) || control.current?.contains(relatedTarget);
+              if (!inside) setOpen(false);
             }}
             ref={setPopup}
           >
-            {actions.map(({ disabled, id, opensField, refused, run, text }) => (
+            {actions.map(({ disabled, id, marked, opensField, refused, run, text }) => (
               <MenuItem
-                aria-description={refused}
+                aria-description={refused ?? (marked === true ? MARK_UNIT : undefined)}
                 className={pageMenuItem}
                 data-issue-action={id}
                 disabled={disabled || refused !== undefined}
@@ -80,7 +91,8 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
 
 export interface IssueAction {
   readonly disabled?: boolean;
-  readonly id: "agents" | "copy" | "parent" | "reopen";
+  readonly id: "agents" | "check-in" | "copy" | "parent" | "reopen";
+  readonly marked?: boolean;
   readonly opensField?: boolean;
   readonly refused?: string;
   readonly run: () => void;

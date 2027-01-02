@@ -1,6 +1,8 @@
 import type { Actor, DisplayTree } from "@legion/contracts";
-import { createContext, type ReactNode, useCallback, useContext, useState } from "react";
+import { createContext, type ReactNode, useContext, useState } from "react";
+import { PAGE_FOOT_ATTRIBUTE } from "../refs/page-foot";
 import type { TextSource } from "../refs/text-references";
+import { DETAILS_OR_PHONE_THREAD } from "./margin-slot";
 import type { NodeType } from "./page-words";
 
 export interface FocusedNode {
@@ -19,20 +21,11 @@ const FocusedNodeContext = createContext<FocusedNode | undefined>(undefined);
 
 const SetFocusedNodeContext = createContext<(node: FocusedNode | undefined) => void>(() => {});
 
-const LastFocusedIdContext = createContext<string | undefined>(undefined);
-
 export function FocusedNodeProvider({ children }: { children: ReactNode }): ReactNode {
   const [focused, setFocused] = useState<FocusedNode | undefined>(undefined);
-  const [lastId, setLastId] = useState<string | undefined>(undefined);
-  const setFocusedNode = useCallback((node: FocusedNode | undefined) => {
-    setFocused(node);
-    if (node !== undefined) setLastId(node.id);
-  }, []);
   return (
-    <SetFocusedNodeContext.Provider value={setFocusedNode}>
-      <FocusedNodeContext.Provider value={focused}>
-        <LastFocusedIdContext.Provider value={lastId}>{children}</LastFocusedIdContext.Provider>
-      </FocusedNodeContext.Provider>
+    <SetFocusedNodeContext.Provider value={setFocused}>
+      <FocusedNodeContext.Provider value={focused}>{children}</FocusedNodeContext.Provider>
     </SetFocusedNodeContext.Provider>
   );
 }
@@ -41,25 +34,53 @@ export function useFocusedNode(): FocusedNode | undefined {
   return useContext(FocusedNodeContext);
 }
 
-export function useLastFocusedNodeId(): string | undefined {
-  return useContext(LastFocusedIdContext);
-}
-
 export function useSetFocusedNode(): (node: FocusedNode | undefined) => void {
   return useContext(SetFocusedNodeContext);
 }
 
-let keptSlotBlurCount = 0;
+const PAGE_FOOT = `[${PAGE_FOOT_ATTRIBUTE}]`;
 
-export function blurForKeptSlot(element: HTMLElement): void {
-  try {
-    keptSlotBlurCount += 1;
-    element.blur();
-  } finally {
-    keptSlotBlurCount -= 1;
-  }
+function inside(box: Element, target: EventTarget | null): boolean {
+  return target instanceof Node && box.contains(target);
 }
 
-export function isBlurringKeptSlot(): boolean {
-  return keptSlotBlurCount > 0;
+export function watchFocusLeaving(
+  box: HTMLElement,
+  holds: (to: Element) => boolean,
+  letGo: () => void,
+  signal: AbortSignal
+): void {
+  let inFoot: AbortController | undefined;
+  signal.addEventListener("abort", () => inFoot?.abort());
+  const keep = (to: EventTarget | null) => {
+    inFoot?.abort();
+    if (to instanceof Element && (holds(to) || to.closest(DETAILS_OR_PHONE_THREAD) !== null)) {
+      return;
+    }
+    const foot = to instanceof Element ? to.closest<HTMLElement>(PAGE_FOOT) : null;
+    if (foot === null) {
+      letGo();
+      return;
+    }
+    const watch = new AbortController();
+    inFoot = watch;
+    foot.addEventListener(
+      "focusout",
+      (event) => {
+        const next = event.relatedTarget;
+        if (inside(foot, next)) return;
+        if (next !== null) {
+          keep(next);
+          return;
+        }
+        queueMicrotask(() => {
+          const settled = document.activeElement;
+          if (!watch.signal.aborted && !inside(foot, settled)) keep(settled);
+        });
+      },
+      { signal: watch.signal }
+    );
+  };
+  box.addEventListener("focusin", () => inFoot?.abort(), { signal });
+  box.addEventListener("focusout", (event) => keep(event.relatedTarget), { signal });
 }

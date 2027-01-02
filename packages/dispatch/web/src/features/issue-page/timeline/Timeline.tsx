@@ -24,6 +24,7 @@ import { focusLost } from "../../../components/focus-place";
 import { LoadingLine } from "../../../components/LoadingLine";
 import { SegmentedControl } from "../../../components/SegmentedControl";
 import { useMediaQuery } from "../../../hooks/useDialog";
+import { planOrder } from "../../../lib/plan-order";
 import { ENTRY_CONTROLS } from "../../../lib/roving";
 import { pageGanttPlanned } from "../../../theme/classes";
 import { useReadAgainFocus } from "../../doc/read-again-focus";
@@ -37,7 +38,6 @@ import {
   type GanttLayout,
 } from "../plan-filter/gantt-rows";
 import { axisOf, dayEnd, type WallClock, wallClock } from "../plan-filter/gantt-time";
-import { planOrder } from "../plan-filter/plan-order";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { FAILED_READ_RETRY } from "../tree-focus";
 import { useMilestonesShown } from "./milestone-due-write";

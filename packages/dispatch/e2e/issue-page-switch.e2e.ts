@@ -4,13 +4,15 @@
 import { EMPTY_STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { createIssue, createProject } from "./api";
 import { withIssuePage } from "./issue-page-option";
-import { viewTab } from "./issue-views";
+import { expectOpenTab, viewTab } from "./issue-views";
 import { pressChord } from "./keyboard";
 import { openRail } from "./rail";
 import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser, signIn, withAlice } from "./users";
+
+test.use({ conversation: "rule" });
 
 declare global {
   interface Window {
@@ -79,61 +81,26 @@ function newPageHeading(page: Page): Locator {
   return page.locator("[data-issue-page]").getByRole("heading", { level: 1 });
 }
 
-async function expectNewPageAlone(page: Page, issue: Seeded): Promise<void> {
+async function expectNewPageAlone(page: Page, issue: Seeded, tab: string): Promise<void> {
   const newPage = page.locator("[data-issue-page]");
   await expect(newPageHeading(page)).toHaveText(issue.title);
   await expect(newPage.locator("h1"), "the new page draws an h1 beside its title").toHaveCount(1);
-  await expect(viewTab(page, "Spec")).toHaveCount(0);
-  await expect(newPage.getByRole("tab")).toHaveCount(0);
-  const footSlot =
-    '[data-testid="issue-composer"], [data-outline-end], [data-testid="issue-foot-references"]';
-  const filled = `[data-issue-header], [data-filter-row], [data-dashboard], [data-testid="issue-contents"], [data-spec-body], ${footSlot}`;
-  const header = newPage.locator("[data-issue-header]");
-  const row = newPage.locator("[data-filter-row]");
-  const dashboard = newPage.locator("[data-dashboard]");
-  await expect(header).toHaveCount(1);
-  await expect(row).toHaveCount(1);
-  const atIssue = new URL(page.url()).pathname === `/issues/${issue.key}`;
-  await expect(dashboard).toHaveCount(atIssue ? 1 : 0);
-  if (atIssue) {
-    await expect(dashboard.getByText(EMPTY_STATE_LINES.dashboard, { exact: true })).toBeVisible();
-  }
-  await expect
-    .poll(
-      () =>
-        newPage.evaluate((root, parts) => {
-          let text = (root as HTMLElement).innerText;
-          for (const part of root.querySelectorAll<HTMLElement>(parts)) {
-            text = text.replace(part.innerText, " ");
-          }
-          return text.replace(/\s+/g, " ").trim();
-        }, filled),
-      {
-        message:
-          "the new page draws text outside its header, its view row, Dashboard, the Contents pane, the Spec view and its foot",
-      }
-    )
-    .toBe("");
-  const controls = "button, a, input, select, textarea";
-  expect(
-    await newPage
-      .locator(controls)
-      .evaluateAll(
-        (found, parts) => found.filter((control) => control.closest(parts) === null).length,
-        filled
-      ),
-    "the new page draws a control outside its header, its view row, Dashboard, the Contents pane, the Spec view and its foot"
-  ).toBe(0);
+  await expect(newPage.locator("[data-issue-header] [data-identity-block]")).toHaveCount(1);
+  await expect(
+    newPage.locator("[data-testid=issue-presets], [data-testid=issue-column]")
+  ).toHaveCount(0);
+  await expectOpenTab(page, tab);
+  await expect(newPage.getByRole("tabpanel", { name: tab })).toBeVisible();
 }
 
-function recordTraffic(page: Page, sent: string[], outlineChunks: string[]): void {
+function recordTraffic(page: Page, sent: string[], newHeadChunks: string[]): void {
   page.on("request", (request) => {
     const { pathname } = new URL(request.url());
     if (pathname.startsWith("/api/") || pathname.startsWith("/ws/")) {
       sent.push(`${request.method()} ${request.url()} ${request.postData() ?? ""}`);
     }
-    if (pathname.startsWith("/assets/IssueOutlinePage-")) {
-      outlineChunks.push(pathname);
+    if (pathname.startsWith("/assets/NewIssueFrame-")) {
+      newHeadChunks.push(pathname);
     }
   });
   page.on("websocket", (socket) => {
@@ -152,13 +119,13 @@ test("a reader turns the new issue page on in Settings and off again, by links a
   const isPhone = testInfo.project.name === "iphone";
   const issue = await seedIssue();
   const sent: string[] = [];
-  const outlineChunks: string[] = [];
-  recordTraffic(page, sent, outlineChunks);
+  const newHeadChunks: string[] = [];
+  recordTraffic(page, sent, newHeadChunks);
   if (!isPhone) await page.setViewportSize(desktop);
 
   await page.goto(`/issues/${issue.key}`);
   await expectTodaysPage(page);
-  expect(outlineChunks).toEqual([]);
+  expect(newHeadChunks).toEqual([]);
 
   await setMarker(page);
   await openSettings(page);
@@ -176,18 +143,19 @@ test("a reader turns the new issue page on in Settings and off again, by links a
   const main = page.getByRole("main");
   await expect(main.getByText(/^Loading/)).toHaveCount(0);
   expect(await main.innerText()).not.toMatch(/\b(outline|tabs)\b/i);
-  expect(outlineChunks).toEqual([]);
+  expect(newHeadChunks).toEqual([]);
 
   await words.click();
   await expect(checkbox).toBeChecked();
   expect(await storedChoice(page, "alice")).toBe("outline");
   await openIssue(page, issue.key);
-  await expectNewPageAlone(page, issue);
+  await expectNewPageAlone(page, issue, "Dashboard");
+  await expect(page.getByText(EMPTY_STATE_LINES.dashboard, { exact: true })).toBeVisible();
   expect(await marked(page)).toBe(true);
-  expect(outlineChunks).not.toEqual([]);
+  expect(newHeadChunks).not.toEqual([]);
 
   await page.goto(`/issues/${issue.key}/spec`);
-  await expectNewPageAlone(page, issue);
+  await expectNewPageAlone(page, issue, "Spec");
 
   await signIn(page.context(), "bob");
   await page.goto(`/issues/${issue.key}`);
@@ -196,7 +164,7 @@ test("a reader turns the new issue page on in Settings and off again, by links a
   const bob = await asUser(browser, "bob");
   try {
     const bobPage = await bob.newPage();
-    recordTraffic(bobPage, sent, outlineChunks);
+    recordTraffic(bobPage, sent, newHeadChunks);
     if (!isPhone) await bobPage.setViewportSize(desktop);
     await bobPage.goto(`/issues/${issue.key}`);
     await expectTodaysPage(bobPage);
@@ -207,7 +175,6 @@ test("a reader turns the new issue page on in Settings and off again, by links a
   await signIn(page.context(), "alice");
   await page.goto(`/issues/${issue.key}`);
   await expect(newPageHeading(page)).toHaveText(issue.title);
-  await expect(viewTab(page, "Spec")).toHaveCount(0);
 
   await setMarker(page);
   await openSettings(page);
@@ -245,7 +212,6 @@ test("a second tab of the same login follows the setting with no reload @phone",
   await words.click();
   await expect(checkbox).toBeChecked();
   await expect(newPageHeading(second)).toHaveText(issue.title);
-  await expect(viewTab(second, "Spec")).toHaveCount(0);
   expect(await marked(second)).toBe(true);
   if (isPhone) await assertPageFits(second);
 
@@ -272,7 +238,6 @@ test("withIssuePage turns the new issue page on at the first load of the default
   if (!isPhone) await page.setViewportSize(desktop);
   await page.goto(`/issues/${issue.key}`);
   await expect(newPageHeading(page)).toHaveText(issue.title);
-  await expect(viewTab(page, "Spec")).toHaveCount(0);
   if (isPhone) await assertPageFits(page);
 
   await withAlice(browser, async (alice) => {
@@ -280,7 +245,6 @@ test("withIssuePage turns the new issue page on at the first load of the default
     if (!isPhone) await alice.setViewportSize(desktop);
     await alice.goto(`/issues/${issue.key}`);
     await expect(newPageHeading(alice)).toHaveText(issue.title);
-    await expect(viewTab(alice, "Spec")).toHaveCount(0);
     if (isPhone) await assertPageFits(alice);
   });
 });
@@ -325,7 +289,7 @@ test("with the setting on, an issue's loading, failure, absence and refused addr
   await expect(failure).toBeVisible();
   if (isPhone) await assertPageFits(page);
   await page.unroute(issueRead);
-  await failure.getByRole("button", { name: "Retry" }).click();
+  await failure.locator("xpath=..").getByRole("button", { name: "Retry" }).click();
   await expect(heading).toHaveText(issue.title);
 
   const missing = `${project}-999`;

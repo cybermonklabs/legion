@@ -925,12 +925,6 @@ function movesIssueCounts(event: DispatchEvent): boolean {
   return issueChanges(event)?.has("status") !== false;
 }
 
-const EVERY_ISSUE_MAP: RefreshTarget = { queryKey: ["issue-map"] };
-
-function issueMapTargets(ancestors: readonly string[], key: string): RefreshTarget[] {
-  return [...ancestors, key].map((owner) => ({ exact: true, queryKey: ["issue-map", owner] }));
-}
-
 function issueWriteTargets(
   event: DispatchEvent,
   key: string,
@@ -957,16 +951,14 @@ function issueWriteTargets(
   }
 
   if (changes === undefined || ancestors === undefined) {
-    targets.push({ queryKey: ["issue"] }, EVERY_ISSUE_MAP);
+    targets.push({ queryKey: ["issue"] });
   } else if (!created && (moved("parent") || moved("components") || moved("repo"))) {
     targets.push({ queryKey: ["issue"] });
-    targets.push(...(moved("parent") ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key)));
   } else {
     for (const ancestor of ancestors) {
       targets.push({ exact: true, queryKey: ["issue", ancestor] });
       targets.push({ exact: true, queryKey: ["issue", ancestor, "full"] });
     }
-    targets.push(...issueMapTargets(ancestors, key));
   }
 
   const titleOrStatus = moved("title") || moved("status");
@@ -1063,6 +1055,20 @@ function issueWriteTargets(
     targets.push({ queryKey: ["priorities"] }, { queryKey: ["issues", "advances"] });
   } else if (moved("rank")) {
     targets.push({ queryKey: ["issues", "advances"] });
+  }
+
+  if (changes !== undefined && moved("blocked_by")) {
+    const waitsOn = payloadStrings(event, "blocked_by") ?? [];
+    targets.push({
+      queryKey: ["issue"],
+      when: (data) => {
+        const issue = data as { readonly blocks?: unknown; readonly key?: unknown } | undefined;
+        return (
+          (typeof issue?.key === "string" && waitsOn.includes(issue.key)) ||
+          (Array.isArray(issue?.blocks) && issue.blocks.includes(key))
+        );
+      },
+    });
   }
 
   if (moved("parent") || moved("blocked_by")) {
@@ -1765,12 +1771,6 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "issue.role_holders_changed" ||
     event.type === "issue.role_failed"
   ) {
-    if (event.type === "issue.claimed" || event.type === "issue.released") {
-      const ancestors = payloadStrings(event, "ancestors");
-      targets.push(
-        ...(ancestors === undefined ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key))
-      );
-    }
     return targets;
   }
   if (event.type === "issue.pull_request_closed") {

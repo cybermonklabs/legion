@@ -1,9 +1,9 @@
 import type { InboxThreadType, MyReplyRow, OpenAskOwner } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext } from "react";
-import { issueQuery } from "../../api/queries";
 import { usePaintMark } from "../../components/list/paint-mark";
 import { askUrgency } from "../../components/list/urgency-words";
+import { usePageIssueQuery } from "../../hooks/usePageIssueQuery";
 import { type AskCardHead, askEndWord, askHeadActs } from "../inbox/AskFrameHead";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { CardHead } from "../inbox/card-head";
@@ -59,7 +59,7 @@ export function ThreadHead({
   const document = owner !== null && "document" in owner ? owner.document : undefined;
   const session = owner !== null && "session" in owner ? owner.session : undefined;
   const needsIssue = issue !== undefined && (issueStatus === undefined || priority === undefined);
-  const issueRead = useQuery({ ...issueQuery(issue?.key), enabled: needsIssue });
+  const issueRead = useQuery({ ...usePageIssueQuery(issue?.key), enabled: needsIssue });
   const status = issueStatus ?? issueRead.data?.status;
   const issueClosed =
     issueRead.data === undefined ? status === "done" : issueRead.data.closed_at !== null;

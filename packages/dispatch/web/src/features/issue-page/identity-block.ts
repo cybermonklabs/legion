@@ -1,27 +1,14 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { moveTheBox, whereTheReaderIs } from "../../lib/readers-place";
-import { PAGE_FOOT_ATTRIBUTE } from "../refs/page-foot";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
 export const IDENTITY_HEIGHT_PROPERTY = "--issue-identity-height";
 
 export const HEADER_SCROLLS_QUERY = "(max-width: 760px)";
 
-export const DETAILS_IN_VIEW_ROW_QUERY = "(max-width: 479px)";
-
 export const FILTER_ROW_ATTRIBUTE = "data-filter-row";
 
 const CONDENSED_AFTER = 40;
-
-export const FOOT_HEIGHT_PROPERTY = "--issue-composer-height";
-
-export const FOOT_BOX_ATTRIBUTE = "data-foot-box";
-
-export const FOOT_BOX = `[${FOOT_BOX_ATTRIBUTE}]`;
-
-export const KEEPS_FACTS = `${FOOT_BOX}, [${PAGE_FOOT_ATTRIBUTE}]`;
-
-export const FOOT_BOX_TEST_ID = "issue-composer";
 
 export const CLEARANCE = 8;
 
@@ -33,7 +20,7 @@ function roomOnScreen(): { clear: number; floor: number } {
   };
   return {
     clear: height(IDENTITY_HEIGHT_PROPERTY),
-    floor: window.innerHeight - height(FOOT_HEIGHT_PROPERTY),
+    floor: window.innerHeight,
   };
 }
 
@@ -191,4 +178,30 @@ function stickyAncestor(element: Element | null): Element | null {
     if (getComputedStyle(at).position === "sticky") return at;
   }
   return null;
+}
+
+const VIEW_ROW_HEIGHT_PROPERTY = "--issue-view-row-height";
+
+export function useViewRowHeight(ref: RefObject<HTMLElement | null>): void {
+  useLayoutEffect(() => {
+    const row = ref.current;
+    if (row === null) return;
+    const narrow = window.matchMedia(HEADER_SCROLLS_QUERY);
+    const publish = () => {
+      const stays = getComputedStyle(row).position === "sticky";
+      document.documentElement.style.setProperty(
+        VIEW_ROW_HEIGHT_PROPERTY,
+        `${stays ? Math.round(row.getBoundingClientRect().height) : 0}px`
+      );
+    };
+    const sizes = new ResizeObserver(publish);
+    sizes.observe(row);
+    narrow.addEventListener("change", publish);
+    publish();
+    return () => {
+      sizes.disconnect();
+      narrow.removeEventListener("change", publish);
+      document.documentElement.style.removeProperty(VIEW_ROW_HEIGHT_PROPERTY);
+    };
+  }, [ref]);
 }

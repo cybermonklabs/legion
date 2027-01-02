@@ -4,12 +4,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { disarm } from "../../__tests__/armed-press";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { holdNotifications } from "../../__tests__/commits";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { lateEndings } from "../../__tests__/late-endings";
 import { ApiError, api } from "../../api/client";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { GitHubAccountSection } from "./GitHubAccountSection";
 

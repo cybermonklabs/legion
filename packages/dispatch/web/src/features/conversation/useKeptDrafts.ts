@@ -117,7 +117,6 @@ export function mountDraft({
   owner,
   replyTo,
   seedMentions,
-  statement,
   unsent,
   ...names
 }: ShownAddress &
@@ -134,11 +133,11 @@ export function mountDraft({
     unsentHere === undefined
       ? awayName === undefined
         ? undefined
-        : unsent.readAway(awayName, replyTo, anchor, statement)
+        : unsent.readAway(awayName, replyTo, anchor)
       : { draft: unsentHere };
   const heldElsewhere =
     held?.status === "refused" &&
-    !sameAddress(held.request, { anchor, edit, kind, owner, replyTo, statement });
+    !sameAddress(held.request, { anchor, edit, kind, owner, replyTo });
   const fresh = {
     ask: undefined,
     away: false,
@@ -255,7 +254,6 @@ export function useKeptDrafts({
   seedMentions,
   seeds,
   standing,
-  statement,
   stoppedAside,
   takeSeededDraft,
   unsent,
@@ -286,7 +284,7 @@ export function useKeptDrafts({
   }): KeptDrafts {
   const { askOptions, body, multiple, replacement, urgency } = field;
   const { awayName, unsentName } = keptNames({ composerName, inline, standing });
-  const here: AwayAddress = { anchor, replyTo, statement };
+  const here: AwayAddress = { anchor, replyTo };
   const keptByAddress = unsent.useAway(awayName ?? "");
   const goneAway: GoneReplyDraft[] = [];
   const keptAway: AwayDraft[] = [];
@@ -336,7 +334,7 @@ export function useKeptDrafts({
   const heldRefusal = outgoing.held?.status === "refused" ? outgoing.held : undefined;
   const refusedElsewhere =
     heldRefusal !== undefined &&
-    !sameAddress(heldRefusal.request, { anchor, edit, kind, owner, replyTo, statement });
+    !sameAddress(heldRefusal.request, { anchor, edit, kind, owner, replyTo });
   const freshBody =
     edit?.body ?? (replyTo === null ? freshSeededDraft(seedMentions) : replyPrefill(replyTo).body);
   const wroteOver = (fresh: string): boolean =>
@@ -345,7 +343,7 @@ export function useKeptDrafts({
       body !== heldRefusal.draft.draft.body ||
       replacement !== heldRefusal.draft.draft.replacement);
   const awayTakes =
-    replyTo !== null || statement !== undefined || edit !== undefined
+    replyTo !== null || edit !== undefined
       ? "nowhere"
       : holdsSend || wroteOver(freshBody)
         ? "once empty"
@@ -356,7 +354,7 @@ export function useKeptDrafts({
       holdsSend ||
       hasUnsavedInput(body, replacement, askOptions) ||
       !sameAddress(
-        { anchor, edit, kind, owner, replyTo, statement },
+        { anchor, edit, kind, owner, replyTo },
         { ...to, anchor: undefined, edit: undefined, kind }
       )
     ) {
@@ -393,7 +391,6 @@ export function useKeptDrafts({
       owner,
       replyTo,
       ...seedsField(),
-      statement,
     });
     return true;
   };
@@ -448,7 +445,6 @@ export function useKeptDrafts({
           draft: written,
           owner,
           replyTo,
-          statement,
         });
       }
       setChanged(written);
@@ -474,7 +470,7 @@ export function useKeptDrafts({
     | undefined
   >(undefined);
   useLayoutEffect(() => {
-    const address: Address = { anchor, edit, kind, owner, replyTo, statement };
+    const address: Address = { anchor, edit, kind, owner, replyTo };
     const before = shown.current;
     shown.current = { address, fresh: freshBody, moves, uploadOwner: homes.uploadOwner };
     keepsNothing.current = false;
@@ -491,11 +487,11 @@ export function useKeptDrafts({
     const sendOut = holdsSend && heldRefusal === undefined;
     const kept =
       targetMoved && awayName !== undefined && !sendOut
-        ? unsent.readAway(awayName, replyTo, anchor, statement)
+        ? unsent.readAway(awayName, replyTo, anchor)
         : undefined;
     const arrivesAtOwn = targetMoved && !sendOut && (refusalAt(address) || kept !== undefined);
     if (before.moves !== moves && !arrivesAtOwn) {
-      outgoing.carry(before.address, { owner, replyTo, statement });
+      outgoing.carry(before.address, { owner, replyTo });
       homes.carry(before.uploadOwner);
       if (seeds !== undefined) {
         const carried = withoutOpeningSeeds(body, seeds.current);

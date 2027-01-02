@@ -4642,9 +4642,7 @@
         "margin-thread-reply: each trigger offers its own kinds and writes the pick at the caret": 8.42,
         "phone-thread-composer: each trigger offers its own kinds and writes the pick at the caret": 8.43,
         "priority-description: each trigger offers its own kinds and writes the pick at the caret": 8.05,
-        "suggestion-replacement: each trigger offers its own kinds and writes the pick at the caret": 8.23,
-        "threads-comment-edit: each trigger offers its own kinds and writes the pick at the caret": 8.05,
-        "threads-reply: each trigger offers its own kinds and writes the pick at the caret": 8.09
+        "suggestion-replacement: each trigger offers its own kinds and writes the pick at the caret": 8.23
       }
     },
     "chromium-alone": {

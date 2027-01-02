@@ -1,0 +1,6 @@
+component: dispatch
+kind: Fixed
+body: On the new issue page, a plan task whose runs name no plan document or another plan no longer says in its Steps and runs fold that none of its steps has run above the table of those runs
+time: 2027-01-02T08:49:30Z
+custom:
+  Issue: INFRA-1253

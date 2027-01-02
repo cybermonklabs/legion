@@ -8,7 +8,7 @@ import { api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
-import { artifact, issueDetails } from "../issue-page/decisions-filter/decisions-fixtures";
+import { artifact, issueDetails } from "../issue-page/issue-read-fixtures";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { readRecents, useRecordRecents } from "./recents";
 

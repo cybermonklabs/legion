@@ -1,0 +1,6 @@
+component: dispatch
+kind: Fixed
+body: On the new issue page, a child issue's plan task in the Plan tab's Tasks names the task it needs by its words, not by the source of its block, and an address of a plan task such as `/plan#b-t1` focuses that task's row in the Timeline
+time: 2027-01-02T08:12:26Z
+custom:
+  Issue: INFRA-1253

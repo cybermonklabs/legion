@@ -1,0 +1,6 @@
+component: dispatch
+kind: Fixed
+body: On the new issue page, the press area of a plan task's Steps and runs fold no longer lies over the statements or the task name above it on a touch screen
+time: 2027-01-02T08:49:50Z
+custom:
+  Issue: INFRA-1253

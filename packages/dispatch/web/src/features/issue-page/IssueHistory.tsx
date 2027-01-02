@@ -2,7 +2,6 @@ import type { IssueDetails, UserState } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import {
   replaceEqualDeep,
-  type UseQueryResult,
   useInfiniteQuery,
   useQuery,
   useQueryClient,
@@ -21,6 +20,7 @@ import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import {
   handoffsQuery,
   issueAsksQuery,
+  issueCommentsQuery,
   issueResultsQuery,
   issueStepsQuery,
 } from "../../api/queries";
@@ -28,7 +28,7 @@ import { useFailedRead } from "../../api/query-client";
 import { LoadingLine } from "../../components/LoadingLine";
 import { abortOnReaderAct } from "../../components/reader-acts";
 import { ViewportAnchor } from "../../components/ViewportAnchor";
-import { useLeavingWatch, useRetryHandOff } from "../../hooks/useFocusHandOff";
+import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { nearestScroll } from "../../lib/readers-place";
 import { ENTRY_CONTROLS, focusIsLoose, focusOnDocument } from "../../lib/roving";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -49,12 +49,7 @@ import { ShowMoreWords } from "./details-leaves";
 import type { HandoffFold } from "./HistoryHandoff";
 import { useHandoffBodies } from "./handoff-band";
 import { Entry, runKeys } from "./history-entries";
-import {
-  type AddressedHistory,
-  type AddressedTurn,
-  useHistoryLanding,
-  useHistoryLandings,
-} from "./history-landing";
+import { type AddressedHistory, type AddressedTurn, useHistoryLandings } from "./history-landing";
 import { historyLogKey, issueUnreadBoundaryQuery } from "./history-log";
 import {
   addressedPlace,
@@ -67,44 +62,15 @@ import {
   turnPlace,
 } from "./history-model";
 import { comparePlaces, type HistoryPlace } from "./history-place";
+import { HistoryReadLine } from "./history-read-line";
 import { HistoryTasks } from "./history-tasks";
-import { useOutlineWriter } from "./outline-writer";
-import { authorText, pageChrome } from "./page-structure";
+import { authorText, pageChrome, pressLine } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
-import { issueCommentsQuery } from "./useIssueTree";
 
 const PAGE = 200;
 
 const DAY_LINE = `py-[5px] text-xs leading-[18px] font-semibold ${pageMutedText}`;
-
-function HistoryReadLine({
-  failed,
-  heading,
-  notRefreshed,
-  read,
-  unread,
-}: {
-  failed: boolean;
-  heading: RefObject<HTMLElement | null>;
-  notRefreshed: string;
-  read: UseQueryResult<unknown>;
-  unread: string;
-}): ReactNode {
-  const handOff = useRetryHandOff(() => heading.current);
-  const neverRead = standsFailed(read);
-  if (!neverRead && !failed) return null;
-  return (
-    <DetailsErrorLine
-      error={read.error}
-      failure={read.errorUpdateCount}
-      message={neverRead ? unread : notRefreshed}
-      onRetry={retryRead(read)}
-      {...handOff}
-      retrying={read.isFetching}
-    />
-  );
-}
 
 export function IssueHistory({
   activityFollowing,
@@ -251,14 +217,6 @@ export function IssueHistory({
     keptPlace !== undefined &&
     loadedFrom !== undefined &&
     compareTimestamps(keptPlace.at, loadedFrom) < 0;
-  const writer = useOutlineWriter();
-  const landing = writer?.landing?.in === "history" ? writer.landing : undefined;
-  const reopenedFor = landing?.opensDetails === true ? landing.under?.id : undefined;
-  const landingPlace = useMemo(
-    () => (reopenedFor === undefined ? undefined : turnPlace(days, reopenedFor)),
-    [days, reopenedFor]
-  );
-  const landingUnread = reopenedFor !== undefined && landingPlace === undefined;
   const drawn = useMemo(() => historyDownTo(days, shownEnd), [days, shownEnd]);
   const pressReads = older && drawn.left <= HISTORY_PAGE;
   const short = asked ? pressReads : end === undefined && older && drawn.left === 0 && !keptBeyond;
@@ -292,7 +250,7 @@ export function IssueHistory({
   }
   const listDrawn = log.data !== undefined && !firstFill && !refilling && timelineAnswered;
   const pressWaits = asked && !stopped;
-  const reach = [itemPlace, settled ? keptPlace : undefined, landingPlace].find(
+  const reach = [itemPlace, settled ? keptPlace : undefined].find(
     (place) => place !== undefined && (shownEnd === undefined || comparePlaces(place, shownEnd) < 0)
   );
   let nextEnd = end;
@@ -306,7 +264,8 @@ export function IssueHistory({
   }
   if (nextEnd !== end) setEnd(nextEnd);
   const seeksThread =
-    ((item !== undefined && itemPlace === undefined) || landingUnread) &&
+    item !== undefined &&
+    itemPlace === undefined &&
     comments.data !== undefined &&
     log.hasNextPage &&
     !log.isFetching &&
@@ -485,20 +444,6 @@ export function IssueHistory({
     keeping.current = false;
     anchor.current?.keepRow(null);
   });
-  useHistoryLanding({
-    bringIntoBox: (element) => {
-      if (landing?.mayFocus?.() !== false) bringIntoBox(element);
-    },
-    days,
-    endLanding: writer?.landed,
-    handTo: (element) => {
-      if (landing?.mayFocus?.() !== false) handTo(element);
-    },
-    landing,
-    list: anchorRoot,
-    open,
-    readsOnForThread: landingUnread && log.hasNextPage && !readFailed,
-  });
   const logFailed = standsFailed(log);
   const refreshFailed = useFailedReadLine("activity", historyLogKey(issueKey), log);
   const parts = [
@@ -629,7 +574,7 @@ export function IssueHistory({
       ) : null}
       {nextPageFailed ? failed : null}
       {listDrawn && (drawn.left > 0 || (log.hasNextPage && !nextPageFailed)) ? (
-        <div className="flex self-start" {...listFocus}>
+        <div className={`flex self-start ${pressLine}`} {...listFocus}>
           <Button
             onClick={(event) => {
               const control = event.currentTarget;

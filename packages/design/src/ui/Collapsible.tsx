@@ -1,5 +1,5 @@
 import { type ComponentPropsWithRef, type ReactNode, useId, useState } from "react";
-import { buttonLook, HEADING_LOOK } from "./button-look";
+import { buttonLook, HEADING_LOOK, PROPERTY_HEADING_LOOK } from "./button-look";
 import { NAVIGATION_GAP } from "./control-size";
 import { Icon } from "./Icon";
 import { usePaletteMark } from "./PaletteScope";
@@ -17,6 +17,63 @@ export type CollapsibleProps = Omit<
   readonly controls?: string;
   readonly children: ReactNode;
 };
+
+export interface CollapsibleTriggerProps {
+  readonly controls: string;
+  readonly label: string;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly open: boolean;
+  readonly triggerLabel?: string | undefined;
+  readonly variant: "default" | "heading" | "navigation" | "property";
+}
+
+const TRIGGER_LOOK: Readonly<Record<CollapsibleTriggerProps["variant"], string>> = {
+  default: buttonLook("ghost", false),
+  heading: HEADING_LOOK,
+  navigation: HEADING_LOOK,
+  property: PROPERTY_HEADING_LOOK,
+};
+
+const QUIET_MARK =
+  "inline-flex -rotate-90 text-text-muted group-data-[panel-open]:rotate-0 group-data-[panel-open]:opacity-0 group-data-[panel-open]:group-hover:opacity-100 group-data-[panel-open]:group-focus-visible:opacity-100 any-pointer-coarse:group-data-[panel-open]:opacity-100";
+
+export function CollapsibleTrigger({
+  controls,
+  label,
+  onOpenChange,
+  open,
+  triggerLabel,
+  variant,
+}: CollapsibleTriggerProps) {
+  return (
+    <button
+      {...usePaletteMark()}
+      aria-controls={open ? controls : undefined}
+      aria-expanded={open}
+      aria-label={triggerLabel}
+      className={`group self-start ${TRIGGER_LOOK[variant]}`}
+      data-design-focus=""
+      data-panel-open={open ? "" : undefined}
+      onClick={() => onOpenChange(!open)}
+      tabIndex={0}
+      type="button"
+    >
+      {variant === "property" ? (
+        <>
+          <span className="font-semibold">{label}</span>
+          <span className={QUIET_MARK}>
+            <Icon name="chevron-down" />
+          </span>
+        </>
+      ) : (
+        <>
+          <Icon name={open ? "chevron-down" : "chevron-right"} />
+          {variant === "heading" ? <span className="font-semibold">{label}</span> : label}
+        </>
+      )}
+    </button>
+  );
+}
 
 export function Collapsible({
   label,
@@ -39,23 +96,17 @@ export function Collapsible({
   const navigation = variant === "navigation";
   return (
     <div {...props} {...state} className={`flex flex-col ${navigation ? NAVIGATION_GAP : "gap-2"}`}>
-      <button
-        {...usePaletteMark()}
-        aria-controls={shown ? (controls ?? panel) : undefined}
-        aria-expanded={shown}
-        aria-label={triggerLabel}
-        className={`self-start ${navigation ? HEADING_LOOK : buttonLook("ghost", false)}`}
-        data-design-focus=""
-        onClick={() => {
-          onOpenChange?.(!shown);
-          setOwnOpen(!shown);
+      <CollapsibleTrigger
+        controls={controls ?? panel}
+        label={label}
+        onOpenChange={(next) => {
+          onOpenChange?.(next);
+          setOwnOpen(next);
         }}
-        tabIndex={0}
-        type="button"
-      >
-        <Icon name={shown ? "chevron-down" : "chevron-right"} />
-        {label}
-      </button>
+        open={shown}
+        triggerLabel={triggerLabel}
+        variant={variant}
+      />
       {shown ? (
         <div {...state} className={navigation ? undefined : "pl-indent"} id={panel}>
           {children}

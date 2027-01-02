@@ -16,7 +16,6 @@
  */
 import { mkdirSync } from "node:fs";
 
-import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import {
   createAsk,
   createComment,
@@ -29,7 +28,7 @@ import {
 import { runDispatch } from "./dispatch-cli";
 import { listTrigger } from "./filters";
 import { inboxRow } from "./inbox-pane";
-import { gotoIssue, openDetails } from "./issue-page";
+import { gotoIssue } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -235,17 +234,16 @@ test("a sub-issue shows the priority it inherits, and the issue it comes from, o
 
     await withIssuePage(alice, "alice");
     await gotoIssue(page, `/issues/${tree.child}`);
-    await openDetails(page);
-    const row = page
-      .getByTestId("issue-margin")
-      .locator("[data-margin-section] > div > div")
-      .filter({ has: page.getByText(PROPERTY_LABELS.priority, { exact: true }) });
-    await expect(row, "the Priority row of the child's Details").toContainText(
-      inherited("P0", tree.root)
-    );
+    const head = page.locator("[data-issue-header]");
+    await expect(listTrigger(head, `Priority of ${tree.child}`)).toContainText("P0");
+    await expect(head, "the priority in the new page's head").toContainText(`from ${tree.root}`);
     await expect(
-      row.getByRole("link", { exact: true, name: tree.root }),
-      "the link to the root in the child's Priority row"
+      head
+        .locator("span")
+        .filter({ hasText: new RegExp(`from ${tree.root}$`) })
+        .last()
+        .getByRole("link", { exact: true, name: tree.root }),
+      "the link to the root beside the priority"
     ).toHaveAttribute("href", `/issues/${tree.root}`);
   } finally {
     await alice.close();

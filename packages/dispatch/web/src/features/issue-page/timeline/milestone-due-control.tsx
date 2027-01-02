@@ -4,8 +4,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useRef, useState } from "react";
 
 import { inputMethodKey } from "../../../hooks/inputMethodKey";
+import { moveToRow } from "../plan-filter/chart-focus";
 import { CHART_ROW } from "../plan-filter/gantt-keys";
-import { moveToRow } from "../useTreeKeymap";
 import { writeMilestoneDue } from "./milestone-due-write";
 import { TIMELINE_WORDS } from "./timeline-words";
 

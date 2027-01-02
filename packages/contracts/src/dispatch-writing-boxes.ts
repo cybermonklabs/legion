@@ -1,9 +1,6 @@
 export type DispatchWritingBox =
   | "conversation-composer"
   | "phone-thread-composer"
-  | "issue-page-composer"
-  | "threads-reply"
-  | "threads-comment-edit"
   | "threads-new-thread"
   | "inbox-thread-reply"
   | "margin-composer"
@@ -56,11 +53,6 @@ export interface DispatchWritingBoxRow {
 export const DISPATCH_WRITINGS: readonly DispatchWritingBoxRow[] = [
   { box: "conversation-composer", delivers: true, write: "comment" },
   { box: "phone-thread-composer", delivers: true, write: "comment" },
-  { box: "issue-page-composer", delivers: true, write: "comment" },
-  { box: "issue-page-composer", delivers: false, write: "ask" },
-  { box: "issue-page-composer", delivers: false, write: "comment-edit" },
-  { box: "threads-reply", delivers: true, write: "comment" },
-  { box: "threads-comment-edit", delivers: false, write: "comment-edit" },
   { box: "threads-new-thread", delivers: true, write: "comment" },
   { box: "inbox-thread-reply", delivers: true, write: "comment" },
   { box: "margin-composer", delivers: true, write: "comment" },

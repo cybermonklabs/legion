@@ -11,6 +11,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
@@ -26,7 +27,6 @@ import { MarginProvider } from "../margin/margin-context";
 import { knownSessionQuery } from "../refs/known-sessions";
 import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
-import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { IssueClaimControl, RELEASE_FAILED } from "./IssueClaimControl";
 import {
   claimIssue as base,

@@ -13,8 +13,9 @@ import {
   WEB_DIR,
 } from "./route-chunks";
 
-const NEW_PAGE_SRC = "src/features/issue-page/IssueOutlinePage.tsx";
+const NEW_PAGE_SRC = "src/features/issue-page/NewIssueFrame.tsx";
 const DASHBOARD_SRC = "src/features/dashboard/DashboardTab.tsx";
+const PLAN_PANEL_SRC = "src/features/plan/PlanPanel.tsx";
 const TREE_SRCS: readonly string[] = [
   "src/features/conversation-tree/ConversationTreeTab.tsx",
   "src/features/conversation-tree/TreeViewTab.tsx",
@@ -28,17 +29,12 @@ const NOT_ON_TODAY: readonly string[] = [
   "RowText.tsx",
   "waiting.ts",
   "decision-review.ts",
-  "tree-drafts.ts",
   "issue-tree.ts",
-  "useIssueTree.ts",
-  "verification-filter/statement-state.ts",
 ];
 const PAGE_WORDS_PART = /^page-words-[^/]+\.ts$/;
 
 const ON_DASHBOARD: readonly string[] = ["page-words.ts", "RowText.tsx"];
-const NOT_ON_DASHBOARD: readonly string[] = ["issue-tree.ts", "useIssueTree.ts", "tree-drafts.ts"];
-
-const THREADS_DIR = "threads/";
+const NOT_ON_DASHBOARD: readonly string[] = ["issue-tree.ts"];
 
 const NOT_AT_ENTRY: readonly string[] = ["packages/dispatch/web/src/features/inbox/AskCard.tsx"];
 
@@ -178,7 +174,11 @@ function main(outDir: string): number {
     else trees.push(key);
   }
 
-  const lazyPages = new Set([newPage, dashboard, ...trees].filter((key) => key !== null));
+  const planPanel = dynamicEntryKey(manifest, PLAN_PANEL_SRC);
+  if (planPanel === null) breaks.push(`no dynamic entry chunk has the src ${PLAN_PANEL_SRC}`);
+  const lazyPages = new Set(
+    [newPage, dashboard, planPanel, ...trees].filter((key) => key !== null)
+  );
   const read = new Map<string, Chunk>();
   const chunkOf = (key: string): Chunk => {
     const known = read.get(key);
@@ -232,20 +232,6 @@ function main(outDir: string): number {
           dashboardChunk === undefined ? dashboard : chunkName(dashboardChunk)
         }`
       );
-    }
-  }
-
-  for (const [set, chunks] of [
-    ["a chunk of today's pages (1)", today],
-    ["a chunk of the Dashboard chunk's set (2)", dashboardSet],
-    ["a chunk of the conversation tree's set (3)", treeSet],
-  ] as const) {
-    for (const chunk of chunks) {
-      for (const module of chunk.issuePageModules) {
-        if (module.startsWith(THREADS_DIR)) {
-          breaks.push(`features/issue-page/${module} is in ${chunkName(chunk)}, ${set}`);
-        }
-      }
     }
   }
 

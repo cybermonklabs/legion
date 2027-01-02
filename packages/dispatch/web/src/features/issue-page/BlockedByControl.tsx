@@ -1,20 +1,21 @@
 import type { IssueDetails } from "@legion/contracts";
+import { PaletteScope, TextButton } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { heldField } from "../../components/held-press";
+import { StatusMark } from "../../components/list/status";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
+import { statusText } from "../../lib/issue-status";
 import { pageFailedText } from "../../theme/classes";
-import { pageInkText, pageQuietText } from "../../theme/shell-classes";
+import { linkText, pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { blockedByControlName } from "./details-names";
 import { FormActions, formHelp } from "./IssueFieldForms";
 import { neededIssues } from "./needed-issues";
-import { PageButton } from "./PageButton";
 import { PageField } from "./PageField";
 import { authorText, HELP_LINES, pageChrome } from "./page-structure";
 import { ANSWER_LINES, BLOCKED_BY_REFUSALS, CONTROL_LABELS } from "./page-words";
-import { ROW_LINK } from "./row-references";
 import { firstUsable } from "./usable-control";
 import type { BlockedByWrite } from "./useIssueBlockedBy";
 
@@ -33,6 +34,7 @@ export function BlockedByControl({
   issue,
   onDraft,
   onEditing,
+  statusOf,
   titleOf,
   write,
 }: {
@@ -42,6 +44,7 @@ export function BlockedByControl({
   issue: IssueDetails;
   onDraft: (draft: string) => void;
   onEditing: (editing: boolean) => void;
+  statusOf: (key: string) => string | undefined;
   titleOf: (key: string) => string | undefined;
   write: BlockedByWrite;
 }): ReactNode {
@@ -81,16 +84,21 @@ export function BlockedByControl({
             {CONTROL_LABELS.none}
           </span>
         ) : (
-          blockers.map((key) => <IssueLine issueKey={key} key={key} title={titleOf(key)} />)
+          blockers.map((key) => (
+            <IssueLine issueKey={key} key={key} status={statusOf(key)} title={titleOf(key)} />
+          ))
         )}
         {isClosed || editing ? null : (
-          <PageButton
-            aria-label={blockedByControlName(issue.key, blockers.length)}
-            onClick={open}
-            ref={control}
-          >
-            {blockers.length === 0 ? CONTROL_LABELS.add : CONTROL_LABELS.edit}
-          </PageButton>
+          <PaletteScope name="page">
+            <TextButton
+              aria-label={blockedByControlName(issue.key, blockers.length)}
+              onClick={open}
+              ref={control}
+              {...pageChrome}
+            >
+              {blockers.length === 0 ? CONTROL_LABELS.add : CONTROL_LABELS.edit}
+            </TextButton>
+          </PaletteScope>
         )}
       </div>
       {editing ? (
@@ -154,20 +162,32 @@ export function BlockedByControl({
 
 export function IssueLine({
   issueKey,
+  status,
   title,
 }: {
   issueKey: string;
+  status: string | undefined;
   title: string | undefined;
 }): ReactNode {
   return (
     <span className="block w-full min-w-0 [overflow-wrap:anywhere]" data-issue-line={issueKey}>
+      {status === undefined ? null : (
+        <span className="mr-1 inline-flex align-[-2px]">
+          <StatusMark status={status} />
+        </span>
+      )}
       <Link
-        className={`dispatch-inline-link mr-2 font-semibold ${ROW_LINK} ${pageInkText}`}
+        className={`dispatch-inline-link mr-2 font-semibold ${linkText}`}
         to={buildIssuePath({ key: issueKey, kind: "issue" })}
         {...authorText}
       >
         {issueKey}
       </Link>
+      {status === undefined ? null : (
+        <span aria-hidden="true" className={`mr-2 text-xs ${pageQuietText}`} {...pageChrome}>
+          {statusText(status)}
+        </span>
+      )}
       {title === undefined || title === "" ? null : <span {...authorText}>{title}</span>}
     </span>
   );

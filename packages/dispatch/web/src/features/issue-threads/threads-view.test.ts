@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { AskThreadPage, HandoffSummary, MyReplyThreadRow } from "@legion/contracts";
 
 import { rowId, rowLastActivityAt } from "../inbox/list-row";
-import asksThreadBody from "../issue-page/threads/fixtures/asks-thread.json";
+import asksThreadBody from "./fixtures/asks-thread.json";
 import { type HandoffRow, type ThreadsRow, threadsRowId } from "./handoff-rows";
 import { issueAskRow } from "./issue-thread-rows";
 import { shownThreads, type ThreadsView, threadsSearch, threadsViewOf } from "./threads-view";

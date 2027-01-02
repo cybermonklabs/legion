@@ -8,7 +8,7 @@ import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { displayTree } from "../../__tests__/display-trees";
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
@@ -133,6 +133,7 @@ async function withTree(
     readonly row: (id: string) => HTMLElement;
     readonly user: ReturnType<typeof userEvent.setup>;
     readonly retarget: (target: string | null) => void;
+    readonly show: (visible: boolean) => void;
     readonly leave: () => void;
     readonly leavePage: () => void;
   }) => Promise<void>,
@@ -184,16 +185,25 @@ async function withTree(
     return applyOps(given, ops);
   }) as never);
   const user = userEvent.setup();
-  const drawn = (target: string | null) => (
+  let at = openedAt;
+  let shown = true;
+  const drawn = () => (
     <QueryClientProvider client={client}>
       <KeymapProvider>
-        <ConversationTreeTab isClosed={isClosed} issueKey={KEY} target={target} />
+        <ConversationTreeTab isClosed={isClosed} issueKey={KEY} target={at} visible={shown} />
         <SelectedWordsBar />
       </KeymapProvider>
     </QueryClientProvider>
   );
-  const view = render(drawn(openedAt));
-  const retarget = (target: string | null) => view.rerender(drawn(target));
+  const view = render(drawn());
+  const retarget = (target: string | null) => {
+    at = target;
+    view.rerender(drawn());
+  };
+  const show = (visible: boolean) => {
+    shown = visible;
+    view.rerender(drawn());
+  };
   const row = (id: string): HTMLElement => {
     const found = view.container.querySelector<HTMLElement>(`[data-tree-row="${id}"]`);
     if (found === null) throw new Error(`the tree draws no row ${id}`);
@@ -203,7 +213,15 @@ async function withTree(
     if (waitForTree) {
       await waitFor(() => expect(view.container.querySelector("[role=tree]")).not.toBeNull());
     }
-    await body({ client, leave: view.unmount, leavePage: view.unmount, retarget, row, user });
+    await body({
+      client,
+      leave: view.unmount,
+      leavePage: view.unmount,
+      retarget,
+      row,
+      show,
+      user,
+    });
   } finally {
     view.unmount();
     await act(() => Bun.sleep(0));
@@ -1321,7 +1339,7 @@ test("a reader who may not settle sees the proposals and their state, and no act
     const menu = await screen.findByRole("menu");
     expect(
       [...menu.querySelectorAll("[data-tree-menu-act]")].map((each) => each.textContent)
-    ).toEqual([`${TREE_WORDS.menu.fold}←`, `${TREE_WORDS.menu.zoom}.`]);
+    ).toEqual([`${TREE_WORDS.menu.fold}←`, TREE_WORDS.menu.copy, `${TREE_WORDS.menu.zoom}.`]);
   });
 });
 
@@ -1645,10 +1663,10 @@ test("while a row is open, Contents marks that row, or the nearest entry above a
   const given = server();
   await withTree(given, async ({ row, user }) => {
     const here = markedEntry();
-    expect(here, "the whole tree marks where the reader is").toBe(POST);
-    await user.click(entry(Q2));
-    await waitFor(() => expect(drawnRows()).toEqual([Q2]));
-    expect(markedEntry()).toBe(Q2);
+    expect(here, "the whole tree marks the first question that waits on the reader").toBe(Q2);
+    await user.click(entry(POST));
+    await waitFor(() => expect(drawnRows()).toEqual([POST, REPLY2, R3, C2]));
+    expect(markedEntry()).toBe(POST);
 
     await user.click(document.querySelector<HTMLElement>(`[data-tree-crumb=""]`) ?? document.body);
     await waitFor(() => expect(markedEntry()).toBe(here));
@@ -1765,14 +1783,18 @@ test("a press on a row's bullet opens its menu: write under it, edit a proposal,
   const given = server();
   await withTree(given, async ({ row, user }) => {
     await user.click(button(row(R1), TREE_WORDS.menu.label));
-    await waitFor(() => expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "zoom"]));
+    await waitFor(() =>
+      expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "copy", "zoom"])
+    );
     expect(document.activeElement?.getAttribute("data-tree-menu-act")).toBe("write");
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(row(R1)));
 
     await user.click(button(row(R1), TREE_WORDS.menu.label));
-    await waitFor(() => expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "zoom"]));
+    await waitFor(() =>
+      expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "copy", "zoom"])
+    );
     await user.click(screen.getByRole("menuitem", { name: /^Fold/ }));
     await waitFor(() => expect(drawnRows()).not.toContain(C1));
     expect(screen.queryByRole("menu")).toBeNull();
@@ -1796,6 +1818,42 @@ test("a press on a row's bullet opens its menu: write under it, edit a proposal,
     await user.click(await screen.findByRole("menuitem", { name: /^Write under it/ }));
     await waitFor(() => expect(document.querySelector("[data-tree-line]")).not.toBeNull());
     expect(document.querySelector("[data-tree-line]")?.getAttribute("data-tree-parent")).toBe(R1);
+  });
+});
+
+test("Copy reference in a row's menu copies the row's reference, gives the row the focus and says Copied; a copy the browser refuses says Copy failed on the row", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    for (const [id, reference] of [
+      [R1, R1_ADDRESS],
+      [POST, `dispatch://${KEY}/comment/${IDS.post}`],
+    ] as const) {
+      await user.click(button(row(id), TREE_WORDS.menu.label));
+      await user.click(await screen.findByRole("menuitem", { name: TREE_WORDS.menu.copy }));
+      await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(reference));
+      await waitFor(() => expect(document.activeElement).toBe(row(id)));
+      await waitFor(() =>
+        expect(document.querySelector("[data-tree-copied]")?.textContent).toBe(
+          TREE_WORDS.notes.copied
+        )
+      );
+    }
+
+    const writeText = spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("no"));
+    const execCommand = spyOn(document, "execCommand").mockReturnValue(false);
+    try {
+      await user.click(button(row(R1), TREE_WORDS.menu.label));
+      await user.click(await screen.findByRole("menuitem", { name: TREE_WORDS.menu.copy }));
+      await waitFor(() =>
+        expect(row(R1).querySelector("[data-tree-refusal]")?.textContent).toBe(
+          TREE_WORDS.notes.copyFailed
+        )
+      );
+      expect(document.querySelector("[data-tree-copied]")?.textContent).toBe("");
+    } finally {
+      writeText.mockRestore();
+      execCommand.mockRestore();
+    }
   });
 });
 
@@ -2967,6 +3025,173 @@ test("a row above that grows outside the tree's commits moves no row in the wind
   });
   expect(before).toBe(0);
   expect(after).toBe(before);
+});
+
+test("Conversation opens on the first open question that waits on the reader in the tree's order, ringed; with none waiting, on the tree's first row, with the ring on the newest act", async () => {
+  await withTree(server(), async ({ row }) => {
+    await waitFor(() => expect(document.activeElement).toBe(row(Q2)));
+    expect(row(Q2).getAttribute("aria-selected")).toBe("true");
+    expect(document.querySelector("[data-tree-here]")).toBe(row(Q2));
+  });
+  const page = samplePage();
+  const none = server({
+    ...page,
+    nodes: page.nodes.map((node) => (node.id === IDS.q2 ? answered(node) : node)),
+  });
+  await withTree(none, async ({ row }) => {
+    const first = drawnRows()[0] ?? "";
+    await waitFor(() => expect(document.activeElement).toBe(row(first)));
+    expect(
+      document.querySelector("[data-tree-here]")?.getAttribute("data-tree-row"),
+      "the ring is not on the newest act, the reader's constraint"
+    ).toEndWith(IDS.constraint);
+  });
+});
+
+function controlBesideTheTree(): HTMLElement {
+  const link = document.body.appendChild(document.createElement("a"));
+  link.href = "#the-parent";
+  link.textContent = "The parent";
+  return link;
+}
+
+test("the first focus leaves the focus on the body when a control the reader moved to while the tree waited is taken away", async () => {
+  const given = server();
+  const read = Promise.withResolvers<void>();
+  given.readAfter = read.promise;
+  await withTree(
+    given,
+    async () => {
+      const link = controlBesideTheTree();
+      act(() => link.focus());
+      expect(document.activeElement).toBe(link);
+      act(() => link.remove());
+      await act(async () => read.resolve());
+      await waitFor(() => expect(document.querySelector("[role=tree]")).not.toBeNull());
+      await afterFrameAndTasks();
+      await afterFrameAndTasks();
+      expect(document.activeElement, "the first focus took the focus from the body").toBe(
+        document.body
+      );
+    },
+    { waitForTree: false }
+  );
+});
+
+test("a first focus held past its frame leaves the focus on the body when the reader moved to a control that is then taken away", async () => {
+  const given = server();
+  const read = Promise.withResolvers<void>();
+  given.readAfter = read.promise;
+  await withTree(
+    given,
+    async () => {
+      const release = holdFrames();
+      try {
+        await act(async () => read.resolve());
+        await waitFor(() => expect(document.querySelector("[role=tree]")).not.toBeNull());
+        await act(() => Bun.sleep(20));
+        const link = controlBesideTheTree();
+        act(() => link.focus());
+        act(() => link.remove());
+      } finally {
+        await release();
+      }
+      await afterFrameAndTasks();
+      expect(document.activeElement, "the held first focus took the focus from the body").toBe(
+        document.body
+      );
+    },
+    { waitForTree: false }
+  );
+});
+
+test("Conversation shown again with every row below the window leaves the focus on the control the reader has", async () => {
+  await withTree(server(), async ({ show }) => {
+    await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("treeitem"));
+    act(() => show(false));
+    const link = controlBesideTheTree();
+    act(() => link.focus());
+    const rows = [...document.querySelectorAll("[role=tree] [data-tree-row]")];
+    expect(rows.length).toBeGreaterThan(0);
+    const places = rows.map((each) =>
+      spyOn(each, "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, window.innerHeight + 20, 800, 40)
+      )
+    );
+    try {
+      act(() => show(true));
+      await afterFrameAndTasks();
+      expect(document.activeElement, "a row out of the window took the focus").toBe(link);
+    } finally {
+      for (const place of places) place.mockRestore();
+      link.remove();
+    }
+  });
+});
+
+test("Conversation shown again puts the focus on the row the reader had, where it stands, or on the first row in the window when that row is out of it", async () => {
+  await withTree(server(), async ({ row, show, user }) => {
+    await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("treeitem"));
+    await pick(user, row(R3));
+    act(() => show(false));
+    act(() => row(R3).blur());
+    expect(document.activeElement).toBe(document.body);
+    const scrolls = spyOn(Element.prototype, "scrollIntoView");
+    try {
+      act(() => show(true));
+      await waitFor(() => expect(document.activeElement).toBe(row(R3)));
+      act(() => show(false));
+      act(() => row(R3).blur());
+      const above = spyOn(row(R3), "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, -400, 800, 40)
+      );
+      act(() => show(true));
+      above.mockRestore();
+      const first = drawnRows()[0] ?? "";
+      await waitFor(() => expect(document.activeElement).toBe(row(first)));
+      expect(row(first).getAttribute("aria-selected")).toBe("true");
+      act(() => row(R3).focus());
+      act(() => show(false));
+      const kept = spyOn(row(R3), "getBoundingClientRect").mockReturnValue(
+        new DOMRect(0, -400, 800, 40)
+      );
+      act(() => show(true));
+      kept.mockRestore();
+      await waitFor(() => expect(document.activeElement).toBe(row(first)));
+      expect(scrolls, "the tree scrolled when it was shown again").not.toHaveBeenCalled();
+    } finally {
+      scrolls.mockRestore();
+    }
+  });
+});
+
+test("Conversation shown again passes a row that its scroll box covers, also when the row stands in the window", async () => {
+  await withTree(server(), async ({ show }) => {
+    await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("treeitem"));
+    const tree = document.querySelector<HTMLElement>("[role=tree]");
+    const box = tree?.parentElement;
+    if (tree == null || box == null) throw new Error("no tree");
+    const places: { mockRestore(): void }[] = [
+      spyOn(box, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 120, 800, 500)),
+      ...[...tree.querySelectorAll("[data-tree-row]")].map((each, at) =>
+        spyOn(each, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 85 + at * 60, 800, 20))
+      ),
+    ];
+    box.style.overflowY = "auto";
+    Object.defineProperty(box, "scrollHeight", { configurable: true, value: 2_000 });
+    Object.defineProperty(box, "clientHeight", { configurable: true, value: 500 });
+    try {
+      const [covered = "", next = ""] = drawnRows();
+      act(() => document.querySelector<HTMLElement>(`[data-tree-row="${covered}"]`)?.focus());
+      act(() => show(false));
+      act(() => show(true));
+      await waitFor(() => expect(document.activeElement?.getAttribute("data-tree-row")).toBe(next));
+    } finally {
+      for (const place of places) place.mockRestore();
+      Reflect.deleteProperty(box, "scrollHeight");
+      Reflect.deleteProperty(box, "clientHeight");
+    }
+  });
 });
 
 const decidedUnder = (row: HTMLElement): readonly string[] =>

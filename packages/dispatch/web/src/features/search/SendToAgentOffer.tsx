@@ -1,7 +1,7 @@
 import type { IssueDetails } from "@legion/contracts";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { issueQuery } from "../../api/queries";
+import { heldIssueQuery } from "../../api/queries";
 import { claimHoldingFromRead } from "../../components/list/holder";
 import { queuedParts } from "../conversation/delivery";
 import { AgentParts, useCachedAgentText } from "../refs/AgentName";
@@ -75,8 +75,9 @@ export function useSendToAgentOffer({
   readonly words: string;
 }): Offer<SendToAgentSaidProps> | undefined {
   const writes = useWrites();
+  const queryClient = useQueryClient();
   const detail = useQuery({
-    ...issueQuery(issue),
+    ...heldIssueQuery(queryClient, issue),
     enabled: offered && issue !== undefined && words !== "",
   });
   const claim = detail.data?.claim;

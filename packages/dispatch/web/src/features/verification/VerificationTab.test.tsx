@@ -4,18 +4,26 @@ import type {
   CheckBasis,
   CheckBlock,
   CheckResult,
+  IssueCheckResults,
+  IssueDetails,
   ResultCommitStands,
 } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { inABrowser } from "../../__tests__/app-query-client";
+import { disarm } from "../../__tests__/armed-press";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
+import { issueQuery } from "../../api/queries";
+import { NEW_FRAME } from "../issue-page/NewIssueFrame";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { VerificationTab } from "./VerificationTab";
+
+const ONE_PAGE = NEW_FRAME.Verification ?? VerificationTab;
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -114,7 +122,9 @@ const verification: Artifact = {
 function renderTab(
   artifact: Artifact | undefined,
   checks: CheckBlock[],
-  history: CheckBlock[] = []
+  history: CheckBlock[] = [],
+  firstRefusal?: ApiError,
+  Tab: typeof VerificationTab = VerificationTab
 ) {
   const getIssueResults = spyOn(api, "getIssueResults").mockImplementation(
     async (_issue, query) => ({
@@ -123,16 +133,17 @@ function renderTab(
       verification_artifact_id: artifact?.id ?? "",
     })
   );
+  if (firstRefusal !== undefined) getIssueResults.mockRejectedValueOnce(firstRefusal);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tab = (active: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <VerificationTab active={active} artifact={artifact} issueKey="CORE-1" />
+        <Tab active={active} artifact={artifact} issueKey="CORE-1" />
       </QueryClientProvider>
     </MemoryRouter>
   );
   const view = render(tab(true));
-  return { getIssueResults, show: (active: boolean) => view.rerender(tab(active)), view };
+  return { client, getIssueResults, show: (active: boolean) => view.rerender(tab(active)), view };
 }
 
 let restore: (() => void) | undefined;
@@ -1044,4 +1055,295 @@ test("an issue with no Verification document shows the command that makes one", 
   expect(empty.textContent).toContain("dispatch artifact --issue CORE-1 --name verification.md");
   expect(within(empty).getByTestId("replacing-upload-note")).not.toBeNull();
   expect(getIssueResults).not.toHaveBeenCalled();
+});
+
+test("a read of the checks that fails after they were drawn keeps them drawn on the one page and says it could not refresh them, with Retry", async () => {
+  const { client, getIssueResults, view } = renderTab(
+    verification,
+    [check("c1", [result()]), check("c2", [])],
+    [],
+    undefined,
+    ONE_PAGE
+  );
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+    client.clear();
+  };
+
+  await screen.findByTestId("verification-checks");
+  getIssueResults.mockRejectedValue(new ApiError(500, { code: "INTERNAL", error: "boom" }));
+  await act(() => client.refetchQueries());
+
+  const line = await screen.findByTestId("verification-error");
+  expect(getIssueResults).toHaveBeenCalledTimes(2);
+  expect(
+    screen
+      .queryAllByTestId("verification-check")
+      .map((row) => row.textContent?.includes("Check c")),
+    "the failed read took the drawn checks away"
+  ).toEqual([true, true]);
+  expect(within(line).getByText("Could not refresh the checks.")).toBeTruthy();
+  expect(within(line).getByRole("button", { name: "Retry" })).toBeTruthy();
+});
+
+test("a first read of the checks that was refused offers Retry on the one page, which the keyboard presses to read again and land on the first check", async () => {
+  const drawn = [check("c1", [result()]), check("c2", [])];
+  const { client, getIssueResults, view } = renderTab(
+    verification,
+    drawn,
+    [],
+    new ApiError(503, { code: "UNAVAILABLE", error: "down" }),
+    ONE_PAGE
+  );
+  restore = () => {
+    disarm();
+    getIssueResults.mockRestore();
+    view.unmount();
+    client.clear();
+  };
+
+  const line = await screen.findByTestId("verification-error");
+  expect(within(line).getByText("Could not load the checks.")).toBeTruthy();
+  expect(screen.queryByTestId("verification-checks")).toBeNull();
+  const retry = within(line).getByRole("button", { name: "Retry" });
+  const answer = Promise.withResolvers<IssueCheckResults>();
+  getIssueResults.mockImplementationOnce(() => answer.promise);
+
+  act(() => retry.focus());
+  await userEvent.setup().keyboard("{Enter}");
+  await afterFrameAndTasks();
+  expect(getIssueResults).toHaveBeenCalledTimes(2);
+  expect(retry, "the read Retry sent is not held on Retry").toHaveAttribute(
+    "aria-disabled",
+    "true"
+  );
+  expect(document.activeElement, "the read Retry sent took the focus off Retry").toBe(retry);
+
+  await act(async () =>
+    answer.resolve({ checks: drawn, issue: "CORE-1", verification_artifact_id: "artifact-1" })
+  );
+  await afterFrameAndTasks();
+  expect(screen.queryByTestId("verification-error")).toBeNull();
+  const rows = screen.getAllByTestId("verification-check");
+  expect(rows).toHaveLength(2);
+  expect(document.activeElement, "the answered read left the focus off the first check").toBe(
+    rows[0]
+  );
+});
+
+test("a check's command on the one page has a control that copies it whole, and a check CI proves has none", async () => {
+  const user = userEvent.setup();
+  const writeText = spyOn({ writeText: async (_text: string) => undefined }, "writeText");
+  const clipboard = navigator.clipboard;
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const { client, getIssueResults, view } = renderTab(
+    verification,
+    [
+      check("c1", [result()]),
+      ciCheck(
+        "c-ci",
+        {
+          case: "success",
+          detail: `CI run contracts concluded success at ${commit}, the head of acme/widgets#7.`,
+          line: `- Check c-ci (before_merge): pass at ${commit}, from CI run contracts. Check c-ci`,
+          run: "contracts",
+          state: "pass",
+        },
+        [ciResult()]
+      ),
+    ],
+    [],
+    undefined,
+    ONE_PAGE
+  );
+  restore = () => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: clipboard });
+    getIssueResults.mockRestore();
+    view.unmount();
+    client.clear();
+  };
+
+  const [manual, ci] = await screen.findAllByTestId("verification-check");
+  if (manual === undefined || ci === undefined) throw new Error("the two checks are not drawn");
+  const run = within(manual).getByTestId("verification-check-run");
+  await user.click(within(run).getByRole("button", { name: "Copy the command" }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith("bun test web/src"));
+  expect(writeText).toHaveBeenCalledTimes(1);
+  expect(
+    within(ci).queryByRole("button", { name: "Copy the command" }),
+    "a check with no command draws a control that copies one"
+  ).toBeNull();
+  expect(within(ci).getByTestId("verification-check-run").textContent).toBe("—");
+});
+
+test("the one page's tab opened with the focus nowhere lands it on the first check once the checks are read, and a second showing moves nothing", async () => {
+  const { client, getIssueResults, show, view } = renderTab(
+    verification,
+    [check("c1", [result()]), check("c2", [])],
+    [],
+    undefined,
+    ONE_PAGE
+  );
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+    client.clear();
+  };
+
+  const rows = await screen.findAllByTestId("verification-check");
+  await afterFrameAndTasks();
+  expect(document.activeElement, "the opened tab left the focus off the first check").toBe(rows[0]);
+  act(() => rows[0]?.blur());
+  show(true);
+  await afterFrameAndTasks();
+  expect(document.activeElement, "a second showing of the open tab moved the focus").toBe(
+    document.body
+  );
+});
+
+test("the one page's tab shown again lands the focus on the first check from a panel that hid, and leaves it on a control that stands", async () => {
+  const stands = document.createElement("button");
+  const panel = document.createElement("div");
+  const inPanel = document.createElement("button");
+  panel.append(inPanel);
+  document.body.append(stands, panel);
+  const { client, getIssueResults, show, view } = renderTab(
+    verification,
+    [check("c1", [result()]), check("c2", [])],
+    [],
+    undefined,
+    ONE_PAGE
+  );
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+    client.clear();
+    stands.remove();
+    panel.remove();
+  };
+
+  await screen.findAllByTestId("verification-check");
+  show(false);
+  act(() => stands.focus());
+  show(true);
+  await afterFrameAndTasks();
+  expect(document.activeElement, "the shown tab took the focus from a control that stands").toBe(
+    stands
+  );
+
+  show(false);
+  act(() => inPanel.focus());
+  panel.hidden = true;
+  show(true);
+  await afterFrameAndTasks();
+  expect(document.activeElement, "the shown tab left the focus in a panel that hid").toBe(
+    screen.getAllByTestId("verification-check")[0]
+  );
+});
+
+function parentOf(children: readonly string[]): IssueDetails {
+  return { children: children.map((key) => ({ key })), key: "CORE-1" } as unknown as IssueDetails;
+}
+
+function childResults(byIssue: Readonly<Record<string, CheckBlock[] | ApiError>>) {
+  return async (issue: string): Promise<IssueCheckResults> => {
+    const checks = byIssue[issue] ?? [];
+    if (checks instanceof ApiError) throw checks;
+    return { checks, issue, verification_artifact_id: checks.length === 0 ? "" : "artifact-1" };
+  };
+}
+
+function childCheck(issue: string, blockId: string, text: string): CheckBlock {
+  return check(blockId, [], {
+    issue_key: issue,
+    ref: `dispatch://${issue}/artifact/verification-md#b-${blockId}`,
+    text,
+  });
+}
+
+test("a parent on the one page draws each child's checks after its own, under a line that links the child, in its children's order, and a child with no checks draws no line", async () => {
+  const own = [check("c1", [result()])];
+  const { client, getIssueResults, view } = renderTab(verification, own, [], undefined, ONE_PAGE);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+    client.clear();
+  };
+
+  await screen.findByTestId("verification-checks");
+  getIssueResults.mockImplementation(
+    childResults({
+      "CORE-1": own,
+      "CORE-2": [childCheck("CORE-2", "k1", "The check of CORE-2")],
+      "CORE-3": [
+        childCheck("CORE-3", "k1", "The first check of CORE-3"),
+        childCheck("CORE-3", "k2", "The second check of CORE-3"),
+      ],
+      "CORE-4": [],
+    })
+  );
+  act(() =>
+    client.setQueryData(issueQuery("CORE-1").queryKey, parentOf(["CORE-3", "CORE-4", "CORE-2"]))
+  );
+
+  await waitFor(() => expect(screen.getAllByTestId("verification-child")).toHaveLength(2));
+  expect(
+    screen
+      .getAllByTestId("verification-child-key")
+      .map((link) => [link.textContent, link.getAttribute("href")]),
+    "the lines do not link each child with checks, in the children's order"
+  ).toEqual([
+    ["CORE-3", "/issues/CORE-3/verification"],
+    ["CORE-2", "/issues/CORE-2/verification"],
+  ]);
+  const words = [
+    "Check c1",
+    "The first check of CORE-3",
+    "The second check of CORE-3",
+    "The check of CORE-2",
+  ];
+  expect(
+    screen
+      .getAllByTestId("verification-check")
+      .map((row) => words.find((one) => row.textContent?.includes(one))),
+    "the checks are not drawn as the issue's own, then each child's under its line"
+  ).toEqual(words);
+  const [third, second] = screen.getAllByTestId("verification-child");
+  expect(within(third as HTMLElement).getAllByTestId("verification-check")).toHaveLength(2);
+  expect(within(second as HTMLElement).getAllByTestId("verification-check")).toHaveLength(1);
+  expect(getIssueResults.mock.calls.map(([issue]) => issue)).toContain("CORE-4");
+});
+
+test("a parent on the one page with no Verification document draws its children's checks under its empty state, and a child's failed read its line with Retry", async () => {
+  const { client, getIssueResults, view } = renderTab(undefined, [], [], undefined, ONE_PAGE);
+  restore = () => {
+    getIssueResults.mockRestore();
+    view.unmount();
+    client.clear();
+  };
+
+  getIssueResults.mockImplementation(
+    childResults({
+      "CORE-2": new ApiError(503, { code: "UNAVAILABLE", error: "down" }),
+      "CORE-3": [childCheck("CORE-3", "k1", "The check of CORE-3")],
+    })
+  );
+  act(() => client.setQueryData(issueQuery("CORE-1").queryKey, parentOf(["CORE-2", "CORE-3"])));
+
+  await waitFor(() => expect(screen.getAllByTestId("verification-child")).toHaveLength(2));
+  expect(screen.getByTestId("verification-empty").textContent).toContain(
+    "CORE-1 has no Verification document."
+  );
+  const [failed, drawn] = screen.getAllByTestId("verification-child");
+  expect(within(failed as HTMLElement).getByTestId("verification-child-key").textContent).toBe(
+    "CORE-2"
+  );
+  expect(
+    within(failed as HTMLElement).getByText("Could not load the checks of CORE-2.")
+  ).toBeTruthy();
+  expect(within(failed as HTMLElement).getByRole("button", { name: "Retry" })).toBeTruthy();
+  expect(within(drawn as HTMLElement).getByTestId("verification-check").textContent).toContain(
+    "The check of CORE-3"
+  );
 });

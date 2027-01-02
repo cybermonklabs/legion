@@ -4,10 +4,11 @@ import { useLocation } from "react-router-dom";
 
 import { ApiError, api, isArtifactDeleted } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
-import { artifactQueryOptions, issueQuery, userStateQuery } from "../../api/queries";
+import { artifactQueryOptions, pageIssueQuery, userStateQuery } from "../../api/queries";
 import { type IssueRoute, isPrimaryDocumentArtifactRoute } from "../refs/page-routes";
 import { firstHighlightTerm } from "../search/search-model";
 import { issueDocuments } from "./issue-documents";
+import { useWholeReadHeld } from "./whole-read-held";
 
 const artifactAtSlugQuery = (key: string, slug = "") =>
   queryOptions({
@@ -15,7 +16,7 @@ const artifactAtSlugQuery = (key: string, slug = "") =>
     queryKey: ["artifacts", key, slug],
   });
 
-export function useIssueDetail(route: IssueRoute) {
+export function useIssueDetail(route: IssueRoute, whole: boolean) {
   const { search } = useLocation();
   const artifactRoute = route.kind === "artifact" ? route : undefined;
   const query = new URLSearchParams(search);
@@ -24,7 +25,10 @@ export function useIssueDetail(route: IssueRoute) {
   const askId = queryItem?.kind === "ask" ? queryItem.id : undefined;
   const highlightTerm =
     route.kind === "artifacts" ? undefined : firstHighlightTerm(query.get("q") ?? "");
-  const issue = useQuery(issueQuery(route.key));
+  const issue = useQuery({
+    ...pageIssueQuery(route.key, whole),
+    placeholderData: useWholeReadHeld(route.key, whole),
+  });
   const state = useQuery(userStateQuery());
   const slug = artifactRoute?.slug;
   const listed = slug === undefined ? undefined : artifactAtAddress(issue.data?.artifacts, slug);

@@ -1,9 +1,10 @@
 import type { IssueDetails } from "@legion/contracts";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { useMemo, useRef } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { referenceTargetsQuery } from "../../api/queries";
+import { blockWords } from "../decision-card/block-words";
 import { citedReferences } from "../issue-page/row-references";
-import { chipNaming, NO_TARGET_NAMING, treeContext } from "../issue-page/target-naming";
+import { NO_TARGET_NAMING, targetNaming } from "../issue-page/target-naming";
 import { addAskedReference } from "../refs/asked-references";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-queries";
@@ -42,21 +43,24 @@ export function useDashboardNames(
     ...EVENT_FRESH,
     placeholderData: keepPreviousData,
   }).data?.targets;
-  const naming = useMemo(() => {
-    if (issue === undefined || targets === undefined) return undefined;
-    const context = treeContext({ issue, targets });
-    return { context, names: chipNaming(targets.map((target) => context.chipOf(target.ref))) };
-  }, [issue, targets]);
+  const naming = useMemo(
+    () =>
+      issue === undefined || targets === undefined
+        ? NO_TARGET_NAMING
+        : targetNaming({ issue, targets }),
+    [issue, targets]
+  );
   const published = useMemo(
-    (): PublishedReferences => ({ ...(naming?.names ?? NO_TARGET_NAMING), asked: new Set(cited) }),
+    (): PublishedReferences => ({ ...naming, asked: new Set(cited) }),
     [cited, naming]
   );
   usePublishReferenceNames(published);
-  return useMemo(
-    () => ({
-      excerptOf: (reference: string) => naming?.context.excerptOf(reference) ?? "",
-      published,
-    }),
-    [naming, published]
+  const excerptOf = useCallback(
+    (reference: string): string => {
+      const target = targets?.find((one) => one.ref === reference);
+      return target === undefined || target.gone ? "" : blockWords(target.name);
+    },
+    [targets]
   );
+  return useMemo(() => ({ excerptOf, published }), [excerptOf, published]);
 }

@@ -23,6 +23,7 @@ import { useBoardMoves } from "../project/board-moves";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { IssuePage } from "./IssuePage";
+import { TODAYS_FRAME } from "./TodaysIssueFrame";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -116,7 +117,7 @@ function renderIssuePage(path = "/issues/CORE-1") {
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
         <Routes>
-          <Route path="/issues/:key/*" element={<IssuePage />} />
+          <Route path="/issues/:key/*" element={<IssuePage {...TODAYS_FRAME} />} />
         </Routes>
       </QueryClientProvider>
     </MemoryRouter>

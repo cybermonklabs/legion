@@ -1,29 +1,16 @@
 import type { DispatchWriting } from "@legion/contracts/dispatch-writing-boxes";
 import type { MutationKey } from "@tanstack/react-query";
-import {
-  calloutInfoBg,
-  calloutInfoBorder,
-  overPageBoxLimit,
-  pageComposer,
-  pageFailedText,
-} from "../../theme/classes";
+import { calloutInfoBg, calloutInfoBorder, overPageBoxLimit } from "../../theme/classes";
 import {
   borderDefault,
-  dangerText,
   pageMutedText,
   pageQuietText,
   surfaceBg,
-  textMutedOnSurface,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import type { ComposerKind, ComposerOwner } from "./composer-model";
 import { composerNameOf } from "./composer-names";
-import {
-  COMPOSER_WORDS,
-  type ComposerWords,
-  EDIT_READING,
-  KEPT_EDIT_WORDS,
-} from "./composer-words";
+import { COMPOSER_WORDS, EDIT_READING, KEPT_EDIT_WORDS } from "./composer-words";
 import type { HeldSend } from "./held-sends";
 import type { OfferedDraft } from "./useKeptDrafts";
 
@@ -61,40 +48,12 @@ export function composerReadsAgents(
   return suppliedAgents === undefined && owner.kind !== "session";
 }
 
-export function composerPillsDraft(compact: boolean, outlined: boolean, body: string): string {
-  return compact || outlined ? "" : body;
-}
-
-type DeliveryWords = Pick<ComposerWords["delivery"], "plain" | "unsupported">;
-
-export function composerWords(
-  answers:
-    | { readonly refusals: ComposerWords["refusals"]; readonly delivery: DeliveryWords }
-    | undefined
-) {
-  return {
-    refusalWords: answers?.refusals ?? COMPOSER_WORDS.refusals,
-    deliveryWords: answers?.delivery ?? COMPOSER_WORDS.delivery,
-  };
-}
-
 export function composerOwnLabel(editing: boolean, inline: boolean, kind: ComposerKind): string {
   if (editing) return "Edit comment";
   if (inline) return "Reply";
   if (kind === "ask") return "Question";
   if (kind === "suggestion") return "Reason";
   return "Comment";
-}
-
-export function composerBodyLabel(
-  ownLabel: string,
-  editing: boolean,
-  kind: ComposerKind,
-  hostField: { readonly ask: string; readonly comment: string; readonly edit: string } | undefined
-): string {
-  if (hostField === undefined) return ownLabel;
-  if (editing) return hostField.edit;
-  return kind === "ask" ? hostField.ask : hostField.comment;
 }
 
 export function composerTitle(editing: boolean, kind: ComposerKind): string {
@@ -119,29 +78,18 @@ export function composerPickerScope(owner: ComposerOwner) {
   };
 }
 
-export function composerTones(palette: keyof typeof TONES, outlined: boolean) {
-  const tones = TONES[palette];
-  return {
-    tones,
-    mutedTone: outlined ? pageMutedText : textMutedOnSurface,
-    quietTone: outlined ? pageMutedText : tones.foot,
-    failedTone: outlined ? pageFailedText : dangerText,
-  };
-}
-
 export function composerSendBusy(
   sending: boolean,
   pendingUploads: number,
-  outlineWords: { readonly sending: string; readonly uploading: string } | undefined,
   reading: boolean
 ): string | undefined {
-  if (sending) return outlineWords?.sending ?? "Sending…";
-  if (pendingUploads > 0) return outlineWords?.uploading ?? "Uploading file…";
+  if (sending) return "Sending…";
+  if (pendingUploads > 0) return "Uploading file…";
   if (reading) return EDIT_READING;
   return undefined;
 }
 
-export function composerFormClass(compact: boolean, docked: boolean, pickerOpen: boolean): string {
+function composerFormClass(compact: boolean, docked: boolean, pickerOpen: boolean): string {
   if (compact) return "space-y-2";
   if (docked) {
     // biome-ignore lint/plugin/literal-style: on a phone this box stays under the shade of the comments sheet, and over the closed sheet while its own list is open, all below the popup layer
@@ -151,9 +99,6 @@ export function composerFormClass(compact: boolean, docked: boolean, pickerOpen:
 }
 
 export function composerFormPresentation(
-  outline:
-    | { readonly names?: { readonly form: string }; readonly answers?: { readonly late: string } }
-    | undefined,
   compact: boolean,
   docked: boolean,
   pickerOpen: boolean,
@@ -162,16 +107,15 @@ export function composerFormPresentation(
   quietTone: string
 ) {
   return {
-    ariaLabel: outline?.names?.form ?? "Comment composer",
-    className:
-      outline === undefined ? composerFormClass(compact, docked, pickerOpen) : pageComposer.box,
+    ariaLabel: "Comment composer",
+    className: composerFormClass(compact, docked, pickerOpen),
     late:
       held?.status === "late"
         ? {
             message:
               held.request.edit?.olderBuild === true
                 ? KEPT_EDIT_WORDS.checking
-                : (outline?.answers?.late ?? COMPOSER_WORDS.late),
+                : COMPOSER_WORDS.late,
             onStop,
             quietTone,
             stopping: held.stopping,

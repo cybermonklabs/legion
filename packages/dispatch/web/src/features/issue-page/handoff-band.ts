@@ -1,8 +1,9 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 
-import { NEAR_BAND } from "./clamp-measurer";
 import { HandoffBodyLoader } from "./handoff-body-loader";
+
+const NEAR_BAND = "100% 0px";
 
 class HandoffBand {
   readonly #watched = new Map<Element, string>();

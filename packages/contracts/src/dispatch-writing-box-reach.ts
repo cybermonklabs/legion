@@ -23,43 +23,6 @@ const REACHES: readonly Omit<DispatchWritingBoxReach, "delivers">[] = [
     write: "comment",
   },
   {
-    box: "issue-page-composer",
-    covered: true,
-    files: ["packages/dispatch/web/src/features/issue-page/IssueComposer.tsx"],
-    reach: "[data-issue-composer]",
-    write: "comment",
-  },
-  {
-    box: "issue-page-composer",
-    covered: true,
-    files: ["packages/dispatch/web/src/features/issue-page/IssueComposer.tsx"],
-    reach: "[data-issue-composer]",
-    write: "ask",
-  },
-  {
-    box: "issue-page-composer",
-    covered: false,
-    files: ["packages/dispatch/web/src/features/issue-page/IssueComposer.tsx"],
-    reach: "[data-issue-composer]",
-    reason:
-      "No reader reaches it yet: only an Edit opens the box's edit line - part M's in the facts, or part T's on the row of the reader's own comment - and the row is covered, with a driver step through that Edit, once the first of them is under the box.",
-    write: "comment-edit",
-  },
-  {
-    box: "threads-reply",
-    covered: true,
-    files: ["packages/dispatch/web/src/features/issue-page/threads/CommentBox.tsx"],
-    reach: "Reply",
-    write: "comment",
-  },
-  {
-    box: "threads-comment-edit",
-    covered: true,
-    files: ["packages/dispatch/web/src/features/issue-page/threads/CommentBox.tsx"],
-    reach: "Edit comment",
-    write: "comment-edit",
-  },
-  {
     box: "threads-new-thread",
     covered: false,
     files: [
@@ -78,6 +41,7 @@ const REACHES: readonly Omit<DispatchWritingBoxReach, "delivers">[] = [
     files: [
       "packages/dispatch/web/src/features/dashboard/ThreadItem.tsx",
       "packages/dispatch/web/src/features/inbox/ThreadBody.tsx",
+      "packages/dispatch/web/src/features/issue-page/history-reply-box.tsx",
     ],
     reach: "Reply",
     write: "comment",
@@ -212,10 +176,7 @@ const REACHES: readonly Omit<DispatchWritingBoxReach, "delivers">[] = [
   {
     box: "decisions-change",
     covered: true,
-    files: [
-      "packages/dispatch/web/src/features/decision-card/DecisionCard.tsx",
-      "packages/dispatch/web/src/features/issue-page/DecisionActions.tsx",
-    ],
+    files: ["packages/dispatch/web/src/features/decision-card/DecisionCard.tsx"],
     reach: "Your change",
     write: "comment",
   },

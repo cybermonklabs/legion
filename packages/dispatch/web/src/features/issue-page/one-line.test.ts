@@ -12,102 +12,11 @@ import { AGENT_REGISTRY_POLL_MS, DraftNaming, namesValues } from "../refs/agent-
 import { POST_MARK_WORDS, type PostDeletion } from "../refs/post-marks";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { drawnLine, firstLineOf } from "./first-line";
-import { type LineNames, oneLineCut, referenceStandIns, useIssueNames } from "./one-line";
+import { type LineNames, referenceStandIns, useIssueNames } from "./one-line";
 import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
 import { lineNamesOf, Publisher, publishedNames } from "./projection-fixture";
 
-const widthOf = (text: string) => text.length * 7;
-
-function alone(text: string, room: number) {
-  return oneLineCut({ after: 0, before: 0, room, text, widthOf });
-}
-
 const published = (named?: Parameters<typeof lineNamesOf>[1]) => lineNamesOf("KEY-1", named);
-
-test("a one-line row cuts its first line at a word to the pixels it has, never inside one", () => {
-  expect(alone("Short enough.", 200)).toEqual({
-    cut: false,
-    line: "Short enough.",
-    sentence: true,
-    under: false,
-    wraps: false,
-  });
-
-  expect(alone("One sentence. And another.", 200)).toEqual({
-    cut: true,
-    line: "One sentence.",
-    sentence: true,
-    under: false,
-    wraps: false,
-  });
-
-  expect(alone("One sentence. And another.", 13 * 7 + 1).line).toBe("One sentence.");
-
-  const long = "The page draws the whole issue in one reading, with nothing lost.";
-  const cut = alone(long, 169);
-  expect(cut).toEqual({
-    cut: true,
-    line: "The page draws the",
-    sentence: false,
-    under: false,
-    wraps: false,
-  });
-  expect(long.charAt(cut.line.length)).toBe(" ");
-
-  expect(alone(long, 8 * 7 + 1).line).toBe("The");
-  expect(alone(long, 9 * 7 + 1).line).toBe("The page");
-
-  expect(alone("", 100)).toEqual({
-    cut: false,
-    line: "",
-    sentence: false,
-    under: false,
-    wraps: false,
-  });
-});
-
-test("a one-line row's first line goes under its other words where they leave it no word", () => {
-  const long = "Does the fold open to the frontier on a phone too?";
-  expect(oneLineCut({ after: 60, before: 200, room: 300, text: long, widthOf })).toEqual({
-    cut: true,
-    line: "Does",
-    sentence: false,
-    under: false,
-    wraps: false,
-  });
-  expect(oneLineCut({ after: 60, before: 230, room: 300, text: long, widthOf })).toEqual({
-    cut: true,
-    line: "Does the fold open to the",
-    sentence: false,
-    under: true,
-    wraps: false,
-  });
-  expect(oneLineCut({ after: 0, before: 400, room: 400, text: long, widthOf })).toEqual({
-    cut: false,
-    line: long,
-    sentence: true,
-    under: true,
-    wraps: false,
-  });
-});
-
-test("a first word no line of the row holds is drawn whole, wrapping inside itself", () => {
-  const path = `${"a".repeat(60)}/b.ts and the words after it.`;
-  expect(oneLineCut({ after: 0, before: 100, room: 200, text: path, widthOf })).toEqual({
-    cut: true,
-    line: `${"a".repeat(60)}/b.ts`,
-    sentence: false,
-    under: true,
-    wraps: true,
-  });
-  expect(alone("a".repeat(40), 100)).toEqual({
-    cut: false,
-    line: "a".repeat(40),
-    sentence: false,
-    under: true,
-    wraps: true,
-  });
-});
 
 test("a plain line names each reference and drops a typed block's source line", () => {
   const block = "dispatch://KEY-1/spec#b-r1";
@@ -242,16 +151,6 @@ test("a line cut right after a name that ends with a full stop still draws its e
   expect(references.named(drawnLine(firstLineOf(references.standIn(text))))).toBe(
     `${before}R2. Every address.…`
   );
-});
-
-test("a run that ends with the author's own ellipsis is measured with that one alone", () => {
-  expect(alone("Hold on, wait… then the rest of the line runs on and on.", 100)).toEqual({
-    cut: true,
-    line: "Hold on, wait…",
-    sentence: false,
-    under: false,
-    wraps: false,
-  });
 });
 
 function listed(sessionId: string, title: string, lastSeen: number): Agent {

@@ -29,7 +29,7 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { decisionTextSource } from "../issue/decision-entries";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { lastRowOf, useFirstNewRow } from "../issue-page/first-new-row";
-import { isBlurringKeptSlot, useSetFocusedNode } from "../issue-page/focused-node";
+import { useSetFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_OR_PHONE_THREAD } from "../issue-page/margin-slot";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import {
@@ -80,7 +80,6 @@ function AskItem({
       type: "ask",
     });
   const release = (event: FocusEvent<HTMLDivElement>) => {
-    if (isBlurringKeptSlot()) return;
     const to = event.relatedTarget;
     if (to instanceof Node && event.currentTarget.contains(to)) return;
     if (to instanceof Element && to.closest(DETAILS_OR_PHONE_THREAD) !== null) return;
@@ -124,7 +123,7 @@ function WaitingDecisionText({
   readonly text: DecisionText;
 }): ReactNode {
   const body = useTextBelowHeading(text, name);
-  return <RowText markdown={body.markdown} source={source} tabStops tree={body.tree} />;
+  return <RowText markdown={body.markdown} source={source} tree={body.tree} />;
 }
 
 function DecisionItem({
@@ -149,7 +148,7 @@ function DecisionItem({
   const headingReading = useMemo(() => headingWords(headingTree), [headingTree]);
   const props: DecisionCardProps = {
     authorLine: true,
-    children: <RowText markdown={card.heading} source={source} tabStops tree={headingReading} />,
+    children: <RowText markdown={card.heading} source={source} tree={headingReading} />,
     decision: shown,
     heading: name,
     marks: textMarks,

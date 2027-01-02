@@ -1,10 +1,12 @@
 /** @stack real
  *  Another session clears the issue's parent through the server, and the live feed's issue read
  *  removes the focused parent link. */
+import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { createIssue, createProject, patchIssue } from "./api";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { detailsClose, gotoIssue, marginShell, openDetails, phase } from "./issue-page";
 import { detailsRow } from "./issue-page-h";
+import { historyHeading } from "./issue-page-m";
 import { pressChord } from "./keyboard";
 import { expect, type Page, test } from "./test";
 
@@ -69,8 +71,11 @@ test("tester probe a deferred History chord leaves focus on the body after a liv
     async (page, seeded) => {
       await gotoIssue(page, `/issues/${seeded.key}`);
       await openDetails(page);
-      const history = marginShell(page).getByTestId("issue-history");
-      await expect(history).toBeVisible();
+      const newestOnly = marginShell(page).getByRole("button", {
+        exact: true,
+        name: CONTROL_LABELS.show_history,
+      });
+      await expect(newestOnly).toHaveCount(1);
       const parent = detailsRow(page, "Parent").getByRole("link", {
         exact: true,
         name: seeded.parent,
@@ -145,7 +150,8 @@ test("tester probe a deferred History chord leaves focus on the body after a liv
         await releaseFrames(page);
         await nextFrames(page);
         await nextFrames(page);
-        await expect(history).toBeVisible();
+        await expect(newestOnly, "the chord opened no whole history").toHaveCount(0);
+        await expect(historyHeading(page)).toBeAttached();
         const observed = await page.evaluate(() => {
           if (!("__testerHistoryMoves" in window) || !Array.isArray(window.__testerHistoryMoves))
             throw new Error("no focus recorder");

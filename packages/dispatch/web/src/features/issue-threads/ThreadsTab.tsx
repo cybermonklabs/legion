@@ -1,5 +1,6 @@
 import type { MyReplyRow } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   createContext,
@@ -16,7 +17,7 @@ import {
 import { flushSync } from "react-dom";
 import { Link, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 import { api } from "../../api/client";
-import { issueQuery, userStateQuery, whoAmIQuery } from "../../api/queries";
+import { userStateQuery, whoAmIQuery } from "../../api/queries";
 import { useWithdrawnItems } from "../../api/withdrawn-items";
 import { JumpToLatest } from "../../components/JumpToLatest";
 import { PanelShown } from "../../components/KeptPanel";
@@ -34,6 +35,7 @@ import {
   type RowFacts,
 } from "../../components/list-pane/ListPane";
 import type { ReadingItem } from "../../components/list-pane/PhoneReadingView";
+import { useHoldsBothPanes } from "../../components/list-pane/pane-room";
 import { openInLayout, pickEntry } from "../../components/list-pane/pane-selection";
 import { QueryError } from "../../components/QueryError";
 import { ListMoreControl } from "../../components/ShowMore";
@@ -42,6 +44,7 @@ import { isEditableTarget, type KeyBinding } from "../../hooks/keymap";
 import { useFloatEdges } from "../../hooks/useColumnEdges";
 import { INBOX_PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { footPassNow, useFootInset } from "../../hooks/useFootInset";
+import { usePageIssueQuery } from "../../hooks/usePageIssueQuery";
 import { FIRST_CARDS, type NearCards, useCardNear, useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -66,6 +69,7 @@ import { type InboxSection, sectionOf } from "../inbox/sections";
 import { isSnoozed } from "../inbox/snooze";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
+import { landingTurnOf, TurnLanding } from "../inbox/turn-landing";
 import { conversationItemId, stateForIssue } from "../issue/pins";
 import { lastRowOf, useFirstNewRow } from "../issue-page/first-new-row";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
@@ -520,12 +524,13 @@ function ThreadsOfIssue({
   const location = useLocation();
   const [box, boxRef] = useState<HTMLDivElement | null>(null);
   const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
-  const columns = !phone;
+  const roomy = useHoldsBothPanes(box);
+  const columns = !phone && roomy;
   const mark = inboxEntryState(location.state);
   const record = openInLayout(named, columns, mark);
   const view = threadsViewOf(location.search);
   const viewer = useQuery(whoAmIQuery()).data?.login;
-  const artifacts = useQuery({ ...issueQuery(issueKey), enabled: false }).data?.artifacts;
+  const artifacts = useQuery({ ...usePageIssueQuery(issueKey), enabled: false }).data?.artifacts;
   const list = useIssueThreads(issue, view.section, viewer, record);
   const listed =
     record === undefined ? undefined : list.rows.find((entry) => entryRecord(entry) === record);
@@ -895,16 +900,18 @@ function ThreadsOfIssue({
       </>
     );
   const controls = (
-    <ThreadsControls
-      closedOf={closedOf}
-      onNewThread={(element) => handle.current?.openWithoutRow(NEW_THREAD, element)}
-      onView={changeView}
-      rows={list.rows.map((entry) => entry.facts ?? entry.row)}
-      tight={phone}
-      view={view}
-      viewer={viewer ?? ""}
-      waiting={list.waiting}
-    />
+    <PaletteScope name="page">
+      <ThreadsControls
+        closedOf={closedOf}
+        onNewThread={(element) => handle.current?.openWithoutRow(NEW_THREAD, element)}
+        onView={changeView}
+        rows={list.rows.map((entry) => entry.facts ?? entry.row)}
+        tight={phone}
+        view={view}
+        viewer={viewer ?? ""}
+        waiting={list.waiting}
+      />
+    </PaletteScope>
   );
   const paneShown = record !== undefined && !(automatic && steady && shownRecords.length === 0);
   const pane = composing ? (
@@ -922,12 +929,14 @@ function ThreadsOfIssue({
   ) : (
     <HeadActsContext value={headActs}>
       <ListedAskContext value={list.listed.get(openedRow.thread_id)}>
-        <ThreadPane
-          key={openedRow.thread_id}
-          thread={openedRow}
-          turnActions={turnActions}
-          withinIssue={issueKey}
-        />
+        <TurnLanding value={landingTurnOf(location.state)}>
+          <ThreadPane
+            key={openedRow.thread_id}
+            thread={openedRow}
+            turnActions={turnActions}
+            withinIssue={issueKey}
+          />
+        </TurnLanding>
       </ListedAskContext>
     </HeadActsContext>
   );

@@ -6,13 +6,13 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
+import { TREE_WORDS } from "../web/src/features/conversation-tree/tree-words";
 import {
   BLOCK_TYPE_NAMES,
   CONTROL_LABELS,
   GLYPH_TOKENS,
   NODE_TYPE_NAMES,
   type NodeType,
-  type Preset,
 } from "../web/src/features/issue-page/page-words";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "../web/src/features/issue-page/tree-focus";
 import { buildDispatchReference } from "../web/src/features/refs/routes";
@@ -34,7 +34,6 @@ import {
   userHeaders,
 } from "./api";
 import { withIssuePage } from "./issue-page-option";
-import { threadsView } from "./issue-page-threads";
 import type { Box } from "./layout";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { asUser } from "./users";
@@ -88,23 +87,30 @@ export async function openIssue(page: Page, key: string): Promise<void> {
   await expectOpeningLanded(page);
 }
 
-export async function expectIssuePageDrawn(page: Page): Promise<void> {
-  await expect(issuePage(page), "the page draws no [data-issue-page] root").toHaveCount(1);
-  await expect(tree(page), 'the page draws no role="tree" named "Issue tree"').toHaveCount(1);
+const CONVERSATION_PANEL = "#issue-conversation-panel";
+
+const PAGE_ROW = [
+  "[data-tree-row]",
+  '[role="tree"] [role="treeitem"]',
+  '[data-testid="verification-check"]',
+  `${CONVERSATION_PANEL} [data-turn]`,
+].join(", ");
+
+export function shownView(page: Page): Locator {
+  return issuePage(page).locator('[role="tabpanel"]:not([hidden])');
 }
 
-export async function expectViewDrawn(page: Page, preset: Preset): Promise<void> {
-  if (preset === "conversation") {
-    await expectIssuePageDrawn(page);
-    return;
-  }
-  const own =
-    preset === "dashboard"
-      ? issuePage(page).locator("[data-dashboard]").getByTestId("dashboard-waiting-count")
-      : preset === "threads"
-        ? threadsView(page)
-        : issuePage(page).locator(`[data-${preset}-body]`);
-  await expect(own, `the ${preset} view drew nothing of its own`).toBeVisible();
+export async function expectIssuePageDrawn(page: Page): Promise<void> {
+  await expect(issuePage(page), "the page draws no [data-issue-page] root").toHaveCount(1);
+  const shown = shownView(page);
+  await expect(shown, "the page shows no view").toHaveCount(1);
+  if ((await shown.getAttribute("id")) !== CONVERSATION_PANEL.slice(1)) return;
+  await expect(
+    shown
+      .getByRole("tree", { exact: true, name: TREE_WORDS.treeLabel })
+      .or(shown.locator('section[aria-label="Conversation"]')),
+    "Conversation draws neither its tree nor today's conversation"
+  ).toBeVisible();
 }
 
 export function issuePage(page: Page): Locator {
@@ -154,9 +160,9 @@ export async function expectOpeningLanded(page: Page, { timeout = 0 } = {}): Pro
     .poll(
       () =>
         page.evaluate(
-          ({ landed, nodeRow }) => {
+          ({ landed, page: root, row }) => {
             const active = document.activeElement;
-            if (active?.closest(nodeRow)) return landed;
+            if (active?.closest(row) && active.closest(root)) return landed;
             if (active === null) return "nothing";
             const id = active.id === "" ? "" : `#${active.id}`;
             const testId = active.getAttribute("data-testid");
@@ -167,7 +173,7 @@ export async function expectOpeningLanded(page: Page, { timeout = 0 } = {}): Pro
               label === null ? "" : `[aria-label=${label}]`,
             ].join("");
           },
-          { landed: LANDED_ON_A_ROW, nodeRow: SELECTORS.nodeRow }
+          { landed: LANDED_ON_A_ROW, page: SELECTORS.issuePage, row: PAGE_ROW }
         ),
       { message: "the page opened with the focus on no row of its own", timeout }
     )
@@ -247,33 +253,6 @@ export async function unfoldEveryBranch(page: Page): Promise<void> {
     await first.click();
   }
   expect(await controls.count(), STILL_FOLDED).toBe(0);
-}
-
-export async function unfoldInPage(page: Page): Promise<void> {
-  const left = await issuePage(page).evaluate(
-    async (root, { branchMore, label, nodeRow, openings }) => {
-      const controls = `${nodeRow} button[aria-label="${label}"], ${branchMore}`;
-      for (let opened = 0; opened < openings; opened += 1) {
-        const shut = [...root.querySelectorAll<HTMLElement>(controls)].find((control) =>
-          control.checkVisibility()
-        );
-        if (shut === undefined) return 0;
-        shut.click();
-        const drawn = Promise.withResolvers<void>();
-        requestAnimationFrame(() => drawn.resolve());
-        await drawn.promise;
-      }
-      return root.querySelectorAll(controls).length;
-    },
-    {
-      branchMore: SELECTORS.branchMore,
-      label: CONTROL_LABELS.unfold,
-      nodeRow: SELECTORS.nodeRow,
-      openings: BRANCHES_OPENED_AT_MOST,
-    }
-  );
-  expect(left, STILL_FOLDED).toBe(0);
-  await focusThePage(page);
 }
 
 const SEED_DRAWN_MS = 30_000;
@@ -887,9 +866,9 @@ export function blockNode(slug: string, block: string): string {
 
 const CHANGED_DECISION_WORDS = "One read names every node the rows draw.";
 
-export const ONE_LINE_WORDS = "The page draws one row per node.";
+const ONE_LINE_WORDS = "The page draws one row per node.";
 
-export interface RowSeed {
+interface RowSeed {
   readonly key: string;
   readonly slugs: {
     readonly notes: string;

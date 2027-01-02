@@ -14,7 +14,7 @@ import { barAction, documentEditor, selectEditorText } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import { nextFrames } from "./frames";
 import { focusThePage } from "./issue-page-g";
-import { expectView, openView, viewPanel, viewTab } from "./issue-views";
+import { expectView, openView, settledPlace, viewPanel, viewTab } from "./issue-views";
 import { pressChord } from "./keyboard";
 import { onBody, openIssue } from "./keyboard-issue";
 import { expect, type Page, type Request, test } from "./test";
@@ -301,23 +301,6 @@ async function specVersionAtBlock(page: Page, key: string): Promise<string> {
     "Line 60 of the spec."
   );
   return address;
-}
-
-/** The address, the steps of the history and the place read, once two frames read the same. */
-async function settledPlace(page: Page): Promise<{ address: string; steps: number; y: number }> {
-  const read = () =>
-    page.evaluate(() => ({
-      address: location.pathname + location.search + location.hash,
-      steps: history.length,
-      y: Math.round(window.scrollY),
-    }));
-  let now = await read();
-  await expect(async () => {
-    now = await read();
-    await nextFrames(page);
-    expect(await read()).toEqual(now);
-  }).toPass();
-  return now;
 }
 
 async function backToTheDraft(page: Page, key: string): Promise<void> {

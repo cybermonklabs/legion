@@ -13,9 +13,10 @@ import {
   PRESET_NAMES,
   type Preset,
 } from "../web/src/features/issue-page/page-words";
-import { withIssuePage } from "./issue-page-option";
+import { type ConversationChoice, rowsConversation } from "./conversation-option";
+import { openDetailsDrawer, withDetailsShut, withIssuePage } from "./issue-page-option";
 import { resetDatabase } from "./reset";
-import { asUser } from "./users";
+import { signIn } from "./users";
 
 const DESKTOP = { height: 900, width: 1440 } as const;
 
@@ -28,7 +29,8 @@ const phasedRows = new WeakSet<TestInfo>();
 export async function phase<T>(
   browser: Browser,
   seed: () => Promise<T>,
-  body: (page: Page, seeded: T) => Promise<void>
+  body: (page: Page, seeded: T) => Promise<void>,
+  options: { readonly conversation?: ConversationChoice; readonly details?: "shut" } = {}
 ): Promise<void> {
   const row = test.info();
   if (phasedRows.has(row)) {
@@ -36,9 +38,11 @@ export async function phase<T>(
   }
   phasedRows.add(row);
   const seeded = await seed();
-  const context = await asUser(browser, "alice");
+  const context = await browser.newContext();
+  await signIn(context, "alice", { conversation: options.conversation ?? rowsConversation() });
   try {
     await withIssuePage(context, "alice");
+    if (options.details === "shut") await withDetailsShut(context, "alice");
     const page = await context.newPage();
     await page.setViewportSize(DESKTOP);
     await body(page, seeded);
@@ -57,7 +61,11 @@ export async function issueRead(page: Page, path = page.url()): Promise<void> {
   await expect(
     page
       .getByTestId("issue-column")
-      .or(issuePage(page).getByRole("heading", { level: 1 }))
+      .or(
+        issuePage(page)
+          .getByRole("heading", { includeHidden: true, level: 1 })
+          .filter({ visible: true })
+      )
       .first(),
     `${path} is still loading its issue`
   ).toBeVisible();
@@ -134,9 +142,7 @@ export function detailsClose(page: Page): Locator {
 }
 
 export async function openDetails(page: Page): Promise<void> {
-  if (await marginShell(page).isVisible()) return;
-  await page.keyboard.press("Shift+M");
-  await expect(marginShell(page), "Shift+M did not open Details").toBeVisible();
+  await openDetailsDrawer(page);
 }
 
 export async function closeDetails(page: Page): Promise<void> {

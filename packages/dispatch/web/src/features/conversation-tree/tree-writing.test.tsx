@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { answerRequests } from "../../__tests__/network";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -65,7 +65,7 @@ interface Store {
   retracted?: string[];
   askedAt?: Record<string, unknown>[];
   holdDelete?: Promise<void>;
-  refuseDelete?: ApiError;
+  refuseDelete?: Error;
   refuseWrite?: ApiError;
   refuseReword?: Error;
   refuseRead?: Error;
@@ -479,7 +479,36 @@ test("Ctrl+Z after writing a post takes the post back: it is deleted, and the ro
   });
 });
 
-test("Ctrl+Z on a post the server will not delete leaves the post and says why on its row", async () => {
+test("a read that no longer holds the focused row gives the focus to the row beside it after the reader's own take back, and leaves it on the body after another person's write", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await withTree(store, async ({ client, row, user }) => {
+    const dropped = async (id: string) => {
+      store.nodes = store.nodes.filter((node) => node.id !== id);
+      await act(() => client.refetchQueries({ queryKey: conversationTreeKey(KEY) }));
+      await waitFor(() => expect(drawnRows()).not.toContain(`comment/${id}`));
+      await act(() => Bun.sleep(20));
+    };
+    await writeOnePost(row, user, store);
+    await user.keyboard("{Control>}z{/Control}");
+    await waitFor(() => expect(store.deleted).toEqual(["c-new-0"]));
+    await dropped("c-new-0");
+    expect(
+      document.activeElement?.getAttribute("data-tree-row"),
+      "the reader's own take back left the focus out of the tree"
+    ).toBeString();
+
+    const reply = row(`comment/${IDS.reply2}`);
+    act(() => reply.focus());
+    await waitFor(() => expect(reply.getAttribute("aria-selected")).toBe("true"));
+    await dropped(IDS.reply2);
+    expect(
+      document.activeElement,
+      "another person's write that took the focused row away moved the focus"
+    ).toBe(document.body);
+  });
+});
+
+test("Ctrl+Z on a post the server will not delete leaves the post and says why on its row, and the row's later removal by another person moves no focus", async () => {
   const store: Store = {
     held: undefined,
     nodes: sampleNodes(),
@@ -489,7 +518,7 @@ test("Ctrl+Z on a post the server will not delete leaves the post and says why o
     }),
     sent: [],
   };
-  await withTree(store, async ({ row, user }) => {
+  await withTree(store, async ({ client, row, user }) => {
     await writeOnePost(row, user, store);
     await user.keyboard("{Control>}z{/Control}");
     await waitFor(() => expect(store.deleted).toEqual(["c-new-0"]));
@@ -499,8 +528,48 @@ test("Ctrl+Z on a post the server will not delete leaves the post and says why o
       )
     );
     expect(row("comment/c-new-0").getAttribute("data-tree-state")).toBe("live");
+
+    act(() => row("comment/c-new-0").focus());
+    store.nodes = store.nodes.filter((node) => node.id !== "c-new-0");
+    await act(() => client.refetchQueries({ queryKey: conversationTreeKey(KEY) }));
+    await waitFor(() => expect(drawnRows()).not.toContain("comment/c-new-0"));
+    await act(() => Bun.sleep(20));
+    expect(
+      document.activeElement,
+      "the refused take back moved the focus when another person's write took the row away"
+    ).toBe(document.body);
   });
 });
+
+for (const [answer, error] of [
+  ["whose answer is lost", new NetworkError("/api/v1/comments/c-new-0", new Error("lost"))],
+  ["that gets a 503 after it landed", new ApiError(503, { code: "UNAVAILABLE", error: "Wait." })],
+] as const) {
+  test(`a take back ${answer} gives the focus to the row beside it once the tree no longer holds the post`, async () => {
+    const answered = Promise.withResolvers<void>();
+    const store: Store = {
+      held: undefined,
+      holdDelete: answered.promise,
+      nodes: sampleNodes(),
+      refuseDelete: error,
+      sent: [],
+    };
+    await withTree(store, async ({ row, user }) => {
+      await writeOnePost(row, user, store);
+      await user.keyboard("{Control>}z{/Control}");
+      await waitFor(() => expect(store.deleted).toEqual(["c-new-0"]));
+      store.nodes = store.nodes.filter((node) => node.id !== "c-new-0");
+      await act(async () => answered.resolve());
+      await waitFor(() => expect(drawnRows()).not.toContain("comment/c-new-0"));
+      await waitFor(() =>
+        expect(
+          document.activeElement?.getAttribute("data-tree-row"),
+          "the reader's own take back left the focus out of the tree"
+        ).toBeString()
+      );
+    });
+  });
+}
 
 test("Enter after a row the writer tagged opens a plain row, not another of that kind", async () => {
   const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };

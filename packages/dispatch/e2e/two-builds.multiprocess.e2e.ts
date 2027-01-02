@@ -467,8 +467,6 @@ function highlightsCode(dist: Dist): boolean {
   return [...dist.files.keys()].some((file) => highlighterWorker.test(file));
 }
 
-const issueMapChunk = /^\/assets\/IssueMap-[A-Za-z0-9_-]+\.js$/;
-
 const keptEditsChunk = /^\/assets\/KeptEditsPage-[A-Za-z0-9_-]+\.js$/;
 
 const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
@@ -580,11 +578,11 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
   const highlights = highlightsCode(dist);
   const drawsPictures = [...dist.files.keys()].some((file) => agentImagesChunk.test(file));
   const drawsMedia = [...dist.files.keys()].some((file) => /\/MediaView-[^/]+\.js$/.test(file));
-  const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
   const deliveryPage = hasChunk(dist, "DeliveryPage");
   const machinesPage = hasChunk(dist, "MachinesPage");
+  const plansChart = hasChunk(dist, "PlanPanel");
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   const accountActions = [...dist.files.keys()].some((file) => accountActionsChunk.test(file));
   const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
@@ -851,20 +849,8 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
       url: `/issues/${seed.treeIssue}/spec?conversation=tree`,
     },
     {
-      loads: ["issue-map"],
       route: "/issues/:key/*",
-      shows: (page) => [
-        page.locator("#issue-children-panel > ul > li").getByText(shown.child),
-        ...(maps
-          ? [
-              page
-                .locator("#issue-children-panel")
-                .getByTestId("issue-map")
-                .locator("[data-map-card]")
-                .getByText(shown.child, { exact: true }),
-            ]
-          : []),
-      ],
+      shows: (page) => [page.locator("#issue-children-panel > ul > li").getByText(shown.child)],
       url: `${issue}/children`,
     },
     {
@@ -1136,6 +1122,12 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
       url: "/settings",
     },
     {
+      after: async (page) => {
+        if (!plansChart) return;
+        await navigateInApp(page, `${issue}/plan`);
+        await expect(page.locator("#issue-plan-panel [data-plan-body]")).toBeVisible();
+      },
+      loads: ["plan-chart"],
       outline: true,
       route: "/issues/:key/*",
       shows: (page) => [

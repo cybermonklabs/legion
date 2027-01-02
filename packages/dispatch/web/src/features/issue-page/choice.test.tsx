@@ -8,7 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { whoAmIQuery } from "../../api/queries";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { treeRowPath } from "../refs/page-routes";
-import { drawnIssuePage, useIssuePageChoice } from "./choice";
+import { useIssuePageChoice } from "./choice";
 
 const ALICE_KEY = userPreferenceStorageKey("alice", "issue.page");
 
@@ -276,38 +276,26 @@ test("a choice made in Settings stores and reaches every reader as before, and t
   }
 });
 
-test("?conversation=tree draws today's page whatever the reader chose, and with no such parameter the choice stands", () => {
-  expect([
-    drawnIssuePage("outline", ""),
-    drawnIssuePage("outline", "?conversation=tree"),
-    drawnIssuePage("outline", "?row=r1&conversation=tree"),
-    drawnIssuePage("outline", "?conversation="),
-    drawnIssuePage("outline", "?conversation=Tree"),
-    drawnIssuePage("tabs", ""),
-    drawnIssuePage("tabs", "?conversation=tree"),
-  ]).toEqual(["outline", "tabs", "tabs", "outline", "outline", "tabs", "tabs"]);
-});
-
 const TREE_ADDRESSED = [
   ["`outline` stored, an issue's address", "outline", "/issues/CORE-1/conversation", "outline"],
   [
     "`outline` stored, the tree's address",
     "outline",
     "/issues/CORE-1/conversation?conversation=tree",
-    "tabs",
+    "outline",
   ],
-  ["`outline` stored, a link to a row", "outline", treeRowPath("CORE-1", "r1"), "tabs"],
+  ["`outline` stored, a link to a row", "outline", treeRowPath("CORE-1", "r1"), "outline"],
   [
     "`outline` stored, another tab with the tree's parameter",
     "outline",
     "/issues/CORE-1/children?conversation=tree",
-    "tabs",
+    "outline",
   ],
   [
     "?issue_page=new beside the tree's parameter",
     "tabs",
     "/issues/CORE-1/conversation?issue_page=new&conversation=tree",
-    "tabs",
+    "outline",
   ],
   ["nothing stored, an issue's address", null, "/issues/CORE-1/conversation", "tabs"],
   [

@@ -143,7 +143,7 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   const changed =
     issue === undefined
       ? new Map<string, ChangeComment>()
-      : decisionChanges(reads.decisions, reads.changes, issue, undefined);
+      : decisionChanges(reads.decisions, reads.changes, issue);
   const isStatement = issue === undefined ? () => false : coverageStatements(issue, reads.coverage);
   const decisions: WaitingItem[] = changesRead
     ? (reads.decisions?.entries ?? []).flatMap((decision) => {
@@ -178,7 +178,7 @@ export function waitingItems(reads: WaitingReads): readonly WaitingItem[] {
   );
 }
 
-const decisionChangesQuery = (key: string, artifact: string) =>
+export const decisionChangesQuery = (key: string, artifact: string) =>
   queryOptions({
     queryKey: ["comments", key, { artifact }],
     queryFn: () => api.listComments(key, artifact),
@@ -229,7 +229,8 @@ export function useWaitingItems(
     asks !== undefined &&
     decisions !== undefined &&
     coverage !== undefined &&
-    replies !== undefined;
+    replies !== undefined &&
+    changes !== undefined;
   return useMemo(
     () => ({
       items: waitingItems({ asks, changes, coverage, decisions, issue, replies, viewer }),

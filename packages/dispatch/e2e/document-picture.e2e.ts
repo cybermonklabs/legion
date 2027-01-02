@@ -1,8 +1,6 @@
 /** @stack real uploads, numbered versions and the pending picture's relay to another reader are
  *  the server's, which no recording answers */
 import type { Artifact } from "@legion/contracts";
-import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
-import { KEYED_SEND_ATTEMPT_MS, SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { getArtifact, latestVersion, listIssueArtifacts, patchIssue } from "./api";
 import {
   type DocumentFile,
@@ -13,7 +11,6 @@ import {
 } from "./document-files";
 import {
   DOCUMENT_PAGES,
-  DOCUMENT_PAGES_WITHOUT_MENUS,
   documentViewport,
   expectSaved,
   insertButton,
@@ -35,7 +32,9 @@ import {
   selectTextIn,
 } from "./editor";
 import { versionPath } from "./file-kinds";
-import { expectOpeningLanded, focusRow } from "./issue-page-g";
+import { tabWalk } from "./focus";
+import { issuePage } from "./issue-page";
+import { withIssuePage } from "./issue-page-option";
 import { pendingWrites, watchWritesUnder } from "./keyed-writes";
 import { requestRoundTrip } from "./round-trips";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
@@ -500,60 +499,37 @@ for (const removal of ["peer deletion", "Undo"] as const) {
   });
 }
 
-const rowText = `:::requirement{#r1}\n${original}:::\n`;
-
-async function openRowBox(page: Page, text: string) {
-  const document = await DOCUMENT_PAGES_WITHOUT_MENUS.newIssuePage(page, text);
-  await page.goto(document.path);
-  await expectOpeningLanded(page);
-  await focusRow(page, blockNodeId(document.slug, "r1"));
-  await page.keyboard.press("Enter");
-  await expect(documentEditor(page)).toBeFocused();
+async function openOnNewIssuePage(page: Page, text: string) {
+  await withIssuePage(page.context(), "alice");
+  const document = await spec.seed(text);
+  await openSpec(page, document.owner.issue, "catXhat");
+  await expect(issuePage(page)).toBeVisible();
   return document;
 }
+
+const toTheInbox = (page: Page) => page.getByRole("link", { name: /^Inbox/ }).click();
 
 const waysOut = [
   {
     name: "the Spec view for the Inbox",
-    text: original,
     open: async (page: Page, text: string) => {
       const document = await spec.seed(text);
       await openSpec(page, document.owner.issue, "catXhat");
       return document;
     },
-    leave: (page: Page) => page.getByRole("link", { name: /^Inbox/ }).click(),
   },
   {
-    name: "the new issue page's document box by Escape",
-    text: rowText,
-    open: openRowBox,
-    leave: async (page: Page) => {
-      const watch = await page.locator("[data-editor-box]").evaluateHandle((box) => {
-        const stage = box.parentElement?.parentElement;
-        const left = new Promise<number | undefined>((resolve) => {
-          new MutationObserver((_, observer) => {
-            if (box.isConnected) return;
-            observer.disconnect();
-            resolve(stage?.childElementCount);
-          }).observe(document.body, { childList: true, subtree: true });
-        });
-        return { left };
-      });
-      await page.keyboard.press("Escape");
-      expect(
-        await watch.evaluate(({ left }) => left),
-        "the box left the page with its parts still alive, which would take a refusal unseen"
-      ).toBe(0);
-    },
+    name: "the new issue page's Spec view for the Inbox",
+    open: openOnNewIssuePage,
   },
 ];
 
-for (const { leave, name, open, text } of waysOut) {
+for (const { name, open } of waysOut) {
   // SLOW(>=2s): hold two uploads, leave the document, then read the saved text after both answers.
   test(`pending picture: after the reader left ${name}, a stored upload lands and a refused one takes its words back @webkit`, async ({
     page,
   }) => {
-    const document = await open(page, text);
+    const document = await open(page, original);
     const uploads = await holdUploads(page, uploadPath(document));
     await pastePending(page);
     await expect.poll(uploads.posts).toBe(1);
@@ -564,7 +540,7 @@ for (const { leave, name, open, text } of waysOut) {
       document,
       /shot\.png\]\(pending-upload:.*photo\.jpg\]\(pending-upload:/u
     );
-    await leave(page);
+    await toTheInbox(page);
     await expect(documentEditor(page)).toHaveCount(0);
 
     const reason = "The picture exceeds the allowed file size.";
@@ -575,67 +551,40 @@ for (const { leave, name, open, text } of waysOut) {
     await expectSaved(
       page,
       document,
-      text.replace("catXha", `catXha${syntax(shot, address(document, pic.slug, 1))}`)
+      original.replace("catXha", `catXha${syntax(shot, address(document, pic.slug, 1))}`)
     );
   });
 }
 
-// SLOW(>=2s): run the page's clock to the upload's deadline, stop it, close the box and read the saved text.
-test("pending picture: a stopped upload takes its words back as Escape closes the new issue page's document box @webkit", async ({
-  page,
-}) => {
-  await page.clock.install();
-  const document = await openRowBox(page, rowText);
-  const uploads = await holdUploads(page, uploadPath(document));
-  await pastePending(page);
-  await expect.poll(uploads.posts).toBe(1);
-  await expectSaved(page, document, pendingSource);
-  const stop = pendingWrites(page).getByRole("button", { exact: true, name: "Stop trying" });
-  await page.clock.fastForward(SEND_DEADLINE_MS + 1);
-  await stop.click();
-  await page.clock.fastForward(KEYED_SEND_ATTEMPT_MS);
-  await expect(page.getByRole("button", { exact: true, name: "Retry" }).first()).toBeVisible();
-  await expect(pendingPicture(page)).toBeVisible();
-  await placeCaret(page, "after", "catXha");
-  await page.keyboard.press("Escape");
-  await expect(documentEditor(page)).toHaveCount(0);
-  await expectSaved(page, document, rowText);
-});
-
 // SLOW(>=2s): refuse the upload, reach its Retry by keyboard, then land the second try.
-test("pending picture: the keyboard reaches Retry in the new issue page's document box, and the focus goes back to the text @webkit", async ({
+test("pending picture: the keyboard reaches Retry on the new issue page's Spec, and the focus goes back to the text @webkit", async ({
   page,
 }) => {
-  const document = await openRowBox(page, rowText);
+  const document = await openOnNewIssuePage(page, original);
   const uploads = await holdUploads(page, uploadPath(document));
   await pastePending(page);
   await expect.poll(uploads.posts).toBe(1);
   uploads.release(1, { status: 413, code: "CAP_EXCEEDED", error: "The file is too large." });
-  const retry = page
-    .locator("[data-editor-box]")
-    .getByRole("button", { exact: true, name: "Retry" });
+  const retry = issuePage(page).getByRole("button", { exact: true, name: "Retry" });
   await expect(retry).toBeVisible();
 
   await page.keyboard.press("Control+m");
-  await page.keyboard.press("Shift+Tab");
-  await expect(retry).toBeFocused();
+  await tabWalk(page, 20, "Shift+Tab")(retry, "Shift+Tab from the text reaches Retry");
   await page.keyboard.press("Enter");
   await expect.poll(uploads.posts).toBe(2);
   await expect(documentEditor(page)).toBeFocused();
   uploads.release(2);
   const pic = await uploaded(page, document, shot);
   const line = syntax(shot, address(document, pic.slug, 1));
-  await expectSaved(page, document, rowText.replace("catXha", `catXha${line}`));
-  await page.keyboard.press("Escape");
-  await expect(documentEditor(page)).toHaveCount(0);
+  await expectSaved(page, document, original.replace("catXha", `catXha${line}`));
 });
 
-// SLOW(>=2s): a second reader copies the pending picture out of the row whose box stays open.
-test("pending picture: with the new issue page's document box open, the upload lands in its row and in another reader's copy @webkit", async ({
+// SLOW(>=2s): a second reader copies the pending picture out of the text the first one has open.
+test("pending picture: on the new issue page's Spec the upload lands in its place and in another reader's copy @webkit", async ({
   page,
   browser,
 }) => {
-  const document = await openRowBox(page, `${rowText}\nCopy here.\n`);
+  const document = await openOnNewIssuePage(page, `${original}\nCopy here.\n`);
   const uploads = await holdUploads(page, uploadPath(document));
   await withPeer(browser, async (peer) => {
     await openSpec(peer, document.owner.issue, "catXhat");
@@ -656,7 +605,7 @@ test("pending picture: with the new issue page's document box open, the upload l
     await expectSaved(
       page,
       document,
-      `${rowText.replace("catXha", `catXha${line}`)}\nCopy${line} here.\n`
+      `${original.replace("catXha", `catXha${line}`)}\nCopy${line} here.\n`
     );
     await expect(documentEditor(page)).toBeVisible();
   });

@@ -110,7 +110,10 @@ beforeEach(() => {
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    const holdsCard = this.firstElementChild?.hasAttribute("data-margin-item") === true;
+    const holdsCard =
+      this.firstElementChild?.hasAttribute("data-margin-item") === true ||
+      (this.matches("[data-thread-place] > div") &&
+        this.querySelector("[data-margin-item]") !== null);
     return new DOMRect(0, 0, 384, heights.get(this) ?? (holdsCard ? CARD_HEIGHT : 0));
   });
   readDecisions = spyDecisions();
@@ -169,14 +172,17 @@ function drawMargin(comments: readonly Comment[]) {
 const cardOf = ({ id }: Comment) => screen.getByTestId(`margin-comment-${id}`);
 const openerOf = (each: Comment) => within(cardOf(each)).getByRole("button", { expanded: false });
 const placeOf = (each: Comment): HTMLElement => {
-  const place = cardOf(each).parentElement;
+  const place = cardOf(each).closest<HTMLElement>("[data-thread-place] > div");
   if (place === null) throw new Error(`the card of ${each.id} stands nowhere`);
   return place;
 };
 const drawn = () =>
   within(screen.getByRole("region", { name: "Anchored comments" }))
     .getAllByTestId(/^margin-comment-/)
-    .map((card) => [card.dataset.marginItem, card.parentElement?.style.top]);
+    .map((card) => [
+      card.dataset.marginItem,
+      card.closest<HTMLElement>("[data-thread-place] > div")?.style.top,
+    ]);
 
 test("a pressed card keeps its place and its turn while the document arrives, and opens before the cards take the document's order", async () => {
   const { user, view } = drawMargin([first, second]);

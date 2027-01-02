@@ -12,7 +12,6 @@ import { COMPOSING, KEY_CODE_229, pressAsInputMethod } from "../__tests__/input-
 import { type WatchedScroll, watchScrolls } from "../__tests__/scroll-box";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../api/client";
 import { useReadBound } from "../api/read-bound";
-import { EDITOR_BOX_ATTRIBUTE, holdEditorAtBlock } from "../features/issue-page/node-caret";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { useKeymap } from "../hooks/keymap";
 import { useDialog } from "../hooks/useDialog";
@@ -2328,42 +2327,6 @@ test("a page correction that returns the control to sight permits its immediate 
   expect(await takenAwayAfterBoxTurns([readerThenRecovery], { removeBeforeFrame: true })).toBe(
     "Three"
   );
-});
-
-test("an editor range clamp before a nested window correction preserves page-only hand-off", async () => {
-  const originalTop = window.scrollY;
-  const editorClampThenWindow: BoxTurn = (box, two) => {
-    keeperScrollsTwoAway(box, two);
-    box.setAttribute(EDITOR_BOX_ATTRIBUTE, "");
-    box.style.lineHeight = "20px";
-    const row = box.parentElement;
-    if (row === null) throw new Error("the editor box has no row");
-    row.getBoundingClientRect = () => new DOMRect(0, 2_000 - window.scrollY, 400, 400);
-    const style = box.style;
-    const clamping = new Proxy(style, {
-      get: (target, property) => {
-        const value = Reflect.get(target, property, target);
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-      set: (target, property, value) => {
-        Reflect.set(target, property, value, target);
-        if (property === "maxHeight") {
-          box.scrollTop = 300;
-          placeAt(two, 1_600);
-        }
-        return true;
-      },
-    });
-    Object.defineProperty(box, "style", { configurable: true, get: () => clamping });
-    const stop = holdEditorAtBlock(row, undefined);
-    stop();
-    expect(window.scrollY).toBeGreaterThan(originalTop);
-  };
-  try {
-    expect(await takenAwayAfterBoxTurns([editorClampThenWindow])).toBe("Three");
-  } finally {
-    window.scrollTo(0, originalTop);
-  }
 });
 
 test("a control the reader scrolled to where the page's own place-keeping left its box before they scrolled back hands the focus to nothing as its press's commit takes it away", async () => {

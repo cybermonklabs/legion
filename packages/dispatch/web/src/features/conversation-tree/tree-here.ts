@@ -2,7 +2,7 @@ import type { Artifact, AuthenticatedUser, IssueDetails } from "@legion/contract
 import { useQuery } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
-import { issueQuery, whoAmIQuery } from "../../api/queries";
+import { pageIssueRead, whoAmIQuery } from "../../api/queries";
 import { useUserPreference } from "../../hooks/userPreference";
 import { useIssuePageChoice } from "../issue-page/choice";
 import {
@@ -172,16 +172,26 @@ export function conversationViewsDrawn(
   return treeViewsDrawn(true, written, requirement, failed);
 }
 
-export function threadsShown(search: string, treeDrawnHere: boolean): boolean;
 export function threadsShown(
   search: string,
-  treeDrawnHere: boolean | undefined
+  treeDrawnHere: boolean,
+  onEveryIssue: boolean
+): boolean;
+export function threadsShown(
+  search: string,
+  treeDrawnHere: boolean | undefined,
+  onEveryIssue: boolean
 ): boolean | undefined;
 export function threadsShown(
   search: string,
-  treeDrawnHere: boolean | undefined
+  treeDrawnHere: boolean | undefined,
+  onEveryIssue: boolean
 ): boolean | undefined {
-  return threadsTabOn(search) || treeDrawnHere;
+  return onEveryIssue || threadsTabOn(search) || treeDrawnHere;
+}
+
+export function useThreadsOnEveryIssue(): boolean {
+  return useIssuePageChoice()[0] === "outline";
 }
 
 export interface ThreadsHere {
@@ -230,16 +240,17 @@ function treeHere(read: ConversationPages): TreeHere {
 interface DrawnHere extends ThreadsHere {
   readonly asked: ConversationAsked;
   readonly drawn: boolean;
+  readonly newPage: boolean;
   readonly route: IssueRoute;
   readonly works: boolean;
 }
 
 function useDrawnHere(pathname: string, search: string): DrawnHere | undefined {
-  const [pageChoice] = useIssuePageChoice();
-  const route = pageChoice === "outline" ? undefined : parseIssuePath(pathname, search);
+  const route = parseIssuePath(pathname, search);
   const key = route?.key;
   const asked = useConversationAsked(search);
-  const issue = useQuery({ ...issueQuery(key), enabled: false, select: issueHere }).data;
+  const onEveryIssue = useThreadsOnEveryIssue();
+  const issue = useQuery({ ...pageIssueRead(key, onEveryIssue, issueHere), enabled: false }).data;
   const tree = useQuery({
     ...conversationTreeQuery(key ?? ""),
     enabled: false,
@@ -250,7 +261,7 @@ function useDrawnHere(pathname: string, search: string): DrawnHere | undefined {
   const works = worksInTree(issue, tree?.works);
   const stands = works || unsaved;
   const drawn = conversationTreeDrawn(asked, issue, stands, tree?.filled);
-  const threads = threadsShown(search, drawn);
+  const threads = threadsShown(search, drawn, onEveryIssue);
   const answered =
     issue === undefined
       ? undefined
@@ -258,9 +269,11 @@ function useDrawnHere(pathname: string, search: string): DrawnHere | undefined {
   return {
     asked,
     drawn,
+    newPage: onEveryIssue,
     route,
     threads,
-    undecided: route.kind === "threads" && threadsShown(search, answered) === undefined,
+    undecided:
+      route.kind === "threads" && threadsShown(search, answered, onEveryIssue) === undefined,
     unknownToShell: unknownToShell(pathname, threads),
     works,
   };
@@ -280,7 +293,10 @@ export function useProjectHere(pathname: string, search: string): string | undef
 export function useConversationHere(pathname: string, search: string): ConversationHere {
   const here = useDrawnHere(pathname, search);
   const key = here?.route.key;
-  const written = useQuery({ ...issueQuery(key), enabled: false, select: writtenHere }).data;
+  const written = useQuery({
+    ...pageIssueRead(key, here?.newPage === true, writtenHere),
+    enabled: false,
+  }).data;
   const requirement = useQuery({
     ...conversationTreeQuery(key ?? ""),
     enabled: false,

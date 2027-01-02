@@ -14,6 +14,7 @@ import {
 import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { decisionHeading } from "../issue/decision-heading";
+import type { TreeViewsDrawn } from "../issue/tree-counts";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { useWaitingWalk } from "../issue-page/waiting";
 import { CachedNaming } from "../refs/agent-registry";
@@ -32,6 +33,7 @@ export interface DashboardTabProps {
   readonly active?: boolean;
   readonly issueKey: string;
   readonly page: DashboardPage;
+  readonly views?: TreeViewsDrawn;
 }
 
 function threadReads(
@@ -46,10 +48,13 @@ function threadReads(
   };
 }
 
+const RESULTS_JUST_READ_MS = 10_000;
+
 export default function DashboardTab({
   active = true,
   issueKey,
   page,
+  views = "today",
 }: DashboardTabProps): ReactNode {
   const trees = page === "new";
   const issue = useQuery({ ...issueQuery(issueKey, trees), ...EVENT_FRESH });
@@ -62,13 +67,14 @@ export default function DashboardTab({
     ...standingResultsQuery(issueKey, false),
     ...EVENT_FRESH,
     enabled: active,
+    refetchOnMount: ({ state }) => Date.now() - state.dataUpdatedAt > RESULTS_JUST_READ_MS,
     staleTime: 0,
   });
   const coverage = useQuery({ ...issueCoverageQuery(issueKey, trees), ...EVENT_FRESH });
   const { items, loaded } = useWaitingItems(issueKey, { trees });
   const [drawn, setDrawn] = useState(WAITING_STEP);
   const walkRoot = useWaitingWalk({
-    active: page === "new",
+    active: active && page === "new",
     drawn,
     items,
     loaded,
@@ -136,6 +142,7 @@ export default function DashboardTab({
         <PublishedReferenceNames published={names.published}>
           <div
             className={`space-y-6 rounded-lg border p-4 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
+            data-dashboard={trees ? "" : undefined}
             ref={walkRoot}
           >
             <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />
@@ -149,16 +156,17 @@ export default function DashboardTab({
               page={page}
               viewer={viewer.data?.login}
             />
-            {readableIssue === undefined ? null : (
+            {readableIssue === undefined || !loaded ? null : (
               <Tiles
                 asks={asks.data}
                 coverage={coverage.data}
                 issue={readableIssue}
                 results={results.data}
                 viewer={viewer.data?.login}
+                views={views}
               />
             )}
-            <Agents legion={legion} />
+            {loaded ? <Agents legion={legion} /> : null}
           </div>
         </PublishedReferenceNames>
       </NoTooltips>

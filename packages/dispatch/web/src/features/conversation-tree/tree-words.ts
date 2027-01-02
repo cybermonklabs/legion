@@ -9,6 +9,7 @@ export const TREE_WORDS = {
   contents: "Contents",
   editLabel: "Row words",
   fieldLabel: "Row words",
+  empty: "Nothing has a place in the conversation yet.",
   failed: "The tree could not be read.",
   refreshFailed: "Couldn't refresh the tree.",
   fields: { failsWhen: "Fails when" },
@@ -22,6 +23,8 @@ export const TREE_WORDS = {
   } satisfies Record<RowKind, string>,
   notes: {
     changed: "Someone changed this meanwhile; nothing was written.",
+    copied: "Copied",
+    copyFailed: "Copy failed",
     issueClosed: "This issue is closed.",
     waitsForReopening: "Not saved: this issue is closed. It is sent when the issue is reopened.",
     hasChecks: "A check was added under it meanwhile; nothing was rejected.",
@@ -47,6 +50,7 @@ export const TREE_WORDS = {
   wholeTree: "Whole tree",
   menu: {
     beside: "Write beside it",
+    copy: "Copy reference",
     delete: "Delete",
     edit: "Edit",
     fold: "Fold",

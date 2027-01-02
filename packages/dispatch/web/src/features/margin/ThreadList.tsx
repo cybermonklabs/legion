@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { ownStopOf } from "../../components/focus-place";
 import { useFocusHandOff, useHandOn } from "../../hooks/useFocusHandOff";
@@ -126,6 +127,96 @@ function useReplyBoxHandOff(list: RefObject<HTMLElement | null>): RefCallback<HT
   );
 }
 
+type HeldFocus =
+  | { readonly element: HTMLElement; readonly range?: undefined }
+  | {
+      readonly element: HTMLInputElement | HTMLTextAreaElement;
+      readonly range: readonly [number, number, "backward" | "forward" | "none"];
+    };
+
+function focusIn(box: HTMLElement): HeldFocus | undefined {
+  const element = document.activeElement;
+  if (!(element instanceof HTMLElement) || !box.contains(element)) return undefined;
+  if (!(element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement)) {
+    return { element };
+  }
+  const { selectionDirection, selectionEnd, selectionStart } = element;
+  if (selectionStart === null || selectionEnd === null) return { element };
+  return { element, range: [selectionStart, selectionEnd, selectionDirection ?? "none"] };
+}
+
+interface StateKeepingParent {
+  moveBefore(node: Node, child: Node | null): void;
+}
+
+function keepsState(parent: HTMLElement): parent is HTMLElement & StateKeepingParent {
+  return "moveBefore" in parent && parent.isConnected;
+}
+
+function moveBox(into: HTMLElement, box: HTMLElement): void {
+  if (box.parentNode === into) return;
+  const held = focusIn(box);
+  if (keepsState(into) && box.isConnected) {
+    into.moveBefore(box, null);
+  } else {
+    into.append(box);
+  }
+  if (held === undefined || document.activeElement === held.element) return;
+  held.element.focus({ preventScroll: true });
+  if (held.range !== undefined) held.element.setSelectionRange(...held.range);
+}
+
+function useCardBoxes(
+  open: readonly Thread[],
+  park: RefObject<HTMLElement | null>
+): {
+  readonly boxFor: (key: string) => HTMLElement;
+  readonly slot: (key: string) => RefCallback<HTMLElement>;
+} {
+  const boxes = useRef(new Map<string, HTMLElement>());
+  const slots = useRef(new Map<string, RefCallback<HTMLElement>>());
+  const staying = useRef<ReadonlySet<string>>(new Set());
+  staying.current = new Set(open.map(threadKey));
+  const boxFor = useCallback((key: string) => {
+    let box = boxes.current.get(key);
+    if (box === undefined) {
+      box = document.createElement("div");
+      box.style.display = "contents";
+      boxes.current.set(key, box);
+    }
+    return box;
+  }, []);
+  const slot = useCallback(
+    (key: string) => {
+      let ref = slots.current.get(key);
+      if (ref === undefined) {
+        ref = (element: HTMLElement | null) => {
+          if (element === null) return undefined;
+          const box = boxFor(key);
+          moveBox(element, box);
+          return () => {
+            if (box.parentNode !== element || park.current === null) return;
+            if (staying.current.has(key)) moveBox(park.current, box);
+          };
+        };
+        slots.current.set(key, ref);
+      }
+      return ref;
+    },
+    [boxFor, park]
+  );
+  useLayoutEffect(() => {
+    const kept = new Set(open.map(threadKey));
+    for (const [key, box] of boxes.current) {
+      if (kept.has(key)) continue;
+      box.remove();
+      boxes.current.delete(key);
+      slots.current.delete(key);
+    }
+  }, [open]);
+  return { boxFor, slot };
+}
+
 export function ThreadList({
   actionFailures,
   artifactSlug,
@@ -177,6 +268,7 @@ export function ThreadList({
     placementOf,
     anchorElementFor
   );
+  const { boxFor, slot } = useCardBoxes(threads, list);
 
   const [arrived, setArrived] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
@@ -254,7 +346,7 @@ export function ThreadList({
                   top: topOf(thread.key),
                 }}
               >
-                {card(thread)}
+                <div className="contents" ref={slot(thread.key)} />
               </div>
             )
           )}
@@ -262,7 +354,9 @@ export function ThreadList({
       )}
       {discussion.length === 0 ? null : (
         <section aria-label="Discussion" className="space-y-3">
-          {discussion.map((thread) => inPlace(thread))}
+          {discussion.map((thread) =>
+            inPlace(thread, <div className="contents" ref={slot(thread.key)} />)
+          )}
         </section>
       )}
       {resolvedThreads.length + foldedAskCount === 0 ? null : (
@@ -281,6 +375,7 @@ export function ThreadList({
           )}
         </>
       )}
+      {threads.map((thread) => createPortal(card(thread), boxFor(thread.key), thread.key))}
     </div>
   );
 }

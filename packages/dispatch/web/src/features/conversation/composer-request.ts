@@ -8,7 +8,6 @@ import {
   type SentDraft,
   type SentEdit,
   type SentRequest,
-  type StatementAnchor,
   saveCommentEdit,
   sentBody,
 } from "./send-request";
@@ -21,7 +20,6 @@ interface ComposerRequestInput
   readonly urgency: SentRequest["ask"]["urgency"];
   readonly edit: { readonly body: string; readonly id: string } | undefined;
   readonly saveEdit: SaveCommentEdit | undefined;
-  readonly statement: StatementAnchor | undefined;
 }
 
 export function composeRequest(
@@ -35,7 +33,6 @@ export function composeRequest(
     plainDelivery,
     replyTo,
     saveEdit,
-    statement,
     urgency,
   }: ComposerRequestInput,
   draft: SentDraft,
@@ -54,7 +51,6 @@ export function composeRequest(
     plainDelivery,
     replyTo,
     ...(seeds.length === 0 ? {} : { seeds }),
-    ...(statement === undefined ? {} : { statement }),
   };
 }
 

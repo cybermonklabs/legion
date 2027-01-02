@@ -39,8 +39,11 @@ import { GitHubLink } from "../features/issue/GitHubLink";
 import { useHandoffFold } from "../features/issue-page/HistoryHandoff";
 import { historyLogKey } from "../features/issue-page/history-log";
 import { IssueHistory } from "../features/issue-page/IssueHistory";
-import { useThreadLists } from "../features/issue-page/threads/ThreadList";
-import { commentThreadsQuery, THREADS_PAGE } from "../features/issue-page/threads/thread-reads";
+import {
+  ISSUE_THREADS_PAGE,
+  issueCommentThreadsQuery,
+  useIssueThreads,
+} from "../features/issue-threads/useIssueThreads";
 import { KeptEditsLine, KeptEditsPanel } from "../features/kept-edits/KeptEdits";
 import { PersonPage } from "../features/people/PersonPage";
 import { pushDeviceQuery } from "../features/push/browser-push";
@@ -706,65 +709,75 @@ test.each(pagedLists)(
   }
 );
 
-test("the page that fills an issue's thread list after a refresh is read in the background, and the page of Show the next 20 is the person's", async () => {
-  const threads = (newest: number, count: number) =>
-    Array.from({ length: count }, (_, at) => {
-      const written = new Date(Date.UTC(2026, 10, 1) + (newest - at) * 60_000).toISOString();
-      return {
+test("the page that fills an issue's thread list after a refresh is read in the background, and the page of Show more is the person's", async () => {
+  const writtenAt = (at: number) => new Date(Date.UTC(2026, 10, 1) + at * 60_000).toISOString();
+  const pageFrom = (newest: number) => {
+    const oldest = newest - ISSUE_THREADS_PAGE + 1;
+    return {
+      before: `${writtenAt(oldest)},comment-${oldest}`,
+      remaining: oldest,
+      threads: Array.from({ length: ISSUE_THREADS_PAGE }, (_, at) => ({
         comment: {
           anchor: null,
           answers: null,
           ask_id: null,
           author: { id: "alice", kind: "user" },
           body: "",
-          created_at: written,
+          created_at: writtenAt(newest - at),
           id: `comment-${newest - at}`,
           reply_block: null,
           reply_to: null,
+          resolved: false,
+          suggestion: null,
         },
-        last_activity_at: written,
+        last_activity_at: writtenAt(newest - at),
         replies: [],
-      };
-    });
-  let firstPage = THREADS_PAGE;
+      })),
+    };
+  };
+  let newest = 100;
   answerWith((url) => {
-    if (url.pathname.endsWith("/events")) return Response.json([]);
-    if (url.pathname.endsWith("/me/state")) return Response.json({});
+    if (url.pathname.endsWith("/inbox")) return Response.json([]);
     if (url.pathname.endsWith("/me/replies")) return Response.json({ rows: [] });
     if (!url.pathname.endsWith("/comments")) {
       return Response.json({ before: null, remaining: 0, threads: [] });
     }
     const before = url.searchParams.get("before");
-    if (before === null) {
-      return Response.json({ before: "second", remaining: 40, threads: threads(100, firstPage) });
-    }
-    return before === "second"
-      ? Response.json({ before: "third", remaining: 20, threads: threads(80, THREADS_PAGE) })
-      : Response.json({ before: null, remaining: 0, threads: threads(60, THREADS_PAGE) });
+    return Response.json(
+      pageFrom(before === null ? newest : Number(before.split("comment-")[1]) - 1)
+    );
   });
-  const issue = { closed_at: null, key: "CORE-1", project: "CORE" } as IssueDetails;
+  const issue = {
+    key: "CORE-1",
+    priority: null,
+    priority_from: null,
+    resolved_priority: null,
+    title: "An issue",
+  };
   const client = page();
-  const { queryKey } = commentThreadsQuery("CORE-1", "in");
+  const { queryKey } = issueCommentThreadsQuery("CORE-1", { person: "in" });
   const pages = () =>
     sent
       .filter(({ path }) => path.endsWith("/comments"))
-      .map(({ query, read }) => [query.get("before"), read]);
-  const view = renderHook(() => useThreadLists(issue), { wrapper: around(client) });
-  await waitFor(() => expect(view.result.current.view.rows).toHaveLength(THREADS_PAGE));
+      .map(({ query, read }) => [query.get("before")?.split(",")[1] ?? null, read]);
+  const view = renderHook(() => useIssueThreads(issue, "all", "alice"), {
+    wrapper: around(client),
+  });
+  await waitFor(() => expect(view.result.current.rows).toHaveLength(ISSUE_THREADS_PAGE));
   sent.splice(0);
 
-  act(() => view.result.current.showNext());
-  await waitFor(() => expect(view.result.current.view.rows).toHaveLength(2 * THREADS_PAGE));
-  expect(pages()).toEqual([["second", "interactive"]]);
+  act(() => void view.result.current.more?.());
+  await waitFor(() => expect(view.result.current.rows).toHaveLength(2 * ISSUE_THREADS_PAGE));
+  expect(pages()).toEqual([["comment-81", "interactive"]]);
 
   sent.splice(0);
-  firstPage = THREADS_PAGE / 2;
+  newest = 110;
   await act(() => inBackground(() => client.refetchQueries({ exact: true, queryKey })));
   await waitFor(() => expect(client.getQueryData(queryKey)?.pages).toHaveLength(3));
   expect(pages()).toEqual([
     [null, "background"],
-    ["second", "background"],
-    ["third", "background"],
+    ["comment-91", "background"],
+    ["comment-71", "background"],
   ]);
   view.unmount();
 });

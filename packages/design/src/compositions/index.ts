@@ -19,6 +19,13 @@ export {
 } from "./CardHeader";
 export { type KindParts, useFittedTitle, watchCompactKind } from "./card-head-fit";
 export { EmptyState, type EmptyStateProps, type EmptyValue } from "./EmptyState";
+export {
+  Property,
+  PropertyGroup,
+  type PropertyGroupFold,
+  type PropertyGroupProps,
+  type PropertyProps,
+} from "./PropertyGroup";
 export type {
   ActionValue,
   ButtonActionValue,

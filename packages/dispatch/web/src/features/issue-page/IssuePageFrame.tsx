@@ -1,16 +1,15 @@
 import { PaletteScope, Skeleton } from "@legion/design/ui";
 import type { ReactNode } from "react";
-import { useLocation } from "react-router-dom";
 
 import { pagePaneBg } from "../../theme/classes";
 import { pageLineBorder } from "../../theme/shell-classes";
-import { parseIssuePath } from "../refs/page-routes";
-import { addressPreset } from "./address-preset";
+import type { IssueLoadingProps } from "../issue/issue-frame";
+import { useComingDockWidth } from "./dock-width";
+import { CONTENTS_BESIDE, PAGE_INSET } from "./frame-places";
 import { useFrameShown, useLoadingHold } from "./issue-loading";
-import { PAGE_INSET } from "./page-inset";
 
 const HEAD_INSET = "px-3 min-[761px]:px-6";
-const TABS = [1, 2, 3, 4, 5, 6, 7] as const;
+const TABS = [1, 2, 3, 4, 5, 6, 7, 8] as const;
 const ENTRIES = ["w-2/3", "w-1/2", "w-3/4", "w-1/3", "w-3/5"] as const;
 const ROWS = [
   ["w-1/3", "w-2/3"],
@@ -21,11 +20,19 @@ const ROWS = [
   ["w-1/2", "w-2/3"],
 ] as const;
 
-export function IssuePageFrame(): ReactNode {
+export function IssuePageFrame({ contents, part }: IssueLoadingProps): ReactNode {
   const shown = useLoadingHold();
   return (
     <PaletteScope name="page">
-      <div aria-busy="true">{shown ? <FrameBars /> : null}</div>
+      <div aria-busy={part === "head" ? undefined : true}>
+        {!shown ? null : part === "head" ? (
+          <HeadBars />
+        ) : part === "body" ? (
+          <BodyBars contents={contents} />
+        ) : (
+          <WholeBars contents={contents} />
+        )}
+      </div>
     </PaletteScope>
   );
 }
@@ -38,12 +45,26 @@ export function IssueLoadingStatus(): ReactNode {
   );
 }
 
-function FrameBars(): ReactNode {
-  const { hash, pathname, search } = useLocation();
-  const route = parseIssuePath(pathname, search);
-  const contents = route !== undefined && addressPreset(route, search, hash) === "conversation";
+function WholeBars({ contents }: { readonly contents: boolean }): ReactNode {
+  const dock = useComingDockWidth();
   return (
-    <div className="flex min-h-dvh flex-col">
+    <div>
+      <HeadBars />
+      <div className="flex min-w-0 items-start">
+        <div className={`min-w-0 flex-1 ${PAGE_INSET}`}>
+          <BodyBars contents={contents} />
+        </div>
+        {dock === undefined ? null : (
+          <div className="hidden shrink-0 min-[1280px]:block" style={dock} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function HeadBars(): ReactNode {
+  return (
+    <div data-testid="issue-loading-head">
       <div className={`pt-2 pb-1 min-[761px]:pb-0 ${HEAD_INSET}`}>
         <div className="flex h-9 items-center gap-2 md:h-7">
           <Skeleton className="w-9 md:hidden" line="title" />
@@ -62,30 +83,37 @@ function FrameBars(): ReactNode {
         </div>
       </div>
       <div
-        className={`box-content flex h-11 items-center gap-3 border-b any-pointer-coarse:h-12 md:h-9 md:any-pointer-coarse:h-14 md:any-pointer-coarse:pb-2 ${HEAD_INSET} ${pageLineBorder}`}
+        className={`box-content flex h-11 items-center gap-3 border-b max-[761px]:h-2 any-pointer-coarse:h-12 any-pointer-coarse:max-[761px]:h-2 md:h-9 md:any-pointer-coarse:h-13 md:any-pointer-coarse:pb-2 ${HEAD_INSET} ${pageLineBorder}`}
       >
         <Skeleton className="w-12 max-[761px]:hidden" />
         <Skeleton className="w-32 max-[761px]:hidden" />
-        <Skeleton className="w-14" />
-        <Skeleton className="w-24" />
+        <Skeleton className="w-14 max-[761px]:hidden" />
+        <Skeleton className="w-24 max-[761px]:hidden" />
       </div>
+    </div>
+  );
+}
+
+function BodyBars({ contents }: { readonly contents: boolean }): ReactNode {
+  return (
+    <div className="@container/tab" data-testid="issue-loading-body">
       <div
-        className={`box-content flex h-13 items-center gap-2 border-b md:h-11 xl:h-8.25 ${PAGE_INSET} ${pageLineBorder}`}
+        className={`box-content flex h-11 min-w-0 items-center gap-2 border-b md:max-[1025px]:h-9 min-[1025px]:h-7 md:any-pointer-coarse:mb-2 ${pageLineBorder}`}
       >
-        <Skeleton className="flex-1 md:max-w-36 xl:hidden" line="title" />
-        {contents ? <Skeleton className="w-20 lg:hidden" line="title" /> : null}
-        <div className="flex min-w-0 gap-6 overflow-hidden pl-3 max-xl:hidden">
+        <Skeleton className="w-36 min-[1025px]:hidden" line="title" />
+        {contents ? <Skeleton className="ml-auto w-18 lg:hidden" line="title" /> : null}
+        <div className="hidden min-w-0 gap-6 overflow-hidden pl-2 min-[1025px]:flex">
           {TABS.map((tab) => (
             <Skeleton className="w-20 shrink-0" key={tab} />
           ))}
         </div>
-        <Skeleton className="w-18 min-[480px]:hidden" line="title" />
-        <Skeleton className="ml-auto w-12 max-md:hidden" />
+        <Skeleton className="ml-auto hidden w-12 shrink-0 min-[1025px]:block" />
       </div>
-      <div className="flex min-w-0 flex-1">
+      <div className="flex min-w-0 items-stretch">
         {contents ? (
           <div
-            className={`w-[25vw] max-w-105 min-w-70 shrink-0 border-r p-3 max-lg:hidden ${pageLineBorder} ${pagePaneBg}`}
+            className={`hidden shrink-0 border-r p-3 ${CONTENTS_BESIDE} ${pageLineBorder} ${pagePaneBg}`}
+            data-testid="issue-loading-contents"
           >
             {ENTRIES.map((width) => (
               <div className="flex h-8 items-center" key={width}>
@@ -94,15 +122,13 @@ function FrameBars(): ReactNode {
             ))}
           </div>
         ) : null}
-        <div className={`min-w-0 flex-1 pt-3 ${PAGE_INSET}`}>
-          <div className="mx-auto max-w-250">
-            {ROWS.map(([title, words]) => (
-              <div className="flex flex-col gap-2 pb-4 pl-6" key={`${title} ${words}`}>
-                <Skeleton className={title} />
-                <Skeleton className={words} />
-              </div>
-            ))}
-          </div>
+        <div className="min-w-0 flex-1 pt-3">
+          {ROWS.map(([title, words]) => (
+            <div className="flex flex-col gap-2 pb-4 pl-6" key={`${title} ${words}`}>
+              <Skeleton className={title} />
+              <Skeleton className={words} />
+            </div>
+          ))}
         </div>
       </div>
     </div>

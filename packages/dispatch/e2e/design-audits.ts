@@ -113,8 +113,9 @@ export function pressFaults(control: Locator, neighbours: string): Promise<strin
         );
       }
       const edge = element.clientLeft + 1;
+      const rim = element.clientTop + 1;
       for (const x of [own.left + edge, own.left + own.width / 2, own.right - edge]) {
-        for (const y of [own.top + 1, own.top + own.height / 2, own.bottom - 1]) {
+        for (const y of [own.top + rim, own.top + own.height / 2, own.bottom - rim]) {
           const hit = document.elementFromPoint(x, y);
           if (hit === null || !element.contains(hit)) {
             faults.push(

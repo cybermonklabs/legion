@@ -1,5 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
+import { nextFrames } from "./frames";
+
 /** A tab of the issue page's one row that holds the conversation or a document drawn from it. */
 export type IssueView = "Conversation" | "Spec" | "Verification" | "Decisions" | "Plan";
 
@@ -19,6 +21,18 @@ export async function expectView(page: Page, view: IssueView): Promise<void> {
   await expect(viewTab(page, view)).toHaveAttribute("aria-selected", "true");
 }
 
+export async function expectOpenTab(page: Page, name: string): Promise<void> {
+  const row = page.getByTestId("issue-tabs");
+  const words = new RegExp(`^${name}(?:\\s*\\d+)?$`, "u");
+  await expect(
+    row
+      .getByRole("tab", { name: words, selected: true })
+      .or(row.getByRole("button", { name: words }))
+      .filter({ visible: true }),
+    `${name} is not the open tab`
+  ).toHaveCount(1);
+}
+
 export async function openView(page: Page, view: IssueView): Promise<void> {
   const tab = viewTab(page, view);
   if ((await tab.getAttribute("aria-selected")) !== "true") await tab.click();
@@ -33,4 +47,22 @@ export function writtenPlanStep(page: Page, words: string): Locator {
     .getByTestId("plan-tab")
     .getByRole("textbox", { name: "Document editor" })
     .getByText(words, { exact: true });
+}
+
+export async function settledPlace(
+  page: Page
+): Promise<{ address: string; steps: number; y: number }> {
+  const read = () =>
+    page.evaluate(() => ({
+      address: location.pathname + location.search + location.hash,
+      steps: history.length,
+      y: Math.round(window.scrollY),
+    }));
+  let now = await read();
+  await expect(async () => {
+    now = await read();
+    await nextFrames(page);
+    expect(await read()).toEqual(now);
+  }).toPass();
+  return now;
 }

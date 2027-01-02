@@ -67,8 +67,9 @@ function TreeMapView({
               </span>
               {entry.requirements === 0 ? null : (
                 <span
+                  aria-label={TREE_WORDS.requirements(entry.requirements)}
                   className="flex shrink-0 items-center gap-1 text-xs font-semibold text-page-statement"
-                  title={TREE_WORDS.requirements(entry.requirements)}
+                  role="img"
                 >
                   <span aria-hidden className="size-1.5 rounded-xs bg-page-statement" />
                   {entry.requirements}

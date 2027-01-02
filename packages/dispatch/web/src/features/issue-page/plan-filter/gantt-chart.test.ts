@@ -1,13 +1,14 @@
 import { expect, setSystemTime, test } from "bun:test";
 import type { ArtifactBlock, BlockAttributeValue, IssueDetails } from "@legion/contracts";
 
-import { artifact, issueDetails, node } from "../decisions-filter/decisions-fixtures";
+import { estimateMinutes, estimateWords } from "../../../lib/estimate";
+import { artifact, issueDetails, node } from "../issue-read-fixtures";
 import type { NodeChip, TreeNode } from "../issue-tree";
 import { BLOCK_ATTRIBUTE_LABELS } from "../page-words";
 import { blockNodeId } from "../statement-rules";
 import { childIssue, TIMELINE_NOW, timelineRun, timelineTask } from "../timeline/timeline-fixture";
 import { SHAPE_MIN_WIDTH, spanStyle } from "./GanttTimeMarks";
-import { childTask, estimateMinutes, estimateWords, planTaskRows } from "./gantt-rows";
+import { childTask, planTaskRows } from "./gantt-rows";
 
 const PLAN_SLUG = "plan-md";
 

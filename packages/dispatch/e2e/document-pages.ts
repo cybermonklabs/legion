@@ -10,7 +10,6 @@ import {
 } from "./api";
 import { documentEditor, type PageReading, placeCaret } from "./editor";
 import { versionPath } from "./file-kinds";
-import { settingsDrawn } from "./settings-drawn";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
 
@@ -130,16 +129,6 @@ export const DOCUMENT_PAGES_WITHOUT_MENUS = {
     const document = await seedSpec(markdown);
     await patchIssue(document.owner.issue, { status: "done" });
     return document;
-  },
-  newIssuePage: async (page: Page, markdown: string) => {
-    const document = await seedSpec(markdown);
-    await page.goto("/settings");
-    await settingsDrawn(page);
-    await page
-      .getByRole("region", { name: "Preview" })
-      .getByRole("checkbox", { exact: true, name: "New issue page" })
-      .check();
-    return { ...document, path: `/issues/${document.owner.issue}/conversation` };
   },
 };
 

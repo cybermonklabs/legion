@@ -1,9 +1,13 @@
 import type { Actor } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
-import type { MarginSection } from "../web/src/features/issue-page/page-structure";
+import {
+  PROPERTY_GROUP_NAMES,
+  type PropertyGroupName,
+} from "../web/src/features/issue-page/page-structure";
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { PAGE_SIZE } from "../web/src/features/issue-page/show-more-fixture";
+import { COUNT_THEM } from "../web/src/features/issue-page/sidebar/people-lists";
 import { setLiveSessions } from "./agents";
 import {
   claimIssue,
@@ -27,6 +31,7 @@ import {
   syncArchitectureSource,
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { actionsControl, actionsMenu, issueHeader } from "./issue-page-p";
 import { onBody } from "./keyboard-issue";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
 import { isLiveSocketUrl } from "./live-socket-watch";
@@ -35,18 +40,62 @@ export function marginSlot(page: Page): Locator {
   return page.getByTestId("issue-margin");
 }
 
-export function marginSection(page: Page, section: MarginSection): Locator {
+export function marginSection(page: Page, section: string): Locator {
   return marginSlot(page).locator(`[data-margin-section="${section}"]`);
 }
 
-export function marginSectionDisclosure(page: Page, section: MarginSection): Locator {
+export function marginSectionDisclosure(page: Page, section: string): Locator {
   return marginSection(page, section).getByRole("button").first();
 }
 
+export function propertyGroups(page: Page): Locator {
+  return marginSlot(page).getByTestId("issue-property-groups");
+}
+
+export function propertyGroup(page: Page, group: PropertyGroupName): Locator {
+  return propertyGroups(page).locator(`section#issue-property-group-${group}`);
+}
+
+export function propertyGroupHeading(page: Page, group: PropertyGroupName): Locator {
+  return propertyGroup(page, group)
+    .getByRole("heading", { level: 2 })
+    .getByRole("button", { exact: true, name: PROPERTY_GROUP_NAMES[group] });
+}
+
+function wholeText(words: string): RegExp {
+  return new RegExp(`^\\s*${words.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`);
+}
+
 export function detailsRow(page: Page, label: string): Locator {
-  return marginSlot(page)
-    .locator("[data-margin-section] > div > div")
-    .filter({ has: page.getByText(label, { exact: true }) });
+  return propertyGroups(page)
+    .locator("section > dl > div")
+    .filter({ has: page.locator("dt", { hasText: wholeText(label) }) });
+}
+
+export function rowValue(row: Locator): Locator {
+  return row.locator(":scope > dd");
+}
+
+export function showAllName(hidden: number, total: number, label: string): string {
+  return `+${hidden}, show all ${total} ${label}`;
+}
+
+export function countControl(page: Page, label: "collaborators"): Locator {
+  const words = PROPERTY_LABELS[label];
+  return detailsRow(page, words).getByRole("button", {
+    name: new RegExp(`^(${COUNT_THEM}|${words} \\d+)$`),
+  });
+}
+
+export async function openAgentsFollowing(page: Page): Promise<Locator> {
+  await actionsControl(page).click();
+  await actionsMenu(page)
+    .getByRole("menuitem")
+    .filter({ hasText: CONTROL_LABELS.agents_following })
+    .click();
+  return issueHeader(page)
+    .getByTestId("issue-following")
+    .getByRole("region", { exact: true, name: "Subscribed agents" });
 }
 
 export async function liveUpdateTakesTheParentLink(
@@ -67,16 +116,26 @@ export async function liveUpdateTakesTheParentLink(
     .toBe(true);
 }
 
-export function addControl(page: Page): Locator {
-  return marginSlot(page).getByRole("button", { exact: true, name: CONTROL_LABELS.add });
-}
-
 export function pinsList(page: Page): Locator {
   return page.getByTestId("issue-pins");
 }
 
+export function filesControl(page: Page): Locator {
+  return detailsRow(page, PROPERTY_LABELS.files).getByRole("button", {
+    name: new RegExp(`^${PROPERTY_LABELS.files} \\d+$`),
+  });
+}
+
 export function filesList(page: Page): Locator {
   return marginSlot(page).getByTestId("issue-files");
+}
+
+export async function openFilesList(page: Page): Promise<Locator> {
+  const control = filesControl(page);
+  await expect(control, "Details draws no count of the files and documents").toBeVisible();
+  if ((await control.getAttribute("aria-expanded")) !== "true") await control.click();
+  await expect(filesList(page), "the count of the files opened no list").toBeVisible();
+  return filesList(page);
 }
 
 export const PROJECT = "DET";
@@ -200,6 +259,7 @@ export async function seedDetailsIssue(): Promise<DetailsSeed> {
   await createAsk(one.key, { question: QUESTION }, asPlanner);
   const pinned = await createComment(one.key, {
     body: "**The pinned** comment's first line.\nIts second line, which Pinned does not draw.",
+    under: `dispatch://${one.key}`,
   });
   const events = await getIssueEvents(one.key);
   const event = events[0];

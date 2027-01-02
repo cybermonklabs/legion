@@ -105,7 +105,7 @@ export const ConversationTab = memo(function ConversationTab({
   visible,
 }: ConversationTabProps): ReactNode {
   const queryClient = useQueryClient();
-  const sendKey = useMemo(() => issueComposerKey(issueKey, false), [issueKey]);
+  const sendKey = useMemo(() => issueComposerKey(issueKey), [issueKey]);
   const { sending: composerSending, sendingNow } = useSending(sendKey);
   const store = useHeldSends();
   const heldCardReplies = useHeldSendsUnder(threadRepliesSendKey(sendKey));
@@ -160,7 +160,7 @@ export const ConversationTab = memo(function ConversationTab({
     sendKey,
     sendingNow,
   });
-  const documentQuote = useIssueDocumentQuote(issueKey, false, () => {
+  const documentQuote = useIssueDocumentQuote(issueKey, () => {
     if (!visible || loading) return false;
     if (phone.id !== undefined) phone.hide();
     return true;

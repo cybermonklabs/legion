@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Plan keeps the task that `?task=` names in view with its runs open when the words of `?q=` are not
+  in it, on today's page and on the new issue page, and the address keeps `?q=`. On the new page
+  this also holds for the runs of a task that the plan does not hold. Before, such an address said
+  "Nothing here holds these words" and hid the runs it named.
+time: 2027-01-02T08:48:59Z
+custom:
+  Issue: INFRA-1253

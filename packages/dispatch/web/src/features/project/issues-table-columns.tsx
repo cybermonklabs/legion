@@ -13,7 +13,7 @@ import { rangeWords } from "../../components/RangeFilter";
 import { TruncatedText } from "../../components/TruncatedText";
 import type { LayoutColumns } from "../../components/table-layout";
 import { issueNumber, issueProject } from "../../lib/issue-key";
-import { type IssueStatus, issueStatuses, statusLabel } from "../../lib/issue-status";
+import { type IssueStatus, statusLabel, statusRank } from "../../lib/issue-status";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -194,9 +194,7 @@ const renderings = (
   status: {
     header: "Status",
     accessorFn: (item) => item.issue.status,
-    sortingFn: (a, b) =>
-      issueStatuses.indexOf(a.original.issue.status as IssueStatus) -
-      issueStatuses.indexOf(b.original.issue.status as IssueStatus),
+    sortingFn: (a, b) => statusRank(a.original.issue.status) - statusRank(b.original.issue.status),
     cell: ({ getValue }) => {
       const status = getValue<IssueStatus>();
       const label = statusLabel(status);

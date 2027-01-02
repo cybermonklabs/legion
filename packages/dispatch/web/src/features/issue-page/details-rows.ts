@@ -20,12 +20,26 @@ export const detailsEditor: Readonly<Record<string, string>> = freeze({
   [DETAILS_OPENER_ATTRIBUTE]: "editor",
 });
 
-export type DetailsRow = "collaborators" | "labels" | "parent" | "route";
+export type DetailsRow =
+  | "assignee"
+  | "blocked-by"
+  | "claim"
+  | "collaborators"
+  | "due-date"
+  | "labels"
+  | "parent"
+  | "repository"
+  | "route";
 
 const MARKS_ITS_OPENER: Readonly<Record<DetailsRow, boolean>> = {
+  assignee: false,
+  "blocked-by": false,
+  claim: false,
   collaborators: false,
+  "due-date": false,
   labels: false,
   parent: true,
+  repository: false,
   route: true,
 };
 

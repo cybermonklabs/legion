@@ -1,29 +1,14 @@
-import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
+import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { settle } from "../../__tests__/fake-clock";
 import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ChildrenTab } from "./ChildrenTab";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
-});
-
-let getIssueMap: Mock<typeof api.getIssueMap>;
-
-beforeEach(() => {
-  getIssueMap = spyOn(api, "getIssueMap").mockResolvedValue({
-    arrows: [],
-    lanes: [],
-    outside: [],
-  });
-});
-
-afterEach(() => {
-  getIssueMap.mockRestore();
 });
 
 const issue: IssueDetails = {
@@ -107,12 +92,6 @@ function renderChildren() {
   );
 }
 
-async function loadMapChunk(): Promise<void> {
-  await act(async () => {
-    await import("../issue-map/IssueMap");
-  });
-}
-
 test("ChildrenTab shows each child's subtree progress, activity, and PR link", async () => {
   const githubRest = spyOn(api, "githubRest").mockRejectedValue(
     new ApiError(404, { code: "GITHUB_APP_NOT_INSTALLED", error: "no installation" })
@@ -134,53 +113,12 @@ test("ChildrenTab shows each child's subtree progress, activity, and PR link", a
     const branch = screen.getByRole("link", { name: "CORE-2 · Branch" }) as HTMLAnchorElement;
     expect(branch.getAttribute("href")).toBe("/issues/CORE-2");
   } finally {
-    await loadMapChunk();
     view.unmount();
     githubRest.mockRestore();
   }
 });
 
-test("an issue with children shows the list without reading or drawing its map", async () => {
-  getIssueMap.mockResolvedValue({
-    arrows: [],
-    lanes: [
-      {
-        cards: [
-          {
-            active_at: "2026-09-15T12:00:00Z",
-            column: 0,
-            key: "CORE-2",
-            priority: null,
-            priority_from: null,
-            resolved_priority: null,
-            status: "in_progress",
-            subtree_done: 1,
-            subtree_total: 2,
-            title: "Branch",
-          },
-        ],
-        head: null,
-      },
-    ],
-    outside: [],
-  });
-  const githubRest = spyOn(api, "githubRest").mockRejectedValue(
-    new ApiError(404, { code: "GITHUB_APP_NOT_INSTALLED", error: "no installation" })
-  );
-  const view = renderChildren();
-  try {
-    await loadMapChunk();
-    await settle();
-    expect(getIssueMap).not.toHaveBeenCalled();
-    expect(screen.queryByTestId("issue-map")).toBeNull();
-    expect(screen.getByRole("list").children).toHaveLength(2);
-  } finally {
-    view.unmount();
-    githubRest.mockRestore();
-  }
-});
-
-test("an issue with no children draws no map, and reads none", async () => {
+test("an issue with no children says so", async () => {
   const view = render(
     <MemoryRouter>
       <QueryClientProvider
@@ -192,9 +130,6 @@ test("an issue with no children draws no map, and reads none", async () => {
   );
   try {
     screen.getByText("No child issues");
-    await settle();
-    expect(screen.queryByTestId("issue-map")).toBeNull();
-    expect(getIssueMap).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }

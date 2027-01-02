@@ -6,6 +6,7 @@ import { focusManager, QueryClient, QueryClientProvider } from "@tanstack/react-
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { issueSummary } from "../../__tests__/issue-picks";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
@@ -19,7 +20,6 @@ import { APP_QUERY_DEFAULTS } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { classifyIssueQueryParagraph, DocumentParagraphs } from "../doc/document-paragraphs";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { parseIssueListReference } from "../refs/routes";

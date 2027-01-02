@@ -1,10 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import type { Subscriber } from "@legion/contracts";
+import { Property } from "@legion/design/compositions";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { statesOf } from "../../__tests__/registry-states";
 import { signedInClient } from "../../__tests__/reloaded-write";
@@ -23,10 +25,8 @@ import { buildIssuePath } from "../refs/page-routes";
 import { standsFailed } from "../refs/reference-target";
 import { SendStoppedError } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
 import { DetailsErrorLine, retryRead } from "./details-error";
-import { Row } from "./details-leaves";
 import {
   DETAILS_ATTRIBUTE,
   type MarginFill,
@@ -34,6 +34,7 @@ import {
   useMarginDrawer,
 } from "./margin-slot";
 import { CONTROL_LABELS } from "./page-words";
+import { rowMarks } from "./sidebar/group-parts";
 
 const PAGE = "the page";
 
@@ -771,9 +772,9 @@ test.each(["property", "card", "pin"] as const)(
           ) : null;
         if (kind === "property") {
           return (
-            <Row key={id} label={id}>
+            <Property key={id} label={id} marks={rowMarks(id)}>
               {retry}
-            </Row>
+            </Property>
           );
         }
         if (kind === "card") {

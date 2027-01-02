@@ -8,7 +8,6 @@ import {
 } from "@legion/contracts";
 import { expect, type Locator } from "@playwright/test";
 
-import { BOX_PICKER_LINES, CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
 import { type FakeSession, getBusEvents, getSentMessages, setLiveSessions } from "./agents";
 import {
@@ -168,29 +167,6 @@ export const BUS_BOXES: readonly DispatchWritingBox[] = coveredBoxes().filter((b
   rowsOfBox(box).some((row) => BUS_WRITES.includes(row.write))
 );
 
-interface OwnWords {
-  readonly empty: string;
-  readonly targets: string;
-}
-
-const OWN_WORDS: Partial<Record<DispatchWritingBox, OwnWords>> = {
-  "issue-page-composer": {
-    empty: BOX_PICKER_LINES.empty,
-    targets: CONTROL_LABELS.composer_mentioned,
-  },
-};
-
-async function ownWordsOf(field: Locator): Promise<OwnWords | undefined> {
-  for (const [box, own] of Object.entries(OWN_WORDS)) {
-    const reach = rowsOfBox(box as DispatchWritingBox)[0]?.reach;
-    if (own === undefined || reach === undefined) continue;
-    if (await field.evaluate((node, selector) => node.closest(selector) !== null, reach)) {
-      return own;
-    }
-  }
-  return undefined;
-}
-
 async function expectDoors(field: Locator): Promise<void> {
   await keyboardOnly(field);
   await openRefPicker(field, SCROLL_QUERY);
@@ -204,12 +180,6 @@ async function expectDoors(field: Locator): Promise<void> {
   }
   await field.fill("");
   const empty = await openRefPicker(field, `[[${NO_MATCH}`);
-  const own = await ownWordsOf(field);
-  if (own !== undefined) {
-    await expect(empty.getByTestId("ref-picker-empty")).toHaveText(own.empty);
-    await field.fill("");
-    return;
-  }
   await expect(empty.getByTestId("ref-picker-empty")).toHaveText(REF_PICKER_WORDS.empty);
   await field.fill("");
 }
@@ -564,23 +534,6 @@ export async function expectDeliveryClaim(
   const list = refPicker(page);
   await expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS["@"]);
   await field.press("Enter");
-  const own = OWN_WORDS[box];
-  if (own !== undefined) {
-    const named = page.getByRole("list", { name: own.targets });
-    if (sends === null) {
-      await expect(named).toHaveCount(0);
-      if (bus && send !== undefined) {
-        await sendAndHold(await typeDeliveredWords(), send);
-        return;
-      }
-      await field.fill("");
-      held.add(`${box}/${write}`);
-      return;
-    }
-    await expect(named).toHaveText(SESSION.title);
-    await sendAndHold(await typeDeliveredWords(), sends);
-    return;
-  }
   const targets = page.getByRole("list", { name: "Mention targets" });
   if (sends === null) {
     await expect(targets).toHaveCount(0);

@@ -115,7 +115,7 @@ function moveFocus(event: KeyboardEvent<HTMLElement>) {
   if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
     return;
   }
-  const tabs = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]')];
+  const tabs = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]:not([inert])')];
   const current = tabs.indexOf(event.target as HTMLElement);
   if (current === -1) return;
   let next: number;
@@ -160,16 +160,25 @@ export type TabProps = Omit<ComponentPropsWithRef<"button">, "disabled" | "type"
   readonly value: string;
 };
 
-export function Tab({ className, id, onClick, onFocus, onKeyDown, value, ...props }: TabProps) {
+export function Tab({
+  className,
+  id,
+  inert,
+  onClick,
+  onFocus,
+  onKeyDown,
+  value,
+  ...props
+}: TabProps) {
   const { join, panelId, select, selected, setStop, setTabId, stop } = useTabs();
   const ownId = useId();
   const tabId = id ?? ownId;
   const active = value === selected;
   useShownId(tabId, active, setTabId);
   useLayoutEffect(() => {
-    const element = document.getElementById(tabId);
+    const element = inert ? null : document.getElementById(tabId);
     return element === null ? undefined : join({ element, value });
-  }, [join, tabId, value]);
+  }, [inert, join, tabId, value]);
   return (
     <button
       aria-controls={active ? panelId : undefined}
@@ -180,6 +189,7 @@ export function Tab({ className, id, onClick, onFocus, onKeyDown, value, ...prop
       className={`${CONTROL_FACE} ${CONTROL_TARGET} any-pointer-coarse:before:mt-px inline-flex min-w-11 shrink-0 items-center justify-center gap-2 whitespace-nowrap border-b-2 border-transparent px-2 text-sm text-text-muted aria-selected:border-focus aria-selected:font-semibold aria-selected:text-primary dark:aria-selected:text-accent ${className ?? ""}`}
       data-design-focus=""
       id={tabId}
+      inert={inert}
       onClick={(event) => {
         onClick?.(event);
         const refused = event.currentTarget.getAttribute("aria-disabled") === "true";

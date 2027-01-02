@@ -12,6 +12,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { onFakeClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
@@ -25,10 +26,9 @@ import { DispatchQueryClient } from "../../api/query-client";
 import type { ThreadTurn } from "../inbox/ThreadBody";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { resetPinState } from "../issue/pin-write";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import commentBody from "../issue-page/threads/fixtures/comment-head.json";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { commentQuery } from "../refs/reference-target";
+import commentBody from "./fixtures/comment-head.json";
 import { ConversationPin, NewThreadPane, useThreadActions } from "./ThreadActions";
 
 const ISSUE = "CORE-1";

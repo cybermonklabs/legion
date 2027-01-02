@@ -1,26 +1,9 @@
-import type {
-  Actor,
-  ArtifactBlock,
-  Ask,
-  AskWithTrees,
-  Comment,
-  CommentWithTrees,
-  DisplayTree,
-  IssueCheckResults,
-  IssueChild,
-  IssueCoverage,
-  IssueDecisions,
-  IssueDetails,
-  ReferenceTarget,
-} from "@legion/contracts";
-import { storedReading } from "../decision-card/stored-reading";
+import type { Actor, DisplayTree, IssueChild } from "@legion/contracts";
 import type { ReferenceNameReading } from "../refs/reference-names";
 import type { TextSource } from "../refs/text-references";
 import { firstWordedBlock, wordsOf } from "../refs/tree-fragment";
 import type { GapKind, NodeState, NodeType } from "./page-words";
 import { titleReading } from "./statement-rules";
-import { treeContext } from "./target-naming";
-import { type Draft, treeDrafts } from "./tree-drafts";
 
 export interface NodeChip {
   readonly ambiguous?: true;
@@ -78,20 +61,6 @@ export interface ParentLine {
   readonly type: NodeType;
 }
 
-export function parentLineOf(node: TreeNode): ParentLine {
-  return {
-    ...(node.deletedAt === undefined ? {} : { deletedAt: node.deletedAt }),
-    ...(node.deletedBy === undefined ? {} : { deletedBy: node.deletedBy }),
-    ...(node.editedAt === undefined ? {} : { editedAt: node.editedAt }),
-    id: node.id,
-    ...(node.reference === undefined ? {} : { reference: node.reference }),
-    ...(node.source === undefined ? {} : { source: node.source }),
-    text: node.text,
-    ...(node.tree === undefined ? {} : { tree: node.tree }),
-    type: node.type,
-  };
-}
-
 export interface TreeNode {
   readonly alsoUnder: readonly NodeChip[];
   readonly answer?: NodeAnswer;
@@ -131,31 +100,6 @@ export function isStatement(node: Pick<TreeNode, "statement">): boolean {
   return node.statement === true;
 }
 
-export function isCheck(node: Pick<TreeNode, "state" | "type">): boolean {
-  return node.type === "check" && node.state !== undefined;
-}
-
-export interface DocumentBlocks {
-  readonly artifactId: string;
-  readonly blocks: readonly ArtifactBlock[];
-}
-
-export type TreeAsk = Omit<Ask, "answer" | "options" | "resolution"> &
-  Pick<AskWithTrees, "answer" | "options" | "question_tree" | "resolution">;
-
-export interface IssueTreeReads {
-  readonly asks?: readonly TreeAsk[];
-  readonly coverage?: IssueCoverage;
-  readonly decisions?: IssueDecisions;
-  readonly comments?: readonly (Comment &
-    Pick<CommentWithTrees, "body_tree" | "question_document">)[];
-  readonly documents?: readonly DocumentBlocks[];
-  readonly issue: IssueDetails;
-  readonly results?: IssueCheckResults;
-  readonly targets?: readonly ReferenceTarget[];
-  readonly viewer?: string;
-}
-
 export function nodeWords(node: TreeNode): string {
   if (node.type === "issue") {
     const title = node.text;
@@ -180,169 +124,4 @@ export function lineReading(node: {
   if (node.tree === undefined) return { markdown: node.text };
   const block = firstWordedBlock(node.tree);
   return block === undefined ? { none: true } : { tree: block };
-}
-
-export function lineWordsRaw(node: {
-  readonly text: string;
-  readonly tree?: DisplayTree;
-  readonly type?: NodeType;
-}): string {
-  if (node.type === "issue" || node.type === "child_issue") {
-    return firstBlockWordsRaw(titleReading(node.text)).replace(/\s+/gu, " ").trim();
-  }
-  if (node.tree !== undefined) return firstBlockWordsRaw(node.tree);
-  return firstBlockWordsRaw(storedReading(node.text, node)).replace(/\s+/gu, " ").trim();
-}
-
-export function firstBlockWordsRaw(reading: DisplayTree): string {
-  const block = firstWordedBlock(reading);
-  return block === undefined ? "" : wordsOf(block);
-}
-
-export function buildIssueTree(reads: IssueTreeReads): TreeNode {
-  const context = treeContext(reads);
-  return assemble(reads.issue, [...treeDrafts(reads, context).values()], context.chipOf);
-}
-
-export function heldBy(children: readonly TreeNode[]): number {
-  return children.reduce((held, child) => held + child.held + 1, 0);
-}
-
-function drawOrder(one: Draft, other: Draft): number {
-  return one.order - other.order || one.id.localeCompare(other.id);
-}
-
-function assemble(
-  issue: IssueDetails,
-  drafts: readonly Draft[],
-  chipOf: (reference: string) => NodeChip
-): TreeNode {
-  const key = issue.key;
-  const byParent = new Map<string, Draft[]>();
-  const references = new Map<string, string>();
-  const known = new Set(drafts.map((draft) => draft.id));
-  const placements = new Map<string, readonly string[]>();
-  for (const draft of drafts) {
-    references.set(draft.id, draft.reference ?? draft.id);
-    const named = [...new Set(draft.parents)].filter((parent) => known.has(parent));
-    placements.set(draft.id, named.length === 0 ? [key] : named);
-  }
-  bringHome(key, drafts, placements);
-  for (const draft of drafts) {
-    for (const parent of placements.get(draft.id) ?? []) {
-      const siblings = byParent.get(parent);
-      if (siblings === undefined) byParent.set(parent, [draft]);
-      else siblings.push(draft);
-    }
-  }
-  const childrenOf = (id: string, above: readonly string[]): readonly TreeNode[] =>
-    (byParent.get(id) ?? [])
-      .filter((child) => child.id !== id && !above.includes(child.id))
-      .sort(drawOrder)
-      .map((child) => build(child, id, [...above, id]));
-  const build = (draft: Draft, parent: string, above: readonly string[]): TreeNode => {
-    const children = childrenOf(draft.id, above);
-    const parents = placements.get(draft.id) ?? [];
-    const others = parents.filter((one) => one !== parent);
-    return {
-      alsoUnder: others.map((one) => chipOf(references.get(one) ?? one)),
-      ...(draft.answer === undefined ? {} : { answer: draft.answer }),
-      ...(draft.at === undefined ? {} : { at: draft.at }),
-      ...(draft.author === undefined ? {} : { author: draft.author }),
-      children,
-      chips: draft.chips,
-      ...(draft.counts === undefined ? {} : { counts: draft.counts }),
-      ...(draft.decisionBlock === undefined ? {} : { decisionBlock: draft.decisionBlock }),
-      ...(draft.deletedAt === undefined ? {} : { deletedAt: draft.deletedAt }),
-      ...(draft.deletedBy === undefined ? {} : { deletedBy: draft.deletedBy }),
-      ...(draft.editedAt === undefined ? {} : { editedAt: draft.editedAt }),
-      facts: draft.facts,
-      gaps: draft.gaps,
-      held: heldBy(children),
-      id: draft.id,
-      ...(draft.child === undefined ? {} : { child: draft.child }),
-      ...(draft.keptBy === undefined ? {} : { keptBy: draft.keptBy }),
-      ...(draft.multiple === undefined ? {} : { multiple: draft.multiple }),
-      ...(draft.options === undefined ? {} : { options: draft.options }),
-      question: draft.question,
-      ...(draft.reference === undefined ? {} : { reference: draft.reference }),
-      replaced: draft.replaced,
-      ...(draft.source === undefined ? {} : { source: draft.source }),
-      ...(draft.state === undefined ? {} : { state: draft.state }),
-      ...(draft.statement === undefined ? {} : { statement: draft.statement }),
-      text: draft.text,
-      transcluded: parents.indexOf(parent) > 0,
-      ...(draft.tree === undefined ? {} : { tree: draft.tree }),
-      type: draft.type,
-      ...(draft.unsure === undefined ? {} : { unsure: draft.unsure }),
-      waiting: draft.waiting,
-    };
-  };
-  const children = childrenOf(key, [key]);
-  return {
-    alsoUnder: [],
-    at: issue.created_at,
-    ...(issue.created_by === null ? {} : { author: issue.created_by }),
-    children,
-    chips: [],
-    facts: [],
-    gaps: [],
-    held: heldBy(children),
-    id: key,
-    question: false,
-    replaced: false,
-    text: issue.title,
-    transcluded: false,
-    type: "issue",
-    waiting: false,
-  };
-}
-
-function bringHome(
-  key: string,
-  drafts: readonly Draft[],
-  placements: Map<string, readonly string[]>
-): void {
-  const below = new Map<string, string[]>();
-  for (const draft of drafts) {
-    for (const parent of placements.get(draft.id) ?? []) {
-      const siblings = below.get(parent);
-      if (siblings === undefined) below.set(parent, [draft.id]);
-      else siblings.push(draft.id);
-    }
-  }
-  const reached = new Set<string>([key]);
-  const walk = (from: string): void => {
-    const queue = [from];
-    for (;;) {
-      const id = queue.pop();
-      if (id === undefined) return;
-      for (const child of below.get(id) ?? []) {
-        if (reached.has(child)) continue;
-        reached.add(child);
-        queue.push(child);
-      }
-    }
-  };
-  walk(key);
-  const ordered = [...drafts].sort(drawOrder);
-  const inRing = (id: string): boolean => {
-    const seen = new Set<string>();
-    const queue = [...(placements.get(id) ?? [])];
-    for (;;) {
-      const above = queue.pop();
-      if (above === undefined) return false;
-      if (above === id) return true;
-      if (seen.has(above)) continue;
-      seen.add(above);
-      queue.push(...(placements.get(above) ?? []));
-    }
-  };
-  for (;;) {
-    const member = ordered.find((draft) => !reached.has(draft.id) && inRing(draft.id));
-    if (member === undefined) break;
-    placements.set(member.id, [key]);
-    reached.add(member.id);
-    walk(member.id);
-  }
 }

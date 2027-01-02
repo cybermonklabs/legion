@@ -1,15 +1,15 @@
 import { Button } from "@legion/design/ui";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
-import { type ReactNode, useRef } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { LIST_MORE_WORDS } from "../issue-page/details-leaves";
 import { FILTER_ROW_ATTRIBUTE } from "../issue-page/identity-block";
 import { type MarginDrawer, MarginSlotProvider } from "../issue-page/margin-slot";
-import { ReferencesSlot } from "../issue-page/slots/references";
-import { issue } from "../margin/margin-fixture";
 import { IssueFootReferences } from "./IssueReferencedBy";
 import { DETAILS, type Form, HEADER, ISSUE, newClient } from "./referenced-by-list-fixture";
+import { referencedByWindow } from "./referenced-by-pages";
 
 const KEY = ISSUE.id;
 
@@ -27,6 +27,7 @@ const CLOSED_DRAWER: MarginDrawer = {
 
 function Foot({ form, threads }: { form: Form; threads: boolean }): ReactNode {
   const views = useRef<HTMLButtonElement>(null);
+  const [pages] = useState(() => ({ window: referencedByWindow(), words: LIST_MORE_WORDS }));
   return (
     <>
       <div {...{ [FILTER_ROW_ATTRIBUTE]: "" }}>
@@ -39,14 +40,12 @@ function Foot({ form, threads }: { form: Form; threads: boolean }): ReactNode {
           </Button>
         </div>
       </div>
-      {form.page ? (
-        <ReferencesSlot
-          issue={{ ...issue, key: KEY }}
-          route={{ key: KEY, kind: threads ? "threads" : "issue" }}
-        />
-      ) : (
-        <IssueFootReferences handTo={() => views.current} issueKey={KEY} shown={!threads} />
-      )}
+      <IssueFootReferences
+        handTo={() => views.current}
+        issueKey={KEY}
+        pages={form.page ? pages : undefined}
+        shown={!threads}
+      />
     </>
   );
 }

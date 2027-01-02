@@ -15,7 +15,6 @@ export function ComposerForm({
   frameRef,
   heldSend,
   late,
-  outlined,
   pillsHold,
   pressCapture,
   submit,
@@ -28,7 +27,6 @@ export function ComposerForm({
   readonly frameRef: RefObject<HTMLDivElement | null>;
   readonly heldSend: boolean;
   readonly late: ComponentProps<typeof ComposerLateStatus> | undefined;
-  readonly outlined: boolean;
   readonly pillsHold: RefObject<((press: HeldPress) => void) | undefined>;
   readonly pressCapture: Pick<
     ReturnType<typeof usePressCapture>,
@@ -40,7 +38,6 @@ export function ComposerForm({
     <form
       aria-label={ariaLabel}
       className={className}
-      data-issue-composer={outlined ? "" : undefined}
       {...(heldSend ? ARM_ON_PRESS : undefined)}
       onClickCapture={(event) => {
         if (heldSend) ARM_ON_PRESS.onClickCapture(event);

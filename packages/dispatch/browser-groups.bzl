@@ -13,7 +13,7 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 83,
+        "seconds": 143,
         "specs": [
             "e2e/address-links.e2e.ts",
             "e2e/details-editors.e2e.ts",
@@ -21,16 +21,18 @@ BROWSER_REAL_GROUPS = [
             "e2e/list-item-heading.e2e.ts",
             "e2e/load-settled.e2e.ts",
             "e2e/margin-card-stack.e2e.ts",
+            "e2e/one-issue-page.e2e.ts",
             "e2e/poll-cut-role-states.e2e.ts",
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 65,
         "specs": [
             "e2e/agent-attach-file.e2e.ts",
             "e2e/inbox-card-measures.e2e.ts",
             "e2e/install.e2e.ts",
             "e2e/issue-map.e2e.ts",
+            "e2e/issue-page-children.e2e.ts",
             "e2e/unread-caret-redraws.e2e.ts",
         ],
     },
@@ -86,9 +88,10 @@ BROWSER_REAL_GROUPS = [
         ],
     },
     {
-        "seconds": 35,
+        "seconds": 80,
         "specs": [
             "e2e/agent-live-views.e2e.ts",
+            "e2e/open-in-document.e2e.ts",
             "e2e/reference-cards.e2e.ts",
         ],
     },
@@ -252,7 +255,6 @@ BROWSER_REAL_GROUPS = [
             "e2e/going-operators.e2e.ts",
             "e2e/handoffs.e2e.ts",
             "e2e/hover-preview.e2e.ts",
-            "e2e/issue-page-n-dialog-return.e2e.ts",
             "e2e/machines.e2e.ts",
             "e2e/margin-order.e2e.ts",
             "e2e/picture-link-click.e2e.ts",
@@ -299,7 +301,6 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/ask-back-one-press.e2e.ts",
-            "e2e/issue-page-g-view.e2e.ts",
         ],
     },
     {
@@ -351,7 +352,6 @@ BROWSER_REAL_GROUPS = [
         "seconds": 44,
         "specs": [
             "e2e/ask-concurrent-edit.e2e.ts",
-            "e2e/textarea-list-controls.e2e.ts",
         ],
     },
     {
@@ -553,7 +553,6 @@ BROWSER_REAL_GROUPS = [
         "seconds": 35,
         "specs": [
             "e2e/graph-store.e2e.ts",
-            "e2e/issue-page-q.e2e.ts",
         ],
     },
     {
@@ -917,34 +916,6 @@ BROWSER_SPLIT_SPECS = {
         "shards": [
             2061,
             2062,
-        ],
-    },
-    "e2e/issue-page-i.e2e.ts": {
-        "seconds": 215,
-        "shards": [
-            2063,
-            2064,
-            2065,
-            2066,
-            2067,
-            2068,
-            2069,
-        ],
-    },
-    "e2e/issue-page-j.e2e.ts": {
-        "seconds": 62,
-        "shards": [
-            2070,
-            2071,
-        ],
-    },
-    "e2e/issue-page-l.e2e.ts": {
-        "seconds": 133,
-        "shards": [
-            2072,
-            2073,
-            2074,
-            2075,
         ],
     },
     "e2e/issue-page-m.e2e.ts": {

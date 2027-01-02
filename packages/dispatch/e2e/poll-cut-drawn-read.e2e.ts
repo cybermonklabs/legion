@@ -1,33 +1,24 @@
 /** @stack real the sessions are the fake Envoy's registrations, which Dispatch's states read
- *  answers from; the issue pages, the Threads view and the agent workspace are the SPA's own,
+ *  answers from; the issue pages, the Threads tab and the agent workspace are the SPA's own,
  *  walked on the page's own clock while the page keeps a record of what it draws */
-import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { agentIn, writer } from "./agent-name";
 import { expectPane, openColumn, openRow, pane } from "./agent-workspace";
 import { boxSession, type FakeSession, setLiveSessions } from "./agents";
 import {
   claimIssue,
-  createAsk,
   createComment,
   createIssue,
   createProject,
   mintAgentToken,
   patchIssue,
 } from "./api";
-import { contentsPane, viewportAt } from "./issue-page";
+import { viewportAt } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
-import {
-  backToList,
-  CHOOSER,
-  NEW_THREAD,
-  newThreadPanel,
-  SELECTORS,
-  threadsList,
-  threadsPath,
-} from "./issue-page-threads";
+import { threadsPath } from "./issue-page-threads";
 import { navigateInApp } from "./sends";
 import { settledState } from "./settled";
 import { expect, type Page, test } from "./test";
+import { ask, comment } from "./tree-arrivals";
 import { asUser } from "./users";
 import {
   AGENTS,
@@ -43,6 +34,8 @@ import {
 const READS_MS = 40_000;
 const RENAME_MS = 25_000;
 const STEP_MS = 5_000;
+
+const TREE_ALONE = 900;
 
 const s = boxSession("drawn-s", "Ochre");
 const t = boxSession("drawn-t", "Onyx");
@@ -85,7 +78,9 @@ declare global {
   }
 }
 
-const CANDIDATES = `${SELECTORS.newThread} [role="listbox"]`;
+const NEW_THREAD_PANE = "[data-issue-threads-new]";
+
+const CANDIDATES = `${NEW_THREAD_PANE} [role="listbox"]`;
 
 async function watchDrawn(page: Page, seeded: readonly Seeded[]): Promise<void> {
   await page.addInitScript(
@@ -223,38 +218,24 @@ async function seedWalk() {
     claimIssue(p.key, { ...writer(pHolder.session_id, pHolder.title), token }),
     claimIssue(q.key, { ...writer(qHolder.session_id, qHolder.title), token }),
   ]);
-  const askE = await createAsk(
-    p.key,
-    { question: "Which rollout goes first?" },
-    writer(pHolder.session_id, pHolder.title)
-  );
-  const askF = await createAsk(
-    p.key,
-    { question: "Which ledger goes next?" },
-    writer(pHolder.session_id, pHolder.title)
-  );
-  const sLine = await createComment(p.key, {
-    ask_id: askE.id,
-    body: `dispatch://${cited.key}/comment/${sPost.id}`,
-  });
-  const tLine = await createComment(p.key, {
-    ask_id: askF.id,
-    body: `dispatch://${cited.key}/comment/${tPost.id}`,
-  });
-  const moveTo = await createComment(
-    p.key,
-    { body: "Picking this up." },
-    writer(pHolder.session_id, pHolder.title)
-  );
+  const holder = writer(pHolder.session_id, pHolder.title).actor;
+  const top = `dispatch://${p.key}`;
+  const askE = await ask(p.key, top, "Which rollout goes first?", holder);
+  const askF = await ask(p.key, top, "Which ledger goes next?", holder);
+  const citing = (under: string, post: string) =>
+    comment(p.key, `${top}/ask/${under}`, `dispatch://${cited.key}/comment/${post}`, false);
+  const sLine = await citing(askE, sPost.id);
+  const tLine = await citing(askF, tPost.id);
+  const moveTo = await comment(p.key, top, "Picking this up.", true, "alice", holder);
   return {
-    askE: askE.id,
-    askF: askF.id,
+    askE,
+    askF,
     citedKey: cited.key,
-    moveTo: moveTo.id,
+    moveTo,
     p: p.key,
     q: q.key,
-    sLine: sLine.id,
-    tLine: tLine.id,
+    sLine,
+    tLine,
   };
 }
 
@@ -268,7 +249,7 @@ test("each states read after a step names every session the page draws and none 
   await withIssuePage(alice, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize(viewportAt(1440));
+    await page.setViewportSize(viewportAt(TREE_ALONE));
     await page.clock.install();
     const reads = await recordWireReads(page);
     await watchDrawn(page, SEEDED);
@@ -276,9 +257,11 @@ test("each states read after a step names every session the page draws and none 
       [...reads.sent(STATES, after), ...reads.sent(AGENTS, after)].sort(
         (left, right) => left.seq - right.seq
       );
-    const conversation = (key: string) => `/issues/${key}/conversation`;
-    const entry = (id: string) => contentsPane(page).locator(`[data-contents-entry="${id}"]`);
-    const citingLine = (id: string) => entry(id).locator("[data-contents-line]");
+    const conversation = (key: string) => `/issues/${key}/conversation?conversation=tree`;
+    const question = (id: string) => page.locator(`[data-tree-row="ask/${id}"]`);
+    const fold = (id: string) => page.locator(`[data-fold-mark="ask/${id}"]`);
+    const citingLine = (id: string) =>
+      page.locator(`[data-tree-row="comment/${id}"] [data-tree-words]`);
     const citation = (title: string) => `${seeded.citedKey} · comment by ${title}`;
 
     const judgedStep = async (step: number, act: () => Promise<void>): Promise<void> => {
@@ -318,20 +301,20 @@ test("each states read after a step names every session the page draws and none 
       await page.goto(conversation(seeded.p));
       await expect(
         citingLine(seeded.sLine),
-        "step 1: entry E's line does not cite S by its title"
+        "step 1: question E's line does not cite S by its title"
       ).toContainText(citation(s.title));
       await expect(
         citingLine(seeded.tLine),
-        "step 1: entry F's line does not cite T by its title"
+        "step 1: question F's line does not cite T by its title"
       ).toContainText(citation(t.title));
-      await expect(entry(seeded.askF), "step 1: entry F is folded").toHaveAttribute(
+      await expect(question(seeded.askF), "step 1: question F is folded").toHaveAttribute(
         "aria-expanded",
         "true"
       );
       for (const one of [s, t]) {
         await expect(
           page.getByText(one.title),
-          `step 1: the page draws ${one.title} outside its Contents line`
+          `step 1: the page draws ${one.title} outside its citing line`
         ).toHaveCount(1);
         await expect(
           agentIn(page.locator("body"), one.session_id),
@@ -342,31 +325,29 @@ test("each states read after a step names every session the page draws and none 
     });
 
     await judgedStep(2, async () => {
-      await entry(seeded.askE)
-        .getByRole("button", { exact: true, name: CONTROL_LABELS.fold })
-        .click();
-      await expect(entry(seeded.askE), "step 2: entry E did not fold").toHaveAttribute(
+      await fold(seeded.askE).click();
+      await expect(question(seeded.askE), "step 2: question E did not fold").toHaveAttribute(
         "aria-expanded",
         "false"
       );
       await expect(
         page.getByText(s.title),
-        "step 2: the fold of entry E leaves S's title drawn"
+        "step 2: the fold of question E leaves S's title drawn"
       ).toHaveCount(0);
-      await expect(citingLine(seeded.tLine), "step 2: entry F's line went").toContainText(
+      await expect(citingLine(seeded.tLine), "step 2: question F's line went").toContainText(
         citation(t.title)
       );
     });
 
     await judgedStep(3, async () => {
       const comment = `/issues/${seeded.p}/comments/${seeded.moveTo}`;
-      await navigateInApp(page, comment);
-      await expect(page).toHaveURL(new RegExp(`${comment}$`));
+      await navigateInApp(page, `${comment}?conversation=tree`);
+      await expect.poll(() => new URL(page.url()).pathname).toBe(comment);
       await expect(
         citingLine(seeded.tLine),
-        "step 3: the move took entry F's line off the page"
+        "step 3: the move took question F's line off the page"
       ).toContainText(citation(t.title));
-      await expect(entry(seeded.askE), "step 3: the move unfolded entry E").toHaveAttribute(
+      await expect(question(seeded.askE), "step 3: the move unfolded question E").toHaveAttribute(
         "aria-expanded",
         "false"
       );
@@ -376,12 +357,10 @@ test("each states read after a step names every session the page draws and none 
     });
 
     await judgedStep(4, async () => {
-      await entry(seeded.askE)
-        .getByRole("button", { exact: true, name: CONTROL_LABELS.unfold })
-        .click();
+      await fold(seeded.askE).click();
       await expect(
         citingLine(seeded.sLine),
-        "step 4: unfolding entry E does not draw S's line"
+        "step 4: unfolding question E does not draw S's line"
       ).toContainText(citation(s.title));
     });
     const change = reads.mark();
@@ -393,7 +372,7 @@ test("each states read after a step names every session the page draws and none 
         failure: failureSince(reads, {
           change,
           pathname: STATES,
-          step: "step 4, rename: entry E's line does not show S's new title",
+          step: "step 4, rename: question E's line does not show S's new title",
           withinMs: RENAME_MS,
         }),
         pathnames: [STATES],
@@ -401,7 +380,7 @@ test("each states read after a step names every session the page draws and none 
         withinMs: RENAME_MS,
       },
       async () =>
-        (await settledState("entry E's line", [
+        (await settledState("question E's line", [
           ["renamed", citingLine(seeded.sLine).filter({ hasText: citation(RENAMED) })],
           ["before", citingLine(seeded.sLine).filter({ hasText: citation(s.title) })],
         ])) === "renamed"
@@ -412,24 +391,28 @@ test("each states read after a step names every session the page draws and none 
 
     const toThreads = reads.mark();
     await navigateInApp(page, threadsPath(seeded.p));
-    const newThread = threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD });
-    await expect(newThread, "step 5: P's Threads view draws no New thread").toBeVisible();
+    const newThread = page
+      .locator("[data-issue-threads-head]")
+      .getByRole("button", { exact: true, name: "New thread" });
+    const newThreadPane = page.locator(NEW_THREAD_PANE);
+    await expect(newThread, "step 5: P's Threads tab draws no New thread").toBeVisible();
     await moveClockUntilAnswers(page, reads, {
       after: toThreads,
       count: 1,
       pathname: STATES,
       stepMs: STEP_MS,
-      what: "step 5: a states read on P's Threads view",
+      what: "step 5: a states read on P's Threads tab",
       withinMs: READS_MS,
     });
     const opened = reads.mark();
     await newThread.click();
+    await newThreadPane.getByRole("button", { exact: true, name: "Message" }).click();
     await expect(
-      newThreadPanel(page).getByRole("listbox", { exact: true, name: CHOOSER }).getByRole("option"),
+      newThreadPane.getByRole("listbox", { exact: true, name: "Agent" }).getByRole("option"),
       "step 5: the mention options do not list every session"
     ).toHaveCount(live(RENAMED).length);
     await expect(
-      newThreadPanel(page).locator(`[data-thread-party="session:${u.session_id}"]`),
+      newThreadPane.locator(`[data-thread-party="session:${u.session_id}"]`),
       "step 5: U is no candidate of the mention options"
     ).toHaveCount(1);
     const [{ seq: listed }] = await reads.waitForAnswers(
@@ -457,17 +440,16 @@ test("each states read after a step names every session the page draws and none 
     ).toBe("none");
 
     await judgedStep(6, async () => {
-      await page.setViewportSize(viewportAt(900));
-      await backToList(page).click();
-      await expect(newThreadPanel(page), "step 6: New thread stays open").toHaveCount(0);
+      await newThreadPane.getByRole("button", { exact: true, name: "Close" }).click();
+      await expect(newThreadPane, "step 6: New thread stays open").toHaveCount(0);
       await expect(page).toHaveURL(new RegExp(`${threadsPath(seeded.p)}$`));
-      await page.setViewportSize(viewportAt(1440));
       await expect(page.getByText(u.title), "step 6: U stays drawn").toHaveCount(0);
     });
 
     const view1 = { id: w1.session_id, name: w1.title };
     const view2 = { id: w2.session_id, name: w2.title };
     await judgedStep(7, async () => {
+      await page.setViewportSize(viewportAt(1440));
       await navigateInApp(page, `/agents/${view2.id}/live`);
       await expectPane(pane(page, "left"), view2);
       const host = page.getByTestId("agent-pane-area");
@@ -494,14 +476,15 @@ test("each states read after a step names every session the page draws and none 
     });
 
     await judgedStep(8, async () => {
+      await page.setViewportSize(viewportAt(TREE_ALONE));
       await navigateInApp(page, conversation(seeded.p));
       await expect(
         citingLine(seeded.sLine),
-        "step 8: entry E's line does not cite S by its new title"
+        "step 8: question E's line does not cite S by its new title"
       ).toContainText(citation(RENAMED));
       await expect(
         citingLine(seeded.tLine),
-        "step 8: entry F's line does not cite T by its title"
+        "step 8: question F's line does not cite T by its title"
       ).toContainText(citation(t.title));
     });
 
@@ -518,11 +501,11 @@ test("each states read after a step names every session the page draws and none 
       await navigateInApp(page, conversation(seeded.p));
       await expect(
         citingLine(seeded.sLine),
-        "step 10: entry E's line does not cite S by its new title"
+        "step 10: question E's line does not cite S by its new title"
       ).toContainText(citation(RENAMED));
       await expect(
         citingLine(seeded.tLine),
-        "step 10: entry F's line does not cite T by its title"
+        "step 10: question F's line does not cite T by its title"
       ).toContainText(citation(t.title));
     });
   } finally {

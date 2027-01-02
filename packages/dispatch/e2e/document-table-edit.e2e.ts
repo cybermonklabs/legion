@@ -1,7 +1,6 @@
 /** @stack real each row saves a table edit and reads the version the server stores, some after
  *  a second reader's offline edit */
 import { readFile } from "node:fs/promises";
-import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { createAsk, createComment, getArtifactBlocks, patchIssue } from "./api";
 import {
   DOCUMENT_PAGES,
@@ -27,7 +26,6 @@ import {
   expectMark,
   placeCaret,
 } from "./editor";
-import { expectOpeningLanded, focusRow } from "./issue-page-g";
 import { refPicker } from "./ref-picker";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
 
@@ -297,27 +295,6 @@ test("insert: the spec of a closed issue offers no menu", async ({ page }) => {
   await expect(insertMenu(page, reading)).toHaveCount(0);
   await expect(documentEditor(page, reading).locator(":scope > p").nth(1)).toHaveText("");
   await expectSaved(page, document, paragraphsWithEmptyLine);
-});
-
-// SLOW(>=2s): The row turns on the Preview setting and opens a document box in the other issue page.
-test("insert: the new issue page's document box keeps a slash as text", async ({ page }) => {
-  const document = await DOCUMENT_PAGES_WITHOUT_MENUS.newIssuePage(
-    page,
-    ":::requirement{#r1}\nRequirement text.\n:::\n"
-  );
-  await page.goto(document.path);
-  await expectOpeningLanded(page);
-  await focusRow(page, blockNodeId(document.slug, "r1"));
-  await page.keyboard.press("Enter");
-  const editor = documentEditor(page);
-  await expect(editor).toBeVisible();
-  await expect(editor).toBeFocused();
-  await emptyLineAfter(page, "Requirement text.");
-  await expect(editor.locator("p").last()).toHaveText("");
-  await expect(insertButton(page)).toBeHidden();
-  await page.keyboard.press("/");
-  await expect(editor.locator("p").last()).toHaveText("/");
-  await expect(insertMenu(page)).toHaveCount(0);
 });
 
 const rows = [

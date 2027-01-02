@@ -464,10 +464,6 @@ export function isReferencesTimeout(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.code === "REFERENCES_TIMEOUT";
 }
 
-export function isMapTooLarge(error: unknown): error is ApiError {
-  return error instanceof ApiError && error.status === 422 && error.code === "MAP_TOO_LARGE";
-}
-
 export function isSearchTimeout(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.code === "SEARCH_TIMEOUT";
 }
@@ -572,7 +568,6 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isDocumentUnloadable(error) &&
     !isReferencesTimeout(error) &&
     !isSearchTimeout(error) &&
-    !isMapTooLarge(error) &&
     !isFinalGitHubProxyError(error) &&
     !isAgentHistoryNoAnswer(error)
   );
@@ -1906,10 +1901,6 @@ export class DispatchApiClient {
 
   getIssue(key: string, query?: Query<"/api/v1/issues/{key}", "get">) {
     return this.read("/api/v1/issues/{key}", { key }, query);
-  }
-
-  getIssueMap(key: string) {
-    return this.read("/api/v1/issues/{key}/map", { key });
   }
 
   getIssueSummary(key: string) {

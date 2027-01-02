@@ -61,6 +61,14 @@ export function awayAddressOf(away: AwayDraft): AwayAddress {
   return { anchor: away.anchor, replyTo: away.replyTo, statement: away.statement };
 }
 
+export function awayKey({ anchor, replyTo, statement }: AwayDraft): string {
+  return JSON.stringify({
+    anchor: [anchor?.artifact, anchor?.mark_id, anchor?.quote, anchor?.occurrence],
+    replyTo: replyTo?.id,
+    statement: [statement?.artifact, statement?.quote],
+  } satisfies Record<keyof AwayAddress, unknown>);
+}
+
 export function awayDraftOf(held: HeldSend): AwayDraft {
   const { anchor, kind, owner, replyTo, statement } = held.request;
   return { anchor, ask: held.draft.ask, draft: held.draft.draft, kind, owner, replyTo, statement };
@@ -91,8 +99,7 @@ export interface UnsentDrafts {
   readAway(
     name: string,
     replyTo: ReplyTarget | null,
-    anchor?: ComposerAnchor,
-    statement?: StatementAnchor
+    anchor?: ComposerAnchor
   ): AwayDraft | undefined;
   useAway(name: string): readonly AwayDraft[];
   keepAway(name: string, away: AwayDraft): void;
@@ -162,10 +169,8 @@ export function unsentDraftsOf(client: QueryClient): UnsentDrafts {
       forgetAway: (name, at) => writeAway(name, at, undefined),
       keepAway: (name, away) => writeAway(name, awayAddressOf(away), away),
       read: (name) => parseSent(store.read(name)),
-      readAway: (name, replyTo, anchor, statement) =>
-        parseAway(awayStore.read(name)).find((away) =>
-          sameAway(away, { anchor, replyTo, statement })
-        ),
+      readAway: (name, replyTo, anchor) =>
+        parseAway(awayStore.read(name)).find((away) => sameAway(away, { anchor, replyTo })),
       signedIn: (login) => {
         store.signedIn(login);
         awayStore.signedIn(login);

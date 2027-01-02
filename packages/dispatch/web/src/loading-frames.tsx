@@ -21,9 +21,9 @@ export function PageFallback(): ReactNode {
   );
 }
 
-export function IssueFrameFallback(): ReactNode {
+export function IssueFrameFallback({ contents }: { contents: boolean }): ReactNode {
   usePageReadsPending(true);
-  return <IssuePageFrame />;
+  return <IssuePageFrame contents={contents} />;
 }
 
 export function ShellSkeleton(): ReactNode {

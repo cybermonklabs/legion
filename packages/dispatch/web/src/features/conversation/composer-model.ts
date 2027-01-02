@@ -10,14 +10,14 @@ export type ComposerOwner =
   | { readonly kind: "artifact"; readonly artifactId: string; readonly project: string }
   | { readonly kind: "session"; readonly sessionId: string };
 
-export function issueComposerKey(issueKey: string, outline: boolean): QueryKey {
-  return [outline ? "issue-composer" : "conversation-composer", issueKey];
+export function issueComposerKey(issueKey: string): QueryKey {
+  return ["conversation-composer", issueKey];
 }
 
 const DOCUMENT_COMMENT = "document-comment";
 
-export function issueDocumentCommentKey(issueKey: string, outline: boolean): QueryKey {
-  return [...issueComposerKey(issueKey, outline), DOCUMENT_COMMENT];
+export function issueDocumentCommentKey(issueKey: string): QueryKey {
+  return [...issueComposerKey(issueKey), DOCUMENT_COMMENT];
 }
 
 export const issueDocumentQuoteNavigation = { documentQuote: true } as const;
@@ -32,11 +32,7 @@ export function opensIssueDocumentQuote(state: unknown): boolean {
 }
 
 export function isIssueDocumentCommentKey(key: QueryKey | undefined): boolean {
-  return (
-    key?.length === 3 &&
-    key[2] === DOCUMENT_COMMENT &&
-    (key[0] === "conversation-composer" || key[0] === "issue-composer")
-  );
+  return key?.length === 3 && key[2] === DOCUMENT_COMMENT && key[0] === "conversation-composer";
 }
 
 export function commentListKey(owner: Exclude<ComposerOwner, { kind: "session" }>): QueryKey {

@@ -1,14 +1,14 @@
-diff --git a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
-index 88433ff..3372f69 100644
---- a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
-+++ b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
-@@ -70,6 +70,9 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
-   const read = issueQuery(route.key, true);
-   const issue = useQuery(read);
-   const failed = useFailedRead(read.queryKey);
+diff --git a/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx b/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
+index 39468e16017a..fbf7dbb6ce0a 100644
+--- a/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
++++ b/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
+@@ -26,6 +26,9 @@ function NewIssueFrame({ beside, head, over, route }: IssueFrameProps): ReactNod
+   // The panels see the issue's documents alone; Details lists its files too.
+   const whole = useQuery(issueQuery(route.key, true)).data;
+   const issue = head === undefined ? undefined : (whole ?? head.issue);
 +  // Planted fault (e2e/planted-faults/b6): a read that is never answered, so the page never
 +  // stops fetching.
 +  useQuery({ queryFn: () => new Promise<never>(() => undefined), queryKey: ["planted-never"] });
-   const [body, setBody] = useState<HTMLDivElement | null>(null);
-   const contentsWidth = useContentsPaneWidth(body);
-   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
+   const [dock, holdDock] = useKeptElement();
+   useDrawerPage(issue, dock);
+   return (

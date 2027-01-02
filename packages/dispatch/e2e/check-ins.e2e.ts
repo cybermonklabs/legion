@@ -15,7 +15,7 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { openField } from "./inbox-view";
-import { threadsView } from "./issue-page-threads";
+import { withIssuePage } from "./issue-page-option";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -335,17 +335,23 @@ test("Check-ins lists the reader's quiet thread and the issue links to an exact 
     await openCheckIn(await owner.newPage(), `/issues/${watched.key}`, true);
     await openCheckIn(await context.newPage(), `/issues/${watched.key}`, false);
 
-    await page.evaluate(() => localStorage.setItem("dispatch.issue.page:alice", "outline"));
-    await openCheckIn(page, `/issues/${watched.key}?conversation=tree`, false);
-
+    await withIssuePage(context, "alice");
     await page.goto(`/issues/${watched.key}/threads?issue_page=new`);
-    const rows = threadsView(page);
-    await expect(rows.locator(`[data-thread-row="${outside}"] [data-thread-kind]`)).toHaveText(
-      "Check-in"
-    );
-    await expect(rows.locator(`[data-thread-row="${plain}"] [data-thread-kind]`)).toHaveText(
-      "Comment"
-    );
+    const held = inboxRow(page, replyRowId(outside));
+    await expect(held.getByRole("img", { name: "Check-ins", exact: true })).toBeVisible();
+    await expect(inboxRow(page, replyRowId(plain))).toBeVisible();
+    await expect(
+      inboxRow(page, replyRowId(plain)).getByRole("img", { name: "Check-ins", exact: true })
+    ).toHaveCount(0);
+
+    await page.goto(`/issues/${watched.key}`);
+    await page.getByRole("button", { name: "Issue actions" }).click();
+    await page.getByRole("menuitem", { exact: true, name: "See check-in" }).click();
+    await expect(
+      page
+        .locator(`[data-inbox-thread-card="${outside}"]`)
+        .getByText("Report on the release here.", { exact: true })
+    ).toBeVisible();
   } finally {
     await context.close();
     await owner.close();

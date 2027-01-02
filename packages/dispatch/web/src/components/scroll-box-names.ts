@@ -6,10 +6,6 @@ const DIAGRAM_PREVIEW = "dispatch-mermaid-preview";
 
 const SCROLLABLE = `pre, table, .${DIAGRAM_PREVIEW}, [style*="overflow"]`;
 
-export const KEPT_SCROLLER = "data-kept-scroller";
-
-export const PARKED_SCROLLER = "data-parked-scroller";
-
 function scrolls(element: Element): boolean {
   const { overflowX, overflowY } = getComputedStyle(element);
   return [overflowX, overflowY].some((overflow) => overflow === "auto" || overflow === "scroll");
@@ -32,21 +28,12 @@ function scrollerName(scroller: HTMLElement): string {
   return SCROLLER_LABELS.content;
 }
 
-type ScrollerMode = "name-only" | "out-of-tab-order";
-
-export type RowFocus = "held" | "elsewhere";
-
 interface ObserveScrollersOptions {
-  readonly mode: ScrollerMode;
-  readonly rowFocus?: RowFocus;
-  readonly name?: string;
-  readonly selfOnly?: boolean;
-  readonly onControls?: (kept: ReadonlySet<HTMLElement>) => void;
+  readonly name: string | undefined;
+  readonly selfOnly: boolean;
 }
 
 interface RegisteredWatcher {
-  readonly holdsFocus: boolean;
-  readonly mode: ScrollerMode;
   readonly root: HTMLElement;
   readonly selfOnly: boolean;
   readonly sync: () => void;
@@ -58,29 +45,17 @@ const activeWithScrollers = new Set<RegisteredWatcher>();
 
 function ownerOf(scroller: HTMLElement): RegisteredWatcher | undefined {
   const editor = scroller.closest(".ProseMirror");
-  let best: RegisteredWatcher | undefined;
   let cursor: HTMLElement | null = scroller;
   while (cursor !== null) {
-    if (editor !== null && !editor.contains(cursor)) break;
-    const list = watchersByRoot.get(cursor);
-    if (list !== undefined) {
-      for (let index = list.length - 1; index >= 0; index -= 1) {
-        const candidate = list[index];
-        if (candidate === undefined) continue;
-        if (candidate.selfOnly && candidate.root !== scroller) continue;
-        if (best === undefined) {
-          best = candidate;
-        } else if (
-          candidate.mode === "out-of-tab-order" &&
-          (best.mode !== "out-of-tab-order" || (candidate.holdsFocus && !best.holdsFocus))
-        ) {
-          best = candidate;
-        }
-      }
-    }
+    if (editor !== null && !editor.contains(cursor)) return undefined;
+    const owner = watchersByRoot
+      .get(cursor)
+      ?.filter((watcher) => !watcher.selfOnly || watcher.root === scroller)
+      .at(-1);
+    if (owner !== undefined) return owner;
     cursor = cursor.parentElement;
   }
-  return best;
+  return undefined;
 }
 
 function registerWatcher(watcher: RegisteredWatcher): void {
@@ -107,26 +82,15 @@ function notifyOverlapping(watcher: RegisteredWatcher): void {
   }
 }
 
-export function observeScrollers(
+function observeScrollers(
   element: HTMLElement,
-  { mode, name, onControls, rowFocus, selfOnly = false }: ObserveScrollersOptions
+  { name, selfOnly }: ObserveScrollersOptions
 ): () => void {
-  const manageTabOrder = mode === "out-of-tab-order";
-  const keeps = rowFocus === "held";
-  const parks = manageTabOrder && rowFocus === "elsewhere";
-  const namesOverflowing = !manageTabOrder || keeps;
   let disposed = false;
 
   const named = new Map<HTMLElement, { label: string | null; role: string | null }>();
 
-  const parked = new Set<HTMLElement>();
-  const unpark = (scroller: HTMLElement): void => {
-    parked.delete(scroller);
-    scroller.removeAttribute(PARKED_SCROLLER);
-  };
-
   const giveBack = (scroller: HTMLElement): void => {
-    if (manageTabOrder) scroller.removeAttribute(KEPT_SCROLLER);
     const before = named.get(scroller);
     if (before === undefined) return;
     named.delete(scroller);
@@ -157,46 +121,19 @@ export function observeScrollers(
 
     const owned = found.filter((scroller) => ownerOf(scroller) === watcher && scrolls(scroller));
     const kept = new Map<HTMLElement, string>(
-      namesOverflowing
-        ? owned
-            .filter(overflows)
-            .map((scroller) => [scroller, name ?? scrollerName(scroller)] as const)
-        : []
+      owned.filter(overflows).map((scroller) => [scroller, name ?? scrollerName(scroller)] as const)
     );
-
-    if (onControls !== undefined) onControls(kept.size === 0 ? EMPTY_KEPT : new Set(kept.keys()));
 
     for (const scroller of [...named.keys()]) {
       if (!kept.has(scroller)) giveBack(scroller);
     }
 
-    if (parked.size > 0) {
-      const stillOwned = new Set(owned);
-      for (const scroller of [...parked]) {
-        if (!stillOwned.has(scroller)) unpark(scroller);
-      }
-    }
-
-    for (const scroller of owned) {
-      const label = kept.get(scroller);
-      if (label === undefined) {
-        if (manageTabOrder && scroller.getAttribute("tabindex") !== "-1") scroller.tabIndex = -1;
-        if (parks) {
-          parked.add(scroller);
-          if (!scroller.hasAttribute(PARKED_SCROLLER)) scroller.setAttribute(PARKED_SCROLLER, "");
-        }
-        giveBack(scroller);
-        continue;
-      }
+    for (const [scroller, label] of kept) {
       if (!named.has(scroller)) {
         named.set(scroller, {
           label: scroller.getAttribute("aria-label"),
           role: scroller.getAttribute("role"),
         });
-      }
-      if (manageTabOrder) {
-        if (scroller.getAttribute("tabindex") !== "0") scroller.tabIndex = 0;
-        if (!scroller.hasAttribute(KEPT_SCROLLER)) scroller.setAttribute(KEPT_SCROLLER, "");
       }
       if (scroller.getAttribute("aria-label") !== label) scroller.setAttribute("aria-label", label);
       if (scroller.localName !== "table" && scroller.getAttribute("role") !== "region") {
@@ -204,7 +141,6 @@ export function observeScrollers(
       }
     }
 
-    if (!namesOverflowing) return;
     if (owned.length === 0) {
       for (const target of sized) sizes?.unobserve(target);
       sized.clear();
@@ -229,20 +165,16 @@ export function observeScrollers(
   };
 
   let scheduled = false;
-  const pass = manageTabOrder
-    ? sync
-    : (): void => {
-        if (scheduled) return;
-        scheduled = true;
-        queueMicrotask(() => {
-          scheduled = false;
-          sync();
-        });
-      };
+  const pass = (): void => {
+    if (scheduled) return;
+    scheduled = true;
+    queueMicrotask(() => {
+      scheduled = false;
+      sync();
+    });
+  };
 
   const watcher: RegisteredWatcher = {
-    holdsFocus: keeps,
-    mode,
     root: element,
     selfOnly,
     sync: pass,
@@ -264,12 +196,9 @@ export function observeScrollers(
     sized.clear();
     unregisterWatcher(watcher);
     for (const scroller of [...named.keys()]) giveBack(scroller);
-    for (const scroller of [...parked]) unpark(scroller);
     notifyOverlapping(watcher);
   };
 }
-
-const EMPTY_KEPT: ReadonlySet<HTMLElement> = new Set();
 
 export function useNamedScrollers(
   box: RefObject<HTMLElement | null>,
@@ -282,6 +211,6 @@ export function useNamedScrollers(
   useLayoutEffect(() => {
     const element = box.current;
     if (!enabled || element === null) return;
-    return observeScrollers(element, { mode: "name-only", name, selfOnly });
+    return observeScrollers(element, { name, selfOnly });
   }, [box, enabled, name, selfOnly]);
 }

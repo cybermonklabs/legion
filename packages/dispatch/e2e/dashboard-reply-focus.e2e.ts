@@ -24,8 +24,8 @@ import {
   THREAD_SESSION,
 } from "./inbox-threads";
 import { gotoIssue } from "./issue-page";
-import { withIssuePage } from "./issue-page-option";
-import { headerLabels, issueHeader, priorityTrigger } from "./issue-page-p";
+import { openDetailsDrawer, withIssuePage } from "./issue-page-option";
+import { detailsLabels, issueHeader, priorityTrigger } from "./issue-page-p";
 import { connect, isLiveSocketUrl } from "./live-socket-watch";
 import { sql } from "./psql";
 import { type APIResponse, expect, type Request, test } from "./test";
@@ -119,7 +119,7 @@ for (const { after, before, crossTab, outcome, state } of cases) {
       const dashboardPath = `/issues/${issue.key}/dashboard`;
       const threadPath = buildIssuePath({ key: issue.key, kind: "threads", record: thread });
       const threadEditor = dashboard
-        .locator(`[data-thread-record="${thread}"]`)
+        .locator("#issue-threads-panel [data-testid='inbox-pane']")
         .getByRole("textbox", { exact: true, name: "Reply" });
       const reconnect = Promise.withResolvers<void>();
       const reconnectPaused = Promise.withResolvers<void>();
@@ -161,6 +161,8 @@ for (const { after, before, crossTab, outcome, state } of cases) {
       });
       await gotoIssue(dashboard, dashboardPath);
       await dashboard.bringToFront();
+      await openDetailsDrawer(dashboard);
+      const labelTexts = detailsLabels(dashboard);
       const row = dashboard.getByTestId(`dashboard-item-thread-${thread}`);
       const first = dashboard.locator('[data-testid^="dashboard-item-thread-"]').first();
       const editor = row.getByRole("textbox", { exact: true, name: "Reply" });
@@ -172,7 +174,7 @@ for (const { after, before, crossTab, outcome, state } of cases) {
       await expect(heading).toHaveText(title);
       await expect(priority).toHaveText(priorityText);
       await expect(status).toHaveText("Triage");
-      await expect(headerLabels(dashboard)).toHaveText(initial.labels);
+      await expect(labelTexts).toHaveText(initial.labels);
       expect(await getIssue(issue.key, { login })).toMatchObject(initial);
       expect(issueReads, "the request recorder saw the signed-in issue read").toContain(
         `/api/v1/issues/${issue.key}`
@@ -242,7 +244,7 @@ for (const { after, before, crossTab, outcome, state } of cases) {
       if (titleOpened === 1) await dashboard.keyboard.press("Enter");
       await expectLoadSettled(traffic);
       const drawn = {
-        labels: await headerLabels(dashboard).allTextContents(),
+        labels: await labelTexts.allTextContents(),
         priority: await priority.textContent(),
         status: (await status.textContent())?.trim(),
         title: await heading.textContent(),
@@ -349,7 +351,7 @@ for (const { after, before, crossTab, outcome, state } of cases) {
         await header.getByRole("button", { exact: true, name: "Edit title" }).focus();
         await expect(row).toHaveCount(0);
         expect((await getComment(thread)).replies?.map((reply) => reply.body)).toEqual([answer]);
-        await dashboard.goto(`${threadPath}?threads=1`);
+        await dashboard.goto(threadPath);
         await expect(threadEditor).toHaveValue("");
         await threadEditor.fill("Draft for Threads");
         await gotoIssue(dashboard, dashboardPath);
@@ -361,7 +363,7 @@ for (const { after, before, crossTab, outcome, state } of cases) {
       );
       await expect(editor).toHaveValue(outcome === "send" ? "" : before + after);
       if (outcome === "leave") {
-        await dashboard.goto(`${threadPath}?threads=1`);
+        await dashboard.goto(threadPath);
         await expect(threadEditor).toHaveValue("Draft for Threads");
       }
     } finally {

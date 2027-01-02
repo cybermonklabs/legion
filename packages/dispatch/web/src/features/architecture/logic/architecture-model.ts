@@ -7,7 +7,7 @@ import type {
   ArchitectureTreeIssueRef,
   ArchitectureTreeSource,
 } from "@legion/contracts/dispatch-api-v2";
-import { isIssueStatus, issueStatuses } from "../../../lib/issue-status";
+import { statusRank } from "../../../lib/issue-status";
 import { compareTimestamps } from "../../../lib/timestamps";
 
 export const STALE_AFTER_MS = 70 * 60_000;
@@ -135,10 +135,6 @@ export function distrustedSources(
       .filter((source) => source.last_error !== null || sourceState(source, now) === "stale")
       .map((source) => source.repo)
   );
-}
-
-function statusRank(status: string): number {
-  return isIssueStatus(status) ? issueStatuses.indexOf(status) : issueStatuses.length;
 }
 
 export function splitWork(issues: readonly ArchitectureTreeIssue[]): {

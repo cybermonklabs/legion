@@ -29,6 +29,7 @@ import { HttpResponse, http } from "msw";
 import { type ReactNode, use } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { issueCheckIn } from "../../__tests__/check-in-fixture";
 import { movedThreadPage } from "../../__tests__/comment-fixture";
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -43,6 +44,7 @@ import { answerRequests } from "../../__tests__/network";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates } from "../../__tests__/send-answers";
 import { test } from "../../__tests__/unmounting-test";
+import { issueCheckInQuery } from "../../api/check-ins";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { eventRefreshTargets, lostConnectionReads } from "../../api/event-refresh";
 import { keepItemRefusals } from "../../api/item-refusals";
@@ -64,13 +66,13 @@ import { KeymapProvider } from "../../components/KeymapProvider";
 import { useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import { useAskThreadRead } from "../inbox/useAskThreadRead";
-import askBody from "../issue-page/threads/fixtures/ask.json";
-import asksBody from "../issue-page/threads/fixtures/asks-thread.json";
-import commentBody from "../issue-page/threads/fixtures/comment-head.json";
-import commentsBody from "../issue-page/threads/fixtures/comments-in.json";
-import agentMessagesBody from "../issue-page/threads/fixtures/messages-none.json";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { askQuery, commentQuery } from "../refs/reference-target";
+import askBody from "./fixtures/ask.json";
+import asksBody from "./fixtures/asks-thread.json";
+import commentBody from "./fixtures/comment-head.json";
+import commentsBody from "./fixtures/comments-in.json";
+import agentMessagesBody from "./fixtures/messages-none.json";
 import { issueThreadRow } from "./issue-thread-rows";
 import ThreadsTab from "./ThreadsTab";
 import { threadEventsQuery } from "./thread-events";
@@ -245,6 +247,32 @@ test("a first page whose threads the daemon started still offers the next page, 
   );
   expect(screen.getByRole("button", { name: "Show more" })).toBeTruthy();
   expect(screen.queryByText("No threads on this issue yet.")).toBeNull();
+});
+
+test("the list draws the issue's check-in on the thread that holds it, and on no other", () => {
+  const [first, second] = COMMENTS;
+  if (first === undefined || second === undefined) throw new Error("the page holds two threads");
+  const client = seededClient({ comments: [first, second] });
+  client.setQueryData(issueCheckInQuery(ISSUE.key).queryKey, {
+    check_in: issueCheckIn(second.comment.id),
+  });
+  render(
+    <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads?threads=1`]}>
+      <QueryClientProvider client={client}>
+        <ThreadsTab
+          issueKey={ISSUE.key}
+          priorities={ISSUE}
+          record={undefined}
+          title={ISSUE.title}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  expect(
+    screen.getAllByRole("img", { name: "Check-ins" }).map((icon) => {
+      return icon.closest("[data-inbox-row]")?.getAttribute("data-inbox-row");
+    })
+  ).toEqual([expect.stringContaining(second.comment.id)]);
 });
 
 test("Waiting on me draws an unread reply's ask and comment from their own records", () => {

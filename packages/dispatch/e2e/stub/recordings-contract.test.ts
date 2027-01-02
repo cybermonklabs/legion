@@ -1120,6 +1120,23 @@ describe("every committed recording answers what the generated contract declares
     }
   });
 
+  test("a read that two tabs of a row sent alike is kept once", () => {
+    const from = (tab: string): HarEntry => {
+      const entry = answered("GET", `${live}/api/v1/projects`, 200, []);
+      const ids = [
+        { name: "Dispatch-Web-Browser", value: `browser-of-${tab}` },
+        { name: "Dispatch-Web-Tab", value: tab },
+      ];
+      return {
+        ...entry,
+        request: { ...entry.request, headers: [...entry.request.headers, ...ids] },
+      };
+    };
+    const { entries } = normalise({ log: { entries: [from("one"), from("two")] } }, live).log;
+    expect(entries).toHaveLength(1);
+    expect(entries[0]?.request.headers.map(({ name }) => name)).not.toContain("Dispatch-Web-Tab");
+  });
+
   test("a recording settles once the request a row left out as it ended is answered and kept", async () => {
     const { captured, send } = await capturing({ quietMs: 1 });
     const answer = Promise.withResolvers<void>();

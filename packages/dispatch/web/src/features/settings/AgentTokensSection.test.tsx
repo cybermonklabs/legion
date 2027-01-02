@@ -21,6 +21,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { holdNotifications } from "../../__tests__/commits";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
@@ -40,7 +41,6 @@ import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-st
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
 import { inlineWarningText } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { leftOpenBy, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";

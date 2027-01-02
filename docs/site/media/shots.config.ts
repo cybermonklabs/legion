@@ -213,21 +213,23 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
       route: (seeded) => `/issues/${seeded.issues.child}/conversation`,
     },
     {
-      alt: `The new issue page ${where}, with Details open on an issue that advances no priority: "Add a priority" in its add row.`,
+      alt: `The new issue page ${where}, with Details open on an issue that advances no priority: "Add a priority" in its Advances row.`,
       id: id("add-priority"),
       ready: async (page) => {
         await expect(page.getByRole("list", { name: "Conversation turns" })).toBeVisible();
       },
       route: (seeded) => `/issues/${seeded.issues.child}/conversation`,
       steps: async (page, seeded) => {
-        const { withIssuePage } = await import("@legion/dispatch-e2e/issue-page-option");
+        const { openDetailsDrawer, withIssuePage } = await import(
+          "@legion/dispatch-e2e/issue-page-option"
+        );
         await withIssuePage(page.context(), "alice");
         await page.reload();
-        await expect(page.getByTestId("issue-column")).toBeVisible();
-        await page.keyboard.press("Shift+M");
-        const add = page
-          .getByTestId("desktop-margin-shell")
-          .getByRole("button", { name: `Add a priority to ${seeded.issues.child}` });
+        await expect(page.getByTestId("issue-body")).toBeVisible();
+        const details = await openDetailsDrawer(page);
+        const add = details.getByRole("button", {
+          name: `Add a priority to ${seeded.issues.child}`,
+        });
         await expect(add).toBeVisible();
         await add.scrollIntoViewIfNeeded();
       },

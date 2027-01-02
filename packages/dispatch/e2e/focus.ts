@@ -81,7 +81,8 @@ export function focusLabel(locator: Locator, label: string): Promise<string | un
 
 export function tabWalk(
   page: Page,
-  presses: number
+  presses: number,
+  key: "Shift+Tab" | "Tab" = "Tab"
 ): (target: Locator, message: string) => Promise<number> {
   let left = presses;
   return async (target, message) => {
@@ -94,7 +95,7 @@ export function tabWalk(
         expect(left, `${message}; the focus is on ${await describeFocus(page)}`).toBeGreaterThan(0);
       }
       left -= 1;
-      await page.keyboard.press("Tab");
+      await page.keyboard.press(key);
     }
   };
 }

@@ -5,7 +5,7 @@ import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { seedChunk } from "../../__tests__/registry-states";
 import { namesValues } from "../refs/agent-registry";
-import { ChildIssueFacts, ChildIssueTag } from "./IssueChildren";
+import { ChildIssueFacts } from "./IssueChildren";
 import { NoTooltips } from "./NoTooltips";
 import { CONTROL_LABELS } from "./page-words";
 
@@ -30,7 +30,6 @@ function drawChild(one: IssueChild): void {
       <QueryClientProvider client={client}>
         <NoTooltips>
           <ChildIssueFacts child={one} />
-          <ChildIssueTag child={one} />
         </NoTooltips>
       </QueryClientProvider>
     </MemoryRouter>
@@ -108,10 +107,4 @@ test("a child waiting on two issues reads them as two keys", () => {
       .getAllByRole("link")
       .map((link) => link.textContent)
   ).toEqual(["CORE-7", "CORE-8"]);
-});
-
-test("a child's key is its row's tag and opens its own page", () => {
-  drawChild(child);
-  const tag = screen.getByRole("link", { name: "CORE-2" });
-  expect(tag.getAttribute("href")).toBe("/issues/CORE-2");
 });

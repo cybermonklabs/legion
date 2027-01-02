@@ -572,7 +572,7 @@ test("Retry from the issue page's delivery facts makes a new attempt of the comm
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const messageRoutes = messageRouteRequests(page);
-    const facts = await rowFacts(page, issue, id);
+    const facts = await rowFacts(page, issue, `comment/${id}`);
     const deliveries = facts.locator("[data-deliveries]");
     await expectRetried(
       page,

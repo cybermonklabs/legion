@@ -132,6 +132,23 @@ export function issueTabForRoute(
   return route.kind === "issue" || route.kind === "spec" ? "spec" : "conversation";
 }
 
+export function openedOnNewPage(
+  route: IssueRoute,
+  { hash, search }: { readonly hash: string; readonly search: string }
+): IssueRoute {
+  if (route.kind === "children") return { key: route.key, kind: "conversation" };
+  const item = itemFromSearch(search);
+  if (route.kind === "issue" && hash === "" && item) {
+    return { id: item.id, key: route.key, kind: item.kind };
+  }
+  const namesPart =
+    hash !== "" ||
+    item !== undefined ||
+    (new URLSearchParams(search).get("q") ?? "") !== "" ||
+    treeRowOf(search) !== null;
+  return route.kind === "issue" && !namesPart ? { key: route.key, kind: "dashboard" } : route;
+}
+
 export function decodedSegment(value: string): string | undefined {
   try {
     const decoded = decodeURIComponent(value);

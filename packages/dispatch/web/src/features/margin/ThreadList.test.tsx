@@ -6,12 +6,12 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ComponentProps } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { emulateChromiumFocusFixup } from "../../__tests__/chromium-focus-fixup";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { answerRequests } from "../../__tests__/network";
 import { sentRequest } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import { heldSends } from "../conversation/held-sends";
-import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadList } from "./ThreadList";
@@ -120,7 +120,7 @@ test("an anchored thread aligns to its mark and marks the hovered card", () => {
   const view = renderList();
   try {
     const card = screen.getByTestId("margin-comment-open");
-    expect(card.parentElement?.style.top).toBe("180px");
+    expect(card.closest<HTMLElement>("[data-thread-place] > div")?.style.top).toBe("180px");
     expect(card).toHaveAttribute("data-hovered", "true");
   } finally {
     view.unmount();
@@ -297,7 +297,7 @@ test("an orphaned block anchor stays aligned to its block", () => {
   try {
     const card = screen.getByTestId("margin-comment-orphan");
     expect(screen.getByRole("region", { name: "Anchored comments" }).contains(card)).toBe(true);
-    expect(card.parentElement?.style.top).toBe("240px");
+    expect(card.closest<HTMLElement>("[data-thread-place] > div")?.style.top).toBe("240px");
   } finally {
     view.unmount();
   }
@@ -325,6 +325,52 @@ test("a legacy orphan without a block anchor flows in Discussion", () => {
     view.unmount();
   }
 });
+
+test.each([
+  { from: "Anchored comments", to: "Discussion" },
+  { from: "Discussion", to: "Anchored comments" },
+])(
+  "a thread that moves from $from to $to keeps its reply box, with the focus and the caret in it",
+  async ({ from }) => {
+    const user = userEvent.setup();
+    const queryClient = listClient();
+    const placed = (inDiscussion: boolean): Thread => {
+      const base = thread("open");
+      if (base.anchor === null) throw new Error("fixture thread has an anchor");
+      const anchor = inDiscussion
+        ? { ...base.anchor, block_id: null, orphaned: true }
+        : base.anchor;
+      return {
+        ...base,
+        anchor,
+        root: { comment: { ...base.root.comment, anchor }, kind: "comment" },
+      };
+    };
+    const page = (inDiscussion: boolean) => list({ threads: [placed(inDiscussion)] }, queryClient);
+    const box = (section: string) =>
+      within(screen.getByRole("region", { name: section })).getByRole<HTMLTextAreaElement>(
+        "textbox",
+        { name: "Reply" }
+      );
+    const startsInDiscussion = from === "Discussion";
+    const view = render(page(startsInDiscussion));
+    try {
+      const field = box(from);
+      await user.click(field);
+      await user.keyboard("Keep this draft");
+      field.setSelectionRange("Keep".length, "Keep".length);
+      view.rerender(page(!startsInDiscussion));
+      expect(screen.queryByRole("region", { name: from })).not.toBeInTheDocument();
+      expect(box(startsInDiscussion ? "Anchored comments" : "Discussion")).toBe(field);
+      expect(field).toHaveFocus();
+      expect([field.selectionStart, field.selectionEnd]).toEqual(["Keep".length, "Keep".length]);
+      await user.keyboard(" all of");
+      expect(field).toHaveValue("Keep all of this draft");
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 test("a saving card is busy but every card's actions stay clickable", async () => {
   const user = userEvent.setup();
@@ -393,12 +439,18 @@ test("an anchored card's placement ignores the margin's own scroll", () => {
 
   const view = renderList({}, scrollport);
   try {
-    expect(screen.getByTestId("margin-comment-open").parentElement?.style.top).toBe("300px");
+    expect(
+      screen.getByTestId("margin-comment-open").closest<HTMLElement>("[data-thread-place] > div")
+        ?.style.top
+    ).toBe("300px");
 
     scrollport.scrollTop = 800;
     view.rerender(list({ markPlacements: new Map([["open-mark", { pos: 5, top: 180 }]]) }));
 
-    expect(screen.getByTestId("margin-comment-open").parentElement?.style.top).toBe("300px");
+    expect(
+      screen.getByTestId("margin-comment-open").closest<HTMLElement>("[data-thread-place] > div")
+        ?.style.top
+    ).toBe("300px");
   } finally {
     view.unmount();
     rect.mockRestore();

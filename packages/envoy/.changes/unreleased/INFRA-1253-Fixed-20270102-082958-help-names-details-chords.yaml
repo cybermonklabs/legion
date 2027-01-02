@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  On the new issue page, the Keyboard shortcuts list says that `t v` opens the issue's history in Details and
+  `t o` opens its collaborators. Before, it named the Activity and Collaborators tabs, which that page does not have.
+time: 2027-01-02T08:29:58Z
+custom:
+  Issue: INFRA-1253

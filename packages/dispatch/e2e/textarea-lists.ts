@@ -3,8 +3,6 @@ import { getAsk, listComments } from "./api";
 import { pressMenuItem } from "./ask-card";
 import { barAction, openSpec, selectEditorText } from "./editor";
 import { askCard } from "./inbox-pane";
-import { expectIssuePageDrawn } from "./issue-page-g";
-import { composer, composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, type Page } from "./test";
 import { ANCHOR, type BoxWorld, SESSION } from "./writing-boxes";
@@ -18,12 +16,11 @@ export const boxes = [
   "broadcast",
   "message",
   "agent live composer",
-  "issue page composer",
 ] as const;
 export type Box = (typeof boxes)[number];
 
 export function sendsOnEnter(box: Box): boolean {
-  return box === "agent live composer" || box === "issue page composer";
+  return box === "agent live composer";
 }
 
 export function newlineKey(box: Box): "Enter" | "Shift+Enter" {
@@ -65,15 +62,10 @@ export async function openBox(page: Page, world: BoxWorld, box: Box) {
     await withIssuePage(page.context(), "alice");
     await page.goto(`/issues/${world.host}/threads`);
     await page.getByRole("button", { exact: true, name: "New thread" }).click();
+    await page.getByRole("button", { exact: true, name: "Message" }).click();
     await page.locator(`[data-thread-party="session:${SESSION.session_id}"]`).click();
     scope = page.locator('[data-thread-box="new"]');
     field = scope.getByRole("textbox", { exact: true, name: "Message" });
-  } else if (box === "issue page composer") {
-    await withIssuePage(page.context(), "alice");
-    await page.goto(`/issues/${world.host}/conversation`);
-    await expectIssuePageDrawn(page);
-    scope = composer(page);
-    field = composerField(page);
   } else if (box === "reply") {
     await openSpec(page, world.host, ANCHOR);
     const card = page.locator(`[data-margin-item="${world.anchored}"]`);

@@ -12,8 +12,8 @@ import {
 } from "react";
 
 import { disarm } from "../__tests__/armed-press";
+import { emulateChromiumFocusFixup } from "../__tests__/chromium-focus-fixup";
 import { afterFrameAndTasks, holdFrames } from "../__tests__/frames";
-import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { CONTROL } from "./control-names";
 import {
   ARM_ON_PRESS,

@@ -5,7 +5,7 @@ import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { BrowserRouter, MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -23,10 +23,12 @@ import {
   viewNodes,
 } from "../conversation-tree/views/view-fixtures";
 import { DocumentRuntime } from "../doc/runtime";
+import { NEW_FRAME } from "../issue-page/NewIssueFrame";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stepRecord } from "../steps/step-record-fixture";
 import { IssuePage } from "./IssuePage";
+import { TODAYS_FRAME } from "./TodaysIssueFrame";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -200,7 +202,10 @@ function Address() {
   return <output data-testid="address">{`${pathname}${search}${hash}`}</output>;
 }
 
-function openPlan(path = `/issues/${KEY}/plan`) {
+function openPlan(
+  path = `/issues/${KEY}/plan`,
+  { browser = false, frame = TODAYS_FRAME }: { browser?: boolean; frame?: typeof TODAYS_FRAME } = {}
+) {
   const client = new QueryClient({
     defaultOptions: {
       queries: { retry: false, retryDelay: 0, staleTime: Number.POSITIVE_INFINITY },
@@ -216,21 +221,27 @@ function openPlan(path = `/issues/${KEY}/plan`) {
       callbacks.onSynced();
     }
   };
+  const page = (
+    <QueryClientProvider client={client}>
+      <KeymapProvider>
+        <DocumentRuntime.Provider value={runtime.runtime}>
+          <MarginProvider>
+            <Address />
+            <Routes>
+              <Route element={<IssuePage {...frame} />} path="/issues/:key/*" />
+            </Routes>
+          </MarginProvider>
+        </DocumentRuntime.Provider>
+      </KeymapProvider>
+    </QueryClientProvider>
+  );
+  if (browser) window.history.pushState(null, "", path);
   const view = render(
-    <MemoryRouter initialEntries={[path]}>
-      <QueryClientProvider client={client}>
-        <KeymapProvider>
-          <DocumentRuntime.Provider value={runtime.runtime}>
-            <MarginProvider>
-              <Address />
-              <Routes>
-                <Route element={<IssuePage />} path="/issues/:key/*" />
-              </Routes>
-            </MarginProvider>
-          </DocumentRuntime.Provider>
-        </KeymapProvider>
-      </QueryClientProvider>
-    </MemoryRouter>
+    browser ? (
+      <BrowserRouter>{page}</BrowserRouter>
+    ) : (
+      <MemoryRouter initialEntries={[path]}>{page}</MemoryRouter>
+    )
   );
   close = view.unmount;
   return { client, drawWords: () => act(drawWords), runtime };
@@ -673,4 +684,119 @@ test("an address that names a step scrolls to its runs once the written plan is 
   } finally {
     into.mockRestore();
   }
+});
+
+const VERIFICATION: Artifact = {
+  ...documentOf("spec"),
+  id: "artifact-verification",
+  name: "verification.md",
+  primary: false,
+  ref_key: `${KEY}/verification-md`,
+  slug: "verification-md",
+};
+
+function written(artifact: Artifact): Artifact {
+  const version = { authors: [], created_at: artifact.created_at, named: false, number: 1 };
+  return { ...artifact, versions: [{ ...version, size: 40, summary: null }] };
+}
+
+function typedBlock(id: string, type: string): ArtifactBlock {
+  const references = { asks: 0, comments: 0 };
+  return { attributes: [], from: 0, id, references, to: 1, token: `sha256:${id}`, type };
+}
+
+const DOCUMENT_BLOCKS: Readonly<Record<string, readonly ArtifactBlock[]>> = {
+  "artifact-spec": [typedBlock("r1", "requirement")],
+  [VERIFICATION.id]: [typedBlock("c1", "check")],
+  [PLAN.id]: [typedBlock("t1", "plan_task"), typedBlock("p1", "paragraph")],
+};
+
+const THREE_DOCUMENTS: IssueDetails = {
+  ...ISSUE,
+  artifacts: [written(documentOf("spec")), written(VERIFICATION), written(PLAN)],
+  verification_artifact_id: VERIFICATION.id,
+};
+
+const TREE_REQUIREMENT_ROW = `conversation?conversation=tree&row=requirement%2F${VIEW_IDS.r1}`;
+
+test.each([
+  ["a requirement that only the spec holds", "plan#b-r1", "spec#b-r1", "Spec", "r1"],
+  [
+    "a check that only the Verification document holds",
+    "spec#b-c1",
+    "verification#b-c1",
+    "Verification",
+    "c1",
+  ],
+  ["a plan task, off the Plan address", "verification#b-t1", "plan#b-t1", "Plan", undefined],
+  ["a paragraph of the written plan", "plan#b-p1", "artifacts/plan-md#b-p1", "Artifacts", "p1"],
+  [
+    "a requirement of the tree",
+    `plan#b-${VIEW_IDS.r1}`,
+    TREE_REQUIREMENT_ROW,
+    "Conversation",
+    undefined,
+  ],
+  [
+    "a requirement of the tree, on Verification",
+    `verification#b-${VIEW_IDS.r1}`,
+    TREE_REQUIREMENT_ROW,
+    "Conversation",
+    undefined,
+  ],
+  ["a plan task on the Plan address stays", "plan#b-t1", "plan#b-t1", "Plan", undefined],
+  ["the spec's requirement on the Spec address stays", "spec#b-r1", "spec#b-r1", "Spec", "r1"],
+])(
+  "on the new page, %s, named by the fragment of /%s, opens at /%s, and Back leaves it",
+  async (_what, from, to, tab, focused) => {
+    issue = THREE_DOCUMENTS;
+    answerRequests(
+      http.get("/api/v2/artifacts/:id", ({ params }) =>
+        Response.json({ blocks: DOCUMENT_BLOCKS[String(params.id)] ?? [] })
+      )
+    );
+    window.history.replaceState(null, "", "/inbox");
+    const page = openPlan(`/issues/${KEY}/${from}`, { browser: true, frame: NEW_FRAME });
+    await waitFor(() =>
+      expect(screen.getByTestId("address").textContent).toBe(`/issues/${KEY}/${to}`)
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { selected: true }).textContent).toStartWith(tab)
+    );
+    if (focused !== undefined) {
+      await waitFor(() => {
+        page.drawWords();
+        expect(page.runtime.editors.flatMap((editor) => editor.focusedBlocks)).toContain(focused);
+      });
+    }
+    act(() => window.history.back());
+    await waitFor(() => expect(window.location.pathname).toBe("/inbox"));
+    window.history.replaceState(null, "", "/");
+  }
+);
+
+test("on the new page, a fragment's address draws its own view at once while the documents' blocks are read, and moves only once they say another document holds the block", async () => {
+  issue = THREE_DOCUMENTS;
+  const held = Promise.withResolvers<void>();
+  answerRequests(
+    http.get("/api/v2/artifacts/:id", async ({ params }) => {
+      await held.promise;
+      return Response.json({ blocks: DOCUMENT_BLOCKS[String(params.id)] ?? [] });
+    })
+  );
+  window.history.replaceState(null, "", "/inbox");
+  openPlan(`/issues/${KEY}/plan#b-r1`, { browser: true, frame: NEW_FRAME });
+  await waitFor(() =>
+    expect(screen.getByRole("tab", { selected: true }).textContent).toStartWith("Plan")
+  );
+  await waitFor(() =>
+    expect(document.querySelector("[data-plan-body]")?.getAttribute("aria-busy")).toBe("true")
+  );
+  expect(screen.queryByText("Loading issue…")).toBeNull();
+  expect(screen.getByTestId("address").textContent).toBe(`/issues/${KEY}/plan#b-r1`);
+  held.resolve();
+  await waitFor(() =>
+    expect(screen.getByTestId("address").textContent).toBe(`/issues/${KEY}/spec#b-r1`)
+  );
+  window.history.replaceState(null, "", "/");
 });

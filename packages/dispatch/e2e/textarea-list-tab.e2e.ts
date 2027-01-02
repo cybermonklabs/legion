@@ -15,9 +15,8 @@ import {
 } from "./api";
 import { sendAskBack } from "./ask-card";
 import { barAction, composer, marginCard, openSpec, selectEditorText } from "./editor";
-import { askCard } from "./inbox-pane";
+import { askCard, inboxPane } from "./inbox-pane";
 import { withIssuePage } from "./issue-page-option";
-import { openedRecord, recordBox, threadsPath } from "./issue-page-threads";
 import { answerTo, keptWrites, watchWrites, watchWritesUnder } from "./keyed-writes";
 import { refPicker } from "./ref-picker";
 import { requestRoundTrip } from "./round-trips";
@@ -436,9 +435,8 @@ async function newThreadBox(page: Page, world: BoxWorld) {
 
 async function messageThreadFoot(page: Page, world: BoxWorld) {
   await withIssuePage(page.context(), "alice");
-  await page.goto(threadsPath(world.host, world.message));
-  await expect(openedRecord(page)).toHaveAttribute("data-thread-record", world.message);
-  const box = recordBox(page, "foot");
+  await page.goto(`/issues/${world.host}/threads/${world.message}`);
+  const box = inboxPane(page);
   const field = box.getByRole("textbox", { exact: true, name: CONTROL_LABELS.reply });
   await expect(field).toBeVisible();
   return { field, send: box.getByRole("button", { exact: true, name: CONTROL_LABELS.send }) };

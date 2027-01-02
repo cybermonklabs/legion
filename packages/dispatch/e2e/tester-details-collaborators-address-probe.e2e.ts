@@ -5,6 +5,7 @@ import { createIssue, createProject } from "./api";
 import { nextFrames, scrollOffsets } from "./frames";
 import { issuePage, issueRead, marginShell } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
+import { expectOpenTab } from "./issue-views";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -86,11 +87,11 @@ test("tester probe a collaborators address answered after the reader's first act
     release.resolve();
     expect((await answered).ok(), "the held issue read failed").toBe(true);
     await issueRead(page);
-    const collaborators = marginShell(page)
-      .locator('[data-details-row="collaborators"]')
-      .getByRole("button", { exact: true, name: "Collaborators" });
-    await expect(collaborators).toBeVisible();
-    await expect(collaborators).toHaveAttribute("aria-expanded", "true");
+    await expectOpenTab(page, "Dashboard");
+    await expect(
+      marginShell(page).locator('[data-details-row="collaborators"]'),
+      "the address opened no Collaborators in Details"
+    ).toBeInViewport();
     await nextFrames(page);
     await nextFrames(page);
     const observed = await page.evaluate(() => {

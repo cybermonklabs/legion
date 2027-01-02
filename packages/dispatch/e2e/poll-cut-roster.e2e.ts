@@ -18,13 +18,7 @@ import {
 } from "./api";
 import { openedTurnThread } from "./editor";
 import { withIssuePage } from "./issue-page-option";
-import {
-  CHOOSER,
-  NEW_THREAD,
-  newThreadPanel,
-  threadsList,
-  threadsPath,
-} from "./issue-page-threads";
+import { openRefPicker } from "./ref-picker";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 import {
@@ -214,22 +208,19 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
 
     await withIssuePage(alice, "alice");
     await page.setViewportSize({ height: 900, width: 1440 });
-    await page.goto(threadsPath(issue.key));
-    await threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD }).click();
-    const options = newThreadPanel(page)
-      .getByRole("listbox", { exact: true, name: CHOOSER })
-      .getByRole("option");
+    await page.goto(`/issues/${issue.key}/threads`);
+    await page.getByRole("button", { exact: true, name: "New thread" }).click();
+    const box = page.getByRole("region", { name: "New thread" }).getByRole("textbox");
+    const options = (await openRefPicker(box, "@")).locator('[data-ref-kind="agent"]');
     const expected = [joining, reviewer, builder];
     await expect(options).toHaveCount(expected.length);
     expect(
-      await options.evaluateAll((all) =>
-        all.map((option) => option.getAttribute("data-thread-party"))
-      ),
+      await options.evaluateAll((all) => all.map((option) => option.id)),
       "step 6: the sessions New thread offers, in their order"
-    ).toEqual(expected.map((one) => `session:${one.session_id}`));
+    ).toEqual(expected.map((one) => `ref-picker-agent-${one.session_id}`));
     for (const [index, one] of expected.entries()) {
       await expect(options.nth(index), `step 6: ${one.title} with its seen time`).toHaveText(
-        new RegExp(`^${one.title}.*(just now|\\d+ minutes? ago)$`)
+        new RegExp(`${one.title}.*(just now|\\d+ minutes? ago)`)
       );
     }
   } finally {

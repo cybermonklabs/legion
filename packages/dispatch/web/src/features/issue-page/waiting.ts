@@ -2,9 +2,9 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { abortOnReaderAct } from "../../components/reader-acts";
-import { parseIssuePath } from "../refs/page-routes";
+import { openedOnNewPage, parseIssuePath } from "../refs/page-routes";
 import { bringOnScreen } from "./identity-block";
-import { issueAddress, presetPath } from "./issue-address";
+import { presetPath } from "./issue-address";
 
 interface Walk {
   readonly advance: () => void;
@@ -133,10 +133,9 @@ export function useWaitingWalk({
 }
 
 function useOnDashboard(): boolean {
-  const { hash, pathname, search } = useLocation();
-  const route = parseIssuePath(pathname, search);
-  const address = route === undefined ? undefined : issueAddress(route, search, hash, undefined);
-  return address?.preset === "dashboard" && address.target === undefined;
+  const location = useLocation();
+  const route = parseIssuePath(location.pathname, location.search);
+  return route !== undefined && openedOnNewPage(route, location).kind === "dashboard";
 }
 
 export function WaitingPressHold(): null {

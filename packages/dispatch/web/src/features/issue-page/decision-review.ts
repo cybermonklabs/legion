@@ -2,14 +2,12 @@ import type { Comment, DecisionEntry, IssueDecisions } from "@legion/contracts";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   type DecisionDocuments,
-  decisionBlockId,
   decisionDocumentId,
   decisionWords,
   flat,
 } from "../decision-card/change-anchor";
 import { isPersonDecision } from "../issue/decision-entries";
 import { postDeletion } from "../refs/post-marks";
-import type { DocumentBlocks } from "./issue-tree";
 
 export type ChangeComment = Pick<
   Comment,
@@ -61,8 +59,7 @@ export function changeDocumentIds(
 export function decisionChangeComments(
   decisions: Pick<IssueDecisions, "entries"> | undefined,
   comments: readonly ChangeComment[] | undefined,
-  issue: DecisionDocuments,
-  documents: readonly DocumentBlocks[] | undefined
+  issue: DecisionDocuments
 ): ReadonlyMap<string, string> {
   const changes = new Map<string, string>();
   const byDocument = changeableByDocument(issue, decisions);
@@ -75,7 +72,6 @@ export function decisionChangeComments(
   if (words.size === 0) return changes;
   const holds = (row: ChangedDecision, quote: string): boolean =>
     words.get(row.ref)?.includes(quote) === true;
-  const sections = new Map<string, ReadonlyMap<string, string | null>>();
   for (const comment of comments ?? []) {
     const anchor = comment.anchor;
     if (anchor === null || comment.author.kind !== "user") continue;
@@ -83,58 +79,18 @@ export function decisionChangeComments(
     if (rows === undefined) continue;
     const quote = flat(anchor.quote);
     if (quote === "") continue;
-    let placed = sections.get(anchor.artifact_id);
-    if (placed === undefined) {
-      placed = sectionsOf(
-        rows,
-        documents?.find((one) => one.artifactId === anchor.artifact_id)?.blocks
-      );
-      sections.set(anchor.artifact_id, placed);
-    }
-    const section = anchor.block_id ? placed.get(anchor.block_id) : undefined;
-    const row =
-      section === undefined
-        ? rows.find((one) => holds(one, quote))
-        : rows.find((one) => one.ref === section && holds(one, quote));
+    const row = rows.find((one) => holds(one, quote));
     if (row !== undefined && after(comment.created_at, row)) changes.set(comment.id, row.ref);
   }
   return changes;
 }
 
-function sectionsOf(
-  decisions: readonly ChangedDecision[],
-  blocks: DocumentBlocks["blocks"] | undefined
-): ReadonlyMap<string, string | null> {
-  const own = new Map(
-    decisions.flatMap((row) => {
-      const block = decisionBlockId(row);
-      return block === undefined ? [] : [[block, row.ref] as const];
-    })
-  );
-  const spans = (blocks ?? []).flatMap((block) => {
-    const ref = own.get(block.id);
-    return ref === undefined ? [] : [{ from: block.from, ref, to: block.to }];
-  });
-  const sections = new Map<string, string | null>();
-  for (const block of blocks ?? []) {
-    const holder = spans.find((span) => span.from <= block.from && block.to <= span.to);
-    sections.set(block.id, holder?.ref ?? null);
-  }
-  return sections;
-}
-
 export function decisionChanges<Change extends ChangeComment>(
   decisions: Pick<IssueDecisions, "entries"> | undefined,
   comments: readonly Change[] | undefined,
-  issue: DecisionDocuments,
-  documents: readonly DocumentBlocks[] | undefined,
-  placed: ReadonlyMap<string, string> = decisionChangeComments(
-    decisions,
-    comments,
-    issue,
-    documents
-  )
+  issue: DecisionDocuments
 ): ReadonlyMap<string, Change> {
+  const placed = decisionChangeComments(decisions, comments, issue);
   const changes = new Map<string, Change>();
   for (const comment of comments ?? []) {
     const ref = placed.get(comment.id);

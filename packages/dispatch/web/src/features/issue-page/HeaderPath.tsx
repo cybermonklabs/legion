@@ -35,7 +35,9 @@ function AncestorLink({
       to={buildIssuePath({ key: ancestor.key, kind: "issue" })}
       {...authorText}
     >
-      <span className="shrink-0 underline underline-offset-2">{ancestor.key}</span>
+      <span className="min-w-0 overflow-hidden text-clip whitespace-nowrap underline underline-offset-2 min-[761px]:shrink-0">
+        {ancestor.key}
+      </span>
       {title === undefined ? null : (
         <>
           <span
@@ -96,11 +98,13 @@ export function HeaderPath({
       <span className={`shrink-0 font-semibold ${pageInkText}`} {...authorText}>
         {issueKey}
       </span>
-      <CopyRefButton
-        className={`${CONTROL_TARGET} size-6 min-h-6! min-w-6!`}
-        primary={{ label: `issue key ${issueKey}`, value: issueKey }}
-        route={{ key: issueKey, kind: "issue" }}
-      />
+      <span className="contents max-[761px]:hidden">
+        <CopyRefButton
+          className={`${CONTROL_TARGET} size-6 min-h-6! min-w-6!`}
+          primary={{ label: `issue key ${issueKey}`, value: issueKey }}
+          route={{ key: issueKey, kind: "issue" }}
+        />
+      </span>
     </div>
   );
 }

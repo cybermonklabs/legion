@@ -85,14 +85,15 @@ export function useListWidth(): [number, (next: number) => void] {
 }
 
 /** The layout of an Inbox that draws a reading pane (`pane`, the page) or none (the drawer). */
-export function useInboxLayout(pane: boolean): InboxLayout {
+export function useInboxLayout(pane: boolean, roomy = true): InboxLayout {
   const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
   const middle = useMediaQuery(INBOX_TIGHT_HEAD_QUERY);
   const [listWidth, setListWidth] = useListWidth();
+  const columns = pane && !phone && roomy;
   return {
-    columns: pane && !phone,
+    columns,
     listWidth,
-    phonePage: pane && phone,
+    phonePage: pane && !columns,
     setListWidth,
     tightHead: pane && middle,
   };

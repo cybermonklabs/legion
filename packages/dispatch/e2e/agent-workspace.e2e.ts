@@ -31,7 +31,6 @@ import {
   setSessionStopped,
 } from "./agents";
 import {
-  createComment,
   createIssue,
   createProject,
   dashboardOrigin,
@@ -46,16 +45,17 @@ import { connectedDot, documentEditor } from "./editor";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
 import { captureControl } from "./held-press";
-import { focusRow, rowWords } from "./issue-page-g";
 import { openView } from "./issue-views";
 import { drawnLiveViews } from "./live-views";
 import { expectClearPresses } from "./press-areas";
 import { expectRailAgents, openAgentFromRail, railAgentRow } from "./rail";
 import { expandedComment } from "./reference-surfaces";
+import { navigateInApp } from "./sends";
 import { settingsDrawn } from "./settings-drawn";
 import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, touchDrag } from "./touch";
+import { comment } from "./tree-arrivals";
 import { withAlice } from "./users";
 
 test.use({ viewport: { width: 1440, height: 900 } });
@@ -675,9 +675,12 @@ test("document and issue row agent links replace the last focused pane", async (
     spec: `[Open by its page](${pageHref})\n\n[Open from the document](${reference})`,
     title: "Agent links in an issue",
   });
-  const comment = await createComment(issue.key, {
-    body: `[Open from the comment](${liveAddress(fourth)})`,
-  });
+  const placed = await comment(
+    issue.key,
+    `dispatch://${issue.key}`,
+    `[Open from the comment](${liveAddress(fourth)})`,
+    false
+  );
   await putIssueState(issue.key, { pinned: true });
 
   await page.goto(liveAddress(first, second));
@@ -690,7 +693,7 @@ test("document and issue row agent links replace the last focused pane", async (
   await issueLink.click();
   const tabs = page.getByRole("tablist", { name: "Issue detail" });
   await tabs.getByRole("tab", { exact: true, name: "Conversation" }).click();
-  const nativeLink = (await expandedComment(page, comment.id)).getByRole("link", {
+  const nativeLink = (await expandedComment(page, placed)).getByRole("link", {
     exact: true,
     name: "Open from the comment",
   });
@@ -746,11 +749,8 @@ test("document and issue row agent links replace the last focused pane", async (
   await settingsDrawn(page);
   await page.getByRole("checkbox", { exact: true, name: "New issue page" }).check();
   await issueLink.click();
-  await page
-    .getByTestId("issue-presets")
-    .getByRole("button", { exact: true, name: "Conversation" })
-    .click();
-  const rowLink = rowWords(await focusRow(page, comment.id)).getByRole("link", {
+  await navigateInApp(page, `/issues/${issue.key}/conversation?conversation=tree`);
+  const rowLink = page.locator(`[data-tree-row="comment/${placed}"]`).getByRole("link", {
     exact: true,
     name: "Open from the comment",
   });

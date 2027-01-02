@@ -16,14 +16,19 @@ export function useItemTabLanding(
   route: IssueRoute,
   landing: ItemLanding | undefined,
   page: Pick<ConversationPage, "threads" | "tree">,
-  { search, state }: { readonly search: string; readonly state: unknown }
+  {
+    historyInDetails = false,
+    search,
+    state,
+  }: { readonly historyInDetails?: boolean; readonly search: string; readonly state: unknown }
 ): ItemTabLanding | undefined {
-  const thread = useThreadsLanding(
+  const { to: thread, waits } = useThreadsLanding(
     route,
     landing,
     page.threads === true,
     search,
-    asksForDocument(state)
+    asksForDocument(state),
+    historyInDetails
   );
   const item = isItemRoute(route) ? route : undefined;
   const id = landing !== undefined && "id" in landing ? landing.id : item?.id;
@@ -34,7 +39,7 @@ export function useItemTabLanding(
     select: (read) => treeRowHolding(read, item?.kind === "message" ? "comment" : item?.kind, id),
   });
   const inThreads = item !== undefined || route.kind === "threads" || route.kind === "handoff";
-  if (inThreads && page.threads === undefined) return { kind: "waits" };
+  if ((inThreads && page.threads === undefined) || waits) return { kind: "waits" };
   if (thread === undefined) return undefined;
   if (item === undefined || page.tree === false) return { kind: "opens", to: thread };
   if (tree.data !== undefined) {

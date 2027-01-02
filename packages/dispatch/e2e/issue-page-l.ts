@@ -1,20 +1,17 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import {
-  createAsk,
   createComment,
   createIssue,
   createIssueArtifact,
-  createMessage,
   createProject,
   getArtifact,
   recordCheckResult,
 } from "./api";
 import { untilRoutesSeeRequests } from "./held-press";
 import { marginShell } from "./issue-page";
-import { focusRow, READER, recorderActor, rowAct } from "./issue-page-g";
+import { focusRow, recorderActor, rowAct } from "./issue-page-g";
 import { focusedNodeId, onScreen } from "./issue-page-i";
-import { daemonOf } from "./issue-page-m";
 
 export function composer(page: Page): Locator {
   return page.getByTestId("issue-composer");
@@ -34,10 +31,6 @@ export function composerTarget(page: Page): Locator {
 
 export function composerKind(page: Page, kind: "ask" | "comment"): Locator {
   return composer(page).locator(`[data-composer-kind="${kind}"]`);
-}
-
-export function outlineEnd(page: Page): Locator {
-  return page.locator("[data-outline-end]");
 }
 
 export async function sendFromComposer(page: Page, text: string): Promise<void> {
@@ -136,43 +129,6 @@ export function placesHolding(page: Page, words: string): Promise<(string | null
   }, words);
 }
 
-export function endPlace(
-  page: Page,
-  lastRow: string
-): Promise<{
-  readonly boxTop: number;
-  readonly endTop: number;
-  readonly lastBottom: number;
-  readonly viewport: number;
-} | null> {
-  return page.evaluate((id) => {
-    const end = document.querySelector("[data-outline-end]");
-    const box = document.querySelector('[data-testid="issue-composer"]');
-    const row = document.querySelector(`[data-issue-page] [data-node-row][data-node-id="${id}"]`);
-    if (end === null || box === null || row === null) return null;
-    return {
-      boxTop: box.getBoundingClientRect().top,
-      endTop: end.getBoundingClientRect().top,
-      lastBottom: row.getBoundingClientRect().bottom,
-      viewport: window.innerHeight,
-    };
-  }, lastRow);
-}
-
-export async function scrollEndUnderBox(page: Page, lastRow: string): Promise<void> {
-  await page.evaluate((id) => {
-    const last = document.querySelector(`[data-issue-page] [data-node-row][data-node-id="${id}"]`);
-    const box = document.querySelector('[data-testid="issue-composer"]');
-    if (last === null || box === null) throw new Error("the page draws no last row or no box");
-    const boxTop = box.getBoundingClientRect().top;
-    const height = window.innerHeight - boxTop;
-    window.scrollBy({
-      behavior: "instant",
-      top: last.getBoundingClientRect().bottom - (boxTop + height / 2),
-    });
-  }, lastRow);
-}
-
 export function panelEntry(page: Page, words: string): Locator {
   return marginShell(page).locator("[data-history-item]").filter({ hasText: words });
 }
@@ -181,59 +137,10 @@ const PROJECT = "BOX";
 
 const WRITER = "bob";
 
-const AGENT = {
-  actor: { id: "e2e-box-asker", kind: "session" as const },
-  as: "agent" as const,
-};
-
-async function writeComments(key: string, count: number, of: string): Promise<string[]> {
-  const comments: string[] = [];
-  for (let at = 1; at <= count; at += 1) {
-    const comment = await createComment(
-      key,
-      { body: `Comment ${at} of ${of}, written by bob.` },
-      { login: WRITER }
-    );
-    comments.push(comment.id);
-  }
-  return comments;
-}
-
 export interface FortyCommentsSeed {
   readonly comments: readonly string[];
   readonly key: string;
   readonly question: string;
-}
-
-export async function seedFortyComments(): Promise<FortyCommentsSeed> {
-  await createProject({ key: PROJECT, name: "The box at the foot" });
-  const issue = await createIssue(
-    { force: true, project: PROJECT, title: "Forty comments run past the screen" },
-    { login: WRITER }
-  );
-  const question = await createAsk(
-    issue.key,
-    {
-      options: [{ label: "Left" }, { label: "Right" }],
-      question: "Which side does the box keep its controls on?",
-    },
-    AGENT
-  );
-  const comments = await writeComments(issue.key, 40, "forty");
-  return { comments, key: issue.key, question: question.id };
-}
-
-export async function seedUnreadIssue(title: string, spec?: string): Promise<string> {
-  const issue = await createIssue(
-    { force: true, project: PROJECT, title, ...(spec === undefined ? {} : { spec }) },
-    { login: WRITER }
-  );
-  await createComment(
-    issue.key,
-    { body: "One comment the reader has not read." },
-    { login: WRITER }
-  );
-  return issue.key;
 }
 
 export const STATEMENT_BLOCKS = {
@@ -302,21 +209,9 @@ export async function seedStatements(): Promise<StatementsSeed> {
   };
 }
 
-const PAST_FIFTY = 55;
-
 export interface PastFiftySeed {
   readonly comments: readonly string[];
   readonly key: string;
-}
-
-export async function seedPastFifty(): Promise<PastFiftySeed> {
-  await createProject({ key: PROJECT, name: "The box at the foot" });
-  const issue = await createIssue(
-    { force: true, project: PROJECT, title: "More comments than the outline draws at once" },
-    { login: WRITER }
-  );
-  const comments = await writeComments(issue.key, PAST_FIFTY, `${PAST_FIFTY}`);
-  return { comments, key: issue.key };
 }
 
 export interface ResultAfterActSeed {
@@ -358,37 +253,4 @@ export async function seedResultAfterAct(): Promise<ResultAfterActSeed> {
     { actor: recorderActor, as: "agent" }
   );
   return { comment: comment.id, key: issue.key };
-}
-
-export interface SeededEntry {
-  readonly id: string;
-  readonly words: string;
-}
-
-export interface HistoryTurnsSeed {
-  readonly agent: SeededEntry;
-  readonly daemon: SeededEntry;
-  readonly key: string;
-  readonly own: SeededEntry;
-}
-
-export async function seedHistoryTurns(): Promise<HistoryTurnsSeed> {
-  await createProject({ key: PROJECT, name: "The box at the foot" });
-  const issue = await createIssue({
-    force: true,
-    project: PROJECT,
-    title: "The panel's history holds turns a reply can answer",
-  });
-  const daemonWords = "The planner's session was replaced; its claim moves to the new one.";
-  const daemon = await createMessage(issue.key, { body: daemonWords }, daemonOf(PROJECT));
-  const agentWords = "Status: the plan is drafted and waits on its review.";
-  const agent = await createComment(issue.key, { body: agentWords }, AGENT);
-  const ownWords = "A comment of the reader's own, which its writer alone edits.";
-  const own = await createComment(issue.key, { body: ownWords }, { login: READER });
-  return {
-    agent: { id: agent.id, words: agentWords },
-    daemon: { id: daemon.id, words: daemonWords },
-    key: issue.key,
-    own: { id: own.id, words: ownWords },
-  };
 }

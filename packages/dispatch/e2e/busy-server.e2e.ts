@@ -3,7 +3,6 @@
  *  itself once there is space */
 import { Y } from "@legion/proof-editor/sync-wire";
 
-import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import {
   createIssue,
   createIssueArtifact,
@@ -11,14 +10,13 @@ import {
   getArtifactText,
   getAsk,
   getInbox,
-  getIssue,
   holdRoomLimit,
   listOpenRooms,
   quiesceDocuments,
 } from "./api";
 import { connectedDot, documentEditor, documentTransport, openSpec, typeAtEnd } from "./editor";
 import { inboxPane, selectRow } from "./inbox-pane";
-import { expectIssuePageDrawn, expectOpeningLanded, focusRow } from "./issue-page-g";
+import { issuePage } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { keptEditEntry, keptEditsPanel, keptKey, seedRows } from "./kept-edits";
 import { expect, type Locator, type Page, test } from "./test";
@@ -106,7 +104,7 @@ test("an open editor that loses its socket to a busy server says so in view, kee
 });
 
 // SLOW(>=2s): five pages open against a full server, and four then wait out their own delays.
-test("a page whose document a busy server refuses says so and connects by itself, on the Spec tab, the Verification tab, a row opened for editing and the panel of unsent edits, and an Inbox question says so and stores its answer", async ({
+test("a page whose document a busy server refuses says so and connects by itself, on the Spec tab, the Verification tab, the Spec tab under the new head and the panel of unsent edits, and an Inbox question says so and stores its answer", async ({
   browser,
 }) => {
   test.setTimeout(180_000);
@@ -120,10 +118,10 @@ test("a page whose document a busy server refuses says so and connects by itself
     content: "How it is checked.\n",
     name: "verification.md",
   });
-  const rowIssue = await createIssue({
+  const framed = await createIssue({
     project: "BUSY",
-    spec: "# Edited in its row\n\n## Requirements\n\n:::requirement{#r-one}\nThe statement of the row.\n:::\n",
-    title: "Edited in its row",
+    spec: "The words under the new head.\n",
+    title: "Read under the new head",
   });
   const notes = await createIssueArtifact(issue.key, {
     content: "Notes with an unsent edit.\n",
@@ -142,9 +140,6 @@ test("a page whose document a busy server refuses says so and connects by itself
       return askId;
     })
     .not.toBe("");
-  const rowPrimary = (await getIssue(rowIssue.key)).artifacts?.find(({ primary }) => primary);
-  const rowNode = blockNodeId(rowPrimary?.slug ?? "", "r-one");
-
   const alice = await asUser(browser, "alice");
   const onIssuePage = await asUser(browser, "alice");
   try {
@@ -196,19 +191,20 @@ test("a page whose document a busy server refuses says so and connects by itself
     await checks.goto(`/issues/${issue.key}/verification`);
     await expect(busyWords(checks)).toBeVisible();
 
-    const row = await onIssuePage.newPage();
-    await row.goto(`/issues/${rowIssue.key}/conversation`);
-    await expectIssuePageDrawn(row);
-    await expectOpeningLanded(row);
-    const statement = await focusRow(row, rowNode);
-    await row.keyboard.press("Enter");
-    const box = statement.locator("[data-editor-box]");
-    await expect(busyWords(box)).toBeVisible();
+    const underNewHead = await onIssuePage.newPage();
+    await underNewHead.goto(`/issues/${framed.key}/spec`);
+    await expect(issuePage(underNewHead).locator("[data-identity-block]")).toBeVisible();
+    await expect(busyWords(underNewHead)).toBeVisible();
 
     const pages = [
       { id: issue.primary_artifact_id, page: spec, scope: spec, typed: "Typed on the Spec tab." },
       { id: verification.artifact.id, page: checks, scope: checks, typed: "Typed on the tab." },
-      { id: rowIssue.primary_artifact_id, page: row, scope: box, typed: "Typed in the row." },
+      {
+        id: framed.primary_artifact_id,
+        page: underNewHead,
+        scope: underNewHead,
+        typed: "Typed under the new head.",
+      },
     ];
     for (const { page } of [...pages, { page: kept }]) await markLoad(page);
     await holdRoomLimit(false);

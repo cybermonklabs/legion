@@ -89,13 +89,12 @@ function leaveCatchUp(queryClient: QueryClient, issueKey: string, held: SharedCa
  * the feed asks where an event may have moved any issue (a parent, components or repository move,
  * an event it cannot read), or a refresh of the whole cache - the catch-up, whatever `onStart`
  * says. A catch-up replaces the one running, and every shown reader of one issue in one cache
- * shares one reader and one catch-up (`joinCatchUp`), so the history in Details and the Plan view
+ * shares one reader and one catch-up (`joinCatchUp`), so the history in Details and the Steps tab
  * shown together read no more than either alone; a reader not shown, or a hidden page, reads
  * nothing and holds no timer. Each read is asked of the scheduler, which holds the read while the
  * reader is shown: a read never cancels one already out, and the reader reads at most once a
- * second, however its starts and the feed's batches fall. The Steps tab (`StepsTab.tsx`), the
- * history in Details (`issue-page/IssueHistory.tsx`) and the Plan view
- * (`issue-page/slots/view-plan.tsx`) read the steps through it.
+ * second, however its starts and the feed's batches fall. The Steps tab (`StepsTab.tsx`) and the
+ * history in Details (`issue-page/IssueHistory.tsx`) read the steps through it.
  */
 export function useStepsCatchUp(
   issueKey: string,

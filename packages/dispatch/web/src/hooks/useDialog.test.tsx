@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, StrictMode, useEffect, useRef, useState } from "react";
 
 import { disarm } from "../__tests__/armed-press";
+import { emulateChromiumFocusFixup } from "../__tests__/chromium-focus-fixup";
 import { afterFrameAndTasks } from "../__tests__/frames";
 import { AnchoredPanel } from "../components/AnchoredPanel";
 import { controlBehind } from "../components/focus-place";
@@ -12,7 +13,6 @@ import { heldPress } from "../components/held-press";
 import { KeptPanel } from "../components/KeptPanel";
 import { KeymapProvider } from "../components/KeymapProvider";
 import { PanelTrigger } from "../components/PanelTrigger";
-import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { useKeymap } from "./keymap";
 import { dialogOpen, type UseDialogOptions, useDialog } from "./useDialog";
 

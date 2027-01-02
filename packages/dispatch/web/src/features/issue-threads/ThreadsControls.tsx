@@ -178,6 +178,7 @@ export function ThreadsControls({
       main={{ icon: NEW_THREAD_GLYPH, label: "New thread", onPress: onNewThread }}
       narrowClearInMore
       narrowDisplayInMore
+      pressRoom
       search={{
         label: "Search threads",
         onChange: (typed) => onView({ ...view, q: capSearchQuery(typed) }),

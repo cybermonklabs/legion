@@ -408,3 +408,26 @@ test("in one column Enter opens the focused row in the reading view, and Escape 
     tab.unmount();
   }
 });
+
+test("in a wide window whose box cannot hold the list and the pane, the rows draw one at a time and Enter reads the focused row in the list's place", async () => {
+  const user = userEvent.setup();
+  const measured = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get: () => 792,
+  });
+  const tab = renderTab({ width: 1440 });
+  try {
+    await waitFor(() => expect(row(FIRST)).toBeInTheDocument());
+    await act(afterFrameAndTasks);
+    expect(reading()).toBeNull();
+    act(() => row(FIRST).focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(reading()).toBe(`Reading ${FIRST}`));
+    expect(screen.getByRole("button", { name: "Back to the issue's threads" })).toBeInTheDocument();
+  } finally {
+    tab.unmount();
+    if (measured === undefined) Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+    else Object.defineProperty(HTMLElement.prototype, "clientWidth", measured);
+  }
+});

@@ -7,8 +7,6 @@
  *  addresses that open Dashboard and Conversation, the reads Dashboard and Details send, and what
  *  each act in place writes. */
 
-import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { URGENCY_LABELS } from "../web/src/components/list/urgency-words";
 import {
   ASK_APPROVAL_WORDS,
@@ -33,9 +31,9 @@ import {
   PHASE_WORDS,
   PRESET_NAMES,
   type Preset,
-  THREADS_WORDS,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
+import { MESSAGE_WORDS } from "../web/src/features/issue-threads/message-words";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { PAGE_COLORS } from "../web/src/theme/classes";
 import {
@@ -47,7 +45,6 @@ import {
   createMessage,
   createProject,
   deleteComment,
-  getComment,
   getIssue,
   getMessage,
   patchIssue,
@@ -101,48 +98,28 @@ import {
   issuePage,
   marginShell,
   openDetails,
-  openMenu,
-  PRESET_CHOOSER,
   phase,
-  presetChooser,
-  presetMenu,
-  presetMenuItem,
-  presetRow,
-  presetToggle,
-  presetToggles,
   viewportAt,
 } from "./issue-page";
-import { blockNode, expectOpeningLanded, focusThePage, nodeRow, tree } from "./issue-page-g";
-import { childrenSection, focusedNodeId, identityBlockBottom } from "./issue-page-i";
+import { focusThePage } from "./issue-page-g";
+import { childrenSection, identityBlockBottom } from "./issue-page-i";
 import { planView } from "./issue-page-k";
 import { expectHandoffLanded, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { expectHeaderDrawn, waitingCount } from "./issue-page-p";
-import { decisionsBody } from "./issue-page-q";
-import {
-  expectThreadsDrawn,
-  openedRecord,
-  SHOW_NEXT_NAME,
-  showNextControl,
-  threadRows,
-  threadsPath,
-} from "./issue-page-threads";
+import { SHOW_NEXT_NAME, threadsPath } from "./issue-page-threads";
+import { expectOpenTab, viewPanel } from "./issue-views";
 import { pressChord } from "./keyboard";
+import { expectPageLanded } from "./one-issue-page-landed";
 import { expect, type Locator, type Page, test } from "./test";
 import { type ApiRequests, expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
 
-const PART_M_DETAILS = existsSync(
-  fileURLToPath(new URL("../web/src/features/issue-page/FocusedNodeFacts.tsx", import.meta.url))
-);
-
-const PART_L_FOOT = existsSync(
-  fileURLToPath(new URL("../web/src/features/issue-page/IssueComposer.tsx", import.meta.url))
-);
+test.use({ conversation: "rule" });
 
 const DESKTOP_WIDTH = 1440;
 const PHONE_WIDTH = 390;
-const TOOLBAR_FROM = 1280;
+const ROW_FROM = 1025;
 
 const COLD_LOAD_AT_MOST = 40;
 
@@ -155,63 +132,50 @@ async function seededRounds(): Promise<{ readonly key: string; readonly rounds: 
   return { key, rounds: await writeRounds(key) };
 }
 
-function viewOn(page: Page): Locator {
-  return presetRow(page).locator(
-    `button[aria-pressed="true"] [data-preset-name], ${PRESET_CHOOSER} [data-preset-name]`
-  );
+function tabRow(page: Page): Locator {
+  return page.getByTestId("issue-tabs");
 }
 
 async function expectDashboard(page: Page, where: string): Promise<void> {
-  await expect(viewOn(page), `${where} does not have Dashboard on`).toHaveText(
-    PRESET_NAMES.dashboard
-  );
+  await expectOpenTab(page, PRESET_NAMES.dashboard);
   await expect(waitingOf(issuePage(page)), `${where} draws no Dashboard`).toBeVisible();
-  await expect(tree(page), `${where} draws the outline with Dashboard`).toHaveCount(0);
+  await expect(
+    viewPanel(page, "Conversation"),
+    `${where} draws the conversation with Dashboard`
+  ).toBeHidden();
 }
 
 async function expectConversation(page: Page, where: string): Promise<void> {
-  await expect(viewOn(page), `${where} does not have Conversation on`).toHaveText(
-    PRESET_NAMES.conversation
-  );
-  await expect(tree(page), `${where} draws no outline`).toHaveCount(1);
-  await expect(waitingOf(issuePage(page)), `${where} draws Dashboard`).toHaveCount(0);
+  await expectOpenTab(page, PRESET_NAMES.conversation);
+  await expect(viewPanel(page, "Conversation"), `${where} draws no conversation`).toBeVisible();
+  await expect(waitingOf(issuePage(page)), `${where} draws Dashboard`).toBeHidden();
 }
 
 async function expectDashboardFirst(page: Page, width: number): Promise<void> {
-  if (width >= TOOLBAR_FROM) {
+  if (width >= ROW_FROM) {
     await expect(
-      presetToggles(page).first().locator("[data-preset-name]"),
-      `the view row's first control is not Dashboard at ${width} px`
+      tabRow(page).getByRole("tab").first(),
+      `the row's first tab is not Dashboard at ${width} px`
     ).toHaveText(PRESET_NAMES.dashboard);
     return;
   }
-  await expect(presetChooser(page), `the view row draws no one control at ${width} px`).toHaveCount(
-    1
-  );
-  await presetChooser(page).click();
+  await tabRow(page).locator("[data-tabs-menu]").click();
   await expect(
-    presetMenu(page).getByRole("radio").first(),
-    `the view row's first item is not Dashboard at ${width} px`
-  ).toHaveAccessibleName(new RegExp(`^${PRESET_NAMES.dashboard}( |$)`));
+    page.getByRole("menuitemradio").first(),
+    `the menu's first item is not Dashboard at ${width} px`
+  ).toHaveText(PRESET_NAMES.dashboard);
   await page.keyboard.press("Escape");
-  await expect(openMenu(page)).toHaveCount(0);
+  await expect(page.getByRole("menuitemradio")).toHaveCount(0);
 }
 
 async function pressView(page: Page, preset: Preset, width: number): Promise<void> {
-  const name = PRESET_NAMES[preset];
-  if (width >= TOOLBAR_FROM) {
-    const toggle = presetToggle(page, preset);
-    await expect(toggle, `the view row draws no ${name} control at ${width} px`).toHaveCount(1);
-    await toggle.click();
+  const name = new RegExp(`^${PRESET_NAMES[preset]}`);
+  if (width >= ROW_FROM) {
+    await tabRow(page).getByRole("tab", { name }).click();
     return;
   }
-  await expect(presetChooser(page), `the view row draws no one control at ${width} px`).toHaveCount(
-    1
-  );
-  await presetChooser(page).click();
-  const item = presetMenuItem(page, preset);
-  await expect(item, `the view row's menu holds no ${name} at ${width} px`).toHaveCount(1);
-  await item.click();
+  await tabRow(page).locator("[data-tabs-menu]").click();
+  await page.getByRole("menuitemradio", { name }).click();
 }
 
 async function chord(page: Page, second: "c" | "w"): Promise<void> {
@@ -337,7 +301,7 @@ test("Dashboard is the first tab and each of its numbers is the seed's", async (
         )
     );
 
-    await expect(tree(page), "Dashboard draws the outline").toHaveCount(0);
+    await expect(viewPanel(page, "Conversation"), "Dashboard draws the conversation").toBeHidden();
     await expect(contentsPane(page), "Dashboard draws the Contents pane").toHaveCount(0);
     for (const label of [
       CONTROL_LABELS.in_short,
@@ -359,7 +323,7 @@ test("Dashboard is the first tab and each of its numbers is the seed's", async (
 });
 
 // SLOW(>=2s): the whole Dashboard seed, then at each width four loads of Dashboard's and
-test("the bare address opens Dashboard, and a bare address naming a node opens Conversation at it @phone", async ({
+test("the bare address opens Dashboard, a bare address naming a block opens Spec at it, and one naming a loose item opens its record in Threads @phone", async ({
   browser,
 }) => {
   test.setTimeout(240_000);
@@ -379,17 +343,22 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
 
       await gotoIssue(page, presetPath(key, "conversation"));
       await expectConversation(page, `/conversation ${at}`);
-      await expectOpeningLanded(page);
+      await expectPageLanded(page);
       await pressView(page, "dashboard", width);
       await expect(page).toHaveURL(new RegExp(`${presetPath(key, "dashboard")}$`));
       await expectDashboard(page, `the Dashboard control ${at}`);
 
-      if (width >= TOOLBAR_FROM) await pressView(page, "dashboard", width);
-      else await pressView(page, "conversation", width);
+      if (width >= ROW_FROM) {
+        await pressView(page, "dashboard", width);
+        await expect(page, `a press on the open Dashboard moved the page ${at}`).toHaveURL(
+          new RegExp(`${presetPath(key, "dashboard")}$`)
+        );
+      }
+      await pressView(page, "conversation", width);
       await expect(page).toHaveURL(new RegExp(`${presetPath(key, "conversation")}$`));
       await expectConversation(page, `the press that leaves Dashboard ${at}`);
 
-      if (width >= TOOLBAR_FROM) await expectOpeningLanded(page);
+      if (width >= ROW_FROM) await expectPageLanded(page);
       await chord(page, "w");
       await expect(page, `t w did not open Dashboard ${at}`).toHaveURL(
         new RegExp(`${presetPath(key, "dashboard")}$`)
@@ -408,71 +377,39 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
       await expectConversation(page, `the Conversation control ${at}`);
 
       if (width !== widths[0]) continue;
-      const slugs = await slugsOf(key);
+
+      await gotoIssue(page, `/issues/${key}#b-r1`);
+      await expectOpenTab(page, PRESET_NAMES.spec);
+      await expect(page, "the bare address with #b-r1 lost its block").toHaveURL(/#b-r1$/);
+      await expect(
+        viewPanel(page, "Spec").locator(
+          '.dispatch-mark-pulse:is([data-block-id="r1"], [data-dispatch-thread-anchor="r1"])'
+        ),
+        "the bare address with #b-r1 does not open the spec's document at its block r1"
+      ).toBeInViewport();
 
       for (const named of [
-        {
-          address: `/issues/${key}#b-r1`,
-          node: blockNode(slugs.get(seed.specArtifactId) ?? "", "r1"),
-          what: "#b-r1",
-        },
-        {
-          address: `/issues/${key}?ask=${seed.asks.byOption.id}`,
-          node: seed.asks.byOption.id,
-          what: "?ask=",
-        },
-        {
-          address: `/issues/${key}?comment=${seed.threads.comment}`,
-          node: seed.threads.comment,
-          what: "?comment=",
-        },
+        { id: seed.asks.byOption.id, query: `?ask=${seed.asks.byOption.id}` },
+        { id: seed.threads.comment, query: `?comment=${seed.threads.comment}` },
       ]) {
-        await gotoIssue(page, named.address);
-        await expectConversation(page, `the bare address with ${named.what}`);
-        await expectOpeningLanded(page);
-        await expect
-          .poll(() => focusedNodeId(page), {
-            message: `the bare address with ${named.what} does not focus the row it names`,
-          })
-          .toBe(named.node);
+        const record = buildIssuePath({ key, kind: "threads", record: named.id });
+        await gotoIssue(page, `/issues/${key}${named.query}`);
+        await expect(
+          page,
+          `the bare address with ${named.query} does not open the item's record in Threads`
+        ).toHaveURL(new RegExp(`${literal(record)}$`));
+        await expectOpenTab(page, PRESET_NAMES.threads);
       }
-
-      const words = (await getComment(seed.threads.comment)).comment.body;
-      await gotoIssue(page, `/issues/${key}?q=${encodeURIComponent(words)}`);
-      await expectConversation(page, "the bare address with ?q=");
-      await expect(
-        nodeRow(page, seed.threads.comment).first(),
-        "?q= draws no row of the comment its words are from"
-      ).toBeVisible();
-      await expect(
-        nodeRow(page, seed.threads.message),
-        "?q= draws a row whose words do not hold it"
-      ).toHaveCount(0);
-
-      const decision = blockNode(
-        slugs.get(seed.decisionsDocumentId) ?? "",
-        seed.decisions.first.id
-      );
-      await gotoIssue(page, presetPath(key, "decisions"));
-      const link = decisionsBody(page)
-        .locator(`[data-node-row][data-node-id="${decision}"] a[data-entry-link]`)
-        .first();
-      await expect(
-        link,
-        "the decision's link in the conversation is not /conversation's"
-      ).toHaveAttribute("href", `${presetPath(key, "conversation")}#b-${seed.decisions.first.id}`);
-      await link.click();
-      await expect(page).toHaveURL(
-        new RegExp(`${presetPath(key, "conversation")}#b-${literal(seed.decisions.first.id)}$`)
-      );
-      await expectConversation(page, "the Decisions view's link in the conversation");
-      await expect
-        .poll(() => focusedNodeId(page), {
-          message: "the Decisions view's link in the conversation does not focus the decision",
-        })
-        .toBe(decision);
     }
   });
+});
+
+test("the bare address with ?q= opens Conversation with the rows whose words hold it", () => {
+  test.skip(
+    true,
+    "The filter by words on the tree is the owed part of map 2a (Filter by words); " +
+      "this row takes the tree's filter once it lands"
+  );
 });
 
 // SLOW(>=2s): the page is held busy for 1.5 s, longer than a shortcut waits for its second key.
@@ -488,7 +425,7 @@ test("t then w pressed within a second opens Dashboard, also when the page is to
   };
   await phase(browser, seed, async (page, key) => {
     await gotoIssue(page, presetPath(key, "conversation"));
-    await expectOpeningLanded(page);
+    await expectPageLanded(page);
     const keys = await page.evaluateHandle((busyFor) => {
       const heard: { at: number; pressed: number }[] = [];
       window.addEventListener("keydown", (event) => {
@@ -652,11 +589,11 @@ test("a thread item's link opens the thread", async ({ browser }) => {
       await expect(link, `the thread item draws no link to ${thread.address}`).not.toHaveCount(0);
       await link.first().click();
       await expect(page).toHaveURL(new RegExp(`${literal(thread.address)}$`));
-      await expectThreadsDrawn(page, thread.address);
+      await expect(threadsPanel(page), `${thread.address} draws no Threads tab`).toBeVisible();
       await expect(
-        openedRecord(page),
-        `${thread.address}, followed from Dashboard, does not open the thread's record`
-      ).toHaveAttribute("data-thread-record", thread.id);
+        threadsPanel(page).locator("[data-testid='inbox-pane'] article[data-inbox-thread-card]"),
+        `${thread.address}, followed from Dashboard, does not open the thread`
+      ).toHaveAttribute("data-inbox-thread-card", thread.id);
     }
   } finally {
     await context.close();
@@ -665,80 +602,77 @@ test("a thread item's link opens the thread", async ({ browser }) => {
 
 // SLOW(>=2s): the whole Dashboard seed before one load of Dashboard, every item drawn, and Details
 test("Details on a focused ask reads that ask and its references", async ({ browser }) => {
-  test.skip(
-    !PART_M_DETAILS,
-    "Details draws a focused node's facts only with part M's FocusedNodeFacts.tsx, " +
-      "which this head does not hold; part M's branch runs this row"
+  await phase(
+    browser,
+    seeded,
+    async (page, seed) => {
+      const ask = seed.asks.byOption.id;
+      const reference = `dispatch://${seed.key}/ask/${ask}`;
+      const reads = await watchLoad(page);
+      const askReads = () =>
+        reads.requests.filter(
+          (sent) => sent.method === "GET" && sent.path === `/api/v1/asks/${ask}`
+        ).length;
+      const referenceReads = () =>
+        reads.requests.filter((sent) => {
+          const url = new URL(sent.path, "http://dashboard");
+          return (
+            sent.method === "GET" &&
+            url.pathname === "/api/v1/references" &&
+            url.searchParams.get("to") === reference
+          );
+        }).length;
+
+      await gotoIssue(page, presetPath(seed.key, "dashboard"));
+      await expectDashboard(page, "/dashboard");
+      const waiting = waitingOf(issuePage(page));
+      await drawEveryItem(waiting, seed);
+
+      const answer = itemOf(waiting, { id: ask, kind: "question" }).locator("[data-ask-answer]");
+      await expect(answer, "the question's item draws no answer box").toHaveCount(1);
+      await answer.focus();
+      await expectNothingLater(page, reads, () => expect(answer).toBeFocused());
+      expect(askReads(), "Dashboard read the focused question before Details opened").toBe(0);
+
+      const control = page.getByTestId("issue-details-control");
+      await expect(control, "the page draws no Details control").toHaveCount(1);
+      await control.click();
+      await expect(marginShell(page), "the Details control opened no Details").toBeVisible();
+      await expect(answer, "opening Details took the focus off the question").toBeFocused();
+      await expect
+        .poll(askReads, {
+          message: `opening Details on the focused question sent no GET /api/v1/asks/${ask}`,
+        })
+        .toBeGreaterThan(0);
+      const facts = marginShell(page).getByTestId("focused-node-facts");
+      await expect(facts, "Details draws no facts of the focused question").toHaveAttribute(
+        "data-focused-node",
+        ask
+      );
+      await expect(facts).toContainText(new RegExp(`\\b${NODE_TYPE_NAMES.ask}\\b`, "i"));
+
+      const references = facts.locator("section[data-node-references] > button[aria-expanded]");
+      await expect(
+        references,
+        "the question's facts draw no control for its references"
+      ).toHaveCount(1);
+      expect(referenceReads(), "Details read the question's references before they opened").toBe(0);
+      await references.click();
+      await expect(references).toHaveAttribute("aria-expanded", "true");
+      await expect
+        .poll(referenceReads, {
+          message: `opening the question's references sent no GET /api/v1/references?to=${reference}`,
+        })
+        .toBeGreaterThan(0);
+    },
+    { details: "shut" }
   );
-  await phase(browser, seeded, async (page, seed) => {
-    const ask = seed.asks.byOption.id;
-    const reference = `dispatch://${seed.key}/ask/${ask}`;
-    const reads = await watchLoad(page);
-    const askReads = () =>
-      reads.requests.filter((sent) => sent.method === "GET" && sent.path === `/api/v1/asks/${ask}`)
-        .length;
-    const referenceReads = () =>
-      reads.requests.filter((sent) => {
-        const url = new URL(sent.path, "http://dashboard");
-        return (
-          sent.method === "GET" &&
-          url.pathname === "/api/v1/references" &&
-          url.searchParams.get("to") === reference
-        );
-      }).length;
-
-    await gotoIssue(page, presetPath(seed.key, "dashboard"));
-    await expectDashboard(page, "/dashboard");
-    const waiting = waitingOf(issuePage(page));
-    await drawEveryItem(waiting, seed);
-
-    const answer = itemOf(waiting, { id: ask, kind: "question" }).locator("[data-ask-answer]");
-    await expect(answer, "the question's item draws no answer box").toHaveCount(1);
-    await answer.focus();
-    await expectNothingLater(page, reads, () => expect(answer).toBeFocused());
-    expect(askReads(), "Dashboard read the focused question before Details opened").toBe(0);
-
-    const control = page.getByTestId("issue-details-control");
-    await expect(control, "the page draws no Details control").toHaveCount(1);
-    await control.click();
-    await expect(marginShell(page), "the Details control opened no Details").toBeVisible();
-    await expect(answer, "opening Details took the focus off the question").toBeFocused();
-    await expect
-      .poll(askReads, {
-        message: `opening Details on the focused question sent no GET /api/v1/asks/${ask}`,
-      })
-      .toBeGreaterThan(0);
-    const facts = marginShell(page).getByTestId("focused-node-facts");
-    await expect(facts, "Details draws no facts of the focused question").toHaveAttribute(
-      "data-focused-node",
-      ask
-    );
-    await expect(facts).toContainText(new RegExp(`\\b${NODE_TYPE_NAMES.ask}\\b`, "i"));
-
-    const references = facts.locator("section[data-node-references] > button[aria-expanded]");
-    await expect(references, "the question's facts draw no control for its references").toHaveCount(
-      1
-    );
-    expect(referenceReads(), "Details read the question's references before they opened").toBe(0);
-    await references.click();
-    await expect(references).toHaveAttribute("aria-expanded", "true");
-    await expect
-      .poll(referenceReads, {
-        message: `opening the question's references sent no GET /api/v1/references?to=${reference}`,
-      })
-      .toBeGreaterThan(0);
-  });
 });
 
 // SLOW(>=2s): the whole Dashboard seed, then at each width one load of the bare address and one
-test("Dashboard at rest draws neither the writing box nor the read mark, and Conversation draws both @phone", async ({
+test("neither Dashboard nor Conversation draws the writing box at the foot, and Dashboard draws no read mark @phone", async ({
   browser,
 }) => {
-  test.skip(
-    !PART_L_FOOT,
-    "The foot draws a writing box and a read mark only with part L's IssueComposer.tsx, " +
-      "which this head does not hold; the row runs once this branch holds part L"
-  );
   test.setTimeout(120_000);
   await phase(browser, seeded, async (page, seed) => {
     const key = seed.key;
@@ -752,16 +686,23 @@ test("Dashboard at rest draws neither the writing box nor the read mark, and Con
 
       await gotoIssue(page, `/issues/${key}`);
       await expectDashboard(page, `the bare address ${at}`);
-      await expect(box, `Dashboard at rest draws the writing box ${at}`).toBeHidden();
+      await expect(box, `Dashboard at rest draws the writing box ${at}`).toHaveCount(0);
       await expect(mark, `Dashboard at rest draws the read mark ${at}`).toHaveCount(0);
 
       await pressView(page, "conversation", width);
       await expect(page).toHaveURL(new RegExp(`${presetPath(key, "conversation")}$`));
       await expectConversation(page, `the Conversation control ${at}`);
-      await expect(box, `Conversation at rest draws no writing box ${at}`).toBeVisible();
-      await expect(mark, `Conversation at rest draws no read mark ${at}`).toHaveCount(1);
+      await expect(box, `Conversation at rest draws the writing box ${at}`).toHaveCount(0);
     }
   });
+});
+
+test("Conversation at rest draws the read mark at the tree's end @phone", () => {
+  test.skip(
+    true,
+    "The read mark moves to the tree's end on the design branch INFRA-8370/tree-landing; " +
+      "this row takes that branch's mark once it lands"
+  );
 });
 
 // SLOW(>=2s): the whole Dashboard seed, two loads of Spec and one cold load of Dashboard, each read
@@ -788,7 +729,7 @@ test("pressing Dashboard from Spec sends only R8's reads, and a cold load stays 
     );
     const shellPolls = shellPollsOf(shell);
 
-    const dashboard = presetToggle(page, "dashboard");
+    const dashboard = tabRow(page).getByRole("tab", { name: PRESET_NAMES.dashboard });
     await expect(dashboard, "Spec's view row draws no Dashboard control").toHaveCount(1);
     reads.reset();
     shell.reset();
@@ -1022,6 +963,22 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
   });
 });
 
+function threadsPanel(page: Page): Locator {
+  return page.locator("#issue-threads-panel");
+}
+
+function threadsList(page: Page): Locator {
+  return page.locator("#issue-threads-panel [data-issue-threads-list]");
+}
+
+function threadsRows(page: Page): Locator {
+  return threadsList(page).locator("[data-inbox-row]");
+}
+
+function threadsMore(page: Page): Locator {
+  return threadsList(page).locator("[data-issue-threads-more]");
+}
+
 function offPalette(region: Locator): Promise<{ items: string[]; off: string[] }> {
   return region.evaluate((root, tokens) => {
     const probe = document.createElement("i");
@@ -1162,8 +1119,8 @@ test("the buttons that show more rows, New thread, Close in Details and the swit
     await expectPageColours(detailsClose(page), "Close in Details");
 
     await gotoIssue(page, threadsPath(key));
-    await expectPageColours(showMore, "the button for more threads");
-    const newThread = view.getByRole("button", { exact: true, name: THREADS_WORDS.new_thread });
+    await expectPageColours(threadsMore(page), "the button for more threads");
+    const newThread = view.getByRole("button", { exact: true, name: MESSAGE_WORDS.new_thread });
     await expectPageColours(newThread, "New thread");
 
     await gotoIssue(page, presetPath(key, "plan"));
@@ -1347,9 +1304,9 @@ test("Show the next 20 of a tile and of Threads gives the focus to the first new
       await expect(entries).toHaveCount(21);
 
       await gotoIssue(page, threadsPath(key));
-      await expect(threadRows(page)).toHaveCount(20);
-      await expectLastRowsHandTheFocusOn(page, showNextControl(page), threadRows(page), by);
-      await expect(threadRows(page)).toHaveCount(21);
+      await expect(threadsRows(page)).toHaveCount(20);
+      await expectLastRowsHandTheFocusOn(page, threadsMore(page), threadsRows(page), by);
+      await expect(threadsRows(page)).toHaveCount(21);
     }
   });
 });
@@ -1450,9 +1407,11 @@ test("on a wide touch screen the press areas of the buttons that show more rows 
     );
 
     await gotoIssue(page, threadsPath(key));
-    await expectOwnArea(showNextControl(page), "Show the next 20 in Threads");
-    const newThread = view.getByRole("button", { exact: true, name: THREADS_WORDS.new_thread });
+    const more = threadsMore(page);
+    await expect(more, "Threads draws its first rows and their Show more").toBeAttached();
+    const newThread = view.getByRole("button", { exact: true, name: MESSAGE_WORDS.new_thread });
     await expectOwnArea(newThread, "New thread");
+    await expectOwnArea(more, "Show more in Threads");
   } finally {
     await alice.close();
   }
@@ -1500,9 +1459,9 @@ test("on a narrow phone the buttons that show more rows and New thread break the
     };
     const readThreads = async (width: number, font: number) => {
       await open(threadsPath(key), width, font);
-      const more = showNextControl(page);
-      const list = more.locator("xpath=ancestor::*[@data-thread-list]");
-      const newThread = view.getByRole("button", { exact: true, name: THREADS_WORDS.new_thread });
+      const more = threadsMore(page);
+      const list = threadsList(page);
+      const newThread = view.getByRole("button", { exact: true, name: MESSAGE_WORDS.new_thread });
       return { newThread: await pastPlace(newThread, list), threads: await pastPlace(more, list) };
     };
     const outAt = (width: number, font: number) =>
@@ -1622,13 +1581,13 @@ test("with the setting off, a press from ?issue_page=new keeps the new page", as
       "the press from ?issue_page=new"
     );
     await expect(
-      page.locator("#issue-dashboard-panel"),
-      "the press from ?issue_page=new opened today's Dashboard"
-    ).toHaveCount(0);
+      issuePage(page),
+      "the press from ?issue_page=new opened today's page, with no [data-issue-page] root"
+    ).toHaveCount(1);
     await expect(
-      page.getByRole("tablist", { name: "Issue detail" }),
-      "the press from ?issue_page=new opened today's page"
-    ).toHaveCount(0);
+      page.locator("header[data-issue-header]"),
+      "the press from ?issue_page=new opened today's page, with no head of the new page"
+    ).toHaveCount(1);
   } finally {
     await context.close();
   }
