@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "statements",
+    srcs = [
+        "kinds.go",
+        "statements.go",
+    ],
+    embedsrcs = [
+        "kinds.txt",
+        "testdata/standing_kinds.txt",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/statements",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/contracts/keyshape"],
+)
+
+go_test(
+    name = "statements_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "kinds_test.go",
+        "statements_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":statements"],
+)
