@@ -89,12 +89,12 @@ func (p HookPrompt) Message(issue string) string {
 		p.Hook, issue, p.From, p.To, p.Prompt, p.Count, counts, pull)
 }
 
-// Undelivered names, for the comment on the issue, a prompt that ended. unknown says that an attempt of it got no
-// decision, so that its words can have reached a session.
-func (p HookPrompt) Undelivered(why string, unknown bool) string {
+// Undelivered names, for the comment on the issue, a prompt that ended. doubt, where it is not empty, says why its words
+// can have reached a session.
+func (p HookPrompt) Undelivered(why, doubt string) string {
 	outcome := fmt.Sprintf("Its prompt for that round was not delivered, because %s. No session of the %s received its words.", why, p.Role)
-	if unknown {
-		outcome = fmt.Sprintf("Its prompt for that round ended, because %s. The daemon does not know whether its words reached a session of the %s, since an attempt to send them got no decision.", why, p.Role)
+	if doubt != "" {
+		outcome = fmt.Sprintf("Its prompt for that round ended, because %s. The daemon does not know whether its words reached a session of the %s, since %s.", why, p.Role, doubt)
 	}
 	return fmt.Sprintf("Legion hook %s fired at %d moves back: %s to %s. %s The prompt told the %s: %q",
 		p.Hook, p.Count, p.From, p.To, outcome, p.Role, p.Prompt)

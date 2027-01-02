@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 func (r *outbox) settleStoredNotice(ctx context.Context, stored intake.KeptNotice) error {
@@ -60,12 +61,37 @@ func (r *outbox) unsettledOwnSend(ctx context.Context, stored intake.KeptNotice)
 type storedNotices struct{ w *workflowRuntime }
 
 func (h storedNotices) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	stored, ok := fact.(intake.KeptNotice)
+	switch fact := fact.(type) {
+	case intake.KeptNotice:
+		if h.w.outbox == nil {
+			return intake.Result{}, errors.New("a stored notice reached the workflow before its outbox was attached")
+		}
+		return intake.Result{}, h.w.outbox.settleStoredNotice(ctx, fact)
+	case intake.KeptCopyEnded:
+		if h.w.outbox == nil {
+			return intake.Result{}, errors.New("the listener's report of a kept copy reached the workflow before its outbox was attached")
+		}
+		return intake.Result{}, h.w.outbox.settleKeptCopy(ctx, fact, h.w.wakeOutbox)
+	}
+	return intake.Result{}, nil
+}
+
+func (r *outbox) settleKeptCopy(ctx context.Context, ended intake.KeptCopyEnded, wake func(issue string, kind record.OutboxKind)) error {
+	id, _, _, ok := record.ParseOutboxKey(ended.Key)
 	if !ok {
-		return intake.Result{}, nil
+		return nil
 	}
-	if h.w.outbox == nil {
-		return intake.Result{}, errors.New("a stored notice reached the workflow before its outbox was attached")
-	}
-	return intake.Result{}, h.w.outbox.settleStoredNotice(ctx, stored)
+	receivedAt := r.now().UTC()
+	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		issue, kind, err := record.EndKeptCopy(ctx, tx, id, ended.Key, ended.Dropped, receivedAt)
+		if err != nil || issue == "" {
+			return err
+		}
+		pg.OnCommit(ctx, func() {
+			r.log.Info("outbox row got the listener's report of the copy it kept for the role", "row", id, "issue", issue, "kind", kind,
+				"key", ended.Key, "taken", ended.Taken, "dropped", ended.Dropped)
+			wake(issue, kind)
+		})
+		return nil
+	})
 }

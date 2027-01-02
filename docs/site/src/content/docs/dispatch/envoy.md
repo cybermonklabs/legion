@@ -957,6 +957,8 @@ again.
 No other sender gets a receipt.
 A daemon's dead letter has a key beginning `envoy.dead-letter.`, while its receipt has one beginning `envoy.receipt.`.
 Both carry the key the daemon gave the message in `source_dedupe_key`.
+The daemon reads both with `legion-go-<project>-reports`: a dead letter of a kept hook prompt, phase-ended message or task agent's prompt ends that message's outbox row undelivered, and a receipt ends it delivered.
+The listener can send either outcome after [the daemon's report deadline](#the-daemons-kept-role-messages).
 Other senders' kept dead letters carry a random event id and a minted `publish.<random id>` key, recorded before the first send and reused on a repeat.
 A copy that Dispatch answers for sends neither.
 A role publish that sent a forward the stream may hold, and that the listener did not withdraw, is never answered with a `4xx` refusal or a `504`, which say that nothing was stored.
@@ -1631,10 +1633,30 @@ architect, the daemon logs the reason once at warning, `stored notice of a reaso
 not know: nothing is queued again and nothing ends`. For any other message it writes nothing. It
 acknowledges the notice either way, so the next one goes on.
 
+## The daemon's kept role messages
+
+When the listener keeps a hook prompt, a phase-ended message or a kept prompt to a task agent that the daemon sent under its own broker identity, the daemon retains the outbox row for the listener's report.
+A take receipt ends the row as delivered.
+A dead letter ends it with the listener's reason.
+The daemon accepts a report for an open row if it starts processing the report before the deadline, 2 hours and 5 minutes from the listener's answer.
+At the deadline, the transaction that ends the row checks for a recorded report before deciding how the row ends.
+The listener may report later, and the daemon ignores reports it starts processing at or after the deadline.
+If no report settled the row, an issue comment for a hook prompt says the daemon does not know whether a session received it.
+For a phase-ended message or a prompt to a task agent, the daemon records the outcome in its log.
+Waiting for a report does not hold the issue's pod open.
+
+Deploy `legion-envoy-v40.56.0` or later before deploying the daemon for this path.
+Earlier listeners do not send either outcome to the daemon's project report subject.
+With a project-scoped `daemon/-/-` broker entry, upgrade the NATS auth service to a release that grants the report consumer before deploying the daemon.
+A missing grant prevents the daemon from starting.
+An all-project `daemon/-/*` grant and a generated `daemon: true` static grant already allow it.
+A hand-written grant must allow the consumer's create, info, pull and acknowledgement calls.
+To roll back this change, let any waiting rows whose comments you need finish, then roll back the daemon before the NATS auth service.
+
 ## The NATS grant a Legion daemon needs
 
-Legion's daemon reads Dispatch events, the Envoy listener's wake reports and notices of unread
-role messages through five durable consumers per project.
+Legion's daemon reads Dispatch events, the Envoy listener's wake reports, notices of unread
+role messages and the reports of its own role messages through six durable consumers per project.
 
 - `legion-go-<project>-dispatch` reads `notifications.dispatch.issue.>` and, with unscoped intake,
   the `project.updated` and `project.access_changed` events of each project its issues' ranks depend on.
@@ -1645,6 +1667,9 @@ role messages through five durable consumers per project.
   `private.<project>.notifications.legion.wake`.
 - `legion-go-<project>-kept` reads `notifications.envoy.kept.daemon.<project>.>`, the
   [notices of unread role messages](#notices-of-a-role-message-envoy-did-not-deliver).
+- `legion-go-<project>-reports` reads `notifications.legion.<project>.reports`, the receipts and
+  dead letters of the role messages that the daemon sent under its own session. A new or lost one
+  starts at the beginning of its subject.
 
 The daemon opens both readers of its project's own wakes at each start, whatever the project's privacy.
 A wake that stands on two of these subjects acts once, by its event id.

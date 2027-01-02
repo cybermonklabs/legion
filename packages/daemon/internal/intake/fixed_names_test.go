@@ -17,7 +17,7 @@ func TestFixedNamesAreTodaysNamesAndReadNoSelectionRecord(t *testing.T) {
 	js, stream := testJetStream(t)
 	calls := watchConsumerCalls(t, js.Conn())
 	spec := consumerSpec(&lockedBuffer{})
-	fixed := []string{"legion-go-CAPTURE-dispatch", "legion-go-CAPTURE-wake", "legion-go-CAPTURE-kept", "legion-go-CAPTURE-private-wake", "legion-go-CAPTURE-wake-project"}
+	fixed := []string{"legion-go-CAPTURE-dispatch", "legion-go-CAPTURE-wake", "legion-go-CAPTURE-kept", "legion-go-CAPTURE-reports", "legion-go-CAPTURE-private-wake", "legion-go-CAPTURE-wake-project"}
 	openIntake(t, js, pool, spec)
 	if created := calls.created(t); !slices.Equal(created, fixed) {
 		t.Fatalf("the first boot created %v, want the fixed names %v", created, fixed)

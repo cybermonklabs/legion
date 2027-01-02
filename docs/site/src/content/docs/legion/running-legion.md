@@ -2344,10 +2344,14 @@ Closing the terminal leaves the project without one, and the daemon logs
   `legion-go-<project>-wake` (the Envoy listener's wake reports for every project),
   `legion-go-<project>-kept`
   (the notices Envoy stores for the project's daemon on `notifications.envoy.kept.daemon.<project>.>`),
+  `legion-go-<project>-reports` (receipts and dead letters for the daemon's own kept role messages),
   and `legion-go-<project>-private-wake` and `legion-go-<project>-wake-project` (the wake reports on
   the project's own private and public wake subjects).
   [Envoy](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver) says what the
   notices carry and what the daemon does with each.
+  [The daemon's kept role messages](/legion/dispatch/envoy/#the-daemons-kept-role-messages)
+  describes the report wait and the required listener and authorization grants.
+  The daemon accepts reports it starts processing before the deadline while the matching row remains open.
   With `scoped_nats_intake` there is a line for each of the four more consumers the daemon opens
   (`-project`, `-project-access`, `-private-dispatch` and `-private-project`).
   Each line counts waiting messages, including messages delivered and awaiting acknowledgement,

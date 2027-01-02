@@ -36,16 +36,22 @@ const (
 	githubGrantConsumer       = "legion-go-CAPTURE-github"
 	wakeGrantConsumer         = "legion-go-CAPTURE-wake"
 	keptGrantConsumer         = "legion-go-CAPTURE-kept"
+	reportsGrantConsumer      = "legion-go-CAPTURE-reports"
 	privateWakeGrantConsumer  = "legion-go-CAPTURE-private-wake"
 	ownWakeGrantConsumer      = "legion-go-CAPTURE-wake-project"
 	wakeGrantSubject          = "notifications.legion.wake"
 	privateWakeGrantSubject   = "private.CAPTURE.notifications.legion.wake"
 	ownWakeGrantSubject       = "notifications.legion.capture.wake"
 	keptGrantSubject          = "notifications.envoy.kept.daemon.CAPTURE.legion-capture-capture-90-architect"
+	reportsGrantSubject       = "notifications.legion.CAPTURE.reports"
 	earlierGrantConsumer      = "legion-go-CAPTURE-dispatch-server"
 	earlierDeleteGrantSubject = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS." + earlierGrantConsumer
 	githubDeleteGrantSubject  = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS." + githubGrantConsumer
 )
+
+const reportsGrantBody = `{"event_id":"a-take-receipt","source":"envoy","source_event_id":"a-take-receipt","source_dedupe_key":"legion-outbox:1:1798800000000000",` +
+	`"topic":"notifications.legion.CAPTURE.reports","dedupe_key":"envoy.receipt.legion-capture-capture-90-architect.m1","issued_at":1798800000000,` +
+	`"payload_summary":"Session s took a message that you published to the role.","payload":"text","trace_id":"t"}`
 
 func withoutEarlierDelete(lines []string) []string {
 	return slices.DeleteFunc(lines, func(line string) bool {
@@ -57,11 +63,11 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
 	testdb.RequireUnderBazel(t)
 	run, wait := subtestsAtOnce(t)
-	run("the daemon restarts, reads its consumers' lag and acknowledges Dispatch, a wake on each of its wake subjects and a stored notice", func(t *testing.T) {
+	run("the daemon restarts, reads its consumers' lag and acknowledges Dispatch, a wake on each of its wake subjects, a stored notice and a report", func(t *testing.T) {
 		grant := natsgrant.Daemon()
 		daemonSeed, _, js, server, uri := startDaemonGrantServer(t, testnats.Release, grant)
 		stream := createDaemonNotificationStream(t, js)
-		consumers := []string{dispatchGrantConsumer, wakeGrantConsumer, keptGrantConsumer, privateWakeGrantConsumer, ownWakeGrantConsumer}
+		consumers := []string{dispatchGrantConsumer, wakeGrantConsumer, keptGrantConsumer, reportsGrantConsumer, privateWakeGrantConsumer, ownWakeGrantConsumer}
 
 		first := connectDaemonGrant(t, uri, daemonSeed, &syncBuffer{})
 		for _, name := range consumers {
@@ -87,6 +93,9 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 		if _, err := js.PublishMsg(t.Context(), &nats.Msg{Subject: keptGrantSubject,
 			Header: nats.Header{jetstream.MsgIDHeader: []string{notice.id}}, Data: []byte(notice.stored)}); err != nil {
 			t.Fatalf("publish the stored notice: %v", err)
+		}
+		if _, err := js.Publish(t.Context(), reportsGrantSubject, []byte(reportsGrantBody)); err != nil {
+			t.Fatalf("publish the report: %v", err)
 		}
 		for _, name := range consumers {
 			awaitWaiting(t, stream, name, 1)

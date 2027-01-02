@@ -8,18 +8,36 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
 const hookPromptMessageWindow = time.Hour
 
-func (r *outbox) tellHookPromptUndelivered(ctx context.Context, tx pgx.Tx, issue string, prompt record.HookPrompt, why string, unknown bool) (time.Time, error) {
+func (r *outbox) recordHookPromptUndelivered(ctx context.Context, tx pgx.Tx, row record.OutboxRow, prompt record.HookPrompt, ended *keptRoleMessageUndelivered) error {
+	posts, err := r.tellHookPromptUndelivered(ctx, tx, row.Issue, prompt, ended.reason(), ended.doubt)
+	if err != nil {
+		return err
+	}
+	pg.OnCommit(ctx, func() {
+		line := "outbox hook prompt finished undelivered; the issue's comment names it"
+		if ended.doubt != "" {
+			line = "outbox hook prompt finished with no word whether it was delivered; the issue's comment names it"
+		}
+		r.log.Warn(line, "row", row.ID, "issue", row.Issue,
+			"hook", prompt.Hook, "role", prompt.Role, "comment_posts_at", posts, "error", storetext.FarSideError(ended.Error()))
+	})
+	return nil
+}
+
+func (r *outbox) tellHookPromptUndelivered(ctx context.Context, tx pgx.Tx, issue string, prompt record.HookPrompt, why, doubt string) (time.Time, error) {
 	now := r.now().UTC()
-	posts, opened, err := r.records.NameUndeliveredHookPrompt(ctx, tx, issue, prompt.Role, prompt.Undelivered(why, unknown), now, hookPromptMessageWindow)
+	posts, opened, err := r.records.NameUndeliveredHookPrompt(ctx, tx, issue, prompt.Role, prompt.Undelivered(why, doubt), now, hookPromptMessageWindow)
 	if err != nil || !opened {
 		return posts, err
 	}
-	notice, err := record.NewOutboxRow(issue, hookPromptUndeliveredNotice(issue, prompt, why, unknown, posts), now)
+	notice, err := record.NewOutboxRow(issue, hookPromptUndeliveredNotice(issue, prompt, why, doubt != "", posts), now)
 	if err != nil {
 		return time.Time{}, err
 	}

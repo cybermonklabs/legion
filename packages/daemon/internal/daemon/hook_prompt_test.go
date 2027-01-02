@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -62,25 +63,61 @@ func TestAHookPromptReachesItsRolesOwnTopicAndEndsTheRow(t *testing.T) {
 	}
 }
 
-func TestAHookPromptAListenerKeepsEndsTheRow(t *testing.T) {
+func TestAHookPromptAListenerKeepsWaitsForTheListenersReportOfThatCopy(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	publisher := &holderPublisher{keeps: true}
-	runner, _, pool := hookRunner(t, publisher)
-	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))
-	publisher.setAbsent(topic)
-	enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", firedHook, time.Now().Add(-time.Minute)))
+	for _, tc := range []struct {
+		name, dropped string
+		comments      int
+	}{
+		{name: "a session took it"},
+		{name: "Envoy dropped it", dropped: "Envoy found no live session that holds the role after its hour ended", comments: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			publisher := &holderPublisher{keeps: true}
+			runner, _, pool := hookRunner(t, publisher)
+			topic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))
+			publisher.setAbsent(topic)
+			enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", firedHook, time.Now().Add(-time.Minute)))
+			key := rowKey(t, pool, noticeRowID(t, pool))
 
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("drain the hook prompt: %v", err)
-	}
-
-	attempts, delivered := publisher.snapshot()
-	if attempts != 1 || len(delivered) != 0 || len(publisher.keptCopies()) != 1 {
-		t.Fatalf("publish attempts = %d with %d delivered and %d kept, want the one attempt, kept", attempts, len(delivered), len(publisher.keptCopies()))
-	}
-	if left := outboxRows(t, pool); left != 0 {
-		t.Fatalf("outbox rows left = %d, want the prompt finished with the listener as its keeper", left)
+			for range 2 {
+				if err := runner.RunOnce(ctx); err != nil {
+					t.Fatalf("drain the hook prompt: %v", err)
+				}
+			}
+			attempts, delivered := publisher.snapshot()
+			if attempts != 1 || len(delivered) != 0 || len(publisher.keptCopies()) != 1 {
+				t.Fatalf("publish attempts = %d with %d delivered and %d kept, want the one attempt, kept", attempts, len(delivered), len(publisher.keptCopies()))
+			}
+			if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
+				t.Fatalf("hook prompt rows left = %d, want the prompt held for the listener's report of the copy it keeps", left)
+			}
+			report := intake.KeptCopyEnded{Key: key, Dropped: tc.dropped, Taken: tc.dropped == ""}
+			for range 2 {
+				if err := runner.settleKeptCopy(ctx, report, func(string, record.OutboxKind) {}); err != nil {
+					t.Fatalf("settle the listener's report: %v", err)
+				}
+				if err := runner.RunOnce(ctx); err != nil {
+					t.Fatalf("drain the hook prompt: %v", err)
+				}
+			}
+			if kept := publisher.keptCopies(); len(kept) != 1 {
+				t.Fatalf("kept copies of the prompt = %d, want the report to end the row with no send again", len(kept))
+			}
+			if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
+				t.Fatalf("hook prompt rows left = %d after the listener's report, want none", left)
+			}
+			comments := issueMessages(t, pool)
+			if len(comments) != tc.comments {
+				t.Fatalf("held comments = %q, want %d", comments, tc.comments)
+			}
+			if tc.comments > 0 {
+				requireSays(t, comments[0], "Legion hook back-to-implementing fired at 3 moves back: reviewing to implementing.",
+					"Envoy kept it for the next session of the implementer and dropped it: "+tc.dropped, "No session of the implementer received its words.")
+			}
+		})
 	}
 }
 

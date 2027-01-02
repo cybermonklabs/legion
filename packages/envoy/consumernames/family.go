@@ -44,6 +44,7 @@ const (
 	DaemonKept
 	DaemonReady
 	DaemonProject
+	DaemonReports
 )
 
 var daemonKinds = [...]string{
@@ -58,6 +59,7 @@ var daemonKinds = [...]string{
 	DaemonKept:            "kept",
 	DaemonReady:           "ready",
 	DaemonProject:         "project",
+	DaemonReports:         "reports",
 }
 
 // DaemonConsumerName spells the name of the durable that a project's daemon opens for an intake kind.

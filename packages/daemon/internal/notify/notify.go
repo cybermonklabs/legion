@@ -142,12 +142,15 @@ func WorkerTopic(token string) string {
 }
 
 // Published is a side's answer to a send it took. Kept says that no session has the send yet: the side delivers it to
-// the role's next holder. Otherwise Holder is the session it reached, or empty where the side names none. Epoch orders
-// the holders of the role, and is 0 where the side names none.
+// the role's next holder. Reported says that the side then sends the daemon a take receipt or a dead letter of that copy:
+// the listener does for a kept send, which it keeps only for a daemon that sends as itself, and the role service never
+// does. Otherwise Holder is the session it reached, or empty where the side names none. Epoch orders the holders of the
+// role, and is 0 where the side names none.
 type Published struct {
-	Holder string
-	Epoch  uint64
-	Kept   bool
+	Holder   string
+	Epoch    uint64
+	Kept     bool
+	Reported bool
 }
 
 // Holder is a side's answer to the question who holds a role. Session is empty where nobody does. Gone says that the
@@ -261,7 +264,7 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	case fault.EnvoyWithBody:
 		return Published{Holder: storedFor(response.Body)}, nil
 	case fault.EnvoyKept:
-		return Published{Kept: true}, nil
+		return Published{Kept: true, Reported: true}, nil
 	}
 	answered, cut, readErr := redact.ReadBounded(response.Body, refusalBodyLimit)
 	if readErr == nil && cut {

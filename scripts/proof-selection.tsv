@@ -1,3 +1,4 @@
+TestABrokerDaemonsHookPromptThatEnvoyDropsIsNamedOnTheIssueLive	unrun	no script or Bazel target selects it; live_rig_proof of scripts/e2e/lib/live-rig.sh runs it by hand
 TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive	bazel	//scripts:parent_waits_released_and_closed_test
 TestAQueuedRootUnderALiveTreeJoinsItLive	bazel	//scripts:child_adoption_test
 TestARoleWritesEveryKindWithItsOwnToken	bazel	//scripts:dispatch_broker_role_test

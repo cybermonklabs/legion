@@ -1,0 +1,27 @@
+kind: Fixed
+body: |-
+  A hook prompt that a daemon on its broker token sends while no session holds the role, and that
+  Envoy then drops unread, is named in the comment on the issue again. Before, Envoy's answer that
+  it keeps the prompt for the role ended the outbox row, and the dead letter that Envoy stores on
+  `notifications.legion.<project>.reports` an hour later had no reader, so the prompt was lost with
+  no comment. The row now records Envoy's answer and a wait of 2 hours 5 minutes for Envoy's report
+  of that copy in one write, and reads the report with its new consumer
+  `legion-go-<project>-reports`; a report that comes before that write counts too. A dead letter
+  ends the row undelivered, as the daemon ends a prompt that no session takes in its hour on the
+  listener bearer: the comment on the issue for a hook prompt, and the log line for a phase-ended
+  message and a kept prompt to a task agent. Where Envoy's cause is not that no live session held
+  the role, the ending says that the daemon does not know whether the message was delivered, and
+  why. A take receipt ends the row as delivered. Reports count if the daemon starts processing
+  them before the deadline and records them before the row ends. A row that ends without a
+  report gives no word whether the message was delivered. A listener before
+  `legion-envoy-v40.56.0` routes neither outcome to the project's report subject. Such a row does not
+  keep the issue's pod from its idle release. A daemon on a project-scoped grant (a `daemon/-/-`
+  broker entry) needs a NATS auth service on the Envoy release that lists the new consumer before it
+  runs, or it does not start; the all-project grant already allows the consumer. A static user whose
+  `permissions` name each consumer needs the new consumer's create, info, pull and acknowledgement.
+  Before a rollback, let waiting rows end where their comments are needed: they keep their due
+  time, and an earlier daemon then ends each one with no comment. Roll the daemon back before the
+  auth service.
+time: 2027-01-01T11:47:30Z
+custom:
+  Issue: INFRA-3469

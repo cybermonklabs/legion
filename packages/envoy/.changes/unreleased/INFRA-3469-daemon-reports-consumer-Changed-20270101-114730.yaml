@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  A Legion daemon reads its project's report subject, `notifications.legion.<project>.reports`,
+  with a new durable, `legion-go-<project>-reports` (`natsgrant.DaemonConsumers`,
+  `consumernames.DaemonReports`). The project-scoped daemon grant now lists that consumer's create,
+  info, next and ack; the all-project daemon grant already allowed them. The durable is a protected
+  consumer, so every other grant the auth service signs, and every static user a hub builds from
+  `natsgrant`, loses its calls on it. Login level 9 promises that: it is level 8 with the calls of
+  `legion-go-<project>-reports` added. The new denies roll a hub that has a listener or daemon
+  static user once. Deploy the NATS auth service with this change before a daemon that opens the
+  consumer on a project-scoped grant (a `daemon/-/-` broker entry), or that daemon does not start.
+  To roll back, move such a daemon back first. A hand-written `permissions` user gets no deny.
+time: 2027-01-01T11:47:30Z
+custom:
+  Issue: INFRA-3469

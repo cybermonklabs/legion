@@ -4148,6 +4148,7 @@ message, for a frame from a kept lane, or when the stream stored it for that ses
 the publish route forwarded at once, and names the session that took it and when.
 The dead letter of a copy whose sender asked for receipts goes to that report subject too, with the sender's key in `source_dedupe_key`.
 Other dead letters addressed to a sender stay on its agent subject without that key.
+The daemon of project `<P>` reads its report subject through a durable consumer it creates on the stream itself, `legion-go-<P>-reports` (`natsgrant.DaemonConsumers`), and applies each report once by its event id (`KeptCopyEnded`, `packages/daemon/internal/intake`).
 A shared listener's grant publishes every project's report subject.
 An edge listener's grant publishes report subjects for the projects it serves alone (`natsgrant.Edge`).
 A frame the edge stores for a shared listener's session can make that listener send a receipt to any project.

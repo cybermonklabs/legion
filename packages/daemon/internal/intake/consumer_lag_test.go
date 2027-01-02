@@ -238,6 +238,7 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 		{Name: dispatchConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
 		{Name: wakeConsumerName(spec.Project), Waiting: 3, Stalled: true, Unavailable: refused},
 		{Name: keptConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
+		{Name: reportsConsumerName(spec.Project)},
 	}
 	for _, quiet := range ownWakeNames(spec.Project) {
 		want = append(want, ConsumerLag{Name: quiet})

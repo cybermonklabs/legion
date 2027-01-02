@@ -238,7 +238,58 @@ func decodeDelivery(subject string, headers nats.Header, data []byte, project st
 	if strings.HasPrefix(subject, keptNoticePrefix) {
 		return decodeKeptNotice(subject, project, headers.Get(jetstream.MsgIDHeader), data)
 	}
+	if strings.HasPrefix(subject, reportPrefix) && strings.HasSuffix(subject, reportSuffix) {
+		if subject != reportPrefix+project+reportSuffix {
+			return decodedMessage{}, nil
+		}
+		return decodeReport(subject, data)
+	}
 	return decodeMessage(subject, project, data, rankWatch)
+}
+
+const (
+	reportPrefix          = "notifications.legion."
+	reportSuffix          = ".reports"
+	reportDeadLetter      = "envoy.dead-letter."
+	reportReceipt         = "envoy.receipt."
+	reportDroppedOpening  = "Envoy dropped your message to role "
+	reportDroppedFallback = "Envoy dropped it and named no cause this daemon reads"
+)
+
+// KeptCopySource is the processed-event source a listener's report of a kept role message applies under
+// (KeptCopyEnded), its event id the report's event id.
+const KeptCopySource = "envoy-kept-copy"
+
+func decodeReport(subject string, data []byte) (decodedMessage, error) {
+	var report listenerwire.Envelope
+	if err := json.Unmarshal(data, &report); err != nil {
+		return decodedMessage{}, fmt.Errorf("decode the report on %s: %w", subject, err)
+	}
+	ended := KeptCopyEnded{Key: report.SourceDedupeKey}
+	switch {
+	case !record.IsDaemonSendKey(report.SourceDedupeKey):
+		return decodedMessage{}, nil
+	case strings.HasPrefix(report.DedupeKey, reportDeadLetter):
+		ended.Dropped = droppedCause(report.PayloadSummary)
+	case strings.HasPrefix(report.DedupeKey, reportReceipt):
+		ended.Taken = true
+	default:
+		return decodedMessage{}, nil
+	}
+	if report.EventID == "" {
+		return decodedMessage{}, fmt.Errorf("the report %s on %s has no event id", report.DedupeKey, subject)
+	}
+	return decodedMessage{Source: KeptCopySource, EventID: report.EventID, EnvelopeID: report.EventID, Fact: ended}, nil
+}
+
+func droppedCause(summary string) string {
+	rest, named := strings.CutPrefix(summary, reportDroppedOpening)
+	_, cause, found := strings.Cut(rest, ": ")
+	cause = strings.TrimSuffix(cause, ".")
+	if !named || !found || cause == "" {
+		return reportDroppedFallback
+	}
+	return cause
 }
 
 func decodeKeptNotice(subject, project, id string, data []byte) (decodedMessage, error) {

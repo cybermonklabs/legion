@@ -302,7 +302,11 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 		return published, undecidedTaskNoticeSend{err}
 	}
 	if err == nil {
-		r.recordRoleNotice(ctx, row, topic, first, published, payload, roles)
+		var keptUntil time.Time
+		if keep && published.Kept && published.Reported {
+			keptUntil = r.now().Add(keptCopyReportBound).UTC()
+		}
+		r.recordRoleNotice(ctx, row, topic, first, published, payload, roles, keptUntil)
 	}
 	if ended := (*notify.EndedError)(nil); errors.As(err, &ended) {
 		next := "it is not sent again"
@@ -578,6 +582,13 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 	if (row.Kind == record.OutboxKindCheckWake || row.Kind == record.OutboxKindDispatchStatus) && errors.Is(err, record.ErrOutboxLeaseLost) {
+		return
+	}
+	var deadline *keptCopyDeadline
+	if errors.As(err, &deadline) {
+		if err := r.finishKeptCopyDeadline(ctx, row, deadline.message); err != nil {
+			r.log.Error("outbox row finish not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
+		}
 		return
 	}
 	var finished *finishedWith
@@ -879,19 +890,8 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 	case record.HookPrompt:
 		var undelivered *keptRoleMessageUndelivered
 		errors.As(cause, &undelivered)
-		var posts time.Time
 		follow = func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			posts, err = r.tellHookPromptUndelivered(ctx, tx, row.Issue, value, undelivered.reason(), undelivered.unknown)
-			return err
-		}
-		told = func() {
-			line := "outbox hook prompt finished undelivered; the issue's comment names it"
-			if undelivered.unknown {
-				line = "outbox hook prompt finished with no word whether it was delivered; the issue's comment names it"
-			}
-			r.log.Warn(line, "row", row.ID, "issue", row.Issue,
-				"hook", value.Hook, "role", value.Role, "comment_posts_at", posts, "error", kept)
+			return r.recordHookPromptUndelivered(ctx, tx, row, value, undelivered)
 		}
 	case record.ControllerNotice:
 		told = func() {

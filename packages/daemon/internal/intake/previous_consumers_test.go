@@ -32,7 +32,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 		const earlier, github = "legion-go-ACME-dispatch-server", "legion-go-ACME-github"
 		const earlierDelete = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch-server"
 		const githubDelete = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-go-ACME-github"
-		kept := []string{"legion-go-ACME-dispatch", "legion-go-ACME-wake", "legion-go-ACME-kept", "legion-go-ACME-private-wake", "legion-go-ACME-wake-project",
+		kept := []string{"legion-go-ACME-dispatch", "legion-go-ACME-wake", "legion-go-ACME-kept", "legion-go-ACME-reports", "legion-go-ACME-private-wake", "legion-go-ACME-wake-project",
 			"legion-go-CAPTURE-dispatch-server", "legion-go-CAPTURE-dispatch", "legion-go-CAPTURE-github"}
 		openCurrentConsumers(t, js, pool, spec)
 		createConsumers(t, stream, earlier, github, "legion-go-CAPTURE-dispatch-server", "legion-go-CAPTURE-dispatch", "legion-go-CAPTURE-github")

@@ -1359,6 +1359,16 @@ type KeptNotice struct {
 
 func (KeptNotice) namedIssue() (string, bool) { return "", false }
 
+// KeptCopyEnded is the listener's report of a role message that it kept for the role's next holder, which this daemon
+// sent under Key: Taken where a session took it, and otherwise Dropped, the cause the listener gave for dropping it.
+type KeptCopyEnded struct {
+	Key     string
+	Dropped string
+	Taken   bool
+}
+
+func (KeptCopyEnded) namedIssue() (string, bool) { return "", false }
+
 type OlderPluginTask struct {
 	Issue string
 	Role  claim.Role
