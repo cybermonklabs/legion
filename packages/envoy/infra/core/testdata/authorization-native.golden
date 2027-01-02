@@ -33,7 +33,7 @@ accounts {
       {"accounts": ["READER_MAILBOXES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.NAMES.*"}
       {"accounts": ["READER_MAILBOXES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.LIST.*"}
       {"accounts": ["READER_MAILBOXES"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.CONSUMER.INFO.*.*"}
-      {"accounts": ["SESSION"], "stream": "envoy.live.session.*.*"}
+      {"accounts": ["SESSION", "PROGRAMS"], "stream": "envoy.live.session.*.*"}
       {"accounts": ["CLIENTS"], "stream": "$JS.EVENT.ADVISORY.API"}
     ]
   }
@@ -182,7 +182,17 @@ accounts {
       {"stream": {"account": "CLIENTS", "subject": "envoy.acp.*.down.*"}}
     ]
   }
-  # The programs that answer sessions, fan-out's login that answers Dispatch, Dispatch, the administrator's reads and the audit reader. What the read service and the role service send a session goes through the services that the sessions' account offers, which carry no answer of the server. What Dispatch sends for the live view crosses as streams, which can carry one.
+  # Every program that follows topics under its own name, with the read service's half of what crosses for a session. It is apart from the sessions, so a right to send that a program gets later brings no crossing to a session.
+  PROGRAMS {
+    exports: [
+      {"accounts": ["CLIENTS"], "service": "_INBOX_envoy.session.*.*.catchup.>"}
+      {"accounts": ["CLIENTS"], "stream": "envoy.catchup.v1.*.session.>"}
+    ]
+    imports: [
+      {"stream": {"account": "MAILBOXES", "subject": "envoy.live.session.*.*"}}
+    ]
+  }
+  # The services that answer sessions and programs, fan-out's login that answers Dispatch, Dispatch, the administrator's reads and the audit reader. What the read service and the role service send goes through the services that the accounts of the sessions, of the programs and of the move tool offer, which carry no answer of the server. What Dispatch sends for the live view crosses as streams, which can carry one.
   CLIENTS {
     exports: [
       {"accounts": ["SESSION"], "stream": "agentstream.*.control"}
@@ -197,7 +207,9 @@ accounts {
       {"service": {"account": "SESSION", "subject": "envoy.live.session.*.*"}}
       {"service": {"account": "SESSION", "subject": "_INBOX_envoy.session.*.*.catchup.>"}}
       {"service": {"account": "SESSION", "subject": "_INBOX_envoy.session.*.*.roles.>"}}
+      {"service": {"account": "PROGRAMS", "subject": "_INBOX_envoy.session.*.*.catchup.>"}}
       {"service": {"account": "MOVETOOL", "subject": "_INBOX_envoy._session_move.catchup.>"}}
+      {"stream": {"account": "PROGRAMS", "subject": "envoy.catchup.v1.*.session.>"}}
       {"stream": {"account": "SESSION", "subject": "envoy.catchup.v1.*.session.>"}}
       {"stream": {"account": "SESSION", "subject": "envoy.roles.v1.*.session.>"}}
       {"stream": {"account": "SESSION", "subject": "_INBOX.*.*.>"}}
