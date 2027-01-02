@@ -1,6 +1,7 @@
 package github
 
 import (
+	"context"
 	"encoding/json"
 	"reflect"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const decisionInTheRepositoryRow = 20270102033000
@@ -208,6 +210,68 @@ func TestTheOlderFormsChangeOfARepositoryClearsItsFiles(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestTheOlderFormsChangeOfARepositoryTakesItsLocksInOrder runs it beside a publisher that deleted an
+// expired proof of the same reader and then takes the lock of the files.
+func TestTheOlderFormsChangeOfARepositoryTakesItsLocksInOrder(t *testing.T) {
+	t.Parallel()
+	reads := newOverlappingReads(t)
+	first := reads.claim(t, "old.go")
+	first.StartedAt = decisionsStart
+	reads.publish(t, first, "old.go", 0, Private)
+	exec(t, reads.database, `insert into github_reader_proofs (issuer, subject, github_user_id, connection_generation, token_generation,
+		repository, repository_generation, granted, validated_at) values ('issuer', 'reader', 5, 1, 1, $1, 0, true, now() - interval '1 day')`, reads.repository)
+	ctx := testwait.Context(t)
+	begin := func() pgx.Tx {
+		tx, err := reads.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+		return tx
+	}
+	run := func(tx pgx.Tx, sql string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	older, other := begin(), begin()
+	run(other, `delete from github_reader_proofs where validated_at < now() - interval '1 hour'`)
+	run(older, `select generation from github_repository_generations where repository = $1 for update`, reads.repository)
+	run(older, olderFormDecides, reads.repository, int64(8), string(Private), int64(0), decisionsStart.Add(time.Second))
+	changed := make(chan error, 1)
+	go func() {
+		_, err := older.Exec(ctx, `delete from github_reader_proofs where repository = $1`, reads.repository)
+		if err == nil {
+			err = older.Commit(ctx)
+		}
+		changed <- err
+	}()
+	if err := lockSnippetCachePublication(ctx, other); err != nil {
+		t.Errorf("a publisher that cleaned up a proof takes the lock of the files: %v", err)
+	}
+	if err := other.Commit(ctx); err != nil {
+		t.Errorf("the publisher that cleaned up a proof commits: %v", err)
+	}
+	if err := testwait.Receive(t, "the commit of the older form's change", changed); err != nil {
+		t.Errorf("the older form's change of a repository: %v", err)
+	}
+	if _, held, err := FileForNobody(t.Context(), reads.database.Pool, reads.repository, reads.commit, "old.go"); err != nil || held {
+		t.Errorf("the file from before the change is held %t, %v, want it gone", held, err)
+	}
+}
+
+func TestThisBuildsChangeOfARepositoryKeepsTheFileItStores(t *testing.T) {
+	t.Parallel()
+	before := newOverlappingReads(t)
+	before.publish(t, before.claim(t, "old.go"), "old.go", 0, Private)
+	after := before.of(8)
+	after.publish(t, after.claim(t, "new.go"), "new.go", 0, Public)
+	if file, held, err := FileForNobody(t.Context(), before.database.Pool, before.repository, before.commit, "new.go"); err != nil || !held || file.RepositoryID != 8 {
+		t.Errorf("the file stored with the change is held %t for repository %d, %v, want it held for 8", held, file.RepositoryID, err)
 	}
 }
 

@@ -2334,6 +2334,8 @@ The six share one module, which pins their dependency versions, and one image; t
   Only the check of a call by the run's agent brings that rule itself (`authorizeCallOn` in `internal/dispatch/api/going/going_agent_call.go`), because a row of the run's plan goes through the route of its tool, which does not declare it.
   Each snippet route reads, as the request, whether a project or an issue that its caller sees names the repository, before a rule of its own reaches the cached GitHub files.
   The process that reads GitHub for it first takes a claim, which is a row of `duty_holds` that nothing renews and whose end wakes nobody: a duty's release wakes the standbys of every duty, and none waits for a read of GitHub.
+  The decision on who may see a repository stands in the repository's row of `github_repository_generations`, and only the read that brought GitHub's answer writes it (`Publish` in `internal/dispatch/github`).
+  Triggers carry it to and from `github_repository_visibility` for the release before, and delete the stored files of a name at the commit of that release's answer with another repository.
   Of two reads that overlap and learn different answers on who may see a repository, nobody knows which answer is the newer.
   So the second one to store its answer ends the repository's evidence, as an event of GitHub does, and every process asks GitHub again before it answers lines.
   An answer that another one or an event has overtaken is stored too, as evidence that has ended, so that a third read which overlaps both still finds that it differs.

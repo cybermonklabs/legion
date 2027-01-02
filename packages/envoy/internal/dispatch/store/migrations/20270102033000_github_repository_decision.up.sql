@@ -11,8 +11,10 @@
 -- A build of the older form stores the id 0 where GitHub names no repository. The trigger keeps the id that stands, as this
 -- release does: with 0 the next answer would count as one of another repository, and the stored files would go.
 --
--- The older form's change of a repository clears its files and ends its evidence, as this release's does. The locks come in
--- this release's order: the repository's row, then the lock of the files.
+-- The older form's change of a repository clears its files and ends its evidence, as this release's does. The evidence ends
+-- at the write, and the files go at the commit: a publisher takes the lock of the files last, after the proofs of its reader.
+-- A trigger that took it at the write would make two publishers wait for each other. Inside a trigger only the older form's
+-- change of a repository moves a generation, so that move tells the trigger at the commit whose files go.
 --
 -- A table and not a view keeps the old name: the release before writes with `on conflict ... where v.generation <
 -- excluded.generation`, and for a repository with no decision yet a view would show null there and drop the write.
@@ -63,9 +65,6 @@ begin
     (select visibility_repository_id <> new.repository_id from github_repository_generations where repository = new.repository),
     exists (select from github_snippet_files where repository = new.repository))
   then
-    perform pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0);
-    delete from github_snippet_refs where repository = new.repository;
-    delete from github_snippet_files where repository = new.repository;
     update github_repository_generations set generation = generation + 1 where repository = new.repository;
     perform pg_notify('dispatch_github_authority', '');
   end if;
@@ -79,6 +78,17 @@ begin
   where (g.visibility_repository_id, g.visibility, g.visibility_generation, g.visibility_checked_at)
     is distinct from (coalesce(nullif(excluded.visibility_repository_id, 0), g.visibility_repository_id, 0),
       excluded.visibility, excluded.visibility_generation, excluded.visibility_checked_at);
+  return null;
+end
+$$;
+
+create function public.github_repository_files_clear() returns trigger
+  language plpgsql security definer set search_path to 'pg_catalog', 'public', 'pg_temp'
+as $$
+begin
+  perform pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0);
+  delete from github_snippet_refs where repository = new.repository;
+  delete from github_snippet_files where repository = new.repository;
   return null;
 end
 $$;
@@ -102,6 +112,12 @@ revoke execute on function public.github_repository_decision_from_old() from pub
 create trigger github_repository_decision_from_old
   after insert or update of repository_id, visibility, generation, validated_at on public.github_repository_visibility
   for each row execute function public.github_repository_decision_from_old();
+
+revoke execute on function public.github_repository_files_clear() from public;
+create constraint trigger github_repository_files_clear
+  after update of generation on public.github_repository_generations
+  deferrable initially deferred
+  for each row when (pg_trigger_depth() > 0) execute function public.github_repository_files_clear();
 
 revoke execute on function public.github_repository_decision_to_old() from public;
 create trigger github_repository_decision_to_old

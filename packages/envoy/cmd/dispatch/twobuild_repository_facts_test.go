@@ -36,6 +36,7 @@ var (
 var repositoryFactsTriggers = map[string]string{
 	"github_repository_decision_from_old": "github_repository_visibility",
 	"github_repository_decision_to_old":   "github_repository_generations",
+	"github_repository_files_clear":       "github_repository_generations",
 }
 
 const (
@@ -96,9 +97,9 @@ var (
 // TestBothBuildsShareTheFactsOfARepository runs an earlier build and this tree's on one database, as a
 // release and a return to the earlier build do. In each round GitHub changes its answer about a
 // repository, and every running build is asked for lines of a file there. The first build asks GitHub
-// and stores what follows from the answer. The second must answer by what the first stored, without a
-// question of its own, whichever of the two comes first. The older form's change of a repository clears
-// its files.
+// and stores what follows from the answer. The second must answer by what the first stored, whichever of
+// the two comes first. It may ask GitHub itself only after a refusal that was stored without the
+// repository's id. The older form's change of a repository clears its files.
 func TestBothBuildsShareTheFactsOfARepository(t *testing.T) {
 	t.Parallel()
 	forEachEarlierBuild(t, func(t *testing.T, build previousBuild) {
