@@ -182,18 +182,29 @@ func SearchStatementTextsForTest(kinds SearchKinds, missing store.SearchIndexSet
 	for _, texts := range set.builtinRead {
 		reads = append(reads, texts[:]...)
 	}
-	reads = append(reads, set.bm25Count, set.bm25CountSeveral, set.bm25CountUntil, set.bm25CountSeveralUntil)
+	reads = append(reads, set.bm25Count, set.bm25CountSeveral, set.bm25CountUntil, set.bm25CountSeveralUntil, searchCallerSeesSQL)
+	for _, texts := range set.bm25CountKeys {
+		reads = append(reads, texts[:]...)
+	}
+	keyed := func(page string) string {
+		step, _ := searchKeyedStepOf(page)
+		return step.keys
+	}
 	for _, pages := range []*searchStatements{set, set.exactNumber} {
 		if pages == nil {
 			continue
 		}
-		keywordPages = append(keywordPages, pages.keyword, pages.keywordSeveral, pages.keywordUntil, pages.keywordSeveralUntil)
+		for _, page := range []string{pages.keyword, pages.keywordSeveral, pages.keywordUntil, pages.keywordSeveralUntil} {
+			keywordPages = append(keywordPages, page, keyed(page))
+		}
 		for _, forms := range []*searchMeaningForms{&pages.searchMeaningForms, pages.bound} {
 			for _, form := range forms.forms() {
-				meaningPages = append(meaningPages, *form.text)
+				meaningPages = append(meaningPages, *form.text, keyed(*form.text))
 			}
 		}
 	}
+	keywordPages = append(keywordPages, searchKeyedPageSQL, searchKeyedRerankPageSQL, searchKeyedExactNumberPageSQL)
+	meaningPages = append(meaningPages, searchKeyedPageSQL, searchKeyedRerankPageSQL, searchKeyedExactNumberPageSQL)
 	return reads, keywordPages, meaningPages
 }
 
