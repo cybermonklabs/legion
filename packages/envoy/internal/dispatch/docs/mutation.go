@@ -75,6 +75,9 @@ func (s *Service) openLiveOperation(ctx context.Context, artifactID string) (liv
 	if err != nil {
 		return liveOperation{}, err
 	}
+	if err := s.reserveLiveMove(ctx, write); err != nil {
+		return liveOperation{}, err
+	}
 	fork, err := s.forkLive(ctx, write)
 	if err != nil {
 		return liveOperation{}, err

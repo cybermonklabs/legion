@@ -21,6 +21,7 @@ import (
 type liveWrite struct {
 	artifactID         string
 	state              *roomState
+	endMove            func()
 	ownerClosed        bool
 	deletes            int64
 	generation         int64
@@ -748,6 +749,30 @@ func (s *Service) releasePassedFork(ctx context.Context, write *liveWrite) {
 	write.releaseFork()
 }
 
+func (s *Service) reserveLiveMove(ctx context.Context, write *liveWrite) error {
+	if moveCaptureFrom(ctx) == nil || write.endMove != nil {
+		return nil
+	}
+	write.endMove = write.state.moveAdmission.reserve()
+	if len(write.updates) == 0 {
+		s.releasePassedFork(ctx, write)
+		return nil
+	}
+	live := s.srv.GetDoc(write.artifactID)
+	if live == nil && write.point.cursor != nil || live != nil && s.committedSince(write.artifactID, live, write.point) {
+		write.finishMove()
+		return errForkReleased
+	}
+	return nil
+}
+
+func (write *liveWrite) finishMove() {
+	if write.endMove != nil {
+		write.endMove()
+		write.endMove = nil
+	}
+}
+
 func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, error) {
 	if write := joinedLiveWrite(ctx, artifactID); write != nil {
 		return s.forkLive(ctx, write)
@@ -853,6 +878,7 @@ func (s *Service) creditLiveWrite(write *liveWrite, actor model.Actor) {
 func (s *Service) publishLiveWrite(write *liveWrite) (published publishedWrite, shown bool) {
 	published.liveWrite = write
 	defer func() {
+		write.finishMove()
 		if shown {
 			close(write.published)
 			return
@@ -959,6 +985,7 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 		return
 	}
 	write.finished = true
+	write.finishMove()
 	write.releaseFork()
 	write.updates, write.renderings = nil, nil
 	write.shadow = nil

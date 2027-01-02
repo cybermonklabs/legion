@@ -44,6 +44,88 @@ type moveFence struct {
 	refusal error
 }
 
+type moveAdmissionGate struct {
+	mu      sync.Mutex
+	moves   int
+	epoch   uint64
+	settled wakeSignal
+}
+
+func (g *moveAdmissionGate) reserve() func() {
+	g.mu.Lock()
+	g.moves++
+	g.epoch++
+	g.mu.Unlock()
+	return func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.moves--
+		if g.moves == 0 {
+			g.settled.wake()
+		}
+	}
+}
+
+type moveAdmissionRead struct {
+	epoch   uint64
+	settled <-chan struct{}
+}
+
+func (f *moveFence) moveGate() *moveAdmissionGate {
+	if f.info.Context != nil {
+		connection, _ := f.info.Context.Value(connectionContextKey{}).(*connectionState)
+		if connection != nil && connection.held != nil {
+			return &connection.held.moveAdmission
+		}
+	}
+	state := f.service.lockState(f.info.Room)
+	f.service.unlockState(f.info.Room, state)
+	return &state.moveAdmission
+}
+
+func (f *moveFence) tryLiveText(gate *moveAdmissionGate, read *moveAdmissionRead) (bool, error) {
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	*read = moveAdmissionRead{epoch: gate.epoch}
+	if gate.moves != 0 {
+		read.settled = gate.settled.wait()
+		return false, nil
+	}
+	if f.kind != moveOriginalFrame {
+		return false, nil
+	}
+	instance := f.instance
+	generation, head := instance.committed.read()
+	if generation != instance.cursor.historyGeneration() || head > instance.cursor.heldInDocument() {
+		return false, nil
+	}
+	proof := liveMoveTextAdmission(f.info.Doc, &instance.cursor, f.info.Update)
+	if proof == nil {
+		return false, nil
+	}
+	f.service.pageApplies.Store(f.info.Origin, proof)
+	return true, f.apply()
+}
+
+func (f *moveFence) applyWithoutMoveArchive(gate *moveAdmissionGate, epoch uint64) (bool, error) {
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	if gate.moves != 0 || gate.epoch != epoch {
+		return false, nil
+	}
+	return true, f.apply()
+}
+
+func (f *moveFence) checkWaitingPeer() error {
+	if err := refuseClosedSocket(f.info.Context); err != nil {
+		return err
+	}
+	if f.service.srv.GetDoc(f.info.Room) != f.info.Doc {
+		return ErrRoomBehindHead
+	}
+	return nil
+}
+
 func (s *Service) fenceMoveFrame(info websocket.PeerUpdateInfo, instance *roomInstance, admission *schemaAdmission, apply func() error) (bool, error) {
 	f := &moveFence{service: s, info: info, instance: instance, admission: admission, apply: apply}
 	f.takeRecords()
@@ -57,13 +139,13 @@ func (s *Service) fenceMoveFrame(info websocket.PeerUpdateInfo, instance *roomIn
 	if pg == nil || pg.store == nil {
 		return false, nil
 	}
-	if f.record == nil && f.recordErr == nil && f.kind == moveOriginalFrame {
-		generation, head := instance.committed.read()
-		if generation == instance.cursor.historyGeneration() && head <= instance.cursor.heldInDocument() {
-			if proof := liveMoveTextAdmission(info.Doc, &instance.cursor, info.Update); proof != nil {
-				s.pageApplies.Store(info.Origin, proof)
-				return false, nil
-			}
+	var gate *moveAdmissionGate
+	var read moveAdmissionRead
+	ordinary := f.record == nil && f.recordErr == nil
+	if ordinary {
+		gate = f.moveGate()
+		if handled, err := f.tryLiveText(gate, &read); handled {
+			return true, err
 		}
 	}
 	base := info.Context
@@ -72,15 +154,41 @@ func (s *Service) fenceMoveFrame(info websocket.PeerUpdateInfo, instance *roomIn
 	}
 	ctx, cancel := context.WithTimeout(WithoutRecoveryWait(context.WithoutCancel(base)), moveFenceTimeout)
 	defer cancel()
-	if f.record == nil && f.recordErr == nil {
-		archived, err := hasMoveArchive(ctx, pg.store.Pool, info.Room)
-		if err != nil {
-			s.log().Warn("dispatch: check the document's move archive before taking a page's update", "room", info.Room, "error", LoggedError(err))
-			return true, err
+	if ordinary {
+		for {
+			if read.settled != nil {
+				select {
+				case <-read.settled:
+				case <-base.Done():
+					return true, refuseClosedSocket(base)
+				case <-ctx.Done():
+					return true, ctx.Err()
+				}
+				if err := f.checkWaitingPeer(); err != nil {
+					return true, err
+				}
+			} else {
+				archived, err := hasMoveArchive(ctx, pg.store.Pool, info.Room)
+				if err != nil {
+					s.log().Warn("dispatch: check the document's move archive before taking a page's update", "room", info.Room, "error", LoggedError(err))
+					return true, err
+				}
+				if err := f.checkWaitingPeer(); err != nil {
+					return true, err
+				}
+				if archived {
+					break
+				}
+				if handled, err := f.applyWithoutMoveArchive(gate, read.epoch); handled {
+					return true, err
+				}
+			}
+			if handled, err := f.tryLiveText(gate, &read); handled {
+				return true, err
+			}
 		}
-		if !archived {
-			return false, nil
-		}
+	} else if f.recordErr == nil {
+		defer f.moveGate().reserve()()
 	}
 	appends, err := pg.store.Pool.RoomAppends()
 	if err != nil {

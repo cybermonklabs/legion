@@ -103,18 +103,21 @@ func (s *Service) applyOps(ctx context.Context, artifactID string, ops []model.E
 		}
 		return EditOutcome{Token: token}, nil
 	}
+	ctx, writeDocument, err := s.moveWriterFor(ctx, ops)
+	if err != nil {
+		return EditOutcome{}, err
+	}
 	write := batchWrite{ops: ops, precondition: precondition, working: working}
 	if HasTableAnchorMutation(ops) {
+		if err := s.reserveLiveMove(ctx, joinedLiveWrite(ctx, artifactID)); err != nil {
+			return EditOutcome{}, err
+		}
 		prevalidated, err := s.prevalidateLiveOperations(ctx, tx, artifactID, ops, precondition, actor, s.stillWorkingIn(ctx))
 		if err != nil {
 			return EditOutcome{}, fmt.Errorf("prevalidate live document operations: %w", err)
 		}
 		write.prevalidated = prevalidated
 		s.releasePassedFork(ctx, joinedLiveWrite(ctx, artifactID))
-	}
-	ctx, writeDocument, err := s.moveWriterFor(ctx, ops)
-	if err != nil {
-		return EditOutcome{}, err
 	}
 	err = s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)

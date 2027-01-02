@@ -42,9 +42,13 @@ func testMoveRoomCrossing(t *testing.T, sameProcess bool) {
 	var gate *gatedAppends
 	var afterMove func()
 	var pauseNextCommit atomic.Bool
+	var pauseNextPublish atomic.Bool
 	movePrepared, resumeCommit := make(chan struct{}), make(chan struct{})
 	commitMove := sync.OnceFunc(func() { close(resumeCommit) })
 	defer commitMove()
+	movePublishing, resumePublish := make(chan struct{}), make(chan struct{})
+	publishMove := sync.OnceFunc(func() { close(resumePublish) })
+	defer publishMove()
 	ctx := testwait.Context(t)
 	if sameProcess {
 		database := storetest.Open(t)
@@ -58,6 +62,15 @@ func testMoveRoomCrossing(t *testing.T, sameProcess bool) {
 				close(movePrepared)
 				select {
 				case <-resumeCommit:
+				case <-ctx.Done():
+				}
+			}
+		}
+		mover.beforePublish = func(write *liveWrite) {
+			if write.artifactID == room && pauseNextPublish.CompareAndSwap(true, false) {
+				close(movePublishing)
+				select {
+				case <-resumePublish:
 				case <-ctx.Done():
 				}
 			}
@@ -181,6 +194,7 @@ func testMoveRoomCrossing(t *testing.T, sameProcess bool) {
 	moveDone := make(chan error, 1)
 	if sameProcess {
 		pauseNextCommit.Store(true)
+		pauseNextPublish.Store(true)
 		go func() { moveDone <- move(before[0].id, before[1].id, token) }()
 		select {
 		case <-movePrepared:
@@ -191,11 +205,48 @@ func testMoveRoomCrossing(t *testing.T, sameProcess bool) {
 		}
 	}
 	typist.sendSync(ygsync.EncodeUpdate(update))
-	testwait.Receive(t, "the typist's exact Update to reach the resident room", landed)
-	testwait.Eventually(t, "the typist's live edit to wait at the append gate", func() bool { return gate.waiting.Load() == 1 })
+	appliedBeforeMove := true
+	if sameProcess {
+		state := receiver.lockState(room)
+		receiver.unlockState(room, state)
+		appliedBeforeMove = within(t, "the typist's Update to be deferred or reach the original room", func() (bool, bool) {
+			select {
+			case <-landed:
+				return true, true
+			default:
+			}
+			state.moveAdmission.mu.Lock()
+			waiting := state.moveAdmission.settled.ch != nil
+			state.moveAdmission.mu.Unlock()
+			return false, waiting
+		})
+	} else {
+		testwait.Receive(t, "the typist's exact Update to reach the resident room", landed)
+	}
+	if appliedBeforeMove {
+		testwait.Eventually(t, "the typist's live edit to wait at the append gate", func() bool { return gate.waiting.Load() == 1 })
+	}
 	requireStored("while the original Update is queued before the move commits", before)
+	var unlock func()
 	if sameProcess {
 		commitMove()
+		select {
+		case <-movePublishing:
+		case err := <-moveDone:
+			t.Fatalf("the move returned before reaching publication: %v", err)
+		case <-ctx.Done():
+			t.Fatal("the move never reached publication")
+		}
+		if !appliedBeforeMove {
+			select {
+			case <-landed:
+				t.Fatal("the exact Update applied before the committed move was published")
+			default:
+			}
+		}
+		unlock = holdDocumentLock(t, database, room)
+		defer unlock()
+		publishMove()
 		if err := testwait.Receive(t, "the local API move to commit and publish", moveDone); err != nil {
 			t.Fatalf("commit the local API move: %v", err)
 		}
@@ -234,12 +285,23 @@ func testMoveRoomCrossing(t *testing.T, sameProcess bool) {
 		t.Fatal("the local room did not install the move before checking the queued append")
 	}
 
-	unlock := holdDocumentLock(t, database, room)
-	defer unlock()
+	if unlock == nil {
+		unlock = holdDocumentLock(t, database, room)
+		defer unlock()
+	}
 	gate.release()
 	waitForLockWait(t, ctx, database, documentRoomTransactionLockWait, nil)
-	typistAnswers.pingAnsweredFirst(t, typist.connection, room, "the typist's Pong while PostgreSQL holds the append lock",
-		"the original Update received SyncStatus 1 before PostgreSQL could check the retired owner")
+	if appliedBeforeMove {
+		typistAnswers.pingAnsweredFirst(t, typist.connection, room, "the typist's Pong while PostgreSQL holds the append lock",
+			"the original Update received SyncStatus 1 before PostgreSQL could check the retired owner")
+	} else {
+		if err := pingMoveRoomCrossingWriter(witness); err != nil {
+			t.Fatalf("the third writer's Pong while PostgreSQL holds the deferred Update: %v", err)
+		}
+		if got := typistAnswers.statuses(); len(got) != 0 || typistAnswers.end() != nil {
+			t.Errorf("the deferred Update received statuses %v, close %v before PostgreSQL could check the retired owner", got, typistAnswers.end())
+		}
+	}
 	requireRowsAsStored(t, database, room, moveRows)
 	unlock()
 
@@ -269,7 +331,10 @@ func testMoveRoomCrossing(t *testing.T, sameProcess bool) {
 	default:
 		t.Errorf("the original third writer did not answer Pong after the typist's reply: %v", witnessErr)
 	}
-	if !acknowledged {
+	if sameProcess && !acknowledged {
+		t.Errorf("the original local Update received statuses %v, close %v, want one positive receipt", answers, typistAnswers.end())
+	}
+	if !sameProcess && !acknowledged {
 		retry := dialWritableStatusFramePage(t, receiverURL, room)
 		retry.handshake()
 		sendMovePeerFrame(t, retry, encodeSyncStep2Update(update), "the typist's original bytes on reconnect")

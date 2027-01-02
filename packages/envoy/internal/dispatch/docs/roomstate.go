@@ -20,6 +20,7 @@ import (
 
 type roomState struct {
 	mu                sync.Mutex
+	moveAdmission     moveAdmissionGate
 	connected         map[uint64]model.Actor
 	writers           map[uint64]struct{}
 	issueAdmissions   map[uint64]connectionIssueAdmission
