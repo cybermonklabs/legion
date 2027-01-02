@@ -329,6 +329,24 @@ test("a plain button, a plain menu trigger and a navigation heading have one loo
   }
 });
 
+test("the act of a row has the plain look in quieter ink, which is full in the row under the mouse or with the focus", () => {
+  render(
+    <>
+      <Button variant="plain">Peek</Button>
+      <Button variant="row">Revoke</Button>
+    </>
+  );
+  const words = (name: string) => [...screen.getByRole("button", { name }).classList];
+  const plain = words("Peek");
+  const act = words("Revoke");
+  expect(plain.filter((word) => !act.includes(word))).toEqual(["text-text"]);
+  expect(act.filter((word) => !plain.includes(word))).toEqual([
+    "text-text-muted",
+    "group-hover:text-text",
+    "group-focus-within:text-text",
+  ]);
+});
+
 test("a button draws a count after its label, with the number's text, the unit and the marks it is given, and its label as a text of its own", () => {
   render(
     <Button count={{ marks: { "data-rows-left": "" }, unit: "left", value: "1234" }}>
