@@ -65,10 +65,24 @@ func (w *TaskWorkflow) AttemptDeliveryMerge(attempt *TaskAttempt) string {
 	return ""
 }
 
-// UnchangedTaskResult reports whether a standing pass has no pull request and either
-// reports no commit or reports the base recorded at launch.
-func UnchangedTaskResult(task PlanTask, attempt *TaskAttempt) bool {
-	return attempt != nil && attempt.PassStands && unchangedTaskReport(task, attempt)
+// UnchangedTaskResult reports whether the standing result and its contributions
+// need no delivery. If the result itself changed nothing, the second return
+// value names any contributions that still need delivery.
+func (w *TaskWorkflow) UnchangedTaskResult(task PlanTask, attempt *TaskAttempt) (bool, []string) {
+	if attempt == nil || !attempt.PassStands || !unchangedTaskReport(task, attempt) {
+		return false, nil
+	}
+	if len(attempt.Inputs) == 0 {
+		return true, nil
+	}
+	var pending []string
+	for _, input := range w.mergeDeliveryContributors(attempt) {
+		if input != attempt {
+			pending = append(pending, w.mergeContributorTask(input).ID)
+		}
+	}
+	slices.Sort(pending)
+	return len(pending) == 0, pending
 }
 
 func unchangedTaskReport(task PlanTask, attempt *TaskAttempt) bool {
@@ -83,17 +97,21 @@ func unchangedTaskReport(task PlanTask, attempt *TaskAttempt) bool {
 	return launch != nil && commit == launch.ReviewBase && commitid.Valid(commit) && !commitid.Zero(commit)
 }
 
-// MergeDeliveryContributors keeps the source and the inputs whose work still needs
-// to be carried. Follow all contributor edges before removing unchanged passes,
-// since an unchanged joiner can still have a changed input.
-func (w *TaskWorkflow) MergeDeliveryContributors(source *TaskAttempt) map[string]*TaskAttempt {
+// mergeDeliveryContributors keeps the source and the input reports whose work
+// still needs to be carried. Walk through unchanged inputs before removing
+// them so an unchanged joiner cannot hide a changed contribution.
+func (w *TaskWorkflow) mergeDeliveryContributors(source *TaskAttempt) map[string]*TaskAttempt {
 	contributors := w.MergeContributors(source)
 	for key, input := range contributors {
-		if input != source && UnchangedTaskResult(w.mergeContributorTask(input), input) {
+		if input != source && w.unchangedContribution(input) {
 			delete(contributors, key)
 		}
 	}
 	return contributors
+}
+
+func (w *TaskWorkflow) unchangedContribution(input *TaskAttempt) bool {
+	return input != nil && input.PassStands && unchangedTaskReport(w.mergeContributorTask(input), input)
 }
 
 func (w *TaskWorkflow) mergeContributorTask(input *TaskAttempt) PlanTask {
@@ -215,14 +233,16 @@ func (w *TaskWorkflow) ReportMergeInclusion(attempt *TaskAttempt) (key MergeIncl
 // the order of the attempts changes nothing.
 func (w *TaskWorkflow) holdJoinedDeliveries() {
 	w.unverifiedJoinedInputs = make(map[string][]string)
+	joined := make(map[*TaskAttempt]map[string]*TaskAttempt)
 	for i := range w.Attempts {
-		attempt := &w.Attempts[i]
-		if !attempt.Delivered {
-			continue
+		if attempt := &w.Attempts[i]; attempt.Delivered {
+			joined[attempt] = w.MergeContributors(attempt)
 		}
+	}
+	for attempt, contributors := range joined {
 		pull := w.DeliveryPull(attempt)
 		var missing []string
-		for _, input := range w.MergeContributors(attempt) {
+		for _, input := range contributors {
 			if input == attempt {
 				continue
 			}
@@ -231,17 +251,12 @@ func (w *TaskWorkflow) holdJoinedDeliveries() {
 			if unchangedTaskReport(task, input) && w.attemptPassStands(input) || w.pullHoldsJoinedInput(pull, input.Report) {
 				continue
 			}
+			attempt.Delivered = false
 			missing = append(missing, task.ID)
 		}
 		if len(missing) > 0 {
 			slices.Sort(missing)
 			w.unverifiedJoinedInputs[attempt.ID] = slices.Compact(missing)
-		}
-	}
-	for i := range w.Attempts {
-		attempt := &w.Attempts[i]
-		if len(w.unverifiedJoinedInputs[attempt.ID]) > 0 {
-			attempt.Delivered = false
 		}
 	}
 }
@@ -283,7 +298,7 @@ func (w *TaskWorkflow) UnheldJoinedInputs(source *TaskAttempt, pull *TaskPull) [
 		return nil
 	}
 	var proofs []JoinedInputProof
-	for _, input := range w.MergeDeliveryContributors(source) {
+	for _, input := range w.mergeDeliveryContributors(source) {
 		if input == source || w.pullHoldsJoinedInput(pull, input.Report) {
 			continue
 		}

@@ -296,19 +296,17 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 			continue
 		}
 		attempt := workflow.TaskResultAttempt(slot)
-		if workflowstore.UnchangedTaskResult(task, attempt) && (!merges || slot.DeliveryReady != nil && *slot.DeliveryReady) {
+		resultUnchanged, pending := workflow.UnchangedTaskResult(task, attempt)
+		if resultUnchanged && (!merges || slot.DeliveryReady != nil && *slot.DeliveryReady) {
 			unchanged = unchanged || merges
-			if merges {
-				for _, input := range workflow.MergeDeliveryContributors(attempt) {
-					if input != attempt {
-						contributions = append(contributions, workflow.TaskForAttempt(input).ID)
-					}
-				}
-			}
 			continue
 		}
 		onlyUnchanged = false
 		if !merges || workflow.TaskCloseMerge(slot) != "" {
+			continue
+		}
+		if len(pending) != 0 {
+			contributions = append(contributions, pending...)
 			continue
 		}
 		missing = append(missing, task.ID)
@@ -317,7 +315,7 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 			reasons = append(reasons, fmt.Sprintf("For task %s, Dispatch has no matching protected finalization of its joined merge.", task.ID))
 			continue
 		}
-		if names := workflow.UnverifiedJoinedInputNames(attempt); len(names) > 0 && pull != nil && pull.Protected {
+		if names := workflow.UnverifiedJoinedInputNames(attempt); len(names) > 0 {
 			reasons = append(reasons, fmt.Sprintf("For task %s, Dispatch has not verified the joined inputs %s.", task.ID, strings.Join(names, ", ")))
 			continue
 		}
