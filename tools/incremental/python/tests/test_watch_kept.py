@@ -2126,6 +2126,25 @@ def test_a_variable_with_the_name_of_a_file_is_not_that_file(
         del sys.modules[name]
 
 
+@pytest.mark.parametrize("text", [False, True])
+def test_what_python_makes_a_named_tuple_with_is_no_code_of_the_project(
+    text: bool, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """A large library makes some hundred of them, and for code of the project all modules are
+    looked through."""
+    source = "import collections\ndef makes(): return collections.namedtuple('Pair', 'one two')(1, 2)"
+    of_text = "def makes(): return eval('lambda one: one', {'__name__': 'a text'})(1)"
+    made, ran = load(of_text if text else source, "makes_pairs"), set[str]()
+
+    def works() -> None:
+        assert made.makes() in {1, (1, 2)}
+        ran.update(code.co_filename for code, _ in [*_stage._kept._reach._ran.values()])
+
+    stage(works)
+    assert made.__file__ in ran
+    assert ("<string>" in ran) is text
+
+
 def test_what_very_many_modules_used_counts_for_each_stage(
     root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:

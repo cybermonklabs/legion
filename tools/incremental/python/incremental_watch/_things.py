@@ -246,6 +246,14 @@ def is_of_text(space: Space) -> bool:
     return not issubclass(type(module), types.ModuleType) or names_in(module) is not space
 
 
+def is_of_named_tuple(space: Space) -> bool:
+    """Whether Python made these names for the text that makes one named tuple, which has no others
+    and can do nothing else. A large library makes some hundred named tuples as it is imported."""
+    makes, more = space.get("_tuple_new"), space.get("__builtins__")
+    is_python = type(makes) is types.BuiltinMethodType and makes == tuple.__new__
+    return is_python and len(space) == 3 and type(more) is dict and not more
+
+
 def is_shared(value: Any) -> bool:
     """Whether Python can have one such thing for many who made it, such as a short text."""
     kind = type(value)

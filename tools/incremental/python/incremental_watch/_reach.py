@@ -33,6 +33,7 @@ from incremental_watch._things import (
     address,
     all_in,
     is_being_imported,
+    is_of_named_tuple,
     is_of_text,
     is_part,
     is_shared,
@@ -262,7 +263,7 @@ class Reach:
         if code.co_filename.startswith("<"):  # made of a text, in the module that it is for
             file = space.get("__file__")
             is_own = file is None or (isinstance(file, str) and self._is_of_project(file))
-            if not is_own:
+            if not is_own or is_of_named_tuple(space):
                 return
         self._is_known = True
         try:

@@ -236,7 +236,7 @@ listener: Listener | None = None
 of_others: tuple[Listener, int] | None = None
 own: tuple[str, ...] = ()
 places: Places | None = None  # of the project whose stages run here
-_libraries: tuple[str, ...] = ()
+_libraries = STANDARD_LIBRARY  # and what else is no code of the project, wherever that is
 # The names that `os.environ` gave to somebody who went through all of them.
 _passed: dict[int, str | bytes] = {}
 _is_installed = False
@@ -269,7 +269,7 @@ def install(host: tuple[str, ...]) -> None:
     global own, _libraries, _is_installed
     own = host
     installed = os.path.dirname(__file__), *_places.of_python(), "/usr"
-    _libraries = (*host, *(os.path.join(path, "") for path in installed))
+    _libraries = (*STANDARD_LIBRARY, *host, *(os.path.join(path, "") for path in installed))
     if _is_installed:
         return
     _is_installed = True
@@ -446,7 +446,7 @@ def _is_ctypes_own() -> bool:
 
 def is_of_project(file: str) -> bool:
     """Whether the code there is neither Python's, nor a library's, nor the host's."""
-    if file.startswith((*STANDARD_LIBRARY, *_libraries)):
+    if file.startswith(_libraries):
         return False
     # Of what does not count as installed, each stage has to say that it used the file.
     if places is None or not places.is_installed(file):
