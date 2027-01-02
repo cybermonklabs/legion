@@ -3,7 +3,6 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext } from "react";
 import { issueQuery } from "../../api/queries";
 import { askUrgency } from "../../components/list/urgency-words";
-import { approvalDocuments } from "../doc/approval-documents";
 import { projectArtifactQuery } from "../document/useProjectArtifact";
 import { issuePriority } from "../issue/issue-priority";
 import { askResolutionBadge } from "../refs/actor";
@@ -13,7 +12,6 @@ import {
   type DocumentOwner,
 } from "../refs/routes";
 import type { AssignFacts } from "./AssignToMe";
-import { approvalAnswer } from "./ask-approval-answer";
 import { isDecisionAsk } from "./ask-decision";
 import type { AskOrdinal, OwnedAsk } from "./ask-name";
 import { CardHead } from "./card-head";
@@ -61,27 +59,9 @@ export function askKind(ask: OwnedAsk): AskKind {
   return isDecisionAsk(ask) ? "decision" : "question";
 }
 
-export function askStateWord(ask: Pick<Ask, "resolution" | "state">): string | undefined {
-  if (ask.state === "open") return undefined;
+export function askEndWord(ask: Pick<Ask, "answer" | "resolution" | "state">): string | undefined {
+  if (ask.state === "open" || (ask.state === "answered" && ask.answer !== null)) return undefined;
   return ask.resolution === undefined ? "Answered" : askResolutionBadge(ask.resolution);
-}
-
-export function askSettledState(
-  ask: Pick<Ask, "answer" | "approval" | "kind" | "resolution" | "state">
-): { version: number | undefined; word: string | undefined } {
-  const answer = approvalAnswer(ask);
-  return {
-    version:
-      answer === "approved" && approvalDocuments(ask.approval).length <= 1
-        ? ask.approval?.version
-        : undefined,
-    word:
-      answer === "approved"
-        ? "Approved"
-        : answer === "changes_requested"
-          ? "Changes requested"
-          : askStateWord(ask),
-  };
 }
 
 export function sessionHandles(
@@ -183,7 +163,7 @@ export function AskFrameHead({
   const kind = askKind(ask);
   const { name: label, reads } = useControlName(ask, head.ordinal);
   const state = ask.state;
-  const { version, word } = askSettledState(ask);
+  const word = askEndWord(ask);
   const actions = head.actions;
   const { assign, more, snooze } = askHeadActs({ actions, ask, issueKey, label, snoozeState });
   const within = useWithinIssue(issueKey ?? undefined);
@@ -256,7 +236,7 @@ export function AskFrameHead({
               ? undefined
               : {
                   issue: issueStatus,
-                  record: word === undefined ? undefined : { state, version, word },
+                  record: word === undefined ? undefined : { state, word },
                 },
           urgency: {
             priority:
