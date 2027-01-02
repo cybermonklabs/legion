@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -425,13 +426,22 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	hub := &pglisten.Hub{Owner: "verdict-time-test", Dial: r.h.Store.Pool.Listener}
-	wake := hub.Wake(mergewindow.MergeWindowChannel)
+	// One wake for both, as cmd/dispatch gives it: a result's row notifies nobody, and its event wakes the evaluator.
+	hub.SignalOnly(events.EventsChannel)
+	wake := hub.Wake(mergewindow.MergeWindowChannel, events.EventsChannel)
 	journalChanged := hub.Wake("verdict_time_decided")
+	eventWakes, err := r.h.Store.Pool.EventWakes()
+	if err != nil {
+		t.Fatalf("open the pool of the window's log waker: %v", err)
+	}
+	logWaker := events.NewLogWaker(eventWakes)
+	logWaker.Readers = func() { hub.Signal(events.EventsChannel) }
 	connected := make(chan struct{})
 	hub.OnConnected(sync.OnceFunc(func() { close(connected) }))
-	hubDone, runDone := make(chan struct{}), make(chan struct{})
+	hubDone, logDone, runDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	go func() { defer close(hubDone); hub.Run(ctx) }()
-	testcleanup.Add(t, func() { cancel(); <-hubDone })
+	go func() { defer close(logDone); logWaker.Run(ctx) }()
+	testcleanup.Add(t, func() { cancel(); <-hubDone; <-logDone })
 	testwait.Receive(t, "the window's listener to connect", connected)
 	began = time.Now()
 	go func() {
