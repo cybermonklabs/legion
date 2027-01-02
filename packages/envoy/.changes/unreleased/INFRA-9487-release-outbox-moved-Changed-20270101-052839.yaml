@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A held Dispatch worker's outbox release moved to
+  `envoy.dispatch.controller-projection.release-outbox-<process>`, with a reply subject under
+  `envoy.dispatch.controller-projection-reply.`, which only the `ControllerCutoverOperator` grant
+  may publish. A request on the old `envoy.dispatch.controller-delivery.release-outbox-<process>`,
+  which every listener grant could publish, now gets the answer "release-outbox moved to
+  envoy.dispatch.controller-projection.; only the cutover operator may release" and leaves the
+  outbox held.
+time: 2027-01-01T05:28:39Z
+custom:
+  Issue: INFRA-9487

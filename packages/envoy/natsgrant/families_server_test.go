@@ -70,6 +70,7 @@ func earlyFamilySubjects() map[string][]string {
 		"envoy.dispatch.edge-controller-claim-reply.>":         {"envoy.dispatch.edge-controller-claim-reply.fixture.answer"},
 		"envoy.controller-feed.intake.*.*":                     {"envoy.controller-feed.intake.FIXTURE.fixture"},
 		"envoy.controller-feed.intake-answers.>":               {"envoy.controller-feed.intake-answers.fixture.answer"},
+		"envoy.dispatch.controller-projection.*":               {"envoy.dispatch.controller-projection.install-projection-w1"},
 		"$KV.envoy_presence.>":                                 {"$KV.envoy_presence.example.ses_a"},
 		"$KV.envoy_presence._listeners":                        {"$KV.envoy_presence._listeners"},
 		"$KV.envoy_presence._read_service":                     {"$KV.envoy_presence._read_service"},
@@ -247,12 +248,14 @@ func TestEarlyFamilyServer(t *testing.T) {
 		{"envoy.dispatch.edge-controller-claim-reply.>", listeners},
 		{"envoy.controller-feed.intake.*.*", []string{"Edge"}},
 		{"envoy.controller-feed.intake-answers.>", listeners},
+		{"envoy.dispatch.controller-projection.*", nil},
 	}
 	inboxes := map[string]string{
 		"Operator(prepare)": natsgrant.OperatorInbox, "Operator(released)": natsgrant.OperatorInbox, "Operator(held)": natsgrant.OperatorInbox, "OperatorHeldIn": natsgrant.OperatorInbox,
 		"kind:" + natsgrant.KindBrokerWake: bus.BrokerWakeInbox, "kind:" + natsgrant.KindRoleStorage: natsgrant.RoleStorageInbox, "kind:" + natsgrant.KindCatchupStore: natsgrant.CatchupStoreInbox,
 		"kind:" + natsgrant.KindSessionMove: natsgrant.SessionMoveInbox, "kind:" + natsgrant.KindFanout: natsgrant.FanoutInbox,
 		"WithinProjects(Daemon)": natsgrant.InboxPrefix("system:serviceaccount:fixture:daemon"), "Edge": natsgrant.EdgeInboxPrefix("fixture"),
+		"ControllerCutoverOperator": strings.TrimSuffix(bus.ControllerProjectionReplyPrefix, "."),
 	}
 	add("writer", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}})
 	exported := make(map[string]natsgrant.Permissions)

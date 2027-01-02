@@ -652,6 +652,11 @@ func DispatchOutboxInbox(machineID string) string {
 // access to _INBOX.>. No other grant in this package reaches the room subjects. A user
 // whose permissions a deployment writes itself (the hub components' permissions input)
 // has the deployment's grant and is outside this rule.
+//
+// Dispatch subscribes to the cutover operator's requests to each of its workers
+// (bus.ControllerProjectionOperatorPrefix) and answers them on their own reply family
+// (bus.ControllerProjectionReplyPrefix). It publishes no such request: the ControllerCutoverOperator
+// grant alone does.
 func Dispatch(machineID string, storeWords []string) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane, bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier)
 	listener = publishing(listener, githubLane)
@@ -660,7 +665,7 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	publish = append(publish, bus.DirectSendOriginSubject)
 	publish = append(publish, contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">"))
 	publish = append(publish, jsAPI+"STREAM.MSG.GET."+topology.ControllerFeedReceiptsStream)
-	publish = append(publish, bus.ControllerDeliveryServicePrefix+"*", bus.ControllerDeliveryReplyPrefix+"*")
+	publish = append(publish, bus.ControllerDeliveryServicePrefix+"*", bus.ControllerDeliveryReplyPrefix+"*", bus.ControllerProjectionReplyPrefix+"*")
 	publish = append(publish, jsAPI+"CONSUMER.INFO."+bus.Stream+".*", jsAPI+"STREAM.MSG.GET."+kvStream+consumernames.SessionBucket)
 	markedConsumer := topology.MarkedExpiryStream + "." + topology.MarkedExpiryDurable
 	publish = append(publish, topology.MarkedExpirySubject,
@@ -718,7 +723,7 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	publish = append(publish, KVRead(native.PresenceBucket)...)
 	publish = append(publish, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket)
 	subscribe := append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", acprelay.Subject("*", "up.*"), bus.TransferReplyPrefix+">", DispatchReplyPrefix(machineID)+".>")
-	subscribe = append(subscribe, bus.ControllerDeliveryServicePrefix+"* "+bus.ControllerDeliveryServiceQueue, bus.ControllerDeliveryReplyPrefix+"*")
+	subscribe = append(subscribe, bus.ControllerDeliveryServicePrefix+"* "+bus.ControllerDeliveryServiceQueue, bus.ControllerDeliveryReplyPrefix+"*", bus.ControllerProjectionOperatorPrefix+"*")
 	publish = append(publish, dispatchEndpointSubjects(machineID)...)
 	served := dispatchEndpointsServed(machineID)
 	publish = append(publish, served.Publish...)

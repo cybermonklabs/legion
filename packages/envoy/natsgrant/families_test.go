@@ -12,6 +12,7 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslevel"
 )
@@ -86,6 +87,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"envoy.dispatch.edge-controller-claim-reply.>", "envoy.dispatch.edge-controller-claim-reply.>", writers(nil)},
 		{"envoy.controller-feed.intake.*.*", "envoy.controller-feed.intake.*.*", writers(edge)},
 		{"envoy.controller-feed.intake-answers.>", "envoy.controller-feed.intake-answers.>", writers(nil)},
+		{"envoy.dispatch.controller-projection.*", "envoy.dispatch.controller-projection.*", []string{"ControllerCutoverOperator"}},
 		{"notifications.legion.wake", "notifications.legion.wake", writers(nil, "kind:fanout", "kind:role-storage")},
 		{"notifications.legion.*.wake", "notifications.legion.*.wake", writers(nil, "kind:fanout", "kind:role-storage")},
 		{"private.*.notifications.legion.*.wake", "private.*.notifications.legion.*.wake", writers(nil, "kind:fanout", "kind:role-storage")},
@@ -340,7 +342,7 @@ func TestEarlyFamilyExports(t *testing.T) {
 	}
 	require.Equal(t, []string{
 		"AuditDrill", "AuditDrillControl", "AuditRead",
-		"CaptureRead", "CatchupAnswer", "ClickHouse", "ConnectionCut", "ConsumerAge", "ConsumerDrill", "Daemon",
+		"CaptureRead", "CatchupAnswer", "ClickHouse", "ConnectionCut", "ConsumerAge", "ConsumerDrill", "ControllerCutoverOperator", "Daemon",
 		"Dispatch", "DispatchListener", "Edge", "FanoutAnswer",
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldClientsOperator", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
 		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "NativeSession", "OSSVFind", "OSSVFindConsumers",
@@ -490,4 +492,24 @@ func TestEarlyFamilyDenyWritesInNoListOfItsCaller(t *testing.T) {
 	require.Greater(t, len(denied.SubscribeDeny), 1)
 	require.Equal(t, []string{"a.>", "unread"}, publish)
 	require.Equal(t, []string{"b.>", "unread"}, subscribe)
+}
+
+func TestOnlyTheCutoverOperatorMayAskForAProjectionInstall(t *testing.T) {
+	const family = bus.ControllerProjectionOperatorPrefix + "*"
+	require.Equal(t, "envoy.dispatch.controller-projection.*", family)
+	builders := natsgrant.Builders()
+	writers := 0
+	for _, builder := range builders {
+		if builder.Name == "ControllerCutoverOperator" {
+			writers++
+			require.False(t, natsgrant.PassesFamily(builder.Grant, family), "the cutover operator cannot ask a worker")
+			require.Equal(t, []string{bus.ControllerProjectionReplyPrefix + "*"}, builder.Grant.Subscribe)
+			continue
+		}
+		require.True(t, natsgrant.PassesFamily(builder.Grant, family), "%s may ask a worker for a projection install", builder.Name)
+	}
+	require.Equal(t, 1, writers, "Builders() holds no ControllerCutoverOperator")
+	dispatch := natsgrant.Dispatch("m", storeWords)
+	require.Contains(t, dispatch.Subscribe, family)
+	require.Contains(t, dispatch.Publish, bus.ControllerProjectionReplyPrefix+"*")
 }

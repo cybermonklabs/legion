@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sync"
 	"time"
 
@@ -56,7 +57,8 @@ func (startup *startupState) startControllerDeliveryService(workerID string, url
 	handle := func(ctx context.Context, operation string, data []byte) bus.ControllerDeliveryAnswer {
 		return handleControllerDelivery(ctx, startup.natsClient, gate, operation, data)
 	}
-	if err := subscribeControllerDelivery(ctx, conn, workerID, handle, workerOutboxRelease(gate, workerID, startup.serving, release)); err != nil {
+	projection := &controllerProjection{gate: gate, client: startup.natsClient, workerID: workerID, serving: startup.serving, release: release}
+	if err := subscribeControllerDelivery(ctx, conn, workerID, handle, projection); err != nil {
 		closeService()
 		return nil, fmt.Errorf("subscribe the controller delivery service: %w", err)
 	}
@@ -138,51 +140,174 @@ type workerOutboxReleaseInput struct {
 	} `json:"expected"`
 }
 
-func workerOutboxRelease(gate *store.ControllerDeliveryGate, workerID string, serving <-chan struct{}, release chan struct{}) func(context.Context, string, []byte) bus.ControllerDeliveryAnswer {
-	var mu sync.Mutex
-	var released bus.WorkerOutboxReleaseRequest
-	return func(ctx context.Context, _ string, data []byte) bus.ControllerDeliveryAnswer {
-		return answerControllerDelivery(data, func(input workerOutboxReleaseInput) (bus.WorkerOutboxReleaseReceipt, error) {
-			if release == nil {
-				return bus.WorkerOutboxReleaseReceipt{}, fmt.Errorf("%s is off", workerOutboxHoldSetting)
+type controllerProjection struct {
+	gate     *store.ControllerDeliveryGate
+	client   *bus.Client
+	workerID string
+	serving  <-chan struct{}
+	release  chan struct{}
+
+	mu       sync.Mutex
+	released bus.WorkerOutboxReleaseRequest
+}
+
+// ErrControllerCensusStale means a controller holder changed between the census and the write that
+// depends on it. Nothing was written; ask again.
+var ErrControllerCensusStale = errors.New("a controller holder changed after the controller census; nothing was written, ask again")
+
+const controllerCensusRecheckBound = 5 * time.Second
+
+func (p *controllerProjection) releaseOutbox(ctx context.Context, _ string, data []byte) bus.ControllerDeliveryAnswer {
+	return answerControllerDelivery(data, func(input workerOutboxReleaseInput) (bus.WorkerOutboxReleaseReceipt, error) {
+		if p.release == nil {
+			return bus.WorkerOutboxReleaseReceipt{}, fmt.Errorf("%s is off", workerOutboxHoldSetting)
+		}
+		if input.SessionID == "" || input.Expected.Epoch == 0 || input.Expected.Controller == nil || input.Expected.Pending == nil || *input.Expected.Pending {
+			return bus.WorkerOutboxReleaseReceipt{}, errors.New("release requires a session and its complete, settled membership state")
+		}
+		select {
+		case <-p.serving:
+		default:
+			return bus.WorkerOutboxReleaseReceipt{}, errors.New("the worker is not serving yet")
+		}
+		req := bus.WorkerOutboxReleaseRequest{SessionID: input.SessionID, Expected: listenerwire.ControllerDeliveryState{
+			Epoch: input.Expected.Epoch, Controller: *input.Expected.Controller, Pending: *input.Expected.Pending,
+		}}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		answer := bus.WorkerOutboxReleaseReceipt{WorkerID: p.workerID, State: req.Expected}
+		if p.released.SessionID != "" {
+			if p.released != req {
+				return bus.WorkerOutboxReleaseReceipt{}, errors.New("the worker outbox was already released with a different membership witness")
 			}
-			if input.SessionID == "" || input.Expected.Epoch == 0 || input.Expected.Controller == nil || input.Expected.Pending == nil || *input.Expected.Pending {
-				return bus.WorkerOutboxReleaseReceipt{}, errors.New("release requires a session and its complete, settled membership state")
-			}
-			select {
-			case <-serving:
-			default:
-				return bus.WorkerOutboxReleaseReceipt{}, errors.New("the worker is not serving yet")
-			}
-			req := bus.WorkerOutboxReleaseRequest{SessionID: input.SessionID, Expected: listenerwire.ControllerDeliveryState{
-				Epoch: input.Expected.Epoch, Controller: *input.Expected.Controller, Pending: *input.Expected.Pending,
-			}}
-			mu.Lock()
-			defer mu.Unlock()
-			answer := bus.WorkerOutboxReleaseReceipt{WorkerID: workerID, State: req.Expected}
-			if released.SessionID != "" {
-				if released != req {
-					return bus.WorkerOutboxReleaseReceipt{}, errors.New("the worker outbox was already released with a different membership witness")
-				}
-				answer.AlreadyReleased = true
-				return answer, nil
-			}
-			if err := gate.WithLockedState(ctx, req.SessionID, func(state listenerwire.ControllerDeliveryState) error {
-				if state != req.Expected {
-					return fmt.Errorf("controller delivery state changed to epoch %d, controller %t, pending %t", state.Epoch, state.Controller, state.Pending)
-				}
-				if err := ctx.Err(); err != nil {
-					return err
-				}
-				released = req
-				close(release)
-				return nil
-			}); err != nil {
-				return bus.WorkerOutboxReleaseReceipt{}, err
-			}
-			slog.Info("dispatch: worker outbox released", "process", workerID, "epoch", answer.State.Epoch, "controller", answer.State.Controller)
+			answer.AlreadyReleased = true
 			return answer, nil
-		})
+		}
+		if err := p.gate.RecordOutboxRelease(ctx, p.workerID, req); err != nil {
+			return bus.WorkerOutboxReleaseReceipt{}, err
+		}
+		p.released = req
+		close(p.release)
+		slog.Info("dispatch: worker outbox released", "process", p.workerID, "epoch", answer.State.Epoch, "controller", answer.State.Controller)
+		return answer, nil
+	})
+}
+
+func refuseMovedOutboxRelease(context.Context, string, []byte) bus.ControllerDeliveryAnswer {
+	return bus.ControllerDeliveryAnswer{Error: bus.ErrOutboxReleaseMoved.Error()}
+}
+
+func (p *controllerProjection) installProjection(ctx context.Context, _ string, data []byte) bus.ControllerDeliveryAnswer {
+	return answerControllerDelivery(data, func(input bus.ControllerProjectionWitnessRequest) (bus.ControllerProjectionInstallReceipt, error) {
+		role, err := bus.ControllerProjectionWitnessRole(input.Project)
+		if err != nil {
+			return bus.ControllerProjectionInstallReceipt{}, err
+		}
+		if p.release == nil {
+			return bus.ControllerProjectionInstallReceipt{}, fmt.Errorf("%s is off", workerOutboxHoldSetting)
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.released.SessionID != "" {
+			return bus.ControllerProjectionInstallReceipt{}, store.ErrControllerProjectionReleased
+		}
+		census, err := readControllerDeliveryCensus(ctx, p.client)
+		if err != nil {
+			return bus.ControllerProjectionInstallReceipt{}, err
+		}
+		runBeforeControllerProjectionReplace()
+		result, err := p.gate.Replace(ctx, census, false, controllerCensusStillCurrent(p.client, census))
+		if err != nil {
+			return bus.ControllerProjectionInstallReceipt{}, err
+		}
+		slog.Info("dispatch: controller delivery projection installed", "process", p.workerID, "changed", len(result.ChangedSessions), "membership_digest", result.MembershipDigest)
+		witness, err := p.releaseWitness(ctx, census, role)
+		if err != nil {
+			return bus.ControllerProjectionInstallReceipt{}, err
+		}
+		return bus.ControllerProjectionInstallReceipt{
+			WorkerID: p.workerID, Project: input.Project, ChangedSessions: result.ChangedSessions, MembershipDigest: result.MembershipDigest, Witness: witness,
+		}, nil
+	})
+}
+
+func (p *controllerProjection) verifyProjection(ctx context.Context, _ string, data []byte) bus.ControllerDeliveryAnswer {
+	return answerControllerDelivery(data, func(input bus.ControllerProjectionWitnessRequest) (bus.ControllerProjectionVerification, error) {
+		role, err := bus.ControllerProjectionWitnessRole(input.Project)
+		if err != nil {
+			return bus.ControllerProjectionVerification{}, err
+		}
+		census, err := readControllerDeliveryCensus(ctx, p.client)
+		if err != nil {
+			return bus.ControllerProjectionVerification{}, err
+		}
+		membership, err := p.gate.MembershipDigest(ctx)
+		if err != nil {
+			return bus.ControllerProjectionVerification{}, err
+		}
+		pending, err := p.gate.PendingClaimChanges(ctx)
+		if err != nil {
+			return bus.ControllerProjectionVerification{}, err
+		}
+		witness, err := p.releaseWitness(ctx, census, role)
+		if err != nil {
+			return bus.ControllerProjectionVerification{}, err
+		}
+		return bus.ControllerProjectionVerification{
+			WorkerID: p.workerID, Project: input.Project, CensusDigest: store.ControllerMembershipDigest(census), MembershipDigest: membership,
+			PendingClaimChanges: len(pending), Witness: witness,
+		}, nil
+	})
+}
+
+func (p *controllerProjection) releaseWitness(ctx context.Context, census map[string]string, role string) (*bus.WorkerOutboxReleaseRequest, error) {
+	session := census[role]
+	if session == "" {
+		return nil, nil
+	}
+	state, err := p.gate.State(ctx, session)
+	if err != nil {
+		return nil, err
+	}
+	return &bus.WorkerOutboxReleaseRequest{SessionID: session, Expected: state}, nil
+}
+
+func (p *controllerProjection) heldWorker(_ context.Context, _ string, data []byte) bus.ControllerDeliveryAnswer {
+	return answerControllerDelivery(data, func(struct{}) (bus.ControllerProjectionHeldWorker, error) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		answer := bus.ControllerProjectionHeldWorker{WorkerID: p.workerID}
+		if p.released.SessionID != "" {
+			released := p.released
+			answer.Released, answer.Witness = true, &released
+		}
+		return answer, nil
+	})
+}
+
+func controllerCensusStillCurrent(client *bus.Client, census map[string]string) func(context.Context) error {
+	return func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, controllerCensusRecheckBound)
+		defer cancel()
+		kv, err := bus.OpenKeyValue(ctx, client.Connection(), client.JS(), bus.RoleClaimBucket)
+		if err != nil {
+			return err
+		}
+		state, err := kv.ReadStreamState(ctx)
+		if err != nil {
+			return err
+		}
+		if !state.FromLeader {
+			return fmt.Errorf("%w: the role bucket recheck did not read its leader", ErrControllerCensusStale)
+		}
+		holders, err := readControllerHolders(ctx, kv, state.LastSeq)
+		if err != nil {
+			return err
+		}
+		if !maps.Equal(holders, census) {
+			return ErrControllerCensusStale
+		}
+		return nil
 	}
 }
 
@@ -204,7 +329,7 @@ func initializeControllerDelivery(ctx context.Context, client *bus.Client, gate 
 var historicalMailOperations = []string{bus.ControllerHistoricalMailOperation, bus.ControllerHistoricalMailListOperation}
 
 func subscribeControllerDelivery(ctx context.Context, conn *nats.Conn, workerID string,
-	handle, release func(context.Context, string, []byte) bus.ControllerDeliveryAnswer,
+	handle func(context.Context, string, []byte) bus.ControllerDeliveryAnswer, projection *controllerProjection,
 ) error {
 	operations := append([]string{
 		bus.ControllerDeliveryStateOperation,
@@ -219,8 +344,22 @@ func subscribeControllerDelivery(ctx context.Context, conn *nats.Conn, workerID 
 		bus.ControllerDeliveryPendingClaimsOperation,
 		bus.ControllerDeliveryCompleteOperation,
 	}, historicalMailOperations...)
-	if _, err := bus.SubscribeControllerDeliveryOperation(ctx, conn, bus.WorkerOutboxReleaseOperationPrefix+workerID, release); err != nil {
+	if _, err := bus.SubscribeControllerDeliveryOperation(ctx, conn, bus.WorkerOutboxReleaseOperationPrefix+workerID, refuseMovedOutboxRelease); err != nil {
 		return err
+	}
+	for operation, serve := range map[string]func(context.Context, string, []byte) bus.ControllerDeliveryAnswer{
+		bus.WorkerOutboxReleaseOperationPrefix + workerID:         projection.releaseOutbox,
+		bus.ControllerProjectionInstallOperationPrefix + workerID: projection.installProjection,
+		bus.ControllerProjectionVerifyOperationPrefix + workerID:  projection.verifyProjection,
+	} {
+		if _, err := bus.SubscribeControllerProjectionOperation(ctx, conn, operation, serve); err != nil {
+			return err
+		}
+	}
+	if projection.release != nil {
+		if _, err := bus.SubscribeControllerProjectionOperation(ctx, conn, bus.ControllerProjectionHeldWorkersOperation, projection.heldWorker); err != nil {
+			return err
+		}
 	}
 	return subscribeControllerDeliveryOperations(ctx, conn, operations, handle)
 }
@@ -253,7 +392,23 @@ func readControllerDeliveryCensus(ctx context.Context, client *bus.Client) (map[
 	if !before.FromLeader {
 		return nil, errors.New("the role bucket census did not start at its leader")
 	}
-	keys, err := kv.StoredKeys(ctx, ">", before.LastSeq)
+	holders, err := readControllerHolders(ctx, kv, before.LastSeq)
+	if err != nil {
+		return nil, err
+	}
+	runAfterControllerCensusKeys()
+	after, err := kv.ReadStreamState(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !after.FromLeader || !before.Unchanged(after) {
+		return nil, errors.New("the authoritative role bucket changed during the controller census")
+	}
+	return holders, nil
+}
+
+func readControllerHolders(ctx context.Context, kv bus.KeyValue, lastSeq uint64) (map[string]string, error) {
+	keys, err := kv.StoredKeys(ctx, ">", lastSeq)
 	if err != nil {
 		return nil, err
 	}
@@ -274,13 +429,6 @@ func readControllerDeliveryCensus(ctx context.Context, client *bus.Client) (map[
 			return nil, fmt.Errorf("decode the listed controller claim %s: %w", key, err)
 		}
 		holders[key] = claim.HolderSessionID
-	}
-	after, err := kv.ReadStreamState(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if !after.FromLeader || !before.Unchanged(after) {
-		return nil, errors.New("the authoritative role bucket changed during the controller census")
 	}
 	return holders, nil
 }

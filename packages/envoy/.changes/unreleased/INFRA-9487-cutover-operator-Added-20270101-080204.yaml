@@ -1,0 +1,21 @@
+kind: Added
+body: |-
+  `envoy-dispatch cutover-operator (install | verify | release) --expect-workers N --controller-project
+  KEY` sends one step of the controller delivery cutover to every held worker as the
+  `ControllerCutoverOperator` NATS identity. It reads `NATS_URLS` and the NATS credential only. It asks
+  `envoy.dispatch.controller-projection.held-workers`, which every worker with
+  `DISPATCH_WORKER_OUTBOX_HOLD` on answers with its process ID, and needs exactly N distinct ones.
+  KEY is a Dispatch project key. Install and verify now carry it, and each answer names it, the
+  process and the state of the holder of KEY's controller role; a worker refuses a value that is not
+  a project key. Each held-workers answer says whether that worker's outbox is already released.
+  `release` prints `already released <process>` with the witness session and epoch of that release
+  for each released worker and sends it nothing; it verifies each other worker and releases each with
+  one fresh state of that holder. A repeated release, after a restart of the operator or of some
+  workers, releases only the workers that are still held. Each receipt names KEY, the witness
+  session and its epoch. It exits 0 only when each of the N processes answered with a success that
+  names it and KEY or was already released, 1 on a refusal, a failed verify or no holder of KEY's
+  controller role at verify or release, and 2 on a missing or malformed KEY, a missing or extra worker, a missing answer,
+  an answer that names another process or project, or a NATS failure.
+time: 2027-01-01T08:02:04Z
+custom:
+  Issue: INFRA-9487
