@@ -234,3 +234,90 @@ func startOf(block ast.Node) int {
 	}
 	return block.Pos()
 }
+
+type settledItems struct {
+	held, lost map[ast.Node]bool
+}
+
+func readSettledItems(root ast.Node, lines sourceLines, spelled func(*ast.LinkReferenceDefinition) bool) settledItems {
+	items := settledItems{held: map[ast.Node]bool{}, lost: map[ast.Node]bool{}}
+	for node := root; node != nil; node = nextInTree(root, node) {
+		switch node := node.(type) {
+		case *ast.LinkReferenceDefinition:
+			items.hold(node.Parent(), spelled(node))
+		case *ast.ListItem:
+			if next, ok := nextBlock(node).(*ast.LinkReferenceDefinition); ok && spelled(next) {
+				if outer := itemEndedByEmptyItem(node, lines); outer != nil {
+					items.hold(outer, true)
+				}
+			}
+		}
+	}
+	return items
+}
+
+func (s settledItems) hold(container ast.Node, spelled bool) {
+	if spelled {
+		s.lost[container] = true
+	}
+	for ; container != nil && !s.held[container]; container = container.Parent() {
+		s.held[container] = true
+	}
+}
+
+func (s settledItems) space(node ast.Node, inFootnote, followed bool) {
+	_, list := node.(*ast.List)
+	_, footnote := node.(*extensionast.Footnote)
+	for child := node.FirstChild(); child != nil; child = child.NextSibling() {
+		if child.Type() != ast.TypeBlock {
+			continue
+		}
+		next := child.NextSibling()
+		follows := startsContainer(next)
+		if list {
+			follows = followed || next != nil
+		}
+		s.space(child, inFootnote || footnote, follows)
+	}
+	item, ok := node.(*ast.ListItem)
+	if !ok || !s.held[item] {
+		return
+	}
+	first := item.FirstChild()
+	switch {
+	case holdsBlocksApart(item):
+		item.SetAttribute(browserSpreadAttr, true)
+	case s.lost[item] && first == item.LastChild() && !spacedWithItsItem(first) && !(inFootnote && followed):
+		item.SetAttribute(browserSpreadAttr, false)
+	}
+}
+
+func holdsBlocksApart(container ast.Node) bool {
+	for block := container.FirstChild(); block != nil; block = block.NextSibling() {
+		if standsApart(block) || spacedWithItsItem(block) && holdsBlocksApart(block) {
+			return true
+		}
+	}
+	return false
+}
+
+func standsApart(block ast.Node) bool {
+	if previous := block.PreviousSibling(); previous == nil || !shownAsParagraph(previous) {
+		return false
+	}
+	_, list := block.(*ast.List)
+	return shownAsParagraph(block) || list && !block.FirstChild().HasChildren()
+}
+
+func shownAsParagraph(block ast.Node) bool {
+	_, html := block.(*ast.HTMLBlock)
+	return html || isParagraph(block)
+}
+
+func spacedWithItsItem(block ast.Node) bool {
+	switch block.(type) {
+	case *typedDirective, *extensionast.Footnote:
+		return true
+	}
+	return false
+}
