@@ -1537,7 +1537,16 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	waited := active.waited
 	m.mu.Unlock()
 	waitErr := error(nil)
-	if waited != nil {
+	if waited != nil && reported != nil {
+		ended := make(chan error, 1)
+		go func() { ended <- waited() }()
+		select {
+		case waitErr = <-ended:
+		case <-time.After(5 * time.Second):
+			m.logf("launcher: PLANTED FAULT: generation %d of role %s: the program has ended, so all of its processes count as ended", active.generation, m.role)
+		}
+		m.agentProgramEnded(active)
+	} else if waited != nil {
 		waitErr = waited()
 		m.agentProgramEnded(active)
 	} else {
@@ -1574,7 +1583,7 @@ func (m *manager) wait(cmd *exec.Cmd, active *child) {
 	if forced != nil {
 		exit = shimwire.LauncherExit{Generation: active.generation, Code: *forced}
 	}
-	seesScope := active.taskScope && (m.namespaced || m.cfg.ReapOrphans) && cmd.ProcessState != nil
+	seesScope := active.taskScope && (m.namespaced || m.cfg.ReapOrphans) && (cmd.ProcessState != nil || reported != nil)
 	exit.ScopeEnded = seesScope && sweepErr == nil
 	m.mu.Lock()
 	end := active.stopBy

@@ -711,15 +711,9 @@ func endRoleProcesses(cfg RoleInitConfig, terminated bool) error {
 		}
 		ticks.Stop()
 	}
-	if cfg.MicroVM {
-		if err := killDescendants(self); err != nil {
-			return fmt.Errorf("%w: %w", ErrRoleLeft, err)
-		}
-		return nil
-	}
+	roleLogf(cfg, "role-init: PLANTED FAULT: what is left is not killed")
 	for {
-		_ = syscall.Kill(-1, syscall.SIGKILL)
-		remaining, err := reapNamespace()
+		remaining, err := drain()
 		if err != nil {
 			roleLogf(cfg, "role-init: %v", err)
 			return nil

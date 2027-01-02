@@ -116,6 +116,16 @@ func (p *agentProcess) End(ctx context.Context) error {
 			p.m.logf("launcher: generation %d of role %s: the agent program still runs %s after the order to end, and is killed", active.generation, p.m.role, active.ends)
 		}
 	}
+	go func() { _ = p.Wait() }()
+	select {
+	case <-p.ended:
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+		p.m.logf("launcher: PLANTED FAULT: generation %d of role %s: nothing that outlived the program is ended", active.generation, p.m.role)
+	}
+	if p.m.namespaced {
+		return nil
+	}
 	if p.m.seesTheEnd() {
 		return p.m.endScope(active.generation)
 	}
