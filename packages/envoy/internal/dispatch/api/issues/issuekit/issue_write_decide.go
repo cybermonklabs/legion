@@ -485,7 +485,10 @@ func (w *issueWrite) prepareColumns(ctx context.Context) (*IssueWriteResult, err
 	if w.locks.restoresRank {
 		set("rank", *core.GoingMutation(ctx).Rank)
 	} else if input.Rank != nil {
-		if w.columns.rankPlaced, err = boardrank.Allocate(ctx, tx, call.RankVisibility, w.locks.rankPlan); err != nil {
+		if err = w.readRankVisibility(ctx, tx); err != nil {
+			return nil, err
+		}
+		if w.columns.rankPlaced, err = boardrank.Allocate(ctx, tx, w.call.RankVisibility, w.locks.rankPlan); err != nil {
 			return nil, err
 		}
 		set("rank", w.columns.rankPlaced.Rank)
