@@ -151,7 +151,3 @@ begin
     perform check_states_wake_issue(owed);
   end loop;
 end $$;
-
-create trigger check_states_base_moved
-  after insert or update of default_branch, base_sha on merge_window_repositories
-  for each row execute function check_states_base_moved();
