@@ -246,17 +246,24 @@ func TestADaemonNoticeWakeNamesTheRetryAndAcceptsItOnce(t *testing.T) {
 	item := passEnvelope(passRole, "agent", passDaemonSession, "legion-outbox:12:1767225600000000", "the phase finished")
 	item.Payload = outboxLaunched
 	fields := map[string]any{"keep": false, "handoff": false}
+	ordinary := item
+	ordinary.DedupeKey = "ordinary-unkept-notice"
+	rig.route(t, "daemon", ordinary, fields).require(t, "a refusal without a verified outbox ID", http.StatusNotFound)
+	reportMsg, err := rig.wakes.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("the ordinary refusal reported no wake: %v", err)
+	}
+	if report := wakeReportIn(t, reportMsg); report.Role != passRole || report.Kept || len(report.Messages) != 0 {
+		t.Fatalf("the ordinary refusal reports %+v, want an unkept wake of %s without a delivery ID", report, passRole)
+	}
 	want := listenerwire.DaemonNoticeEventID(passDaemonSession, item.Topic, item.DedupeKey, item.PayloadSummary, item.Payload)
 	refusal := rig.route(t, "daemon", item, fields).require(t, "the daemon's notice with no holder", http.StatusNotFound)
 	if want == "" || refusal.refusal.EventID != want {
 		t.Fatalf("the refused notice names %q, want %q", refusal.refusal.EventID, want)
 	}
-	reportMsg, err := rig.wakes.NextMsgWithContext(testwait.Context(t))
-	if err != nil {
-		t.Fatalf("the refused notice reports no wake: %v", err)
-	}
-	if report := wakeReportIn(t, reportMsg); report.Role != passRole || report.Kept || len(report.Messages) != 0 {
-		t.Fatalf("the refused notice reports %+v, want an unkept wake of %s without a delivery ID", report, passRole)
+	awaitNoWakeInFlight(t, rig.deps.wakes)
+	if got := storedWakeCopies(t, rig.harness.client, wakeKindRole, passRole); len(got) != 1 {
+		t.Fatalf("the authenticated outbox refusal raised a generic wake: got %+v, want only the priming wake", got)
 	}
 	if kept := rig.keptCopies(t, passRole); len(kept) != 0 {
 		t.Fatalf("the listener kept %+v, want no copy of the refused attempt", kept)

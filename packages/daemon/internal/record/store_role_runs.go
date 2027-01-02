@@ -306,6 +306,12 @@ func RememberArchitectStartCauses(ctx context.Context, tx pgx.Tx, architect clai
 	return nil
 }
 
+// ReleaseArchitectStartCauses lets a later wake claim deliveries that an unstarted row left pending.
+func ReleaseArchitectStartCauses(ctx context.Context, tx pgx.Tx, architect claim.Token, start int64) error {
+	_, err := tx.Exec(ctx, `delete from architect_start_causes where architect = $1 and start_row = $2`, string(architect), start)
+	return err
+}
+
 // AcceptArchitectStartNotice keeps the actual accepted wire ID with the notice that caused the start.
 // The derived ID is an alias when the accepting listener stored the copy under its own event ID.
 func AcceptArchitectStartNotice(ctx context.Context, tx pgx.Tx, architect claim.Token, cause, event, alias, holder string) (int64, error) {

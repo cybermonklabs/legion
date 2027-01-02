@@ -1081,6 +1081,68 @@ func TestANoticeForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.
 	}
 }
 
+func TestANoticeCanWakeTheArchitectAgainAfterAnUnstartedRowFinishes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	root := noticeTree(t, pool, records, false)
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	token := exitedRootArchitect(t, sup)
+	publisher := newStatingListener(t, statingDaemon, statesTheDaemonsID)
+	publisher.setAbsent(architectTopic(t, root.Key))
+	clock := time.Now()
+	runner := &outbox{
+		log: quietLogger(), pool: pool, dispatchProject: "LEGION", project: "legion",
+		records: records, notices: publisher, supervisor: sup, now: func() time.Time { return clock },
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
+		tokens: outboxTokens{}, stateDir: t.TempDir(),
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-1"}, nil
+		}},
+	}
+	run := func() {
+		t.Helper()
+		if err := runner.RunOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2",
+		record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "pending notice"}, clock))
+	noticeID := noticeRowID(t, pool)
+	run()
+	stated := publisher.statements()
+	starts := architectStartsOf(t, pool, root.Key)
+	if len(stated) != 1 || len(starts) != 1 || !slices.Equal(starts[0].Deliveries.IDs(), stated) {
+		t.Fatalf("premise: refusal stated %v and queued starts are %v, want one start carrying the notice", stated, starts)
+	}
+	calls := len(rt.Calls())
+	switchStatus := func(status string) {
+		t.Helper()
+		if tag, err := pool.Exec(ctx, `update issues set status=$2 where key=$1`, root.Key, status); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("set %s's status to %s: %v", root.Key, status, err)
+		}
+	}
+	switchStatus("triage")
+	run()
+	if got := launchesSince(rt, token, calls); len(got) != 0 || len(architectStartsOf(t, pool, root.Key)) != 0 || outboxRows(t, pool) != 1 {
+		t.Fatalf("the cancelled start launched %v or left a row other than the pending notice", got)
+	}
+	switchStatus(root.Status)
+	tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: root, issues: map[string]record.Issue{root.Key: root}}}
+	if err := runner.wakeRootForNotice(ctx, tree, token, noticeID, stated[0]); err != nil {
+		t.Fatal(err)
+	}
+	if got := architectStartsOf(t, pool, root.Key); len(got) != 1 || !slices.Equal(got[0].Deliveries.IDs(), stated) {
+		t.Fatalf("the cancelled start consumed the pending delivery: after the next wake got %v, want one start carrying %v", got, stated)
+	}
+	run()
+	machine, _ := sup.Machine(token)
+	machine.Wait()
+	if got := launchesSince(rt, token, calls); len(got) != 1 || got[0].Method != "Resume" || machine.Claim().Session != "ses-root" {
+		t.Fatalf("the replaced start launched %v, want one resume of ses-root", got)
+	}
+}
+
 func TestANoticeAcceptedAfterListenerRollbackKeepsItsStoredEventID(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

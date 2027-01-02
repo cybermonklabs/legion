@@ -671,12 +671,24 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 	}
 	step := ownerStepOfRow(row)
 	if err := r.finishing(ctx, row, func(ctx context.Context, tx pgx.Tx) error {
+		var unstarted claim.Token
+		if finished != nil {
+			unstarted = finished.unstartedArchitect
+			if unstarted == "" {
+				unstarted = finished.stopped
+			}
+		}
+		if unstarted != "" {
+			if err := record.LockArchitectStartCauses(ctx, tx, unstarted); err != nil {
+				return err
+			}
+		}
 		if finished != nil && finished.stopped != "" {
 			if err := keepStop(ctx, tx, finished, row.ID); err != nil {
 				return err
 			}
 		}
-		if finished == nil || finished.stopped != "" {
+		if finished == nil || unstarted != "" {
 			if err := forgetUnsaidWait(ctx, tx, r.project, row); err != nil {
 				return err
 			}
@@ -691,6 +703,18 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 				row.ID, row.LeaseToken).Scan(&deliveries)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
+			}
+			if err == nil && unstarted != "" {
+				given, err := store.ClaimWasGivenRow(ctx, tx, unstarted, row.ID)
+				if err != nil {
+					return err
+				}
+				if !given {
+					if err := record.ReleaseArchitectStartCauses(ctx, tx, unstarted, row.ID); err != nil {
+						return err
+					}
+					deliveries = nil
+				}
 			}
 		}
 		logDeliveries := func() {
@@ -1636,13 +1660,14 @@ const closedOutcome = "closed"
 // finishedWith is a run that is done, and what its finish adds: a successor of the row, or the check that the stop that
 // ended an architect's start still stands. personWait says that such a start carried the word of an ended wait.
 type finishedWith struct {
-	successor        record.OutboxRow
-	settleTaskNotice func(context.Context, pgx.Tx) error
-	keepTaskNotice   func(context.Context, pgx.Tx) (bool, error)
-	closeHeld        bool
-	recheckClose     bool
-	stopped          claim.Token
-	personWait       bool
+	successor          record.OutboxRow
+	settleTaskNotice   func(context.Context, pgx.Tx) error
+	keepTaskNotice     func(context.Context, pgx.Tx) (bool, error)
+	closeHeld          bool
+	recheckClose       bool
+	stopped            claim.Token
+	unstartedArchitect claim.Token
+	personWait         bool
 }
 
 // errStopLifted keeps a start whose architect's stop was lifted after the stop ended its run. The lift saw the start in
@@ -4363,7 +4388,13 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if record.OutOfWorkflow(issue.Status) {
 				r.log.Info("outbox start of an issue that has left the workflow; finished without acting", "row", row.ID,
 					"issue", issue.Key, "status", issue.Status, "role", payload.Role)
-				return r.owedRowDropped(ctx, issue.Key, payload)
+				if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil {
+					return err
+				}
+				if payload.Role == claim.RoleArchitect {
+					return &finishedWith{unstartedArchitect: token}
+				}
+				return nil
 			}
 			if (!found || !machine.Claim().Launched()) && ordinaryFirstArchitectStart(issue, payload) {
 				stopped, _, err := firstArchitectAdmissionStopped(ctx, r.dispatch, issue, r.now())

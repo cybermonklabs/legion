@@ -305,8 +305,6 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 				return
 			}
 		}
-	} else {
-		reportRoleWake(s.d, s.d.delivery.logger, s.role, false)
 	}
 	s.record.charge.woke()
 	refuseRole := s.record.refuseRoleHolder
@@ -330,17 +328,25 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			s.kept(result, kept)
 			return
 		}
-		reportRoleWake(s.d, s.d.delivery.logger, s.role, false)
+		unconfirmed := keepUnanswered(err) || !keepStoredNothing(err) || s.vouched != nil && !errors.Is(err, errRoleNotKeepable)
+		if unconfirmed || errors.Is(err, bus.ErrTooLarge) {
+			reportRoleWake(s.d, s.d.delivery.logger, s.role, false)
+		}
 		if errors.Is(err, bus.ErrTooLarge) {
 			s.record.charge.keepFailed(err)
 			s.refused(err)
 			return
 		}
-		if keepUnanswered(err) || !keepStoredNothing(err) || s.vouched != nil && !errors.Is(err, errRoleNotKeepable) {
+		if unconfirmed {
 			s.record.charge.keepFailed(err)
 			s.keepFailed(err)
 			return
 		}
+	}
+	// The authenticated outbox publisher can wake the architect from this refusal and name the
+	// exact notice. A generic wake could start the architect before that association can be saved.
+	if s.record.noticeEventID == "" {
+		reportRoleWake(s.d, s.d.delivery.logger, s.role, false)
 	}
 	s.refuse(nil, func() {
 		shown := s.shownHolder(result)

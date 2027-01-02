@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -65,7 +67,7 @@ func TestAStartForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.T
 					}
 					return row
 				}
-				joining, err := pool.Begin(ctx)
+				joining, err := pool.BeginTx(ctx, pgx.TxOptions{})
 				if err != nil {
 					t.Fatal(err)
 				}

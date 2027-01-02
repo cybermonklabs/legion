@@ -417,19 +417,20 @@ func TestARoleMessageWakesARootArchitectWhoseOwnExitEndedItsSession(t *testing.T
 	t.Run("a full retro start leaves the next kept delivery for a second start", func(t *testing.T) {
 		t.Parallel()
 		r := closedTree(t, supervise.StateQueued)
+		mark := lastOutboxID(t, r.pool)
 		full := make([]string, record.MaxStartDeliveries)
 		for i := range full {
 			full[i] = "kept-retro-" + strconv.Itoa(i)
 		}
 		r.apply("registered-retro-wake", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: architectToken,
 			At: r.clock.now, Kept: true, Report: "retro-report-first", Messages: full})
-		if got := startDeliveriesOf(t, r.pool); len(got) != 1 || !slices.Equal(got[0], full) {
+		if got := startDeliveriesOf(t, r.pool, mark); len(got) != 1 || !slices.Equal(got[0], full) {
 			t.Fatalf("premise: start deliveries %q, want one full retro start", got)
 		}
 		const next = "kept-retro-after-full"
 		r.apply("next-retro-wake", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: architectToken,
 			At: r.clock.now, Kept: true, Report: "retro-report-next", Messages: []string{next}})
-		if got := startDeliveriesOf(t, r.pool); len(got) != 2 || !slices.Equal(got[0], full) || !slices.Equal(got[1], []string{next}) {
+		if got := startDeliveriesOf(t, r.pool, mark); len(got) != 2 || !slices.Equal(got[0], full) || !slices.Equal(got[1], []string{next}) {
 			t.Fatalf("starts after the next retro delivery: %d, want the full start and a second start carrying %s", len(got), next)
 		}
 	})
@@ -444,10 +445,10 @@ func TestARoleMessageWakesARootArchitectWhoseOwnExitEndedItsSession(t *testing.T
 	})
 }
 
-func startDeliveriesOf(t *testing.T, pool *pgxpool.Pool) [][]string {
+func startDeliveriesOf(t *testing.T, pool *pgxpool.Pool, after int64) [][]string {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `select deliveries, payload ? 'deliveries' from outbox
-		where issue = 'LEGION-208' and kind = 'supervise' and payload->>'op' = 'start' order by id`)
+		where issue = 'LEGION-208' and kind = 'supervise' and payload->>'op' = 'start' and id > $1 order by id`, after)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +511,7 @@ func TestEachStartOfARootArchitectWhoseSessionEndedCarriesEachKeptMessageOnce(t 
 	}
 	oneStartCarriesEach := func(t *testing.T, pool *pgxpool.Pool, want []string) {
 		t.Helper()
-		carried := startDeliveriesOf(t, pool)
+		carried := startDeliveriesOf(t, pool, 0)
 		if len(carried) != 1 || !slices.Equal(carried[0], want) {
 			t.Fatalf("the starts of the architect carry %q, want one start that carries %q", carried, want)
 		}
@@ -558,7 +559,7 @@ func TestEachStartOfARootArchitectWhoseSessionEndedCarriesEachKeptMessageOnce(t 
 		restarted := New(record.NewStore(), rig.engine.cfg, slog.New(slog.NewTextHandler(rig.logged, nil)), testCore)
 		again := applyFacts(t, rig.pool, restarted)
 		again("new-wake", kept(t, "new-report", first))
-		if starts := startDeliveriesOf(t, rig.pool); len(starts) != 0 {
+		if starts := startDeliveriesOf(t, rig.pool, 0); len(starts) != 0 {
 			t.Fatalf("the fresh report of the settled delivery queued starts carrying %q, want none", starts)
 		}
 		var linked int64
@@ -609,7 +610,7 @@ func TestEachStartOfARootArchitectWhoseSessionEndedCarriesEachKeptMessageOnce(t 
 		t.Parallel()
 		rig := newWakeRig(t)
 		rig.apply("wake-1", kept(t, "report-1"))
-		carried := startDeliveriesOf(t, rig.pool)
+		carried := startDeliveriesOf(t, rig.pool, 0)
 		if len(carried) != 1 || startsCarrying(carried, ids[0]) != 0 || len(carried[0]) != 0 {
 			t.Fatalf("the starts of the architect carry %q, want one start that carries no delivery", carried)
 		}
@@ -621,7 +622,7 @@ func TestEachStartOfARootArchitectWhoseSessionEndedCarriesEachKeptMessageOnce(t 
 		report := kept(t, "report-unkept", ids[0])
 		report.Kept = false
 		rig.apply("unkept-wake", report)
-		if got := startDeliveriesOf(t, rig.pool); len(got) != 1 || len(got[0]) != 0 {
+		if got := startDeliveriesOf(t, rig.pool, 0); len(got) != 1 || len(got[0]) != 0 {
 			t.Fatalf("the unkept wake queued starts carrying %q, want one start without the unverified ID", got)
 		}
 	})
