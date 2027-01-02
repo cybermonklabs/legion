@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -163,6 +165,9 @@ func TestTheNativeRouteRequiresAPersonsTodoAfterAStoppedRootsSpecApproval(t *tes
 	}
 }
 
+// TestTheNativeRouteAcknowledgesAStoppedRootsControllerTodoWithoutResuming takes and replays the
+// controller event that older Dispatch accepted. Since the issue already showed Todo, the person
+// parks it again before making a Todo of their own.
 func TestTheNativeRouteAcknowledgesAStoppedRootsControllerTodoWithoutResuming(t *testing.T) {
 	t.Parallel()
 	const key, ask = "LEGION-208", "the-kept-answer"
@@ -225,8 +230,6 @@ func TestTheNativeRouteAcknowledgesAStoppedRootsControllerTodoWithoutResuming(t 
 				t.Fatal(err)
 			}
 			move(controllerSeq, nativeReadmitController, "todo", nativeReadmitControllerFields())
-			// Older Dispatch accepted the controller's move. The person had to park the issue
-			// again before making a Todo of their own. The worker sees that park at delivery.
 			move(5, person, parked, nil)
 			controllerID := intake.DispatchEventID(nativeLifecycleHint(key, controllerSeq).Event)
 			for _, delivery := range []string{"delivery", "replay after restart"} {
@@ -272,6 +275,70 @@ func TestTheNativeRouteAcknowledgesAStoppedRootsControllerTodoWithoutResuming(t 
 					resumed.Phase, resumed.Status, starts, prompt, told)
 			}
 		})
+	}
+}
+
+// TestAWorkflowSnapshotKeepsARootStoppedUntilItsPersonsTodo recovers a missed park without event
+// history. The snapshot holds the stop on both a parked root and a root that older Dispatch shows
+// at the controller's Todo.
+func TestAWorkflowSnapshotKeepsARootStoppedUntilItsPersonsTodo(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	person := report.TaskLifecycleActor{Kind: "user", ID: "smoke"}
+	for _, parked := range []string{"backlog", "icebox"} {
+		for _, legacy := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/legacy_todo=%t", parked, legacy), func(t *testing.T) {
+				t.Parallel()
+				ctx := t.Context()
+				pool, records := isolatedOutboxPool(t), record.NewStore()
+				putOutboxIssue(t, pool, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key,
+					Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing,
+					Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
+				park := &report.TaskLifecycleEvent{ID: 1002, Seq: 2, Status: parked, Labeled: true,
+					Cause: "backlog", By: key, BySeq: 2, Actor: person}
+				snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Labeled: true,
+					Status: parked, Revision: 3, Lifecycle: &report.TaskLifecycle{Last: park, Holding: park, HoldSeq: 2}}
+				if legacy {
+					snapshot.Status = "todo"
+				}
+				board := &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{}, snapshot: &snapshot,
+					pageErr: errors.New("only the workflow snapshot is available")}
+				recover := func() {
+					t.Helper()
+					engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+					admission := admit.New(records, engine, 2, "LEGION", quietLogger())
+					queue := nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admission)...)
+					queue.work.engine, queue.work.admission = engine, admission
+					if err := queue.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &missedStopScan{}, fromCursor); err != nil {
+						t.Fatalf("recover %s from the workflow snapshot at %d: %v", key, snapshot.Revision, err)
+					}
+				}
+				recover()
+				held := readIssue(t, pool, key)
+				if held.StoppedBy != key || held.StopSeq != 2 || held.Generation != 1 || held.Status != parked {
+					t.Fatalf("the snapshot showing %s changed or lost the stop: %+v", snapshot.Status, held)
+				}
+				if legacy {
+					park = &report.TaskLifecycleEvent{ID: 1004, Seq: 4, Status: parked, Labeled: true,
+						Cause: "backlog", By: key, BySeq: 4, Actor: person}
+					snapshot.Status, snapshot.Revision = parked, park.Seq
+					snapshot.Lifecycle.Last, snapshot.Lifecycle.HoldSeq = park, park.Seq
+					recover()
+				}
+				snapshot.Status = "todo"
+				snapshot.Revision++
+				snapshot.Lifecycle = &report.TaskLifecycle{Last: park, Resumed: &report.TaskLifecycleEvent{
+					ID: 1000 + snapshot.Revision, Seq: snapshot.Revision, Status: "todo", Labeled: true, Actor: person,
+					By: key, BySeq: 2, ClearsSeq: park.Seq,
+				}}
+				recover()
+				recover()
+				got := readIssue(t, pool, key)
+				if got.StoppedBy != "" || got.Generation != held.Generation+1 || got.ReadmittedSeq != snapshot.Revision {
+					t.Fatalf("the person's Todo recovered from the workflow snapshot left %+v, want one new generation", got)
+				}
+			})
+		}
 	}
 }
 

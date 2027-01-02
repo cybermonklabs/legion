@@ -33,6 +33,7 @@ type parkedStoryRoot struct {
 	token      claim.Token
 	generation uint64
 	launches   int
+	todoSeq    int64
 	asks       []parkedStoryAsk
 }
 
@@ -104,8 +105,11 @@ func TestAParkedRootWaitsForItsPersonsTodoAndItsNextArchitectGetsTheKeptAnswer(t
 	for _, root := range roots {
 		before := parkedStoryIssue(t, r, root.key)
 		code, body := p.provenAs(controller, http.MethodPatch, "/api/v2/issues/"+root.key, map[string]any{"status": "todo", "expected_sequence": before.LastSeq})
-		if code < 400 || code > 499 {
-			t.Fatalf("the controller's todo on the stopped %s = %d %s, want Dispatch to refuse it with a 4xx", root.key, code, answerNote(body))
+		var refusal struct {
+			Code string `json:"code"`
+		}
+		if err := json.Unmarshal(body, &refusal); err != nil || code != http.StatusConflict || refusal.Code != "ROOT_STOPPED" {
+			t.Fatalf("the controller's todo on the stopped %s = %d %s, want 409 ROOT_STOPPED", root.key, code, answerNote(body))
 		}
 		if after := parkedStoryIssue(t, r, root.key); after.LastSeq != before.LastSeq {
 			t.Fatalf("the controller's refused todo on the stopped %s moved its Dispatch sequence from %d to %d, want no new event",
@@ -127,12 +131,17 @@ func TestAParkedRootWaitsForItsPersonsTodoAndItsNextArchitectGetsTheKeptAnswer(t
 	}
 
 	for _, root := range roots {
-		r.person(http.MethodPatch, "/api/v1/issues/"+root.key, map[string]any{"status": "todo"}, http.StatusOK, nil)
+		var updated scratchIssue
+		r.person(http.MethodPatch, "/api/v1/issues/"+root.key, map[string]any{"status": "todo"}, http.StatusOK, &updated)
+		root.todoSeq = updated.LastSeq
 	}
 	for _, root := range roots {
 		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the launch of the architect of "+root.key+" after its person's todo", func() bool {
 			return len(launchesOf(r.rt, root.token)) > root.launches
 		})
+		if count := len(launchesOf(r.rt, root.token)) - root.launches; count != 1 {
+			t.Fatalf("the person's todo on %s launched %d architects, want one", root.key, count)
+		}
 		if resumed := recordOf(t, r.st.Pool(), r.records, root.key); resumed.StoppedBy != "" || resumed.Generation != root.generation+1 {
 			t.Fatalf("the person's todo left %s at generation %d stopped by %q, want generation %d with no stop",
 				root.key, resumed.Generation, resumed.StoppedBy, root.generation+1)
@@ -149,6 +158,14 @@ func TestAParkedRootWaitsForItsPersonsTodoAndItsNextArchitectGetsTheKeptAnswer(t
 		if held := r.d.claim(root.token); held.Session != root.architect.session || held.Generation != launch.Generation {
 			t.Fatalf("the architect claim of %s holds session %q at generation %d, want session %q of the launch at generation %d that received the kept answer",
 				root.key, held.Session, held.Generation, root.architect.session, launch.Generation)
+		}
+	}
+	for _, root := range roots {
+		parkedStoryReplayTodo(t, r, root)
+	}
+	for _, root := range roots {
+		if count := len(launchesOf(r.rt, root.token)) - root.launches; count != 1 {
+			t.Fatalf("after the replay settled, the person's todo on %s launched %d architects, want one", root.key, count)
 		}
 	}
 }
@@ -231,6 +248,39 @@ func parkedStoryApplied(t *testing.T, r *ownerStepsRig, key, kind string) {
 		}
 		return marked
 	})
+}
+
+func parkedStoryReplayTodo(t *testing.T, r *ownerStepsRig, root *parkedStoryRoot) {
+	t.Helper()
+	var events []json.RawMessage
+	if err := r.personRead("/api/v1/issues/"+root.key+"/events", &events); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range events {
+		var event scratchEvent
+		if err := json.Unmarshal(raw, &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Seq != root.todoSeq || event.Type != "issue.updated" || event.status() != "todo" {
+			continue
+		}
+		topic := "notifications.dispatch.issue." + r.cfg.Project + "." + root.key + "." + event.Type
+		r.publishEnvelope(topic, "dispatch", event.factID(), string(raw))
+		stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+		if err != nil {
+			t.Fatal(err)
+		}
+		replayed, err := stream.GetLastMsgForSubject(t.Context(), topic)
+		if err != nil {
+			t.Fatal(err)
+		}
+		testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the daemon to settle the replayed Todo of "+root.key, func() bool {
+			consumer, err := stream.Consumer(t.Context(), "legion-go-"+r.cfg.Project+"-dispatch")
+			return err == nil && consumer.CachedInfo().AckFloor.Stream >= replayed.Sequence
+		})
+		return
+	}
+	t.Fatalf("Dispatch holds no Todo event for %s at sequence %d", root.key, root.todoSeq)
 }
 
 func parkedStoryKept(t *testing.T, r *ownerStepsRig, key string) []record.ParkedDecision {

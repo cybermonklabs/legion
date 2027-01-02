@@ -361,6 +361,13 @@ func (run *issueStateRun) plan(
 			return nil, nil, err
 		}
 		if setter != nil && setter.SameAs(run.writer.Actor) {
+			if change.Status == "todo" {
+				step := core.IssueWriteStep{Key: named.Key, Project: named.Project, StatusBefore: named.Status,
+					StatusAfter: &change.Status, ParentBefore: named.Parent}
+				if _, err := issuekit.Of(s).AuthorizeManagementWrite(ctx, tx, run.writer, step, provenSessions[named.Project], nil, false); err != nil {
+					return nil, nil, err
+				}
+			}
 			return &issueStatePlan{plan: StatusChangePlan{Named: named}, noOp: true}, nil, nil
 		}
 	}
