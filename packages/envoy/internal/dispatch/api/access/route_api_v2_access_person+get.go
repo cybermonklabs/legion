@@ -11,7 +11,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/access/person", Caller: routing.Caller{Kind: routing.CallerAccessAccount},
+		Method: http.MethodGet, Pattern: "/access/person", Caller: routing.Caller{Kind: routing.CallerAccessAccount}, Versions: routing.OnlyV2,
 		Internal: core.InternalAddress{Programs: []core.Program{core.SecretsBroker}},
 		Sight:    routing.SightOpenOnly,
 		Description: "Read the member kind of the person ?person= names (full, restricted, or none for a person Dispatch " +

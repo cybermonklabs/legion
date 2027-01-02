@@ -79,10 +79,8 @@ var walkRepositoriesRoutes = []string{
 }
 
 var walkAccessAnswerRoutes = []string{
-	"GET /api/v1/projects/{key}/membership",
 	"GET /api/v2/projects/{key}/membership",
 	"GET /api/internal/projects/{key}/membership",
-	"GET /api/v1/access/person",
 	"GET /api/v2/access/person",
 	"GET /api/internal/access/person",
 }
@@ -121,10 +119,8 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 	reads := map[string]string{
 		"GET /api/v2/access/projects/{key}/repositories": "/api/v2/access/projects/SEEN/repositories",
 		"GET /api/internal/projects/{key}/repositories":  "/api/internal/projects/SEEN/repositories",
-		"GET /api/v1/projects/{key}/membership":          "/api/v1/projects/SEEN/membership?person=" + apitest.AccessFull,
 		"GET /api/v2/projects/{key}/membership":          "/api/v2/projects/SEEN/membership?person=" + apitest.AccessFull,
 		"GET /api/internal/projects/{key}/membership":    "/api/internal/projects/SEEN/membership?person=" + apitest.AccessFull,
-		"GET /api/v1/access/person":                      "/api/v1/access/person?person=" + apitest.AccessFull,
 		"GET /api/v2/access/person":                      "/api/v2/access/person?person=" + apitest.AccessFull,
 		"GET /api/internal/access/person":                "/api/internal/access/person?person=" + apitest.AccessFull,
 	}
