@@ -303,6 +303,16 @@ func (s *productionStory) deliver(merger attestationTask, number int, head, bran
 		where repo = $1 and number = $2 and head_sha = $3 and base_ref = 'main'`, liveRepo, number, head, merged); err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("record the protected merge of #%d at %s: %v", number, merged, err)
 	}
+	if _, err := s.provider.Exec(t.Context(), `with next as (
+			update issues set last_seq = last_seq + 1 where key = $1 returning last_seq
+		)
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select $1, last_seq, 'pull_request.finalized', '{"kind":"system","id":"pull-request-finalized"}',
+			jsonb_build_object('repository', $2::text, 'number', $3::int, 'head', $4::text, 'merge', $5::text,
+				'state', 'merged', 'base', 'main', 'protected', true), false from next`,
+		r.key, liveRepo, number, head, merged); err != nil {
+		t.Fatalf("record the protected finalization of #%d at %s: %v", number, merged, err)
+	}
 	merger.submit(t, s.client, report.Facts{Summary: "Merged the reviewed change.", Commit: head,
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: number, MergeCommit: merged}})
 	merger.worker.endTurn()
