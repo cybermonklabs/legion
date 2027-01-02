@@ -611,8 +611,12 @@ func taskWaitName(wait taskWait) string {
 // Each slot this sync cancels is stamped with the write that cancelled it: the selected plan and
 // its version, zero for a plan with no document (report.TaskCancellation). A plan node changes its
 // tasks only at a higher version (PutPlan), and the plan an issue selects only moves to a newer node
-// (MadePlan.compare), so no two removals of one slot share the pair, and a replay of the write,
-// which changes no slot, names the same pair. A removal without a reason is stamped as one with.
+// (MadePlan.compare), so two removals of one slot share the pair only in one case: the daemon's write
+// that passes over an owner's plan (PutPlan's PassesOverOwner) puts the default plan back on the same
+// node at version zero, so a slot that a default of that node removed before can be removed again
+// under the same pair. The plan route allows that write only while the issue holds no task attempt
+// and no recorded step. A replay of the write, which changes no slot, names the same pair. A removal
+// without a reason is stamped as one with.
 // The stamp is set only here, where the slot is cancelled, so a slot already cancelled keeps the one
 // it has whatever later plan versions say. A restore clears it: the trigger of migration
 // 20261229185330 clears it on every write that leaves a slot not cancelled.
