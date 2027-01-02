@@ -108,9 +108,7 @@
     ]
   },
   "CustomCommandTheorem": {
-    "custom_command_theorems": [
-      "bloom"
-    ],
+    "custom_command_theorems": ["bloom"],
     "declarations": [
       {
         "const": "thm",

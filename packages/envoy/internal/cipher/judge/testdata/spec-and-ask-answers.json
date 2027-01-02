@@ -124,9 +124,7 @@
     "status": 200,
     "body": {
       "answer": {
-        "selected": [
-          "Yes"
-        ],
+        "selected": ["Yes"],
         "text": null,
         "user": "alice"
       },
@@ -150,9 +148,7 @@
     "status": 200,
     "body": {
       "answer": {
-        "selected": [
-          "Yes"
-        ],
+        "selected": ["Yes"],
         "text": null,
         "user": "alice"
       },

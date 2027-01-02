@@ -184,39 +184,42 @@ test("two /clear in a row bring the role and its mail to the last session over o
 test.each([
   { clears: "two", between: [ELSEWHERE] },
   { clears: "three", between: [ELSEWHERE, LATER] },
-])("$clears /clear in a row bring the role from its holder to the last session where none between opened", async (row) => {
-  const run = await startWithRoles()
-  const { envoy, process, service, reach } = run
-  await takeRole(run)
-  const answers = askAllTheTime(service)
-  const old = envoy.library
+])(
+  "$clears /clear in a row bring the role from its holder to the last session where none between opened",
+  async (row) => {
+    const run = await startWithRoles()
+    const { envoy, process, service, reach } = run
+    await takeRole(run)
+    const answers = askAllTheTime(service)
+    const old = envoy.library
 
-  envoy.modes = { kind: "pending" }
-  for (const session of row.between) {
-    const asked = envoy.requests.length
-    await process.change(session, "clear")
-    await reach("the next session to name what it replaces", () => envoy.requests.length > asked)
-  }
-  service.mail("between")
-  envoy.modes = { kind: "known", takes: ["aside", "btw", "steer"] }
-  await process.change(LAST, "clear")
-  await reach("the last session to open", () => envoy.library !== old)
-  await reach("the role to be asked for", () => envoy.library.wanted.length > 0)
-  expect(envoy.library.wanted[0]).toEqual({ role: "reviewer", previous: SESSION })
-  await reach(
-    "the last session to hold the role",
-    () => service.holder === LAST && process.session.role() === "held",
-  )
-  service.mail("after-all")
-  await reach("the role's mail to be handled", () => service.waiting() === 0)
-  await reach("the old session to end", () => old.hasEnded)
+    envoy.modes = { kind: "pending" }
+    for (const session of row.between) {
+      const asked = envoy.requests.length
+      await process.change(session, "clear")
+      await reach("the next session to name what it replaces", () => envoy.requests.length > asked)
+    }
+    service.mail("between")
+    envoy.modes = { kind: "known", takes: ["aside", "btw", "steer"] }
+    await process.change(LAST, "clear")
+    await reach("the last session to open", () => envoy.library !== old)
+    await reach("the role to be asked for", () => envoy.library.wanted.length > 0)
+    expect(envoy.library.wanted[0]).toEqual({ role: "reviewer", previous: SESSION })
+    await reach(
+      "the last session to hold the role",
+      () => service.holder === LAST && process.session.role() === "held",
+    )
+    service.mail("after-all")
+    await reach("the role's mail to be handled", () => service.waiting() === 0)
+    await reach("the old session to end", () => old.hasEnded)
 
-  expect(new Set(answers)).toEqual(new Set(["refused"]))
-  expect(envoy.libraries).toHaveLength(2)
-  const shown = shownIn(run, ["between", "after-all"])
-  for (const session of [SESSION, ...row.between]) expect(await shown(session)).toEqual([0, 0])
-  expect(await shown(LAST)).toEqual([1, 1])
-})
+    expect(new Set(answers)).toEqual(new Set(["refused"]))
+    expect(envoy.libraries).toHaveLength(2)
+    const shown = shownIn(run, ["between", "after-all"])
+    for (const session of [SESSION, ...row.between]) expect(await shown(session)).toEqual([0, 0])
+    expect(await shown(LAST)).toEqual([1, 1])
+  },
+)
 
 test("a /clear whose claim gets no answer ends the old session after five seconds, and the role follows", async () => {
   const run = await startWithRoles()
