@@ -620,6 +620,11 @@ pub fn shares_our_network(tid: i32) -> Result<bool, i32> {
     Ok(link("/proc/self/ns/net")? == link(&format!("/proc/{tid}/ns/net"))?)
 }
 
+/// Whether a thread has the recorder's pid namespace, so that a number of a process names the same one for both.
+pub fn has_our_pids(tid: i32) -> bool {
+    matches!((link("/proc/self/ns/pid"), link(&format!("/proc/{tid}/ns/pid"))), (Ok(ours), Ok(its)) if ours == its)
+}
+
 /// The kernel's number for a socket, the same for every process that holds it.
 pub fn socket_inode(tid: i32, fd: i32) -> Option<u64> {
     let l = fd_path(tid, fd).ok()?;

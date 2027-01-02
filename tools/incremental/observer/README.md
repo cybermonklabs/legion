@@ -210,7 +210,10 @@ question only where a unit asks for its own or sets it, since `renice` changes i
 priority of its maker, so to ask for that of another process of the same unit is the same question: a program that ends what
 it started reads `/proc/<pid>/stat` of each. The priority of a process outside the unit, also of one of the work's, and of a
 group of processes is a gap: another unit, or somebody else, can have changed it. That somebody outside
-changed the priority of a process of the unit while it ran is not said.
+changed the priority of a process of the unit while it ran is not said. In a pid namespace of its own a process has other
+numbers than the recorder sees, so there each call that names a process by its number (for a priority, a signal, a pidfd,
+its limits) is the gap `process`. A path in `/proc` is no such call: that `/proc` numbers the processes as the recorder does,
+unless the work mounted one of its own, which is a change of its world.
 
 Whether the machine has an address is the question `{"host":"address 10.0.0.5"}`, `here` or `not here`. A unit has it that
 gives a socket that address (`bind`), whether it got it or not, that calls a server of its own through it, or that calls port 0

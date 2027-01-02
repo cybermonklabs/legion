@@ -58,6 +58,8 @@ const OWN_MOUNTS: &str = "it has mounts of its own, and each of them has another
 /// Why a change of the machine itself is a gap for each unit: one that asks just before it is taken back gets an answer that is gone at
 /// the next look.
 const SETS: &str = "the work sets how the machine is";
+/// Why a process that the work names by its number is a gap where the thread has a pid namespace of its own.
+const OTHER_PIDS: &str = "it names a process by a number that means another one in its pid namespace";
 /// A call that stopped.
 #[derive(Clone, Copy, Debug)]
 pub struct Call {
@@ -3379,10 +3381,10 @@ impl World {
             | SYS_sched_getattr
             | SYS_sched_setparam
             | SYS_sched_setscheduler
-            | SYS_sched_setattr => self.priority(tid, args[0] as i32),
+            | SYS_sched_setattr => self.numbered(tid, args[0] as i32),
             // The first argument says what the second is the number of: for getpriority 0 is a process, and for ioprio_get 1.
-            SYS_getpriority | SYS_setpriority if args[0] == 0 => self.priority(tid, args[1] as i32),
-            SYS_ioprio_get if args[0] == 1 => self.priority(tid, args[1] as i32),
+            SYS_getpriority | SYS_setpriority if args[0] == 0 => self.numbered(tid, args[1] as i32),
+            SYS_ioprio_get if args[0] == 1 => self.numbered(tid, args[1] as i32),
             SYS_getpriority | SYS_setpriority | SYS_ioprio_get => {
                 let what = "it asks for the priority of a group of processes, or of all processes of a user";
                 self.gap(tid, "process", what.to_owned());
@@ -3634,12 +3636,23 @@ impl World {
         }
     }
 
+    /// The same, where a call names the process by its number: in a pid namespace of its own the thread means another one by it.
+    fn numbered(&self, tid: i32, who: i32) {
+        if who != 0 && !mem::has_our_pids(tid) {
+            return self.gap(tid, "process", OTHER_PIDS.to_owned());
+        }
+        self.priority(tid, who);
+    }
+
     /// Whether another process may be asked for: the work's own, and the client, which lives as long as the work does.
     fn process(&self, tid: i32, who: i32) {
         // 0 is the caller's own group, and a number below it a group by its first process. The C library asks for each new thread by its
         // own number, and where its process is ending just then, nobody has that any more.
         if who == 0 || who == tid {
             return;
+        }
+        if !mem::has_our_pids(tid) {
+            return self.gap(tid, "process", OTHER_PIDS.to_owned());
         }
         let first = who.saturating_abs();
         let is_known = who != -1 && self.state().spans.is_known(first);

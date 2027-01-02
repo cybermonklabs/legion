@@ -1268,6 +1268,7 @@ fn what_was_made_before_a_change_of_world_is_no_answer_after_it() {
     const CHANGED: &str = "namespace: the work changed its network, its mounts, its root or the machine's name";
     const BEFORE: &str = "host: what it asks over netlink: it has a socket that was made before";
     const STRANGER: &str = "got stranger";
+    const NUMBERS: &str = "process: it names a process by a number that means another one in its pid namespace";
     // How, whether it is root of a user namespace, the unit whose record counts, what that has to say (nothing: it is whole),
     // and what the work prints where it did it.
     type Change = (&'static str, bool, Option<&'static str>, Option<&'static str>, &'static str);
@@ -1300,6 +1301,8 @@ fn what_was_made_before_a_change_of_world_is_no_answer_after_it() {
         // Who only asks changes nothing.
         ("beside-ioctl-asks", false, Some("two"), None, "two"),
         ("beside-netlink-asks", false, Some("two"), None, "two"),
+        // The child sees the policy of the process in unit one, 3 (SCHED_BATCH), and not that of the work's first process, 0.
+        ("units-pid", false, Some("two"), Some(NUMBERS), "is 3"),
         ("units-plain", false, Some("two"), None, "two"),
         ("units-netlink", false, Some("two"), Some(BEFORE), "two asks: 20"),
         ("units-netlink-forked", false, Some("two"), Some(BEFORE), "two asks: 20"),

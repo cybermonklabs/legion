@@ -1344,6 +1344,44 @@ unsafe fn world(how: &str, port: u16) {
                 said(calls(calling, port));
                 mark("end", "two");
             }
+            // In unit one a process in a pid namespace of its own, whose number there is this process's number here, takes its
+            // policy by d2/x. In unit two a child there asks for the policy of that number.
+            "units-pid" => {
+                let (me, mut pipe) = (getpid(), [0; 2]);
+                must(libc::pipe(pipe.as_mut_ptr()) as _, "pipe");
+                let waits = || {
+                    let mut byte = [0u8];
+                    close(pipe[1]);
+                    read(pipe[0], byte.as_mut_ptr().cast(), 1);
+                    _exit(0)
+                };
+                mark("begin", "one");
+                must(unshare(CLONE_NEWUSER | CLONE_NEWPID) as _, "unshare");
+                if must(fork() as _, "fork") == 0 {
+                    waits(); // the first process there has number 1
+                }
+                let number = [me];
+                let args: [u64; 11] = [0, 0, 0, 0, SIGCHLD as u64, 0, 0, 0, number.as_ptr() as u64, 1, 0];
+                if must(syscall(SYS_clone3, args.as_ptr(), size_of_val(&args)), "clone3") == 0 {
+                    let is_two = std::fs::read_to_string("d2/x").unwrap().trim() == "two";
+                    let param = sched_param { sched_priority: 0 };
+                    let policy = if is_two { SCHED_BATCH } else { SCHED_IDLE };
+                    must(sched_setscheduler(0, policy, &raw const param) as _, "sched_setscheduler");
+                    waits();
+                }
+                usleep(300_000);
+                mark("end", "one");
+                mark("begin", "two");
+                let child = must(fork() as _, "fork");
+                if child == 0 {
+                    println!("the policy of {me} is {}", sched_getscheduler(me));
+                    _exit(0);
+                }
+                waitpid(child, std::ptr::null_mut(), 0);
+                mark("end", "two");
+                close(pipe[1]);
+                while waitpid(-1, std::ptr::null_mut(), 0) > 0 {} // the two there end now
+            }
             "units-mount" | "units-root" | "units-plain" => {
                 mark("begin", "one");
                 if how == "units-mount" {
