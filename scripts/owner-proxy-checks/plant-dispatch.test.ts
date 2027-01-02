@@ -143,7 +143,7 @@ const response = await fetch(target, {
   proxy: "",
   redirect: "error",
 });
-process.stdout.write(await response.text());
+(response.ok ? process.stdout : process.stderr).write(await response.text());
 process.exitCode = response.ok ? 0 : 2;
 `
     );
@@ -293,7 +293,7 @@ test("an approval on an issue assigned to someone else exits before opening a re
   await expect(plantWithReleasedHold([...args, "--allow-live"], dispatch)).rejects.toThrow(
     "assignee"
   );
-  expect(calls).toEqual([["api", "--path", "/api/v1/issues/TEST-7"]]);
+  expect(calls).toEqual([["api", "--path", "/api/v2/issues/TEST-7"]]);
 });
 
 test("approval plants can be dry run and use the checked assignee when opened", async () => {
@@ -324,7 +324,7 @@ test("approval plants can be dry run and use the checked assignee when opened", 
   ];
   expect(calls).toEqual([
     [...approval, "--dry-run"],
-    ["api", "--path", "/api/v1/issues/TEST-7"],
+    ["api", "--path", "/api/v2/issues/TEST-7"],
     approval,
   ]);
 });
@@ -382,7 +382,7 @@ test("the planter CLI permits a write when the owner has released the hold", asy
   expect(result.code).toBe(0);
   expect(result.stdout).toBe('{"result":"fixture"}\n');
   expect(fixture.calls()).toEqual([
-    `${result.url} api --path /api/v1/issues/TEST-7`,
+    `${result.url} api --path /api/v2/issues/TEST-7`,
     `${result.url} ask --issue TEST-7 --question [fixture-a] Which fixture label should be used?`,
   ]);
 });
@@ -394,15 +394,20 @@ function loopbackRelay(primaryArtifact: string) {
     port: 0,
     fetch(request) {
       forwarded.push(request.method);
-      return Response.json(
-        request.method === "GET"
-          ? {
-              key: issue,
-              assignee: recipient,
-              primary_artifact_id: primaryArtifact,
-            }
-          : { result: "fixture" }
-      );
+      const { pathname } = new URL(request.url);
+      if (request.method === "GET" && pathname === "/api/v2/issues/TEST-7") {
+        return Response.json({
+          key: issue,
+          assignee: recipient,
+          primary_artifact_id: primaryArtifact,
+        });
+      }
+      if (request.method === "POST" && pathname === "/fixture-ask") {
+        return Response.json({ result: "fixture" });
+      }
+      return new Response(`Unexpected Dispatch fixture request: ${request.method} ${pathname}`, {
+        status: 404,
+      });
     },
   });
   onTestFinished(() => upstream.stop(true));
@@ -442,7 +447,7 @@ test.each([
       : await fixture.run({ DISPATCH_URL: url });
     expect(forwarded).toEqual([...requests]);
     expect(fixture.calls()).toEqual(
-      requests.length ? [`${url} api --path /api/v1/issues/TEST-7`] : []
+      requests.length ? [`${url} api --path /api/v2/issues/TEST-7`] : []
     );
     expect(result.code).toBe(1);
   }
@@ -466,17 +471,17 @@ test("the planter CLI refuses a held loopback relay with a matching issue artifa
   expect(fixture.calls()).toEqual([]);
 });
 
-test("the planter CLI sends the fixture through a loopback URL after explicit release", async () => {
-  const fixture = cliFixture("released");
-  const result = await fixture.run(
-    { OWNER_PROXY_ISOLATED_PRIMARY_ARTIFACT_ID: scratchArtifact },
-    "--allow-live"
-  );
+test("the planter CLI reads the v2 issue before sending a question", async () => {
+  const { forwarded, url } = loopbackRelay(scratchArtifact);
+  const fixture = cliFixture("released", url);
+  const result = await fixture.run({ ...isolatedDispatch, DISPATCH_URL: url }, "--allow-live");
+  expect(result.stderr).toBe("");
+  expect(forwarded).toEqual(["GET", "POST"]);
   expect(result.code).toBe(0);
-  expect(result.stdout).toBe('{"result":"fixture"}\n');
+  expect(result.stdout).toBe('{"result":"fixture"}');
   expect(fixture.calls()).toEqual([
-    `${result.url} api --path /api/v1/issues/TEST-7`,
-    `${result.url} ask --issue TEST-7 --question [fixture-a] Which fixture label should be used?`,
+    `${url} api --path /api/v2/issues/TEST-7`,
+    `${url} ask --issue TEST-7 --question [fixture-a] Which fixture label should be used?`,
   ]);
 });
 

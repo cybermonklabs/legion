@@ -47,7 +47,7 @@ function requireRecipient(
   recipient: string,
   scratchArtifact: string | undefined
 ) {
-  const actual = JSON.parse(dispatch(["api", "--path", `/api/v1/issues/${issue}`])) as {
+  const actual = JSON.parse(dispatch(["api", "--path", `/api/v2/issues/${issue}`])) as {
     key?: unknown;
     assignee?: unknown;
     primary_artifact_id?: unknown;
