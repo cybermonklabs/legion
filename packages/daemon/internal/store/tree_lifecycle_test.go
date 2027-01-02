@@ -300,6 +300,61 @@ func TestAClaimOfAnEarlierLifetimeOfTheOperatorsTreeNeitherLaunchesNorStaysInIt(
 	}
 }
 
+const movedTree = "LEGION-300"
+
+func launchedClaimMovedToAnotherTree(t *testing.T, store *Store) (before, after supervise.Claim) {
+	t.Helper()
+	ctx := context.Background()
+	openTree(t, store, rootIssue)
+	openTree(t, store, movedTree)
+	if _, err := store.Pool().Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, 'LEGION', $2, $1, 'implementing', 1, 'in_progress', '', 1)`, childIssue, rootIssue); err != nil {
+		t.Fatalf("record %s under %s: %v", childIssue, rootIssue, err)
+	}
+	before, err := store.AdmitClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-209-implementer"), Project: "legion",
+		Tree: rootIssue, Issue: childIssue, Role: claim.RoleImplementer, State: supervise.StateQueued, Generation: 1})
+	if err != nil {
+		t.Fatalf("admit the launched claim in %s: %v", rootIssue, err)
+	}
+	moveIssue(t, store, movedTree)
+	after, err = store.AdmitClaim(ctx, before)
+	if err != nil || after.Tree != movedTree || after.Generation != before.Generation {
+		t.Fatalf("admit the claim of the moved issue = tree %s, generation %d, err %v; want tree %s at generation %d",
+			after.Tree, after.Generation, err, movedTree, before.Generation)
+	}
+	return before, after
+}
+
+func moveIssue(t *testing.T, store *Store, tree string) {
+	t.Helper()
+	if _, err := store.Pool().Exec(context.Background(), `update issues set tree = $2 where key = $1`, childIssue, tree); err != nil {
+		t.Fatalf("move %s to %s: %v", childIssue, tree, err)
+	}
+}
+
+func TestAClaimWriteTakesItsRowToNoTreeButItsIssues(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	ctx := context.Background()
+	before, after := launchedClaimMovedToAnotherTree(t, store)
+	wantStaleWriter(t, store, before.Token, func() error { return claimWritten(store.PutClaim(ctx, before)) })
+	if _, err := store.PutClaim(ctx, after); err != nil {
+		t.Fatalf("write the claim in %s again: %v", after.Tree, err)
+	}
+	const next = "LEGION-301"
+	moveIssue(t, store, next)
+	if _, err := store.PutClaim(ctx, after); err != nil {
+		t.Fatalf("write the claim in %s while its issue is in %s: %v", after.Tree, next, err)
+	}
+	after.Tree = next
+	if _, err := store.PutClaim(ctx, after); err != nil {
+		t.Fatalf("write the claim that follows its issue to %s: %v", next, err)
+	}
+	if stored := onlyClaimOf(t, store, after.Token); stored.Tree != next {
+		t.Fatalf("the claim that followed its issue is in %s, want %s", stored.Tree, next)
+	}
+}
+
 func TestLaunchCheckRefusesAnAlreadyHandedStartAtOrBeforeItsStop(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

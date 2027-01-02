@@ -43,6 +43,7 @@ import {
   watchText,
 } from "./pick-writes";
 import { sql } from "./psql";
+import { expectClear } from "./row-grounds";
 import { sqlLiteral } from "./seed";
 import { pickInboxField } from "./table-controls";
 import { expect, type Page, type TestInfo, test } from "./test";
@@ -106,6 +107,34 @@ test("a half-typed message in a live conversation survives opening the drawer, a
     await expect(drawer(page)).toHaveCount(0);
     await expect(page).toHaveURL(new RegExp(`/agents/${sessionID}/live$`));
     await expect(composer).toHaveValue("half a thought about the rollout");
+  } finally {
+    await context.close();
+  }
+});
+
+test("a card in the Inbox drawer takes neither the ground nor the darker quiet words of a list's row under the mouse", async ({
+  browser,
+}) => {
+  const { askId } = await seedAsk("Keep the drawer's card as it is?");
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    await page.goto("/agents");
+    await openInboxDrawer(page);
+    const row = drawer(page).locator("[data-inbox-row]", {
+      has: page.locator(`[data-ask-card="${askId}"]`),
+    });
+    await row.hover();
+    await expectClear(row, "the card's place under the mouse");
+    expect(
+      await row.evaluate((element) =>
+        getComputedStyle(element).getPropertyValue("--color-ink-muted")
+      )
+    ).toBe(
+      await page.evaluate(() =>
+        getComputedStyle(document.body).getPropertyValue("--color-ink-muted")
+      )
+    );
   } finally {
     await context.close();
   }

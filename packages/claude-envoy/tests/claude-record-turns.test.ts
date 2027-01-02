@@ -305,7 +305,7 @@ test.each([
     {
       followUp: true,
       body: expect.stringContaining("the link is down"),
-      command_outcome: "not_sent",
+      command_outcome: "not_sent" as const,
     },
   ],
 ])("a started command that ends with %p is told as what it is", async (error, result) => {

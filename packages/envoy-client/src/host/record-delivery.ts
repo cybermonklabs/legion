@@ -64,6 +64,7 @@ export type DeliveryRequest<Outcome> = {
   };
   readonly recoverCommand?: (command: CommandPayload) => DeliveryWork<Outcome>;
   readonly tellHidden?: () => Promise<unknown>;
+  readonly tellFound?: () => Promise<unknown>;
   readonly facts?: () => CompletionFacts;
   readonly waitsForRecords?: (asks: "records" | "rows") => () => void;
 };
@@ -556,6 +557,10 @@ export function createDeliveryCoordinator(
                 if (confirmed.kind === "absent") {
                   await retryRow("Recovered row changed during confirmation");
                   continue;
+                }
+                if (request.tellFound !== undefined) {
+                  admit();
+                  await until(request.tellFound());
                 }
                 completion.resolve(
                   await persist({ kind: "conversation", shown: true, effect: confirmed.value })

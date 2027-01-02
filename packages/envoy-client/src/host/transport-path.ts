@@ -52,6 +52,10 @@ function nativeUnavailable(capabilities: NativePathCapabilities): string | undef
   return undefined;
 }
 
+export const canGoNative = (capabilities: NativePathCapabilities): boolean =>
+  nativeUnavailable(capabilities) === undefined;
+
+export const REPLACES_MAX = 16;
 export function tokenPathRequest(input: {
   readonly firstConnectionStands: boolean;
   readonly replaced: readonly TokenReplacement[];
@@ -62,7 +66,7 @@ export function tokenPathRequest(input: {
   for (const replacement of input.replaced) {
     if (replacement.answer !== undefined) continue;
     replaces.push(replacement.session);
-    if (replaces.length === 16) break;
+    if (replaces.length === REPLACES_MAX) break;
   }
   return replaces.length === 0 ? { paths } : { paths, replaces };
 }

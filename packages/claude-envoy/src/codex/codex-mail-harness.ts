@@ -20,6 +20,7 @@ import {
   isCommand,
   type MailHarness,
   type MailHarnessHost,
+  mayHaveTakenBefore,
 } from "../session-mail-harness"
 import { StartupDeferral } from "../startup-deferral"
 import { type CodexDelivery, TakenBackError } from "./codex-delivery"
@@ -138,7 +139,7 @@ function createCodexMailHarness(
     },
     async mayHaveSeen(identity) {
       endWaitOfLost(identity)
-      return await mayHaveSeen(identity)
+      return (await mayHaveSeen(identity)) || (await mayHaveTakenBefore(host, identity))
     },
   })
 }

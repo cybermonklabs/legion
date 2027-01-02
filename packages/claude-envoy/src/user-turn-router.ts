@@ -4,6 +4,7 @@ import { messageFor } from "@legion/envoy-client/errors"
 import type { PlacedWork } from "@legion/envoy-client/host/placed"
 import type { BeginCommand } from "@legion/envoy-client/host/record-delivery"
 import type { PersonEnd, PersonMessage } from "@legion/envoy-client/host/session-mail-host"
+import type { ShellCommandOutcome } from "@legion/envoy-client/shell-host"
 import type { ModContentBlock, ModEffort } from "../hooks/mod-protocol"
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
 import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
@@ -50,6 +51,12 @@ export interface UserTurnRouterOptions {
   ) => Promise<void>
   readonly refreshSettings: () => void
   readonly warn: (text: string) => void
+  readonly shellCommand?: (
+    command: string,
+    line: string,
+    messageId: string,
+    sessionId: string,
+  ) => Promise<ShellCommandOutcome>
   readonly commandWaitingMs?: number
   readonly records: ClaudeRecordRuntime
   readonly lateRowMs?: number

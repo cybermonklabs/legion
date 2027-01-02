@@ -291,11 +291,25 @@ In the same release as the code that depends on a migration, only add: a table, 
 `NOT VALID` skips only the scan of the stored rows, and a later update of a row that breaks the constraint fails, so a constraint or a unique index that a write of the release before can break comes in a later release.
 The migration-lock test refuses ACCESS EXCLUSIVE, which a new column, a new check and `SET NOT NULL` take, on a table of its held list: keep the new data in a table of its own, as `issue_folds` does.
 It allows that lock to a migration that `testdata/lock_form_migrations.txt` names, which it runs beside a holder of each table that the migration locks.
-It refuses such a migration that leaves a table as it was: Postgres takes the lock of `add column if not exists` before it looks for the column.
+It refuses such a migration that leaves a table as it was, unless it drops a table that points to that one: Postgres takes the lock of `add column if not exists` before it looks for the column.
 Such a migration that locks one table or view sets `lock_timeout` to at most 3 s first, because every later request for the table queues behind its wait.
-One that locks several never waits: behind `set local lock_timeout` it opens with `lock table … nowait` for all of them, one statement for each mode, and the runner tries again after a refusal.
+One that locks several waits for none of them, except in the form for a busy table below: behind `set local lock_timeout` it opens with `lock table … nowait` for all of them, one statement for each mode, and the runner tries again after a refusal.
 A partitioned table counts as several, and `lock table` on the parent takes its partitions.
-A migration that stops the reads of a table in `busy_tables.txt` locks no other table, since those tables are seldom free together.
+A migration that stops the reads of a table in `busy_tables.txt` locks no other table that stays, since those tables are seldom free together.
+A table that the migration drops does not count as busy.
+Such a migration may also drop tables that point to the busy one, because that drop locks both.
+It first waits at most 500 ms for the busy table alone, and then takes the tables that it drops with `nowait`, with no other command before or between:
+
+```sql
+set local lock_timeout = '500ms';
+lock table public.<busy> in access exclusive mode;
+lock table public.<dropped>, public.<dropped too> in access exclusive mode nowait;
+```
+
+Behind `nowait` for the busy table, the runner could use up its retries, since that table is seldom free at any one moment.
+While the migration waits, it holds nothing that a save wants, so it closes no circle with one, and a read of the busy table waits at most 500 ms for each try.
+Files that run one after another can hold back one request in turn, and then their waits add up: three of them take up to 1.5 s.
+
 Many functions go into a file of their own ahead of the one that installs their triggers, since a function locks no table and would keep the tables locked while it is made.
 That file only adds functions: one that a trigger calls already changes in the file that holds the locks.
 In the release of that code, do not drop or rename a table or column, change a column type in place, or tighten a constraint that a running build can violate, except for the derived-table replacement below.
@@ -411,6 +425,11 @@ With `=`, PostgreSQL can sort the list and join it with the key's index on the s
 A condition that a stored column is empty is written with `num_nulls` and counts a column of the list beside the stored one, as in `num_nulls(r.node_kind, p.block_id) = 1`.
 With `is null` PostgreSQL can take an index that begins with that column, and without statistics it expects one row in 200 to meet the condition, so it compares each row of a small table with each entry.
 Where a statement must keep both the list and the stored rows, it takes a full join, as `recordRuleWrites` does, because PostgreSQL never runs one by comparing each row with each entry.
+None of these forms helps where the table was analyzed after its first rows were written and before they were committed.
+Its statistics then say that it has pages and no row, so the plan kept for lists of every length expects one stored row and compares each row with each entry: 13,107 links took 22 s.
+So a `WriteBatch` queues such a statement with `QueueList`, and a batch of its own plans it with `QueueListPlan`: from 100 entries on, PostgreSQL makes a plan for that list, which knows its length.
+A statement that also writes a column of a foreign key ends its `where` with `EndListPlan`, because PostgreSQL would otherwise plan the check of the key again for each row.
+A read takes each entry's row in a `cross join lateral` with `limit 1` instead, as `respelledBlocks` does: every plan then looks each entry up by itself, by its key or, in a table of a few pages, in the whole table.
 
 An upgrade of the ICU library that the database server links can change the fold that `issue_folds` stores.
 After a restore into a server with another ICU version, or where `pg_collation_actual_version` of `und-x-icu` differs from its recorded `collversion`, fold the rows again; a difference between the two stays after it:
@@ -441,7 +460,8 @@ An index that is built while it has the option keeps every part of its build as 
 
 Each process reads every few seconds how many segments each index has. With `DISPATCH_SEARCH_INDEX_JOINS=steps` it steps on an index only where one of its levels has eight or more: a search waits while a step publishes its join, and a join of fewer segments is not worth that wait.
 Segments of more than 512 MB are then not joined with each other: each makes a search up to about 1.5 ms slower, and a build of the index anew makes one segment of them (without the option).
-The step after a join first gives the old pages back, and searches and saves of that index wait for each 16 MB of them. With `steps`, where the join made a segment of more than 64 MB, it therefore runs in many short steps of a second each, and of five seconds for one in 32, or for one in eight where the joined segments had at most 64 MB each (`searchIndexCompaction.step`). Until they have ended, a step is taken only where eight of the smallest segments stand, because a short step cannot end a larger join.
+The step after a join first gives the old pages back, and searches and saves of that index wait for each 16 MB of them. With `steps`, where the join made a segment of more than 64 MB, it therefore runs in many short steps of a second each, and of five seconds for every eighth of the first 32 and for every 32nd after them (`searchIndexCompaction.step`). Until they have ended, a step is taken only where eight of the smallest segments stand, because a short step cannot end a larger join.
+A process takes no step where another one has joined segments since it counted them: it would not know of the old pages of that join, and would give them back at once. It counts again at its next poll.
 After pg_textsearch has said that an index has none to join, the process asks it again only once those counts have changed or ten minutes have passed, because on a large index the answer is slow.
 
 One step runs at a time over all the indexes and all the processes, under the lease `search-index-compaction`, which each step takes for its own transaction.
@@ -639,7 +659,7 @@ Both functions take the pool from their caller, and a route gives them the syste
 A page's events are read in one transaction, whose viewer is fixed (`WithViewer`), and so is each snapshot of a Legion view.
 Whom the `thread_logins` of a page may name, the events that the server reads, which events the reader may see and what the events name are read by other statements.
 Positions, counts and the check for a gap stay on the system pool, because a hidden row is no gap.
-A question whose answer turns round when a row is hidden stays with the owner too: on the system pool, or in the reader's transaction under an owner rule (`OwnerReadsAskOpenings`, `OwnerCountsAskMentions`, `OwnerReadsPostMarks`, `OwnerFiltersIssueKeys`, `OwnerCountsIssueRuns`).
+A question whose answer turns round when a row is hidden stays with the owner too: on the system pool, or in the reader's transaction under an owner rule (`OwnerReadsAskOpenings`, `OwnerCountsAskMentions`, `OwnerReadsPostMarks`, `OwnerFiltersIssueKeys`, `OwnerCountsIssueRuns`, `OwnerJudgesChecks`).
 An issue's priority is such a question, because it can come from a hidden issue above: on the request pool the board reads it once more as the owner (`resolvePriorities`), and leaves out whose it is.
 Where row security is on or a person is limited, the pool's statements run in the database role of requests, which the policies hold.
 In every other state they run as the tables' owner, since this build is of step 1 (`buildStep`).
@@ -677,6 +697,7 @@ It gives `AcquireJudged` and `ReadSnapshot` of the system pool to the server's o
 It sends each statement in one batch with its viewer, so it opens in `pgx`'s default query mode alone.
 A statement whose arguments name an execution mode or a result format costs two more round trips there, because pgx puts neither in a batch.
 A transaction sends its viewer in the message of its begin, behind the settings of `BeginSet`, which may set none of the transaction's modes there.
+The viewer's statement takes the snapshot of a repeatable-read transaction, so a lock that the transaction reads under goes in front of it: `Pool.BeginLocked` has the tables' owner take the lock there, under an owner rule that the route declares.
 A repeatable-read transaction resolves its viewer inside its own snapshot (`WithTransactionViewerSource`), because grants read before it could admit a reader who had lost the access by then; so `ReadSnapshot` sends its first batch there in a round trip of its own.
 Without that source it opens only under a fixed viewer (`WithViewer`).
 
@@ -1778,7 +1799,7 @@ It counts a column of each table it joins (`rowsCounted`), so that PostgreSQL dr
 
 A search reads each large slice in a statement of its own, because one statement over every partition would have one plan, which the planner can turn into a sort of every row.
 Keep `force_custom_plan` on these statements and name their projects as values: a generic plan locks every partition, so a rebuild of a graph that the search does not walk would wait for it.
-PostgreSQL prunes no partition by a value it takes from a row, nor by an `or` of two `= any` tests, so the candidate statement and the own-window probe (`meaningVectorArmFinds`) name the projects in one array beside the join's own project test, which looks redundant and is not.
+PostgreSQL prunes no partition by a value it takes from a row, nor by an `or` of two `= any` tests, so the candidate statement names the projects in one array beside the join's own project test, which looks redundant and is not.
 Near-duplicate vectors can end a walk before its limit whatever its settings, so a short walk does not show that a slice holds no more rows.
 Test whether a rebuild swapped the graph both in the walk's statement and after it: a test in an earlier statement can still see the old graph once after a swap, and only the later one sees a swap that came once the walk was planned.
 Keep the `+ 0` on the distance in the exact read of `embeddings` at a past time, because the planner can answer an order by the bare distance from the kind's graph, which is an approximate walk.
@@ -1814,6 +1835,39 @@ So once the page is read, such a search compares the partitions of its snapshot'
 A statement whose wait for a lock ends on another connection runs on that helper: an exclusive request queued behind one connection of the search, such as a plain `REINDEX`, would otherwise hold another connection of the same search behind it, a cycle that PostgreSQL cannot see.
 Send a statement's savepoint and `statement_timeout` in round trips before its batch, because pgx parses every new statement of a batch before it runs the first, and PostgreSQL takes a statement's locks as it parses it.
 End the savepoint of a failed statement with `store.RollbackAndRelease`, because in one batch PostgreSQL refuses the release before the rollback runs.
+
+## The locks of a delivery attempt
+
+An attempt to deliver a post is a row of `comment_deliveries`.
+Its row in `delivery_intents` queues it for the relay, and a row of `kept_delivery_expiries` records that a copy kept for a role ran out.
+Each write of them takes its locks in this order, and skips those that it does not need:
+
+1. the issue or document of the post (`LockOwners`)
+
+2. the post
+
+3. the attempt, and several attempts in the order of post, target and number
+
+4. the attempt's row in `delivery_intents`, or the notice in `kept_delivery_expiries`
+
+5. the publisher hold's row in `duty_holds`
+
+The post comes before the attempt because a Stop of a session locks its posts first (`lockWithdrawnPosts`).
+
+- A write of a row in `delivery_intents` or of a notice locks the attempt also where it leaves the attempt as it is, where the attempt has ended, and where a transaction before it deleted the attempt: the lock then finds no row, and the write goes on.
+  The transaction that opens an attempt holds it already.
+
+- Take the lock in a statement of its own, such as `lockIntentAttemptTx` and `LockRoleAttempts` do.
+  A statement that waits for a row reads that row anew and every other row as it was before the wait, so a lock inside the write would judge what the holder left by the old rows.
+  In the opening of a write that takes its turn, `LockRows` only tries the lock and the opening runs again, so the end of a kept copy holds no issue while it waits for an attempt.
+
+- A statement that writes attempts of several issues holds the lock of each issue, or writes one attempt for each commit, as the renewal of claims does (`renewPendingIntentClaims`).
+  At the commit, each change of an attempt writes its issue's row of `comment_watermarks` (`comment_deliveries_watermark`), in an order that the order of the attempts does not decide.
+
+- The rule is for the statements of the Go code.
+  A trigger of the database that writes either table does not lock the attempt: `comments_row_security_propagate`, for one, passes a post's keys on to its notices behind the lock of the post alone.
+
+- `PruneKeptDeliveryExpiries` takes no lock of an attempt: it deletes only notices that no attempt can need any more.
 
 ## Event delivery state
 

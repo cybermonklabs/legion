@@ -25,9 +25,7 @@ import {
   phaseStallFile,
 } from "../src/legion-phase-hook"
 import { markUpdateAnswered, updateAnsweredMarked } from "../src/update-answered-marker"
-import { useScratchState, waitFor } from "./channel-session-harness"
-
-const scratchState = useScratchState()
+import { waitFor } from "./channel-session-harness"
 
 const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir)

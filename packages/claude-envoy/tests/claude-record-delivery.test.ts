@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { renderInbound } from "@legion/envoy-client/delivery"
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
+import type { HostWord } from "@legion/envoy-client/host/session-transport"
 import { settledInRealTime, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
@@ -298,7 +299,7 @@ test("the inbox lists two messages that share an event id, and a repeat of one o
       await f.row(`row-${rows}`, content)
     },
   })
-  const words: (string | undefined)[] = []
+  const words: HostWord[] = []
   for (const source_session of ["sender", "another", "sender"]) {
     words.push(await give(mail("shared", { source_session })))
   }

@@ -39,7 +39,7 @@ const REPLACED = [
 ];
 const ONE_READ = /\/api\/v2\/me\/inbox(\?|$)/;
 
-const SHELL_POLLS = [/^\/api\/v1\/agents\/states(\?|$)/, /^\/api\/v1\/credential-requests(\?|$)/];
+const SHELL_POLLS = [/^\/api\/v2\/agents\/states(\?|$)/, /^\/api\/v1\/credential-requests(\?|$)/];
 
 interface Seeded {
   readonly question: string;
@@ -240,7 +240,7 @@ test("the drawer opened on an issue page reads the list once and draws its numbe
   }
 });
 
-test("the rows and the six Type views are the page's own, the mention and the closed issue's thread among the threads", async ({
+test("the rows and the four Type views are the page's own, the mention and the closed issue's thread among the threads", async ({
   browser,
 }) => {
   const seeded = await seed();
@@ -268,9 +268,7 @@ test("the rows and the six Type views are the page's own, the mention and the cl
       ["question", [seeded.question, replyRowId(seeded.answeredThread)], [seeded.decision]],
       ["decision", [seeded.decision], [seeded.question]],
       ["approval", [seeded.approval], [seeded.question]],
-      ["comment", threads, notThreads],
-      ["message", threads, notThreads],
-      ["agent", threads, notThreads],
+      ["reply", threads, notThreads],
     ];
     for (const [type, listed, unlisted] of views) {
       await page.goto(`/?type=${type}`);

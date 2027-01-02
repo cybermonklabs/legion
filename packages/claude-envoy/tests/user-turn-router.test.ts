@@ -299,10 +299,7 @@ for (const [name, body] of [
     const session = await harness({ link: mod.link })
     await expect(session.gives(personSends(body))).rejects.toThrow("the session dropped the prompt")
     expect(session.replies).toEqual([
-      {
-        error: "the session dropped the prompt: a UserPromptSubmit hook blocked it",
-        key: expect.any(String),
-      },
+      { error: "the session dropped the prompt: a UserPromptSubmit hook blocked it" },
     ])
     expect(mod.madeOf("session.message")).toHaveLength(1)
     expect(mod.madeOf("command.run")).toEqual([])

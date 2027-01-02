@@ -13,7 +13,7 @@ import type {
   TakenBack,
 } from "@legion/envoy-client/host/session-mail-host"
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn"
-import { attemptShown, CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
+import { CLAUDE_STOP_NOT_KNOWN, STOP_WITHDREW } from "@legion/pi-shared/stop-told"
 import type { ChannelNotifier } from "./envoy-channel-server"
 import { ModRequestUnansweredError } from "./mod-link"
 import type { ModSession } from "./mod-session"
@@ -24,8 +24,8 @@ import {
   type MailHarness,
   type MailHarnessHost,
   type MailHarnessWays,
+  mayHaveTakenBefore,
 } from "./session-mail-harness"
-import { mayHoldTaken, openTake } from "./taken-lines"
 
 type ClaudeMod = Pick<ModSession, "showLine" | "takeBack">
 type MayWrite = (() => Promise<void>) | undefined
@@ -216,15 +216,10 @@ function createClaudeMailHarness(
       )
     },
     knowsHandOver: (identity) => openCard(identity) !== undefined,
+    isUnread: (line) => runtime.isUnread(line),
     async mayHaveSeen(identity) {
       if (runtime.mayBeRepeat(identity)) return true
-      const take = openTake(await runtime.read(), identity, runtime.now())
-      if (take === undefined) return false
-      const lines = await runtime.takenLines()
-      const { person } = identity
-      if (lines === undefined || person === undefined) return true
-      const shown = await attemptShown(host.dispatch, runtime.binding.sessionId, person)
-      return mayHoldTaken(lines, take, shown?.body ?? "")
+      return await mayHaveTakenBefore(host, identity)
     },
   })
 }

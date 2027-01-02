@@ -1415,11 +1415,11 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const askRead = (id: string) => `${api}/asks/${id}`;
   const shell = new Set([
     `${api}/agents`,
-    `${api}/agents/states`,
     `${api}/credential-requests`,
     `${api}/issues`,
     `${api}/me/agents/state`,
     `${api}/projects`,
+    "/api/v2/agents/states",
     `/api/v2/issues/${data.key}/subscribers`,
     "/api/v2/me/inbox",
     "/api/v2/priorities",
@@ -1450,12 +1450,12 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       data.asks.approval.id,
     ].map(askRead)
   );
-  const replyPaneReads = new Set([askRead(data.records.thread), issueRead, `${issue}/messages`]);
+  const replyPaneReads = new Set([askRead(data.records.thread), issueRead]);
   const commentThreadRead = `${api}/comments/${data.threads.comment}`;
   const threadReads = new Set([
     commentThreadRead,
-    `${issue}/messages/${data.threads.message}`,
-    `${issue}/messages/${data.threads.daemon}`,
+    `${api}/comments/${data.threads.message}`,
+    `${api}/comments/${data.threads.daemon}`,
   ]);
   const inbox =
     surface.startsWith("Inbox") || surface.startsWith("reading pane") || surface === "ThreadBody";
@@ -1504,7 +1504,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
         return path === askRead(data.asks.byOption.id);
       }
       if (surface === "Inbox drawer") {
-        if (path === `${api}/me/asks/by-session`) return true;
+        if (path === "/api/v2/me/asks/by-session") return true;
         if (threadReads.has(path) || path === specArtifact) return true;
         return replyPaneReads.has(path) || askReads.has(path) || path === picture;
       }
@@ -1543,7 +1543,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       conversationTab &&
       (path === `${issue}/asks?state=all&thread=1` ||
         path === `${issue}/comments?limit=100&order=activity` ||
-        [`${issue}/messages`, `${issue}/handoffs`, picture].includes(path) ||
+        [`${issue}/handoffs`, picture].includes(path) ||
         (sent.pathname === `${issue}/events` && sent.searchParams.get("limit") === "1"))
     );
   };

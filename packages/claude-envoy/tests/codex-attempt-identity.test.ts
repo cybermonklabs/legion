@@ -162,6 +162,7 @@ test("a Retry hidden by an imported line without a take mark tells its sender on
   await run.start(journal)
   const retry = run.person(MESSAGE, WORDS, { attempt: 2, mode: "aside" })
   expect(await run.relay(retry)).toBe("done")
+  await run.until("the refusal of the retry", () => run.dispatch.replies.length > 0)
   expect(run.dispatch.replies.map(({ body }) => body.error)).toEqual([SHOWN_BEFORE_UPDATE_REFUSAL])
   expect(await run.relay(retry)).toBe("done")
   expect(run.dispatch.replies).toHaveLength(1)

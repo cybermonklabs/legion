@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test"
-import { mkdir, writeFile } from "node:fs/promises"
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { legacyAgentSubject, SESSION_LIVE_WINDOW_MS } from "@legion/contracts"
 import { Timeline } from "@legion/envoy-client/test/timeline"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { until } from "@legion/test-fixtures/wait"
+import { claudeHostRecordsFile } from "../src/claude-session"
 import {
   leftSessionFile,
   noteClearedSession,
@@ -437,6 +438,77 @@ test("a /resume of a session that an old note names as the next one replaces nob
   await reach("the resumed session to be open", isOpen)
   expect(envoy.library.options.start.replaced).toEqual([])
   expect(envoy.requests.at(-1)?.replaces ?? []).toEqual([])
+})
+
+test.each([
+  { returns: "a /resume", opens: "a /resume", names: "nobody" },
+  { returns: "a /resume", opens: "a new process", names: "nobody" },
+  { returns: "a new process", opens: "a new process", names: "nobody" },
+  { returns: "nobody", opens: "a new process", names: "the one before" },
+])(
+  "a session after a /clear that Envoy has not answered, opened again by $opens after $returns opened the one before, names $names",
+  async ({ returns, opens, names }) => {
+    const { envoy, machine, process } = await startNative()
+    let current = process
+    const isAsked = (count: number) => () => envoy.requests.length === count
+    const startsOf = async (session: string): Promise<number> => {
+      const records = await readFile(claudeHostRecordsFile(machine.configDir, session), "utf8")
+      return records.split("\n").filter((line) => line.includes('"starts":true')).length
+    }
+    const goTo = async (session: string, by: string): Promise<void> => {
+      const asked = envoy.requests.length + 1
+      const saved = await startsOf(session)
+      if (by === "a new process") {
+        await current.kill()
+        current = await claudeProcess(machine, {
+          envoy,
+          startsAs: session,
+          reads: session,
+        })
+      } else await current.change(session, "resume")
+      await until("the session to ask for its path", isAsked(asked))
+      await until("its start to be saved", async () => (await startsOf(session)) > saved)
+    }
+
+    envoy.modes = { kind: "pending" }
+    await process.change(ELSEWHERE, "clear")
+    await until("the next session to name what it replaces", isAsked(2))
+    expect(envoy.requests.at(-1)?.replaces).toEqual([SESSION])
+    envoy.modes = { kind: "known", takes: ["aside", "btw", "steer"] }
+    if (returns !== "nobody") await goTo(SESSION, returns)
+    await goTo(ELSEWHERE, opens)
+    await until(
+      "the newer session to open its mail",
+      () => envoy.libraries.at(-1)?.options.session === ELSEWHERE,
+    )
+    expect(envoy.library.options.start.replaced).toEqual(
+      names === "nobody" ? [] : [{ session: SESSION }],
+    )
+  },
+)
+
+test("a session whose first start ended before Envoy had stored a list is new at its next start", async () => {
+  const claudeStartedAt = Date.now()
+  const { envoy: before, machine, process } = await startSession({
+    envoy: new StandInEnvoy(),
+    claudeStartedAt,
+  })
+  await until("the session's path to open", () => before.libraries.length > 0)
+  await process.kill()
+  const typed = {
+    type: "user",
+    uuid: "typed",
+    parentUuid: null,
+    timestamp: new Date(claudeStartedAt).toISOString(),
+    sessionId: SESSION,
+    message: { role: "user", content: "a row of the conversation" },
+  }
+  await appendFile(machine.transcript(SESSION), `${JSON.stringify(typed)}\n`)
+
+  const { envoy } = await startNative({ machine, claudeStartedAt: claudeStartedAt + 1 })
+  const { host, start } = envoy.library.options
+  expect(start.isNew).toBe(true)
+  expect(await host.wholeList()).toEqual([])
 })
 
 test("a session whose note of the one before cannot be read gets its mail all the same, and keeps the note", async () => {

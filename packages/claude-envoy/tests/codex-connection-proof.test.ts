@@ -1,52 +1,17 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { createHash, createPublicKey, type JsonWebKeyInput, randomBytes, verify } from "node:crypto"
-import { writeFileSync } from "node:fs"
-import { join } from "node:path"
-import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
-import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import type { TCPSocketListener } from "bun"
 import { waitFor } from "./channel-session-harness"
 import { type CodexServer, codexHomes, recordFor, startCodexServer } from "./codex-server-process"
 import { fakeHost } from "./fake-nats-server"
+import { startNativeTokenBroker, thumbprint, tokenPart } from "./native-token-broker"
 
 const stops: (() => Promise<void> | void)[] = []
 afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop()
 }, 20_000)
 const makeDirectory = temporaryDirectories("codex-connection-proof")
-
-function part(compact: string, at: number): Record<string, unknown> {
-  return JSON.parse(Buffer.from(compact.split(".")[at] ?? "", "base64url").toString("utf8"))
-}
-
-function thumbprint(jwk: Record<string, unknown>): string {
-  const members = JSON.stringify({ crv: jwk["crv"], kty: jwk["kty"], x: jwk["x"], y: jwk["y"] })
-  return createHash("sha256").update(members).digest("base64url")
-}
-
-function broker() {
-  const minted: { token: string; jkt: string; session: string | null }[] = []
-  const server = Bun.serve({
-    hostname: loopbackHost(),
-    port: 0,
-    fetch: async (request) => {
-      const proof = request.headers.get("dpop") ?? ""
-      const jwk = part(proof, 0)["jwk"] as Record<string, unknown> | undefined
-      const session = new URLSearchParams(await request.text()).get("session")
-      const token = fixtureSecret("access")
-      minted.push({ token, jkt: jwk === undefined ? "" : thumbprint(jwk), session })
-      return Response.json({
-        access_token: token,
-        issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
-        token_type: "DPoP",
-        expires_in: 900,
-      })
-    },
-  })
-  stops.push(() => server.stop(true))
-  return { minted, url: server.url.origin }
-}
 
 function hub() {
   const connects: { nonce: string; connect: Record<string, unknown> }[] = []
@@ -91,25 +56,22 @@ describe("the Codex server's NATS CONNECT", () => {
     "carries the session's broker token and its key's proof over the server's nonce, told %s",
     async (_told, way) => {
       const root = makeDirectory()
-      const trades = broker()
+      const trades = startNativeTokenBroker(root)
+      stops.push(trades.stop)
       const nats = hub()
       const session = crypto.randomUUID()
       const homes = codexHomes(root, {
         enabled: true,
         url: "http://127.0.0.1:9",
-        natsUrls: [nats.url],
+        nativeNatsUrls: [nats.url],
         ...(way === "file" ? { natsAuth: "broker" } : {}),
       })
-      const tokenFile = join(root, "pod-token")
-      writeFileSync(tokenFile, `${fixtureSecret("pod")}\n`)
       await recordFor(homes.pluginData, session, homes)
       const server: CodexServer = startCodexServer(
         {
           HOME: homes.home,
           PLUGIN_DATA: homes.pluginData,
-          AGENT_SECRETS_URL: trades.url,
-          AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
-          AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
+          ...trades.env,
           ...(way === "env" ? { NATS_AUTH: "broker" } : {}),
         },
         root,
@@ -126,14 +88,14 @@ describe("the Codex server's NATS CONNECT", () => {
       expect(typeof connect["sig"]).toBe("string")
       const proof = Buffer.from(String(connect["sig"]), "base64url").toString("utf8")
       const [header, claims, signature] = proof.split(".")
-      expect(part(proof, 0)["typ"]).toBe("dpop+jwt")
-      expect(part(proof, 0)["alg"]).toBe("ES256")
-      const said = part(proof, 1)
+      expect(tokenPart(proof, 0)["typ"]).toBe("dpop+jwt")
+      expect(tokenPart(proof, 0)["alg"]).toBe("ES256")
+      const said = tokenPart(proof, 1)
       expect(said["htm"]).toBe("CONNECT")
       expect(said["htu"]).toBe("nats:connect")
       expect(said["nonce"]).toBe(nonce)
       expect(said["ath"]).toBe(createHash("sha256").update(String(token)).digest("base64url"))
-      const jwk = part(proof, 0)["jwk"] as JsonWebKeyInput["key"] & Record<string, unknown>
+      const jwk = tokenPart(proof, 0)["jwk"] as JsonWebKeyInput["key"] & Record<string, unknown>
       const signed = verify(
         "sha256",
         Buffer.from(`${header}.${claims}`),

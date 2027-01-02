@@ -446,7 +446,7 @@ function startCodex(
   )
   const app = Bun.spawn(
     [
-      "sh",
+      "/bin/sh",
       "-c",
       bindAppPid +
         (options.standby === true
@@ -463,7 +463,7 @@ function startCodex(
     ],
     {
       cwd: state,
-      env: mcpEnv,
+      env: { ...mcpEnv, SHELL_APP_SOURCE: "active-codex" },
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
@@ -737,8 +737,10 @@ function startCodex(
         stdout: "ignore",
         stderr: "pipe",
         detached: true,
+        ...(servers === 0 ? { ipc: native.answered } : {}),
       },
     )
+    if (servers === 0) native.opened((call) => standby.send(call))
     const standbyGroup = groupLeader(standby.pid)
     const standbyStderr = read(standby.stderr)
     stops.push(async () => {

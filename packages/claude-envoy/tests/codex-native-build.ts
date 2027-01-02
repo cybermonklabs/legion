@@ -65,7 +65,7 @@ const libraries: StandInLibrary[] = []
 const tokens = new Map<string, NatsToken>()
 let { path } = settings
 let trades = 0
-let lists = 0n
+let lists = BigInt(Date.now())
 let answersToThird: readonly string[] = []
 let released = Promise.withResolvers<void>()
 released.resolve()
@@ -81,6 +81,12 @@ function endOf(signal: AbortSignal | undefined): Promise<void> {
   if (signal?.aborted === true) ended.resolve()
   signal?.addEventListener("abort", () => ended.resolve(), { once: true })
   return ended.promise
+}
+
+function nextList(topics: readonly string[]) {
+  lists += 1n
+  const at = { logId: "log-a", listSeq: lists, write: `write-${lists}` }
+  return { topics, leavesOut: [], at }
 }
 
 const calls = {
@@ -112,6 +118,9 @@ const calls = {
   async tell(session: string, notice: MailNotice): Promise<void> {
     libraryOf(session).options.host.tellSession(notice)
   },
+  async giveList(session: string, topics: readonly string[]): Promise<void> {
+    await libraryOf(session).save({ list: nextList(topics) })
+  },
   async saveList(session: string, before: readonly string[] = []): Promise<void> {
     const library = libraryOf(session)
     const asked = [...library.options.start.changes, ...library.changes]
@@ -120,15 +129,7 @@ const calls = {
       if (kind === "follow") topics.add(topic)
       else topics.delete(topic)
     }
-    lists += 1n
-    await library.save({
-      answered: asked.map(({ id }) => id),
-      list: {
-        topics: [...topics],
-        leavesOut: [],
-        at: { logId: "log-a", listSeq: lists, write: `write-${lists}` },
-      },
-    })
+    await library.save({ answered: asked.map(({ id }) => id), list: nextList([...topics]) })
   },
   async ask(session: string, order: string): Promise<string> {
     const answered = Promise.withResolvers<string>()

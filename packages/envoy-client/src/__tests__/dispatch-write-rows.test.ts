@@ -187,7 +187,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "requestApproval",
-    route: "POST /api/v1/artifacts/{id}/approval-requests",
+    route: "POST /api/v2/artifacts/{id}/approval-requests",
     call: (client) => client.requestApproval("doc-1", { actor, summary: "Approve it" }),
   },
   {
@@ -297,6 +297,11 @@ const CASES: readonly WriteRowCase[] = [
     method: "agentMessage",
     route: "POST /api/v2/agents/{session_id}/messages",
     call: (client) => client.agentMessage("session-2", { body: "Hello", delivery: "queue" }),
+  },
+  {
+    method: "agentComment",
+    route: "POST /api/v2/agents/{session_id}/comments",
+    call: (client) => client.agentComment("session-2", { body: "Hello", delivery: "aside" }),
   },
   {
     method: "messageReply",

@@ -37,7 +37,7 @@ describe("the Codex server's stderr", () => {
       const homes = codexHomes(root, {
         enabled: true,
         url: "http://127.0.0.1:9",
-        natsUrls: ["nats://127.0.0.1:9"],
+        nativeNatsUrls: ["nats://127.0.0.1:9"],
       })
       const tokenFile = join(root, "pod-token")
       writeFileSync(tokenFile, `${subject}\n`)

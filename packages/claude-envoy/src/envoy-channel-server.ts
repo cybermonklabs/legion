@@ -83,6 +83,12 @@ import {
   sessionSettings,
 } from "@legion/envoy-client/session-settings"
 import { settledWithin } from "@legion/envoy-client/settled-within"
+import {
+  type CommandScope,
+  createCommandScope,
+  isCommandBody,
+  type ShellHostAdapter,
+} from "@legion/envoy-client/shell-host"
 import { postSlackReply } from "@legion/envoy-client/slack-post"
 import {
   refusingEmptyTopics,
@@ -253,10 +259,12 @@ import {
   touchStateFile,
 } from "./session-state"
 import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
+import { createClaudeShellHostAdapter } from "./shell-adapter"
 import { shorterInterval } from "./shorter-interval"
 import { StartupDeferral } from "./startup-deferral"
 import { gatedStderr } from "./stop-gates"
 import {
+  type ClaudeUserTurnRouterOptions,
   COMMAND_WAITING_MS,
   COMMAND_WAITING_VARIABLE,
   createUserTurnRouter,
@@ -305,6 +313,18 @@ export function sessionCapabilities(session: {
   return legionPaneCapabilities(session)
 }
 
+export function createChannelRouter(
+  scope: CommandScope,
+  adapter: ShellHostAdapter,
+  options: Omit<ClaudeUserTurnRouterOptions, "shellCommand">,
+): UserTurnRouter {
+  return createUserTurnRouter({
+    ...options,
+    shellCommand: (command, line, messageId, sessionId) =>
+      scope.executeCommand(adapter, sessionId, command, line, { messageId }),
+  })
+}
+
 interface ChannelNotificationOf<Block> {
   readonly content: string
   readonly eventId?: string
@@ -315,6 +335,7 @@ interface ChannelNotificationOf<Block> {
   readonly status?: true
   readonly session?: string
   readonly line?: StatusLine
+  readonly shell?: true
   readonly carried?: string
   readonly inputUuid?: string
   readonly repeats?: string
@@ -459,7 +480,7 @@ interface ChannelSessionOf<Event> {
   capabilitiesChanged(): void
   observe(event: Event): void
   messageOf(row: string): string | undefined
-  shutdown(): Promise<void>
+  shutdown(processEnds?: AbortSignal): Promise<void>
 }
 
 export type ChannelSession = ChannelSessionOf<ModEvent>
@@ -590,14 +611,14 @@ export async function postDispatchReply(
   acceptingSessionId?: string,
   client?: DispatchClientOptions,
 ): Promise<void> {
+  const replySessionId = acceptingSessionId ?? identity.id
   const config = (
     await sessionDispatchSettings(configFile, process.env, {
       cwd: identity.directory,
-      session: () => identity.id,
+      session: () => replySessionId,
     })
   ).dispatch
   if (!config.enabled) throw new Error(config.error ?? config.notice)
-  const replySessionId = identity.id
   if (result.command_outcome !== undefined && replySessionId !== acceptingSessionId) {
     const { command_outcome: _, ...ordinaryReply } = result
     await postDeliveryReply(config, replySessionId, delivery, ordinaryReply, userAgent, client)
@@ -1442,7 +1463,7 @@ function installRecordRestore(
     const untoldHost: UntoldWithdrawalsHost = {
       sessionId,
       dispatch: async (ms) => await options.dispatch?.(ms),
-      isCommand: (body) => body.startsWith("/"),
+      isCommand: isCommandBody,
       tell: (target, notice) => deliveryReply(target, { error: notice }, sessionId),
       save: active.complete,
       failed: (messageId, error) =>
@@ -2716,7 +2737,7 @@ export async function startChannelSession<Host extends object = never>(
       return vars.shuttingDown
     },
     registry: registryOrNone,
-    async shutdown() {
+    async shutdown(processEnds) {
       if (shutdownStarted) return
       shutdownStarted = true
       turnStopLifetime?.abort()
@@ -2724,6 +2745,7 @@ export async function startChannelSession<Host extends object = never>(
       const writers = Array.from(vars.followWriters)
       endTraffic()
       const { native } = later
+      if (processEnds !== undefined) await native.answersEnded(processEnds)
       const answersBy = Date.now() + STOP_ANSWERS_WAIT_MS
       const settleBy = Date.now() + SHUTDOWN_SETTLE_MS
       const savedBy = Date.now() + (options.savesAtStopMs ?? SHUTDOWN_SETTLE_MS)
@@ -2893,6 +2915,7 @@ const LEGION_PANE_OFF =
   "this plugin brings no message to a Claude Code that Legion starts; Envoy's own program envoy-agent brings them where it runs beside the agent"
 
 export async function runEnvoyChannelServer(nativePath: NativeBuild): Promise<void> {
+  const parentPid = process.ppid
   const directory = projectDirectory()
   const pane = await legionPane(process.env)
   let stopping = false
@@ -3146,8 +3169,10 @@ export async function runEnvoyChannelServer(nativePath: NativeBuild): Promise<vo
     if (stopping) return
     stopping = true
     booting.abort()
+    void commandScope.stopAll().finally(() => {
+      void modLink?.close().catch(() => undefined)
+    })
     phaseHook?.stop()
-    void modLink?.close().catch(() => undefined)
     if (agentStream === undefined) paneCards?.move(undefined)
     else agentStream.stop()
     if (session === undefined) {
@@ -3181,11 +3206,22 @@ export async function runEnvoyChannelServer(nativePath: NativeBuild): Promise<vo
     (text) => serverStderr(`envoy-channel: ${text}\n`),
   )
 
+  const commandScope = createCommandScope()
+
+  const shellAdapter = (): ShellHostAdapter =>
+    createClaudeShellHostAdapter(
+      () => identity.id,
+      () => stopping,
+      directory,
+      parentPid,
+      (text) => claude.showStatus(text),
+    )
+
   const router = (
     reply: UserTurnRouterOptions["reply"],
     records: ClaudeRecordRuntime,
   ): UserTurnRouter =>
-    createUserTurnRouter({
+    createChannelRouter(commandScope, shellAdapter(), {
       commandWaitingMs,
       dispatch: (ms) => userTurnDispatchClient(identity, configFile, ms),
       effortPicked: (effort) => agentStream?.pickedEffort(effort),
@@ -3231,9 +3267,7 @@ export async function runEnvoyChannelServer(nativePath: NativeBuild): Promise<vo
         stopping: () => stopping,
       })
     }
-    if ("off" in inbound) {
-      session = inboundOff(inbound.off)
-    } else if (pane !== undefined || inboxSocket !== undefined || hostRecords === undefined) {
+    if (pane !== undefined || inboxSocket !== undefined || hostRecords === undefined) {
       const why =
         hostRecords === undefined
           ? `ENVOY_SESSION_ID names session ${identity.id}, and Claude Code runs session ${claudeRuntimeId}, so this plugin cannot read what that session was shown`
@@ -3242,6 +3276,8 @@ export async function runEnvoyChannelServer(nativePath: NativeBuild): Promise<vo
         `envoy-channel: Envoy's inbound messages are off: ${why}; the Envoy tools still work\n`,
       )
       session = inboundOff(why)
+    } else if ("off" in inbound) {
+      session = inboundOff(inbound.off)
     } else {
       starting = "it registers this session with Envoy"
       const started = await startChannelSession(
@@ -3356,6 +3392,7 @@ export async function runEnvoyChannelServer(nativePath: NativeBuild): Promise<vo
     if (stopping) await session.shutdown()
     await stopped.promise
   } finally {
+    await commandScope.stopAll()
     stop()
     await stopped.promise
     await linking

@@ -1,10 +1,12 @@
 import { setTimeout as delay } from "node:timers/promises"
 import type { DeliveryReplyArgs } from "@legion/envoy-client/delivery"
 import { messageFor } from "@legion/envoy-client/errors"
+import { terminalShellCommand } from "@legion/envoy-client/shell-host"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import { SESSION_START_HOOK_TIMEOUT_MS } from "../../hooks/codex-hook-bounds"
 import type { ClaudeRecordRuntime } from "../claude-record-delivery"
-import { type UserTurnRouter } from "../user-turn-router"
+import { shellReply } from "../recorded-user-turns"
+import { type UserTurnRouter, type UserTurnRouterOptions } from "../user-turn-router"
 import type { CodexInboxItem } from "./codex-inbox"
 
 export interface CodexUserTurnOptions {
@@ -12,6 +14,7 @@ export interface CodexUserTurnOptions {
   readonly records: ClaudeRecordRuntime
   readonly deliver: (item: CodexInboxItem) => Promise<void>
   readonly ask: (question: string, sessionId: string) => Promise<string>
+  readonly shellCommand?: UserTurnRouterOptions["shellCommand"]
 }
 
 export const CODEX_COMMAND_REFUSAL =
@@ -42,7 +45,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
     )
 
   return {
-    async carryOut({ delivery, identity, lines, rendered }, _begin, work) {
+    async carryOut({ delivery, identity, lines, rendered }, begin, work) {
       const runtime = options.records
       const { sessionId } = runtime.binding
       const check = (): void => work.signal.throwIfAborted()
@@ -52,6 +55,15 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           ? await askAside(delivery.body, sessionId)
           : { error: CODEX_BETWEEN_SESSIONS_REFUSAL }
         return work.end({ kind: "answered-side-question", result })
+      }
+      const shell = options.shellCommand
+      const command = terminalShellCommand(delivery.body)
+      if (shell !== undefined && command !== undefined) {
+        await begin(delivery.body)
+        if (work.isTaken()) return
+        const result = shellReply(shell, command, delivery.body, delivery.id, sessionId)
+        work.hand()
+        return work.end({ kind: "answered-command", result: await result })
       }
       if (delivery.body.startsWith("/")) {
         const refusal = typedInputReply(delivery.body, { error: CODEX_COMMAND_REFUSAL })

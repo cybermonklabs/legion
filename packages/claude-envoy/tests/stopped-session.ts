@@ -10,7 +10,6 @@ import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
 import { turn as nextTurn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
-import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
 import {
@@ -27,6 +26,7 @@ import { createClaudeRecordRuntime, type DeliveryRecords } from "../src/claude-r
 import { takeOverClaudeRecords } from "../src/claude-record-takeover"
 import { claudeRowText } from "../src/claude-rows"
 import { claudeHostRecordsFile } from "../src/claude-session"
+import type { ClaudeStopHost } from "../src/claude-stop"
 import type { ProcessIdentity } from "../src/codex/codex-process-reads"
 import {
   type ChannelSessionOptions,
@@ -85,13 +85,6 @@ afterEach(async () => {
 })
 
 const directories = temporaryDirectories("stopped-session")
-const socketPrefix = "stopped-session-inbox"
-const sockets = temporaryDirectories(socketPrefix, {
-  root: socketRoot("claude-stop-told.test.ts's inbox", (root) =>
-    socketPathRefusal(join(root, `${socketPrefix}-XXXXXX`, "inbox.sock")),
-  ),
-})
-
 export const personMail = (
   mail: {
     readonly id?: string
@@ -268,6 +261,7 @@ function throughOutages(records: DeliveryRecords, opening: Opening): DeliveryRec
     prepareCard: unless(reads, records.prepareCard),
     findChangedRow: unless(reads, records.findChangedRow),
     isFirstStart: unless(reads, records.isFirstStart),
+    isUnread: unless(reads, records.isUnread),
     append: unless(saves, async (...[binding, batch]: Parameters<DeliveryRecords["append"]>) => {
       await opening.beforeSave?.(batch)
       return await records.append(binding, batch)
@@ -278,8 +272,6 @@ function throughOutages(records: DeliveryRecords, opening: Opening): DeliveryRec
     recordPersonAttribution: unless(saves, records.recordPersonAttribution),
   }
 }
-
-type Part = "the process" | "the plugin"
 
 type Entered = "written" | "refused" | "failed" | "nothing" | "a prompt that waits"
 
@@ -303,7 +295,7 @@ interface Around {
 }
 
 const routing =
-  (around: Around, session: ModSession): ChannelSessionOptions["router"] =>
+  (around: Around, session: ModSession): NonNullable<ChannelSessionOptions["router"]> =>
   (reply, records) =>
     createUserTurnRouter({
       reply,
@@ -505,36 +497,37 @@ function terminal(around: Around) {
   const requests = setInterval(() => {
     if (turn !== undefined && around.harness() === "writes its row") writer.stepBegins()()
   }, 10)
+  const claudeStop: ClaudeStopHost = {
+    inboxSocket: undefined,
+    stopSocket: undefined,
+    tmux: {
+      mod: session,
+      pane: {
+        verify: async () => undefined,
+        async key(_, { ready, current, beforeWrite }) {
+          if (!(await ready()) || !current() || turn === undefined) return false
+          await around.atStop()
+          beforeWrite()
+          const turnId = turn
+          void writer.turnEnded(turnId, "aborted").then((stop) => {
+            session.observe({
+              kind: "turn-complete",
+              turnId,
+              stopReason: "aborted",
+              ...(stop === undefined ? {} : { stop }),
+            })
+            waiting?.resolve()
+            waiting = undefined
+          })
+          return true
+        },
+      },
+    },
+  }
   return {
     options: {
       notifier: terminalNotifier(session),
-      claudeStop: {
-        inboxSocket: undefined,
-        stopSocket: undefined,
-        tmux: {
-          mod: session,
-          pane: {
-            verify: async () => undefined,
-            async key(_, { ready, current, beforeWrite }) {
-              if (!(await ready()) || !current() || turn === undefined) return false
-              await around.atStop()
-              beforeWrite()
-              const turnId = turn
-              void writer.turnEnded(turnId, "aborted").then((stop) => {
-                session.observe({
-                  kind: "turn-complete",
-                  turnId,
-                  stopReason: "aborted",
-                  ...(stop === undefined ? {} : { stop }),
-                })
-                waiting?.resolve()
-                waiting = undefined
-              })
-              return true
-            },
-          },
-        },
-      },
+      claudeStop,
       router: routing(around, session),
     },
     holds: () => takenAs === around.harness() || waiting !== undefined || isOnItsWay,
@@ -544,7 +537,7 @@ function terminal(around: Around) {
       await nextTurn()
       return await Promise.race([entering, prompted.promise])
     },
-    async asksToWrite(door) {
+    async asksToWrite(door: "before-write" | "before-next") {
       if (token === undefined) throw new Error("the mod got no message with a token")
       return await session.attributeRow(
         door === "before-write"
@@ -906,11 +899,11 @@ export async function claudeProcess(
       await writeSessionHandoff(handoff, ELSEWHERE)
       await until("the next session's records to stay closed", () => refusedOpenings > 0)
     },
-    async kill(part: Part = "the process"): Promise<void> {
+    async kill(): Promise<void> {
       const stores = [...running.values()]
       if (!running.delete(live)) return
       for (const opening of openings) opening.refuses = "everything"
-      claude.end(part)
+      claude.end()
       await service.stop(true)
       jest.useFakeTimers()
       try {

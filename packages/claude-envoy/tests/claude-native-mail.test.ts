@@ -31,6 +31,7 @@ import { controlSubscription } from "../src/control-subscription"
 import { ModRequestLateError } from "../src/mod-link"
 import { nativeDial } from "../src/native-dial"
 import { NO_CONNECTION } from "../src/native-stream"
+import { sessionHandoffFile } from "../src/session-identity"
 import { recordingClient, settled } from "./channel-session-harness"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
 import {
@@ -63,14 +64,12 @@ const TEAM_TOPIC = "notifications.team.platform.all"
 const OTHER_TEAM_TOPIC = "notifications.team.release"
 const ISSUE_TOPIC = "notifications.dispatch.issue.CORE-1.>"
 const FULL_ISSUE_TOPIC = "notifications.dispatch.issue.CORE.CORE-1.>"
-const OTHER_INBOX = legacyAgentSubject("ses_other")
 const QUESTION = "99999999-9999-4999-8999-999999999999"
 const KEPT = "77777777-7777-4777-8777-777777777777"
 const GIVEN_BACK = "88888888-8888-4888-8888-888888888888"
 const REMOVAL = "66666666-6666-4666-8666-666666666666"
 const LISTED_AT = { logId: "log-a", listSeq: 1n, write: "write-a" }
 const LATER_QUESTIONS = 10
-const LATER_CARDS = 20
 const TRIES_OF_A_HELD_LOCK = 20
 
 type Replies = RecordedDispatch["replies"]
@@ -1027,7 +1026,8 @@ test.each([
 ])(
   "$mail names the session that it came for where the process already serves the next one",
   async ({ raw }) => {
-    const { envoy, process } = await startNative()
+    const { envoy, machine, process } = await startNative()
+    await rm(sessionHandoffFile(machine.stateDirectory, globalThis.process.pid))
     process.identity.set(ELSEWHERE)
     void envoy.library.give("message-late", raw())
     await until("Claude Code to get it", () => process.writtenFor.length > 0)
@@ -1379,6 +1379,7 @@ test("a saved card that another session handled shows after a restart, once, and
   expect(await machine.texts()).toEqual([])
 
   const { envoy } = await startNative({ machine })
+  envoy.library.listStored()
   expect(await envoy.library.give("quiet-4", agentMail("quiet-4"))).toMatch(/^handled/)
   expect(await machine.completions()).toHaveLength(1)
   expect(await machine.owed()).toEqual([])
@@ -1396,6 +1397,8 @@ test("a saved card that another session handled shows once in the session after 
   )
   expect(await given[4]).toBe("handled")
   await process.change(ELSEWHERE, "clear")
+  await until("the next session's path to open", () => envoy.library !== old)
+  envoy.library.listStored()
   line.letIn()
 
   const saved = async (session: string): Promise<readonly string[]> =>
@@ -1475,6 +1478,36 @@ test.each([
   expect(await next.envoy.library.give("m-1", raw)).toBe(word)
   expect(await machine.shown(wordsOf("card-1"))).toBe(isAnswered ? 1 : 2)
 })
+
+test.each([
+  { state: "has not read", isAnswered: false, lines: 1 },
+  { state: "has read", isAnswered: true, lines: 2 },
+])(
+  "one loss that Envoy tells twice is told $lines times to an agent that $state the first line",
+  async ({ isAnswered, lines }) => {
+    const { envoy, machine } = await startNative()
+    const since = Date.now() - 60 * 60_000
+    const tell = (gap_id: string) => {
+      const word = Promise.withResolvers<unknown>()
+      const gap = {
+        gap_id,
+        kind: "lost",
+        session: SESSION,
+        mailbox_id: "mailbox-a",
+        since,
+      } as const
+      envoy.library.options.host.give({ kind: "gap", gap, answer: word.resolve })
+      return word.promise
+    }
+    expect(await tell("a".repeat(32))).toBe("handled")
+    const rows = (await readFile(machine.transcript(SESSION), "utf8")).trimEnd().split("\n")
+    const { uuid } = JSON.parse(rows.at(-1) ?? "") as { readonly uuid: string }
+    if (isAnswered)
+      await appendRow(machine, { type: "assistant", uuid: "answer", parentUuid: uuid })
+    expect(await tell("b".repeat(32))).toBe(lines === 1 ? "handled-before" : "handled")
+    expect(await machine.shown("may be missing")).toBe(lines)
+  },
+)
 
 test("a repeat in a mode that this session does not take is refused and not shown", async () => {
   const envoy = new StandInEnvoy()

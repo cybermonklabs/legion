@@ -39,7 +39,11 @@ import { listenerRoleKey } from "@legion/envoy-client/transport"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { tellUnmarkedWithdrawn, withdrawnNatively } from "@legion/pi-shared/stop-told"
 import type { ChannelConnection } from "./channel-topics"
-import { type ClaudeRecordRuntime, WITHDRAWAL_SAVE_MS } from "./claude-record-delivery"
+import {
+  type ClaudeRecordRuntime,
+  untilAborted,
+  WITHDRAWAL_SAVE_MS,
+} from "./claude-record-delivery"
 import { type ClaudeSessionWay, openClaudeSessionWay } from "./claude-session-way"
 import type { StopQueueMark } from "./claude-stop"
 import { nativeStreamConnection } from "./native-stream"
@@ -164,6 +168,7 @@ export interface NativeChannel {
   leave(cleared: { readonly role: string | undefined } | undefined, left: () => void): void
   markStop(): StopQueueMark
   stopped(outcome: { readonly outcome: string }): Promise<readonly string[]>
+  answersEnded(processEnds: AbortSignal): Promise<void>
   close(): Promise<void>
 }
 
@@ -439,9 +444,9 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       replaced = { way: leaving, roles, left }
     },
     markStop() {
-      const current = standing()
-      const ending = current?.way ?? way
+      const ending = way
       if (ending === undefined) return { finish: () => [] }
+      const current = standing()
       const marked: NativeStop = { runtime: ending.runtime, named: Promise.withResolvers() }
       stop = marked
       return {
@@ -490,6 +495,16 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         })
         .catch(failed("the Stop did not end"))
       return named
+    },
+    async answersEnded(processEnds) {
+      const ways = [...leftWays, ...(way === undefined ? [] : [way])]
+      const ended = ways.map(({ sessionId, transport }) => {
+        void transport
+          .retire()
+          .catch(failed(`the way of session ${sessionId} to Envoy was not closed`))
+        return transport.answersEnded
+      })
+      await untilAborted(Promise.all(ended), processEnds).catch(() => undefined)
     },
     async close() {
       const ways = [...leftWays, ...(way === undefined ? [] : [way])]

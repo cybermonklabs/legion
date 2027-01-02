@@ -29,7 +29,6 @@ import {
   type Binding,
   type ConfirmedHostRecords,
   type ConfirmedOutcome,
-  type Debt,
   type DeliveryWork,
   type DispatchAnswer,
   type DurableEffect,
@@ -48,6 +47,7 @@ import {
   type RowReference,
   type Unavailable,
 } from "@legion/envoy-client/host/records"
+import { movedDebt } from "@legion/envoy-client/host/records-native"
 import { readInboundCard } from "@legion/envoy-client/inbound-card"
 import { settledWithin } from "@legion/envoy-client/settled-within"
 import { isTargetedPost } from "@legion/pi-shared/dispatch-user-turn"
@@ -88,6 +88,7 @@ export interface DeliveryRecords extends ConfirmedHostRecords {
   ): Promise<HostWrite>
   findChangedRow?(identity: HandledIdentity): Promise<HostRead<RowReference>>
   findHeldRow?(identity: HandledIdentity): Promise<HostRead<RowReference>>
+  isUnread?(line: RowReference): Promise<HostRead<boolean>>
   isFirstStart?(): Promise<HostRead<boolean>>
   carried?(identity: HandledIdentity): void
 }
@@ -126,6 +127,7 @@ export interface ClaudeRecordRuntime {
   attribute(identity: HandledIdentity, uuid: string, words?: string): Promise<void>
   find(identity: HandledIdentity): Promise<DurableEffect | undefined>
   takenLines(): Promise<TakenLines | undefined>
+  isUnread(line: DurableEffect): Promise<boolean>
   isFirstStart(): Promise<boolean>
   row(
     identity: HandledIdentity,
@@ -402,6 +404,12 @@ export function createClaudeRecordRuntime(
       const lines = await ask(() => during(calls, takenLines()))
       return lines.kind === "found" ? lines.value : undefined
     },
+    async isUnread({ row }) {
+      const { isUnread } = store
+      if (isUnread === undefined) return false
+      const line = await ask(() => during(calls, isUnread(row)))
+      return line.kind === "found" && line.value
+    },
     async isFirstStart() {
       const { isFirstStart } = store
       if (isFirstStart === undefined) return false
@@ -604,12 +612,6 @@ export function markableCard(content: string): string {
     : content
 }
 
-function movedDebt(debt: Debt, left: string): Debt {
-  if (debt.kind !== "card" || debt.handledElsewhere === undefined) return debt
-  const { from = left, ...card } = debt.handledElsewhere
-  return { ...debt, handledElsewhere: { ...card, from } }
-}
-
 export async function moveOwedCards(
   from: ClaudeRecordRuntime,
   to: ClaudeRecordRuntime,
@@ -617,13 +619,17 @@ export async function moveOwedCards(
   const { sessionId } = to.binding
   const left = from.binding.sessionId
   if (sessionId === left) return
-  const cards = (await from.read()).owed.filter(
+  const { native, owed } = await from.read()
+  const cards = owed.filter(
     ({ identity, debt }) => debt.kind === "card" && !from.wasCarried(identity),
   )
   if (cards.length === 0) return
   await to.append(
     cards.map(({ identity, debt }) =>
-      to.record("owed", { identity: { ...identity, sessionId }, debt: movedDebt(debt, left) }),
+      to.record("owed", {
+        identity: { ...identity, sessionId },
+        debt: movedDebt(debt, left, native),
+      }),
     ),
   )
   await from.append(

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  For 30 seconds after the time that `leases_lost_at` notes in a group's record, `envoy-role-service` gives nobody a role of that group that has no lease: the claim hears `unavailable` with a wait of 5 seconds. The clocks of two processes can differ by 20 seconds, so a claim at once could get an epoch below one from before the loss, and what the new holder does would count as an old holder's. `cmd/role-service/README.md` says how to make a lost bucket of leases again.
+time: 2026-12-31T02:35:00Z
+custom:
+  Issue: INFRA-8535
