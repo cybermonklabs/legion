@@ -314,6 +314,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		StopRow:             outboxStopRow(st),
 		LiftStop:            st.LiftClaimStop,
 	}
+	if p.agentRuns != nil {
+		sup.deps.TaskWorkerKeyReady = p.agentRuns.readsIssuesOf
+	}
 	recorder := registryRecorder(cfg, p, st, log)
 	restoreRegistry := func(ctx context.Context) {
 		// A session registered while the restore runs starts after this read, so no session the
