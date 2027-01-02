@@ -57,7 +57,7 @@ const objectSchema = z.object({
   id: z.string().optional(),
   scopes: z.array(z.string()).optional(),
   key: z.string().optional(),
-  issues: z.array(issueSchema).optional(),
+  items: z.array(issueSchema).optional(),
   total: z.number().optional(),
 });
 const wireSchema = z.object({
@@ -317,13 +317,13 @@ async function whoami(
   if (pod === undefined) need(ok, `${label}-whoami-prerequisite`);
 }
 async function listIssues(project = "RCVR") {
-  const { response, data } = await browser("GET", `/api/v1/issues?project=${project}&limit=200`);
+  const { response, data } = await browser("GET", `/api/v2/issues?project=${project}&limit=200`);
   const page = objectSchema.parse(data);
   need(
-    response.status === 200 && page.issues && page.total === page.issues.length,
+    response.status === 200 && page.items && page.total === page.items.length,
     "read-whole-issue-list-after-operation"
   );
-  return page.issues
+  return page.items
     .toSorted((a, b) => a.key.localeCompare(b.key))
     .map((issue) => ({
       key: issue.key,

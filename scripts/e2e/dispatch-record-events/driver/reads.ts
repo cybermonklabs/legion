@@ -38,9 +38,11 @@ export async function logHead(): Promise<number> {
 }
 
 export async function listed(key: string): Promise<Json | undefined> {
-  return listOf(
-    await must("GET", `/api/v1/issues?project=${options.project}`, { cookie: sessions.alice })
-  ).find((row) => row.key === key);
+  const query = `project=${options.project}&key=${key}`;
+  const [issue] = listOf(
+    await must("GET", `/api/v2/issues?${query}`, { cookie: sessions.alice })
+  );
+  return issue;
 }
 
 export async function lastSeq(key: string): Promise<number> {

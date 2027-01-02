@@ -46,7 +46,7 @@ export function proxyHelp(): string {
     "The proxy listens on the Unix socket with mode 0600 instead of opening a TCP port.",
     "",
     "Connect to DISPATCH_PROXY_SOCKET from the child. Send a path and optional query.",
-    '  curl --unix-socket "$DISPATCH_PROXY_SOCKET" http://dispatch/api/v1/issues',
+    '  curl --unix-socket "$DISPATCH_PROXY_SOCKET" http://dispatch/api/v2/issues',
     "For a Python example, see https://cybermonklabs.github.io/legion/dispatch/for-agents/#the-proxy",
     "",
     "Read Dispatch's status, headers and body from the socket. The proxy returns redirects as responses.",
