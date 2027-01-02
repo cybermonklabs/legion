@@ -216,6 +216,7 @@ func TestAHideBetweenTheExportAndAHelperChangesNoItem(t *testing.T) {
 				t.Fatalf("before the hide %s answered %s, without the document %s, so the hide changes nothing", target, before, w.document)
 			}
 			var hides int
+			w.served.Hooks.MeaningQueueHelpers = 1
 			w.served.Hooks.BeforeMeaningArmsOpen = func(snapshot, settings string) (string, string) {
 				hides++
 				if _, err := w.database.Pool.Exec(context.Background(),

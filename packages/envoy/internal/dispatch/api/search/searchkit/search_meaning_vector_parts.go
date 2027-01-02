@@ -32,6 +32,7 @@ type meaningVectorArmKind struct {
 	projection             string
 	exactWhenUnwalkable    bool
 	exactWhenShort         bool
+	testsDropMost          bool
 	rowsJoins, rowsCounted string
 	graph                  store.MeaningGraphKind
 	relations              []string
@@ -89,7 +90,7 @@ func meaningVectorTextUnchanged(kind, id, hash string) string {
 func meaningVectorSourceRead(kind, model string) string {
 	return `
     join lateral (select e.id, e.covers from embeddings e
-                   where e.kind = '` + kind + `' and e.id = v.id and e.embedding is not null and e.model = ` + model + `
+                   where e.kind = '` + kind + `' and e.id = v.id and e.model = ` + model + `
                      and ` + meaningVectorTestNeutral("e.embedded_hash = e.content_hash") + `
                      and ` + meaningVectorTextUnchanged(kind, "e.id", "e.embedded_hash") + `
                    limit 1) e on true`
@@ -171,9 +172,12 @@ const (
 	meaningPassItem
 	meaningCodeItem
 	meaningKeptItem
+	meaningTestsItem
+	meaningDistancesItem
+	meaningUntestedWalkItem
 )
 
-var meaningItemMarker = [...]string{"walk", "exact", "short", "candidates", "pass", "code", "kept"}
+var meaningItemMarker = [...]string{"walk", "exact", "short", "candidates", "pass", "code", "kept", "tests", "distances", "untested walk"}
 
 type meaningItemStatement struct {
 	sql    string
@@ -235,15 +239,19 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 	var body, answer string
 	own := 0
 	switch kind {
-	case meaningWalkItem:
+	case meaningWalkItem, meaningUntestedWalkItem:
 		project, order := param(0), k.walkOrder(param(1))
 		own = 3
+		reads := k.reads + source + `, q`
+		if kind == meaningUntestedWalkItem {
+			reads, tests = "", ""
+		}
 		body = `meaning_vector_graphs as materialized (
   ` + meaningGraphCurrentSQL("array["+project+"::text]", k.graph.Key) + `
 ),
 ` + k.name + `_walk as materialized (
   select ` + row("("+order+")::float8") + `
-    from meaning_vectors v` + k.reads + source + `, q
+    from meaning_vectors v` + reads + `
    where ` + meaningVectorGraphsGate + ` and v.project_key = ` + project + scope + tests + `
    order by ` + order + `
    limit ` + param(2) + `
@@ -281,6 +289,13 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 ),
 `
 		answer = "select " + flag + ", " + meaningItemRows(k.name+"_exact")
+	case meaningTestsItem:
+		own = 3
+		body, answer = k.testsSQL(param, source+`, q
+   where true`+tests)
+	case meaningDistancesItem:
+		own = 3
+		answer = k.distancesSQL(param)
 	case meaningCandidatesItem:
 		own = 8
 		body = `meaning_keyed as (

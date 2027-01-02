@@ -50,7 +50,9 @@ func (q *meaningQueue) recordRounds(trace *SearchTrace, joined time.Time, outcom
 			merged = joined
 		}
 	}
-	trace.recordPart(searchStepRound1, merged.Sub(joined), first)
+	if trace != nil {
+		trace.steps = append(trace.steps, SearchStep{Name: searchStepRound1, US: merged.Sub(joined).Microseconds(), Outcome: first, Walks: slices.Clone(q.walks[:min(len(q.walks), SearchRecordWalks)])})
+	}
 	trace.recordPart(searchStepSlowestWalk, q.slowestWalk, first)
 	trace.recordPart(searchStepSlowestExact, q.slowestExact, first)
 	if q.merged {

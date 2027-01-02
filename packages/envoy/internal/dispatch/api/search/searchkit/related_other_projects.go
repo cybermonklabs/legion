@@ -57,7 +57,7 @@ var relatedOtherProjectsBoundSQL = `with ` + relatedOtherProjectsArm.name + ` as
 ` + relatedOtherProjectsAnswer("$2")
 
 var relatedOtherProjectsArm = &meaningVectorArmKind{
-	name: "other_project", kind: "ask_part", search: searchAskKind, exactWhenUnwalkable: true, exactWhenShort: true,
+	name: "other_project", kind: "ask_part", search: searchAskKind, exactWhenUnwalkable: true, exactWhenShort: true, testsDropMost: true,
 	graph: meaningGraphKind("ask"), relations: []string{"asks", "issues", "artifacts", "projects", "document_blocks", "graph_tuples"},
 	selection: `k.id, k.issue_key,
          case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) end as owner_artifact_id,

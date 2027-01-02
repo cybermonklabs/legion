@@ -109,13 +109,13 @@ func (q *meaningQueue) queueWhole(slice meaningSlice) {
 	item := &meaningItem{arm: slice.arm, project: slice.project, copies: slice.reach.Copies}
 	switch slice.reach.State {
 	case store.MeaningReachWalked:
-		item.kind = meaningWalkItem
+		item.kind, item.untested = meaningWalkItem, q.walksUntested(slice.arm)
 	case store.MeaningReachCold:
 		if !slice.arm.exactWhenUnwalkable {
 			q.causes = append(q.causes, SearchCauseGraphCold)
 			return
 		}
-		item.kind, item.cold = meaningWalkItem, true
+		item.kind, item.untested, item.cold = meaningWalkItem, q.walksUntested(slice.arm), true
 	case store.MeaningReachMoving:
 		if !slice.arm.exactWhenUnwalkable && slice.reach.Copies > int64(Of(q.s).meaningGraphKindOf(slice.arm).ExactBound) {
 			return
@@ -166,7 +166,7 @@ func (q *meaningQueue) queue(item *meaningItem) {
 
 func (q *meaningQueue) cost(item *meaningItem) float64 {
 	switch {
-	case item.kind == meaningCandidatesItem, item.kind == meaningKeptItem, !item.arm.exactWhenUnwalkable:
+	case item.kind == meaningCandidatesItem, item.kind == meaningTestsItem, item.kind == meaningDistancesItem, item.kind == meaningKeptItem, !item.arm.exactWhenUnwalkable:
 		return math.MaxFloat64
 	case item.kind == meaningWalkItem && item.arm.graph.Key == "message":
 		return meaningMessageWalkCost
@@ -204,7 +204,11 @@ func (q *meaningQueue) statement(item *meaningItem) meaningItemStatement {
 	if item.kind == meaningPassItem || item.kind == meaningCodeItem || item.kind == meaningKeptItem {
 		return meaningFilteredSQL(item.arm, item.kind, q.window, q.form, meaningFiltersOf(q.parameters))
 	}
-	return meaningItemSQL(item.arm, item.kind, q.window, q.form)
+	kind := item.kind
+	if item.untested {
+		kind = meaningUntestedWalkItem
+	}
+	return meaningItemSQL(item.arm, kind, q.window, q.form)
 }
 
 func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meaningItem) []any {
@@ -214,7 +218,13 @@ func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meani
 	q.mu.Unlock()
 	switch item.kind {
 	case meaningWalkItem:
-		arguments = append(arguments, item.project, meaningWalkVector(item.arm.graph, vector), q.walkDepth(item.arm))
+		arguments = append(arguments, item.project, meaningWalkVector(item.arm.graph, vector), q.walkLimit(item))
+	case meaningTestsItem:
+		projects, ids, owners := meaningRowColumns(item.rows)
+		arguments = append(arguments, projects, ids, owners)
+	case meaningDistancesItem:
+		projects, ids, _ := meaningRowColumns(item.rows)
+		arguments = append(arguments, projects, ids, meaningRowProjects(projects))
 	case meaningExactItem:
 		arguments = append(arguments, item.reads())
 	case meaningShortItem:

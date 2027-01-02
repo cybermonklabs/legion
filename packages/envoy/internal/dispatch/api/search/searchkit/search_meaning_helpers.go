@@ -12,20 +12,13 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-const (
-	meaningQueueHelpers           = 4
-	meaningQueueOneProjectHelpers = 1
-)
+const meaningQueueHelpers = 4
 
 const meaningArmsAcquireWait = 5 * time.Millisecond
 
-func (s *Server) meaningHelperMarks(ctx context.Context, parameters SearchParameters) []context.Context {
-	count := meaningQueueHelpers
-	if parameters.Project != "" {
-		count = meaningQueueOneProjectHelpers
-	}
+func (s *Server) meaningHelperMarks(ctx context.Context) []context.Context {
 	var marks []context.Context
-	for range s.aroundMeaningHelpers(count) {
+	for range s.aroundMeaningHelpers(meaningQueueHelpers) {
 		mark, err := poolguard.ForConcurrentRead(ctx)
 		if err != nil {
 			break

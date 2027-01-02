@@ -11,8 +11,13 @@ import (
 )
 
 func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error {
-	if item.kind == meaningPassItem {
+	switch item.kind {
+	case meaningPassItem:
 		return q.recordPass(item, answer)
+	case meaningTestsItem:
+		return q.rows[item.arm].recordTests(item, answer)
+	case meaningDistancesItem:
+		return q.rows[item.arm].recordDistances(item, answer)
 	}
 	var objects []json.RawMessage
 	if err := json.Unmarshal([]byte(answer.rows), &objects); err != nil {
@@ -20,7 +25,7 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 	}
 	rows := q.rows[item.arm]
 	if rows == nil {
-		rows = &meaningArmRows{walks: map[string][]meaningRow{}}
+		rows = &meaningArmRows{walks: map[string][]meaningRow{}, untested: map[string]*meaningItem{}}
 		q.rows[item.arm] = rows
 	}
 	if item.kind == meaningCandidatesItem {
@@ -36,6 +41,7 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 		if read[index].Project != nil {
 			read[index].project = *read[index].Project
 		}
+		read[index].passed = !item.untested
 	}
 	switch item.kind {
 	case meaningWalkItem:
@@ -48,6 +54,14 @@ func (q *meaningQueue) record(item *meaningItem, answer meaningItemAnswer) error
 			return nil
 		}
 		rows.walks[item.project] = read
+		q.walks = append(q.walks, searchWalk{Kind: item.arm.graph.Key, Project: item.project, Rows: len(read), Limit: q.walkLimit(item)})
+		if item.untested {
+			item.walked = len(read)
+			if len(read) == q.walkLimit(item) || item.arm.exactWhenShort {
+				rows.untested[item.project] = item
+			}
+			return nil
+		}
 		if item.filtered != nil && q.markFiltered(item, read) {
 			q.causes = append(q.causes, SearchCauseFilterBudget)
 			rows.marked = append(rows.marked, item.project)
@@ -82,29 +96,42 @@ func meaningRowOrder(a, b meaningRow) int {
 }
 
 func (q *meaningQueue) merge() {
-	q.merged = true
-	q.mergedAt = q.clock.Now()
+	merged := true
 	for _, arm := range q.arms {
-		rows := q.rows[arm]
-		if rows == nil {
-			continue
+		if rows := q.rows[arm]; rows != nil && !rows.merged {
+			rows.merged = q.mergeArm(arm, rows)
+			merged = merged && rows.merged
 		}
-		exact := slices.Clone(rows.exact)
-		slices.SortFunc(exact, meaningRowOrder)
-		exact = meaningRowsOnce(exact, nil)
-		exact = exact[:min(len(exact), searchWindowCandidates)]
-		var walk []meaningRow
-		for _, walked := range rows.walks {
-			walk = append(walk, walked...)
-		}
-		slices.SortFunc(walk, meaningRowOrder)
-		walk = meaningRowsOnce(walk, rows.exact)
-		walk = walk[:min(len(walk), q.mergeDepth(arm))]
-		if len(walk)+len(exact) == 0 {
-			continue
-		}
-		q.queue(&meaningItem{kind: meaningCandidatesItem, arm: arm, own: q.candidateArguments(walk, exact)})
 	}
+	if merged {
+		q.merged = true
+		q.mergedAt = q.clock.Now()
+	}
+}
+
+func (q *meaningQueue) mergeArm(arm *meaningVectorArmKind, rows *meaningArmRows) bool {
+	depth := q.walkDepth(arm)
+	if q.fillShortWalks(arm, rows) {
+		return false
+	}
+	exact := slices.Clone(rows.exact)
+	slices.SortFunc(exact, meaningRowOrder)
+	exact = meaningRowsOnce(exact, nil)
+	exact = exact[:min(len(exact), searchWindowCandidates)]
+	var walk []meaningRow
+	for _, walked := range rows.walks {
+		walk = append(walk, walked[:min(len(walked), depth)]...)
+	}
+	slices.SortFunc(walk, meaningRowOrder)
+	walk = meaningRowsOnce(walk, rows.exact)
+	walk = walk[:min(len(walk), q.mergeDepth(arm))]
+	if q.walksUntested(arm) && q.queueRowReads(arm, walk) {
+		return false
+	}
+	if len(walk)+len(exact) > 0 {
+		q.queue(&meaningItem{kind: meaningCandidatesItem, arm: arm, own: candidateArguments(walk, exact)})
+	}
+	return true
 }
 
 func meaningRowsOnce(rows, taken []meaningRow) []meaningRow {
@@ -119,18 +146,22 @@ func meaningRowsOnce(rows, taken []meaningRow) []meaningRow {
 	})
 }
 
-func (q *meaningQueue) candidateArguments(walk, exact []meaningRow) []any {
-	walkProjects, walkIDs, walkOwners := make([]string, len(walk)), make([]string, len(walk)), make([]string, len(walk))
-	for index, row := range walk {
-		walkProjects[index], walkIDs[index], walkOwners[index] = row.project, row.ID, row.Owner
+func candidateArguments(walk, exact []meaningRow) []any {
+	var unread, read []meaningRow
+	distances := []float64{}
+	for _, row := range walk {
+		if row.exact == nil {
+			unread = append(unread, row)
+			continue
+		}
+		read, distances = append(read, row), append(distances, *row.exact)
 	}
-	projects := slices.Compact(slices.Sorted(slices.Values(walkProjects)))
-	exactProjects, exactIDs, exactOwners := make([]string, len(exact)), make([]string, len(exact)), make([]string, len(exact))
-	distances := make([]float64, len(exact))
-	for index, row := range exact {
-		exactProjects[index], exactIDs[index], exactOwners[index], distances[index] = row.project, row.ID, row.Owner, row.Distance
+	for _, row := range exact {
+		read, distances = append(read, row), append(distances, row.Distance)
 	}
-	return []any{walkProjects, walkIDs, walkOwners, append([]string{}, projects...), exactProjects, exactIDs, exactOwners, distances}
+	walkProjects, walkIDs, walkOwners := meaningRowColumns(unread)
+	projects, ids, owners := meaningRowColumns(read)
+	return []any{walkProjects, walkIDs, walkOwners, meaningRowProjects(walkProjects), projects, ids, owners, distances}
 }
 
 func (q *meaningQueue) answers(arms []*meaningVectorArmKind) []any {

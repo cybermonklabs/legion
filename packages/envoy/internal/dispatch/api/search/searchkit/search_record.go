@@ -71,6 +71,8 @@ const (
 
 const SearchRecordProjectKeys = 10
 
+const SearchRecordWalks = 30
+
 const SearchRecordStoreTimeout = 30 * time.Second
 
 const searchRecordFailureMessage = "dispatch: a search's record could not be stored; the search answered as it would have"
@@ -95,6 +97,7 @@ type SearchStep struct {
 	Calls   []searchEmbedCall `json:"calls,omitempty"`
 	Dropped *searchColdDrops  `json:"dropped,omitempty"`
 	Helpers *searchHelpers    `json:"helpers,omitempty"`
+	Walks   []searchWalk      `json:"walks,omitempty"`
 }
 
 type searchEmbedCall struct {
@@ -134,15 +137,23 @@ func (d *searchColdDrops) add(kind, project string) {
 	}
 }
 
-func (d *searchColdDrops) KeepReadable(viewer model.Viewer) {
-	if d != nil {
-		d.Sample = slices.DeleteFunc(d.Sample, func(slice [2]string) bool { return !viewer.Reads(slice[1]) })
+func (s *SearchStep) KeepReadable(viewer model.Viewer) {
+	if s.Dropped != nil {
+		s.Dropped.Sample = slices.DeleteFunc(s.Dropped.Sample, func(slice [2]string) bool { return !viewer.Reads(slice[1]) })
 	}
+	s.Walks = slices.DeleteFunc(s.Walks, func(walk searchWalk) bool { return !viewer.Reads(walk.Project) })
 }
 
 type searchHelpers struct {
 	Asked  int `json:"asked"`
 	Opened int `json:"opened"`
+}
+
+type searchWalk struct {
+	Kind    string `json:"kind"`
+	Project string `json:"project"`
+	Rows    int    `json:"rows"`
+	Limit   int    `json:"limit"`
 }
 
 type SearchRecordFilters struct {

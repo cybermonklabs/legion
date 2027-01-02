@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The Dispatch API documents describe `walks`, optional, on `SearchStep`, and its schema
+  `SearchWalk`, which `GET /api/v1/search-records` and `GET /api/v2/search-records` answer in each
+  record's `steps`: on the `statement_round_1` step, one entry for each walk of a vector graph that
+  ended, with its `kind`, its `project`, its `rows`, how many it returned, and its `limit`, how many
+  it could return at most. A walk in a project that the reader may not see is left out. Every other
+  step, and a record an older build stored, leaves `walks` out.
+time: 2027-01-02T06:00:00Z
+custom:
+    Issue: INFRA-7302

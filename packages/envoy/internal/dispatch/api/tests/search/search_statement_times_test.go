@@ -34,6 +34,8 @@ const (
 	candidatesMoves = 5 * time.Minute
 	pageMoves       = 7 * time.Minute
 	importMoves     = 11 * time.Minute
+	testsMoves      = 13 * time.Minute
+	distancesMoves  = 17 * time.Minute
 )
 
 type runningClock struct {
@@ -93,6 +95,7 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 	query := url.Values{"q": {searchAtCutQuery}}
 	wantNames := []string{"bm25_read", "statement_round_1", "statement_slowest_walk", "statement_slowest_exact",
 		"statement_round_2", "statement_page", "statement_count", "statement_helpers", "statement"}
+	var walks []searchkit.SearchWalkForTest
 	search := func(t *testing.T) (map[string]time.Duration, int) {
 		t.Helper()
 		target := armsTarget("/api/v1/search", query)
@@ -118,6 +121,9 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 			}
 			names = append(names, step.Name)
 			took[step.Name] = time.Duration(step.US) * time.Microsecond
+			if step.Name == "statement_round_1" {
+				walks = step.Walks
+			}
 			if step.Outcome != "ok" || (step.Path != "") != (step.Name == "bm25_read") || step.Calls != nil || step.Dropped != nil {
 				t.Errorf("the step %+v holds more than its name, its time and ok, and the keyword read's path", step)
 			}
@@ -141,12 +147,12 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 	})
 
 	t.Run("each on its own", func(t *testing.T) {
-		var walks, exacts, candidates int
+		var walked, exacts, tests, distances, candidates int
 		w.served.Hooks.MeaningArmsInline = true
 		w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
 			switch core.MeaningItemSeenKindForTest(&seen) {
 			case searchkit.MeaningWalkItemForTest:
-				walks++
+				walked++
 				parts.move(walkMoves)
 			case searchkit.MeaningExactItemForTest:
 				if exacts++; exacts == 1 {
@@ -154,6 +160,12 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 				} else {
 					parts.move(exactMoves)
 				}
+			case searchkit.MeaningTestsItemForTest:
+				tests++
+				parts.move(testsMoves)
+			case searchkit.MeaningDistancesItemForTest:
+				distances++
+				parts.move(distancesMoves)
 			case searchkit.MeaningCandidatesItemForTest:
 				candidates++
 				parts.move(candidatesMoves)
@@ -164,12 +176,18 @@ func TestASearchByMeaningRecordsThePartsOfItsStatement(t *testing.T) {
 		}
 		parts.armed.Store(true)
 		took, _ := search(t)
-		if walks < 1 || exacts < 2 || candidates < 1 {
-			t.Fatalf("the search ran %d walks, %d exact reads and %d candidate statements, want at least 1, 2 and 1", walks, exacts, candidates)
+		if walked < 1 || exacts < 2 || tests < 1 || distances < 1 || candidates < 1 {
+			t.Fatalf("the search ran %d walks, %d exact reads, %d tests and %d distance reads of walked rows and %d candidate statements, want at least 1, 2, 1, 1 and 1",
+				walked, exacts, tests, distances, candidates)
+		}
+		if len(walks) != walked || slices.ContainsFunc(walks, func(walk searchkit.SearchWalkForTest) bool {
+			return walk.Kind != "comment" || walk.Project != large || walk.Rows < 1 || walk.Rows > walk.Limit
+		}) {
+			t.Errorf("the record names the walks %+v, want the %d of %s's comments that ran, each with the rows that it returned", walks, walked, large)
 		}
 		for name, want := range map[string]time.Duration{
 			"statement_count":         countMoves,
-			"statement_round_1":       time.Duration(walks)*walkMoves + firstExactMoves + time.Duration(exacts-1)*exactMoves,
+			"statement_round_1":       time.Duration(walked)*walkMoves + firstExactMoves + time.Duration(exacts-1)*exactMoves + time.Duration(tests)*testsMoves + time.Duration(distances)*distancesMoves,
 			"statement_slowest_walk":  walkMoves,
 			"statement_slowest_exact": firstExactMoves,
 			"statement_round_2":       time.Duration(candidates) * candidatesMoves,

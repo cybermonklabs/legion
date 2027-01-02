@@ -23,6 +23,7 @@ type meaningTestHooks struct {
 	MeaningColdUnderTimeLeft    bool                                                                   `json:"-" dispatch:"private"`
 	BeforeMeaningItem           func(ctx context.Context, item MeaningItemSeen) []string               `json:"-" dispatch:"private"`
 	MeaningItemRewrite          func(sql string) string                                                `json:"-" dispatch:"private"`
+	MeaningWalksTested          bool                                                                   `json:"-" dispatch:"private"`
 	MeaningWalkSettings         []MeaningSetting                                                       `json:"-" dispatch:"private"`
 	MeaningFilteredTuning       func(graph string, budget MeaningFilteredBudget) MeaningFilteredBudget `json:"-" dispatch:"private"`
 	MeaningFilteredSeen         func(event MeaningFilteredEvent)                                       `json:"-" dispatch:"private"`

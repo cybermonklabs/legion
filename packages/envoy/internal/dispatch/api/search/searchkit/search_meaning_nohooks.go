@@ -44,6 +44,8 @@ func (*meaningQueue) aroundColdTimeout(timeout, _ time.Duration) time.Duration {
 
 func (*meaningQueue) aroundItemSQL(sql string) string { return sql }
 
+func (*meaningQueue) aroundUntested(untested bool) bool { return untested }
+
 func (*meaningQueue) aroundWalkSettings(settings []core.MeaningSetting) []core.MeaningSetting {
 	return settings
 }

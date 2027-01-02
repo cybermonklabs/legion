@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A search by meaning reads fewer pages of the database and gives the same answers. Until now it
+  tested every text that the walk of a graph found: whether the text still exists and whether it
+  has changed since its vector was made. It now tests only the nearest texts of all walks together,
+  and it reads their full vectors in parts on several connections at once. A walk of which too many
+  texts fail the tests runs again in the old way. A search with a filter works as before. Every
+  search by meaning may now use up to five database connections, also a search in one project, which
+  used two.
+time: 2027-01-02T06:00:00Z
+custom:
+    Issue: INFRA-7302

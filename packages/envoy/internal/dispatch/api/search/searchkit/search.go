@@ -445,7 +445,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	queueArms := meaningQueueArms(parameters, fill != core.FillNotDone)
 	var marks []context.Context
 	if len(queueArms) > 0 {
-		marks = s.meaningHelperMarks(ctx, parameters)
+		marks = s.meaningHelperMarks(ctx)
 	}
 	ranksFirst := parameters.Versions != nil && parameters.ranksFirstAtACut()
 	remaining := func() time.Duration { return deadline.Sub(boundClock.Now()) }

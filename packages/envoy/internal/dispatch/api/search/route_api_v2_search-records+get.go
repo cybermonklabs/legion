@@ -72,7 +72,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"valid, ready and live). " +
 			"Each search also holds statement_count (its separate capped keyword count at the present, run after the page, timed_out where the search answered without it, absent where the scan of bm25_read counted the matches), " +
 			"statement_page (the page query and the reads that draw its hits), and, where a meaning search joins a vector queue, " +
-			"statement_round_1 (its remaining wait for the reach read, walks and exact reads until the merge), " +
+			"statement_round_1 (its remaining wait for the reach read, walks, exact reads, and the tests and exact distances of walked rows, until the merge; its walks are the walks of graphs that ended, each with its kind, project, rows, how many it returned, and limit, how many it could return at most, " +
+			"without those of projects that the reader of the record may not see; absent in a record an older build stored), " +
 			"statement_slowest_walk and statement_slowest_exact (the slowest single read of each, exact reads after a short walk " +
 			"and by counted codes and a filter's lists of issues, asks and messages included), then statement_round_2 (from the merge through the candidate statements until it leaves the queue). " +
 			"These times use us, microseconds. A search by an author counts before its keyword read, so its count's time is in bm25_read " +

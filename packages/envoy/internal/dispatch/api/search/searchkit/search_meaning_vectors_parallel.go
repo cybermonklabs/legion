@@ -59,6 +59,8 @@ type meaningItem struct {
 	projects []string
 	copies   int64
 	cold     bool
+	untested bool
+	rows     []meaningRow
 	cost     float64
 	walked   int
 	own      []any
@@ -73,10 +75,14 @@ type meaningRow struct {
 	Project  *string `json:"meaning_project"`
 	Distance float64 `json:"meaning_distance"`
 	project  string
+	passed   bool
+	exact    *float64
 }
 
 type meaningArmRows struct {
 	walks         map[string][]meaningRow
+	untested      map[string]*meaningItem
+	merged        bool
 	marked        []string
 	exact         []meaningRow
 	exactProjects []string
@@ -139,6 +145,7 @@ type meaningQueue struct {
 	coldRunning             int
 	mergedAt                time.Time
 	slowestWalk             time.Duration
+	walks                   []searchWalk
 	slowestExact            time.Duration
 	fatal                   error
 	rows                    map[*meaningVectorArmKind]*meaningArmRows
