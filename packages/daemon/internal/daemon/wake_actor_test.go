@@ -30,9 +30,9 @@ const sharedWakeSubject = "notifications.legion.wake"
 
 var sharedWakeConsumer = "legion-go-" + testpg.Project + "-wake"
 
-// wakeAckSpan bounds the wait for the daemon's acknowledgement of one wake, which takes well under a second: a daemon
-// that never reads the subject fails the test in this span, not at the case's cap.
-const wakeAckSpan = testwait.Span(30 * time.Second)
+// wakeAckBound bounds the wait for the daemon's acknowledgement of one wake, which takes well under a second: a daemon
+// that never reads the subject fails the test in this bound, not at the case's cap.
+const wakeAckBound = 30 * time.Second
 
 // wakingActor is the daemon's actor runtime and quiet decision over atefake (quietActors), with the daemon's intake
 // of a real NATS server: its consumers read the wake lanes and apply each wake through the workflow engine, whose
@@ -136,11 +136,12 @@ func (a *wakingActor) publish(t *testing.T, id string, report map[string]any) {
 		t.Fatalf("publish the wake %s on %s: %v", id, sharedWakeSubject, err)
 	}
 	ctx := testwait.Context(t)
-	testwait.Eventually(t, fmt.Sprintf("the daemon's consumer %s acknowledging the wake %s at %d (a daemon that does not read %s never does)",
-		sharedWakeConsumer, id, ack.Sequence, sharedWakeSubject), func() bool {
-		consumer, err := a.stream.Consumer(ctx, sharedWakeConsumer)
-		return err == nil && consumer.CachedInfo().AckFloor.Stream >= ack.Sequence
-	}, wakeAckSpan)
+	testwait.WithinPolling(t, testwait.Bounded(t, wakeAckBound, 5*time.Second), testwait.Poll,
+		fmt.Sprintf("the daemon's consumer %s acknowledging the wake %s at %d (a daemon that does not read %s never does)",
+			sharedWakeConsumer, id, ack.Sequence, sharedWakeSubject), func() bool {
+			consumer, err := a.stream.Consumer(ctx, sharedWakeConsumer)
+			return err == nil && consumer.CachedInfo().AckFloor.Stream >= ack.Sequence
+		})
 	a.d.Wait()
 }
 
