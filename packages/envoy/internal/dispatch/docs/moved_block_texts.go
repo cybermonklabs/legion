@@ -146,7 +146,7 @@ func drainCopiedPosts(ctx context.Context, tx pgx.Tx, after string, limit int) (
 	if len(posts) == 0 {
 		return drainedBatch{}, nil
 	}
-	if err := refs.LockCommentOwnersWithin(ctx, tx, posts, store.MovedPostsLockBound); err != nil {
+	if err := refs.LockCommentOwners(ctx, tx, posts); err != nil {
 		return drainedBatch{}, err
 	}
 	rows, err = tx.Query(ctx, selectCopiedTexts, posts, copiedRevision)
