@@ -5,7 +5,7 @@ v-public-take notes (check file version 146, sha 42dd7f4de5e6d4a1265d5c984987249
 Readings taken:
 - Fault 1: the token response is the repository answer that Dispatch reads from GitHub with the installation token when it records a project repository. No existing case plants an answer without an id, so a patch in the GitHub client zeroes the id.
 - Faults 2 to 5 are product mutants, not control cases: the control names system behaviour (accept, treat, admit, attribute) and the test trials are treatment inputs that the clean tree refuses.
-- Fault 2: an invisible repository is read as GitHub answering 404 (hidden). A 403 is denied access and is a different trial of the same test.
+- Fault 2: the patch accepts both access refusals. The joined scenario checks custody after each response on the original task.
 - Fault 3: a separate patch from fault 2, because it fails a different trial assertion (outage answered as a refusal).
 - Fault 4: the mutant has the same shape as the repository's own live-manager control of the composed workflows, widened to every task.
 - Fault 5: the list named the live_team subtest, but the stale-report trial is in revoked_team (a released team's worker reports and Dispatch must refuse it). The row names revoked_team; live_team passes with the mutant.

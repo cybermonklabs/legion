@@ -1,0 +1,15 @@
+Fault: Dispatch takes a working child's move to backlog from the proven architect of another tree: the managing park no longer asks that the writer manage the child
+Expect: another tree's architect's backlog of the working child .* = 200 .*want 403 STATUS_WRITE_NOT_PERMITTED
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
+index f4eb13c..9eb3a5b 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
+@@ -198,7 +198,7 @@ func (s *Server) authorizeManagementWriteAs(ctx context.Context, q core.Queryer,
+ 	// and went back to todo has started and is waiting again.
+ 	active := slices.Contains(model.IssueStatusesInFlight, step.StatusBefore)
+ 	daemon := writer.ProvesProjectDaemon(step.Project)
+-	managingPark := status == "backlog" && child && active && before.Architect && after.Architect && writer.Actor.Proven && !daemon
++	managingPark := status == "backlog" && child && active && writer.Actor.Proven && !daemon
+ 	changesParkedStatus := changesStatus && slices.Contains(model.IssueStatusesParked, step.StatusBefore)
+ 	resume := childBefore && changesParkedStatus && status == "todo"
+ 	todoFromTriageOrActive := status == "todo" && (step.StatusBefore == model.IssueStatusTriage || active)

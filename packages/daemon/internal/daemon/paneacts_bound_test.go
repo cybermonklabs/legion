@@ -3,10 +3,12 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -132,18 +134,41 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 }
 
 type heldStore struct {
-	mu    sync.Mutex
-	taken chan struct{}
+	mu                 sync.Mutex
+	taken              chan struct{}
+	trace              string
+	acquired, released atomic.Int64
 }
 
 func newHeldStore() *heldStore { return &heldStore{taken: make(chan struct{}, 8)} }
 
 func (s *heldStore) Lock() {
 	s.mu.Lock()
+	s.record("store_lock_taken", s.acquired.Add(1))
 	s.taken <- struct{}{}
 }
 
-func (s *heldStore) Unlock() { s.mu.Unlock() }
+func (s *heldStore) Unlock() {
+	s.record("store_lock_released", s.released.Add(1))
+	s.mu.Unlock()
+}
+
+func (s *heldStore) record(event string, n int64) {
+	if s.trace != "" {
+		stoppedHelperRecord(s.trace, event, paneusertest.Monotonic(), map[string]any{"n": n})
+	}
+}
+
+func (s *heldStore) missedAtCutoff(helper *stoppedHelperChild) {
+	acquired, released := s.acquired.Load(), s.released.Load()
+	if acquired >= 2 {
+		return
+	}
+	stoppedHelperRecord(s.trace, "missed_at_cutoff", paneusertest.Monotonic(), map[string]any{
+		"store_lock_held": acquired > released, "takes": acquired, "releases": released,
+		"helper_exited": helper.exited.Load(), "helper_reaped": helper.reaped.Load(),
+	})
+}
 
 func (s *heldStore) free() bool {
 	if !s.mu.TryLock() {
@@ -163,25 +188,40 @@ printf '%s\n' '{"kind":"done"}'
 
 //nolint:paralleltest // the stopped act's op has a bound of its own (paneusertest.Bound), and the second act, started once the first holds the lock, has the product's.
 func TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound(t *testing.T) {
+	clock := startStoppedHelperClock(t)
 	product := *paneuser.Bounds[paneuser.OpWorkspace]
 	paneusertest.Bound(t, paneuser.OpWorkspace, paneusertest.RowBound)
 	account := boundRowAccount(t)
 	store := newHeldStore()
+	store.trace = clock.trace
 	request := paneuser.WorkspaceRequest{Act: paneuser.ActRemoveIssue, Workspace: paneuser.WorkspaceAt{Dir: "/state/workspaces/acme/widgets/demo-1"}}
 
-	stopped := paneusertest.StandIn(t, account, paneusertest.Stops(`{"kind":"lock"}`))
+	stopped := paneusertest.StandInTraced(t, account, paneusertest.Stops(`{"kind":"lock"}`), clock.trace)
 	first := make(chan error, 1)
 	go func() {
-		_, err := PaneAct(context.Background(), stopped.Switch, paneuser.OpWorkspace, request, PaneAnswers{Store: store})
+		_, err := PaneAct(context.Background(), stoppedHelperSwitch{clock.trace, "first", stopped.Switch}, paneuser.OpWorkspace, request, PaneAnswers{Store: store})
+		clock.record("first_act_answered", paneusertest.Monotonic(), map[string]any{"error": fmt.Sprint(err)})
 		first <- err
 	}()
 	testwait.Receive(t, "the stopped helper's act to take the store lock", store.taken)
+	pid, ok := stopped.PID()
+	if !ok {
+		t.Fatal("the stopped helper took the store lock and wrote no pid")
+	}
+	helper := watchStoppedHelperChild(t, clock.trace, "stopped_helper", pid)
+	missed := time.AfterFunc(time.Duration(clock.cutoff-paneusertest.Monotonic()), func() { store.missedAtCutoff(helper) })
+	t.Cleanup(func() {
+		if missed.Stop() && paneusertest.Monotonic() >= clock.cutoff {
+			store.missedAtCutoff(helper)
+		}
+	})
 
 	*paneuser.Bounds[paneuser.OpWorkspace] = product
 	second := paneusertest.StandIn(t, account, asksForTheLockAndWaits)
 	finished := make(chan error, 1)
 	go func() {
-		_, err := PaneAct(context.Background(), second.Switch, paneuser.OpWorkspace, request, PaneAnswers{Store: store})
+		_, err := PaneAct(context.Background(), stoppedHelperSwitch{clock.trace, "second", second.Switch}, paneuser.OpWorkspace, request, PaneAnswers{Store: store})
+		clock.record("second_act_answered", paneusertest.Monotonic(), map[string]any{"error": fmt.Sprint(err)})
 		finished <- err
 	}()
 
@@ -191,12 +231,16 @@ func TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound(t *testing.T) {
 		t.Fatalf("the stopped helper's act answered %v, want the end of its bound of %s", err, paneusertest.RowBound)
 	}
 	stopped.Reaped(t)
-	if err := testwait.Receive(t, "the second act's answer", finished); err != nil {
+	if err := testwait.ReceiveWithin(t, time.Until(clock.deadlineAt)-stoppedHelperAnswerSpare, "the second act's answer",
+		"the wait runs past the cutoff so that a late take of the store lock is recorded and checked against it", finished); err != nil {
 		t.Fatalf("the second act on the store lock failed: %v", err)
 	}
+	clock.recordNamespace("namespace_at_end")
+	clock.check(t)
 	if !store.free() {
 		t.Error("the store lock is still held once both acts have answered")
 	}
+	clock.recordProcPasses()
 }
 
 func TestAWaitForTheStoreLockEndsAtTheActsContext(t *testing.T) {

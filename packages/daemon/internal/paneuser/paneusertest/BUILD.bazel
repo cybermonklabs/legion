@@ -2,7 +2,12 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "paneusertest",
-    srcs = ["paneusertest.go"],
+    srcs = [
+        "paneusertest.go",
+        "trace.go",
+        "trace_linux.go",
+        "trace_other.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/paneuser/paneusertest",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
@@ -11,5 +16,6 @@ go_library(
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/testwait",
+        "@org_golang_x_sys//unix",
     ],
 )

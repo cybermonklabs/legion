@@ -1,5 +1,5 @@
 Fault: the daemon treats a temporary outage of the repository service (HTTP 503) as a permanent refusal of the take
-Expect: implementer with temporary outage: Take answered HTTP 409 .*TASK_TAKE_REFUSED
+Expect: (implementer with temporary outage|repository-503): Take answered HTTP 409 .*TASK_TAKE_REFUSED
 diff --git a/packages/daemon/internal/daemon/take_task.go b/packages/daemon/internal/daemon/take_task.go
 index 73c0d4b358f5..720f4fbc7e9f 100644
 --- a/packages/daemon/internal/daemon/take_task.go

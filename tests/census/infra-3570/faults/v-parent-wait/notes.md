@@ -1,7 +1,5 @@
 
-## Joined scenario test (FAULTS-01, 2027-01-02)
-
-# v-parent-wait: joined scenario test
+## Joined scenario test
 
 New file: packages/daemon/internal/daemon/parent_wait_story_test.go, test TestAParentsArchitectWaitsOnItsChildAndClosesItInOneSession (target //packages/daemon/internal/daemon:daemon_test_shard_31).
 One daemon, one real Dispatch (cmd/dispatch on PostgreSQL), the fake runtime, and a test clock (hourClock) injected as the daemon's outbox clock (`outboxNow`), which decides when a declared wait's deadline is due.

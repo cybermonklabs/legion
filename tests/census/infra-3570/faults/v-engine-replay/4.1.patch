@@ -1,0 +1,13 @@
+Fault: the outbox runs an end_session row that a newer start of the same claim superseded, so an end_session row queued before the second run started ends that run
+Expect: the replayed end_session row [0-9]+ or [0-9]+ of the first run reached the running second run
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 2efa0df986d8..2212f8c39b48 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -4701,5 +4701,5 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
+ 			return nil
+ 		}
+-		if last := held.LastStartRow; !workflow.StopActs(row.ID, payload, last, nil) {
++		if last := held.LastStartRow; !workflow.StopActs(row.ID, payload, 0, nil) {
+ 			r.log.Info("outbox "+string(payload.Op)+" superseded by a newer start; finished without acting",
+ 				"row", row.ID, "issue", issue.Key, "role", payload.Role, "phase", issue.Phase, "start-row", last)

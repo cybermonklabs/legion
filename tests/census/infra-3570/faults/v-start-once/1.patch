@@ -1,0 +1,15 @@
+Fault: Dispatch takes a child's move to todo from an architect who does not manage it: the check that the writer is the child's current managing architect is gone
+Expect: another tree's architect's todo of .* in backlog = 200 .*want 403 STATUS_WRITE_NOT_PERMITTED naming \["architect"\]
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
+index f4eb13c..ed6fece 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
+@@ -336,7 +336,7 @@ func refuseAgentStatus(ctx context.Context, q core.Queryer, step core.IssueWrite
+ 	if status != "todo" {
+ 		return core.StatusWriteRefusal(fmt.Sprintf("%s stays %s: only a person or the project's controller can move it to %s.", step.Key, step.StatusBefore, status))
+ 	}
+-	if !before.Architect || !after.Architect {
++	if false {
+ 		if (before.Architect || before.UnprovenArchitectIssue != nil) && (after.Architect || after.UnprovenArchitectIssue != nil) {
+ 			issue := before.UnprovenArchitectIssue
+ 			if before.Architect {

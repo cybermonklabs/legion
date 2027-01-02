@@ -1,5 +1,5 @@
 Fault: an approval on GitHub at the reviewed head stands in for the review's verdict, so the acceptance after it becomes ready with no verdict
-Expect: acceptance slot = \{.*Ready:true.*want ready=false with no verdict yet
+Expect: (?:acceptance slot = \{.*Ready:true.*want ready=false with no verdict yet)|(?:the authored failure did not retain its original verdict or held acceptance)
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
 index 426c680b647c..ebc0bba0e458 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -21,27 +22,88 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The run helper is killed once its child has its own group, so that only the end can reach that
-// group. The separate session starts from inside the target, and the target's leader ignores TERM,
-// so an end that followed the leader's children rather than the session would take it too.
 const aTargetSessionWithTwoGroups = `echo "$$" >"$1"
 exec 3<>"$2"
 "$3" pane-host run <"$2" &
 helper=$!
+echo "run_helper $helper" >>"$6"
 printf '%s\n' "$4" >&3
 until [ -n "$(sed -n 2p "$1")" ]; do sleep 0.02; done
 kill -KILL "$helper"
 wait "$helper"
 setsid sleep 86400 &
 echo "$!" >>"$1"
-trap '' TERM
-exec sleep 86400
+for signal in HUP INT QUIT USR1 USR2 PIPE ALRM TERM CONT TSTP TTIN TTOU; do
+  trap "read -r up _ </proc/uptime; echo $signal \$up >>\"\$5\"" "$signal"
+done
+while :; do
+  sleep 86400 &
+  echo "waiter $!" >>"$6"
+  wait "$!"
+done
 `
 
+const (
+	installedEndLegionEnv   = "LEGION_TEST_INSTALLED_LEGION"
+	installedEndRevisionEnv = "LEGION_TEST_INSTALLED_REVISION"
+)
+
+var installedEndTestedRevision string
+
+func installedEndLegion(t *testing.T) string {
+	t.Helper()
+	path := os.Getenv(installedEndLegionEnv)
+	if path == "" {
+		t.Logf("the installed command is this test executable run as legion (%s is not set); the test executable's revision: %s", installedEndLegionEnv, installedEndStamp())
+		return legionCopy(t)
+	}
+	info, err := os.Stat(path)
+	if err != nil || !filepath.IsAbs(path) || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+		t.Fatalf("%s names %q, which is no absolute executable file (%v)", installedEndLegionEnv, path, err)
+	}
+	want := os.Getenv(installedEndRevisionEnv)
+	if want == "" {
+		t.Fatalf("%s names an installed command, and %s names no revision to hold it to", installedEndLegionEnv, installedEndRevisionEnv)
+	}
+	installedEndHeldToRevision(t, installedEndLegionEnv, path, want)
+	return path
+}
+
+func installedEndStamp() string {
+	if installedEndTestedRevision == "" {
+		return "none stamped"
+	}
+	return installedEndTestedRevision
+}
+
+func installedEndHeldToRevision(t *testing.T, variable, path, want string) {
+	t.Helper()
+	said, err := exec.Command(path, "version").Output()
+	if err != nil {
+		t.Fatalf("the version of the command %s names: %v", variable, err)
+	}
+	line, _, _ := strings.Cut(string(said), "\n")
+	words := strings.Fields(line)
+	if want != "" && (len(words) != 4 || words[0] != "legion" || words[2] != "commit" || words[3] != want) {
+		t.Fatalf("the command %s names says %q, want legion <version> commit %s, the revision under test", variable, line, want)
+	}
+	read, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read the command %s names: %v", variable, err)
+	}
+	held := "held to no revision: " + installedEndRevisionEnv + " is not set"
+	if want != "" {
+		held = "held to " + want
+	}
+	t.Logf("the installed command says %q, sha256 %x, %s; the test executable's revision: %s", line, sha256.Sum256(read), held, installedEndStamp())
+}
+
 type procStat struct {
-	State          string
-	Group, Session int
-	Command        string
+	State                  string
+	Parent, Group, Session int
+	Start                  uint64
+	UID                    int
+	Command                string
 }
 
 func statOf(pid int) (procStat, bool) {
@@ -50,22 +112,96 @@ func statOf(pid int) (procStat, bool) {
 		return procStat{}, false
 	}
 	fields := strings.Fields(paneusertest.StateOf(read))
-	if len(fields) < 4 {
+	if len(fields) < 20 {
 		return procStat{}, false
 	}
+	parent, _ := strconv.Atoi(fields[1])
 	group, _ := strconv.Atoi(fields[2])
 	session, _ := strconv.Atoi(fields[3])
+	start, _ := strconv.ParseUint(fields[19], 10, 64)
+	uid := -1
+	status, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
+	for line := range strings.SplitSeq(string(status), "\n") {
+		if ids, ok := strings.CutPrefix(line, "Uid:"); ok && len(strings.Fields(ids)) > 0 {
+			uid, _ = strconv.Atoi(strings.Fields(ids)[0])
+		}
+	}
 	command, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
-	return procStat{State: fields[0], Group: group, Session: session, Command: strings.ReplaceAll(strings.TrimRight(string(command), "\x00"), "\x00", " ")}, true
+	return procStat{State: fields[0], Parent: parent, Group: group, Session: session, Start: start, UID: uid,
+		Command: strings.ReplaceAll(strings.TrimRight(string(command), "\x00"), "\x00", " ")}, true
 }
 
 func (s procStat) running() bool { return s.State != "Z" && s.State != "X" }
 
+func (s procStat) program() string {
+	words := strings.Fields(s.Command)
+	if len(words) == 0 {
+		return ""
+	}
+	name := filepath.Base(words[0])
+	if name == "sh" {
+		return "sh -c …"
+	}
+	return strings.Join(append([]string{name}, words[1:]...), " ")
+}
+
+type installedEndChild struct {
+	role string
+	pid  int
+	stat procStat
+	seen bool
+}
+
+type installedEndChildren []installedEndChild
+
+func (c *installedEndChildren) record(t *testing.T, role string, pid int) procStat {
+	t.Helper()
+	stat, ok := statOf(pid)
+	if ok {
+		t.Logf("test child %s: pid %d, started %d clock ticks after boot, uid %d, session %d, process group %d, parent %d, state %s, command %q",
+			role, pid, stat.Start, stat.UID, stat.Session, stat.Group, stat.Parent, stat.State, stat.program())
+	} else {
+		t.Logf("test child %s: pid %d, already ended and reaped when read", role, pid)
+	}
+	*c = append(*c, installedEndChild{role: role, pid: pid, stat: stat, seen: ok})
+	return stat
+}
+
+func (c installedEndChildren) left() []string {
+	var left []string
+	for _, child := range c {
+		if stat, ok := statOf(child.pid); ok && child.seen && stat.Start == child.stat.Start {
+			left = append(left, fmt.Sprintf("%s, pid %d: %+v", child.role, child.pid, stat))
+		}
+	}
+	return left
+}
+
+func installedEndRoles(t *testing.T, path string) map[string][]int {
+	t.Helper()
+	read, _ := os.ReadFile(path)
+	roles := map[string][]int{}
+	for line := range strings.SplitSeq(strings.TrimSpace(string(read)), "\n") {
+		role, number, ok := strings.Cut(line, " ")
+		if !ok {
+			continue
+		}
+		pid, err := strconv.Atoi(number)
+		if err != nil {
+			t.Fatalf("%s holds %q, which names no pid", path, line)
+		}
+		roles[role] = append(roles[role], pid)
+	}
+	return roles
+}
+
 func TestTheInstalledEndEndsEveryGroupOfItsSessionAndNoOtherSession(t *testing.T) {
 	t.Parallel()
+	legion := installedEndLegion(t)
 	environ := hostEnviron(t, productBoundsEnv)
 	dir := t.TempDir()
 	pids, input := filepath.Join(dir, "pids"), filepath.Join(dir, "input")
+	signals, started := filepath.Join(dir, "signals"), filepath.Join(dir, "children")
 	if err := syscall.Mkfifo(input, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +212,7 @@ func TestTheInstalledEndEndsEveryGroupOfItsSessionAndNoOtherSession(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := exec.Command("sh", "-c", aTargetSessionWithTwoGroups, "target", pids, input, legionCopy(t), string(run))
+	target := exec.Command("sh", "-c", aTargetSessionWithTwoGroups, "target", pids, input, legion, string(run), signals, started)
 	target.Env = environ
 	target.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := target.Start(); err != nil {
@@ -114,13 +250,17 @@ func TestTheInstalledEndEndsEveryGroupOfItsSessionAndNoOtherSession(t *testing.T
 	if ids[0] != leader {
 		t.Fatalf("test setup: the target session wrote the leader %d, and the process this test started is %d", ids[0], leader)
 	}
+	roles := testwait.Until(t, "the target session's leader to name its run helper and its first waiter", func() (map[string][]int, bool) {
+		roles := installedEndRoles(t, started)
+		return roles, len(roles["run_helper"]) == 1 && len(roles["waiter"]) >= 1
+	})
 	members := []struct {
-		what                string
+		what, command       string
 		pid, group, session int
 	}{
-		{"the target session's leader", leader, leader, leader},
-		{"the target session's second process group", group, group, leader},
-		{"the separate session of the same user", control, control, control},
+		{"the target session's leader", "", leader, leader, leader},
+		{"the target session's second process group", "sleep 86400", group, group, leader},
+		{"the separate session of the same user", "sleep 86400", control, control, control},
 	}
 	testwait.Until(t, "test setup: each process in its group and session (the last read lists their stats)", func() (string, bool) {
 		var read []string
@@ -128,15 +268,28 @@ func TestTheInstalledEndEndsEveryGroupOfItsSessionAndNoOtherSession(t *testing.T
 		for _, m := range members {
 			stat, ok := statOf(m.pid)
 			read = append(read, fmt.Sprintf("%s, pid %d: %+v", m.what, m.pid, stat))
-			every = every && ok && stat.running() && stat.Command == "sleep 86400" && stat.Group == m.group && stat.Session == m.session
+			every = every && ok && stat.running() && (m.command == "" || stat.Command == m.command) && stat.Group == m.group && stat.Session == m.session
 		}
 		return strings.Join(read, "; "), every
 	})
+	var children installedEndChildren
+	leaderStat := children.record(t, "the target session's leader", leader)
+	if stat := children.record(t, "the run helper the leader started and killed", roles["run_helper"][0]); stat.State != "" {
+		t.Errorf("the run helper, pid %d, reads %+v once the leader killed it, want it ended and reaped", roles["run_helper"][0], stat)
+	}
+	children.record(t, "the target session's second process group", group)
+	controlStat := children.record(t, "the separate session of the same user", control)
+	children.record(t, "the leader's first waiter", roles["waiter"][0])
+	if own := os.Getuid(); controlStat.UID != own || leaderStat.UID != own {
+		t.Fatalf("test setup: the separate session's process runs as uid %d and the target's leader as uid %d, want both as this test's uid %d", controlStat.UID, leaderStat.UID, own)
+	}
 
-	refused := startHelper(t, environ, paneuser.OpEnd)
+	refused := startHelperOf(t, legion, environ, paneuser.OpEnd)
+	children.record(t, "the end asked to end the session -1", refused.cmd.Process.Pid)
 	refused.ask(paneuser.Request{Op: paneuser.OpEnd, Path: os.Getenv("PATH"), Body: body(t, paneuser.EndRequest{Session: -1})})
 	var refusal paneuser.ActLine
 	oneAnswer(t, refused, &refusal)
+	t.Logf("the end asked to end the session -1 exited 0 and answered %+v", refusal)
 	if refusal.Kind != paneuser.LineDone || !strings.Contains(refusal.Error, "the session to end is -1") {
 		t.Errorf("the end of the session -1 answered %+v, want a done line that refuses the session -1", refusal)
 	}
@@ -145,15 +298,31 @@ func TestTheInstalledEndEndsEveryGroupOfItsSessionAndNoOtherSession(t *testing.T
 			t.Errorf("%s, pid %d, reads %+v once the end refused the session -1, want it running: a refused end signals nothing", m.what, m.pid, stat)
 		}
 	}
+	read, _ := os.ReadFile(signals)
+	if logged := strings.TrimSpace(string(read)); logged != "" {
+		t.Errorf("the target session's leader logged the signals %q once the end refused the session -1, want none: a refused end signals nothing", logged)
+	}
+	t.Logf("the target session's leader logged no signal once the end refused the session -1")
 
-	ender := startHelper(t, environ, paneuser.OpEnd)
+	ender := startHelperOf(t, legion, environ, paneuser.OpEnd)
+	children.record(t, "the end asked to end the target session", ender.cmd.Process.Pid)
 	ender.ask(paneuser.Request{Op: paneuser.OpEnd, Path: os.Getenv("PATH"), Body: body(t, paneuser.EndRequest{Session: leader})})
 	var ended paneuser.ActLine
 	oneAnswer(t, ender, &ended)
+	t.Logf("the end asked to end the session %d exited 0 and answered %+v", leader, ended)
 	if ended.Kind != paneuser.LineDone || ended.Error != "" {
 		t.Errorf("the end of the session %d answered %+v, want a done line with no error", leader, ended)
 	}
 	testwait.Receive(t, "the target session's leader to be ended and reaped", reaped)
+	if status, ok := target.ProcessState.Sys().(syscall.WaitStatus); !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
+		t.Errorf("the target session's leader ended with %v, want it killed: it outlives the TERM it logs", target.ProcessState)
+	}
+	read, _ = os.ReadFile(signals)
+	if logged := strings.TrimSpace(string(read)); !strings.Contains(logged, "TERM") {
+		t.Errorf("the target session's leader logged %q by the time the end of its session answered, want the TERM that end sends: a log that misses it would miss one from the refused end too", logged)
+	} else {
+		t.Logf("the target session's leader ended with %v and logged %q from the end of its session", target.ProcessState, logged)
+	}
 	testwait.Until(t, fmt.Sprintf("the target session's second process group, pid %d, to be ended and reaped (the last read is its stat)", group), func() (procStat, bool) {
 		stat, ok := statOf(group)
 		return stat, !ok
@@ -161,6 +330,22 @@ func TestTheInstalledEndEndsEveryGroupOfItsSessionAndNoOtherSession(t *testing.T
 	if stat, ok := statOf(control); !ok || !stat.running() || stat.Session != control {
 		t.Errorf("the separate session %d reads %+v once the end of the session %d answered, want it running: an end takes its own session alone", control, stat, leader)
 	}
+	if stat, ok := statOf(control); ok && stat.Start == controlStat.Start {
+		_ = syscall.Kill(control, syscall.SIGKILL)
+	}
+	testwait.Until(t, fmt.Sprintf("the separate session's process, pid %d, to be reaped once this test killed it after the end (the last read is its stat)", control), func() (procStat, bool) {
+		stat, ok := statOf(control)
+		return stat, !ok || stat.Start != controlStat.Start
+	})
+	t.Logf("the separate session's process, pid %d, was killed by this test and reaped after it outlived the end", control)
+	for _, waiter := range installedEndRoles(t, started)["waiter"][1:] {
+		children.record(t, "a later waiter of the leader", waiter)
+	}
+	testwait.Until(t, "every test child to be ended and reaped (the last read lists those still there)", func() (string, bool) {
+		left := children.left()
+		return strings.Join(left, "; "), len(left) == 0
+	})
+	t.Logf("every one of the %d test children was ended and reaped", len(children))
 }
 
 //nolint:paralleltest // each row gives the run op a bound of its own (paneusertest.Bound).

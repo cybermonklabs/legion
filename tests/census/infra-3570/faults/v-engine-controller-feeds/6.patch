@@ -1,5 +1,5 @@
 Fault: the pi-legion plugin adds the person-request issue list it reads from Dispatch to the controller's first prompt after a tool result, such as the one after a cancelled stuck call
-Expect: Expected to not contain: "Fresh board item
+Expect: "the key LEGION-1"
 diff --git a/packages/pi-legion/extensions/legion.ts b/packages/pi-legion/extensions/legion.ts
 index a7ac888ba8d5..00af50212a6d 100644
 --- a/packages/pi-legion/extensions/legion.ts

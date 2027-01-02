@@ -1,0 +1,13 @@
+Fault: the daemon's task reconcile reads a root at testing as stopped, so the architect's ordinary display move releases the working agent
+Expect: the working implementer lost its process after the architect's display move
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index 0e6a7f2..472ae84 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -4521,5 +4521,5 @@ func passingOverMarker(body string) (int64, string) {
+ func taskIssueStopped(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts) bool {
+ 	managed := snapshot.Labeled || snapshot.Parent != nil
+-	return local.stoppedBy != "" || dispatch.Parked(snapshot.Status) || !managed && snapshot.Status != "done"
++	return local.stoppedBy != "" || dispatch.Parked(snapshot.Status) || snapshot.Status == "testing" || !managed && snapshot.Status != "done"
+ }
+ 
