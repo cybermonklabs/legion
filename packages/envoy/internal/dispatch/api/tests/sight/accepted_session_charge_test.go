@@ -873,12 +873,12 @@ func TestARepeatOfACommittedRunIsChargedToTheSessionTheRunStored(t *testing.T) {
 		}
 	})
 
-	t.Run("a repeat of a message whose recovery point this build cannot read, answered RECOVERY_UNREADABLE", func(t *testing.T) {
+	t.Run("a repeat of a message whose recovery point names a post that is not found", func(t *testing.T) {
 		rig := newSharesRig(t)
 		handler, stored, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A message of a later build", "A spec")
+		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A message whose post is not found", "A spec")
 		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
-		const key = "a-keyed-message-of-a-later-build"
+		const key = "a-keyed-message-whose-post-is-not-found"
 		write := func() *http.Request {
 			req := chargedRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", token.Token,
 				map[string]any{"body": "A post on the issue.", "actor": namedActor})
@@ -892,11 +892,11 @@ func TestARepeatOfACommittedRunIsChargedToTheSessionTheRunStored(t *testing.T) {
 			}
 		}
 		apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated).Send(t, write(), namedSession)
-		change(`update request_keys set recovery = jsonb_set(recovery, '{message_id}', to_jsonb(gen_random_uuid()::text))
+		change(`update request_keys set recovery = jsonb_set(recovery, '{comment_id}', to_jsonb(gen_random_uuid()::text))
 			where idempotency_key = $1 and status = 201`)
-		apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusServiceUnavailable).Send(t, write(), namedSession)
+		apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusNotFound).Send(t, write(), namedSession)
 		change(`update request_keys set charged_session = null where idempotency_key = $1`)
-		apitest.MeasureCharges(handler, rig.logged, rig.charged, "token", http.StatusServiceUnavailable).Send(t, write(), token.ID)
+		apitest.MeasureCharges(handler, rig.logged, rig.charged, "token", http.StatusNotFound).Send(t, write(), token.ID)
 	})
 
 	t.Run("a repeat of a resolve whose person may no longer read the ask, and a first resolve there", func(t *testing.T) {

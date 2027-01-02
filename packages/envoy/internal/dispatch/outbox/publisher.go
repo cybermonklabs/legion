@@ -1997,14 +1997,11 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	}
 	d.intentTargets, d.commentID = intentTargetsOf(eventIntents), intentCommentOf(eventIntents)
 	d.lostAnswers = lostAnswersOf(eventIntents)
-	// Add one destination per pending attempt-1 delivery intent of this event that this build
-	// relays and whose place no later attempt has, BEFORE any other copy of the event so
-	// that on any shared session chain the intent goes first and other copies follow behind it (D4).
 	for _, ei := range eventIntents {
 		if ei.intent.State != model.IntentPending {
 			d.accountedIntents = append(d.accountedIntents, ei.intent.ID)
 		}
-		if ei.laterRelease || ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.leftToLater {
+		if ei.intent.Attempt != 1 || ei.intent.State != model.IntentPending || ei.leftToLater {
 			continue
 		}
 		intentCopy := ei.intent

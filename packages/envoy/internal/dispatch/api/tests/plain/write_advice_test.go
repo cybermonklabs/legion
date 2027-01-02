@@ -970,7 +970,7 @@ func TestWriteAdviceFailureDoesNotAbortWrite(t *testing.T) {
 	}
 	var messages int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from messages where issue_key = $1 and body = 'must still commit'
+		select count(*) from comments where issue_key = $1 and body = 'must still commit'
 	`, issue.Key).Scan(&messages); err != nil {
 		t.Fatalf("count committed messages: %v", err)
 	}
