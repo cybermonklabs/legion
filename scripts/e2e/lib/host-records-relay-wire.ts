@@ -30,17 +30,22 @@ async function behindIn(managers: readonly Awaited<ReturnType<typeof jetstreamMa
     const others: Json[] = cluster?.replicas ?? [];
     if (!cluster?.leader || others.length !== copies - 1 || others.some((each) => each.current !== true || each.offline === true || (each.lag ?? 0) > mostBehind)) behind.push(name);
   };
-  for (const manager of managers) {
+  for (const [place, manager] of managers.entries()) {
+    const before = asked;
     for await (const name of await manager.streams.names()) {
       const stream = (await manager.streams.info(name)) as unknown as Json;
       const copies = stream.config.num_replicas as number;
       if (copies > 1) judge(name, copies, stream.cluster, 0);
+      const heard = new Set<string>();
       for await (const each of manager.consumers.list(name)) {
         const consumer = each as unknown as Json;
+        heard.add(consumer.name);
         const own = consumer.config.num_replicas || (consumer.config.durable_name ? copies : 1);
         if (own > 1) judge(`${name}/${consumer.name}`, own, consumer.cluster, Number.POSITIVE_INFINITY);
       }
+      if (heard.size < (stream.state.consumer_count ?? 0)) behind.push(`${name}: ${heard.size} of ${stream.state.consumer_count} consumers answered`);
     }
+    if (asked === before) behind.push(`no store of the account ${place + 1} answered`);
   }
   return { asked, behind };
 }
