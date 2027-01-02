@@ -2809,7 +2809,10 @@ Production supplies one row for each call that the grant of `catchup-store` publ
 At either step the account that holds `ENVOY_MAILBOXES` exports the live names of the stored copies, `envoy.live.session.>`, to `CLIENTS` alone.
 `CatchupStreamSubjects` supplies capture-validation facts, not stream provisioning; the notification stream captures `notifications.envoy.list.*`, `notifications.envoy.deadletter.*.*` and `notifications.envoy.notice.>` only once the topology Job has added them (`ENVOY_TOPOLOGY_ADD_LANES`).
 
-`ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
+`ROLE`, the account of the role service's storage identity and of the tool that moves role groups, has no JetStream: each entry of `natsgrant.RoleStorage` and `natsgrant.RoleMove` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
+Of the two, `role-move` alone may write the cutoffs of a move in the notification stream (`notifications.envoy.kept.cutoff.>`).
+An answer of the server that `role-storage` aims at such a subject returns through a service import, and the server does not store such an answer; `TestEachImportCarriesOnlyItsDeclaredOperation` holds that at both steps with another subject of the same stream.
+The shared account is accepted, because `role-storage` belongs to the role service, no agent can read its key, and it can purge the role mail already.
 Nothing crosses from `ROLE` to the live subject of a session: the role service's other login, `role-service` in `CLIENTS`, tells a session that mail waits.
 Its stores `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3` move into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`.
 At that cut `CLIENTS` imports of the role service's stores only the requests that a listener's entry allows (`natsgrant.RoleListener`): the info and the stored-message get of `KV_envoy_role_groups` and `KV_envoy_role_groups_copy`, and the info of `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and each of `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`.
@@ -2898,7 +2901,7 @@ Role mail stands in the four numbered streams alone.
 
 Each of them also holds its operator user and a place for the login of its backup, `backup-<account>`, and has a reader account, `READER_<account>`.
 
-The logins stand in seven accounts without stores:
+The logins stand in eight accounts without stores:
 
 | Account | Who stands there |
 | --- | --- |
@@ -2906,9 +2909,12 @@ The logins stand in seven accounts without stores:
 | `CLIENTS` | `catchup-answer`, `role-service`, `fanout-answer`, Dispatch, the operator's `service`, the audit reader |
 | `CATCHUP_STORE` | `catchup-store` |
 | `ROLE` | `role-storage` |
+| `ROLE_MOVE` | `role-move` |
 | `FANOUT` | `fanout`, the login with which fan-out stores |
 | `TOPOLOGY` | the job that makes the stores |
 | `STEPDOWN` | the login that moves a store's leader |
+
+`role-move`, the login of the tool that moves role groups, stands apart from `role-storage`: in one account it could have an answer of the server delivered to the call with which the role service empties the leases or the successions.
 
 A kind of login without a row has no place on these servers, and the auth service refuses it there.
 Nobody gets a right for repairs there from a maintenance stop, so `hold-census` has no place either.

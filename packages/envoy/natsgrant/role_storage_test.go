@@ -169,11 +169,11 @@ func TestTheRoleStorageGrantRefusesByName(t *testing.T) {
 func TestOnlyTheNamedWritersPublishInTheRoleServicesBuckets(t *testing.T) {
 	t.Parallel()
 	for bucket, writers := range map[string][]string{
-		bus.RoleLeasesBucket:     {"RoleStorage()", "Operator(held)"},
+		bus.RoleLeasesBucket:     {"RoleStorage()", "RoleMove()", "Operator(held)"},
 		bus.RoleSuccessionBucket: {"RoleStorage()"},
-		bus.RoleGroupsBucket:     {"RoleStorage()"},
-		bus.RoleGroupsCopyBucket: {"RoleStorage()"},
-		bus.RoleOutcomesBucket:   {"RoleStorage()"},
+		bus.RoleGroupsBucket:     {"RoleStorage()", "RoleMove()"},
+		bus.RoleGroupsCopyBucket: {"RoleStorage()", "RoleMove()"},
+		bus.RoleOutcomesBucket:   {"RoleStorage()", "RoleMove()"},
 	} {
 		var publish []string
 		for name, grant := range grantTable(t) {

@@ -34,6 +34,9 @@ func RoleMailboxCutoffSubject(stream uint64, group CutoffGroup, number, message 
 	return fmt.Sprintf("%s%d", roleMailboxCutoff(stream, group, number), message)
 }
 
+// RoleMailboxCutoffs takes every message of every cutoff in a stream of role mail, after the stream's prefix.
+const RoleMailboxCutoffs = cutoffWord + "*.n.*"
+
 // RoleMailboxCutoffFilter takes every message of one cutoff in a stream of role mail, for the condition of
 // a write.
 func RoleMailboxCutoffFilter(stream uint64, group CutoffGroup, number uint64) string {
