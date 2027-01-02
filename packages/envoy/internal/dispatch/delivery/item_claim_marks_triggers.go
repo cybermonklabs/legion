@@ -270,7 +270,7 @@ begin
     end if;
     v_cited := array(select distinct ` + store.GitHubItemNamed("u.url") + ` from unnest(v_urls) u(url) where ` + store.GitHubItemOfLink("u.url") + ` is not null);
     -- Every row of the statement is in before the first lock, so the order in which a server stores its links makes no difference.
-    if tg_op = 'INSERT' then
+    if tg_op <> 'DELETE' then
         ` + strings.ReplaceAll(store.SaveValueLocksSQL("issue_external_links", "v_cited"), "\n", "\n        ") + `
     end if;
     with urls as materialized (

@@ -25,8 +25,8 @@ type PullRequestSight struct {
 	Held   bool
 }
 
-const (
-	gitHubItemOfLink = `substring(lower(link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#]+/(?:issues|pull)/[1-9][0-9]*)(?:[/?#\s].*)?$')`
+var (
+	gitHubItemOfLink = store.GitHubItemOfLink("link.url")
 
 	pullRequestIssuesSQL = `
 	with names as materialized (select asked, name from public.pull_request_repository_names($1::text[])),

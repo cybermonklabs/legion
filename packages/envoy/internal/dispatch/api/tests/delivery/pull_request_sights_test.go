@@ -3,6 +3,7 @@
 package delivery_test
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -76,6 +78,31 @@ func TestEachStoredTieToAnIssueDecidesWhoSeesAPullRequest(t *testing.T) {
 		byHead: {Held: true}, byLink: {Held: true}, byTitle: {Held: true}, byBranch: {Held: true},
 		byNothing: {}, ofHub: {Held: true}, linkedByHub: {Held: true},
 	})
+}
+
+// TestALinkThatIsStoredAsTypedIsFoundByTheSearch: a write leaves a link in a usual form as it is typed, and the search for its
+// pull request finds each of these forms, so a link of VAULT's issue hides the pull request.
+func TestALinkThatIsStoredAsTypedIsFoundByTheSearch(t *testing.T) {
+	t.Parallel()
+	database := newVaultAndHub(t)
+	var numbers []int
+	for i, form := range []string{
+		"https://github.com/acme/web/pull/%d", "http://github.com/acme/web/issues/%d", "https://www.github.com/acme/web/pull/%d",
+		"https://me@github.com/acme/web/pull/%d", "https://github.com:443/acme/web/pull/%d", "HTTPS://WWW.GitHub.com/Acme/Web/pull/%d/",
+		"https://github.com/acme/web/pull/%d/files", "https://github.com/acme/web/pull/%d?w=1", "https://github.com/acme/web/issues/%d#issuecomment-4001",
+		"https://github.com/acme/web.git/pull/%d", " https://github.com/acme/web/pull/%d and words",
+	} {
+		number := 201 + i
+		typed := fmt.Sprintf(form, number)
+		if stored := refs.StoredLink(typed); stored != typed {
+			t.Errorf("%q is stored as %q, want it as it is typed", typed, stored)
+		}
+		apitest.SeedExec(t, database, "the link "+typed, `insert into issue_external_links (issue_key, url, kind) values ('VAULT-1', $1, 'url')`, typed)
+		requireSights(t, database, "a viewer outside VAULT, by the link "+typed, outsideVault, []int{number}, map[int]core.PullRequestSight{number: {Hidden: true}})
+		numbers = append(numbers, number)
+	}
+	apitest.SeedExec(t, database, "no link of VAULT's issue", `delete from issue_external_links`)
+	requireSights(t, database, "a viewer outside VAULT, without the links", outsideVault, numbers, map[int]core.PullRequestSight{})
 }
 
 // TestATieThatOnlyTheDeliveryRecordHasDecidesNothing: a row of the delivery record that names an issue of VAULT,
