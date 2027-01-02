@@ -19,6 +19,7 @@ go_library(
         "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/rolemove",
+        "//packages/envoy/internal/rolemove/atleader",
         "//packages/envoy/internal/rolenotice",
         "//packages/envoy/internal/rolerecord",
         "//packages/envoy/internal/session",
@@ -36,7 +37,10 @@ go_library(
 go_test(
     name = "listenerside_test",
     size = "small",
-    srcs = ["side_test.go"],
+    srcs = [
+        "side_test.go",
+        "silence_test.go",
+    ],
     embed = [":listenerside"],
     deps = [
         "//packages/envoy/consumernames",
@@ -45,7 +49,9 @@ go_test(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/rolemove",
+        "//packages/envoy/internal/rolemovetest",
         "//packages/envoy/internal/rolenotice",
+        "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/testnats",
