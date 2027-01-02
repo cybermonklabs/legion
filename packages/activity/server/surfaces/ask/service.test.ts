@@ -1,13 +1,14 @@
 import { afterAll, expect } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { markRow, useRowGuard } from "@legion/test-fixtures/deadline";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { askJobSchema } from "../../../shared/ask";
 import { start } from "../../index";
 import { openModel } from "../../model";
-import { processRowWithSetup } from "../../process-row";
+import { processRowMs, processRowWithSetup } from "../../process-row";
 import { childProcesses } from "../../service.fixture";
 import { storeAnswer, withReplicaFixture } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
@@ -110,6 +111,133 @@ async function startAsk(
     await store.stop(true);
     throw cause;
   }
+}
+
+// Each start of the service waits about a second for its read worker process, so the rows share
+// one service; only the shutdown row, which stops its service, starts its own. A row ends only when
+// every Ask launcher it started has closed, so the next row finds no question holding a slot. A
+// row that does not finish stops the service, and the next row starts a new one. The services'
+// files outlive the rows, so they are not in a row's temporary directory; the last hook removes
+// them.
+let sharedLaunch: Promise<LaunchFixture> | undefined;
+/** The shutdown row's own service, started while the file loads; the row takes it once. */
+let ownLaunch: Promise<LaunchFixture> | undefined;
+const serviceDirectories: string[] = [];
+function serviceDirectory() {
+  const directory = mkdtempSync(join(root, "activity-ask-service-"));
+  serviceDirectories.push(directory);
+  return directory;
+}
+const answerEveryRead = () => storeAnswer("");
+/** How the store answers the shared service's reads; each row starts with `answerEveryRead`. */
+let storeReply: (request: Request) => Response | Promise<Response> = answerEveryRead;
+function sharedLaunchFixture() {
+  sharedLaunch ??= launchFixture(serviceDirectory(), (request) => storeReply(request));
+  return sharedLaunch;
+}
+/** A row's setup: the shared service, or why it did not start; the next row then starts anew. */
+function takeSharedLaunch() {
+  const starting = sharedLaunchFixture();
+  return starting.catch((cause: unknown) => {
+    if (sharedLaunch === starting) sharedLaunch = undefined;
+    throw cause;
+  });
+}
+function takeOwnLaunch() {
+  const started = ownLaunch ?? launchFixture();
+  ownLaunch = undefined;
+  return started;
+}
+afterAll(async () => {
+  const started = [sharedLaunch, ownLaunch];
+  sharedLaunch = ownLaunch = undefined;
+  try {
+    // A start that failed is reported by the row that awaits it.
+    await Promise.all(
+      started.map((launch) =>
+        launch?.then(
+          (fixture) => fixture.dispose(),
+          () => undefined
+        )
+      )
+    );
+  } finally {
+    for (const directory of serviceDirectories.splice(0))
+      rmSync(directory, { recursive: true, force: true });
+  }
+});
+// A start takes more than 4 s of the 5 s guard that a row's setup has on a loaded host, and no
+// row tests it, so both services start here, outside any row's hook, under the guard for process
+// work. A row that awaits a start that failed reports why.
+markRow();
+useRowGuard(processRowMs);
+ownLaunch = launchFixture(serviceDirectory());
+await Promise.allSettled([sharedLaunchFixture(), ownLaunch]);
+
+type SharedRowOptions = {
+  /** The row's limit is the package's default of 5 seconds rather than the process row limit. */
+  useDefaultTimeout?: boolean;
+  /** The row leaves the service unfit for later rows, so the service stops after it. */
+  stopsService?: boolean;
+};
+
+/** The shared rows registered but not yet run, so the last of them starts no replacement. */
+let sharedRowsLeft = 0;
+
+function sharedLaunchRow(
+  name: string,
+  body: (fixture: LaunchFixture) => Promise<void>,
+  { useDefaultTimeout = true, stopsService = false }: SharedRowOptions = {}
+) {
+  let finished = false;
+  sharedRowsLeft++;
+  processRowWithSetup(
+    name,
+    takeSharedLaunch,
+    async (fixture) => {
+      finished = false;
+      // Ask starts each question process from a launcher Worker, and holds the question's slot
+      // until that Worker closes.
+      const launchers = new Set<Worker>();
+      const WorkerClass = globalThis.Worker;
+      globalThis.Worker = class extends WorkerClass {
+        constructor(script: string | URL, options?: WorkerOptions) {
+          super(script, options);
+          launchers.add(this);
+          this.addEventListener("close", () => launchers.delete(this), { once: true });
+        }
+      };
+      try {
+        await body(fixture);
+      } finally {
+        globalThis.Worker = WorkerClass;
+      }
+      await until("every Ask launcher of the row to close", () => launchers.size === 0);
+      finished = true;
+    },
+    async (fixture) => {
+      fixture.release();
+      storeReply = answerEveryRead;
+      sharedRowsLeft--;
+      if (finished && !stopsService) return;
+      // The row may leave a question that holds a slot, so its service stops here. The next row's
+      // service starts while this one stops, so no row's setup waits for a whole start.
+      sharedLaunch = undefined;
+      if (sharedRowsLeft === 0) return await fixture.dispose();
+      const replacement = sharedLaunchFixture();
+      try {
+        await fixture.dispose();
+      } catch (cause) {
+        if (sharedLaunch === replacement) sharedLaunch = undefined;
+        await replacement.then(
+          (started) => started.dispose(),
+          () => undefined
+        );
+        throw cause;
+      }
+    },
+    { useDefaultTimeout }
+  );
 }
 
 sharedLaunchRow(
@@ -261,87 +389,6 @@ async function launchFixture(
 }
 
 type LaunchFixture = Awaited<ReturnType<typeof launchFixture>>;
-
-// Each start of the service waits about a second for its read worker process, so the rows share
-// one service; only the shutdown row, which stops its service, starts its own. A row ends only when
-// every Ask launcher it started has closed, so the next row finds no question holding a slot. A
-// row that does not finish stops the service, and the next row starts a new one. The service's
-// files outlive the rows, so they are not in a row's temporary directory; the last hook removes
-// them.
-let sharedLaunch: Promise<LaunchFixture> | undefined;
-const sharedDirectories: string[] = [];
-const answerEveryRead = () => storeAnswer("");
-/** How the store answers the shared service's reads; each row starts with `answerEveryRead`. */
-let storeReply: (request: Request) => Response | Promise<Response> = answerEveryRead;
-function sharedLaunchFixture() {
-  if (sharedLaunch) return sharedLaunch;
-  const directory = mkdtempSync(join(root, "activity-ask-shared-"));
-  sharedDirectories.push(directory);
-  const starting = launchFixture(directory, (request) => storeReply(request));
-  sharedLaunch = starting;
-  starting.catch(() => {
-    if (sharedLaunch === starting) sharedLaunch = undefined;
-  });
-  return starting;
-}
-afterAll(async () => {
-  const shared = sharedLaunch;
-  sharedLaunch = undefined;
-  try {
-    if (shared) await (await shared).dispose();
-  } finally {
-    for (const directory of sharedDirectories.splice(0))
-      rmSync(directory, { recursive: true, force: true });
-  }
-});
-
-type SharedRowOptions = {
-  /** The row's limit is the package's default of 5 seconds rather than the process row limit. */
-  useDefaultTimeout?: boolean;
-  /** The row leaves the service unfit for later rows, so the service stops after it. */
-  stopsService?: boolean;
-};
-
-function sharedLaunchRow(
-  name: string,
-  body: (fixture: LaunchFixture) => Promise<void>,
-  { useDefaultTimeout = true, stopsService = false }: SharedRowOptions = {}
-) {
-  let finished = false;
-  processRowWithSetup(
-    name,
-    sharedLaunchFixture,
-    async (fixture) => {
-      finished = false;
-      // Ask starts each question process from a launcher Worker, and holds the question's slot
-      // until that Worker closes.
-      const launchers = new Set<Worker>();
-      const WorkerClass = globalThis.Worker;
-      globalThis.Worker = class extends WorkerClass {
-        constructor(script: string | URL, options?: WorkerOptions) {
-          super(script, options);
-          launchers.add(this);
-          this.addEventListener("close", () => launchers.delete(this), { once: true });
-        }
-      };
-      try {
-        await body(fixture);
-      } finally {
-        globalThis.Worker = WorkerClass;
-      }
-      await until("every Ask launcher of the row to close", () => launchers.size === 0);
-      finished = true;
-    },
-    async (fixture) => {
-      fixture.release();
-      storeReply = answerEveryRead;
-      if (finished && !stopsService) return;
-      sharedLaunch = undefined;
-      await fixture.dispose();
-    },
-    { useDefaultTimeout }
-  );
-}
 
 sharedLaunchRow(
   "the Ask POST answers within 300 ms while the process launch stalls",
@@ -516,7 +563,7 @@ for (const action of ["cancel", "shutdown"] as const) {
   // The shutdown row stops its service, so it has one of its own.
   if (action === "cancel") sharedLaunchRow(name, stopsLateProcess);
   else
-    processRowWithSetup(name, launchFixture, stopsLateProcess, (fixture) => fixture.dispose(), {
+    processRowWithSetup(name, takeOwnLaunch, stopsLateProcess, (fixture) => fixture.dispose(), {
       useDefaultTimeout: true,
     });
 }
