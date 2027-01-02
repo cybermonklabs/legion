@@ -82,6 +82,8 @@ func TestAMoveGivesAnItemItsNewProjectInEachSearchTable(t *testing.T) {
 			switch {
 			case item.inConversation && item.id == file:
 				want = fmt.Sprintf("no row | %s | no copy", project)
+			case item.searched == "message":
+				want = fmt.Sprintf("no row | %s | %s", project, copied)
 			case item.inConversation:
 				want = fmt.Sprintf("%s labelled none | %s | no copy", project, project)
 			}
