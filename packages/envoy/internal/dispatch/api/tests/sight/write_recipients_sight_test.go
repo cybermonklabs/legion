@@ -319,9 +319,23 @@ func TestAWriteNamesNativeFollowersToWhoSeesThem(t *testing.T) {
 	w.interestsDown.Store(false)
 	apitest.SeedExec(t, w.Rig.Database, "one native agent is the limited member's own and used a login that names the project",
 		`insert into agent_sessions (id, target_project_keys, person) values ($1, array[$2::text], $3)`, nativeOfSeen, apitest.SightSeen, apitest.SightRestricted)
-	got := recipientsOf(t, w.commented(t, apitest.SightRestricted, "role:"+roleHeld, uuid.NewString()))
-	if want := []model.WriteRecipient{{Kind: "role", ID: roleHeld, State: "will_keep"}, subscribed(nativeOfSeen)}; got.Known || !reflect.DeepEqual(got.Items, want) {
-		t.Errorf("a comment of a limited member names %s, want known false and, of who follows, the agent alone whose login names the project: %s", asJSON(t, got), asJSON(t, want))
+	kept := model.WriteRecipient{Kind: "role", ID: roleHeld, State: "will_keep"}
+	for _, step := range []struct {
+		name   string
+		signIn bool
+		want   []model.WriteRecipient
+	}{
+		{"where only their token named the native agent", false, []model.WriteRecipient{kept}},
+		{"where they signed in to the native agent", true, []model.WriteRecipient{kept, subscribed(nativeOfSeen)}},
+	} {
+		if step.signIn {
+			if _, err := access.TieSession(t.Context(), w.Rig.Database.Pool, nativeOfSeen, apitest.SightRestricted, access.ProofHeld); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := recipientsOf(t, w.commented(t, apitest.SightRestricted, "role:"+roleHeld, uuid.NewString())); got.Known || !reflect.DeepEqual(got.Items, step.want) {
+			t.Errorf("a comment of a limited member, %s, names %s, want known false and %s", step.name, asJSON(t, got), asJSON(t, step.want))
+		}
 	}
 }
 
