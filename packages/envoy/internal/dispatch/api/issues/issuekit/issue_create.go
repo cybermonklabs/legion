@@ -659,6 +659,8 @@ func (s *Server) openIssueCreate(
 		if opened.trees, err = s.LockDependencyWrite(ctx, tx, createTrees(parentKey, blockers), apicode.DependencyCycle); err != nil {
 			return opened, err
 		}
+	} else if err := treelocks.Mark(ctx, tx, true); err != nil {
+		return opened, err
 	}
 	if parentKey != "" {
 		if opened.parentProject, opened.parentAssignee, err = ReadCreateParent(ctx, tx, callerProject, parentKey); err != nil {

@@ -133,7 +133,7 @@ const earlierBuildAdmit = `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
 			legion_state_intake)
-		values ($1, 'c0', 'build-c0', '{}', 0, 0, '', false, 1, 1)
+		values ($1, 'c0', 'build-c0', '{}', 25, 25, '', false, 1, 1)
 		on conflict (instance) do update set heartbeat_at = now()
 		returning instance
 	), keywords as (
@@ -348,7 +348,7 @@ func (rig *fenceRig) earlierFenceBuilds(t *testing.T) int {
 func (rig *fenceRig) checkingRegistration(t *testing.T, clk *clocktest.Fake, admission *fenceBarrier) *processes.Registration {
 	t.Helper()
 	instance := processes.Instance{
-		Commit: "c1", DashboardBuild: "build-c1", SigningKeys: []string{"k0"}, Clock: clk,
+		SchemaVersion: 25, Commit: "c1", DashboardBuild: "build-c1", SigningKeys: []string{"k0"}, Clock: clk,
 		HeartbeatTimeout: apitest.PastTheRun,
 	}
 	if beatPIDs := rig.beatPIDs; beatPIDs != nil {
@@ -968,8 +968,8 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 		t.Fatalf("this build's fence registration beside a fence: %v", err)
 	}
 	if _, err := thisBuild.Exec(ctx, `
-		insert into server_processes (instance, commit, owner_lock_protocol, legion_state_intake)
-		values ($1, 'c1', 1, 1)`, checking); err != nil {
+		insert into server_processes (instance, commit, owner_lock_protocol, legion_state_intake, schema_version)
+		values ($1, 'c1', 1, 1, 25)`, checking); err != nil {
 		_ = thisBuild.Rollback(ctx)
 		t.Fatalf("this build's registration beside a fence: %v, want it admitted", err)
 	}
@@ -2279,7 +2279,7 @@ func TestARefusedConditionalEditStoresNothingAndGivesItsTurnBack(t *testing.T) {
 	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
 	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.issues[fenceTestProject], "notes.md", "before\n").Artifact.ID
 	edit := func(epoch int64, with string) *http.Request {
-		return rig.daemonWrite(t, http.MethodPost, "/api/v1/artifacts/"+notes+"/edits", epoch, map[string]any{
+		return rig.daemonWrite(t, http.MethodPost, "/api/v2/artifacts/"+notes+"/edits", epoch, map[string]any{
 			"ops":          []map[string]string{{"op": "replace", "find": "before", "with": with}},
 			"precondition": map[string]string{"document": apitest.ReadDocumentPrecondition(t, rig.Handler, notes).Token},
 			"actor":        apitest.DaemonSessionOf(fenceTestProject),

@@ -1042,7 +1042,7 @@ func TestADatabaseSilentAfterTheDrainDoesNotHoldTheExitPastItsDeadline(t *testin
 		t.Fatalf("parse the signing key: %v", err)
 	}
 	registration, err := processes.Register(ctx, pool, processes.Instance{
-		Commit: "test", SigningKeys: keys.Fingerprints(), Clock: clocktest.Held(),
+		SchemaVersion: 25, Commit: "test", SigningKeys: keys.Fingerprints(), Clock: clocktest.Held(),
 	}, nil)
 	if err != nil {
 		t.Fatalf("register the server process: %v", err)
@@ -1113,7 +1113,7 @@ func TestAStopPastItsExitDeadlineStillDeletesItsRegistryRow(t *testing.T) {
 		t.Fatalf("parse the signing key: %v", err)
 	}
 	registration, err := processes.Register(ctx, database.Pool, processes.Instance{
-		Commit: "test", SigningKeys: keys.Fingerprints(), Clock: clocktest.Held(),
+		SchemaVersion: 25, Commit: "test", SigningKeys: keys.Fingerprints(), Clock: clocktest.Held(),
 	}, nil)
 	if err != nil {
 		t.Fatalf("register the server process: %v", err)
@@ -2140,6 +2140,11 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	}
 	var process *dispatchProcess
 	t.Cleanup(func() {
+		if process != nil {
+			keepFailedOutput(t, process)
+		}
+	})
+	t.Cleanup(func() {
 		if process != nil && !options.EarlierBuild {
 			process.requireListedOutsideTurn(t)
 		}
@@ -2151,6 +2156,27 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	process.host = environment["DISPATCH_LISTEN_HOST"]
 	process.port, process.database, process.databaseURL, process.budget = port, config.Database, databaseURL, budget
 	return process
+}
+
+func keepFailedOutput(t *testing.T, process *dispatchProcess) {
+	root := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if !t.Failed() || process.Process == nil || root == "" {
+		return
+	}
+	exited := "exited"
+	select {
+	case <-process.Exited:
+	default:
+		exited = "still running: its output may be cut"
+	}
+	name := fmt.Sprintf("dispatch-output-%s-%d.log", strings.ReplaceAll(t.Name(), "/", "_"), process.Cmd.Process.Pid)
+	text := fmt.Sprintf("test %s\npid %d\nport %d\ndatabase %s\nprocess %s\n----\n%s",
+		t.Name(), process.Cmd.Process.Pid, process.port, process.database, exited, process.Output.String())
+	if err := os.WriteFile(filepath.Join(root, name), []byte(text), 0o644); err != nil {
+		t.Logf("keep Dispatch's output: %v", err)
+		return
+	}
+	t.Logf("Dispatch's output kept as %s", name)
 }
 
 func startJudged(t testing.TB, cmd *exec.Cmd, earlierBuild bool, afterExit func()) *dispatchProcess {
