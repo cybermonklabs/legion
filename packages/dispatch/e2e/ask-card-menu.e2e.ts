@@ -3,7 +3,7 @@
  *  answer. */
 
 import { setInterests, setLiveSessions } from "./agents";
-import { createComment, getAsk, getIssue, requestApproval } from "./api";
+import { createComment, getAsk, getIssue, listAskFollowers, requestApproval } from "./api";
 import {
   askNow,
   asTester,
@@ -625,7 +625,7 @@ test("the held foot's Reaches opens the Reaches list, whose Unfollow takes a ses
       .click();
     await expect
       .poll(async () =>
-        ((await getAsk(seeded.askId)).followers ?? []).map((row) => row.session_id)
+        ((await listAskFollowers(seeded.askId)).followers ?? []).map((row) => row.session_id)
       )
       .toEqual([TESTER.session_id]);
     await expect(recipients.locator(`[title='${replier.id}']`)).toHaveCount(0);

@@ -350,7 +350,7 @@ function postCreating<P extends PathsOf<"post">>(
   args: CallArgs<P, "post">,
   options: ApiOptions
 ): Promise<Json201<Op<P, "post">>> {
-  return send(pattern, "POST", args, options);
+  return send(pattern, "POST", args, { ...options, expectedStatus: 201 });
 }
 
 function putAnswering<T, P extends PathsOf<"put">>(
@@ -1024,6 +1024,15 @@ export function getEventLog(
     { query },
     options
   );
+}
+
+export async function listAskFollowers(id: string, options: ApiOptions = {}) {
+  const { thread } = await get(
+    "/api/v2/asks/{id}",
+    { params: { id }, query: { include: ["thread"] } },
+    options
+  );
+  return { followers: thread?.followers };
 }
 
 export function followAsk(id: string, sessionID: string, actor: Actor) {

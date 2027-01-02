@@ -21,6 +21,7 @@ import {
   getAsk,
   getIssueEvents,
   handAskOn,
+  listAskFollowers,
   rejectSuggestion,
   requestApproval,
   withOpenedAsk,
@@ -721,21 +722,21 @@ async function deferAskQuote(
     "SETUP: the Conversation asks read count settles",
     async () => asksReads
   );
-  const followers = await getAsk(seed.askId);
+  const followers = await listAskFollowers(seed.askId);
   expect(
     (followers.followers ?? []).some((row) => row.session_id === followerId),
     "SETUP: the new follower must not already follow the target ask"
   ).toBe(false);
 
   phase = "fail";
-  const followed = await page.request.put(`${targetPath}/followers/${followerId}`, {
+  const followed = await page.request.put(`/api/v2/asks/${seed.askId}/followers/${followerId}`, {
     data: {},
     headers: { Origin: dashboardOrigin },
   });
   expect(
     followed.status(),
     "SETUP: alice's person-authenticated request must add the new follower"
-  ).toBe(204);
+  ).toBe(200);
   expect(
     (await getIssueEvents(seed.issueKey)).some(
       (event) =>

@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util";
 import type { Actor } from "@legion/contracts";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
+import { everyRow } from "@legion/contracts/whole-list";
 import type { Result } from "../../web/src/api/paths";
 
 type Scope = { public_projects: string[]; issues: string[] };
@@ -86,16 +87,24 @@ async function prod<T>(path: string, version: "v1" | "v2" = "v1"): Promise<T> {
 }
 
 async function prodAsks(key: string) {
-  const asks: NonNullable<AskPage["items"]> = [];
-  for (;;) {
-    const page = await prod<AskPage>(
-      `issues/${key}/asks?include=thread&limit=20&offset=${asks.length}`,
-      "v2"
-    );
-    const items = page.items ?? [];
-    asks.push(...items);
-    if (items.length === 0 || asks.length >= page.total)
-      return asks.map((ask) => api.wholeAsk(ask));
+  const asks = await everyRow(
+    ({ offset }) =>
+      prod<AskPage>(`issues/${key}/asks?include=thread&limit=20&offset=${offset}`, "v2"),
+    (ask) => ask.id,
+    `the asks of ${key} kept changing while they were read`
+  );
+  return asks.map((ask) => api.wholeAsk(ask));
+}
+
+function endOf(kind: string): "resolved" | "retracted" {
+  switch (kind) {
+    case "resolved":
+      return "resolved";
+    case "retracted":
+    case "withdrawn":
+      return "retracted";
+    default:
+      throw new Error(`no request ends an ask as ${kind}`);
   }
 }
 
@@ -444,8 +453,6 @@ async function copyIssue(key: string): Promise<void> {
         const copy = ids.get(ask.id);
         if (copy === undefined) throw new Error("the ask is not in the copy");
         const writer = writerOf(resolution.actor);
-        const kind: "resolved" | "retracted" =
-          resolution.kind === "resolved" ? "resolved" : "retracted";
         const sent =
           resolution.kind === "declined"
             ? await written(key, "resolution", { note: resolution.reason ?? "" }, writer, (b, w) =>
@@ -455,7 +462,7 @@ async function copyIssue(key: string): Promise<void> {
                 key,
                 "resolution",
                 {
-                  kind,
+                  kind: endOf(resolution.kind),
                   reason: rewrite(resolution.reason ?? ""),
                 },
                 writer,

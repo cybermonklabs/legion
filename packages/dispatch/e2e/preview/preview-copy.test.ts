@@ -25,7 +25,7 @@ function json(body: unknown, status = 200): Response {
 }
 
 async function copy(
-  source: { asks?: object[]; comments?: object[] },
+  source: { asks?: object[]; comments?: object[]; firstAskLeaves?: boolean },
   failEdit = false
 ): Promise<{ calls: Call[]; tally: Tally }> {
   const dir = mkdtempSync(join(tmpdir(), "preview-copy-"));
@@ -38,21 +38,28 @@ async function copy(
     [`/api/v1/issues/${KEY}/comments`]: source.comments ?? [],
     [`/api/v1/issues/${KEY}/messages`]: [],
   };
-  for (let offset = 0; offset === 0 || offset < asks.length; offset += 20) {
-    reads[`/api/v2/issues/${KEY}/asks?include=thread&limit=20&offset=${offset}`] = {
-      items: asks.slice(offset, offset + 20),
-      limit: 20,
-      offset,
-      total: asks.length,
-    };
-  }
   writeFileSync(join(dir, "reads.json"), JSON.stringify(reads));
+  writeFileSync(
+    join(dir, "asks.json"),
+    JSON.stringify({ asks, leaves: source.firstAskLeaves === true })
+  );
   writeFileSync(
     join(dir, "read.mjs"),
     [
       "const [verb, flag, path, ...rest] = process.argv.slice(2);",
       'if (verb !== "api" || flag !== "--path" || rest.length > 0) process.exit(9);',
       'const reads = await Bun.file(new URL("reads.json", import.meta.url)).json();',
+      'const url = new URL(path, "http://production");',
+      `const asked = url.pathname === "/api/v2/issues/${KEY}/asks";`,
+      'if (asked && url.search.startsWith("?include=thread&limit=20&offset=")) {',
+      '  const file = new URL("asks.json", import.meta.url);',
+      "  const { asks, leaves } = await Bun.file(file).json();",
+      '  const offset = Number(url.searchParams.get("offset"));',
+      "  const items = asks.slice(offset, offset + 20);",
+      "  console.log(JSON.stringify({ items, limit: 20, offset, total: asks.length }));",
+      "  if (leaves) await Bun.write(file, JSON.stringify({ asks: asks.slice(1), leaves: false }));",
+      "  process.exit(0);",
+      "}",
       "if (!(path in reads)) process.exit(8);",
       "console.log(JSON.stringify(reads[path]));",
     ].join("\n")
@@ -91,7 +98,7 @@ async function copy(
           return json({ key: KEY });
         case `POST /api/v2/issues/${KEY}/asks`:
           if (String(body?.question).length > 1000) return json({ code: "CAP_EXCEEDED" }, 400);
-          return json({ id: "ask-copy" });
+          return json({ id: "ask-copy" }, 201);
         case "PATCH /api/v2/asks/ask-copy":
           return failEdit ? json({ code: "EDIT_FAILED" }, 500) : json({ id: "ask-copy" });
         case "GET /api/v2/asks/ask-copy":
@@ -159,6 +166,15 @@ const longAsk = {
   urgency: "normal",
 };
 
+function endedAsk(kind: string) {
+  return {
+    ...longAsk,
+    question: "Ship it?",
+    resolution: { actor: SESSION, at: "2026-01-01T00:00:02Z", kind, reason: "Settled." },
+    thread: {},
+  };
+}
+
 test("an ask past the create limit opens cut to fit, then its writer edits in the whole question", async () => {
   const { calls, tally } = await copy({ asks: [longAsk] });
   const create = calls.find((c) => c.method === "POST" && c.path === `/api/v2/issues/${KEY}/asks`);
@@ -170,7 +186,9 @@ test("an ask past the create limit opens cut to fit, then its writer edits in th
   expect(edit?.auth).toBe(create?.auth);
   expect(edit?.body?.actor).toEqual(create?.body?.actor);
   expect(create?.body?.actor).toEqual(SESSION);
-  expect(calls.some((c) => c.path === "/api/v2/asks/ask-copy/state")).toBe(true);
+  expect(
+    calls.some((c) => c.path === "/api/v2/asks/ask-copy/state" && c.body?.state === "answered")
+  ).toBe(true);
   expect(tally.copied).toMatchObject({ answer: 1, ask: 1 });
   expect(tally.refused).toEqual([]);
 });
@@ -183,6 +201,42 @@ test("an edit that fails after the create leaves the ask and its answer refused,
   expect(tally.refused[0]).toStartWith("ask 00000000 ");
   expect(tally.refused[0]).toContain("500 EDIT_FAILED");
   expect(tally.refused[1]).toStartWith("answer 00000000 ");
+});
+
+test("an ask that leaves the list between two pages takes no other ask out of the copy", async () => {
+  const asks = Array.from({ length: 21 }, (_, index) => ({
+    ...longAsk,
+    id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+    question: `Question ${index}`,
+    thread: {},
+  }));
+  const { calls, tally } = await copy({ asks, firstAskLeaves: true });
+  const opened = calls
+    .filter((c) => c.method === "POST" && c.path === `/api/v2/issues/${KEY}/asks`)
+    .map((c) => c.body?.question);
+  expect(opened).toEqual(asks.slice(1).map(({ question }) => question));
+  expect(tally.refused).toEqual([]);
+});
+
+test.each([
+  ["resolved", "resolved"],
+  ["retracted", "retracted"],
+  ["withdrawn", "retracted"],
+])("an ask that ended as %s ends in the copy as %s", async (kind, state) => {
+  const { calls, tally } = await copy({ asks: [endedAsk(kind)] });
+  const ends = calls.filter((c) => c.path === "/api/v2/asks/ask-copy/state");
+  expect(ends.map((c) => c.body?.state)).toEqual([state]);
+  expect(tally.copied).toMatchObject({ ask: 1, resolution: 1 });
+  expect(tally.refused).toEqual([]);
+});
+
+test("an ask that ended with its document stays open in the copy, and the run lists its end as refused", async () => {
+  const { calls, tally } = await copy({ asks: [endedAsk("document_deleted")] });
+  expect(calls.some((c) => c.path === "/api/v2/asks/ask-copy/state")).toBe(false);
+  expect(tally.copied.ask).toBe(1);
+  expect(tally.copied.resolution).toBeUndefined();
+  expect(tally.refused).toHaveLength(1);
+  expect(tally.refused[0]).toContain("document_deleted");
 });
 
 test("a resolved comment counts its resolution as copied", async () => {
