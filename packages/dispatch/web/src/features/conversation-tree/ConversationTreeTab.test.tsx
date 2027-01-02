@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { DisplayTree, IssueAskRow } from "@legion/contracts";
 import { type InfiniteData, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -12,7 +13,6 @@ import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { DisplayTree, IssueAskRow } from "../../api/types";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

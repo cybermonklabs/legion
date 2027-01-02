@@ -1,11 +1,11 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { Comment, DisplayTree } from "@legion/contracts";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { type ComponentProps, type ComponentType, type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { snippetTree } from "../../__tests__/display-trees";
 import {
@@ -30,7 +30,6 @@ import {
   stopSend,
 } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
-import type { Comment, DisplayTree } from "../../api/types";
 import { TurnFirstScreen } from "../../components/turn-first-screen";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { commentDeliveries } from "../conversation/delivery";
@@ -41,6 +40,7 @@ import { runningAgent } from "../credentials/agent-fixture";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { namesValues } from "../refs/agent-registry-data";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { quotableSelection, quoteSelection } from "../threads/quote-reply";
 import { seedUnread } from "../threads/replies-fixture";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { marginReplySendKey } from "./margin-context";
@@ -201,6 +201,160 @@ test("an expanded comment thread renders flat replies and posts an inline reply 
     createComment.mockRestore();
   }
 });
+
+// If this test fails because it is brittle, delete it.
+test.each([
+  ["a comment that mentions one agent mentions nobody", {}, {}],
+  [
+    "a post sent to one agent goes to that agent",
+    { addressed_to: "session:planner" },
+    { delivery: "btw", mentions: [{ target: "session:planner" }] },
+  ],
+])("a card's reply that names nobody under %s", async (_name, written, sent) => {
+  const user = userEvent.setup();
+  const target = "session:planner";
+  const delivered = (delivery: string, created_at: string) => [
+    { attempt: 1, created_at, delivery, session_id: "planner", state: "sent", target } as never,
+  ];
+  const createComment = spyOn(api, "createComment").mockReturnValue(new Promise(() => {}));
+  const states = spyOn(api, "listAgentStates").mockResolvedValue([]);
+  const known = spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] });
+  const view = renderCard(
+    thread({
+      replies: [{ ...reply, deliveries: delivered("btw", reply.created_at) }],
+      root: {
+        comment: {
+          ...root,
+          deliveries: delivered("steer", root.created_at),
+          mentions: [{ delivery: "steer", session_id: "planner", target }],
+          ...written,
+        },
+        kind: "comment",
+      },
+    })
+  );
+  try {
+    await user.click(screen.getByLabelText("Reply"));
+    await user.paste("Ship it.");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(createComment.mock.calls[0]?.[1]).toEqual({
+      body: "Ship it.",
+      reply_to: root.id,
+      ...sent,
+    });
+  } finally {
+    view.unmount();
+    states.mockRestore();
+    known.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
+test.each([
+  [false, "own"],
+  [true, "own"],
+  [false, "passage and own"],
+  [true, "passage and own"],
+] as const)(
+  "with deleted root %s, a reply's %s words quote the reply",
+  async (deletedRoot, selected) => {
+    const quoted: { id: string; blocks: readonly string[] }[] = [];
+    const second = {
+      ...reply,
+      id: "reply-2",
+      body: "Second reply",
+      reply_block: {
+        block_id: "b1",
+        node: `comment/${reply.id}#b1`,
+        ref: `dispatch://CORE-1/comment/${reply.id}#b-b1`,
+        removed: false,
+        text: "First reply",
+      },
+    };
+    const view = renderCard(
+      thread({
+        replies: [reply, second],
+        root: {
+          comment: {
+            ...root,
+            ...(deletedRoot ? { deleted_at: "2026-09-10T00:03:00Z", deleted_by: root.author } : {}),
+          },
+          kind: "comment",
+        },
+      }),
+      {
+        onQuoteReply: (blocks) => quoted.push({ id: root.id, blocks }),
+        replyToReply: {
+          disabled: false,
+          press: () => {},
+          quote: (reply, blocks) => quoted.push({ id: reply.id, blocks }),
+        },
+      }
+    );
+    try {
+      const words = await screen.findByText("Second reply");
+      const row = words.closest<HTMLElement>("[data-reply]");
+      if (row === null) throw new Error("expected the second reply's row");
+      await waitFor(() => expect(row).toHaveTextContent("Replying to alice's passage"));
+      act(() => within(view.container).getAllByRole("button", { name: "Edit" })[0]?.focus());
+      const range = document.createRange();
+      range.selectNodeContents(words);
+      if (selected === "passage and own") {
+        const passage = within(row).getByText(/First reply/);
+        range.setStart(passage.firstChild ?? passage, 0);
+      }
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      act(() => {
+        quoteSelection();
+      });
+      expect(quoted.map(({ id }) => id)).toEqual(["reply-2"]);
+      expect(quoted[0]?.blocks.at(-1)).toBe("Second reply");
+    } finally {
+      view.unmount();
+      window.getSelection()?.removeAllRanges();
+    }
+  }
+);
+
+test.each(["deleted", "disabled"] as const)(
+  "selected words in a %s reply do not use the root's quote target",
+  async (held) => {
+    const view = renderCard(
+      thread({
+        replies: [
+          {
+            ...reply,
+            ...(held === "deleted"
+              ? { deleted_at: "2026-09-10T00:03:00Z", deleted_by: root.author }
+              : {}),
+          },
+        ],
+      }),
+      {
+        onQuoteReply: () => {},
+        replyToReply: { disabled: held === "disabled", press: () => {}, quote: () => {} },
+      }
+    );
+    try {
+      const words = await screen.findByText(
+        held === "deleted" ? /^Deleted by alice/ : "First reply"
+      );
+      act(() => within(view.container).getAllByRole("button", { name: "Edit" })[0]?.focus());
+      const range = document.createRange();
+      range.selectNodeContents(words);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      expect(quotableSelection()).toBeNull();
+    } finally {
+      view.unmount();
+      window.getSelection()?.removeAllRanges();
+    }
+  }
+);
 
 test("a margin reply that names a passage quotes it as its author's, or says it was removed", async () => {
   const bob = { id: "bob", kind: "user" } as const;
@@ -1534,6 +1688,7 @@ test("a collapsed card's delivery controls sit outside the toggle button and don
       toggled = true;
     },
     deliveries: {
+      hasPost: () => false,
       of: (commentId) =>
         commentId === root.id
           ? commentDeliveries([

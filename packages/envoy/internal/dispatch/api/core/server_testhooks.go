@@ -89,13 +89,6 @@ func (h *serverTestHooks) RunBeforeCommentCommit(ctx context.Context, ledger *do
 	})
 }
 
-func (h *serverTestHooks) BeforeMessageCommit(ctx context.Context, tx pgx.Tx, message model.Message, intentIDs []string) error {
-	if message.Target == nil {
-		return nil
-	}
-	return h.RunBeforeDeliveryCommit(ctx, tx, DeliveryWrite{PostKind: model.IntentPostMessage, PostID: message.ID, IntentIDs: intentIDs})
-}
-
 func (h *serverTestHooks) AfterDeliveryCommitForAPI(ctx context.Context, write DeliveryWrite) {
 	if h.AfterDeliveryCommit != nil {
 		h.AfterDeliveryCommit(ctx, write)

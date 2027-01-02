@@ -404,12 +404,6 @@
   {
     "rule": "feature-cycle",
     "from": "dashboard",
-    "to": "agents",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "dashboard",
     "to": "ask-body",
     "owner": "INFRA-7732"
   },
@@ -860,18 +854,6 @@
   {
     "rule": "feature-cycle",
     "from": "issue-page",
-    "to": "agent-view",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "issue-page",
-    "to": "agents",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "issue-page",
     "to": "artifacts",
     "owner": "INFRA-1196"
   },
@@ -987,12 +969,6 @@
     "rule": "feature-cycle",
     "from": "issue-threads",
     "to": "dashboard",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "issue-threads",
-    "to": "doc",
     "owner": "INFRA-7732"
   },
   {

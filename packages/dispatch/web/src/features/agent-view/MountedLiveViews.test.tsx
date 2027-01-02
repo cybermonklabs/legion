@@ -8,7 +8,13 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { AgentInterruptResponse, AgentStreamFrame } from "@legion/contracts";
+import type {
+  Agent,
+  AgentInterruptResponse,
+  AgentStreamFrame,
+  MessageRead,
+  UserAgentStates,
+} from "@legion/contracts";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
@@ -17,6 +23,7 @@ import { type ReactNode, useRef, useState } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import { disarm } from "../../__tests__/armed-press";
+import { agentRow } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import {
   type FakeLiveSocket,
@@ -35,7 +42,6 @@ import { answerAgentStates, answerRoute } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { userAgentStateQuery } from "../../api/queries";
-import type { Agent, MessageRead, UserAgentStates } from "../../api/types";
 import { AgentWorkspaceNavigation, WorkspaceLink } from "../refs/WorkspaceLink";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { focusPageMain } from "../shell/roving";
@@ -182,7 +188,9 @@ function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgen
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
     listAgents,
     listAgentStates,
-    spyOn(api, "listAgentMessages").mockImplementation(async (session) => threads[session] ?? []),
+    spyOn(api, "listAgentComments").mockImplementation(async (session) =>
+      (threads[session] ?? []).map(agentRow)
+    ),
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState),
     putAgentState
   );

@@ -334,10 +334,8 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   results_unreadable: "Could not load the checks' results.",
   asks_unreadable: "Could not load the questions.",
   comments_unreadable: "Could not load the comments.",
-  messages_unreadable: "Could not load the messages.",
   asks_not_refreshed: "Could not refresh the questions. Showing what was last loaded.",
   comments_not_refreshed: "Could not refresh the comments. Showing what was last loaded.",
-  messages_not_refreshed: "Could not refresh the messages. Showing what was last loaded.",
   spec_unreadable: "Could not load the spec.",
   plan_unreadable: "Could not load the plan.",
   verification_unreadable: "Could not load the verification document.",
@@ -623,7 +621,7 @@ export const AUTHOR_KIND_WORDS = joinWords("AUTHOR_KIND_WORDS", {
 } as const satisfies Record<AuthorKind, string>);
 
 export const FILE_WORDS = joinWords("FILE_WORDS", {
-  doc: "document",
+  document: "document",
   file: "file",
   image: "image",
   primary: "Primary",

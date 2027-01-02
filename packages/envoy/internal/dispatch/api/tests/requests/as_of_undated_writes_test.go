@@ -818,7 +818,9 @@ func markedParagraphs(markID, words string, across bool) func(*pmdoc.Node) error
 	}
 }
 
-func TestAnOrphansClearedBlockIDReadsAtEachCut(t *testing.T) {
+// The cases of an orphan's cleared block id are in two tests, each under the case cap: those that clear the
+// block first, and those that first pin or orphan the row, or read it still attached, at a cut before what follows.
+func TestAnOrphansClearedBlockIDReadsAtEachCutAfterTheClear(t *testing.T) {
 	t.Parallel()
 
 	t.Run("the clear, then a callout under the deleted block's id", func(t *testing.T) {
@@ -856,6 +858,80 @@ func TestAnOrphansClearedBlockIDReadsAtEachCut(t *testing.T) {
 			commentAtTheCut(comment.ID), afterTheClear)
 	})
 
+	t.Run("the clear, a body edit, then the mark restored", func(t *testing.T) {
+		world := newClearedAnchorWorld(t, "AOCE", "A body edit after the clear")
+		comment := world.comment(t, "beta")
+		held := *comment.Anchor.BlockID
+		world.settleSpec(t)
+		world.deleteTheBlock(t, held)
+		world.editBody(t, comment.ID, "On beta, rewritten.")
+		afterTheEdit := world.cut(t)
+
+		world.peerEdit(t, world.peer(t), markedParagraphs(comment.Anchor.MarkID, "beta", false))
+
+		world.requireNoBlockAtTheCut(t, "at a cut after the body edit that names no block",
+			commentAtTheCut(comment.ID), afterTheEdit)
+	})
+
+	t.Run("the clear, the mark restored across two paragraphs, then their merge", func(t *testing.T) {
+		world := newClearedAnchorWorld(t, "AOCF", "A mark restored across two paragraphs")
+		comment := world.comment(t, "beta")
+		held := *comment.Anchor.BlockID
+		world.settleSpec(t)
+		world.deleteTheBlock(t, held)
+		peer := world.peer(t)
+		world.peerEdit(t, peer, markedParagraphs(comment.Anchor.MarkID, "beta", true))
+		afterTheRestoration := world.cut(t)
+
+		world.peerEdit(t, peer, func(tree *pmdoc.Node) error { return apitest.JoinPeerBlock(tree, "Tail", "Restored ") })
+
+		world.requireNoBlockAtTheCut(t, "at a cut after a restoration that wrote no block id",
+			commentAtTheCut(comment.ID), afterTheRestoration)
+	})
+
+}
+
+func TestAClearedOrRestoredBlockIDReadsAtEachCut(t *testing.T) {
+	t.Parallel()
+
+	t.Run("an accept that writes a callout under another id", func(t *testing.T) {
+		world := newClearedAnchorWorld(t, "AOCG", "An accept that clears the block")
+		created := apitest.SessionRequest(t, world.handler, http.MethodPost, "/api/v1/issues/"+world.key+"/comments", map[string]any{
+			"body": "Suggested.", "anchor": map[string]any{"artifact": "spec", "quote": "Alpha beta."},
+			"actor": apitest.SessionActor(), "suggestion": map[string]string{"replace_with": apitest.CalloutHolding("written-callout", "Replaced.")},
+		})
+		if created.Code != http.StatusCreated {
+			t.Fatalf("create the suggestion over the whole block: status=%d body=%s", created.Code, created.Body.String())
+		}
+		suggestion := apitest.DecodeBody[model.Comment](t, created)
+		world.settleSpec(t)
+
+		apitest.AsOfWrite(t, world.handler, http.MethodPost, "/api/v1/comments/"+suggestion.ID+"/accept", map[string]any{}, "alice")
+		afterTheAccept := world.cut(t)
+
+		world.requireNoBlockAtTheCut(t, "at a cut after the accept that replaced the suggestion's block",
+			commentAtTheCut(suggestion.ID), afterTheAccept)
+	})
+
+	t.Run("a peer's deletion, then a body edit before the settlement", func(t *testing.T) {
+		world := newClearedAnchorWorld(t, "AOCI", "A body edit before the settlement")
+		comment := world.comment(t, "beta")
+		world.settleSpec(t)
+		peer := world.peer(t)
+		peer.Edit(t, func(tree *pmdoc.Node) error { return apitest.DropPeerBlock(tree, "Alpha ") })
+		peer.Barrier(t)
+
+		world.editBody(t, comment.ID, "On beta, rewritten.")
+		afterTheEdit := world.cut(t)
+
+		world.requireNoBlockAtTheCut(t, "at a cut after the body edit whose refresh cleared the block",
+			commentAtTheCut(comment.ID), afterTheEdit)
+	})
+}
+
+func TestAnOrphansClearedBlockIDReadsAtEachCutBeforeTheClear(t *testing.T) {
+	t.Parallel()
+
 	t.Run("a backfill's pin, then the clear", func(t *testing.T) {
 		world := newClearedAnchorWorld(t, "AOCC", "A pin a backfill wrote, then the clear")
 		comment := world.comment(t, "beta")
@@ -891,56 +967,6 @@ func TestAnOrphansClearedBlockIDReadsAtEachCut(t *testing.T) {
 			commentAtTheCut(comment.ID), afterThePin)
 	})
 
-	t.Run("the clear, a body edit, then the mark restored", func(t *testing.T) {
-		world := newClearedAnchorWorld(t, "AOCE", "A body edit after the clear")
-		comment := world.comment(t, "beta")
-		held := *comment.Anchor.BlockID
-		world.settleSpec(t)
-		world.deleteTheBlock(t, held)
-		world.editBody(t, comment.ID, "On beta, rewritten.")
-		afterTheEdit := world.cut(t)
-
-		world.peerEdit(t, world.peer(t), markedParagraphs(comment.Anchor.MarkID, "beta", false))
-
-		world.requireNoBlockAtTheCut(t, "at a cut after the body edit that names no block",
-			commentAtTheCut(comment.ID), afterTheEdit)
-	})
-
-	t.Run("the clear, the mark restored across two paragraphs, then their merge", func(t *testing.T) {
-		world := newClearedAnchorWorld(t, "AOCF", "A mark restored across two paragraphs")
-		comment := world.comment(t, "beta")
-		held := *comment.Anchor.BlockID
-		world.settleSpec(t)
-		world.deleteTheBlock(t, held)
-		peer := world.peer(t)
-		world.peerEdit(t, peer, markedParagraphs(comment.Anchor.MarkID, "beta", true))
-		afterTheRestoration := world.cut(t)
-
-		world.peerEdit(t, peer, func(tree *pmdoc.Node) error { return apitest.JoinPeerBlock(tree, "Tail", "Restored ") })
-
-		world.requireNoBlockAtTheCut(t, "at a cut after a restoration that wrote no block id",
-			commentAtTheCut(comment.ID), afterTheRestoration)
-	})
-
-	t.Run("an accept that writes a callout under another id", func(t *testing.T) {
-		world := newClearedAnchorWorld(t, "AOCG", "An accept that clears the block")
-		created := apitest.SessionRequest(t, world.handler, http.MethodPost, "/api/v1/issues/"+world.key+"/comments", map[string]any{
-			"body": "Suggested.", "anchor": map[string]any{"artifact": "spec", "quote": "Alpha beta."},
-			"actor": apitest.SessionActor(), "suggestion": map[string]string{"replace_with": apitest.CalloutHolding("written-callout", "Replaced.")},
-		})
-		if created.Code != http.StatusCreated {
-			t.Fatalf("create the suggestion over the whole block: status=%d body=%s", created.Code, created.Body.String())
-		}
-		suggestion := apitest.DecodeBody[model.Comment](t, created)
-		world.settleSpec(t)
-
-		apitest.AsOfWrite(t, world.handler, http.MethodPost, "/api/v1/comments/"+suggestion.ID+"/accept", map[string]any{}, "alice")
-		afterTheAccept := world.cut(t)
-
-		world.requireNoBlockAtTheCut(t, "at a cut after the accept that replaced the suggestion's block",
-			commentAtTheCut(suggestion.ID), afterTheAccept)
-	})
-
 	t.Run("a backfill's pin, then the clear of an attached row", func(t *testing.T) {
 		world := newClearedAnchorWorld(t, "AOCH", "A clear of an attached row")
 		comment := world.comment(t, "Alpha beta")
@@ -963,21 +989,6 @@ func TestAnOrphansClearedBlockIDReadsAtEachCut(t *testing.T) {
 			world.requireBlockLeftOutAtTheCut(t, "at a cut between the pin and the clear", item, afterThePin)
 			world.requireOrphanedAtTheCut(t, "at a cut between the pin and the clear", item, afterThePin, false)
 		}
-	})
-
-	t.Run("a peer's deletion, then a body edit before the settlement", func(t *testing.T) {
-		world := newClearedAnchorWorld(t, "AOCI", "A body edit before the settlement")
-		comment := world.comment(t, "beta")
-		world.settleSpec(t)
-		peer := world.peer(t)
-		peer.Edit(t, func(tree *pmdoc.Node) error { return apitest.DropPeerBlock(tree, "Alpha ") })
-		peer.Barrier(t)
-
-		world.editBody(t, comment.ID, "On beta, rewritten.")
-		afterTheEdit := world.cut(t)
-
-		world.requireNoBlockAtTheCut(t, "at a cut after the body edit whose refresh cleared the block",
-			commentAtTheCut(comment.ID), afterTheEdit)
 	})
 
 	t.Run("a legacy orphaning with no event, then a restoration that pins the block", func(t *testing.T) {
