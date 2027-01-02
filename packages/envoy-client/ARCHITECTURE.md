@@ -527,6 +527,8 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   So neither Envoy's answer to that unfollow nor a list from before that answer ends the topic, also where the listener's answer to a registration has closed the open change before (`answeredByListener`).
   Nor does Envoy's word that such a topic was changed elsewhere (`changed_elsewhere`), since that change is the session's own unfollow, and the agent hears nothing of it.
   Any other reason of Envoy ends it.
+  The agent is told of that end, unless an open unfollow makes it the session's own (`isOwnEnd` in `noticesOf`).
+  It is no own end where a spelling of the topic that the session still follows ends with it.
   A new list does not take it off, or the session would lose a topic that its agent was told it follows, and Envoy is asked for it at once.
   The first list has none before it, so a saved topic that it lacks stays too, unless an open change or the same news ends it.
   A topic that Envoy takes off ends in both of its spellings, since the relay can have saved the other one.
