@@ -1,0 +1,11 @@
+Fault: the count of failed tries after a model error is reset when a new launcher run starts (restart or reconnect), so the tries start over
+Expect: the count of failed tries started over
+diff --git a/packages/daemon/internal/agentrun/journal/journal.go b/packages/daemon/internal/agentrun/journal/journal.go
+index 813fbb1d988..914f6dcfad0 100644
+--- a/packages/daemon/internal/agentrun/journal/journal.go
++++ b/packages/daemon/internal/agentrun/journal/journal.go
+@@ -542,3 +542,3 @@ func (j *Journal) NewRun(run string) error {
+ 		}
+-		s.Run = run
++		s.Run, s.Retry.Failures = run, 0
+ 		newest := s.newest()

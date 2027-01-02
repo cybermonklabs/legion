@@ -1,0 +1,11 @@
+Fault: conversion reuses an old key: the converted checks after a legacy task's implementation step take that task's own key instead of new converted identities
+Expect: conversion changed a published identity or failed to distinguish the sibling checks: map\[implementer:change planner:publish reviewer:change tester:change\]
+diff --git a/packages/daemon/internal/store/migrations/20261228153458_task_workflow_imports.up.sql b/packages/daemon/internal/store/migrations/20261228153458_task_workflow_imports.up.sql
+index fe2d81915a93..25756b87b6d3 100644
+--- a/packages/daemon/internal/store/migrations/20261228153458_task_workflow_imports.up.sql
++++ b/packages/daemon/internal/store/migrations/20261228153458_task_workflow_imports.up.sql
+@@ -97,3 +97,3 @@ with active as (
+   select r.*,
+-    case when r.position = r.identity_position then r.task
++    case when r.position >= r.identity_position then r.task
+       else 'converted-' || md5(jsonb_build_array(r.issue, r.generation, r.task, r.position)::text)

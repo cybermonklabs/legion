@@ -1,0 +1,10 @@
+Fault: The read of a delivery's outstanding checks lists none of the checks that still lack a pass, so the architect never sees the missing check before a close request.
+Expect: mailbox after first-pass has 0 notices \[\], want 1 notices \["acme/widgets#42 at [0-9a-f]+ still needs a passing result for merge-storage\."\]
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c5998787ae1a..dc6decfe8c71 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -917,3 +917,2 @@ func verificationDeliveries(ctx context.Context, read *verifiedCloseCheckRead, w
+ 			if stands.Answer != model.PassStandsYes {
+-				answer.Checks = append(answer.Checks, IssueOutstandingCheck{Check: check.BlockID, ResultID: newestOutstandingResult(ctx, check, stands)})
+ 			}

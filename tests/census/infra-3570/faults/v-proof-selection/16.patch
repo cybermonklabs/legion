@@ -1,0 +1,18 @@
+Fault: the surviving member of the earlier mixed held-boot selection is suppressed: its row leaves parent-waits.sh and held-boot leaves PARENT_WAITS_PARTS, so //scripts:parent_waits_held_boot_test is gone while its test source stays
+Expect: \(//scripts:parent_waits_held_boot_test\)'\] : no Bazel target selects these any more while their source remains
+diff --git a/scripts/e2e/lib/proofs.bzl b/scripts/e2e/lib/proofs.bzl
+index f6279d23819..2c4dd16e826 100644
+--- a/scripts/e2e/lib/proofs.bzl
++++ b/scripts/e2e/lib/proofs.bzl
+@@ -138,3 +138,2 @@ PARENT_WAITS_PARTS = [
+     "older-wire",
+-    "held-boot",
+     "stream-orders",
+diff --git a/scripts/e2e/parent-waits.sh b/scripts/e2e/parent-waits.sh
+index ed319dc0ec2..df520877b83 100755
+--- a/scripts/e2e/parent-waits.sh
++++ b/scripts/e2e/parent-waits.sh
+@@ -8,3 +8,2 @@ case_matrix=(
+   'older-wire|positional-plan|positional plan|parent-waits-older-wire|TestParentWaitsOnTheOlderWireLive|50s'
+-  'held-boot|equal-sequence-todo|equal sequence todo|parent-waits-equal-todo|TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive|50s'
+   'stream-orders|stream-orders|stream orders|parent-waits-stream-orders|TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive|50s'

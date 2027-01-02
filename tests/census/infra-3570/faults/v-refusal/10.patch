@@ -1,0 +1,11 @@
+Fault: mandatory acceptance is restored: a task plan with no acceptance task is never accepted at the merge gate, so an independently reviewed merge without architect acceptance is held
+Expect: read the current gate at [0-9a-f]+ with no acceptance task
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+index 66835125cf54..03e11d00bc82 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_merge_evidence.go
+@@ -719,3 +719,3 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
+ 	}
+-	accepted := true
++	accepted := slices.ContainsFunc(w.Plan.Tasks, func(task PlanTask) bool { return task.Role == RoleAcceptance })
+ 	componentPass := make(map[string]bool, len(contributors)-1)

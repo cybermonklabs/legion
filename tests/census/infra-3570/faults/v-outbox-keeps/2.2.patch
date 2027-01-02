@@ -1,0 +1,11 @@
+Fault: the restarted daemon drops the stored stop intent of a removed task (its open launch's process generation) at boot, after the commit and before the runtime stops that process.
+Expect: the runtime stopped a's process at the generations \[\], want one stop at
+diff --git a/packages/daemon/internal/store/retired_outbox.go b/packages/daemon/internal/store/retired_outbox.go
+index caaabe1b1879..f0e4ebbdd4bb 100644
+--- a/packages/daemon/internal/store/retired_outbox.go
++++ b/packages/daemon/internal/store/retired_outbox.go
+@@ -33,2 +33,4 @@ func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string, at
+ 		batch.Queue(retireSandboxCheckBundles, project)
++		batch.Queue(`update task_agent_launches set process_generation = 0
++			where ended_at is null and process_generation > 0 and issue in (select key from issues where project = $1)`, project)
+ 		batch.Queue(`update pod_holds set ended = true

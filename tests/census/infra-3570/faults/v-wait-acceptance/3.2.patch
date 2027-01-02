@@ -1,0 +1,12 @@
+Fault: the wait route refuses again a declaration whose waitingOn text holds a slash (WAIT_TEXT_INVALID), so a valid slash-bearing declaration is not taken
+Expect: declare ci's wait = 400 \{"code":"WAIT_TEXT_INVALID"
+diff --git a/packages/daemon/internal/api/wait.go b/packages/daemon/internal/api/wait.go
+--- a/packages/daemon/internal/api/wait.go
++++ b/packages/daemon/internal/api/wait.go
+@@ -72,2 +72,6 @@
+ 	}
++	if strings.Contains(req.WaitingOn, "/") {
++		s.refuseWait(w, r, req.ClaimToken, http.StatusBadRequest, "WAIT_TEXT_INVALID", "waitingOn holds /, and a wait text may not hold /; nothing was recorded")
++		return
++	}
+ 	held, ok := s.waitClaim(w, r, req.ClaimToken, req.SessionID, req.Secret)

@@ -1,0 +1,11 @@
+Fault: when the older readiness of a pull request arrives after its current one while the issue worker is busy, the coalesced read keeps the older message revision, so the daemon accepts a read at the older readiness and launches while the current readiness blocks the work
+Expect: a launch of the reviewer of acme/widgets#41 started from the older readiness at revision 7 while the current readiness at revision 8 blocks it
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index d7a27814f843..edcb3c7cd667 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -115,3 +115,3 @@ func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint,
+ 		pending.reload.refreshRank = pending.reload.refreshRank || refreshRank
+-		if hint.Revision > pending.reload.hint.Revision {
++		if hint.Revision != pending.reload.hint.Revision {
+ 			pending.reload.hint = hint

@@ -1,0 +1,11 @@
+Fault: the store refuses to stage the live tester's original report from the earlier report route
+Expect: stage tester report before adoption: false, <nil>
+diff --git a/packages/daemon/internal/store/task_workflow_import.go b/packages/daemon/internal/store/task_workflow_import.go
+index 193297e926b4..3d6217bffb18 100644
+--- a/packages/daemon/internal/store/task_workflow_import.go
++++ b/packages/daemon/internal/store/task_workflow_import.go
+@@ -1368,3 +1368,3 @@ type StagedTaskWorkflowReport struct {
+ func StageLegacyTaskWorkflowReport(ctx context.Context, pool TxPool, issue string, token claim.Token, session string, generation uint64, facts report.Facts) (bool, error) {
+-	return stageLegacyTaskWorkflowReport(ctx, pool, issue, token, session, generation, LegacyReviewReplay{}, facts)
++	return false, nil
+ }

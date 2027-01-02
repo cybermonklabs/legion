@@ -1,0 +1,14 @@
+Fault: The issue reads hide every plan need whose reference is the direct issue form (no path after the key) from every reader, so an authorized reader loses the direct-reference entry it can see
+Expect: authorized reverse read \S+ = &\[\], want \[\{Issue:
+diff --git a/packages/envoy/internal/dispatch/api/issues/issue_plan_needs.go b/packages/envoy/internal/dispatch/api/issues/issue_plan_needs.go
+--- a/packages/envoy/internal/dispatch/api/issues/issue_plan_needs.go
++++ b/packages/envoy/internal/dispatch/api/issues/issue_plan_needs.go
+@@ -5,2 +5,3 @@
+ 	"slices"
++	"strings"
+ 
+@@ -64,3 +65,3 @@
+ 		if list != nil {
+-			*list = slices.DeleteFunc(*list, func(need model.IssuePlanNeed) bool { return hidden[need.Issue] })
++			*list = slices.DeleteFunc(*list, func(need model.IssuePlanNeed) bool { return hidden[need.Issue] || !strings.Contains(strings.TrimPrefix(need.Reference, "dispatch://"), "/") })
+ 		}

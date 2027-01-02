@@ -1,1 +1,13 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
+1116fb3962f76e88eb1383226be0b94583d4033a70d5b124e54d25319390f97a	bazel	//packages/envoy/internal/dispatch/api/tests/delivery:delivery_test_shard_1	TestAGraphCheckReadsTheCurrentDeployAsProductionDoes	production	treatment	-	-
+1116fb3962f76e88eb1383226be0b94583d4033a70d5b124e54d25319390f97a	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestACloseThatWaitedReadsTheDeployThatWasRecordedMeanwhile	-	treatment	-	-
+1116fb3962f76e88eb1383226be0b94583d4033a70d5b124e54d25319390f97a	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestACloseDoesNotUseAPassSupersededByAConcurrentFail	-	treatment	-	-
+1116fb3962f76e88eb1383226be0b94583d4033a70d5b124e54d25319390f97a	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestVerifiedCloseRequiresBuildCoverageForEachDelivery	after_merge/first_check_alone_on_the_joint_build,after_merge/second_check_alone_on_the_joint_build	treatment	-	-
+1116fb3962f76e88eb1383226be0b94583d4033a70d5b124e54d25319390f97a	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestAPersonsReasonedCloseCancelsAnIssueWhoseCheckNeverPassed	-	treatment	-	-
+1116fb3962f76e88eb1383226be0b94583d4033a70d5b124e54d25319390f97a	none	product gap: a signed-in person's ordinary close is refused while the new deployment lacks production results	-	-	treatment	-	-
+1116fb3962f76e88eb1383226be0b94583d4033a70d5b124e54d25319390f97a	none	product gap: the person's close never commits, so the issue cannot stay Done across restart and replays	-	-	treatment	-	-
+1116fb3962f76e88eb1383226be0b94583d4033a70d5b124e54d25319390f97a	none	product gap: no rule asks a preceding-build pass only of checks that miss a current production result	-	-	treatment	-	-
+1116fb3962f76e88eb1383226be0b94583d4033a70d5b124e54d25319390f97a	none	product gap: no read of the immediately preceding production build; a pass there never admits a close	-	-	treatment	-	-
+1116fb3962f76e88eb1383226be0b94583d4033a70d5b124e54d25319390f97a	none	product gap: the restored-refusal fault is how main behaves, so no test can tell it apart	-	-	treatment	-	-
+1116fb3962f76e88eb1383226be0b94583d4033a70d5b124e54d25319390f97a	none	product gap: no Done issue exists to replay, so a reopen-on-replay fault cannot be seen	-	-	treatment	-	-
+1116fb3962f76e88eb1383226be0b94583d4033a70d5b124e54d25319390f97a	none	product gap: on the copy with repaired defects the click is already refused, as the fault would make it	-	-	treatment	-	-

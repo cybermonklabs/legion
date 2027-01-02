@@ -237,6 +237,7 @@ func composedChildWaitDefaults(t *testing.T, verified bool) {
 	if held := view.slot(t, "waiting"); held.Ready || held.Attempt != "" {
 		t.Fatal("open child did not hold its declared default consumer")
 	}
+	f.declaredChildEdge(parent.Key, child.Key, planID)
 	markdown := strings.Join([]string{
 		":::plan_task{#preceding}", "Preceding work.", ":::",
 		composedCheckMarkdown(parent.Key, "preceding-check", "preceding"),
@@ -246,6 +247,11 @@ func composedChildWaitDefaults(t *testing.T, verified bool) {
 	}, "\n")
 	manager := f.planTeam(f.home, parent.Key)
 	launched := len(f.workerRuntimes[f.home].launchesFor(parent.Key))
+	running := f.running("preceding-before-later-plan", f.home, first)
+	if starts := f.startsAs(f.home, parent.Key, claim.RoleReviewer); starts != 0 ||
+		len(f.taskAttempts(f.snapshot("independent-before-publication", parent.Key), "independent")) != 0 {
+		t.Fatalf("the independent task of %s started %d times before the later plan existed", parent.Key, starts)
+	}
 	doc := f.publishPlan("later-plan-published", manager, parent.Key, markdown)
 	if published := f.workflow("publication-alone", parent.Key); published.Plan == nil || published.Plan.ID != planID || len(published.Plan.Tasks) != 3 {
 		t.Fatal("publishing a later plan changed the selected plan")
@@ -253,14 +259,24 @@ func composedChildWaitDefaults(t *testing.T, verified bool) {
 	if testwait.Holds(time.Second, 25*time.Millisecond, func() bool { return len(f.workerRuntimes[f.home].launchesFor(parent.Key)) != launched }) {
 		t.Fatal("publishing a later plan started a worker before its selection")
 	}
+	if starts := f.startsAs(f.home, parent.Key, claim.RoleReviewer); starts != 0 ||
+		len(f.taskAttempts(f.snapshot("independent-after-publication", parent.Key), "independent")) != 0 {
+		t.Fatalf("publishing the later plan of %s started its independent task %d times", parent.Key, starts)
+	}
 	f.selectAs("select-later-plan", manager, parent.Key, planID, composedPlanBody("owner", doc, 1,
 		preceding, composedCheckingTask("preceding-check", "preceding"), delegated, waiting, composedTaskAs("independent", "reviewer")), http.StatusOK)
+	f.selectedTaskStarted(parent.Key, "independent")
 	independent := f.worker(f.home, parent.Key, claim.RoleReviewer)
 	after := f.workflow("later-independent-started", parent.Key)
 	f.assertStart(independent, parent.Key, after.slot(t, "independent"))
 	if after.slot(t, "preceding").Attempt != first.start.Attempt || after.slot(t, "waiting").Attempt != "" {
 		t.Fatal("later selection restarted the preceding worker or released its waiting consumer")
 	}
+	if starts := f.startsAs(f.home, parent.Key, claim.RoleReviewer); starts != 1 ||
+		len(f.taskAttempts(f.snapshot("independent-after-selection", parent.Key), "independent")) != 1 {
+		t.Fatalf("the selection of the later plan of %s started its independent task %d times, want once", parent.Key, starts)
+	}
+	f.sameRunning("the selection of the later plan", first, running, f.running("preceding-after-later-plan", f.home, first))
 	facts := report.Facts{Summary: "Child work is ready", Body: `{}`}
 	if verified {
 		facts.Commit, facts.PullRequest = pull.head, pull.result()
@@ -283,11 +299,17 @@ func composedChildWaitDefaults(t *testing.T, verified bool) {
 		if slot := f.workflow("after-protected-merge-before-close", parent.Key).slot(t, "waiting"); slot.Ready || slot.Attempt != "" {
 			t.Fatal("the protected merge alone released the verified child dependency")
 		}
+		if starts := f.startsAs(f.home, parent.Key, claim.RoleTester); starts != 0 {
+			t.Fatalf("the protected merge of %s started %d tester workers of %s before its verified close", child.Key, starts, parent.Key)
+		}
 		evidence := f.verifyClose(composedTeam{rig: f.home, issue: child.Key})
+		f.oneChildClose(child.Key, evidence)
 		waitingWorker := f.worker(f.home, parent.Key, claim.RoleTester)
 		resumed := f.workflow("default-consumer-after-verified-close", parent.Key)
 		f.assertStart(waitingWorker, parent.Key, resumed.slot(t, "waiting"))
 		assertComposedChildInput(t, resumed, waitingWorker, child.Key, evidence)
+		f.consumerStart(f.snapshot("default-consumer-input", parent.Key), waitingWorker, child.Key, evidence)
+		f.sameRunning("the child's verified close", first, running, f.running("preceding-after-child-close", f.home, first))
 		f.finish([]composedWorkerStart{first.start, independent.start, original.start, checkStart, waitingWorker.start},
 			[]report.Receipt{receipt, childCheck})
 		return
@@ -335,10 +357,14 @@ func (f *composedOutside) childNoInput(fixture composedChildNoInput, listener *s
 	if f.home.issue(q.Key).Status == "done" || f.home.issue(p.Key).Status == "done" {
 		f.t.Fatal("observing unrelated parent work requires the containing issue and child to be open")
 	}
+	f.noGuessedConsumer(source, p.Key, q.Key)
 	if listener != nil {
 		f.report(w, report.Facts{Summary: "Independent work of the explicit parent", Commit: pull.head, Body: `{}`, PullRequest: pull.result()})
-		f.passDeliveryCheck(pull, "checker")
+		_, checked := f.passDeliveryCheck(pull, "checker")
+		f.assertStandingVerdict("explicit-parent-check-stands", p.Key, checked)
 		f.landDeliveryPull(listener, "explicit-parent-protected", pull, true)
-		f.refuseOpenChild(f.planTeam(f.home, p.Key), q.Key)
+		team := f.planTeam(f.home, p.Key)
+		f.explicitCloseWaits(team, q.Key)
+		f.refuseOpenChild(team, q.Key)
 	}
 }

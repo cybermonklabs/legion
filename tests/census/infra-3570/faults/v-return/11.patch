@@ -1,0 +1,12 @@
+Fault: a task's starts are capped at three, so a fourth attempt after the third failed round is refused
+Expect: timed out waiting for the first successor after report
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_custody.go b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
+index 99706ff345e..0fc8466d6b7 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_custody.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
+@@ -280,2 +280,5 @@ func (w *TaskWorkflow) RetryTask(ctx context.Context, tx pgx.Tx, key, project st
+ 	}
++	if len(slices.DeleteFunc(slices.Clone(w.Attempts), func(o TaskAttempt) bool { return o.TaskKey != slot.Key })) >= 3 {
++		return report.TaskGrant{}, fmt.Errorf("%w: the task has started three times", ErrTaskStale)
++	}
+ 	dependencies, ready := w.DependencyInputs(*task)

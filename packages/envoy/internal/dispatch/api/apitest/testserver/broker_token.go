@@ -4,14 +4,16 @@ package testserver
 
 import (
 	"crypto/ecdsa"
+	"crypto/x509"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -40,15 +42,23 @@ type BrokerCaller struct {
 
 func NewBrokerCaller(t *testing.T) *BrokerCaller {
 	t.Helper()
-	key, err := ciphertest.NewKey()
-	if err != nil {
-		t.Fatalf("mint the caller's key: %v", err)
-	}
+	key := apitest.ContractSigningKey(t)
 	caller := ciphertokentest.NewCallerWith(t, key)
 	if *apitest.SideBySideRecord != "" {
 		apitest.KeepSideBySideKey(key)
 	}
 	return &BrokerCaller{Caller: caller, Jkt: caller.JKT(), key: key}
+}
+
+func (c *BrokerCaller) WriteCLIKey(t *testing.T, path string) {
+	t.Helper()
+	encoded, err := x509.MarshalPKCS8PrivateKey(c.key)
+	if err != nil {
+		t.Fatalf("encode the fixture worker's proof key: %v", err)
+	}
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: encoded}), 0o600); err != nil {
+		t.Fatalf("write the fixture worker's proof key: %v", err)
+	}
 }
 
 func (c *BrokerCaller) Presenting(t *testing.T, method, path, token string, body any) *http.Request {

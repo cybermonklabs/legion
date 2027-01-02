@@ -1,0 +1,11 @@
+Fault: a daemon that comes back after the deadline of a live holder's wait queues no deadline timer for it, so the holder never gets its deadline notice
+Expect: the agent was sent 0 messages, want 1
+diff --git a/packages/daemon/internal/daemon/task_wait.go b/packages/daemon/internal/daemon/task_wait.go
+index 19c03ce09ae..f96ca193f8c 100644
+--- a/packages/daemon/internal/daemon/task_wait.go
++++ b/packages/daemon/internal/daemon/task_wait.go
+@@ -26,3 +26,3 @@ func (w *workflowRuntime) scheduleTaskWaits(ctx context.Context, snapshot dispat
+ 		attempt, found := taskAttemptOf(snapshot, taskWait.Attempt)
+-		if !taskWait.Current || !found {
++		if !taskWait.Current || !found || !taskWait.WakeAt.After(w.clockNow()) {
+ 			continue

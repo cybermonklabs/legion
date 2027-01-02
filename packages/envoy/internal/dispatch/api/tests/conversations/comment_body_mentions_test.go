@@ -237,7 +237,7 @@ func TestCommentEditChangesWhoItNamesAndCommitsTheAddedMentionsIntent(t *testing
 		t.Fatalf("sends before the edit = %#v, want none", sends())
 	}
 	body := "[planner](dispatch://agent/s1) please look."
-	read := editMentionedComment(t, handler, created.ID, body)
+	read := apitest.EditMentionedComment(t, handler, created.ID, body)
 	if read.Body != body {
 		t.Fatalf("edited body = %q", read.Body)
 	}

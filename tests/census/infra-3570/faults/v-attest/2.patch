@@ -1,0 +1,13 @@
+Fault: the daemon gives a returned task attempt to an unrelated fresh agent instead of the task's own agent and its available implementation session.
+Expect: a did not return to its own session with the finding
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f80423..9a555848a94b 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -755,2 +755,6 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
+ 	}
++	if attempt.Previous != "" {
++		sum := sha256.Sum256([]byte(attempt.ID))
++		return fmt.Sprintf("task-%x", sum[:12])
++	}
+ 	key := taskAgentIdentity(attempt.Definition.Agent)

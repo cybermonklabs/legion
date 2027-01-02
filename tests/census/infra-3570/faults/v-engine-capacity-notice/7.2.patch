@@ -1,0 +1,12 @@
+Fault: the daemon's engine releases the running parent's admission slot when it takes a child's cancelled close, so another waiting root can take that slot.
+Expect: the slots are .*want only the slot [A-Z]+-[0-9]+ held before, .*: the parent keeps its slot
+diff --git a/packages/daemon/internal/workflow/engine_dispatch.go b/packages/daemon/internal/workflow/engine_dispatch.go
+index e8af3b2afd75..88cfbab0a88b 100644
+--- a/packages/daemon/internal/workflow/engine_dispatch.go
++++ b/packages/daemon/internal/workflow/engine_dispatch.go
+@@ -308,2 +308,5 @@ func (e *Engine) wakeParentOfCancelledChild(ctx context.Context, tx pgx.Tx, pare
+ 	parent, err := e.store.Issue(ctx, tx, parentKey)
++	if err == nil && parent != nil {
++		err = e.store.ReleaseSlot(ctx, tx, parentKey)
++	}
+ 	if err != nil || parent == nil || !parent.WaitsOnChildren() || !record.InWorkflow(*parent) {

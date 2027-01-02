@@ -1,0 +1,11 @@
+Fault: the gate starts the architect on a stale readmission claim whose root Dispatch already moved past todo or in progress
+Expect: the architect's start = <nil>, want a launch wait
+diff --git a/packages/daemon/internal/daemon/launchgate.go b/packages/daemon/internal/daemon/launchgate.go
+index f01d33540b4..445789f74d7 100644
+--- a/packages/daemon/internal/daemon/launchgate.go
++++ b/packages/daemon/internal/daemon/launchgate.go
+@@ -151,3 +151,3 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
+ 	if root.Key != c.Issue || root.Project != w.dispatchProject || root.LastSeq < readmission.Seq ||
+-		!root.HandedOver || (root.Status != "todo" && root.Status != "in_progress") {
++		!root.HandedOver {
+ 		return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)

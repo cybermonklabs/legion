@@ -1,0 +1,15 @@
+Fault: the A0 check's delayed pass, whose input A0 is no longer current, is treated as a current pass (never downgraded to stale)
+Expect: the A0 check's report must stay with A0 with decision "stale" and give no pass
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+index ed5f7e23092a..958ab58acc4f 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+@@ -316,7 +316,7 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
+ 	} else if facts.Verdict == "fail" {
+ 		result.Decision = report.TaskFail
+ 	}
+-	if !historical && result.Decision == report.TaskPass && !workflow.ReportInputsCurrent(a) && !slices.ContainsFunc(workflow.FailureRounds, func(r workflowstore.TaskFailureRound) bool {
++	if false && !historical && result.Decision == report.TaskPass && !workflow.ReportInputsCurrent(a) && !slices.ContainsFunc(workflow.FailureRounds, func(r workflowstore.TaskFailureRound) bool {
+ 		return slices.Contains(r.Members, a.ID)
+ 	}) {
+ 		result.Decision = report.TaskStale

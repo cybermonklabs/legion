@@ -1,0 +1,11 @@
+Fault: a checker's pass keeps standing after the work it checked changes, so only a failed checker reruns on the new work.
+Expect: attempt [^ ]+ of default/(review|test|accept) still stands at [0-9a-f]+
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..2fa7aa545983 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -192,3 +192,3 @@ func (w *TaskWorkflow) attemptPassStands(a *TaskAttempt) bool {
+ 	}
+-	return w.InputsCurrent(a) && !w.missingMergeCheckHead(a)
++	return (w.InputsCurrent(a) || PlanTask(a.Definition).Checking()) && !w.missingMergeCheckHead(a)
+ }

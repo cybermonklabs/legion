@@ -248,6 +248,7 @@ go_test(
         "in_flight_hold_test.go",
         "intake_failures_test.go",
         "intake_give_up_owner_test.go",
+        "intake_give_up_routes_test.go",
         "intake_held_review_test.go",
         "intake_notice_test.go",
         "issue_roles_test.go",
@@ -454,6 +455,11 @@ go_test_part(
 
 # keep
 exports_files(
-    ["store_outbox_leases.go"],
+    [
+        "intake_failures.go",
+        "selected_claims.go",
+        "store_outbox_catchups.go",
+        "store_outbox_leases.go",
+    ],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )

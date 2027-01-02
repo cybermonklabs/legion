@@ -29,6 +29,7 @@ and tmux, plus libpq for the loopback guard, so it too builds nothing and reache
 """
 
 load("//bazel:dispatch_release_recipe.bzl", "dispatch_release_recipe")
+load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//packages/envoy/scripts:defs.bzl", "dispatch_release_member")
 load(":composed-readers.bzl", "composed_readers")
@@ -53,7 +54,7 @@ _DAEMON_PROOF_ENVOY = {
 def _runfile(label):
     return "$(rlocationpath %s)" % label
 
-def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, part = None, args = [], **kwargs):
+def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, part = None, args = [], cached_cli = False, **kwargs):
     """The entry script scripts/e2e/<script> as the test <its name less .sh, - as _>_test.
 
     Args:
@@ -69,6 +70,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
       part: one part of the script, handed to it as its first argument. A proof without cli runs
         that part directly from the read-only runfiles.
       args: the entry script's further arguments, for a proof that uses the checkout's CLI.
+      cached_cli: supply a cached Bun install and a pre-migrated Dispatch database.
       **kwargs: passed to tool_harness_test.
     """
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
@@ -89,6 +91,29 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
     name = script[:-len(".sh")] + ("_" + part if part else "")
     name = name.replace("-", "_") + "_test"
     tools = ["jj", "loopback_libpq"] + tools
+    if cached_cli:
+        script_path = "e2e/" + script
+        runfile_env = ["LEGION_E2E_DRIVER", "LEGION_E2E_LOOPBACKHOST", "LEGION_E2E_NATS_BIN"] + envoy
+        if "LEGION_E2E_PREVIOUS_CLIENT" in given:
+            runfile_env.append("LEGION_E2E_PREVIOUS_CLIENT")
+        bun_script_test(
+            name = name,
+            command = ["bash", "scripts/" + script_path] + ([part] if part else []) + args,
+            directory = ".",
+            size = size,
+            deadline = deadline,
+            data = [
+                script_path,
+                "//:bazel_pins",
+                "//packages/dispatch-client:dispatch_cli",
+                "//packages/envoy-client:srcs",
+            ] + declared,
+            env = given | {"BUN_RUNNER_RUNFILE_ONLY_" + key: given[key] for key in runfile_env},
+            services = ["postgres_dispatch"],
+            tools = tools,
+            **kwargs
+        )
+        return
     if cli:
         script_path = "e2e/" + script
         with_tools_test(
@@ -123,6 +148,31 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         tools = tools,
         **kwargs
     )
+
+def _owner_client_tree_impl(ctx):
+    source = ctx.file.source
+    install = ctx.file.install
+    output = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run_shell(
+        command = """set -euo pipefail
+mkdir -p "$1"
+tar -xf "$2" -C "$1"
+tar -xf "$3" -C "$1"
+""",
+        arguments = [output.path, source.path, install.path],
+        inputs = [source, install],
+        outputs = [output],
+        mnemonic = "OwnerClientTree",
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
+
+_owner_client_tree = rule(
+    implementation = _owner_client_tree_impl,
+    attrs = {
+        "source": attr.label(mandatory = True, allow_single_file = True),
+        "install": attr.label(mandatory = True, allow_single_file = True),
+    },
+)
 
 DAEMON_PROOFS = {
     "child-adoption.sh": "medium",
@@ -237,17 +287,18 @@ def live_proofs():
         recipe = owner_recipe,
         source = "@dispatch_owner_source//:release",
     )
-    owner_archive = ":owner_source_archive"
-    owner_install = ":owner_node_modules_archive"
+    owner_checkout = ":owner_previous_client"
+    _owner_client_tree(
+        name = owner_checkout[1:],
+        source = ":owner_source_archive",
+        install = ":owner_node_modules_archive",
+    )
     for part in OWNER_STEPS_CLIENT_PARTS:
         data = []
         env = {"OWNER_STEPS_CLIENT_DECLARED_PARTS": " ".join(OWNER_STEPS_CLIENT_PARTS)}
         if part == "older":
-            data = [owner_archive, owner_install]
-            env.update({
-                "LEGION_E2E_PREVIOUS_ARCHIVE": _runfile(owner_archive),
-                "LEGION_E2E_PREVIOUS_INSTALL": _runfile(owner_install),
-            })
+            data = [owner_checkout]
+            env["LEGION_E2E_PREVIOUS_CLIENT"] = _runfile(owner_checkout)
         daemon_proof_test(
             script = "owner-steps-client.sh",
             size = "small",
@@ -263,7 +314,7 @@ def live_proofs():
             ],
             env = env,
             part = part,
-            cli = True,
+            cached_cli = True,
         )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",

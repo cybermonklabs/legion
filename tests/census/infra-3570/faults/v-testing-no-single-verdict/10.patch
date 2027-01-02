@@ -1,0 +1,13 @@
+Fault: the report of a retired (stale) tester launch is taken as a live report and is accepted for the current work instead of kept as history
+Expect: historical receipt lost the report facts: \{.*Status:accepted
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_reports.go b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+index 6546a82f97af..332f481584fc 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+@@ -96,5 +96,5 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts
+ 	current := a.Current && latest != nil && latest.Number == launch.Number
+ 	retainedOutside := workflow.RetainsOutsideLaunch(a, launch.Number)
+-	historical := workflow.RevokedByFold(a) || launch.Retired || !workflow.Open && !(current && workflow.HeldRetro(a)) && !retainedOutside ||
++	historical := workflow.RevokedByFold(a) || !workflow.Open && !(current && workflow.HeldRetro(a)) && !retainedOutside ||
+ 		slot != nil && (slot.ClosedAt != nil || slot.Cancelled)
+ 	if !historical && current && !retainedOutside {

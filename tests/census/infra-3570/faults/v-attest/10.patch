@@ -1,0 +1,17 @@
+Fault: Silently change the inputs of a running dependent: a new attempt of its input repoints the running attempt to it, with no new attempt of the dependent.
+Expect: noticing a failed input changed its running dependent
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_custody.go b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
+index 99706ff345ef..1b67752ea151 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_custody.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
+@@ -437,2 +437,10 @@ func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *T
+ 	}
++	for _, a := range w.Attempts {
++		if a.Current && a.Report == nil && previous != "" && slices.ContainsFunc(a.Inputs, func(in AttemptInput) bool { return in.Attempt == previous }) {
++			if _, err := tx.Exec(ctx, `update workflow_task_attempt_inputs set input_attempt = $3::uuid
++				where issue_key = $1 and attempt = $2::uuid and input_attempt = $4::uuid`, w.Issue, a.ID, id, previous); err != nil {
++				return "", err
++			}
++		}
++	}
+ 	_, err := tx.Exec(ctx, `update workflow_task_slots set attempt = $3, result_attempt = null

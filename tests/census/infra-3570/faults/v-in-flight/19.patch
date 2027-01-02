@@ -1,0 +1,10 @@
+Fault: the first boot counts a launch when it requeues the imported failed tester, so the launch is counted at both boots (the resume counts it again)
+Expect: tasks_one_task_release_test.go:194: the first boot did not leave the kept tester.s requeue committed: .*Role:tester Generation:2 
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index bdf104fb852c..6f8a831fd7f3 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -1303,2 +1303,3 @@ func (m *Machine) ResumeImportedFailedTaskClaim(ctx context.Context, generation
+ 	m.markTaskProcessQueued()
++	m.claim.Generation++
+ 	if err := m.persist(ctx); err != nil {

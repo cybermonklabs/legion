@@ -1,0 +1,14 @@
+Fault: the periodic sweep stops a worker that has been quiet in its turn for longer than an idle limit (idle shutdown restored)
+Expect: the sweeps asked the runtime [1-9][0-9]* times to Stop the worker 50 hours after its last step, want never
+diff --git a/packages/daemon/internal/daemon/daemon_reconciliation.go b/packages/daemon/internal/daemon/daemon_reconciliation.go
+index 031835e9bfba..f0765c76877b 100644
+--- a/packages/daemon/internal/daemon/daemon_reconciliation.go
++++ b/packages/daemon/internal/daemon/daemon_reconciliation.go
+@@ -189,2 +189,7 @@ func (s *supervision) sweepOnce(ctx context.Context) {
+ 	}
++	for _, c := range claims {
++		if c.State == supervise.StateWorking && c.Locator != nil && time.Since(c.LastTurnStart) > 45*time.Minute {
++			_ = s.runtime.Stop(ctx, *c.Locator)
++		}
++	}
+ 	s.plan.release.sweep(func() {

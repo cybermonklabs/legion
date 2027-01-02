@@ -1,0 +1,15 @@
+Fault: A retained child architect launch failure goes to the tree root instead of the current immediate parent
+Expect: the held child architect's failure went to .*want one notice to its new immediate parent
+diff --git a/packages/daemon/internal/daemon/notice_routing.go b/packages/daemon/internal/daemon/notice_routing.go
+--- a/packages/daemon/internal/daemon/notice_routing.go
++++ b/packages/daemon/internal/daemon/notice_routing.go
+@@ -467,6 +467,9 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
+ 	}
+ 	if (record.LaunchesFailing(notice) || record.DiesWithWork(notice)) && issue.Parent != nil {
+ 		if _, ok := tree[*issue.Parent]; ok {
++			if record.LaunchesFailing(notice) {
++				return claim.NewToken(project, issue.Tree, claim.RoleArchitect)
++			}
+ 			return claim.NewToken(project, *issue.Parent, claim.RoleArchitect)
+ 		}
+ 	}

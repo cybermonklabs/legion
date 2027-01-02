@@ -1,0 +1,33 @@
+Fault: the parent's stop takes the tree's members from Dispatch's child view whenever that view names a child, not from the daemon's own records, so a view that names an invented key in the real child's place leaves the real child's local agent running
+Expect: 209-implementer after the backlog's end is working on .*want queued at once with its session kept, no process and its turn cut
+diff --git a/packages/daemon/internal/workflow/engine_children.go b/packages/daemon/internal/workflow/engine_children.go
+--- a/packages/daemon/internal/workflow/engine_children.go
++++ b/packages/daemon/internal/workflow/engine_children.go
+@@ -1,6 +1,7 @@
+ package workflow
+ 
+ import (
+ 	"context"
++	"slices"
+ 
+ 	"github.com/jackc/pgx/v5"
+@@ -206,5 +207,18 @@ func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, f
+ }
+ 
+ func (e *Engine) treeMembers(ctx context.Context, tx pgx.Tx, root record.Issue) ([]record.Issue, error) {
+-	return e.store.TreeIssues(ctx, tx, root.Tree)
++	members, err := e.store.TreeIssues(ctx, tx, root.Tree)
++	if err != nil {
++		return nil, err
++	}
++	views, err := e.store.DispatchChildren(ctx, tx, []string{root.Tree})
++	if err != nil {
++		return nil, err
++	}
++	if named := views[root.Tree]; len(named) > 0 {
++		members = slices.DeleteFunc(members, func(member record.Issue) bool {
++			return member.Key != root.Tree && !slices.ContainsFunc(named, func(view record.DispatchIssueRow) bool { return view.Key == member.Key })
++		})
++	}
++	return members, nil
+ }

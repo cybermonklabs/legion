@@ -1,0 +1,11 @@
+Fault: the outside take no longer checks that the taking daemon holds execution access to the source repository
+Expect: access to a different repository does not authorize a take: status=200
+diff --git a/packages/envoy/internal/dispatch/api/legion/task_take_authority.go b/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
+index bb2904cc6bd..ffe3073b9b5 100644
+--- a/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
+@@ -53,3 +53,3 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter,
+ 	repository := workflow.TaskSourceRepository(task)
+-	if input.Capability == nil || input.Capability.Role != task.Role || repository == "" || !strings.EqualFold(repository, input.Capability.Repository) {
++	if input.Capability == nil || input.Capability.Role != task.Role || repository == "" {
+ 		return authority, core.Errorf(apicode.RunReportForbidden, "the taking daemon must confirm access and tools for the source task's repository and role")

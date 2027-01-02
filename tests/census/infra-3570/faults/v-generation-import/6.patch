@@ -1,0 +1,11 @@
+Fault: the producer serializes the selected earlier result under a different field name, so the import payload's selection no longer matches the saved payloads the Dispatch close cases read
+Expect: the saved current-head payload differs from the producer output
+diff --git a/packages/daemon/internal/dispatch/task_workflow_import.go b/packages/daemon/internal/dispatch/task_workflow_import.go
+index ddf6929e2027..4334f69bfa6c 100644
+--- a/packages/daemon/internal/dispatch/task_workflow_import.go
++++ b/packages/daemon/internal/dispatch/task_workflow_import.go
+@@ -51,3 +51,3 @@ type TaskImportAttempt struct {
+ 	Current           bool               `json:"current"`
+-	Result            bool               `json:"result,omitempty"`
++	Result            bool               `json:"selected,omitempty"`
+ 	StartedAt         *time.Time         `json:"started_at,omitempty"`

@@ -1,0 +1,11 @@
+Fault: a merger may return the work when GitHub's missing review holds the pull, so the missing repository review counts as a task failure
+Expect: refuse returning the work for the missing review: status=200 .*"status":"accepted"
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+index ed5f7e23092..b1f4606e825 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/workflow_tasks.go
+@@ -376,3 +376,3 @@ func ValidateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflo
+ 	}
+-	if len(failed) == 0 && !workflow.MergerHasCurrentConflict(source, pull, placement) {
++	if len(failed) == 0 && !workflow.MergerHasCurrentConflict(source, pull, placement) && (pull.GitHubReadiness == nil || pull.GitHubReadiness.State != report.GitHubReadinessNo) {
+ 		return core.Errorf(apicode.RunReportConflict, "Dispatch has recorded no required check that failed at %s; "+

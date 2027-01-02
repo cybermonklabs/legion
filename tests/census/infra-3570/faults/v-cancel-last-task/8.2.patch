@@ -1,0 +1,15 @@
+Fault: Dispatch drops the stale-version refusal of an empty-plan cancellation, so a cancellation at a version no newer than the selected one no longer gets 409 "must be newer than the selected version"
+Expect: status=400 body=.*task dispositions require a newly selected plan version
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 7eac8b7b7d5..386f7698fe7 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -350,8 +350,2 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
+ 			}
+-			if document.Version <= previous.Document.Version {
+-				s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportConflict,
+-					"cancellation document %s version %d must be newer than the selected version %d",
+-					document.ArtifactID, document.Version, previous.Document.Version))
+-				return
+-			}
+ 			if err := s.requireAuthoredCancellation(ctx, tx, key, previous, document); err != nil {

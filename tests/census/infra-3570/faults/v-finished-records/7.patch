@@ -1,0 +1,11 @@
+Fault: a person's grant on a project admits every signed-in person, not only the person it names, so a Finished read answers records of a project the reader may not see
+Expect: Expected: \"the sealed project's records in the reader's v1 Finished read of it: none\"
+diff --git a/packages/envoy/internal/dispatch/store/accessrule/access_rule.go b/packages/envoy/internal/dispatch/store/accessrule/access_rule.go
+index c3a35907d48c..98480d5c183e 100644
+--- a/packages/envoy/internal/dispatch/store/accessrule/access_rule.go
++++ b/packages/envoy/internal/dispatch/store/accessrule/access_rule.go
+@@ -20,3 +20,3 @@ func PersonSeesProjectSQLIn(schema, personExpr, memberExpr, projectAlias string)
+ 			select 1 from %[4]sproject_access listed
+-			where listed.project_key = %[3]s.key and listed.principal_kind = 'person' and listed.principal = %[1]s
++			where listed.project_key = %[3]s.key and listed.principal_kind = 'person'
+ 			offset 0)

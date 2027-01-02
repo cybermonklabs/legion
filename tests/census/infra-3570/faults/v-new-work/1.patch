@@ -1,0 +1,13 @@
+Fault: a request on a merged child promotes the child to a root automatically: its next change starts in a tree of its own.
+Expect: after the todo = generation [0-9]+ in tree [A-Z]+-[0-9]+ under ""; want generation [0-9]+ in tree [A-Z]+-[0-9]+ under "[A-Z]+-[0-9]+"
+diff --git a/packages/daemon/internal/workflow/engine_children.go b/packages/daemon/internal/workflow/engine_children.go
+index 18ab6ce30d0a..df53fcebcab4 100644
+--- a/packages/daemon/internal/workflow/engine_children.go
++++ b/packages/daemon/internal/workflow/engine_children.go
+@@ -178,5 +178,5 @@ func (e *Engine) startChildChange(ctx context.Context, tx pgx.Tx, child record.I
+ 	request := RequestOf(fact)
+ 	request.retainedChecks = retained
+-	started, err := e.StartRequestedChange(ctx, tx, child.Key, request, ChangePlace{})
++	started, err := e.StartRequestedChange(ctx, tx, child.Key, request, ChangePlace{Tree: child.Key})
+ 	if err != nil || started == nil {
+ 		return err

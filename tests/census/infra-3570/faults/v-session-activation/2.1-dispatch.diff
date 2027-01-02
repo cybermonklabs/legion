@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/access/route_api_v1_projects_{key}_proven-sessions+put.go
++++ b/packages/envoy/internal/dispatch/api/access/route_api_v1_projects_{key}_proven-sessions+put.go
+@@ -11,7 +11,7 @@ import (
+ var _ = core.DeclareRoute(core.RouteDecl{
+ 	Method:  http.MethodPut,
+ 	Pattern: "/api/v1/projects/{key}/proven-sessions",
+-	Caller:  routing.Caller{Kind: routing.CallerSettingsOrController},
++	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+ 	Sight:   routing.SightProjectSettings,
+ 	Description: "Turn on the project's proven-sessions setting. A new project has the setting off. " +
+ 		"With it on, a role-holder publication needs a credential that proves legion-daemon:<project>, or " +

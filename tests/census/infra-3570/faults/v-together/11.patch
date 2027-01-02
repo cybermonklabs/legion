@@ -1,0 +1,11 @@
+Fault: a cancelled member counts as its slot's current standing attempt after the plan cancels it, so its cancellation stands in for a result
+Expect: the cancelled member left a current pass: \{ID:
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647..9602c3238e4 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -108,3 +108,3 @@ func (w *TaskWorkflow) deriveAttempts() {
+ 		slot := w.Slot(a.TaskKey)
+-		a.Current = selectedAttempt(slot, a) && slot.ClosedAt == nil
++		a.Current = slot != nil && slot.Attempt == a.ID && slot.ClosedAt == nil
+ 		pull := w.mergeDeliveryCandidate(a)

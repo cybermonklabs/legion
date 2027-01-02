@@ -1,0 +1,27 @@
+Fault: the daemon relays a held stale-plugin refresh to the controller again: a refresh-held controller notice is queued beside the issue's own notice
+Expect: held-refresh outbox rows = 2, want only the issue.s notice|NewOutboxRow error = a controller notice does not carry the start of a stale-plugin refresh hold, want "unknown controller notice kind"
+diff --git a/packages/daemon/internal/daemon/refresh_held_notice.go b/packages/daemon/internal/daemon/refresh_held_notice.go
+--- a/packages/daemon/internal/daemon/refresh_held_notice.go
++++ b/packages/daemon/internal/daemon/refresh_held_notice.go
+@@ -37,2 +37,6 @@
+ 	}
++	relay, err := record.NewOutboxRow(c.Issue, record.ControllerNotice{Kind: notice.Kind, Role: c.Role, Reason: notice.Reason}, since)
++	if err != nil {
++		return err
++	}
+ 	event := fmt.Sprintf("%s:%d:%s", c.Token, c.Generation, c.Locator.Incarnation)
+@@ -45,3 +49,6 @@
+ 		}
+-		return w.records.Enqueue(ctx, tx, row)
++		if err := w.records.Enqueue(ctx, tx, row); err != nil {
++			return err
++		}
++		return w.records.Enqueue(ctx, tx, relay)
+ 	}); err != nil {
+diff --git a/packages/daemon/internal/record/outbox.go b/packages/daemon/internal/record/outbox.go
+--- a/packages/daemon/internal/record/outbox.go
++++ b/packages/daemon/internal/record/outbox.go
+@@ -257,2 +257,3 @@
+ 	StallStoppedNotice:             ClassAlert,
++	RefreshHeldNotice:              ClassWake,
+ }

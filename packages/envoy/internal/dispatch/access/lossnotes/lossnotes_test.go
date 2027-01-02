@@ -67,7 +67,7 @@ func newRig(t *testing.T) *rig {
 	return r
 }
 
-func (r *rig) broker() *cipher.Client {
+func (r *rig) broker() Broker {
 	r.Helper()
 	server := httptest.NewServer(r.brokerRoute)
 	r.Cleanup(server.Close)
@@ -293,7 +293,7 @@ func TestEachLossIsSentUntilItsYes(t *testing.T) {
 	r.wantAsked("the request after a 404", first, second)
 	r.answered(http.StatusInternalServerError)
 	r.wantKept("after a 500", first, second)
-	refused := "oldest_seconds=0 error_types=[*cipher.Error] upstream_status=404"
+	refused := "oldest_seconds=0 error_types=[*ciphercontrol.RefusedError] upstream_status=404"
 	if lines := r.failureLines(); !slices.Equal(lines, []string{refused}) {
 		t.Errorf("two failures within a minute wrote %q, want only %q", lines, refused)
 	}
@@ -303,7 +303,7 @@ func TestEachLossIsSentUntilItsYes(t *testing.T) {
 	r.wantOldest("a minute after the loss", 60)
 	r.answered(http.StatusOK)
 	r.wantKept("after a 200 with a page, which is no yes", first, second)
-	noYes := "oldest_seconds=60 error_types=[*cipher.Error] upstream_status=200"
+	noYes := "oldest_seconds=60 error_types=[*ciphercontrol.RefusedError] upstream_status=200"
 	if lines := r.failureLines(); !slices.Equal(lines, []string{refused, noYes}) {
 		t.Errorf("the failures of a minute wrote %q, want %q and %q", lines, refused, noYes)
 	}

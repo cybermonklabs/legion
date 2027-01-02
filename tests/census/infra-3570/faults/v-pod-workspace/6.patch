@@ -1,0 +1,16 @@
+Fault: an earlier pod initialization, whose launcher cannot open an assigned working copy, is sent the task start anyway, so the separate task would run in the pod's shared working copy instead of being refused.
+Expect: earlier launcher = .*start requests, want a failure before sending a start
+diff --git a/packages/daemon/internal/runtime/sandbox/relaunch.go b/packages/daemon/internal/runtime/sandbox/relaunch.go
+index abd2914f863..574345e4dca 100644
+--- a/packages/daemon/internal/runtime/sandbox/relaunch.go
++++ b/packages/daemon/internal/runtime/sandbox/relaunch.go
+@@ -683,9 +683,2 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
+ 	}
+-	if task := spec.TaskWorktree; task != nil && !session.TaskWorktrees {
+-		err := errors.New("the authenticated role launcher cannot open an assigned task worktree")
+-		if task.Revision != "" {
+-			err = &workspace.TaskCheckoutUnavailable{Revision: task.Revision, Err: err}
+-		}
+-		return fail("prepare its assigned worktree", err)
+-	}
+ 	var owners []string

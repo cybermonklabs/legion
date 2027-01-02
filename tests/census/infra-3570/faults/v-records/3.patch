@@ -1,0 +1,15 @@
+Fault: The daemon refuses a valid rating on a production check's report (PLAN_RATING_UNEXPECTED) instead of taking the report and dropping the rating.
+Expect: handoff = 400: \{"code":"PLAN_RATING_UNEXPECTED"
+diff --git a/packages/daemon/internal/api/handoff.go b/packages/daemon/internal/api/handoff.go
+index cefb22cc6f26..644ff1db89eb 100644
+--- a/packages/daemon/internal/api/handoff.go
++++ b/packages/daemon/internal/api/handoff.go
+@@ -541,4 +541,8 @@ func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant crede
+ 		return
+ 	}
++	if req.PlanRating != nil || req.PlanReason != nil {
++		s.writeFailure(w, r, http.StatusBadRequest, "PLAN_RATING_UNEXPECTED", what+" gives planRating or planReason, and only a retro rates the plan; nothing was recorded")
++		return
++	}
+ 	if refusal := returnToRefusal(req, false, what); refusal != nil {
+ 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)

@@ -1,0 +1,11 @@
+Fault: A repeated report of one frozen pod is recorded as a new freeze each time, so one freeze counts toward the pod limit more than once.
+Expect: after one frozen pod that is told three times the architect is held: true, want false
+diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
+index 5a28a02bb32..96bf10a7fac 100644
+--- a/packages/daemon/internal/daemon/pod_cannot_start.go
++++ b/packages/daemon/internal/daemon/pod_cannot_start.go
+@@ -105,3 +105,3 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
+ 	case f.Frozen:
+-		source, key = record.PodFrozeSource, f.PodUID
++		source, key = record.PodFrozeSource, f.PodUID+"/"+at
+ 	}

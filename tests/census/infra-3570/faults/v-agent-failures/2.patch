@@ -1,5 +1,5 @@
 Fault: A run of provider errors also queues a controller notice of the outage, beside the owner's issue notice.
-Expect: issue_local_failures_test.go:218: [0-9]+ outbox rows queued, want exactly 6
+Expect: [0-9]+ outbox rows queued, want exactly 6
 diff --git a/packages/daemon/internal/daemon/workflow_supervision.go b/packages/daemon/internal/daemon/workflow_supervision.go
 index 72a58eec558..52ea80a2068 100644
 --- a/packages/daemon/internal/daemon/workflow_supervision.go

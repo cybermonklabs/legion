@@ -1,0 +1,11 @@
+Fault: A parent's close takes no lock of its issue tree, so it commits while a create of a child under it is still in flight (premature close).
+Expect: PATCH /api/v2/issues/[A-Z]+-[0-9]+ answered 200 before it waited on the test's transaction
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go
+index 14babb1342d..f54733014ec 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_patch.go
+@@ -125,3 +125,3 @@ func ParkPlansStop(prior, status string) bool {
+ func StatusWriteLocksDependencies(prior string, open bool, status string) bool {
+-	return status == "done" || !open || ParkPlansStop(prior, status)
++	return !open || ParkPlansStop(prior, status)
+ }

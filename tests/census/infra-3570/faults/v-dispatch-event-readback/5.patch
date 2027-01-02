@@ -1,0 +1,15 @@
+Fault: a rank cue is recorded as applied before Dispatch confirms that its event is stored
+Expect: processed_events holds 1 facts, want none
+diff --git a/packages/daemon/internal/intake/consume.go b/packages/daemon/internal/intake/consume.go
+index 53d68a5b0af..b705b0ec3a2 100644
+--- a/packages/daemon/internal/intake/consume.go
++++ b/packages/daemon/internal/intake/consume.go
+@@ -1474,2 +1474,8 @@ func readDispatchFact(work context.Context, log messageLog, position *streamPosi
+ 	}
++	switch decoded.Fact.(type) {
++	case ProjectUpdated, RankOrder, ForeignIssue:
++		if _, err := ApplyFact(work, pool, decoded.Source, decoded.EventID, decoded.Fact); err != nil {
++			return decoded, nakOutcome("record the rank cue", "nak the rank cue", err), true
++		}
++	}
+ 	read, cancel := context.WithTimeout(work, spec.AckWait)

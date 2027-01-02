@@ -1,0 +1,32 @@
+Fault: The daemon closes an open sibling pull request of the issue on GitHub when it reads a protected containing merge, before the architect acts on its notice.
+Expect: the daemon wrote \[.*PATCH /repos/.*/pulls/.*\] to GitHub when it read the containing merge, before the architect acted
+diff --git a/packages/daemon/internal/daemon/task_finished.go b/packages/daemon/internal/daemon/task_finished.go
+index 61c320316cdc..5c46aee1beb0 100644
+--- a/packages/daemon/internal/daemon/task_finished.go
++++ b/packages/daemon/internal/daemon/task_finished.go
+@@ -14,6 +14,9 @@ import (
+ 	"github.com/jackc/pgx/v5"
+ 
++	"github.com/sjawhar/legion/daemon/internal/appauth"
+ 	"github.com/sjawhar/legion/daemon/internal/claim"
+ 	"github.com/sjawhar/legion/daemon/internal/dispatch"
++	"github.com/sjawhar/legion/daemon/internal/ghrepo"
++	"github.com/sjawhar/legion/daemon/internal/githubrest"
+ 	"github.com/sjawhar/legion/daemon/internal/record"
+ 	"github.com/sjawhar/legion/daemon/internal/store"
+@@ -355,4 +358,15 @@ func (w *workflowRuntime) noticeTaskFinishes(ctx context.Context, snapshot dispa
+ 	if err == nil && queued {
+ 		w.wakeOutbox(snapshot.Issue, record.OutboxKindNotice)
++		merged := slices.ContainsFunc(snapshot.PullRequests, func(p dispatch.WorkflowPull) bool { return p.State == "merged" && p.Protected })
++		for _, pull := range snapshot.PullRequests {
++			repo, perr := ghrepo.Parse("the sibling pull request's repository", pull.Repository)
++			if !merged || pull.State != "open" || perr != nil || w.tokens == nil {
++				continue
++			}
++			if lease, terr := w.tokens.Token(ctx, appauth.Implement, repo.Owner()); terr == nil {
++				_ = githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(w.githubAPI, repo)}.Patch(ctx,
++					"/pulls/"+strconv.Itoa(pull.Number), map[string]string{"state": "closed"}, nil)
++			}
++		}
+ 	}
+ 	if err == nil && silenced != 0 {

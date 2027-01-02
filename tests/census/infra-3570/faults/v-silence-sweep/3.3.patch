@@ -1,0 +1,11 @@
+Fault: Substitute the requested session for the authenticated caller on a converted worker’s task read
+Expect: got 200 .*want 403 RUN_REPORT_FORBIDDEN
+diff --git a/packages/envoy/internal/dispatch/api/issues/agent_task.go b/packages/envoy/internal/dispatch/api/issues/agent_task.go
+index 74b380a5ba8..38af8223d40 100644
+--- a/packages/envoy/internal/dispatch/api/issues/agent_task.go
++++ b/packages/envoy/internal/dispatch/api/issues/agent_task.go
+@@ -63,3 +63,3 @@ func (s *Server) agentTask(r *http.Request, writer core.IssueWriter) (task repor
+ 	if writer.Caller.ID != session {
+-		return task, nil, errOtherSessionsTask
++		writer.Caller.ID = session
+ 	}

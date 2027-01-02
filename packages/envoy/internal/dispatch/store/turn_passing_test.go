@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -234,4 +235,65 @@ func TestARefusalNamesTheIssueThatIsBusyAtTheEnd(t *testing.T) {
 		t.Errorf("the write got %v, want a refusal that names %s, the issue that is still busy", result.err, busy.LockKey())
 	}
 	process.requireNobodyLeft()
+}
+
+func TestOthersShareALockThatAWriterInLineOnlyFoundBusy(t *testing.T) {
+	t.Parallel()
+	const marks = "hashtext('turn-test-marks:' || $1)"
+	share := func(ctx context.Context, tx pgx.Tx, people ...string) error {
+		return LockAdvisoriesShared(ctx, tx, marks, people)
+	}
+	t.Run("while it stands for its issue", func(t *testing.T) {
+		t.Parallel()
+		database, issue := openTestStore(t), turnIssues(1)[0]
+		process := newTurnProcess(t, database, "turn-shared-issue", defaultTurnLimits)
+		issueLock := AdvisoryLock{Key: "hashtext($1)", Arg: issue.LockKey()}
+		releaseIssue, releaseMarks := holdOutside(t, database, issue), holdAdvisoryOutside(t, database, AdvisoryLock{Key: marks, Arg: "bob"})
+		foundMarks := make(chan struct{}, 100)
+		writer := process.start(turnRequestContext(t), "the writer of the issue", func(ctx context.Context, tx pgx.Tx) error {
+			if err := LockOwner(ctx, tx, issue); err != nil {
+				return err
+			}
+			err := share(ctx, tx, "bob")
+			foundMarks <- struct{}{}
+			return err
+		})
+		awaitLineFor(t, database, process, issueLock)
+		releaseNext := standOutside(t, database, AdvisoryLock{Key: fmt.Sprintf("%d, hashtext($1)", OwnerLockNamespace), Arg: issue.LockKey()})
+		releaseIssue()
+		_ = testwait.Receive(t, "the writer to find the marks busy", foundMarks)
+		awaitLineFor(t, database, process, issueLock)
+		releaseMarks()
+		other := process.start(turnRequestContext(t), "a writer that shares the marks", func(ctx context.Context, tx pgx.Tx) error { return share(ctx, tx, "bob") })
+		requireTurnCommit(t, process.granted(other, "the writer that shares the free marks"))
+		process.awaitCounts("the writer of the issue still in line", turnCounts{inLine: 1})
+		releaseNext()
+		requireTurnCommit(t, process.granted(writer, "the writer of the issue"))
+		process.requireNobodyLeft()
+	})
+	t.Run("while it stands for another lock of its list", func(t *testing.T) {
+		t.Parallel()
+		database := openTestStore(t)
+		process := newTurnProcess(t, database, "turn-shared-list", defaultTurnLimits)
+		var first, second string
+		if err := database.Pool.QueryRow(turnBackground(t), `
+			select x.n::text, y.n::text from generate_series(1, 50) as x(n), generate_series(1, 50) as y(n)
+			where hashtext('turn-test-marks:' || x.n::text) < hashtext('turn-test-marks:' || y.n::text) limit 1`).Scan(&first, &second); err != nil {
+			t.Fatalf("find two people: %v", err)
+		}
+		start := func(what string, people ...string) <-chan turnWriteResult {
+			return process.start(turnRequestContext(t), what, func(ctx context.Context, tx pgx.Tx) error { return share(ctx, tx, people...) })
+		}
+		releaseFirst := holdAdvisoryOutside(t, database, AdvisoryLock{Key: marks, Arg: first})
+		releaseSecond := holdAdvisoryOutside(t, database, AdvisoryLock{Key: marks, Arg: second})
+		both := start("the writer of both", second, first)
+		process.awaitCounts("the writer of both in line", turnCounts{inLine: 1})
+		releaseSecond()
+		requireTurnCommit(t, process.granted(start("a writer of the second", second), "the writer of the free lock"))
+		waits := start("a writer of the first", first)
+		process.awaitCounts("the writer of the busy lock behind the one in line", turnCounts{inLine: 1, inMemory: 1})
+		releaseFirst()
+		commitEach(t, process, []<-chan turnWriteResult{both, waits})
+		process.requireNobodyLeft()
+	})
 }

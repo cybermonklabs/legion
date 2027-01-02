@@ -1,0 +1,14 @@
+Fault: The re-parent notice goes to the immediate parent instead of the root of its tree
+Expect: the child-status notices to the tree of LEGION-207 after first delivery =
+diff --git a/packages/daemon/internal/workflow/adopt.go b/packages/daemon/internal/workflow/adopt.go
+--- a/packages/daemon/internal/workflow/adopt.go
++++ b/packages/daemon/internal/workflow/adopt.go
+@@ -272,7 +272,7 @@
+ 	}
+ 	e.logOnCommit(ctx, "workflow: a re-parented root that ran is told it stays its own tree", "issue", fact.Issue,
+ 		"parent", fact.Parent, "tree", fact.Tree)
+-	return intake.Result{}, e.notice(ctx, tx, fact.Tree, record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: told})
++	return intake.Result{}, e.notice(ctx, tx, fact.Parent, record.Notice{Kind: "child-status", Role: claim.RoleArchitect, Reason: told})
+ }
+ 
+ func reparentedWords(issue, parent, tree, ran string) string {

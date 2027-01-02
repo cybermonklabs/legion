@@ -1,0 +1,12 @@
+Fault: Dispatch stores the default planner task in every selected custom plan, a role the plan does not name
+Expect: the original custom plan holds tasks \[build check planner\], want no task beyond build and check
+diff --git a/packages/envoy/internal/dispatch/api/issues/plans.go b/packages/envoy/internal/dispatch/api/issues/plans.go
+index 20f47b7e5dc1..ecb1188f3682 100644
+--- a/packages/envoy/internal/dispatch/api/issues/plans.go
++++ b/packages/envoy/internal/dispatch/api/issues/plans.go
+@@ -460,2 +460,5 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
+ 	}
++	if taskForm && len(tasks) != 0 && input.Source != nil && *input.Source == workflowstore.PlanSourceOwner {
++		tasks = append(tasks, workflowstore.PlanTask{ID: "planner", Role: "planner", Type: "planning", Needs: &[]string{}, Merges: new(false)})
++	}
+ 	written, set, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{

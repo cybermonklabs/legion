@@ -1,0 +1,11 @@
+Fault: Allow recovery notices after only half the hold bound has elapsed
+Expect: [0-9]+ notices .* into the flapping hold, want none before its .* bound
+diff --git a/packages/daemon/internal/daemon/repositories.go b/packages/daemon/internal/daemon/repositories.go
+index c30e99436cf..7a7e08955a7 100644
+--- a/packages/daemon/internal/daemon/repositories.go
++++ b/packages/daemon/internal/daemon/repositories.go
+@@ -1015,3 +1015,3 @@ func (w *workflowRuntime) heldPastBound() bool {
+ 	}
+-	return w.refresherClock().Now().Sub(w.recoveryHeldSince) >= w.reads().holdBound
++	return w.refresherClock().Now().Sub(w.recoveryHeldSince) >= w.reads().holdBound/2
+ }

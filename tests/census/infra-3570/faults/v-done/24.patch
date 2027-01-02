@@ -1,0 +1,10 @@
+Fault: The next authorized start of a closed root leaves out the fail retained after its verified close, so the new change does not carry it.
+Expect: the new change lost the distinct request or recorded failure
+diff --git a/packages/daemon/internal/workflow/task_root_reopen.go b/packages/daemon/internal/workflow/task_root_reopen.go
+index cb6c7c41f5fb..ea4b791ede2b 100644
+--- a/packages/daemon/internal/workflow/task_root_reopen.go
++++ b/packages/daemon/internal/workflow/task_root_reopen.go
+@@ -116,3 +116,2 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
+ 			if retainedClosedCheck(*issue, defect) {
+-				ids = append(ids, defect.ID)
+ 				// A proved failed check already gives this reopening a reason.

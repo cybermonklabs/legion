@@ -1,0 +1,11 @@
+Fault: After acceptance the default plan never makes its retrospective ready, so the retro never starts
+Expect: acceptance made \[merger\] ready, want one merger and one retro
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+index 9fd0e1343be..38bb3551ead 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -162,3 +162,3 @@ func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
+ 	}
+-	slot.Ready = ready && w.readyForTaskInputs(slot, inputs)
++	slot.Ready = ready && w.readyForTaskInputs(slot, inputs) && duty.role != generatedRetro
+ 	return true

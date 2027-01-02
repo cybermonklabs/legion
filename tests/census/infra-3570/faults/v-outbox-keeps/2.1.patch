@@ -1,0 +1,13 @@
+Fault: the restarted daemon deletes the stored launch of a task start that was committed (bound to the generation it starts) but never reached the runtime, so the session-start intent is dropped after the commit and before the process starts.
+Expect: gave up waiting for the implementer.s typed task a
+diff --git a/packages/daemon/internal/store/task_custody.go b/packages/daemon/internal/store/task_custody.go
+index 458d5a723bd3..8d4e227f8fbd 100644
+--- a/packages/daemon/internal/store/task_custody.go
++++ b/packages/daemon/internal/store/task_custody.go
+@@ -602,5 +602,3 @@ func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Tok
+ 		}
+-		tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = 0, prepared_pod = null,
+-			ended_at = case when l.checkout_refusal_generation = l.process_generation and l.session = '' then now() end,
+-			checkout_refusal_generation = null
++		tag, err := tx.Exec(ctx, `delete from task_agent_launches l
+ 			where l.claim_token = $1 and l.process_generation = $2 and $2 > 0 and l.issue = $3

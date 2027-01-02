@@ -1,0 +1,12 @@
+Fault: At the send of a task in the issue's shared copy, the daemon asks the runtime to read the working copy's Git state (WorkspaceWork, the pod's git status read) before the prompt
+Expect: the tester's send asked the runtime \[WorkspaceWork\], want nothing: the prompt is the whole send
+diff --git a/packages/daemon/internal/supervise/delivery.go b/packages/daemon/internal/supervise/delivery.go
+index 2b0dcfa6ea0..8fcda7e55bf 100644
+--- a/packages/daemon/internal/supervise/delivery.go
++++ b/packages/daemon/internal/supervise/delivery.go
+@@ -826,2 +826,5 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
+ 	}
++	if reader, ok := m.deps.Runtime.(runtime.WorkspaceWorkReader); ok && p.Branch == "" {
++		_, _ = reader.WorkspaceWork(ctx, m.claim.Issue, m.claim.Token, nil)
++	}
+ 	return deliver(ctx, conn)

@@ -1,0 +1,10 @@
+Fault: The start's parent-status repair, after it reopens a closed issue, also unlinks the open child that made it reopen.
+Expect: ACME-923 is todo under no parent with labels \[\], want todo under ACME-922
+diff --git a/packages/envoy/internal/dispatch/api/usecases/parent_status_repair.go b/packages/envoy/internal/dispatch/api/usecases/parent_status_repair.go
+index a950e7e19f3..42f9de2b4d0 100644
+--- a/packages/envoy/internal/dispatch/api/usecases/parent_status_repair.go
++++ b/packages/envoy/internal/dispatch/api/usecases/parent_status_repair.go
+@@ -96,2 +96,3 @@ func (s *Server) repairParentStatuses(ctx context.Context) error {
+ 		reopened += len(written.ReopenedAbove)
++		_, _ = pool.Exec(ctx, `update issues set parent_key = null where key = $1`, repair.open)
+ 	}

@@ -1,0 +1,11 @@
+Fault: the refusal's reasons list gives each bound task the reason of the first bound task, so the reason of the second task names the wrong child issue reference while the error text stays right
+Expect: refusal = .*\{Task:second Reason:task first binds workflow dispatch://LEGION-209
+diff --git a/packages/daemon/internal/api/plan.go b/packages/daemon/internal/api/plan.go
+index 5e9aaa1e65e..4b675e7655f 100644
+--- a/packages/daemon/internal/api/plan.go
++++ b/packages/daemon/internal/api/plan.go
+@@ -105,3 +105,3 @@ func (s *server) writeRefusal(w http.ResponseWriter, r *http.Request, refusal *i
+ 	for i, reason := range refusal.Reasons {
+-		reasons[i] = PlanReason{Task: reason.Task, Reason: reason.Reason}
++		reasons[i] = PlanReason{Task: reason.Task, Reason: refusal.Reasons[0].Reason}
+ 	}

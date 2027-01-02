@@ -11,7 +11,7 @@ import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskShortRow } from "./AskShortRow";
 import { answeredAsk, openAsk } from "./ask-card-fixture";
-import { InboxAskWrites } from "./Inbox";
+import { InboxAskWrites } from "./InboxAskWrites";
 import { ThreadPane } from "./ThreadPane";
 import { ThreadShortRow } from "./ThreadShortRow";
 
@@ -35,10 +35,12 @@ function comment(id: string, body: string, overrides: Partial<Comment> = {}): Co
     ask_id: null,
     author: { id: "alice", kind: "user" },
     body,
+    broadcast_id: null,
     created_at: "2026-10-12T00:00:00Z",
     deleted_at: null,
     deleted_by: null,
     deliveries: [],
+    direct_session_id: null,
     edited_at: null,
     id,
     issue_key: "CORE-1",

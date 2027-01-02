@@ -1,0 +1,11 @@
+Fault: at the deadline the daemon ignores that the holder process has exited and sends it the deadline notice
+Expect: after recovery and repeated reads, launch = 3, new starts = 1, notices = 1, wait ends = \[deadline\]; want launch 3 once, no notice
+diff --git a/packages/daemon/internal/daemon/task_wait.go b/packages/daemon/internal/daemon/task_wait.go
+index 19c03ce09ae..675713a3c39 100644
+--- a/packages/daemon/internal/daemon/task_wait.go
++++ b/packages/daemon/internal/daemon/task_wait.go
+@@ -99,3 +99,3 @@ func endTaskWaitThatIsOver(ctx context.Context, pool *store.Pool, client dispatc
+ 	switch due := !now.Before(taskWait.WakeAt); {
+-	case due && (passed || gone || taskWaitScopeEnded(snapshot, taskWait)):
++	case due && (passed || taskWaitScopeEnded(snapshot, taskWait)):
+ 		end.EndReason = report.WaitEndDeadline

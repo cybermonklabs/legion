@@ -1,0 +1,11 @@
+Fault: the Go test wrapper lets an unsharded run whose -test.run selector matched no test pass, so an omitted test result reads as a pass
+Expect: an unsharded run whose selector matched no test passed
+diff --git a/bazel/go/wrapper.sh b/bazel/go/wrapper.sh
+index c07b710..bc38a91 100755
+--- a/bazel/go/wrapper.sh
++++ b/bazel/go/wrapper.sh
+@@ -136,4 +136,2 @@ if [ -z "$shards" ] && [ "${TEST_TOTAL_SHARDS:-0}" -le 1 ] 2>/dev/null; then
+     zero_case="$skipped skipped every test"
+-  elif [ -n "$selector" ]; then
+-    zero_case="no tests matched filter $selector"
+   fi

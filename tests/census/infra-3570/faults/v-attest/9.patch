@@ -1,0 +1,11 @@
+Fault: Suppress the notice to a running dependent: Dispatch sends no notice of a changed input to the attempts that run on it.
+Expect: attested input notices = \[\], want one durable message per running dependent
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/task_dependent_notices.go b/packages/envoy/internal/dispatch/api/core/legionkit/task_dependent_notices.go
+index b51a1a74c1e1..44a044eb906b 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/task_dependent_notices.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/task_dependent_notices.go
+@@ -53,3 +53,3 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
+ 	}
+-	notices := workflow.DependentNotices(before)
++	notices := workflow.DependentNotices(before)[:0]
+ 	messages := make([]TaskNoticeMessage, 0, len(notices))

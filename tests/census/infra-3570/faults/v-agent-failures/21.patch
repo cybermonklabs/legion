@@ -1,0 +1,15 @@
+Fault: the pod hold lives only in the running daemon, so a restart loses it
+Expect: the start gate lost the pod hold of [^ ]+ across restart: <nil>
+diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
+index 5a28a02bb32..cc08b08e77f 100644
+--- a/packages/daemon/internal/daemon/pod_cannot_start.go
++++ b/packages/daemon/internal/daemon/pod_cannot_start.go
+@@ -128,2 +128,3 @@ func (w *workflowRuntime) recordPodFailure(ctx context.Context, tx pgx.Tx, f run
+ 		}
++		w.podRounds.Store("held/"+f.Issue, true)
+ 		notice = fmt.Sprintf("The pod of %s failed %d times in a row, so the daemon starts nothing of this issue any more, its architect included.", f.Issue, count.inRow)
+@@ -230,3 +231,3 @@ func (w *workflowRuntime) podTriesStopped(ctx context.Context, c supervise.Claim
+ 		return fmt.Errorf("%w: %w", supervise.ErrLaunchWaits, err)
+-	case stopped:
++	case stopped && func() bool { _, here := w.podRounds.Load("held/" + c.Issue); return here }():
+ 		return wait.Routine(fmt.Errorf("nothing of %s starts, because %w, until the controller or a person lets the tries go on: %w",

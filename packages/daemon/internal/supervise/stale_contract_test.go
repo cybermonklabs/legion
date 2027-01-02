@@ -93,6 +93,10 @@ func TestAStalePluginBelowTheUpdateContractMovesOnlyForWorkItOwes(t *testing.T) 
 			t.Fatal("the restored claim does not hold the turn a restart left open; this test needs that open turn")
 		}
 		h.m.deps.PluginContract = podUpdateContract
+		if c := h.claim(); c.PluginContract == 0 || c.PluginContract >= h.m.deps.PluginContract || !InstallsPlugin(c, nil) {
+			t.Fatalf("the restored role registered plugin contract %d against this daemon's %d (installs plugin %t), want a Legion-plugin session below the daemon's contract",
+				c.PluginContract, h.m.deps.PluginContract, InstallsPlugin(c, nil))
+		}
 		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
 		if h.m.staleRelaunch == nil {
 			t.Fatal("no relaunch is held for the turn")
@@ -108,7 +112,10 @@ func TestAStalePluginBelowTheUpdateContractMovesOnlyForWorkItOwes(t *testing.T) 
 		h.mustQuiet(StreamTurnEnd{Claim: h.token, Generation: h.generation(), Number: 1})
 
 		h.wantState(StateLaunching)
-		h.wantCalls("Resume", 1)
+		resumed := h.wantCalls("Resume", 1)[0]
+		if resumed.Spec.ResumeSessionFile != sessionFile {
+			t.Errorf("the relaunch at the turn's end resumed session file %q, want the restored claim's own %q", resumed.Spec.ResumeSessionFile, sessionFile)
+		}
 		if c := h.claim(); c.PluginRelaunchFor != podUpdateContract {
 			t.Errorf("PluginRelaunchFor after the turn ended = %d, want this daemon's %d", c.PluginRelaunchFor, podUpdateContract)
 		}

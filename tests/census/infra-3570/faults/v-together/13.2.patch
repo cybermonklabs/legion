@@ -1,0 +1,14 @@
+Fault: each task of one agent key gets its own worker, so a check of E starts a second session on key k while unrelated work H still holds the key
+Expect: a check of E started on key k while H still held it
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -885,7 +885,7 @@
+ 	} else if queued.ID != "" {
+ 		worker = claim.Token(queued.Claim)
+ 	} else if !outsideTask {
+-		name, err := w.slotForTaskAgent(ctx, snapshot, agent)
++		name, err := w.slotForTaskAgent(ctx, snapshot, agent+"/"+slot.Key)
+ 		if errors.Is(err, errIssuePodStarts) && w.taskIssues != nil {
+ 			w.log.Info("task launch: the start of an agent waits for the slots of its issue's new pod", "issue", snapshot.Issue, "task", slot.Key, "agent", agent)
+ 			w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})

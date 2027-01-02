@@ -1,0 +1,1 @@
+- Integration: TestTaskCutoverKeepsEarlierClientHandoffAndStepOperations (fault 7) is on branch infra-3570/tests-07 (head 9ed19c87df49ed84f2c3006b3905707c9af756df), not on main; its rows hold only when that branch lands with this map.

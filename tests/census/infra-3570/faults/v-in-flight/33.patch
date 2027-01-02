@@ -1,0 +1,12 @@
+Fault: after continuing the live tester's attempt the daemon never forwards its staged report, so the tester cannot finish under its original authority
+Expect: lost immutable input or duplicated work: 2 continuation calls, 0 reports
+diff --git a/packages/daemon/internal/daemon/task_workflow_import.go b/packages/daemon/internal/daemon/task_workflow_import.go
+index fe2227631671..4391a4425f40 100644
+--- a/packages/daemon/internal/daemon/task_workflow_import.go
++++ b/packages/daemon/internal/daemon/task_workflow_import.go
+@@ -225,2 +225,5 @@ func (w *workflowRuntime) forwardTaskWorkflowReports(ctx context.Context, issue
+ 		}
++		if attempt.Role == "tester" {
++			continue
++		}
+ 		launch := slices.IndexFunc(attempt.Launches, func(l dispatch.TaskImportLaunch) bool {

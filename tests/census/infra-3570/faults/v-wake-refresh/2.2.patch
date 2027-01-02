@@ -1,0 +1,15 @@
+Fault: the relaunch an open turn held back fires when that turn ends even though the agent owes no work, so an agent between turns loses its process.
+Expect: state = launching, want idle
+diff --git a/packages/daemon/internal/supervise/table.go b/packages/daemon/internal/supervise/table.go
+index 3abc8948202..c3e645f15b4 100644
+--- a/packages/daemon/internal/supervise/table.go
++++ b/packages/daemon/internal/supervise/table.go
+@@ -1572,6 +1572,4 @@ func (m *Machine) afterTurn(ctx context.Context) error {
+ 		m.staleRelaunch = nil
+-		if PluginWorkOwed(m.claim) {
+-			if err := m.refreshPlugin(ctx, held.trigger, nil); err != nil {
+-				return err
+-			}
++		if err := m.refreshPlugin(ctx, held.trigger, nil); err != nil {
++			return err
+ 		}

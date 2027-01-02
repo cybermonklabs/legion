@@ -1,0 +1,11 @@
+Fault: the daemon's deadline on the model totals read ends the read as a plain cancellation, so a read the deadline ended before an effect does not end as the daemon's deadline.
+Expect: the daemon.s deadline while the worker still holds the reply: held-read observation returned .*, want the read of an agent.s calls ran out its bound
+diff --git a/packages/daemon/internal/daemon/workflow_agent_reads.go b/packages/daemon/internal/daemon/workflow_agent_reads.go
+index 01566ab5bbd2..016e2dc905a3 100644
+--- a/packages/daemon/internal/daemon/workflow_agent_reads.go
++++ b/packages/daemon/internal/daemon/workflow_agent_reads.go
+@@ -380,3 +380,3 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token,
+ 		defer cancel(nil)
+-		bound := clock.AfterFunc(streamDrainBound, func() { cancel(errTotalsBound) })
++		bound := clock.AfterFunc(streamDrainBound, func() { cancel(nil) })
+ 		defer bound.Stop()

@@ -1,0 +1,17 @@
+Fault: After a revoked pass is restored and the task is ready again, Dispatch refuses the take of the unheld task, so nobody can take and start it.
+Expect: take work: status=409 body=.*RUN_REPORT_CONFLICT
+diff --git a/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go b/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go
+index 0ee637148862..05fe17600022 100644
+--- a/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go
++++ b/packages/envoy/internal/dispatch/api/legion/workflow_tasks.go
+@@ -388,2 +388,10 @@ func (s *Server) takeTask(w http.ResponseWriter, r *http.Request) {
+ 			}
++			var revoked bool
++			if err := tx.QueryRow(ctx, `select exists (select 1 from artifact_reviews v join artifacts d on d.id = v.artifact_id
++				where d.issue_key = $1 and v.state <> 'approved')`, workflow.Issue).Scan(&revoked); err != nil {
++				return err
++			}
++			if held == nil && revoked {
++				return workflowstore.ErrTaskStale
++			}
+ 			return requireFleetSharesTaskNeeds(ctx, tx, workflow.Issue, *definition)

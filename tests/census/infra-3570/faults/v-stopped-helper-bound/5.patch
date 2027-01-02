@@ -1,0 +1,11 @@
+Fault: the installed end signals only the leader's process group of the session, so another process group of the target session survives
+Expect: gave up waiting for the target session's second process group, pid [0-9]+, to be ended and reaped
+diff --git a/packages/daemon/internal/paneuser/end_linux.go b/packages/daemon/internal/paneuser/end_linux.go
+index 3ef0db0..ba90d87 100644
+--- a/packages/daemon/internal/paneuser/end_linux.go
++++ b/packages/daemon/internal/paneuser/end_linux.go
+@@ -100,3 +100,3 @@ func signalSession(session, uid int, signals ...syscall.Signal) (int, error) {
+ 		}
+-		if sid, err := unix.Getsid(pid); err == nil && sid != session {
++		if sid, err := unix.Getpgid(pid); err == nil && sid != session {
+ 			continue

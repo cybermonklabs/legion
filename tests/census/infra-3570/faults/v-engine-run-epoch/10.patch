@@ -1,0 +1,11 @@
+Fault: the launcher answers that the run has ended without ending the original job, so the job starts another write before it exits
+Expect: a background job of the agent wrote after the launcher answered that the run has ended
+diff --git a/packages/daemon/internal/launcher/launcher.go b/packages/daemon/internal/launcher/launcher.go
+index 64875938f7b..a46b2471bff 100644
+--- a/packages/daemon/internal/launcher/launcher.go
++++ b/packages/daemon/internal/launcher/launcher.go
+@@ -1750,3 +1750,3 @@ func (m *manager) endScopeLocked(generation uint64) error {
+ 	if m.cfg.ReapOrphans {
+-		err = m.guard.endBelow(func() error { return takeOrphans([]*manager{m}, m.guard) })
++		err = nil
+ 	} else {

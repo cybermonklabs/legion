@@ -1,0 +1,28 @@
+Fault: On a replay of a worker's task wait, Dispatch no longer compares the process key (the before-run gate lets a key mismatch through and the wait handler checks the key only when no saved reply exists).
+Expect: status=200 body=\{"ask_id":
+diff --git a/packages/envoy/internal/dispatch/api/legion/workflow_worker_waits.go b/packages/envoy/internal/dispatch/api/legion/workflow_worker_waits.go
+index 8be22bd3b3a..cac22a0aede 100644
+--- a/packages/envoy/internal/dispatch/api/legion/workflow_worker_waits.go
++++ b/packages/envoy/internal/dispatch/api/legion/workflow_worker_waits.go
+@@ -122,3 +122,6 @@ func (s *Server) checkWorkerWaitKeyBeforeRun(r *http.Request, writer core.IssueW
+ 	}
+-	return verifyWorkerWaitLaunch(ctx, pool, issue, proof, number, project, writer)
++	if err := verifyWorkerWaitLaunch(ctx, pool, issue, proof, number, project, writer); err != core.ErrReportSession {
++		return err
++	}
++	return nil
+ }
+@@ -225,4 +228,5 @@ func (s *Server) declareWorkerTaskWait(r *http.Request, issue, id string, writer
+ 	}
+-	if err := verifyWorkerWaitLaunch(ctx, tx, issue, proof, number, attempt.TeamProject, writer); err != nil {
+-		return nil, nil, err
++	keyErr := verifyWorkerWaitLaunch(ctx, tx, issue, proof, number, attempt.TeamProject, writer)
++	if keyErr != nil && keyErr != core.ErrReportSession {
++		return nil, nil, keyErr
+ 	}
+@@ -233,2 +237,5 @@ func (s *Server) declareWorkerTaskWait(r *http.Request, issue, id string, writer
+ 	}
++	if reply == nil && keyErr != nil {
++		return nil, nil, keyErr
++	}
+ 	if reply != nil || replayOnly {

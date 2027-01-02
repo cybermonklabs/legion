@@ -1,0 +1,14 @@
+Fault: after the native deadline cancels a controller tool call, the plugin aborts the controller session instead of letting the same session resume its board work
+Expect: until gave up waiting for the native deadline result while the tool is still held
+diff --git a/packages/pi-legion/extensions/legion.ts b/packages/pi-legion/extensions/legion.ts
+index a7ac888ba8d5..b86080a36433 100644
+--- a/packages/pi-legion/extensions/legion.ts
++++ b/packages/pi-legion/extensions/legion.ts
+@@ -477,4 +477,7 @@ export default function legionExtension(pi: PiApi): void {
+   pi.on("tool_result", async (event, context) => {
+     stallNoticeFor(context)?.executionEnded(event);
++    if (event.isError && controllerSession.isClaimedSession(context.sessionManager.getSessionId())) {
++      await context.abort?.();
++    }
+   });
+   pi.on("turn_end", async (_event, context) => {

@@ -1,0 +1,13 @@
+Fault: restore the old automatic outage (pod-wait-held) and release (update-stalled) messages to the controller: a queued notice of either kind is sent to the controller's role topic instead of being settled unsent
+Expect: role topic took .*(pod-wait-held|update-stalled).*want no message of an ordinary event
+diff --git a/packages/daemon/internal/record/outbox_notice_kinds.go b/packages/daemon/internal/record/outbox_notice_kinds.go
+index 34a3009fadde..c63ab34b5102 100644
+--- a/packages/daemon/internal/record/outbox_notice_kinds.go
++++ b/packages/daemon/internal/record/outbox_notice_kinds.go
+@@ -104,5 +104,5 @@ func ControllerNoticeClass(kind NoticeKind) (NoticeClass, bool) {
+ var retiredControllerNoticeKinds = []NoticeKind{
+ 	"todo", "slot-free", "triage", "parked-decision", "project-paused", "project-resumed", "intake-gave-up",
+-	PodWaitHeldNotice, UpdateStalledNotice, MemoryGuardKillNotice, ProductionCheckHeldNotice, CoreObligationControllerNotice,
++	MemoryGuardKillNotice, ProductionCheckHeldNotice, CoreObligationControllerNotice,
+ 	TreeStalledNotice,
+ }

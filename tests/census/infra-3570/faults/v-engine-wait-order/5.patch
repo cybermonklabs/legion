@@ -1,0 +1,11 @@
+Fault: the launcher still counts and sends a saved wait whose deadline has passed
+Expect: Dispatch got the wait [0-9a-f-]+, which its time had ended
+diff --git a/packages/daemon/internal/agentrun/saved.go b/packages/daemon/internal/agentrun/saved.go
+index dfaae94f4f44..9ae3843a2737 100644
+--- a/packages/daemon/internal/agentrun/saved.go
++++ b/packages/daemon/internal/agentrun/saved.go
+@@ -107,4 +107,2 @@ func whyOver(wait savedRequest, later []savedRequest, launch journal.Launch, pro
+ 		return "the agent has another launch or none"
+-	case !wait.wakeAt.IsZero() && !wait.wakeAt.After(now):
+-		return "its time has passed"
+ 	case slices.ContainsFunc(later, sameLaunch):

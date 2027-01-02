@@ -1,0 +1,11 @@
+Fault: Invalidate the earlier tester pass while retaining an earlier reviewer pass.
+Expect: the head of pull request 8 answers "yes" .*want "no" from the reviewer
+diff --git a/packages/envoy/internal/dispatch/api/core/checkkit/results_check_words.go b/packages/envoy/internal/dispatch/api/core/checkkit/results_check_words.go
+index 14447f45611..fdd76bd0c84 100644
+--- a/packages/envoy/internal/dispatch/api/core/checkkit/results_check_words.go
++++ b/packages/envoy/internal/dispatch/api/core/checkkit/results_check_words.go
+@@ -57,3 +57,3 @@ func (m *CheckWordsMemo) Annotate(ctx context.Context, q store.Queryer, check *d
+ func (m *CheckWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock, result *displaymodel.CheckResult) (bool, error) {
+-	if check.SHA256 == result.CheckSHA256 || check.Version == result.CheckVersion {
++	if result.Verdict == "pass" && result.Role != "tester" || check.SHA256 == result.CheckSHA256 || check.Version == result.CheckVersion {
+ 		return false, nil

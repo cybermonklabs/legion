@@ -1,0 +1,12 @@
+Fault: Plan registration marks the custom plan implementer task as merging although the plan says merges="false", so a merger is offered and launched
+Expect: custom plan without a merge (started or offered|launched) a merger
+diff --git a/packages/daemon/internal/api/task_plan.go b/packages/daemon/internal/api/task_plan.go
+index eacb33d9701..a090447d6ae 100644
+--- a/packages/daemon/internal/api/task_plan.go
++++ b/packages/daemon/internal/api/task_plan.go
+@@ -367,2 +367,5 @@ func (s *server) authoredTask(task plan.Task, roles map[string]plan.RoleDef) (di
+ 	}
++	if input.Role == "implementer" {
++		input.Merge = new(true)
++	}
+ 	return dispatch.WorkflowTask{

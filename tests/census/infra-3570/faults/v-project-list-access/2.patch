@@ -1,0 +1,11 @@
+Fault: the v2 project page counts every project, not only the ones the reader may see, so the total is wrong on each page and on the empty page beyond the end
+Expect: PROJECT_LIST_VISIBILITY never_authorized /api/v2/projects\?limit=1&offset=3 total 3, want 2
+diff --git a/packages/envoy/internal/dispatch/api/access/v2_projects.go b/packages/envoy/internal/dispatch/api/access/v2_projects.go
+index dd21250c68e3..83e64698f90d 100644
+--- a/packages/envoy/internal/dispatch/api/access/v2_projects.go
++++ b/packages/envoy/internal/dispatch/api/access/v2_projects.go
+@@ -69,3 +69,3 @@ var projectV2Visibility = ` where ` + access.ProjectClause("p.key", "$1")
+ var projectListV2SQL = projectV2Select + projectV2Visibility + projectV2Page
+-var projectCountV2SQL = `select count(*) from projects p` + projectV2Visibility
++var projectCountV2SQL = `select count(*) from projects p where $1::jsonb is not null`
+ 

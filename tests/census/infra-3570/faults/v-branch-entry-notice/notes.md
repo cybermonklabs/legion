@@ -1,0 +1,2 @@
+- 1: the notice goes only for a scope outcome not told before, so a patch that queues no branch-entry notice is the fault of suppressing the notice of the first approved scope outcome; the one outbox assertion fails with no row.
+- 2: the patch keys the told-once record by the approved version, so the unchanged scope of the next approval counts as new and a second notice is queued; the same outbox assertion fails with two rows, the second for version 2.

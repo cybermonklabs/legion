@@ -131,7 +131,7 @@ func (rig *RoleRouteReplies) ReplyComment(t *testing.T, comment apitest.Mentione
 func (rig *RoleRouteReplies) MessageAttempt(t *testing.T, message model.Message) (session, state string, replyID *string) {
 	t.Helper()
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
-		select session_id, state, reply_id::text from message_deliveries where message_id = $1 and attempt = 1
+		select coalesce(session_id, ''), state, reply_id::text from comment_deliveries where comment_id = $1 and attempt = 1
 	`, message.ID).Scan(&session, &state, &replyID); err != nil {
 		t.Fatalf("read attempt 1 of message %s: %v", message.ID, err)
 	}

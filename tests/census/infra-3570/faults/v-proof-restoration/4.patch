@@ -1,0 +1,11 @@
+Fault: the daemon takes a stale issue read: when Dispatch selects another version of the plan than the one the architect wrote, the daemon answers as if the stale version were registered
+Expect: register_plan of version 1 after version 2: the client answered .*want LegionDaemonApiError 409 PLAN_REFUSED
+diff --git a/packages/daemon/internal/api/task_plan.go b/packages/daemon/internal/api/task_plan.go
+index eacb33d9701..c987fa3f4d5 100644
+--- a/packages/daemon/internal/api/task_plan.go
++++ b/packages/daemon/internal/api/task_plan.go
+@@ -134,3 +134,3 @@ func (s *server) putRegisteredTaskPlan(w http.ResponseWriter, r *http.Request, c
+ 	}
+-	if selected.ArtifactID == nil || *selected.ArtifactID != write.ArtifactID || selected.Version == nil || *selected.Version != write.Version {
++	if selected.ArtifactID == nil || *selected.ArtifactID != write.ArtifactID || selected.Version == nil {
+ 		s.writeRefusal(w, r, intake.PlanRefused([]plan.Refusal{{Reason: "Dispatch selected another document version."}}))

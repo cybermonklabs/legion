@@ -1,0 +1,12 @@
+Fault: after the Backlog move the launcher does not end the launch of the sibling in its turn: an end that reaches an agent in a live turn changes nothing
+Expect: after the backlog.s end is working on .* want queued at once with its session kept, no process and its turn cut
+diff --git a/packages/daemon/internal/supervise/end.go b/packages/daemon/internal/supervise/end.go
+index a35a418bb7d9..40206cd66478 100644
+--- a/packages/daemon/internal/supervise/end.go
++++ b/packages/daemon/internal/supervise/end.go
+@@ -74,2 +74,5 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
+ 	release := request.Release && !request.ProjectRelease
++	if m.claim.State == StateWorking && !m.deadTurn() {
++		return nil
++	}
+ 	if m.claim.State == StateWorking {

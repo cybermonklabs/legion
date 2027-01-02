@@ -1,0 +1,24 @@
+Fault: a slot release when a tree finishes queues the old automatic slot-free notice to the controller again
+Expect: the fact queued the controller notices \["slot-free"\], want none
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index fcaab0fa84ef..aa83656edeb5 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -2118,4 +2118,7 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
+ 		}
+ 		moves.take(issue.Key, reason, inUse)
++		if err := a.enqueue(ctx, tx, issue.Key, record.ControllerNotice{Kind: "slot-free"}, a.now()); err != nil {
++			return nil, err
++		}
+ 	}
+ 	for _, issue := range issues {
+diff --git a/packages/daemon/internal/record/outbox.go b/packages/daemon/internal/record/outbox.go
+index 15fb30ef4159..6d3a147c6ad4 100644
+--- a/packages/daemon/internal/record/outbox.go
++++ b/packages/daemon/internal/record/outbox.go
+@@ -250,4 +250,5 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
+ 	MergeUnreadNotice:              ClassWake,
+ 	ConversationsUnsavedNotice:     ClassWake,
++	"slot-free":                    ClassWake,
+ 	"held":                         ClassEscalation,
+ 	ArchitectEscalationNotice:      ClassEscalation,

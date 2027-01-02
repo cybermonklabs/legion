@@ -556,10 +556,10 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 	seedIssue(t, database, "T-1", new("session:"+far))
 	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: "session-claimant"})
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	ids := make([]int64, 2)
-	for index := range ids {
-		ids[index] = insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.edited", Actor: alice,
-			Payload: map[string]any{"id": uuid.NewString()}}).ID
+	var ids []int64
+	for _, eventType := range []string{"comment.created", "comment.edited"} {
+		ids = append(ids, insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: eventType, Actor: alice,
+			Payload: map[string]any{"id": uuid.NewString()}}).ID)
 	}
 	role := randRole(3000)
 	if _, err := database.Pool.Exec(ctx, `
@@ -585,19 +585,19 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 	for _, id := range ids {
 		row := readEventRow(t, database, id)
 		if row.publishedAt == nil {
-			t.Fatalf("the batch did not publish edit %d: %+v", id, row)
+			t.Fatalf("the batch did not publish event %d: %+v", id, row)
 		}
 		got := agentTopics(row.destinations)
 		slices.Sort(got)
 		if !slices.Equal(got, reached) {
-			t.Errorf("edit %d reached %v, want the route's session and the claimant, %v", id, got, reached)
+			t.Errorf("event %d reached %v, want the route's session and the claimant, %v", id, got, reached)
 		}
 		var rows []storetest.RecipientRow
 		for _, recipient := range recorded[id] {
 			rows = append(rows, storetest.RecipientRow{Kind: recipient.Kind, Addressee: recipient.Addressee, Reason: recipient.Reason})
 		}
 		if want := []storetest.RecipientRow{{Kind: "session", Addressee: "session-claimant", Reason: "claimant"}}; !slices.Equal(rows, want) {
-			t.Errorf("edit %d has the rows %+v, want the claimant's alone, %+v", id, rows, want)
+			t.Errorf("event %d has the rows %+v, want the claimant's alone, %+v", id, rows, want)
 		}
 	}
 
@@ -615,41 +615,6 @@ func TestTheLookupPathRecordsEachRecipientWithinItsBoundAndHoldsNothingBackPastI
 			t.Errorf("event %d was forwarded to no holder of the role of %d bytes", id, len(role))
 		}
 	}
-}
-
-// The session gets its copy of both events, and no row: its id is past Envoy's bound on a session id.
-func TestASessionPastEnvoysBoundHoldsBackNoLaterEvent(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	session := randRole(3000 - len(contracts.AgentTopicPrefix))
-	subject := contracts.LegacyAgentSubject(session)
-	seedIssue(t, database, "T-1", new("session:"+session))
-	write := func(eventType string) int64 {
-		return insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: eventType,
-			Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": uuid.NewString()}}).ID
-	}
-	comment, later := write("comment.created"), write("comment.edited")
-	publisher := &countingPublisher{}
-	deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
-	if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
-		t.Fatalf("scan the batch: %v", err)
-	}
-
-	first, second := readEventRow(t, database, comment), readEventRow(t, database, later)
-	if first.publishedAt == nil || second.publishedAt == nil {
-		t.Fatalf("the comment has published_at %v and the later edit %v, want both published", first.publishedAt, second.publishedAt)
-	}
-	if !slices.Contains(first.destinations, subject) {
-		t.Errorf("the comment does not record the session's subject of %d bytes", len(subject))
-	}
-	if !slices.Contains(second.destinations, subject) {
-		t.Errorf("the edit does not record the session's subject of %d bytes", len(subject))
-	}
-	if sent := len(slices.DeleteFunc(publisher.attempted(), func(topic string) bool { return topic != subject })); sent != 2 {
-		t.Errorf("the session was sent %d copies, want one of each event", sent)
-	}
-	requireRows(t, database, comment, "the comment")
-	requireRows(t, database, later, "the later edit")
 }
 
 // A batch that lost the hold still records the copy that the role got by a single send, its row and its

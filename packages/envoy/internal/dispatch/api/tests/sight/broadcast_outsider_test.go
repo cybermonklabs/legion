@@ -3,7 +3,6 @@
 package sight_test
 
 import (
-	"net/http"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -15,18 +14,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-// TestABroadcastToAnAgentOfAPrivateProjectIsHiddenFromAnOutsider sends through the API as AccessOwner, who owns HIDE: a
-// person's broadcast has no project of its own. It reads under the row policy, because the answers of the broadcast's own
-// routes say nothing about the row. They refuse a limited member (api/access/sight.go), and for a full member, as the
-// outsider is, the server itself leaves out each copy that they may not see (broadcasts_access_test.go). The control takes
-// away the trigger by which a message passes its receiver's project on to its broadcast.
+// TestABroadcastToAnAgentOfAPrivateProjectIsHiddenFromAnOutsider writes the broadcast and its copy as a build before
+// release 1 writes them, in broadcasts and messages: a person's broadcast has no project of its own. It reads under the row
+// policy, because the answers of the broadcast's own routes say nothing about the row. They refuse a limited member
+// (api/access/sight.go), and for a full member, as the outsider is, the server itself leaves out each copy that they may not
+// see (broadcasts_access_test.go). The control takes away the triggers by which a message, and the comment that it becomes,
+// pass their receiver's project on to their broadcast.
 func TestABroadcastToAnAgentOfAPrivateProjectIsHiddenFromAnOutsider(t *testing.T) {
 	t.Parallel()
 	const outsider = "outsider@example.com"
-	const sessions = `[{"session_id":"hidden-agent","title":"Hidden","capabilities":["btw","aside","steer"],"last_seen":300}]`
 	ctx := t.Context()
-	listener, _ := apitest.NewBroadcastListener(t, sessions)
-	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
 	testserver.SeedMember(t, f.Database, f.Deps, outsider, "full", "")
 	f.Project(t, "HIDE")
 	f.MakePrivate(t, "HIDE")
@@ -36,11 +34,17 @@ func TestABroadcastToAnAgentOfAPrivateProjectIsHiddenFromAnOutsider(t *testing.T
 
 	send := func() string {
 		t.Helper()
-		response := apitest.PostBroadcast(t, f.Handler, map[string]any{
-			"body": "Words for the private project.", "delivery": "btw", "session_ids": []string{"hidden-agent"},
-		}, apitest.AccessOwner)
-		apitest.NamedPersonStatus(t, "send the broadcast", response, http.StatusCreated)
-		return apitest.DecodeBody[apitest.BroadcastResponse](t, response).ID
+		var broadcast string
+		if err := f.Database.Pool.QueryRow(ctx, `
+			insert into broadcasts (author, body, delivery)
+			values (jsonb_build_object('kind', 'user', 'id', $1::text), 'Words for the private project.', 'btw')
+			returning id::text`, apitest.AccessOwner).Scan(&broadcast); err != nil {
+			t.Fatalf("write the broadcast: %v", err)
+		}
+		apitest.SeedExec(t, f.Database, "the broadcast's copy", `
+			insert into messages (author, body, target, broadcast_id, broadcast_position)
+			select author, body, 'session:hidden-agent', id, 0 from broadcasts where id = $1`, broadcast)
+		return broadcast
 	}
 	finds := func(broadcast, person string, sees ...string) (found bool) {
 		t.Helper()
@@ -70,8 +74,10 @@ func TestABroadcastToAnAgentOfAPrivateProjectIsHiddenFromAnOutsider(t *testing.T
 		t.Error("a member of the private project does not find the broadcast to its agent")
 	}
 
-	apitest.SeedExec(t, f.Database, "take the insert's trigger away", `drop trigger zz_row_security_propagate_insert on messages`)
+	for _, posts := range []string{"messages", "comments"} {
+		apitest.SeedExec(t, f.Database, "take the insert's trigger away from "+posts, `drop trigger zz_row_security_propagate_insert on `+posts)
+	}
 	if !finds(send(), outsider) {
-		t.Error("control: without the insert's trigger an outsider still does not find the broadcast, so another rule hides it")
+		t.Error("control: without the inserts' triggers an outsider still does not find the broadcast, so another rule hides it")
 	}
 }

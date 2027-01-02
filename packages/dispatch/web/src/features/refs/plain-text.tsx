@@ -33,7 +33,7 @@ import { type ReferenceTarget, useReferenceLabel, useReferenceTarget } from "./r
 import { RecordIssue } from "./role-holders";
 import { type DispatchReferenceRoute, parseNodeReference, shortForm } from "./routes";
 import type { TaskCommentScope } from "./task-comments";
-import { isSessionMessage, type TextSource } from "./text-references";
+import { isSessionPost, type TextSource } from "./text-references";
 
 const NO_NAMES: ReadonlyMap<string, ReferenceName> = new Map();
 
@@ -281,7 +281,7 @@ export function usePlainHeadline(
     markdown,
     naming,
     firstLine,
-    isSessionMessage(source)
+    isSessionPost(source)
   );
   const holdsQuestions = text?.questions === true;
   useLayoutEffect(() => {

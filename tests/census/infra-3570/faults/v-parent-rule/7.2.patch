@@ -1,0 +1,20 @@
+Fault: Neither the verified close nor the parent-status rule counts an open child, so A closes while B is still open.
+Expect: the close answered 200 \{"issue":"[A-Z]+-[0-9]+",.*"outcome":"closed"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c7d044c19ae..9946d066a41 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -163,3 +163,3 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
+ 	}
+-	if len(children) > 0 {
++	if len(children) < 0 {
+ 		reason, named := core.CloseChildReason(before.Key, children, sees)
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/parent_status_rule.go b/packages/envoy/internal/dispatch/api/issues/issuekit/parent_status_rule.go
+index 2fe29d3ae65..015ab695c97 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/parent_status_rule.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/parent_status_rule.go
+@@ -77,3 +77,3 @@ type plannedIssue struct {
+ 
+-func (issue *plannedIssue) open() bool { return issue.status != "done" }
++func (issue *plannedIssue) open() bool { return false }
+ 

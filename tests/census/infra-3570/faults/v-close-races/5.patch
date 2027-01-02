@@ -1,0 +1,11 @@
+Fault: After Dispatch refuses a close request as stale, the daemon asks again with the same request on the old revision, not on the issue's new close basis.
+Expect: close requests = \[\{RequestID:[0-9a-f-]+ ExpectedRevision:4\} \{RequestID:[0-9a-f-]+ ExpectedRevision:4\}\], want a new request ID at the revision read after the stale refusal
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index b59e7b0929d..1b13f041186 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -1748,3 +1748,3 @@ func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow,
+ 		if errors.As(err, &refusal) && refusal.Code == dispatch.CloseRevisionStale {
+-			continue
++			answer, err = r.requestClose(ctx, row.Issue, request)
+ 		}

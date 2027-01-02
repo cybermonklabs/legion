@@ -1,0 +1,15 @@
+Fault: Let A merge before T's pass
+Expect: A's merge started before T's attestation counted
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -359,6 +359,9 @@
+ 	}
+ 	if !w.reviewReadyForSuccessor(source) || pull != nil && w.NeedsJoinedCarry(source, pull) {
+ 		return nil, false
++	}
++	if duty.role == generatedMerger && merge != nil && pull != nil {
++		return inputs, true
+ 	}
+ 	included, checks := mergePlanTasks(w.Plan, *task)
+ 	independent := make(map[string]bool)

@@ -1,0 +1,12 @@
+Fault: A codegraph status that exits 0 but cannot be parsed is read as an initialized index that is not complete (the incomplete-index case), instead of as a status nothing could be read from
+Expect: nextCodegraphStep\(false, false, false, 0, "not json"\) = 2, want 1
+diff --git a/packages/daemon/internal/workspace/codegraph.go b/packages/daemon/internal/workspace/codegraph.go
+index bf32f722a36..caa30b04685 100644
+--- a/packages/daemon/internal/workspace/codegraph.go
++++ b/packages/daemon/internal/workspace/codegraph.go
+@@ -565,2 +565,5 @@ func nextCodegraphStep(dirExists, lockLive, held bool, statusExitCode int, statu
+ 	}
++	if statusExitCode == 0 && !held && !lockLive {
++		return codegraphStepIndex
++	}
+ 	if held {

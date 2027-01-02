@@ -1,0 +1,27 @@
+Fault: after a message wake was sent to a claim, each later task of that claim is held behind it, even once the message's turn has ended
+Expect: prompts once the wake's turn ended and the entry's row was retried = .*want the entry's task after the wake's
+diff --git a/packages/daemon/internal/supervise/delivery.go b/packages/daemon/internal/supervise/delivery.go
+index 2b0dcfa6ea03..8430ad88fb94 100644
+--- a/packages/daemon/internal/supervise/delivery.go
++++ b/packages/daemon/internal/supervise/delivery.go
+@@ -13,4 +13,5 @@ import (
+ 	"slices"
+ 	"strings"
++	"sync"
+ 	"time"
+ 
+@@ -825,7 +826,14 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
+ 		}
+ 	}
++	if p.Entry == 0 {
++		messageServed.Store(m.claim.Token, p.ID)
++	} else if _, behind := messageServed.Load(m.claim.Token); behind {
++		return nil
++	}
+ 	return deliver(ctx, conn)
+ }
+ 
++var messageServed sync.Map
++
+ var (
+ 	sendHoldUnanswered = storeFailureLines{

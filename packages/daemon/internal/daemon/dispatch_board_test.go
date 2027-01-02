@@ -838,6 +838,12 @@ func documentOfArtifactPath(path string) string {
 }
 
 func (b *liveDispatch) showBlocks(document string, number int, blocks []dispatch.DocumentBlock, req *http.Request, w http.ResponseWriter) {
+	if err := json.NewEncoder(w).Encode(fixtureVersionBlocks(number, blocks)); err != nil && !clientGone(req, err) {
+		b.t.Errorf("write the version %d of %s: %v", number, document, err)
+	}
+}
+
+func fixtureVersionBlocks(number int, blocks []dispatch.DocumentBlock) map[string]any {
 	var markdown strings.Builder
 	answered := []map[string]any{}
 	for _, block := range blocks {
@@ -852,9 +858,7 @@ func (b *liveDispatch) showBlocks(document string, number int, blocks []dispatch
 		answered = append(answered, map[string]any{"id": block.ID, "type": block.Type, "from": from, "to": markdown.Len(), "attributes": attributes})
 		markdown.WriteString("\n\n")
 	}
-	if err := json.NewEncoder(w).Encode(map[string]any{"markdown": markdown.String(), "number": number, "blocks": answered}); err != nil && !clientGone(req, err) {
-		b.t.Errorf("write the version %d of %s: %v", number, document, err)
-	}
+	return map[string]any{"markdown": markdown.String(), "number": number, "blocks": answered}
 }
 
 func (b *liveDispatch) issueBody(key string) map[string]any {

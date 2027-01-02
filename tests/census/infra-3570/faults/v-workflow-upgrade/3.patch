@@ -1,0 +1,12 @@
+Fault: a start of the registered plan work gets the refusal of a fresh plan selection, so the remaining task of the imported plan gets no start
+Expect: take docs: status=403 .*only the plan holder.s current architect can write the plan
+diff --git a/packages/envoy/internal/dispatch/api/legion/task_take_authority.go b/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
+index bb2904cc6bd2..0d25b8d73fb5 100644
+--- a/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/legion/task_take_authority.go
+@@ -43,2 +43,5 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter,
+ 		}
++		if err := core.RequireTaskPlanSelection(ctx, tx, writer, workflow.Issue, workflow.Project, "", ""); err != nil {
++			return authority, err
++		}
+ 		return authority, nil

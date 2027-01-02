@@ -1,0 +1,15 @@
+Fault: Dispatch does not record a merged pull request while its issue is stopped, so the merge record waits for the resume
+Expect: before the resume Dispatch holds the protected merge false
+diff --git a/packages/envoy/internal/dispatch/delivery/pull_request_heads.go b/packages/envoy/internal/dispatch/delivery/pull_request_heads.go
+index 7e1dfde93b7..554d64070d4 100644
+--- a/packages/envoy/internal/dispatch/delivery/pull_request_heads.go
++++ b/packages/envoy/internal/dispatch/delivery/pull_request_heads.go
+@@ -347,2 +347,8 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
+ 	}
++	if head.State == "merged" && head.IssueKey != nil {
++		var stopped bool
++		if err := tx.QueryRow(ctx, `select coalesce((select stops_work from workflow_task_issue_lifecycle where issue_key = $1 order by seq desc limit 1), false)`, *head.IssueKey).Scan(&stopped); err != nil || stopped {
++			return headWritten{repo: head.Repo}, err
++		}
++	}
+ 	seedsBranch := head.seedsBranch()

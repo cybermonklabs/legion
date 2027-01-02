@@ -1,0 +1,17 @@
+Fault: the installed end also signals the children of the session leader, so it terminates the separate control session the target started
+Expect: the separate session [0-9]+ reads .* want it running: an end takes its own session alone
+diff --git a/packages/daemon/internal/paneuser/end_linux.go b/packages/daemon/internal/paneuser/end_linux.go
+index 3ef0db0..28bd955 100644
+--- a/packages/daemon/internal/paneuser/end_linux.go
++++ b/packages/daemon/internal/paneuser/end_linux.go
+@@ -100,5 +100,2 @@ func signalSession(session, uid int, signals ...syscall.Signal) (int, error) {
+ 		}
+-		if sid, err := unix.Getsid(pid); err == nil && sid != session {
+-			continue
+-		}
+ 		if !inSessionOf(pid, session, uid) {
+@@ -160,3 +157,3 @@ func inSessionOf(pid, session, uid int) bool {
+ 	fields := strings.Fields(string(stat[end+1:]))
+-	if len(fields) < 4 || fields[0] == "Z" || fields[0] == "X" || fields[3] != strconv.Itoa(session) {
++	if len(fields) < 4 || fields[0] == "Z" || fields[0] == "X" || fields[3] != strconv.Itoa(session) && fields[1] != strconv.Itoa(session) {
+ 		return false

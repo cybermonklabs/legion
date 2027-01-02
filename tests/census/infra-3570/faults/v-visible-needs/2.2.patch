@@ -1,0 +1,14 @@
+Fault: The issue reads drop a hidden plan need's task and full URL but keep its bare issue key, so plan_needs, plan_needed_by, children's plan_needs and blocker evidence dependents name the private issue alone
+Expect: as bob, who cannot see [A-Z0-9]+-\d+(: children| = &\[|: blocker_evidence = &\{Dependents:\[).*\{(Issue|Key):[A-Z0-9]+-\d+ .*Task: Reference:\}
+diff --git a/packages/envoy/internal/dispatch/api/issues/issue_plan_needs.go b/packages/envoy/internal/dispatch/api/issues/issue_plan_needs.go
+--- a/packages/envoy/internal/dispatch/api/issues/issue_plan_needs.go
++++ b/packages/envoy/internal/dispatch/api/issues/issue_plan_needs.go
+@@ -64,3 +64,7 @@
+ 		if list != nil {
+-			*list = slices.DeleteFunc(*list, func(need model.IssuePlanNeed) bool { return hidden[need.Issue] })
++			for index, need := range slices.Clone(*list) {
++				if hidden[need.Issue] {
++					(*list)[index] = model.IssuePlanNeed{Issue: need.Issue}
++				}
++			}
+ 		}

@@ -1,0 +1,11 @@
+Fault: a report that an earlier run saved counts for the pod too, so after Dispatch's not yet and another run it still keeps the pod
+Expect: [0-9]+ reports hold the pod .*want none and one
+diff --git a/packages/daemon/internal/agentrun/saved.go b/packages/daemon/internal/agentrun/saved.go
+index dfaae94f4f44..7fa232e6bc0e 100644
+--- a/packages/daemon/internal/agentrun/saved.go
++++ b/packages/daemon/internal/agentrun/saved.go
+@@ -91,3 +91,3 @@ func UnsentReports(directory string, loginMade time.Time) (unsent []launcherwire
+ 		request, _ := launcherwire.DecodeSavedRequest(data)
+-		if report, is := request.(launcherwire.SavedReport); is && !report.SavedAt.Before(loginMade) {
++		if report, is := request.(launcherwire.SavedReport); is {
+ 			report.Key = key

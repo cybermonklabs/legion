@@ -1,0 +1,11 @@
+Fault: a plan version that changes the text of the running task is treated as its cancellation: the running launch is ended
+Expect: after the edit the latest launch is .* want launch [0-9]+ under binding .* still open and no start
+diff --git a/packages/daemon/internal/daemon/task_launch_delivery.go b/packages/daemon/internal/daemon/task_launch_delivery.go
+index 82ceea35f924..f7647df6f9b2 100644
+--- a/packages/daemon/internal/daemon/task_launch_delivery.go
++++ b/packages/daemon/internal/daemon/task_launch_delivery.go
+@@ -51,3 +51,3 @@ func (w *workflowRuntime) settleTaskDelivery(ctx context.Context, snapshot dispa
+ 	}
+-	if taskLeftPlan(snapshot, launch) {
++	if taskLeftPlan(snapshot, launch) || snapshot.Plan != nil && slices.ContainsFunc(snapshot.Plan.Tasks, func(t dispatch.WorkflowTask) bool { return t.ID == a.Definition.ID && t.Text != a.Definition.Text }) {
+ 		return w.endReleasedTaskLaunch(ctx, launch)

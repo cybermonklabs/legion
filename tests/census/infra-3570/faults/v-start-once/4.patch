@@ -1,0 +1,10 @@
+Fault: The retired release call (POST /legion/v1/waves/release) is answered 200 as taken instead of 410 ROUTE_REMOVED, so an old plugin's call is allowed
+Expect: POST /legion/v1/waves/release = 200 \{
+diff --git a/packages/daemon/internal/api/architect.go b/packages/daemon/internal/api/architect.go
+--- a/packages/daemon/internal/api/architect.go
++++ b/packages/daemon/internal/api/architect.go
+@@ -717,3 +717,3 @@
+ func (s *server) removedWaveReleaseRoute(w http.ResponseWriter, r *http.Request) {
+-	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route no longer starts a child. "+
++	s.writeFailure(w, r, http.StatusOK, "ROUTE_REMOVED", "This route no longer starts a child. "+
+ 		"Read the child in Dispatch. If you are its current managing architect and the child has not started yet, "+

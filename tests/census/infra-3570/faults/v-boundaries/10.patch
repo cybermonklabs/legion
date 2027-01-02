@@ -1,0 +1,13 @@
+Fault: when a root leaves the workflow for Backlog, the tree stop skips the root's children, so the child's original local agent keeps working
+Expect: 209-implementer after the backlog's end is working on .*want queued at once with its session kept, no process and its turn cut
+diff --git a/packages/daemon/internal/workflow/linger.go b/packages/daemon/internal/workflow/linger.go
+index 6ede36e68d85..53e5e163535c 100644
+--- a/packages/daemon/internal/workflow/linger.go
++++ b/packages/daemon/internal/workflow/linger.go
+@@ -836,5 +836,5 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue,
+ 	}
+ 	for _, member := range members {
+-		if member.Key != root.Key && member.Closed() {
++		if member.Key != root.Key {
+ 			continue
+ 		}

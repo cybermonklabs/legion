@@ -1,0 +1,12 @@
+Fault: the daemon's issue cleanup helper (workspace.RemoveIssue) creates a disposable task branch, <issue branch>.disposable, in the issue clone itself.
+Expect: the daemon and its helpers wrote \["task branch change: git .* branch legion/[^ ]+\.disposable HEAD"\], want no task branch
+diff --git a/packages/daemon/internal/workspace/bookmark.go b/packages/daemon/internal/workspace/bookmark.go
+index c2cd0497c1ae..3c4b4b4c9cf1 100644
+--- a/packages/daemon/internal/workspace/bookmark.go
++++ b/packages/daemon/internal/workspace/bookmark.go
+@@ -419,2 +419,5 @@ func RemoveIssue(ctx context.Context, run Runner, issue Workspace, store sync.Lo
+ 	}
++	if _, err := CacheGit(ctx, run, filepath.Join(issue.Clone, ".git"), "branch", issue.Bookmark+".disposable", "HEAD"); err != nil {
++		return err
++	}
+ 	return Remove(ctx, run, issue, store)

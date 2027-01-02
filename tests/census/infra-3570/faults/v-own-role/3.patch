@@ -1,0 +1,12 @@
+Fault: plan selection refuses a task whose model (its own or its role's) the deployment does not list
+Expect: register version 1 = 409 .*"code":"PLAN_REFUSED".*a task uses a model the deployment does not list
+diff --git a/packages/daemon/internal/api/task_plan.go b/packages/daemon/internal/api/task_plan.go
+index eacb33d9701a..9f18b5d489fd 100644
+--- a/packages/daemon/internal/api/task_plan.go
++++ b/packages/daemon/internal/api/task_plan.go
+@@ -359,2 +359,5 @@ func (s *server) authoredTask(task plan.Task, roles map[string]plan.RoleDef) (di
+ 	}
++	if model != "" && !s.deployment.Lists(model) {
++		return dispatch.WorkflowTask{}, errors.New("a task uses a model the deployment does not list")
++	}
+ 	repository, number, err := authoredPullRequest(input.PullRequest)

@@ -1,0 +1,15 @@
+Fault: the project pause terminates every live agent: the pause ends the session of each supervised claim, cutting its turn
+Expect: Pause changed the live worker of [A-Z0-9]+-[0-9]+: claim
+diff --git a/packages/daemon/internal/daemon/pause.go b/packages/daemon/internal/daemon/pause.go
+index 7b6d9088e9b3..083576cf4e3a 100644
+--- a/packages/daemon/internal/daemon/pause.go
++++ b/packages/daemon/internal/daemon/pause.go
+@@ -56,3 +56,7 @@ func (f *pauseFlag) paused() bool {
+ 
+-func (p *projectPause) Paused(_ context.Context, held store.Pause, asked []store.PauseStopClaim) {
++func (p *projectPause) Paused(ctx context.Context, held store.Pause, asked []store.PauseStopClaim) {
++	for _, m := range p.supervisor.supervised() {
++		_ = m.Handle(ctx, supervise.RequestEnd{Claim: m.Published().Token, Reason: held.Reason, CutsTurn: true, Release: true})
++		m.Wait()
++	}
+ 	lanes := make(map[string]bool, len(asked))

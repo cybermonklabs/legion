@@ -1,0 +1,11 @@
+Fault: A retry with a different request body gets the earlier successful reply under the original key.
+Expect: status=201 .*want 422 KEY_REUSED
+diff --git a/packages/envoy/internal/dispatch/api/core/request_keys.go b/packages/envoy/internal/dispatch/api/core/request_keys.go
+index 02fa4835c27..832ec4c550f 100644
+--- a/packages/envoy/internal/dispatch/api/core/request_keys.go
++++ b/packages/envoy/internal/dispatch/api/core/request_keys.go
+@@ -182,4 +182,2 @@ func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {
+ 		return KeyExpired
+-	case held.Digest != digest:
+-		return KeyReused
+ 	case held.Problem != nil && held.atSuccessStatus():

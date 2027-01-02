@@ -1,0 +1,10 @@
+Fault: The issue reads hide every plan need whose reference is not the direct issue form from every reader, so an authorized reader loses the task-form entry it can see
+Expect: plan_needs as alice, who sees \S+ = &\[\], want \[\{Issue:
+diff --git a/packages/envoy/internal/dispatch/api/issues/issue_plan_needs.go b/packages/envoy/internal/dispatch/api/issues/issue_plan_needs.go
+--- a/packages/envoy/internal/dispatch/api/issues/issue_plan_needs.go
++++ b/packages/envoy/internal/dispatch/api/issues/issue_plan_needs.go
+@@ -64,3 +64,3 @@
+ 		if list != nil {
+-			*list = slices.DeleteFunc(*list, func(need model.IssuePlanNeed) bool { return hidden[need.Issue] })
++			*list = slices.DeleteFunc(*list, func(need model.IssuePlanNeed) bool { return hidden[need.Issue] || need.Reference != "dispatch://"+need.Issue })
+ 		}

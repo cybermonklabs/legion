@@ -1,0 +1,11 @@
+Fault: a close is verified while an agreed check has no standing pass, once the selected task plan has no tasks left (every task cancelled)
+Expect: the close answered 200 .*"outcome":"closed"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+index c7d044c19ae..a4d922027ad 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_close.go
+@@ -251,3 +251,3 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
+ 	}
+-	if len(pending.keys) > 0 {
++	if len(pending.keys) > 0 && (workflow.Plan == nil || len(workflow.Plan.Tasks) > 0) {
+ 		blocks = append(blocks, closeBlock{code: apicode.CloseCheckPending, keys: pending.keys, checks: pending.deliveries,

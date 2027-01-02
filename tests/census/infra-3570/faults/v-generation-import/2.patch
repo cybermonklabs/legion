@@ -1,0 +1,13 @@
+Fault: the selector applies the newest-generation cutoff only when that generation left an imported report, so missing newest evidence falls back to the older generation's result
+Expect: generation 2 run [0-9a-f-]+ imported as .*Result:true.*want historical task default with result=false
+diff --git a/packages/daemon/internal/daemon/task_workflow_import.go b/packages/daemon/internal/daemon/task_workflow_import.go
+index fe2227631671..8d36415b7616 100644
+--- a/packages/daemon/internal/daemon/task_workflow_import.go
++++ b/packages/daemon/internal/daemon/task_workflow_import.go
+@@ -586,3 +586,5 @@ func (s legacyTaskWorkflow) selectEarlierImportResults(runs []importedTaskRun, a
+ 		}
+-		if !runs[i].historical || runs[i].run.Generation != generations[attempt.Task] || attempt.Current || attempt.Decision != "pass" ||
++		if !runs[i].historical || runs[i].run.Generation != generations[attempt.Task] && slices.ContainsFunc(runs, func(r importedTaskRun) bool {
++			return r.historical && r.task.ID == attempt.Task && r.run.Generation == generations[attempt.Task]
++		}) || attempt.Current || attempt.Decision != "pass" ||
+ 			attempt.Report == nil || attempt.Report.HandoffID == "" || attempt.Report.PullRequest == nil {

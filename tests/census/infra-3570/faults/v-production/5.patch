@@ -1,0 +1,11 @@
+Fault: the check step does not run under the agent its task assigns, so another actor stands in for the assigned checker.
+Expect: the production check of the tested merge runs as .* want its tester.s worker
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 138693f80423..d594b32efe46 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -755,3 +755,3 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
+ 	}
+-	key := taskAgentIdentity(attempt.Definition.Agent)
++	key := ""
+ 	for prior := attempt.Previous; prior != ""; {

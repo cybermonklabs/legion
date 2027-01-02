@@ -1170,7 +1170,9 @@ func TestACloseDoesNotUseAPassSupersededByAConcurrentFail(t *testing.T) {
 // retraction is an event of the child, so the request in flight is refused at the revision it
 // expected and records nothing. Sent again at the new revision, the managing parent's request with
 // a reason records a cancellation, not a verified close, and a person's request without one is
-// refused with the child still open. Neither changes the parent.
+// refused with the child still open. Neither changes the parent. After each answer the child's
+// delivery and close evidence, as the blocker rule reads it, holds no verified close and no
+// delivered merge, and an issue that waits on the child stays blocked.
 func TestAPassRetractedAfterTheCloseReadItRecordsNoVerifiedClose(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, reason string }{
@@ -1189,6 +1191,33 @@ func TestAPassRetractedAfterTheCloseReadItRecordsNoVerifiedClose(t *testing.T) {
 			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 			child := rig.Issue(t, nil, parent, "in_progress")
+			apitest.EnablePlannedBlockerDelivery(t, rig.Database)
+			dependent := rig.Issue(t, []string{"legion"}, "", "todo")
+			apitest.RequireTaken(t, "a person makes the dependent wait on the child",
+				rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+dependent, map[string]any{"blocked_by": []string{child}}), http.StatusOK)
+			delivered := func(after, disposition string) {
+				t.Helper()
+				var integrations, qualified, owed int64
+				var closed *string
+				var verified int
+				if err := rig.Database.Pool.QueryRow(t.Context(), `
+					select t_delivery.integrations, t_delivery.qualified, t_delivery.owed, t_delivery.close_disposition,
+					       (select count(*) from events e where e.issue_key = t.key and e.type = 'issue.closed'
+					          and e.payload #>> '{close,disposition}' = 'verified')
+					from issues t`+store.IssueBlockerDecisionJoin("t", "array[$1]")+` where t.key = $1`, child).
+					Scan(&integrations, &qualified, &owed, &closed, &verified); err != nil {
+					t.Fatalf("read the delivery evidence of %s %s: %v", child, after, err)
+				}
+				got := ""
+				if closed != nil {
+					got = *closed
+				}
+				if got != disposition || verified != 0 || qualified != 0 || integrations != 0 {
+					t.Fatalf("%s the delivery evidence of %s reads close %q, %d verified closes, integrations=%d qualified=%d owed=%d; "+
+						"want close %q, no verified close and no delivered merge", after, child, got, verified, integrations, qualified, owed, disposition)
+				}
+				testserver.RequireListedEligibility(t, rig.Handler, after, dependent, false, []string{child})
+			}
 			proof := testserver.CloseRig{RouteTour: &testserver.RouteTour{Handler: rig.Handler, Database: rig.Database, Served: rig.Served}, Issue: child}
 			proof.ApproveVerification(t, apitest.CloseDocumentCheck)
 			pass := apitest.RecordBranchResultAsPerson(t, rig.Handler, child, "alice", apitest.ResultBody("d1", "pass", apitest.MergeCommit, nil))
@@ -1231,6 +1260,7 @@ func TestAPassRetractedAfterTheCloseReadItRecordsNoVerifiedClose(t *testing.T) {
 				t.Fatalf("the close in flight across the retraction left %d issue.closed events on %s, want none", closed, child)
 			}
 			(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "in_progress", parent)
+			delivered("after the refusal of the close in flight", "")
 
 			again := send()
 			if tc.reason != "" {
@@ -1241,12 +1271,14 @@ func TestAPassRetractedAfterTheCloseReadItRecordsNoVerifiedClose(t *testing.T) {
 					t.Fatalf("the close of %s marks %+v, want a cancellation with %q", child, mark, tc.reason)
 				}
 				(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "done", parent)
+				delivered("after the reasoned cancellation", model.IssueCloseCancelled)
 			} else {
 				testserver.WantCloseRefused(t, again, apicode.CloseCheckPending, "d1")
 				if closed := proof.Events(t, "issue.closed"); closed != 0 {
 					t.Fatalf("the refused close left %d issue.closed events on %s, want none", closed, child)
 				}
 				(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "in_progress", parent)
+				delivered("after the refusal without a reason", "")
 			}
 			var parentEvents []string
 			if tc.reason != "" {

@@ -1,0 +1,11 @@
+Fault: ParkCarried also requires the same status, so a move between two parked statuses is taken as a fresh stop and restamps the stop's actor and sequence
+Expect: move between parked statuses keeps a [a-z' ]+ of a (child|root) left (LEGION-[0-9]+ stopped by "LEGION-[0-9]+" \(actor "user:a-person"\), want "LEGION-[0-9]+" \(actor "session:ses_parent"\)|the stop of LEGION-[0-9]+ at sequence [0-9]+, want 14)
+diff --git a/packages/daemon/internal/workflow/engine_dispatch.go b/packages/daemon/internal/workflow/engine_dispatch.go
+index e8af3b2afd75..f753adfc914c 100644
+--- a/packages/daemon/internal/workflow/engine_dispatch.go
++++ b/packages/daemon/internal/workflow/engine_dispatch.go
+@@ -693,3 +693,3 @@ func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue recor
+ func ParkCarried(issue record.Issue, fact intake.DispatchIssue) bool {
+-	return intake.TaskIssueParked(fact.Status) && intake.TaskIssueParked(issue.Status) && intake.TaskIssueParked(issue.DispatchStatus) &&
++	return fact.Status == issue.Status && intake.TaskIssueParked(fact.Status) && intake.TaskIssueParked(issue.Status) && intake.TaskIssueParked(issue.DispatchStatus) &&
+ 		fact.ParkSeq <= issue.LastDispatchSeq

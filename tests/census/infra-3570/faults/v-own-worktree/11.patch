@@ -1,0 +1,11 @@
+Fault: The joining session's warm-up builds the index (codegraph index) although status reads it complete, instead of only reading it
+Expect: codegraph calls after a second warm-up = \[status --json init status --json index[^]]*\], want exactly one more status --json call
+diff --git a/packages/daemon/internal/workspace/codegraph.go b/packages/daemon/internal/workspace/codegraph.go
+index bf32f722a36..872072126c1 100644
+--- a/packages/daemon/internal/workspace/codegraph.go
++++ b/packages/daemon/internal/workspace/codegraph.go
+@@ -558,3 +558,3 @@ func nextCodegraphStep(dirExists, lockLive, held bool, statusExitCode int, statu
+ 		case current:
+-			return codegraphStepNone
++			return codegraphStepIndex
+ 		case lockLive:

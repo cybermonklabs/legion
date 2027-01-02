@@ -1,0 +1,11 @@
+Fault: the outbox lane that carries a stop to the running writer is not woken at commit, so the writer keeps starting writes until the next sweep, past the 10 s bound
+Expect: is working with ended work .*want its turn cut within 10s
+diff --git a/packages/daemon/internal/daemon/daemon_records.go b/packages/daemon/internal/daemon/daemon_records.go
+index eff14d06df9..d15cf37d03c 100644
+--- a/packages/daemon/internal/daemon/daemon_records.go
++++ b/packages/daemon/internal/daemon/daemon_records.go
+@@ -398,3 +398,3 @@ func (s projectRecords) stateLane() record.OutboxRow {
+ func (s projectRecords) wakeOnCommit(ctx context.Context, row record.OutboxRow) {
+-	if s.wake == nil {
++	if s.wake == nil || record.LaneOf(row.Kind) == record.LaneLifecycle {
+ 		return

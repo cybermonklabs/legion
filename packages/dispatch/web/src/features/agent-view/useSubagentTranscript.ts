@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { api, isAgentHistoryNoAnswer } from "../../api/client";
+import { api, canReadAgain, isAgentHistoryNoAnswer } from "../../api/client";
 import {
   backgroundRead,
   promote,
@@ -27,7 +27,7 @@ export interface SubagentTranscriptView {
   readonly pages: number;
   readonly read: SubagentRead;
   readonly replaced: number;
-  readonly retry: () => void;
+  readonly retry: (() => void) | undefined;
 }
 
 interface HeldRows {
@@ -143,6 +143,7 @@ export function useSubagentTranscript(
 ): SubagentTranscriptView {
   const [held, setHeld] = useState<HeldRows>(NOTHING_HELD);
   const [read, setRead] = useState<SubagentRead>("loading");
+  const [helps, setHelps] = useState(true);
   const [attempt, setAttempt] = useState(0);
   const [readFor, setReadFor] = useState<string | null>(null);
   const [earlierLoad, setEarlierLoad] = useState<"error" | "idle" | "loading">("idle");
@@ -190,7 +191,9 @@ export function useSubagentTranscript(
         },
         (error: unknown) => {
           if (request.signal.aborted) return;
-          setRead(isAgentHistoryNoAnswer(error) ? "no-answer" : "failed");
+          const noAnswer = isAgentHistoryNoAnswer(error);
+          setHelps(canReadAgain(error));
+          setRead(noAnswer ? "no-answer" : "failed");
         }
       )
       .finally(() => {
@@ -261,6 +264,6 @@ export function useSubagentTranscript(
     pages: held.prepended,
     read,
     replaced: held.replaced,
-    retry,
+    retry: helps ? retry : undefined,
   };
 }

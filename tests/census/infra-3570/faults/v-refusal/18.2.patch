@@ -1,0 +1,16 @@
+Fault: the failed-launch notice for an outside task whose role uses an unavailable model goes to the plan holder's architect instead of the taking team's
+Expect: taking architect received \[\], plan architect received \[\{|after a second pass the notices are map\[SOURCE-[0-9]+:\[\{Kind:worker-died
+diff --git a/packages/daemon/internal/daemon/task_launch_observation.go b/packages/daemon/internal/daemon/task_launch_observation.go
+index 92ca3ef786c8..33210437767f 100644
+--- a/packages/daemon/internal/daemon/task_launch_observation.go
++++ b/packages/daemon/internal/daemon/task_launch_observation.go
+@@ -7,2 +7,3 @@ import (
+ 	"fmt"
++	"strings"
+ 	"time"
+@@ -97,2 +98,5 @@ func (w *workflowRuntime) noticeTaskLaunchFailure(ctx context.Context, c supervi
+ 	}
++	if strings.Contains(c.Failure, "unavailable model") {
++		c.Issue = launch.Issue
++	}
+ 	return w.noticeTaskLaunchOnce(ctx, c.Issue, "task-launch-failed", launch.BindingID, notice)

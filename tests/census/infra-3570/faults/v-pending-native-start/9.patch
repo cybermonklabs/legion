@@ -1,0 +1,13 @@
+Fault: the previous implementation: only a production task in a pod carries the start binding and prepared-pod bind, so a native task start that waits across a restart is stranded
+Expect: saved production state=queued generation=1 binding="", want launching with binding|the held launch bound a process: \{.*ProcessGeneration:1 ProcessLocator:<nil>
+diff --git a/packages/daemon/internal/daemon/task_start.go b/packages/daemon/internal/daemon/task_start.go
+index 0692c23aacee..cae491d85d82 100644
+--- a/packages/daemon/internal/daemon/task_start.go
++++ b/packages/daemon/internal/daemon/task_start.go
+@@ -764,5 +764,5 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
+ 		return w.bootStore.BindTaskProcess(ctx, s.launch, generation)
+ 	}
+-	nativeInPod := s.podRuntime && !s.outside
++	nativeInPod := s.podRuntime && !s.outside && s.attempt.Definition.Type == "production"
+ 	var bindPod func(context.Context, store.SavedTaskLaunch, runtime.Locator) error
+ 	switch {

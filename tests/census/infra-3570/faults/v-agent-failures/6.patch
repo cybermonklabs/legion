@@ -1,5 +1,5 @@
 Fault: A start that fails because one agent's launcher does not connect, in a pod that answers its probe, ends that pod as a frozen launcher.
-Expect: frozen_test.go:817: the Sandbox is Suspended with .*; want the pod ended: false
+Expect: the Sandbox is Suspended with .*; want the pod ended: false
 diff --git a/packages/daemon/internal/runtime/sandbox/frozen.go b/packages/daemon/internal/runtime/sandbox/frozen.go
 index 7bc12842252..dcd439de450 100644
 --- a/packages/daemon/internal/runtime/sandbox/frozen.go

@@ -1,0 +1,11 @@
+Fault: the daemon ignores the plan that cancels a running task, so the cancellation is refused and nothing ends its turn
+Expect: the cancelled task's worker has state working, holds a delivery true
+diff --git a/packages/daemon/internal/daemon/task_launch_delivery.go b/packages/daemon/internal/daemon/task_launch_delivery.go
+index 82ceea35f92..79933853a40 100644
+--- a/packages/daemon/internal/daemon/task_launch_delivery.go
++++ b/packages/daemon/internal/daemon/task_launch_delivery.go
+@@ -96,3 +96,3 @@ func taskLeftPlan(snapshot dispatch.WorkflowSnapshot, launch store.SavedTaskLaun
+ 	return slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+-		return slot.Key == launch.Task && slot.Cancelled && slot.TeamRun == launch.TeamRun
++		return slot.Key == launch.Task && slot.ClosedAt != nil && slot.TeamRun == launch.TeamRun
+ 	})

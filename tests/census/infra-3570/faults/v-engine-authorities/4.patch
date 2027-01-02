@@ -1,0 +1,15 @@
+Fault: The due update holds the round while the pod's workspace has uncommitted files or unpushed commits, so the eligible dirty pod is never replaced
+Expect: gave up waiting for 1 replacement\(s\) of the pod once nothing but the workspace.s contents could hold it
+diff --git a/packages/daemon/internal/daemon/podupdate.go b/packages/daemon/internal/daemon/podupdate.go
+index b1efe1a906d..f0d226bef96 100644
+--- a/packages/daemon/internal/daemon/podupdate.go
++++ b/packages/daemon/internal/daemon/podupdate.go
+@@ -590,2 +590,8 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
+ 	}
++	if reader, ok := s.runtime.(runtime.PodWorkspaceReader); ok {
++		if work, err := reader.PodWorkspaceWork(ctx, issue, nil); err != nil || work.HoldsWork() {
++			s.log.Info("supervise: the pod of this update round holds unpublished work; nothing was replaced and the round stays open", "issue", issue, "round", round, "pod", pod, "error", err)
++			return
++		}
++	}
+ 	s.replaceForRound(ctx, replace, at, group, roundCall{

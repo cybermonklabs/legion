@@ -1,0 +1,12 @@
+Fault: the merger of an implementation becomes ready as soon as the implementation passes, without the independent review that attests it (delivery before independent review)
+Expect: generated task generated/merger/.* became ready before the added review
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+index 9fd0e1343be4..89c3b70c184d 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -376,2 +376,5 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
+ 	}
++	if duty.role == generatedMerger {
++		return inputs, true
++	}
+ 	included, checks := mergePlanTasks(w.Plan, *task)

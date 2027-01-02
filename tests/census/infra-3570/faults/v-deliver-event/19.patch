@@ -1,0 +1,11 @@
+Fault: The launcher's stop of one role's generation signals every process below the shared launcher, so it also ends the other role's running child
+Expect: the tester's stop ended the reviewer's child too
+diff --git a/packages/daemon/internal/launcher/process.go b/packages/daemon/internal/launcher/process.go
+--- a/packages/daemon/internal/launcher/process.go
++++ b/packages/daemon/internal/launcher/process.go
+@@ -301,4 +301,5 @@ func (m *manager) signalChild(active *child, sig syscall.Signal) error {
+ 		return m.signalling()(active.pid, sig)
+ 	}
++	_ = signalDescendants(os.Getpid(), sig)
+ 	if f := fault.ProcHandleSignalError(active.process.Signal(sig)); f != nil && f.Class != fault.Gone {
+ 		return fmt.Errorf("signal role %s: %w", m.role, f.Err)
