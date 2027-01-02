@@ -62,10 +62,10 @@ start_tables_replay() {
 }
 
 part_start_tables_replay() {
-local args
-FAKE_MIGRATE=carries FAKE_BUILD_SETTINGS=DISPATCH_SEARCH_KEYWORD_LIST replay_mix_setup "$tmp/root-start-tables-replay" --dispatch-env DISPATCH_SEARCH_INDEX_JOINS=writes --dispatch-env DISPATCH_SEARCH_PAGES_WARM_BYTES=1
+local args loads
+FAKE_MIGRATE=carries FAKE_BUILD_SETTINGS=DISPATCH_SEARCH_KEYWORD_LIST replay_mix_setup "$tmp/root-start-tables-replay" --dispatch-env DISPATCH_SEARCH_INDEX_JOINS=writes --dispatch-env DISPATCH_SEARCH_ITEMS_WRITERS=4
 jq -n '{items: [{metadata: {name: "listener"}, spec: {template: {spec: {containers: [{name: "envoy-listener", env: []}]}}}},
-  {metadata: {name: "dispatch"}, spec: {template: {spec: {containers: [{name: "envoy-dispatch", env: [{name: "DISPATCH_SEARCH_INDEX_JOINS", value: "steps"}, {name: "DISPATCH_SEARCH_ITEMS_WRITERS", value: "4"}]}]}}}}]}' >"$fake/deployments.json"
+  {metadata: {name: "dispatch"}, spec: {template: {spec: {containers: [{name: "envoy-dispatch", env: [{name: "DISPATCH_SEARCH_INDEX_JOINS", value: "writes"}, {name: "DISPATCH_SEARCH_ITEMS_WRITERS", value: "4"}]}]}}}}]}' >"$fake/deployments.json"
 FAKE_OBJECT_PASS=writes start_tables_replay ready
 ((RC == 0)) || fail "replay-mix exited $RC: $(cat "$tmp/out")"
 in_order "search-prepare=$(rline 'cat /work/logs/search-prepare-ready.rc')" "decisions-step=$(rline2 'server-log-read -dir /var/run/server-log -since-time=' ' -timestamps')" "object-pass=$(rline 'sh object-pass-ready sh -c')" "object-passed=$(rline 'cat /work/logs/object-pass-ready.rc')" "wait=$(rline 'sh start-tables-ready sh -c')" "waited=$(rline 'cat /work/logs/start-tables-ready.rc')" \
@@ -74,12 +74,45 @@ args=$(grep -A12 -- '^start-tables-ready ' "$fake/runner-starts")
 grep -qE -- ' -limit 1800s -worker-start /work/worker-start-tables\.json -server-settings /work/steps/ready/server-settings\.json -scope-questions -decisions-step /work/steps/ready/decisions-step\.json -search-read /work/steps/ready/search-read\.json -out /work/steps/ready/start-tables\.json -object-pass /work/steps/ready/object-pass\.json -object-pass-lines \{"lines": 2, "object_nodes": 435, "orphans_gone": 4, "stale_lenses_gone": 0\}$' <<<"$args" ||
   fail "the wait before the load has no limit, does not carry the worker's start or reads no document_scope_questions: $args"
 grep -qE -- '^replay-mix-ready .* -load-start-tables 60s( |$)' "$fake/runner-starts" || fail "the load does not read both tables once more at its start: $(grep '^replay-mix-ready ' "$fake/runner-starts")"
-jq -e '. == {deployments: [{name: "dispatch", settings: {DISPATCH_SEARCH_INDEX_JOINS: "steps", DISPATCH_SEARCH_ITEMS_WRITERS: "4", DISPATCH_SEARCH_PAGES_WARM_BYTES: "not set"}}]}' "$run_dir/steps/ready/server-settings.json" >/dev/null &&
-  grep -qF 'holds before the load: dispatch DISPATCH_SEARCH_INDEX_JOINS: steps, DISPATCH_SEARCH_ITEMS_WRITERS: 4, DISPATCH_SEARCH_PAGES_WARM_BYTES: not set' "$tmp/out" ||
-  fail "the run's record does not name the settings that the cluster's Deployment holds where they are not those that up was given: $(cat "$run_dir/steps/ready/server-settings.json")"
+jq -e '. == {deployments: [{name: "dispatch", settings: {DISPATCH_SEARCH_INDEX_JOINS: "writes", DISPATCH_SEARCH_ITEMS_WRITERS: "4", DISPATCH_SEARCH_PAGES_WARM_BYTES: "not set"}}]}' "$run_dir/steps/ready/server-settings.json" >/dev/null &&
+  grep -qF 'holds before the load: dispatch DISPATCH_SEARCH_INDEX_JOINS: writes, DISPATCH_SEARCH_ITEMS_WRITERS: 4, DISPATCH_SEARCH_PAGES_WARM_BYTES: not set' "$tmp/out" ||
+  fail "the run's record does not name the settings that the cluster's Deployment holds: $(cat "$run_dir/steps/ready/server-settings.json")"
 jq -e '.servers | length > 0 and all(.[]; .runs_step and .finished_at != null)' "$run_dir/steps/ready/decisions-step.json" >/dev/null ||
   fail "the run's record does not say when each server finished a tick of its decisions step: $(cat "$run_dir/steps/ready/decisions-step.json")"
 pass "replay-mix starts its load only after each worker's decisions step and loadgen start-tables have ended well, once its search text is prepared"
+loads=$(grep -c 'run -source mix' "$fake/kubectl.log")
+jq '(.. | select(.name? == "DISPATCH_SEARCH_ITEMS_WRITERS")).value = "2"' "$fake/deployments.json" >"$tmp/deployments.json" && cp "$tmp/deployments.json" "$fake/deployments.json"
+FAKE_OBJECT_PASS=writes start_tables_replay other
+{ ((RC != 0)) && grep -qF 'replay-mix other: dispatch has DISPATCH_SEARCH_ITEMS_WRITERS 2, and the run was given 4; no load was started' "$tmp/out"; } ||
+  fail "a server that holds another value than the run was given does not end the run with both named (exit $RC): $(cat "$tmp/out")"
+[ "$(grep -c 'run -source mix' "$fake/kubectl.log")" = "$loads" ] || fail "a load started beside a server that holds another value than the run was given"
+jq -e '.deployments[0].settings.DISPATCH_SEARCH_ITEMS_WRITERS == "2"' "$run_dir/steps/other/server-settings.json" >/dev/null || fail "the record of the run that ended does not name the value that the server holds"
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh disable=SC1091
+  source "$cluster"
+  RUN=servers RUN_DIR=$tmp/server-settings STATE=$tmp/server-settings/state.json REPLAY_DISPATCH_DEPLOYMENTS=(dispatch dispatch-worker)
+  mkdir -p "$RUN_DIR/steps/s"
+  runner_put() { :; }
+  held() { jq -n --arg j "$1" '{items: [("dispatch", "dispatch-worker") as $d | {metadata: {name: $d}, spec: {template: {spec: {containers: [{name: "envoy-dispatch", env: (if $j == "" then [] else [{name: "DISPATCH_SEARCH_INDEX_JOINS", value: $j}] end)}]}}}}]}'; }
+  ends() {
+    local want=$1 given=$2 step=$3 answer=$4 rc=0
+    jq -n --arg j "$given" 'if $j == "" then {} else {dispatch_env: {DISPATCH_SEARCH_INDEX_JOINS: $j}} end' >"$STATE"
+    PREWARM_SET=$step
+    kube_read() { printf '%s' "$answer"; }
+    (replay_server_settings s) >"$RUN_DIR/said" 2>&1 || rc=$?
+    if [ "$want" = on ]; then ((rc == 0)); else ((rc != 0)) && grep -qF "dispatch-worker has DISPATCH_SEARCH_INDEX_JOINS $want; no load was started" "$RUN_DIR/said"; fi ||
+      { echo "given '$given', step '$step', the cluster's answer '$answer': exit $rc: $(cat "$RUN_DIR/said")"; exit 1; }
+  }
+  ends on steps "" "$(held steps)"
+  ends on "" "" "$(held "")"
+  ends on "" "" ""
+  ends on writes DISPATCH_SEARCH_INDEX_JOINS=steps "$(held steps)"
+  ends "steps, and the run was given not set" "" "" "$(held steps)"
+  ends "not set, and the run was given steps" steps "" "$(held "")"
+  ends "not read, and the run was given steps" steps "" ""
+  ends "writes, and the run was given steps" writes DISPATCH_SEARCH_INDEX_JOINS=steps "$(held writes)"
+) >"$tmp/out" 2>&1 || fail "the comparison of the servers' settings with the run's is wrong: $(cat "$tmp/out")"
+pass "a server that holds another value of the word index's settings than the run was given, or can't be asked, ends the run before its load"
 run_cluster down --namespace "$ns"
 }
 
