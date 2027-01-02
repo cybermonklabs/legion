@@ -291,7 +291,12 @@ const server = Bun.serve({
       }
       const approvalOf = /^\/api\/v2\/artifacts\/([^/]+)\/approval-requests$/.exec(pathname);
       if (approvalOf !== null && request.method === "POST") {
-        if (approval.kind === "refused") return Response.json(approval.body, { status: 409 });
+        if (approval.kind === "refused") {
+          return Response.json(approval.body, {
+            status: 409,
+            headers: { "Content-Type": "application/problem+json" },
+          });
+        }
         const sent = body as { summary: string };
         return Response.json(
           {
@@ -369,12 +374,18 @@ function formReads(): string[] {
     .map(({ path, search }) => `${path}${search}`);
 }
 
+const REFUSED =
+  "Dispatch refused this approval request, because 1 text breaks the form of The Spec.\n" +
+  `- statement ship-at-head in spec.md version 12: ${THREE_SENTENCES}.\n` +
+  "Fix each text, then request approval again.";
+
 const REFUSAL = {
+  type: "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#spec_form",
+  title: "Conflict",
+  status: 409,
+  detail: REFUSED,
   code: "SPEC_FORM",
-  error:
-    "Dispatch refused this approval request, because 1 text breaks the form of The Spec.\n" +
-    `- statement ship-at-head in spec.md version 12: ${THREE_SENTENCES}.\n` +
-    "Fix each text, then request approval again.",
+  error: REFUSED,
   findings: [finding("ACME-2-spec", "spec.md", 12, "ship-at-head", "statement", THREE_SENTENCES)],
   findings_total: 1,
 };

@@ -51,7 +51,7 @@ Each route file is one JSON object of the answers by scenario, in the order the 
 | `v1-reviews.json` | `GET /api/v1/artifacts/{id}/reviews` | `own`, `carried`, `plan_review`, `changes_requested` |
 | `v1-reviews-trees.json` | the same read with `Dispatch-Trees: 1` | as above |
 | `v2-reviews.json` | `GET /api/v2/artifacts/{id}/reviews`, a page | as above |
-| `write-answers.json` | each review route's 201, and both answers of `POST /api/v1/artifacts/{id}/approval-requests` | `v1_reviews`, `v1_approval_requests_standing` (200 on the approved spec), `v1_version_reviews`, `v1_plan_reviews`, `v2_plan_reviews`, `v2_reviews`, `v1_approval_requests_open` (201 on `awaiting.md`) |
+| `write-answers.json` | each review route's 201, and both answers of `POST /api/v2/artifacts/{id}/approval-requests` | `v1_reviews`, `v2_approval_requests_standing` (200 on the approved spec), `v1_version_reviews`, `v1_plan_reviews`, `v2_plan_reviews`, `v2_reviews`, `v2_approval_requests_open` (201 on `awaiting.md`) |
 | `events.json` | events of `GET /api/v1/issues/{key}/events`, the shape the daemon's catch-up decodes | `own_approved`, `carried_approved`, `plan_review_approved`, `changes_requested`, `carried_version` (`artifact.version` of notes version 3), `draft_created` (`artifact.created`), `parent_approved` |
 
 ## What the capture normalizes
@@ -90,7 +90,7 @@ Each test below replays the files it names.
   `v2-artifact.json`, `v2-reviews.json`, `events.json` and the review routes' answers in
   `write-answers.json`.
 - `packages/envoy-client/src/__tests__/dispatch-write-rows.test.ts`: the keyed write rows over the
-  `v2_reviews`, `v2_plan_reviews`, `v1_approval_requests_open` and
-  `v1_approval_requests_standing` answers of `write-answers.json`.
+  `v2_reviews`, `v2_plan_reviews`, `v2_approval_requests_open` and
+  `v2_approval_requests_standing` answers of `write-answers.json`.
 - `packages/envoy-client/src/__tests__/delivery.test.ts`: the inbound renderer over the
   `own_approved`, `carried_approved` and `changes_requested` events of `events.json`.
