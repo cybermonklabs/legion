@@ -1548,6 +1548,8 @@ func (g *NkeyGrant) Grant(t testing.TB, allow ...string) {
 
 func (g *NkeyGrant) Log() string { return g.srv.Log() }
 
+func (g *NkeyGrant) Connections(t *testing.T) []*natsserver.ConnInfo { return g.srv.Connections(t) }
+
 func publishGrantConfig(user string, allow []string) string {
 	return grantConfig(user, "publish", allow)
 }

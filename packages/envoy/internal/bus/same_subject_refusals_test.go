@@ -45,6 +45,7 @@ type sameSubjectRig struct {
 	gate         chan struct{}
 	repeats      map[string]int
 	askedRepeats int
+	otherDials   int
 	held         map[string]*heldRepeat
 	repeatConns  []uint64
 }
@@ -57,6 +58,15 @@ func newSameSubjectRig(t *testing.T, grant *testnats.NkeyGrant, client *Client, 
 		t.Fatalf("read the id the server gave the shared connection: %v", err)
 	}
 	r := &sameSubjectRig{grant: grant, client: client, conn: conn, subject: subject, shared: shared, repeats: map[string]int{}, held: map[string]*heldRepeat{}}
+	testwait.Until(t, "each connection the client dialed as it connected, beside the shared one, to close before the rig counts definite connections", func() ([]uint64, bool) {
+		var open []uint64
+		for _, connection := range grant.Connections(t) {
+			if connection.Cid != shared && connection.Stop == nil {
+				open = append(open, connection.Cid)
+			}
+		}
+		return open, len(open) == 0
+	})
 	handle := conn.ErrorHandler()
 	conn.SetErrorHandler(func(nc *nats.Conn, sub *nats.Subscription, err error) {
 		r.mu.Lock()
@@ -78,6 +88,8 @@ func newSameSubjectRig(t *testing.T, grant *testnats.NkeyGrant, client *Client, 
 		r.repeats[asker]++
 		if asker != "" {
 			r.askedRepeats++
+		} else {
+			r.otherDials++
 		}
 		held := r.held[asker]
 		r.mu.Unlock()
@@ -224,11 +236,11 @@ func (r *sameSubjectRig) requireDeniedByItsRepeat(t *testing.T, round int, asker
 func (r *sameSubjectRig) requireConnections(t *testing.T, round, shared int) {
 	t.Helper()
 	var asked int
-	repeats := testwait.Until(t, fmt.Sprintf("round %d: the connection of each repeat to close", round), func() ([]uint64, bool) {
+	repeats := testwait.Until(t, fmt.Sprintf("round %d: the connection of each definite call, the repeats' and the client's own, to close", round), func() ([]uint64, bool) {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		asked = r.askedRepeats
-		return slices.Clone(r.repeatConns), len(r.repeatConns) >= asked
+		return slices.Clone(r.repeatConns), len(r.repeatConns) >= asked+r.otherDials
 	})
 	byConnection := testwait.Until(t, fmt.Sprintf("round %d: the server to log each refused publish to %s", round, r.subject), func() (map[uint64]int, bool) {
 		byConnection, total := r.refusalsByConnection(t), 0
