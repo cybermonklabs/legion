@@ -3680,6 +3680,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Every registration stores the session's own agent subject, so a row with no topics is a session that follows nothing, which every reader that decides delivery takes as no row: it names no listener that owns the session's direct messages.
   So a row missing while the session is not gone is one the bucket lost, or one this build could not decode, and a rebuild of the session consumer's filter holds on it: the filter stays and no pull starts until the row is stored again or the session is gone.
   The hold sends the session's next registration to the full path, which stores the row: the unchanged path decides from the listener's copy of the bucket, and a copy that missed the loss would keep the row unstored and the hold open.
+  The hold also writes the session's entry back unchanged, and while it lasts the relay takes no unchanged entry for news: of all writes of the entry, only a registration and those that move its registration time or its claim time end its wait early.
+  A consumer that another listener makes late writes the same entry, so it does not wake a held relay, which would start no pull without the row.
 
 - A listener trusts a kept registration for 15 minutes, less a part of 5 minutes that follows from the session's id, and the first heartbeat after that takes the full path, which reads the consumer and sets a wrong filter right (`registrationTrustedFor`, `cmd/listener/registration_memory.go`).
   The listener judges the change that its watcher reports and not the entry that stands when the report comes, so an entry that went and is back already counts as gone (`listenerDeps.initRegistrationMemory`).
@@ -4172,6 +4174,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   If the narrowing itself fails, the registration is answered 503, and the entry keeps the earlier projects until a retry narrows it.
   While that record cannot be read, a registration that leaves out a private project of the entry is answered 503 until the entry's `UpdatedAt`, which neither that refusal nor a repair of the session's consumer moves, is as old as the session bucket's TTL (default two hours), and is then admitted with a warning.
   An entry left with no project reads as one whose scope nothing recorded, never as a token of no project's, which every token is shown; the write lands only while the entry carries the admission token, the broker-token mark, the projects, the refused projects, the time of the check and the `NarrowedUntil` its first read found, so a registration admitted since, or a role claim's credential recorded since, keeps its own token's.
+
+- A registration without a token says that its session may see no private project only where the listener could read the session's known-session record, or where the entry that it replaces already says so.
+  Where that record names a private project, the listener refuses the registration with 403, as it does where the record holds a key, so the session's waiting messages, topics and roles stay for its next registration with a token.
+  Where the listener cannot read the record, it admits the registration and records no credential on the entry (`session.SessionEntry.WithoutCredential`): private messages wait, public ones reach the session, and its private topics and roles stay and are left out of the answer.
+  In that state the listener refuses a role claim without a token, also of a public role: with 503 while it cannot read the record, and then with 404.
+  The next registration after the record can be read ends that state: it is refused, or it brings a token, or it drops the private messages that waited.
 
 - A listener ends a frame that a session may not have only once it has read that its copy of the session entries holds everything stored there before the frame (`storedEntries`, `cmd/listener/stored_entries.go`).
   A session can register through another edge, or another replica of an ordinary listener, and until this one's copy has that entry, it names the earlier projects, and at an edge the admission agrees with it, so nothing else here tells that the session may have the frame.

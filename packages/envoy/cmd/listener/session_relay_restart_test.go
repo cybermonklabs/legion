@@ -15,6 +15,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/refusal"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -711,4 +713,134 @@ func relayLineAmong(output, sessionID string, causes []string) string {
 		}
 	}
 	return ""
+}
+
+func TestTheRelayOfAHeldSessionRestartsAtThePaceOfItsWaitUntilTheSessionRegisters(t *testing.T) {
+	t.Parallel()
+	for name, consumerLost := range map[string]bool{"a listener starts": false, "the consumer is lost": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig, fake := newRelayRigUnownedOnFakeClock(t)
+			sessionID := "ses_held_pace_" + id.New()
+			var judged, resumed atomic.Uint64
+			rig.relays.beforeApplyLock = func(applying string, event relayEvent) {
+				run := rig.relays.relays[sessionID]
+				if applying != sessionID || run == nil {
+					return
+				}
+				if event&relayResume != 0 {
+					resumed.Store(run.entryRevision)
+				}
+				judged.Store(run.entryRevision)
+			}
+			standby := newSessionConsumerRigOn(t, relayRigClient(t, rig.url), rig.url)
+			counted, _ := heldMetrics(t, rig.sessionConsumerRig)
+			rewrites := newSessionRewrites(rig.deps.sessions, clock.Real(), nil, rig.harness.config.logger)
+			rig.deps.consumers.rewrites = rewrites
+			t.Cleanup(func() {
+				rewrites.stopping()
+				rewrites.close()
+				rewrites.await(testwait.Context(t))
+			})
+			heartbeat := consumerRegistration(sessionID, "epoch-1", heldFollowed)
+			standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
+			rig.subscribe(t, heartbeat)
+			standby.subscribe(t, heartbeat)
+			_, registered, err := standby.deps.sessions.GetRevision(sessionID)
+			if err != nil {
+				t.Fatalf("read the standby's registration of %s: %v", sessionID, err)
+			}
+			testwait.Until(t, "the listener to cache the standby's registration", func() (uint64, bool) {
+				_, revision, err := rig.deps.sessions.GetRevision(sessionID)
+				return revision, err == nil && revision == registered
+			})
+			if consumerLost {
+				rig.relays.setOwned(endlessTerm())
+				awaitPulled(t, rig.consumers, []string{sessionID})
+				awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+			}
+
+			missingRowCauses[1].lose(t, rig.sessionConsumerRig, sessionID)
+			began, restarts := fake.Now(), int64(0)
+			if consumerLost {
+				if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, fixedConsumerName(t, sessionID)); err != nil {
+					t.Fatalf("delete the consumer of %s under its pull: %v", sessionID, err)
+				}
+			} else {
+				rig.relays.setOwned(endlessTerm())
+				restarts++
+			}
+			requirePace := func() {
+				t.Helper()
+				testwait.Until(t, "one write of the entry for each restart", func() (string, bool) {
+					seen := judged.Load()
+					_, revision, err := rig.deps.sessions.GetRevision(sessionID)
+					held, writes := max(0, counted(filterAfterRestart, rowAbsent)), int64(revision-registered)
+					pace := fmt.Sprintf("after %s the relay restarted %d times and the entry was written %d times, want %d of each; the relays' loop has judged the entry at revision %d of %d",
+						fake.Now().Sub(began), held, writes, restarts, seen, revision)
+					if err != nil || max(held, writes) > restarts {
+						t.Fatalf("%s (%v)", pace, err)
+					}
+					if woke := resumed.Load(); woke > registered {
+						t.Fatalf("%s, and it took revision %d, which the hold wrote back, for a registration", pace, woke)
+					}
+					return pace, min(held, writes) == restarts && (writes == 0 || seen == revision)
+				})
+			}
+			for wait := relayRetryFirst; wait <= 8*relayRetryFirst; wait *= 2 {
+				requirePace()
+				next := began.Add(2*wait - relayRetryFirst)
+				fake.AwaitArmedAt(t, "the relay's wait of "+wait.String(), next)
+				fake.Set(next)
+				restarts++
+			}
+			requirePace()
+			fake.AwaitArmedAt(t, "the relay's last wait", began.Add(31*relayRetryFirst))
+			fake.Set(began.Add(30 * relayRetryFirst))
+			requirePace()
+			if lines := len(heldLines(t, rig.sessionConsumerRig, sessionID)); int64(lines) != restarts {
+				t.Errorf("the listener logged the hold %d times in 30 s, want %d", lines, restarts)
+			}
+
+			standby.subscribe(t, heartbeat)
+			requireRowStoredAgain(t, rig, sessionID)
+			item, _ := rig.storeEvent(t, heldMessage)
+			requireFrames(t, standIn.receive(t, 1), item)
+		})
+	}
+}
+
+func TestOnlyANewRegistrationOrClaimEndsTheWaitOfAHeldSession(t *testing.T) {
+	t.Parallel()
+	was := session.SessionEntry{SessionID: "ses_held_wait", AdmissionToken: "first", UpdatedAt: 1}
+	registered, sameMoment, claimed, gap := was, was, was, was
+	registered.AdmissionToken, registered.UpdatedAt = "second", 2
+	sameMoment.AdmissionToken = "second"
+	claimed.UpdatedAt = 2
+	recorded := claimed
+	recorded.ClaimedAt = claimed.UpdatedAt
+	gap.RepositoryGap = "unread"
+	relays := &sessionRelays{delivery: &sessionDelivery{}}
+	for _, held := range []bool{false, true} {
+		if held {
+			relays.delivery.rowsHeld.add(was.SessionID, filterAfterRestart, rowAbsent)
+		}
+		for _, row := range []struct {
+			name     string
+			was, now session.SessionEntry
+			want     bool
+		}{
+			{"the entry written back unchanged", was, was, !held},
+			{"a registration", was, registered, true},
+			{"a registration in the same millisecond", was, sameMoment, true},
+			{"the first write of a role claim", was, claimed, true},
+			{"the second write of a role claim", claimed, recorded, true},
+			{"the end of a repository gap alone", gap, was, false},
+			{"the end of a repository gap with both writes of a role claim", gap, recorded, held},
+		} {
+			if got := relays.registeredAgain(was.SessionID, row.was, row.now); got != row.want {
+				t.Errorf("%s, with the session held %t: registered again is %t, want %t", row.name, held, got, row.want)
+			}
+		}
+	}
 }
