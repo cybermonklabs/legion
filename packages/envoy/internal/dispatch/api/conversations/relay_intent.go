@@ -164,22 +164,22 @@ func (s *Server) tryIntent(
 		return model.IntentOutcome{}, err
 	}
 	prepared, outcome := s.prepareDeliveryAudience(ctx, send)
-	if message, ok := attempt.(*MessageRelay); ok && outcome.failure == "" {
-		err := message.checkFixFinding(ctx, prepared.target)
-		if errors.Is(err, errStaleFixFinding) {
-			return settle(RelaySettle{
-				claim: message.pending.AttemptClaim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
-				failure: new(err.Error()), updateAttempt: true,
-			})
-		}
-		if err != nil {
-			if undoErr := attempt.undoStopped(ctx, fence); undoErr != nil {
-				return model.IntentOutcome{}, undoErr
-			}
-			return model.IntentOutcome{}, err
-		}
-	}
 	if outcome.failure == "" {
+		if message, ok := attempt.(*MessageRelay); ok {
+			err := message.checkFixFinding(ctx, prepared.target)
+			if errors.Is(err, errStaleFixFinding) {
+				return settle(RelaySettle{
+					claim: message.pending.AttemptClaim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
+					failure: new(err.Error()), updateAttempt: true,
+				})
+			}
+			if err != nil {
+				if undoErr := attempt.undoStopped(ctx, fence); undoErr != nil {
+					return model.IntentOutcome{}, undoErr
+				}
+				return model.IntentOutcome{}, err
+			}
+		}
 		if prepared.private, _, err = core.ProjectVisibility(ctx, s.Deps.Store.Pool, prepared.project); err != nil {
 			if undoErr := attempt.undoStopped(ctx, fence); undoErr != nil {
 				return model.IntentOutcome{}, undoErr

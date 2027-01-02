@@ -247,9 +247,9 @@ func (s *DispatchSessions) Successors(ctx context.Context, session string) (list
 	return *answer.Successors, nil
 }
 
-// Roles answers every session that the listener has registered and every one that runs with no registration,
-// each with its roles. EverySession leaves out the latter, which have no presence record, and a registered one
-// whose record could not be written.
+// Roles answers every session that the listener has registered, and every one that runs with no registration or
+// that the listener had no time to probe, each with its roles. EverySession leaves out those without a
+// registration, which have no presence record, and a registered one whose record could not be written.
 func (s *DispatchSessions) Roles(ctx context.Context) (listenerwire.SessionsRolesAnswer, error) {
 	request := listenerwire.SessionsRolesRequest{RequestID: rand.Text()}
 	return callDispatch(ctx, s, native.DispatchEndpointSessionsRoles, request, false, nil, listenerwire.DecodeSessionsRolesAnswer, func(a listenerwire.SessionsRolesAnswer) error {
@@ -265,8 +265,6 @@ func readPresences[T any](ctx context.Context, s *DispatchSessions, reopenRefuse
 		return result, unavailable(err)
 	}
 	defer stop()
-	// A missing right shows only once the read's own ctx has ended. At one common end Bounded would
-	// answer the limit's error in its place.
 	deadline, _ := ctx.Deadline()
 	reading, cancelRead := context.WithDeadline(life, deadline.Add(-time.Until(deadline)/10))
 	defer cancelRead()

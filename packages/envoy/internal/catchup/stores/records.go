@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -24,9 +25,10 @@ var ErrRecordsSettings = errors.New("stores: the session records have unsafe set
 // Record is a key's exact stored bytes and conditional revision under one store and the same connections.
 // A zero revision means the leader's index confirms no entry. A marker retains its own revision.
 type Record struct {
-	Key     string
-	StoreID string
-	Value   bus.StreamValue
+	Key      string
+	StoreID  string
+	Recovery Recovery
+	Value    bus.StreamValue
 
 	connection reconnects
 }
@@ -40,8 +42,15 @@ type RecordWrite struct {
 	WriteError error
 }
 
-// ReadRecord reads one key at the leader, preserving its body, header block and stored time.
+// ReadRecord reads one key at the leader, preserving its body, header block and stored time. Where the leader returns
+// nothing for a session's key, its index settles that with one question for all keys of the session. That answer serves
+// the other reads and first writes of the Store, which lives for one call. A key that was found, that an answer named, or
+// for which the Store has sent a write, needs a new one each time.
 func (s *Store) ReadRecord(ctx context.Context, key string) (Record, error) {
+	return s.readRecord(ctx, key, false)
+}
+
+func (s *Store) readRecord(ctx context.Context, key string, again bool) (Record, error) {
 	if err := concreteKey(key); err != nil {
 		return Record{}, err
 	}
@@ -49,14 +58,19 @@ func (s *Store) ReadRecord(ctx context.Context, key string) (Record, error) {
 		return Record{}, err
 	}
 	connection := s.connection()
-	value, after, err := settledRead(ctx, s, recordsStream, func(api bus.JetStreamAPI, _ bus.StreamInfo) (readFacts[bus.StreamValue], error) {
-		value, err := bus.LastValue(ctx, api, recordsStream, recordsSubject+key, "catchup")
-		return readFacts[bus.StreamValue]{value: value, last: value.Seq}, err
+	var asked *bus.SubjectIndex
+	value, after, err := settledRead(ctx, s, recordsStream, func(api bus.JetStreamAPI, before bus.StreamInfo) (got readFacts[bus.StreamValue], err error) {
+		got, asked, err = s.lastRecord(ctx, api, key, before.ID, again)
+		return got, err
 	})
 	if err != nil {
 		return Record{}, err
 	}
-	return Record{Key: key, StoreID: after.ID, Value: value, connection: connection}, nil
+	if asked != nil {
+		_, session, _ := strings.Cut(key, ".")
+		s.absences.note(session, *asked, connection)
+	}
+	return Record{Key: key, StoreID: after.ID, Recovery: RecoveryOf(after), Value: value, connection: connection}, nil
 }
 
 func (s *Store) beforeRecordsInfo(ctx context.Context) (bus.StreamInfo, error) {
@@ -129,7 +143,8 @@ func (s *Store) changeRecord(ctx context.Context, publishTimeout time.Duration, 
 		return RecordWrite{}, err
 	}
 	revision, held := at.Value.Seq, false
-	if revision == 0 {
+	_, absent := s.absences.of(at.Key, at.StoreID, s.connection())
+	if revision == 0 && !absent {
 		found, err := bus.ReadSubject(ctx, s.api, recordsStream, recordsSubject+at.Key, "catchup")
 		if err != nil {
 			return RecordWrite{}, err
@@ -161,6 +176,7 @@ func (s *Store) changeRecord(ctx context.Context, publishTimeout time.Duration, 
 	if err != nil {
 		return RecordWrite{}, err
 	}
+	s.absences.disprove(at.Key)
 	seq, writeErr := write(publishing, revision)
 	cancel()
 	got := RecordWrite{WriteOutcome: writeOutcome(writeErr, false, priorUnanswered), Revision: seq, StoreID: at.StoreID, WriteError: writeErr}

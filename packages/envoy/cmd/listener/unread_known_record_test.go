@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -75,79 +77,91 @@ func TestASessionWhoseMoveIntoPrivTheLeaderCannotReadIsNotShownByItsOldRecord(t 
 }
 
 // TestAListHidesASessionThatEndsWhileTheListLearnsOfItsDamagedRecord: a registration in PRIV hides a session
-// whose record the listener holds as it was in INFRA. Under one list the registration ends, and the
+// whose record the listener holds as it was in INFRA. Under one list of interests the registration ends, and the
 // listener finds that the newer record is damaged. A caller who may not see PRIV gets the list without the
 // session before that, under it and after it. The list reads the record of an earlier session first, and
 // the test makes the turn at that read.
 func TestAListHidesASessionThatEndsWhileTheListLearnsOfItsDamagedRecord(t *testing.T) {
 	t.Parallel()
-	const earlier, moved, person = "ses_a_listed_first", "ses_moved_under_the_list", "person:ada@example.com"
-	for name, list := range map[string]struct {
-		path   string
-		silent time.Duration
-	}{
-		"the interests, a live session": {"/v1/interests/", 0},
-		"the sessions, a silent one":    {"/v1/sessions?include=unresponsive", session.GoneHorizon + time.Minute},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rig := newPrivateRig(t)
-			rig.makePrivate(t, "PRIV")
-			server, url := testnats.Start(t)
-			lost := testnats.Connect(t, url)
-			var turn atomic.Pointer[func()]
-			known := openKnownSessionsOn(t, lost, func() time.Time {
-				if step := turn.Swap(nil); step != nil {
-					(*step)()
-				}
-				return time.Now()
-			})
-			replaceWatcher(t, known, "watcher", "known session store", unwrappedKV, kvwatch.WithScanIdleTimeout(time.Second))
-			registerScoped(t, known, person, []string{"INFRA"}, earlier, moved)
-			for _, each := range []struct {
-				id, project string
-				silent      time.Duration
-			}{{earlier, "INFRA", session.GoneHorizon + time.Minute}, {moved, "PRIV", list.silent}} {
-				rig.placeElsewhere(t, each.id, each.project)
-				heard := rig.harness.sessionClock.Now().Add(-each.silent).UnixMilli()
-				rawPut(t, rig, bus.SessionBucket, each.id, map[string]any{"session_id": each.id, "machine_id": "shared-listener",
-					"projects": []string{each.project}, "broker_token": true, "updated_at": heard, "credential_at": heard})
-				testwait.Eventually(t, "the listener's copy of the registration of "+each.id, func() bool {
-					entry, state := rig.deps.sessions.Lookup(each.id)
-					return entry.UpdatedAt == heard && (state == session.Gone) == (each.silent > 0)
-				})
-				startSessionStandIn(t, rig.url, each.id, nil)
-			}
-			rig.deps.known = known
-			rig.rebuildRoutes()
-			findDamage := damageMoveIntoPriv(t, server, lost, known, person, moved)
-			outsider := rig.namedToken(privIntruder, "INFRA")
-			requireHidden := func(when string) {
-				t.Helper()
-				answer := rig.call(t, http.MethodGet, outsider, list.path, "")
-				if body := answer.Body.String(); answer.Code != http.StatusOK || !strings.Contains(body, earlier) || strings.Contains(body, moved) {
-					t.Errorf("%s, %s by a token that does not name PRIV answers %d %s, want %d with %s and without %s",
-						when, list.path, answer.Code, body, http.StatusOK, earlier, moved)
-				}
-			}
+	const earlier, moved = "ses_a_listed_first", "ses_moved_under_the_list"
+	var turn atomic.Pointer[func()]
+	now := func() time.Time {
+		if step := turn.Swap(nil); step != nil {
+			(*step)()
+		}
+		return time.Now()
+	}
+	rig, findDamage := newDamagedRecordRig(t, now, listedRow{earlier, "INFRA", session.GoneHorizon + time.Minute}, listedRow{moved, "PRIV", 0})
+	outsider := rig.namedToken(privIntruder, "INFRA")
+	requireHidden := func(when string) {
+		t.Helper()
+		answer := rig.call(t, http.MethodGet, outsider, "/v1/interests/", "")
+		if body := answer.Body.String(); answer.Code != http.StatusOK || !strings.Contains(body, earlier) || strings.Contains(body, moved) {
+			t.Errorf("%s, the list for a token that does not name PRIV answers %d %s, want %d with %s and without %s",
+				when, answer.Code, body, http.StatusOK, earlier, moved)
+		}
+	}
 
-			requireHidden("before the registration ends")
-			ends := func() {
-				deleteSessionEntry(t, rig, moved)
-				findDamage()
-			}
-			turn.Store(&ends)
-			requireHidden("while the registration ends")
-			if turn.Load() != nil {
-				t.Fatalf("UNKNOWN: %s read no record, so the registration did not end under it", list.path)
-			}
-			requireHidden("after the registration ended")
+	requireHidden("before the registration ends")
+	ends := func() {
+		deleteSessionEntry(t, rig, moved)
+		findDamage()
+	}
+	turn.Store(&ends)
+	requireHidden("while the registration ends")
+	if turn.Load() != nil {
+		t.Fatal("UNKNOWN: the list read no record, so the registration did not end under it")
+	}
+	requireHidden("after the registration ended")
+}
+
+type listedRow struct {
+	id, project string
+	silent      time.Duration
+}
+
+func newDamagedRecordRig(t *testing.T, now func() time.Time, beside, moved listedRow) (rig *privateRig, findDamage func()) {
+	t.Helper()
+	const person = "person:ada@example.com"
+	rig = newPrivateRig(t)
+	rig.makePrivate(t, "PRIV")
+	server, url := testnats.Start(t)
+	lost := testnats.Connect(t, url)
+	known := openKnownSessionsOn(t, lost, now)
+	replaceWatcher(t, known, "watcher", "known session store", unwrappedKV, kvwatch.WithScanIdleTimeout(time.Second))
+	registerScoped(t, known, person, []string{"INFRA"}, beside.id, moved.id)
+	for _, each := range []listedRow{beside, moved} {
+		rig.placeElsewhere(t, each.id, each.project)
+		heard := rig.harness.sessionClock.Now().Add(-each.silent).UnixMilli()
+		rawPut(t, rig, bus.SessionBucket, each.id, map[string]any{"session_id": each.id, "machine_id": "shared-listener",
+			"projects": []string{each.project}, "broker_token": true, "updated_at": heard, "credential_at": heard})
+		testwait.Eventually(t, "the listener's copy of the registration of "+each.id, func() bool {
+			entry, state := rig.deps.sessions.Lookup(each.id)
+			return entry.UpdatedAt == heard && (state == session.Gone) == (each.silent > 0)
 		})
+		startSessionStandIn(t, rig.url, each.id, nil)
+	}
+	rig.deps.known = known
+	rig.rebuildRoutes()
+	return rig, damageMoveIntoPriv(t, server, lost, known, person, moved.id)
+}
+
+func TestAListShowsTheOthersWhereItFindsARecordDamagedWhileItAsksWhoRuns(t *testing.T) {
+	t.Parallel()
+	const beside, moved = "ses_beside_the_found", "ses_found_damaged"
+	silent := session.GoneHorizon + time.Minute
+	rig, findDamage := newDamagedRecordRig(t, time.Now, listedRow{beside, "INFRA", silent}, listedRow{moved, "INFRA", silent})
+	var found sync.Once
+	rig.deps.probeRequest = func(context.Context, string, string, natsgo.Header) (*natsgo.Msg, error) {
+		found.Do(findDamage)
+		return &natsgo.Msg{}, nil
+	}
+	answer := rig.call(t, http.MethodGet, rig.namedToken(privIntruder, "INFRA"), "/v1/sessions?include=unresponsive", "")
+	if body := answer.Body.String(); answer.Code != http.StatusOK || !strings.Contains(body, beside) || strings.Contains(body, moved) {
+		t.Errorf("the list answers %d %s, want %d with %s and without %s", answer.Code, body, http.StatusOK, beside, moved)
 	}
 }
 
-// damageMoveIntoPriv cuts known off from its bucket on server, moves moved's record into PRIV there, and
-// damages that record. The function that it returns has known read the bucket again until it finds the damage.
 func damageMoveIntoPriv(t *testing.T, server *testnats.Server, lost *natsgo.Conn, known *session.KnownSessions, person, moved string) (findDamage func()) {
 	t.Helper()
 	lost.Close()
@@ -174,8 +188,8 @@ func damageMoveIntoPriv(t *testing.T, server *testnats.Server, lost *natsgo.Conn
 }
 
 func recordUnread(known *session.KnownSessions, sessionID string) bool {
-	_, _, unread, _ := known.Look().LookupUnread(sessionID)
-	return unread
+	read, _ := known.Look().Lookup(sessionID)
+	return read.Unread
 }
 
 // TestASessionThatMovedIntoPrivPastAClosedBlockIsNotShownForLong: the newest record of the known-session
