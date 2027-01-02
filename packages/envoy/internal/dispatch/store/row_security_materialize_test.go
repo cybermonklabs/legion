@@ -3,10 +3,14 @@
 package store
 
 import (
+	"context"
+	"fmt"
 	"io/fs"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // TestContentRowSecurityMigrationMatchesRegistry compares each generated migration with what the registry renders.
@@ -108,15 +112,32 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 // TestTheReleaseBeforeWritesAfterEachFileOfTheStamps: its servers write while the files are applied, and they name no
 // key. A new row and a changed older one get the project of their issue.
 func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
+	clocks := directPostTiming{}
+	ctx := context.WithValue(context.Background(), directPostTimingKey{}, clocks)
+	var visited, callbacks []int
 	const first, want = 20261229080204, "SEEDA SEEDB"
 	last := migrationBefore(t, first)
+	boundary := last
+	t.Cleanup(func() {
+		var written []string
+		for _, phase := range []string{"open", "seed", "initial_write", "replay", "prepare", "migration", "ledger", "sql", "roles", "nontransactional", "write", "edit", "read"} {
+			clock := clocks[phase]
+			written = append(written, fmt.Sprintf("%s=%d,%d", phase, clock.calls, clock.total.Nanoseconds()))
+		}
+		t.Logf("STORE_STAMP_RELEASE from=%d visited=%v callbacks=%v %s", boundary, visited, callbacks, strings.Join(written, " "))
+	})
+	endOpen := directPostClock(ctx, "open")
 	database := openMigratedTestStore(t, last)
+	endOpen()
+	endSeed := directPostClock(ctx, "seed")
 	seedContentProjects(t, database)
+	endSeed()
 	write := func(body string) {
 		changeRow(t, database, `insert into messages (issue_key, author, body) values ('KEYCASE-1', '{"kind":"user","id":"carol"}', $1)`, body)
 		changeRow(t, database, `insert into comments (issue_key, author, body) values ('KEYCASE-2', '{"kind":"user","id":"dave"}', $1)`, body)
 	}
 	keys := func(body string) string {
+		defer directPostClock(ctx, "read")()
 		t.Helper()
 		var held string
 		if err := database.Pool.QueryRow(t.Context(), `select coalesce(m.project_key, 'none') || ' ' || coalesce(c.project_key, 'none')
@@ -125,16 +146,35 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 		}
 		return held
 	}
+	endInitialWrite := directPostClock(ctx, "initial_write")
 	write("older")
+	endInitialWrite()
 	for _, migration := range shippedMigrations(t) {
 		if migration.Version < first {
 			continue
 		}
-		migrateAbove(t, database, last, migration.Version)
+		visited = append(visited, migration.Version)
+		endReplay := directPostClock(ctx, "replay")
+		err := applyAboveWith(ctx, database, shippedMigrations(t), last, migration.Version,
+			func(store *Store, ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
+				if err := store.applyMigration(ctx, migrations, migration); err != nil {
+					return err
+				}
+				callbacks = append(callbacks, migration.Version)
+				return nil
+			})
+		endReplay()
+		if err != nil {
+			t.Fatal(err)
+		}
 		last = migration.Version
+		endWrite := directPostClock(ctx, "write")
 		write(migration.Name)
+		endWrite()
+		endEdit := directPostClock(ctx, "edit")
 		changeRow(t, database, `update messages set edited_at = now() where body = 'older'`)
 		changeRow(t, database, `update comments set edited_at = now() where body = 'older'`)
+		endEdit()
 		for _, body := range []string{migration.Name, "older"} {
 			if held := keys(body); held != want {
 				t.Errorf("after %s the message and the comment %q hold %s, want %s", migration.Name, body, held, want)

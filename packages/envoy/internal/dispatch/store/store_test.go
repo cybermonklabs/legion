@@ -1326,7 +1326,9 @@ func applyAboveWith(ctx context.Context, store *Store, migrations []pgmigrate.Mi
 	// The runner's own table (prepareVersionTable), bigint and identity columns included: a test
 	// that created the table as an integer would make the runner widen it, which is not what these
 	// tests are about.
+	endPrepare := directPostClock(ctx, "prepare")
 	recorded, err := store.prepareVersionTable(ctx, migrations)
+	endPrepare()
 	if err != nil {
 		return fmt.Errorf("prepare schema migrations table: %w", err)
 	}
@@ -1498,8 +1500,13 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
+	started := time.Now()
 	template := migratedTemplates.template(t, admin, version)
+	templated := time.Now()
 	store := openTemplateCopy(t, admin, template)
+	if t.Name() == "TestTheReleaseBeforeWritesAfterEachFileOfTheStamps" {
+		t.Logf("STORE_STAMP_RELEASE_FIXTURE template_ns=%d clone_ns=%d", templated.Sub(started).Nanoseconds(), time.Since(templated).Nanoseconds())
+	}
 	requireNoOwableIndexStands(t, store, template)
 	return store
 }
