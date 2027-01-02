@@ -101,7 +101,10 @@ export interface SessionTransportSetup extends NativePath {
   readonly view: () => Promise<RecordView>;
   readonly save: (payload: NativeSessionPayload) => Promise<void>;
   readonly mail: () => Promise<
-    Pick<SessionMailHostSetup, "binding" | "records" | "held" | "hold" | "startsFirst" | "recordOf">
+    Pick<
+      SessionMailHostSetup,
+      "binding" | "records" | "held" | "hold" | "startsFirst" | "isRecordNew" | "recordOf"
+    >
   >;
   readonly removals: NativeRemovalHost;
   readonly turnAdmission?: SessionMailHostSetup["turnAdmission"];
@@ -458,16 +461,19 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     if (hasLeft) throw new LoggableError("another session has taken the place of this one");
   };
 
+  let wasOnRelay = false;
   const startNative = async (given: Start): Promise<TransportConnection> => {
     let session: SessionMail | undefined;
     await unfinished?.close();
     await beforeAbort(leaveOutReturned(justLeft), given.signal);
     justLeft = undefined;
     let hasRights = false;
+    const record = await setup.mail();
     let rights: Awaited<ReturnType<SignIn>>["rights"];
     const listStands = Promise.withResolvers<typeof rights>();
     const mail = await openSessionMailHost({
-      ...(await setup.mail()),
+      ...record,
+      isRecordNew: record.isRecordNew === true && !wasOnRelay,
       harness,
       outage,
       claimRole: (role, previous) => open?.native.wantRole(role, previous),
@@ -592,6 +598,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
           refuseAfterLeaving();
           justLeft = undefined;
           void endFirstStart();
+          wasOnRelay = true;
           markOpen();
           answered.resolve();
           const cards = openSavedCards({
@@ -602,6 +609,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
             view: setup.view,
             note,
             isWaiting: (identity) => unfinished?.untilEnded(identity) !== undefined,
+            drop: async (identity) => unfinished?.drop(identity),
             unfinished: () => unfinished?.ended,
             log: (line) => log("warn", line),
           });

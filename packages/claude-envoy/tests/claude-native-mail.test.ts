@@ -535,6 +535,45 @@ test("a conversation that a person resumes here is no new session, also where an
   expect(await envoy.library.options.host.wholeList()).toBe("not-known")
 })
 
+test.each([
+  { gone: "record file is", ends: [""] },
+  { gone: "record file and its lock are", ends: ["", ".lock"] },
+])(
+  "a session without a card whose $gone gone hears that once, at a gap of its mailbox",
+  async ({ ends }) => {
+    const { machine, process } = await startNative()
+    await process.kill()
+    for (const end of ends) await rm(`${claudeHostRecordsFile(machine.configDir, SESSION)}${end}`)
+    const gap = {
+      gap_id: "f".repeat(32),
+      kind: "lost",
+      session: SESSION,
+      mailbox_id: "mailbox-a",
+      since: Date.now(),
+    }
+    const next = await startNative({ machine })
+    await next.envoy.library.save({ knewList: true, gap })
+    const old = { mail: { first_at: Date.now() - 3_600_000 } } as const
+    expect(await next.envoy.library.give("m-1", agentMail("card-1"), old)).toBe("handled")
+    const texts = await machine.texts()
+    expect(texts.filter((text) => text.includes("messages that it handled was lost"))).toHaveLength(
+      1,
+    )
+    expect(texts).toContainEqual(expect.stringContaining(MAY_BE_A_REPEAT))
+
+    const { library } = next.envoy
+    expect(await library.options.host.wholeList()).toBe("not-known")
+    await library.save({ followsGone: true })
+    const listLost = async () =>
+      (await machine.texts()).filter((text) => text.includes("Its list was lost."))
+    await until("the line on the lost list", async () => (await listLost()).length > 0)
+    await next.process.kill()
+    const later = await startNative({ machine })
+    expect(await later.envoy.library.options.host.wholeList()).toEqual([])
+    expect(await listLost()).toHaveLength(1)
+  },
+)
+
 test("a person's message that is given again on purpose shows again", async () => {
   const { envoy, machine } = await startNative()
   const raw = personMail()
@@ -1226,6 +1265,11 @@ test.each([
       .flatMap(asksOf)
       .filter((ask) => ask.includes(TEAM_TOPIC))
     if (stays) expect(asked.length).toBeGreaterThan(1)
+    else
+      await until(
+        "the agent to hear of the topic",
+        async () => (await first.machine.shown("This session does not follow ")) > 0,
+      )
     expect({
       asked: [...new Set(asked)],
       listed: [await isListedBy(native, TEAM_TOPIC), await isListedBy(second, TEAM_TOPIC)],
