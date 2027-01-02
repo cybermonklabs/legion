@@ -23,7 +23,8 @@ func recordsTheParentShown(snapshot dispatch.WorkflowSnapshot, local record.Issu
 func (q *taskIssueQueue) takeOnlyMissedStopFromRead(ctx context.Context, snapshot dispatch.WorkflowSnapshot, local record.Issue,
 	through, applied int64, scan *missedStopScan,
 ) (bool, error) {
-	if applied != 0 || snapshot.Project != q.work.dispatchProject || !snapshot.Open || through != snapshot.Revision ||
+	if applied != 0 || scan.parentNotice.Event > 0 && scan.parentNotice.Revision == through ||
+		snapshot.Project != q.work.dispatchProject || !snapshot.Open || through != snapshot.Revision ||
 		!onlyTheStopIsMissed(local, through) || !recordsTheParentShown(snapshot, local) ||
 		!dispatch.Parked(snapshot.Status) && snapshot.Status != "triage" && (!local.HandedOver || snapshot.Labeled) {
 		return false, nil

@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  When the daemon misses only the one Dispatch revision at which an issue's own Backlog, Icebox or
+  Triage move or label removal happened, for example because the move's notice was lost while the
+  broker connection was down, it now takes the stop from Dispatch's current facts: the workflow and
+  the issue row. It reads no event log for it, looks up no event by ID and records no receipt of the
+  missing event. When it misses more than one revision, it still reads the missed events first.
+time: 2027-01-02T10:08:36Z
+custom:
+    Issue: readback-backlog
