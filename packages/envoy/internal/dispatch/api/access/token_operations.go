@@ -16,7 +16,6 @@ func TokenOperations(server func() *core.Server) []routing.Binding {
 	return []routing.Binding{
 		routing.Bind(tokens.Create, handle.create, routing.Hooks{}),
 		routing.Bind(tokens.Change, handle.change, routing.Hooks{
-			AuthorizeRequestKey: handle.authorizeChange,
 			AuthorizeStoredSuccess: func(ctx context.Context, request *routing.Request, stored []byte) ([]byte, error) {
 				return stored, handle.authorizeChange(ctx, request)
 			},
