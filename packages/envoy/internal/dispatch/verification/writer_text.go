@@ -29,7 +29,7 @@ type DecidedPR struct {
 // for each pull request in number order, its line, the line that tells the assignee to accept it
 // where it is not a Legion pull request and misses its acceptance, and the line that reads its
 // stored decision. It names no issue key, check, task or detail of an issue of a private project.
-func CheckRunText(prs []DecidedPR) (conclusion, title, summary string) {
+func CheckRunText(origin string, prs []DecidedPR) (conclusion, title, summary string) {
 	prs = slices.Clone(prs)
 	slices.SortStableFunc(prs, func(a, b DecidedPR) int {
 		return cmp.Or(cmp.Compare(a.Number, b.Number), strings.Compare(a.Repo, b.Repo))
