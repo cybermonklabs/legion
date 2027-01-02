@@ -53,6 +53,10 @@ const E2 = { hash: "2".repeat(64), image: image("2") };
 const PAIR = { west: "theorem-codegraph-bases", central: "theorem-codegraph-bases-us-central1" };
 const WITHDRAW_IMAGE = image("9");
 const G1 = "0b5c6a52-5d1e-4c1a-9f7e-2d4b8c1e0f31";
+// The withdrawal Job names of genItem() and commitItem(), cgw-<repository ID>-<16 hex>-<attempt>, with the 16 hex from
+// printf '%s' '<engine>:<generation or commit>' | sha256sum, not from the trigger.
+const GEN_JOB = "cgw-1146927990-4f073d61fc4a8552-";
+const COMMIT_JOB = "cgw-1418087578-c9f580e48b1d4634-";
 const REASON = "PRIVATE reason: a key in docs/x";
 const WHO = "PRIVATE-person@example.com";
 const genItem = (extra = {}) => ({
@@ -557,14 +561,7 @@ describe("withdrawals", () => {
     }).tick();
     assert.deepEqual(result, { created: 2, errors: 0 });
     const names = kube.state.created.map((job) => job.metadata.name);
-    assert.deepEqual(names, [
-      withdrawalName({ item: genItem(), attempt: 1 }),
-      withdrawalName({ item: commitItem(), attempt: 1 }),
-    ]);
-    const key = (engine, target) =>
-      crypto.createHash("sha256").update(`${engine}:${target}`).digest("hex").slice(0, 16);
-    assert.equal(names[0], `cgw-${LEGION.repositoryId}-${key(E1.hash, G1)}-1`);
-    assert.equal(names[1], `cgw-${INFRA.repositoryId}-${key(E2.hash, C)}-1`);
+    assert.deepEqual(names, [`${GEN_JOB}1`, `${COMMIT_JOB}1`]);
     for (const job of kube.state.created) {
       assert.equal(job.spec.template.spec.containers[0].image, WITHDRAW_IMAGE);
       assert.equal(job.spec.template.spec.serviceAccountName, "codegraph-base-builder");
@@ -618,10 +615,7 @@ describe("withdrawals", () => {
       log: (r) => lines.push(r),
     }).tick();
     assert.equal(active.state.created.length, 0);
-    assert.deepEqual(
-      [lines[0].event, lines[0].job],
-      ["withdrawing", withdrawalName({ item: genItem(), attempt: 2 })]
-    );
+    assert.deepEqual([lines[0].event, lines[0].job], ["withdrawing", `${GEN_JOB}2`]);
 
     const failed = fakeKube({ jobs: [withdrawing(genItem(), { attempt: 2, finished: "Failed" })] });
     await trigger({
@@ -633,7 +627,7 @@ describe("withdrawals", () => {
     }).tick();
     assert.deepEqual(
       failed.state.created.map((job) => job.metadata.name),
-      [withdrawalName({ item: genItem(), attempt: 3 })]
+      [`${GEN_JOB}3`]
     );
 
     const conflict = [];
@@ -666,7 +660,7 @@ describe("withdrawals", () => {
     }).tick();
     assert.deepEqual(
       kube.state.created.map((job) => job.metadata.name),
-      [withdrawalName({ item: genItem(), attempt: 1 })]
+      [`${GEN_JOB}1`]
     );
   });
 
@@ -719,10 +713,7 @@ describe("withdrawals", () => {
       kube,
     }).tick();
     assert.deepEqual(result, { created: 1, errors: 1 });
-    assert.equal(
-      kube.state.created[0].metadata.name,
-      withdrawalName({ item: genItem(), attempt: 1 })
-    );
+    assert.equal(kube.state.created[0].metadata.name, `${GEN_JOB}1`);
   });
 
   test("a configured commit item of a repository's tip stops that tip's builds for every engine, though no bucket holds a mark", async () => {
@@ -744,7 +735,7 @@ describe("withdrawals", () => {
     assert.deepEqual(result, { created: 1, errors: 0 });
     assert.deepEqual(
       kube.state.created.map((job) => job.metadata.name),
-      [withdrawalName({ item, attempt: 1 })],
+      ["cgw-1146927990-d68edecea0f26fa5-1"],
       "the withdrawal Job alone: no builder Job of the tip"
     );
     assert.deepEqual(
@@ -797,7 +788,7 @@ describe("withdrawals", () => {
     assert.deepEqual(result, { created: 1, errors: 4 });
     assert.deepEqual(
       kube.state.created.map((job) => job.metadata.name),
-      [withdrawalName({ item: genItem(), attempt: 1 })]
+      [`${GEN_JOB}1`]
     );
     assert.deepEqual(
       lines
@@ -1711,10 +1702,8 @@ describe("codegraph-base trigger", () => {
       e
     );
     assert.equal(run.code, 0, JSON.stringify(run.lines));
-    const name = withdrawalName({
-      item: { ...item, repositoryId: String(item.repositoryId) },
-      attempt: 1,
-    });
+    const key = crypto.createHash("sha256").update(`${ENGINE_A.hash}:${tip}`).digest("hex");
+    const name = `cgw-${LEGION.repositoryId}-${key.slice(0, 16)}-1`;
     assert.deepEqual(
       run.lines.map((line) => [line.event, line.bucket ?? line.job ?? null]),
       [

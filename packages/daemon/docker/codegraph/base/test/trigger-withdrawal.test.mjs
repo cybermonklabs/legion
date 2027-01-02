@@ -9,7 +9,6 @@ import { test } from "node:test";
 import { indexName, ROLE_NAME, usableEntries } from "../lib/model.mjs";
 import { readJson } from "../lib/store.mjs";
 import { commitWithdrawn, generationRecorded, withdrawnCommitName } from "../lib/withdraw.mjs";
-import { withdrawalName } from "../trigger.mjs";
 import { env as toolEnv } from "./helpers.mjs";
 import {
   BUCKETS,
@@ -26,7 +25,13 @@ import {
 const E1 = "1".repeat(64);
 const E2 = "2".repeat(64);
 const C = "c".repeat(40);
+const G1 = "0b5c6a52-5d1e-4c1a-9f7e-2d4b8c1e0f31";
 const REGIONS = [BUCKETS.west, BUCKETS.central];
+// The withdrawal Job names of these rows, cgw-<repository ID>-<16 hex>-<attempt>, with the 16 hex from
+// printf '%s' '<engine>:<generation or commit>' | sha256sum, not from the trigger.
+const E1_C = "cgw-1146927990-230e6b63ccff21d7-";
+const E2_C = "cgw-1146927990-c9f580e48b1d4634-";
+const E1_G1 = "cgw-1146927990-4f073d61fc4a8552-";
 
 const commitItem = (engine = E1) => ({
   repositoryId: String(LEGION.repositoryId),
@@ -94,7 +99,7 @@ test("a commit withdrawal that wrote both commit marks and failed before the wes
   const w = await world(t);
   for (const bucket of REGIONS) await publishEntry(w.backend, bucket, LEGION, E1, C, 1);
   const item = commitItem();
-  assert.deepEqual((await w.pass([item])).made, [withdrawalName({ item, attempt: 1 })]);
+  assert.deepEqual((await w.pass([item])).made, [`${E1_C}1`]);
   // withdraw writes west's commit mark, then fails at west's index, then marks central.
   const westIndex = path.join(
     w.buckets,
@@ -114,7 +119,7 @@ test("a commit withdrawal that wrote both commit marks and failed before the wes
   assert.equal((await usable(w.backend, BUCKETS.west, E1)).length, 1, "west still lists C usable");
   assert.deepEqual(
     (await w.pass([item])).made,
-    [withdrawalName({ item, attempt: 2 })],
+    [`${E1_C}2`],
     "the next pass makes the next attempt"
   );
   fs.chmodSync(westIndex, 0o755);
@@ -128,13 +133,13 @@ test("a commit mark that one engine's withdrawal wrote leaves another engine's i
     for (const bucket of REGIONS) await publishEntry(w.backend, bucket, LEGION, engine, C, 1);
   const first = commitItem(E1);
   const second = commitItem(E2);
-  assert.deepEqual((await w.pass([first])).made, [withdrawalName({ item: first, attempt: 1 })]);
+  assert.deepEqual((await w.pass([first])).made, [`${E1_C}1`]);
   assert.deepEqual(await w.run(), ["Complete"]);
   assert.equal((await usable(w.backend, BUCKETS.west, E2)).length, 1, "E2 still lists C usable");
   assert.deepEqual(
     await w.pass([first, second]),
     {
-      made: [withdrawalName({ item: second, attempt: 1 })],
+      made: [`${E2_C}1`],
       events: ["withdrawn", "withdrawal-created"],
     },
     "the E2 item of C gets its Job"
@@ -145,9 +150,9 @@ test("a commit mark that one engine's withdrawal wrote leaves another engine's i
 
 test("a generation withdrawal is done in a bucket that holds no index of the engine", async (t) => {
   const w = await world(t);
-  const generation = await publishEntry(w.backend, BUCKETS.west, LEGION, E1, C, 1);
-  const item = generationItem(generation);
-  assert.deepEqual((await w.pass([item])).made, [withdrawalName({ item, attempt: 1 })]);
+  await publishEntry(w.backend, BUCKETS.west, LEGION, E1, C, 1, G1);
+  const item = generationItem(G1);
+  assert.deepEqual((await w.pass([item])).made, [`${E1_G1}1`]);
   assert.deepEqual(
     await w.run(),
     ["Complete"],
@@ -156,11 +161,6 @@ test("a generation withdrawal is done in a bucket that holds no index of the eng
   assert.deepEqual(await w.pass([item]), { made: [], events: ["withdrawn"] });
   assert.deepEqual(await w.pass([item]), { made: [], events: ["withdrawn"] });
 });
-
-// The withdrawal Job names of these rows, cgw-<repository ID>-<16 hex>-<attempt>, with the 16 hex from
-// printf '%s' '<engine>:<generation or commit>' | sha256sum, not from the trigger.
-const G1 = "0b5c6a52-5d1e-4c1a-9f7e-2d4b8c1e0f31";
-const E1_G1 = "cgw-1146927990-4f073d61fc4a8552-";
 
 test("a generation item is done only where its withdrawal record is written, though no bucket holds an index", async (t) => {
   const w = await world(t);
@@ -204,7 +204,7 @@ test("withdraw records the exact reason and requester of the item, through Kuber
     reason: `--reason $ $$ $(POD_UID) $$(POD_UID) "double" 'single'\nsecond line $`,
     requestedBy: "--requested-by $(POD_NAMESPACE)$$(x)$",
   };
-  assert.deepEqual((await w.pass([item])).made, [withdrawalName({ item, attempt: 1 })]);
+  assert.deepEqual((await w.pass([item])).made, [`${E1_C}1`]);
   assert.deepEqual(await w.run(), ["Complete"]);
   for (const bucket of REGIONS) {
     const mark = await readJson(
