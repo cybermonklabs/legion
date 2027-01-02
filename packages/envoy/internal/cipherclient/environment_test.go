@@ -119,41 +119,43 @@ func getenvOf(env map[string]string) func(string) string {
 
 func TestTheMachineClientFollowsNoRedirectOfTheBrokerAndSendsItsUserAgent(t *testing.T) {
 	t.Parallel()
-	var followed atomic.Int32
-	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		followed.Add(1)
-		w.WriteHeader(http.StatusTeapot)
-	}))
-	t.Cleanup(elsewhere.Close)
-	var agents atomic.Pointer[[]string]
-	agents.Store(&[]string{})
-	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		seen := append(append([]string{}, *agents.Load()...), r.UserAgent())
-		agents.Store(&seen)
-		http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusTemporaryRedirect)
-	}))
-	t.Cleanup(broker.Close)
 	path := filepath.Join(t.TempDir(), "token")
 	writeProjected(t, path, "machine.kubernetes.token")
-	client, err := NewMachineClient(getenvOf(map[string]string{IdentityVar: IdentityKubernetes, MachineTokenFileVar: path, BrokerURLVar: broker.URL}), "ses_agent", "envoy-agent/test")
-	if err != nil {
-		t.Fatalf("NewMachineClient: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	if _, err := client.Token(ctx); err == nil {
-		t.Fatal("the machine client took a token through the broker's redirect")
-	}
-	if n := followed.Load(); n != 0 {
-		t.Fatalf("the machine client followed the broker's redirect: %d requests reached the redirect's target", n)
-	}
-	seen := *agents.Load()
-	if len(seen) == 0 {
-		t.Fatal("the broker saw no request")
-	}
-	for _, agent := range seen {
-		if agent != "envoy-agent/test" {
-			t.Errorf("the broker saw the user agent %q, want envoy-agent/test", agent)
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		var followed atomic.Int32
+		elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			followed.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"access_token":"redirected-token-not-a-secret","token_type":"DPoP","expires_in":600}`))
+		}))
+		t.Cleanup(elsewhere.Close)
+		var agents atomic.Pointer[[]string]
+		agents.Store(&[]string{})
+		broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seen := append(append([]string{}, *agents.Load()...), r.UserAgent())
+			agents.Store(&seen)
+			http.Redirect(w, r, elsewhere.URL+r.URL.Path, status)
+		}))
+		t.Cleanup(broker.Close)
+		client, err := NewMachineClient(getenvOf(map[string]string{IdentityVar: IdentityKubernetes, MachineTokenFileVar: path, BrokerURLVar: broker.URL}), "ses_agent", "envoy-agent/test")
+		if err != nil {
+			t.Fatalf("HTTP %d: NewMachineClient: %v", status, err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		_, err = client.Token(ctx)
+		cancel()
+		t.Logf("HTTP %d: Token: %v", status, err)
+		seen := *agents.Load()
+		switch {
+		case len(seen) == 0:
+			t.Errorf("HTTP %d: the broker saw no request", status)
+		case followed.Load() != 0 || err == nil:
+			t.Errorf("HTTP %d: the machine client followed the broker's redirect: %d requests reached its target", status, followed.Load())
+		}
+		for _, agent := range seen {
+			if agent != "envoy-agent/test" {
+				t.Errorf("HTTP %d: the broker saw the user agent %q, want envoy-agent/test", status, agent)
+			}
 		}
 	}
 }
