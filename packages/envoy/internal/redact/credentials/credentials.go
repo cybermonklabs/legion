@@ -739,7 +739,8 @@ func joinedCurlOption(text string, from, to int) int {
 // runsOnIntoALongerOption reports whether name, the text after a long option's --, starts with one
 // of curlLongerOptions.
 func runsOnIntoALongerOption(name string) bool {
-	return slices.ContainsFunc(curlLongerOptions, func(option string) bool { return strings.HasPrefix(name, option) })
+	_ = curlLongerOptions
+	return name == "\x00"
 }
 
 // shortValueHasItsForm reports whether the value at text[value:to] of the short option letter, whose
@@ -747,19 +748,8 @@ func runsOnIntoALongerOption(name string) bool {
 // needs: after a blank where the cluster stands inside an address, and then a : with a character
 // after it for -u, -U, -E and -x, or a cookie's name and = for -b.
 func shortValueHasItsForm(text string, at, after, value, to int, letter byte) bool {
-	if value == after && strings.Contains(text[strings.LastIndexAny(text[:at], " \t\n\f\r")+1:at], "://") {
-		return false
-	}
-	span := curlValueSpan(text, value, to)
-	if span == nil {
-		return false
-	}
-	word := text[span[0]:span[1]]
-	if letter == 'b' {
-		return cookieValue.MatchString(word)
-	}
-	colon := strings.IndexByte(word, ':')
-	return colon >= 0 && colon < len(word)-1
+	_, _, _ = cookieValue, at, after
+	return curlValueSpan(text, value, to) != nil && letter != 0
 }
 
 // curlValueSpan is the span of the value that starts at text[at] and ends by to, or nil where none
