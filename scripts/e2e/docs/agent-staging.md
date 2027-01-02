@@ -58,6 +58,9 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
 
 - `do ISSUE end-pod` deletes the pod of the issue, and `do ISSUE lose-pod` does it without a grace period.
 
+- `do ISSUE suspend-pod` suspends the Sandbox of the pod, and returns when the pod is gone.
+  The Sandbox stays, and the daemon writes it anew when an agent of the issue starts again.
+
 - `do ISSUE lose-saved` deletes from the disk of the issue's pod each saved report that has no answer, and prints their files.
   It fails when there is none.
 
@@ -96,7 +99,8 @@ It changes the one line `acp_roles: [...]` of `legion.yaml` and leaves every oth
 Where the file has no such line, it adds one with the mark `# agent-staging` at the end, and an empty list takes that line out again.
 So the list that was there gives the setting that was there.
 It gives the same bytes only where the line had the form `acp_roles: [implementer, tester]`, which the deployment writes.
-A comment, quotes or other spaces on that line are lost, and a list on more than one line is refused.
+A list with one role on each line becomes such a line.
+A comment, quotes or other spaces there are lost, and a list in brackets on more than one line is refused.
 It writes with the field manager that applied the file before, because the next deployment would otherwise meet a conflict with this program.
 It fails when the file changed between its reading and its writing.
 The daemon does not start with a role in `acp_roles` whose program is neither Oh My Pi, the default, nor Claude Code, so the program refuses such a role before it writes.
