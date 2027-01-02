@@ -186,7 +186,26 @@ func sameJSON(t *testing.T, a, b json.RawMessage) bool {
 	if err := errors.Join(json.Unmarshal(a, &left), json.Unmarshal(b, &right)); err != nil {
 		t.Fatal(err)
 	}
+	sortTypes(left)
+	sortTypes(right)
 	return reflect.DeepEqual(left, right)
+}
+
+func sortTypes(schema any) {
+	switch schema := schema.(type) {
+	case []any:
+		for _, item := range schema {
+			sortTypes(item)
+		}
+	case map[string]any:
+		for name, member := range schema {
+			if types, several := member.([]any); several && name == "type" {
+				slices.SortFunc(types, func(a, b any) int { return strings.Compare(a.(string), b.(string)) })
+				continue
+			}
+			sortTypes(member)
+		}
+	}
 }
 
 // TestTheDocumentIsPackageAPIsWhereNoSetDeclaresAnOperation holds each document's bytes, whose

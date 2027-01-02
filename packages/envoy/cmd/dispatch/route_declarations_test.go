@@ -90,6 +90,7 @@ func TestRouteDeclarationsMarksWhatEachRowDeclares(t *testing.T) {
 		"POST /api/v2/issues/{key}/risks":               {releasesRefusals: true},
 		"POST /api/v2/issues/{key}/constraints":         {releasesRefusals: true},
 		"POST /api/v2/issues/{key}/nodes/{id}/findings": {releasesRefusals: true},
+		"POST /api/v2/nodes":                            {releasesRefusals: true},
 		"POST /api/v2/issues/{key}/nodes/{id}/pointers": {releasesRefusals: true},
 		"PUT /api/v2/issues/{key}/nodes/{id}/state":     {releasesRefusals: true},
 		"GET /api/v2/issues":                            {answersAsOf: true},

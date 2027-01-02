@@ -226,6 +226,12 @@ func (w *sightWalk) documents(writer sightCaller) {
 				pair("that lens laid to a hidden lens", post, nodes+"/pointers", on+apitest.NodePath(address, "pointers"), map[string]any{"kind": "triggered_by", "action": "append", "to": "dispatch://lens/" + hiddenLens})
 			}
 			ask("a constraint that cites a hidden issue", post, v+"/issues/{key}/constraints", on+"/constraints", map[string]any{"standard": "A visible rule." + cite, "reference": "See it." + cite})
+			if !first {
+				const one = "/api/v2/nodes"
+				ask("a finding of that lens at the one address", post, one, one, map[string]any{"issue": visible, "kind": "finding", "lens": address, "text": "It takes three hours." + cite})
+				ask("a constraint that cites a hidden issue at the one address", post, one, one, map[string]any{"issue": visible, "kind": "constraint", "standard": "Another visible rule." + cite, "reference": "See it." + cite})
+				pair("a constraint of a hidden issue at the one address", post, one, one, map[string]any{"issue": w.routed.above.Key, "kind": "constraint", "standard": "A rule.", "reference": "See it."})
+			}
 		}
 		if !first {
 			if source := w.alice("the source of a requirement", post, "/api/v1/issues/"+visible+"/messages", map[string]any{"body": "Every write keeps its order, " + short + "."}); source != "" {
