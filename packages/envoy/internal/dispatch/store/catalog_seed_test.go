@@ -68,8 +68,6 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 			{"later_result_id": "'00000000-0000-4000-8000-000000000001'"},
 		},
 	},
-	// A seeded result names a block of a document (check_artifact_id from its parent artifact), so
-	// it holds no check node's revision (check_results_check_node).
 	"check_results.check_revision":   {literal: "null"},
 	"check_results.commit_sha":       {literal: seedCommitSHA},
 	"check_results.role":             {literal: "'tester'"},

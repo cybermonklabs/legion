@@ -77,15 +77,11 @@ type Node struct {
 // Address is the node's address.
 func (n Node) Address() string { return Address(n.ID) }
 
-// wordsLeftOut are the values of a check node that are not its words: the store's own values and
-// its place among its siblings, and branches, which a block's words leave out too
-// (checkkit.EqualCheckWords).
 var wordsLeftOut = []string{
 	graphstore.AttributeText, graphstore.AttributePlace, graphstore.AttributeState,
 	graphstore.AttributeVisibility, graphstore.AttributeProject, graphstore.AttributeParties, "branches",
 }
 
-// nodeLeftOut are the values that are no field of the check.
 var nodeLeftOut = wordsLeftOut[:len(wordsLeftOut)-1]
 
 // Digest is the digest of the node's words in its accepted version: its text and its fields but
@@ -108,8 +104,6 @@ func digest(text string, fields map[string]string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// whenBeforeMerge is the when of a check that names none: a block that leaves its when out runs
-// before merge, and a node stores the when it was made with.
 const whenBeforeMerge = "before_merge"
 
 // Block is the node as the checks read lists a check: its address as its block id and reference,
@@ -154,10 +148,6 @@ func BlockWordsDigest(block string) (string, bool) {
 	return digest(body, fields), true
 }
 
-// boundSQL is, for the check node n of a select (as accept finds it), the seq of the last tuple of its accepted version
-// where that version is not its current one: for a proposed node that was settled before (an
-// agent's change waits), the newest tuple of the write of its newest state = settled tuple (the
-// tuples of one write share its time and writer); null otherwise.
 var boundSQL = `case when n.state = '` + graphstore.StateProposed + `' then (
 		           select coalesce((select max(w.seq) from graph_tuples w
 		                            where w.from_kind = n.kind and w.from_id = n.id and w.at = s.at and w.who = s.who), s.seq)
@@ -167,11 +157,6 @@ var boundSQL = `case when n.state = '` + graphstore.StateProposed + `' then (
 		           order by s.seq desc limit 1)
 		       end`
 
-// servingSQL counts, for each requirement of $1, the proposed and settled check nodes whose
-// accepted version a person settled (it is settled, or it has a bound) and serves it. It reads the
-// serves tuples to the requirements once and sorts them once, not for each node. It states the rule
-// of accept in SQL for the serves alone: the coverage read took about three times as long as main's
-// when ServingCounts read and folded every node that serves one of the requirements.
 var servingSQL = `
 	with serve as (
 		select t.from_id, t.to_id, t.asserted, t.seq
@@ -197,14 +182,6 @@ var servingSQL = `
 	where served.asserted
 	group by served.to_id`
 
-// acceptedSQL is a statement that reads the check nodes whose ids picked selects and that where
-// (a condition on the node n, or "") takes: each node's row, every graph tuple from it in no order,
-// and the blocks of documents moved to it, read only for a node some block was moved to. One
-// statement reads them all, so they come from one snapshot, and accept folds each node's tuples into
-// its accepted version. A tuple's writer is its jsonb who in its canonical text, so two writers are
-// the same when their texts are. Each read has a statement of its own, with no argument another read
-// leaves null, so PostgreSQL plans it once for any argument after its first runs, and not again at
-// each run, which took about 2 ms.
 func acceptedSQL(picked, where string) string {
 	return `
 	select n.id, n.state, coalesce(n.project_key, ''), n.made_at,
@@ -234,9 +211,7 @@ func acceptedSQL(picked, where string) string {
 }
 
 var (
-	// idsSQL reads the check nodes of the ids $1, in any state.
-	idsSQL = acceptedSQL(`select unnest($1::text[])`, "")
-	// ofIssueSQL reads the proposed and settled check nodes that were ever of the issue $1.
+	idsSQL     = acceptedSQL(`select unnest($1::text[])`, "")
 	ofIssueSQL = acceptedSQL(`select o.from_id from graph_tuples o
 		where o.to_kind = '`+graphstore.KindIssue+`' and o.to_id = $1
 		  and o.kind = '`+graphstore.TupleOfIssue+`' and o.from_kind = '`+graphstore.KindCheck+`'`,
@@ -282,9 +257,6 @@ func (b MovedBlock) Ref() string {
 	return ref
 }
 
-// movedTargetSQL is where the moved_to of the block address from points now, as "<kind> <id>":
-// the newest of its moved_to tuples whose far end it still asserts, the reading moved_to_reach
-// makes of one step.
 func movedTargetSQL(from string) string {
 	return `(select c.to_kind || ' ' || c.to_id from (
 			select distinct on (t.to_kind, t.to_id) t.to_kind, t.to_id, t.asserted, t.at, t.seq
@@ -321,8 +293,6 @@ func read(ctx context.Context, q store.Queryer, statement string, arg any) ([]No
 	})
 }
 
-// tuples are the graph tuples from one check node, as an acceptedSQL statement reads them: the same index of each
-// slice is one tuple, in no order.
 type tuples struct {
 	seqs     []int64
 	kinds    []string
@@ -333,7 +303,6 @@ type tuples struct {
 	whos     []string
 }
 
-// newest is the index of the tuple of greatest seq that keep takes, and -1 where it takes none.
 func (t tuples) newest(keep func(int) bool) int {
 	found := -1
 	for index, seq := range t.seqs {
@@ -344,17 +313,6 @@ func (t tuples) newest(keep func(int) bool) int {
 	return found
 }
 
-// accept sets the node's Issue, Settled, and its Revision, Text, Fields and Serves in its accepted
-// version from own, the tuples from it. The issue is the far end of its newest asserted of_issue
-// tuple. A settled node's accepted version is what it holds now; a proposed node a person settled
-// before holds, while a change waits for a person, the version the write of its newest settle left
-// (every tuple from it up to the last that write appended: the tuples of one write share its time
-// and writer); a node never settled is what it holds now, as a check block only in a draft of its
-// document takes results against its live words. In a version, the Revision is its newest tuple's
-// seq, each value is the newest tuple of its kind where that tuple is asserted, and a requirement is
-// served where the newest serves tuple to it is asserted. It is the one place the accepted version
-// of a check node is read, beside servingSQL, which counts the serves by the same rule in SQL: a
-// change of that rule changes the two.
 func (node *Node) accept(own tuples) {
 	if index := own.newest(func(index int) bool {
 		return own.kinds[index] == graphstore.TupleOfIssue && own.toKinds[index] == graphstore.KindIssue && own.asserted[index]

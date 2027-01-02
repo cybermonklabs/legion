@@ -17,8 +17,6 @@ func LoadCheckResultRetractions(
 	return loadCheckResultRetractions(ctx, q, artifactID, checknodes.Filter{})
 }
 
-// loadCheckResultRetractions reads the retractions of the results loadCheckResults reads, by
-// result id.
 func loadCheckResultRetractions(
 	ctx context.Context, q core.Queryer, artifactID string, nodes checknodes.Filter,
 ) (map[string]model.CheckResultRetracted, error) {

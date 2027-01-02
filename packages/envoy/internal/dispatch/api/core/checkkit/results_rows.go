@@ -28,9 +28,6 @@ func LoadCheckResults(ctx context.Context, q core.Queryer, artifactID string) (m
 	return loadCheckResults(ctx, q, artifactID, CheckResultSelect, checknodes.Filter{})
 }
 
-// loadCheckResults reads, newest first, the results of the checks of the document artifactID ("" for
-// none) by block id, and those that count for the check nodes of nodes by the node's address: each
-// node's own, and those of each block moved to it, which are not the moved block's then.
 func loadCheckResults(ctx context.Context, q core.Queryer, artifactID, selected string, nodes checknodes.Filter) (map[string][]displaymodel.CheckResult, error) {
 	where, args := `check_artifact_id = nullif($1, '')::uuid`, []any{artifactID}
 	if !nodes.Empty() {

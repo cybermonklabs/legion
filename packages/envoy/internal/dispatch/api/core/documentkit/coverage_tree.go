@@ -18,9 +18,6 @@ import (
 
 const noRequirementReason = "serves no requirement"
 
-// treeRequirementsSQL reads the proposed and settled requirements of the conversation tree of the
-// issue $1, in the order they were made, whether a person settled each (it is settled, or a change
-// of it waits after a settle), and the id of the issue's plan (empty where it has none).
 var treeRequirementsSQL = `
 	select coalesce(array_agg(n.id order by n.made_at, n.id), '{}'),
 	       coalesce(array_agg(n.state = '` + graphstore.StateSettled + `' or exists (
@@ -40,10 +37,6 @@ var treeRequirementsSQL = `
 	         and o.to_kind = '` + graphstore.KindIssue + `' and o.asserted
 	       order by o.seq desc limit 1) = $1`
 
-// planTasksSQL reads the plan tasks of the plan $2 and of the documents of the issues $1, in each
-// document's order: each task's document and id, whether its document is the plan, whether it is a
-// proposal (read through the block kind's visibility predicate for the reader $3, so one the reader
-// may not see counts as no proposal), and whether its serves names a requirement block.
 var planTasksSQL = `
 	select d.artifact_id::text, d.block_id, d.artifact_id = $2::uuid,
 	       coalesce((
@@ -61,22 +54,12 @@ var planTasksSQL = `
 	where d.type = '` + planTaskBlockType + `' and (a.issue_key = any($1) or d.artifact_id = $2::uuid)
 	order by d.artifact_id, d.position nulls last, d.block_id`
 
-// treePlanTask is a plan task as the coverage of the conversation tree counts it; requirements are
-// the requirement nodes its serves names, which only its document's words hold.
 type treePlanTask struct {
 	artifactID, blockID            string
 	ownPlan, proposed, servesBlock bool
 	requirements                   []string
 }
 
-// withTreeGaps adds the gaps of the issue's conversation tree to its coverage, after those of the
-// spec's requirement blocks: each requirement a person settled with no check a person settled
-// (`<address> has no check`), and, where the issue has a plan, with no plan task (`<address> has no
-// plan task`), in the order the requirements were made; then each task of the issue's plan that is
-// no proposal and serves no requirement, block or node (`<task id> serves no requirement`). A check
-// whose change waits for a person serves as it was settled; a proposal is no gap and serves
-// nothing. The requirements of the tree count in the gaps alone: Requirements lists the spec's
-// blocks. An issue whose tree holds a requirement is no issue whose spec marks none.
 func (s *Server) withTreeGaps(ctx context.Context, q core.Queryer, who model.Actor, coverage displaymodel.IssueCoverage) (displaymodel.IssueCoverage, error) {
 	var ids []string
 	var settled []bool
@@ -128,12 +111,6 @@ func (s *Server) withTreeGaps(ctx context.Context, q core.Queryer, who model.Act
 	return coverage, nil
 }
 
-// treePlanTasks reads the plan tasks the tree's coverage counts: those of the issue's plan, and,
-// where below asks for the tasks that may serve a settled requirement, those of every document of
-// the issue and of each issue below it that the caller sees. The block index holds no serves that
-// names a requirement node, so the requirement nodes a task serves are read from the words of each
-// document holding a task that counts: a task that is a proposal counts for nothing, and, where
-// below is false, one that serves a requirement block is no gap whatever else it serves.
 func (s *Server) treePlanTasks(ctx context.Context, q core.Queryer, who model.Actor, issue, plan string, below bool) ([]treePlanTask, error) {
 	issues := []string{}
 	if below {
@@ -187,8 +164,6 @@ func (s *Server) treePlanTasks(ctx context.Context, q core.Queryer, who model.Ac
 	return tasks, nil
 }
 
-// blockList is the values of a block[] attribute of a parsed block, whichever of the two forms the
-// parse gave it.
 func blockList(value any) []string {
 	switch values := value.(type) {
 	case []string:

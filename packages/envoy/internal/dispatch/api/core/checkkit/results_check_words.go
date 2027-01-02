@@ -94,9 +94,6 @@ func (m *CheckWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, c
 	return moved, nil
 }
 
-// nodeWordsMoved is checkWordsMoved for a check node: a result of the node recorded other words
-// where it names another digest of the node's words, and one of a block moved to the node where
-// the block's words it was recorded against are not the node's words now.
 func (m *CheckWordsMemo) nodeWordsMoved(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock, result *displaymodel.CheckResult) (bool, error) {
 	if result.CheckArtifactID == "" {
 		return result.CheckSHA256 != check.SHA256, nil

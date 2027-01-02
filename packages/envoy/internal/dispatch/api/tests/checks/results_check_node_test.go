@@ -27,9 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// checkNodeRig is a server with one issue whose conversation tree the tests write requirement and
-// check nodes into, through the node operations route, as a person (settled) or a session
-// (proposed).
 type checkNodeRig struct {
 	t        *testing.T
 	handler  http.Handler
@@ -80,7 +77,6 @@ func (r checkNodeRig) ops(issue string, session bool, ops ...map[string]any) []c
 	}](r.t, response).Nodes
 }
 
-// requirement is a requirement a person made, settled, under a message of the issue.
 func (r checkNodeRig) requirement(issue string) checkNodeAnswer {
 	r.t.Helper()
 	return r.ops(issue, false, map[string]any{
@@ -88,7 +84,6 @@ func (r checkNodeRig) requirement(issue string) checkNodeAnswer {
 	})[0]
 }
 
-// proposedRequirement is a requirement a session made, proposed, under a message of the issue.
 func (r checkNodeRig) proposedRequirement(issue string) checkNodeAnswer {
 	r.t.Helper()
 	return r.ops(issue, true, map[string]any{
@@ -96,7 +91,6 @@ func (r checkNodeRig) proposedRequirement(issue string) checkNodeAnswer {
 	})[0]
 }
 
-// message is the address of a new message of the issue, which a requirement is made under.
 func (r checkNodeRig) message(issue string) string {
 	r.t.Helper()
 	response := apitest.DispatchRequest(r.t, r.handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages",
@@ -522,11 +516,6 @@ func TestACheckNodeOfAHiddenAncestorIsAnUnknownCheck(t *testing.T) {
 	}
 }
 
-// listing is a check of a results read as JSON, with the fields that name the check or its results
-// taken out (its address, document, version, digest, state, revision, serves, and each result's id
-// in its check, time, event and attempt), and each string of names (a result id, the node's address
-// in a line) replaced by the one it maps to: what a check block and a check node with the same
-// words and results list alike.
 func listing(t *testing.T, check displaymodel.CheckBlock, names map[string]string) map[string]any {
 	t.Helper()
 	encoded, err := json.Marshal(check)

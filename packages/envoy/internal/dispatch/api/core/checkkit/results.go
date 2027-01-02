@@ -83,10 +83,8 @@ type ResultsView struct {
 	ExcludeResults bool   `json:"-" dispatch:"private"`
 	QueueWriters   bool   `json:"-" dispatch:"private"`
 	EveryResult    bool   `json:"-" dispatch:"private"`
-	// CheckNodes lists the check nodes of the issue's conversation tree after the document's checks.
-	// The results reads set it; the merge gate and the close read count the document's checks alone.
-	CheckNodes  bool `json:"-" dispatch:"private"`
-	resultBases bool
+	CheckNodes     bool   `json:"-" dispatch:"private"`
+	resultBases    bool
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {

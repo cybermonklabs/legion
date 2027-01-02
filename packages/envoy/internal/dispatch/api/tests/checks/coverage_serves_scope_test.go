@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
-// crossIssueServes counts the serves tuples that stand from a check node to a requirement node of
-// another issue (each node's issue its newest of_issue tuple), and, as the control, those that
-// stand between two nodes of one issue.
 const crossIssueServes = `
 	with serve as (
 		select (select o.to_id from graph_tuples o where o.from_kind = s.from_kind and o.from_id = s.from_id
@@ -88,7 +85,6 @@ func TestACheckNodeServesOnlyARequirementOfItsOwnIssue(t *testing.T) {
 			t.Logf("%s: %d %s %s", row.name, response.Code, refusal.Code, refusal.Error)
 		}
 	}
-	// The control: the same set, naming a second requirement of the check's own issue, is taken.
 	second := rig.requirement(rig.issue)
 	rig.ops(rig.issue, false, map[string]any{"op": "set", "node": check.Address, "serves": []string{own.Address, second.Address}})
 	var across, within int64

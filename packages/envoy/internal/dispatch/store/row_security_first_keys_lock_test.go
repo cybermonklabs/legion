@@ -51,8 +51,6 @@ func TestTheFirstKeysOfOldRowsDeadlockWithNoOtherWriter(t *testing.T) {
 	}
 }
 
-// A block's result names its document, which no table here holds; check_results_check_node refuses a row that names
-// neither a document nor a check node's revision.
 var rowsWithSecondProjects = map[string]map[string]any{
 	"check_results":        {"check_artifact_id": "95000000-0000-4000-8000-000000000a01", "commit_sha": strings.Repeat("0", 40), "verdict": "pass", "role": ""},
 	"comments":             {"direct_session_id": "worker", "author": map[string]any{"kind": "user", "id": "carol"}},
