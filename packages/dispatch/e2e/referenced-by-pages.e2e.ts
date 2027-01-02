@@ -17,6 +17,7 @@
 import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { showMoreName } from "../web/src/features/issue-page/show-more-fixture";
+import { edgeCase } from "../web/src/features/refs/edge-names";
 import { referencedByRowKey } from "../web/src/features/refs/referenced-by-keys";
 import { createMessage } from "./api";
 import { holdRequests, untilRoutesSeeRequests } from "./held-press";
@@ -83,7 +84,9 @@ async function pageKeys(request: Request, what: string): Promise<string[]> {
   const response = await request.response();
   if (response === null) throw new Error(`${what} got no answer`);
   expect(response.status(), `${what} answered ${response.status()}`).toBe(200);
-  return (((await response.json()) as ListPage).items ?? []).map(referencedByRowKey);
+  return (((await response.json()) as ListPage).items ?? []).map((edge) =>
+    referencedByRowKey({ ...edge, kind: edgeCase(edge.kind, edge.node.kind) })
+  );
 }
 
 function drawnTimes(panel: Locator): Promise<(string | null)[]> {

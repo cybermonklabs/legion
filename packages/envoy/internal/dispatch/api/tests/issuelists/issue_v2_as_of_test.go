@@ -121,7 +121,7 @@ func TestTheV2IssueReadsAtACutAnswerWhatTheOldReadsAnswerThere(t *testing.T) {
 	patch(blocker, map[string]any{"status": "done"})
 	patch(child, map[string]any{"parent": nil, "blocked_by": []string{}, "advances": []string{later}, "status": "in_progress"})
 	spec := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+parent, nil, "alice")).PrimaryArtifactID
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/edits", map[string]any{
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+spec+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": "- [x] Written after the cut\n"}}, "summary": "One more task",
 	}, "alice")
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+parent+"/comments", map[string]any{"body": "After the cut."}, "alice")
