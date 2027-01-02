@@ -163,14 +163,16 @@ func TestASendWhoseAnswerIsLostInAMoveIsDoneOnceOnOneSide(t *testing.T) {
 	for _, row := range []struct {
 		name                  string
 		rig                   func(*testing.T, roles.Group, roles.Group) *sidesRig
-		stored                bool
+		stored, claimEnds     bool
 		movesInTry            int
 		atListener, atService int
 	}{
-		{"the log has stored it", onThreeServers, true, 1, 1, 0},
-		{"the log has stored it, and the role moves in the second try", onThreeServers, true, 2, 1, 0},
-		{"the log has not stored it", newSidesRig, false, 1, 0, 1},
-		{"the log has not stored it, and the role moves in the second try", newSidesRig, false, 2, 0, 1},
+		{"the log has stored it", onThreeServers, true, false, 1, 1, 0},
+		{"the log has stored it, and the role moves in the second try", onThreeServers, true, false, 2, 1, 0},
+		{"the log has stored it, and no claim is left at the listener", onThreeServers, true, true, 1, 1, 0},
+		{"the log has not stored it", newSidesRig, false, false, 1, 0, 1},
+		{"the log has not stored it, and the role moves in the second try", newSidesRig, false, false, 2, 0, 1},
+		{"the log has not stored it, and no claim is left at the listener", newSidesRig, false, true, 1, 0, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -191,6 +193,13 @@ func TestASendWhoseAnswerIsLostInAMoveIsDoneOnceOnOneSide(t *testing.T) {
 				}
 				if tries == row.movesInTry {
 					rig.movesToTheService(t, true)
+				}
+				if first && row.claimEnds {
+					rolestoretest.Drop(t, rig.admin, bus.RoleClaimBucket, sidesRole)
+					testwait.Eventually(t, "the listener to hear that nobody holds the role there", func() bool {
+						held, err := roles.ResolveHolder(ctx, rig.deps.registry, roleHolderSessions{rig.deps.sessions, rig.deps.clk()}, sidesRole)
+						return err == nil && held.State == roles.Unclaimed
+					})
 				}
 				if first {
 					return func() (bus.StoredAck, error) { return bus.StoredAck{}, bus.ErrUnacknowledged }, nil
