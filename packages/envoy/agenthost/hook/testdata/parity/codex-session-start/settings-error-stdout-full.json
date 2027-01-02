@@ -1,0 +1,28 @@
+{
+  "name": "settings-error-stdout-full",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN": "a b",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "stdoutFull": true,
+  "note": "stdout is /dev/full: the settings error fails to print and the hook exits before it waits, so Bun reports nothing",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: PLUGIN_DATA is unset, so this session's id was not recorded\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}
