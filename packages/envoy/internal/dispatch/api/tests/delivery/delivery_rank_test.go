@@ -4,7 +4,6 @@ package delivery_test
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -19,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -28,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -365,18 +362,7 @@ func TestAnOrderThatFailedToPublishIsPublishedOneSecondLater(t *testing.T) {
 	apitest.SetBoardRank(t, database, c, "a")
 	apitest.SeedExec(t, database, "a committed order to publish", `insert into delivery_rank_order_wakes (project_key) values ('CORE')`)
 
-	wake := make(chan struct{}, 1)
-	wake <- struct{}{}
-	ctx, cancel := context.WithCancel(t.Context())
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		api.ServerRunRankOrdersFuncForTest(served)(ctx, wake)
-	}()
-	testcleanup.Add(t, func() {
-		cancel()
-		testwait.Receive(t, "the publisher of the orders to stop", stopped)
-	})
+	runPublisher(t, served) <- struct{}{}
 
 	due := fake.Now().Add(time.Second)
 	fake.AwaitArmedAt(t, "the wait after the failed publish", due)
