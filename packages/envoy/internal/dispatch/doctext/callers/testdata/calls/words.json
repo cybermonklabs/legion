@@ -120,6 +120,11 @@
 			"pmdoc.WriteBudget.RefusePlainText"
 		]
 	},
+	"internal/dispatch/docs/ci_check.go": {
+		"checkWords.of": [
+			"pmdoc.RenderWithBlockOffsets"
+		]
+	},
 	"internal/dispatch/refs/decision_nodes.go": {
 		"DecisionWords": [
 			"pmdoc.Render"

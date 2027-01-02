@@ -9,6 +9,7 @@ depends_on:
   dispatch-asks-rows: build
   dispatch-broadcast: runtime
   dispatch-docs: build
+  dispatch-doctext: build
   dispatch-duty: build
   dispatch-events: build
   dispatch-going: build

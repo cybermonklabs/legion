@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -42,7 +43,7 @@ type LegacySourceBlock struct {
 	Repeated bool
 }
 
-func BuildLegacySourceView(version LegacyVersion) (LegacySourceView, error) {
+func BuildLegacySourceView(ctx context.Context, codec doctext.Codec, version LegacyVersion) (LegacySourceView, error) {
 	artifact := version.ArtifactID.String()
 	if version.Number < 1 {
 		return LegacySourceView{}, fmt.Errorf("version %d of document %s: a version is 1 or more", version.Number, artifact)
@@ -50,7 +51,7 @@ func BuildLegacySourceView(version LegacyVersion) (LegacySourceView, error) {
 	if version.RefKey == "" {
 		return LegacySourceView{}, fmt.Errorf("version %d of document %s names no ref_key to address its saved ids under", version.Number, artifact)
 	}
-	listed, err := pmdoc.VersionSource(version.Markdown)
+	listed, err := doctext.ReadSource(ctx, codec, version.Markdown)
 	if err != nil {
 		return LegacySourceView{}, documentSchemaError(err)
 	}
@@ -136,7 +137,7 @@ var legacyVersionStatement = `
 		from artifact_versions v join artifacts a on a.id = v.artifact_id
 		where v.artifact_id = $1 and v.number = $2`
 
-func ReadLegacySourceView(ctx context.Context, q store.Queryer, artifactID string, number int) (LegacySourceView, error) {
+func ReadLegacySourceView(ctx context.Context, q store.Queryer, codec doctext.Codec, artifactID string, number int) (LegacySourceView, error) {
 	artifact, err := uuid.Parse(artifactID)
 	if err != nil {
 		return LegacySourceView{}, fmt.Errorf("a version's source view names its document by UUID, not %q: %w", artifactID, err)
@@ -157,8 +158,8 @@ func ReadLegacySourceView(ctx context.Context, q store.Queryer, artifactID strin
 	if markdown == nil {
 		return LegacySourceView{}, &VersionWithoutMarkdownError{ArtifactID: artifact.String(), Number: number, File: file}
 	}
-	if err := pmdoc.AdmitDeclared(declared, *markdown); err != nil {
+	if err := doctext.Admit(ctx, codec, declared, *markdown); err != nil {
 		return LegacySourceView{}, documentSchemaError(err)
 	}
-	return BuildLegacySourceView(LegacyVersion{ArtifactID: artifact, Number: number, RefKey: refKey, Markdown: *markdown})
+	return BuildLegacySourceView(ctx, codec, LegacyVersion{ArtifactID: artifact, Number: number, RefKey: refKey, Markdown: *markdown})
 }

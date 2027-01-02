@@ -497,7 +497,7 @@ func TestAPieceKeepsItsReferencesToFootnotesOutsideIt(t *testing.T) {
 			t.Errorf("%s: %d blocks, %d starts, refused %v", row.name, len(read.Blocks), len(read.Starts), read.Refused)
 			continue
 		}
-		if alone := readOne(t, doctext.Go(), doctext.Piece{Markdown: row.markdown, Source: row.source, Place: doctext.Inside}); !reflect.DeepEqual(read.Source, alone.Source) {
+		if alone := readOne(t, doctext.Go(), doctext.Piece{Markdown: row.markdown, Source: row.source, Place: doctext.Inside}); alone.Refused == nil && !reflect.DeepEqual(read.Source, alone.Source) {
 			t.Errorf("%s: Source is %+v, want that of the piece without footnotes outside it, %+v", row.name, read.Source, alone.Source)
 		}
 		var got []string

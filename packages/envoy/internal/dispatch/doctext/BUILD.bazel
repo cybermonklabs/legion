@@ -8,6 +8,7 @@ go_library(
         "other_writer.go",
         "parts.go",
         "same_document.go",
+        "sent.go",
         "stored.go",
         "unanswered.go",
     ],

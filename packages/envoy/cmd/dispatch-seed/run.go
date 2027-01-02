@@ -10,12 +10,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions/versionstest"
 )
 
 type seedRun struct {
 	database *store.Store
+	codec    doctext.Codec
 	sizes    sizes
 	out      io.Writer
 	started  time.Time

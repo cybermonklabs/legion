@@ -28,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-func WriteSeed(ctx context.Context, database *store.Store, seed *Seed) (bool, error) {
+func WriteSeed(ctx context.Context, database *store.Store, codec doctext.Codec, seed *Seed) (bool, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return false, err
@@ -38,7 +38,7 @@ func WriteSeed(ctx context.Context, database *store.Store, seed *Seed) (bool, er
 	if err != nil || seeded {
 		return false, err
 	}
-	w := &seedWriter{tx: tx, seed: seed, sessions: map[string]string{}, seqs: map[string]int{}}
+	w := &seedWriter{tx: tx, codec: codec, seed: seed, sessions: map[string]string{}, seqs: map[string]int{}}
 	for _, session := range seed.Sessions {
 		w.sessions[session.ID] = session.Title
 	}
@@ -62,7 +62,7 @@ func WriteSeed(ctx context.Context, database *store.Store, seed *Seed) (bool, er
 			return false, fmt.Errorf("eval: write the seed's %s: %w", step.name, err)
 		}
 	}
-	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker(), Text: codec})
 	defer func() { _ = service.Shutdown(context.WithoutCancel(ctx)) }()
 	documentCtx, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()
@@ -127,6 +127,7 @@ func holdsTheSeed(ctx context.Context, q store.Queryer, seed *Seed) (bool, error
 
 type seedWriter struct {
 	tx        pgx.Tx
+	codec     doctext.Codec
 	seed      *Seed
 	sessions  map[string]string
 	seqs      map[string]int
@@ -382,15 +383,16 @@ func (w *seedWriter) writeArtifacts(ctx context.Context) error {
 
 func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown string, at time.Time, spec bool) error {
 	w.documents = append(w.documents, seededDocument{id: id, markdown: markdown})
-	tree, err := pmdoc.Parse(markdown)
+	tree, err := doctext.ReadSent(ctx, w.codec, markdown, nil)
 	if err != nil {
 		return fmt.Errorf("parse its markdown: %w", err)
 	}
-	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
+	written, err := doctext.WriteDocument(ctx, w.codec, tree)
 	if err != nil {
 		return fmt.Errorf("render its markdown: %w", err)
 	}
-	ids, err := versions.StoredPlanTaskIDs(ctx, doctext.Go(), rendered)
+	rendered, offsets := written.Markdown, written.Offsets
+	ids, err := versions.StoredPlanTaskIDs(ctx, w.codec, rendered)
 	if err != nil {
 		return fmt.Errorf("read its task run starts: %w", err)
 	}
