@@ -707,6 +707,51 @@ test("a swipe that lands on a thread's loading rows opens the item beside it, th
   }
 });
 
+// SLOW(>=2s): three questions seeded, and the middle one swiped both ways.
+test("a swipe's touch events open the item beside the open one at 390 px @webkit", async ({
+  browser,
+}) => {
+  const { asks } = await seedQuestions(3);
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 844, width: 390 },
+  });
+  try {
+    const page = await alice.newPage();
+    await page.goto("/");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
+    const [first, middle, last] = await drawnIds(page);
+    expect(asks).toContain(middle);
+    const view = readingView(page);
+    const swipe = async (from: number, to: number) => {
+      const words = view.locator('[data-ask-kind="question"]').first();
+      const box = await boxOf(words, "the opened question");
+      const at = (x: number) => {
+        const touches = [{ clientX: x, clientY: box.y + box.height / 2, identifier: 0 }];
+        return { changedTouches: touches, targetTouches: touches, touches };
+      };
+      await words.dispatchEvent("touchstart", at(from));
+      await words.dispatchEvent("touchmove", at((from + to) / 2));
+      await words.dispatchEvent("touchmove", at(to));
+      await words.dispatchEvent("touchend", { changedTouches: at(to).touches });
+    };
+    for (const [way, from, to, beside] of [
+      ["left", 340, 60, last],
+      ["right", 60, 340, first],
+    ] as const) {
+      await page.goto(`/?item=${middle}`);
+      await expect(view).toHaveAttribute("data-inbox-reading-row", middle ?? "");
+      await swipe(from, to);
+      await expect(view, `a swipe to the ${way}`).toHaveAttribute(
+        "data-inbox-reading-row",
+        beside ?? ""
+      );
+    }
+  } finally {
+    await alice.close();
+  }
+});
+
 /** The widths row 29 presses `j` and `k` at: a phone, the phone layout's own widths, the split
  *  width and the column's widths. */
 const KEY_WIDTHS = [390, 820, PHONE_LAYOUT_WIDTH, SPLIT_WIDTH, 1180, 1440] as const;
