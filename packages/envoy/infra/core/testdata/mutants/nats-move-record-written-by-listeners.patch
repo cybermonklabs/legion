@@ -4,9 +4,9 @@
 # must fail: TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone/containment/listener-write-refused
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -155,7 +155,7 @@
+@@ -160,7 +160,7 @@
  		family(kvSubjects+bus.RoleGroupsBucket+".>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
- 		family(kvSubjects+bus.RoleGroupsBucket+"_copy.>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
+ 		family(kvSubjects+bus.RoleGroupsCopyBucket+".>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
  		family(kvSubjects+bus.RoleGroupsBucket+".proof.pod_logins", writerRoleMove, writerHeldOperator, writerStoreOperator),
 -		family(kvSubjects+native.TransfersBucket+".>", writerSessionMove, writerHeldOperator, writerStoreOperator),
 +		listenerWritten(kvSubjects+native.TransfersBucket+".>", writerSessionMove, writerHeldOperator, writerStoreOperator),

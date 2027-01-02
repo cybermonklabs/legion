@@ -14,7 +14,7 @@
  	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
  	grant.Publish = append(grant.Publish, jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream, jsAPI+"STREAM.INFO."+topology.CICopiesStream)
  	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
-@@ -1254,7 +1255,7 @@
+@@ -1255,7 +1256,7 @@
  	}
  	deny := slices.Clone(p.PublishDeny)
  	for _, entry := range p.Publish {

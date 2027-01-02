@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A receipt or a refusal by a role's holder ends only a message that the holder may still read. It also
+  ended one that the role service already hid from the holder, a notice that an event of a private project
+  reached nobody, and the refusal told its sender. The service also pushed and woke for such a notice.
+time: 2027-01-01T23:20:00Z
+custom:
+  Issue: INFRA-8535
