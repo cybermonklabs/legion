@@ -9,7 +9,7 @@ import type {
   MyAgreementsResponse,
   MyRepliesResponse,
 } from "@legion/contracts";
-import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
+import { INBOX_THREAD_KINDS, NODE_ADDRESSES_MAX } from "@legion/contracts/dispatch-api-constants";
 import type {
   ArtifactV2,
   PageOfArtifactV2,
@@ -51,7 +51,7 @@ import {
 import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
 import { ASK_THREAD_KEY } from "./item-refusals";
 import { liveSocketFor } from "./live-socket";
-import { BY_ADDRESS, NODE_ADDRESSES_MAX, type ReferenceTargetsAnswer } from "./node-list";
+import { BY_ADDRESS, type ReferenceTargetsAnswer } from "./node-list";
 import { pathWithQuery } from "./paths";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";
@@ -462,7 +462,7 @@ export const artifactReviewsQuery = (id: string) =>
 
 function referenceTargetBatches(named: readonly string[]): string[][] {
   const batches: string[][] = [];
-  const beside = pathWithQuery("", BY_ADDRESS).length;
+  const beside = pathWithQuery("", BY_ADDRESS).slice(1).length;
   let batch: string[] = [];
   let written = beside;
   for (const ref of named) {

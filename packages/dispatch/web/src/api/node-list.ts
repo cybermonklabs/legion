@@ -4,8 +4,9 @@ import type {
   NodeDecision,
   NodeList as NodePage,
 } from "@legion/contracts/dispatch-api-v2";
-import { referenceSpans } from "@legion/contracts/reference-spans";
-import { stepCharacters } from "@legion/contracts/text-cut";
+import { NODE_ADDRESSES_MAX } from "@legion/contracts/dispatch-api-constants";
+import { headRefs } from "../features/refs/head-refs";
+import { parseNodeReference } from "../features/refs/routes";
 import { compareTimestamps } from "../lib/timestamps";
 
 export type { ListedNode, NodePage };
@@ -24,8 +25,6 @@ export interface IssueDecisions {
 
 const NODE_PAGE_MAX = 200;
 
-export const NODE_ADDRESSES_MAX = 200;
-
 export const BY_ADDRESS = { include: ["made_by"], limit: NODE_ADDRESSES_MAX } as const;
 
 export const decisionsOf = (issue: string, view: "spec-marks" | undefined) => ({
@@ -37,11 +36,10 @@ export const decisionsOf = (issue: string, view: "spec-marks" | undefined) => ({
 
 const BLOCK_NAME_CHARACTERS = 480;
 
-function blockName(text: string): string {
-  const end = stepCharacters(text, 0, BLOCK_NAME_CHARACTERS);
-  if (end === text.length) return text;
-  const split = referenceSpans(text).find((span) => span.start < end && end < span.end);
-  return text.slice(0, split?.start ?? end).trimEnd();
+function addressedKind(ref: string, kind: string): string {
+  const route = parseNodeReference(ref);
+  const document = route?.kind === "spec" || route?.kind === "artifact" ? route : undefined;
+  return document === undefined || document.block !== undefined ? kind : "artifact";
 }
 
 export interface ReferenceTargetsAnswer {
@@ -52,6 +50,7 @@ export function referenceTargetOf(node: ListedNode): ReferenceTarget {
   const { ask, block, document, finding, issue } = node;
   const isBlock = node.kind === "block" || node.kind === "finding" || block !== undefined;
   const gone = node.state === "gone";
+  const ref = node.ref ?? node.address;
   return {
     ambiguous: node.ambiguous,
     ask_part: ask?.part,
@@ -62,13 +61,17 @@ export function referenceTargetOf(node: ListedNode): ReferenceTarget {
     edited_at: node.edited_at,
     gone,
     index_owed: block?.index_owed,
-    kind: isBlock ? "block" : node.kind,
+    kind: isBlock ? "block" : addressedKind(ref, node.kind),
     name: isBlock
-      ? blockName(finding?.text || block?.text || (gone ? "" : block?.pin?.text) || "")
+      ? headRefs(
+          finding?.text || block?.text || (gone ? "" : block?.pin?.text) || "",
+          BLOCK_NAME_CHARACTERS,
+          ""
+        )
       : node.title,
     name_tree: isBlock ? undefined : node.title_tree,
     pin: block?.pin,
-    ref: node.ref ?? node.address,
+    ref,
     status: issue?.status,
     text_tree: finding?.text_tree ?? block?.text_tree,
   };

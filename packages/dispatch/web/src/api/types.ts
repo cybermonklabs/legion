@@ -200,7 +200,6 @@ export type {
   ReferenceQuestion,
   ReferenceQuestions,
   ReferenceTarget,
-  ReferenceTargets,
   ReplyBlockWithTrees,
   RequirementCoverage,
   ResultCommitStands,

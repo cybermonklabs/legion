@@ -470,6 +470,8 @@ export const KNOWN_SESSIONS_MAX = 100;
  */
 export const REFERENCE_TARGETS_MAX = 256;
 
+export const NODE_ADDRESSES_MAX = 200;
+
 /**
  * The request header that names one write's intent: the same on every retry of that write, and
  * different for every new press. Dispatch accepts it on the routes that take a key (`KeyedMethod`

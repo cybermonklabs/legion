@@ -75,7 +75,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { NODE_ADDRESSES_MAX } from "../web/src/api/node-list";
+import { NODE_ADDRESSES_MAX } from "@legion/contracts/dispatch-api-constants";
 import {
   baseUrl,
   createComment,

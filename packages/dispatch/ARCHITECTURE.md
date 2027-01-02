@@ -15,6 +15,7 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
   With `--nosandbox_default_allow_network`, `linux-sandbox` gives actions without `requires-network` only loopback, so they cannot reach external nameservers listed in `/etc/resolv.conf`.
 
 - API types come from `@legion/contracts`, generated from the server's Go route table.
+  `web/src/api/node-list.ts` holds the types of an issue's decisions: it turns the items of `GET /api/v2/nodes` into the forms that the page reads for decisions and for the nodes that a text cites.
   Browser runtime helpers and Going constants come from schema-free contracts subpaths rather than the schema barrels.
   The browser does not load Zod or configure its schema compiler.
   The editor is `@legion/proof-editor`, whose live edits reach the server's document room over Hocuspocus.

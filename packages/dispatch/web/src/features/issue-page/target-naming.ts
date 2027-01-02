@@ -4,6 +4,7 @@ import { blockWords } from "../decision-card/block-words";
 import { storedReading } from "../decision-card/stored-reading";
 import { type AgentText, actorLabelText } from "../refs/AgentName";
 import { type CitedPost, citesPost } from "../refs/post-citation";
+import { headRefs } from "../refs/head-refs";
 import { deletedLineText, type PostDeletion, postDeletion } from "../refs/post-marks";
 import type { PublishedReferences, ReferenceNameReading } from "../refs/reference-names";
 import { buildDispatchReference, issueOrDocumentTitle, parseNodeReference } from "../refs/routes";
@@ -14,6 +15,8 @@ import { NODE_TYPE_NAMES, NODE_TYPES, type NodeType, PRESET_NAMES } from "./page
 import { blockNodeId, nodeIdOf, titleReading } from "./statement-rules";
 
 export const ACTOR: Pick<AgentText, "label"> = { label: actorLabelText };
+
+const QUESTION_NAME_CHARACTERS = 240;
 
 export interface TreeContext {
   readonly chipOf: (reference: string) => NodeChip;
@@ -110,7 +113,9 @@ export function treeContext(reads: IssueTreeReads): TreeContext {
     if (target.kind === "ask" || target.kind === "comment" || target.kind === "message") {
       if (deleted !== null) return { words: deletedLineText(deleted, ACTOR) };
       if (target.kind !== "ask" && citesPost(route)) return { words: "" };
-      const text = questions.get(reference) ?? target.name;
+      const question = questions.get(reference);
+      const text =
+        question === undefined ? target.name : headRefs(question, QUESTION_NAME_CHARACTERS, "");
       return { taskComments: EMPTY_CUT, tree: storedReading(text, target) };
     }
     if (target.kind === "issue") {

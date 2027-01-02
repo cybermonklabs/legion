@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 
-import { REFERENCE_TARGETS_MAX } from "@legion/contracts/dispatch-api-constants";
+import {
+  NODE_ADDRESSES_MAX,
+  REFERENCE_TARGETS_MAX,
+} from "@legion/contracts/dispatch-api-constants";
 import type { Page, Request, Route } from "@playwright/test";
 
-import { NODE_ADDRESSES_MAX } from "../web/src/api/node-list";
 import { isLiveSocket } from "./live-socket-watch";
 import { type ApiRequests, watchApiRequests } from "./traffic";
 

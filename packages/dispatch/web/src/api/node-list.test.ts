@@ -1,16 +1,11 @@
 import { expect, test } from "bun:test";
+import { NODE_ADDRESSES_MAX } from "@legion/contracts/dispatch-api-constants";
 import { http } from "msw";
 import { displayTree } from "../__tests__/display-trees";
 import { listedNode, pageOfNodes } from "../__tests__/listed-nodes";
 import { answerRequests } from "../__tests__/network";
 import { api } from "./client";
-import {
-  issueDecisionsOf,
-  type ListedNode,
-  NODE_ADDRESSES_MAX,
-  type NodePage,
-  referenceTargetOf,
-} from "./node-list";
+import { issueDecisionsOf, type ListedNode, type NodePage, referenceTargetOf } from "./node-list";
 
 const SPEC = "dispatch://CORE-1/spec";
 const SESSION = { id: "s-1", kind: "session", session_proven: true } as const;
@@ -115,6 +110,22 @@ const cited: readonly (readonly [string, Partial<ListedNode>, object])[] = [
   ],
 ];
 
+test.each([
+  ["dispatch://CORE-1/artifact/old-plan", "issue", "artifact"],
+  [SPEC, "issue", "artifact"],
+  ["dispatch://CORE-1", "issue", "issue"],
+  [`${SPEC}#b-store`, "ask", "ask"],
+  ["dispatch://CORE-1/comment/c-1", "comment", "comment"],
+])("%s, answered by a node of the kind %s, is a target of the kind %s", (ref, kind, named) => {
+  const node = listedNode({ address: "dispatch://CORE-1", kind, ref, title: "Ship it" });
+  expect(given(referenceTargetOf(node))).toEqual({
+    gone: false,
+    kind: named,
+    name: "Ship it",
+    ref,
+  });
+});
+
 test.each(cited)("a cited node reads as the page's target: %s", (_name, fields, target) => {
   const ref = "dispatch://CORE-1/written-short";
   const node = listedNode({ address: "dispatch://CORE-1/whole", ref, ...fields });
@@ -132,6 +143,9 @@ test("a block is named by its first 480 characters, and never by half of a refer
   expect(nameOf(`${fits} and more`)).toBe(fits);
   const words = "x".repeat(470);
   expect(nameOf(`${words} ${reference} and more`)).toBe(words);
+  expect(nameOf(`${words} [the store of the notices](${reference})`)).toBe(words);
+  expect(nameOf(`${"x".repeat(473)} CORE-12345 and more`)).toBe("x".repeat(473));
+  expect(nameOf(`${words} \`${reference}\` and more`)).toBe(words);
 });
 
 type Decided = Partial<NonNullable<ListedNode["decision"]>>;

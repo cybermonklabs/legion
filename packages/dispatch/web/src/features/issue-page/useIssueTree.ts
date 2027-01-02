@@ -295,11 +295,12 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
         ? NO_TARGET_NAMING
         : targetNaming({
             asks: own.data.asks,
+            decisions: own.data.decisions,
             documents: documents.blocks,
             issue,
             targets: named,
           }),
-    [documents.blocks, issue, named, own.data.asks]
+    [documents.blocks, issue, named, own.data.asks, own.data.decisions]
   );
   const published = useMemo<PublishedReferences>(
     () => ({ ...naming, asked: new Set([...refs, ...extra]) }),

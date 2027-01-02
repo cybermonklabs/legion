@@ -17,6 +17,7 @@ go_library(
     deps = [
         "//packages/envoy/dispatchops/nodes",
         "//packages/envoy/dispatchwire",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/graph",

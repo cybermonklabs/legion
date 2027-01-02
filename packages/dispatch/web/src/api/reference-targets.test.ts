@@ -1,8 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
+import { NODE_ADDRESSES_MAX } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient } from "@tanstack/react-query";
 
 import { api, REFERENCE_TARGETS_MAX_QUERY_CHARS } from "./client";
-import { BY_ADDRESS, NODE_ADDRESSES_MAX } from "./node-list";
+import { BY_ADDRESS } from "./node-list";
 import { pathWithQuery } from "./paths";
 import { referenceTargetsQuery } from "./queries";
 
@@ -24,7 +25,8 @@ function answerFor(refs: readonly string[]) {
   };
 }
 
-const queryOf = (batch: readonly string[]) => pathWithQuery("", { ...BY_ADDRESS, ref: batch });
+const queryOf = (batch: readonly string[]) =>
+  pathWithQuery("", { ...BY_ADDRESS, ref: batch }).slice(1);
 
 test("a set under the cap is one request, and the answer is the route's own", async () => {
   const read = spyOn(api, "getReferenceTargets").mockImplementation((refs) =>

@@ -19,8 +19,10 @@ import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
+import type { IssueDecisions } from "../../api/node-list";
 import { referenceTargetsQuery } from "../../api/queries";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
+import { decision } from "../decision-card/decision-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { PostDeletion } from "../refs/post-marks";
 import {
@@ -29,6 +31,7 @@ import {
   useKnownEditedReferences,
   useKnownReferences,
 } from "../refs/reference-names";
+import { entryOf } from "./decisions-filter/decisions-fixtures";
 import type { TreeNode } from "./issue-tree";
 import { NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
@@ -167,11 +170,13 @@ function stubTreeReads(
     asks = [],
     blocks = [task],
     comments = [],
+    decisions = [],
     held,
   }: {
-    readonly asks?: readonly IssueAskRow[];
+    readonly asks?: readonly IssueAskRow[] | Error;
     readonly blocks?: readonly ArtifactBlock[];
     readonly comments?: readonly Comment[];
+    readonly decisions?: IssueDecisions["entries"];
     readonly held?: { readonly read: TreeRead; readonly until: Promise<void> };
   } = {}
 ) {
@@ -184,7 +189,7 @@ function stubTreeReads(
     }),
     spyOn(api, "getIssueDecisions").mockImplementation(async () => {
       await answered("decisions");
-      return { entries: [] };
+      return { entries: decisions };
     }),
     spyOn(api, "getIssueResults").mockImplementation(async () => {
       await answered("results");
@@ -198,6 +203,7 @@ function stubTreeReads(
     }),
     spyOn(api, "listIssueAsks").mockImplementation(async () => {
       await answered("asks");
+      if (asks instanceof Error) throw asks;
       return [...asks];
     }),
     spyOn(api, "listComments").mockImplementation(async () => {
@@ -1380,7 +1386,40 @@ const DECLINED = {
   urgency: "normal",
 } satisfies IssueAskRow;
 
-test("a question of the issue is pointed to by its words past the first line, which is all a names read gives", async () => {
+const TWO_LINES = "Which store?\n\nThe **cold** rows need one.";
+const LONG_LINK = `https://example.com/${"x".repeat(195)}`;
+
+test.each([
+  [
+    "its words past the first line, which is all a names read gives",
+    { asks: [{ ...DECLINED, question: TWO_LINES }] },
+    "Which store? The cold rows need one.",
+  ],
+  [
+    "its words past the first line where the read of the questions failed",
+    {
+      asks: new Error("the questions are not read"),
+      decisions: [
+        {
+          ...entryOf(decision("d1")),
+          node: { id: DECLINED.id, kind: "ask" },
+          question: TWO_LINES,
+          ref: `dispatch://${KEY}/ask/${DECLINED.id}`,
+        },
+      ],
+    },
+    "Which store? The cold rows need one.",
+  ],
+  [
+    "the 240 characters of it that the server gave, a link whole",
+    {
+      asks: [
+        { ...DECLINED, question: `See [the design](${LONG_LINK}) first: which store do we keep?` },
+      ],
+    },
+    "See the design first:",
+  ],
+])("a question of the issue is pointed to by %s", async (_name, reads, words) => {
   const reference = `dispatch://${KEY}/ask/${DECLINED.id}`;
   const stubs = stubTreeReads(
     async (refs) => ({
@@ -1388,7 +1427,7 @@ test("a question of the issue is pointed to by its words past the first line, wh
         target.ref === reference ? { ...target, kind: "ask", name: "Which store?" } : target
       ),
     }),
-    { asks: [{ ...DECLINED, question: "Which store?\n\nThe **cold** rows need one." }] }
+    { ...reads, comments: [{ ...comment, body: `See ${reference}.` }] }
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }) => (
@@ -1404,7 +1443,7 @@ test("a question of the issue is pointed to by its words past the first line, wh
       },
       { wrapper }
     );
-    await waitFor(() => expect(view.result.current).toBe("Which store? The cold rows need one."));
+    await waitFor(() => expect(view.result.current).toBe(words));
     view.unmount();
   } finally {
     for (const stub of stubs) stub.mockRestore();
