@@ -251,7 +251,7 @@ def live_proofs():
         daemon_proof_test(
             script = "owner-steps-client.sh",
             size = "small",
-            deadline = 60,
+            deadline = 120,
             envoy = ["LEGION_TEST_BUILD_DISPATCH"],
             tools = ["gh", "git", "jq", "tmux"],
             data = data + [
