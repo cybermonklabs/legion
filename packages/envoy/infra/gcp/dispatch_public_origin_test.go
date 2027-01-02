@@ -252,6 +252,48 @@ func TestConstructTakesTheIAPAudienceFromAnotherResource(t *testing.T) {
 	require.NoError(t, err)
 }
 
+const dispatchIAPAudienceRemoved = "iapAudience was removed: Identity-Aware Proxy signs people in outside Dispatch, so Dispatch cannot see Google refuse their sign-in. Unset iapAudience and configure Google sign-in with signInClientId, signInClientSecret and signInDomain"
+
+func TestDispatchRefusesTheRemovedIAPAudience(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		args func() *gcp.DispatchArgs
+	}{
+		{"at publicOrigin with signInDomain, where the component rendered it", dispatchIAPArgs},
+		{"in the sandbox", dispatchSandboxArgs},
+		{"behind the tailnet front door", dispatchArgs},
+		{"under clusterOnly", dispatchClusterOnlyArgs},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := row.args()
+			args.IapAudience = pulumi.String(dispatchIAPAudience)
+			_, err := gcp.ResolveDispatch(args)
+			require.EqualError(t, err, dispatchIAPAudienceRemoved)
+			requireInputError(t, err, "iapAudience")
+		})
+	}
+}
+
+func TestConstructRefusesTheRemovedIAPAudienceInAPreview(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		value property.Value
+	}{
+		{"known", property.New(dispatchIAPAudience)},
+		{"from another resource", property.New(property.Computed).WithDependencies([]resource.URN{upstream})},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := dispatchIAPConstructInputs()
+			inputs["iapAudience"] = row.value
+			m, _, err := constructDispatchWithProviders(t, inputs, true, dispatchIAPConstructProviders())
+			require.ErrorContains(t, err, dispatchIAPAudienceRemoved)
+			require.Empty(t, m.Registrations(), "nothing of Dispatch registers")
+		})
+	}
+}
+
 func dispatchIAPConstructInputs() map[string]property.Value {
 	inputs := dispatchConstructInputs()
 	for _, group := range [][]dispatchInput{dispatchSandboxTailnetGroup, dispatchSandboxSignInGroup} {
