@@ -76,17 +76,15 @@ func documentTestHooks(boot bootConfig, built *docs.Deps) {
 
 // documentServiceForTest, where a test file of this package sets it in the test binary that serves
 // as the Dispatch server, is handed the server's document service once it is built (the memory
-// tests close the unused document rooms with it instead of waiting out their idle minute).
+// tests close the unused document rooms with it instead of waiting out their idle minute). It is
+// handed over with the test hooks off as well, as the memory tests' servers run.
 var documentServiceForTest func(*docs.Service)
 
 func applyRoomSettings(boot bootConfig, documents *docs.Service) error {
-	if testHooksOff {
-		return nil
-	}
 	if documentServiceForTest != nil {
 		documentServiceForTest(documents)
 	}
-	if boot.RoomOutageRenewalPeriod == 0 {
+	if testHooksOff || boot.RoomOutageRenewalPeriod == 0 {
 		return nil
 	}
 	return documents.SetAwarenessOutageRenewalForTest(boot.RoomOutageRenewalPeriod)

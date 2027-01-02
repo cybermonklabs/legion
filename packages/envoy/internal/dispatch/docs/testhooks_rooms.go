@@ -236,6 +236,13 @@ func (s *Service) CloseUnusedAfter(step time.Duration) error {
 	return nil
 }
 
+// CloseUnusedAfterHooksOff is CloseUnusedAfter for a test process whose test hooks are off, as the
+// memory tests run their servers so that no hook's state is in the heap they read: one pass of the
+// closer of unused documents, as of step from now.
+func (s *Service) CloseUnusedAfterHooksOff(step time.Duration) {
+	s.closeIdleRooms(s.roomIdleClock.Now().Add(step))
+}
+
 func (s *Service) ConnectedActors(artifactID string) []model.Actor {
 	return s.connectedActors(artifactID)
 }
