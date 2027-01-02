@@ -15,7 +15,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 4. `src/editor/schema/block-ids.ts` names the nodes that carry a block id (`BLOCK_ID_NODES`), which `./block-ids-plugin.ts` extends for the live editor and `src/proof-schema.ts` for the headless engine, in place of extending the code-block, frontmatter and preset schemas itself, and reads `withDomAttributes` from `./dom-attributes`.
 
-5. `src/editor/schema/block-ids.ts`'s default id generator is `uuidV4` from `./uuid`, in place of `crypto.randomUUID`.
+5. `src/editor/schema/block-ids.ts`'s default id generator is `uuidV4` from `@legion/contracts/ids`, in place of `crypto.randomUUID`.
 
 6. The copy-attributes fix in `src/block-schema.ts` and `src/tests/block-schema.test.ts`: `typedBlockSpec` moved out of `blockSchemaPlugins`'s `$nodeSchema` callback and exported, `attributeText` lifted out of `markdownAttrs`, the new `domAttributeName`, `domAttrs` and `parsedDomAttrs`, the parse rule's `getAttrs` and `contentElement`, the `withDomAttributes` wrapper on `toDOM`, and the suite's cases for all of it.
 
@@ -310,9 +310,9 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 82. The selection bar's frame read.
     `src/dispatch-action-bar.ts` imports `createFrameRead` from legion's own `./frame-read` and schedules one position read in the next animation frame instead of reading coordinates inside each `update`.
     The read takes the current view and range, skips a hidden or destroyed bar or an invalid range, and reuses no coordinates from earlier frames.
-    For a touch selection it leaves the bar where the host's rules dock it at the foot of the screen, gives its height to those rules in `--dispatch-action-bar-height`, lifts it clear of a flag strip when the bar offers Quote reply, and brings a bar whose top those rules put above the screen down to 12 px from the screen's top; the touch bar's settle timer schedules the read when it shows the bar, and a mouse selection removes that height.
+    It leaves a touch bar where the host's rules dock it at the foot of the screen, and lifts one that offers Quote reply clear of a flag strip.
     `hideBar` and `destroy` cancel a pending read; the scroll and resize handlers schedule one.
-    `src/tests/dispatch-action-bar-position.test.ts` holds and runs the frame callbacks to check coalescing, the current view and range, fresh coordinates, cancellation, invalid ranges, and a touch bar's height and its place when the host's rules put its top above the screen, for which its element double answers the box a case gives it (`rect`) and keeps the custom properties it is given.
+    `src/tests/dispatch-action-bar-position.test.ts` holds and runs the frame callbacks to check coalescing, the current view and range, fresh coordinates, cancellation and invalid ranges.
     Its cancellation row hides the bar by turning the view read-only with `'read'` access, so the range stays valid and a late callback meets the check for a hidden bar.
     Its existing fine-pointer, two-editor selectionchange and mouse-overrides-coarse rows run the frame before reading the position.
     The fine-pointer row's name, "fine-pointer selections still appear immediately above their selection", becomes "fine-pointer selections show immediately and are positioned above their selection in the next frame", since the position now comes in the next frame.

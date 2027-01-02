@@ -71,8 +71,11 @@ type tasksRig struct {
 	changesAsked    map[string]int
 	afterStep       func(c *stepClaimant, step taskStep)
 	ended           map[claim.Token]bool
+	stoppedStarts   []string
 	done            bool
 	tune            func(*overrides)
+
+	holdArchitectPrompt func(shimwire.Prompt) bool
 }
 
 type toldCopy struct {
@@ -580,13 +583,16 @@ func (r *tasksRig) copyFor(branch string) toldCopy {
 	return toldCopy{branch: branch, dir: r.taskDir(branch)}
 }
 
-func (r *tasksRig) attach() {
+func (r *tasksRig) attach(roles ...claim.Role) {
 	r.t.Helper()
 	calls := r.rt.Calls()
 	last := map[claim.Token]runtime.SpawnSpec{}
 	var order []claim.Token
 	for _, call := range calls {
 		if call.Method != "Spawn" && call.Method != "Resume" {
+			continue
+		}
+		if len(roles) != 0 && !slices.Contains(roles, call.Spec.Role) {
 			continue
 		}
 		if _, seen := last[call.Spec.Claim]; !seen {
@@ -597,7 +603,7 @@ func (r *tasksRig) attach() {
 	for _, token := range order {
 		spec := last[token]
 		c, ok := r.claims[token]
-		if ok && c.bootToken == spec.BootToken {
+		if ok && c.bootToken == spec.BootToken || slices.Contains(r.stoppedStarts, spec.BootToken) {
 			continue
 		}
 		// The fake runtime records a call even when its process never becomes attachable.
@@ -609,6 +615,7 @@ func (r *tasksRig) attach() {
 		switch {
 		case !ok || r.ended[token]:
 			if !r.joinTaskAgent(spec, agent, &secret) {
+				r.stoppedStarts = append(r.stoppedStarts, spec.BootToken)
 				continue
 			}
 			if ok {
@@ -665,6 +672,7 @@ func (r *tasksRig) newTaskAgent(spec runtime.SpawnSpec) *stepClaimant {
 	c := &stepClaimant{r: r.stepRecordsRig, token: spec.Claim, issue: spec.Issue, tree: spec.Tree, role: spec.Role,
 		session: session, model: stepRecordsModel, setModel: stepRecordsModel,
 		bootToken: spec.BootToken, prompts: make(chan shimwire.Prompt, 8)}
+	c.holdArchitectPrompt = r.holdArchitectPrompt
 	c.walksSteps.Store(spec.Role == claim.RoleArchitect)
 	c.turnsAtArrival.Store(true)
 	return c

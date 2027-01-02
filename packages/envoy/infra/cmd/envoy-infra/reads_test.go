@@ -217,102 +217,139 @@ func runBinary(t *testing.T, binary string, env []string, args ...string) (strin
 	return stdout.String(), stderr.String(), cmd.ProcessState.ExitCode()
 }
 
+type readHub struct {
+	*censusfixturetest.Fixture
+	binary    string
+	env, args []string
+	forbidden []string
+}
+
+func newReadHub(t *testing.T, binary, name string) *readHub {
+	t.Helper()
+	fixture, err := censusfixturetest.New(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(fixture.Close)
+	h := &readHub{Fixture: fixture, binary: binary}
+	auth := readsAuthorization(t, natslayout.StepNone)
+	digest, err := core.DenyRenderDigestOf([]byte(auth))
+	require.NoError(t, err)
+	api := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+		var answer any
+		switch r.URL.Path {
+		case "/api/v1/namespaces/hub/configmaps/hub-config":
+			answer = map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]string{"name": "hub-config"}, "data": map[string]string{"auth.conf": auth, "nats.conf": "include ./auth.conf\n"}}
+		case "/apis/apps/v1/namespaces/hub/controllerrevisions/hub-update":
+			answer = map[string]any{"apiVersion": "apps/v1", "kind": "ControllerRevision", "metadata": map[string]string{"name": "hub-update"}, "data": map[string]any{"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": map[string]string{core.DenyRenderAnnotation: digest}}}}}}
+		case "/api/v1/namespaces/hub/pods/hub-2":
+			answer = map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": "hub-2", "labels": map[string]string{"controller-revision-hash": "hub-update"}}, "status": map[string]string{"phase": "Running"}}
+		case "/apis/apps/v1/namespaces/hub/statefulsets/hub":
+			answer = json.RawMessage(`{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"hub","namespace":"hub","generation":1},"spec":{"replicas":1,"ordinals":{"start":2},"template":{"spec":{"volumes":[{"name":"config","configMap":{"name":"hub-config"}}]}}},"status":{"replicas":1,"observedGeneration":1,"updateRevision":"hub-update"}}`)
+		default:
+			if strings.Contains(r.URL.Path, "deployments") || strings.Contains(r.URL.Path, "replicasets") {
+				h.forbidden = append(h.forbidden, r.URL.Path)
+			}
+			fixture.ServeHTTP(out, r)
+			return
+		}
+		require.Equal(t, http.MethodGet, r.Method)
+		out.Header().Set("Content-Type", "application/json")
+		require.NoError(t, json.NewEncoder(out).Encode(answer))
+	}))
+	t.Cleanup(api.Close)
+	kubeconfig := strings.Replace(fixture.Kubeconfig, fixture.BrokerURL, api.URL, 1)
+	require.NoError(t, os.WriteFile(fixture.KubeconfigFile, []byte(kubeconfig), 0600))
+	gh := filepath.Join(t.TempDir(), "gh")
+	require.NoError(t, os.WriteFile(gh, []byte("#!/bin/sh\ncase \"$*\" in\n*commits/refs/tags/*) printf '%s\\n' "+readCommit+" ;;\n*compare/*) printf '%s\\n' '{\"status\":\"ahead\",\"behind_by\":0}' ;;\n*) exit 3 ;;\nesac\n"), 0700))
+	h.env = censusProcessEnv(fixture.Env(), []string{"PATH=" + filepath.Dir(gh) + ":" + os.Getenv("PATH")})
+	h.args = readArgs(t, name, fixture)
+	return h
+}
+
+func (h *readHub) read(t *testing.T, extra ...string) (stdout, stderr string, code int) {
+	t.Helper()
+	stdout, stderr, code = runBinary(t, h.binary, h.env, append(slices.Clone(h.args), extra...)...)
+	t.Logf("stdout=%q stderr=%q exit=%d", stdout, stderr, code)
+	require.Empty(t, h.forbidden)
+	return stdout, stderr, code
+}
+
+func (h *readHub) requireCensuses(t *testing.T, want int) {
+	t.Helper()
+	require.Equal(t, want, h.Effects().Jobs)
+	require.Equal(t, want, h.Effects().Deletes)
+}
+
+// Each row has a hub of its own. On a shared one the program finds the census Job of the row before, and waits
+// a second for its end.
 func TestLoginLevelBothCommandsRunTheirOwnCensusOnTheBinary(t *testing.T) {
 	binary := buildCLI(t, "envoy-infra")
 	for _, name := range []string{"barrier-read", "step-read"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			fixture, err := censusfixturetest.New(t.TempDir())
-			require.NoError(t, err)
-			defer fixture.Close()
-			auth := readsAuthorization(t, natslayout.StepNone)
-			digest, err := core.DenyRenderDigestOf([]byte(auth))
-			require.NoError(t, err)
-			var forbidden []string
-			api := httptest.NewServer(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
-				var answer any
-				switch r.URL.Path {
-				case "/api/v1/namespaces/hub/configmaps/hub-config":
-					answer = map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]string{"name": "hub-config"}, "data": map[string]string{"auth.conf": auth, "nats.conf": "include ./auth.conf\n"}}
-				case "/apis/apps/v1/namespaces/hub/controllerrevisions/hub-update":
-					answer = map[string]any{"apiVersion": "apps/v1", "kind": "ControllerRevision", "metadata": map[string]string{"name": "hub-update"}, "data": map[string]any{"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": map[string]string{core.DenyRenderAnnotation: digest}}}}}}
-				case "/api/v1/namespaces/hub/pods/hub-2":
-					answer = map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": "hub-2", "labels": map[string]string{"controller-revision-hash": "hub-update"}}, "status": map[string]string{"phase": "Running"}}
-				case "/apis/apps/v1/namespaces/hub/statefulsets/hub":
-					answer = json.RawMessage(`{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"hub","namespace":"hub","generation":1},"spec":{"replicas":1,"ordinals":{"start":2},"template":{"spec":{"volumes":[{"name":"config","configMap":{"name":"hub-config"}}]}}},"status":{"replicas":1,"observedGeneration":1,"updateRevision":"hub-update"}}`)
-				default:
-					if strings.Contains(r.URL.Path, "deployments") || strings.Contains(r.URL.Path, "replicasets") {
-						forbidden = append(forbidden, r.URL.Path)
-					}
-					fixture.ServeHTTP(out, r)
-					return
+		for _, row := range []struct {
+			name    string
+			level   int
+			client  *census.Connection
+			refuses bool
+		}{
+			{"each server at the level", readLevel, nil, false},
+			{"a server below the level", readLevel - 1, nil, true},
+			{"an open old client", readLevel, &census.Connection{State: "open"}, name == "barrier-read"},
+			{"an old client ended twenty-nine minutes before", readLevel, &census.Connection{State: "closed", Stop: "2026-12-23T11:31:00Z"}, name == "barrier-read"},
+			{"a lower-tagged client ended twenty-nine minutes before", readLevel, &census.Connection{State: "closed", Stop: "2026-12-23T11:31:00Z", LoginLevel: new(readLevel - 1)}, name == "barrier-read"},
+			{"a client at the level that signed in before the raise", readLevel, &census.Connection{State: "open", LoginLevel: new(readLevel)}, false},
+			{"a client at the level that ended ten seconds before", readLevel, &census.Connection{State: "closed", Stop: "2026-12-23T11:59:50Z", LoginLevel: new(readLevel)}, false},
+		} {
+			t.Run(name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				h := newReadHub(t, binary, name)
+				var clients []census.Connection
+				if row.client != nil {
+					client := *row.client
+					client.CID, client.AuthorizedUser, client.Class, client.Kind = "1", "session/example", census.ClassAuthService, "session"
+					client.Start, client.Named = "2026-12-23T10:10:00Z", true
+					clients = append(clients, client)
 				}
-				require.Equal(t, http.MethodGet, r.Method)
-				out.Header().Set("Content-Type", "application/json")
-				require.NoError(t, json.NewEncoder(out).Encode(answer))
-			}))
-			defer api.Close()
-			kubeconfig := strings.Replace(fixture.Kubeconfig, fixture.BrokerURL, api.URL, 1)
-			require.NoError(t, os.WriteFile(fixture.KubeconfigFile, []byte(kubeconfig), 0600))
-			gh := filepath.Join(t.TempDir(), "gh")
-			require.NoError(t, os.WriteFile(gh, []byte("#!/bin/sh\ncase \"$*\" in\n*commits/refs/tags/*) printf '%s\\n' "+readCommit+" ;;\n*compare/*) printf '%s\\n' '{\"status\":\"ahead\",\"behind_by\":0}' ;;\n*) exit 3 ;;\nesac\n"), 0700))
-			env := censusProcessEnv(fixture.Env(), []string{"PATH=" + filepath.Dir(gh) + ":" + os.Getenv("PATH")})
-			args := readArgs(t, name, fixture)
-			for _, row := range []struct {
-				name    string
-				level   int
-				client  *census.Connection
-				refuses bool
-			}{
-				{"each server at the level", readLevel, nil, false},
-				{"a server below the level", readLevel - 1, nil, true},
-				{"an open old client", readLevel, &census.Connection{State: "open"}, name == "barrier-read"},
-				{"an old client ended twenty-nine minutes before", readLevel, &census.Connection{State: "closed", Stop: "2026-12-23T11:31:00Z"}, name == "barrier-read"},
-				{"a lower-tagged client ended twenty-nine minutes before", readLevel, &census.Connection{State: "closed", Stop: "2026-12-23T11:31:00Z", LoginLevel: new(readLevel - 1)}, name == "barrier-read"},
-				{"a client at the level that signed in before the raise", readLevel, &census.Connection{State: "open", LoginLevel: new(readLevel)}, false},
-				{"a client at the level that ended ten seconds before", readLevel, &census.Connection{State: "closed", Stop: "2026-12-23T11:59:50Z", LoginLevel: new(readLevel)}, false},
-			} {
-				t.Run(row.name, func(t *testing.T) {
-					var clients []census.Connection
+				h.SetLog(commandCensusLog(row.level, clients...))
+				stdout, stderr, code := h.read(t)
+				if row.refuses {
+					require.Equal(t, 1, code, stderr)
+					require.Empty(t, stdout)
+					require.Contains(t, stderr, fmt.Sprintf("login level %d", readLevel))
 					if row.client != nil {
-						client := *row.client
-						client.CID, client.AuthorizedUser, client.Class, client.Kind = "1", "session/example", census.ClassAuthService, "session"
-						client.Start, client.Named = "2026-12-23T10:10:00Z", true
-						clients = append(clients, client)
+						require.Contains(t, stderr, "hub-2")
+						require.Contains(t, stderr, "session")
 					}
-					fixture.SetLog(commandCensusLog(row.level, clients...))
-					stdout, stderr, code := runBinary(t, binary, env, args...)
-					t.Logf("stdout=%q stderr=%q exit=%d", stdout, stderr, code)
-					if row.refuses {
-						require.Equal(t, 1, code, stderr)
-						require.Empty(t, stdout)
-						require.Contains(t, stderr, fmt.Sprintf("login level %d", readLevel))
-						if row.client != nil {
-							require.Contains(t, stderr, "hub-2")
-							require.Contains(t, stderr, "session")
-						}
-					} else {
-						require.Zero(t, code, stderr)
-						require.Contains(t, stdout, "Prerequisites passed")
-						require.Empty(t, stderr)
-					}
-				})
-			}
-			fixture.SetLog(commandCensusLog(readLevel))
-			for _, extra := range [][]string{{"--deny", "example.unknown"}, {"--rule", "example unknown rule"}, {"--hold-id", "example-never-held"}} {
-				stdout, _, code := runBinary(t, binary, env, append(slices.Clone(args), extra...)...)
+				} else {
+					require.Zero(t, code, stderr)
+					require.Contains(t, stdout, "Prerequisites passed")
+					require.Empty(t, stderr)
+				}
+				h.requireCensuses(t, 1)
+			})
+		}
+		for _, row := range []struct {
+			flag, value string
+			censuses    int
+		}{{"--deny", "example.unknown", 1}, {"--rule", "example unknown rule", 1}, {"--hold-id", "example-never-held", 0}} {
+			t.Run(name+"/"+row.flag+" of something unknown", func(t *testing.T) {
+				t.Parallel()
+				h := newReadHub(t, binary, name)
+				h.SetLog(commandCensusLog(readLevel))
+				stdout, _, code := h.read(t, row.flag, row.value)
 				require.Equal(t, 1, code)
 				require.Empty(t, stdout)
-			}
-			require.Equal(t, 9, fixture.Effects().Jobs)
-			require.Equal(t, 9, fixture.Effects().Deletes)
-			fixture.SetKubernetesReadStatus("cronjob", http.StatusNotFound)
-			stdout, stderr, code := runBinary(t, binary, env, args...)
-			require.Equal(t, 1, code, "a stack without a census")
+				h.requireCensuses(t, row.censuses)
+			})
+		}
+		t.Run(name+"/a stack without a census", func(t *testing.T) {
+			t.Parallel()
+			h := newReadHub(t, binary, name)
+			h.SetLog(commandCensusLog(readLevel))
+			h.SetKubernetesReadStatus("cronjob", http.StatusNotFound)
+			stdout, stderr, code := h.read(t)
+			require.Equal(t, 1, code)
 			require.Empty(t, stdout)
 			require.Contains(t, stderr, "nats-census")
-			require.Equal(t, 9, fixture.Effects().Jobs)
-			require.Empty(t, forbidden)
+			h.requireCensuses(t, 0)
 		})
 	}
 }

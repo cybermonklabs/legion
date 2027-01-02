@@ -98,6 +98,9 @@ type serviceSeams struct {
 	leaveOwedOnStop             bool
 	excerptWaiting              func(at time.Time, ok bool)
 	excerptIdle                 func()
+	beforeSettleStart           func(room string)
+	afterSettleLock             func(room string)
+	afterSettleVersionWrite     func(room string) error
 	afterEditNoticeIDs          func(ids []string)
 	afterEditNoticeRead         func(artifactID string)
 	afterSettleWarm             func(room string)
@@ -135,7 +138,6 @@ type serviceSeams struct {
 	afterCreditUpdate           func(room string)
 	afterLiveCommit             func(room string)
 	beforeFlushMeasure          func(room string)
-	afterBackfillRead           func(room string)
 	afterPublishRefused         func(room string)
 	afterStateLookup            func(room string)
 	beforeCloseBehindHeadLock   func(room string)
@@ -161,12 +163,14 @@ type serviceSeams struct {
 	afterRetireReserved         func(room string)
 	afterRetireLeft             func(room string)
 	awaitingRetirement          func(room string)
+	awaitingRecovery            func(room string)
 	awaitingLoads               func(room string)
 	bootstrapping               func(room string, state []byte)
 	inServiceTransaction        func(txn *crdt.Transaction)
 	pageCheckJudged             func(crdt.InsertedItem)
 	afterGuardedRefusal         func(room string, won []crdt.ID, err error)
 	beforePeerApply             func(room string)
+	beforeBehindCopy            func(room string)
 	beforeRowsBehindRead        func(room string)
 	beforeRowsBehindDecode      func(room string)
 }
@@ -181,8 +185,23 @@ func runHook[T any](hook func(T), value T) {
 // as a process that is killed leaves them.
 func (s *Service) LeaveOwedSettlementsAtStopForTest() { s.leaveOwedOnStop = true }
 
+// ShutCompactionQueueForTest ends the compaction queue, so that no compaction runs on its timer during what the
+// test measures. A room that closes still folds its updates.
+func (s *Service) ShutCompactionQueueForTest() { s.compactions.shutDown() }
+
 func (h *serviceSeams) excerptHooks() duty.WokenHooks {
 	return duty.WokenHooks{Waiting: h.excerptWaiting, Idle: h.excerptIdle}
+}
+
+func (h *serviceSeams) runBeforeSettleStart(room string) { runHook(h.beforeSettleStart, room) }
+
+func (h *serviceSeams) runAfterSettleLock(room string) { runHook(h.afterSettleLock, room) }
+
+func (h *serviceSeams) runAfterSettleVersionWrite(room string, err error) error {
+	if err != nil || h.afterSettleVersionWrite == nil {
+		return err
+	}
+	return h.afterSettleVersionWrite(room)
 }
 
 func (h *serviceSeams) runAfterEditNoticeIDs(ids []string) { runHook(h.afterEditNoticeIDs, ids) }
@@ -253,8 +272,6 @@ func (h *serviceSeams) runBeforeObserveUpdate(room string) { runHook(h.beforeObs
 
 func (h *serviceSeams) runBeforeFlushMeasure(room string) { runHook(h.beforeFlushMeasure, room) }
 
-func (h *serviceSeams) runAfterBackfillRead(room string) { runHook(h.afterBackfillRead, room) }
-
 func (h *serviceSeams) runAfterPublishRefused(room string) { runHook(h.afterPublishRefused, room) }
 
 func (h *serviceSeams) runAfterStateLookup(room string) { runHook(h.afterStateLookup, room) }
@@ -315,6 +332,8 @@ func (h *serviceSeams) runAfterRetireLeft(room string) { runHook(h.afterRetireLe
 
 func (h *serviceSeams) runAwaitingRetirement(room string) { runHook(h.awaitingRetirement, room) }
 
+func (h *serviceSeams) runAwaitingRecovery(room string) { runHook(h.awaitingRecovery, room) }
+
 func (h *serviceSeams) runAwaitingLoads(room string) { runHook(h.awaitingLoads, room) }
 
 func (h *serviceSeams) runInServiceTransaction(txn *crdt.Transaction) {
@@ -322,6 +341,8 @@ func (h *serviceSeams) runInServiceTransaction(txn *crdt.Transaction) {
 }
 
 func (h *serviceSeams) runBeforePeerApply(room string) { runHook(h.beforePeerApply, room) }
+
+func (h *serviceSeams) runBeforeBehindCopy(room string) { runHook(h.beforeBehindCopy, room) }
 
 func (h *serviceSeams) runBeforeRowsBehindRead(room string) { runHook(h.beforeRowsBehindRead, room) }
 

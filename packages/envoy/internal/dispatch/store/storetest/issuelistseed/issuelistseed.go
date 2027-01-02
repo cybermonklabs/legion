@@ -366,9 +366,6 @@ func (l *layout) stopDerivedTriggers(ctx context.Context, tx pgx.Tx) error {
 	if !l.derivedInBatches {
 		return nil
 	}
-	if err := tx.QueryRow(ctx, `select to_regprocedure('public.issue_resolved_recompute(text[],boolean)') is not null`).Scan(&l.derivedInBatches); err != nil || !l.derivedInBatches {
-		return err
-	}
 	return setDerivedTriggers(ctx, tx, "disable")
 }
 
@@ -481,12 +478,14 @@ func (l *layout) writeAccess(ctx context.Context, tx pgx.Tx) error {
 	}
 	_, err := tx.Exec(ctx, `
 		with appended as (
-			insert into events (project_key, seq, type, actor, payload, notify, published_at, created_at)
+			insert into events (project_key, seq, type, actor, payload, notify, created_at)
 			select $1, change.seq, 'project.access_changed', $3::jsonb,
-			       jsonb_build_object('project', $1::text, 'change', change.name), false, change.at, change.at
+			       jsonb_build_object('project', $1::text, 'change', change.name), false, change.at
 			from (values (1, $4::text, $6::timestamptz), (2, $5::text, $6::timestamptz + interval '1 minute')) change (seq, name, at)
 			order by change.seq
-			returning id, seq
+			returning id, created_at, seq
+		), appended_delivery as (
+			insert into event_delivery_state (id, published_at) select id, created_at from appended
 		), project as (
 			update projects set last_seq = 2 where key = $1
 		)
@@ -629,10 +628,6 @@ func copyIssues(ctx context.Context, tx pgx.Tx, rows [][]any) error {
 const taskProgressRule = "paragraph-task-markers-v1"
 
 func (l *layout) writeTaskProgressRules(ctx context.Context, tx pgx.Tx) error {
-	var stamps bool
-	if err := tx.QueryRow(ctx, `select to_regclass('issue_task_progress_rules') is not null`).Scan(&stamps); err != nil || !stamps {
-		return err
-	}
 	written, err := tx.Exec(ctx, `
 		insert into issue_task_progress_rules (issue_key, counted_version, rule)
 		select key, tasks_version, $2 from issues where project_key = any($1)`, l.corpus.ProjectKeys(), taskProgressRule)
@@ -766,42 +761,46 @@ func (l *layout) writeEvents(ctx context.Context, tx pgx.Tx) error {
 }
 
 const eventsStatement = `
-	insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
-	select p.issue_key, p.seq, p.type,
-	       case p.type when 'issue.claimed' then i.claimed_by when 'child.added' then c.created_by else i.created_by end,
-	       case p.type
-	           when 'child.added' then jsonb_build_object('child_key', p.child_key)
-	           when 'issue.claimed' then jsonb_build_object(
-	               'key', i.key, 'status', i.status, 'repo', i.repo, 'resolved_repo', coalesce(i.repo, pr.default_repo),
-	               'claim', jsonb_build_object('actor', i.claimed_by, 'at', i.claimed_at), 'reason', 'claimed')
-	           else jsonb_build_object(
-	               'key', i.key, 'project', i.project_key, 'number', i.number, 'title', i.title, 'status', p.status,
-	               'priority', i.priority, 'rank', i.rank, 'labels', to_jsonb(i.labels), 'parent', i.parent_key,
-	               'blocked_by', coalesce(links.keys, '[]'::jsonb), 'route', i.route, 'repo', i.repo,
-	               'assignee', i.assignee, 'claim', null, 'external_links', '[]'::jsonb,
-	               'components', case when ic.issue_key is null
-	                   then '{"mode":"inherit","ids":[],"unknown":[],"reason":null,"inherited_from":null}'::jsonb
-	                   else jsonb_build_object('mode', ic.mode, 'ids', coalesce(members.ids, '[]'::jsonb),
-	                       'unknown', '[]'::jsonb, 'reason', ic.reason, 'inherited_from', null) end,
-	               'due_date', null, 'created_by', i.created_by, 'created_at', i.created_at, 'updated_at', p.at,
-	               'closed_at', p.closed_at, 'primary_artifact_id', '', 'last_seq', p.seq)
-	               || case when p.changed is null then '{}'::jsonb else jsonb_build_object('changed', to_jsonb(p.changed)) end
-	       end,
-	       false, p.at, p.at
-	from issuelistseed_events p
-	join issues i on i.key = p.issue_key
-	join projects pr on pr.key = i.project_key
-	left join issues c on c.key = p.child_key
-	left join issue_components ic on ic.issue_key = i.key
-	left join lateral (
-		select jsonb_agg(l.target_key order by l.target_key) as keys
-		from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'
-	) links on true
-	left join lateral (
-		select jsonb_agg(m.component_id order by m.component_id) as ids
-		from issue_component_members m where m.issue_key = i.key
-	) members on true
-	order by p.n`
+	with written as (
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select p.issue_key, p.seq, p.type,
+		       case p.type when 'issue.claimed' then i.claimed_by when 'child.added' then c.created_by else i.created_by end,
+		       case p.type
+		           when 'child.added' then jsonb_build_object('child_key', p.child_key)
+		           when 'issue.claimed' then jsonb_build_object(
+		               'key', i.key, 'status', i.status, 'repo', i.repo, 'resolved_repo', coalesce(i.repo, pr.default_repo),
+		               'claim', jsonb_build_object('actor', i.claimed_by, 'at', i.claimed_at), 'reason', 'claimed')
+		           else jsonb_build_object(
+		               'key', i.key, 'project', i.project_key, 'number', i.number, 'title', i.title, 'status', p.status,
+		               'priority', i.priority, 'rank', i.rank, 'labels', to_jsonb(i.labels), 'parent', i.parent_key,
+		               'blocked_by', coalesce(links.keys, '[]'::jsonb), 'route', i.route, 'repo', i.repo,
+		               'assignee', i.assignee, 'claim', null, 'external_links', '[]'::jsonb,
+		               'components', case when ic.issue_key is null
+		                   then '{"mode":"inherit","ids":[],"unknown":[],"reason":null,"inherited_from":null}'::jsonb
+		                   else jsonb_build_object('mode', ic.mode, 'ids', coalesce(members.ids, '[]'::jsonb),
+		                       'unknown', '[]'::jsonb, 'reason', ic.reason, 'inherited_from', null) end,
+		               'due_date', null, 'created_by', i.created_by, 'created_at', i.created_at, 'updated_at', p.at,
+		               'closed_at', p.closed_at, 'primary_artifact_id', '', 'last_seq', p.seq)
+		               || case when p.changed is null then '{}'::jsonb else jsonb_build_object('changed', to_jsonb(p.changed)) end
+		       end,
+		       false, p.at
+		from issuelistseed_events p
+		join issues i on i.key = p.issue_key
+		join projects pr on pr.key = i.project_key
+		left join issues c on c.key = p.child_key
+		left join issue_components ic on ic.issue_key = i.key
+		left join lateral (
+			select jsonb_agg(l.target_key order by l.target_key) as keys
+			from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by'
+		) links on true
+		left join lateral (
+			select jsonb_agg(m.component_id order by m.component_id) as ids
+			from issue_component_members m where m.issue_key = i.key
+		) members on true
+		order by p.n
+		returning id, created_at
+	)
+	insert into event_delivery_state (id, published_at) select id, created_at from written`
 
 func (l *layout) writePins(ctx context.Context, tx pgx.Tx) error {
 	rows := make([][]any, len(l.pins))

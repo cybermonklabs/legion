@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
+import { partsAskedIn } from "../../test/issue-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
@@ -24,6 +25,7 @@ import {
   handoffBody,
   ISSUE,
   issueBody,
+  issueReadBody,
   issueResultsBody,
   messageBody,
   needsChangeBody,
@@ -109,8 +111,6 @@ function answerFor(
       const sent = typeof body === "string" ? (JSON.parse(body) as { markdown?: unknown }) : {};
       return response({ markdown: typeof sent.markdown === "string" ? sent.markdown : "" });
     }
-    case "GET /api/v1/issues/resolve":
-      return response({ key: ISSUE });
     case "POST /api/v2/issues":
       return response({ ...issueBody("DSP-216"), created: true }, 201);
     case "GET /api/v1/issues":
@@ -140,7 +140,7 @@ function answerFor(
       return page({ key: "DSP", name: "Dispatch", created_at: AT });
     case "POST /api/v2/projects":
       return response({ key: "CORE", name: "Core", created_at: AT }, 201);
-    case "POST /api/v1/priorities":
+    case "POST /api/v2/priorities":
       return response({ id: "priority", title: "A priority" }, 201);
     case "GET /api/v2/priorities":
       return response(prioritiesBody());
@@ -148,8 +148,8 @@ function answerFor(
       return response(fakeSearchResponse([]));
     case "GET /api/v1/whoami":
       return response({ kind: "agent", owner: "person@example.com", session: SESSION });
-    case "GET /api/v1/agents":
-      return response([]);
+    case "GET /api/v2/agents/states":
+      return page();
     case "POST /api/v2/deploys":
       return response(deployBody(), 201);
     case "GET /api/v2/deploys":
@@ -181,6 +181,8 @@ function answerFor(
       });
     case "GET /api/v1/references":
       return response({ node: { kind: "issue", id: ISSUE }, edges: [] });
+    case "GET /api/v2/references":
+      return response({ node: { kind: "issue", id: ISSUE }, items: [], total: 0 });
     case "GET /api/v2/me/inbox":
       return response({
         items: [],
@@ -267,8 +269,9 @@ function answerFor(
         return response(needsChangeBody(segments[3] ?? ISSUE, sent));
       }
     }
-    if (rest === "" && (method === "GET" || method === "PATCH")) {
-      return response(issueBody(segments[3]));
+    if (rest === "" && method === "PATCH") return response(issueBody(segments[3]));
+    if (segments[1] === "v2" && rest === "" && method === "GET") {
+      return response(issueReadBody(segments[3], partsAskedIn(query)));
     }
     if (rest === "claim") {
       return response({
@@ -278,6 +281,7 @@ function answerFor(
       });
     }
     if (rest === "events") return response([]);
+    if (rest === "asks" && query.has("dry_run")) return response({ id: UUID, outcome: "passed" });
     if (rest === "asks" && method === "POST") return response(askBody(), 201);
     if (rest === "asks") return response([]);
     if (rest === "comments" && method === "POST") return response(commentBody(), 201);
@@ -419,7 +423,9 @@ function answerFor(
         201
       );
     }
-    if (rest === "") return response(messageBody());
+    if (rest === "") {
+      return response(method === "GET" ? { message: messageBody(), replies: [] } : messageBody());
+    }
   }
   if (segments[2] === "projects" && segments.length >= 4) {
     if (segments[1] === "v2" && rest === "artifacts" && method === "GET") {
@@ -436,7 +442,7 @@ function answerFor(
         { id: UUID, seq: 1, attestation: { predicate: { check: "ci/one", verdict: "pass" } } },
         201
       );
-    if (rest === "related") {
+    if (rest === "related-searches") {
       return response({ outcome: "none", search: "meaning_and_keywords", related: [] });
     }
     if (rest === "legion/daemon")
@@ -662,9 +668,9 @@ const writeVariants = [
   {
     tool: "dispatch_api",
     args: {
-      path: "/api/v1/priorities",
+      path: "/api/v2/priorities",
       method: "POST",
-      body: JSON.stringify({ kind: "company", title: "A priority" }),
+      body: JSON.stringify({ title: "A priority" }),
     },
   },
   ...conversationEdits,
@@ -688,7 +694,7 @@ test("every write reports recipients", async () => {
         const records =
           method !== "GET" &&
           !pathname.includes("/markdown-") &&
-          !pathname.endsWith("/related") &&
+          !pathname.endsWith("/related-searches") &&
           !pathname.endsWith("/delivery-rank") &&
           !pathname.endsWith("/dry-run");
         if (!records) return answer;

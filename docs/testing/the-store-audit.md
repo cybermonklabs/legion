@@ -28,7 +28,6 @@ Each target starts two hubs.
 - **The full hub** holds what the three makers made: `envoy-infra buckets create`, the topology table and a start of the hub's session listener.
   There the process must ask for at least its floor of stores and name none as missing.
   The webhook listener also runs with `ENVOY_CI_EVENTS` taken from that hub, where it must make nothing, and must name the stream if it stops or does not serve.
-  The listener beside Dispatch is also started there under a `dispatch` entry, where it must end at its start and say that it may not read who serves a group of roles.
 
 - **The start hub** holds only the eight stores that may hold up a start, one of them `KV_envoy_listener`, for a listener's delivery lease.
   There the process must serve and do its work, also with a grant that names no other store but those of the role service (`natsgrant.RoleServiceStores`).
@@ -68,9 +67,11 @@ Later pins do not wait for it.
 
 It watches each start for 75 or 120 seconds and removes each store that the process uses in a run of its own.
 Each process but Dispatch with the roles `api,rooms` also has a run with the variable unset, where it must make a store.
+The audit lowers every store of the full hub to two copies before that run, and a listener with the variable unset raises them again at its start, so it may serve only after some seconds.
+Where the stores have all their copies, it serves at once.
 Those runs pass Bazel's cap for one test case, so the check runs with `go test` behind the build tag `storerelease`.
 
-`worker` runs on the build with the tag `testhooks` and with the four settings `DISPATCH_TEST_*`, which make its periods short enough to watch.
+`worker` runs on the build with the tag `testhooks` and with the three settings `DISPATCH_TEST_*`, which make its periods short enough to watch.
 One full run and one run on the start hub use production's build with none of them.
 On the full hub, production's build must ask for no store that the other build did not ask for, since no run without one store would cover it.
 
@@ -96,7 +97,7 @@ On the full hub, production's build must ask for no store that the other build d
    ```sh
    "$LEGION_REMOTE_TEST" --ref "$commit" --class build-nosandbox-spot --shm 4Gi --mem 16Gi --out "$log" \
      --input "nats-server=$object#$generation@$sha256" \
-     --sh 'chmod +x "$RT_INPUTS/nats-server" && STOREAUDIT_NATS_SERVER="$RT_INPUTS/nats-server" go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) ./internal/storeaudit -tags storerelease -run "^TestReleaseCheckOfDispatchsWorker$" -timeout 900s -count 1 -v'
+     --sh 'chmod +x "$RT_INPUTS/nats-server" && STOREAUDIT_NATS_SERVER="$RT_INPUTS/nats-server" go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) ./internal/storeaudit -tags storerelease,testhooks -run "^TestReleaseCheckOfDispatchsWorker$" -timeout 900s -count 1 -v'
    ```
 
 4. Read the three lines that the test prints, each one JSON value after its title.
@@ -149,7 +150,7 @@ A store that the process needs and does not name fails the check, though the tes
 
    ```sh
    mkdir -p "$grants"
-   go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) ./internal/storeaudit -tags storerelease -run '^TestPrintTheTreesGrants$' -count 1 -v |
+   go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) ./internal/storeaudit -tags storerelease,testhooks -run '^TestPrintTheTreesGrants$' -count 1 -v |
      sed -n 's/.*storeaudit grant \([^ ]*\) /\1 /p' |
      while read -r machine grant; do printf '%s\n' "$grant" >"$grants/$machine.json"; done
    ```
@@ -198,7 +199,7 @@ Before a deployment gives a process such a value:
   Only an alert on the hub's own answers finds it.
 
 - A difference between a row of the topology table and the settings of the code that owns the store.
-  `envoy-infra topology check` against the deployment's hub shows it.
+  `envoy-infra topology check` against the deployment's hub shows it, with the `--set` that names the hub's servers.
 
 - A store that the hub's session listener makes after it serves and that `bus.ListenerBuckets()` does not list.
   The full hub can lack it, since its fill waits for that list and for the listener to serve.

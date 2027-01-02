@@ -51,6 +51,9 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 		ownedEffect(func(ctx context.Context, _ record.OutboxRow, p record.CoreOutage) error {
 			return r.coreOutage(ctx, p)
 		}, outboxkit.Retry{Permanent: dispatchWriteRefused, RouteWait: true}),
+		effect(r, func(ctx context.Context, row record.OutboxRow, p record.OutstandingDeliveryCheckRead) error {
+			return r.readOutstandingDeliveryChecks(ctx, row.Issue, p)
+		}, none),
 
 		validated(r, r.validatePhaseEnded, r.phaseEnded, none),
 		validated(r, r.validateHookPrompt, r.hookPrompt, outboxkit.Retry{Permanent: hookPromptUndelivered}),

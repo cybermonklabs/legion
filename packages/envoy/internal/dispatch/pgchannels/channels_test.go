@@ -46,7 +46,6 @@ var entries = map[string]entry{
 	"dispatch_deploy_fan_out":         {},
 	"dispatch_edit_notices":           {},
 	"dispatch_embeddings":             {},
-	"dispatch_events":                 {},
 	"dispatch_excerpts_owed":          {},
 	"dispatch_github_authority":       {},
 	"dispatch_legion_settings":        {},
@@ -79,6 +78,10 @@ var entries = map[string]entry{
 	"dispatch_duty_holds": {
 		sends: []string{"split_part(name, ':', 1)"}, form: `[a-z-]+`,
 		why: "a hold's name up to its first colon, which duty.TryHold's rule keeps fixed: whom a hold is for stands after it",
+	},
+	"dispatch_event_commits": {
+		sends: []string{"stamps"}, form: `\[\[[0-9]+,[0-9]+,[0-9]+\](?:,\[[0-9]+,[0-9]+,[0-9]+\])*\]`,
+		why: "of each event just committed, its number in the one log of all projects and the moments it was written and committed",
 	},
 	"dispatch_github_read_attempts": {
 		sends: []string{"new.read"}, form: `webhook_redelivery|architecture_import|delivery_reconcile|ci_reconcile`,
@@ -114,6 +117,7 @@ var entries = map[string]entry{
 
 // unsent holds the channels that a constant names and nothing in the server notifies, with the reason.
 var unsent = map[string]string{
+	"dispatch_events":             "a process wakes its own readers of the event log on it (events.LogWaker), and no connection of the server listens on it",
 	"dispatch_search_items_queue": "a process wakes its own loops on it (events.LogWaker), and no connection listens on it",
 	"dispatch_test_block_index":   "only a test build listens on it",
 }
@@ -169,7 +173,7 @@ func serverSources(t *testing.T) map[string][]byte {
 	t.Helper()
 	const root = "../../../../.."
 	files := map[string][]byte{}
-	if err := filepath.WalkDir(root+"/packages/envoy", func(at string, found fs.DirEntry, err error) error {
+	visit := func(at string, found fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -189,8 +193,11 @@ func serverSources(t *testing.T) map[string][]byte {
 		}
 		files[name], err = os.ReadFile(at)
 		return err
-	}); err != nil {
-		t.Fatalf("read the server's sources: %v", err)
+	}
+	for _, tree := range []string{"/packages/envoy", "/dispatch"} {
+		if err := filepath.WalkDir(root+tree, visit); err != nil {
+			t.Fatalf("read the server's sources: %v", err)
+		}
 	}
 	return withoutTestPackages(files)
 }
@@ -255,8 +262,8 @@ func TestEachChannelCarriesOnlyWhatItsEntryAllows(t *testing.T) {
 			"workflowstore/write.go sends {write.Issue} on dispatch_workflow_runs"},
 		{"a project's key in a state's announcement", "legion/store.go", ", id::text) from recorded", ", $1) from recorded",
 			"legion/store.go sends {project} on dispatch_legion_state"},
-		{"a repository's name in the window's wake", "delivery/window_mergeable.go", "`select pg_notify($1, '')`, mergewindow.MergeWindowChannel", "`select pg_notify($1, $2)`, mergewindow.MergeWindowChannel, target.repo",
-			"delivery/window_mergeable.go sends {target.repo} on dispatch_merge_window"},
+		{"a repository's name in the refresh's wake", "delivery/window_facts.go", "`select pg_notify($1, '')`, MergeWindowRefreshChannel", "`select pg_notify($1, $2)`, MergeWindowRefreshChannel, e.repo",
+			"delivery/window_facts.go sends {e.repo} on dispatch_merge_window_refresh"},
 		{"a page's state without its seal", "docs/room_sync.go", "documentAwarenessChannel, sealed", "documentAwarenessChannel, body",
 			"docs/room_sync.go sends {body} on dispatch_doc_awareness"},
 		{"a person's login in a hold's release", "duty/hold.go", "split_part(name, ':', 1)) from released", "name) from released",
@@ -269,14 +276,14 @@ func TestEachChannelCarriesOnlyWhatItsEntryAllows(t *testing.T) {
 			"legion/store.go runs \"NOTIFY dispatch_legion_settings\": send with pg_notify"},
 		{"a NOTIFY put together at run time", "legion/store.go", "`select pg_notify($1, '')`, SettingsChannel", "fmt.Sprintf(`notify %s, '%s'`, SettingsChannel, project)",
 			"legion/store.go runs \"notify %s\": send with pg_notify"},
-		{"a NOTIFY that a block in Go text puts together", "legion/store.go", "`select pg_notify($1, '')`, SettingsChannel", "`do $$ begin execute 'notify dispatch_events, ' || quote_literal('`+project+`'); end $$`",
-			"legion/store.go runs \"notify dispatch_events\": send with pg_notify"},
+		{"a NOTIFY that a block in Go text puts together", "legion/store.go", "`select pg_notify($1, '')`, SettingsChannel", "`do $$ begin execute 'notify dispatch_delivery_intents, ' || quote_literal('`+project+`'); end $$`",
+			"legion/store.go runs \"notify dispatch_delivery_intents\": send with pg_notify"},
 		{"a NOTIFY on a channel added at run time", "legion/store.go", "`select pg_notify($1, '')`, SettingsChannel", "`notify `+channel",
 			"legion/store.go runs \"notify {channel}\": send with pg_notify"},
 		{"a NOTIFY on a channel whose end is added at run time", "legion/store.go", "`select pg_notify($1, '')`, SettingsChannel", "`NOTIFY dispatch_`+project+`, 'x'`",
 			"legion/store.go runs \"NOTIFY dispatch_{project}\": send with pg_notify"},
-		{"a channel that only an argument names", "delivery/window_mergeable.go", "`select pg_notify($1, '')`, mergewindow.MergeWindowChannel", "`select pg_notify(channel, '') from unnest($1::text[]) channel`, mergewindow.MergeWindowChannel",
-			"delivery/window_mergeable.go sends nothing on channel, a channel with no entry"},
+		{"a channel that only an argument names", "delivery/window_facts.go", "`select pg_notify($1, '')`, MergeWindowRefreshChannel", "`select pg_notify(channel, '') from unnest($1::text[]) channel`, MergeWindowRefreshChannel",
+			"delivery/window_facts.go sends nothing on channel, a channel with no entry"},
 		{"a channel that only SetServing's caller names", "../../cmd/dispatch/ci_lane.go", "event, delivery.MergeWindowRefreshChannel,", `event, "dispatch_planted_wake",`,
 			"cmd/dispatch/ci_lane.go sends nothing on dispatch_planted_wake, a channel with no entry"},
 		{"an exemption that nothing needs", "cievents/serving.go", "pg_notify(channel, '') from unnest($1::text[]) channel", "pg_notify($1, '')",
@@ -311,13 +318,13 @@ func TestEachChannelCarriesOnlyWhatItsEntryAllows(t *testing.T) {
 	}
 
 	for _, plant := range []struct{ body, fault string }{
-		{"plpgsql as $$ begin perform pg_notify('dispatch_events', key); end $$", "planted_notify(text) sends key on dispatch_events"},
-		{"sql begin atomic select pg_notify('dispatch_events', key); end", "planted_notify(text) sends key on dispatch_events"},
-		{"plpgsql as $$ begin notify dispatch_events, 'QUILL-7'; end $$", `planted_notify(text) runs "notify dispatch_events": send with pg_notify`},
-		{"plpgsql as $$ begin execute 'notify dispatch_events, ' || quote_literal(key); end $$", `planted_notify(text) runs "notify dispatch_events": send with pg_notify`},
-		{"plpgsql as $$ begin execute 'notify ' || quote_ident('dispatch_events') || ', ' || quote_literal(key); end $$", `planted_notify(text) runs "notify ": send with pg_notify`},
-		{"plpgsql as $$ begin execute $text$notify dispatch_events, $text$ || quote_literal(key); end $$", `planted_notify(text) runs "notify dispatch_events": send with pg_notify`},
-		{"plpgsql as $$ begin execute format('notify %I, %L', 'dispatch_events', key); end $$", `planted_notify(text) runs "notify %I": send with pg_notify`},
+		{"plpgsql as $$ begin perform pg_notify('dispatch_delivery_intents', key); end $$", "planted_notify(text) sends key on dispatch_delivery_intents"},
+		{"sql begin atomic select pg_notify('dispatch_delivery_intents', key); end", "planted_notify(text) sends key on dispatch_delivery_intents"},
+		{"plpgsql as $$ begin notify dispatch_delivery_intents, 'QUILL-7'; end $$", `planted_notify(text) runs "notify dispatch_delivery_intents": send with pg_notify`},
+		{"plpgsql as $$ begin execute 'notify dispatch_delivery_intents, ' || quote_literal(key); end $$", `planted_notify(text) runs "notify dispatch_delivery_intents": send with pg_notify`},
+		{"plpgsql as $$ begin execute 'notify ' || quote_ident('dispatch_delivery_intents') || ', ' || quote_literal(key); end $$", `planted_notify(text) runs "notify ": send with pg_notify`},
+		{"plpgsql as $$ begin execute $text$notify dispatch_delivery_intents, $text$ || quote_literal(key); end $$", `planted_notify(text) runs "notify dispatch_delivery_intents": send with pg_notify`},
+		{"plpgsql as $$ begin execute format('notify %I, %L', 'dispatch_delivery_intents', key); end $$", `planted_notify(text) runs "notify %I": send with pg_notify`},
 	} {
 		if _, err := database.Pool.Exec(testwait.Context(t), "create function planted_notify(key text) returns void language "+plant.body); err != nil {
 			t.Fatalf("plant a function that sends a key: %v", err)

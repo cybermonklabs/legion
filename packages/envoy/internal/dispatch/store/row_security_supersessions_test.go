@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -99,7 +101,7 @@ func TestASupersessionIsReadByWhoeverSeesBothResults(t *testing.T) {
 			if build.earlier {
 				contentWant(t, database, supersessionKeys, bothSeen+": - -; "+earlierHidden+": - -; "+laterHidden+": - -")
 				changeRow(t, database, `alter table check_results enable trigger user; alter table check_result_supersessions enable trigger user`)
-				changeRow(t, database, unpauseKeyFill)
+				changeRow(t, database, `update key_fill_control set paused = false`)
 				fillRowSecurityKeys(t, database)
 			}
 			if build.target {

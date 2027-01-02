@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -414,7 +415,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		map[string]any{"body": "The **checks** at dispatch://" + serving + "/artifact/" + named.Slug + " serve the spec."}, http.StatusCreated)
 
 	sent := apitest.DecodeBody[conversations.BroadcastReadForTest](t, write("the broadcast read, for the message it sent", http.MethodGet,
-		"/api/v1/broadcasts/"+w.Values["broadcast"], nil, http.StatusOK))
+		"/api/v2/broadcasts/"+w.Values["broadcast"], nil, http.StatusOK))
 	if len(sent.Recipients) == 0 {
 		t.Fatalf("seed a reply to the broadcast's message: the broadcast reached no session")
 	}
@@ -436,12 +437,12 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 
 	spec := "dispatch://" + issue + "/spec"
 	lens := apitest.DecodeBody[issues.LensInvokedForTest](t, write("a lens on the spec, with its verdict and a finding", http.MethodPost,
-		"/api/v1/issues/"+issue+"/lenses", map[string]any{
+		"/api/v2/issues/"+issue+"/lenses", map[string]any{
 			"on": spec, "kind": "trade-off", "verdict": "Keep **one** region.",
 			"findings": []string{"A second region *doubles* the cost."},
 		}, http.StatusCreated))
 	premortem := apitest.DecodeBody[issues.LensInvokedForTest](t, write("a pre-mortem on the spec", http.MethodPost,
-		"/api/v1/issues/"+issue+"/lenses", map[string]any{
+		"/api/v2/issues/"+issue+"/lenses", map[string]any{
 			"on": spec, "kind": graphstore.LensKindPreMortem, "verdict": "The *migration* is the risk.",
 			"triggered_by": lens.Address,
 		}, http.StatusCreated))
@@ -542,7 +543,7 @@ func (w *DriveWorld) seedFooterBodies(
 		}, http.StatusCreated)
 	write("a message ending with the agent's footer", http.MethodPost, "/api/v1/issues/"+issue+"/messages",
 		map[string]any{"body": "A message the agent signs." + apitest.AgentFooter}, http.StatusCreated)
-	w.As(t, apitest.DrivePerson, http.MethodPost, "/api/v1/broadcasts", map[string]any{
+	w.As(t, apitest.DrivePerson, http.MethodPost, "/api/v2/broadcasts", map[string]any{
 		"body": "Report your state, signed." + apitest.AgentFooter, "delivery": "btw", "session_ids": []string{apitest.DriveSession},
 	}, http.StatusCreated)
 	write("a comment naming the spec whole and ending with the agent's footer", http.MethodPost,
@@ -646,11 +647,12 @@ func (w *DriveWorld) publishPersonWords(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
+	wake := hubtest.Wakes(t, w.Raw, events.EventsChannel)[0]
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: w.Raw, Publisher: apitest.AcceptingPublisher{}, Broker: events.NewBroker(),
-			Listen: w.Raw.Pool.Listener, RoleClaims: apitest.UnclaimedRoles{}, Sessions: apitest.UnclaimedRoles{},
+			Listen: w.Raw.Pool.Listener, Events: wake, RoleClaims: apitest.UnclaimedRoles{}, Sessions: apitest.UnclaimedRoles{},
 			Intents: api.ServerBackgroundForTest(w.Rig.Served).RelayIntent,
 		}).Run(ctx)
 	}()
@@ -663,7 +665,7 @@ func (w *DriveWorld) publishPersonWords(t *testing.T) {
 		func() (int, bool) {
 			var unpublished int
 			if err := w.Raw.Pool.QueryRow(context.Background(), `
-				select count(*) from events
+				select count(*) from event_delivery
 				where published_at is null
 				  and type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved')
 			`).Scan(&unpublished); err != nil {

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A cold migration of Dispatch's migration set may now take 40 s in `ci`, in place of 20 s, and a new baseline is due at 24 s, in place of 12 s. With the calibration in force, `coldmigration_test` fails above 1,789,000 blocks, in place of 1,211,000.
+time: 2027-01-01T12:15:00Z
+custom:
+  Issue: INFRA-10147

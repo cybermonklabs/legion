@@ -43,3 +43,15 @@ func websocketTLS(t *testing.T) (string, *tls.Config) { //nolint:unused,nolintli
 	require.True(t, roots.AppendCertsFromPEM(certPEM))
 	return dir, &tls.Config{RootCAs: roots, ServerName: "nats.internal.example", MinVersion: tls.VersionTLS12}
 }
+
+func websocketTLSSecret(t *testing.T) (map[string]string, *tls.Config) { //nolint:unused,nolintlint // used by the hubkind and natslive tests
+	t.Helper()
+	dir, only := websocketTLS(t)
+	files := map[string]string{}
+	for _, name := range []string{"tls.crt", "tls.key"} {
+		text, err := os.ReadFile(filepath.Join(dir, name))
+		require.NoError(t, err)
+		files[name] = string(text)
+	}
+	return files, only
+}

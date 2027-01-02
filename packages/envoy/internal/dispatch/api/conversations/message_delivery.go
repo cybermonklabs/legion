@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -114,7 +115,7 @@ func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		attempt = settled
 		return settled.State != model.DeliveryStatePending, nil
 	})
-	core.WriteJSON(w, http.StatusCreated, attempt)
+	routing.WriteJSON(w, http.StatusCreated, attempt)
 }
 
 func (s *Server) commitMessageRetryIntent(
@@ -237,7 +238,7 @@ func (s *Server) acceptDelivery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	storedAt, elapsedMs := acceptTimingOf(input.EnvoyStoredAt, input.PluginReceiptToAcceptMS)
-	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, input.FirstHandling, nil)
+	s.acceptDeliveryAs(w, r, actor, storedAt, elapsedMs, acceptReceipt{token: input.FirstHandling}, nil)
 }
 
 func messageIntentNamesSession(ctx context.Context, q core.Queryer, message model.Message, attempt int, session string) (bool, error) {
@@ -308,6 +309,7 @@ type directSendReceiptReader interface {
 }
 
 type acceptReceipt struct {
+	saved      bool
 	token      string
 	receivedAt time.Time
 	eventID    string
@@ -316,7 +318,7 @@ type acceptReceipt struct {
 
 type repeatedAcceptAnswer func(w http.ResponseWriter, r *http.Request, tx pgx.Tx, message model.Message, number int)
 
-func (s *Server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, storedAt time.Time, elapsedMs float64, token string, repeated repeatedAcceptAnswer) {
+func (s *Server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor model.Actor, storedAt time.Time, elapsedMs float64, receipt acceptReceipt, repeated repeatedAcceptAnswer) {
 	number, err := strconv.Atoi(r.PathValue("attempt"))
 	if err != nil || number < 1 || !core.FitsIntegerColumn(number) {
 		core.WriteError(w, r, apicode.MessageNotFound, "message delivery not found")
@@ -336,7 +338,7 @@ func (s *Server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, acceptReceipt{token: token}, repeated)
+	s.acceptDeliveryLocked(w, r, actor, message, number, storedAt, elapsedMs, receipt, repeated)
 }
 
 func (s *Server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, actor model.Actor, message model.Message, number int, storedAt time.Time, elapsedMs float64, receipt acceptReceipt, repeated repeatedAcceptAnswer) {
@@ -442,6 +444,7 @@ func (s *Server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 			fmt.Sprintf("attempt %d failed, and only a pending, sent or queued attempt is taken as the session's turn", number))
 		return
 	}
+	fresh = fresh || receipt.saved
 	if !fresh {
 		stale := func() {
 			core.WriteError(w, r, apicode.AcceptStale, fmt.Sprintf("attempt %d was requested more than a minute ago", number))
@@ -516,14 +519,15 @@ func (s *Server) acceptDeliveryLocked(w http.ResponseWriter, r *http.Request, ac
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	committed := s.Deps.Events.CommitReturned()
 	accesslog.NoteDeliveryAccept(ctx, message.ID, storedAt, elapsedMs)
-	if s.DeliveryAcceptLatency != nil && accepted.AcceptedAt != nil {
+	if s.DeliveryAcceptLatency != nil && accepted.AcceptedAt != nil && !receipt.saved {
 		if elapsed := accepted.AcceptedAt.Sub(accepted.CreatedAt); elapsed >= 0 {
 			s.DeliveryAcceptLatency.Observe(elapsed.Seconds())
 		}
 	}
-	s.Publish(ctx, appended)
-	core.WriteJSON(w, http.StatusOK, AcceptedDelivery{MessageDelivery: accepted, Body: message.Body})
+	s.PublishAt(ctx, committed, appended)
+	routing.WriteJSON(w, http.StatusOK, AcceptedDelivery{MessageDelivery: accepted, Body: message.Body})
 }
 
 func lockDeliveredMessage(ctx context.Context, tx pgx.Tx, id string) error {
@@ -1066,7 +1070,7 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	}
 	s.Publish(r.Context(), events...)
 	s.PublishUnnamed(r.Context(), receipts...)
-	core.WriteJSON(w, status, response)
+	routing.WriteJSON(w, status, response)
 }
 
 func ReplyInputRefusal(input MessageReplyInput, body bool) error {

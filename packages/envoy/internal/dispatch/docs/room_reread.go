@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomwork"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -23,6 +24,8 @@ const (
 	roomWorkLimit      = 1_024
 	issueWorkPlaces    = 24
 )
+
+var roomRereadRetry = retry.Backoff{Base: 250 * time.Millisecond, Cap: 2 * time.Second}
 
 const currentRoomsStatement = `
 	select room.id::text,
@@ -100,21 +103,42 @@ func newRoomReread(service *Service) *roomReread {
 func (r *roomReread) start() (run func(ctx context.Context)) {
 	r.started.Store(true)
 	ticker := clock.NewTicker(r.service.clock, roomRereadInterval, false)
+	reread := r.service.roomFaults.AroundReread(r.pass)
 	return func(ctx context.Context) {
 		defer ticker.Stop()
 		var working sync.WaitGroup
 		defer working.Wait()
 		working.Go(func() { r.work.Run(ctx) })
 		working.Go(func() { r.keeper.run(poolguard.ForConcurrentWorker(ctx)) })
+		failures, stop := 0, func() bool { return true }
+		var again <-chan time.Time
+		pass := func() {
+			stop()
+			again = nil
+			err := reread(ctx)
+			if err == nil || ctx.Err() != nil {
+				failures = 0
+				return
+			}
+			failures++
+			wait := roomRereadRetry.Ceiling(failures)
+			r.service.log().Error("dispatch: reread the stored state of this process's document rooms", "error", err, "next_try_in", wait)
+			timer := r.service.clock.NewTimer(wait)
+			again, stop = timer.C(), timer.Stop
+		}
+		tick := r.service.roomFaults.AroundRereadTick(pass)
+		defer func() { stop() }()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-r.asked:
-				r.pass(ctx)
+				pass()
+			case <-again:
+				pass()
 			case <-ticker.C():
 				ticker.Took()
-				r.pass(ctx)
+				tick()
 				ticker.Next()
 			}
 		}
@@ -142,18 +166,12 @@ func (r *roomReread) put(key roomWorkKey, work roomWork) {
 	}
 }
 
-func (r *roomReread) pass(ctx context.Context) {
+func (r *roomReread) pass(ctx context.Context) error {
 	service := r.service
-	if service.roomFaults.RereadOff() {
-		return
-	}
 	started := time.Now()
 	rooms, err := service.readCurrentRooms(ctx, service.store.Pool, service.currentRoomNames())
 	if err != nil {
-		if ctx.Err() == nil {
-			service.log().Error("dispatch: reread the stored state of this process's document rooms; the next interval tries again", "error", err)
-		}
-		return
+		return err
 	}
 	r.keeper.reread(slices.Clone(rooms))
 	for _, room := range rooms {
@@ -162,9 +180,10 @@ func (r *roomReread) pass(ctx context.Context) {
 			continue
 		}
 		if err := r.work.PutWait(ctx, roomWorkKey{room: room.Room}, work); err != nil {
-			return
+			return err
 		}
 	}
+	return nil
 }
 
 func (r *roomReread) readAtLoad(ctx context.Context, q store.Queryer, room string, issue issueRead) (read issueRead, gone bool, err error) {
@@ -175,7 +194,8 @@ func (r *roomReread) readAtLoad(ctx context.Context, q store.Queryer, room strin
 	rooms, err := r.service.readCurrentRooms(ctx, q, []string{room})
 	if err != nil {
 		if ctx.Err() == nil {
-			r.service.log().Warn("dispatch: reread a document's stored state as its room loads; the next interval tries again", "room", room, "error", err)
+			r.service.log().Warn("dispatch: reread a document's stored state as its room loads; a reread of every room follows", "room", room, "error", err)
+			r.ask()
 		}
 		return issue, false, nil
 	}

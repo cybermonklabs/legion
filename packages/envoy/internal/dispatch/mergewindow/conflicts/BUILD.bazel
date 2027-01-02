@@ -41,6 +41,7 @@ go_test(
         "ancestry_test.go",
         "client_proxy_redaction_test.go",
         "client_redaction_boundary_test.go",
+        "client_unanswered_test.go",
         "commit_id_forms_test.go",
         "compare_batch_test.go",
         "export_hooks_test.go",
@@ -71,6 +72,7 @@ go_test(
         "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testexec",
     ],
 )

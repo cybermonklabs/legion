@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -177,10 +177,29 @@ func TestAnAcknowledgementRecordsOnlyItsOwnStoreAtTheOpenRevision(t *testing.T) 
 	wantRows(2)
 }
 
+func TestAnAcknowledgementAtEachAddressWritesTheStoresOneRecord(t *testing.T) {
+	t.Parallel()
+	issuer := apitest.NewServiceTokenIssuer(t)
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t), PrivacyStores: testserver.PrivacyTestStores()})
+	f.Project(t, "OPEN")
+	testserver.SeedPrivacyPreparation(t, f, "OPEN", "preparing", 8)
+	listed := privacyTestToken(t, issuer, apitest.PrivacyTestStoreSubject)
+	const public, internal = "/api/v2/projects/OPEN/privacy-state/acks/archive", "/api/internal/projects/OPEN/privacy/acks/archive"
+	for _, sent := range []struct{ path, held string }{{public, "held"}, {internal, "none"}, {public, "held"}} {
+		apitest.WantAccess(t, sent.held+" at "+sent.path, apitest.AgentRequest(t, f.Handler, http.MethodPut, sent.path,
+			map[string]any{"revision": 8, "held": sent.held}, listed), http.StatusOK, apicode.Code{})
+		var stored string
+		if err := f.Database.Pool.QueryRow(t.Context(), `
+			SELECT string_agg(held, ' ') FROM project_privacy_acks WHERE project_key = 'OPEN'`).Scan(&stored); err != nil || stored != sent.held {
+			t.Errorf("after %s at %s the project's acknowledgements hold %q (%v), want one record that holds %s", sent.held, sent.path, stored, err, sent.held)
+		}
+	}
+}
+
 func TestNoRouteWritesAPreparationBeforeTheSwitch(t *testing.T) {
 	t.Parallel()
 	issuer := apitest.NewServiceTokenIssuer(t)
-	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t), TestHooks: true, PrivacyStores: testserver.PrivacyTestStores()})
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t), TestHooks: true, PrivacyStores: testserver.PrivacyTestStores(), Register: apptest.RegisterModules})
 	f.Project(t, "TEST")
 	listed := privacyTestToken(t, issuer, apitest.PrivacyTestStoreSubject)
 	read := func() *httptest.ResponseRecorder {
@@ -190,15 +209,19 @@ func TestNoRouteWritesAPreparationBeforeTheSwitch(t *testing.T) {
 	apitest.WantAccess(t, "owner's switch stays disabled", f.Send(t, http.MethodPut, "/api/v2/projects/TEST/access",
 		map[string]any{"visibility": "private"}, apitest.AccessOwner), http.StatusConflict, apicode.PrivateSwitchUnavailable)
 	seen := 0
-	for _, route := range api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: f.Deps}))) {
+	visits := apptest.VisitsOfEntries(t, true, apptest.EveryRoute)
+	table := apptest.Table(true)
+	for _, route := range core.RoutesAndEntries(table) {
 		path := testserver.ReadOnlyProbePath(route.Pattern)
 		if strings.HasSuffix(path, "/privacy-state/acks/x") {
 			path = strings.TrimSuffix(path, "/x") + "/archive"
 		}
-		request := apitest.NewDispatchRequest(t, route.Method, path, testserver.RouteProbePayload(route), apitest.AccessOwner)
+		asked := testserver.AtPublicAddress(t, table, route, path, testserver.RouteProbePayload(route))
+		request := apitest.NewDispatchRequest(t, asked.Method, asked.Target, asked.Body, apitest.AccessOwner)
 		ctx, cancel := context.WithTimeout(request.Context(), 2*time.Second)
 		f.Handler.ServeHTTP(httptest.NewRecorder(), request.WithContext(ctx))
 		cancel()
+		visits.Add(route)
 		seen++
 		var count int
 		if err := f.Database.Pool.QueryRow(context.Background(), `SELECT count(*) FROM project_privacy_preparations`).Scan(&count); err != nil || count != 0 {

@@ -201,9 +201,9 @@ module dispatch_intake {
     intake' = intake, records' = records, owed' = owed, watch' = watch,
   }
 
-  /// Dispatch's publisher puts the next event of its log on the stream, once or, under its two
-  /// subject forms, twice (dispatch://INFRA-3862; consume.go's logDuplicate says both copies reach
-  /// the Dispatch durable).
+  /// Dispatch's publisher puts the next event of its log on the stream, once, or twice where it
+  /// sends an event again because it could not record the first send, and the stream's duplicate
+  /// window has ended (consume.go's logDuplicate logs the second copy).
   action publish(twice: bool): bool = all {
     published < log.length(),
     twice implies spent.copies < BUDGET.copies,

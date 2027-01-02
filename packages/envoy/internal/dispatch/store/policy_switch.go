@@ -16,7 +16,7 @@ var ErrRowSecurityNotReady = errors.New("nobody can be limited yet")
 
 type rowSecurityCondition func(context.Context, Queryer) ([]string, error)
 
-var rowSecurityConditions = []rowSecurityCondition{keyFillsLeft, partitionsLeftOpen, tablesLeftOpen(RowSecurityClasses), keyChecksMissing}
+var rowSecurityConditions = []rowSecurityCondition{requestRolesUnusable, keyFillsLeft, partitionsLeftOpen, tablesLeftOpen(RowSecurityClasses), keyChecksMissing}
 
 func keyChecksMissing(context.Context, Queryer) ([]string, error) {
 	return []string{"the database has no validated checks of the stored keys"}, nil
@@ -54,18 +54,11 @@ func RequireRowSecurity(ctx context.Context, tx pgx.Tx) error {
 }
 
 // RowSecurityGaps answers since when row security is on, null while it is off, and all that Dispatch finds in the way of
-// the first limited person, in words for the operator. RequireRowSecurity asks for less: it holds back what would show a
-// hidden row, and the rest is for the operator to wait for. A private project waits for none of it.
+// the first limited person, in words for the operator. RequireRowSecurity asks for less: it holds back only what would
+// show a hidden row, and the operator sees to the rest. A private project waits for none of it.
 func (s *Store) RowSecurityGaps(ctx context.Context) (since *time.Time, gaps []string, err error) {
 	return s.rowSecurityGaps(ctx, rowSecurityConditions)
 }
-
-const gapsBesideConditionsSQL = `select
-	array(select 'row security has been on for less than 24 hours'::text from public.row_security_switch where seen_at > now() - interval '24 hours')
-	|| array(select coalesce(
-			'the record of who used each session is complete only from ' || to_char(min(complete_from) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') || ' on, a time still to come',
-			'the record of who used each session has no start, which the first limited person needs')
-		from public.session_history_complete having count(*) filter (where complete_from <= now()) = 0)`
 
 func (s *Store) rowSecurityGaps(ctx context.Context, conditions []rowSecurityCondition) (since *time.Time, gaps []string, err error) {
 	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
@@ -77,11 +70,7 @@ func (s *Store) rowSecurityGaps(ctx context.Context, conditions []rowSecurityCon
 		if err != nil {
 			return err
 		}
-		var beside []string
-		if err := tx.QueryRow(ctx, gapsBesideConditionsSQL).Scan(&beside); err != nil {
-			return fmt.Errorf("read what the first limited person waits for: %w", err)
-		}
-		gaps = slices.Concat(gaps, missing, beside)
+		gaps = slices.Concat(gaps, missing)
 		return nil
 	})
 	return since, gaps, err

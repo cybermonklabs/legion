@@ -28,6 +28,7 @@ import { CardPlacesHeld } from "./card-stack";
 import { DecisionList } from "./DecisionCard";
 import { marginComposeKeptKey, marginComposeSendKey, useMargin } from "./margin-context";
 import { ThreadList } from "./ThreadList";
+import type { AnsweredAsksFailure } from "./useAnsweredAsks";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import type {
   DecisionMarginItem,
@@ -48,10 +49,11 @@ export interface MarginComposer {
 
 interface CommentsTabProps {
   actionFailures: ReadonlyMap<string, CommentActionFailure>;
+  answeredAsksFailure: AnsweredAsksFailure | undefined;
   answeredAsksPending: boolean;
   arriving: boolean;
   artifactSlug: string;
-  commentsError: boolean;
+  commentsError: Error | undefined;
   commentsFetching: boolean;
   commentsPending: boolean;
   decisions: readonly DecisionMarginItem[];
@@ -70,7 +72,6 @@ interface CommentsTabProps {
   onAction: (id: string, action: MarginItemAction) => void;
   onEdit: SaveCommentEdit;
   onRetryAction: () => void;
-  onRetryAnsweredAsk: (() => Promise<unknown>) | undefined;
   onRetryComments: () => Promise<unknown>;
   onSelectCard: (id: string, blockID: string | undefined) => void;
   onToggleThread: (key: string) => void;
@@ -169,13 +170,12 @@ export function MarginKeptDrafts({
           body={away.draft.body}
           drop={{ label: "Discard my draft", press: () => onDiscard(away) }}
           key={away.anchor === undefined ? "" : composerAnchorKey(away.anchor)}
-          lead={
-            away.anchor === undefined
-              ? "You wrote this draft on a saved version. It is kept here, and comes back in the next compose you open on this document:"
-              : `You wrote this draft${away.kind === undefined || away.kind === "comment" ? "" : ` as ${KIND_WORDS[away.kind]},`} for the words “${away.anchor.quote}”. It is kept here, and offered in the next compose you open on this document:`
-          }
           replacement={away.draft.replacement}
-        />
+        >
+          {away.anchor === undefined
+            ? "You wrote this draft on a saved version. It is kept here, and comes back in the next compose you open on this document:"
+            : `You wrote this draft${away.kind === undefined || away.kind === "comment" ? "" : ` as ${KIND_WORDS[away.kind]},`} for the words “${away.anchor.quote}”. It is kept here, and offered in the next compose you open on this document:`}
+        </DraftOffer>
       ))}
     </div>
   );
@@ -262,12 +262,12 @@ export function CommentsTab({
 }: CommentsTabProps): ReactNode {
   const { drawn, held, holdThroughPress } = useHeldThroughPress(current);
   const {
+    answeredAsksFailure,
     commentsError,
     decisions,
     foldedAskCount,
     historicalAsks,
     needsYou,
-    onRetryAnsweredAsk,
     resolvedThreads,
     threads,
   } = drawn;
@@ -311,15 +311,17 @@ export function CommentsTab({
         onPointerDownCapture={holdThroughPress}
       >
         {askRows}
-        {onRetryAnsweredAsk === undefined ? null : (
+        {answeredAsksFailure === undefined ? null : (
           <QueryError
+            error={answeredAsksFailure.error}
             message="Could not load this document's asks."
-            onRetry={onRetryAnsweredAsk}
+            onRetry={answeredAsksFailure.retry}
             retrying={answeredAsksPending}
           />
         )}
         {commentsError ? (
           <QueryError
+            error={commentsError}
             message="Could not load this document's comments."
             onRetry={onRetryComments}
             retrying={commentsFetching}

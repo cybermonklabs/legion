@@ -363,6 +363,9 @@ describe("sending pictures", () => {
   test("a reply to a direct message uploads its pictures to this session's own conversation", async () => {
     const message = "6f1f4bb8-8d3c-4a35-9a0e-3b9e7c1d2f40";
     const server = dispatch((pathname, init) => {
+      if (pathname === `/api/v1/messages/${message}`) {
+        return json({ message: { id: message, deliveries: [] }, replies: [] });
+      }
       if (pathname !== `/api/v1/messages/${message}/reply`) return undefined;
       const body = JSON.parse(String(init.body)) as { body: string };
       return json({ id: "reply-1", body: body.body, in_reply_to: message });
@@ -1046,7 +1049,7 @@ describe("reading pictures", () => {
     const bytes = png(16);
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
-      if (pathname === "/api/v1/issues/DSP-41") {
+      if (pathname === "/api/v2/issues/DSP-41") {
         return json({
           key: "DSP-41",
           title: "Pictures",
@@ -1130,7 +1133,7 @@ describe("reading pictures", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
       requests.push(pathname);
-      if (pathname === "/api/v1/issues/DSP-41") {
+      if (pathname === "/api/v2/issues/DSP-41") {
         return json({
           key: "DSP-41",
           title: "Pictures",
@@ -1236,7 +1239,7 @@ describe("reading pictures", () => {
       const fetched: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const { pathname } = new URL(String(url));
-        if (pathname === "/api/v1/issues/DSP-41") {
+        if (pathname === "/api/v2/issues/DSP-41") {
           return json({
             key: "DSP-41",
             title: "Pictures",

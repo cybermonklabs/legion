@@ -33,9 +33,9 @@ func newTestMemory(clock *testClock) *Memory {
 	return m
 }
 
-func mustAttempt(t *testing.T, ledger Ledger, dedupeKey, sessionID string, want Verdict) Attempt {
+func mustAttempt(t *testing.T, ledger Ledger, dedupeKey, sessionID string, want Verdict, intended ...Forward) Attempt {
 	t.Helper()
-	attempt, err := ledger.Attempt(dedupeKey, sessionID)
+	attempt, err := ledger.Attempt(dedupeKey, sessionID, intended...)
 	if err != nil {
 		t.Fatalf("Attempt(%q, %q): %v", dedupeKey, sessionID, err)
 	}

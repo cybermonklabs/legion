@@ -5,6 +5,8 @@ package apitest
 import (
 	"net/http/httptest"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 )
 
 const (
@@ -28,7 +30,7 @@ type LegionCredential struct {
 	Send    func(t *testing.T, method, path string, body map[string]any) *httptest.ResponseRecorder
 }
 
-func RequireRefused(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
+func RequireRefused(t *testing.T, response *httptest.ResponseRecorder, status int, code string, names ...string) RefusalAnswer {
 	t.Helper()
 	if code == "" {
 		t.Fatalf("RequireRefused needs a refusal code; an answer with no code is checked by its status alone")
@@ -36,9 +38,16 @@ func RequireRefused(t *testing.T, response *httptest.ResponseRecorder, status in
 	if response.Code != status {
 		t.Fatalf("status=%d body=%s, want %d %s", response.Code, response.Body.String(), status, code)
 	}
-	if refusal := DecodeBody[RefusalAnswer](t, response); refusal.Code != code {
+	refusal := DecodeBody[RefusalAnswer](t, response)
+	if refusal.Code != code {
 		t.Fatalf("status=%d body=%s, want %d %s", response.Code, response.Body.String(), status, code)
 	}
+	for _, name := range names {
+		if !graphstoretest.NamesAsAWord(refusal.Error, name) {
+			t.Errorf("the refusal %q does not name %q", refusal.Error, name)
+		}
+	}
+	return refusal
 }
 
 const LegionOtherProject = "OTH"

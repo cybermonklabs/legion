@@ -475,34 +475,28 @@ func LogStream(made nats.StreamConfig) nats.StreamConfig {
 	return cfg
 }
 
-// MailboxStream is the rig's ENVOY_MAILBOXES under identity: every native mailbox subject, three
-// copies on file, its oldest copies discarded beyond maxBytes so that a whole day's copies fit the
-// run's disk.
+// MailboxStream is the rig's ENVOY_MAILBOXES under identity: the stream that topology declares, but with its
+// oldest copies discarded beyond maxBytes, so that a whole day's copies fit the run's disk.
 func MailboxStream(maxBytes int64, identity string) nats.StreamConfig {
-	return nats.StreamConfig{
-		Name:      native.MailboxStream,
-		Subjects:  []string{native.SessionMailboxPrefix + ">", native.RoleMailboxPrefix + ">", native.MailboxFencePrefix + ">"},
-		Retention: nats.LimitsPolicy,
-		Storage:   nats.FileStorage,
-		Replicas:  3,
-		Discard:   nats.DiscardOld,
-		MaxBytes:  maxBytes,
-		MaxMsgs:   -1,
-		Metadata:  map[string]string{bus.StreamIDMetadataKey: identity},
-	}
+	stores := topology.Declared()
+	cfg := stores[slices.IndexFunc(stores, func(s topology.Store) bool { return s.Name() == native.MailboxStream })].Config()
+	cfg.Discard, cfg.MaxBytes = nats.DiscardOld, maxBytes
+	cfg.Metadata = map[string]string{bus.StreamIDMetadataKey: identity}
+	return cfg
 }
 
 // FanoutMaxBytes caps the rig's envoy_fanout, as production's.
 const FanoutMaxBytes = 1200 << 20
 
-// FanoutBucket is the stream of envoy_fanout: one value for each key, an age on each message (a
-// row's Nats-TTL), no roll-up, no delete of a message and a purge allowed (spec-v105's "Rows,
-// places and marks"), and at most FanoutMaxBytes, past which it refuses a write.
-func FanoutBucket() nats.StreamConfig {
+// FanoutBucket is the stream of envoy_fanout under identity: one value for each key, an age on each
+// message (a row's Nats-TTL), no roll-up, no delete of a message and a purge allowed (spec-v105's
+// "Rows, places and marks"), and at most FanoutMaxBytes, past which it refuses a write.
+func FanoutBucket(identity string) nats.StreamConfig {
 	cfg := topology.Store{Bucket: &nats.KeyValueConfig{Bucket: native.FanoutBucket, History: 1, Storage: nats.FileStorage, Replicas: 3, MaxBytes: FanoutMaxBytes}}.Config()
 	cfg.AllowMsgTTL = true
 	cfg.AllowRollup = false
 	cfg.DenyDelete, cfg.DenyPurge = true, false
+	cfg.Metadata = map[string]string{bus.StreamIDMetadataKey: identity}
 	return cfg
 }
 
@@ -541,15 +535,15 @@ func (s *Sets) DeleteStores(ctx context.Context) error {
 }
 
 // MakeStores makes the stores of the rig at urls: ENVOY_NOTIFICATIONS as the listener makes it
-// (bus.ConnectOwningStream with three copies) and then changed to LogStream, ENVOY_MAILBOXES as
-// MailboxStream under a new identity, and envoy_fanout as FanoutBucket. urls must be the rig's own servers:
-// they can be on other machines, so nothing here refuses one.
+// (bus.ConnectOwningStream with three copies) and then changed to LogStream, and ENVOY_MAILBOXES and
+// envoy_fanout as MailboxStream and FanoutBucket, each under a new identity. urls must be the rig's own
+// servers: they can be on other machines, so nothing here refuses one.
 func MakeStores(ctx context.Context, urls []string, mailboxMaxBytes int64) error {
 	return makeStores(ctx, func(string) ([]string, error) { return urls, nil }, mailboxMaxBytes)
 }
 
 func makeStores(ctx context.Context, urlsOf func(stream string) ([]string, error), mailboxMaxBytes int64) error {
-	beside := []nats.StreamConfig{MailboxStream(mailboxMaxBytes, id.New()), FanoutBucket()}
+	beside := []nats.StreamConfig{MailboxStream(mailboxMaxBytes, id.New()), FanoutBucket(id.New())}
 	at := map[string][]string{}
 	for _, stream := range []string{bus.Stream, beside[0].Name, beside[1].Name} {
 		urls, err := urlsOf(stream)

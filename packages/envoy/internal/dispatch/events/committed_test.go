@@ -259,6 +259,17 @@ func TestTheLookupOfFeedsLeavesItsPoolsLastFreeConnection(t *testing.T) {
 	}
 }
 
+func TestTheLookupOfFeedsWaitsFiftyMillisecondsDoubledUpToFiveSeconds(t *testing.T) {
+	t.Parallel()
+	const ms = time.Millisecond
+	var wait time.Duration
+	for i, want := range []time.Duration{50 * ms, 100 * ms, 200 * ms, 400 * ms, 800 * ms, 1600 * ms, 3200 * ms, 5000 * ms, 5000 * ms} {
+		if wait = feedLookupRetry.Next(wait); wait != want {
+			t.Fatalf("wait %d of the lookup is %v, want %v", i+1, wait, want)
+		}
+	}
+}
+
 // Stopping the count ends its lookup at once wherever the lookup waits. The fake clock stands still,
 // so nothing but the stop ends the wait.
 func TestStoppingTheCountEndsItsLookup(t *testing.T) {
@@ -318,13 +329,14 @@ func awaitCounts(t *testing.T, registry *metrics.Registry, want map[string]int64
 	})
 }
 
-// The process that commits an event counts it, and a writer cannot hand over an event that a
-// function of the database stored. A new function here needs a count of its events too, as
-// append_controller_feed's have one (committedCount), and a comparison of the stored with the
-// counted ones, as TestCommittedEventCountsMatchTheEventsTable makes.
-func TestEveryDatabaseFunctionThatStoresEventsHasACount(t *testing.T) {
+// The process that commits an event counts it and stamps its commit time, and a writer cannot hand
+// over an event that a function of the database stored. A new function here needs both for its events:
+// a count, as append_controller_feed's have one (committedCount), with a comparison of the stored and
+// the counted ones, as TestCommittedEventCountsMatchTheEventsTable makes; and a delivery timed by the
+// id of the event that caused it, as the outbox times a controller feed (LiveDelivery.Delivered).
+func TestEveryDatabaseFunctionThatStoresEventsHasACountAndACommitTime(t *testing.T) {
 	t.Parallel()
-	counted := []string{"append_controller_feed(text,bigint,text,jsonb,jsonb,text)"}
+	accounted := []string{"append_controller_feed(text,bigint,text,jsonb,jsonb,text)"}
 	storing := func(t *testing.T, db store.Queryer) []string {
 		t.Helper()
 		rows, err := db.Query(t.Context(), `
@@ -342,8 +354,8 @@ func TestEveryDatabaseFunctionThatStoresEventsHasACount(t *testing.T) {
 		return names
 	}
 	database := storetest.Open(t)
-	if got := storing(t, database.Pool); !slices.Equal(got, counted) {
-		t.Fatalf("the functions %q store events, and the process counts the events of %q", got, counted)
+	if got := storing(t, database.Pool); !slices.Equal(got, accounted) {
+		t.Fatalf("the functions %q store events, and the process counts and times the events of %q", got, accounted)
 	}
 
 	tx, err := database.Pool.Begin(t.Context())

@@ -38,6 +38,7 @@ import {
 } from "../../api/client";
 import {
   artifactBlocksQuery,
+  artifactQueryOptions,
   issueAsksQuery,
   issueDocumentAsksQuery,
   type SignedInUser,
@@ -55,6 +56,7 @@ import type {
   Ask,
   AskWithTrees,
   RequirementCoverage,
+  ShownArtifact,
   Version,
 } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -106,7 +108,7 @@ import {
   onLeaving,
 } from "../shell/typing-hold";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { doubtedNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AnchoredThread } from "./AnchoredThread";
@@ -253,7 +255,7 @@ export interface ProofDocumentProps {
     readonly children: ReactNode;
     readonly markId: string | null;
   };
-  artifact: Artifact;
+  artifact: ShownArtifact;
   closeComparison?: (() => void) | undefined;
   factsInHeader?: boolean;
   firstTextTiming?: string;
@@ -465,10 +467,10 @@ export function ProofDocument({
     "version_count" in artifact && typeof artifact.version_count === "number"
       ? artifact.version_count
       : undefined;
+  const withVersions = "versions" in artifact ? artifact : undefined;
   const artifactQuery = useQuery({
+    ...artifactQueryOptions(artifact.id),
     enabled: versionCount === undefined,
-    queryKey: ["artifact", artifact.id],
-    queryFn: () => api.getArtifact(artifact.id),
   });
   const liveTextQuery = useQuery(liveTextQueryOptions(artifact.id));
   const uploadOwner = owner.kind === "issue" ? { issue: owner.key } : { project: owner.project };
@@ -552,6 +554,8 @@ export function ProofDocument({
     newerContent ||
     removedAdmission !== undefined;
   const shownLoadError = admission?.kind === "failed" ? admission.message : loadError;
+  const awaitsEditor =
+    version === undefined && shownLoadError === undefined && !admissionHidesEditor && !syncGivenUp;
   const blockReferencesQuery = useQuery({
     ...artifactBlocksQuery(artifact.id),
     enabled: version === undefined,
@@ -623,14 +627,16 @@ export function ProofDocument({
       setIsNameDialogOpen(false);
       if (created === null) return;
       replaceQueryData<Artifact>(queryClient, ["artifact", artifact.id], (current) => {
-        const source = current ?? artifact;
-        return {
-          ...source,
-          versions: [
-            ...(source.versions ?? []).filter(({ number }) => number !== created.number),
-            created,
-          ],
-        };
+        const source = current ?? withVersions;
+        return (
+          source && {
+            ...source,
+            versions: [
+              ...(source.versions ?? []).filter(({ number }) => number !== created.number),
+              created,
+            ],
+          }
+        );
       });
       onVersionChange(created.number);
     },
@@ -652,9 +658,9 @@ export function ProofDocument({
       : undefined;
   const versions = useMemo(() => {
     if (versionCount === undefined) {
-      return versionsNewestFirst(artifactQuery.data?.versions ?? artifact.versions);
+      return versionsNewestFirst(artifactQuery.data?.versions ?? withVersions?.versions ?? null);
     }
-    const kept = artifact.versions ?? [];
+    const kept = withVersions?.versions ?? [];
     const selected = versionQuery.data;
     return versionsNewestFirst(
       selected !== undefined &&
@@ -663,7 +669,7 @@ export function ProofDocument({
         ? [...kept, selected]
         : kept
     );
-  }, [artifactQuery.data?.versions, artifact.versions, versionCount, versionQuery.data]);
+  }, [artifactQuery.data?.versions, withVersions?.versions, versionCount, versionQuery.data]);
   const specMarks = useSpecMarks({
     artifact,
     enabled: page && version === undefined && artifact.primary && owner.kind === "issue",
@@ -904,9 +910,6 @@ export function ProofDocument({
     return () => onToolbarChange?.(undefined);
   }, [onToolbarChange, page]);
 
-  // The document each row this page saves names, as it stands when the row is saved: the writer
-  // the connection gets reads it at each save, so the rows a connection saves after a rename, which
-  // keeps the artifact's id and reconnects nothing, name the new name.
   const writerDocument = useEffectEvent(() => ({
     issue: owner.kind === "issue" ? owner.key : null,
     name: artifact.name,
@@ -1552,13 +1555,15 @@ export function ProofDocument({
           {rebuild.isError ? (
             <p className={failedText}>
               {}
-              {rebuild.error instanceof SendStoppedError
-                ? stoppedWriteNote(`the rebuild of ${artifact.name}`, "made", {
-                    anew: "Rebuilding again sends a new rebuild.",
-                  })
-                : rebuild.error instanceof Error
+              {doubtedNote(
+                rebuild.error,
+                `the rebuild of ${artifact.name}`,
+                "made",
+                "Rebuilding again sends a new rebuild."
+              ) ??
+                (rebuild.error instanceof Error
                   ? rebuild.error.message
-                  : "Could not rebuild this document."}
+                  : "Could not rebuild this document.")}
             </p>
           ) : null}
         </div>
@@ -1640,6 +1645,7 @@ export function ProofDocument({
         />
       ) : null}
       <article
+        aria-busy={(!page && awaitsEditor && editorHandle === undefined) || undefined}
         aria-label="Document"
         // biome-ignore lint/plugin/literal-style: not a gap: the room of a block count, a button 44 px wide with 4 px before it
         className={`dispatch-doc relative${!page || hasBlockReferences ? " pr-12" : ""}`}
@@ -1660,14 +1666,7 @@ export function ProofDocument({
           />
         ) : null}
         {}
-        <ReadTogether
-          waiting={
-            version === undefined &&
-            shownLoadError === undefined &&
-            !admissionHidesEditor &&
-            !syncGivenUp
-          }
-        >
+        <ReadTogether waiting={awaitsEditor}>
           <DocumentReferences editor={editorHandle} source={textSource} />
           {version === undefined && !admissionHidesEditor ? (
             <DocumentParagraphs

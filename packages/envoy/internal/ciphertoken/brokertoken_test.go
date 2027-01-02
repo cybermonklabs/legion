@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,6 +24,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"golang.org/x/sync/errgroup"
+
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -32,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -1047,10 +1051,6 @@ func TestAnIntrospectionThatPanicsIsTheUnreachableOutcomeOfEveryCallerSharingIt(
 	}
 }
 
-type testRoundTrip func(*http.Request) (*http.Response, error)
-
-func (f testRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
 type memoryReplay struct{ spent sync.Map }
 
 func (s *memoryReplay) CheckAndSetDPoPProofUsed(_ context.Context, jti, _, _, _, htu string, _ time.Time) (bool, error) {
@@ -1083,7 +1083,7 @@ func lateIntrospection(t *testing.T, token string, answer ciphertoken.Introspect
 		t.Fatal(err)
 	}
 	var asked atomic.Int64
-	return testRoundTrip(func(r *http.Request) (*http.Response, error) {
+	return roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
 		asked.Add(1)
 		if err := r.ParseForm(); err != nil || r.Method != http.MethodPost || r.URL.Path != ciphertoken.IntrospectPath ||
@@ -1252,6 +1252,73 @@ func TestARedirectOfTheBrokersAddressIsNoAnswerAndTheQuestionGoesNoFurther(t *te
 				}
 			})
 		}
+	}
+}
+
+func TestABurstOfQuestionsReusesTheConnectionsOfTheOneBefore(t *testing.T) {
+	const together = 32
+	caller := newSigner(t)
+	var opened, arrived atomic.Int64
+	complete := []chan struct{}{make(chan struct{}), make(chan struct{})}
+	broker := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		place := arrived.Add(1)
+		burst := complete[(place-1)/together]
+		if place%together == 0 {
+			close(burst)
+		}
+		select {
+		case <-burst:
+		case <-t.Context().Done():
+		}
+		_ = json.NewEncoder(w).Encode(liveToken(caller.jkt, time.Hour))
+	}))
+	broker.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	broker.Start()
+	testcleanup.Add(t, broker.Close)
+	rig := newRig(t, func(o *ciphertoken.Options) {
+		o.BrokerURL, o.WaitArm = broker.URL, testwait.BoundArm(t)
+		o.AddressLimit = ratelimit.Limit{Every: time.Millisecond, Burst: together * len(complete)}
+	})
+	for burst := range complete {
+		questions, ctx := errgroup.WithContext(t.Context())
+		for question := range together {
+			request := caller.at(resourcePath, fmt.Sprintf("token-%d-of-burst-%d", question, burst))
+			questions.Go(func() error {
+				_, err := rig.verifier.Verify(ctx, request)
+				return err
+			})
+		}
+		if err := questions.Wait(); err != nil {
+			t.Fatalf("burst %d: %v", burst, err)
+		}
+		if got := opened.Load(); got != together {
+			t.Fatalf("%d connections were opened by the end of burst %d, want the %d of the first burst", got, burst, together)
+		}
+	}
+}
+
+func TestAQuestionWhoseKeptConnectionTheBrokerClosesIsAskedAgain(t *testing.T) {
+	caller := newSigner(t)
+	var arrived atomic.Int64
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if arrived.Add(1) == 2 {
+			panic(http.ErrAbortHandler)
+		}
+		_ = json.NewEncoder(w).Encode(liveToken(caller.jkt, time.Hour))
+	}))
+	testcleanup.Add(t, broker.Close)
+	rig := newRig(t, func(o *ciphertoken.Options) { o.BrokerURL, o.WaitArm = broker.URL, testwait.BoundArm(t) })
+	for _, token := range []string{"token-on-a-new-connection", "token-on-the-kept-connection"} {
+		if _, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
+			t.Fatalf("%s: %v", token, err)
+		}
+	}
+	if got := arrived.Load(); got != 3 {
+		t.Errorf("the broker was asked %d times, want once for the first token and twice for the second", got)
 	}
 }
 

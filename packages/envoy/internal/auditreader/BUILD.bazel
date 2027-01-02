@@ -50,6 +50,7 @@ go_test(
         anchored(_CONNECTION_FENCE),
     ],  # keep
     embed = [":auditreader"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/auditreader/audithub",
         "//packages/envoy/internal/cipher/config",

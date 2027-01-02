@@ -36,18 +36,16 @@ fetch_pinned() {
 }
 
 load_nats_layout() {
-  local digest node
+  local digest node nodes
   digest=$(jq -er '.manifests[0].digest' "$nats_layout/index.json") || fail "$nats_layout/index.json names no manifest"
   nats_image=example.invalid/nats-hub@$digest
   tar -C "$nats_layout" --dereference -cf "$work/nats.tar" .
-  for node in $("$kind_bin" get nodes --name "$kind_cluster"); do
+  nodes=$("$kind_bin" get nodes --name "$kind_cluster") || fail "kind could not list the nodes of $kind_cluster"
+  [ -n "$nodes" ] || fail "kind lists no node of $kind_cluster"
+  for node in $nodes; do
     docker exec -i "$node" ctr -n k8s.io images import --base-name "${nats_image%@*}" --digests - <"$work/nats.tar" >/dev/null ||
       fail "$node could not import the image of $nats_layout"
-    for _ in $(seq 1 30); do
-      docker exec "$node" crictl inspecti "$nats_image" >/dev/null 2>&1 && continue 2
-      sleep 1
-    done
-    fail "$node does not resolve $nats_image within 30 s"
+    kind_sandbox_await_image "$node" "$nats_image" || fail "$node does not resolve $nats_image after 30 tries"
   done
 }
 
@@ -55,11 +53,11 @@ cleanup() {
   local status=$?
   trap '' INT TERM
   if [ -n "$kind_cluster" ] && [ "$(run_status "$status")" -ne 0 ]; then
-    {
-      kind_k_within 120 -n envoy get pods,statefulsets,configmaps,persistentvolumeclaims,events -o wide
-      kind_k_within 120 -n envoy describe pods
-      kind_k_within 120 -n envoy logs --all-containers --prefix --tail=200 -l app.kubernetes.io/component=nats
-    } >"$evidence/hub-at-failure.txt" 2>&1 || true
+    for namespace in envoy envoy-flat; do
+      kind_k_within 120 -n "$namespace" get pods,statefulsets,configmaps,persistentvolumeclaims,events -o wide
+      kind_k_within 120 -n "$namespace" describe pods
+      kind_k_within 120 -n "$namespace" logs --all-containers --prefix --tail=200 -l app.kubernetes.io/component=nats
+    done >"$evidence/hub-at-failure.txt" 2>&1 || true
   fi
   if ! kind_sandbox_teardown "$(run_status "$status")" "$evidence" && run_passed "$status"; then
     check="the teardown of kind cluster $kind_cluster"
@@ -77,6 +75,9 @@ cleanup() {
 trap cleanup EXIT
 
 begin prerequisites
+if [ -n "${HUB_FILE_RESTART_NATS_IMAGE:-}" ] && [ -n "$nats_layout" ]; then
+  fail "HUB_FILE_RESTART_NATS_IMAGE and HUB_FILE_RESTART_NATS_LAYOUT each name the image of nats-server; set one of them"
+fi
 [ "$(uname -m)" = x86_64 ] || fail "the pinned kind and Pulumi are amd64 (x86_64) builds; this host is $(uname -m)"
 for tool in docker kubectl go curl tar sha256sum ${nats_layout:+jq}; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"

@@ -18,17 +18,15 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/roundtrip"
 )
-
-type brokerTransport func(*http.Request) (*http.Response, error)
-
-func (answer brokerTransport) RoundTrip(r *http.Request) (*http.Response, error) { return answer(r) }
 
 type proofStore func(context.Context) error
 
@@ -80,16 +78,16 @@ func TestACallerWhoHangsUpIsNotABrokenDependency(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				caller := ciphertokentest.NewCaller(t)
 				token, err := json.Marshal(ciphertoken.Introspection{
-					Active: true, Session: "session-of-the-caller", Person: "alice", ProjectScope: ciphertoken.ProjectScopeNamed,
+					Active: true, Session: "session-of-the-caller", Person: "alice", ProjectScope: cipheroauth.ProjectScopeNamed,
 					Projects: []string{"TEST"}, Scope: "dispatch.write", ExpiresAt: time.Now().Add(time.Hour).Unix(),
-					ValidFor: new(int64(8)), ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+					ValidFor: new(int64(8)), ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
 				})
 				if err != nil {
 					t.Fatal(err)
 				}
 				const origin = "https://dispatch.test"
 				asked := 0
-				broker := brokerTransport(func(r *http.Request) (*http.Response, error) {
+				broker := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 					asked++
 					if err := row.broker(r.Context()); err != nil {
 						return nil, err

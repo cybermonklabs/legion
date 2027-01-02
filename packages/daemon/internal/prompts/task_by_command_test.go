@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -19,6 +20,9 @@ var legionToolWords = []string{
 	"task_report", "Task report identity", "after_receipt", "wake_at", "look_id", "check_opened_at",
 	"HANDOFF_ALREADY_RECORDED", "<!--",
 }
+
+// pluginsName is a skill or a helper under the name of a plugin that an agent by command does not load.
+var pluginsName = regexp.MustCompile("(legion|superpowers|compound-engineering):[a-z<]")
 
 // workersByCommand are the roles that work on an issue's tasks and get them with a command.
 var workersByCommand = []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger}
@@ -64,8 +68,21 @@ func TestAWorkersTextForATaskByCommandNamesNoLegionOperation(t *testing.T) {
 		if len(named(today[name])) == 0 {
 			t.Errorf("today's %s holds none of %q, so this test could not see one", name, legionToolWords)
 		}
-		if name != "the Claude Code part" && !strings.Contains(text, "`dispatch start-task`") {
-			t.Errorf("%s for a task by command does not name `dispatch start-task`", name)
+		if name != "the Claude Code part" && !strings.Contains(text, "`dispatch task start`") {
+			t.Errorf("%s for a task by command does not name `dispatch task start`", name)
+		}
+		if prefixed := pluginsName.FindString(text); prefixed != "" {
+			t.Errorf("%s for a task by command names a skill or a helper as %q, and the agent knows it by its name alone", name, prefixed)
+		}
+		if name == "the Claude Code part" {
+			for _, words := range []string{"with the name of the skill alone", "select `fresh-reader`"} {
+				if !strings.Contains(text, words) {
+					t.Errorf("%s for a task by command does not say %q", name, words)
+				}
+			}
+			if !pluginsName.MatchString(today[name]) {
+				t.Errorf("today's %s names no plugin's helper, so this test could not see one", name)
+			}
 		}
 	}
 }
@@ -108,8 +125,8 @@ func TestATaskByCommandHasNoTextForTheArchitectTheControllerAndAPlansOwnRoles(t 
 	}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"claude-mechanics.md", "implementer+pod+common.md", "merger+pod+common.md", "planner+pod+common.md",
-		"pod+common.md", "reviewer+pod+common.md", "tester+pod+common.md"}
+	want := []string{"claude-mechanics.md", "checker+pod+common.md", "implementer+pod+common.md", "merger+pod+common.md",
+		"planner+pod+common.md", "pod+common.md", "reviewer+pod+common.md", "tester+pod+common.md"}
 	if !slices.Equal(written, want) {
 		t.Errorf("the composer for tasks by command writes %q, want only %q", written, want)
 	}

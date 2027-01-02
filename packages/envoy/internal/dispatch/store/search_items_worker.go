@@ -105,6 +105,24 @@ const searchItemsQueueRowIsATextFile = `case when q.kind = 'document'
 	    then coalesce((select f.state = 'text' from file_text f where f.artifact_id = q.item_id::uuid), false)
 	    else false end`
 
+const searchItemsQueueHeadQuery = `
+	select (select count(*) from search_items_queue),
+	       coalesce((select q.id from search_items_queue q where not ` + searchItemsQueueRowIsATextFile + ` order by q.id limit 1), 0)`
+
+// SearchItemsQueueHead is how many rows the search items queue holds, and the smallest id of those that
+// name no text file, 0 where it holds none of them. The worker takes that row first, so while First
+// stays no batch has taken it. It passes over text files, which wait for as long as other rows fill
+// every batch.
+type SearchItemsQueueHead struct{ Rows, First int64 }
+
+// SearchItemsQueueHead reads the queue's head. It takes no lock.
+func (s *Store) SearchItemsQueueHead(ctx context.Context) (head SearchItemsQueueHead, err error) {
+	if err := s.Pool.QueryRow(ctx, searchItemsQueueHeadQuery).Scan(&head.Rows, &head.First); err != nil {
+		return SearchItemsQueueHead{}, fmt.Errorf("read the head of the search items queue: %w", err)
+	}
+	return head, nil
+}
+
 const drainSearchItemsQueueInTurnQuery = `
 	with others as materialized (
 	  select q.id from search_items_queue q
@@ -159,7 +177,7 @@ const searchItemsBatchEndedLine = "dispatch: a search items worker batch ran int
 // rows behind (SearchItemsBatch's More), and answers how many rows it took in all. Its batches are
 // sized as the worker's are, and share their sizes and turns (TryDrainSearchItemsQueue). It waits for
 // the search items lock whoever holds it, and tries for no lease, as its caller must: a search where
-// no worker runs drains the queue before it reads (api's drainSearchItemsBeforeSearch), and has to
+// no worker runs drains the queue before it reads (api's DrainSearchItemsBeforeSearch), and has to
 // see the queue empty whoever else drains it.
 func (s *Store) DrainSearchItemsQueue(ctx context.Context, form versions.Form) (int, error) {
 	drained := 0
@@ -187,7 +205,7 @@ const SearchItemsWorkerIdleTimeout = 30 * time.Second
 
 const searchItemsWorkerIdleQuery = `select set_config('idle_in_transaction_session_timeout', $1, true)`
 
-// TryDrainSearchItemsQueue runs one batch of the search items worker (api.RunSearchItemsWorker) in a
+// TryDrainSearchItemsQueue runs one batch of the search items worker (search.RunSearchItemsWorker) in a
 // transaction of its own. It answers how many queue rows it took, whether the worker goes on at once
 // with another batch (more), and whether it held the worker's lease, search-items-worker
 // (duty.TryTransactionLease). Where another process's worker batch holds that lease it answers held
@@ -406,11 +424,9 @@ func (b SearchItemsBatch) counted() int {
 // queue is almost empty most of the time, and with a plan from then PostgreSQL can read a joined list
 // of ids again for each row of a backlog.
 //
-// fileText says whether the batch reads file_text. It is false for a store with FileSearchOff, and on
-// a schema without that table (migration 20261224024523), which a tool on an older schema
-// (dispatch-seed) reads from the catalogue: form came before it, so form cannot say. Without it a
-// row that names a file counts as one of an item that is gone: the batch takes the row and deletes
-// the item that the file has.
+// fileText says whether the batch reads file_text, which it does not for a store with FileSearchOff.
+// Without it a row that names a file counts as one of an item that is gone: the batch takes the row
+// and deletes the item that the file has.
 func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form, fileText bool, ask SearchItemsAsk) (batch SearchItemsBatch, err error) {
 	if err := lockSearchItems(ctx, tx); err != nil {
 		return batch, err

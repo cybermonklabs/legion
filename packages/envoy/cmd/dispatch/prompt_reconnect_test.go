@@ -30,7 +30,7 @@ func TestDispatchIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 			hub := testnatscallout.StartEndingLogins(t, "dispatch/example-dispatch/*")
 			connect, err := options(hub.Environment)
 			require.NoError(t, err)
-			client, err := envoybustest.Connect([]string{hub.URL()}, append(connect, envoybustest.WithReconnectWait(time.Hour))...)
+			client, err := envoybustest.Connect([]string{hub.URL()}, append(connect, envoybustest.WithReconnectWait(time.Hour), envoybustest.WithLogger(envoybustest.Logger(t)))...)
 			require.NoError(t, err)
 			t.Cleanup(client.Close)
 			hub.RequireBackAfterTwoCuts(t, name, client.Connected)
@@ -39,7 +39,7 @@ func TestDispatchIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 	t.Run("agent stream", func(t *testing.T) {
 		t.Parallel()
 		hub := testnatscallout.StartEndingLogins(t, "dispatch/example-dispatch/*")
-		conn, err := dialAgentStream("dispatch-agent-stream", []string{hub.URL()}, hub.Environment, natscred.EnvironmentCredential(hub.Environment), envoybustest.WithReconnectWait(time.Hour))
+		conn, err := dialAgentStream("dispatch-agent-stream", []string{hub.URL()}, hub.Environment, natscred.EnvironmentCredential(hub.Environment), envoybustest.WithReconnectWait(time.Hour), envoybustest.WithLogger(envoybustest.Logger(t)))
 		require.NoError(t, err)
 		t.Cleanup(conn.Close)
 		hub.RequireBackAfterTwoCuts(t, "dispatch-agent-stream", conn.IsConnected)
@@ -47,7 +47,7 @@ func TestDispatchIsBackAtOnceAfterItsLoginEnds(t *testing.T) {
 	t.Run("outbox", func(t *testing.T) {
 		t.Parallel()
 		hub := testnatscallout.StartEndingLogins(t, "dispatch/example-dispatch/*")
-		path, err := dialOutbox([]string{hub.URL()}, hub.Environment, natscred.EnvironmentCredential(hub.Environment), natsgrant.DispatchOutboxInbox("example-dispatch"), nil, envoybustest.WithReconnectWait(time.Hour))
+		path, err := dialOutbox([]string{hub.URL()}, hub.Environment, natscred.EnvironmentCredential(hub.Environment), natsgrant.DispatchOutboxInbox("example-dispatch"), unobserved, envoybustest.WithReconnectWait(time.Hour), envoybustest.WithLogger(envoybustest.Logger(t)))
 		require.NoError(t, err)
 		t.Cleanup(path.Close)
 		hub.RequireBackAfterTwoCuts(t, "dispatch-outbox", path.Connected)

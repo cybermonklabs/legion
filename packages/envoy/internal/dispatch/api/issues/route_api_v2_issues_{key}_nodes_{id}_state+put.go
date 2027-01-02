@@ -6,12 +6,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/nodes/{id}/state", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPut, Pattern: "/issues/{key}/nodes/{id}/state", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Write the node state of the node {id} names {state, actor?}. " + nodeIDText +
 			"settled settles a proposed node: a node at any other state is 409 NODE_NOT_PROPOSED, so a settle sent twice is " +
 			"refused the second time unless both carry one Idempotency-Key. A person settles any proposal, and any other " +
@@ -33,17 +34,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"nothing. The write appends no event but one node.changed of the issue for a requirement or a check. Answers 200 " +
 			"{node: {address, kind, state, visibility}, previous}, previous the state it held before.",
 		Handler:  (&Server{Server: s}).putNodeStateV2,
-		Resource: "state", Kind: core.KindStateForAPI,
+		Resource: "state", Kind: routing.KindState,
 		GoingExempt: core.GoingWriteLeftOutToolCall,
-		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: nodeStateV2Input{}},
+		Body:        routing.RequestBody{Kind: routing.BodyJSON, Type: nodeStateV2Input{}},
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: nodeStateWritten{}},
-		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Scope:       routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		WithholdsStoredSuccess: func(r *http.Request, stored []byte) (bool, error) {
 			return withholdsStoredNodeState(s, r, stored)
 		},
 		IDs: &nodeIDRoute,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.DocumentDeletedRefusal, documentkit.IssueMissingRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.DocumentDeletedRefusal, documentkit.IssueMissingRefusal,
 			nodeAttributeInvalidRefusal, nodeMissingRefusal, writtenNodeGoneRefusal, nodeBlockIndexOwedRefusal,
 			{Condition: apicode.NodeNotAtProposed, Code: apicode.NodeNotProposed},
 			{Condition: apicode.SettleByOther, Code: apicode.SettleNotPermitted},
@@ -51,6 +52,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.NodeStateFixed, Code: apicode.NodeStateNotWritable},
 			{Condition: apicode.AskBlockState, Code: apicode.AskHoldsState},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

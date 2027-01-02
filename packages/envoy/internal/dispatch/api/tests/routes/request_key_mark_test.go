@@ -117,6 +117,7 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 			if aside {
 				begin = store.AsideFromRequest(begin)
 			}
+			begun := sent.RoundTripCount()
 			tx, err := database.Pool.Begin(begin)
 			if err != nil {
 				operationErr = err
@@ -127,9 +128,20 @@ func TestTheMarkReadsTheTransactionsRecord(t *testing.T) {
 				return
 			}
 			if id == 1 {
-				from := sent.RoundTripCount()
+				written, from := sent.RoundTripsSince(begun), sent.RoundTripCount()
 				commitErr = tx.Commit(r.Context())
+				writes := func(trip storetest.RoundTrip) bool {
+					return slices.ContainsFunc(trip.Statements, func(statement storetest.SentStatement) bool { return strings.HasPrefix(statement.SQL, insert) })
+				}
+				writer := slices.IndexFunc(written, writes)
+				if writer < 0 {
+					operationErr = fmt.Errorf("no exchange of the transaction sent %q: %+v", insert, written)
+					return
+				}
 				for _, trip := range sent.RoundTripsSince(from) {
+					if trip.Connection != written[writer].Connection {
+						continue
+					}
 					for _, statement := range trip.Statements {
 						commitSQL = append(commitSQL, statement.SQL)
 					}
@@ -231,7 +243,7 @@ func TestAWriteInItsTurnMarksItsKeyOnceItIsStored(t *testing.T) {
 				if !errors.Is(err, refused) {
 					t.Errorf("run %d: %v", run, err)
 				}
-				core.WriteJSON(w, http.StatusInternalServerError, core.ErrorBodyForTest{Code: "REFUSED", Error: err.Error()})
+				core.WriteJSON(w, http.StatusInternalServerError, apitest.RefusalAnswer{Code: "REFUSED", Error: err.Error()})
 				return
 			}
 			testserver.AnswerRun(run, w, r)

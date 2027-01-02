@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -98,8 +100,11 @@ func plainRule(t *testing.T, rule string, columns []RowSecurityColumn) string {
 		plain = strings.ReplaceAll(plain, requestRowViewer.seesProject(name), name+" = any("+list+")")
 		plain = strings.ReplaceAll(plain, requestRowViewer.seesProjects(name), name+" <@ "+list)
 	}
-	// A row with unfinished keys is judged alike in both forms.
+	// A row with unfinished keys, and whether nothing is private where the rule of a search asks it, are judged alike in both forms.
 	compared := strings.ReplaceAll(plain, ReadsUnfinished("public.dispatch_viewer_open()", "public.dispatch_viewer_projects()"), "")
+	if slices.ContainsFunc(columns, func(column RowSecurityColumn) bool { return column.Name == "names_project" }) {
+		compared = strings.ReplaceAll(compared, searchNothingPrivate, "")
+	}
 	if plain == rule || strings.Contains(compared, "dispatch_privacy_active") || strings.Contains(compared, "unnest(") {
 		t.Fatalf("the rule is not made of the known comparisons:\n%s\nis left as\n%s", rule, plain)
 	}
@@ -112,6 +117,9 @@ func namesAProject(column RowSecurityColumn) bool {
 
 // formRun is a run of project SEEN, which the rule of a post reads.
 const formRun = "0a000000-0000-4000-8000-000000000001"
+
+// formSearch is a search that the session of a reader made for a person, which the rule of an opened hit reads.
+const formSearch = "0a000000-0000-4000-8000-000000000002"
 
 // protectionValues are the values of one column that a rule names, as SQL literals. SEEN and OTHER are projects, and GONE
 // and the two markers are names that no project has.
@@ -136,6 +144,10 @@ func protectionValues(t *testing.T, column RowSecurityColumn) []string {
 		return []string{"'item'", "'step'"}
 	case column.Name == "request_id":
 		return []string{"'" + formRun + "'", "'0a000000-0000-4000-8000-0000000000ff'"}
+	case column.Name == "search_id":
+		return []string{"'" + formSearch + "'", "'0a000000-0000-4000-8000-0000000000ff'"}
+	case column.Name == "acting_session":
+		return []string{"null", "'reader-session'", "'writer-session'"}
 	}
 	t.Fatalf("no values for the protection column %s %s", column.Name, column.Type)
 	return nil
@@ -240,6 +252,8 @@ func openPolicyFormStore(t *testing.T) *Store {
 	database := openTestStore(t)
 	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('SEEN', 'Seen', 'alice@example.com'), ('OTHER', 'Other', 'alice@example.com')`)
 	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at) values ($1, '{"kind":"user","id":"writer"}', 'SEEN', 'words', now())`, formRun)
+	changeRow(t, database, insertSessionSearch, formSearch)
+	changeRow(t, database, `update search_records set caller_kind = 'user', caller_id = 'writer', filters = '{"projects":["SEEN"],"project_count":1}', acting_session = 'reader-session' where id = $1`, formSearch)
 	return database
 }
 
@@ -449,9 +463,8 @@ func TestNoPolicyReadsItsOwnRowInASubquery(t *testing.T) {
 		return readNames(t, database.Pool, `select c.relname || ' ' || p.polname from pg_policy p join pg_class c on c.oid = p.polrelid
 			where c.relnamespace = 'public'::regnamespace and concat(p.polqual::text, p.polwithcheck::text) ~ ':varlevelsup [1-9]' order by 1`)
 	}
-	// A post asks for its run, and the insert of an opened hit for the search that the hit names. Neither table has a
-	// partition.
-	unpartitioned := []string{"going_request_posts dispatch_row_security", "search_opened_hits dispatch_search_opened_hits_insert"}
+	// A post asks for its run, and an opened hit for the search that it names. Neither table has a partition.
+	unpartitioned := []string{"going_request_posts dispatch_row_security", "search_opened_hits dispatch_search_opened_hits_insert", "search_opened_hits dispatch_search_opened_hits_read"}
 	if got := read(); !slices.Equal(got, unpartitioned) {
 		t.Errorf("policies that name a column of their own table in a subquery: %v, want %v", got, unpartitioned)
 	}

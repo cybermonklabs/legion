@@ -40,10 +40,10 @@ func ServersOf(stream string) (ServerSet, error) {
 		CIReceiptsStream,
 		IntakeDeliveriesStream,
 		MeasureStream,
+		"ENVOY_KEPT_NOTICES",
 		"KV_" + ListenerStateBucket,
 		"KV_" + MergeStateBucket,
 		"KV_" + PresenceBucket,
-		"KV_" + PrivacyAnswerBucket,
 		"KV_" + PrivateProjectsBucket,
 		"KV_" + WebhookHandledBucket,
 		"KV_" + WebhookRedeliveryBucket,
@@ -51,6 +51,7 @@ func ServersOf(stream string) (ServerSet, error) {
 		"KV_" + native.TransfersBucket,
 		"KV_envoy_role_groups",
 		"KV_envoy_role_groups_copy",
+		"KV_legion_agents",
 		"OBJ_" + IntakeBodiesBucket:
 		return LogServers, nil
 	}

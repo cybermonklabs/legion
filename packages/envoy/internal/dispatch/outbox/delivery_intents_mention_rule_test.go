@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -110,11 +111,7 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 	threadLeaver := func(t *testing.T, rig *relayRig) map[string]any {
 		root := seedThreadComment(t, rig.database, relayIssue, "", alice, nil)
 		seedThreadComment(t, rig.database, relayIssue, "", mentioned, &root)
-		if _, err := rig.database.Pool.Exec(context.Background(), `
-			insert into comment_thread_follows (comment_id, session_id, follows) values ($1, $2, false)
-		`, root, session); err != nil {
-			t.Fatalf("leave the thread of %s: %v", root, err)
-		}
+		storetest.FollowThreads(t, rig.database, storetest.ThreadFollow{Root: root, Session: session})
 		return map[string]any{"reply_to": root}
 	}
 	for _, row := range []struct {
@@ -194,7 +191,7 @@ func TestASessionWhoseMentionFailsGetsItsOtherCopyAfterTheIntent(t *testing.T) {
 				lane := listener.lanes.of(session)
 				// subject is where every copy of the comment bound for the session lands, the mention's
 				// own among them; recorded is what the event's own publish says it reached
-				// (events.published_destinations), which names no subject the batch sent nothing to.
+				// (its published_destinations), which names no subject the batch sent nothing to.
 				subject := contracts.LegacyAgentSubject(session)
 				recorded, _ := publishedDestinations(t, rig.database, created)
 				if !row.refused {

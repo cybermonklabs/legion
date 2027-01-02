@@ -49,6 +49,7 @@ go_library(
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/visible",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -136,6 +137,7 @@ go_test(
         "stop_scope_test.go",
         "stopwatch_test.go",
         "told_resume_gap_test.go",
+        "unreadable_record_test.go",
         "window_row_replaced_test.go",
     ],
     deadline = 60,  # keep

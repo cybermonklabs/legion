@@ -7,6 +7,7 @@ import {
   askNow,
   asTester,
   badgeOf,
+  badgeTipOf,
   type Hand,
   instructed,
   keptRewrite,
@@ -66,15 +67,10 @@ function openAtWidth(page: Page, surface: Surface, seeded: Seeded): Promise<Hand
   });
 }
 
-function rewritePath(askId: string, body: unknown): string {
-  return `/api/v2/asks/${askId}/${body === null ? "rewrites" : "instructed-rewrites"}`;
-}
-
 function isRewriteOf(askId: string, request: Request): boolean {
-  const path = new URL(request.url()).pathname;
   return (
-    request.method() === "POST" &&
-    (path === rewritePath(askId, null) || path === rewritePath(askId, {}))
+    request.method() === "PUT" &&
+    new URL(request.url()).pathname === `/api/v2/asks/${askId}/rewrite`
   );
 }
 
@@ -139,7 +135,6 @@ async function sendsRewrite(
   await press();
   const response = await answered;
   expect(response.status()).toBe(202);
-  expect(new URL(response.url()).pathname).toBe(rewritePath(askId, body));
   const sent = response.request().postData();
   expect(sent === null ? null : JSON.parse(sent)).toEqual(body);
   await expect(instructionsBox(hand).box).toHaveCount(0);
@@ -296,7 +291,7 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
   });
   const badge = badgeOf(hand.frame);
   await expect(badge).toHaveText("Rewrite failed", { timeout: 20_000 });
-  await expect(badge).toHaveAttribute(
+  await expect(badgeTipOf(hand.frame)).toHaveAttribute(
     "title",
     new RegExp(`^${literal(LABEL_RULE)} .* Change the instructions \\(Shift\\+R\\)$`)
   );
@@ -564,8 +559,10 @@ test("a run whose reply kept a label its instructions asked to change reads Rewr
       { instructions: KEEP_LABELS },
       REWRITTEN
     );
-    const badge = badgeOf(hand.frame);
-    await expect(badge).toHaveAttribute("title", `${LABEL_RULE} Show the original wording (w)`);
+    await expect(badgeTipOf(hand.frame)).toHaveAttribute(
+      "title",
+      `${LABEL_RULE} Show the original wording (w)`
+    );
     await expectRuleLine(page, hand, "reading pane", LABEL_RULE);
     expect((await askNow(seeded.askId)).rewrite).toMatchObject({
       reason: LABEL_RULE,

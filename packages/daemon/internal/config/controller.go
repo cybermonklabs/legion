@@ -18,7 +18,7 @@ const ControllerConfigExample = "deploy/kubernetes/daemon/controller.yaml.exampl
 
 var controllerKeys = []string{
 	"project", "daemon_url", "operator_token_file", "envoy_url", "envoy_token_file", "nats_urls",
-	"nats_nkey_seed_file", "dispatch_url", "dispatch_token_file", "dispatch_token_broker",
+	"native_nats_urls", "nats_nkey_seed_file", "dispatch_url", "dispatch_token_file", "dispatch_token_broker",
 	"instructions", "omp_invocation", "omp_launch_prefix", "state_dir",
 }
 
@@ -29,6 +29,7 @@ type ControllerConfig struct {
 	EnvoyURL             string
 	EnvoyTokenFile       string
 	NatsURLs             []string
+	NativeNatsURLs       []string
 	NatsNkeySeedFile     string
 	DispatchURL          string
 	DispatchTokenFile    string
@@ -116,6 +117,11 @@ func LoadController(path, daemonURL string) (ControllerConfig, error) {
 	}
 	if len(cfg.NatsURLs) == 0 {
 		return ControllerConfig{}, errors.New("nats_urls is required in the controller configuration")
+	}
+	if node, set := values["native_nats_urls"]; set {
+		if cfg.NativeNatsURLs, err = readNatsURLs(node, "native_nats_urls"); err != nil {
+			return ControllerConfig{}, err
+		}
 	}
 	if cfg.EnvoyTokenFile, err = optionalPath("envoy_token_file"); err != nil {
 		return ControllerConfig{}, err

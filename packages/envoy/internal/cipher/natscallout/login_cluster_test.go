@@ -416,20 +416,15 @@ func (o *olderService) awaitRefused(t *testing.T, what string) {
 // services of this build and two older ones keep their connections through it, under steady sign-ins.
 func TestLoginLevelHubChangesALevel(t *testing.T) {
 	t.Parallel()
-	for _, move := range []struct {
+	type move struct {
 		name     string
 		from, to int
-	}{
-		{"the first level", noLevel, 0},
-		{"a first raise", noLevel, natslevel.Newest()},
-		{"a raise", 0, 1},
-		{"level 1 to 2", 1, 2},
-		{"level 2 to 3", 2, 3},
-		{"level 3 to 4", 3, 4},
-		{"level 4 to 5", 4, 5},
-		{"level 5 to 6", 5, 6},
-		{"a lowering", 1, 0},
-	} {
+	}
+	moves := []move{{"the first level", noLevel, 0}, {"a first raise", noLevel, natslevel.Newest()}, {"a raise", 0, 1}, {"a lowering", 1, 0}}
+	for level := 2; level <= natslevel.Newest(); level++ {
+		moves = append(moves, move{fmt.Sprintf("level %d to %d", level-1, level), level - 1, level})
+	}
+	for _, move := range moves {
 		t.Run(move.name, func(t *testing.T) {
 			t.Parallel()
 			h := startLevelHubs(t, move.from)
@@ -680,9 +675,8 @@ func TestLoginLevelFollowShowsTheTag(t *testing.T) {
 	})
 }
 
-// TestLoginLevelFollowNamesEachKind signs a client of each kind in that a hub with no layout step admits,
-// every kind but the session watch: the check of a raise reads a name of the form <kind>/<id> as a client
-// that the login service admitted.
+// TestLoginLevelFollowNamesEachKind signs a client of each kind in: the check of a raise reads a name of
+// the form <kind>/<id> as a client that the login service admitted.
 func TestLoginLevelFollowNamesEachKind(t *testing.T) {
 	t.Parallel()
 	files := newLevelFiles(t)
@@ -698,9 +692,7 @@ func TestLoginLevelFollowNamesEachKind(t *testing.T) {
 	require.NoError(t, err)
 	users := map[string]nats.Option{natsgrant.KindClickHouse: nats.UserInfo(natscred.ClickHouseUser, r.clickHouse)}
 	for _, kind := range config.NATSServiceKinds() {
-		if kind != config.NATSSessionWatch {
-			users[string(kind)] = nats.UserInfo(config.NATSService{Kind: kind}.User(), string(kind)+"-token")
-		}
+		users[string(kind)] = nats.UserInfo(config.NATSService{Kind: kind}.User(), string(kind)+"-token")
 	}
 	for kind, user := range users {
 		client, err := nats.Connect(url, user, nats.Name(kind), nats.NoReconnect(), nats.Timeout(testwait.UntilGiveUp(t)))

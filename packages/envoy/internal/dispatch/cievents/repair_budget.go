@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -343,6 +344,8 @@ func (h *staleHolds) admitted(limit installationLimit) {
 }
 
 type installationReads struct {
+	turnHooks
+
 	account       string
 	installation  int64
 	window        githubrate.Window
@@ -356,7 +359,6 @@ type installationReads struct {
 	ctx           context.Context
 	deadline      time.Time
 	pace          time.Duration
-	turnTaken     func()
 	admit         func(id int64, resource string, ceiling func(githubrate.Window) int, freshFor time.Duration, probed bool) (*githubrate.Ticket, githubrate.AdmitResult)
 	own           passPlaces
 	unnamed       passPlaces
@@ -581,17 +583,11 @@ func (r *installationReads) awaitTurn(ctx context.Context, held func() error, gu
 			return errPastDeadline
 		}
 		if wait := time.Until(turn); wait > 0 {
-			timer := time.NewTimer(wait)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
+			if err := clock.Real().Sleep(ctx, wait); err != nil {
+				return err
 			}
 		}
-		if r.turnTaken != nil {
-			r.turnTaken()
-		}
+		r.runAfterTurn()
 	}
 	if err := held(); err != nil {
 		return err
@@ -825,11 +821,7 @@ func (s *RepairStep) readCountInTime(ctx context.Context, r *installationReads, 
 		if err == nil || endsThePass(err) || !again.Before(until) || r.countsKnown(id) {
 			return reading, err
 		}
-		timer := time.NewTimer(time.Until(again))
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			timer.Stop()
+		if clock.Real().Sleep(ctx, time.Until(again)) != nil {
 			return reading, err
 		}
 	}
@@ -853,7 +845,7 @@ func (s *RepairStep) readsPerPass() int {
 
 func (s *RepairStep) readsOf(ctx context.Context, p *repairPass, account string) *installationReads {
 	r := &installationReads{account: account, allowance: s.readsPerPass(), deadline: p.start.Add(p.interval),
-		pace: s.readPace(), turnTaken: s.turnTaken, seen: map[lanerepair.Object]bool{}, repos: map[string]repoState{},
+		pace: s.readPace(), turnHooks: s.turnHooks, seen: map[lanerepair.Object]bool{}, repos: map[string]repoState{},
 		busy: map[lanerepair.Object]bool{}, alone: s.goAloneNow(), runs: s.knownRuns(ctx),
 		counted: map[string]bool{}, admit: s.Publisher.GitHub.RateAdmit, holds: &s.staleHolds, pass: p, log: s.log(),
 		mostLostBytes: cmp.Or(s.answerBytes, CIRepairAnswerBytesPerPass), mostNeedBytes: s.needAnswerBytes}

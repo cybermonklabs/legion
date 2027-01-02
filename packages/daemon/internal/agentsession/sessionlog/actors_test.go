@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -67,6 +70,276 @@ func mustEnd(t *testing.T, l *PG, sid uuid.UUID) {
 	t.Helper()
 	epoch := acquire(t, l, sid, "driver")
 	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+}
+
+func TestCannotCreateUnderEndedParent(t *testing.T) {
+	l := migratedActorLog(t)
+	parent := createAs(t, l, event.Person("owner@example.com"), SessionSpec{})
+	mustEnd(t, l, parent)
+	_, err := l.Create(t.Context(), event.SessionActor(parent), SessionSpec{Parent: &parent, Key: "late"})
+	if !errors.Is(err, ErrEnded) {
+		t.Fatalf("create child under ended parent: %v; want ErrEnded", err)
+	}
+	children, err := l.Children(t.Context(), parent)
+	if err != nil || len(children) != 0 {
+		t.Fatalf("children after refused Create: %v, %v; want none", children, err)
+	}
+}
+
+func TestRootSharesChildCapacityAcrossConcurrentParents(t *testing.T) {
+	l := migratedActorLog(t)
+	l.maxActiveDescendants = 6
+	ctx := testwait.Context(t)
+	owner := event.Person("owner@example.com")
+	root := createAs(t, l, owner, SessionSpec{})
+	other := createAs(t, l, owner, SessionSpec{})
+	left := createAs(t, l, owner, SessionSpec{Parent: &root, Key: "left"})
+	right := createAs(t, l, owner, SessionSpec{Parent: &root, Key: "right", Detached: true})
+
+	parents := []uuid.UUID{left, right}
+	epochs := []int64{acquire(t, l, left, "left-driver"), acquire(t, l, right, "right-driver")}
+	for j, parent := range parents {
+		mustWrite(t, l, parent, epochs[j], mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
+	}
+	type result struct {
+		id, parent uuid.UUID
+		err        error
+	}
+	const tries = 16
+	start, results := make(chan struct{}), make(chan result, tries)
+	for i := range tries {
+		go func() {
+			<-start
+			j := i % len(parents)
+			id, err := l.CreateTaskChild(ctx, SessionSpec{Parent: &parents[j], Key: fmt.Sprint(i), Detached: i%2 == 0}, epochs[j], "work")
+			results <- result{id, parents[j], err}
+		}()
+	}
+	close(start)
+	var admitted []result
+	denied := 0
+	for range tries {
+		r := <-results
+		switch {
+		case r.err == nil:
+			admitted = append(admitted, r)
+		case strings.Contains(r.err.Error(), "active descendant limit"):
+			denied++
+		default:
+			t.Fatalf("unexpected child creation failure: %v", r.err)
+		}
+	}
+	if len(admitted) != 4 || denied != 12 {
+		t.Fatalf("admitted %d grandchildren, denied %d; want four slots left in the shared six-child budget", len(admitted), denied)
+	}
+	if id, err := l.Create(ctx, owner, SessionSpec{Parent: &root, Key: "left"}); err != nil || id != left {
+		t.Fatalf("replaying a creation with a full budget = %s, %v; want %s", id, err, left)
+	}
+	createAs(t, l, owner, SessionSpec{Parent: &other, Key: "different-root"})
+	endAndPublish(t, l, admitted[0].id, admitted[0].parent)
+	createAs(t, l, owner, SessionSpec{Parent: &root, Key: "freed-slot"})
+}
+
+func endAndPublish(t *testing.T, l *PG, sid, parent uuid.UUID) {
+	t.Helper()
+	epoch := acquire(t, l, sid, "driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindChildEndPublished, event.AuthorDriver,
+		event.ChildEndPublished{Parent: parent, DeliveryID: event.ChildEndDeliveryID(sid)}))
+}
+
+// TestCapacityCountsDescendantsWithWork: a descendant holds a slot of its root's budget while it
+// has work, not while it is merely open. Four idle children leave room for a fifth; four children
+// with running turns fill the budget, a retry of an admitted child's key still succeeds, an ended
+// child holds its slot until its end is delivered, and then frees it.
+func TestCapacityCountsDescendantsWithWork(t *testing.T) {
+	l := migratedActorLog(t)
+	l.maxActiveDescendants = 4
+	owner := event.Person("owner@example.com")
+	root := createAs(t, l, owner, SessionSpec{})
+	children := make([]uuid.UUID, 4)
+	epochs := make([]int64, len(children))
+	for i := range children {
+		children[i] = createAs(t, l, owner, SessionSpec{Parent: &root, Key: fmt.Sprintf("child-%d", i)})
+		epochs[i] = acquire(t, l, children[i], "driver")
+		mustWrite(t, l, children[i], epochs[i],
+			mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}),
+			mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeDone}))
+	}
+	ctx := testwait.Context(t)
+	if _, err := l.Create(ctx, owner, SessionSpec{Parent: &root, Key: "beside-idle"}); err != nil {
+		t.Fatalf("creating a fifth child beside four idle ones: %v; an idle child must hold no slot", err)
+	}
+	for i, child := range children {
+		mustWrite(t, l, child, epochs[i], mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 2}))
+	}
+	full := func(what string) {
+		t.Helper()
+		_, err := l.Create(ctx, owner, SessionSpec{Parent: &root, Key: "beside-busy"})
+		if !errors.Is(err, ErrForbidden) || err == nil ||
+			!strings.Contains(err.Error(), "active descendant limit 4: 4 descendants have work") {
+			t.Fatalf("creating a child %s: %v; want the limit's refusal naming 4 descendants with work", what, err)
+		}
+	}
+	full("beside four children with running turns")
+	if id, err := l.Create(ctx, owner, SessionSpec{Parent: &root, Key: "child-0"}); err != nil || id != children[0] {
+		t.Fatalf("retrying an admitted child's create key at capacity = %s, %v; want %s", id, err, children[0])
+	}
+	mustWrite(t, l, children[0], epochs[0],
+		mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 2, Code: event.CodeDone}),
+		mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+	full("while an ended child's end is not yet delivered")
+	mustWrite(t, l, children[0], epochs[0], mustEvent(t, event.KindChildEndPublished, event.AuthorDriver,
+		event.ChildEndPublished{Parent: root, DeliveryID: event.ChildEndDeliveryID(children[0])}))
+	if _, err := l.Create(ctx, owner, SessionSpec{Parent: &root, Key: "beside-busy"}); err != nil {
+		t.Fatalf("creating a child once an ended child's end was delivered: %v; want its slot free", err)
+	}
+}
+
+// TestWakeTakesASlotLikeACreation: waking an idle descendant takes a slot of its root's budget,
+// under the same lock and count as creating one, and a child's end passes its slot to its parent
+// only when the tree has room without it.
+func TestWakeTakesASlotLikeACreation(t *testing.T) {
+	l := migratedActorLog(t)
+	l.maxActiveDescendants = 2
+	owner := event.Person("owner@example.com")
+	ctx := testwait.Context(t)
+	root := createAs(t, l, owner, SessionSpec{})
+	busy := createAs(t, l, owner, SessionSpec{Parent: &root, Key: "busy"})
+	idle := []uuid.UUID{createAs(t, l, owner, SessionSpec{Parent: &root, Key: "idle-0"}),
+		createAs(t, l, owner, SessionSpec{Parent: &root, Key: "idle-1"})}
+	busyEpoch := acquire(t, l, busy, "driver")
+	mustWrite(t, l, busy, busyEpoch, mustEvent(t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: 1}))
+	grandchild := createAs(t, l, owner, SessionSpec{Parent: &busy, Key: "leaf"})
+	leaves := []uuid.UUID{createAs(t, l, owner, SessionSpec{Parent: &idle[0], Key: "leaf"}),
+		createAs(t, l, owner, SessionSpec{Parent: &idle[1], Key: "leaf"})}
+	full := func(sid uuid.UUID, actor event.Actor, in event.Event, what string) {
+		t.Helper()
+		_, _, err := l.AppendInput(ctx, sid, actor, in, AppendOpts{})
+		if !errors.Is(err, ErrForbidden) || !strings.Contains(err.Error(), "active descendant limit 2: 2 descendants have work") {
+			t.Fatalf("%s: %v; want the limit's refusal", what, err)
+		}
+	}
+	childEnd := func(child uuid.UUID) event.Event {
+		return mustEvent(t, event.KindInput, event.AuthorDriver, event.Input{
+			DeliveryID: event.ChildEndDeliveryID(child), Source: event.SourceChildEnd, Wake: true,
+			Items: []event.Item{event.Text(event.RoleUser, "the child ended")},
+		})
+	}
+	end := func(sid uuid.UUID) int64 {
+		t.Helper()
+		epoch := acquire(t, l, sid, "driver")
+		mustWrite(t, l, sid, epoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+		return epoch
+	}
+	waking := func(sid uuid.UUID) bool { return len(actorHead(t, l, sid).PendingInputs) > 0 }
+
+	start, results := make(chan struct{}), make(chan error, len(idle))
+	for i, sid := range idle {
+		go func() {
+			<-start
+			_, _, err := l.AppendInput(ctx, sid, owner, input(t, fmt.Sprintf("wake-%d", i), true, "go"), AppendOpts{})
+			results <- err
+		}()
+	}
+	close(start)
+	var admitted, refused int
+	for range idle {
+		switch err := <-results; {
+		case err == nil:
+			admitted++
+		case errors.Is(err, ErrForbidden) && strings.Contains(err.Error(), "active descendant limit 2: 2 descendants have work"):
+			refused++
+		default:
+			t.Fatalf("waking an idle child: %v", err)
+		}
+	}
+	if admitted != 1 || refused != 1 {
+		t.Fatalf("two idle children woken for the last slot: %d admitted, %d refused; want one each", admitted, refused)
+	}
+	loser, loserLeaf := idle[1], leaves[1]
+	if waking(idle[1]) {
+		loser, loserLeaf = idle[0], leaves[0]
+	}
+	if waking(loser) {
+		t.Fatal("both idle children hold a waking input after one was refused")
+	}
+	full(loser, owner, childEnd(loserLeaf), "an owner's input labelled as a child's end, in a full tree")
+	full(loser, event.SessionActor(loserLeaf), childEnd(loserLeaf), "a live child's end-labelled input, in a full tree")
+	if _, _, err := l.AppendInput(ctx, loser, owner, input(t, "quiet", false, "later"), AppendOpts{}); err != nil {
+		t.Fatalf("a quiet input to an idle child in a full tree: %v; it takes no slot", err)
+	}
+
+	mustWrite(t, l, busy, busyEpoch, mustEvent(t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: 1, Code: event.CodeDone}))
+	if _, _, err := l.AppendInput(ctx, grandchild, owner, input(t, "task", true, "go"), AppendOpts{}); err != nil {
+		t.Fatalf("waking a grandchild once the busy child's turn ended: %v; want the freed slot", err)
+	}
+	full(loser, owner, input(t, "again", true, "go"), "waking a child while a grandchild holds the freed slot")
+	grandchildEpoch := end(grandchild)
+	if _, _, err := l.AppendInput(ctx, busy, event.SessionActor(grandchild), childEnd(grandchild), AppendOpts{}); err != nil {
+		t.Fatalf("a child's end delivered to its idle parent: %v", err)
+	}
+	if !waking(busy) {
+		t.Fatal("an ending child's end did not wake its parent although the tree has room without the child")
+	}
+	mustWrite(t, l, grandchild, grandchildEpoch, mustEvent(t, event.KindChildEndPublished, event.AuthorDriver,
+		event.ChildEndPublished{Parent: busy, DeliveryID: event.ChildEndDeliveryID(grandchild)}))
+	full(loser, owner, input(t, "again", true, "go"), "waking a child after a grandchild passed its slot to its parent")
+
+	end(loserLeaf)
+	if _, _, err := l.AppendInput(ctx, loser, event.SessionActor(loserLeaf), childEnd(loserLeaf), AppendOpts{}); err != nil {
+		t.Fatalf("a child's end delivered to its idle parent in a full tree: %v; it is kept, without waking the parent", err)
+	}
+	if waking(loser) {
+		t.Fatal("a child's end woke its parent in a tree that is full without the child")
+	}
+}
+
+func TestTaskChildAndFirstInputCommitTogetherUnderParentsLease(t *testing.T) {
+	l := migratedActorLog(t)
+	ctx := testwait.Context(t)
+	parent := createAs(t, l, event.Person("owner@example.com"), SessionSpec{})
+	epoch := acquire(t, l, parent, "driver")
+	spec := SessionSpec{Parent: &parent, Key: "task-call"}
+	if _, err := l.CreateTaskChild(ctx, spec, epoch-1, "first task"); !errors.Is(err, ErrFenced) {
+		t.Fatalf("stale task creation returned %v; want ErrFenced", err)
+	}
+	installTrigger := func(sql string) {
+		t.Helper()
+		if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			_, err := tx.Exec(ctx, pg.Write(sql))
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installTrigger(`create function refuse_task_input() returns trigger language plpgsql as
+		$$ begin raise exception 'test blocked the child input'; end $$`)
+	installTrigger(`create trigger refuse_task_input before insert on events for each row
+		when (new.kind = 'input') execute function refuse_task_input()`)
+	if _, err := l.CreateTaskChild(ctx, spec, epoch, "first task"); err == nil || !strings.Contains(err.Error(), "test blocked the child input") {
+		t.Fatalf("creation with input trigger returned %v; want trigger failure", err)
+	}
+	if children, err := l.Children(ctx, parent); err != nil || len(children) != 0 {
+		t.Fatalf("failed creation leaked a child: %v, %v", children, err)
+	}
+	installTrigger(`drop trigger refuse_task_input on events`)
+	child, err := l.CreateTaskChild(ctx, spec, epoch, "first task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	same, err := l.CreateTaskChild(ctx, spec, epoch, "do not replace the task")
+	if err != nil || same != child {
+		t.Fatalf("repeat returned %v, %v; want %v", same, err, child)
+	}
+	evs, err := l.Range(ctx, child, 1, 2)
+	if err != nil || len(evs) != 1 || evs[0].Actor != event.SessionActor(parent) {
+		t.Fatalf("child events %v, %v; want one input from its parent", evs, err)
+	}
+	in, err := event.Decode[event.Input](evs[0].Body)
+	if err != nil || !in.Wake || in.Source != event.SourceParent || in.Items[0].Content[0].Text != "first task" {
+		t.Fatalf("child task %+v, %v; want the first wake input unchanged", in, err)
+	}
 }
 
 func TestActorTable(t *testing.T) {
@@ -307,7 +580,7 @@ func (tr *actorWriteTrace) TraceQueryStart(ctx context.Context, c *pgx.Conn, q p
 		tr.open[pid] = tr.next
 	case sql == "commit" || sql == "rollback":
 		delete(tr.open, pid)
-	case strings.HasPrefix(sql, "select") && strings.Contains(sql, "owner") && strings.Contains(sql, "ancestors"):
+	case (strings.HasPrefix(sql, "select") || strings.HasPrefix(sql, "with")) && strings.Contains(sql, "owner") && strings.Contains(sql, "ancestors"):
 		tr.reads = append(tr.reads, tr.open[pid])
 	case strings.HasPrefix(sql, "insert into events"):
 		tr.write = tr.open[pid]
@@ -459,8 +732,8 @@ func TestWorkspaceOfAnotherOwner(t *testing.T) {
 		t.Fatalf("the child naming a different directory in the shared workspace: %v; want ErrForbidden naming %s", err, operator)
 	}
 	mustEnd(t, l, operator)
-	if _, err := l.Create(ctx, event.SessionActor(operator), SessionSpec{Parent: &operator, Workspace: e1s}); !errors.Is(err, ErrForbidden) {
-		t.Fatalf("the child of an ended parent claiming its former directory: %v; want ErrForbidden", err)
+	if _, err := l.Create(ctx, event.SessionActor(operator), SessionSpec{Parent: &operator, Workspace: e1s}); !errors.Is(err, ErrEnded) {
+		t.Fatalf("the child of an ended parent claiming its former directory: %v; want ErrEnded", err)
 	}
 	fork := createAs(t, l, event.SessionActor(s), SessionSpec{Workspace: e1s})
 	if h := actorHead(t, l, fork); h.Owner.String() != "session:"+s.String() {
@@ -513,6 +786,83 @@ func TestWorkspaceOfAnotherOwner(t *testing.T) {
 	createAs(t, l, b, SessionSpec{Workspace: e1s})
 
 	testConcurrentWorkspaceClaims(t, l)
+}
+
+func TestWorkspaceAliasesShareOneClaim(t *testing.T) {
+	t.Parallel()
+	l := migratedActorLog(t)
+	ctx := testwait.Context(t)
+	a, b := event.Person("a@example.com"), event.Person("b@example.com")
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(dir, alias); err != nil {
+		t.Fatal(err)
+	}
+	ws := &event.WorkspaceRef{ExecutorID: "one", Dir: alias + "/./"}
+	sid := createAs(t, l, a, SessionSpec{Workspace: ws})
+	if got := actorHead(t, l, sid).Spec.Workspace.Dir; got != dir {
+		t.Errorf("stored directory = %q, want canonical %q", got, dir)
+	}
+	real := &event.WorkspaceRef{ExecutorID: "one", Dir: dir}
+	if _, err := l.Create(ctx, b, SessionSpec{Workspace: real}); !errors.Is(err, ErrForbidden) {
+		t.Errorf("claim by a second owner through a different spelling: %v; want ErrForbidden", err)
+	}
+	other := createAs(t, l, b, SessionSpec{})
+	ev := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
+		DeliveryID: "alias", Workspace: real, Reason: event.WorkspacePause,
+	})
+	if _, _, err := l.AppendInput(ctx, other, b, ev, AppendOpts{}); !errors.Is(err, ErrForbidden) {
+		t.Errorf("switch to a second owner's directory: %v; want ErrForbidden", err)
+	}
+	t.Run("relative-directory", func(t *testing.T) {
+		relative := &event.WorkspaceRef{ExecutorID: "one", Dir: "relative"}
+		if _, err := l.Create(ctx, b, SessionSpec{Workspace: relative}); !errors.Is(err, ErrWriter) {
+			t.Errorf("create with a relative workspace directory: %v; want ErrWriter", err)
+		}
+		before := actorHead(t, l, other).HeadSeq
+		ev := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
+			DeliveryID: "relative", Workspace: relative, Reason: event.WorkspacePause,
+		})
+		if _, _, err := l.AppendInput(ctx, other, b, ev, AppendOpts{}); !errors.Is(err, ErrWriter) {
+			t.Errorf("set a relative workspace directory: %v; want ErrWriter", err)
+		}
+		if h := actorHead(t, l, other); h.HeadSeq != before || h.Spec.Workspace != nil {
+			t.Errorf("refused workspace change advanced the head or set the workspace: %+v", h)
+		}
+	})
+}
+
+func TestWorkspaceClaimsLookUpEventsByCall(t *testing.T) {
+	t.Parallel()
+	l := migratedActorLog(t)
+	ctx := testwait.Context(t)
+	var raw []byte
+	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		if _, err := tx.Exec(ctx, pg.Observe(`set local enable_seqscan = off`)); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, pg.Read(`explain (format json) `+directoryClaimsSQL,
+			"one", uuid.Nil, event.Person("b@example.com").String(), uuid.Nil)).Scan(&raw)
+	})
+	if err != nil {
+		t.Fatalf("explain workspace claims: %v", err)
+	}
+	plan := pgplan.OnePlan(t, raw)
+	if scans := pgplan.SeqScans(t, plan, "events"); len(scans) != 0 {
+		t.Fatalf("workspace claims scan events sequentially: %v\n%s", scans, raw)
+	}
+	scans := pgplan.IndexScans(t, plan, "events")
+	if len(scans) == 0 {
+		t.Fatalf("workspace claims plan has no events lookup:\n%s", raw)
+	}
+	for _, scan := range scans {
+		if !strings.Contains(scan.IndexCond, "call_id =") {
+			t.Errorf("workspace claims scan an events index without a call ID lookup: %s\n%s", scan, raw)
+		}
+	}
 }
 
 func testConcurrentWorkspaceClaims(t *testing.T, l *PG) {
@@ -728,7 +1078,7 @@ func TestCrossSessionWriteAfterLeaseLoss(t *testing.T) {
 	if next := acquire(t, l, child, "new-driver"); next <= old {
 		t.Fatalf("the new driver's lease has epoch %d, want greater than %d", next, old)
 	}
-	if err := l.Renew(ctx, child, old); !errors.Is(err, ErrFenced) {
+	if err := renewOne(ctx, l, child, old); !errors.Is(err, ErrFenced) {
 		t.Fatalf("the old driver's lease renewal: %v, want ErrFenced", err)
 	}
 

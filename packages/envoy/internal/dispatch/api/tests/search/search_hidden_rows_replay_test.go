@@ -56,11 +56,11 @@ func TestAKeyedRepeatOfAnUncheckedCreateNamesNoNearCopyItsCallerMayNoLongerRead(
 		handler.ServeHTTP(response, request)
 		answered <- response
 	}()
-	firstWrite := awaitNearCopyInsert(t, database)
+	firstWrite := apitest.AwaitNearCopyInsert(t, database)
 	end := fake.Now().Add(graphkit.NearCopyRecordTimeoutForTest)
 	fake.AwaitArmedAt(t, "the refusal record's bound", end)
 	fake.Set(end)
-	awaitNearCopyInsertCancelled(t, database, firstWrite)
+	apitest.AwaitNearCopyInsertCancelled(t, database, firstWrite)
 	ctx := testwait.Context(t)
 	testwait.Until(t, "the create's transaction to wait for near_copy_checks", func() (bool, bool) {
 		waiting := createWaitsForNearCopyChecks(t, ctx, database)
@@ -71,7 +71,7 @@ func TestAKeyedRepeatOfAnUncheckedCreateNamesNoNearCopyItsCallerMayNoLongerRead(
 	}
 	response := testwait.Receive(t, "the keyed create's answer once near_copy_checks is released", answered)
 	created := apitest.RequireCreatedIssue(t, response)
-	if note := testserver.CreatedSuggestions(t, response).NearCopyCheck; note != graphkit.NearCopyCheckUnrecordedForTest(model.DuplicateCandidate{Key: first.Key, Title: title}) {
+	if note := testserver.CreatedSuggestions(t, response).NearCopyCheck; note != graphkit.NearCopyCheckUnrecorded(model.DuplicateCandidate{Key: first.Key, Title: title}) {
 		t.Fatalf("create %s's near_copy_check = %q, want the unrecorded refusal naming %s", created.Key, note, first.Key)
 	}
 	kept := response.Body.Bytes()

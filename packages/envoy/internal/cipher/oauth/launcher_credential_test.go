@@ -128,15 +128,15 @@ func TestRevokingASignInEndsTheTokenItsTradeMinted(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	revoked, ended, err := store.RevokePersonSignInTx(ctx, tx, signIn, person)
+	revoked, err := store.RevokePersonSignInTx(ctx, tx, signIn, person)
 	if err != nil {
 		t.Fatalf("RevokePersonSignInTx: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit: %v", err)
 	}
-	if revoked != thumbprint(t, key) || ended != 1 {
-		t.Errorf("the revoke ended %d token(s) of key %q, want the one token this box key traded for", ended, revoked)
+	if revoked.Thumbprint != thumbprint(t, key) || revoked.Tokens != 1 {
+		t.Errorf("the revoke ended %d token(s) of key %q, want the one token this box key traded for", revoked.Tokens, revoked.Thumbprint)
 	}
 
 	answer, err := f.provider.IntrospectAs(ctx, token, testReader)

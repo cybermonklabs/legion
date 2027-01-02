@@ -117,7 +117,7 @@ func TestProductionReadWorkerRefusalDoesNotRunOrKeepObservationBusy(t *testing.T
 	served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
 	served.ReadWork.Stop()
 	called := false
-	if served.GoReadWorker(func() { called = true }) {
+	if served.GoReadWorker(t.Context(), func() { called = true }) {
 		t.Fatal("a stopped production read owner admitted a worker")
 	}
 	if called {
@@ -142,9 +142,9 @@ func TestARelatedCheckRefusedItsReadWorkersAnswersAtOnce(t *testing.T) {
 		check := api.ServerRelatedCheckForTest(served, t.Context(), *searchkit.NewRelatedInputForTest(searchkit.RelatedInputFieldsForTest{
 			Project: "REFUSED", Text: "beacon keeper", Question: true, Embedding: embedding, Viewer: search.FixedRelatedViewerForTest(apitest.EveryProjectViewer),
 		}))
-		if check.Outcome != searchkit.RelatedNotMadeForTest || check.Missing != searchkit.RelatedSearchFailedMissingForTest {
+		if check.Outcome != searchkit.RelatedNotMade || check.Missing != searchkit.RelatedSearchFailedMissing {
 			t.Fatalf("the check refused its read workers answered %q (%q), want %q (%q)",
-				check.Outcome, check.Missing, searchkit.RelatedNotMadeForTest, searchkit.RelatedSearchFailedMissingForTest)
+				check.Outcome, check.Missing, searchkit.RelatedNotMade, searchkit.RelatedSearchFailedMissing)
 		}
 		if waited := time.Since(started); waited != 0 {
 			t.Fatalf("the check refused its read workers waited %s before it answered, want none", waited)
@@ -184,7 +184,7 @@ func TestTheStopOfAdmissionRefusesEveryServerWorkerAndSettlesItsResult(t *testin
 		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
 		api.ServerBackgroundForTest(served).Stop()
 		ran := false
-		if served.GoReadWorker(func() { ran = true }) {
+		if served.GoReadWorker(t.Context(), func() { ran = true }) {
 			t.Fatal("the stop of admission left production read admission open")
 		}
 		for _, counted := range []*duty.Work{&served.Subscriptions, &served.AgentSubscriptions} {
