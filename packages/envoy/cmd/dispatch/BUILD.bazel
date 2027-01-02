@@ -2538,6 +2538,34 @@ dispatch_build_test(
 
 # keep
 dispatch_build_test(
+    name = "control_component_times_test",
+    size = "medium",
+    builds = {
+        "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
+        "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
+    },
+    data = _CURRENT_DATA,
+    deadline = 120,
+    declare = _CURRENT_DECLARE,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
+    inner = ":dispatch_twobuild_inner",
+    services = ["postgres"],
+    tags = [
+        "release-comparison",
+        "x86_64",
+    ],
+    test = "TestComponentTimesMoveBetweenTheBuildsThatImportAndRemoveThem",
+    tools = [
+        "bun",
+        "postgresql",
+    ],
+)
+
+# keep
+dispatch_build_test(
     name = "dispatch_previous_schema_test",
     size = "small",
     builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
