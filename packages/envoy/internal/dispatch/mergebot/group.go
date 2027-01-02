@@ -77,8 +77,6 @@ func Build(in Input) Group {
 		case !readiness.Ready:
 		case slices.Contains(in.Excluded[number], pr.Head):
 			readiness = Readiness{Reason: LeftOutLeftStaging}
-		case in.Silent[number].Head == pr.Head && pr.Head != "":
-			readiness = Readiness{Reason: LeftOutGitHubSilent, Fact: in.Silent[number].Fact}
 		case !trunk.Known || run == nil || len(run) > 1 && len(uppers[run[len(run)-2]]) > 1:
 			readiness = notRead(LeftOutFactStack)
 		}
