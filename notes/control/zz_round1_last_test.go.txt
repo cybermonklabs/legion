@@ -1,0 +1,78 @@
+package main
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestZZRound1Values(t *testing.T) {
+	for _, row := range []struct{ name, text string }{
+		{"an offset of 200 ms in the last file", "create table late (id integer primary key, at timestamptz);\ninsert into late values (1, clock_timestamp() + interval '200 milliseconds');\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			c := newCutCheckout(t, crafted{"20261202000001_form.up.sql": row.text})
+			if strings.Contains(row.name, "minute") {
+				time.Sleep(time.Until(time.Now().Truncate(time.Minute).Add(time.Minute + time.Second)))
+			}
+			code, stdout, stderr := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
+			t.Logf("ZZ %s: exit %d (proven is %d)", row.name, code, exitDone)
+			for _, line := range strings.Split(stdout+stderr, "\n") {
+				if strings.Contains(line, "late") {
+					t.Logf("ZZ   a line names it: %.300s", line)
+				}
+			}
+			made, _ := filepath.Glob(filepath.Join(c.dir, migrationsPath, "*_baseline.up.sql"))
+			slices.Sort(made)
+			text, err := os.ReadFile(made[len(made)-1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, line := range strings.Split(string(text), "\n") {
+				if strings.Contains(line, "late") && !strings.HasPrefix(line, "-- ") && !strings.HasPrefix(line, "ALTER") {
+					t.Logf("ZZ   baseline: %.260s", line)
+				}
+			}
+		})
+	}
+}
+
+func TestZZRound1Revokes(t *testing.T) {
+	server := testServer(t)
+	app := scratchRoles(t, server, "app")[0]
+	const role, objects, take, later = "0001_role.up.sql", "0002_objects.up.sql", "0003_revoke.up.sql", "0004_later.up.sql"
+	declared := []string{
+		"revoke usage on type colour, shade from public, " + app,
+		"revoke usage on domain amount, price from public, " + app,
+		"revoke usage on schema old_s, new_s from " + app,
+		"revoke select on all tables in schema public from " + app,
+	}
+	set := crafted{
+		role:    "do $$ begin if to_regrole('" + app + "') is null then create role " + app + " nologin; end if; end $$;\n",
+		objects: "create table stays (id integer primary key);\ndo $$ begin create type colour as enum ('a'); create type shade as enum ('a'); create domain amount as integer; create domain price as integer; create schema old_s; create schema new_s; end $$;\n",
+		take:    strings.Join(declared, ";\n") + ";\n",
+		later:   "do $$ begin drop type colour; drop domain amount; drop schema old_s; end $$;\n",
+	}
+	lists := declarations{guards: []guard{{file: role, statements: []string{"do $$"}, role: app}}, dumped: []guard{{file: take, statements: declared}}}
+	repo := newScratchRepo(t)
+	commit := repo.commit(set)
+	repo.setMain(commit)
+	var log strings.Builder
+	text, err := cutBaseline(context.Background(), &log, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, lists: lists})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("ZZ the cut printed:\n%s", log.String())
+	for _, word := range []string{"shade", "price", "new_s", "ALL TABLES"} {
+		for _, line := range strings.Split(text, "\n") {
+			if strings.Contains(line, word) && strings.Contains(strings.ToUpper(line), "REVOKE") {
+				t.Logf("ZZ   baseline: %.200s", line)
+			}
+		}
+		t.Logf("ZZ %s: a printed line names it: %v", word, strings.Contains(strings.ToLower(log.String()), strings.ToLower(word)))
+	}
+}

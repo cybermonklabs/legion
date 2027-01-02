@@ -1,0 +1,141 @@
+=== RUN   TestZZRound1Values
+=== RUN   TestZZRound1Values/an_offset_of_200_ms_in_the_last_file
+    helpers_test.go:300: cut: read the set of 6bb53a78db0af784d619fb745057b3141aa23438 and the 2 texts its runner applied in 695ms
+    helpers_test.go:300: cut: replayed the 2 files of 6bb53a78db0af784d619fb745057b3141aa23438 through version 2 twice
+    helpers_test.go:300: cut: varying next_a.made_at: of the kind transaction time; its assertion: equals the applied_at of a schema_migrations row of the same database; 2 cells vary; sources: 0001_a.up.sql:1 create table next_a (id integer primary key, made_at timestamptz not null default now()); (calls: now)
+    zz_round1_control_test.go:22: baseline cut ["--database-url" "postgres://dispatch@127.0.0.1:55432/postgres?sslmode=disable" "--recorded" "production=/legion/scratch/tmp/TestZZRound1Valuesan_offset_of_200_ms_in_the_last_file2574909094/003/recorded.tsv"] exited 0
+        stdout:
+        cut: this run first fetches main and its release tags from origin. Where the clone holds only a part of the history, that can take some minutes
+        cut: main is at 23ba7ea65a3f345a6a05c8a18bf8b087f44791ac of 2027-01-02T12:51:04Z
+        cut: the databases that you named: production (5 rows)
+        cut: the source: 293baa12efeaec35da7d561509f414274552b265, the newest commit of main that each of them ran in full
+        cut: the release from which the proof upgrades: 6bb53a78db0af784d619fb745057b3141aa23438, legion-envoy-v1.0.0
+        cut: the new baseline covers 4 files, through version 20261202000001
+        cut: it adds 2 files to the 2 that the newest baseline of main covers
+        cut: 1 files of main stay outside the new baseline, because they came to main after the source commit
+        cut: the replays and the proof start now. In a Legion pod, they take 4 to 11 minutes. No file of the checkout changes before the proof holds
+        cut: read the set of 293baa12efeaec35da7d561509f414274552b265 and the 5 texts its runner applied in 751ms
+        cut: replayed the 5 files of 293baa12efeaec35da7d561509f414274552b265 through version 20261202000001 twice
+        cut: varying late.at: of the kind clock time; its assertion: lies at or after the applied_at of the schema_migrations row of a file that writes it, and no later than the check; 1 cells vary; sources: 20261202000001_form.up.sql:2 insert into late values (1, clock_timestamp() + interval '200 milliseconds'); (calls: ); 20261202000001_form.up.sql:2 insert into late values (1, clock_timestamp() + interval '200 milliseconds'); (calls: clock_timestamp)
+        cut: varying next_a.made_at: of the kind transaction time; its assertion: equals the applied_at of a schema_migrations row of the same database; 2 cells vary; sources: 0001_a.up.sql:1 create table next_a (id integer primary key, made_at timestamptz not null default now()); (calls: now)
+        prove: the history of 20261210000000_baseline.up.sql, cut from 293baa12efeaec35da7d561509f414274552b265
+        prove: read the set of 293baa12efeaec35da7d561509f414274552b265 and the 5 texts its runner applied in 717ms
+        prove: A1, by the runner of 293baa12efeaec35da7d561509f414274552b265 migrated in 212ms
+        prove: A2, by the runner of 293baa12efeaec35da7d561509f414274552b265 migrated in 208ms
+        prove: B, by this binary's runner over the set of 293baa12efeaec35da7d561509f414274552b265 and 20261210000000_baseline.up.sql migrated in 69ms
+        prove: B2, as B, with new tables and sequences open to PUBLIC, over 20261210000000_baseline.up.sql migrated in 75ms
+        prove: the history of 20261210000000_baseline.up.sql: coverage: ok
+        prove: the history of 20261210000000_baseline.up.sql: migration: ok
+        prove: the history of 20261210000000_baseline.up.sql: varying: ok
+        prove: the history of 20261210000000_baseline.up.sql: kind: ok
+        prove: the history of 20261210000000_baseline.up.sql: assertion: ok
+        prove: the history of 20261210000000_baseline.up.sql: rows: ok
+        prove: the history of 20261210000000_baseline.up.sql: schema: ok
+        prove: the history of 20261210000000_baseline.up.sql: extensions: ok
+        prove: the history of 20261210000000_baseline.up.sql: indexes: ok
+        prove: the history of 20261210000000_baseline.up.sql: sequences: ok
+        prove: the history of 20261210000000_baseline.up.sql: settings: ok
+        prove: the history of 20261210000000_baseline.up.sql: version rights: ok
+        prove: the history of 20261210000000_baseline.up.sql: rights: ok
+        prove: the history of 20261210000000_baseline.up.sql: versions: ok
+        prove: the upgrade from 6bb53a78db0af784d619fb745057b3141aa23438, the release of 20261210000000_baseline.up.sql
+        prove: built the driver of 6bb53a78db0af784d619fb745057b3141aa23438 in 740ms
+        prove: C, by the runner of 6bb53a78db0af784d619fb745057b3141aa23438 migrated in 132ms
+        prove: C0 records 2 versions
+        prove: C, by this binary's runner migrated in 65ms
+        prove: the first fresh database, by this binary's runner migrated in 89ms
+        prove: the second fresh database, by this binary's runner migrated in 94ms
+        prove: the upgrade from 6bb53a78db0af784d619fb745057b3141aa23438: plan: ok
+        prove: the upgrade from 6bb53a78db0af784d619fb745057b3141aa23438: migration: ok
+        prove: the upgrade from 6bb53a78db0af784d619fb745057b3141aa23438: versions: ok
+        prove: the upgrade from 6bb53a78db0af784d619fb745057b3141aa23438: varying: ok
+        prove: the upgrade from 6bb53a78db0af784d619fb745057b3141aa23438: kind: ok
+        prove: the upgrade from 6bb53a78db0af784d619fb745057b3141aa23438: assertion: ok
+        prove: the upgrade from 6bb53a78db0af784d619fb745057b3141aa23438: rows: ok
+        prove: the upgrade from 6bb53a78db0af784d619fb745057b3141aa23438: schema: ok
+        prove: the upgrade from 6bb53a78db0af784d619fb745057b3141aa23438: extensions: ok
+        prove: the upgrade from 6bb53a78db0af784d619fb745057b3141aa23438: indexes: ok
+        prove: the upgrade from 6bb53a78db0af784d619fb745057b3141aa23438: sequences: ok
+        prove: the upgrade from 6bb53a78db0af784d619fb745057b3141aa23438: settings: ok
+        prove: the upgrade from 6bb53a78db0af784d619fb745057b3141aa23438: version rights: ok
+        prove: the upgrade from 6bb53a78db0af784d619fb745057b3141aa23438: pending: ok
+        cut: the proof holds. Wrote these files:
+          packages/envoy/internal/dispatch/store/migrations/20261210000000_baseline.up.sql
+          packages/envoy/internal/dispatch/store/cmd/baseline/history_pins.json
+        
+        The baseline 20261210000000_baseline.up.sql needs a calibration. A cold migration applies all migrations to an empty database. Three CI jobs measure its time. The result gives the new bound.
+        Until the checkout holds the calibration, coldmigration_test and store_calibration_test fail.
+        
+        Do these steps from the root of the checkout. Run the lines of one step in one shell.
+        The checkout is not on a branch for the pull request, and the steps use the name of that branch. If you made the branch before, go to it with git switch. If not, make it now:
+             git switch --create "next-baseline-$(date -u +%Y%m%d%H%M%S)"
+        
+        1. Commit the new files, and each other file that you changed for this cut. The message takes the text that you wrote about the reads. If its file is absent, write it first: how you found each deployed database, when you read it, and each line of the cut with the words "for the reviewer of the cut", if it printed one. The commit is public, so do not name a private server, a login or a private storage bucket (the releases and the commits of this repository are public):
+             git add packages/envoy/internal/dispatch/store/migrations/20261210000000_baseline.up.sql packages/envoy/internal/dispatch/store/cmd/baseline
+             reads=$(cat "${TMPDIR:-/tmp}/next-baseline-rows/reads.txt") &&
+               git commit -m "feat(dispatch): an empty database starts from a baseline of 4 migrations" -m "$reads" -- packages/envoy/internal/dispatch/store/migrations/20261210000000_baseline.up.sql packages/envoy/internal/dispatch/store/cmd/baseline
+        
+        After the commit of step 1, nothing uses the PostgreSQL server or the files of the rows. In a Legion pod, see which of them are still there:
+             ls -d "${TMPDIR:-/tmp}"/next-baseline-*
+           If the answer names the server, stop it and remove it:
+             /usr/lib/postgresql/18/bin/pg_ctl --pgdata "${TMPDIR:-/tmp}/next-baseline-server"/data stop
+             rm -r "${TMPDIR:-/tmp}/next-baseline-server"
+           If the answer names the rows, remove them:
+             rm -r "${TMPDIR:-/tmp}/next-baseline-rows"
+           On a machine with Docker, remove the container dispatch-pg and its data if you made it only for this cut:
+             docker rm --force --volumes dispatch-pg
+        
+        2. Push a scratch branch that holds the workflow of the calibration. Its name holds the commit that the run measures: the newest one of the checkout. First see if an earlier session pushed it:
+             git ls-remote origin refs/heads/"20261210000000_baseline-$(git rev-parse --short=12 HEAD)-cold-migration-calibration"
+           If the answer holds a line, this step is done. Go to step 3.
+           If the answer is empty, push the branch. The push starts the three jobs. It also prints a link that opens a pull request. Do not use the link, because the scratch branch never merges:
+             scratch=$(mktemp -d) &&
+               git worktree add --detach "$scratch" HEAD &&
+               cp packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration.workflow.yaml "$scratch/.github/workflows/cold-migration-calibration.yaml" &&
+               git -C "$scratch" add .github/workflows/cold-migration-calibration.yaml &&
+               git -C "$scratch" commit -m "ci: calibrate $(git rev-parse --short=12 HEAD) with 20261210000000_baseline.up.sql" &&
+               git -C "$scratch" push --force origin HEAD:refs/heads/"20261210000000_baseline-$(git rev-parse --short=12 HEAD)-cold-migration-calibration" &&
+               git worktree remove --force "$scratch"
+        
+        3. Read the state and the conclusion of the run:
+             gh run list --branch "20261210000000_baseline-$(git rev-parse --short=12 HEAD)-cold-migration-calibration"
+           The three jobs take 7 to 12 minutes. If the answer is empty, the run did not start yet. If the run is not "completed", it continues. In both cases, read it again later. If the checkout got a commit after step 2, the answer stays empty: do step 2 again. You can also stop here. This command prints these steps again:
+             go run ./packages/envoy/internal/dispatch/store/cmd/baseline cut
+           When the run is "completed" with the conclusion "success", go to step 4.
+           When it is "completed" with another conclusion, a job made no record. Find the cause:
+             gh run view --log-failed "$(gh run list --branch "20261210000000_baseline-$(git rev-parse --short=12 HEAD)-cold-migration-calibration" --limit 1 --json databaseId --jq '.[0].databaseId')"
+           If the cause is in the checkout and no commit corrects it yet, first delete the scratch branch, because the name of the next one holds another commit:
+             git push origin --delete "20261210000000_baseline-$(git rev-parse --short=12 HEAD)-cold-migration-calibration"
+           Then correct the cause and commit the correction. In each case, run the lines of step 2 that push the branch.
+        
+        4. Get the three records of the run and give them to this command. The last two lines delete the records and the scratch branch:
+             records=$(mktemp -d)
+             gh run download --dir "$records" "$(gh run list --branch "20261210000000_baseline-$(git rev-parse --short=12 HEAD)-cold-migration-calibration" --limit 1 --json databaseId --jq '.[0].databaseId')" &&
+               go run ./packages/envoy/internal/dispatch/store/cmd/baseline cut --calibration "$records" &&
+               rm -r "$records" &&
+               git push origin --delete "20261210000000_baseline-$(git rev-parse --short=12 HEAD)-cold-migration-calibration"
+           Each new commit gives the scratch branch a new name. If this answer names older ones of your work, delete them too:
+             git ls-remote origin "refs/heads/20261210000000_baseline-*-cold-migration-calibration"
+        
+        To undo this cut:
+           These lines delete the new baseline. If you want to read it later to find a cause, first commit it or copy it to another place.
+             git rm --quiet --force --ignore-unmatch packages/envoy/internal/dispatch/store/migrations/20261210000000_baseline.up.sql $(git log --format= --name-only --diff-filter=A --grep 'the changelog entry of 20261210000000_baseline.up.sql' 23ba7ea65a3f345a6a05c8a18bf8b087f44791ac..HEAD)
+             rm -f packages/envoy/internal/dispatch/store/migrations/20261210000000_baseline.up.sql
+             git checkout 23ba7ea65a3f345a6a05c8a18bf8b087f44791ac -- packages/envoy/internal/dispatch/store/cmd/baseline/history_pins.json packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration/calibration.json
+           If a commit holds the cut, commit the undo too:
+             git commit -m "chore(dispatch): undo the cut of 20261210000000_baseline.up.sql" -- packages/envoy/internal/dispatch/store/migrations/20261210000000_baseline.up.sql $(git log --format= --name-only --diff-filter=A --grep 'the changelog entry of 20261210000000_baseline.up.sql' 23ba7ea65a3f345a6a05c8a18bf8b087f44791ac..HEAD) packages/envoy/internal/dispatch/store/cmd/baseline/history_pins.json packages/envoy/internal/dispatch/store/cmd/coldmigration/calibration/calibration.json
+           If the branch is on origin, push the undo. Then keep the draft pull request for the next cut, or close it:
+             git push origin HEAD
+        stderr:
+    zz_round1_control_test.go:23: ZZ an offset of 200 ms in the last file: exit 0 (proven is 0)
+    zz_round1_control_test.go:26: ZZ   a line names it: cut: varying late.at: of the kind clock time; its assertion: lies at or after the applied_at of the schema_migrations row of a file that writes it, and no later than the check; 1 cells vary; sources: 20261202000001_form.up.sql:2 insert into late values (1, clock_timestamp() + interval '200 milliseco
+    zz_round1_control_test.go:26: ZZ   a line names it:    The three jobs take 7 to 12 minutes. If the answer is empty, the run did not start yet. If the run is not "completed", it continues. In both cases, read it again later. If the checkout got a commit after step 2, the answer stays empty: do step 2 again. You can also stop here. This command prints 
+    zz_round1_control_test.go:26: ZZ   a line names it:    These lines delete the new baseline. If you want to read it later to find a cause, first commit it or copy it to another place.
+    zz_round1_control_test.go:37: ZZ   baseline: CREATE TABLE public.late (
+    zz_round1_control_test.go:37: ZZ   baseline: INSERT INTO public.late (id, at) VALUES (1, '2000-01-01 00:00:00+00');
+    zz_round1_control_test.go:37: ZZ   baseline:     ADD CONSTRAINT late_pkey PRIMARY KEY (id);
+    zz_round1_control_test.go:37: ZZ   baseline: UPDATE public.late SET at = clock_timestamp() WHERE id IN ('1'::integer);
+--- PASS: TestZZRound1Values (14.76s)
+    --- PASS: TestZZRound1Values/an_offset_of_200_ms_in_the_last_file (14.76s)
+PASS
+ok  	github.com/sjawhar/envoy/internal/dispatch/store/cmd/baseline	14.796s

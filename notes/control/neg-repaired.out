@@ -1,0 +1,43 @@
+cut: this run first fetches main and its release tags from origin. Where the clone holds only a part of the history, that can take some minutes
+cut: main is at f82c705b7efdd2da17c53cc322eb581c9fb6192b of 2027-01-02T09:54:07Z
+cut: the databases that you named: production (1625 rows)
+cut: the source: f82c705b7efdd2da17c53cc322eb581c9fb6192b, the newest commit of main that each of them ran in full
+cut: the release from which the proof upgrades: 1fa43df4aac76f2b7f6b3053e8e7335e5fea6238, legion-envoy-v106.0.1
+cut: the new baseline covers 1624 files, through version 20270102052241
+cut: it adds 418 files to the 1206 that the newest baseline of main covers
+cut: 0 files of main stay outside the new baseline, because they came to main after the source commit
+cut: the replays and the proof start now. In a Legion pod, they take 4 to 11 minutes. No file of the checkout changes before the proof holds
+cut: read the set of f82c705b7efdd2da17c53cc322eb581c9fb6192b and the 419 texts its runner applied in 37.583s
+cut: this run stopped: no baseline is known to carry a statement of this kind, or a grant to a role that the baseline does not make; add the kind to carried where pg_dump writes its work, else declare the statement in guards, or in dumpedBlocks where the dump holds the work of a block and a repeat would do harm: 20270101182000_comment_note.up.sql: comment on column comments.note is 'An agent wrote this root for the issue''s people.'
+
+If the line above names a statement of a migration, the command does not know if a baseline carries its work.
+The line gives only the start of each statement. Read the full statement in its file.
+These lines also read the files that main no longer holds, from older commits. The first line finds each file that holds a name. Put only the last part of the name in place of <name>, without its schema, its quotes and its arguments in parentheses. The answer can hold a baseline too, and no list takes the name of a baseline. The second line shows a file. Put the name of the file, the part after the last slash, in place of <file>:
+     git grep -l "<name>" f82c705b7efdd2da17c53cc322eb581c9fb6192b d4feba47f372d573501fa226c42513b515c4f834 -- 'packages/envoy/internal/dispatch/store/migrations/*.up.sql'
+     for commit in f82c705b7efdd2da17c53cc322eb581c9fb6192b d4feba47f372d573501fa226c42513b515c4f834; do git show "$commit:packages/envoy/internal/dispatch/store/migrations/<file>" 2> /dev/null && break; done
+Ask one question for each statement: does pg_dump of a clean server show what the statement does?
+  - If it does, add the kind of the statement to the list carried.
+  - If it does, and the statement is a DO block, its kind is in the list already. The command refuses a GRANT, a REVOKE or a statement on a role or a row policy in the block. If pg_dump shows all that the block does, add the block to the list dumpedBlocks. Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt.
+  - If the statement makes a function or a procedure that holds a REVOKE, pg_dump shows it, but not a right that it takes away. If no migration calls it, add the statement to the list dumpedBlocks. If one does, a new migration on main must make the same REVOKE outside of it. Make the cut after a deploy of that migration, and add the statement to the list dumpedBlocks. Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt.
+  - If the statement is a REVOKE, and an object that it names is gone under that name after all the migrations, for example because it went away with its table, add the statement to the list dumpedBlocks. Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt. The entry in dumpedBlocks is enough only if each object that the REVOKE names is gone. An object is also left if a migration only gave it another name or another schema, or did that to the type of an argument. Each object that is left loses the REVOKE, and for a function no proof shows that. A new migration on main must repeat the REVOKE for each object that is left, with the name and the argument types that it has now. For a function, it must be on main before this cut merges. For a table or a sequence, make the cut after a deploy of it, because the proof compares their rights.
+  - If it does not, add the statement to the list guards. The baseline then repeats the statement. Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt.
+
+If the line above says that a block can drop, rename or move an object, an earlier file takes a right on that object with REVOKE. Read the block:
+  - If the object still has the same name after the block, add the REVOKE to the list guards.
+  - If the block drops the object in an empty database, and the REVOKE names no other object, add the REVOKE to the list dumpedBlocks.
+  - If the block gives the object another name or another schema, or if it drops the object and the REVOKE names more objects, no list can carry the REVOKE. A new migration on main must repeat it for each object that is left, with the name that the object has then. Make the cut after a deploy of that migration, and add the older REVOKE to the list dumpedBlocks.
+Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt. Add the file of the block to that list too. Without it, the cut in the test does not need the REVOKE.
+
+If the line above names a column that differs between two replays, a migration writes a value there that changes with each run. A random number is one.
+A baseline cannot hold such a value. Add a kind to the list kinds: the functions that give the value, the assertion that a check can prove, and the expression that computes it again.
+
+If the line above names a right, an owner, a comment, a default privilege or a table that the dump leaves out, it does not name the migration. A DO block or a function did the work. Find the migration with the git grep line above: put a name that the line gives in place of <name>.
+  - If it is a default privilege, or a right of a role that a migration makes, add the statement to the list guards. The entry of the statement that makes the role gives the name of the role in the field role. Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt.
+  - In each other case, no baseline can carry the work. A new migration on main must take it back. Make the cut after a deploy of that migration.
+
+The lists are in packages/envoy/internal/dispatch/store/cmd/baseline/varying.go.
+The reasons are in the package doc of packages/envoy/internal/dispatch/store/cmd/baseline/main.go.
+Test your change. These tests need no server, and CI runs the others:
+     go -C packages/envoy test -tags testhooks -run '^(TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt|TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold|TestAColumnTakesTheKindThatCoversEveryOtherKindItsSourcesCall)$' ./internal/dispatch/store/cmd/baseline
+You do not have to commit your change now. Step 1 of the list that follows the cut commits it together with the new baseline.
+Run this command again.

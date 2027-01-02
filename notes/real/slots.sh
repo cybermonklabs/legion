@@ -1,0 +1,1 @@
+bash $TMPDIR/real/part.sh $(cat $TMPDIR/head) $TMPDIR/slotfour //packages/envoy/cmd/dispatch:dispatch_twobuild_same_test //packages/envoy/cmd/dispatch:dispatch_twobuild_same_documents_test //packages/envoy/cmd/dispatch:dispatch_previous_schema_test //packages/envoy/cmd/dispatch:dispatch_ruleset_wake_previous_test

@@ -1,0 +1,6 @@
+The deployed databases and the reads of their schema_migrations:
+
+- production: the one database of the production Dispatch, found in the guide of the deployment. Read on 2 January 2027 at 13:20:33Z with the query that `baseline cut` prints, in one read-only transaction. 1,628 rows, the newest 20270102052241. Each server of production ran legion-envoy-v107.0.0 (856ecea9a76b) since 13:03:18Z.
+- staging: the one database of the staging Dispatch, found in the same guide. The staging check of the recorded migrations read it on 2 January 2027 at 13:23:47Z, in one read-only transaction. 1,628 rows, the newest 20270102052241.
+
+The guide of the deployment names no other database that a running Dispatch server uses.

@@ -1,0 +1,58 @@
+dispatch api tests: the default logger writes to /legion/scratch/tmp/dispatch-api-default-logger-1080565362.log
+--- FAIL: TestNoMigrationWritesAProjectedTable (12.38s)
+    projection_migrations_guard_test.go:64: migration 20261230200104_message_bridge.up.sql: update comments setting body, suggestion, deleted_at, deleted_by: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20261230200104_message_bridge.up.sql: update comments setting body, edited_at: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20261231211518_baseline.up.sql: update comments setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20261231211518_baseline.up.sql: update comments setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20261231211518_baseline.up.sql: update document_blocks setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20261231211518_baseline.up.sql: update document_blocks setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101125500_insert_pass.down.sql: update comments setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101125500_insert_pass.down.sql: update comments setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101125500_insert_pass.down.sql: update document_blocks setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101125500_insert_pass.down.sql: update document_blocks setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101125500_insert_pass.up.sql: update comments setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101125500_insert_pass.up.sql: update comments setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101125500_insert_pass.up.sql: update document_blocks setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101125500_insert_pass.up.sql: update document_blocks setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101140020_direct_post_stamps.up.sql: update comments setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101140020_direct_post_stamps.up.sql: update comments setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101140020_direct_post_stamps.up.sql: update document_blocks setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101140020_direct_post_stamps.up.sql: update document_blocks setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101140020_direct_post_stamps.up.sql: update comments setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101140020_direct_post_stamps.up.sql: update comments setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101183001_agreements_documents.down.sql: update comments setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101183001_agreements_documents.down.sql: update comments setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101183001_agreements_documents.down.sql: update document_blocks setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101183001_agreements_documents.down.sql: update document_blocks setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101183001_agreements_documents.up.sql: update comments setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101183001_agreements_documents.up.sql: update comments setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101183001_agreements_documents.up.sql: update document_blocks setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270101183001_agreements_documents.up.sql: update document_blocks setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270102002800_comment_act_tables.up.sql: update comments setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270102002800_comment_act_tables.up.sql: update comments setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270102083125_baseline.up.sql: update comments setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270102083125_baseline.up.sql: update comments setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270102083125_baseline.up.sql: update document_blocks setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270102083125_baseline.up.sql: update document_blocks setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270102083125_baseline.up.sql: update comments setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270102083125_baseline.up.sql: update comments setting project_key: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270102083125_baseline.up.sql: update comments setting body, suggestion, deleted_at, deleted_by: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:64: migration 20270102083125_baseline.up.sql: update comments setting body, edited_at: no column it sets is one a tuple projects
+    projection_migrations_guard_test.go:78: each migration that writes a projected table:
+          20261230200104_message_bridge.up.sql: insert into comments
+          20270102083125_baseline.up.sql: insert into comments
+        want the bridge's alone:
+          20261230200104_message_bridge.up.sql: insert into comments
+    projection_migrations_guard_test.go:82: 667 migrations read (420 up, 247 down), 198 of them parsed, 4 dynamic DDL commands verified and accounted for:
+          20261229080400_open_role.up.sql: rights and policies of dispatch_open (execute: pg_catalog.format('revoke dispatch_app from dispatch_open granted by %s', held.grantor))
+          20261229080400_open_role.up.sql: rights and policies of dispatch_open (execute: change)
+          20270102083125_baseline.up.sql: rights and policies of dispatch_open (execute: pg_catalog.format('revoke dispatch_app from dispatch_open granted by %s', held.grantor))
+          20270102083125_baseline.up.sql: rights and policies of dispatch_open (execute: change)
+FAIL
+write oracle: 0 commits checked, 0 misses
+storetest clones: n=0 wait_s=0.000 wait_max_s=0.000 create_s=0.000 create_max_s=0.000 open_s=0.000 in_progress_s=0.000 tests_s=0.000
+api: the /api/v2 refusal guard held 0 refusal bodies, 0 distinct, to their operations' documents in 0s
+UNKNOWN: no request of this run reached a route declared WritesContent, so it judged no route's declaration
+UNKNOWN: the servers of this run mounted no mutating route left undeclared WritesContent, so no route was looked for among its requests
+FAIL	github.com/sjawhar/envoy/internal/dispatch/api/tests/issues	12.532s
+FAIL

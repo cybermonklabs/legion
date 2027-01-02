@@ -1,0 +1,6 @@
+cut: this run first fetches main and its release tags from origin. Where the clone holds only a part of the history, that can take some minutes
+cut: main is at f82c705b7efdd2da17c53cc322eb581c9fb6192b of 2027-01-02T09:54:07Z
+cut: this run stopped: main deleted these migrations, and its newest baseline 20261231211518_baseline.up.sql does not name them:
+     packages/envoy/internal/dispatch/store/migrations/20270102020000_meaning_vectors_fill_runs_by_itself.up.sql
+A new baseline would lose their work, so main must get each of them back first, with the same name and the same text. If another file of main has the number of one of them, main cannot hold both. If it is the same migration under a new name, give it a `-- replaces:` line that names the deleted file. If it is another migration, it needs a number of its own
+No file of the checkout changed. Correct the cause. Then run this command again
