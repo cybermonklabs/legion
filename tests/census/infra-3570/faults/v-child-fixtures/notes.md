@@ -63,3 +63,27 @@ The three comparison roots are not in it.
 It refuses every run whose record or build events name another commit before it reads a test result, and reports a cached target or a second Bazel attempt.
 Faults 2, 3 and 42 each remove one required case from the fixture run, and fault 43 moves that run to `617db7a92a6e`: the complete-run test fails on that case or on the commit.
 Faults 44–47 make the checker accept an absent case, another commit, a cached result or a second attempt: the test of that refusal fails.
+
+//scripts:evidence_test runs on the build service, each with --nocache_test_results:
+
+- treatment 20270102T112849Z-67e6274b51fa-b0d0 at 67e6274b51fa: exit 0, 77 tests OK, no Expect matches; artifacts sha256 663b5447aa5a1b3799260cc18e151b14ecb2f77623e6bc571be31a3600e6d53e
+
+- control 2 20270102T112857Z-e6161ce55c91-e87b at e6161ce55c91 (infra-3570/child-evidence-fault-2): exit 3, `test_the_complete_run_at_the_repair_revision_passes` fails at "o42.1 TestPauseHoldsAcrossRestart is MISSING in 20270102T120000Z-cccccccccccc-f1x7, not PASS"; artifacts sha256 cec2fb2691abf20191fc269925cd51fc14cd825b7e3708028b521742eeef1294
+
+- control 3 20270102T112900Z-f94a1e2d8868-ef0b at f94a1e2d8868 (infra-3570/child-evidence-fault-3): exit 3, `test_the_complete_run_at_the_repair_revision_passes` fails at "s1.1 TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest is MISSING in 20270102T120000Z-cccccccccccc-f1x7, not PASS"; artifacts sha256 c8b02dc8059f1bcce3c82f0c9432c4863b5295757230c5c52f899a945498e54a
+
+- control 42 20270102T112905Z-d694a5d9fb5f-03b2 at d694a5d9fb5f (infra-3570/child-evidence-fault-42): exit 3, `test_the_complete_run_at_the_repair_revision_passes` fails at "s2.1 TestTaskAdmissionGrantWakesCurrentIssueAfterCommit is MISSING in 20270102T120000Z-cccccccccccc-f1x7, not PASS"; artifacts sha256 cddc37d86cdd5568e5d30e27738a7909cf95ce2d329377105696b1b106a171a6
+
+- control 43 20270102T112909Z-54a8d1dc8627-9f46 at 54a8d1dc8627 (infra-3570/child-evidence-fault-43): exit 3, `test_the_complete_run_at_the_repair_revision_passes` fails at "test_run.commit 617db7a92a6e37597222da0f251469517f7f6098 is not the named revision cccccccccccccccccccccccccccccccccccccccc"; artifacts sha256 53b8fbf7f791a6e553b6b49e0572603b1d6cc7bc5ab21b97182f85a03f614115
+
+- control 44 20270102T112912Z-a5a1d857b42c-82a8 at a5a1d857b42c (infra-3570/child-evidence-fault-44): exit 3, `test_a_run_without_pause_holds_across_restart_fails_on_that_original` fails at "o42.1 TestPauseHoldsAcrossRestart is PASS in 20270102T120000Z-cccccccccccc-f1x7, not MISSING"; artifacts sha256 b17840b6a086f5e6f2e7608cc716feeec7c88825c85db6a53faa20ad1c4fca22
+
+- control 45 20270102T112918Z-6f4d884046dc-5750 at 6f4d884046dc (infra-3570/child-evidence-fault-45): exit 3, `test_a_run_of_the_comparison_revision_is_refused_before_any_result_is_counted` fails at "the checker counted results of a run at another revision"; artifacts sha256 69a80de43748c1624b40b14376a0f4139b56ced05e0970a0f78029922a801835
+
+- control 46 20270102T112920Z-f12370bf5f5d-91cd at f12370bf5f5d (infra-3570/child-evidence-fault-46): exit 3, `test_a_cached_target_is_refused` fails at "o02.1 TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain is PASS in 20270102T120000Z-cccccccccccc-f1x7, not CACHED"; artifacts sha256 891c58faa8ab3262b450909539bdccb97d69559c2fae30f70904a1461bf263b7
+
+- control 47 20270102T112923Z-3dc7a8ad58d5-cf58 at 3dc7a8ad58d5 (infra-3570/child-evidence-fault-47): exit 3, `test_a_target_bazel_attempted_twice_is_refused` fails at "o02.1 TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain is PASS in 20270102T120000Z-cccccccccccc-f1x7, not RETRIED"; artifacts sha256 aab4ac6d5eba697937bed5493be17488e768a24df92498ef04d525bd71516618
+
+An uncounted shakedown ran both inventory targets with `-test.run` naming the 69 inventory tests at 7ac5387e8cf0, before the last repair commits.
+Its run 20270102T110548Z-7ac5387e8cf0-82f0 has one attempt per target and no cached result, and the checker passed 614 of 614 rows.
+The counted run is at the final repair head.
