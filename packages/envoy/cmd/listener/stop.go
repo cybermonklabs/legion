@@ -39,6 +39,7 @@ type listenerParts struct {
 	stopPasses     context.CancelFunc
 	stopPushes     context.CancelFunc
 	stopPrograms   context.CancelFunc
+	endpoints      *dispatchEndpoints
 	stopIntake     context.CancelFunc
 	intakeDone     <-chan struct{}
 	stopMonitor    context.CancelFunc
@@ -76,6 +77,7 @@ func stopListener(logger *logging.Logger, parts listenerParts) {
 	if err := parts.server.Shutdown(ctx); err != nil {
 		logger.Warn("http shutdown error", slog.String("error", err.Error()))
 	}
+	parts.endpoints.stop(ctx)
 	if parts.stopPrograms != nil {
 		parts.stopPrograms()
 	}

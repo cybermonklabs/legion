@@ -167,11 +167,13 @@ func TestTheDefaultRenderIsItsGoldenAndTheBarrierDenies(t *testing.T) {
 			if !slices.Contains([]string{"example-listener", "example-listener-host", "example-webhook", "example-dispatch"}, u.Name) {
 				continue
 			}
+			var replies []string
+			for _, word := range natslayout.StoreAccountWords() {
+				replies = append(replies, natsgrant.ListenerAccountReplyPrefix(u.Name, word)+".>")
+			}
 			subscribe := *u.Subscribe
-			subscribe.Allow = slices.DeleteFunc(slices.Clone(subscribe.Allow), func(s string) bool {
-				return strings.HasPrefix(s, natsgrant.ReplyRoot+".listener."+u.Name+".")
-			})
-			require.Len(t, subscribe.Allow, len(u.Subscribe.Allow)-len(natslayout.StoreAccountWords()), "%s subscribes its account replies", u.Name)
+			subscribe.Allow = slices.DeleteFunc(slices.Clone(subscribe.Allow), func(s string) bool { return slices.Contains(replies, s) })
+			require.Len(t, subscribe.Allow, len(u.Subscribe.Allow)-len(replies), "%s subscribes its account replies", u.Name)
 			without.Users[i].Subscribe = &subscribe
 		}
 		with, err := core.PodTemplateAnnotations(defaultRenderInput(t))

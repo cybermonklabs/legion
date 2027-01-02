@@ -86,7 +86,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func renderDispatch() ([]byte, error) {
-	grant, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, machineID, natslayout.StoreAccountWords(), true, nil)
+	grant, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, machineID, natslayout.StoreAccountWords(), true)
 	if err != nil {
 		return nil, err
 	}

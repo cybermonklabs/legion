@@ -1223,7 +1223,7 @@ func requireStepDownAnswer(t *testing.T, conn *natsgo.Conn, subject string) {
 // answered; so does, for each import of a stream's acknowledgements, the account's acknowledgement
 // of another consumer's delivery on that stream, while the store side's same acknowledgement moves
 // the consumer's floor. A reader account's reads name any stream and any consumer, and those of
-// CLIENTS, MOVETOOL and the role account any consumer, so they take no such row (anyTarget). On each
+// CLIENTS and the role account any consumer, so they take no such row (anyTarget). On each
 // stream an account's imports name, each of beyondOperations the account may not send there
 // (declaredMutation) comes back as the server's no-responders status, its sentinel read first,
 // while the store side's own same request changes it. Each import of every account the step
@@ -1243,8 +1243,8 @@ func requireStepDownAnswer(t *testing.T, conn *natsgo.Conn, subject string) {
 // store account come back as the server's no-responders status and the stream keeps its sentinel,
 // while the store account's own same request deletes a twin. The other caller sits in the
 // store account that answers: a caller of the requester's own account subscribed to _INBOX.>
-// receives every reply of that account by NATS's design, as natsgrant.ListenerState says, so no
-// layout can keep an answer from it.
+// receives every reply of that account by NATS's design, so no layout can
+// keep an answer from it.
 func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {

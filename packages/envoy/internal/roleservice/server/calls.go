@@ -198,6 +198,7 @@ func callerOf(caller Caller) rolelease.Caller {
 	by := rolelease.Caller{
 		Kind: rolelease.CallerKind(verified.Kind), Principal: verified.Identity, Session: verified.Session,
 		Owner: verified.Scope.Owner, Projects: slices.Clone(verified.Scope.Projects), SeesAll: verified.Scope.Scope == native.RoleScopeAll,
+		Passed: caller.Subject.Kind == native.RoleCallerListener,
 	}
 	if verified.Kind == native.RoleCallerSession || verified.Kind == native.RoleCallerUnnamed {
 		by.Principal = roleservice.PrincipalOf(verified.Scope)

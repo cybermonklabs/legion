@@ -698,8 +698,7 @@ then by cause:
 ### Rotating the hold signing key
 
 `BROKER_NATS_HOLD_SIGNING_KEYS` is the one list every hold row,
-record, log entry, record delete and cutover row verifies against, and so is every records-only
-copy (`internal/bus/kvrecords`), which is signed with the same key. Every signature names its key:
+record, log entry, record delete and cutover row verifies against. Every signature names its key:
 it is `<key id>.<signature>`, the key id the unpadded base64url of the first 8 bytes of the public
 key's SHA-256 (`signedrecord.KeyID`), which holds no key material. A record whose key has left the
 list reads as unknown, and a done record that does then refuses every `released` restore, naming

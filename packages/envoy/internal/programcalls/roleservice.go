@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/presence"
 )
 
 const (
@@ -36,7 +37,6 @@ var (
 	errRoleCallTooLarge  = errors.New("the call is larger than the role service's hub takes")
 	errRoleNotAllowed    = errors.New("the role service does not let this caller act on the role")
 	errCallerUnproved    = errors.New("the caller's token does not say what it may do in the form that the role service reads")
-	errHolderUnread      = errors.New("the listener cannot read now how the holder of the role runs")
 )
 
 type roleCallRefused struct {
@@ -307,7 +307,7 @@ func (c *call) roleCaller(sessionID string) (roleCaller, error) {
 }
 
 // roleHolder is who holds a role. record is the presence of the process that the lease names, or else the
-// newest of its session.
+// newest of its session, and is empty where that cannot be read now.
 type roleHolder struct {
 	state        listenerwire.RoleState
 	session      string
@@ -344,11 +344,11 @@ func (c *call) resolve(ctx context.Context, caller *roleCaller, role string) (ro
 	}
 	ctx, cancel := clock.WithShownTimeout(c.clock, ctx, holderReadTimeout)
 	defer cancel()
+	var entry presence.PresenceEntry
 	present, err := c.hear(ctx, held.session)
-	if err != nil {
-		return roleHolder{}, errHolderUnread
+	if err == nil {
+		entry, _ = newestOf(present.SessionPresence)
 	}
-	entry, _ := newestOf(present.SessionPresence)
 	for _, process := range present.Entries {
 		if process.ClientInstanceID == held.process {
 			entry = process

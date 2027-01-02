@@ -2,6 +2,7 @@ package natsgrant_test
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"slices"
 	"strconv"
@@ -72,15 +73,21 @@ func TestEachStoreAGrantNamesIsAStoreOfTheLayout(t *testing.T) {
 	require.Equal(t, map[string][]string{"Topology()": append([]string{infoOfTheRemovedPrivacyAnswer}, leftoverCalls()...)}, outside, "the rights on a store that no layout holds")
 }
 
-func TestTheRecordsOfMovesAreReadByTheReadServiceAloneAndWrittenByNobody(t *testing.T) {
+func TestTheRecordsOfMovesAreReadByTheListenersAndTheReadServiceAndWrittenByNobody(t *testing.T) {
 	t.Parallel()
 	const records = "$KV.envoy_transfers.>"
 	reads := []string{"$JS.API.STREAM.INFO.KV_envoy_transfers", "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
-	const reader = "CatchupStore()"
+	const readService, replies = "CatchupStore()", "_INBOX_envoy._transfers.>"
+	listeners := map[string]bool{}
+	for _, builder := range []string{"Listener", "WebhookListener", "DispatchListener"} {
+		for _, machine := range []string{"example-host-a", "example-dispatch", "example-hub"} {
+			listeners[builder+"("+machine+")"] = true
+		}
+	}
 	listsEveryStream := []string{"JSRead()", "Measure()"}
 	deletesStreams := []string{"Operator(held)", "OperatorHeldIn(" + bus.Stream + ")"}
 	grants := grantTable(t)
-	for _, name := range slices.Concat([]string{reader}, listsEveryStream, deletesStreams) {
+	for _, name := range slices.Concat([]string{readService, "Host(example-host-a)"}, slices.Collect(maps.Keys(listeners)), listsEveryStream, deletesStreams) {
 		require.Contains(t, grants, name)
 	}
 	for name, grant := range grants {
@@ -91,12 +98,15 @@ func TestTheRecordsOfMovesAreReadByTheReadServiceAloneAndWrittenByNobody(t *test
 			}
 		}
 		var want []string
-		if name == reader {
+		reader := name == readService || listeners[name]
+		if reader {
 			want = reads
 		}
 		require.Equal(t, want, named, "%s's entries that name the records of moves", name)
-		require.Equal(t, name == reader || slices.Contains(listsEveryStream, name), allowsSomeOf(grant, reads[0]), "%s lists the records of moves", name)
-		require.Equal(t, name == reader, allowsSomeOf(grant, reads[1]), "%s reads the records of moves", name)
+		require.Equal(t, reader || slices.Contains(listsEveryStream, name), allowsSomeOf(grant, reads[0]), "%s lists the records of moves", name)
+		require.Equal(t, reader, allowsSomeOf(grant, reads[1]), "%s reads the records of moves", name)
+		hears := slices.ContainsFunc(grant.Subscribe, func(entry string) bool { return natsgrant.SubjectsOverlap(strings.Fields(entry)[0], replies) })
+		require.Equal(t, listeners[name], hears, "%s hears the answers about the records of moves", name)
 		require.Equal(t, slices.Contains(deletesStreams, name), allowsSomeOf(grant, "$JS.API.STREAM.DELETE.KV_envoy_transfers"), "%s deletes the records of moves", name)
 		for _, call := range []string{
 			records,

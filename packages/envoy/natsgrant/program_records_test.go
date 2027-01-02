@@ -41,7 +41,7 @@ func grantDocument(t *testing.T, grant natsgrant.Permissions) []byte {
 
 func dispatchEntryOf(t *testing.T, machineID string) natsgrant.Permissions {
 	t.Helper()
-	grant, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, machineID, storeWords, true, nil)
+	grant, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, machineID, storeWords, true)
 	require.NoError(t, err)
 	return grant
 }
@@ -218,7 +218,7 @@ func TestNoRecordStandsForAnAccountOfEnvoysOwnServices(t *testing.T) {
 		kind    string
 		refused bool
 	}{
-		{natsgrant.KindDaemon, true}, {natsgrant.KindListener, true}, {natsgrant.KindEdgeListener, true}, {natsgrant.KindOperator, true},
+		{natsgrant.KindDaemon, true}, {natsgrant.KindListener, true}, {natsgrant.KindOperator, true},
 		{natsgrant.KindTopology, true}, {natsgrant.KindFanout, true}, {natsgrant.KindCatchupStore, true}, {natsgrant.KindRoleService, true},
 		{"a-kind-of-a-later-release", true},
 		{natsgrant.KindProofFrontier, false}, {natsgrant.KindOSSVFind, false}, {natsgrant.KindSessionWatch, false},

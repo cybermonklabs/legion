@@ -325,18 +325,43 @@ func tmuxPlace(place *native.TmuxPlace) *listenerwire.TmuxPlace {
 }
 
 // recipient is what a send needs to know of the session it goes to. unknown says why nobody can tell
-// whether the session runs, and is nil where that is known.
+// whether the session runs, and is nil where that is known. onRecord is of a session with no list that does not
+// run: the login service knows it, or unread says why nobody can tell.
 type recipient struct {
 	last         *listEntry
+	onRecord     bool
+	unread       error
 	state        listenerwire.SessionState
 	lastSeen     int64
+	title        string
 	capabilities []string
 	unknown      error
 }
 
 func (r recipient) runs() bool { return r.state == listenerwire.SessionLive }
 
+// absence is why no message goes to sessionID, and nil where the session runs or can run again.
+func (r recipient) absence(sessionID string) error {
+	switch {
+	case r.last != nil && r.last.Kind() == listentry.MoveEnd:
+		return unknownSession(sessionID)
+	case r.last != nil, r.state != listenerwire.SessionGone, r.onRecord:
+		return nil
+	case r.unread != nil, r.unknown != nil:
+		return cmp.Or(r.unread, r.unknown)
+	}
+	return unknownSession(sessionID)
+}
+
 func (c *call) recipientOf(ctx context.Context, sessionID string, last *listEntry) recipient {
+	found := c.presentRecipient(ctx, sessionID, last)
+	if last == nil && found.state == listenerwire.SessionGone {
+		found.onRecord, found.unread = c.onRecord(ctx, sessionID)
+	}
+	return found
+}
+
+func (c *call) presentRecipient(ctx context.Context, sessionID string, last *listEntry) recipient {
 	found := recipient{last: last, state: listenerwire.SessionGone}
 	if last != nil {
 		found.lastSeen = millis(last.at)
@@ -358,7 +383,7 @@ func (c *call) recipientOf(ctx context.Context, sessionID string, last *listEntr
 	}
 	now := c.clock.Now()
 	newest, record := newestOf(held.SessionPresence)
-	found.state, found.capabilities = held.StateAt(now), record.Capabilities
+	found.state, found.title, found.capabilities = held.StateAt(now), record.Title, record.Capabilities
 	found.lastSeen = max(found.lastSeen, millis(newest.StoredAt))
 	if !found.runs() && held.absenceUnknown(now) {
 		found.unknown = errAbsenceUnknown
@@ -373,28 +398,42 @@ func (c *call) stamp(ctx context.Context, sessionID string, readers []string) *c
 		return nil
 	}
 	sender := &contracts.EnvelopeSender{SessionID: sessionID}
+	if err := c.fillStamp(ctx, sender, readers); err != nil {
+		c.logger.Warn("listener could not read all that a message says of its sender, so the message leaves it out",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+	}
+	return sender
+}
+
+func (c *call) fillStamp(ctx context.Context, sender *contracts.EnvelopeSender, readers []string) error {
 	judge := &hold{allowed: readers, private: c.private}
 	if _, err := judge.unnamed(); err != nil {
-		return sender
+		return err
 	}
 	ctx, cancel := clock.WithShownTimeout(c.clock, ctx, stampReadTimeout)
 	defer cancel()
-	last, err := c.listOf(ctx, sessionID)
+	last, err := c.listOf(ctx, sender.SessionID)
 	if err != nil {
-		return sender
+		return err
 	}
 	if hidden, err := judge.hides(last.rights()); hidden || err != nil {
-		return sender
+		return err
 	}
-	if held, err := judge.shownRoles(c.holders.newest()[sessionID]); err == nil && len(held) > 0 {
+	held, err := judge.shownRoles(c.holders.newest()[sender.SessionID])
+	if err != nil {
+		return err
+	}
+	if len(held) > 0 {
 		sender.Roles = held
 	}
-	if !native.ValidNativeSessionID(sessionID) {
-		return sender
+	if !native.ValidNativeSessionID(sender.SessionID) {
+		return nil
 	}
-	if held, err := c.hear(ctx, sessionID); err == nil {
-		_, record := newestOf(held.SessionPresence)
-		sender.Title, sender.Machine, sender.Cwd = record.Title, record.MachineID, record.Dir
+	heard, err := c.hear(ctx, sender.SessionID)
+	if err != nil {
+		return err
 	}
-	return sender
+	_, record := newestOf(heard.SessionPresence)
+	sender.Title, sender.Machine, sender.Cwd = record.Title, record.MachineID, record.Dir
+	return nil
 }

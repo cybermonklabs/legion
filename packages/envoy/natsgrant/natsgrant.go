@@ -368,10 +368,9 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 	subscribe = append(subscribe, accountReplies(machineID, storeWords)...)
 	subscribe = append(subscribe, FanoutDispatchAnswers+".>")
 	return built(Permissions{
-		Publish:       publish,
-		Subscribe:     subscribe,
-		PublishDeny:   []string{resumeLane},
-		SubscribeDeny: []string{ciLane},
+		Publish:     publish,
+		Subscribe:   subscribe,
+		PublishDeny: []string{resumeLane},
 	})
 }
 
@@ -514,9 +513,9 @@ const githubRateLane = contracts.GithubRateTopicPrefix + ">"
 
 // Host is the grant of a host's NATS user, which the sessions on the host share: every session's rights
 // (SessionPattern), the reads of the notification stream, the subscription to each reply inbox and to each
-// notification topic but the CI lane. Of the notification topics it publishes those that the lanes' denies, the private wakes' and
-// the protected families' leave. It reaches no bucket and no consumer. No right of it names machineID, which
-// keeps the users of two hosts apart where a hub names them.
+// notification topic but the CI lane. Of the notification topics it publishes those that the lanes' denies,
+// the private wakes' and the protected families' leave. It reaches no bucket and no consumer. No right of it
+// names machineID, which keeps the users of two hosts apart where a hub names them.
 func Host(machineID string) Permissions {
 	agent := SessionPattern()
 	outside := slices.DeleteFunc(agent.Subscribe, func(entry string) bool {

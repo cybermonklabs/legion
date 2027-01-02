@@ -285,6 +285,10 @@ func main() {
 		fatalListener(err)
 	}
 	logger.Info("listener legion key policy", slog.String("legion_key_policy", string(legionKeys)))
+	dispatchEndpointsOn, err := dispatchEndpointsSetting(os.LookupEnv)
+	if err != nil {
+		fatalListener(err)
+	}
 	auth, err := listenerAuth(cfg, logger)
 	if err != nil {
 		fatalListener(err)
@@ -330,6 +334,7 @@ func main() {
 	auth.requests = newListenerRequests(met)
 	auth.proxyRefusals = newProxyRefusals(met)
 	auth.directRefusals = newDirectRefusals(met)
+	endpointSeries := newDispatchEndpointSeries(met)
 
 	start := newNATSStart(listenerCredentialWait)
 	unreadableSubjects := bus.RegisterUnreadableSubjects(met)
@@ -337,7 +342,14 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", met.Handler())
-	registerProbeRoutes(mux, &deps, missing, start, func(health *listenerwire.Health) { issuerHealthFields(auth, health) })
+	var endpoints atomic.Pointer[dispatchEndpoints]
+	registerProbeRoutes(mux, &deps, missing, start, func(health *listenerwire.Health) {
+		issuerHealthFields(auth, health)
+		if dispatchEndpointsOn {
+			serves := endpoints.Load().serves()
+			health.DispatchEndpoints = &serves
+		}
+	})
 	webhookGate, v1Gate := newStartingGate("webhook", logger), newStartingGate("v1", logger)
 	hooks := webhookRoutes(webhooks,
 		met.NewCounter(webhookBodyRefusedMetric, "Webhook deliveries answered 503 because their body found no room in the listener's webhook body budget within the route's room wait, by route path"),
@@ -388,10 +400,14 @@ func main() {
 	programs, stopPrograms := context.WithCancel(context.Background())
 	listFollowers := store.OpenListFollowers(programs, client, clock.Real(), logger.Slog(), store.WithAllListTopics())
 	follows := &follows{renames: renames, lists: listFollowers, logger: logger.Slog()}
+	besideDispatch, err := bus.ParseNoSessionConsumerGrant(os.Getenv(bus.NoSessionConsumerGrantEnvVar))
+	if err != nil {
+		fatalListener(err)
+	}
 	programCalls, err := programcalls.New(programs, programcalls.Config{
 		Client: client, Clock: clock.Real(), Logger: logger, MachineID: cfg.MachineID,
 		Caller: programCaller, Followers: listFollowers, LegionKeyPolicy: string(legionKeys),
-		Metrics: met,
+		Metrics: met, DispatchAlone: besideDispatch,
 	})
 	if err != nil {
 		fatalListener(err)
@@ -469,6 +485,13 @@ func main() {
 	}
 	awaitFirstReads(stopping, clock.Real(), programCalls, logger)
 	openV1Routes(v1Gate, ready, &v1Deps, logger, listeningAt)
+	if dispatchEndpointsOn {
+		if parts.endpoints, err = newDispatchEndpoints(programCalls, client, clock.Real(), cfg.MachineID, endpointSeries, logger); err != nil {
+			fatalListener(err)
+		}
+		parts.endpoints.start()
+		endpoints.Store(parts.endpoints)
+	}
 	deps.Store(ready)
 	logger.Info("envoy-listener ready (NATS connected)")
 

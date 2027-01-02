@@ -113,7 +113,7 @@ func checkWaitCaller(r *http.Request) string {
 	if caller, ok := brokerCaller(r); ok {
 		return checkWaitCallerKey(caller)
 	}
-	if principal := verifiedPrincipal(r); principal != "" {
+	if principal, _ := r.Context().Value(verifiedPrincipalKey{}).(string); principal != "" {
 		return checkWaitCallerKey(ciphertoken.Caller{Service: principal})
 	}
 	return ""

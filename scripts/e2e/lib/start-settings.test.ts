@@ -377,13 +377,13 @@ const channels: Readonly<Record<string, string>> = {
 /** The words of a command that a settings channel gives the service's environment. A command is
  *  a channel only where `cited` says the scan's one definition of its name is in the file
  *  `channels` cites. Its leading operands (the service's name, port and descriptor) are taken by
- *  position, so one that may be no word or many (oneWord) leaves no channel. The channel ends at the command's first literal `--`, or before it at the
- *  first word that may be no word, many words or `--`, a `--setting` value included: the
- *  wrapper's settings may end there, so that word and each after it is read as any other. An
- *  exporting wrapper's word must be a setting with a literal name (literalSetting). A splice of
- *  an array is a word of the channel only where `shapeOf` says every write of the array the
- *  reader sees can put no `--` there: a list of settings for the exporting wrappers, `--setting`
- *  pairs for start_held and start_kept. */
+ *  position, so one that may be no word or many (oneWord) leaves no channel. The channel ends at
+ *  the command's first literal `--`, or before it at the first word that may be no word, many
+ *  words or `--`, a `--setting` value included: the wrapper's settings may end there, so that
+ *  word and each after it is read as any other. An exporting wrapper's word must be a setting
+ *  with a literal name (literalSetting). A splice of an array is a word of the channel only where
+ *  `shapeOf` says every write of the array the reader sees can put no `--` there: a list of
+ *  settings for the exporting wrappers, `--setting` pairs for start_held and start_kept. */
 function channelOf(
   args: readonly ShellNode[],
   literals: readonly (string | undefined)[],
@@ -2310,7 +2310,10 @@ const channelLibraries: readonly { readonly path: string; readonly text: string 
     text: "setting_flags() { :; }\nstart_with_settings() { :; }\nstart_held() { :; }\nstart_kept() { :; }",
   },
   { path: "packages/envoy/scripts/lib/exec-env.sh", text: "exec_with_env() { :; }" },
-  { path: "scripts/e2e/nats-callout-sessions.sh", text: "isolated() { :; }" },
+  {
+    path: "scripts/e2e/nats-callout-sessions.sh",
+    text: `${bindRoot}\n. "$root/packages/envoy/scripts/lib/exec-env.sh"\nisolated() { :; }`,
+  },
 ];
 
 /** Writes `files`, each a path under a fresh tree and the text of a script, with the mark every
@@ -2462,7 +2465,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "await_start runs the readiness command after its first four arguments. The one shell among its callers' commands is the bash -c in results-many-heads.sh's start_stack. Its text reads a listener's /healthz at the URL it is given.",
+        why: "await_start runs the readiness command after its first four arguments. The shells among its callers' commands are the bash -c in results-many-heads.sh's start_stack and in lib/tmux-proof.sh's start_github_listener. Each text reads a listener's /healthz at the URL it is given.",
         refused: [
           'scripts/e2e/lib/rig.sh:254: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
@@ -2516,7 +2519,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "exec_with_env forwards to exec_with_env_into in exec-env.sh. exec_with_env_into removes the settings before --, exports them, then execs the remaining words. envoy-session-states.sh's claude_start puts ANTHROPIC_API_KEY in claude_settings and runs setsid/sh with record_pid_sh and Claude Code arguments after --. The reader merges positional taints and retains sh, but does not reconstruct that forwarded program. This exception covers the forwarding site, not arbitrary programs run through it.",
+        why: "exec_with_env forwards to exec_with_env_into in exec-env.sh. exec_with_env_into removes the settings before --, exports them, then execs the remaining words. pane_rig_launch_daemon in lib/pane-rig.sh puts ERRANDS_TOKEN, PGPASSWORD and LEGION_POSTGRES_DSN in pane_rig_environment and runs tmux with /bin/sh -c and the daemon's command line after --. The reader merges positional taints and retains sh, but does not reconstruct that forwarded program. This exception covers the forwarding site, not arbitrary programs run through it.",
         refused: [
           'packages/envoy/scripts/lib/exec-env.sh:113: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
@@ -2614,13 +2617,13 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, build-input names and paths, an owner/name repository, a port and a DSN variable's name. The messages carry no secret-named setting.",
+        why: "Each reason, fail or refuse carries diagnostic text through the shared namespace: a jj version, an owner/name repository and a DSN variable's name. The messages carry no secret-named setting.",
         refused: [
-          'scripts/e2e/forward-count.sh:107: "${reason:-lib/operator-dispatch.ts failed}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"',
-          'scripts/e2e/lib/install-key-file-model-route.sh:255: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"',
-          'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"',
-          'scripts/e2e/lib/install-model-gateway.sh:329: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "$name=$path" "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*" "${!2}"',
-          'scripts/e2e/nats-callout-sessions.sh:236: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$name=$path" "${!2}" "$*"',
+          'scripts/e2e/forward-count.sh:107: "${reason:-lib/operator-dispatch.ts failed}": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*"',
+          'scripts/e2e/lib/install-key-file-model-route.sh:255: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*"',
+          'scripts/e2e/lib/install-model-gateway.sh:327: "$reason": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*"',
+          'scripts/e2e/lib/install-model-gateway.sh:329: "${reason:-$key_command exited $status and said nothing}": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*"',
+          'scripts/e2e/nats-callout-sessions.sh:236: "$*": an array whose words come at run time, from "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${!name}" "$*"',
         ],
       },
       {
@@ -2760,9 +2763,9 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The fail functions' $* joins diagnostic messages. CLEAN_SESSION_STOP_PG_DSN and LEGION_TEST_PG_DSN are the variable names that require_loopback_env and require_loopback_dsn take, not their DSN values.",
+        why: "The fail functions' $* joins diagnostic messages. CLEAN_SESSION_STOP_PG_DSN is the variable name that require_loopback_dsn takes, not its DSN value.",
         refused: [
-          'scripts/e2e/nats-callout-sessions.sh:236: "$*": a join by IFS\'s first character after a secret-named name (CLEAN_SESSION_STOP_PG_DSN LEGION_TEST_PG_DSN), which may supply its `=`',
+          'scripts/e2e/nats-callout-sessions.sh:236: "$*": a join by IFS\'s first character after a secret-named name (CLEAN_SESSION_STOP_PG_DSN), which may supply its `=`',
         ],
       },
       {
@@ -2844,7 +2847,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           'scripts/e2e/lib/rig.sh:265: "$@" </dev/null >>"$evidence/logs/$name.log" 2>&1 &: its name may be `source`: a command substitution this scan does not run',
           'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
           'scripts/e2e/lib/tmux-proof.sh:525: "$@": its name may be `source`: the arguments here are not known',
-          'scripts/e2e/lib/tmux-proof.sh:326: "$bun_bin" "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \\ --listener "http://127.0.0.1:$port_listener" --secret-file "$work/github-webhook-secret" --log "$evidence/relay.jsonl": its name may be `source`: a command substitution this scan does not run',
+          'scripts/e2e/lib/tmux-proof.sh:326: "$bun_bin" "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \\ --listener "http://127.0.0.1:$port_github_listener" --secret-file "$work/github-webhook-secret" --log "$evidence/relay.jsonl": its name may be `source`: a command substitution this scan does not run',
           'scripts/e2e/lib/docker-call.sh:158: trap -- "${handler//"\'\\\'\'"/"\'"}" "$sig": a trap\'s text this scan does not know may source a library; ${handler…} transforms its value in a way this scan does not follow',
           'scripts/e2e/lib/hawk-token.sh:69: "$flock" "$lock": its name may be `source`: $flock holds nothing known here',
           'scripts/e2e/daemon-dispatch-skew-build.sh:22: "$git" rev-parse --local-env-vars: its name may be `source`: a command substitution this scan does not run',

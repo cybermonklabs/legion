@@ -185,7 +185,6 @@ go_binary(
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/cmd/envoy-probe:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
-        "//packages/envoy/internal/sessionmove/live:__pkg__",
         "//scripts:__pkg__",
     ],
 )

@@ -37,15 +37,17 @@ type Caller struct {
 	Credential    string
 }
 
-// Followers is the index of the newest list of each session. Both reads fail with store.ErrListsBehind until
-// the index has read all lists of the log.
+// Followers is the index of the newest list of each session. Following and Lists fail with
+// store.ErrListsBehind until the index has read all lists of the log.
 type Followers interface {
 	Following(ctx context.Context, subjects ...string) ([]store.Interest, error)
 	Lists(ctx context.Context) (map[string]store.SessionList, error)
+	AnyUndecoded() bool
 }
 
 // Config is what a Front works with. Caller reads the sign-in that the request already passed.
-// LegionKeyPolicy is observe or enforce, or empty for observe. Metrics may be nil.
+// LegionKeyPolicy is observe or enforce, or empty for observe. Metrics may be nil. DispatchAlone refuses every
+// caller but Dispatch.
 type Config struct {
 	Client          *bus.Client
 	Clock           clock.Clock
@@ -55,6 +57,7 @@ type Config struct {
 	Caller          func(*http.Request) Caller
 	Followers       Followers
 	LegionKeyPolicy string
+	DispatchAlone   bool
 }
 
 // Front answers the calls. Make one with New.
@@ -72,6 +75,8 @@ type Front struct {
 	holders   *shared[map[string][]string]
 	running   *shared[runningSessions]
 	laneTold  sync.Once
+
+	dispatchAlone bool
 }
 
 // New reads the settings of the environment and fails on one that it cannot use, and where the hub
@@ -98,7 +103,7 @@ func New(ctx context.Context, config Config) (*Front, error) {
 	}
 	f := &Front{
 		settings: read, client: config.Client, clock: config.Clock, logger: config.Logger, callerOf: config.Caller,
-		followers: config.Followers, counters: counts, roles: roles,
+		followers: config.Followers, counters: counts, roles: roles, dispatchAlone: config.DispatchAlone,
 	}
 	if read.messagesPerMinute > 0 {
 		f.senders = newSenderLimit(read.messagesPerMinute, read.messageBurst, config.Clock.Now)
@@ -117,7 +122,7 @@ func New(ctx context.Context, config Config) (*Front, error) {
 		}
 		said = fault
 	}, nil)
-	f.private = list.Now
+	f.private = list.NowOrAbsent
 	gaugePrivateList(met, f.private)
 	go list.Run(ctx)
 	return f, nil
@@ -141,11 +146,24 @@ func (f *Front) AwaitFirstReads(ctx context.Context) error {
 func (f *Front) Register(routes interface {
 	Handle(pattern string, handler http.Handler)
 }) {
-	routes.Handle(publishRoute, http.HandlerFunc(f.servePublish))
-	routes.Handle(sendRoute, http.HandlerFunc(f.serveSend))
-	routes.Handle(rolesRoute, http.HandlerFunc(f.serveRole))
-	routes.Handle(registryRoute, http.HandlerFunc(f.serveSession))
-	routes.Handle(sessionsRoute, http.HandlerFunc(f.serveSessions))
+	for route, serve := range map[string]http.HandlerFunc{
+		publishRoute: f.servePublish, sendRoute: f.serveSend, rolesRoute: f.serveRole, registryRoute: f.serveSession, sessionsRoute: f.serveSessions,
+	} {
+		routes.Handle(route, f.toDispatchAlone(serve))
+	}
+}
+
+func (f *Front) toDispatchAlone(serve http.HandlerFunc) http.Handler {
+	if !f.dispatchAlone {
+		return serve
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !f.isDispatch(f.callerOf(r)) {
+			writeJSONError(w, http.StatusForbidden, "this listener serves its lists, roles and messages to Dispatch alone")
+			return
+		}
+		serve(w, r)
+	})
 }
 
 const firstReadsPause = 100 * time.Millisecond

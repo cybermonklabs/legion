@@ -9,8 +9,8 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-// TransferReplyPrefix starts each address on which the server answers Dispatch, or a listener in the cluster, about a
-// record of a session's move (native.TransfersBucket). A host's user holds no read of those records and hears each
+// TransferReplyPrefix starts each address on which the server answers a listener about a record of a session's move
+// (native.TransfersBucket). A host's user holds no read of those records and hears each
 // answer on the ordinary inbox, so a read that asks there shows it the record.
 const TransferReplyPrefix = "_INBOX_envoy._transfers."
 

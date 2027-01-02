@@ -257,7 +257,7 @@ func TestProtectedConsumerServerListenerDaemonAndRetention(t *testing.T) {
 		retention := bus.RetentionDurableConfig()
 		retention.MemoryStorage = true
 		protectedServerCreate(t, rc, retention, false)
-		protectedServerRefused(t, rc, retainedErrs, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."+bus.RetentionDurable, nil)
+		protectedServerAPI(t, rc, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS."+bus.RetentionDurable, nil)
 		older := bus.RetentionDurableConfig()
 		older.Durable = bus.RetentionDurableName(1)
 		protectedServerRefused(t, rc, retainedErrs, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+older.Durable, map[string]any{"stream_name": bus.Stream, "config": older})

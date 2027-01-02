@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `envoy-admin session report` changes in two points. Where a session has more than 63 replaced ones with
+  something open, the report leaves out the same ones as a page of mail: first those that only wait for a
+  question to a server, also where their place is wrong. And where the list of another session is being
+  written, `since` is the time at which that began, not the time of the report.
+time: 2027-01-01T09:00:00Z
+custom:
+  Issue: INFRA-8632

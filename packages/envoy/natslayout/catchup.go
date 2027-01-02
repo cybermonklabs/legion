@@ -96,7 +96,7 @@ func catchupStores() []string {
 
 func readsTransfers(call string) bool {
 	get := jsAPI + "DIRECT.GET." + kvStream + native.TransfersBucket
-	return slices.ContainsFunc(append(natsgrant.KVRead(native.TransfersBucket), get, get+".>"), func(read string) bool { return bus.SubjectContains(read, call) })
+	return slices.ContainsFunc(append(natsgrant.TransferReads(), get, get+".>"), func(read string) bool { return bus.SubjectContains(read, call) })
 }
 
 func declaredCaptures(in Inputs) map[string][]string {

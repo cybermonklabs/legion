@@ -4,6 +4,7 @@ body: |-
   A session gets its messages by its own login at the message servers, and the role service serves the roles.
   The listener keeps the webhooks with the CI records, the news of merge conflicts and the wait for checks.
   It also keeps the HTTP calls that publish and send a message, read a role, a session and the list of sessions, and register a Legion daemon's agents.
+  The listener beside Dispatch goes on answering Dispatch's requests over NATS (`ENVOY_DISPATCH_ENDPOINTS`), now from the sessions' own lists, their signs of life and the role service.
 
   Gone with it: the calls that register a session, follow or leave a topic, claim or release a role and delete a session; the edge listener; the tool `envoy-admin session move` and the read service's call for it, with the series `envoy_catchup_calls_total{call="move_end"}`; the secrets broker's wakes through the listener; and the login kinds `session-move` and `edge-listener` of the auth service.
   `PUT /v1/nats/sessions/{session}/path` takes only the request after a restore, `{"from": "any", "to": "native"}`, and refuses each other one with 409 `old_path_ended`: an agent whose session is on the old path needs a new session.
@@ -13,7 +14,7 @@ body: |-
 
   Before this release on a stack, all of this must be true:
   - Every session and every group of roles there is on the new path. An agent that still registers at the listener gets a refusal that says what to install.
-  - Dispatch there runs a release that neither sends nor reads through the listener.
+  - Dispatch there asks the listener over NATS alone (`DISPATCH_SESSION_DELIVERY=envoy`) and sends to roles through the role service (`DISPATCH_ROLE_DELIVERY=service`), on a release that reads none of the stores that step 4 deletes.
   - Where the broker sent its wakes through the listener (`BROKER_ENVOY_URL` was set), `BROKER_ENVOY_WAKE_LANE=brokerwake` has been set for 72 hours, so that no older wake is lost.
   - Nothing sets `ENVOY_LISTENER_ROLE` or `ENVOY_EDGE_PROJECTS` on a listener: one that is given either refuses to start.
 
