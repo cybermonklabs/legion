@@ -544,18 +544,19 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 
 const SessionAccessChannel = "dispatch_session_access_changed"
 
-// SessionGroup is what a message on SessionAccessChannel says of the session that changed. A process
-// forgets the sessions of that group, which is one session or a few. Every login that can connect to
-// the database hears the channel, and a session's id can hold the key of a hidden project.
+// SessionGroup is what a message on SessionAccessChannel says of the session that changed: one of 256
+// groups. A process forgets the sessions of that group alone. Every login that can connect to the
+// database hears the channel, and a session's id can hold the key of a hidden project. So the groups
+// are few: within a day a listener hears nearly all of them, and a match proves no guessed id.
 func SessionGroup(session string) string {
 	sum := sha256.Sum256([]byte(session))
-	return hex.EncodeToString(sum[:2])
+	return hex.EncodeToString(sum[:1])
 }
 
 // AnnounceSessionAccess is the SQL that announces a change of the session of the SQL expression session, by
 // its SessionGroup.
 func AnnounceSessionAccess(session string) string {
-	return `pg_notify('` + SessionAccessChannel + `', left(encode(sha256(convert_to(` + session + `, 'UTF8')), 'hex'), 4))`
+	return `pg_notify('` + SessionAccessChannel + `', left(encode(sha256(convert_to(` + session + `, 'UTF8')), 'hex'), 2))`
 }
 
 func eventOwnerKey(e model.Event) (string, error) {

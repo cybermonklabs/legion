@@ -164,6 +164,10 @@ func SessionRecordPersonForTest(v *sightkit.SessionRecord) string {
 	return sightkit.SessionRecordPersonForTest(v)
 }
 
+func SessionRecordsGroupedForTest(v *sightkit.SessionRecords) int {
+	return sightkit.SessionRecordsGroupedForTest(v)
+}
+
 func SessionRecordsItemsForTest(v *sightkit.SessionRecords) map[string]*list.Element {
 	return sightkit.SessionRecordsItemsForTest(v)
 }

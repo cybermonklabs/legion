@@ -2635,6 +2635,9 @@ The six share one module, which pins their dependency versions, and one image; t
   `dispatch_doc_awareness` carries who has which document open while a server has lost NATS, under the seal of the room bus.
   A server drops a message there that has no seal.
   On the other channels it also takes the message that the build before sends, which can hold a key.
+  `dispatch_session_access_changed` carries one byte of a hash of the changed session's id, its group (`events.SessionGroup`), so that a server forgets one in 256 of the sessions it remembers and not all of them.
+  A session's id can hold the key of a hidden project, and can be guessed.
+  With so few groups, a listener hears nearly all of them within a day, so a match proves no guess: a longer hash would prove it.
 
 - A process's live event readers and relay share one safe horizon and one set of observation marks, so they can reuse proof that earlier event writers have ended.
   The API supplies that shared state to the relay in `internal/dispatch/events`.

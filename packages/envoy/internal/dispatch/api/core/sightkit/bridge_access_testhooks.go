@@ -54,6 +54,14 @@ type SessionRecordsForTest = SessionRecords
 
 func SessionRecordsItemsForTest(v *SessionRecords) map[string]*list.Element { return v.Items }
 
+func SessionRecordsGroupedForTest(v *SessionRecords) int {
+	grouped := 0
+	for _, group := range v.groups {
+		grouped += len(group)
+	}
+	return grouped
+}
+
 const SessionRecordsLimitForTest = sessionRecordsLimit
 
 var SessionRecordsMissForTest = (*SessionRecords).Miss

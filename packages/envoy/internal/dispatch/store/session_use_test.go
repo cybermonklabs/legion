@@ -404,7 +404,7 @@ func TestCanonicalSessionMutationAnnouncesOnlyAfterCommit(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	const group = "3cf4"
+	const group = "3c"
 	if got := next(); got != group {
 		t.Fatalf("committed session change announced %q, want the session's group %q", got, group)
 	}

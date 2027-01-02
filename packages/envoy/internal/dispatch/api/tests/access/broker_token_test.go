@@ -2109,9 +2109,9 @@ func TestTheSessionMemoryKeepsTheSessionsSeenLast(t *testing.T) {
 	}
 	core.SessionRecordsRememberForTest(&records, "ses_0")
 	core.SessionRecordsRememberForTest(&records, "ses_new")
-	if len(core.SessionRecordsItemsForTest(&records)) != core.SessionRecordsLimitForTest || core.SessionRecordsOrderForTest(&records).Len() != core.SessionRecordsLimitForTest {
-		t.Fatalf("the memory holds %d sessions in its map and %d in its order, want its limit %d in each",
-			len(core.SessionRecordsItemsForTest(&records)), core.SessionRecordsOrderForTest(&records).Len(), core.SessionRecordsLimitForTest)
+	items, order, grouped := len(core.SessionRecordsItemsForTest(&records)), core.SessionRecordsOrderForTest(&records).Len(), core.SessionRecordsGroupedForTest(&records)
+	if limit := core.SessionRecordsLimitForTest; items != limit || order != limit || grouped != limit {
+		t.Fatalf("the memory holds %d sessions in its map, %d in its order and %d in its groups, want its limit %d in each", items, order, grouped, limit)
 	}
 	if _, held := core.SessionRecordsItemsForTest(&records)["ses_1"]; held {
 		t.Errorf("the memory still holds ses_1, the session seen least recently, after one past its limit came")

@@ -99,8 +99,8 @@ var entries = map[string]entry{
 		why: "the number of a new legion_reads row, from one counter for all projects; nothing for a changed setting",
 	},
 	"dispatch_session_access_changed": {
-		sends: []string{"left(encode(sha256(convert_to({session}, 'UTF8')), 'hex'), 4)", "left(encode(sha256(convert_to(new.id, 'UTF8')), 'hex'), 4)"}, form: `[0-9a-f]{4}`,
-		why: "one of 65,536 groups of sessions: it is no session's id, which can hold the key of a hidden project, and a guessed id is confirmed by any other session of its group too",
+		sends: []string{"left(encode(sha256(convert_to({session}, 'UTF8')), 'hex'), 2)", "left(encode(sha256(convert_to(new.id, 'UTF8')), 'hex'), 2)"}, form: `[0-9a-f]{2}`,
+		why: "one of 256 groups of sessions, and not the session's id, which can hold the key of a hidden project: a day's new sessions are of nearly every group, so a match proves no guessed id",
 	},
 	"dispatch_workflow_runs": {
 		sends: []string{"{strconv.FormatInt(written.newest, 10)}"}, form: rowNumber,

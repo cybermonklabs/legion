@@ -430,6 +430,18 @@ func TestAChangedSessionIsForgottenAlone(t *testing.T) {
 		prove(first, second, third)
 		return slices.Equal(remembered(), []string{first, second, third})
 	})
+	notify := func(group string) {
+		t.Helper()
+		if _, err := p.rig.Database.Pool.Exec(t.Context(), `select pg_notify($1, $2)`, events.SessionAccessChannel, group); err != nil {
+			t.Fatalf("send a notice of the group %q: %v", group, err)
+		}
+	}
+	notify(events.SessionGroup(third))
+	testwait.Eventually(t, "this process has heard the notices of the three proofs, which came before this one", func() bool { return !slices.Contains(remembered(), third) })
+	prove(first, second, third)
+	if all := remembered(); !slices.Equal(all, []string{first, second, third}) {
+		t.Fatalf("once it had heard every notice, this process remembers %q, want the three sessions", all)
+	}
 
 	if _, err := access.TieSession(t.Context(), p.rig.Database.Pool, third, apitest.SessionPersonOther, access.ProofHeld); err != nil {
 		t.Fatalf("another process ties the third session to bob: %v", err)
@@ -451,9 +463,7 @@ func TestAChangedSessionIsForgottenAlone(t *testing.T) {
 		t.Fatalf("release the sessions' tables: %v", err)
 	}
 
-	if _, err := p.rig.Database.Pool.Exec(t.Context(), `select pg_notify($1, '')`, events.SessionAccessChannel); err != nil {
-		t.Fatalf("send the notice of an earlier release: %v", err)
-	}
+	notify("")
 	testwait.Eventually(t, "this process forgets each session on the notice of an earlier release", func() bool { return len(remembered()) == 0 })
 }
 

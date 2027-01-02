@@ -9,7 +9,6 @@ import (
 	"net/http"
 
 	"reflect"
-	"slices"
 
 	"sync"
 	"time"
@@ -260,7 +259,7 @@ type SessionRecords struct {
 	Mu     sync.Mutex               `json:"-" dispatch:"private"`
 	Order  list.List                `json:"-" dispatch:"private"`
 	Items  map[string]*list.Element `json:"-" dispatch:"private"`
-	groups map[string][]*list.Element
+	groups map[string]map[*list.Element]struct{}
 	ties   map[*SessionTie]struct{}
 	missed map[missedRecord]int
 }
@@ -303,27 +302,26 @@ func (records *SessionRecords) Remember(session string) *SessionRecord {
 		records.Items = make(map[string]*list.Element)
 	}
 	if records.groups == nil {
-		records.groups = make(map[string][]*list.Element)
+		records.groups = make(map[string]map[*list.Element]struct{})
 	}
 	record := &SessionRecord{session: session}
 	held, group := records.Order.PushFront(record), events.SessionGroup(session)
 	records.Items[session] = held
-	records.groups[group] = append(records.groups[group], held)
+	if records.groups[group] == nil {
+		records.groups[group] = make(map[*list.Element]struct{})
+	}
+	records.groups[group][held] = struct{}{}
 	if records.Order.Len() > sessionRecordsLimit {
-		oldest := records.Order.Back()
-		group := events.SessionGroup(oldest.Value.(*SessionRecord).session)
-		records.drop(oldest)
-		records.groups[group] = slices.DeleteFunc(records.groups[group], func(held *list.Element) bool { return held == oldest })
-		if len(records.groups[group]) == 0 {
-			delete(records.groups, group)
-		}
+		records.drop(records.Order.Back())
 	}
 	return record
 }
 
 func (records *SessionRecords) drop(held *list.Element) {
+	session := held.Value.(*SessionRecord).session
 	records.Order.Remove(held)
-	delete(records.Items, held.Value.(*SessionRecord).session)
+	delete(records.Items, session)
+	delete(records.groups[events.SessionGroup(session)], held)
 }
 
 // Forget forgets every session.
@@ -347,10 +345,9 @@ func (records *SessionRecords) ForgetGroup(group string) {
 	}
 	records.Mu.Lock()
 	defer records.Mu.Unlock()
-	for _, held := range records.groups[group] {
+	for held := range records.groups[group] {
 		records.drop(held)
 	}
-	delete(records.groups, group)
 	for tie := range records.ties {
 		tie.crossed = tie.crossed || tie.group == group
 	}
