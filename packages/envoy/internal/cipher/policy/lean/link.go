@@ -4,7 +4,18 @@ package lean
 
 /*
 #cgo CFLAGS: -I${SRCDIR}/.lake/build/cgo/include
-#cgo LDFLAGS: -L${SRCDIR}/.lake/build/cgo -lpolicylink -lpthread -ldl -lm -lrt
+#cgo LDFLAGS: -Wl,--start-group
+#cgo LDFLAGS: ${SRCDIR}/.lake/build/cgo/libpolicy_Policy.a
+#cgo LDFLAGS: ${SRCDIR}/.lake/build/cgo/libpolicy_LeanWire.a
+#cgo LDFLAGS: ${SRCDIR}/.lake/build/cgo/libpolicy_CipherBytes.a
+#cgo LDFLAGS: ${SRCDIR}/.lake/build/cgo/libInit.a
+#cgo LDFLAGS: ${SRCDIR}/.lake/build/cgo/libleanrt.a
+#cgo LDFLAGS: ${SRCDIR}/.lake/build/cgo/libc++.a
+#cgo LDFLAGS: ${SRCDIR}/.lake/build/cgo/libc++abi.a
+#cgo LDFLAGS: ${SRCDIR}/.lake/build/cgo/libunwind.a
+#cgo LDFLAGS: ${SRCDIR}/.lake/build/cgo/libgmp.a
+#cgo LDFLAGS: ${SRCDIR}/.lake/build/cgo/libuv.a
+#cgo LDFLAGS: -Wl,--end-group -lpthread -ldl -lm -lrt
 #include <lean/lean.h>
 #include <signal.h>
 #include <stdlib.h>

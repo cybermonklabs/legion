@@ -7,10 +7,11 @@ the program the untagged comparison talks to over a pipe, and lays out `.lake/bu
 the `leanlink` build of the Go tests links (`link.go` in this directory):
 
 * `.lake/build/cgo/include/lean`: the toolchain's C headers;
-* `.lake/build/cgo/libpolicylink.a`: a GNU ld linker script, not an archive, that names the
-  library archives of `Policy` and `LeanWire` and the toolchain's static runtime (`libInit`,
-  `libleanrt`, `libc++`, `libc++abi`, `libunwind`, `libgmp`, `libuv`) by their absolute paths in
-  one group. `libunwind` is there because the Zig C compiler of CI's Bazel tests links no unwinder.
+* `.lake/build/cgo/lib*.a`: copies of the library archives of `Policy`, `LeanWire` and
+  `CipherBytes` and of the toolchain's static runtime (`libInit`, `libleanrt`, `libc++`,
+  `libc++abi`, `libunwind`, `libgmp`, `libuv`), which `link.go` names in one linker group.
+  They are archives, not a linker script, since go 1.27 refuses a script in `#cgo LDFLAGS`.
+  `libunwind` is there because the Zig C compiler of CI's Bazel tests links no unwinder.
 
 The copy imports `Init` alone, so neither `libLean` nor `libleancpp` is linked.
 -/
@@ -56,6 +57,6 @@ target cgo pkg : FilePath := do
     let archives := #[copyArchive, wireArchive, bytesArchive, leanLib / "libInit.a", leanLib / "libleanrt.a",
       sysroot / "lib" / "libc++.a", sysroot / "lib" / "libc++abi.a", sysroot / "lib" / "libunwind.a",
       sysroot / "lib" / "libgmp.a", sysroot / "lib" / "libuv.a"]
-    let paths := " ".intercalate (archives.map (·.toString)).toList
-    IO.FS.writeFile (dir / "libpolicylink.a") s!"GROUP ( {paths} )\n"
+    for archive in archives do
+      IO.FS.writeBinFile (dir / (archive.fileName.getD "")) (← IO.FS.readBinFile archive)
     return dir

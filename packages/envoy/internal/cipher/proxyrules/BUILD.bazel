@@ -29,6 +29,7 @@ MODEL_TESTS = [
     "TestAirlockAgreesOnFixedSeeds",
     "TestAirlockPreservesRequestBytes",
     "TestModelAgreesOnHostShapes",
+    "TestTheLeanREADMENamesEveryFunction",
     "TestTheModelRefusesAHostlessEntry",
 ]
 
