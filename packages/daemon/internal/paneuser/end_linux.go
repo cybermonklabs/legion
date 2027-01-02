@@ -98,9 +98,6 @@ func signalSession(session, uid int, signals ...syscall.Signal) (int, error) {
 		if err != nil || pid <= 1 {
 			continue
 		}
-		if sid, err := unix.Getsid(pid); err == nil && sid != session {
-			continue
-		}
 		if !inSessionOf(pid, session, uid) {
 			continue
 		}
@@ -158,7 +155,7 @@ func inSessionOf(pid, session, uid int) bool {
 		return false
 	}
 	fields := strings.Fields(string(stat[end+1:]))
-	if len(fields) < 4 || fields[0] == "Z" || fields[0] == "X" || fields[3] != strconv.Itoa(session) {
+	if len(fields) < 4 || fields[0] == "Z" || fields[0] == "X" || fields[3] != strconv.Itoa(session) && fields[1] != strconv.Itoa(session) {
 		return false
 	}
 	status, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/status")
