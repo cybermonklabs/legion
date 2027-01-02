@@ -1510,7 +1510,22 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         const vanished = unseen === undefined && runGone(error);
         if ((runNotLatest(error) || vanished) && ticket.sent?.id !== undefined) {
           if (vanished) markGone(ticket.sent.id);
-          if (ticket.left === true) return;
+          if (ticket.left === true) {
+            const back = ticket.back ?? words;
+            const followed = ticket.sent.id;
+            if (vanished) keepBarDraft(input.login, back);
+            else if (input.login !== undefined) {
+              const kept = keptRun(followed);
+              const draft = kept?.draft?.trim() ? `${back}\n${kept.draft}` : back;
+              keepRun({
+                ...(kept ?? { id: followed, login: input.login, place, typed }),
+                draft,
+                earlier: earlier.at(-1) === followed ? earlier.slice(0, -1) : earlier,
+                facts: card.facts,
+              });
+            }
+            return;
+          }
           carryQueue(
             ticket,
             start({
