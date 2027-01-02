@@ -1715,7 +1715,7 @@ describe("DispatchClient", () => {
         jsonResponse(
           {
             code: "NOT_FOUND",
-            error: "no route for POST /api/v2/artifacts/a-1/reviews",
+            error: "no route for POST /api/v2/answers",
           },
           404
         ),
@@ -1760,7 +1760,7 @@ describe("DispatchClient", () => {
       `${configured}/api/v1/issues?limit=2&offset=0`,
       `${configured}/api/v1/issues`,
       `${configured}/api/v2/issues/DSP-1/messages`,
-      `${configured}/api/v2/artifacts/a-1/reviews`,
+      `${configured}/api/v2/answers`,
     ]);
     const shown = `the configured Dispatch URL ${URL_NOT_PRINTED}`;
     expect(messages[0]).toStartWith(`GET ${shown} answered 502 Bad Gateway with a body`);
@@ -1772,7 +1772,7 @@ describe("DispatchClient", () => {
     expect(messages[3]).toStartWith(`POST ${shown} was made, but its answer was lost`);
     expect(messages[4]).toStartWith(
       `Dispatch at ${shown} answered no route for ` +
-        "POST /api/v2/artifacts/a-1/reviews each time the review was sent"
+        "POST /api/v2/answers each time the review was sent"
     );
     expect(messages[4]).toContain("GET /healthz on that server names the commit");
     expect(messages[5]).toBe(

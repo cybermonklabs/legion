@@ -1,15 +1,15 @@
+import type { AskWithTrees } from "@legion/contracts";
+import { actorActText } from "@legion/contracts";
 import type { AskV2 } from "@legion/contracts/dispatch-api-v2";
 import { goTrimSpace } from "@legion/contracts/go-blank";
-import { actorText } from "../actor-text";
 import { commandLine } from "../dispatch-command";
-import type { DecisionWrite, DispatchClient } from "../dispatch-http";
+import type { DispatchClient } from "../dispatch-http";
 import { dispatchChildRef, dispatchDocumentRef, dispatchIssueRef } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
 import { refuseAskOffRef } from "./asks";
 import {
   type CommandContext,
   type DispatchToolResult,
-  defined,
   optionalString,
   optionalStringArray,
   stringArg,
@@ -61,7 +61,7 @@ export async function answerCommand(context: CommandContext): Promise<DispatchTo
   const text = optionalString(args, "text");
   const editedAt = stringArg(args, "edited_at");
   const read = editedAt === "null" ? null : editedAt;
-  let answered: DecisionWrite;
+  let answered: AskWithTrees;
   try {
     answered = await client.answerAsk(id, {
       selected: optionalStringArray(args, "options") ?? [],
@@ -80,19 +80,18 @@ export async function answerCommand(context: CommandContext): Promise<DispatchTo
     }
     throw refusalWithCode(error);
   }
-  const { selected } = answered;
-  const where = ask.issue_key === null ? "" : ` on ${ask.issue_key}`;
-  const giver = actorText(answered.actor);
+  const answer = answered.answer;
+  if (answer === null) throw new Error(`Dispatch answered ask ${answered.id} with no answer`);
+  const selected = answer.selected ?? [];
+  const where = answered.issue_key === null ? "" : ` on ${answered.issue_key}`;
   return withWriteRecipients(
     {
       text: [
-        answered.recorded
-          ? `Answered ask ${id}${where} as ${giver}.`
-          : `Ask ${id}${where} already holds this answer of ${giver}, so nothing was recorded.`,
+        `Answered ask ${answered.id}${where} as ${actorActText(`user ${answer.user}`, answer.act)}.`,
         ...(selected.length === 0 ? [] : [`Selected: ${selected.join(", ")}`]),
-        ...(answered.text === null ? [] : [`Text: ${JSON.stringify(answered.text)}`]),
+        ...(answer.text === null ? [] : [`Text: ${JSON.stringify(answer.text)}`]),
       ].join("\n"),
-      details: { ...owner.details, ...defined("state", answered.ask?.state) },
+      details: { ...owner.details, state: answered.state },
     },
     answered
   );

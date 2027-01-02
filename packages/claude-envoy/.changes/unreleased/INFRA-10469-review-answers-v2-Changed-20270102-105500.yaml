@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  `dispatch review` records its verdict at Dispatch's `POST /api/v2/answers`. A secrets broker's
+  `approve` allow list must hold `POST /api/v2/answers` before `dispatch review` can record a review
+  through that broker, and the refusal of a broker that does not hold it says so. Keep
+  `POST /api/v2/artifacts/` in the list as long as a machine runs an older `dispatch`.
+
+  While an approval request for the document is open, the review answers that request for every
+  document that the request names. The command prints one line for each of them. Where one of the
+  other documents was edited after the request asked for its approval, Dispatch refuses the review
+  with `REVIEW_VERSION_MOVED` and records nothing, because nobody has said that they read the new
+  text. The refusal names that document and says what to do: the session that asked hands it over
+  again with `dispatch request-approval`, and the person reviews again.
+
+  When the same review stands already, the command says so, and says that nothing was recorded.
+
+  The command needs a Dispatch server that serves `POST /api/v2/answers`. An older server records no
+  review, and the command says that.
+time: 2027-01-02T10:55:00Z
+custom:
+  Issue: INFRA-10469

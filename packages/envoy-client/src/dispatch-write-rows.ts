@@ -166,13 +166,6 @@ const uploadedDocument = /* @__PURE__ */ lazySchema("uploadedDocument", () => ({
 
 const actor = InboundActorSchema;
 
-const decision = /* @__PURE__ */ lazySchema("decision", () => ({
-  id: z.string(),
-  outcome: z.string(),
-  actor,
-  text: z.string().nullable(),
-}));
-
 export type WriteRow = Pick<z.ZodType, "safeParse">;
 
 const STORE_NOTHING = new WeakSet<WriteRow>();
@@ -383,9 +376,18 @@ export const WRITE_ROWS = {
   ),
   answerAsk: /* @__PURE__ */ lazySchema("WRITE_ROWS.answerAsk", () =>
     writeObject({
-      ...decision,
-      selected: z.array(z.string()),
-      ask: z.looseObject({ state: z.string() }).optional(),
+      ...ask,
+      state: z.string(),
+      answer: z
+        .looseObject({
+          user: z.string(),
+          selected: z.array(z.string()).nullable(),
+          text: z.string().nullable(),
+          act: z
+            .looseObject({ session: z.string().optional(), token_name: z.string().optional() })
+            .optional(),
+        })
+        .nullable(),
     })
   ),
   createProject: /* @__PURE__ */ lazySchema("WRITE_ROWS.createProject", () =>
@@ -435,11 +437,11 @@ export const WRITE_ROWS = {
   ),
   reviewArtifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.reviewArtifact", () =>
     writeObject({
-      version: z.number().int(),
-      state: z.string(),
+      ...decision,
       ask_id: z.string().nullable(),
-      reason: z.string().nullable(),
-      actor,
+      artifacts: z.array(
+        z.looseObject({ id: z.string(), name: z.string(), version: z.number().int() })
+      ),
     })
   ),
   recordResult: checkResultRecorded,
