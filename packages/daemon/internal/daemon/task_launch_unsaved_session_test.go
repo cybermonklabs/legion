@@ -15,8 +15,9 @@ const (
 )
 
 // TestADaemonThatEndedBeforeItSavedASessionGivesTheAgentItsLaterTasks: Dispatch confirms a task for the session of a
-// running agent, and the daemon ends before it saves that. The agent works on, and its task has a report or not when the
-// daemon starts again. Either way the daemon saves the session of that launch, and it gives the agent its next task.
+// running agent, and the daemon ends before it saves that. The agent works on in its turn, and its task gets its report
+// while the daemon is down or after it runs again. Once Dispatch has the report, the daemon saves the session of that
+// launch, and it gives the agent its next task.
 func TestADaemonThatEndedBeforeItSavedASessionGivesTheAgentItsLaterTasks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -26,7 +27,7 @@ func TestADaemonThatEndedBeforeItSavedASessionGivesTheAgentItsLaterTasks(t *test
 	}{
 		{name: "the process is not saved, and the task has its report", unsaved: "new.process_generation <> old.process_generation", reported: true},
 		{name: "the session is not saved, and the task has its report", unsaved: "new.session <> old.session", reported: true},
-		{name: "the session is not saved, and the task has no report yet", unsaved: "new.session <> old.session"},
+		{name: "the session is not saved, and the task gets its report later in the turn", unsaved: "new.session <> old.session"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -65,10 +66,11 @@ func TestADaemonThatEndedBeforeItSavedASessionGivesTheAgentItsLaterTasks(t *test
 			r.restarts()
 			r.says("turn-1")
 			r.looks()
-			r.wantNextBound("when the daemon runs again", process)
 			if !tc.reported {
 				reports()
+				r.looks()
 			}
+			r.wantNextBound("when the daemon runs again and Dispatch has the report", process)
 
 			team := r.takes(turnTaskLast, turnTaskLastAttempt)
 			r.board.change(func(shown *dispatch.WorkflowSnapshot) {
