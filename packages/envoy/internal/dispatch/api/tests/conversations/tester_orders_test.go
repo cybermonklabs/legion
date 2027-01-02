@@ -3,11 +3,8 @@
 package conversations_test
 
 import (
-	"context"
 	"net/http"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -15,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -103,12 +99,13 @@ func TestTesterAKeptCopysEndWaitsBeforeTheRightToSend(t *testing.T) {
 	listener := apitest.StoppedAndLive(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.Url, Clock: clocktest.Held()})
 	relay := testerOutbox(t, served)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A kept copy", "Spec").Key
 	for _, recorded := range []bool{false, true} {
 		name := map[bool]string{false: "the notice", true: "the recorded end"}[recorded]
 		t.Run(name, func(t *testing.T) {
 			ctx := testwait.Context(t)
-			post := requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, "s2", map[string]any{
-				"body": "Can you pick up the deploy?", "delivery": "steer",
+			post := requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{
+				"body": "Can you pick up the deploy?", "delivery": "steer", "target": "session:s2",
 			}, "alice")).ID
 			role, envelope := "kept-role", "kept-envelope-"+name
 			apitest.SeedExec(t, database, "a copy of the post that Envoy keeps", `
@@ -140,67 +137,5 @@ func TestTesterAKeptCopysEndWaitsBeforeTheRightToSend(t *testing.T) {
 				t.Errorf("the kept copy is %s (%v), want %s", state, err, model.DeliveryStateFailed)
 			}
 		})
-	}
-}
-
-func TestTesterARealStopBesideTheEndOfADocumentsPost(t *testing.T) {
-	const rounds = 30
-	listener := apitest.StoppedAndLive(t)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.Url, Clock: clocktest.Held()})
-	conversations.TesterFence = testerOutbox(t, served).TesterFence()
-	apitest.CreateInteractionIssue(t, handler, "TEST", "A Stop beside a document's post", "Spec")
-	document := testserver.CreateProjectDocument(t, handler, "TEST", "Runbook", "# Runbook\n\nStep one.\n").ID
-	deadlocks := func() (count int64) {
-		if err := database.Pool.QueryRow(context.Background(), `select deadlocks from pg_stat_database where datname = current_database()`).Scan(&count); err != nil {
-			t.Fatal(err)
-		}
-		return count
-	}
-	started, waited := deadlocks(), 0
-	for round := range rounds {
-		post := requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/comments", map[string]any{
-			"body": "Can you look at this?", "mentions": []map[string]string{{"target": "session:s2", "delivery": "steer"}},
-		}, "alice")).ID
-		apitest.SeedExec(t, database, "the session of the attempt", `
-			with held as (update comment_deliveries set session_id = 's2', claimed_at = now() where comment_id = $1 returning 1)
-			update delivery_intents set claimed_at = now() where post_id = $1`, post)
-		intent := triedIntent(t, database, post)
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		gate := beginHolding(t, database, holdAttemptSQL, intent.PostID, intent.Target, intent.Attempt)
-		var running sync.WaitGroup
-		running.Go(func() {
-			if err := stopSession(ctx, served, "s2", post); err != nil {
-				t.Errorf("round %d, the Stop: %v", round, err)
-			}
-		})
-		write := conversations.IntentWritesForTest(served.Server, intent)[round%7]
-		running.Go(func() {
-			if err := write.Run(ctx); err != nil {
-				t.Errorf("round %d, %s: %v", round, write.Name, err)
-			}
-		})
-		for range 100 {
-			if waiting, err := storetest.LockWaiters(ctx, gate); err != nil {
-				t.Fatal(err)
-			} else if waiting > 0 {
-				waited++
-				break
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
-		if err := gate.Rollback(ctx); err != nil {
-			t.Fatal(err)
-		}
-		running.Wait()
-		cancel()
-		var withdrawn bool
-		if err := database.Pool.QueryRow(context.Background(), `select bool_and(withdrawn_at is not null) from comment_deliveries where comment_id = $1`, post).Scan(&withdrawn); err != nil || !withdrawn {
-			t.Errorf("round %d, %s: the post is not withdrawn (%v)", round, write.Name, err)
-		}
-	}
-	time.Sleep(2 * time.Second)
-	t.Logf("TESTER document rounds=%d rounds_with_a_wait=%d deadlocks=%d", rounds, waited, deadlocks()-started)
-	if ended := deadlocks() - started; ended != 0 || waited != rounds {
-		t.Errorf("%d deadlocks, a wait in %d of %d rounds", ended, waited, rounds)
 	}
 }

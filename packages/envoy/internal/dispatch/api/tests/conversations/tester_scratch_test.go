@@ -106,7 +106,11 @@ func TestTesterEachWriteStillWritesAfterItsWait(t *testing.T) {
 	}
 }
 
-func TestTesterARealStopBesideEveryWriteOfTheQueue(t *testing.T) {
+func TestTesterARealStopBesideEveryWriteOfTheQueue(t *testing.T) { testerStops(t, false) }
+
+func TestTesterARealStopBesideEveryWriteOnTwoDocuments(t *testing.T) { testerStops(t, true) }
+
+func testerStops(t *testing.T, documents bool) {
 	const rounds = 84
 	listener := apitest.StoppedAndLive(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.Url, Clock: clocktest.Held()})
@@ -120,7 +124,17 @@ func TestTesterARealStopBesideEveryWriteOfTheQueue(t *testing.T) {
 	issues := []string{first, apitest.DecodeBody[struct {
 		Key string `json:"key"`
 	}](t, response).Key}
+	if documents {
+		for n, name := range []string{"Runbook", "Another runbook"} {
+			issues[n] = testserver.CreateProjectDocument(t, handler, "TEST", name, "# Runbook\n\nStep one.\n").ID
+		}
+	}
 	post := func(issue string) string {
+		if documents {
+			return requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue+"/comments", map[string]any{
+				"body": "Can you pick up the deploy?", "mentions": []map[string]string{{"target": "session:s2", "delivery": "steer"}},
+			}, "alice")).ID
+		}
 		return requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{
 			"body": "Can you pick up the deploy?", "delivery": "steer", "target": "session:s2",
 		}, "alice")).ID
@@ -138,7 +152,9 @@ func TestTesterARealStopBesideEveryWriteOfTheQueue(t *testing.T) {
 	for round := range rounds {
 		due, relayed, kept := []string{post(issues[0]), post(issues[1])}, []string{post(issues[0]), post(issues[1])}, []string{post(issues[0]), post(issues[1])}
 		posts := append(append(append([]string{}, due...), relayed...), kept...)
-		apitest.SeedExec(t, database, "the session of each attempt", `update comment_deliveries set session_id = 's2' where comment_id = any($1::uuid[])`, posts)
+		apitest.SeedExec(t, database, "the session of each attempt", `
+			with held as (update comment_deliveries set session_id = 's2', claimed_at = now() where comment_id = any($1::uuid[]) returning 1)
+			update delivery_intents set claimed_at = now() where post_id = any($1::uuid[])`, posts)
 		apitest.SeedExec(t, database, "claims that are due", `
 			with due as (update comment_deliveries set claimed_at = now() - interval '20 seconds' where comment_id = any($1::uuid[]) returning 1)
 			update delivery_intents set claimed_at = now() - interval '20 seconds' where post_id = any($1::uuid[])`, due)
