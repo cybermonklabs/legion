@@ -138,7 +138,7 @@ func TestAnEditIsAnsweredByTheEditorsCode(t *testing.T) {
 		},
 		"an edit that is checked before its write": func(t *testing.T, service *Service, artifactID string, editor *askedEditor) {
 			tree := liveTree(t, service, artifactID)
-			row := []model.EditOp{{Op: "delete_row", Block: tree.Children[2].ID(), Index: "2"}}
+			row := []model.EditOp{{Op: "delete_row", Block: tree.Children[2].ID(), Index: json.RawMessage("2")}}
 			if _, err := joinedApplyOps(service, artifactID, row, alice, &model.EditPrecondition{Document: tokenOfTree(t, tree)}); err != nil {
 				t.Fatal(err)
 			}
@@ -147,7 +147,7 @@ func TestAnEditIsAnsweredByTheEditorsCode(t *testing.T) {
 		},
 		"the rows of the document that its caller read": func(t *testing.T, service *Service, artifactID string, editor *askedEditor) {
 			tree := liveTree(t, service, artifactID)
-			row := model.EditOp{Op: "delete_row", Block: tree.Children[2].ID(), Index: "2"}
+			row := model.EditOp{Op: "delete_row", Block: tree.Children[2].ID(), Index: json.RawMessage("2")}
 			snapshots, err := service.tableSnapshotsOf(t.Context(), tree, []model.EditOp{replace[0], row}, notInTransaction)
 			if err != nil || len(snapshots) != 1 {
 				t.Errorf("the rows are %+v: %v", snapshots, err)
@@ -217,7 +217,7 @@ func TestAnEditWithoutAnAnswerChangesNothing(t *testing.T) {
 	before := liveTree(t, service, artifactID)
 	document := model.EditPrecondition{Document: tokenOfTree(t, before)}
 	replace := []model.EditOp{{Op: "replace", Find: "Two words", With: "Three"}}
-	row := []model.EditOp{{Op: "delete_row", Block: before.Children[2].ID(), Index: "2"}}
+	row := []model.EditOp{{Op: "delete_row", Block: before.Children[2].ID(), Index: json.RawMessage("2")}}
 	for name, edit := range map[string]func() error{
 		"an edit":                          func() error { _, err := joinedApplyOps(service, artifactID, replace, alice, nil); return err },
 		"an edit of a document as read":    func() error { _, err := joinedApplyOps(service, artifactID, replace, alice, &document); return err },
