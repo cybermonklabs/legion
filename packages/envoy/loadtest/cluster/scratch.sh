@@ -701,7 +701,7 @@ cmd_prepare() {
       rest+=("${REST_ARGS[i]}")
     fi
   done
-  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life ready-tier money-stop money-rate money-hours first-runs-by copy-check-sql copy-check-sha256 copy-check-percent graph-reads graph-reads-sha256 tool-configmap tool-key scratch-sql-image dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 accept-dump accept-dump-reason seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout multiply-end-by index-allowance index-builds fill-workers scope-questions-sql mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS scrub-first expect-keyword-option" ${rest[@]+"${rest[@]}"}
+  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life ready-tier money-stop money-rate money-hours first-runs-by copy-check-sql copy-check-sha256 copy-check-percent graph-reads graph-reads-sha256 tool-configmap tool-key scratch-sql-image dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 accept-dump accept-dump-reason seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout multiply-end-by index-allowance index-builds fill-workers scope-questions-sql mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS scrub-first fill-graphs expect-keyword-option" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   neighbour_seed_files
@@ -761,6 +761,7 @@ cmd_prepare() {
       die "prepare: --fill-workers '${OPT[fill-workers]}' is not a whole number from 1 to 24: how many sessions write the rows of search_items at once"
     COPY_FILL_FLAGS=" -fill-workers ${OPT[fill-workers]}"
   fi
+  [ -z "${OPT[fill-graphs]:-}" ] || COPY_FILL_FLAGS+=" -build-graphs"
   PREPARE_FILL_SECONDS=$(duration_seconds "$PREPARE_GRAPH_BUILD_TIMEOUT")
   SEED_FINISH_TIMEOUT=$PREPARE_GRAPH_BUILD_TIMEOUT SEED_FINISH_JOB_SECONDS=$((PREPARE_FILL_SECONDS + PREPARE_GRAPH_BUILD_MARGIN_SECONDS))
   DUMP_CLAIM="" SEED_MANIFEST="" SEED_ISSUE="" SEED_WAIT="" SEED_PREPARED=false SEED_CREATOR_SQL="" PREPARE_SEED_FIXTURE=null

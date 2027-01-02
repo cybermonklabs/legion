@@ -424,6 +424,7 @@ go_library(
         "copy_derived_rows.go",
         "copy_dump_counts.go",
         "copy_empty_columns.go",
+        "copy_fill_graphs.go",
         "copy_fill_indexes.go",
         "copy_fill_ranges.go",
         "copy_fills.go",

@@ -497,6 +497,7 @@ It leaves other queued work and entries for items it did not write for the serve
 After the last batch it writes the word counts, then the stored words of long texts, each by one statement over all rows, turns the triggers on, and builds the indexes: `search_items_bm25` and `search_items_bm25_document` side by side, then the others one after the other.
 `-index-memory-gib` and `-index-workers` give each build's memory and parallel workers; their defaults are those of the multiply's builds.
 `-fill-workers N` has N sessions write the rows at once, by the same code of the server's. It cuts the keys of each kind into ranges first, hands them out in the order of the batches, and commits each range with its removal from the list of those left. A stopped fill goes on in the way in which it began. `cluster.sh prepare --fill-workers N` gives it to the copy and to its clone. Without it one session writes them all.
+`-build-graphs` has the server's own pass build the walk graphs of `meaning_vectors` beside the fill, and the command ends once both have. The server builds each graph that is left, and none of the others again. `cluster.sh prepare --fill-graphs` gives it to the copy and to its clone.
 Each of these steps is recorded as it commits, so the same command goes on after the last one where a fill was stopped.
 The command compares all five counts from live source tables with the recorded source times the multiple and with `search_items`.
 Only equal counts produce the `search-fill` success step and remove the cursor schema.

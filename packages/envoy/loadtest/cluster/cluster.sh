@@ -1089,7 +1089,7 @@
 #                  [--before-multiply-sql FILE]... [--scope-questions-sql FILE] [--expect-keyword-option]
 #                  [--neighbour-profile FILE --neighbour-schema FILE]
 #                  (--production-flags FILE [--flag-differs NAME=REASON]... | --production-flags-no-record WHY)
-#                  [--multiply-end-by TIME] [--index-allowance D] [--index-builds N] [--fill-workers N]
+#                  [--multiply-end-by TIME] [--index-allowance D] [--index-builds N] [--fill-workers N] [--fill-graphs]
 #                  [--money-stop USD --money-rate USD --money-hours PART=EXPECTED/SLOW[/LIMIT],... --first-runs-by TIME]
 #                  [--m1-life D] [--ready-tier TIER] [--copy-check-sql FILE --copy-check-sha256 SHA256
 #                  --copy-check-percent N] [--graph-reads FILE --graph-reads-sha256 SHA256] [--graph-build-timeout D] [--dispatch-env NAME=VALUE]... <up's flags but the database's>
@@ -1316,7 +1316,8 @@
 #       ended, so for each index build; prepare then takes the flag back and reads 8 before it marks the copy
 #       ready (workers-back). Both changes restart it.
 #       --fill-workers (default 1) is copy-fills' -fill-workers on the copy and on its 1x clone: how many sessions write
-#       the rows of search_items at once.
+#       the rows of search_items at once. --fill-graphs has copy-fills build the walk graphs beside those rows (its
+#       -build-graphs), so the servers build only what it leaves, and no line names the largest graph's time.
 #       --dump-claim is that order for the dump of a copy that was scrubbed before it was dumped: neither
 #       the counts nor the scrub run, both second runs take the copy id that the database holds, and
 #       prepare stops where the record names no scrubbed copy. The migrations that the migrate Job applied
