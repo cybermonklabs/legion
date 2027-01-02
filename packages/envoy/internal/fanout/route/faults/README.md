@@ -106,3 +106,6 @@ The same test must fail at each row whose two names differ in the project alone.
 `TestTheSourceIsCheckedAgainstTheFirstName` must fail: an event of Dispatch that a listener handed over is refused.
 `compare-every-subject.patch` compares the topic of a text with its subject also where a program stores a copy for a recipient, `topic-word-for-word.patch` takes two names of one agent for two agents, and `route-by-envelope.patch` looks for followers of the text's topic.
 `TestRoleAndAgentNamesCompareByWhomTheyName` must fail for each.
+
+`moved-back-not-woken.patch` names a session to wake only where it has no entry in force, and not where it was moved back.
+`TestAMessageForASessionWithoutAListNamesWhomToWake/moved_back` must fail.

@@ -67,6 +67,11 @@ _READY = "TestReadyGoesOutOnceTheFirstListAndTheBorderHavePassed/"
 
 _CONTROLS = [
     (
+        "direct-wake-never-given-up",
+        "TestAMessageForASessionWithoutAListWakesAProjectsSessionAtOnce/with-an-unknown-project",
+        "[] with wakes on [], want it done once at 10m0s with wakes on []",
+    ),
+    (
         "late-first-look",
         _WAKES + "no-presence",
         "no-presence: [\"wake done ses_a at 2m0s\"], want [\"wake done ses_a at 1m0s\"]",

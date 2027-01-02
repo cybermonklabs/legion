@@ -185,6 +185,9 @@ func (s *State) addChain(named string, m Message, verdict *Verdict, subagent boo
 	case how == noEntry && (subagent || end != named):
 		verdict.BeforeList = append(verdict.BeforeList, end)
 	}
+	if how != reached && !subagent {
+		verdict.NoList = end
+	}
 }
 
 func (s *State) addInstruction(id string, m Message, verdict *Verdict) {

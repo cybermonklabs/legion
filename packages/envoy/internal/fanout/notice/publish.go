@@ -42,11 +42,14 @@ func (n *Notices) publish(ctx context.Context, t *task, lanes []string) error {
 
 func (n *Notices) lanesOf(ctx context.Context, t *task) ([]string, error) {
 	project := t.project
-	if t.kind == ready {
+	if t.kind != wake {
 		var err error
 		if project, err = n.projectOf(ctx, t.session); err != nil {
 			return nil, err
 		}
+	}
+	if t.kind == direct && project == "" {
+		return nil, nil
 	}
 	return n.lanes(t.kind, project)
 }
@@ -70,7 +73,7 @@ func (n *Notices) lanes(of kind, project string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if of == wake && !isPrivate {
+	if of != ready && !isPrivate {
 		return []string{bus.LegionWakeTopic, lane}, nil
 	}
 	return []string{lane}, nil

@@ -208,6 +208,7 @@ type Start struct {
 	placed      bool
 	fresh       bool
 	lost        bool
+	backlog     uint64 // the log's last number at the slice's first start ever, which Take sets in that start alone
 	written     time.Time
 	markWritten map[string]time.Time
 	ages        agesRead

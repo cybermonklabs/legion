@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -274,4 +275,42 @@ func TestARowsListOfAnEarlierLogIsNoSign(t *testing.T) {
 	run.begin()
 	next := rig.mail(session, "by the list that stands")
 	rig.untilEntries(session, jsonNumber(next))
+}
+
+func TestASessionThatWasMovedBackGetsTheMailThatWaitedOnceItMovesAgain(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		ends bool
+	}{{"its_end_stands", false}, {"its_end_has_ended_by_its_age", true}} {
+		t.Run(c.name, func(t *testing.T) {
+			rig := newRig(t)
+			session := rig.name(0)
+			now := rig.identities(0, 0)
+			run := rig.served(rig.take("first"), nil)
+			run.begin()
+			rig.list(session)
+			first := rig.mail(session, "in the first stay")
+			rig.untilEntries(session, jsonNumber(first))
+			rig.entry(fanouttest.FixtureListEntry{Session: session, Kind: route.EntryMoveBackEnd, Change: 2}, nil)
+			left := rig.mail(rig.foreign(), "the last number that is settled on the old path")
+			rig.passed(left)
+			if c.ends {
+				run.stop()
+				start := rig.take("second")
+				for i := range start.Lists {
+					start.Lists[i].Entry.StoredAt = time.Now().Add(-73 * time.Hour).UnixNano()
+				}
+				run = rig.served(start, nil)
+				run.begin()
+			}
+			one, two := rig.mail(session, "while it sleeps"), rig.mail(session, "and once more")
+			rig.passed(two)
+			if got := sourcesOf(rig.copies(session)); !slices.Equal(got, []uint64{first}) {
+				t.Fatalf("a session on the old path has copies of %v, want only %d of its first stay", got, first)
+			}
+			rig.moved(session, 3, look.Known{LogID: now, Seq: left})
+			last := rig.mail(session, "after the new move")
+			rig.untilEntries(session, jsonNumber(first), jsonNumber(one), jsonNumber(two), jsonNumber(last))
+		})
+	}
 }

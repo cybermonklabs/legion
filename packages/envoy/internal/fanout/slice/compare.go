@@ -80,7 +80,7 @@ func (s *Start) begin(ctx context.Context, cfg Config, d Takeover, judge Look) e
 		slog.ErrorContext(ctx, "fanout: a slice's place was lost, so it starts at the log's first message", "slice", cfg.Slice, "log_seq", at.Seq, "log_last", began.LogLast)
 		return nil
 	}
-	s.Place.Began.LogSeq = at.Seq
+	s.Place.Began.LogSeq, s.backlog = at.Seq, began.LogLast
 	stands, err := messageAt(ctx, d, at.Seq)
 	if err != nil {
 		return err

@@ -147,7 +147,7 @@ func (c *core) run(parent context.Context, start Start) error {
 		c.d.Writer.Missing(seq)
 	})
 	c.load(start)
-	c.wakes.begin(start.Place)
+	c.wakes.begin(start)
 	c.hold(c.taken)
 	c.readLogFrom(c.read + 1)
 	ticker := time.NewTicker(c.cfg.PlaceEvery)
@@ -320,11 +320,15 @@ func (c *core) pump() {
 
 func (c *core) makeRoom() {
 	from := c.front.p.LogSeq
-	if c.read < from+uint64(c.cfg.Window) || c.roomFor == from+1 || len(c.short) > 0 {
+	if c.read < from+uint64(c.cfg.Window) {
+		return
+	}
+	half := from + uint64(c.cfg.Window+1)/2
+	c.wakes.letGo(half)
+	if c.front.p.LogSeq != from || c.roomFor == from+1 || len(c.short) > 0 {
 		return
 	}
 	c.roomFor = from + 1
-	half := from + uint64(c.cfg.Window+1)/2
 	for _, s := range c.sessions {
 		if s.holdsUpTo(half) {
 			c.fallBehind(s, windowFull)
@@ -560,6 +564,9 @@ func (c *core) message(m route.Message) error {
 			work.open++
 			c.rowOwed(s, due{work: work})
 		}
+	}
+	if verdict.NoList != "" {
+		c.wakes.withoutList(verdict.NoList, m, work)
 	}
 	for name, copies := range bySession(m, verdict.Copies) {
 		for _, o := range copies {

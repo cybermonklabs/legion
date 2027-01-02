@@ -315,3 +315,127 @@ func TestAnAbsentSessionIsWokenForACopyThatNobodyCanRead(t *testing.T) {
 	open := []string{unnamed, heir}
 	w.wantTold("agent_message", "a wake for each session whose damaged copy the look or the writer found", map[string][]string{bus.LegionWakeTopic: open, openLane: open})
 }
+
+func TestADirectMessageWakesASessionWithoutAListOnceAlsoUnderANewOwner(t *testing.T) {
+	w := newWakeRig(t)
+	w.begun()
+	never, aged, back, stray, unknown, listed := w.name(0), w.name(1), w.name(2), w.name(3), w.name(4), w.name(5)
+	w.with(func() {
+		w.projects[never], w.projects[aged], w.projects[back], w.projects[stray], w.projects[listed] = "open", "open", "shut", "", "open"
+	})
+	former := w.runner(w.take("first"), w.wakes(time.Time{}))
+	former.begin()
+	w.list(listed)
+	w.list(aged)
+	w.list(back)
+	w.passed(w.entry(fanouttest.FixtureListEntry{Session: back, Kind: route.EntryMoveBackEnd, Change: 1}, nil))
+	former.stop()
+
+	start := w.take("second")
+	for i := range start.Lists {
+		if entry := &start.Lists[i].Entry; entry.Session == aged {
+			entry.StoredAt = time.Now().Add(-73 * time.Hour).UnixNano()
+		}
+	}
+	second := w.runner(start, w.wakes(time.Time{}))
+	second.begin()
+	for _, session := range []string{never, aged, back, stray} {
+		w.passed(w.mail(session, "to "+session))
+	}
+	open := []string{never, aged}
+	w.wantTold("agent_message", "a wake for each one that a project names", map[string][]string{bus.LegionWakeTopic: open, openLane: open, shutLane: {back}})
+
+	held := w.mail(unknown, "to one whose project nobody can tell yet")
+	after := w.mail(listed, "after it")
+	w.untilEntries(listed, jsonNumber(after))
+	w.clock.AwaitArmedAt(t, "the next try of the wake", w.clock.Now().Add(5*time.Second))
+	standing := testwait.Until(t, "the message after it to hold nothing", func() (uint64, bool) {
+		place, err := asked(w.ctx, second.Runner, func() uint64 {
+			if work := second.core.front.at(after); work != nil && work.open > 0 {
+				return 0
+			}
+			return second.core.front.p.LogSeq
+		})
+		return place, err == nil && place != 0
+	})
+	if standing >= held {
+		t.Fatalf("the place stands at %d while the wake for message %d is open, want it below", standing, held)
+	}
+	second.stop()
+	w.with(func() { w.projects[unknown] = "open" })
+	w.runner(w.take("third"), w.wakes(time.Time{})).begin()
+	w.passed(after)
+	open = append(open, unknown)
+	w.wantTold("agent_message", "the wake that the former owner owed, and no other one again", map[string][]string{bus.LegionWakeTopic: open, openLane: open, shutLane: {back}})
+}
+
+func TestAFullWindowFreesThePlaceFromTheWakesInItsLowerHalf(t *testing.T) {
+	c := New(Config{Window: 4}, Dependencies{Wakes: &Wakes{}}).core
+	c.logID, c.front = "log", newFrontier(native.FanoutPlace{LogID: "log"})
+	wake := func(work *logWork) {
+		c.wakes.withoutList("ses_a", route.Message{LogID: "log", Seq: work.seq}, work)
+		c.front.complete(work)
+	}
+	first := c.front.add(1, 1, 1)
+	c.front.add(2, 2, 0)
+	c.front.add(3, 3, 0)
+	wake(c.front.add(4, 4, 1))
+	for _, step := range []struct {
+		while      string
+		read, want uint64
+		then       func()
+	}{
+		{"the window is not full", 3, 0, func() {}},
+		{"another write of message 1 is open", 4, 0, func() { wake(first) }},
+		{"only the wakes for messages 1 and 4 are open", 4, 3, func() {}},
+	} {
+		c.read = step.read
+		c.makeRoom()
+		if at := c.front.p.LogSeq; at != step.want {
+			t.Fatalf("while %s the place stands at %d, want %d", step.while, at, step.want)
+		}
+		step.then()
+	}
+}
+
+func TestAWakeThatCannotGoOutStopsNoCopyOnceTheWindowIsFull(t *testing.T) {
+	w := newWakeRig(t)
+	w.begun()
+	unknown, listed := w.name(0), w.name(1)
+	const window = 4
+	run := w.runner(w.take("first"), func(cfg *Config, d *Dependencies) {
+		cfg.Window = window
+		w.wakes(time.Time{})(cfg, d)
+	})
+	run.begin()
+	w.passed(w.list(listed))
+	w.mail(unknown, "to one whose project nobody can tell yet")
+	var last uint64
+	var want []string
+	for i := range 2 * window {
+		last = w.mail(listed, fmt.Sprintf("copied beside the open wake %d", i))
+		want = append(want, jsonNumber(last))
+		w.untilEntries(listed, want...)
+	}
+	w.passed(last)
+	w.with(func() { w.projects[unknown] = "open" })
+	w.clock.Advance(5 * time.Second)
+	w.wantTold("agent_message", "the wake that no longer holds the place", map[string][]string{bus.LegionWakeTopic: {unknown}, openLane: {unknown}})
+}
+
+func TestWhatTheLogHeldBeforeTheFirstStartWakesNobody(t *testing.T) {
+	w := newWakeRig(t)
+	early, late := w.name(0), w.name(1)
+	w.with(func() { w.projects[early], w.projects[late] = "open", "open" })
+	before := w.mail(early, "before fan-out ever ran")
+	start := w.take("first")
+	if start.Place.LogSeq >= before {
+		t.Fatalf("the first start begins at %d, want it below message %d", start.Place.LogSeq, before)
+	}
+	w.runner(start, w.wakes(time.Time{})).begin()
+	w.passed(w.mail(late, "after the first start"))
+	want := map[string][]string{bus.LegionWakeTopic: {late}, openLane: {late}}
+	if got := w.told("agent_message"); !maps.EqualFunc(got, want, slices.Equal) {
+		t.Fatalf("the lanes hold %v, want %v: a wake for the message after the first start alone", got, want)
+	}
+}

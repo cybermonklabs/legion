@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/notice/schedule.go b/packages/envoy/internal/fanout/notice/schedule.go
+--- a/packages/envoy/internal/fanout/notice/schedule.go
++++ b/packages/envoy/internal/fanout/notice/schedule.go
+@@ -15,7 +15,7 @@
+ 	retryAfter = 5 * time.Second
+ )
+ 
+-const giveUpAfter = 10 * time.Minute
++const giveUpAfter = 1000 * time.Hour
+ 
+ type kind string
+ 

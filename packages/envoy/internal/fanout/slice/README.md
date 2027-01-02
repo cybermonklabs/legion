@@ -215,9 +215,17 @@ A gap wakes nobody, and a daemon's instruction wakes only a session that no othe
 The session to wake is the end of the chain by the newest records, since the slice's own lists can be behind.
 From the first try of a wake until its lanes have accepted it, the message of its copy holds the log place, if the place has not passed it yet.
 A new owner takes up every unread copy, so a wake is never lost with the place above it.
-A session whose presence, record or project is not known is not woken, and holds nothing; neither does a wake whose project can no longer be told private or public.
+For unread mail, a session whose presence, record or project is not known is not woken, and holds nothing; neither does a wake whose project can no longer be told private or public.
 `Wakes.Project` reads a session's project, as `notice.Projects` does, and `Wakes.PrivateProjects` must answer from memory, because a wake that holds the place asks it at each try.
 The first list of a session puts `ready_owed` into its row, which goes once `delivery_ready` is accepted or the session has moved back.
+
+A direct message to a session that has no list in force gives no copy, but a wake, which goes by the message alone.
+It holds the place from the moment that the slice reads the message, also while the session's project is not known, and a new owner reads the message again.
+What the log held before the slice's first start gives no such wake: the old path has woken for it.
+An owner that takes the slice in the first minutes after that start does not know how much the log held, so it wakes for what it reads again.
+
+Once the slice has read its whole look-ahead, no wake in the lower half of it holds the place any longer, since the copies of all sessions would wait for it.
+The wake is still tried, but one without a copy is lost if the owner ends before it is accepted.
 
 ## Who follows a topic
 

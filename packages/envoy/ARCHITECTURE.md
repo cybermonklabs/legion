@@ -452,7 +452,7 @@ The six share one module, which pins their dependency versions, and one image; t
   `slice` runs one slice under one claim: what a takeover reads and proves before the first copy, then the copies, the rows and the log place.
   `look` says whether the log and the mailboxes still hold what fan-out knows from its own work, and `signkey` judges the note with which a confirmed loss stops every slice.
   `oldlog` gives the sessions that are behind their mail, beside the slice's main reading.
-  `notice` wakes absent sessions, and `metrics` serves how late each slice is, why one stands still and which faults it met.
+  `notice` wakes absent sessions, and those that a direct message names and that have no list in force, and `metrics` serves how late each slice is, why one stands still and which faults it met.
   `service` is the shell around them: it alone signs in, opens the connections to the servers of the log and of the mailboxes, and judges each one before anything is stored through it.
   A connection counts only once the build of its server is permitted and the server has said when its login ends, and nothing judged on one connection counts on the next.
   The storing connections of both sets of servers stand and end together, so no slice reads through one login and writes through another that is over.

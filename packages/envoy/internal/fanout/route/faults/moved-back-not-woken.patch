@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
+--- a/packages/envoy/internal/fanout/route/apply.go
++++ b/packages/envoy/internal/fanout/route/apply.go
+@@ -185,7 +185,7 @@
+ 	case how == noEntry && (subagent || end != named):
+ 		verdict.BeforeList = append(verdict.BeforeList, end)
+ 	}
+-	if how != reached && !subagent {
++	if how == noEntry && !subagent {
+ 		verdict.NoList = end
+ 	}
+ }

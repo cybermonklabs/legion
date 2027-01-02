@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/wakes.go b/packages/envoy/internal/fanout/slice/wakes.go
+--- a/packages/envoy/internal/fanout/slice/wakes.go
++++ b/packages/envoy/internal/fanout/slice/wakes.go
+@@ -110,8 +110,6 @@
+ 		return
+ 	}
+ 	cause := notice.Copy{Session: session, LogID: m.LogID, LogSeq: m.Seq}
+-	work.open++
+-	w.held[cause] = work
+ 	w.notices.WakeWithoutList(cause, m.StoredAt)
+ }
+ 

@@ -93,12 +93,15 @@ const (
 // go into its mailbox; the sessions behind, whose copy waits because the list of private projects
 // cannot be read; the sessions at the end of a chain that the message reached while that session had
 // neither a list nor an end that counts, of which the slice notes the first in the session's row, by
-// the message's number and stored time, to write a gap before the session's first copy; the reason
-// the message counts as forged, which gets it no copy; and each session that gets nothing, with why.
+// the message's number and stored time, to write a gap before the session's first copy; the session that
+// the message names and that has no list in force on the new path, which gets a wake in place of a copy;
+// the reason the message counts as forged, which gets it no copy; and each session that gets nothing,
+// with why.
 type Verdict struct {
 	Copies     []Copy
 	Behind     []string
 	BeforeList []string
+	NoList     string
 	Forged     string
 	Dropped    []Drop
 }
