@@ -104,6 +104,97 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..06a4596f4bb8ae907418adb4a4585ed8
        }
  
        // Note: this algorithm for moving events around is similar to the
+diff --git a/dev/lib/initialize/text.js b/dev/lib/initialize/text.js
+index 7192e70a0972e808d779999e57153bf3ed7bfc3a..fef5b986e770eb6731d60a8ebd2e886e075e758a 100644
+--- a/dev/lib/initialize/text.js
++++ b/dev/lib/initialize/text.js
+@@ -113,29 +113,25 @@ function createResolver(extraResolver) {
+ 
+   /** @type {Resolver} */
+   function resolveAllText(events, context) {
+-    let index = -1
+-    /** @type {number | undefined} */
+-    let enter
++    let index = 0
++    let kept = 0
+ 
+     // A rather boring computation (to merge adjacent `data` events) which
+     // improves mm performance by 29%.
+-    while (++index <= events.length) {
+-      if (enter === undefined) {
+-        if (events[index] && events[index][1].type === types.data) {
+-          enter = index
++    // Each event moves at most once, where a `splice` for each merge would
++    // move every later event.
++    while (index < events.length) {
++      const event = events[index++]
++      events[kept++] = event
++      if (event[1].type === types.data) {
++        events[kept++] = events[index++]
++        while (index < events.length && events[index][1].type === types.data) {
+           index++
+         }
+-      } else if (!events[index] || events[index][1].type !== types.data) {
+-        // Don’t do anything if there is one data token.
+-        if (index !== enter + 2) {
+-          events[enter][1].end = events[index - 1][1].end
+-          events.splice(enter + 2, index - enter - 2)
+-          index = enter + 2
+-        }
+-
+-        enter = undefined
++        event[1].end = events[index - 1][1].end
+       }
+     }
++    events.length = kept
+ 
+     return extraResolver ? extraResolver(events, context) : events
+   }
+@@ -154,6 +150,7 @@ function createResolver(extraResolver) {
+  */
+ function resolveAllLineSuffixes(events, context) {
+   let eventIndex = 0 // Skip first.
++  const suffixes = []
+ 
+   while (++eventIndex <= events.length) {
+     if (
+@@ -226,13 +223,7 @@ function resolveAllLineSuffixes(events, context) {
+         if (data.start.offset === data.end.offset) {
+           Object.assign(data, token)
+         } else {
+-          events.splice(
+-            eventIndex,
+-            0,
+-            ['enter', token, context],
+-            ['exit', token, context]
+-          )
+-          eventIndex += 2
++          suffixes.push([eventIndex, token])
+         }
+       }
+ 
+@@ -240,5 +231,21 @@ function resolveAllLineSuffixes(events, context) {
+     }
+   }
+ 
++  // The suffixes go in together, so that each later event moves once.
++  if (suffixes.length > 0) {
++    let index = suffixes[0][0]
++    const first = index
++    const rest = events.splice(first)
++    for (const [at, token] of suffixes) {
++      while (index < at) {
++        events.push(rest[index++ - first])
++      }
++      events.push(['enter', token, context], ['exit', token, context])
++    }
++    while (index - first < rest.length) {
++      events.push(rest[index++ - first])
++    }
++  }
++
+   return events
+ }
 diff --git a/lib/initialize/document.js b/lib/initialize/document.js
 index 75e47495681f63306f98a1146f15b9ff4682a063..f953f4412592b9403fc649e07ec69b9fef35454b 100644
 --- a/lib/initialize/document.js
@@ -199,3 +290,86 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..f953f4412592b9403fc649e07ec69b9f
        }
  
        // Note: this algorithm for moving events around is similar to the
+diff --git a/lib/initialize/text.js b/lib/initialize/text.js
+index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..eabdb77e32b587c762d069b63a02138d31db6dc7 100644
+--- a/lib/initialize/text.js
++++ b/lib/initialize/text.js
+@@ -104,28 +104,25 @@ function createResolver(extraResolver) {
+ 
+   /** @type {Resolver} */
+   function resolveAllText(events, context) {
+-    let index = -1;
+-    /** @type {number | undefined} */
+-    let enter;
++    let index = 0;
++    let kept = 0;
+ 
+     // A rather boring computation (to merge adjacent `data` events) which
+     // improves mm performance by 29%.
+-    while (++index <= events.length) {
+-      if (enter === undefined) {
+-        if (events[index] && events[index][1].type === "data") {
+-          enter = index;
++    // Each event moves at most once, where a `splice` for each merge would
++    // move every later event.
++    while (index < events.length) {
++      const event = events[index++];
++      events[kept++] = event;
++      if (event[1].type === "data") {
++        events[kept++] = events[index++];
++        while (index < events.length && events[index][1].type === "data") {
+           index++;
+         }
+-      } else if (!events[index] || events[index][1].type !== "data") {
+-        // Don’t do anything if there is one data token.
+-        if (index !== enter + 2) {
+-          events[enter][1].end = events[index - 1][1].end;
+-          events.splice(enter + 2, index - enter - 2);
+-          index = enter + 2;
+-        }
+-        enter = undefined;
++        event[1].end = events[index - 1][1].end;
+       }
+     }
++    events.length = kept;
+     return extraResolver ? extraResolver(events, context) : events;
+   }
+ }
+@@ -143,6 +140,7 @@ function createResolver(extraResolver) {
+  */
+ function resolveAllLineSuffixes(events, context) {
+   let eventIndex = 0; // Skip first.
++  const suffixes = [];
+ 
+   while (++eventIndex <= events.length) {
+     if ((eventIndex === events.length || events[eventIndex][1].type === "lineEnding") && events[eventIndex - 1][1].type === "data") {
+@@ -201,12 +199,26 @@ function resolveAllLineSuffixes(events, context) {
+         if (data.start.offset === data.end.offset) {
+           Object.assign(data, token);
+         } else {
+-          events.splice(eventIndex, 0, ['enter', token, context], ['exit', token, context]);
+-          eventIndex += 2;
++          suffixes.push([eventIndex, token]);
+         }
+       }
+       eventIndex++;
+     }
+   }
++  // The suffixes go in together, so that each later event moves once.
++  if (suffixes.length > 0) {
++    let index = suffixes[0][0];
++    const first = index;
++    const rest = events.splice(first);
++    for (const [at, token] of suffixes) {
++      while (index < at) {
++        events.push(rest[index++ - first]);
++      }
++      events.push(['enter', token, context], ['exit', token, context]);
++    }
++    while (index - first < rest.length) {
++      events.push(rest[index++ - first]);
++    }
++  }
+   return events;
+ }
+\ No newline at end of file
