@@ -114,12 +114,21 @@ func (n *nestedChild) requireWaiting(label string) {
 	n.f.assertChildWaiting(label, n.parent.Key, "h", n.child.Key)
 }
 
-// merge runs the generated merge task of task id of the child and lands pull through it.
-func (n *nestedChild) merge(label, id string, pull composedPull) composedFinalization {
+// merge runs the generated merge task of task id of the child and lands pull through it. The merge
+// task reports once Dispatch has credited each joined input to the landed merge, as a merge task
+// reports only after Dispatch's post-merge read of the joined content.
+func (n *nestedChild) merge(label, id string, pull composedPull, joined ...string) composedFinalization {
 	f := n.f
 	merger := f.workerFor(f.home, n.child.Key, claim.RoleMerger, nestedServedBy(f, n.child.Key, id, "merger").Key)
 	n.starts = append(n.starts, merger.start)
 	landed := f.landDeliveryPull(n.listener, label, pull, true)
+	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool {
+		view := f.workflow(label+"-joined-credit", n.child.Key)
+		return !slices.ContainsFunc(joined, func(input string) bool { return !nestedAttemptOf(f.t, view, input).Delivered })
+	}) {
+		attempts, _ := json.Marshal(f.workflow(label+"-joined-uncredited", n.child.Key).Attempts)
+		f.t.Fatalf("UNKNOWN: Dispatch did not credit the joined inputs %v to the landed merge of %s within 20s: %s", joined, id, attempts)
+	}
 	n.receipts = append(n.receipts, f.report(merger, report.Facts{Summary: "Merged " + id, Commit: pull.head,
 		PullRequest: &report.ResultPullRequest{Repository: composedSourceRepo, Number: pull.number, MergeCommit: landed.Merge}}))
 	return landed
@@ -198,7 +207,7 @@ func composedNestedAcceptance(t *testing.T) {
 		return found && (merger.Ready || merger.Attempt != "")
 	})
 	n.requireWaiting("h-before-accepted-merge")
-	n.merge("accepted-protected", "j", pull)
+	n.merge("accepted-protected", "j", pull, "f1", "f2")
 	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool {
 		return len(f.readClose("accepted-close-blockers", n.child.Key).Blockers) == 0
 	}) {
