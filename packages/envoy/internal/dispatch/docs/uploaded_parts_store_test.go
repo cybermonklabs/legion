@@ -49,7 +49,7 @@ func (r *uploadRig) stored(t *testing.T, markdown string, open bool) (artifactID
 func (r *uploadRig) upload(t *testing.T, stored, upload string, open bool, codec doctext.Codec) string {
 	t.Helper()
 	artifactID := r.stored(t, stored, open)
-	names := &uploadedBlocks{}
+	names := &uploadedBlocks{pairs: []string{"state:1}", "state:0}"}}
 	names.add(r.seeded)
 	r.service.codec = codec
 	precondition, err := replacementPrecondition(t.Context(), r.service, artifactID)
