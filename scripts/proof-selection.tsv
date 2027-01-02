@@ -24,7 +24,7 @@ TestDeliveryRankLive	bazel	//scripts:delivery_rank_test
 TestDescendantCarryingReadsEachProcessOnce	unrun	a check of a helper of TestEveryRoleIsLaunchedWithTheRulesItsOwnPromptCarriesLive, the one test scripts/e2e/role-prompt-rule.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestDirectRigScratchCleanupBoundsTheRemover	unrun	a check of removeRigScratch, the bounded scratch removal of a live rig proof run without its script; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestEveryChildThatStartsRunsUnderItsOwnArchitectLive	bazel	//scripts:sub_architect_test
-TestFrozenApprovedVersionAuthoredSpecLaunchLive	unrun	it uses the composed workflow harness, and scripts/e2e/composed-workflows.sh does not select it
+TestFrozenApprovedVersionAuthoredSpecLaunchLive	bazel	//packages/daemon/internal/daemon:composed_frozen_approved_version_authored_spec_launch_test
 TestFrozenApprovedVersionLostBoundConfirmationCannotDeliverChangedScopeLive	unrun	it uses the composed workflow harness, and scripts/e2e/composed-workflows.sh does not select it
 TestFrozenApprovedVersionRequestedSpecLaunchLive	unrun	it uses the composed workflow harness, and scripts/e2e/composed-workflows.sh does not select it
 TestGoalLiveChangeOutputRequiresMatchingArtifactPreview	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
