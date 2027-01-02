@@ -217,7 +217,7 @@ func issuesAroundSeen(ctx context.Context, q store.Queryer, key string, around f
 }
 
 func openChildrenOf(ctx context.Context, q store.Queryer, key string) (children []string, err error) {
-	err = q.QueryRow(ctx, `select coalesce(array_agg(key), '{}') from issues where parent_key = $1 and status not in ('done', 'icebox')`, key).Scan(&children)
+	err = q.QueryRow(ctx, `select coalesce(array_agg(key), '{}') from issues where parent_key = $1 and status <> 'done'`, key).Scan(&children)
 	return children, err
 }
 
