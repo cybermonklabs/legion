@@ -138,17 +138,21 @@ func deliveryPermitCommit(permit DeliveryPermit, seal, effect uint64) *nats.Msg 
 }
 
 // underSeal holds a write to the seal at sequence seal on permitSubject: the stream stores it only
-// while that seal is the last record there.
+// while that seal is the last record there. The sequence takes 20 digits, the width of the largest,
+// so a message measured before its seal is written is stored at the size it was measured at.
 func underSeal(header nats.Header, permitSubject string, seal uint64) {
-	header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(seal, 10))
+	header.Set(nats.ExpectedLastSubjSeqHdr, fmt.Sprintf("%020d", seal))
 	header.Set(expectedLastSubjectSequenceSubject, permitSubject)
 }
 
 // storedUnderSeal reports whether stored was written under the seal at sequence seal on permitSubject.
 func storedUnderSeal(stored StoredMessage, permitSubject string, seal uint64) bool {
 	header, err := nats.DecodeHeadersMsg(stored.HeaderBlock)
-	return err == nil && header.Get(expectedLastSubjectSequenceSubject) == permitSubject &&
-		header.Get(nats.ExpectedLastSubjSeqHdr) == strconv.FormatUint(seal, 10)
+	if err != nil || header.Get(expectedLastSubjectSequenceSubject) != permitSubject {
+		return false
+	}
+	sequence, err := strconv.ParseUint(header.Get(nats.ExpectedLastSubjSeqHdr), 10, 64)
+	return err == nil && sequence == seal
 }
 
 // CommitDeliveryPermit stores the effect under the permit and then the permit's final verdict.
