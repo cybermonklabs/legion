@@ -307,6 +307,7 @@ async function start() {
       ...cluster.env,
       PATH: `${bin}:${process.env.PATH}`,
       AGENT_STAGING: join(import.meta.dir, "agent-staging.ts"),
+      AGENT_STAGING_CONTEXT: "kind-agent-system",
       AGENT_STAGING_NAMESPACE: namespace,
       AGENT_STAGING_DAEMON: daemonName,
       AGENT_STAGING_DISPATCH_HOST: dispatchName,

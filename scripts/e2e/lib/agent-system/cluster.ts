@@ -83,7 +83,7 @@ export async function startCluster(settings: ClusterSettings): Promise<Cluster> 
   });
   const ca = join(own, "certificates/apiserver.crt");
   const api = new Api(server, token, readFileSync(ca, "utf8"));
-  const entry = { name: "agent-system" };
+  const entry = { name: "kind-agent-system" };
   const kubeconfig = keep(
     join(own, "kubeconfig"),
     JSON.stringify({
