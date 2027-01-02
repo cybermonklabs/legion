@@ -541,7 +541,7 @@ func (q *taskIssueQueue) reconcileSnapshot(ctx context.Context, hint intake.Issu
 		return withReconcileErrors(err)
 	}
 	if snapshot.Project == q.work.dispatchProject {
-		snapshot.Lifecycle = asRead
+		_ = asRead
 	}
 	return withReconcileErrors(q.apply(ctx, snapshot))
 }
