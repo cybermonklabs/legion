@@ -239,8 +239,8 @@ func TestAPullRequestDoesNotWaitBehindTheReadinessOfChecks(t *testing.T) {
 	awaitBoundDurable(t, natsClient)
 	before := deliveryConsumerInfo(t, natsClient).AckFloor.Consumer
 
-	// An intake that applies a check run stops at this lock, so the check runs hold every place of
-	// the durable until the test ends.
+	// An intake that applies a check run waits at this lock until its write deadline, and the pull
+	// request behind it waits too.
 	held, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction that holds the check runs' table: %v", err)
@@ -248,6 +248,10 @@ func TestAPullRequestDoesNotWaitBehindTheReadinessOfChecks(t *testing.T) {
 	t.Cleanup(func() { _ = held.Rollback(context.Background()) })
 	if _, err := held.Exec(ctx, `lock table merge_window_readiness_check_runs in access exclusive mode`); err != nil {
 		t.Fatalf("hold the check runs' table: %v", err)
+	}
+	var holder int64
+	if err := held.QueryRow(ctx, `select pg_backend_pid()`).Scan(&holder); err != nil {
+		t.Fatalf("read the connection that holds the check runs' table: %v", err)
 	}
 	for id := range intakeMaxAckPending {
 		run := readinessQueuedRun(t, id+1, "pr-title", 15368)
@@ -257,9 +261,17 @@ func TestAPullRequestDoesNotWaitBehindTheReadinessOfChecks(t *testing.T) {
 		"kind": "pr", "action": "opened", "repo": "acme/widgets", "number": "7", "author": "octocat",
 	})
 	waitFor(t, func() bool {
+		var waits bool
+		if err := pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+			where datname = current_database() and wait_event_type = 'Lock' and $1::int = any(pg_blocking_pids(pid)))`, holder).Scan(&waits); err != nil {
+			t.Fatalf("read whether the intake waits at the lock: %v", err)
+		}
+		if waits {
+			t.Fatalf("the intake applies a check run's readiness, and the pull request waits behind it: %s", consumerState(natsClient))
+		}
 		return deliveryConsumerInfo(t, natsClient).AckFloor.Consumer-before == intakeMaxAckPending+1
 	}, func() string {
-		return "the pull request waits behind the readiness of check runs: " + consumerState(natsClient)
+		return "the pull request is not acknowledged: " + consumerState(natsClient)
 	})
 }
 
