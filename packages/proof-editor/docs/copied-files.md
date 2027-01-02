@@ -107,7 +107,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 
 32. `src/lib.ts` and `src/lib-headless.ts` take their markdown writer's settings whole from `markdownWriterSettings` of `./markdown-writer`, legion's own, in place of handlers of their own: `src/lib.ts` in `remarkStringifyOptionsCtx`, where it replaces Milkdown's, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
     Its `root` handler leaves out the empty texts Milkdown's serializer makes (`./without-empty-texts`), so a link that opens a marked run is written back as the same words.
-    Its `paragraph` and `heading` handlers write their words as Milkdown's `text`, `strong` and `emphasis` handlers write them, and with the escapes of mdast-util-to-markdown's own where the engines read that first spelling otherwise (`./engine-reader`).
+    Its `paragraph` and `heading` handlers write their words as Milkdown's `text`, `strong` and `emphasis` handlers write them, and with the escapes of mdast-util-to-markdown's own where the engines read that first spelling otherwise and it does not read back as the block's own words (`./trial-reading`).
 
 33. The order of each file's `import` and `export … from` declarations, of the names each one lists, and the blank lines between them, as Biome's assist (`organizeImports`) sets it.
 
