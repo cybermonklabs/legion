@@ -904,6 +904,9 @@ func refusePlanDefectsAndCancellations(
 		case repeated:
 			return nil, core.Errorf(apicode.PlanInput, "cancellations name task %s twice", cancellation.Task)
 		}
+		if cancellation.Task != "" {
+			return nil, core.Errorf(apicode.PlanInput, "the cancellation of task %s is refused", cancellation.Task)
+		}
 		reasons[cancellation.Task] = cancellation.Reason
 	}
 	if len(tasks) == 0 {
