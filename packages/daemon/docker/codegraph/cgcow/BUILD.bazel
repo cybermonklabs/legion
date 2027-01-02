@@ -85,6 +85,15 @@ cc_binary(
     deps = ["@codegraph_sqlite_amalgamation//:sqlite"],
 )
 
+cc_binary(
+    name = "libsqlite3.so.0",
+    testonly = True,
+    linkopts = ["-Wl,-soname,libsqlite3.so.0"],
+    linkshared = True,
+    target_compatible_with = LINUX,
+    deps = ["@codegraph_sqlite_amalgamation//:sqlite"],
+)
+
 # keep
 harness_test(
     name = "cgcow_test",
@@ -98,11 +107,14 @@ harness_test(
         "$(rootpath :fuzz)",
         "$(rootpath :cgcow_skip_map_sync.so)",
         "$(rootpath :cgcow_copy_base.so)",
+        "$(rootpath :libsqlite3.so.0)",
+        "$(rlocationpath @codegraph_cli_checkout//:install.tar)",
     ],
     data = [
         "test/crash.py",
         "test/faults.py",
         "test/shadow_replay.py",
+        "test/smoke.cjs",
         ":cgcow.so",
         ":cgcow_copy_base.so",
         ":cgcow_drop_block.so",
@@ -110,6 +122,8 @@ harness_test(
         ":cgcow_skip_map_sync.so",
         ":cgcow_write_base.so",
         ":fuzz",
+        ":libsqlite3.so.0",
+        "@codegraph_cli_checkout//:install.tar",
     ],
     tags = ["block-network"],
     target_compatible_with = LINUX,
