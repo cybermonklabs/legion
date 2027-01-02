@@ -225,10 +225,15 @@ test("the approved spec and selected plans are read at their immutable versions,
   expect(before).toContain("60 requirements; 25 unlinked; 301 open tasks");
   expect(before).not.toContain("Plan body");
   expect(before).not.toContain("Not the outcome");
-  expect(calls.filter((path) => path.includes("version=")).sort()).toEqual(
-    [atVersion("child-plan", 1), atVersion("root-plan", 7), atVersion("spec", 3)].map(
-      (path) => `${path}&include=text,blocks`
-    )
+  expect(calls.sort()).toEqual(
+    [
+      `${atIssue}?exclude=artifacts`,
+      `${atReviews}?limit=200&offset=0`,
+      `${atVersion("spec", 3)}&include=text,blocks`,
+      `${atVersion("root-plan", 7)}&include=text,blocks`,
+      `${atVersion("child-plan", 1)}&include=text,blocks`,
+      `${atOutcome}&include=text`,
+    ].sort()
   );
 
   docs.set(atReviews, [
