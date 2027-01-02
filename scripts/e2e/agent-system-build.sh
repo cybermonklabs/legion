@@ -40,7 +40,7 @@ cluster() {
 }
 
 programs() {
-  local commit order
+  local commit order scripts
   commit=$(git -C "$root" rev-parse HEAD)
   order=$("$root/scripts/daemon-contract-order.sh" --stamp "$commit")
   export CGO_ENABLED=0
@@ -56,7 +56,13 @@ programs() {
   done
   go -C "$root/tools" build -o "$out/legion/bin/" ./moves/cmd/legion-carry
   cp "$out/bin/agent-secrets" "$out/legion/bin/agent-secrets"
-  cp "$root"/packages/daemon/docker/{dispatch,gh,git,jj} "$out/legion/bin/"
+  mapfile -t scripts < <(awk '$1 == "COPY" && $2 == "--chmod=0755" && $NF == "/rootfs/opt/legion/bin/" { for (i = 3; i < NF; i++) print $i }' \
+    "$root/packages/daemon/docker/worker.Dockerfile")
+  [[ ${#scripts[@]} -gt 0 ]] || {
+    echo "agent-system-build: worker.Dockerfile names no script for /opt/legion/bin" >&2
+    exit 1
+  }
+  (cd "$root" && cp "${scripts[@]}" "$out/legion/bin/")
   chmod 0755 "$out"/legion/bin/*
 }
 
