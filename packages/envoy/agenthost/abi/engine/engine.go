@@ -13,6 +13,8 @@ const (
 
 	CapabilitySessionGeneration = "session-generation"
 	CapabilityFrameCommit       = "frame-commit"
+
+	ToolSessionMeta = "legion/session"
 )
 
 type Method[Params, Result any] string

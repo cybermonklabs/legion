@@ -25,6 +25,7 @@ func renderEngine() []byte {
 		"ENGINE_MAX_GENERATION":                engine.MaxGeneration,
 		"ENGINE_CAPABILITY_SESSION_GENERATION": engine.CapabilitySessionGeneration,
 		"ENGINE_CAPABILITY_FRAME_COMMIT":       engine.CapabilityFrameCommit,
+		"ENGINE_TOOL_SESSION_META":             engine.ToolSessionMeta,
 	})
 	define[engine.Generation](m, "Generation", atom("generation"))
 	define[abi.Evidence](m, "Evidence", object(required("status", choices(abi.Applied, abi.AlreadyApplied, abi.Waiting))))
