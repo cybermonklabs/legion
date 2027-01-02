@@ -151,7 +151,13 @@ export {
 export { useAnchorWatch, useFocusShown } from "./popup-rules";
 export { hearPresses } from "./presses";
 export { Radio, RadioGroup, type RadioGroupProps, type RadioProps } from "./Radio";
-export { SearchField, type SearchFieldProps } from "./SearchField";
+export {
+  SEARCH_HINT_ROOM,
+  SEARCH_ROW_SIDES,
+  SearchField,
+  type SearchFieldPlace,
+  type SearchFieldProps,
+} from "./SearchField";
 export { type Segment, SegmentedControl, type SegmentedControlProps } from "./SegmentedControl";
 export {
   Select,

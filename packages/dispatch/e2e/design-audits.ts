@@ -251,7 +251,7 @@ export async function designFindings(
         element.matches("a") && getComputedStyle(element).display === "inline";
       const labelled = (element: Element) =>
         element.matches("input, select, textarea") &&
-        element.parentElement?.matches("label.ds-control, .bar-control") === true;
+        element.parentElement?.matches("label.ds-control, [data-search-frame]") === true;
       const markInput = (element: Element) =>
         element.matches('input[type="checkbox"], input[type="radio"], [role="checkbox"]');
 
