@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -25,6 +26,7 @@ func MergeBotOperations(server func() *core.Server) []routing.Binding {
 		routing.Bind(mergebotops.Groups, handle.groups, routing.Hooks{}),
 		routing.Bind(mergebotops.Stagings, handle.stagings, routing.Hooks{}),
 		routing.Bind(mergebotops.Journal, handle.journal, routing.Hooks{}),
+		routing.Bind(mergebotops.TargetReports, handle.targetReports, routing.Hooks{}),
 	}
 }
 
@@ -149,6 +151,36 @@ func (h mergeBotHandlers) journal(ctx context.Context, in *mergebotops.JournalIn
 			return err
 		}
 		answer.Body.Items, answer.Body.Next, answer.Body.Total = mergeBotJournalRows(merges, sight, in.DrainIDs), next, total
+		return nil
+	})
+}
+
+func (h mergeBotHandlers) targetReports(ctx context.Context, in *mergebotops.TargetReportsInput) (*mergebotops.TargetReportsAnswer, error) {
+	s := &Server{Server: h.server()}
+	caller, err := admittedActor(in.Callers())
+	if err != nil {
+		return nil, err
+	}
+	repo, err := s.mergeBotTargetReportsRepo(in.Repo, in.Commit)
+	if err != nil {
+		return nil, err
+	}
+	page, err := mergebotops.TargetReportPaging.Open(in.Address(), in.Limit)
+	if err != nil {
+		return nil, err
+	}
+	answer := &mergebotops.TargetReportsAnswer{}
+	return answer, s.readRecords(ctx, caller, func(ctx context.Context, tx pgx.Tx, viewer model.Viewer) error {
+		records := mergebotstore.On(tx)
+		batches, err := records.TargetReportBatches(ctx, repo, in.Commit)
+		if err != nil {
+			return err
+		}
+		if err := blankMergeBotTargetReports(ctx, tx, records, viewer, repo, batches); err != nil {
+			return err
+		}
+		answer.Body.Total = len(batches)
+		answer.Body.Items, answer.Body.Next = keyset.Sort(page.Page, batches, mergeBotTargetReportPlace)
 		return nil
 	})
 }

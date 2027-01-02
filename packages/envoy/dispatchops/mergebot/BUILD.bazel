@@ -7,6 +7,7 @@ go_library(
         "journal.go",
         "mergebot.go",
         "stagings.go",
+        "target_reports.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchops/mergebot",
     visibility = ["//packages/envoy:__subpackages__"],
