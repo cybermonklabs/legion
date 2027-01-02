@@ -2619,10 +2619,10 @@ To undo it, run `alter database <database> reset max_parallel_maintenance_worker
 
 Leave the row of either migration in `schema_migrations`: no later run sets the default again while it stands, and this version refuses a database without it.
 
-Every server whose roles include `worker` starts two background repairs, and a step-on one a third; none of them holds up serving.
+Every server whose roles include `worker` starts three background repairs, and a step-on one a fourth; none of them holds up serving.
 The leased repairs wait until a step-on server's gate opens; with the step off, they start once the listener is bound and the server is registered.
 The overdue check starts earlier, while a step-on server waits for release prerequisites.
-`retire-plain-refresh-tokens` runs on a lease-pool reservation, under a lease of its own.
+`retire-plain-refresh-tokens` and then `rewrite-links` run on one lease-pool reservation, each under a lease of its own.
 On a step-on server, the parent status repair runs first on the same reservation, under the lease
 `parent-status-repair-once-ready`, with a project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`.
 Each attempt stops after 30 seconds. A repair that fails, or finds its
@@ -2645,6 +2645,10 @@ What a repair committed stays written (tokens in batches of 500), so a server th
   Each `a sign-in replaced a refresh token the pool did not revoke` line names a person whose
   old token must be revoked at the issuer.
   The repair cannot revoke a token that a sign-in or logout already removed from `people`.
+- The link repair, `rewrite-links`, gives each stored link of an issue the address that Dispatch stores for it now
+  ([Links to GitHub](/legion/dispatch/issues-and-projects/#links-to-github)).
+  It waits until every live server serves one build, since an earlier one still stores a link as it was typed, and logs that it waits.
+  It changes only the address of such a link, removes none, and logs `dispatch: stored the links to GitHub by their usual address` with the count `rewritten`.
 - The third, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.
