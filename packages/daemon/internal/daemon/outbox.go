@@ -1435,9 +1435,6 @@ type callerNotes interface {
 }
 
 func (r *outbox) gatewayClass(ctx context.Context, row record.OutboxRow, payload record.GatewayClass) error {
-	if r.callers != nil {
-		r.callers.Wake()
-	}
 	if r.marks == nil {
 		r.finishGatewayClass(ctx, row, nil)
 		return nil
