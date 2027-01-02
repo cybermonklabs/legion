@@ -362,9 +362,6 @@ func reportSubmitter(r *http.Request, writer core.IssueWriter, project string, i
 		return model.Actor{}, core.ErrReportSession
 	}
 	if writer.ProvesProjectDaemon(project) {
-		if input.Session != session {
-			return model.Actor{}, core.ErrReportSession
-		}
 		return model.Actor{Kind: "session", ID: session, Act: &model.ActorAct{Session: writer.Actor.ID, SessionProven: true}}, nil
 	}
 	if err := core.AuthorizeTaskWorker(writer, project, session, launch.WorkerKey); err != nil {
