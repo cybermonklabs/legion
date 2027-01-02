@@ -1,22 +1,22 @@
-import { expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
+import { markRow } from "@legion/test-fixtures/deadline";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { buildServer } from "./build";
 import { type ServiceEntry, start } from "./index";
 import { openModel, openReadModel } from "./model";
-import { processRow, processRowWithSetup } from "./process-row";
+import { processRow } from "./process-row";
 import {
   askProbeChild,
   childProcesses,
   probeServiceEntry,
   serviceEnvironment,
   serviceSettings,
-  startService,
 } from "./service.fixture";
 import { storeAnswer } from "./sources/store.fixture";
 import type { Sources } from "./sources/types";
@@ -80,45 +80,6 @@ test("residentBytes reads a live process's resident memory and nothing for a gon
   await child.exited;
   expect(residentBytes(child.pid)).toBeUndefined();
 });
-
-// Fails if the launcher's worker thread runs the service's entry, which loads all of the service's
-// modules for each launch: only the child process may run it. The service's processes load no
-// Activity surface module, so the setup that waits for its first read worker ends sooner.
-processRowWithSetup(
-  "a main route starts its surface's child process, which answers over IPC from its own read model and store",
-  async () =>
-    startService(
-      temp(),
-      await probeServiceEntry(
-        entries(),
-        `import { isMainThread } from "node:worker_threads";
-if (!isMainThread) throw new Error("The launcher worker loaded the service entry.");`
-      )
-    ),
-  async (service) => {
-    try {
-      // The answer comes over IPC after the child's start, which no request deadline counts.
-      expect((await service.get("/api/probe/start", "question=where")).status).toBe(200);
-      const answer = await until(
-        "the child's answer",
-        async () => (await (await service.get("/api/probe/answers")).json())[0]
-      );
-      expect(answer).toEqual({
-        type: "answer",
-        pid: expect.any(Number),
-        question: "where",
-        database: resolve(service.settings.ACTIVITY_DB_PATH),
-        store: "function",
-        points: expect.any(Boolean),
-      });
-      expect(answer.pid).not.toBe(process.pid);
-      await until("the answered child to exit", () => !alive(answer.pid));
-    } finally {
-      await service.stop();
-    }
-  },
-  (service) => service.stop()
-);
 
 // Fails if the server's build, run as it is or compiled the way the preview's executable is,
 // cannot find its launcher's worker script, or if its child does not run in its own mode. Also
@@ -308,35 +269,6 @@ processRow(
   }
 );
 
-processRowWithSetup(
-  "a main route that kills its child on cancel stops the child when the caller hangs up",
-  async () => startService(temp(), await probeEntry()),
-  async (service) => {
-    try {
-      const caller = new AbortController();
-      const asked = service.get("/api/probe/ask", "question=hang", caller.signal);
-      const pid: number = await until(
-        "the child to start",
-        async () => (await (await service.get("/api/probe/running")).json())[0]
-      );
-      expect(alive(pid)).toBe(true);
-      caller.abort();
-      await expect(asked).rejects.toThrow();
-      await until("the cancelled child to exit", async () => {
-        const running = await (await service.get("/api/probe/running")).json();
-        return running.length === 0;
-      });
-      // The route's 4 s deadline also aborts its signal and kills the child. The route saw the
-      // caller's hang-up (499), not its deadline (504), so the hang-up stopped the child.
-      expect(await (await service.get("/api/probe/aborts")).json()).toEqual([499]);
-      expect(alive(pid)).toBe(false);
-    } finally {
-      await service.stop();
-    }
-  },
-  (service) => service.stop()
-);
-
 // Fails if a main route can start a child after the service has begun to stop, because the stop
 // kills only the children it knows of when it begins. The service gives its main routes their
 // dependencies as it starts, so the row stops it before any read worker or writer starts.
@@ -366,43 +298,157 @@ processRow("a main route cannot start a surface child once the service stops", a
   }
 });
 
-processRow(
-  "the service process exits on SIGTERM and stops the surface child processes it started",
-  async () => {
-    const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => storeAnswer("") });
-    const entry = await probeEntry();
-    const service = Bun.spawn({
-      cmd: [process.execPath, entry.path],
-      env: serviceEnvironment(await serviceSettings(temp(), store.url)),
-      stdout: "pipe",
-      stderr: "ignore",
-    });
-    const children = () => childProcesses(service.pid);
-    try {
-      const lines = service.stdout.getReader();
-      let printed = "";
-      // The service listens at once and serves data once it says it is ready.
-      while (!printed.includes("Activity ready")) {
-        const chunk = await lines.read();
-        if (chunk.done) throw new Error("The service stopped before it was ready.");
-        printed += new TextDecoder().decode(chunk.value);
-      }
-      const url = /Activity listening at (\S+)/.exec(printed)?.[1] ?? "";
-      const get = (route: string) => fetch(new URL(route, url), { headers });
-      // The route answers at once; the child is running from the launch on, loaded or not.
-      expect((await get("/api/probe/start?question=hang")).status).toBe(200);
+// Each service process a row starts, until it is stopped: the file's end stops any a row left.
+const serviceProcesses = new Set<() => Promise<void>>();
+
+/** Starts a service process from `entry` with the test's store, and resolves once it is ready. */
+async function startServiceProcess(entry: string) {
+  const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => storeAnswer("") });
+  const settings = await serviceSettings(temp(), store.url);
+  const service = Bun.spawn({
+    cmd: [process.execPath, entry],
+    env: serviceEnvironment(settings),
+    stdout: "pipe",
+    stderr: "ignore",
+  });
+  let stopping: Promise<void> | undefined;
+  const stop = () =>
+    (stopping ??= (async () => {
+      service.kill("SIGKILL");
+      await service.exited;
+      await store.stop(true);
+      serviceProcesses.delete(stop);
+    })());
+  serviceProcesses.add(stop);
+  try {
+    const lines = service.stdout.getReader();
+    let printed = "";
+    // The service listens at once and serves data once it says it is ready.
+    while (!printed.includes("Activity ready")) {
+      const chunk = await lines.read();
+      if (chunk.done) throw new Error("The service stopped before it was ready.");
+      printed += new TextDecoder().decode(chunk.value);
+    }
+    // Its later lines are dropped as they come, so a full pipe never holds the service up.
+    lines.releaseLock();
+    void service.stdout.pipeTo(new WritableStream()).catch(() => undefined);
+    const url = /Activity listening at (\S+)/.exec(printed)?.[1] ?? "";
+    return {
+      settings,
+      process: service,
+      get: (route: string, query = "", signal?: AbortSignal) => {
+        const target = new URL(route, url);
+        target.search = query;
+        return fetch(target, { headers, signal });
+      },
+      stop,
+    };
+  } catch (cause) {
+    await stop();
+    throw cause;
+  }
+}
+
+// These rows share one service process. Each start of one waits for a read worker and starts
+// the writer and two more, which took most of each row on a busy host. Its entry fails a launcher
+// worker thread that runs it. The first row to run starts it within its own guard: in a setup
+// hook, the start took more than half of the hook's 5 s guard on a busy host. Each row leaves no
+// surface child running for the next. The SIGTERM row takes the service for itself, so a row
+// after it starts another.
+describe("", () => {
+  let shared: ReturnType<typeof startServiceProcess> | undefined;
+  const sharedService = () => {
+    shared ??= probeServiceEntry(
+      entries(),
+      `import { isMainThread } from "node:worker_threads";
+if (!isMainThread) throw new Error("The launcher worker loaded the service entry.");`
+    ).then(({ path }) => startServiceProcess(path));
+    return settled("the service process to be ready", shared);
+  };
+  afterAll(async () => {
+    shared = undefined;
+    if (serviceProcesses.size === 0) return;
+    markRow();
+    await settled(
+      "the service processes to stop",
+      Promise.all([...serviceProcesses].map((stop) => stop()))
+    );
+  });
+
+  // Fails if the launcher's worker thread runs the service's entry, which loads all of the
+  // service's modules for each launch: only the child process may run it.
+  processRow(
+    "a main route starts its surface's child process, which answers over IPC from its own read model and store",
+    async () => {
+      const service = await sharedService();
+      // The answer comes over IPC after the child's start, which no request deadline counts.
+      expect((await service.get("/api/probe/start", "question=where")).status).toBe(200);
+      const answer = await until(
+        "the child's answer",
+        async () => (await (await service.get("/api/probe/answers")).json())[0]
+      );
+      expect(answer).toEqual({
+        type: "answer",
+        pid: expect.any(Number),
+        question: "where",
+        database: resolve(service.settings.ACTIVITY_DB_PATH),
+        store: "function",
+        points: expect.any(Boolean),
+      });
+      expect(answer.pid).not.toBe(service.process.pid);
+      await until("the answered child to exit", () => !alive(answer.pid));
+      await until("the service to list no running child", async () => {
+        const running = await (await service.get("/api/probe/running")).json();
+        return running.length === 0;
+      });
+    }
+  );
+
+  processRow(
+    "a main route that kills its child on cancel stops the child when the caller hangs up",
+    async () => {
+      const service = await sharedService();
+      const caller = new AbortController();
+      const asked = service.get("/api/probe/ask", "question=hang", caller.signal);
       const pid: number = await until(
         "the child to start",
-        async () => (await (await get("/api/probe/running")).json())[0]
+        async () => (await (await service.get("/api/probe/running")).json())[0]
       );
-      expect(children()).toContain(`--surface probe`);
-      service.kill("SIGTERM");
-      expect(await settled("the service to exit", service.exited)).toBe(0);
-      expect(children()).toBe("");
+      expect(alive(pid)).toBe(true);
+      caller.abort();
+      await expect(asked).rejects.toThrow();
+      await until("the cancelled child to exit", async () => {
+        const running = await (await service.get("/api/probe/running")).json();
+        return running.length === 0;
+      });
+      // The route's 4 s deadline also aborts its signal and kills the child. The route saw the
+      // caller's hang-up (499), not its deadline (504), so the hang-up stopped the child.
+      expect(await (await service.get("/api/probe/aborts")).json()).toEqual([499]);
       expect(alive(pid)).toBe(false);
-    } finally {
-      service.kill("SIGKILL");
-      await store.stop(true);
     }
-  }
-);
+  );
+
+  processRow(
+    "the service process exits on SIGTERM and stops the surface child processes it started",
+    async () => {
+      const service = await sharedService();
+      shared = undefined;
+      try {
+        const children = () => childProcesses(service.process.pid);
+        // The route answers at once; the child is running from the launch on, loaded or not.
+        expect((await service.get("/api/probe/start", "question=hang")).status).toBe(200);
+        const pid: number = await until(
+          "the child to start",
+          async () => (await (await service.get("/api/probe/running")).json())[0]
+        );
+        expect(children()).toContain(`--surface probe`);
+        service.process.kill("SIGTERM");
+        expect(await settled("the service to exit", service.process.exited)).toBe(0);
+        expect(children()).toBe("");
+        expect(alive(pid)).toBe(false);
+      } finally {
+        await service.stop();
+      }
+    }
+  );
+});
