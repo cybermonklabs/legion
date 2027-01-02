@@ -287,15 +287,19 @@ func TestAClaimOfAChangeThatHadItsThreeTriesSendsNothingAndSettlesItByItsRequest
 func TestATryOfAChangeThatTheServerCannotCountIsNotSent(t *testing.T) {
 	t.Parallel()
 	const words = "The ferry is counted."
-	c := startCommandCall(t, words)
+	w := testserver.NewCommandWitness(t)
 	fault := &apitest.RestingFault{FailingStatement: apitest.FailingStatement{Marker: "set tries = tries + 1"}, Once: true}
-	api.ServerDepsForTest(c.W.Server).Store = storetest.TracedStore(t, c.W.Db, fault)
+	api.ServerDepsForTest(w.Server).Store = storetest.TracedStore(t, w.Db, fault)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+	path, client := w.Propose(t, "Comment on the issue", apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": words}))
+	apitest.RequireCommandStatus(t, "approve the comment", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	run, step := apitest.ClaimCommandRows(t, client, apitest.RunIDOf(path), []int{0})
 	fault.Armed.Store(true)
-	row := c.Run.Rows[0]
-	answer, err := c.Client.Call(t.Context(), agentwire.CallRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken, Step: c.Step, Call: 1,
+	row := run.Rows[0]
+	answer, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
 		Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
 	var refusal *agentwire.Error
-	if made := c.Comments(t, words); !errors.As(err, &refusal) || refusal.Code != apicode.AgentCallFailed.FrameName() || fault.Failed.Load() != 1 || made != 0 {
+	if made := (testserver.CommandCallRun{W: w, Issue: issue}).Comments(t, words); !errors.As(err, &refusal) || refusal.Code != apicode.AgentCallFailed.FrameName() || fault.Failed.Load() != 1 || made != 0 {
 		t.Fatalf("a try whose count failed %d times answered %d %s, %v, and made %d comments; want %s and no comment",
 			fault.Failed.Load(), answer.Status, answer.Body, err, made, apicode.AgentCallFailed.FrameName())
 	}
