@@ -52,7 +52,7 @@ func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen 
     from embeddings e
    where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("e.project_key")+`
      and `+searchLabelReadable("e.project_key", false)+`
-     and `+refs.VisibleKind("issue", "e.id", searchParam(seen))+`
+     and `+refs.VisibleKindGated("issue", "e.id", searchParam(seen))+`
      and (select `+unfiltered+` from q)`, "e.embedding <=> $9::vector", "$7") +
 		`meaning_issue_unlabelled as materialized (
   select e.id as issue_key, e.embedding <=> $9::vector as distance
@@ -60,7 +60,7 @@ func searchMeaningIssueArm(scope meaningProjectScope, window searchWindow, seen 
     join issues i on i.key = e.id
    where e.kind = 'issue' and e.project_key is null and e.embedding is not null and e.model = $11` + scope.candidateProject("i.project_key") + `
      and ` + searchReadable("i.project_key") + `
-     and ` + refs.VisibleKind("issue", "e.id", searchParam(seen)) + `
+     and ` + refs.VisibleKindGated("issue", "e.id", searchParam(seen)) + `
      and (select ` + unfiltered + ` from q)
      and not (select complete from meaning_issue_walk_full)
    order by (e.embedding <=> $9::vector) + 0
@@ -82,7 +82,7 @@ meaning_issue_nearest as (
     join issues i on i.key = e.id, q
    where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
      and `+searchJoinedReadable("i.project_key")+`
-     and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
+     and `+refs.VisibleKindGated("issue", "i.key", searchParam(seen))+
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window)+`
      and (select not (`+unfiltered+`) from q)`, "e.embedding <=> $9::vector", "$7") +
 		`meaning_issue as (
@@ -120,7 +120,7 @@ func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow,
     join issues i on i.key = e.id, q
    where e.kind = 'issue' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
      and `+searchJoinedReadable("i.project_key")+`
-     and `+refs.VisibleKind("issue", "i.key", searchParam(seen))+
+     and `+refs.VisibleKindGated("issue", "i.key", searchParam(seen))+
 		searchRowFilters("i.status", "i.created_by", "i.updated_at", window),
 		"e.embedding <=> $9::vector", "$7") + searchMeaningIssueProjection
 }
@@ -138,7 +138,7 @@ func searchMeaningAskArm(scope meaningProjectScope, window searchWindow, seen in
     left join projects p on p.key = a.project_key, q
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $11`+scope.candidateProject("coalesce(i.project_key, p.key)")+`
      and `+searchJoinedReadableOrNone("coalesce(i.project_key, p.key)")+searchMeaningPostLabel(scope)+`
-     and `+refs.VisibleKind("ask", "k.id::text", searchParam(seen))+
+     and `+refs.VisibleKindGated("ask", "k.id::text", searchParam(seen))+
 		searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", window),
 		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningOwnedAskProjection
 }
@@ -152,7 +152,7 @@ func searchMeaningMessageArm(scope meaningProjectScope, window searchWindow, see
     join issues i on i.key = m.issue_key, q
    where e.kind = 'message_block' and e.embedding is not null and e.model = $11`+scope.candidateProject("i.project_key")+`
      and `+searchJoinedReadable("i.project_key")+searchMeaningPostLabel(scope)+`
-     and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
+     and `+refs.VisibleKindGated("message", "m.id::text", searchParam(seen))+
 		searchRowFilters("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", window),
 		"e.embedding <=> $9::vector", strconv.Itoa(searchWindowCandidates)) + searchMeaningMessageProjection
 }
@@ -204,7 +204,7 @@ var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project",
      and coalesce(i.project_key, a.project_key) is not null
      and coalesce(i.project_key, a.project_key) <> $2
      and `+searchPlanNeutral(access.ProjectClause("coalesce(i.project_key, a.project_key)", "$7"))+`
-     and `+searchPlanNeutral(refs.VisibleKind("ask", "(case when e.id is not null then k.id end)::text", "$6"))+``,
+     and `+searchPlanNeutral(refs.VisibleKindGated("ask", "(case when e.id is not null then k.id end)::text", "$6"))+``,
 	"e.embedding <=> $1::vector", fmt.Sprint(searchWindowCandidates)) + `best as (
   select distinct on (other_project_candidates.id) *, 1 - distance as r from other_project_candidates
    where 1 - distance >= $4
