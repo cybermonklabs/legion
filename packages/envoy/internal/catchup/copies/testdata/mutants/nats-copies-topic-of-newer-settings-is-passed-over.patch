@@ -1,0 +1,14 @@
+# nats-copies-topic-of-newer-settings-is-passed-over: a copy of a topic that another replica took by newer settings is passed over.
+# package: ./internal/catchup/copies/
+# must fail: TestACopyOfAClosedTopicIsWithheld/another_family,_with_its_own_on_the_list
+--- a/packages/envoy/internal/catchup/copies/judge.go
++++ b/packages/envoy/internal/catchup/copies/judge.go
+@@ -120,7 +120,7 @@
+ 	return out
+ }
+ 
+-func (v Viewer) closes(subject string) bool { return !v.gives(subject) && !v.lists(subject) }
++func (v Viewer) closes(subject string) bool { return !v.gives(subject) }
+ 
+ func (v Viewer) waits(subject string) bool { return !v.gives(subject) && v.lists(subject) }
+ 

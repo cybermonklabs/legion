@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/topics"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
@@ -20,11 +21,14 @@ type Viewer struct {
 	Private visible.PrivateList
 	// Move is the number of the newest move of the session whose mailbox is read.
 	Move uint64
-	// MayFollow holds the patterns of what a program may follow, as in calls.Settings. For a mailbox it also holds the
-	// topics of the session's list, since another replica can have taken one by newer settings than this one has read.
-	// It holds back no mail to the session or to a role, and no notice of the daemon to a controller, since these come
-	// without a follow.
+	// MayFollow holds the patterns of what a program may follow, as in calls.Settings. It holds back no mail to the session
+	// or to a role, and no notice of the daemon to a controller, since these come without a follow.
 	MayFollow []string
+	// Listed holds, for a page of mail, the topics of the session's list. A copy of a topic that stands there and that
+	// MayFollow does not give waits. It does not go out, since a right that was taken back leaves its topic on the list
+	// until a heartbeat with a mail part, and no program has to send that part. It is not passed over either, since
+	// another replica can have taken the topic by newer settings than this one has read.
+	Listed []string
 }
 
 // RemovedForAnother is the disposition of a word that a project is gone, for every reader but the session whose mailbox
@@ -33,10 +37,11 @@ const RemovedForAnother = "removed_for_another"
 
 // Judged is what a page does with one entry. Disposition is the word of mailrules.PageStep or RemovedForAnother, and
 // empty where the entry has to wait. Copy is set for the word copy alone, without HandledElsewhere, which only the
-// session's record shows.
+// session's record shows. NotGiven says that the entry waits for its topic alone, as Viewer.Listed says.
 type Judged struct {
 	Disposition string
 	Copy        native.SessionMailCopy
+	NotGiven    bool
 }
 
 // Judge says what a page of v does with e now. A gap entry is no copy: it has no word here. Nothing names the project of a
@@ -79,6 +84,9 @@ func Judge(v Viewer, e Entry) Judged {
 	verdict := visible.Judge(v.Reader, v.Private, copied)
 	switch verdict.Answer {
 	case visible.Whole, visible.Cut:
+		if v.waits(subject) {
+			return Judged{NotGiven: true}
+		}
 		text := without(verdict.Data, "github_body")
 		if to := visible.Addressee(subject); to != "" && to != v.Reader.Session {
 			alone, err := copyrules.SenderByIDAlone(text)
@@ -112,12 +120,18 @@ func (v Viewer) OwnMentionKeys(keys map[string]string) map[string]string {
 	return out
 }
 
-func (v Viewer) closes(subject string) bool {
+func (v Viewer) closes(subject string) bool { return !v.gives(subject) && !v.lists(subject) }
+
+func (v Viewer) waits(subject string) bool { return !v.gives(subject) && v.lists(subject) }
+
+func (v Viewer) lists(subject string) bool {
+	return topics.Cover(v.Listed, contracts.PublicForm(subject))
+}
+
+func (v Viewer) gives(subject string) bool {
 	subject = contracts.PublicForm(subject)
-	if _, controller := bus.ControllerNoticeRole(subject); controller || v.Reader.IsAddressedBy(subject) {
-		return false
-	}
-	return !slices.ContainsFunc(v.MayFollow, func(pattern string) bool { return contracts.FilterCovers(pattern, subject) })
+	_, controller := bus.ControllerNoticeRole(subject)
+	return controller || v.Reader.IsAddressedBy(subject) || topics.Cover(v.MayFollow, subject)
 }
 
 func projectsOf(e Entry) []string {

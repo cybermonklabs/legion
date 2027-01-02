@@ -10,13 +10,13 @@
 +	"strings"
  
  	"github.com/sjawhar/envoy/internal/bus"
- 	"github.com/sjawhar/envoy/internal/contracts"
-@@ -98,7 +99,7 @@
- 
- func (v Viewer) closes(subject string) bool {
+ 	"github.com/sjawhar/envoy/internal/catchup/topics"
+@@ -131,7 +132,7 @@
+ func (v Viewer) gives(subject string) bool {
  	subject = contracts.PublicForm(subject)
--	if _, controller := bus.ControllerNoticeRole(subject); controller || v.Reader.IsAddressedBy(subject) {
-+	if _, controller := bus.ControllerNoticeRole(subject); controller || strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
- 		return false
- 	}
- 	return !slices.ContainsFunc(v.MayFollow, func(pattern string) bool { return contracts.FilterCovers(pattern, subject) })
+ 	_, controller := bus.ControllerNoticeRole(subject)
+-	return controller || v.Reader.IsAddressedBy(subject) || topics.Cover(v.MayFollow, subject)
++	return controller || strings.HasPrefix(subject, contracts.RoleTopicPrefix) || topics.Cover(v.MayFollow, subject)
+ }
+ 
+ func projectsOf(e Entry) []string {

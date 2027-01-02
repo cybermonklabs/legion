@@ -94,6 +94,8 @@ func unreadBy(why chains.Why) string {
 		return unreadOldCopy
 	case forRight:
 		return unreadPrivate
+	case forRecords:
+		return unreadRecords
 	}
 	return unreadMailboxes
 }
@@ -316,8 +318,8 @@ func (r *reporting) judgesOldest(box *reportBox) {
 	switch why := box.stuck.why; {
 	case box.newestGone || why == forYoung:
 		box.oldestRead = true
-	case why == forRight:
-		r.unread[unreadPrivate] = true
+	case why == forRight || why == forRecords:
+		r.unread[unreadBy(why)] = true
 	case why == chains.ForCopy || why == chains.ForTime:
 		r.unread[unreadMailboxes] = true
 	case why == chains.ForOld:
@@ -345,7 +347,7 @@ func (r *reporting) factsOf(box *reportBox) mailrules.ReportFacts {
 	facts := mailrules.ReportFacts{
 		Now: r.now, LogID: r.at.Log.Name,
 		SessionBehindKnown: box.placed, NewestNotThere: box.newestGone, NewestSeq: box.Row.Copy,
-		NextSeq: held.at, RightUnread: held.why == forRight, CopyTooYoung: held.why == forYoung,
+		NextSeq: held.at, RightUnread: held.why == forRight || held.why == forRecords, CopyTooYoung: held.why == forYoung,
 		CopyUnread: held.why == chains.ForCopy, CopyUnreadSince: held.since,
 		OldMail: box.waitsForOld(), ReaderKnown: r.oldSilentKnown, ReaderRunning: true, ConsumerPresent: !r.oldSilent,
 		PlaceWrong: box.wrong, WrongPlaceSession: box.Session, GapNotWritten: box.noRoom,

@@ -81,6 +81,7 @@ func (o *oneCall) try(ctx context.Context) (*native.SessionMailCopy, string, err
 	if err != nil {
 		return nil, "", err
 	}
+	viewer.Listed = own.NewestList.Topics
 	owed, ended, err := o.owed(ctx, own.State, viewer)
 	switch {
 	case err != nil:

@@ -502,7 +502,8 @@ func (m *mailCall) viewer(ctx context.Context, at lists.State, named bool) (copi
 		}
 	}
 	return copies.Viewer{
-		Reader: readerOf(at, m.caller.Scope, known, m.here), Private: m.settings.Private.List(ctx, m.conns), MayFollow: m.mayRead(at),
+		Reader: readerOf(at, m.caller.Scope, known, m.here), Private: m.settings.Private.List(ctx, m.conns),
+		MayFollow: m.mayFollow(at.Session), Listed: at.NewestList.Topics,
 	}, nil
 }
 

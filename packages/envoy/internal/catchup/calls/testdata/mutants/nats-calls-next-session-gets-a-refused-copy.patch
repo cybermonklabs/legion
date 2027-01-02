@@ -3,12 +3,12 @@
 # must fail: TestARefusedCopyIsPassedOnlyOnceItsSenderIsTold
 --- a/packages/envoy/internal/catchup/calls/page.go
 +++ b/packages/envoy/internal/catchup/calls/page.go
-@@ -179,7 +179,7 @@
+@@ -202,7 +202,7 @@ func (b *mailbox) judges(v copies.Viewer, entry copies.Entry, step *mailrules.Pa
  		step.Disposition = "noted_fanout_gap"
- 		return true
+ 		return ""
  	}
 -	if b.hasRefused(entry.Seq) {
 +	if b.own && b.hasRefused(entry.Seq) {
  		step.Disposition = "hidden"
- 		return true
+ 		return ""
  	}

@@ -134,8 +134,8 @@ func TestEachAnswerOfVisibleBecomesOneStep(t *testing.T) {
 		entry Entry
 		want  Judged
 	}{
-		{"whole", infra, issueEvent(t, "INFRA", "issue.updated", `{}`), Judged{"copy", inFull(issueEvent(t, "INFRA", "issue.updated", `{}`))}},
-		{"cut", infra, mentioning, Judged{"copy", shown}},
+		{"whole", infra, issueEvent(t, "INFRA", "issue.updated", `{}`), Judged{Disposition: "copy", Copy: inFull(issueEvent(t, "INFRA", "issue.updated", `{}`))}},
+		{"cut", infra, mentioning, Judged{Disposition: "copy", Copy: shown}},
 		{"withheld", infra, issueEvent(t, "PRIV", "issue.updated", `{}`), Judged{Disposition: "hidden"}},
 		{"no mail in the rights", closed, message(t, ownName, "agent"), Judged{Disposition: "hidden"}},
 		{"instruction to a replaced session", infra, message(t, input, "legion-daemon"), Judged{Disposition: "daemon"}},
@@ -143,15 +143,15 @@ func TestEachAnswerOfVisibleBecomesOneStep(t *testing.T) {
 		{"not now with a text", withList(ofFullMember(infra), unlisted), quoting, Judged{}},
 		{"not now with an error", withList(ofFullMember(viewer("PUB")), unlisted), uncuttable, Judged{}},
 		{"cannot be cut", ofFullMember(viewer("PUB")), uncuttable, Judged{Disposition: "hidden"}},
-		{"damaged", closed, damaged, Judged{"copy", unreadable}},
-		{"later kind", closed, later, Judged{"copy", unknown}},
-		{"project removed", infra, removed, Judged{"copy", word}},
+		{"damaged", closed, damaged, Judged{Disposition: "copy", Copy: unreadable}},
+		{"later kind", closed, later, Judged{Disposition: "copy", Copy: unknown}},
+		{"project removed", infra, removed, Judged{Disposition: "copy", Copy: word}},
 		{"project removed for a replaced session", infra, inherited, Judged{Disposition: RemovedForAnother}},
 		{"project removed for a replaced session, and the reader has it", ofFullMember(viewer("PRIV")), inherited, Judged{Disposition: RemovedForAnother}},
 		{"project removed for a replaced session, and no mail in the rights", closed, inherited, Judged{Disposition: RemovedForAnother}},
-		{"from before a recovery", infra, recovered, Judged{"copy", inFull(recovered)}},
-		{"private name", viewer("PRIV"), private, Judged{"copy", inFull(private)}},
-		{"private name of a text too large", viewer("PRIV"), tooLarge(t, plan, "PRIV"), Judged{"copy", inFull(tooLarge(t, plan, "PRIV"))}},
+		{"from before a recovery", infra, recovered, Judged{Disposition: "copy", Copy: inFull(recovered)}},
+		{"private name", viewer("PRIV"), private, Judged{Disposition: "copy", Copy: inFull(private)}},
+		{"private name of a text too large", viewer("PRIV"), tooLarge(t, plan, "PRIV"), Judged{Disposition: "copy", Copy: inFull(tooLarge(t, plan, "PRIV"))}},
 		{"gap", infra, Entry{Seq: 41, Session: own, Header: headerOf(native.SessionLiveGap), Gap: &native.FanoutGap{Since: firstAt}}, Judged{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -404,7 +404,7 @@ func TestDirectMailGoesOutWhileTheListCannotBeRead(t *testing.T) {
 		for name, entry := range directMail(t) {
 			t.Run(state+"/"+name, func(t *testing.T) {
 				t.Parallel()
-				require.Equal(t, Judged{"copy", inFull(entry)}, Judge(v, entry))
+				require.Equal(t, Judged{Disposition: "copy", Copy: inFull(entry)}, Judge(v, entry))
 			})
 		}
 		t.Run(state+"/subagent of another session", func(t *testing.T) {
@@ -443,7 +443,7 @@ func TestOnlyTheSessionThatDirectMailNamesSeesMoreOfItsSenderThanTheID(t *testin
 				want.Body = strings.Replace(want.Body, encoded(t, sender), `{"session_id":"ses_x"}`, 1)
 				require.NotEqual(t, entry.Body.Body, want.Body)
 			}
-			require.Equal(t, Judged{"copy", want}, Judge(ofFullMember(viewer("ACME")), entry))
+			require.Equal(t, Judged{Disposition: "copy", Copy: want}, Judge(ofFullMember(viewer("ACME")), entry))
 		})
 	}
 }
@@ -456,6 +456,13 @@ func TestACopyOfAClosedTopicIsWithheld(t *testing.T) {
 		v.MayFollow = patterns
 		return v
 	}
+	listed := func(v Viewer, topics ...string) Viewer {
+		v.Listed = topics
+		return v
+	}
+	family := contracts.DispatchIssueTopicPrefix + "INFRA.>"
+	noProject := listed(following("notifications.slack.>"), family)
+	noProject.Reader = viewer("ACME").Reader
 	for _, row := range []struct {
 		name string
 		v    Viewer
@@ -465,6 +472,15 @@ func TestACopyOfAClosedTopicIsWithheld(t *testing.T) {
 		{"its family", following("notifications.slack.>", contracts.DispatchIssueTopicPrefix+"INFRA.>"), "copy"},
 		{"another family", following("notifications.slack.>"), "hidden"},
 		{"no topic", following(), "hidden"},
+		{"its issue", following(contracts.DispatchIssueTopicPrefix + "INFRA.INFRA-1.>"), "copy"},
+		{"its issue in the short form", following(contracts.DispatchIssueTopicPrefix + "INFRA-1.>"), "copy"},
+		{"another issue in the short form", following(contracts.DispatchIssueTopicPrefix + "INFRA-2.>"), "hidden"},
+		{"what is below it", following(event.Body.OriginSubject + ".>"), "hidden"},
+		{"its family, on the list too", listed(following(family), family), "copy"},
+		{"another family, with its own on the list", listed(following("notifications.slack.>"), family), ""},
+		{"another family, with its issue in the short form on the list", listed(following("notifications.slack.>"), contracts.DispatchIssueTopicPrefix+"INFRA-1.>"), ""},
+		{"another family, with a third on the list", listed(following("notifications.slack.>"), "notifications.team.>"), "hidden"},
+		{"another family, with its own on the list, of a project that the session does not see", noProject, "hidden"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

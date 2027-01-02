@@ -102,7 +102,7 @@ func (c *Calls) mayFollow(session string) []string {
 	return patterns
 }
 
-func (c *Calls) mayRead(at lists.State) []string {
+func (c *Calls) followedOrGiven(at lists.State) []string {
 	return slices.Concat(c.mayFollow(at.Session), at.NewestList.Topics)
 }
 

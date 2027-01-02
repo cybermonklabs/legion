@@ -39,6 +39,7 @@ const (
 	dispatchMachine = "dispatch-stg"
 
 	reportTopic = native.ProgramTopicPrefix + "billing.reports"
+	oneIssue    = "notifications.dispatch.issue.ACME-4.>"
 
 	rightEndsWithin = 15 * time.Minute
 )
@@ -227,10 +228,10 @@ func TestAProgramGetsARightByAChangeOfSettings(t *testing.T) {
 		t.Errorf("a wrong file takes the program's right: %v", err)
 	}
 
-	e.takes(t, recordsWith(t, first, map[string][]string{"follow": {everyIssue}, "publish": {reportTopic}}))
+	e.takes(t, recordsWith(t, first, map[string][]string{"follow": {oneIssue}, "publish": {reportTopic}}))
 	following.stops(t)
-	e.startsFollowing(t, reports, everyIssue).stops(t)
-	e.startsFollowing(t, reports, everyIssue, reportTopic).says(t, reportTopic+": Envoy's settings do not let this program follow it")
+	e.startsFollowing(t, reports, oneIssue).stops(t)
+	e.startsFollowing(t, reports, oneIssue, reportTopic).says(t, reportTopic+": Envoy's settings do not let this program follow it")
 	if err := publishes(t, client, report(t, "no-longer-followed")); err != nil {
 		t.Errorf("the program loses its right to publish with the one to follow: %v", err)
 	}

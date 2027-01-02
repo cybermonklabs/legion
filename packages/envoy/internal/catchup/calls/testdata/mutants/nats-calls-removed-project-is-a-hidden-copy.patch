@@ -3,7 +3,7 @@
 # must fail: TestTheWordOfAGoneProjectIsALossForAnyOther
 --- a/packages/envoy/internal/catchup/calls/page.go
 +++ b/packages/envoy/internal/catchup/calls/page.go
-@@ -202,9 +202,8 @@
+@@ -221,9 +221,8 @@ func (b *mailbox) judges(v copies.Viewer, entry copies.Entry, step *mailrules.Pa
  		b.hidden = append(b.hidden, entry.Seq)
  	case copies.RemovedForAnother:
  		at := step.Position
@@ -13,5 +13,5 @@
 +		b.hidden = append(b.hidden, at.Seq)
 +		step.Disposition = "hidden"
  	}
- 	return judged.Disposition != ""
+ 	return waitsFor(judged)
  }

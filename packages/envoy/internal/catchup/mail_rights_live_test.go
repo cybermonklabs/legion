@@ -83,6 +83,17 @@ func (p *program) requireWaits(got ...uint64) {
 	require.True(t, page.RetryAfterMs >= 5000 && page.RetryAfterMs <= 30_000, "%d", page.RetryAfterMs)
 }
 
+func (s *mailSession) beatsWithoutMail() {
+	t := s.h.t
+	t.Helper()
+	record, id := presenceOf(sessionID(s.id), "instance-"+s.id), newRequestID()
+	body, err := native.EncodeHeartbeatRequest(native.HeartbeatRequest{RequestID: id, Presence: &record})
+	require.NoError(t, err)
+	answer := s.beatsWith(id, body)
+	require.Equal(t, native.HeartbeatPresenceStands, answer.Presence, "%+v", answer.Refusal)
+	require.Nil(t, answer.Mail)
+}
+
 func TestNoAnswerHoldsWhatTheSessionMayNotSee(t *testing.T) {
 	const loses, limited, turned, entitled = "ses_loses", "ses_limited", "ses_turned", "ses_entitled"
 	h := startMailHub(t, everyone)
@@ -182,13 +193,43 @@ func TestNoAnswerHoldsWhatTheSessionMayNotSee(t *testing.T) {
 	require.Empty(t, numbersOf(*got.Result), "the project has turned private while the page was read")
 	require.NoError(t, slow.stop(t))
 
+	hasIt := h.keeps(limited, issueEvent("ALPHA", `{"title":"open"}`)).Seq
+	p.hides(hasIt)
 	closes := h.run(runsAs{old: h.box, mayFollow: []string{publicTopic}})
 	narrow = l.of(limited)
 	e := narrow.program(closes)
 	e.hidden = maps.Clone(p.hidden)
+	waitsAfterDirectMail := func(when string) {
+		t.Helper()
+		e.connects()
+		e.after = map[string]uint64{limited: 0}
+		page, answered := e.asksOnce(0)
+		require.True(t, answered, when)
+		e.requireNoSecret(page)
+		require.Equal(t, shown[:1], e.got[limited], when)
+		require.NotZero(t, page.RetryAfterMs, when)
+	}
+	waitsAfterDirectMail("the settings do not give a topic of the list")
+	narrow.beatsWithoutMail()
+	waitsAfterDirectMail("a heartbeat without mail leaves that topic on the list")
+	stood = h.lastEntry(limited)
+	narrow.insists(native.SessionListStatusStored, follows(&native.SessionListBase{LogID: h.logName(), ListSeq: stood.seq, Write: stood.Write}, publicTopic), closes)
+	waitsAfterDirectMail("so does a change that adds another one")
+	require.Equal(t, native.SessionRefuseStatusRefused, narrow.refuses(limited, hasIt), "a copy that the program has already needs no right any more")
+	h.fanoutReads(limited)
+	require.NoError(t, closes.stop(t))
+
+	gives := h.run(runsAs{old: h.box})
+	e = narrow.program(gives)
+	e.hidden = maps.Clone(p.hidden)
 	e.after = map[string]uint64{limited: 0}
 	e.requireNoSecret(e.reads())
-	require.Equal(t, shown, e.got[limited], "a topic that another replica took for the list stays open until a heartbeat takes it off")
+	require.Equal(t, shown, e.got[limited], "a replica whose settings give the topic gives the mail that waited")
+	require.NoError(t, gives.stop(t))
+
+	closes = h.run(runsAs{old: h.box, mayFollow: []string{publicTopic}})
+	e = narrow.program(closes)
+	e.hidden = maps.Clone(p.hidden)
 	require.Equal(t, map[string][]string{native.SessionTopicReasonNoRight: {ownTopic}}, narrow.stands().TakenOff)
 	e.connects()
 	e.after = map[string]uint64{limited: 0}

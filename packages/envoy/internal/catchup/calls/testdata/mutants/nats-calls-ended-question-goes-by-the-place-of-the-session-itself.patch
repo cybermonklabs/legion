@@ -3,9 +3,9 @@
 # must fail: TestAPageAsksNoMoreForACopyThatHasEndedUpToThePlace/ses_p
 --- a/packages/envoy/internal/catchup/calls/page.go
 +++ b/packages/envoy/internal/catchup/calls/page.go
-@@ -260,7 +260,7 @@
- 	if told := m.toTell(next.Gaps); len(told) != len(next.Gaps) {
- 		next.Gaps, changed = told, true
+@@ -293,7 +293,7 @@ func (b *mailbox) written(m *mailCall, now int64, first uint64) (next mailrules.
+ 	if b.moveJudged {
+ 		next.MoveLost, changed = 0, true
  	}
 -	next.MustAsk = mailrules.StillToAsk(next.MustAsk, b.verdict.Settled, b.place().Seq, now)
 +	next.MustAsk = mailrules.StillToAsk(next.MustAsk, b.verdict.Settled, b.numbers.Place.Seq, now)

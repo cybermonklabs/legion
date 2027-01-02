@@ -4784,9 +4784,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The auth service also refuses a file whose grants make an answer too large to send.
   A right on the message server begins and ends with a sign-in, which lasts 10 minutes at most for a program and 15 for Dispatch, and a right to follow ends at the program's next heartbeat.
   While the file cannot be used, the read service answers a program's request for a further topic with "try again", because a topic that it refused then would stay refused.
-  Two replicas can have different versions of the file for a while, so a page of mail counts the topics of the program's list beside those of the file (`calls.Calls`, `mayRead`).
-  A replica that went by its older file alone would pass over the mail of a topic that another replica had given, and no gap would tell of it.
-  The heartbeat goes by the file alone, so a topic that is taken back leaves the list there.
+  Two replicas can have different versions of the file for a while, so mail of a topic that stands on the program's list and not in the file waits (`copies.Viewer`, `Listed`).
+  A replica that passed over it by an older file would lose the mail of a topic that another replica had given, and no gap would tell of it.
+  A replica that gave it out would let a program keep a right that was taken back, since only a heartbeat with a mail part takes the topic off the list, and the program decides whether it sends one.
+  The mail behind such a copy waits too, until that heartbeat or until the replica has the newer file.
   The read service judges the form, `everyone` and `programs` by the same code, and not Dispatch's record (`natsgrant.ParseRecordsOfPrograms`).
   Each release judges that record by its own grant of Dispatch, so a read service of the release before would else refuse the file for a right that a newer Dispatch has, and a restarted one would not become ready.
   It knows no list of services, so it also takes a record for an account of one of Envoy's own: it applies only the topics to follow, and the deployment's test and the auth service both refuse a file with such a record.

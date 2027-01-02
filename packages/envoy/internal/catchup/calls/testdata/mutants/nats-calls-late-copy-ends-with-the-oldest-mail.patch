@@ -5,15 +5,15 @@
 # must fail: TestALateCopyThatNoServerHasLeavesWithoutAWord/the_mailboxes_are_empty
 --- a/packages/envoy/internal/catchup/calls/page.go
 +++ b/packages/envoy/internal/catchup/calls/page.go
-@@ -37,6 +37,7 @@
+@@ -40,6 +40,7 @@ type mailbox struct {
  	replay  *mailrules.ReplayStretch
  	nowhere []uint64
  	old     fromOld
 +	store   bus.StreamInfo
  	expired int
- }
  
-@@ -130,7 +131,7 @@
+ 	replayHeld holdup
+@@ -142,7 +143,7 @@ func (b *mailbox) judge(v copies.Viewer, now int64, store bus.StreamInfo) {
  			b.losses[len(b.losses)-1].Unseen = true
  		}
  	}
@@ -22,7 +22,7 @@
  	b.losses = append(b.losses, b.verdict.Losses...)
  	for _, number := range b.verdict.Expired {
  		if number > b.place().Seq && !b.numbers.Noted(number) {
-@@ -272,7 +273,10 @@
+@@ -313,7 +314,10 @@ func (b *mailbox) written(m *mailCall, now int64, first uint64) (next mailrules.
  	if b.replay != next.GivenAgain {
  		next.GivenAgain, changed = b.replay, true
  	}

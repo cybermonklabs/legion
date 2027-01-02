@@ -267,7 +267,7 @@ func judgeAgain(v copies.Viewer, again []*givenCopy) {
 			}
 			stops[each.box] = true
 			if !begun[each.box] {
-				each.box.replayHeld = holdup{each.waitsFor(), each.seq}
+				each.box.replayHeld = holdup{each.waitsFor(judged), each.seq}
 			}
 		case "copy":
 			judged.Copy.HandledElsewhere = native.SessionHandledElsewhereNo
@@ -282,9 +282,9 @@ func judgeAgain(v copies.Viewer, again []*givenCopy) {
 	}
 }
 
-func (g *givenCopy) waitsFor() chains.Why {
+func (g *givenCopy) waitsFor(judged copies.Judged) chains.Why {
 	if g.Found == chains.Here {
-		return forRight
+		return waitsFor(judged)
 	}
 	return g.Why
 }

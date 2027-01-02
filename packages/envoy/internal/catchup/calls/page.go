@@ -50,8 +50,9 @@ type mailbox struct {
 }
 
 const (
-	forRight chains.Why = "right"
-	forYoung chains.Why = "young"
+	forRight   chains.Why = "right"
+	forRecords chains.Why = "program records"
+	forYoung   chains.Why = "young"
 )
 
 type holdup struct {
@@ -162,8 +163,8 @@ func (b *mailbox) judge(v copies.Viewer, now int64, store bus.StreamInfo) {
 			last, gone = b.passes(last, gone), 0
 		}
 		step := mailrules.PageStep{Position: b.behind(entry, last), Before: entry.Header.MailboxBefore}
-		if !b.judges(v, entry, &step) {
-			b.stop, b.held = mailrules.StretchUnjudged, holdup{forRight, entry.Seq}
+		if why := b.judges(v, entry, &step); why != "" {
+			b.stop, b.held = mailrules.StretchUnjudged, holdup{why, entry.Seq}
 			return
 		}
 		b.steps = append(b.steps, step)
@@ -184,16 +185,26 @@ func stopOf(stop chains.Stop) mailrules.StretchStop {
 	return mailrules.StretchFetching
 }
 
-func (b *mailbox) judges(v copies.Viewer, entry copies.Entry, step *mailrules.PageStep) bool {
+func waitsFor(judged copies.Judged) chains.Why {
+	switch {
+	case judged.Disposition != "":
+		return ""
+	case judged.NotGiven:
+		return forRecords
+	}
+	return forRight
+}
+
+func (b *mailbox) judges(v copies.Viewer, entry copies.Entry, step *mailrules.PageStep) (waits chains.Why) {
 	if entry.Gap != nil {
 		since, open := mailrules.FanoutGapStart(entry.Gap.Reason, int64(entry.Gap.Since))
 		b.loses(mailrules.Gap{LastLost: entry.Seq, Since: since, OpenStart: open, Reason: entry.Gap.Reason}, &mailrules.Position{Seq: entry.Seq, LogID: entry.Header.LogID, LogSeq: entry.Gap.LastLostLogSeq})
 		step.Disposition = "noted_fanout_gap"
-		return true
+		return ""
 	}
 	if b.hasRefused(entry.Seq) {
 		step.Disposition = "hidden"
-		return true
+		return ""
 	}
 	judged := copies.Judge(v, entry)
 	step.Disposition = judged.Disposition
@@ -214,7 +225,7 @@ func (b *mailbox) judges(v copies.Viewer, entry copies.Entry, step *mailrules.Pa
 		step.Disposition = "noted_fanout_gap"
 		b.seen = append(b.seen, entry.Seq)
 	}
-	return judged.Disposition != ""
+	return waitsFor(judged)
 }
 
 func (b *mailbox) hasRefused(seq uint64) bool {

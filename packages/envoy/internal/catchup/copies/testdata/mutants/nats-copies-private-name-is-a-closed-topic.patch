@@ -4,11 +4,11 @@
 # must fail: TestEachAnswerOfVisibleBecomesOneStep/private_name_of_a_text_too_large
 --- a/packages/envoy/internal/catchup/copies/judge.go
 +++ b/packages/envoy/internal/catchup/copies/judge.go
-@@ -96,7 +96,6 @@
+@@ -129,7 +129,6 @@
  }
  
- func (v Viewer) closes(subject string) bool {
+ func (v Viewer) gives(subject string) bool {
 -	subject = contracts.PublicForm(subject)
- 	if _, controller := bus.ControllerNoticeRole(subject); controller || v.Reader.IsAddressedBy(subject) {
- 		return false
- 	}
+ 	_, controller := bus.ControllerNoticeRole(subject)
+ 	return controller || v.Reader.IsAddressedBy(subject) || topics.Cover(v.MayFollow, subject)
+ }

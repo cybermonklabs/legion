@@ -163,8 +163,7 @@ func (r *readCall) reaches(subject string) bool {
 	case visible.Addressee(subject) != "":
 		return true
 	}
-	covers := func(pattern string) bool { return contracts.FilterCovers(pattern, subject) }
-	return !mailrules.ClosedLane(subject) && !covers(rawCI) && !covers(everyCI) && slices.ContainsFunc(r.mayFollow(r.caller.Session), covers)
+	return !mailrules.ClosedLane(subject) && !topics.Cover([]string{rawCI, everyCI}, subject) && topics.Cover(r.mayFollow(r.caller.Session), subject)
 }
 
 func forAnother(session, subject string) bool {

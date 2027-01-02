@@ -39,13 +39,14 @@ const (
 	unreadMailboxes = "mailboxes"
 	unreadPresence  = "presence"
 	unreadPrivate   = "private_projects"
+	unreadRecords   = "program_records"
 	unreadMoves     = "moves"
 	unreadOldCopy   = "old_copy"
 )
 
 var errPartsNamed = errors.New("calls: the parts that were not read have their words")
 
-var unreadWords = []string{unreadFanout, unreadRecord, unreadList, unreadMailboxes, unreadPresence, unreadPrivate, unreadMoves, unreadOldCopy}
+var unreadWords = []string{unreadFanout, unreadRecord, unreadList, unreadMailboxes, unreadPresence, unreadPrivate, unreadRecords, unreadMoves, unreadOldCopy}
 
 // Heard is what the service's own record and the presence say of a session. AbsenceKnown is false for a while after the
 // service could store no presences. Last is when the session was last heard, and zero where the store has forgotten it.

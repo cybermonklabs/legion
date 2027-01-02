@@ -21,6 +21,8 @@ No answer is an error, not an empty mailbox.
 
 Read `unread` first: it names facts the service could not read.
 A missing field is unknown, never zero.
+`program_records` there says that the session follows the topic of its next copy and that the program records, as this copy of the service has them, do not give it that topic.
+The copy waits until the session's next heartbeat, which takes the topic off, or until the records give the topic.
 `waiting` and `oldest` also stay unknown when the stored place belongs to another mailbox identity or `place_wrong` holds, even with an empty `unread` list.
 `waiting` counts the mailbox numbers above the place, excluding expired, refused and confirmed-lost copies.
 They can include copies hidden by rights and entries for a gap.
@@ -62,7 +64,7 @@ A request with a missing or wrong rights header cannot appear in `reasons`, sinc
 | `fanout_behind` | The slice's lag is above 60 seconds. Compare successive reports and inspect the slice. |
 | `session_behind` | Fan-out put this session aside. Check its reported `log_seq`, `lag_ms` and `since`, and the oldest waiting time. |
 | `newest_not_there` | The row names a copy above the store's last number or belonging to another session. Follow the damage alarm's recovery procedure. |
-| `right_unread` | A right needed for the next copy cannot be read. Restore that read before judging the copy. |
+| `right_unread` | A right needed for the next copy cannot be read. Restore that read before judging the copy. With `program_records` in `unread`, no read has failed: the copy waits for its topic. |
 | `copy_unread` | The next copy cannot be read and a server still must be asked. Follow `server_not_asked` below if it persists. |
 | `copy_too_young` | A missing copy is younger than 71 hours; a server may have lost files. Stop fan-out and follow the store's loss-recovery procedure. |
 | `hidden_by_rights` | Rights hide everything that waits. Review the session's current rights through their owner. |

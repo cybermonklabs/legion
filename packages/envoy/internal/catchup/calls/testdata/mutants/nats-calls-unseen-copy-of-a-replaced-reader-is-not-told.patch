@@ -3,9 +3,9 @@
 # must fail: TestEachNextReaderHearsOfWhatTheOneBeforeCouldNotSee
 --- a/packages/envoy/internal/catchup/calls/page.go
 +++ b/packages/envoy/internal/catchup/calls/page.go
-@@ -125,7 +125,9 @@
- 		b.from = b.behind(got.Entry, b.from)
+@@ -136,7 +136,9 @@ func (b *mailbox) judge(v copies.Viewer, now int64, store bus.StreamInfo) {
  	}
+ 	b.judgesMove(v, now)
  	for _, number := range mailrules.UnseenLosses(b.numbers, b.at.Session, v.Reader.Session) {
 -		if number <= b.from.Seq {
 +		at := b.numbers.OthersPassedUnseen
