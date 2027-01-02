@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Release 1's moved posts' tick marks the copied posts of issues owed their embedding windows also
+  while people write, writes those windows itself, and comes again 2 seconds later until every post is
+  reached: at most 160 posts a tick, 32 in one transaction. It marks none while 480 texts of comments
+  wait for their vectors, or while a newly written text has waited for over a minute. So the old posts
+  are done as fast as the queue embeds them, 70,000 in about 80 minutes at 1,782 texts a minute, and a
+  text written now waits behind about 540 texts of theirs at most. On a deployment with no embedder
+  they wait until it has one.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-9373

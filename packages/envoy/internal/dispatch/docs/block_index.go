@@ -213,22 +213,22 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 }
 
 func (s *Service) movedPostsTick(ctx context.Context) time.Duration {
-	owed, err := s.ReconcileMovedPosts(ctx)
-	switch {
-	case ctx.Err() != nil:
-	case err != nil:
-		s.log().Error("dispatch: moved posts could not mark copied posts owed their windows", "error", err)
-	case owed > 0:
-		s.log().Info("dispatch: moved posts", "windows_owed", owed)
+	tick, err := s.ReconcileMovedPosts(ctx)
+	if tick.WindowsOwed > 0 {
+		s.log().Info("dispatch: moved posts", "windows_owed", tick.WindowsOwed)
 	}
-	return BlockIndexReconcileInterval
+	if err != nil && ctx.Err() == nil {
+		s.log().Error("dispatch: moved posts could not mark copied posts owed their windows", "error", err)
+	}
+	return tick.Wait
 }
 
-// ReconcileMovedPosts runs one moved posts' tick: it marks one group of the copied posts owed their
-// embedding windows, while no embedding waits, and answers how many it marked (oweMovedWindows). It
-// never hurries the next tick: a group it marked is windowed and embedded before it marks another.
-func (s *Service) ReconcileMovedPosts(ctx context.Context) (int, error) {
-	return s.oweMovedWindows(ctx)
+// ReconcileMovedPosts runs one moved posts' tick: it marks groups of the copied posts owed their
+// embedding windows and writes the windows of each group before it marks the next
+// (windowMovedPosts). It marks none while as many texts of comments wait as may, or while a newly
+// written text has waited for its vector for over a minute.
+func (s *Service) ReconcileMovedPosts(ctx context.Context) (MovedPostsTick, error) {
+	return s.windowMovedPosts(ctx)
 }
 
 type owedDocument struct {
