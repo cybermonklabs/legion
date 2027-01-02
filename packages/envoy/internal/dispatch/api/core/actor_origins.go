@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -22,6 +23,26 @@ func (s *Server) SessionHidden(ctx context.Context, q Queryer, ids []string) (fu
 		return nil, err
 	}
 	return func(id string) bool { return !seen[id] && (id == "" || id != viewer.Session) }, nil
+}
+
+// LeaveOutHiddenFollowers takes out of each list the sessions that the caller of ctx does not see, as SessionHidden
+// tells. It is for an answer alone: who gets a reply does not go by who reads the list.
+func (s *Server) LeaveOutHiddenFollowers(ctx context.Context, q Queryer, lists ...*[]model.AskFollower) error {
+	var sessions []string
+	for _, list := range lists {
+		for _, follower := range *list {
+			sessions = append(sessions, follower.SessionID)
+		}
+	}
+	slices.Sort(sessions)
+	hidden, err := s.SessionHidden(ctx, q, slices.Compact(sessions))
+	if err != nil {
+		return fmt.Errorf("read which followers the caller sees: %w", err)
+	}
+	for _, list := range lists {
+		*list = slices.DeleteFunc(*list, func(follower model.AskFollower) bool { return hidden(follower.SessionID) })
+	}
+	return nil
 }
 
 func (s *Server) SeenSessionTitles(ctx context.Context, q Queryer, ids []string) (map[string]string, error) {

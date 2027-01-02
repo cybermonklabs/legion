@@ -86,6 +86,7 @@ func (r *router) forwardRUM(w http.ResponseWriter, req *http.Request) {
 		if contentType := req.Header.Get("Content-Type"); contentType != "" {
 			out.Header.Set("Content-Type", contentType)
 		}
+		// arch: sends id=dispatch-rum in="Dispatch server" to="Other outside services" via="HTTPS Datadog intake" crosses="Browser performance and error telemetry forwarded to Datadog" direction="two-way" when="DISPATCH_RUM_APPLICATION_ID"
 		if response, err := rumClient.Do(out); err == nil {
 			defer func() { _ = response.Body.Close() }()
 			if response.StatusCode >= http.StatusBadRequest {

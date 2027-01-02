@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  In a process that Legion's launcher runs, a task report that an earlier process saved and that
+  Dispatch then refuses asks the agent to send it again with `dispatch report`, in place of
+  handoff_complete. A process that the launcher does not run keeps today's words.
+time: 2027-01-02T09:23:46Z
+custom:
+  Issue: INFRA-8609

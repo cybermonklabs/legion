@@ -114,33 +114,31 @@ export class DispatchDocuments {
 
   /** The answer of `dispatch api --path` for a read of a document, or undefined for another path. */
   answer(path: string): { status: number; body: unknown } | undefined {
-    const meta = /^\/api\/v1\/projects\/([A-Z][A-Z0-9]*)\/artifacts\/([^/?]+)$/.exec(path);
-    if (meta !== null) {
-      const [, project, slug] = meta as unknown as [string, string, string];
+    const url = new URL(path, "http://dispatch.example");
+    const meta = /^\/api\/v2\/projects\/([A-Z][A-Z0-9]*)\/artifacts$/.exec(url.pathname);
+    if (meta !== null && url.searchParams.get("issue") === "none") {
+      const project = meta[1] as string;
+      const slug = url.searchParams.get("slug") ?? "";
+      const limit = Number(url.searchParams.get("limit"));
       const doc = this.#doc(project, slug);
-      if (doc === undefined) {
-        // What `dispatch api` exits with, which dispatchApiAnswer reads as a 500 with its text.
-        return {
-          status: 500,
-          body: {
-            error: `ARTIFACT_NOT_FOUND: document "${slug}" not found by slug; this project's documents: none`,
-          },
-        };
-      }
+      const items =
+        doc === undefined ? [] : [{ id: doc.id, name: doc.name, slug, kind: "doc", project }];
       return {
         status: 200,
-        body: { id: doc.id, name: doc.name, slug, kind: "doc", project },
+        body: { items: items.length === 0 ? null : items, total: items.length, offset: 0, limit },
       };
     }
-    const text = /^\/api\/v1\/artifacts\/([^/?]+)\/text\?blocks=true$/.exec(path);
-    if (text === null) return undefined;
+    const text = /^\/api\/v2\/artifacts\/([^/?]+)$/.exec(url.pathname);
+    if (text === null || url.searchParams.get("include") !== "text,blocks") return undefined;
     const doc = [...this.#docs.values()].find((d) => d.id === text[1]);
     if (doc === undefined) {
-      return { status: 404, body: { error: "NOT_FOUND: artifact not found" } };
+      return { status: 404, body: { error: "ARTIFACT_NOT_FOUND: artifact not found" } };
     }
     return {
       status: 200,
       body: {
+        id: doc.id,
+        kind: "doc",
         markdown: doc.markdown,
         token: `sha256:${sha256(doc.markdown)}`,
         version: doc.version,

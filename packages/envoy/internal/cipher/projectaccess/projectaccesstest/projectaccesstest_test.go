@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	currentMembershipRoute  = "/api/v2/projects/%s/membership"
-	releasedMembershipRoute = "/api/v1/projects/%s/membership"
+	currentMembershipRoute  = "/api/internal/projects/%s/membership"
+	releasedMembershipRoute = "/api/v2/projects/%s/membership"
+	olderMembershipRoute    = "/api/v1/projects/%s/membership"
 	oldestMembershipRoute   = "/api/v1/access/projects/%s"
 )
 
@@ -49,6 +50,7 @@ func TestNewServerRefusesReleasedProjectRoute(t *testing.T) {
 		{releasedMembershipRoute, false, http.StatusNotFound, "NOT_FOUND", 0},
 		{currentMembershipRoute, false, http.StatusOK, "", 1},
 		{releasedMembershipRoute, true, http.StatusNotFound, "NOT_FOUND", 1},
+		{olderMembershipRoute, true, http.StatusNotFound, "NOT_FOUND", 1},
 		{oldestMembershipRoute, true, http.StatusNotFound, "NOT_FOUND", 1},
 		{currentMembershipRoute, true, http.StatusServiceUnavailable, "", 2},
 	} {
@@ -63,8 +65,8 @@ func TestNewServerRefusesReleasedProjectRoute(t *testing.T) {
 			t.Fatalf("GET %s counted %d project calls, want %d", path, calls, read.projectCalls)
 		}
 	}
-	if calls := server.Calls(); calls != 5 {
-		t.Fatalf("the five requests counted %d calls, want 5", calls)
+	if calls := server.Calls(); calls != 6 {
+		t.Fatalf("the six requests counted %d calls, want 6", calls)
 	}
 }
 
@@ -105,14 +107,37 @@ func TestReleasedServerAnswersEachProjectRouteAlike(t *testing.T) {
 		if status != c.status || code != c.code || answer["visible"] != c.visible {
 			t.Fatalf("%s on the current route = %d %v, want %d, code %q and visible %v", c.name, status, answer, c.status, c.code, c.visible)
 		}
-		for _, route := range []string{releasedMembershipRoute, oldestMembershipRoute} {
+		for _, route := range []string{releasedMembershipRoute, olderMembershipRoute, oldestMembershipRoute} {
 			oldStatus, oldAnswer := fixtureRequest(t, server, c.method, fmt.Sprintf(route, c.key)+query, c.bearer)
 			if oldStatus != status || !reflect.DeepEqual(oldAnswer, answer) {
 				t.Errorf("%s on %s = %d %v, want the current route's %d %v", c.name, route, oldStatus, oldAnswer, status, answer)
 			}
 		}
-		if counted := server.ProjectCalls() - before; counted != 3 {
-			t.Errorf("%s counted %d project calls for the three routes, want 3", c.name, counted)
+		if counted := server.ProjectCalls() - before; counted != 4 {
+			t.Errorf("%s counted %d project calls for the four routes, want 4", c.name, counted)
+		}
+	}
+}
+
+func TestTheRepositoriesAreAtTheirReleasedAddressOnAReleasedServerAlone(t *testing.T) {
+	t.Parallel()
+	const current, released = "/api/internal/projects/PRIV/repositories", "/api/v2/access/projects/PRIV/repositories"
+	rows := map[string]Row{"PRIV": {Visibility: "private", Resolved: []string{"example/widgets"}}}
+	want := map[string]any{"project": "PRIV", "repositories": []any{"example/widgets"}}
+	for _, read := range []struct {
+		name   string
+		server *Server
+		path   string
+		status int
+	}{
+		{"the current server", NewServer(t, rows, nil), current, http.StatusOK},
+		{"the current server", NewServer(t, rows, nil), released, http.StatusNotFound},
+		{"the released server", NewReleasedServer(t, rows, nil), current, http.StatusOK},
+		{"the released server", NewReleasedServer(t, rows, nil), released, http.StatusOK},
+	} {
+		status, answer := fixtureRequest(t, read.server, http.MethodGet, read.path, read.server.Token)
+		if status != read.status || status == http.StatusOK && !reflect.DeepEqual(answer, want) {
+			t.Errorf("%s at GET %s = %d %v, want %d", read.name, read.path, status, answer, read.status)
 		}
 	}
 }

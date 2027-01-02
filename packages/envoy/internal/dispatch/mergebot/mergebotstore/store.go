@@ -141,19 +141,44 @@ func dayBounds(day time.Time) (start, end time.Time) {
 	return start, start.AddDate(0, 0, 1)
 }
 
-func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error) {
+func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (isRecorded bool, _ error) {
 	if g.Judgement <= 0 {
 		return false, fmt.Errorf("record group of %s: judgement %d is not database-issued", g.Repo, g.Judgement)
 	}
-	tx, err := s.pool.Begin(ctx)
+	var projects []string
+	var recorded []model.Event
+	err := s.pool.InBackground(ctx, store.BackgroundStep{
+		Name: "merge-groups", Subject: g.Repo,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
+			projects, err = s.broker.LockRepositoryProjects(ctx, tx, g.Repo)
+			return err
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) error {
+			inserted, err := judgeAndInsertGroup(ctx, tx, &g)
+			if err != nil || !inserted {
+				return err
+			}
+			isRecorded = true
+			if recorded, err = s.broker.AppendOnProjects(ctx, tx, projects, model.GroupRecorded.New(model.Event{},
+				model.Actor{Kind: "system", ID: "merge-bot"}, groupRecordedPayloadOf(g))); err != nil {
+				return fmt.Errorf("record group of %s: %w", g.Repo, err)
+			}
+			return recordForkDepartures(ctx, tx, g)
+		},
+	})
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	projects, err := s.broker.LockRepositoryProjects(ctx, tx, g.Repo)
-	if err != nil {
-		return false, err
+	s.broker.Publish(recorded...)
+	if isRecorded {
+		if err := s.pruneGroupHistory(ctx, g); err != nil {
+			slog.WarnContext(ctx, "dispatch: merge bot: the next group prunes what this one left", "repo", g.Repo, "error", err)
+		}
 	}
+	return isRecorded, nil
+}
+
+func judgeAndInsertGroup(ctx context.Context, tx pgx.Tx, g *mergebot.Group) (bool, error) {
 	if _, err := tx.Exec(ctx, `insert into merge_bot_marks (repo, kind, judgement) values ($1, 'judgement', 0)
 		on conflict (repo, kind) do nothing`, g.Repo); err != nil {
 		return false, err
@@ -178,8 +203,8 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	if err != nil {
 		return false, err
 	}
-	if found && mergebot.SameGroup(last, g) {
-		return false, tx.Commit(ctx)
+	if found && mergebot.SameGroup(last, *g) {
+		return false, nil
 	}
 	if !isJudgedPass {
 		if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&g.PassAt); err != nil {
@@ -201,36 +226,22 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		on conflict (repo, id) do nothing`,
 		g.Repo, g.ID, g.PassAt, g.BaseSHA, members, g.Size, leftOut, g.Mode, g.Judgement, string(g.Waits), verdicts)
-	if err != nil {
-		return false, err
-	}
-	var recorded []model.Event
+	return err == nil && tag.RowsAffected() == 1, err
+}
+
+func (s *Store) pruneGroupHistory(ctx context.Context, g mergebot.Group) error {
 	var kept, pruned int64
-	if tag.RowsAffected() == 1 {
-		recorded, err = s.broker.AppendOnProjects(ctx, tx, projects, model.GroupRecorded.New(model.Event{},
-			model.Actor{Kind: "system", ID: "merge-bot"}, groupRecordedPayloadOf(g)))
-		if err != nil {
-			return false, fmt.Errorf("record group of %s: %w", g.Repo, err)
-		}
-		if err := recordForkDepartures(ctx, tx, g); err != nil {
-			return false, err
-		}
-		if err := tx.QueryRow(ctx, pruneGroupHistorySQL, g.Repo, g.PassAt, delivery.MergeBotRecordRetention,
-			mergebot.LeftOutFactNotRead, mergewindow.UnreadQueue).Scan(&kept, &pruned); err != nil {
-			return false, fmt.Errorf("prune group history of %s: %w", g.Repo, err)
-		}
-		if _, err := tx.Exec(ctx, expireFirstReadinessSQL, g.Repo, g.PassAt, delivery.MergeBotRecordRetention); err != nil {
-			return false, fmt.Errorf("expire first readiness of %s: %w", g.Repo, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, err
+	if err := s.pool.QueryRow(ctx, pruneGroupHistorySQL, g.Repo, g.PassAt, delivery.MergeBotRecordRetention,
+		mergebot.LeftOutFactNotRead, mergewindow.UnreadQueue).Scan(&kept, &pruned); err != nil {
+		return fmt.Errorf("prune group history of %s: %w", g.Repo, err)
 	}
 	if pruned > 0 {
 		slog.InfoContext(ctx, "dispatch: merge bot: pruned group history", "repo", g.Repo, "kept_before_cutoff", kept, "pruned", pruned)
 	}
-	s.broker.Publish(recorded...)
-	return tag.RowsAffected() == 1, nil
+	if _, err := s.pool.Exec(ctx, expireFirstReadinessSQL, g.Repo, g.PassAt, delivery.MergeBotRecordRetention); err != nil {
+		return fmt.Errorf("expire first readiness of %s: %w", g.Repo, err)
+	}
+	return nil
 }
 
 const expireFirstReadinessSQL = `

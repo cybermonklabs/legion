@@ -65,16 +65,6 @@ func refusedProbes(server *testnats.Server) int {
 	return refused
 }
 
-// refusedProbesOf answers how many refused probes the server has logged once it has answered a round
-// trip on the refused connection: nats-server sends a refusal to the client before it writes the
-// line. It handles a connection's operations in order, so the line of each earlier refusal is there
-// then, one that no caller expects included.
-func refusedProbesOf(t *testing.T, server *testnats.Server, consumers *bus.SessionConsumers) int {
-	t.Helper()
-	awaitRefusalsLogged(t, consumers)
-	return refusedProbes(server)
-}
-
 func awaitRefusalsLogged(t *testing.T, consumers *bus.SessionConsumers) {
 	t.Helper()
 	if err := consumers.ReadDelivered(testnats.Context(t)); err != nil {
@@ -173,14 +163,16 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 			t.Fatalf("the dispatch user's delivery answered %t, %v; want no grant", holds, err)
 		}
 	}
-	if refused := refusedProbesOf(t, server, dispatch.consumers); refused != 1 {
+	awaitRefusalsLogged(t, dispatch.consumers)
+	if refused := refusedProbes(server); refused != 1 {
 		t.Fatalf("three asks inside one episode were refused %d times by the server, want once:\n%s", refused, server.Log())
 	}
 	clock.advance(noGrantBackoff)
 	if holds, err := dispatch.holdsConsumerGrant(ctx); err != nil || holds {
 		t.Fatalf("the dispatch user's delivery after its episode answered %t, %v; want no grant", holds, err)
 	}
-	if refused := refusedProbesOf(t, server, dispatch.consumers); refused != 2 {
+	awaitRefusalsLogged(t, dispatch.consumers)
+	if refused := refusedProbes(server); refused != 2 {
 		t.Fatalf("the ask after the episode was refused %d times in all, want twice: it asks the server again", refused)
 	}
 
@@ -286,7 +278,8 @@ func TestNoCallCleanupPreservesTheConsumerGrantAnswer(t *testing.T) {
 		if holds, err := m.holdsConsumerGrant(testwait.Context(t)); err != nil || holds {
 			t.Fatalf("no-call cleanup's grant answer = %t, %v; want no grant", holds, err)
 		}
-		if refused := refusedProbesOf(t, server, m.consumers); refused != 1 {
+		awaitRefusalsLogged(t, m.consumers)
+		if refused := refusedProbes(server); refused != 1 {
 			t.Fatalf("the ordinary grant check made %d refused LIST requests, want one:\n%s", refused, server.Log())
 		}
 	})
@@ -360,7 +353,8 @@ func TestNoCallCleanupPreservesTheConsumerGrantAnswer(t *testing.T) {
 		if holds, err := m.holdsConsumerGrant(testwait.Context(t)); err != nil || holds {
 			t.Fatalf("the refused user's answer at the original backoff boundary = %t, %v", holds, err)
 		}
-		if refused := refusedProbesOf(t, server, m.consumers); refused != 2 {
+		awaitRefusalsLogged(t, m.consumers)
+		if refused := refusedProbes(server); refused != 2 {
 			t.Fatalf("at the original backoff boundary, the server refused %d lists, want two", refused)
 		}
 		if extra := server.Log()[logged:]; strings.Contains(extra, "$JS.API.CONSUMER.INFO.") {
