@@ -20,6 +20,7 @@ import { useIssuePageDrawn } from "./issue-page-drawn";
 import { NewIssueTabs } from "./NewIssueTabs";
 import { DetailsSlot } from "./slots/details";
 import { HeaderSlot } from "./slots/header";
+import { TreeCheckLanding } from "./TreeCheckLanding";
 import { IssueWritesProvider } from "./useIssueHeaderWrites";
 
 export { PAGE_WORDS } from "./NoTooltips";
@@ -53,6 +54,7 @@ export const NEW_FRAME: PageFrame = {
   OverPanels: ChildrenSection,
   TabRow: NewIssueTabs,
   Verification: OnePageVerification,
+  VerificationTree: TreeCheckLanding,
   body: {
     attributes: { [DOCUMENT_SCROLL_ATTRIBUTE]: "" },
     // biome-ignore lint/plugin: the end room the shell gives every other page

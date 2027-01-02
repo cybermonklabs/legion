@@ -82,7 +82,7 @@ import { DecisionsPanel } from "./DecisionsPanel";
 import { useDocumentsDrawn } from "./documents-drawn";
 import { ItemMatchList } from "./ItemMatchList";
 import { issueDocuments } from "./issue-documents";
-import type { DecisionsParts, IssueHead, PageFrame } from "./issue-frame";
+import type { DecisionsParts, IssueHead, PageFrame, VerificationTreeProps } from "./issue-frame";
 import { type ItemTabLanding, useItemTabLanding } from "./item-tab-landing";
 import { stateForIssue } from "./pins";
 import { useQueriedInView } from "./queried-in-view";
@@ -384,6 +384,10 @@ function useBodyUnderDetails(address: IssueRoute, detailsHoldHistory: boolean): 
   return under;
 }
 
+function PlainTree({ children }: VerificationTreeProps): ReactNode {
+  return children;
+}
+
 function IssueDetail({
   Decisions,
   Frame,
@@ -391,6 +395,7 @@ function IssueDetail({
   OverPanels,
   TabRow,
   Verification = VerificationTab,
+  VerificationTree = PlainTree,
   body,
   contentsInSheet,
   dashboard,
@@ -904,7 +909,11 @@ function IssueDetail({
           onVersionChange={selectDocumentVersion}
           tab="verification"
         >
-          {documentsDrawn.verificationWithoutTree ? null : treeView("verification")}
+          {documentsDrawn.verificationWithoutTree ? null : (
+            <VerificationTree active={activeTab === "verification"}>
+              {treeView("verification")}
+            </VerificationTree>
+          )}
         </RoleDocumentPanel>
         {planChart ? (
           <KeptPanel
