@@ -58,6 +58,7 @@ create table public.search_word_changes (
   -- squawk-ignore prefer-bigint-over-int
   removed integer not null check (removed >= 0),
   words text[] not null,
+  -- squawk-ignore prefer-bigint-over-int
   changes integer[] not null,
   added_at timestamptz not null default now(),
   check (cardinality(words) = cardinality(changes))
