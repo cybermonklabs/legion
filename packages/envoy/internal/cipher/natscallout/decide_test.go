@@ -1167,7 +1167,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Equal(t, edgeAnswer(t, machineID, services[0].Projects...), grant)
 	require.Contains(t, grant.Subscribe, "envoy.dispatch.edge-controller-claim-reply.host%2Eexample%2Einternal.*")
 	require.Contains(t, grant.Subscribe, "envoy.controller-feed.intake-answers.host%2Eexample%2Einternal.*")
-	require.Contains(t, grant.Publish, "envoy.roles.v1.successors.listener.host%2Eexample%2Einternal")
+	require.NotContains(t, grant.Publish, "envoy.roles.v1.successors.listener.host%2Eexample%2Einternal")
 	durable := bus.ListenerDurable(machineID)
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
