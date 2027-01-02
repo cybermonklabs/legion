@@ -18,6 +18,7 @@ const (
 	documentText  = "text of a document"
 	maxWrites     = 4
 	nothingMargin = 1.5
+	nearEven      = 1.3
 	groupFloor    = 0.1
 	groupsWeighed = 3
 	routeFloor    = 0.4
@@ -68,10 +69,10 @@ const changeQuestion = "Count the changes in Dispatch that `request` asks the as
 
 const fewerChanges = "None: `request` asks for fewer than %d changes."
 
-func chooseWrites(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, []string, error) {
+func chooseWrites(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, []string, string, error) {
 	c, err := newChooser(ctx, source, request, catalogue)
 	if err != nil || len(c.writes) == 0 {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	return c.choose()
 }
@@ -98,16 +99,16 @@ type chooser struct {
 	groups    map[string][]goingapi.Operation
 }
 
-func (c chooser) choose() ([]string, []string, error) {
+func (c chooser) choose() ([]string, []string, string, error) {
 	found, err := c.decide(map[string]agentloop.Question{
 		"route": c.choice(c.options(nil, none, writesNothing), "%s%sWhich write in Dispatch does `request` ask the assistant to make? When it asks for several writes, choose the first.", askedOn, writeRules),
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
 	route := chosenWrite(found["route"])
 	if route == "" {
-		return nil, nil, nil
+		return nil, nil, "", nil
 	}
 	changes := []string{route}
 	questions := map[string]agentloop.Question{}
@@ -116,20 +117,51 @@ func (c chooser) choose() ([]string, []string, error) {
 	}
 	later, err := c.decide(questions)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, "", err
 	}
+	var unpicked []int
 	for number := 2; number <= maxWrites; number++ {
-		if next := chosenWrite(later[changeID(number)]); next != "" {
+		if next := chosenWrite(later[changeID(number)]); next != "" && !slices.Contains(changes, next) {
 			changes = append(changes, next)
+		} else {
+			unpicked = append(unpicked, number)
 		}
 	}
-	var chosen []string
-	for _, name := range changes {
-		if !slices.Contains(chosen, name) {
-			chosen = append(chosen, name)
+	further := ""
+	for _, number := range unpicked {
+		if further = c.nearEven(later[changeID(number)], changes); further != "" {
+			break
 		}
 	}
-	return c.beyondAsked(c.named(chosen))
+	kept, folded, err := c.beyondAsked(c.named(changes))
+	return kept, folded, further, err
+}
+
+func (c chooser) nearEven(answer agentloop.Decision, changes []string) string {
+	fresh, writes := map[string]float64{}, 0.0
+	for name, share := range answer.Probabilities {
+		if name != none && !slices.Contains(changes, name) {
+			fresh[name], writes = share, writes+share
+		}
+	}
+	nothing := answer.Probabilities[none]
+	if writes == 0 || nothing == 0 || max(writes, nothing) >= nearEven*min(writes, nothing) {
+		return ""
+	}
+	ranked := slices.SortedFunc(maps.Keys(fresh), func(a, b string) int { return cmp.Or(cmp.Compare(fresh[b], fresh[a]), strings.Compare(a, b)) })
+	var heads []string
+	for _, name := range ranked[:min(2, len(ranked))] {
+		for _, operation := range c.writes {
+			if operation.Name == name || name == documentText && operation.Edits != "" {
+				heads = append(heads, lowered(rowHead(c.catalogue, operation)))
+				break
+			}
+		}
+	}
+	if len(heads) == 0 {
+		return ""
+	}
+	return "Should I also " + strings.Join(heads, " or ") + ", or is that all?"
 }
 
 func changeID(number int) string { return fmt.Sprintf("change:%d", number) }

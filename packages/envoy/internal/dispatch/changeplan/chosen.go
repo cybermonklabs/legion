@@ -19,9 +19,13 @@ import (
 // schema as a call of the dispatch tool. Words for which no write is chosen, or only issue
 // changes, are planned as Plan plans them.
 func PlanChosen(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) (Outcome, error) {
-	chosen, folded, err := chooseWrites(ctx, source, request, catalogue)
+	chosen, folded, further, err := chooseWrites(ctx, source, request, catalogue)
 	if err != nil {
 		return Outcome{}, err
+	}
+	var unsure []leftOut
+	if further != "" {
+		unsure = []leftOut{{what: "a further change", question: further}}
 	}
 	request.Routed = sameValues(catalogue, folded)
 	var operations []goingapi.Operation
@@ -34,6 +38,9 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 	}
 	if !filled {
 		outcome, err := Plan(ctx, source, request)
+		if err == nil {
+			err = noteLeft(ctx, source, unsure)
+		}
 		if err != nil || len(chosen) != 0 || !outcome.NoChange {
 			return outcome, err
 		}
@@ -86,13 +93,12 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 			request.suggested = append(request.suggested, suggestion{Head: said, Blocks: blocks})
 		}
 	}
+	left = append(left, unsure...)
 	if len(changes) == 0 && len(left) != 0 {
 		return Outcome{Question: left[0].question}, nil
 	}
-	for _, out := range left {
-		if err := source.Note(ctx, "Left out: "+out.what+", as I still need to know: "+out.question); err != nil {
-			return Outcome{}, err
-		}
+	if err := noteLeft(ctx, source, left); err != nil {
+		return Outcome{}, err
 	}
 	if count := len(changes); count > goingplan.MaxRows {
 		return Outcome{Question: "That is " + strconv.Itoa(count) + " changes, and one plan holds " + strconv.Itoa(goingplan.MaxRows) + ". Which come first?"}, nil
@@ -101,6 +107,15 @@ func PlanChosen(ctx context.Context, source Source, request Request, catalogue g
 }
 
 type leftOut struct{ what, question string }
+
+func noteLeft(ctx context.Context, source Source, left []leftOut) error {
+	for _, out := range left {
+		if err := source.Note(ctx, "Left out: "+out.what+", as I still need to know: "+out.question); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 type suggestion struct {
 	Head   string   `json:"head"`

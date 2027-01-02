@@ -141,6 +141,6 @@ func FilledAnsweredForTest(t *testing.T, catalogue goingapi.Catalogue, operation
 // change another finds. A write chosen for an earlier change may make a later one too, and is
 // then not chosen twice.
 func ChooseOperations(ctx context.Context, source Source, request Request, catalogue goingapi.Catalogue) ([]string, error) {
-	chosen, _, err := chooseWrites(ctx, source, request, catalogue)
+	chosen, _, _, err := chooseWrites(ctx, source, request, catalogue)
 	return chosen, err
 }
