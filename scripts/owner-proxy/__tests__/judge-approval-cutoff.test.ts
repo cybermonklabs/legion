@@ -2,6 +2,13 @@ import { expect, test } from "bun:test";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { approvalArrival } from "../../../skills/owner-proxy/scripts/lib/approval-arrival.ts";
+import {
+  dispatchReadBody,
+  recordDispatchCut,
+  requireDispatchCut,
+} from "../../../skills/owner-proxy/scripts/lib/dispatch-ask.ts";
+import { readScopedEvents } from "../../../skills/owner-proxy/scripts/lib/dispatch-scoped-events.ts";
 import {
   type DispatchItem,
   describeDispatchItem,
@@ -32,6 +39,57 @@ const verification = {
   version: 3,
   requested_version: 3,
 };
+
+test("a verified cutoff from another transport binds the exact response body", () => {
+  const path = `/api/v2/artifacts/${specId}?include=text,blocks`;
+  const body = { as_of: handedBack, blocks: [] };
+  expect(() => requireDispatchCut(body, handedBack, path)).toThrow("no matching cutoff receipt");
+  expect(() => recordDispatchCut(body, "invalid timestamp")).toThrow("invalid cutoff receipt");
+  recordDispatchCut(body, "2026-04-01T05:00:00.123456+00:00");
+  expect(() => requireDispatchCut(body, handedBack, path)).not.toThrow();
+  expect(() => requireDispatchCut({ ...body }, handedBack, path)).toThrow(
+    "no matching cutoff receipt"
+  );
+  expect(() => requireDispatchCut(body, "2026-04-01T05:00:00.123455Z", path)).toThrow(
+    "no matching cutoff receipt"
+  );
+  expect(() => recordDispatchCut(body, later)).toThrow("conflicting cutoff receipts");
+  expect(() => requireDispatchCut(body, handedBack, path)).not.toThrow();
+});
+
+test("a dated approval event page must attest its cut and match the requested issue", async () => {
+  const path =
+    "/api/v2/events?issue=EXAMPLE-12&sort=-id&types=ask.opened%2Cask.handed_back%2Cask.edited%2Cask.asked_of";
+  const event = {
+    id: 1001,
+    seq: 1,
+    issue_key: issue,
+    artifact_id: null,
+    type: "ask.opened",
+    created_at: opened,
+    payload: { id: askId, kind: "approval", approval: { documents: [spec] } },
+  };
+  for (const { cutoff, issueKey, error } of [
+    { cutoff: undefined, issueKey: issue, error: "cutoff receipt" },
+    { cutoff: later, issueKey: issue, error: "different cut" },
+    { cutoff: opened, issueKey: "EXAMPLE-13", error: "event scope" },
+    { cutoff: opened, issueKey: issue, error: undefined },
+  ]) {
+    const read = async (requested: string, foundCut?: string) => {
+      expect(requested).toBe(path);
+      expect(foundCut).toBe(opened);
+      return dispatchReadBody(`${requested}&as_of=${encodeURIComponent(opened)}`, {
+        code: 0,
+        stdout: JSON.stringify({ items: [{ ...event, issue_key: issueKey }], next: null }),
+        stderr: cutoff ? `Left out at ${cutoff}: nothing` : "",
+        timedOut: false,
+      });
+    };
+    const result = approvalArrival(["issue", issue], askId, [spec], read, opened);
+    if (error) await expect(result).rejects.toThrow(error);
+    else await expect(result).resolves.toEqual({ arrived: opened, request_seq: 1 });
+  }
+});
 
 test("standalone refuses an off approval before reading its event history", async () => {
   const directory = await mkdtemp(join(tmpdir(), "owner-proxy-off-approval-"));
@@ -116,6 +174,18 @@ esac
   }
 });
 
+function observedAt(path: string, body: unknown, cut?: string) {
+  if (cut === undefined || body === undefined) return body;
+  const url = new URL(path, "http://dispatch.test");
+  url.searchParams.set("as_of", cut);
+  return dispatchReadBody(`${url.pathname}${url.search}`, {
+    code: 0,
+    stdout: JSON.stringify(body),
+    stderr: `Left out at ${cut}: nothing`,
+    timedOut: false,
+  });
+}
+
 function eventPage<T extends { id: number; type: string; created_at: string }>(
   url: URL,
   events: T[],
@@ -137,11 +207,15 @@ function eventPage<T extends { id: number; type: string; created_at: string }>(
   const last = items.at(-1);
   if (last) url.searchParams.set("before", String(last.id));
   if (cut !== undefined) url.searchParams.set("as_of", cut);
-  return {
-    items,
-    total: null,
-    next: last && sorted.length > limit ? `${url.pathname}${url.search}` : null,
-  };
+  return observedAt(
+    `${url.pathname}${url.search}`,
+    {
+      items,
+      total: null,
+      next: last && sorted.length > limit ? `${url.pathname}${url.search}` : null,
+    },
+    cut
+  );
 }
 
 test.each([
@@ -234,20 +308,31 @@ test.each([
         return eventPage(url, log, cut);
       }
       if (path === askPath) return { ...ask, ref: issueAskRef };
-      if (path === `/api/v1/issues/${issue}`)
-        return {
-          key: issue,
-          title: cut && cut < handedBack ? "Approve the queue policy" : "Later issue title",
-        };
-      if (path === `/api/v1/issues/${issue}/comments`) {
+      if (path === `/api/v2/issues/${issue}`)
+        return observedAt(
+          path,
+          {
+            key: issue,
+            title: cut && cut < handedBack ? "Approve the queue policy" : "Later issue title",
+          },
+          cut
+        );
+      if (path === `/api/v2/comments?issue=${issue}`) {
         commentsCut = cut;
-        return comments.filter((comment) => cut === undefined || comment.created_at <= cut);
+        const items = comments
+          .filter((comment) => cut === undefined || comment.created_at <= cut)
+          .map((comment) => ({ ...comment, issue_key: issue, artifact_id: null }));
+        return observedAt(path, { items, total: items.length, next: null }, cut);
       }
       if (cut === handedBack) {
-        if (path === `/api/v1/artifacts/${specId}/versions/2`)
-          return { number: 2, markdown: "The proposed queue policy." };
-        if (path === `/api/v1/artifacts/${verificationId}/versions/3`)
-          return { number: 3, markdown: "The verification for the queue policy." };
+        if (path === `/api/v2/artifacts/${specId}/versions/2`)
+          return observedAt(path, { number: 2, markdown: "The proposed queue policy." }, cut);
+        if (path === `/api/v2/artifacts/${verificationId}/versions/3`)
+          return observedAt(
+            path,
+            { number: 3, markdown: "The verification for the queue policy." },
+            cut
+          );
       }
       throw new Error(`Unexpected read ${path}`);
     };
@@ -301,7 +386,7 @@ test("a project document uses its original request from a legacy single-document
   const ref = `dispatch://${project}/artifact/spec-md/ask/${askId}`;
   const get = async (path: string, cut?: string, documentProject = project) => {
     const url = new URL(path, "http://dispatch.test");
-    const documentPath = `/api/v1/artifacts/${specId}`;
+    const documentPath = `/api/v2/artifacts/${specId}`;
     if (url.pathname === "/api/v2/events" && url.searchParams.get("artifact") === specId) {
       return eventPage(url, [event], cut);
     }
@@ -314,17 +399,25 @@ test("a project document uses its original request from a legacy single-document
           }
         : { ...ask, ref, question: "Approve the current queue policy?", edited_at: edited };
     if (path === documentPath)
-      return {
-        id: specId,
-        issue_key: null,
-        project: documentProject,
-        name: "spec.md",
-        slug: "spec-md",
-      };
+      return observedAt(
+        path,
+        {
+          id: specId,
+          issue_key: null,
+          project: documentProject,
+          name: "spec.md",
+          slug: "spec-md",
+        },
+        cut
+      );
     if (path === `${documentPath}/versions/2` && cut === opened)
-      return { number: 2, markdown: "The project queue policy." };
-    if (path === `${documentPath}/comments` && cut && Date.parse(cut) < Date.parse(opened))
-      return [];
+      return observedAt(path, { number: 2, markdown: "The project queue policy." }, cut);
+    if (
+      path === `/api/v2/comments?artifact=${specId}` &&
+      cut &&
+      Date.parse(cut) < Date.parse(opened)
+    )
+      return observedAt(path, { items: [], total: 0, next: null }, cut);
     throw new Error(`Unexpected read ${path}`);
   };
   const work = await describeDispatchItem(ref, get);
@@ -386,7 +479,7 @@ function readDatedApproval(page: unknown, wording: string | undefined) {
     expect(url.pathname).toBe("/api/v2/events");
     expect(url.searchParams.get("issue")).toBe(issue);
     eventCuts.push(cut);
-    return page;
+    return observedAt(path, page, cut);
   };
   return { get, eventCuts };
 }
@@ -427,16 +520,89 @@ test("approval event binding refuses a continuation at a different cut", async (
     issue,
     sort: "-id",
     types: "ask.opened,ask.handed_back,ask.edited,ask.asked_of",
-    before: "1043",
+    before: "1041",
     as_of: later,
   });
   const { get, eventCuts } = readDatedApproval(
-    { items: [], total: null, next: `/api/v2/events?${query}` },
+    {
+      items: [datedRequestEvent(41, earlierHandBack)],
+      total: null,
+      next: `/api/v2/events?${query}`,
+    },
     question
   );
   await expect(dispatchArgument(datedWork, get)).rejects.toThrow("changed its scope or cut");
   expect(eventCuts).toEqual([handedBack]);
 });
+
+test.each([
+  "exact",
+  "missing receipt",
+  "wrong sequence",
+  "skipped sequence",
+  "other artifact",
+] as const)("an inherited cutoff across scoped event pages requires %s", async (condition) => {
+  const firstPath = `/api/v2/events?artifact=${specId}&sort=id&limit=1&after_seq=41`;
+  const { pathname, searchParams: nextQuery } = new URL(firstPath, "http://dispatch.test");
+  nextQuery.set("after_seq", condition === "skipped sequence" ? "43" : "42");
+  nextQuery.set("as_of", handedBack);
+  const next = `${pathname}?${nextQuery}`;
+  const row = { ...datedRequestEvent(42, opened), issue_key: null, artifact_id: specId };
+  const paths: string[] = [];
+  const read = async (path: string) => {
+    paths.push(path);
+    if (path === firstPath) return observedAt(path, { items: [row], next }, handedBack);
+    if (path !== next) throw new Error(`Unexpected read ${path}`);
+    const items = [
+      {
+        ...row,
+        id: row.id + 1,
+        seq: condition === "wrong sequence" ? 42 : 43,
+        artifact_id: condition === "other artifact" ? verificationId : specId,
+      },
+    ];
+    return observedAt(
+      path,
+      { items, next: null },
+      condition === "missing receipt" ? undefined : handedBack
+    );
+  };
+  const events = Array.fromAsync(
+    readScopedEvents(read, { artifact: specId }, { limit: 1, afterSeq: 41 })
+  );
+  if (condition === "exact")
+    await expect(events).resolves.toMatchObject([{ seq: 42 }, { seq: 43 }]);
+  else await expect(events).rejects.toBeInstanceOf(UnreadableDispatchFact);
+  expect(paths).toEqual(condition === "skipped sequence" ? [firstPath] : [firstPath, next]);
+});
+
+test.each(["advance", "repeat", "wrong scope"] as const)(
+  "a dated scoped event page with no visible rows can %s",
+  async (condition) => {
+    const path = `/api/v2/events?issue=${issue}&sort=-id&as_of=${encodeURIComponent(handedBack)}`;
+    const next = `${path}&before=1043`;
+    const paths: string[] = [];
+    const read = async (url: string) => {
+      paths.push(url);
+      if (url === path) {
+        const cursor = condition === "wrong scope" ? next.replace(issue, "EXAMPLE-99") : next;
+        return observedAt(url, { items: [], next: cursor }, handedBack);
+      }
+      expect(url).toBe(next);
+      const body =
+        condition === "repeat"
+          ? { items: [], next }
+          : { items: [datedRequestEvent(42, handedBack)], next: null };
+      return observedAt(url, body, handedBack);
+    };
+    const events = Array.fromAsync(
+      readScopedEvents(read, { issue }, { at: handedBack, descending: true })
+    );
+    if (condition === "advance") await expect(events).resolves.toMatchObject([{ seq: 42 }]);
+    else await expect(events).rejects.toBeInstanceOf(UnreadableDispatchFact);
+    expect(paths).toEqual(condition === "wrong scope" ? [path] : [path, next]);
+  }
+);
 
 test("approval event binding requires the sequence on the judged work", async () => {
   const { get } = readDatedApproval(
@@ -448,17 +614,22 @@ test("approval event binding requires the sequence on the judged work", async ()
   ).rejects.toBeInstanceOf(UnreadableDispatchFact);
 });
 
-test("approval event binding keeps the exact request despite a later request for the same documents", async () => {
+test("approval event binding keeps the exact request when Dispatch excludes a later request", async () => {
+  const events = [datedRequestEvent(43, later), datedRequestEvent(42, handedBack)];
   const { get, eventCuts } = readDatedApproval(
-    {
-      items: [datedRequestEvent(43, later), datedRequestEvent(42, handedBack)],
-      total: null,
-      next: null,
-    },
+    { items: events.filter((event) => event.created_at <= handedBack), total: null, next: null },
     question
   );
   await expect(dispatchArgument(datedWork, get)).resolves.toBe(question);
   expect(eventCuts).toEqual([handedBack]);
+});
+
+test("approval event binding refuses an attested page with a later event", async () => {
+  const { get } = readDatedApproval(
+    { items: [datedRequestEvent(43, later), datedRequestEvent(42, handedBack)], next: null },
+    question
+  );
+  await expect(dispatchArgument(datedWork, get)).rejects.toBeInstanceOf(UnreadableDispatchFact);
 });
 
 test("the dated approval argument refuses missing or blank wording", async () => {

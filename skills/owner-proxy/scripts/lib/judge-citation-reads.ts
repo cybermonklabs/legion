@@ -1,22 +1,19 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { type CommandResult, captureCommand, dispatchApiAnswer } from "./commands.ts";
+import { type CommandResult, captureCommand } from "./commands.ts";
 import type { ProxyConfig } from "./config.ts";
-import { askIdFromPath, dispatchReadBody } from "./dispatch-ask.ts";
+import { dispatchReadBody } from "./dispatch-ask.ts";
 import { asObject, field, stringField } from "./json.ts";
 import { githubRepositoryFromOrigin } from "./judge-architecture.ts";
 import { gitObject } from "./judge-architecture-source.ts";
 import { resolveInstructionDecisions } from "./judge-instruction-decisions.ts";
 import type { InstructionScope } from "./judge-instructions.ts";
-import {
-  requireDispatchReadAnswer,
-  UnreadableJudgeFact,
-  withJudgeRead,
-} from "./judge-read-failures.ts";
+import { UnreadableJudgeFact, withJudgeRead } from "./judge-read-failures.ts";
 import { evidenceList } from "./judge-reader-tools.ts";
 import type { Evidence } from "./judge-stages.ts";
 import type { JudgeWork } from "./judge-work.ts";
+import { timestampMicros } from "./timestamp.ts";
 import { WakeDeadlineExceeded } from "./wake-deadline.ts";
 
 function readGitMetadata(path: string): string | undefined {
@@ -214,9 +211,23 @@ export function instructionDecisionRead(config: ProxyConfig, work: JudgeWork, as
     ownerEmail: config.owner.email,
     asOf,
     async readDispatch(path: string, cut?: string) {
-      const target = cut
-        ? `${path}${path.includes("?") ? "&" : "?"}as_of=${encodeURIComponent(cut)}`
-        : path;
+      const explicit = new URL(path, "http://localhost").searchParams.getAll("as_of");
+      const expected = cut ?? asOf;
+      if (
+        (cut !== undefined &&
+          asOf !== undefined &&
+          timestampMicros(cut) !== timestampMicros(asOf)) ||
+        (expected !== undefined && timestampMicros(expected) === undefined) ||
+        explicit.length > 1 ||
+        (explicit.length === 1 &&
+          (timestampMicros(explicit[0]) === undefined ||
+            (expected !== undefined && timestampMicros(explicit[0]) !== timestampMicros(expected))))
+      )
+        throw new UnreadableJudgeFact(`The cited decision read has a different cutoff at ${path}`);
+      const target =
+        expected !== undefined && explicit.length === 0
+          ? `${path}${path.includes("?") ? "&" : "?"}as_of=${encodeURIComponent(expected)}`
+          : path;
       return withJudgeRead(
         config,
         work,
@@ -225,11 +236,7 @@ export function instructionDecisionRead(config: ProxyConfig, work: JudgeWork, as
           const result = await captureCommand(["dispatch", "api", "--path", target], {
             timeoutMs: 30_000,
           });
-          if (cut && askIdFromPath(path)) return dispatchReadBody(target, result);
-          return requireDispatchReadAnswer(
-            path,
-            dispatchApiAnswer(result.code, result.stdout, result.stderr)
-          );
+          return dispatchReadBody(target, result);
         },
         () => new Date(),
         (error) => !(error instanceof WakeDeadlineExceeded)

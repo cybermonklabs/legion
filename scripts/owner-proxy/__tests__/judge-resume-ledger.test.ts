@@ -721,7 +721,7 @@ test("a persistent required read failure becomes cannot-judge despite a sealed h
     });
     const { kind, item, project, revision, arrived } = fixture.job.work;
     const reason =
-      "The required read /api/v1/issues/EXAMPLE-42 has failed since 2026-01-01T00:00:00.000Z, " +
+      "The required read /api/v2/issues/EXAMPLE-42 has failed since 2026-01-01T00:00:00.000Z, " +
       "most recently at 2026-01-01T00:30:00.000Z.";
     await Promise.all([
       writeFile(
@@ -861,7 +861,7 @@ printf '%s\\n' ${shellWord(reply)} '{"type":"prompt_result","id":"judgement-1","
 const decisionFixture = temporaryDirectory("owner-proxy-model-fixture", { root: scratchRoot });
 const decisionLauncher = join(decisionFixture, "omp");
 const ledgerLockPreload = join(decisionFixture, "ledger-location.ts");
-const decisionSearch = "/api/v1/search?q=Build+queue+selection&project=EXAMPLE&kind=ask&limit=20";
+const decisionSearch = "/api/v2/search?q=Build+queue+selection&project=EXAMPLE&kind=ask&limit=20";
 beforeAll(async () => {
   const model = join(decisionFixture, "judge-model.ts");
   const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
@@ -1016,8 +1016,8 @@ test.concurrent.each([
       writeFile(
         join(fixture.job.checkout, "dispatch"),
         `#!/bin/sh
-[ "$1:$2:$3" = 'api:--path:/api/v1/projects' ] || exit 92
-printf '%s\\n' '${JSON.stringify([{ key: project, default_repo: null }])}'
+[ "$#:$1:$2:$3" = '3:api:--path:/api/v2/projects' ] || exit 92
+printf '%s\\n' '${JSON.stringify({ items: [{ key: project }], total: 1, next: null })}'
 `,
         { mode: 0o700 }
       ),
@@ -1082,8 +1082,8 @@ test.each([
   await withSavedJudge(async (fixture) => {
     const source = principles ? "dispatch://EXAMPLE-12/artifact/principles" : decisionSearch;
     const principleId = "01222222-1111-4222-8333-eeeeeeeeeeee";
-    const metadata = "/api/v1/issues/EXAMPLE-12/artifacts/principles";
-    const principleText = `/api/v1/artifacts/${principleId}/text`;
+    const metadata = "/api/v2/artifacts?issue=EXAMPLE-12&slug=principles";
+    const principleText = `/api/v2/artifacts/${principleId}?include=text,blocks`;
     const read = principles
       ? `principles ${source} ${principleText}`
       : `decision support ${source}`;
@@ -1121,20 +1121,41 @@ test.each([
         join(fixture.job.checkout, "dispatch"),
         `#!/bin/sh
 printf '%s\\n' "$*" >> '${readLog}'
+[ "$#" -eq 3 ] && [ "$1" = api ] && [ "$2" = --path ] || exit 92
 ${
   principles
     ? `
 if [ "$3" = '${metadata}' ]; then
-  printf '%s\\n' '${JSON.stringify({ id: principleId, project: "EXAMPLE", issue_key: "EXAMPLE-12", slug: "principles" })}'
+  printf '%s\\n' '${JSON.stringify({
+    items: [
+      {
+        id: principleId,
+        project: "EXAMPLE",
+        issue_key: "EXAMPLE-12",
+        slug: "principles",
+        kind: "doc",
+        latest_version: 1,
+      },
+    ],
+    total: 1,
+    next: null,
+  })}'
   exit 0
 fi
 [ "$3" = '${principleText}' ] || exit 92
 `
-    : ""
+    : `
+case "$3" in
+  '${decisionSearch}&as_of='?*) ;;
+  *) exit 92 ;;
+esac
+`
 }
 ${
   recovered
-    ? `printf '%s\\n' '{"results":[]}'`
+    ? `cut=$(printf '%s' "\${3##*&as_of=}" | sed 's/%3A/:/g')
+printf 'Left out at %s: nothing\\n' "$cut" >&2
+printf '%s\\n' '{"items":[],"total":0,"next":null}'`
     : deleted
       ? `printf '%s\\n' 'warning: settings changed' 'ARTIFACT_DELETED: document deleted'\nprintf '%s\\n' 'dispatch: status: 410' >&2\nexit 1`
       : "exit 1"

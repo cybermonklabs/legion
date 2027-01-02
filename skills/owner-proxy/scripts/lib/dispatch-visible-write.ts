@@ -1,6 +1,13 @@
 import { basename } from "node:path";
+import { artifactPostDestination } from "./dispatch-artifact-route.ts";
+import {
+  DispatchDestinationRefused,
+  finalDispatchCommentDestination,
+} from "./dispatch-keyed-command.ts";
 import { assertReportDestination } from "./report-destination.ts";
 import { appendRunReport } from "./run-report-file.ts";
+
+export { DispatchDestinationRefused, type DispatchRefusal } from "./dispatch-keyed-command.ts";
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
@@ -78,12 +85,10 @@ export function checkProcessCommand(cmd: readonly string[]): void {
   throw new Error(`Unsupported owner proxy subprocess: ${executable}`);
 }
 
-export interface DispatchRefusal {
-  destination: string;
-  reason: string;
-}
-
-export function dispatchVisibleDestination(cmd: readonly string[]): string | undefined {
+export function dispatchVisibleDestination(
+  cmd: readonly string[],
+  stdin?: string
+): string | undefined {
   const broker = basename(cmd[0] ?? "") === "agent-secrets";
   const separator = broker ? cmd.indexOf("--") : -1;
   const command = separator >= 0 ? cmd.slice(separator + 1) : cmd;
@@ -97,25 +102,21 @@ export function dispatchVisibleDestination(cmd: readonly string[]): string | und
     throw new Error("Owner proxy Dispatch API calls require an explicit command-line method");
   const method = option(args, "--method")?.toUpperCase() ?? "GET";
   if (subcommand === "api" && (method === "GET" || method === "HEAD")) return;
-  if (
-    subcommand === "api" &&
-    method === "POST" &&
-    option(args, "--path") === "/api/v1/markdown/round-trip"
-  )
-    return;
+  const path = option(args, "--path");
+  if (subcommand === "api" && method === "POST" && path) {
+    if (path === "/api/v2/markdown-round-trips") return;
+    const body = option(args, "--body-file") === "-" ? stdin : undefined;
+    const destination =
+      finalDispatchCommentDestination(path, body) ?? artifactPostDestination(path, body);
+    if (destination) return destination;
+  }
   return (
     option(args, "--ref") ??
     option(args, "--issue") ??
     option(args, "--project") ??
-    option(args, "--path")?.split("?", 1)[0] ??
+    path?.split("?", 1)[0] ??
     `dispatch ${subcommand ?? "command"}`
   );
-}
-
-export class DispatchDestinationRefused extends Error {
-  constructor(readonly refusal: DispatchRefusal) {
-    super(refusal.reason);
-  }
 }
 
 export async function refuseDispatchDestination(

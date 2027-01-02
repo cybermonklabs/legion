@@ -9,6 +9,10 @@ import { deflateSync } from "node:zlib";
 import { loadConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
 import { newEntry, type ProxyEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import {
+  type DispatchItem,
+  dispatchFacts,
+} from "../../../skills/owner-proxy/scripts/lib/judge-packet.ts";
+import {
   type JudgeJob,
   judgeFields,
   readWork,
@@ -37,6 +41,89 @@ const legacyOwner = { kind: "user", id: owner, act: null };
 const provenOwner = { ...legacyOwner, proven: true };
 const unprovenOwner = { ...legacyOwner, proven: false };
 
+test("approval facts bind the requested version and read owner comments from all scoped pages", async () => {
+  const issue = "PILOT-21";
+  const requestId = "33333333-3333-4333-8333-333333333333";
+  const item: DispatchItem = {
+    kind: "approvals",
+    project: "PILOT",
+    issue,
+    id: requestId,
+    item: `dispatch://${issue}/ask/${requestId}`,
+    arrived: cutoff,
+    evidence_at: cutoff,
+    revision: null,
+    documents: [{ artifact_id: serviceId, name: "spec.md", version: 2 }],
+  };
+  const comment = {
+    id: loggingId,
+    issue_key: issue,
+    author: provenOwner,
+    body: "Use the audited queue.",
+  };
+  const askReply = { ...comment, id: "44444444-4444-4444-8444-444444444444", reply_to: serviceId };
+  const answerToReply = {
+    ...comment,
+    id: "55555555-5555-4555-8555-555555555555",
+    reply_to: askReply.id,
+  };
+  const comments = `/api/v2/comments?issue=${issue}`;
+  const evidenceAt = "2026-05-15T11:59:59.999999Z";
+  const next = `${comments}&as_of=${encodeURIComponent(evidenceAt)}&page_token=second`;
+  const version = `/api/v2/artifacts/${serviceId}/versions/2`;
+  let deliveredVersion = 2;
+  let deliveredIssue = issue;
+  const read = async (path: string, cut?: string) => {
+    expect(cut).toBe(path === version || path.startsWith("/api/v2/asks/") ? cutoff : evidenceAt);
+    if (path === `/api/v2/asks/${requestId}`) return { id: requestId, issue_key: issue };
+    if (path === `/api/v2/issues/${issue}`) return { key: issue, title: "Staged rollout" };
+    if (path === version) return { number: deliveredVersion, markdown: approvedText };
+    if (path === comments)
+      return {
+        items: [{ ...comment, id: serviceId, ask_id: requestId }],
+        total: 4,
+        next,
+      };
+    if (path === `${comments}&page_token=second`)
+      return {
+        items: [askReply, answerToReply, { ...comment, issue_key: deliveredIssue }],
+        total: 4,
+        next: null,
+      };
+    throw new Error(`Unexpected packet read ${path}`);
+  };
+  const accepted = await dispatchFacts(item, owner, read);
+  expect(accepted.cannotRead).toBeUndefined();
+  expect(accepted.evidence.slice(1)).toEqual([
+    { link: `dispatch://${issue}/artifact/${serviceId}@v2`, text: approvedText },
+    { link: `dispatch://${issue}/comment/${loggingId}`, text: comment.body },
+  ]);
+  deliveredIssue = "PILOT-22";
+  expect((await dispatchFacts(item, owner, read)).cannotRead).toContain(
+    "outside the requested scope"
+  );
+  deliveredVersion = 3;
+  expect((await dispatchFacts(item, owner, read)).cannotRead).toContain("at version 2");
+});
+
+function eventPage<T extends { seq: number; payload: { artifact_id: string } }>(
+  items: readonly T[]
+) {
+  return {
+    items: items.map((row) => ({
+      ...row,
+      id: row.seq,
+      issue_key: null,
+      artifact_id: row.payload.artifact_id,
+    })),
+    next: null,
+  };
+}
+
+function artifactPage(row: unknown) {
+  return { items: [row], total: 1, next: null };
+}
+
 function disqualifiedApprovals(artifact: string) {
   return [
     [unprovenOwner, provenOwner],
@@ -59,6 +146,7 @@ const cases: {
   fail: boolean;
   noSpecs?: boolean;
   replay?: "verified" | "stale";
+  badProjection?: "missing receipt" | "wrong version";
 }[] = [
   {
     name: "uses only native owner-approved text in a mixed Spec set",
@@ -79,6 +167,18 @@ const cases: {
   },
   { name: "retries when a configured Spec's approval history fails", approved: true, fail: true },
   { name: "rejects a blank approved version", approved: true, blankApproved: true, fail: false },
+  {
+    name: "rejects approved text without a cutoff receipt",
+    approved: true,
+    fail: false,
+    badProjection: "missing receipt",
+  },
+  {
+    name: "rejects approved text that belongs to a different selected version",
+    approved: true,
+    fail: false,
+    badProjection: "wrong version",
+  },
   {
     name: "reads the selected immutable version from a verified replay pin",
     approved: true,
@@ -109,30 +209,27 @@ test.each(cases)("approved Spec guidance $name", async (fixture) => {
       kind: "doc",
       session_id: null,
       created_at: "2026-05-10T12:00:00.000Z",
-      versions: [
-        { number: 1, created_at: "2026-05-11T12:00:00.000Z" },
-        { number: 2, created_at: "2026-05-13T12:00:00.000Z" },
-        { number: 3, created_at: "2026-05-15T10:00:00.000Z", summary: "Unapproved manual edit" },
-      ],
+      latest_version: 3,
+      latest_version_at: "2026-05-15T10:00:00.000Z",
+      version_count: 3,
     });
     const path = (route: string, at: string) =>
       `${route}${route.includes("?") ? "&" : "?"}as_of=${encodeURIComponent(at)}`;
-    const quote = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
-    const serviceEvents = `/api/v1/artifacts/${serviceId}/events?order=desc&limit=100`;
-    const loggingEvents = `/api/v1/artifacts/${loggingId}/events?order=desc&limit=100`;
-    const approvedVersion = `/api/v1/artifacts/${serviceId}/versions/2?blocks=true`;
+    const serviceEvents = `/api/v2/events?artifact=${serviceId}&sort=-id&limit=100`;
+    const loggingEvents = `/api/v2/events?artifact=${loggingId}&sort=-id&limit=100`;
+    const approvedVersion = `/api/v2/artifacts/${serviceId}?version=2&include=text,blocks`;
     const specRoutes = [
       [
-        "/api/v1/projects/SHARED/artifacts/spec-service-md",
-        artifact(serviceId, "SHARED", "spec-service-md", "spec-service.md"),
+        "/api/v2/artifacts?project=SHARED&issue=none&slug=spec-service-md",
+        artifactPage(artifact(serviceId, "SHARED", "spec-service-md", "spec-service.md")),
       ],
       [
-        "/api/v1/projects/PILOT/artifacts/spec-logging-md",
-        artifact(loggingId, "PILOT", "spec-logging-md", "spec-logging.md"),
+        "/api/v2/artifacts?project=PILOT&issue=none&slug=spec-logging-md",
+        artifactPage(artifact(loggingId, "PILOT", "spec-logging-md", "spec-logging.md")),
       ],
       [
         serviceEvents,
-        [
+        eventPage([
           ...(checkProvenance ? disqualifiedApprovals(serviceId) : []),
           {
             seq: 5,
@@ -171,61 +268,71 @@ test.each(cases)("approved Spec guidance $name", async (fixture) => {
               carries_version: null,
             },
           },
-        ],
+        ]),
       ],
-      [loggingEvents, []],
+      [loggingEvents, eventPage([])],
       [
         approvedVersion,
         {
-          number: 2,
-          created_at: "2026-05-13T12:00:00.000Z",
+          id: serviceId,
+          kind: "doc",
+          version: 2,
+          selected_version: {
+            number: fixture.badProjection === "wrong version" ? 3 : 2,
+            created_at: "2026-05-13T12:00:00.000Z",
+          },
           markdown: blankApproved ? "" : approvedText,
           blocks: [],
         },
       ],
       [
-        `/api/v1/artifacts/${serviceId}/versions/3?blocks=true`,
-        { number: 3, created_at: "2026-05-15T10:00:00.000Z", markdown: replayText, blocks: [] },
+        `/api/v2/artifacts/${serviceId}?version=3&include=text,blocks`,
+        {
+          id: serviceId,
+          kind: "doc",
+          version: 3,
+          selected_version: { number: 3, created_at: "2026-05-15T10:00:00.000Z" },
+          markdown: replayText,
+          blocks: [],
+        },
       ],
     ] as const;
-    const routes = specRoutes.map(([route, response]) => {
-      const action =
-        fail && route === serviceEvents
-          ? "printf 'dispatch: status: 503\\n' >&2; exit 1"
-          : `printf '%s\\n' ${quote(JSON.stringify(response))}`;
-      return `${quote(path(route, cutoff))}|${quote(path(route, caseCutoff))}) ${action} ;;`;
-    });
-    await Promise.all([
-      Bun.write(
-        configPath,
-        JSON.stringify({
-          owner: { email: owner, github: "fixture-owner" },
-          model: "fixture/model",
-          ledger: "./ledger.md",
-          report_to: "file:./notices.jsonl",
-          kinds: {
-            approvals: "off",
-            questions: "shadow",
-            code_owner_reviews: "off",
-            deployments: "off",
-          },
-          instructions: "Quote the exact provision governing the outcome.",
-          principles: { text: principlesText },
-          specs: noSpecs ? {} : { PILOT: refs },
+    const routes = Object.fromEntries(
+      specRoutes.flatMap(([route, response]) =>
+        [cutoff, caseCutoff].map((at) => {
+          const failed = fail && route === serviceEvents;
+          const omitReceipt =
+            fixture.badProjection === "missing receipt" && route === approvedVersion;
+          const receipt = omitReceipt ? "" : `Left out at ${at}: nothing\n`;
+          return [
+            path(route, at),
+            {
+              code: failed ? 1 : 0,
+              stdout: failed ? "" : `${JSON.stringify(response)}\n`,
+              stderr: receipt + (failed ? "dispatch: status: 503\n" : ""),
+            },
+          ];
         })
-      ),
-      writeFile(
-        join(directory, "dispatch"),
-        `#!/bin/sh
-printf '%s\\n' "$3" >> ${quote(calls)}
-case "$3" in
-${routes.join("\n")}
-*) printf 'unexpected read: %s\\n' "$3" >&2; exit 2 ;;
-esac
-`,
-        { mode: 0o700 }
-      ),
-    ]);
+      )
+    );
+    await Bun.write(
+      configPath,
+      JSON.stringify({
+        owner: { email: owner, github: "fixture-owner" },
+        model: "fixture/model",
+        ledger: "./ledger.md",
+        report_to: "file:./notices.jsonl",
+        kinds: {
+          approvals: "off",
+          questions: "shadow",
+          code_owner_reviews: "off",
+          deployments: "off",
+        },
+        instructions: "Quote the exact provision governing the outcome.",
+        principles: { text: principlesText },
+        specs: noSpecs ? {} : { PILOT: refs },
+      })
+    );
     const work = readWork({
       kind: "questions",
       project: "PILOT",
@@ -256,9 +363,25 @@ esac
       guidanceRevision: string;
       copiedRevision?: string;
     }>(
-      `import { loadConfig } from ${JSON.stringify(new URL("config.ts", modules).href)};
+      `import { appendFileSync } from "node:fs";
+import { loadConfig } from ${JSON.stringify(new URL("config.ts", modules).href)};
 import { readJudgeInstructions, writeJudgeInstructions } from ${JSON.stringify(new URL("judge-instructions.ts", modules).href)};
-const { directory, configPath, work, at, replay, noSpecs } = workerData;
+const { directory, configPath, calls, routes, work, at, replay, noSpecs } = workerData;
+const spawn = Bun.spawn.bind(Bun);
+Bun.spawn = (input, options) => {
+  const cmd = Array.isArray(input) ? input : input.cmd;
+  if (cmd[0] !== "dispatch") return spawn(input, options);
+  if (cmd.length !== 4 || cmd[1] !== "api" || cmd[2] !== "--path")
+    throw new Error("Unexpected Dispatch fixture command: " + cmd.join(" "));
+  const path = cmd[3];
+  appendFileSync(calls, path + "\\n");
+  const answer = routes[path] ?? { code: 2, stdout: "", stderr: "unexpected read: " + path + "\\n" };
+  return {
+    exited: Promise.resolve(answer.code),
+    stdout: new Blob([answer.stdout]).stream(),
+    stderr: new Blob([answer.stderr]).stream(),
+  };
+};
 const config = loadConfig(configPath);
 const receipt = await writeJudgeInstructions(directory, config, work.project, [], at, work, replay);
 const copiedRevision = noSpecs
@@ -272,6 +395,8 @@ parentPort.postMessage({ ...receipt, copiedRevision });`,
       {
         directory,
         configPath,
+        calls,
+        routes,
         work,
         at: replay ? caseCutoff : cutoff,
         replay: replayGuidance,
@@ -279,13 +404,20 @@ parentPort.postMessage({ ...receipt, copiedRevision });`,
       }
     );
     const packet = Bun.file(join(directory, "instructions.json"));
+    if (fixture.badProjection) {
+      await expect(decision).rejects.toThrow(
+        fixture.badProjection === "missing receipt" ? "cutoff receipt" : "no matching Spec version"
+      );
+      expect(await packet.exists()).toBe(false);
+      return;
+    }
     if (fail) {
       await expect(decision).rejects.toThrow("/events");
       expect(await packet.exists()).toBe(false);
       return;
     }
     if (blankApproved) {
-      await expect(decision).rejects.toThrow("/versions/2?blocks=true");
+      await expect(decision).rejects.toThrow("?version=2&include=text,blocks");
       expect(await packet.exists()).toBe(false);
       return;
     }
@@ -318,23 +450,23 @@ parentPort.postMessage({ ...receipt, copiedRevision });`,
       if (replay) {
         expect(called).toContain(`as_of=${encodeURIComponent(cutoff)}`);
         expect(called).not.toContain(`as_of=${encodeURIComponent(caseCutoff)}`);
-        expect(called).toContain("/versions/3");
-        expect(called).not.toContain("/versions/2");
+        expect(called).toContain("?version=3&include=text,blocks");
+        expect(called).not.toContain("?version=2&include=text,blocks");
       } else {
-        expect(called).not.toContain("/versions/3");
+        expect(called).not.toContain("?version=3&include=text,blocks");
       }
     } else {
       expect(decoded.guidance).toEqual([]);
       expect(decoded.principles?.text).toBe(principlesText);
       if (noSpecs) expect(await Bun.file(calls).exists()).toBe(false);
-      else expect(await Bun.file(calls).text()).not.toContain("/versions/");
+      else expect(await Bun.file(calls).text()).not.toContain("?version=");
     }
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
 
-const eventsPath = `/api/v1/artifacts/${serviceId}/events?order=desc&limit=100`;
+const eventsPath = `/api/v2/events?artifact=${serviceId}&sort=-id&limit=100`;
 const finalRead = `Final Spec guidance ${eventsPath}`;
 const initialRead = `Spec guidance ${eventsPath}`;
 const priorDecision = "dispatch://PILOT-2/ask/44444444-4444-4444-8444-444444444444";
@@ -380,9 +512,10 @@ async function guidanceJudge(
   options: {
     approvalTarget?: { artifact_id: string; name: string; version: number };
     architectureRevision?: string;
+    brokenMainRef?: boolean;
   } = {}
 ) {
-  const { approvalTarget, architectureRevision } = options;
+  const { approvalTarget, architectureRevision, brokenMainRef } = options;
   const rejudges =
     scenario === "new instructions" ||
     scenario === "new decision" ||
@@ -592,40 +725,44 @@ function dispatch(cmd) {
   const askNotice = cut ? "Left out at " + cut + ": nothing\\n" : "";
   const moved = existsSync(changed);
   const version = ${scenario === "new Spec version"} && moved ? 3 : 2;
+  const historical = (value) => jsonResponse(value, askNotice);
+  const listedArtifact = (row) => historical({ items: [row], total: 1, next: null });
+  const snapshot = (id, number, created_at, markdown) => historical({
+    id, kind: "doc", version: number, selected_version: { number, created_at }, markdown, blocks: [],
+  });
+  const text = (id, version, markdown) => historical({ id, kind: "doc", version, markdown, blocks: [] });
   switch (path) {
-    case "/api/v1/projects/SHARED/artifacts/spec-service-md":
-      return jsonResponse({
+    case "/api/v2/artifacts?project=SHARED&issue=none&slug=spec-service-md":
+      return listedArtifact({
         id: ${JSON.stringify(serviceId)}, project: "SHARED", slug: "spec-service-md",
         name: "spec-service.md", issue_key: null, kind: "doc",
       });
     case ${JSON.stringify(eventsPath)}:
       if (${scenario === "initial failure"} || (${scenario === "final failure"} && moved))
         return dispatchResponse(1, "", "dispatch: status: 503\\n");
-      return jsonResponse([{
-        seq: 1, type: "artifact.approved", created_at: ${JSON.stringify(approvedAt)},
+      return historical({ items: [{
+        id: 1, seq: 1, issue_key: null, artifact_id: ${JSON.stringify(serviceId)},
+        type: "artifact.approved", created_at: ${JSON.stringify(approvedAt)},
         ...${JSON.stringify(linked ? { actor: provenOwner } : {})},
         payload: { artifact_id: ${JSON.stringify(serviceId)}, version,
           actor: ${JSON.stringify(linked ? provenOwner : legacyOwner)}, kind: "person" },
-      }]);
-    case ${JSON.stringify(`/api/v1/artifacts/${serviceId}/versions/`)} + version + "?blocks=true":
-      return jsonResponse({
-        number: version, created_at: "2026-05-13T12:00:00.000Z",
-        markdown: ${JSON.stringify(
-          linked
-            ? `${approvedText}\n\n[Nested reference](dispatch://PILOT/artifact/nested-md)`
-            : approvedText
-        )}, blocks: [],
-      });
-    case "/api/v1/projects/PILOT/artifacts/owner-principles-md":
-      return jsonResponse({ id: ${JSON.stringify(principlesId)}, project: "PILOT",
+      }], next: null });
+    case ${JSON.stringify(`/api/v2/artifacts/${serviceId}?version=`)} + version + "&include=text,blocks":
+      return snapshot(${JSON.stringify(serviceId)}, version, "2026-05-13T12:00:00.000Z", ${JSON.stringify(
+        linked
+          ? `${approvedText}\n\n[Nested reference](dispatch://PILOT/artifact/nested-md)`
+          : approvedText
+      )});
+    case "/api/v2/artifacts?project=PILOT&issue=none&slug=owner-principles-md":
+      return listedArtifact({ id: ${JSON.stringify(principlesId)}, project: "PILOT",
         slug: "owner-principles-md", issue_key: null, kind: "doc" });
-    case ${JSON.stringify(`/api/v1/artifacts/${principlesId}/text`)}:
-      return jsonResponse({ version: 1, markdown: ${JSON.stringify(linkedPage)} });
-    case "/api/v1/projects/PILOT/artifacts/spec-logging-md":
-      return jsonResponse({ id: ${JSON.stringify(loggingId)}, project: "PILOT",
+    case ${JSON.stringify(`/api/v2/artifacts/${principlesId}?include=text,blocks`)}:
+      return text(${JSON.stringify(principlesId)}, 1, ${JSON.stringify(linkedPage)});
+    case "/api/v2/artifacts?project=PILOT&issue=none&slug=spec-logging-md":
+      return listedArtifact({ id: ${JSON.stringify(loggingId)}, project: "PILOT",
         slug: "spec-logging-md", issue_key: null, kind: "doc" });
-    case ${JSON.stringify(`/api/v1/artifacts/${approvalTarget?.artifact_id}`)}:
-      return jsonResponse(${JSON.stringify(
+    case ${JSON.stringify(`/api/v2/artifacts/${approvalTarget?.artifact_id}`)}:
+      return historical(${JSON.stringify(
         approvalTarget && {
           id: approvalTarget.artifact_id,
           project: "PILOT",
@@ -635,22 +772,23 @@ function dispatch(cmd) {
           kind: "doc",
         }
       )});
-    case ${JSON.stringify(`/api/v1/artifacts/${loggingId}/events?order=desc&limit=100`)}:
-      return jsonResponse(${JSON.stringify(loggingApprovals)});
-    case ${JSON.stringify(`/api/v1/artifacts/${loggingId}/versions/2?blocks=true`)}:
-      return jsonResponse({
-        number: 2, created_at: "2026-05-13T12:00:00.000Z",
-        markdown: ${JSON.stringify(blankDrafts ? "" : `# Logging\n\n${governingLine}`)}, blocks: [],
-      });
-    case ${JSON.stringify(`/api/v1/artifacts/${loggingId}/versions/3?blocks=true`)}:
-      return jsonResponse({
-        number: 3, created_at: "2026-05-14T12:00:00.000Z",
-        markdown: ${JSON.stringify(draftMarkdown)}, blocks: [],
-      });
-    case ${JSON.stringify(`/api/v1/artifacts/${loggingId}/text`)}:
+    case ${JSON.stringify(`/api/v2/events?artifact=${loggingId}&sort=-id&limit=100`)}:
+      return historical(${JSON.stringify(eventPage(loggingApprovals))});
+    case ${JSON.stringify(`/api/v2/artifacts/${loggingId}?version=2&include=text,blocks`)}:
+      return snapshot(${JSON.stringify(loggingId)}, 2, "2026-05-13T12:00:00.000Z",
+        ${JSON.stringify(blankDrafts ? "" : `# Logging\n\n${governingLine}`)});
+    case ${JSON.stringify(`/api/v2/artifacts/${loggingId}?version=3&include=text,blocks`)}:
+      return snapshot(${JSON.stringify(loggingId)}, 3, "2026-05-14T12:00:00.000Z", ${JSON.stringify(draftMarkdown)});
+    case ${JSON.stringify(`/api/v2/artifacts/${loggingId}/versions/2`)}:
+      return historical({ number: 2, created_at: "2026-05-13T12:00:00.000Z",
+        markdown: ${JSON.stringify(`# Logging\n\n${governingLine}`)} });
+    case ${JSON.stringify(`/api/v2/artifacts/${loggingId}/versions/3`)}:
+      return historical({ number: 3, created_at: "2026-05-14T12:00:00.000Z",
+        markdown: ${JSON.stringify(draftMarkdown)} });
+    case ${JSON.stringify(`/api/v2/artifacts/${loggingId}?include=text,blocks`)}:
       if (!${draft || legacyApproval || blankDrafts})
         throw new Error("The directly approved version must be read by its version");
-      return jsonResponse({ version: 3, markdown: ${JSON.stringify(blankDrafts ? blankDraftText : draftMarkdown)} });
+      return text(${JSON.stringify(loggingId)}, 3, ${JSON.stringify(blankDrafts ? blankDraftText : draftMarkdown)});
     case ${JSON.stringify(`/api/v2/asks/${linkedAsk}?include=thread`)}:
       return jsonResponse({ id: ${JSON.stringify(linkedAsk)}, ref: ${JSON.stringify(linkedItem)},
         issue_key: "PILOT-21", created_at: ${JSON.stringify(caseCutoff)}, thread: { replies: [] } }, askNotice);
@@ -764,15 +902,15 @@ async function dispatchModelReply(tools, { id, message }) {
       }
     }
     if (${dualLink}) {
-      const versions = ${JSON.stringify(`/api/v1/artifacts/${loggingId}/versions/`)};
-      const approved = await read("decision_dispatch_read", { path: versions + "2?blocks=true" });
-      const draft = await read("decision_dispatch_read", { path: versions + "3?blocks=true" });
+      const versions = ${JSON.stringify(`/api/v2/artifacts/${loggingId}/versions/`)};
+      const approved = await read("decision_dispatch_read", { path: versions + "2" });
+      const draft = await read("decision_dispatch_read", { path: versions + "3" });
       writeFileSync(join(root, "dual-link-version-reads.json"), JSON.stringify({ approved, draft }));
     }
     if (${scenario === "linked draft"}) {
-      const versions = ${JSON.stringify(`/api/v1/artifacts/${loggingId}/versions/`)};
-      const previous = await read("decision_dispatch_read", { path: versions + "2?blocks=true" });
-      const current = await read("decision_dispatch_read", { path: versions + "3?blocks=true" });
+      const versions = ${JSON.stringify(`/api/v2/artifacts/${loggingId}/versions/`)};
+      const previous = await read("decision_dispatch_read", { path: versions + "2" });
+      const current = await read("decision_dispatch_read", { path: versions + "3" });
       writeFileSync(join(root, "draft-only-version-reads.json"), JSON.stringify({ previous, current }));
     }
   } else {
@@ -852,38 +990,60 @@ function modelProcess(options, extension) {
 
 const spawn = Bun.spawn.bind(Bun);
 const architectureGitCommands = ${JSON.stringify(architectureGitCommands)};
-// Start the immutable reads during the first worker's preload. The resumed worker
-// can use the results while date and ref lookups still run through native Git.
-function prepareArchitectureGitRead(cmd, saved) {
+function prepareArchitectureGitRead(cmd, { saved, cwd, stdin } = {}) {
   if (saved && existsSync(saved)) {
-    const result = { code: 0, stdout: readFileSync(saved, "utf8"), stderr: "" };
-    return { result: Promise.resolve(result), kill() {} };
+    const receipt = JSON.parse(readFileSync(saved, "utf8"));
+    if (receipt.stdin === stdin) return { result: Promise.resolve(receipt.result), kill() {} };
   }
   const child = spawn({
-    cmd,
-    env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
-    stdin: "ignore",
+    cmd, cwd,
+    env: { ...process.env, LC_ALL: "C", GIT_NO_LAZY_FETCH: "1", GIT_NO_REPLACE_OBJECTS: "1" },
+    stdin: stdin === undefined ? "ignore" : new Blob([stdin]),
     stdout: "pipe",
     stderr: "pipe",
   });
   const result = Promise.all([
     child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
   ]).then(([code, stdout, stderr]) => {
-    if (saved && code === 0) writeFileSync(saved, stdout);
-    return { code, stdout, stderr };
+    const result = { code, stdout, stderr };
+    if (saved && (code === 0 || (stdin !== undefined && code === 128)))
+      writeFileSync(saved, JSON.stringify({ stdin, result }));
+    return result;
   });
   return { result, kill: child.kill.bind(child) };
 }
 const architectureGitReads = new Map(architectureGitCommands.map((cmd) => [
-  JSON.stringify(cmd), prepareArchitectureGitRead(cmd, join(root, "architecture-git-" + cmd[3])),
+  JSON.stringify(cmd), prepareArchitectureGitRead(cmd, { saved: join(root, "architecture-git-" + cmd[3]) }),
 ]));
+const originConfigCommand = ["git", "config", "--file", "-", "--no-includes", "--null", "--get-all", "remote.origin.url"];
+const originConfigKey = JSON.stringify(originConfigCommand);
+const gitConfig = ${architectureRepository} ? readFileSync(join(root, ".git", "config"), "utf8") : undefined;
+if (gitConfig !== undefined) {
+  architectureGitReads.set(originConfigKey, prepareArchitectureGitRead(originConfigCommand, {
+    saved: join(root, "architecture-git-config"), cwd: "/", stdin: gitConfig,
+  }));
+}
+if (${Boolean(brokenMainRef || architectureRevision)}) {
+  const jobDir = join(root, "state", "legion", "owner-proxy", "judges", Bun.argv[2]);
+  if (!existsSync(join(jobDir, "decision-main-revision.json"))) {
+    const { started } = JSON.parse(readFileSync(join(jobDir, "job.json"), "utf8"));
+    const main = "refs/remotes/origin/main";
+    const log = ["git", "-C", root, "log", "-1", "--first-parent", "--no-show-signature", "--format=%H", "--before=" + started, main, "--"];
+    architectureGitReads.set(JSON.stringify(log), prepareArchitectureGitRead(log));
+    if (${Boolean(brokenMainRef)}) {
+      const exists = ["git", "-C", root, "show-ref", "--exists", main];
+      architectureGitReads.set(JSON.stringify(exists), prepareArchitectureGitRead(exists, {
+        saved: join(root, "architecture-git-broken-ref"),
+      }));
+    }
+  }
+}
 
-function architectureGitRead(cmd) {
-  if (!architectureGitCommands.length) return;
+function architectureGitRead(cmd, input) {
   const key = JSON.stringify(cmd);
   const revision = cmd.at(-2);
   const log = ["git", "-C", root, "log", "-1", "--no-show-signature", "--format=%H %cI", revision, "--"];
-  if (!architectureGitReads.has(key) && /^[a-f0-9]{40}$/.test(revision) && key === JSON.stringify(log)) {
+  if (architectureGitCommands.length && !architectureGitReads.has(key) && /^[a-f0-9]{40}$/.test(revision) && key === JSON.stringify(log)) {
     // A fresh pin still needs two native reads. They can start together.
     const show = ["git", "-C", root, "show", revision + ":ARCHITECTURE.md"];
     architectureGitReads.set(key, prepareArchitectureGitRead(cmd));
@@ -891,7 +1051,13 @@ function architectureGitRead(cmd) {
   }
   const read = architectureGitReads.get(key);
   if (!read) return;
-  const { result, kill } = read;
+  const { kill } = read;
+  const result = key === originConfigKey
+    ? new Response(input.stdin).text().then((text) => {
+      if (input.cwd !== "/" || text !== gitConfig) throw new Error("Unexpected Git config fixture input");
+      return read.result;
+    })
+    : read.result;
   const stream = (field) => new ReadableStream({
     async start(controller) {
       controller.enqueue(encoder.encode((await result)[field]));
@@ -920,7 +1086,7 @@ Bun.spawn = (input, options) => {
   if (cmd[0] === "git") {
     if (${remoteArchitecture} && !(cmd[1] === "config" && input.cwd === "/"))
       throw new Error("Git used the unrelated checkout: " + cmd.join(" "));
-    const read = architectureGitRead(cmd);
+    const read = architectureGitRead(cmd, input);
     if (read) return read;
   }
   if (Array.isArray(input) && !options?.signal) {
@@ -1407,7 +1573,9 @@ test.each([
         ["refs/heads/main", "This local ref cannot replace a failed read."],
       ]);
       await writeFile(join(gitDir, file), text);
-      const { judge, ageFailure } = await guidanceJudge(directory, "failed main read");
+      const { judge, ageFailure } = await guidanceJudge(directory, "failed main read", {
+        brokenMainRef: file === "refs/remotes/origin/main",
+      });
       const first = await judge();
       expect(
         first.rows.map(({ type }) => type),

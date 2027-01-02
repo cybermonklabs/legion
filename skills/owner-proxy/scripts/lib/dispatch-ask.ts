@@ -20,6 +20,7 @@ const REQUIRED_HISTORICAL_ASK_FIELDS = [
   ["approval.documents", "the documents of each approval request"],
 ] as const;
 const omissionsByBody = new WeakMap<object, readonly string[]>();
+const cutByBody = new WeakMap<object, string>();
 
 type HistoricalAskField = (typeof REQUIRED_HISTORICAL_ASK_FIELDS)[number][0];
 
@@ -84,22 +85,17 @@ function askReadPath(pathname: string): boolean {
   );
 }
 
-function historicalOmissions(
-  path: string,
-  cut: string,
-  stderr: string,
-  requireReceipt = false
-): readonly string[] {
+function historicalNotice(path: string, cut: string, stderr: string, requireReceipt = false) {
   const notice = asOfNotice(stderr);
   if (!notice && !/^Left out at /m.test(stderr)) {
     if (requireReceipt)
       throw new UnreadableDispatchFact(`Dispatch returned no cutoff receipt for ${path}`);
-    return [];
+    return;
   }
   const requested = timestampMicros(cut);
   if (!notice || requested === undefined || timestampMicros(notice.at) !== requested)
     throw new UnreadableDispatchFact(`Dispatch reported omissions at a different cut for ${path}`);
-  return notice.absent;
+  return { at: notice.at, absent: notice.absent };
 }
 
 function requireAskFields(path: string, omitted: readonly string[]): void {
@@ -113,11 +109,33 @@ export function requireHistoricalAskFields(path: string, stderr: string): void {
   const { pathname, searchParams } = new URL(path, "http://localhost");
   const cut = searchParams.get("as_of");
   if (cut !== null && askReadPath(pathname))
-    requireAskFields(path, historicalOmissions(path, cut, stderr));
+    requireAskFields(path, historicalNotice(path, cut, stderr)?.absent ?? []);
 }
 
 export function dispatchOmissions(body: unknown): readonly string[] {
   return body !== null && typeof body === "object" ? (omissionsByBody.get(body) ?? []) : [];
+}
+
+export function dispatchReadCut(body: unknown): string | undefined {
+  return body !== null && typeof body === "object" ? cutByBody.get(body) : undefined;
+}
+
+// Call with the cutoff verified by the transport, never with a field from the body.
+export function recordDispatchCut(body: unknown, actualCut: string): void {
+  const actual = timestampMicros(actualCut);
+  if (body === null || typeof body !== "object" || actual === undefined)
+    throw new UnreadableDispatchFact("Dispatch returned an invalid cutoff receipt");
+  const previous = cutByBody.get(body);
+  if (previous !== undefined && timestampMicros(previous) !== actual)
+    throw new UnreadableDispatchFact("Dispatch returned conflicting cutoff receipts");
+  cutByBody.set(body, actualCut);
+}
+
+export function requireDispatchCut(body: unknown, cut: string, path: string): void {
+  const requested = timestampMicros(cut);
+  if (requested === undefined || timestampMicros(dispatchReadCut(body)) !== requested) {
+    throw new UnreadableDispatchFact(`Dispatch returned no matching cutoff receipt for ${path}`);
+  }
 }
 
 export async function dispatchGet(path: string, cut?: string): Promise<unknown> {
@@ -155,12 +173,17 @@ export function dispatchReadBody(read: string, response: CommandResult): unknown
     throw new UnreadableDispatchFact(`Dispatch refused the historical ask read at ${read}`);
   }
   const body = requireDispatchReadAnswer(read, answer);
-  const requireReceipt = issueRead || askIdFromPath(pathname) !== undefined;
+  const requireReceipt =
+    issueRead ||
+    askIdFromPath(pathname) !== undefined ||
+    (!askRead && pathname.startsWith("/api/v2/"));
   const cut = asOf ?? (askRead ? null : searchParams.get("until"));
   if (cut !== null) {
-    const omitted = historicalOmissions(read, cut, response.stderr, requireReceipt);
-    if (omitted.length && body !== null && typeof body === "object")
-      omissionsByBody.set(body, omitted);
+    const notice = historicalNotice(read, cut, response.stderr, requireReceipt);
+    if (notice && body !== null && typeof body === "object") {
+      recordDispatchCut(body, notice.at);
+      if (notice.absent.length) omissionsByBody.set(body, notice.absent);
+    }
   }
   if (asOf !== null && requireReceipt && field(body, "as_of") !== undefined)
     requireAskCut(body, asOf, read);
@@ -341,7 +364,7 @@ export async function readAsk(
   const artifact = stringField(ask, "artifact_id");
   if (!/^[0-9a-f-]{36}$/.test(artifact))
     throw new UnreadableDispatchFact(`Dispatch returned no readable artifact binding at ${path}`);
-  const artifactPath = `/api/v1/artifacts/${artifact}`;
+  const artifactPath = `/api/v2/artifacts/${artifact}`;
   const document = asObject(await get(artifactPath, documentCut));
   if (!document || typeof document.id !== "string" || typeof document.project !== "string")
     throw new UnreadableDispatchFact(`Dispatch returned no readable artifact at ${artifactPath}`);

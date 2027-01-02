@@ -42,7 +42,7 @@ export async function findRacedLearningWrite(
 ) {
   let seq = 0;
   let hasPriorApproval = false;
-  for await (const event of nativeEvents(read, `/api/v1/artifacts/${artifact}`)) {
+  for await (const event of nativeEvents(read, { artifact })) {
     if (event.seq !== ++seq || event.artifact_id !== artifact) return;
     const payload = asObject(event.payload);
     if (
@@ -81,7 +81,7 @@ export async function* publicKeepChoices(
   writeId: number,
   versionTarget: string
 ) {
-  for await (const event of nativeEvents(read, `/api/v1/issues/${issue}`)) {
+  for await (const event of nativeEvents(read, { issue })) {
     if (
       event.type !== "ask.opened" ||
       event.id <= writeId ||

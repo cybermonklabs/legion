@@ -3,7 +3,7 @@ import { type DispatchRead, readAsDispatchOwner } from "../kinds/dispatch/transp
 import type { WorkItem } from "../kinds/registry.ts";
 import type { ProxyConfig } from "./config.ts";
 import { dispatchAskTarget } from "./dispatch-ask.ts";
-import { dispatchItemRoot } from "./dispatch-item-evidence.ts";
+import { readDispatchItemComments } from "./dispatch-item-evidence.ts";
 import { writeDispatchPackets } from "./dispatch-packets.ts";
 import {
   type DispatchItem,
@@ -12,6 +12,7 @@ import {
   readDispatchAskAtArrival,
   UnreadableDispatchWording,
 } from "./dispatch-request.ts";
+import { stringField } from "./json.ts";
 import { DISPATCH_QUESTION_SUBJECT, dispatchFacts } from "./judge-packet.ts";
 import {
   isUnreadableJudgeRead,
@@ -99,10 +100,8 @@ export async function prepareDispatchPackets(
     const ask = await readDispatchAskAtArrival(item, read);
     const facts = await dispatchFacts(sealed, config.owner.email, { read, ask });
     if (facts.cannotRead) return writeUnreadableDispatchPacket(item, facts.cannotRead);
-    const commentsPath = `${dispatchItemRoot(item).path}/comments`;
-    const comments = await read(commentsPath);
-    if (!Array.isArray(comments))
-      throw new UnreadableJudgeFact(`Dispatch did not return the comments at ${commentsPath}`);
+    const artifact = stringField(ask, "artifact_id");
+    const comments = await readDispatchItemComments({ issue: item.issue, artifact }, read);
     const latest = await describeDispatchItem(item.item, readFor("closing request check "));
     if (!matchesPacketBinding(item, latest))
       throw new UnreadableJudgeFact(

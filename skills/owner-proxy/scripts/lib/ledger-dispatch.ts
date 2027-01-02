@@ -18,8 +18,8 @@ import {
 import {
   type CommandText,
   type RecordDocument,
-  readDocumentText,
-  readRecordDocument,
+  readScopedArtifacts,
+  readScopedDocument,
   recordName,
   recordSectionPlacement,
   recordSlug,
@@ -147,17 +147,11 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
   const dated = slug !== undefined;
 
   async function readExisting(day: string): Promise<RecordDocument | null> {
-    if (scope === "project") {
-      return slug
-        ? readRecordDocument(deps.get, key, slug, ref)
-        : readCanonicalProjectDay(deps.get, key, day, ref);
+    if (slug) {
+      const owner = scope === "issue" ? { issue: key } : { project: key };
+      return readScopedDocument(deps.get, owner, slug, ref);
     }
-    const response = await deps.get(`/api/v1/issues/${key}/artifacts/${slug}`);
-    const id = stringField(response.body, "id");
-    if (response.status !== 200 || !id || field(response.body, "kind") !== "doc") {
-      throw new Error(`${ref} cannot be read as a document (status ${response.status})`);
-    }
-    return readDocumentText(deps.get, id, ref);
+    return readCanonicalProjectDay(deps.get, key, day, ref);
   }
 
   async function createDay(day: string): Promise<InsertResult> {
@@ -220,10 +214,8 @@ export function dispatchBackend(ref: string, deps: DispatchLedgerDeps = dispatch
         if (!doc) throw new Error(`Ledger document ${ref} is absent`);
         return datedDays(doc.markdown);
       }
-      const response = await deps.get(`/api/v1/projects/${key}/artifacts?unlinked=true`);
-      if (response.status !== 200 || !Array.isArray(response.body))
-        throw new Error(`Could not list ledger documents of ${ref}`);
-      return response.body.flatMap((artifact) => {
+      const artifacts = await readScopedArtifacts(deps.get, { project: key }, ref);
+      return artifacts.flatMap((artifact) => {
         const day =
           field(artifact, "kind") === "doc" && dayOfDocument(stringField(artifact, "name"));
         return day ? [day] : [];

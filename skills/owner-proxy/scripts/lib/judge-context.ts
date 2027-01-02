@@ -6,7 +6,13 @@ import {
   type DecisionQualification,
   qualifiedDecisionEvidence,
 } from "./decision-read-qualification.ts";
-import { askPath, dispatchGet, readAsk, UnreadableDispatchFact } from "./dispatch-ask.ts";
+import {
+  askPath,
+  dispatchGet,
+  readAsk,
+  requireDispatchCut,
+  UnreadableDispatchFact,
+} from "./dispatch-ask.ts";
 import { field, stringField } from "./json.ts";
 import type { JudgedItem } from "./judge-files.ts";
 import { judgeModel } from "./judge-model.ts";
@@ -52,18 +58,19 @@ Return only the validated JSON list.`;
 
 async function questionLookup(work: DispatchItem, cut: string, get = dispatchGet) {
   if (work.issue) {
-    const path = `/api/v1/issues/${work.issue}`;
-    const issue = decisionReadAnswer(path, await get(path, cut));
+    const path = `/api/v2/issues/${work.issue}`;
+    const body = await get(path, cut);
+    requireDispatchCut(body, cut, path);
+    const issue = decisionReadAnswer(path, body);
     const question = stringField(issue, "title").trim();
     return { question, issue: work.issue };
   }
   const { document } = await readAsk(work, get, cut, work.arrived);
   const artifact = stringField(document, "id");
+  const path = `/api/v2/artifacts/${artifact}`;
+  requireDispatchCut(document, cut, path);
   const question = stringField(document, "name").trim();
-  if (!question)
-    throw new UnreadableDispatchFact(
-      `Dispatch returned no readable name at /api/v1/artifacts/${artifact}`
-    );
+  if (!question) throw new UnreadableDispatchFact(`Dispatch returned no readable name at ${path}`);
   return { question, project: work.project, artifact };
 }
 
@@ -99,17 +106,17 @@ export async function decisionContext(
             repository,
           };
   const required = new Set<string>();
-  if (work.issue) required.add(`/api/v1/issues/${work.issue}`);
+  if (work.issue) required.add(`/api/v2/issues/${work.issue}`);
   if (dispatchItem) {
     required.add(askPath(dispatchItem.id));
     for (const document of dispatchItem.documents)
-      required.add(`/api/v1/artifacts/${document.artifact_id}`);
+      required.add(`/api/v2/artifacts/${document.artifact_id}`);
   }
   if ("artifact" in request && request.artifact)
-    required.add(`/api/v1/artifacts/${request.artifact}`);
+    required.add(`/api/v2/artifacts/${request.artifact}`);
   for (const { link } of facts.evidence) {
     const comment = /\/comment\/([0-9a-f-]{36})$/.exec(link)?.[1];
-    if (comment) required.add(`/api/v1/comments/${comment}`);
+    if (comment) required.add(`/api/v2/comments/${comment}`);
   }
   const qualification = options.qualification;
   if (qualification) {

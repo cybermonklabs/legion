@@ -1,3 +1,5 @@
+import { dispatchReadCut, requireDispatchCut, UnreadableDispatchFact } from "./dispatch-ask.ts";
+import { artifactSlugPath, readDispatchRows } from "./dispatch-item-evidence.ts";
 import { asObject } from "./json.ts";
 import {
   nativeEvents,
@@ -74,15 +76,17 @@ function sameArtifact(left: PublicLearningArtifact, right: PublicLearningArtifac
   );
 }
 
-function plannedParagraphs(markdown: string, blocks: unknown) {
-  if (!Array.isArray(blocks)) return;
+function plannedParagraphs(markdown: unknown, blocks: unknown) {
+  if (typeof markdown !== "string" || !Array.isArray(blocks)) return;
   const bytes = Buffer.from(markdown);
   const paragraphs = new Map<string, string>();
   for (const block of blocks) {
     const { type, id, from, to } = asObject(block) ?? {};
-    if (type !== "paragraph" || !id) continue;
+    if (typeof type !== "string" || !type) return;
+    if (type !== "paragraph") continue;
     if (
       typeof id !== "string" ||
+      !id ||
       paragraphs.has(id) ||
       typeof from !== "number" ||
       typeof to !== "number" ||
@@ -98,6 +102,37 @@ function plannedParagraphs(markdown: string, blocks: unknown) {
   return paragraphs;
 }
 
+async function resolveProposalSlug(read: PublicLearningRead, issue: string, slug: string) {
+  const project = issue.slice(0, issue.indexOf("-"));
+  const path = artifactSlugPath(project, issue, slug);
+  const first = await read(path);
+  const cut = dispatchReadCut(first);
+  const rows = await readDispatchRows(
+    path,
+    "id",
+    async (pagePath) => {
+      const page = pagePath === path ? first : await read(pagePath);
+      if (cut !== undefined) requireDispatchCut(page, cut, pagePath);
+      return page;
+    },
+    cut
+  );
+  if (rows.length !== asObject(first)?.total)
+    throw new UnreadableDispatchFact(`Dispatch returned an incomplete proposal list at ${path}`);
+  const [row] = rows;
+  if (
+    rows.length === 1 &&
+    typeof row.id === "string" &&
+    askIdPattern.test(row.id) &&
+    row.issue_key === issue &&
+    row.project === project &&
+    row.session_id == null &&
+    row.slug === slug &&
+    row.kind === "doc"
+  )
+    return row.id;
+}
+
 async function proposalArtifact(
   read: PublicLearningRead,
   issue: string,
@@ -106,7 +141,7 @@ async function proposalArtifact(
 ) {
   if ("artifact" in pin) {
     const { artifact } = pin;
-    const metadata = asObject(await read(`/api/v1/artifacts/${artifact}`));
+    const metadata = asObject(await read(`/api/v2/artifacts/${artifact}`));
     const createdAt = nativeTime(metadata?.created_at);
     if (
       metadata?.id === artifact &&
@@ -120,20 +155,11 @@ async function proposalArtifact(
   }
   if (pin.issue !== issue) return;
   const { slug } = pin;
-  const root = `/api/v1/issues/${issue}`;
-  const resolved = asObject(await read(`${root}/artifacts/${slug}`));
-  const id = resolved?.id;
-  if (
-    typeof id !== "string" ||
-    !askIdPattern.test(id) ||
-    resolved?.issue_key !== issue ||
-    resolved.slug !== slug ||
-    resolved.kind !== "doc"
-  )
-    return;
+  const id = await resolveProposalSlug(read, issue, slug);
+  if (!id) return;
 
   let found = false;
-  for await (const event of nativeEvents(read, root)) {
+  for await (const event of nativeEvents(read, { issue })) {
     if (event.seq >= proof.openingSeq)
       return found && event.id === proof.openingId ? id : undefined;
     if (event.type !== "artifact.created") continue;
@@ -175,7 +201,7 @@ async function matchEdit(
     const { version } = option.proposal;
     const id = await proposalArtifact(read, issue, option.proposal, proof);
     if (!id) return;
-    const point = asObject(await read(`/api/v1/artifacts/${id}/versions/${version}`));
+    const point = asObject(await read(`/api/v2/artifacts/${id}/versions/${version}`));
     const createdAt = nativeTime(point?.created_at);
     if (
       !point ||
@@ -197,27 +223,14 @@ async function matchEdit(
     ? removed && removed + base.markdown.slice(base.markdown.trimEnd().length)
     : replaySpecEdit(base.markdown, old, text);
   if (replayed !== candidate.markdown) return;
-  const root = `/api/v1/artifacts/${artifact.artifact}`;
-  const planned = asObject(await read(`${root}/versions/${baseVersion}`));
-  const plannedAt = nativeTime(planned?.created_at);
-  if (
-    !planned ||
-    planned.number !== baseVersion ||
-    !plannedAt ||
-    plannedAt > openedAt ||
-    typeof planned.created_at !== "string" ||
-    typeof planned.markdown !== "string"
-  )
-    return;
   const { text: history, cut } = await readVisibleVersionBlocks(
     read,
     artifact.artifact,
-    baseVersion,
-    planned
+    baseVersion
   );
   const visibleAt = nativeTime(cut);
   if (!visibleAt || visibleAt > openedAt) return;
-  const paragraphs = plannedParagraphs(planned.markdown, history.blocks);
+  const paragraphs = plannedParagraphs(history.markdown, history.blocks);
   if (!paragraphs) return;
   if (block !== null) {
     if (

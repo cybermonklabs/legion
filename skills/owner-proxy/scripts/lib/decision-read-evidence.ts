@@ -1,5 +1,7 @@
 import { asObject, field, stringField } from "./json.ts";
 
+const commentId = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/;
+
 export function withoutAskBlocks(markdown: string): string {
   return markdown.replace(/^(:{3,})(?:ask|decision)\b[^\n]*\n[\s\S]*?^\1\s*$/gm, "");
 }
@@ -39,31 +41,105 @@ export function withoutCurrentAsk(value: unknown, askId: string): unknown {
   return visible;
 }
 
+type ReadItem = (id: string) => Promise<unknown>;
+
+function commentAncestry(
+  askId: string,
+  readComment: ReadItem,
+  known: ReadonlyMap<string, unknown>
+) {
+  const parents = new Map<string, Promise<unknown>>();
+  return async (value: unknown): Promise<boolean> => {
+    const visited = new Set<string>();
+    let comment = asObject(value);
+    while (comment) {
+      if (belongsToAsk(comment, askId)) return false;
+      if (comment.reply_to === null) return true;
+      const id = stringField(comment, "reply_to");
+      if (!commentId.test(id) || visited.has(id)) return false;
+      visited.add(id);
+      let parent = known.get(id);
+      if (!parent) {
+        let read = parents.get(id);
+        if (!read) {
+          read = readComment(id).catch(() => null);
+          parents.set(id, read);
+        }
+        parent = await read;
+      }
+      if (field(parent, "id") !== id) return false;
+      comment = asObject(parent);
+    }
+    return false;
+  };
+}
+
+export async function decisionComments(
+  value: unknown,
+  issue: string | null,
+  askId: string | undefined,
+  readComment: ReadItem,
+  readArtifact: ReadItem
+): Promise<unknown> {
+  const page = asObject(value);
+  if (!page || typeof page.status === "number") return value;
+  const items = Array.isArray(page.items) ? page.items : [page];
+  const known = new Map<string, unknown>();
+  function remember(comment: unknown) {
+    const id = stringField(comment, "id");
+    known.set(id, known.has(id) ? null : comment);
+    const replies = field(comment, "replies");
+    if (Array.isArray(replies)) replies.forEach(remember);
+  }
+  items.forEach(remember);
+  const safe = askId ? commentAncestry(askId, readComment, known) : undefined;
+  const artifacts = new Map<string, Promise<unknown>>();
+  async function visible(comment: unknown): Promise<unknown> {
+    const row = asObject(comment);
+    if (!row || (safe && !(await safe(row)))) return { withheld: true };
+    if (issue && row.issue_key !== issue) {
+      const id = stringField(row, "artifact_id");
+      let read = artifacts.get(id);
+      if (!read) {
+        read = readArtifact(id).catch(() => null);
+        artifacts.set(id, read);
+      }
+      if (field(await read, "issue_key") !== issue) return { withheld: true };
+    }
+    if (!Array.isArray(row.replies)) return row;
+    return { ...row, replies: await Promise.all(row.replies.map(visible)) };
+  }
+  return Array.isArray(page.items)
+    ? { ...page, items: await Promise.all(items.map(visible)) }
+    : visible(page);
+}
+
 export async function withoutAskSearchSnippets(
   value: unknown,
   askId: string,
-  readComment: (id: string) => Promise<unknown>
+  readComment: ReadItem
 ): Promise<unknown> {
   const page = asObject(value);
-  if (!page || !Array.isArray(page.results)) return value;
+  if (!page || !Array.isArray(page.items)) return value;
+  const safe = commentAncestry(askId, readComment, new Map());
   const unavailableComment = {
     withheld: true,
     evidence_limit: "Could not verify comment provenance",
   };
-  const results = await Promise.all(
-    page.results.map(async (hit: unknown) => {
+  const items = await Promise.all(
+    page.items.map(async (hit: unknown) => {
       const row = asObject(hit);
       if (row?.kind === "document") {
         const { snippet, snippet_tree, snippet_tree_task_comments, ...source } = row;
         return source;
       }
-      if (row?.kind !== "comment") return hit;
+      if (row?.kind !== "comment" && row?.kind !== "message") return hit;
       const id = stringField(row, "id");
-      if (!/^[a-f0-9-]{36}$/.test(id)) return unavailableComment;
-      const comment = asObject(field(await readComment(id).catch(() => null), "comment"));
+      if (!commentId.test(id)) return unavailableComment;
+      const comment = asObject(await readComment(id).catch(() => null));
       if (!comment || comment.id !== id || !("ask_id" in comment)) return unavailableComment;
-      return belongsToAsk(comment, askId) ? { withheld: true } : hit;
+      return (await safe(comment)) ? hit : { withheld: true };
     })
   );
-  return { ...page, results };
+  return { ...page, items };
 }

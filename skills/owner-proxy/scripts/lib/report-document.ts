@@ -1,13 +1,26 @@
-import { captureCommand, dispatchApiAnswer, dispatchCreateKey } from "./commands.ts";
-import { recoverDispatchCreate } from "./dispatch-create-attempt.ts";
+import {
+  captureCommand,
+  dispatchApiAnswer,
+  dispatchCreateKey,
+  dispatchKeyedRuntime,
+  Unreadable,
+} from "./commands.ts";
+import { credentialFor } from "./config-credentials.ts";
+import type { DispatchCreateAttempt } from "./dispatch-create-attempt.ts";
 import { DispatchCreateRefused, matchesDispatchCreateActor } from "./dispatch-create-outcome.ts";
-import { postReportCreate, savedFailurePost } from "./failure-delivery.ts";
+import {
+  brokerDispatchArtifactPost,
+  readDispatchArtifactLogin,
+} from "./dispatch-keyed-artifact.ts";
+import { verifyDispatchProxySession } from "./dispatch-keyed-post.ts";
+import { failureCreateRoute, recoverFailureCreate, savedFailurePost } from "./failure-delivery.ts";
 import type { ReportAttempt, ReportConfig } from "./failure-report.ts";
 import { asObject, field, listField, stringField } from "./json.ts";
+import { artifactCreateBody, artifactCreateReceipt, readArtifactBySlug } from "./record-doc.ts";
 import { assertFailureReportDestination, REPORT_ISSUE } from "./report-destination.ts";
 import { reportUnknownDispatchCreate } from "./report-unknown-create.ts";
 import { queueFailureForWake } from "./report-wake-queue.ts";
-import { WakeDeadlineExceeded } from "./wake-deadline.ts";
+import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
 
 export const REPORT_DOCUMENT_VERSION = 1;
 
@@ -52,6 +65,39 @@ async function readDocument(path: string) {
   return dispatchApiAnswer(read.code, read.stdout, read.stderr);
 }
 
+async function reportArtifactTransport(config: ReportConfig, previousPaths: readonly string[]) {
+  const credentials = config.credentials;
+  const secret = credentials && credentialFor({ credentials }, "dispatch", "write");
+  const origin = process.env.DISPATCH_URL?.trim();
+  if (!secret || !origin || !credentials) {
+    throw new Error("Dispatch report upload requires its configured write credential and origin");
+  }
+  const sessionOptions = { runtime: dispatchKeyedRuntime, timeoutMs: 30_000 };
+  const options = {
+    ...sessionOptions,
+    origin,
+    secret,
+    expectedOwner: config.owner.email,
+    grantTtlMs: credentials.grant_ttl,
+    reason: "Write an owner proxy failure report document.",
+    legacyPaths: previousPaths,
+  };
+  const login = await readDispatchArtifactLogin(options);
+  const upload = brokerDispatchArtifactPost(options);
+  return {
+    login,
+    verifySession: (session: string) => verifyDispatchProxySession(sessionOptions, session),
+    post: (attempt: DispatchCreateAttempt) =>
+      upload({
+        path: attempt.endpoint,
+        key: attempt.key,
+        body: { ...attempt.body, actor: attempt.actor },
+        login: attempt.login,
+        beforeSpawn: attempt.beforeSpawn,
+      }),
+  };
+}
+
 async function ensureReportDocument(
   config: ReportConfig,
   destination: string,
@@ -61,34 +107,32 @@ async function ensureReportDocument(
   const issue = REPORT_ISSUE.exec(destination)?.[1];
   if (!issue) throw new Error("A full-list document requires a Dispatch issue");
   const { key, name, slug, content } = document;
-  const path = `/api/v1/issues/${issue}/artifacts`;
-  const result = await recoverDispatchCreate(
-    path,
+  const route = await failureCreateRoute(issue, key, "artifacts");
+  const body = artifactCreateBody(name, content);
+  const result = await recoverFailureCreate(
+    route,
     key,
-    { name, content },
+    body,
     {
-      post: (attempt) => postReportCreate(path, attempt),
+      cutover: {
+        previousPaths: route.previousPaths,
+        finalBody: () => body,
+      },
+      directReceipt: (receipt) => artifactCreateReceipt(receipt, { issue }, slug, name),
       async readReceipt({ body, actor }) {
-        const artifact = await readDocument(`${path}/${encodeURIComponent(slug)}`);
-        if (
-          artifact.status === 404 &&
-          stringField(artifact.body, "error").startsWith("ARTIFACT_NOT_FOUND:")
-        ) {
-          return "";
-        }
-        const id = stringField(artifact.body, "id");
-        if (
-          artifact.status !== 200 ||
-          !id ||
-          field(artifact.body, "issue_key") !== issue ||
-          field(artifact.body, "kind") !== "doc" ||
-          field(artifact.body, "slug") !== slug ||
-          field(artifact.body, "name") !== body.name
-        ) {
+        let artifact: Record<string, unknown> | null;
+        try {
+          artifact = await readArtifactBySlug(readDocument, { issue }, slug, destination);
+        } catch (error) {
+          if (!(error instanceof Unreadable)) throw error;
+          checkWakeDeadline();
           return null;
         }
+        if (!artifact) return "";
+        const id = stringField(artifact, "id");
+        if (artifact.name !== body.name) return null;
         const version = await readDocument(
-          `/api/v1/artifacts/${encodeURIComponent(id)}/versions/${REPORT_DOCUMENT_VERSION}`
+          `/api/v2/artifacts/${encodeURIComponent(id)}/versions/${REPORT_DOCUMENT_VERSION}`
         );
         const authors = listField(version.body, "authors");
         if (
@@ -102,7 +146,8 @@ async function ensureReportDocument(
         }
         return id;
       },
-    }
+    },
+    () => reportArtifactTransport(config, route.previousPaths)
   );
   const target = `${destination}/artifact/${slug}`;
   if (result.status === "unknown") {

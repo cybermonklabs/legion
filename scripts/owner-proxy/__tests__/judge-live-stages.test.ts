@@ -24,6 +24,9 @@ const movedCut = "2026-01-02T00:59:59.999999Z";
 const newEvidenceAt = "2026-01-02T00:30:00.000Z";
 const newEvidence = {
   id: "01222222-1111-4222-8333-999999999999",
+  issue_key: "TEST-42",
+  ask_id: null,
+  reply_to: null,
   author: { id: "owner@example.test" },
   body: "The queue has capacity after the review.",
   created_at: newEvidenceAt,
@@ -38,6 +41,7 @@ const revisedQuestion = "Can we keep the existing queue after the capacity revie
 const sensitive = "The proposed step opens an outside account.";
 const title = "Build queue selection";
 const currentPrinciple = "Prefer the existing build queue while it has capacity.";
+const principleId = "01222222-1111-4222-8333-eeeeeeeeeeee";
 const alwaysAsk = "approve a purchase over the configured limit";
 const projectSpec = "dispatch://TEST/artifact/spec-queue-md";
 const projectSpecId = "01222222-1111-4222-8333-555555555555";
@@ -410,14 +414,35 @@ const fixtures: LiveStageFixture[] = [
       const dispatch = join(directory, "dispatch");
       const shellText = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
       const events = [
-        { id: 102, seq: 2, type: "ask.edited", created_at: ask.edited_at, payload: ask },
-        { id: 101, seq: 1, type: "ask.opened", created_at: ask.created_at, payload: ask },
+        {
+          id: 102,
+          seq: 2,
+          type: "ask.edited",
+          issue_key: "TEST-42",
+          created_at: ask.edited_at,
+          payload: ask,
+        },
+        {
+          id: 101,
+          seq: 1,
+          type: "ask.opened",
+          issue_key: "TEST-42",
+          created_at: ask.created_at,
+          payload: ask,
+        },
       ];
       const movedEvents = [
-        { id: 103, seq: 3, type: "ask.handed_back", created_at: movedAt, payload: ask },
+        {
+          id: 103,
+          seq: 3,
+          type: "ask.handed_back",
+          issue_key: "TEST-42",
+          created_at: movedAt,
+          payload: ask,
+        },
         ...events,
       ];
-      const eventPage = (items: typeof events) => ({ items, total: null, next: null });
+      const eventPage = (items: typeof events) => ({ items, next: null });
       await Promise.all([
         writeFile(dispatch, "#!/bin/sh\nexit 127\n", { mode: 0o700 }),
         writeFile(
@@ -464,52 +489,53 @@ const refusedIssueReads = [];
 function dispatchRead(path) {
   const url = new URL(path, "http://localhost");
   const asOf = url.searchParams.get("as_of");
+  const hasQuery = (fields) => {
+    const entries = Object.entries(fields);
+    return url.searchParams.size === entries.length + Number(asOf !== null) &&
+      entries.every(([key, value]) =>
+        url.searchParams.getAll(key).length === 1 && url.searchParams.get(key) === value);
+  };
   switch (url.pathname) {
-    case "/api/v1/issues/TEST-43/artifacts/principles":
+    case "/api/v2/artifacts": {
+      const row = hasQuery({ issue: "TEST-43", slug: "principles" })
+        ? {
+            id: "${principleId}",
+            project: "TEST",
+            issue_key: "TEST-43",
+            slug: "principles",
+            kind: "doc",
+            latest_version: asOf === null ? 2 : 1,
+          }
+        : asOf !== null && hasQuery({ project: "TEST", issue: "none", slug: "spec-queue-md" })
+          ? {
+              id: "${projectSpecId}",
+              project: "TEST",
+              issue_key: null,
+              kind: "doc",
+              slug: "spec-queue-md",
+              name: "spec-queue.md",
+              latest_version: 2,
+            }
+          : undefined;
+      if (!row) break;
+      return { items: [row], total: 1, next: null };
+    }
+    case "/api/v2/artifacts/${principleId}":
+      if (!hasQuery({ include: "text,blocks" })) break;
       return {
-        id: "01222222-1111-4222-8333-eeeeeeeeeeee",
-        project: "TEST",
-        issue_key: "TEST-43",
-        slug: "principles",
-      };
-    case "/api/v1/artifacts/01222222-1111-4222-8333-eeeeeeeeeeee/text":
-      return asOf === null
-        ? { version: 2, markdown: ${JSON.stringify(currentPrinciple)} }
-        : { version: 1, markdown: "The previous build queue policy." };
-    case "/api/v1/projects/TEST/artifacts/spec-queue-md":
-      if (!url.search) break;
-      return {
-        id: ${JSON.stringify(projectSpecId)},
-        project: "TEST",
-        issue_key: null,
+        id: "${principleId}",
         kind: "doc",
-        slug: "spec-queue-md",
-        name: "spec-queue.md",
+        version: asOf === null ? 2 : 1,
+        markdown: asOf === null ? ${JSON.stringify(currentPrinciple)} : "The previous build queue policy.",
+        blocks: [],
       };
-    case "/api/v1/artifacts/${projectSpecId}/events":
-      if (!url.search) break;
-      return ${JSON.stringify(
-        fixture.issueSpec
-          ? [
-              {
-                seq: 1,
-                type: "artifact.approved",
-                created_at: "2025-12-20T12:00:00.000Z",
-                payload: {
-                  artifact_id: projectSpecId,
-                  version: 2,
-                  kind: "person",
-                  actor: { kind: "user", id: "owner@example.test" },
-                },
-              },
-            ]
-          : []
-      )};
-    case "/api/v1/artifacts/${projectSpecId}/versions/2":
-      if (!url.search.startsWith("?blocks=true&as_of=")) break;
+    case "/api/v2/artifacts/${projectSpecId}":
+      if (asOf === null || !hasQuery({ version: "2", include: "text,blocks" })) break;
       return ${JSON.stringify({
-        number: 2,
-        created_at: "2025-12-19T12:00:00.000Z",
+        id: projectSpecId,
+        kind: "doc",
+        version: 2,
+        selected_version: { number: 2, created_at: "2025-12-19T12:00:00.000Z" },
         markdown: provision,
         blocks: [{ id: "restore", type: "paragraph", from: 0, to: Buffer.byteLength(provision) }],
       })};
@@ -540,7 +566,8 @@ function dispatchRead(path) {
       }
       return snapshot;
     }
-    case "/api/v1/issues/TEST-42": {
+    case "/api/v2/issues/TEST-42": {
+      if (!hasQuery({})) break;
       const beforeOpening = asOf !== null && Date.parse(asOf) < Date.parse(arrived);
       return {
         key: "TEST-42",
@@ -563,14 +590,41 @@ function dispatchRead(path) {
       }];
       return { items: rows.slice(offset, offset + 1), total: 2, limit: 1, offset };
     }
-    case "/api/v1/issues/TEST-42/comments": {
+    case "/api/v2/comments": {
+      if (!hasQuery({ issue: "TEST-42" })) break;
       const comment = ${JSON.stringify(newEvidence)};
-      if (!change) return [];
-      if (!existsSync(transition)) writeFileSync(transition, "updated");
-      return asOf === null || Date.parse(asOf) >= Date.parse(comment.created_at) ? [comment] : [];
+      if (change && !existsSync(transition)) writeFileSync(transition, "updated");
+      const items = change && (asOf === null || Date.parse(asOf) >= Date.parse(comment.created_at))
+        ? [comment]
+        : [];
+      return { items, total: items.length, next: null };
     }
     case "/api/v2/events": {
-      if (!approval || url.searchParams.get("issue") !== "TEST-42") break;
+      if (asOf !== null && hasQuery({ artifact: "${projectSpecId}", sort: "-id", limit: "100" })) {
+        return ${JSON.stringify({
+          items: fixture.issueSpec
+            ? [
+                {
+                  id: 91,
+                  seq: 1,
+                  type: "artifact.approved",
+                  created_at: "2025-12-20T12:00:00.000Z",
+                  artifact_id: projectSpecId,
+                  actor: { kind: "user", id: "owner@example.test" },
+                  payload: {
+                    artifact_id: projectSpecId,
+                    version: 2,
+                    kind: "person",
+                    actor: { kind: "user", id: "owner@example.test" },
+                  },
+                },
+              ]
+            : [],
+          next: null,
+        })};
+      }
+      const types = "ask.opened,ask.handed_back,ask.edited,ask.asked_of";
+      if (!approval || !hasQuery({ issue: "TEST-42", sort: "-id", types })) break;
       const page = (change || ${approvalScenario === "hand-back-after-verdict"}) && existsSync(transition)
         ? ${JSON.stringify(eventPage(movedEvents))}
         : ${JSON.stringify(eventPage(events))};
@@ -579,29 +633,53 @@ function dispatchRead(path) {
       }
       return page;
     }
-    case "/api/v1/artifacts/${approvalDocument.artifact_id}/versions/2":
-      if (!approval) break;
-      return { number: 2, markdown: ${JSON.stringify(fixture.issueSpec ? statement : "The build queue policy.")} };
-    case "/api/v1/search":
-      if (scenario === "later issue title" && url.searchParams.get("q") === "prior build queue") {
+    case "/api/v2/artifacts/${approvalDocument.artifact_id}/versions/2":
+      if (!approval || !hasQuery({})) break;
+      return {
+        number: 2,
+        created_at: "2025-12-19T12:00:00.000Z",
+        markdown: ${JSON.stringify(fixture.issueSpec ? statement : "The build queue policy.")},
+      };
+    case "/api/v2/search":
+      if (asOf === null || !hasQuery({ q: "prior build queue" })) break;
+      if (scenario === "later issue title") {
         return {
-          results: [
+          items: [
             { kind: "comment", id: "01222222-1111-4222-8333-666666666666", snippet: ${JSON.stringify(sensitive)} },
             { kind: "comment", id: "01222222-1111-4222-8333-777777777777", snippet: "Independent precedent" },
             { kind: "document", id: "01222222-1111-4222-8333-888888888888", snippet: "Use a new queue" },
           ],
-          total: 3, offset: 0, limit: 20,
+          total: 3, next: null,
         };
       }
+      if (decisionList) {
+        return {
+          items: [{ kind: "ask", id: "${contraryAskId}", ask: { answer: { user: ${JSON.stringify(contraryAnswer.user)} } } }],
+          total: 1,
+          next: null,
+        };
+      }
+      break;
+    case "/api/v2/comments/01222222-1111-4222-8333-666666666666":
+      if (scenario !== "later issue title" || asOf === null || !hasQuery({})) break;
       return {
-        results: decisionList
-          ? [{ kind: "ask", id: "${contraryAskId}", ask: { answer: { user: ${JSON.stringify(contraryAnswer.user)} } } }]
-          : [],
+        id: "01222222-1111-4222-8333-666666666666",
+        issue_key: "TEST-42",
+        ask_id: "${askId}",
+        reply_to: null,
+        body: ${JSON.stringify(sensitive)},
+        replies: [],
       };
-    case "/api/v1/comments/01222222-1111-4222-8333-666666666666":
-      return { comment: { id: "01222222-1111-4222-8333-666666666666", ask_id: "${askId}" } };
-    case "/api/v1/comments/01222222-1111-4222-8333-777777777777":
-      return { comment: { id: "01222222-1111-4222-8333-777777777777", ask_id: null } };
+    case "/api/v2/comments/01222222-1111-4222-8333-777777777777":
+      if (scenario !== "later issue title" || asOf === null || !hasQuery({})) break;
+      return {
+        id: "01222222-1111-4222-8333-777777777777",
+        issue_key: "TEST-42",
+        ask_id: null,
+        reply_to: null,
+        body: "Independent precedent",
+        replies: [],
+      };
   }
   throw new Error("Unexpected Dispatch fixture path: " + path);
 }
@@ -635,7 +713,7 @@ function dispatchProcess(cmd) {
     }
     const notice = cut && url.pathname === "/api/v2/issues/TEST-42/asks"
       ? "Left out at " + cut + ": " + (url.searchParams.get("offset") === "0" ? "/items/*/anchor/block_id" : "nothing") + "\\n"
-      : cut && url.pathname.startsWith("/api/v2/asks")
+      : cut
         ? "Left out at " + cut + ": nothing\\n"
         : "";
     return result(0, JSON.stringify(dispatchRead(cmd[3])) + "\\n", notice);
@@ -690,10 +768,11 @@ async function prompt(request, send) {
         throw new Error("Unexpected requests after the issue history was unavailable: " +
           JSON.stringify({ expected: expectedRefusals, actual: newReads }));
       const search = await tools.get("decision_dispatch_read").execute("search", {
-        path: "/api/v1/search?q=prior+build+queue"
+        path: "/api/v2/search?q=prior+build+queue"
       });
       const page = JSON.parse(search.content[0].text);
-      if (page.results.length !== 3 || !page.results.some(row => row.snippet === "Independent precedent"))
+      if (page.items.length !== 3 || page.total !== 3 || page.next !== null ||
+          !page.items.some(row => row.snippet === "Independent precedent"))
         throw new Error("Unrelated search evidence or search pagination was lost");
       if (JSON.stringify(page).includes(${JSON.stringify(sensitive)}) || JSON.stringify(page).includes("Use a new queue"))
         throw new Error("The current ask reached Decision Support in a historical search snippet");
@@ -713,8 +792,8 @@ async function prompt(request, send) {
         const { content } = await tools.get("decision_dispatch_read").execute("prior-queue", { path });
         return JSON.parse(content[0].text);
       };
-      const search = await read("/api/v1/search?q=prior+build+queue");
-      const hit = search.results.find(({ id }) => id === "${contraryAskId}");
+      const search = await read("/api/v2/search?q=prior+build+queue");
+      const hit = search.items.find(({ id }) => id === "${contraryAskId}");
       if (!hit) throw new Error("The contrary decision is missing from the search");
       const prior = await read("/api/v2/asks/" + hit.id);
       if (prior.answer.user !== ${JSON.stringify(contraryAnswer.user)} ||
@@ -964,7 +1043,8 @@ const preparePacket = ${
           ? `async (work) => {
   const packetRoot = await mkdtemp(${JSON.stringify(join(directory, "queued-packet-"))});
   const askPath = "/api/v2/asks/${askId}";
-  const issuePath = "/api/v1/issues/TEST-42";
+  const issuePath = "/api/v2/issues/TEST-42";
+  const commentsPath = "/api/v2/comments?issue=TEST-42";
   const ask = ${JSON.stringify({ ...ask, ref: item })};
   const arrival = ${JSON.stringify(arrived)};
   const cutoff = ${JSON.stringify(cut)};
@@ -972,7 +1052,7 @@ const preparePacket = ${
     ["facts", askPath, undefined, ask],
     ["facts", askPath, arrival, ask],
     ["facts", issuePath, cutoff, ${JSON.stringify({ key: "TEST-42", title })}],
-    ["facts", issuePath + "/comments", cutoff, []],
+    ["facts", commentsPath, cutoff, { items: [], total: 0, next: null }],
     ["argument", askPath, arrival, ask],
     ["closing", askPath, undefined, ask],
   ];
@@ -984,7 +1064,7 @@ const preparePacket = ${
         "), expected (" + [expectedPhase, expectedPath, expectedCutoff].join(", ") + ")"
       );
     }
-    if (markPreparation && phase === "facts" && path === issuePath + "/comments")
+    if (markPreparation && phase === "facts" && path === commentsPath)
       await markPreparation();
     return response;
   };
