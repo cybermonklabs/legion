@@ -939,6 +939,23 @@ func TestAConsumerDrillServiceIsAnsweredWithTheDrillGrant(t *testing.T) {
 	require.Equal(t, Decision{Name: "consumer-drill/" + account, Grant: natsgrant.ConsumerDrill(), Expires: expires, Drawn: true}, decision)
 }
 
+func TestACutoverOperatorIsAnsweredWithExactlyTheCutoverGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	const account = "system:serviceaccount:dispatch:dispatch-cutover-operator"
+	services, err := config.ParseNATSServices("cutover-operator/-/*="+account, boot.Settings{})
+	require.NoError(t, err)
+	expires := now.Add(time.Hour)
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"cutover-token": {account: account, issued: now, expiry: expires},
+	})}
+	decision, err := Decide(t.Context(), deps, services, serviceRequest("cutover-token"))
+	require.NoError(t, err)
+	require.Equal(t, Decision{Name: "cutover-operator/" + account, Grant: natsgrant.ControllerCutoverOperator(), Expires: expires, Drawn: true}, decision)
+	require.Equal(t, []string{"envoy.dispatch.controller-projection.*"}, decision.Grant.Publish)
+	require.Equal(t, []string{"envoy.dispatch.controller-projection-reply.*"}, decision.Grant.Subscribe)
+}
+
 func TestASessionMoveServiceIsAnsweredWithTheMoveGrant(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -1148,7 +1165,9 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Equal(t, "edge-listener/"+machineID, services[0].Name())
 	grant := serviceGrant(services[0])
 	require.Equal(t, edgeAnswer(t, machineID, services[0].Projects...), grant)
-	require.Contains(t, grant.Publish, "envoy.roles.v1.successors.listener.host%2Eexample%2Einternal")
+	require.Contains(t, grant.Subscribe, "envoy.dispatch.edge-controller-claim-reply.host%2Eexample%2Einternal.*")
+	require.Contains(t, grant.Subscribe, "envoy.controller-feed.intake-answers.host%2Eexample%2Einternal.*")
+	require.NotContains(t, grant.Publish, "envoy.roles.v1.successors.listener.host%2Eexample%2Einternal")
 	durable := bus.ListenerDurable(machineID)
 	require.Equal(t, "listener-host%2Eexample%2Einternal", durable)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)

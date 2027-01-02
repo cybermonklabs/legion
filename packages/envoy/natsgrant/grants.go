@@ -72,6 +72,7 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, jetStre
 		"HeldAPI(StepDown())": HeldAPI(StepDown()),
 
 		"HeldClientsOperator()":              HeldClientsOperator(),
+		"ControllerCutoverOperator()":        ControllerCutoverOperator(),
 		"OperatorHeldIn(" + bus.Stream + ")": OperatorHeldIn([]string{bus.Stream}),
 		"OperatorReleasedIn(released)":       OperatorReleasedIn(RoleServiceStores()),
 		"WithFlowControlDeny(HoldProbe())":   WithFlowControlDeny(HoldProbe()),
@@ -128,6 +129,11 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, jetStre
 			return nil, err
 		}
 		grants["RoleListener("+id+", "+listenerContext+")"] = roleListener
+		roleDispatchListener, err := RoleDispatchListener(id, scope)
+		if err != nil {
+			return nil, err
+		}
+		grants["RoleDispatchListener("+id+", "+listenerContext+")"] = roleDispatchListener
 	}
 	return grants, nil
 }

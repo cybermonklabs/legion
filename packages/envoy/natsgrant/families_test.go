@@ -12,6 +12,7 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslevel"
 )
@@ -76,6 +77,20 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"notifications.envoy.deliver.>", "notifications.envoy.deliver.>", writers(edge)},
 		{"notifications.envoy.relayreply.>", "notifications.envoy.relayreply.>", edge},
 		{"notifications.envoy.notice.>", "notifications.envoy.notice.>", writers([]string{"kind:catchup-store", "kind:role-storage", "kind:role-move"})},
+		{"envoy.dispatch.marked-expiry.v1", "envoy.dispatch.marked-expiry.v1", writers(nil)},
+		{"envoy.controller-feed.receipt.>", "envoy.controller-feed.receipt.>", sessionListeners},
+		{"notifications.envoy.kept.delivery-permit.>", "notifications.envoy.kept.delivery-permit.>", writers(nil)},
+		{"notifications.envoy.kept.delivery-duplicate.>", "notifications.envoy.kept.delivery-duplicate.>", writers(nil)},
+		{"envoy.dispatch.controller-delivery.*", "envoy.dispatch.controller-delivery.*", writers(nil)},
+		{"envoy.dispatch.controller-delivery-reply.*", "envoy.dispatch.controller-delivery-reply.*", []string{"Dispatch", "static:dispatch", "static:dispatch-stg"}},
+		{"envoy.dispatch.edge-controller-claim.*.*", "envoy.dispatch.edge-controller-claim.*.*", writers(edge)},
+		{"envoy.dispatch.edge-controller-claim-reply.>", "envoy.dispatch.edge-controller-claim-reply.>", sessionListeners},
+		{"envoy.controller-feed.intake.*.*", "envoy.controller-feed.intake.*.*", writers(edge)},
+		{"envoy.controller-feed.intake-answers.>", "envoy.controller-feed.intake-answers.>", []string{"Listener", "WebhookListener", "static:gke", "static:envoy-hub"}},
+		{"envoy.dispatch.controller-projection.*", "envoy.dispatch.controller-projection.*", []string{"ControllerCutoverOperator"}},
+		{"envoy.dispatch.controller-projection-reply.*", "envoy.dispatch.controller-projection-reply.*", []string{"Dispatch", "static:dispatch", "static:dispatch-stg"}},
+		{"envoy.dispatch.historical-mail-floor.v1", "envoy.dispatch.historical-mail-floor.v1", []string{"Dispatch", "static:dispatch", "static:dispatch-stg"}},
+		{"envoy.dispatch.historical-mail-floor-reply.*", "envoy.dispatch.historical-mail-floor-reply.*", []string{"Listener", "WebhookListener", "static:gke", "static:envoy-hub"}},
 		{"notifications.legion.wake", "notifications.legion.wake", writers(nil, "kind:fanout", "kind:role-storage")},
 		{"notifications.legion.*.wake", "notifications.legion.*.wake", writers(nil, "kind:fanout", "kind:role-storage")},
 		{"private.*.notifications.legion.*.wake", "private.*.notifications.legion.*.wake", writers(nil, "kind:fanout", "kind:role-storage")},
@@ -330,12 +345,12 @@ func TestEarlyFamilyExports(t *testing.T) {
 	}
 	require.Equal(t, []string{
 		"AuditDrill", "AuditDrillControl", "AuditRead",
-		"CaptureRead", "CatchupAnswer", "ClickHouse", "ConnectionCut", "ConsumerAge", "ConsumerDrill", "Daemon",
+		"CaptureRead", "CatchupAnswer", "ClickHouse", "ConnectionCut", "ConsumerAge", "ConsumerDrill", "ControllerCutoverOperator", "Daemon",
 		"Dispatch", "DispatchListener", "Edge", "FanoutAnswer",
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldClientsOperator", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
 		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "NativeSession", "OSSVFind", "OSSVFindConsumers",
 		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "OperatorReleasedIn", "Program", "ProofFrontier",
-		"RoleDispatch", "RoleListener", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionPattern", "SessionWatch",
+		"RoleDispatch", "RoleDispatchListener", "RoleListener", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionPattern", "SessionWatch",
 		"StepDown", "Topology", "WakeAdvisories", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
 		"WithinProjects(Daemon)", "kind:broker-wake", "kind:catchup-store", "kind:fanout", "kind:role-storage", "kind:session-move",
 	}, names)
@@ -480,4 +495,30 @@ func TestEarlyFamilyDenyWritesInNoListOfItsCaller(t *testing.T) {
 	require.Greater(t, len(denied.SubscribeDeny), 1)
 	require.Equal(t, []string{"a.>", "unread"}, publish)
 	require.Equal(t, []string{"b.>", "unread"}, subscribe)
+}
+
+func TestOnlyTheCutoverOperatorMayAskForAProjectionInstall(t *testing.T) {
+	const family = bus.ControllerProjectionOperatorPrefix + "*"
+	require.Equal(t, "envoy.dispatch.controller-projection.*", family)
+	writers := 0
+	for _, builder := range natsgrant.Builders() {
+		if builder.Name == "ControllerCutoverOperator" {
+			writers++
+			require.False(t, natsgrant.PassesFamily(builder.Grant, family), "the cutover operator cannot ask a worker")
+			require.Equal(t, []string{bus.ControllerProjectionReplyPrefix + "*"}, builder.Grant.Subscribe)
+			continue
+		}
+		require.True(t, natsgrant.PassesFamily(builder.Grant, family), "%s may ask a worker for a projection install", builder.Name)
+	}
+	require.Equal(t, 1, writers, "Builders() holds no ControllerCutoverOperator")
+	entry, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, "m", storeWords, true, nil)
+	require.NoError(t, err)
+	for name, grant := range map[string]natsgrant.Permissions{"DispatchStaged": natsgrant.DispatchStaged(), "the dispatch entry": entry} {
+		require.True(t, natsgrant.PassesFamily(grant, family), "%s may ask a worker for a projection install", name)
+		require.Contains(t, grant.Subscribe, family, "%s hears no request of the cutover operator", name)
+		require.Contains(t, grant.Publish, bus.ControllerProjectionReplyPrefix+"*", "%s cannot answer the cutover operator", name)
+	}
+	dispatch := natsgrant.Dispatch("m", storeWords)
+	require.NotContains(t, dispatch.Subscribe, family, "dispatch-grant.json changes")
+	require.NotContains(t, dispatch.Publish, bus.ControllerProjectionReplyPrefix+"*", "dispatch-grant.json changes")
 }

@@ -32,7 +32,10 @@ func TestEachDeclaredStoreHasItsServers(t *testing.T) {
 	for _, store := range topology.Declared() {
 		streams = append(streams, store.Name())
 	}
-	require.ElementsMatch(t, []string{"ENVOY_MAILBOXES", "KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_session_records"}, onNativeServers(t, streams))
+	require.ElementsMatch(t, []string{
+		"ENVOY_MAILBOXES", "ENVOY_ROLE_MAILBOXES_0", "ENVOY_ROLE_MAILBOXES_1", "ENVOY_ROLE_MAILBOXES_2", "ENVOY_ROLE_MAILBOXES_3",
+		"KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_role_leases", "KV_envoy_role_outcomes", "KV_envoy_role_succession", "KV_envoy_session_records",
+	}, onNativeServers(t, streams))
 }
 
 func TestOnlyTheRoleGroupsOfTheRoleServiceStandBesideTheLog(t *testing.T) {
@@ -59,11 +62,13 @@ func TestEachStreamOfTheReadServicesGrantHasItsServers(t *testing.T) {
 	require.Equal(t, []string{"ENVOY_MAILBOXES", "KV_envoy_fanout", "KV_envoy_session_records"}, onNativeServers(t, streams))
 }
 
-func TestTheKeptNoticesStandBesideTheLog(t *testing.T) {
+func TestTheNewStoresStandBesideTheLog(t *testing.T) {
 	t.Parallel()
-	servers, err := topology.ServersOf("ENVOY_KEPT_NOTICES")
-	require.NoError(t, err)
-	require.Equal(t, topology.LogServers, servers)
+	for _, stream := range []string{topology.ControllerFeedReceiptsStream, topology.KeptNoticesStream} {
+		servers, err := topology.ServersOf(stream)
+		require.NoError(t, err, stream)
+		require.Equal(t, topology.LogServers, servers, stream)
+	}
 }
 
 func TestEachStreamThatFanoutReadsHasItsServers(t *testing.T) {

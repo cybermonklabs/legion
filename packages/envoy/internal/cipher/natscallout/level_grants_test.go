@@ -31,7 +31,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 		config.NATSOSSVFind: "OSSVFind", config.NATSOSSVFindConsumers: "OSSVFindConsumers", config.NATSTopology: "Topology",
 		config.NATSIntakeReceiver: "IntakeReceiver", config.NATSMeasure: "Measure", config.NATSJSRead: "JSRead",
 		config.NATSStepDown: "StepDown", config.NATSProbe: "HoldProbe", config.NATSConsumerAge: "ConsumerAge",
-		config.NATSConsumerDrill: "ConsumerDrill", config.NATSCaptureRead: "CaptureRead", config.NATSAuditRead: "AuditRead",
+		config.NATSConsumerDrill: "ConsumerDrill", config.NATSCutoverOperator: "ControllerCutoverOperator", config.NATSCaptureRead: "CaptureRead", config.NATSAuditRead: "AuditRead",
 		config.NATSAuditDrill: "AuditDrill", config.NATSAuditDrillControl: "AuditDrillControl",
 		config.NATSBrokerWake: "kind:" + natsgrant.KindBrokerWake, config.NATSRoleStorage: "kind:" + natsgrant.KindRoleStorage,
 		config.NATSRoleService: "RoleService", config.NATSCatchupStore: "kind:" + natsgrant.KindCatchupStore, config.NATSCatchupAnswer: "CatchupAnswer",
@@ -43,7 +43,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	}
 	unissued := []string{
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldDaemon", "HeldSession", "Host", "ListenerHost", "NativeSession", "Program",
-		"RoleDispatch", "RoleListener", "RolePassListener", "RoleSession", "SessionPattern", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
+		"RoleDispatch", "RoleDispatchListener", "RoleListener", "RolePassListener", "RoleSession", "SessionPattern", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
 	}
 	type grant struct {
 		builder string

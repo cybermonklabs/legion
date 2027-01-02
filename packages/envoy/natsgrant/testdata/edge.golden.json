@@ -4,7 +4,10 @@
   "publish": [
     "notifications.agent.>",
     "notifications.role.PRIV.>",
+    "envoy.dispatch.edge-controller-claim.PRIV.m",
+    "envoy.controller-feed.intake.PRIV.m",
     "notifications.legion.PRIV.reports",
+    "envoy.dispatch.edge-controller-claim.state.m",
     "notifications.envoy.deliver.*",
     "notifications.envoy.relayreply.>",
     "notifications.envoy.resume.>",
@@ -90,13 +93,14 @@
     "$KV.envoy_presence._listeners",
     "envoy.private.direct_send.handled.*.*.*.*.*.*",
     "$JS.API.STREAM.INFO.KV_envoy_transfers",
-    "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
-    "envoy.roles.v1.successors.listener.m"
+    "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"
   ],
   "subscribe": [
     "_INBOX_envoy_edge_m.>",
     "notifications.envoy.deliver.*",
-    "notifications.envoy.relayreply.m.>"
+    "notifications.envoy.relayreply.m.>",
+    "envoy.dispatch.edge-controller-claim-reply.m.*",
+    "envoy.controller-feed.intake-answers.m.*"
   ],
   "publish_deny": [
     "notifications.dispatch.>",

@@ -201,6 +201,22 @@
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
+    "pattern": "notifications.envoy.kept.delivery-permit.>",
+    "writers": ["listener", "webhook-listener", "dispatch-listener", "dispatch-outbox"],
+    "except": [],
+    "class": "may-join",
+    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
+  },
+  {
+    "pattern": "notifications.envoy.kept.delivery-duplicate.>",
+    "writers": ["listener", "webhook-listener", "dispatch-listener", "dispatch-outbox"],
+    "except": [],
+    "class": "may-join",
+    "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
+  },
+  {
     "pattern": "notifications.envoy.resume.>",
     "writers": ["listener", "webhook-listener", "edge-listener"],
     "except": [],

@@ -35,6 +35,15 @@ func (n RoleMailStream) Prefix() string {
 	return native.RoleMailboxPrefix + strconv.Itoa(int(n)) + "."
 }
 
+func holdsRoleMail(stream string) bool {
+	for n := range RoleMailStreams {
+		if n.Name() == stream {
+			return true
+		}
+	}
+	return false
+}
+
 // HoldBarrier is the subject of the message with which the held operator marks in the stream where a hold
 // began. It is no copy: it has two words after the prefix.
 func (n RoleMailStream) HoldBarrier() string { return n.Prefix() + "hold.barrier" }

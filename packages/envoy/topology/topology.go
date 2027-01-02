@@ -10,11 +10,13 @@
 package topology
 
 import (
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -46,6 +48,12 @@ const (
 	CICopiesSubjects    = cievidence.CopiesSubjects
 	CIReceiptsStream    = cievidence.ReceiptsStream
 	CIReceiptsSubjects  = cievidence.ReceiptsSubjects
+	// ControllerFeedReceiptsStream holds a receipt after the controller's host writes a feed.
+	ControllerFeedReceiptsStream = "ENVOY_CONTROLLER_FEED_RECEIPTS"
+	// ControllerFeedReceiptPrefix begins the subjects keyed by each accepted feed.
+	ControllerFeedReceiptPrefix = "envoy.controller-feed.receipt."
+	// ControllerFeedReceiptSubjects is the receipt stream's full subject family.
+	ControllerFeedReceiptSubjects = ControllerFeedReceiptPrefix + ">"
 	// MergeStateBucket holds the merge-state reads owed to pull requests with a subscribed session
 	// (internal/mergestate). It has no age: its records must outlive the expiring CI observations.
 	MergeStateBucket = "envoy_merge_state"
@@ -58,6 +66,11 @@ const (
 	// at the one-hour gone horizon by the bucket's age. The listener and the read service of session
 	// heartbeats (cmd/catchup) write it.
 	PresenceBucket = "envoy_presence"
+	// MarkedExpirySubject is a listener's marked expiry notice of a parked role copy, a second
+	// subject of KeptNoticesStream outside the ordinary notification stream.
+	MarkedExpirySubject = "envoy.dispatch.marked-expiry.v1"
+	// MarkedExpiryDurable is the sole consumer of marked expiry notices, on KeptNoticesStream.
+	MarkedExpiryDurable = "dispatch-marked-expiries"
 )
 
 // RecoveryMetadataPrefix starts each metadata key that an operator's recovery writes on a store that
@@ -292,6 +305,22 @@ func Declared() []Store {
 		intake[0],
 		intake[1],
 		{
+			Stream: &nats.StreamConfig{
+				Name:              ControllerFeedReceiptsStream,
+				Subjects:          []string{ControllerFeedReceiptSubjects},
+				Storage:           nats.FileStorage,
+				Replicas:          3,
+				Retention:         nats.LimitsPolicy,
+				Discard:           nats.DiscardNew,
+				MaxAge:            contracts.DeliveryDuplicateWindow,
+				MaxMsgsPerSubject: 1,
+				MaxBytes:          controllerFeedReceiptsMaxBytes,
+			},
+			Source: "dispatch://INFRA-9487/artifact/spec@v20; the byte limit is controllerFeedReceiptsLimit's",
+			Limit:  controllerFeedReceiptsLimit(),
+		},
+		keptNotices(),
+		{
 			Bucket: &nats.KeyValueConfig{
 				Bucket:   MergeStateBucket,
 				History:  1,
@@ -319,6 +348,7 @@ func Declared() []Store {
 			Stream: presenceStream(),
 			Source: `dispatch://INFRA-7053/spec@v74, R9 ("The bucket removes presence at the one-hour gone horizon") and "Presence, positions and the legacy bridge": the bucket's name, its key form <sid>.<instance>, and its refusal of rollup headers and subject delete markers; the row's place here, dispatch://INFRA-7055/comment/03a97980-779e-4722-a9ec-273edaee8370`,
 		},
+		transfers(),
 		SessionRecords(),
 		{
 			Stream: &nats.StreamConfig{
@@ -376,7 +406,7 @@ func Declared() []Store {
 			}},
 			Source: "dispatch://INFRA-7055/comment/8b434892-9453-4e25-9e84-f7bddd80d437",
 		},
-	}, append(fanoutStores(), mailboxes())...)
+	}, slices.Concat(fanoutStores(), []Store{mailboxes()}, roleServiceStores())...)
 }
 
 func presenceStream() *nats.StreamConfig {
@@ -413,10 +443,11 @@ func (s Store) CarriesStreamID() bool {
 	case native.MailboxStream,
 		"KV_" + PrivateProjectsBucket,
 		"KV_" + SessionRecordsBucket,
+		"KV_" + native.TransfersBucket,
 		"KV_" + native.FanoutBucket:
 		return true
 	}
-	return false
+	return holdsRoleMail(s.Name())
 }
 
 func bucketStream(kv *nats.KeyValueConfig) nats.StreamConfig {

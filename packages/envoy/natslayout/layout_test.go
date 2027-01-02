@@ -23,45 +23,47 @@ var declaredSteps = []Step{StepFirstHold, StepContainment}
 const handledWebhookStream = "KV_envoy_webhook_handled"
 
 var containmentHolders = map[string]string{
-	"ENVOY_NOTIFICATIONS":         "JETSTREAM",
-	"ENVOY_HOLD_BARRIER":          "JETSTREAM",
-	"ENVOY_MAILBOXES":             "MAILBOXES",
-	"ENVOY_ROLE_MAILBOXES_0":      "MAILBOXES",
-	"ENVOY_ROLE_MAILBOXES_1":      "MAILBOXES",
-	"ENVOY_ROLE_MAILBOXES_2":      "MAILBOXES",
-	"ENVOY_ROLE_MAILBOXES_3":      "MAILBOXES",
-	"KV_envoy_interests":          "LEGACY",
-	"KV_envoy_sessions":           "LEGACY",
-	"KV_envoy_known_sessions":     "LEGACY",
-	"KV_legion_agents":            "LEGACY",
-	"KV_envoy_dpop_proofs":        "LEGACY",
-	"KV_envoy_roles":              "ROLECLAIMS",
-	"KV_envoy_ci_state":           "CISTATE",
-	"KV_envoy_merge_state":        "CISTATE",
-	"KV_envoy_private_projects":   "CISTATE",
-	"ENVOY_INTAKE_DELIVERIES":     "STORE",
-	"OBJ_envoy_intake_bodies":     "STORE",
-	"KV_envoy_role_leases":        "ROLELEASES",
-	"KV_envoy_role_succession":    "ROLESUCCESSION",
-	"KV_envoy_role_groups":        "STORE",
-	"KV_envoy_role_groups_copy":   "STORE",
-	"KV_envoy_role_outcomes":      "STORE",
-	"KV_envoy_presence":           "PRESENCE",
-	"KV_envoy_webhook_redelivery": "REDELIVERY",
-	"KV_envoy_listener":           "STORE",
-	"KV_envoy_last_seen":          "STORE",
-	"KV_envoy_refusals":           "STORE",
-	"ENVOY_MEASURE":               "STORE",
-	"KV_legion_tasks":             "STORE",
-	"ENVOY_CI_EVENTS":             "STORE",
-	"ENVOY_CI_COPIES":             "STORE",
-	"ENVOY_CI_RECEIPTS":           "STORE",
-	"KV_envoy_fanout":             "STORE",
-	"KV_envoy_fanout_liveness":    "STORE",
-	"KV_envoy_session_consumers":  "STORE",
-	"KV_envoy_consumer_repairs":   "STORE",
-	"KV_envoy_session_records":    "STORE",
-	"KV_envoy_transfers":          "STORE",
+	"ENVOY_NOTIFICATIONS":            "JETSTREAM",
+	"ENVOY_HOLD_BARRIER":             "JETSTREAM",
+	"ENVOY_MAILBOXES":                "MAILBOXES",
+	"ENVOY_ROLE_MAILBOXES_0":         "MAILBOXES",
+	"ENVOY_ROLE_MAILBOXES_1":         "MAILBOXES",
+	"ENVOY_ROLE_MAILBOXES_2":         "MAILBOXES",
+	"ENVOY_ROLE_MAILBOXES_3":         "MAILBOXES",
+	"KV_envoy_interests":             "LEGACY",
+	"KV_envoy_sessions":              "LEGACY",
+	"KV_envoy_known_sessions":        "LEGACY",
+	"KV_legion_agents":               "LEGACY",
+	"KV_envoy_dpop_proofs":           "LEGACY",
+	"KV_envoy_roles":                 "ROLECLAIMS",
+	"KV_envoy_ci_state":              "CISTATE",
+	"KV_envoy_merge_state":           "CISTATE",
+	"KV_envoy_private_projects":      "CISTATE",
+	"ENVOY_INTAKE_DELIVERIES":        "STORE",
+	"OBJ_envoy_intake_bodies":        "STORE",
+	"KV_envoy_role_leases":           "ROLELEASES",
+	"KV_envoy_role_succession":       "ROLESUCCESSION",
+	"KV_envoy_role_groups":           "STORE",
+	"KV_envoy_role_groups_copy":      "STORE",
+	"KV_envoy_role_outcomes":         "STORE",
+	"KV_envoy_presence":              "PRESENCE",
+	"KV_envoy_webhook_redelivery":    "REDELIVERY",
+	"KV_envoy_listener":              "STORE",
+	"KV_envoy_last_seen":             "STORE",
+	"KV_envoy_refusals":              "STORE",
+	"ENVOY_MEASURE":                  "STORE",
+	"KV_legion_tasks":                "STORE",
+	"ENVOY_CI_EVENTS":                "STORE",
+	"ENVOY_CI_COPIES":                "STORE",
+	"ENVOY_CI_RECEIPTS":              "STORE",
+	"KV_envoy_fanout":                "STORE",
+	"KV_envoy_fanout_liveness":       "STORE",
+	"KV_envoy_session_consumers":     "STORE",
+	"KV_envoy_consumer_repairs":      "STORE",
+	"KV_envoy_session_records":       "STORE",
+	"KV_envoy_transfers":             "STORE",
+	"ENVOY_KEPT_NOTICES":             "STORE",
+	"ENVOY_CONTROLLER_FEED_RECEIPTS": "STORE",
 }
 
 var containmentWords = map[string]string{
@@ -1089,6 +1091,7 @@ func TestTheRecordsOfMovesCrossAsTheMoveToolsCallsAndTheListenersTwoReadsAlone(t
 		"$JS.API.STREAM.INFO.KV_envoy_session_consumers":    "KV_envoy_session_consumers",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers": "KV_envoy_session_consumers",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_interests":         "KV_envoy_interests",
+		"$JS.API.STREAM.INFO.KV_envoy_known_sessions":       "KV_envoy_known_sessions",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions":    "KV_envoy_known_sessions",
 		"$JS.API.STREAM.INFO.KV_envoy_fanout":               "KV_envoy_fanout",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_fanout":            "KV_envoy_fanout",
@@ -1169,6 +1172,7 @@ var writerFamilyRows = []struct {
 	{"notifications.envoy.mailbox.role.3.*.*.*", "ENVOY_ROLE_MAILBOXES_3", []string{"ROLE"}},
 	{"notifications.envoy.kept.daemon.>", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 	{"notifications.envoy.kept.expired.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS", "ROLE"}},
+	{"envoy.dispatch.marked-expiry.v1", "ENVOY_KEPT_NOTICES", []string{"CLIENTS"}},
 	{"notifications.envoy.notice.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS"}},
 	{"notifications.envoy.notice.*.*", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 }
@@ -1392,7 +1396,11 @@ func TestEachRightOfAListenerOnTheRoleServiceHasARouteAtEveryStep(t *testing.T) 
 				t.Parallel()
 				scope, err := natsgrant.RoleListenerScope(machine, projects == nil, projects)
 				require.NoError(t, err)
-				rights, err := natsgrant.RoleListener(machine, scope)
+				callsOf := natsgrant.RoleListener
+				if kind == natsgrant.KindDispatchListener {
+					callsOf = natsgrant.RoleDispatchListener
+				}
+				rights, err := callsOf(machine, scope)
 				require.NoError(t, err)
 				entry, err := natsgrant.ListenerEntry(kind, machine, StoreAccountWords(), projects == nil, projects)
 				require.NoError(t, err)

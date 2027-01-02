@@ -50,6 +50,30 @@
   {
     "kind": "listener",
     "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.delivery-permit.p1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.delivery-duplicate.d1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "envoy.dispatch.marked-expiry.v1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
+    "subject": "envoy.controller-feed.receipt.r1.5.1.d1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "stored-publish",
     "subject": "notifications.envoy.resume.s1",
     "crosses": true
   },
@@ -285,6 +309,12 @@
     "kind": "listener",
     "operation": "request",
     "subject": "$JS.API.DIRECT.GET.KV_envoy_roles.$KV.envoy_roles.k1",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
+    "subject": "$JS.API.DIRECT.GET.KV_envoy_roles",
     "crosses": true
   },
   {
@@ -623,6 +653,30 @@
     "kind": "webhook-listener",
     "operation": "stored-publish",
     "subject": "notifications.envoy.kept.expired.r1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.delivery-permit.p1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.delivery-duplicate.d1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "envoy.dispatch.marked-expiry.v1",
+    "crosses": true
+  },
+  {
+    "kind": "webhook-listener",
+    "operation": "stored-publish",
+    "subject": "envoy.controller-feed.receipt.r1.5.1.d1",
     "crosses": true
   },
   {
@@ -1061,6 +1115,18 @@
     "kind": "dispatch",
     "operation": "stored-publish",
     "subject": "notifications.envoy.kept.expired.r1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.delivery-permit.p1",
+    "crosses": true
+  },
+  {
+    "kind": "dispatch",
+    "operation": "stored-publish",
+    "subject": "notifications.envoy.kept.delivery-duplicate.d1",
     "crosses": true
   },
   {
@@ -2523,6 +2589,12 @@
     "steps": ["first-hold"]
   },
   {
+    "kind": "topology",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",
+    "crosses": true
+  },
+  {
     "kind": "consumer-age",
     "operation": "request",
     "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
@@ -2558,6 +2630,25 @@
     "subject": "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
     "crosses": true
   },
+  {
+    "kind": "cutover-operator",
+    "operation": "core-publish",
+    "subject": "envoy.dispatch.controller-projection.release-outbox-w1",
+    "crosses": false
+  },
+  {
+    "kind": "cutover-operator",
+    "operation": "core-publish",
+    "subject": "envoy.dispatch.controller-projection.install-projection-w1",
+    "crosses": false
+  },
+  {
+    "kind": "cutover-operator",
+    "operation": "core-publish",
+    "subject": "envoy.dispatch.controller-projection.verify-projection-w1",
+    "crosses": false
+  },
+
   {
     "kind": "capture-read",
     "operation": "request",
@@ -2622,6 +2713,12 @@
     "kind": "session-move",
     "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_interests",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_known_sessions",
     "crosses": true
   },
   {

@@ -3,7 +3,7 @@
 # must fail: TestEachRowNamesTheAccountsOfItsWriters
 --- a/packages/envoy/natslayout/reviewed/families.json
 +++ b/packages/envoy/natslayout/reviewed/families.json
-@@ -410,9 +410,9 @@
+@@ -426,9 +426,9 @@
      "class": "may-join",
      "writer_accounts": {
        "first-hold": ["CLIENTS", "CATCHUP_STORE", "JETSTREAM"],

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const daemonAccount = "system:serviceaccount:example-ns:example-daemon"
@@ -289,4 +291,142 @@ func TestTheProbeRefusesAWebsocketListsLaterURLAfterAnEmptyEntry(t *testing.T) {
 	require.Equal(t, exitUsage, exit, "stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
 	require.Contains(t, stderr.String(), "natsprobe: --servers: NATS server URL 3 of 3 cannot be read: its path does not parse once decoded")
 	require.NotContains(t, stderr.String(), madeUp, "the refusal quotes the token")
+}
+
+// The runbook's read of a stored controller feed receipt: the topology service's login
+// (natsgrant.Topology), the one operator login with that read, reads it by its subject and by its
+// sequence through the auth service. The JetStream reader (natsgrant.JSRead), which a Legion pod
+// signs in with, and the measurement login, which reads other stored messages, are refused the same
+// read, and the topology login is refused a delete of the receipt and a purge of the stream, which
+// leave it stored.
+func TestNatsprobeReadsAStoredReceiptAsTheTopologyLogin(t *testing.T) {
+	keys := testnats.NewCalloutKeys(t)
+	adminSeed, adminPublic := testnats.User(t)
+	url := testnats.StartWithCallout(t, keys, testnats.StaticUser{NKey: adminPublic, Publish: []string{">"}, Subscribe: []string{">"}})
+	dir := t.TempDir()
+	write := func(name, text string) string {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+		return path
+	}
+	const (
+		readerAccount  = "system:serviceaccount:example-ns:envoy-topology"
+		jsreadAccount  = "system:serviceaccount:example-ns:example-reader"
+		measureAccount = "system:serviceaccount:example-ns:example-measure"
+	)
+	services, err := config.ParseNATSServices("topology/-/*="+readerAccount+" jsread/-/*="+jsreadAccount+" measure/-/*="+measureAccount, boot.Settings{})
+	require.NoError(t, err)
+	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{"fixture-listener"})
+	require.NoError(t, err)
+	stub := ciphertokentest.NewTradeBroker(t, clock.Real())
+	service, err := natscallout.Start(t.Context(), natscallout.Settings{
+		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
+		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
+		Protected: protected,
+	}, natscallout.Deps{Introspect: stub.Introspect, ServiceToken: serviceToken, Now: time.Now, Clock: clock.Real(), Log: slog.New(slog.DiscardHandler)})
+	require.NoError(t, err)
+	t.Cleanup(service.Close)
+	require.NoError(t, service.Ready(testwait.Context(t)))
+
+	admin, err := testnats.ConnectSeed(t, url, adminSeed)
+	require.NoError(t, err)
+	t.Cleanup(admin.Close)
+	js, err := admin.JetStream()
+	require.NoError(t, err)
+	var receipts nats.StreamConfig
+	for _, store := range topology.Declared() {
+		if store.Name() == topology.ControllerFeedReceiptsStream {
+			receipts = *store.Stream
+		}
+	}
+	require.Equal(t, topology.ControllerFeedReceiptsStream, receipts.Name, "topology declares the receipts stream")
+	receipts.Replicas = 1
+	_, err = js.AddStream(&receipts)
+	require.NoError(t, err)
+	receipt, body := topology.ControllerFeedReceiptPrefix+"example-feed", `{"feed":"example-feed"}`
+	stored, err := js.Publish(receipt, []byte(body))
+	require.NoError(t, err)
+
+	now := time.Now()
+	reader := []string{"--service-token-file", write("reader-token", platformToken(readerAccount, now, time.Hour)), "--inbox-prefix", natsgrant.TopologyInbox}
+	jsread := []string{"--service-token-file", write("jsread-token", platformToken(jsreadAccount, now, time.Hour)), "--inbox-prefix", natsgrant.JSReadInbox}
+	measure := []string{"--service-token-file", write("measure-token", platformToken(measureAccount, now, time.Hour)), "--inbox-prefix", natsgrant.MeasureInbox}
+	get := "$JS.API.STREAM.MSG.GET." + topology.ControllerFeedReceiptsStream
+	probe := func(t *testing.T, args ...string) (int, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		exit := run(clock.Real(), nil, append([]string{"--servers", url, "--wait", "10s"}, args...), func(string) string { return "" }, &stdout, &stderr)
+		require.NotContains(t, stdout.String()+stderr.String(), ".unsigned", "the probe prints its token")
+		return exit, stdout.String() + stderr.String()
+	}
+	for _, row := range []struct{ name, data string }{
+		{"by its subject", `{"last_by_subj":"` + receipt + `"}`},
+		{"by its sequence", fmt.Sprintf(`{"seq":%d}`, stored.Sequence)},
+	} {
+		t.Run("the topology login reads the receipt "+row.name, func(t *testing.T) {
+			exit, out := probe(t, append(slices.Clone(reader), "--request", get, "--data", row.data)...)
+			require.Equal(t, exitServed, exit, out)
+			require.Contains(t, out, "connected as service "+readerAccount)
+			prefix := "reply to " + get + ": "
+			at := strings.Index(out, prefix)
+			require.GreaterOrEqual(t, at, 0, out)
+			line, _, _ := strings.Cut(out[at+len(prefix):], "\n")
+			var answer struct {
+				Message *struct {
+					Subject string `json:"subject"`
+					Seq     uint64 `json:"seq"`
+					Data    []byte `json:"data"`
+				} `json:"message"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(line), &answer), line)
+			require.NotNil(t, answer.Message, line)
+			require.Equal(t, receipt, answer.Message.Subject)
+			require.Equal(t, stored.Sequence, answer.Message.Seq)
+			require.Equal(t, body, string(answer.Message.Data))
+		})
+	}
+	t.Run("the topology login's read of a receipt that is not stored exits with the error", func(t *testing.T) {
+		exit, out := probe(t, append(slices.Clone(reader), "--request", get, "--data", `{"last_by_subj":"`+topology.ControllerFeedReceiptPrefix+`absent-feed"}`)...)
+		require.Equal(t, exitErrorReply, exit, out)
+		require.Contains(t, out, "answered with an error: 404 (")
+	})
+	t.Run("the topology login without its inbox prefix is refused the inbox and sends no request", func(t *testing.T) {
+		heard, err := admin.SubscribeSync("_INBOX.>")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = heard.Unsubscribe() })
+		require.NoError(t, admin.Flush())
+		bare := []string{"--service-token-file", write("reader-token-bare", platformToken(readerAccount, now, time.Hour))}
+		exit, out := probe(t, append(bare, "--request", get, "--data", `{"last_by_subj":"`+receipt+`"}`)...)
+		require.Equal(t, exitRefused, exit, out)
+		require.Contains(t, out, "refused: Permissions Violation for Subscription to ")
+		reply, err := heard.NextMsg(2 * time.Second)
+		require.ErrorIs(t, err, nats.ErrTimeout, "the request went out after the hub refused its inbox, and its answer went to %v", reply)
+	})
+	for _, row := range []struct {
+		name, account string
+		login         []string
+	}{
+		{"the JetStream reader", jsreadAccount, jsread},
+		{"control: the measurement login", measureAccount, measure},
+	} {
+		t.Run(row.name+", without the read, is refused it", func(t *testing.T) {
+			exit, out := probe(t, append(slices.Clone(row.login), "--request", get, "--data", `{"last_by_subj":"`+receipt+`"}`)...)
+			require.Equal(t, exitRefused, exit, out)
+			require.Contains(t, out, "connected as service "+row.account)
+			require.Contains(t, out, `refused: Permissions Violation for Publish to "`+get+`"`)
+		})
+	}
+	for _, row := range []struct{ name, subject, data string }{
+		{"a delete of the receipt", "$JS.API.STREAM.MSG.DELETE." + topology.ControllerFeedReceiptsStream, fmt.Sprintf(`{"seq":%d}`, stored.Sequence)},
+		{"a purge of the stream", "$JS.API.STREAM.PURGE." + topology.ControllerFeedReceiptsStream, `{"filter":"` + receipt + `"}`},
+	} {
+		t.Run("the topology login is refused "+row.name, func(t *testing.T) {
+			exit, out := probe(t, append(slices.Clone(reader), "--request", row.subject, "--data", row.data)...)
+			require.Equal(t, exitRefused, exit, out)
+			require.Contains(t, out, `refused: Permissions Violation for Publish to "`+row.subject+`"`)
+		})
+	}
+	kept, err := js.GetLastMsg(topology.ControllerFeedReceiptsStream, receipt)
+	require.NoError(t, err, "the receipt is stored after the refused delete and purge")
+	assert.Equal(t, body, string(kept.Data))
 }

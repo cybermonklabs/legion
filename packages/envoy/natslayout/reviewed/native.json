@@ -95,7 +95,8 @@
     "consumer-drill",
     "capture-read",
     "session-watch",
-    "wake-advisories"
+    "wake-advisories",
+    "cutover-operator"
   ],
   "services": [
     {
@@ -803,6 +804,132 @@
       "subject": "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.catchup-old-mail.>",
       "answers": "one"
     },
+    {
+      "from": "ROLELEASES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.INFO.KV_envoy_role_leases",
+      "answers": "one"
+    },
+    {
+      "from": "ROLELEASES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.CREATE.KV_envoy_role_leases",
+      "answers": "one"
+    },
+    {
+      "from": "ROLELEASES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.UPDATE.KV_envoy_role_leases",
+      "answers": "one"
+    },
+    {
+      "from": "ROLESUCCESSION",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.INFO.KV_envoy_role_succession",
+      "answers": "one"
+    },
+    {
+      "from": "ROLESUCCESSION",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.CREATE.KV_envoy_role_succession",
+      "answers": "one"
+    },
+    {
+      "from": "ROLESUCCESSION",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.UPDATE.KV_envoy_role_succession",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.INFO.KV_envoy_role_outcomes",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.CREATE.KV_envoy_role_outcomes",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.UPDATE.KV_envoy_role_outcomes",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_0",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.CREATE.ENVOY_ROLE_MAILBOXES_0",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.UPDATE.ENVOY_ROLE_MAILBOXES_0",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_1",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.CREATE.ENVOY_ROLE_MAILBOXES_1",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.UPDATE.ENVOY_ROLE_MAILBOXES_1",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_2",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.CREATE.ENVOY_ROLE_MAILBOXES_2",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.UPDATE.ENVOY_ROLE_MAILBOXES_2",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES_3",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.CREATE.ENVOY_ROLE_MAILBOXES_3",
+      "answers": "one"
+    },
+    {
+      "from": "MAILBOXES",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.UPDATE.ENVOY_ROLE_MAILBOXES_3",
+      "answers": "one"
+    },
     { "from": "STORE", "to": "STEPDOWN", "subject": "$JS.API.INFO", "answers": "read" },
     {
       "from": "STORE",
@@ -1266,6 +1393,16 @@
     },
     {
       "pattern": "notifications.envoy.kept.cursor.>",
+      "writer_accounts": ["CLIENTS"],
+      "capture_account": ""
+    },
+    {
+      "pattern": "notifications.envoy.kept.delivery-permit.>",
+      "writer_accounts": ["CLIENTS"],
+      "capture_account": ""
+    },
+    {
+      "pattern": "notifications.envoy.kept.delivery-duplicate.>",
       "writer_accounts": ["CLIENTS"],
       "capture_account": ""
     },

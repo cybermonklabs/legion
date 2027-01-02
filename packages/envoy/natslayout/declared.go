@@ -278,10 +278,13 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, read, Response{})
 		}
 		b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket, streamedResponse)
+		b.service(holder(kvStream+bus.RoleClaimBucket), ClientsAccount, natsgrant.RolesTogether, streamedResponse)
 		for _, read := range natsgrant.TransferReads() {
 			b.service(holder(kvStream+native.TransfersBucket), ClientsAccount, read, Response{})
 		}
 	}
+	b.service(holder(topology.KeptNoticesStream), ClientsAccount, topology.MarkedExpirySubject, Response{})
+	b.service(holder(topology.ControllerFeedReceiptsStream), ClientsAccount, topology.ControllerFeedReceiptSubjects, Response{Type: ResponseSingleton})
 	for _, family := range clientsFamilies() {
 		b.service(holder(bus.Stream), ClientsAccount, family, Response{})
 	}
@@ -517,7 +520,8 @@ func clientsFamilies() []string {
 		switch subject {
 		case bus.PrivateLegionWakeSubjects():
 		case bus.KeptTopicPrefix + ">":
-			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">", bus.UnseenSessionSubject)
+			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">",
+				bus.ControllerDeliveryPermits+">", bus.ControllerDeliveryDuplicates+">", bus.UnseenSessionSubject)
 		case contracts.LegionNoticeTopicPrefix + ">":
 			families = append(families,
 				bus.LegionWakeTopic,
@@ -599,7 +603,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 		natsgrant.KindDispatch, natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
 		natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
 		natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe, natsgrant.KindConsumerAge,
-		natsgrant.KindConsumerDrill, natsgrant.KindWakeAdvisories,
+		natsgrant.KindConsumerDrill, natsgrant.KindWakeAdvisories, natsgrant.KindCutoverOperator,
 	} {
 		p = append(p, place(kind, natscred.ServiceUser, ClientsAccount))
 	}

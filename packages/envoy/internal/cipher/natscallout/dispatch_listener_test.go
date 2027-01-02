@@ -122,12 +122,17 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		{"the-spent-proofs", keys("envoy_dpop_proofs"), true, false},
 		{"the-refusal-history", append(calls("KV_envoy_refusals", "INFO", "CREATE", "UPDATE"), "$KV.envoy_refusals.refusal.listener-example-dispatch.digest.ses_a"), true, false},
 		{"the-create-of-the-last-seen-records", calls("KV_envoy_last_seen", "CREATE"), true, false},
+		{"the-question-about-a-mailboxs-floor", []string{"envoy.dispatch.historical-mail-floor.v1"}, true, false},
 
 		{"a-listeners-calls-to-the-role-service", []string{
 			"envoy.roles.v1.send.listener.example-dispatch." + dispatchListenerContext, "envoy.roles.v1.claim.listener.example-dispatch." + dispatchListenerContext,
 			"envoy.roles.v1.release.listener.example-dispatch." + dispatchListenerContext, "envoy.roles.v1.read.listener.example-dispatch." + dispatchListenerContext,
-			"envoy.roles.v1.holders.listener.example-dispatch." + dispatchListenerContext,
+			"envoy.roles.v1.holders.listener.example-dispatch." + dispatchListenerContext, "envoy.roles.v1.successors.listener.example-dispatch",
 		}, false, true},
+		{"the-mail-of-a-role-that-a-session-of-a-listener-holds", []string{
+			"envoy.roles.v1.catchup.listener.example-dispatch." + dispatchListenerContext, "envoy.roles.v1.receipt.listener.example-dispatch." + dispatchListenerContext,
+			"envoy.roles.v1.refuse.listener.example-dispatch." + dispatchListenerContext,
+		}, false, false},
 		{"who-serves-a-role", roleGroupReads, false, true},
 		{"whether-the-role-service-has-its-stores", roleStoreLooks, false, true},
 
@@ -157,6 +162,7 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		{"dispatchs-replies", "_INBOX_envoy.dispatch.example-dispatch.>", "", "_INBOX_envoy.dispatch.example-dispatch.outbox.reply", true, false},
 		{"the-document-rooms", "dispatch.rooms.>", "", "dispatch.rooms.doc-1.relay", true, false},
 		{"the-live-view-of-agents", "agentstream.*.frames", "", "agentstream.ses_a.frames", true, false},
+		{"the-answers-about-a-mailboxs-floor", "envoy.dispatch.historical-mail-floor-reply.*", "", "envoy.dispatch.historical-mail-floor-reply.x", true, false},
 
 		{"a-listeners-replies-from-the-role-service", replies + ".>", "", replies + ".reply", false, true},
 

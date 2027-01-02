@@ -87,7 +87,7 @@ func startHub(t *testing.T, binary string, prepare bool, grants string) *command
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
-	addNotifications(t, js)
+	addUnmade(t, js)
 	h := &commandHub{url: url, adminConn: conn, admin: js, seed: seed,
 		tokenFile:    writeFile(t, tokensDir, listedAccount, listedToken),
 		unlistedFile: writeFile(t, tokensDir, unlistedAccount, unlistedToken),
@@ -109,11 +109,16 @@ func startHub(t *testing.T, binary string, prepare bool, grants string) *command
 	return h
 }
 
-func addNotifications(t *testing.T, js nats.JetStreamContext) {
+func addUnmade(t *testing.T, js nats.JetStreamContext) {
 	t.Helper()
-	_, err := js.AddStream(&nats.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.agent.>"}, Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20, DenyDelete: true, DenyPurge: true})
-	require.NoError(t, err)
-	testnats.AwaitStreamCopies(t, js, "ENVOY_NOTIFICATIONS", 3)
+	for _, config := range []nats.StreamConfig{
+		{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.agent.>"}, Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20, DenyDelete: true, DenyPurge: true},
+		rowOf(t, groupsStream).Config(), rowOf(t, groupsCopy).Config(),
+	} {
+		_, err := js.AddStream(&config)
+		require.NoError(t, err)
+		testnats.AwaitStreamCopies(t, js, config.Name, 3)
+	}
 }
 
 func (h *commandHub) settle(t *testing.T, rows ...topology.Store) {
@@ -157,9 +162,13 @@ func madeLines() []string {
 		"made consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES",
 		"made consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES",
 		"made stream OBJ_envoy_intake_bodies",
+		"made stream ENVOY_CONTROLLER_FEED_RECEIPTS",
+		"made stream ENVOY_KEPT_NOTICES",
+		"made consumer dispatch-marked-expiries on stream ENVOY_KEPT_NOTICES",
 		"made stream KV_envoy_merge_state",
 		"made stream KV_envoy_webhook_redelivery",
 		"made stream KV_envoy_presence",
+		"made stream KV_envoy_transfers",
 		"made stream ENVOY_CI_COPIES",
 		"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
 		"made stream ENVOY_CI_RECEIPTS",

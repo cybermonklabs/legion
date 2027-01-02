@@ -34,9 +34,13 @@ func madeLines() []string {
 		"made consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES",
 		"made consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES",
 		"made stream OBJ_envoy_intake_bodies",
+		"made stream ENVOY_CONTROLLER_FEED_RECEIPTS",
+		"made stream ENVOY_KEPT_NOTICES",
+		"made consumer dispatch-marked-expiries on stream ENVOY_KEPT_NOTICES",
 		"made stream KV_envoy_merge_state",
 		"made stream KV_envoy_webhook_redelivery",
 		"made stream KV_envoy_presence",
+		"made stream KV_envoy_transfers",
 		"made stream KV_envoy_session_records",
 		"made stream ENVOY_CI_COPIES",
 		"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
@@ -48,6 +52,18 @@ func madeLines() []string {
 		made = append(made, fmt.Sprintf("made consumer fanout-rows-%d on stream KV_envoy_fanout", slice))
 	}
 	made = append(made, "made stream KV_envoy_fanout_liveness", "made stream ENVOY_MAILBOXES", "made consumer catchup-old-mail on stream ENVOY_MAILBOXES")
+	made = append(made,
+		"made stream KV_envoy_role_groups",
+		"made stream KV_envoy_role_groups_copy",
+		`stream KV_envoy_role_groups: set metadata.envoy_group_keys from "unwritten" to absent`,
+		"made stream KV_envoy_role_leases",
+		"made stream KV_envoy_role_succession",
+		"made stream KV_envoy_role_outcomes",
+		"made stream ENVOY_ROLE_MAILBOXES_0",
+		"made stream ENVOY_ROLE_MAILBOXES_1",
+		"made stream ENVOY_ROLE_MAILBOXES_2",
+		"made stream ENVOY_ROLE_MAILBOXES_3",
+	)
 	for slice := range 8 {
 		made = append(made, fmt.Sprintf("made consumer fanout-log-%d on stream ENVOY_NOTIFICATIONS", slice),
 			fmt.Sprintf("made consumer fanout-oldlog-%d on stream ENVOY_NOTIFICATIONS", slice))
@@ -234,7 +250,9 @@ func stepApplyCheck(t *testing.T, h *hub) {
 func stepDeclaredSettings(t *testing.T, h *hub) {
 	var ciEventsBytes int64
 	var fanoutMsgSize int32
+	declared := map[string]nats.StreamConfig{}
 	for _, row := range topology.Declared() {
+		declared[row.Name()] = row.Config()
 		switch row.Name() {
 		case "ENVOY_CI_EVENTS":
 			ciEventsBytes = row.Config().MaxBytes
@@ -296,6 +314,15 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Zero(t, got.SubjectDeleteMarkerTTL, "subject delete marker")
 			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
 		}},
+		{"KV_envoy_transfers", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_transfers.>"}, got.Subjects, "subjects")
+			require.NotEmpty(t, got.Metadata[bus.StreamIDMetadataKey], "identity")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Zero(t, got.MaxAge, "age")
+			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
+			require.EqualValues(t, 1<<30, got.MaxBytes, "byte limit")
+			require.EqualValues(t, 98_445, got.MaxMsgSize, "message size")
+		}},
 		{"KV_envoy_session_records", func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"$KV.envoy_session_records.>"}, got.Subjects, "subjects")
 			require.NotEmpty(t, got.Metadata[bus.StreamIDMetadataKey], "identity")
@@ -327,6 +354,26 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.True(t, got.AllowDirect)
 			require.Zero(t, got.MaxAge)
 			require.EqualValues(t, 3181<<20, got.MaxBytes)
+		}},
+		{"ENVOY_CONTROLLER_FEED_RECEIPTS", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{topology.ControllerFeedReceiptSubjects}, got.Subjects, "subjects")
+			require.Equal(t, nats.LimitsPolicy, got.Retention, "retention")
+			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
+			require.Equal(t, 72*time.Hour, got.MaxAge, "age")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "one receipt for each feed")
+			require.Equal(t, declared[topology.ControllerFeedReceiptsStream].MaxBytes, got.MaxBytes, "byte limit")
+			require.Positive(t, got.MaxBytes, "byte limit")
+		}},
+		{topology.KeptNoticesStream, func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{topology.KeptNoticesSubjects, topology.MarkedExpirySubject}, got.Subjects, "both subjects")
+			require.Equal(t, nats.LimitsPolicy, got.Retention, "retention")
+			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
+			require.Equal(t, 72*time.Hour, got.MaxAge, "age")
+			require.Equal(t, 72*time.Hour, got.Duplicates, "duplicates")
+			require.Equal(t, declared[topology.KeptNoticesStream].MaxMsgs, got.MaxMsgs, "message limit")
+			require.Equal(t, declared[topology.KeptNoticesStream].MaxBytes, got.MaxBytes, "byte limit")
+			require.Positive(t, got.MaxBytes, "byte limit")
+			require.True(t, got.DenyDelete, "deny delete")
 		}},
 		{"ENVOY_CI_COPIES", func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"envoy.ci.copies.>"}, got.Subjects)
@@ -384,7 +431,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 	for _, stream := range streams {
 		names = append(names, stream.name)
 	}
-	require.ElementsMatch(t, append(names, bus.Stream), admin.streamNames(t), "the streams the hub holds after default apply")
+	require.ElementsMatch(t, slices.Concat(names, natsgrant.RoleServiceStores(), []string{bus.Stream}), admin.streamNames(t), "the streams the hub holds after default apply")
 	for _, stream := range streams {
 		t.Run(stream.name, func(t *testing.T) {
 			probe := reader
