@@ -109,15 +109,17 @@ func runNeedsOf(nodes []*Node, context inlineContext, fused, misflanked bool) ru
 }
 
 func splitsCodeFence(nodes []*Node) bool {
-	for index := range len(nodes) - 1 {
-		if nodes[index].Type != "text" || !HasMark(nodes[index], "inlineCode") || nodes[index+1].Type != "text" || !HasMark(nodes[index+1], "inlineCode") {
+	var content codeContent
+	for _, node := range slices.Backward(nodes) {
+		if !isCodeText(node) {
+			content = codeContent{}
 			continue
 		}
-		fence, padded := inlineCodeFence(nodes, index)
-		ownFence, ownPadded := inlineCodeFence(nodes[index:index+1], 0)
-		if fence != ownFence || padded != ownPadded {
+		own, joined := codeContent{}.behind(node.Text), content.behind(node.Text)
+		if joined.longestRun != own.longestRun || joined.padded() != own.padded() {
 			return true
 		}
+		content = joined
 	}
 	return false
 }

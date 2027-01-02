@@ -251,3 +251,71 @@ func TestEachLinksBracketsAreThoseOfAWalkOverItsLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestEachCodeTextsFenceIsThatOfTheJoinedCode(t *testing.T) {
+	t.Parallel()
+	random := rand.New(rand.NewPCG(7430, 80))
+	pieces := []string{"", "", "a", "`", "``", " ", "\n", "a`", "`a", " a", "a ", "\u00a0"}
+	type answer struct{ padded, joined, split bool }
+	seen := map[answer]int{}
+	for range 20_000 {
+		nodes := make([]*Node, 1+random.IntN(6))
+		for at := range nodes {
+			switch random.IntN(12) {
+			case 0:
+				nodes[at] = &Node{Type: "hardbreak"}
+			case 1:
+				nodes[at] = typedText("`")
+			default:
+				nodes[at] = typedText(pieces[random.IntN(len(pieces))]+pieces[random.IntN(len(pieces))], Mark{Type: "inlineCode"})
+			}
+		}
+		codes, split := &codeContents{nodes: nodes}, false
+		for index, node := range nodes {
+			if !isCodeText(node) {
+				continue
+			}
+			ownFence, ownPadded := codeFenceByJoining(nodes[index : index+1])
+			fence, padded := codeFenceByJoining(nodes[index:])
+			split = split || fence != ownFence || padded != ownPadded
+			if own := codes.contentFrom(index, true); own.fence() != ownFence || own.padded() != ownPadded {
+				t.Fatalf("code text %d of %q alone has the fence %q, padded %t, want %q, %t", index, textsOf(nodes), own.fence(), own.padded(), ownFence, ownPadded)
+			}
+			if all := codes.contentFrom(index, false); all.fence() != fence || all.padded() != padded {
+				t.Fatalf("code text %d of %q has the fence %q, padded %t, want %q, %t", index, textsOf(nodes), all.fence(), all.padded(), fence, padded)
+			}
+			seen[answer{padded: padded, joined: index+1 < len(nodes) && isCodeText(nodes[index+1]), split: split}]++
+		}
+		if got := splitsCodeFence(nodes); got != split {
+			t.Fatalf("splitsCodeFence of %q is %t, want %t", textsOf(nodes), got, split)
+		}
+	}
+	for _, padded := range []bool{false, true} {
+		for _, split := range []bool{false, true} {
+			if count := seen[answer{padded: padded, joined: true, split: split}]; count < 1_000 {
+				t.Errorf("the draws hold %d joined code texts with padded %t and split %t, want at least 1,000", count, padded, split)
+			}
+		}
+	}
+}
+
+func textsOf(nodes []*Node) []string {
+	var texts []string
+	for _, node := range nodes {
+		texts = append(texts, node.Type+" "+node.Text)
+	}
+	return texts
+}
+
+func codeFenceByJoining(nodes []*Node) (fence string, padded bool) {
+	var content strings.Builder
+	for _, node := range nodes {
+		if !isCodeText(node) {
+			break
+		}
+		content.WriteString(node.Text)
+	}
+	value := content.String()
+	return strings.Repeat("`", longestRun(value, '`')+1),
+		strings.HasPrefix(value, "`") || strings.HasSuffix(value, "`") || CodeSpanPadded(value)
+}
