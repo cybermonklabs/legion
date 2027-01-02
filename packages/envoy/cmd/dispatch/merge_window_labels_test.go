@@ -750,3 +750,12 @@ func TestTheBrokerProbeCapsKeepTheRulingsValues(t *testing.T) {
 			brokerStartupProbeCap, brokerRecoverySpacing, brokerHourlyRecovery)
 	}
 }
+
+func newMergeWindowLabels(ctx context.Context, broker *brokertokens.Client, app *auth.AppConfig, apiBase string, gated []string, options ...githubapp.Option) (mergewindow.LabelWrites, error) {
+	probes := newMergeBrokerProbes(broker, apiBase, clock.Real(), slog.Default())
+	labels, err := newMergeWindowLabelsWith(ctx, probes, app, gated, options...)
+	if err == nil {
+		probes.startRecovery(ctx)
+	}
+	return labels, err
+}

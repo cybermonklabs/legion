@@ -1812,3 +1812,12 @@ func TestMergeBotProfilesSetting(t *testing.T) {
 		})
 	}
 }
+
+func openMergeBotWriter(ctx context.Context, c clock.Clock, boot bootConfig, app *auth.AppConfig, repos []string, broker *brokertokens.Client, log *slog.Logger, options ...githubapp.Option) (mergeBotWriter, error) {
+	probes := newMergeBrokerProbes(broker, boot.GitHubAPIBase, c, log)
+	writer, err := openMergeBotWriterWith(ctx, probes, boot, app, repos, options...)
+	if err == nil {
+		probes.startRecovery(ctx)
+	}
+	return writer, err
+}

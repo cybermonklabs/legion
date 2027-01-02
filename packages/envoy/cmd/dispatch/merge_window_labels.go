@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -27,15 +25,6 @@ func ciGateWithoutBroker(gated []string) error {
 		return nil
 	}
 	return errors.New("DISPATCH_MERGE_WINDOW_CI_GATE names repositories, and no secrets broker is set (DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL, DISPATCH_BROKER_CA_FILE, DISPATCH_BROKER_SERVICE_ACCOUNT): the label is written through its GITHUB_MERGE_WINDOW_LABEL profile")
-}
-
-func newMergeWindowLabels(ctx context.Context, broker *brokertokens.Client, app *auth.AppConfig, apiBase string, gated []string, options ...githubapp.Option) (mergewindow.LabelWrites, error) {
-	probes := newMergeBrokerProbes(broker, apiBase, clock.Real(), slog.Default())
-	labels, err := newMergeWindowLabelsWith(ctx, probes, app, gated, options...)
-	if err == nil {
-		probes.startRecovery(ctx)
-	}
-	return labels, err
 }
 
 func newMergeWindowLabelsWith(ctx context.Context, probes *mergeBrokerProbes, app *auth.AppConfig, gated []string, options ...githubapp.Option) (mergewindow.LabelWrites, error) {
