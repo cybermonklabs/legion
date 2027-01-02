@@ -135,6 +135,7 @@ go_test(
         "departure_review_adapter_test.go",
         "drain_test.go",
         "ended_jobs_export_test.go",
+        "ended_jobs_order_test.go",
         "fixed_size_test.go",
         "github_inputs_test.go",
         "group_database_time_test.go",

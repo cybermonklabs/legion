@@ -54,7 +54,7 @@ func TestStagingMissingRecordedRunUsesStartCancelBoundAndCooldown(t *testing.T) 
 		if got := r.first(t); got.Cancels["start"] != n-1 {
 			t.Fatalf("missing run cancelled before its grace: %+v", got)
 		}
-		if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '31 minutes', build_read_at=now()-interval '31 minutes' where staging=$1 and n=$2`, s.ID, n); err != nil {
+		if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '32 minutes', build_read_at=now()-interval '32 minutes' where staging=$1 and n=$2`, s.ID, n); err != nil {
 			t.Fatal(err)
 		}
 		r.step(t)
@@ -91,7 +91,7 @@ func TestStagingMissingRecordedRunUsesStartCancelBoundAndCooldown(t *testing.T) 
 	}
 }
 
-// A run read that fails invents no loss of a bound run, also 31 minutes after its last good read;
+// A run read that fails invents no loss of a bound run, also 32 minutes after its last good read;
 // the control: once the read answers without the run, the run is lost as the work "start".
 func TestStagingUnreadableRunListingDoesNotInventAStartCancel(t *testing.T) {
 	t.Parallel()
@@ -102,7 +102,7 @@ func TestStagingUnreadableRunListingDoesNotInventAStartCancel(t *testing.T) {
 	if len(s.Pushes) != 1 || s.Pushes[0].Run != 100 {
 		t.Fatalf("the push did not bind its run: %+v", s)
 	}
-	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '31 minutes', build_read_at=now()-interval '31 minutes' where staging=$1`, s.ID); err != nil {
+	if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '32 minutes', build_read_at=now()-interval '32 minutes' where staging=$1`, s.ID); err != nil {
 		t.Fatal(err)
 	}
 	r.g.noRuns = true

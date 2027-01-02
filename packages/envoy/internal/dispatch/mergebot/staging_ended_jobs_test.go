@@ -503,8 +503,10 @@ func TestStagingJobCleanupChecksABoundedNumberOfJobsAtEachStep(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			r, tester, s, parts := queuedPartsRig(t)
-			if len(parts) < 2 {
-				t.Fatalf("UNKNOWN: the ended run left the Jobs %v; want two or more, so a bound can show", parts)
+			ended := maps.Clone(parts)
+			maps.Copy(ended, jobsOfPush(t, r, s, 1, mergebot.BuildRolePlan))
+			if len(ended) < 2 {
+				t.Fatalf("UNKNOWN: the ended run left the Jobs %v; want two or more, so a bound can show", ended)
 			}
 			tester = managerGivesNoAnswer(t, tester)
 			r.b.BuildTester = tester
@@ -512,20 +514,21 @@ func TestStagingJobCleanupChecksABoundedNumberOfJobsAtEachStep(t *testing.T) {
 			wantRanAgain(t, r, mergebot.BuildServiceWork, mergebot.PushRunsAgain)
 			mergebot.FailBuildManagerGetsForTest(t, tester, nil)
 			mergebot.LimitEndedJobsForTest(t, tester, c.perStep, c.budget)
-			for step := 1; step <= len(parts); step++ {
+			wantOnManager(t, r, tester, ended, "UNKNOWN: a Job of the ended run before its cleanup")
+			for step := 1; step <= len(ended); step++ {
 				r.step(t)
 				on := mergebot.BuildManagerJobsForTest(t, tester)
 				left := 0
-				for name := range parts {
+				for name := range ended {
 					if _, kept := on[name]; kept {
 						left++
 					}
 				}
-				if left != len(parts)-step {
-					t.Fatalf("after cleanup step %d, %d of the %d Jobs of the ended run are on the manager; want %d; logs %s", step, left, len(parts), len(parts)-step, r.logs.String())
+				if left != len(ended)-step {
+					t.Fatalf("after cleanup step %d, %d of the %d Jobs of the ended run, its plan Job and part Jobs, are on the manager; want %d; logs %s", step, left, len(ended), len(ended)-step, r.logs.String())
 				}
 			}
-			wantJobsDeleted(t, r, tester, s, 1, parts)
+			wantJobsDeleted(t, r, tester, s, 1, ended)
 		})
 	}
 	t.Run("a Job whose deletes keep failing, first in the journal's order, holds back no other", func(t *testing.T) {

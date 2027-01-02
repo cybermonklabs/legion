@@ -230,10 +230,11 @@ func TestMergeBotStagingKeepsACompletedJobComplete(t *testing.T) {
 
 // A Job whose delete the bot refused (refusal), and whose completion the journal does not hold, does
 // not show as running: it shows as lost, with the reason of its first refusal. A run whose result is
-// none, a delete that the bot sent and the Job's own loss each give their reason before it. The
-// controls: a completion before the refusal shows as complete, a refusal of a name that the journal
-// binds to no run of the push leaves the Job running, and so does a Job with neither a refusal nor a
-// delete.
+// none, a delete that the bot sent and the Job's own loss each give their reason before it. A refusal
+// recorded under the Job's name, where the journal binds that name to the Job's run, as a refusal
+// whose read of the journal failed, is the Job's too. The controls: a completion before the refusal
+// shows as complete, a refusal of a name that the journal binds to no run of the push leaves the Job
+// running, and so does a Job with neither a refusal nor a delete.
 func TestMergeBotStagingShowsARefusedDeleteAsLost(t *testing.T) {
 	t.Parallel()
 	const none, many = "the manager holds no Job with the run token of this create 10m0s after its intent",
@@ -254,6 +255,9 @@ func TestMergeBotStagingShowsARefusedDeleteAsLost(t *testing.T) {
 		{"deleted_then_refused", "lost", "the bot deleted the Job", []mergebot.BuildEvent{
 			{Kind: mergebot.BuildJobDeleted, Job: "plan", Name: "plan-x", UID: "uid-m"}, refusal("the manager holds no Job of this name")}},
 		{"refused_then_lost_keeps_the_loss_reason", "lost", lost, []mergebot.BuildEvent{refusal(none), {Kind: mergebot.BuildJobLost, Job: "plan", Reason: lost}}},
+		{"refused_by_its_bound_name", "lost", "the journal could not be read: timeout", []mergebot.BuildEvent{
+			{Kind: mergebot.BuildJobCreated, Job: "plan", Name: "plan-x", UID: "uid-m"},
+			{Kind: mergebot.BuildRefusal, Job: "plan-x", Name: "plan-x", Reason: "the journal could not be read: timeout"}}},
 		{"control_complete_then_refused", "complete", "", []mergebot.BuildEvent{complete, refusal(none)}},
 		{"control_refusal_of_an_unbound_name", "running", "", []mergebot.BuildEvent{
 			{Kind: mergebot.BuildRefusal, Job: "plan-x", Name: "plan-x", Reason: "the manager holds no Job of this name"}}},

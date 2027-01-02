@@ -215,9 +215,9 @@ func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInTheTargetReports(t 
 }
 
 // TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInABuildStaging: a build staging tests a pull
-// request that ranks by VAULT-1. Its push's build run stores a test log, a pod of its worker ends with
-// a container message that names a failed test, the run loses its Job over that log and ends with no
-// result for a missing test output. Once VAULT is private, bob reads on the staging page the run's
+// request that ranks by VAULT-1. Its push's build run stores a test log from its plan Job, a pod of
+// its worker ends with a container message that names a failed test, the run loses its part Job over
+// that log and ends with no result for a missing test output. Once VAULT is private, bob reads on the staging page the run's
 // outcome, its Job, the pod, the container's exit code and the states, but not the result's reason,
 // the Job's lost reason, the stored object's name or the container's message, which name the batch's
 // test. Alice reads the bytes of before, and so does bob while VAULT is public.
@@ -229,6 +229,7 @@ func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInABuildStaging(t *te
 	s := stageRankedForTargetReports(t, db, outsiderRank("VAULT-1"))
 	const testLog = "testlogs/pkg/example_test/test.xml"
 	const job = "mbb-x-1-a-plan"
+	const part = "mbb-x-1-a-p1"
 	const failure = "--- FAIL: " + targetReportFixtureLabel
 	records := mergebotstore.New(db.Pool)
 	for _, event := range []mergebot.BuildEvent{
@@ -239,7 +240,9 @@ func TestAnOutsiderFindsNoTestOfAPrivateProjectsPullRequestInABuildStaging(t *te
 		{Kind: mergebot.BuildPodEnd, Job: job, Worker: "dispatch", Pod: &mergebot.BuildPod{Name: "p", UID: "uid-p", OwnerUID: "uid-w", Phase: "Failed",
 			Ended: []mergebot.BuildContainerEnd{{Name: "test", ExitCode: 3, Message: failure}}}},
 		{Kind: mergebot.BuildEvidence, Job: job, Digest: strings.Repeat("a", 64), Objects: []mergebot.BuildObjectRef{{Name: testLog, Generation: 5, SHA256: "s"}}},
-		{Kind: mergebot.BuildJobLost, Job: job, Reason: "stored object " + testLog + " is truncated"},
+		{Kind: mergebot.BuildJobIntent, Job: part, Token: "t2", Role: mergebot.BuildRolePart, Part: 1, Arch: "amd64"},
+		{Kind: mergebot.BuildJobCreated, Job: part, Name: part + "-r8y3m", UID: "uid-m2"},
+		{Kind: mergebot.BuildJobLost, Job: part, Reason: "stored object " + testLog + " is truncated"},
 		{Kind: mergebot.BuildResult, Result: "none", Reason: "missing test output for " + targetReportFixtureLabel},
 	} {
 		event.Repo, event.Staging, event.Push = s.Repo, s.ID, 1

@@ -626,6 +626,7 @@ func (j *memJournal) BuildJobsToDelete(_ context.Context, repo string) ([]BuildE
 		if !slices.ContainsFunc(j.events[i+1:], func(d BuildEvent) bool {
 			return d.Job == e.Job && d.Name == e.Name && (d.Kind == BuildJobDeleted || d.Kind == BuildRefusal)
 		}) {
+			e.ID = int64(i + 1)
 			out = append(out, e)
 		}
 	}

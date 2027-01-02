@@ -3,6 +3,7 @@ package mergebot
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"maps"
 	"slices"
 	"testing"
@@ -57,6 +58,43 @@ type lossCommitStagings struct {
 func (s *lossCommitStagings) ObserveUnendedTest(context.Context, string, uuid.UUID, int, int64, string, string, *UnendedBuild) (bool, error) {
 	s.beforeCommit()
 	return true, nil
+}
+
+// TestBuildServiceDeletesTheJobOfARefusedCreateWhoseBindingIsNotRecorded: where the journal refuses
+// the record of a create because the push's run ended, and then fails to record the Job's name and
+// UID (BuildJobLost) too, the bot deletes the Job all the same, by the name and UID of the create's
+// answer and with that UID as the delete's precondition: the answer shows that the Job is
+// Dispatch's (R18), and no later step could bind its UID again, as the journal holds only the intent.
+func TestBuildServiceDeletesTheJobOfARefusedCreateWhoseBindingIsNotRecorded(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	failed := 0
+	r.jr.mu.Lock()
+	r.jr.refuseAppend = func(e BuildEvent) error {
+		switch {
+		case e.Kind == BuildJobCreated:
+			return ErrBuildRunEnded
+		case e.Kind == BuildJobLost && e.UID != "" && failed == 0:
+			failed++
+			return errors.New("the journal could not record the Job's name and UID")
+		}
+		return nil
+	}
+	r.jr.mu.Unlock()
+	r.now = r.now.Add(time.Second)
+	_, err := r.tester.Read(context.Background(), r.s, r.push, r.now)
+	r.jr.mu.Lock()
+	failures := failed
+	r.jr.mu.Unlock()
+	r.mgr.mu.Lock()
+	defer r.mgr.mu.Unlock()
+	if failures != 1 || len(r.mgr.creates) != 1 {
+		t.Fatalf("UNKNOWN: %d failed records of a Job's name and UID, and creates %v; want one of each (read error %v)", failures, r.mgr.creates, err)
+	}
+	if len(r.mgr.jobs) != 0 || !slices.Equal(r.mgr.deletes, []string{r.mgr.creates[0] + "/uid-manager-1"}) {
+		t.Fatalf("deletes %v and Jobs %v after a refused create whose name and UID the journal did not record (read error %v); want the created Job deleted by its name and UID",
+			r.mgr.deletes, slices.Collect(maps.Keys(r.mgr.jobs)), err)
+	}
 }
 
 // TestBuildServiceLossAtTheTestLimitDeletesAJobCreatedBeforeItsCommit: a bot loses a build at its

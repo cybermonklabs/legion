@@ -126,6 +126,7 @@ type BuildEvent struct {
 	MissingTestOutput   string            `json:"missing_test_output,omitempty"`
 	At                  time.Time
 	RecordedAt          time.Time `json:"-"`
+	ID                  int64     `json:"-"`
 
 	FailedTargetsURL   string `json:",omitempty"`
 	MainFailureWritten bool   `json:",omitempty"`
