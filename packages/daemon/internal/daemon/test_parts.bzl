@@ -114,7 +114,7 @@ _RETRO_WAIT = [
 _TASK_AGENTS = [
     "TestALostKeyedSessionStartsTheNextTaskFreshAndTellsTheArchitectOnce",
     "TestDefaultTestAndReviewRunTogetherOnTwoAgentsAtOneRevision",
-    "TestTwoChecksOfOneKeyTakeTurnsOnItsOneSessionAtOneRevision",
+    "TestTwoChecksOfOneKeyTakeTurnsAndAChangeOfRoleStartsASessionOfItsOwn",
 ]
 
 _ADMISSION_GRANT = [
@@ -126,13 +126,28 @@ _POD_UPDATE_ORDERS = [
     "TestPodUpdateEndsTheRoundForEachPodAndMemberOrder",
 ]
 
-# Each of these tests runs a daemon, a Dispatch server and eight workers, and two together do not fit
-# one small test's 60 s on a busy runner. So each has a part of its own.
+# Each of these tests runs a daemon, a Dispatch server and workers for one task after another (the custom
+# roles tests, one such rig for each of at most three cases, side by side), and two together do not fit one
+# small test's 60 s on a busy runner. In a shard of daemon_test, such a test can start after most of the
+# shard's time is gone. So each has a part of its own.
 _ATTESTATION = {
+    "daemon_custom_plan_roles_test": "TestSelectedCustomPlanRolesAttestTheImplementation",
+    "daemon_custom_repository_roles_refused_test": "TestSelectedCustomRepositoryRolesThatCannotLaunchAreRefused",
+    "daemon_custom_repository_roles_test": "TestSelectedCustomRepositoryRolesAttestTheImplementation",
     "daemon_dependency_swap_x_test": "TestDependencySwapKeepsAttestationTargetsWhenXNeedsTheReport",
     "daemon_dependency_swap_y_test": "TestDependencySwapKeepsAttestationTargetsWhenYNeedsTheReport",
     "daemon_joined_checks_between_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputBetweenItsParts",
     "daemon_joined_checks_first_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputFirst",
+    "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
+}
+
+# Each of these tests runs a daemon rig for each of its three cases, side by side. As one test of twelve
+# cases they took up to 59.4 s in a shard of daemon_test, so each has a part of its own.
+_STOPPED_WAITS = {
+    "daemon_wait_blocker_stopped_around_word_test": "TestAWaitWhoseBlockerFinishesReachesAWorkerStoppedAroundItsWordOnceItIsRetried",
+    "daemon_wait_blocker_stopped_test": "TestAWaitWhoseBlockerFinishesReachesAStoppedWorkerOnceItIsRetried",
+    "daemon_wait_time_stopped_around_word_test": "TestAWaitWhoseTimeComesReachesAWorkerStoppedAroundItsWordOnceItIsRetried",
+    "daemon_wait_time_stopped_test": "TestAWaitWhoseTimeComesReachesAStoppedWorkerOnceItIsRetried",
 }
 
 PART_TESTS = (
@@ -157,6 +172,7 @@ PART_TESTS = (
     + _ADMISSION_GRANT
     + _POD_UPDATE_ORDERS
     + sorted(_ATTESTATION.values())
+    + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
 )
 
@@ -582,6 +598,33 @@ def daemon_test_parts(daemon_test_env):
                 "x86_64",
             ],
             tools = ["jj"],
+        )
+
+    for name, test in _STOPPED_WAITS.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored([test]),
+            ],
+            deadline = 60,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = [
+                "jj",
+                "tmux",
+            ],
         )
 
     go_test_part(

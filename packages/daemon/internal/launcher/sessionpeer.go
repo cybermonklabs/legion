@@ -46,7 +46,15 @@ func requireTraceScope(path string) error {
 
 const PiLegionRoot = "/opt/legion/pi-legion"
 
-const AgentPreloadModule = PiLegionRoot + "/preload/not-dumpable.ts"
+const AgentPreloadModule = imageFiles + "bin/not-dumpable.ts"
+
+func CheckAgentPreload(module string) error {
+	file, err := os.Open(module)
+	if err != nil {
+		return fmt.Errorf("the module that a microVM pod preloads into its agent cannot be read: %w", err)
+	}
+	return file.Close()
+}
 
 func agentPreloadEnv(env []string, preloads bool) []string {
 	env = shimwire.WithoutEnv(env, shimwire.AgentPreloadVariable, shimwire.NotDumpableParentVariable)
