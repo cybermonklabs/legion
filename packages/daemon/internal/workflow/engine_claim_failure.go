@@ -44,7 +44,10 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, e.askRootRanOut(ctx, tx, *issue, fact)
 		}
 		died.Reason = strings.TrimPrefix(died.Reason+rootRestartSentence(*issue, restart), " ")
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
+		if err := e.notice(ctx, tx, issue.Key, died); err != nil || fact.Cause != supervise.CauseDied {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(died))
 	}
 	if fact.Role == claim.RoleArchitect {
 		if !record.InWorkflow(*issue) {
