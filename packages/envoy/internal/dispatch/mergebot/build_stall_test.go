@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -14,11 +15,12 @@ import (
 
 type stallStore struct {
 	*buildStagings
-	journal   *memJournal
-	now       func() time.Time
-	stalled   []string
-	beforeEnd func()
-	claimedAt time.Time
+	journal    *memJournal
+	now        func() time.Time
+	stalled    []string
+	beforeEnd  func()
+	claimedAt  time.Time
+	unendedErr error
 }
 
 // ClaimStagingStep is mergebotstore's claim on the rig's clock: the first bot to ask at least
@@ -40,7 +42,7 @@ func (s *stallStore) RecordBuildRead(_ context.Context, _ string, _ uuid.UUID, n
 }
 
 func (s *stallStore) ObserveUnendedTest(context.Context, string, uuid.UUID, int, int64, string, string, *UnendedBuild) (bool, error) {
-	return true, nil
+	return s.unendedErr == nil, s.unendedErr
 }
 
 func (s *stallStore) EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected StagingProgress, reason, _ string, _ map[int]string) (bool, error) {
@@ -353,18 +355,7 @@ func TestMergeBotBuildStallEndsTheLongerClaimWithItsStaging(t *testing.T) {
 			requireOneBuildStall(t, store, r.stallPass(b), "30 minutes after the send")
 		}},
 		{"third_run_lost_at_its_test_limit", func(t *testing.T, r *buildRig, store *stallStore, b *Bot) {
-			r.s.Pushes = []StagingPush{r.push,
-				{N: 2, Ref: "automation/merge-bot-build/x/2", Reason: PushRunsAgain, SentAt: r.now},
-				{N: 3, Ref: "automation/merge-bot-build/x/3", Reason: PushRunsAgain, SentAt: r.now}}
-			if err := r.jr.AppendBuildEvent(t.Context(), BuildEvent{Repo: r.s.Repo, Staging: r.s.ID, Push: 3, Kind: BuildJobAdmitted,
-				Job: "plan", Worker: rigWorker, At: r.now}); err != nil {
-				t.Fatal(err)
-			}
-			limit, ok := b.testLimit(r.s)
-			if !ok {
-				t.Fatal("the third push has no test limit")
-			}
-			r.now = limit.Add(time.Minute)
+			r.thirdPushPastItsTestLimit(b)
 			if err := r.stallPass(b); err != nil || len(store.stalled) != 0 || !slices.Equal(store.ended, []StagingVerdict{StagingCancelledThrice}) {
 				t.Fatalf("at the third push's test limit: error %v, stalls %q, ends %v; want the staging cancelled three times", err, store.stalled, store.ended)
 			}
@@ -382,5 +373,36 @@ func TestMergeBotBuildStallEndsTheLongerClaimWithItsStaging(t *testing.T) {
 				t.Fatalf("the staging interval after the end, the bot's claim gave %t, %v; want the step", claimed, err)
 			}
 		})
+	}
+}
+
+func (r *buildRig) thirdPushPastItsTestLimit(b *Bot) {
+	r.t.Helper()
+	r.s.Pushes = []StagingPush{r.push,
+		{N: 2, Ref: "automation/merge-bot-build/x/2", Reason: PushRunsAgain, SentAt: r.now},
+		{N: 3, Ref: "automation/merge-bot-build/x/3", Reason: PushRunsAgain, SentAt: r.now}}
+	if err := r.jr.AppendBuildEvent(r.t.Context(), BuildEvent{Repo: r.s.Repo, Staging: r.s.ID, Push: 3, Kind: BuildJobAdmitted,
+		Job: "plan", Worker: rigWorker, At: r.now}); err != nil {
+		r.t.Fatal(err)
+	}
+	limit, ok := b.testLimit(r.s)
+	if !ok {
+		r.t.Fatal("the third push has no test limit")
+	}
+	r.now = limit.Add(time.Minute)
+}
+
+// A loss at the test limit whose write fails gives the failed pass's error beside its own, as the
+// stalled end does, so the log keeps why the pass failed.
+func TestMergeBotBuildLossThatFailsGivesTheFailedPassError(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	store := r.sentStall()
+	b := r.replica(store, nil)
+	r.thirdPushPastItsTestLimit(b)
+	store.unendedErr = errors.New("the database gave no answer to the loss")
+	err := r.stallPass(b)
+	if !errors.Is(err, store.unendedErr) || !strings.Contains(fmt.Sprint(err), "build-service tester") || len(store.ended) != 0 {
+		t.Fatalf("the failed loss gave %v, ends %v; want its error and the failed pass's error, and no end", err, store.ended)
 	}
 }
