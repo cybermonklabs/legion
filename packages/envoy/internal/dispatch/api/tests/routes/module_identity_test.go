@@ -26,6 +26,10 @@ var _ = apitest.AddRows(callerUnadmitted, "callerUnadmitted", map[string]string{
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
+	"GET /api/v2/tokens": {
+		{Name: "a page_token that does not decode", Change: refusalQuery("page_token", "not-a-valid-page-token"), Code: apicode.PageTokenInvalid},
+		{Name: "a limit past 200", Change: refusalQueryReplaced("limit", "201"), Code: apicode.InvalidInput},
+	},
 	"GET /api/v2/credential-grants": {
 		{Name: "the broker's refusal of the approver", Change: brokerRefuses(http.MethodGet, "/v1/grants", "APPROVER_REQUIRED", http.StatusBadRequest), Code: apicode.ApproverRequired},
 	},

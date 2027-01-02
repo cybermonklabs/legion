@@ -268,6 +268,7 @@ var sightEchoes = map[string]string{
 	"POST /api/v2/tokens":                                                                                               sightRefusedList,
 	"GET /api/v1/me/agent-tokens":                                                                                       sightTokensList,
 	"GET /api/v2/me/agent-tokens":                                                                                       sightTokensList,
+	"GET /api/v2/tokens":                                                                                                sightTokensList,
 	"PATCH /api/v1/me/agent-tokens/{id}":                                                                                sightTokensList,
 	"PATCH /api/v2/me/agent-tokens/{id}":                                                                                sightTokensList,
 	"PATCH /api/v2/tokens/{id}":                                                                                         sightTokensList,
