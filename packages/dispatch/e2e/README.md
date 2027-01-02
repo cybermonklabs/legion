@@ -111,6 +111,7 @@ After a clear that leaves paths, such as the data of a Postgres whose stop faile
 The IAP test executable is not probed because asking it for settings would run its tests.
 Only the known exit-2 unknown-`settings` response permits the legacy fallback; other probe failures stop the launch with their diagnostic.
 The launcher passes the extracted test-setting names to its final filter, not the full settings document, which can exceed the kernel's limit on one argument.
+`run-server.sh` lets a request wait 10 s for each database connection, where a server by default refuses one with `429 OVERLOADED` after 500 ms: a test's own calls send no request again, and a busy test machine is no overload.
 The launcher supplies RUM and generated model settings as complete groups and preserves a complete caller-owned Rewrite model group when it omits unsupported generated settings.
 
 For a build that lists no test-hook settings, select `DISPATCH_E2E_NO_TEST_HOOKS=1` and an explicit safe embedder mode: `DISPATCH_E2E_EMBEDDER=1` with dev sign-in, or `DISPATCH_E2E_EMBEDDER=fake` with its local stand-in.
