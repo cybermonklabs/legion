@@ -600,34 +600,27 @@ func TestTheFormsDrainPassesOverMoreStuckDocumentsThanOnePassTakes(t *testing.T)
 			t.Fatalf("order the owed documents: %v", err)
 		}
 	}
-	liveAhead := newFormsLiveAhead()
-	pass := func(after refs.Owed) RefsFormsTick {
-		t.Helper()
-		tick, err := service.reconcileRefsForms(ctx, after, liveAhead)
-		if err != nil {
-			t.Fatalf("forms drain pass: %v", err)
-		}
-		return tick
-	}
-
-	first := pass(refs.Owed{})
-	if !first.Full || first.Documents != 0 || first.Cursor.ID != stuck[blockIndexDocumentBatch-1] {
-		t.Fatalf("first pass = %#v, want it to stop after the %d documents it may take, at %s", first, blockIndexDocumentBatch, stuck[blockIndexDocumentBatch-1])
+	drain := newFormsDrain()
+	lastTaken := stuck[blockIndexDocumentBatch-1]
+	if wait := service.refsFormsTick(ctx, drain); wait != blockIndexStep || drain.cursor.ID != lastTaken {
+		t.Fatalf("the first tick asks for the next one after %s and stops at %q, want %s and a stop after the %d documents it may take, at %s",
+			wait, drain.cursor.ID, blockIndexStep, blockIndexDocumentBatch, lastTaken)
 	}
 	if citesIssue(t, database, "artifact", readable, "CORE-2") {
-		t.Fatalf("the readable document was indexed by a pass that stopped before it")
+		t.Fatalf("the readable document was indexed by a tick that stopped before it")
 	}
-	second := pass(first.Cursor)
-	if second.Documents != 1 || second.Full || second.Cursor != (refs.Owed{}) {
-		t.Fatalf("second pass = %#v, want it to start past the first one's last row, index the readable document and reach the end of the queue", second)
+	if wait := service.refsFormsTick(ctx, drain); wait != BlockIndexReconcileInterval || drain.cursor != (refs.Owed{}) {
+		t.Fatalf("the second tick asks for the next one after %s and stops at %#v, want %s and the end of the queue",
+			wait, drain.cursor, BlockIndexReconcileInterval)
 	}
 	assertRef(t, database, "artifact", readable, "issue", "CORE-2", refsGrammarWritten)
 	owed := formsOwedRows(t, database)
 	if _, held := owed["artifact "+readable]; held || len(owed) != len(stuck) {
 		t.Fatalf("the forms queue holds %v, want the %d stuck documents alone", owed, len(stuck))
 	}
-	if again := pass(second.Cursor); !again.Full || again.Documents != 0 || again.Cursor.ID != stuck[blockIndexDocumentBatch-1] {
-		t.Fatalf("the next walk's first pass = %#v, want it to start over at the stuck documents", again)
+	if wait := service.refsFormsTick(ctx, drain); wait != blockIndexStep || drain.cursor.ID != lastTaken {
+		t.Fatalf("the next walk's first tick asks for the next one after %s and stops at %q, want %s and a new start at the stuck documents, up to %s",
+			wait, drain.cursor.ID, blockIndexStep, lastTaken)
 	}
 }
 
