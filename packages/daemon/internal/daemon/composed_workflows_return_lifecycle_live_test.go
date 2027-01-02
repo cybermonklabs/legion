@@ -774,6 +774,7 @@ func provisionReturnTaskCopies(r *returnLifecycle) {
 
 func testReturnParallelCopyReplacement(t *testing.T) {
 	r := newConfiguredReturnLifecycle(t, "parallel-copy-replacement", false, provisionReturnTaskCopies)
+	r.name = "parallel-copy-replacement"
 	pullA := r.openPull()
 	pullB := r.openDeliveryPull(r.listener, r.issue, claim.TaskBranch(r.issue, "b"), "main")
 	if pullA.head == pullB.head {
@@ -981,33 +982,23 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 	}
 	checkB(progressAfter, progressB)
 
-	checkRevision := func(receipt report.Receipt, want string) error {
-		if receipt.Commit != want {
-			return fmt.Errorf("received %s at %s, want %s", receipt.ID, receipt.Commit, want)
-		}
-		return nil
-	}
-	if err := checkRevision(original, nextPull.head); err == nil || original.Commit != pullA.head {
-		t.Fatalf("revision control did not reject A's actual earlier receipt: %+v (%v)", original, err)
-	} else {
-		t.Logf("revision control rejected A's earlier receipt: %v", err)
-	}
-	if err := checkRevision(unchanged, nextPull.head); err == nil {
-		t.Fatal("revision control accepted B's actual receipt as the changed A receipt")
-	} else {
-		t.Logf("revision control rejected B's receipt in A's place: %v", err)
+	if original.Commit != pullA.head || unchanged.Commit != pullB.head {
+		t.Fatalf("the original reports must match their separate checkouts: A %s, B %s", original.Commit, unchanged.Commit)
 	}
 	r.assertSingleWorkerReport("workspace-receipt-"+original.ID, original)
 	changed := submit(replacement, nextPull, false, true)
-	for _, row := range []struct {
-		receipt report.Receipt
-		head    string
-	}{{changed, nextPull.head}, {unchanged, pullB.head}} {
-		if err := checkRevision(row.receipt, row.head); err != nil {
-			t.Fatal(err)
-		}
-		r.assertSingleWorkerReport("workspace-receipt-"+row.receipt.ID, row.receipt)
+	if changed.Commit != nextPull.head {
+		t.Fatalf("the replacement reported %s, want %s", changed.Commit, nextPull.head)
 	}
+	r.assertSingleWorkerReport("workspace-receipt-"+unchanged.ID, unchanged)
+	checker := r.startSelected("review-a", claim.RoleReviewer, false)
+	if got := r.placement(checker); got.Revision != nextPull.head || got.PullRequest != nextPull.number {
+		t.Fatalf("the replacement's reviewer has placement %+v, want pull %d at %s", got, nextPull.number, nextPull.head)
+	}
+	currentReview := report.Facts{Summary: "Review the replacement's reported revision", Verdict: "pass", Commit: nextPull.head, Body: `{}`}
+	staleReview, swappedReview := currentReview, currentReview
+	staleReview.Commit, swappedReview.Commit = original.Commit, unchanged.Commit
+	r.submit(checker, composedWorkerReportInput{Facts: currentReview, RefusalProbes: []report.Facts{staleReview, swappedReview}})
 	view := r.snapshot("parallel-checkout-reports")
 	for _, row := range []struct {
 		worker  composedWorker
@@ -1042,6 +1033,7 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 		"stale_revision_refused": true, "swapped_revision_refused": true,
 		"one_replacement_start": true,
 	})
+	r.finish(r.starts, r.reports)
 }
 
 func testReturnAcceptance(t *testing.T) {

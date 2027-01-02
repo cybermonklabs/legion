@@ -25,6 +25,8 @@ POOL_WSS_TESTS = [
 # keep
 TASK_COPY_TESTS = [
     "TestARestartedTaskKeepsItsCopysUnpushedWork",
+    "TestASandboxACPTaskOpensAndResumesInItsOwnWorkingCopy",
+    "TestASandboxACPTaskReadsRecoveryRecordedDuringSkillInstallation",
     "TestASandboxTaskFindsALateWriteInItsRecoveryArchive",
     "TestASandboxTaskReceivesOnlyItsOwnWorkspaceRecoveryNotice",
     "TestASharedTaskStartsInTheSharedCopy",

@@ -92,6 +92,7 @@ func (o *composedWorkerOutput) Read(p []byte) (int, error) {
 type composedWorkerReportInput struct {
 	Facts                                   report.Facts
 	ReportCheckout                          bool
+	RefusalProbes                           []report.Facts
 	Edit                                    *composedCheckoutEdit
 	Replay                                  bool
 	AwaitNextTask                           bool
@@ -116,18 +117,20 @@ type composedWorkerRefusal struct {
 	Status  int    `json:"status"`
 	Code    string `json:"code"`
 	Session string `json:"session"`
+	Detail  string `json:"error"`
 }
 
 type composedWorkerMessage struct {
-	Start         *composedWorkerStart   `json:"start,omitempty"`
-	ReportKey     string                 `json:"report_key,omitempty"`
-	Receipt       *report.Receipt        `json:"receipt,omitempty"`
-	ReplayReceipt *report.Receipt        `json:"replay_receipt,omitempty"`
-	Refusal       *composedWorkerRefusal `json:"refusal,omitempty"`
-	Review        *githubReviewAnswer    `json:"review,omitempty"`
-	Error         string                 `json:"error,omitempty"`
-	Checkout      string                 `json:"checkout,omitempty"`
-	Brief         string                 `json:"brief,omitempty"`
+	Start          *composedWorkerStart    `json:"start,omitempty"`
+	ReportKey      string                  `json:"report_key,omitempty"`
+	Receipt        *report.Receipt         `json:"receipt,omitempty"`
+	ProbeResponses []composedWorkerRefusal `json:"probe_responses,omitempty"`
+	ReplayReceipt  *report.Receipt         `json:"replay_receipt,omitempty"`
+	Refusal        *composedWorkerRefusal  `json:"refusal,omitempty"`
+	Review         *githubReviewAnswer     `json:"review,omitempty"`
+	Error          string                  `json:"error,omitempty"`
+	Checkout       string                  `json:"checkout,omitempty"`
+	Brief          string                  `json:"brief,omitempty"`
 }
 
 type composedWorkerRuntime struct {
@@ -694,6 +697,20 @@ func (f *composedOutside) submitWorkerReport(w composedWorker, input composedWor
 		}
 		composedCapture(f.t, f.name+"-stale-completion.json", message.Refusal)
 	}
+	if len(message.ProbeResponses) != len(input.RefusalProbes) {
+		f.t.Fatalf("the bound worker sent %d revision controls and got %d responses", len(input.RefusalProbes), len(message.ProbeResponses))
+	}
+	for i, response := range message.ProbeResponses {
+		if response.Status != http.StatusBadRequest || response.Code != "RUN_REPORT_INPUT" ||
+			response.Session != w.start.Session || !strings.Contains(response.Detail, "the check report must name the commit bound to this launch") {
+			f.t.Fatalf("Dispatch's response to bound report at %s: %+v", input.RefusalProbes[i].Commit, response)
+		}
+		composedCapture(f.t, fmt.Sprintf("%s-revision-refusal-%d.json", f.name, i), struct {
+			Worker   composedWorkerStart
+			Commit   string
+			Response composedWorkerRefusal
+		}{w.start, input.RefusalProbes[i].Commit, response})
+	}
 	reply := message.Receipt
 	if reply == nil {
 		f.t.Fatal("the receiver did not return a report")
@@ -974,12 +991,15 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 		}
 		runPath := "/api/v2/issues/" + start.Issue + "/runs/" + start.Attempt
 		path := runPath + "/reports"
-		payload, err := json.Marshal(report.Submission{Launch: start.Launch, BindingID: start.BindingID, Facts: submission.Facts})
+		encodeReport := func(facts report.Facts) ([]byte, error) {
+			return json.Marshal(report.Submission{Launch: start.Launch, BindingID: start.BindingID, Facts: facts})
+		}
+		payload, err := encodeReport(submission.Facts)
 		if err != nil {
 			return err
 		}
 		key := uuid.NewString()
-		sendReport := func() (int, http.Header, []byte, error) {
+		sendReport := func(payload []byte, key string) (int, http.Header, []byte, error) {
 			ctx, cancel := replyContext(t)
 			defer cancel()
 			req, err := http.NewRequestWithContext(ctx, http.MethodPut, setup.Dispatch+path, bytes.NewReader(payload))
@@ -1006,7 +1026,7 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 				return err
 			}
 			client.Transport = wrong
-			status, _, answer, err := sendReport()
+			status, _, answer, err := sendReport(payload, key)
 			if err != nil {
 				return err
 			}
@@ -1027,7 +1047,33 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 				return fmt.Errorf("stale-completion: wrong worker write left a report or an unexpected read result: HTTP %d %s", status, answer)
 			}
 		}
-		status, headers, answer, err := sendReport()
+		var probeResponses []composedWorkerRefusal
+		for _, facts := range submission.RefusalProbes {
+			probe, err := encodeReport(facts)
+			if err != nil {
+				return err
+			}
+			status, _, answer, err := sendReport(probe, uuid.NewString())
+			if err != nil {
+				return err
+			}
+			outcome := composedWorkerRefusal{Status: status, Session: setup.Session}
+			if err := json.Unmarshal(answer, &outcome); err != nil {
+				return fmt.Errorf("decode bound report HTTP %d response: %w", status, err)
+			}
+			if status == http.StatusOK {
+				return fmt.Errorf("Dispatch accepted a bound report for %s/%s at the wrong revision %s: %s", start.Issue, start.Task, facts.Commit, answer)
+			}
+			probeResponses = append(probeResponses, outcome)
+		}
+		if len(probeResponses) != 0 {
+			status, answer := dispatchAnswerWithClient(t, client, setup.Dispatch, http.MethodGet, runPath+"/report", nil, func(*http.Request) {})
+			var missing composedWorkerRefusal
+			if status != http.StatusNotFound || json.Unmarshal(answer, &missing) != nil || missing.Code != "RUN_REPORT_NOT_FOUND" {
+				return fmt.Errorf("revision controls left a report or an unexpected read result: HTTP %d %s", status, answer)
+			}
+		}
+		status, headers, answer, err := sendReport(payload, key)
 		if err != nil {
 			return err
 		}
@@ -1043,7 +1089,7 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 		}
 		var replayed *report.Receipt
 		if submission.Replay {
-			status, headers, repeatedAnswer, err := sendReport()
+			status, headers, repeatedAnswer, err := sendReport(payload, key)
 			if err != nil {
 				return err
 			}
@@ -1092,7 +1138,7 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 			return err
 		}
 		next = submission.AwaitNextTask
-		return output.Encode(composedWorkerMessage{Receipt: &receipt, Refusal: refusal, ReplayReceipt: replayed, ReportKey: key})
+		return output.Encode(composedWorkerMessage{Receipt: &receipt, Refusal: refusal, ReplayReceipt: replayed, ReportKey: key, ProbeResponses: probeResponses})
 	}
 	for {
 		if err := runTask(); err != nil || !next {

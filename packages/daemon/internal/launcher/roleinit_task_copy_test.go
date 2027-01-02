@@ -4,6 +4,7 @@ package launcher
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -347,5 +348,110 @@ func TestASandboxTaskFindsALateWriteInItsRecoveryArchive(t *testing.T) {
 	}
 	if got := held.CheckPrompt(original); strings.Contains(got, issueHead) {
 		t.Fatalf("the assigned role's prompt included the issue checkout's recovery commit %s: %q", issueHead, got)
+	}
+}
+
+func (p *taskCopyPod) agent() (*agentLive, shimwire.LauncherStart) {
+	p.t.Helper()
+	a := newNamespacedAgentLive(p.t)
+	order := a.order("a", 1)
+	order.Agent.Directory = p.issue.Dir
+	order.Files = map[string]string{runtime.SystemPromptFile: "Read the assigned files."}
+	order.Agent.RoleTextFile = filepath.Join(generationDir(a.roleView, 1), runtime.SystemPromptFile)
+	order.Env = append(order.Env,
+		"PATH="+p.path, "LEGION_ISSUE="+p.issueID, "LEGION_WORKSPACE="+p.issue.Dir,
+		"XDG_CACHE_HOME="+filepath.Join(a.state, "cache"),
+		workspace.TaskDefaultBranchVariable+"=main", workspace.TaskWorktreeNameVariable+"="+p.nameA,
+		workspace.TaskWorktreeHeadVariable+"="+p.headA)
+	order.Argv = append([]string{"/bin/sh", "-ec",
+		`tee "$XDG_STATE_HOME/requests" | "$@"`, "capture-agent-input"}, order.Argv...)
+	return a, order
+}
+
+func readTaskCopyAgentSession(t *testing.T, a *agentLive, method string) (string, string) {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join(a.state, "requests"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(string(body)) {
+		var request struct {
+			Method string
+			Params struct {
+				Cwd  string
+				Meta struct {
+					SystemPrompt struct{ Append string }
+				} `json:"_meta"`
+			}
+		}
+		if err := json.Unmarshal([]byte(line), &request); err != nil {
+			t.Fatal(err)
+		}
+		if request.Method == method {
+			return request.Params.Cwd, request.Params.Meta.SystemPrompt.Append
+		}
+	}
+	t.Fatalf("the started adapter received no %s request", method)
+	return "", ""
+}
+
+func TestASandboxACPTaskReadsRecoveryRecordedDuringSkillInstallation(t *testing.T) {
+	t.Parallel()
+	p := newTaskCopyPod(t)
+	if _, err := p.start(p.nameA, p.headA, "-"); err != nil {
+		t.Fatal(err)
+	}
+	fixturegit.NewDisplacedFile(t, p.copyA.Dir)
+	records, err := filepath.Glob(filepath.Join(p.copyA.Dir, ".jj", "legion-stale-archive-*"))
+	if err != nil || len(records) != 1 {
+		t.Fatalf("archive record fixture: %v (%v)", records, err)
+	}
+	awaitingInstall := filepath.Join(filepath.Dir(records[0]), "late-archive-fixture")
+	if err := os.Rename(records[0], awaitingInstall); err != nil {
+		t.Fatal(err)
+	}
+	if notices, err := workspace.RecoveryPromptNotices(p.copyA.Dir, p.issueID); err != nil || len(notices) != 0 {
+		t.Fatalf("recovery records before skill installation = %q (%v), want none", notices, err)
+	}
+
+	a, order := p.agent()
+	installer := filepath.Join(p.layout.Root, "install-test-skills")
+	order.Agent.SkillInstaller = installer
+	order.Env = append(order.Env, "RECOVERY_RECEIPT="+records[0], "RECOVERY_FIXTURE="+awaitingInstall)
+	if err := os.WriteFile(installer, []byte("#!/bin/sh\nset -eu\nmv \"$RECOVERY_FIXTURE\" \"$RECOVERY_RECEIPT\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if result := a.conn.start(order); !result.OK {
+		t.Fatalf("start of the ACP task: %s\n%s", result.Error, a.log.String())
+	}
+	a.conversation(t)
+	_, prompt := readTaskCopyAgentSession(t, a, "session/new")
+	archive, err := os.ReadFile(records[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(p.copyA.Dir, ".jj", strings.TrimSpace(string(archive)), "removed")
+	if !strings.Contains(prompt, "Read the assigned files.") || strings.Count(prompt, want) != 1 {
+		t.Fatalf("the adapter's system prompt = %q, want the role instructions and one notice naming %s", prompt, want)
+	}
+}
+
+func TestASandboxACPTaskOpensAndResumesInItsOwnWorkingCopy(t *testing.T) {
+	t.Parallel()
+	p := newTaskCopyPod(t)
+	a, order := p.agent()
+	for i, method := range []string{"session/new", "session/load"} {
+		order.ID = method
+		order.Generation = uint64(i + 1)
+		order.Agent.RoleTextFile = filepath.Join(generationDir(a.roleView, order.Generation), runtime.SystemPromptFile)
+		if result := a.conn.start(order); !result.OK {
+			t.Fatalf("%s start of the ACP task: %s\n%s", method, result.Error, a.log.String())
+		}
+		conversation := a.conversation(t)
+		if cwd, _ := readTaskCopyAgentSession(t, a, method); cwd != p.copyA.Dir {
+			t.Errorf("%s working directory = %q, want %s", method, cwd, p.copyA.Dir)
+		}
+		a.conn.stop(order.Generation)
+		order.Agent.Conversation = conversation
 	}
 }
