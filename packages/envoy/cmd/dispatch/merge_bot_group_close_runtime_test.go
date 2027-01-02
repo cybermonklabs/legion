@@ -60,6 +60,8 @@ func TestAGreenGroupLandsWhileItsUnrecordedManualCheckHoldsTheVerifiedClose(t *t
 	h.assert("green-group-staged-the-pull", runtimeGroupCheckProof, nil,
 		s.Verdict == mergebot.StagingPassed && len(s.Members) == 1 && s.Members[0].Number == pull.Number && s.Members[0].Head == pull.Head &&
 			len(s.Pushes) == 1 && s.Pushes[0].Run > 0 && h.sawStagedJob(s, mergebot.CICheck, "success"), s)
+	unrecorded, read := runtimeManualCheckUnrecordedAt(h, pull.Head)
+	h.expect("green-pull-head-leaves-the-manual-check-unrecorded", runtimeGroupCheckProof, nil, unrecorded, read)
 
 	if err := h.process.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
@@ -75,17 +77,10 @@ func TestAGreenGroupLandsWhileItsUnrecordedManualCheckHoldsTheVerifiedClose(t *t
 	h.assert("green-group-lands", runtimeGroupCheckProof, nil, len(landed) == 1 && pull.Merged && pull.MergeCommit != "",
 		fmt.Sprintf("landed=%+v merged=%t merge=%s", landed, pull.Merged, pull.MergeCommit))
 
-	read := h.cli("results", "--issue", "ACME-1", "--at", pull.MergeCommit, "--json")
-	var results struct {
-		Checks []runtimeCheckState `json:"checks"`
-	}
-	if err := json.Unmarshal([]byte(read), &results); err != nil {
-		t.Fatalf("decode dispatch results: %v\n%s", err, read)
-	}
-	h.expect("landed-group-leaves-the-manual-check-unrecorded", runtimeGroupCheckProof, nil,
-		len(results.Checks) == 1 && results.Checks[0].BlockID == runtimeGroupCheck && len(results.Checks[0].CI) == 0 &&
-			results.Checks[0].Results != nil && len(results.Checks[0].Results) == 0 &&
-			results.Checks[0].PassStands.Answer == "no" && results.Checks[0].PassStands.Reason == "no_result", read)
+	unrecorded, read = runtimeManualCheckUnrecordedAt(h, pull.MergeCommit)
+	h.expect("landed-group-leaves-the-manual-check-unrecorded", runtimeGroupCheckProof, nil, unrecorded, read)
+	unrecorded, read = runtimeManualCheckUnrecordedAt(h, pull.Head)
+	h.expect("landed-pull-head-leaves-the-manual-check-unrecorded", runtimeGroupCheckProof, nil, unrecorded, read)
 
 	var state runtimeCloseState
 	testwait.Until(t, "Dispatch to hold the landed pull request as the issue's delivery", func() (withOutput[string], bool) {
@@ -109,6 +104,20 @@ func TestAGreenGroupLandsWhileItsUnrecordedManualCheckHoldsTheVerifiedClose(t *t
 
 	after := runtimeReadClose(h)
 	h.expect("issue-stays-open-after-the-refusal", runtimeGroupCheckProof, nil, after.State == "open" && after.Disposition == nil, after)
+}
+
+func runtimeManualCheckUnrecordedAt(h *mergeBotRuntime, commit string) (bool, string) {
+	h.t.Helper()
+	read := h.cli("results", "--issue", "ACME-1", "--at", commit, "--json")
+	var results struct {
+		Checks []runtimeCheckState `json:"checks"`
+	}
+	if err := json.Unmarshal([]byte(read), &results); err != nil {
+		h.t.Fatalf("decode dispatch results at %s: %v\n%s", commit, err, read)
+	}
+	return len(results.Checks) == 1 && results.Checks[0].BlockID == runtimeGroupCheck && len(results.Checks[0].CI) == 0 &&
+		results.Checks[0].Results != nil && len(results.Checks[0].Results) == 0 &&
+		results.Checks[0].PassStands.Answer == "no" && results.Checks[0].PassStands.Reason == "no_result", read
 }
 
 func runtimeReadClose(h *mergeBotRuntime) runtimeCloseState {
