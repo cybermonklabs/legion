@@ -3174,7 +3174,7 @@ func TestTheRecordsCheckNamesEachRecordThatNoLongerApplies(t *testing.T) {
 			var out strings.Builder
 			err := check(&out, "HEAD~1", "HEAD", runStatic)
 			refound := false
-			if err != nil && len(kept) == 1 {
+			if err != nil && len(kept) == 2 {
 				kept[0].findings = nil
 				for _, printed := range printedFinding.FindAllStringSubmatch(out.String()+"\n"+err.Error(), -1) {
 					kept[0].findings = append(kept[0].findings, printed[1])
