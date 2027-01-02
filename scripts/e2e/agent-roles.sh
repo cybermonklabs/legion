@@ -27,7 +27,8 @@ NAME is claude, codex, omp or the name of another ACP program. CASE is one of th
   fourth-program      a program without code of ours does a task with one new file, and a person watches it,
                       writes to it and stops its turn
 
-Without --case, claude, codex and omp run each case but fourth-program, and another program runs that one.
+Without --case, claude, codex and omp run each case but missing-capability and fourth-program, because they take no
+configuration file, and another program runs those two.
 Each case keeps what it read in DIR/CASE/evidence.json, and only that file is judged. DIR must not exist.
 
 Without --run, role-mail does each RUN. moved gives the implementer a new conversation by an order of Legion, because
@@ -521,15 +522,15 @@ records_model_and_cost() {
 }
 
 records_missing_capability() {
-  good='{"program": "claude", "whole": {"takes": true, "said": ""}, "without": {"session/load": {"takes": false, "said": "the file lacks session/load"},
-    "compact": {"takes": false, "said": "the file lacks compact"}}, "load": {"role": "architect", "takes": false, "said": "the architect needs session/load"}}'
+  good='{"program": "goose_acp", "whole": {"takes": true, "said": ""}, "without": {"session/load": {"takes": false, "said": "the file lacks session/load"},
+    "skills": {"takes": false, "said": "the file lacks skills"}}, "load": {"role": "architect", "takes": false, "said": "the architect needs session/load"}}'
   expect 0 '' .
-  expect 1 'the program starts without the entry compact' '.without.compact = {takes: true, said: ""}'
-  expect 1 'the refusal does not name the entry compact: invalid file' '.without.compact.said = "invalid file"'
+  expect 1 'the program starts without the entry skills' '.without.skills = {takes: true, said: ""}'
+  expect 1 'the refusal does not name the entry skills: invalid file' '.without.skills.said = "invalid file"'
   expect 1 'the architect starts on a program without session/load' '.load.takes = true'
   expect 1 'the refusal of the architect does not name session/load: invalid file' '.load.said = "invalid file"'
   expect 2 'UNKNOWN nobody tried a program without session/load' 'del(.load)'
-  expect 2 'UNKNOWN nobody read whether the program starts without compact' '.without.compact = null'
+  expect 2 'UNKNOWN nobody read whether the program starts without skills' '.without.skills = null'
   expect 2 'UNKNOWN nobody took an entry out of the file' '.without = {}'
   expect 2 'UNKNOWN the program does not start with its whole file: no such key' '.whole = {takes: false, said: "no such key"}'
   expect 2 'UNKNOWN the program does not start with its whole file: nobody tried' '{program}'
@@ -560,13 +561,13 @@ records_role_mail() {
 }
 
 records_fourth_program() {
-  good='{"program": "goose", "name": "goose-acp", "runs_on": "goose-acp", "plugins": {"looked": 9, "found": []}, "ours": {"looked": 40, "found": []},
-    "file": {"with": {"takes": true, "said": ""}, "without": {"takes": false, "said": "no program goose"}, "installed": true}, "report": "applied",
+  good='{"program": "goose_acp", "name": "goose", "runs_on": "goose", "plugins": {"looked": 9, "found": []}, "ours": {"looked": 40, "found": []},
+    "file": {"with": {"takes": true, "said": ""}, "without": {"takes": false, "said": "no program goose_acp"}, "installed": true}, "report": "applied",
     "view": {"rows": 3, "said": true, "stopped": "cancelled"}}'
   expect 0 '' .
   expect 1 'our file /opt/legion/bin/legion names the program' '.ours.found = ["/opt/legion/bin/legion"]'
   expect 2 'UNKNOWN nobody looked for the program in our files' '.ours.looked = 0'
-  expect 0 '' 'del(.name) | .runs_on = "goose"'
+  expect 0 '' 'del(.name) | .runs_on = "goose_acp"'
   expect 1 'the daemon refuses the program with its configuration file: no such key' '.file.with = {takes: false, said: "no such key"}'
   expect 2 'UNKNOWN nobody gave the daemon the configuration file' '.file.with = null'
   expect 2 'UNKNOWN the daemon does not run the program with this configuration file, so the run shows nothing for it' '.file.installed = false'
@@ -1811,8 +1812,8 @@ if [ -n "$only" ]; then
   cases=("$only")
 else
   case $program in
-    claude | codex | omp) cases=(whole-issue envoy questions same-conversation model-errors model-and-cost missing-capability role-mail) ;;
-    *) cases=(fourth-program) ;;
+    claude | codex | omp) cases=(whole-issue envoy questions same-conversation model-errors model-and-cost role-mail) ;;
+    *) cases=(missing-capability fourth-program) ;;
   esac
 fi
 is_set() { [ -n "${!1:-}" ] || unknown "$1 is not set"; }
@@ -1834,6 +1835,7 @@ elsewhere=$(jq -r --arg mode "${STAGING_RUN_TARGET:-staging}" --arg dispatch "$S
 [ -z "$elsewhere" ] || unknown "${elsewhere//$'\n'/; }"
 [ "$(takes <<<"$config" | jq -r '.takes?')" = true ] || unknown "the daemon does not take its own configuration in a check, so a refusal of it shows nothing"
 
-[ -n "$only" ] || [ "${cases[0]}" = fourth-program ] || printf 'not run: fourth-program, which needs --program with a program that has no code of ours\n'
+[ -n "$only" ] || [ "${cases[0]}" = missing-capability ] ||
+  printf 'not run: missing-capability and fourth-program, which need --program with a program that has a configuration file\n'
 printf 'what the run reads goes to %s\n' "$dir"
 run_cases

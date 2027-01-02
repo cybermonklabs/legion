@@ -47,6 +47,8 @@ MODEL_TOKEN_COMMAND prints the key of the model; the copy runs it again every te
                            the listener, mailbox over the agent's own mailbox, and moves starts as
                            listener until envoy-admin moves a session
   --without-plugins        the pods do not have the Envoy and Legion plugins of the image
+  --over PATH=SOURCE       lays the file or directory SOURCE over PATH of the image in each pod, the
+                           daemon's too; give it once for each path
   --model URL              the base URL of Anthropic's messages API ($MODEL_GATEWAY_URL)
   --model-name NAME        the model of every agent but Codex (claude-sonnet-5-6)
   --codex-model NAME       the model of Codex, which it asks for at URL/v1 (gpt-6.2-sol-daybreak)
@@ -69,6 +71,7 @@ const { values, positionals } = parseArgs({
     settings: text,
     mail: { ...text, default: "open" },
     "without-plugins": { type: "boolean" },
+    over: { ...text, multiple: true },
     program: { ...text, default: "omp" },
     model: { ...text, default: process.env.MODEL_GATEWAY_URL ?? "http://127.0.0.1:1" },
     "model-name": { ...text, default: "claude-sonnet-5-6" },
@@ -90,7 +93,19 @@ const { values, positionals } = parseArgs({
 });
 const backend = { omp: "omp", "claude-code": "claude", codex: "codex" }[values.program];
 const way = mailWays.find((each) => each === values.mail);
-if (values.help || !backend || !way || !values.binaries || !existsSync(join(values.binaries, "commit"))) {
+const laid = (values.over ?? []).map((each) => {
+  const at = each.indexOf("=");
+  return at > 0 ? [each.slice(0, at), resolve(each.slice(at + 1))] : ["", ""];
+});
+const laidWell = laid.every(([path, source]) => path.startsWith("/") && existsSync(source));
+if (
+  values.help ||
+  !backend ||
+  !way ||
+  !laidWell ||
+  !values.binaries ||
+  !existsSync(join(values.binaries, "commit"))
+) {
   console.error(usage);
   process.exit(values.help ? 0 : 2);
 }
@@ -237,7 +252,7 @@ async function start() {
     processes,
     built,
     directory,
-    over: { ...builtOver(), ...doorsOver(built), ...github.over },
+    over: { ...builtOver(), ...doorsOver(built), ...github.over, ...Object.fromEntries(laid) },
     gone,
     podEnv: { ...imageEnv, ...github.podEnv },
     hosts: outside,

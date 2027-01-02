@@ -34,6 +34,9 @@ The programs that `agent-system-build.sh` made lie over those of the image.
 - With `--without-plugins`, no pod has the Envoy and Legion plugins of the image, so an agent can use the commands `dispatch` and `envoy` only.
   The pod with which the daemon tests the image keeps them, as the build made them.
 
+- `--over PATH=SOURCE` lays a file or a directory over PATH of the image in each pod, the daemon's too, as if the image had it.
+  A case gives this way a program that the worker image lacks, and a file that the daemon reads.
+
 - What a container writes outside its volumes is in memory.
 
 - All pods have the network of the machine, so two of them cannot listen on one port, and no NetworkPolicy acts.

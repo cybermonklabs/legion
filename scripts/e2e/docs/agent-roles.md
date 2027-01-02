@@ -6,7 +6,8 @@ It judges what the daemon, Dispatch, the model gateway and the agent's own conve
 Call it as `scripts/e2e/agent-roles.sh --program NAME [--case CASE] [--run-dir DIR]`.
 `NAME` is `claude`, `codex`, `omp` or the name of another ACP program.
 `scripts/e2e/agent-roles.sh --help` lists the cases and the settings.
-Without `--case`, `claude`, `codex` and `omp` run each case but `fourth-program`, and another program runs that one.
+Without `--case`, `claude`, `codex` and `omp` run each case but `missing-capability` and `fourth-program`, because they take no configuration file.
+Another program runs those two cases.
 `--case role-mail` also takes `--run RUN`, and each run has its line in `scripts/e2e/agent-roles.runs`.
 There, a line that begins with `go` needs Go and no copy of the system.
 
@@ -105,6 +106,27 @@ bun scripts/e2e/agent-system.ts --binaries DIR --program omp --model "$MODEL_ROU
 
 It knows an agent by the session in its request: `metadata.user_id` of Oh My Pi and Claude Code, the header or the cache key of Codex.
 `scripts/e2e/lib/model-route.ts --self-test` checks it without a model.
+
+`missing-capability` and `fourth-program` need a program that a configuration file describes, for example goose.
+[`goose-acp.sh`](../agent-roles-programs/goose-acp.sh) puts its pinned binary into a directory,
+and [`goose-acp.yaml`](../agent-roles-programs/goose-acp.yaml) is its configuration file.
+`--over` lays both into each pod of the copy, the daemon's too.
+A piece of the settings names the file and runs the implementer on the program,
+and `--mail listener` gives the pods `NATS_AUTH: broker`, which such a program needs:
+
+```bash
+goose=$(scripts/e2e/agent-roles-programs/goose-acp.sh "$(mktemp -d)")
+printf 'agent_programs:\n  goose_acp: /etc/legion-programs/goose-acp.yaml\nworker_backends:\n  implementer: goose_acp\n' >goose_acp.settings.yaml
+bun scripts/e2e/agent-system.ts --binaries DIR --program omp --mail listener --settings goose_acp.settings.yaml \
+  --over /usr/local/bin/goose-acp="$goose" \
+  --over /etc/legion-programs/goose-acp.yaml=scripts/e2e/agent-roles-programs/goose-acp.yaml -- \
+  env AGENT_ROLES_FILE=/etc/legion-programs/goose-acp.yaml AGENT_ROLES_AGENT_NAME=goose \
+  scripts/e2e/agent-roles.sh --program goose_acp
+```
+
+The program has the name `goose_acp`, because the word `goose` alone stands by chance in programs of ours in `/opt/legion`,
+for example in `git instaweb`, which can start the web server mongoose.
+A name of `agent_programs` has only small letters, digits and `_`.
 
 ## What it changes on staging
 
