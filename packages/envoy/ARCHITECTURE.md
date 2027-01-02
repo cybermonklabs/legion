@@ -1632,7 +1632,9 @@ The six share one module, which pins their dependency versions, and one image; t
   For a daemon's write with a borrowed token, the layers outside the fence read before that record, and what they answer goes to the daemon.
   A personal token that names a private project and reads without naming the agent that it serves marks no agent.
   An id longer than `store.MaxSessionIDBytes` stays hidden, because it has no row that could name what it used.
-  The rule for the content of a session does not read `agent_sessions` (`session_content_visible`), so when a limited member loses a project, each agent tied to them keeps it as reached; an agent tied to a full member keeps it only where its row names it (`accessrule.RecordReachedProjects`).
+  A limited member reads the whole conversation with an agent whose only login is theirs, as long as the agent's row in `agent_sessions` names them and no project that they do not see (`session_content_visible`).
+  A token that Dispatch made only names its agent, so that row alone opens nothing.
+  A credential without a list leaves no project in the row, so when a limited member loses a project, each agent tied to them keeps it as reached; an agent tied to a full member keeps it only where its row names it (`accessrule.RecordReachedProjects`).
   A person's own pod that no record names yet is shown to a full member only at their own sign-in, because a token is held to its list, and nothing says yet which project the pod works for.
 
 - A stamp locks its parent-key sources before a separate read, so a wait for a change of keys cannot retain the snapshot from before that change.
