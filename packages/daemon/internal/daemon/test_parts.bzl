@@ -149,6 +149,8 @@ _ATTESTATION = {
     "daemon_dependency_swap_y_test": "TestDependencySwapKeepsAttestationTargetsWhenYNeedsTheReport",
     "daemon_joined_checks_between_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputBetweenItsParts",
     "daemon_joined_checks_first_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputFirst",
+    "daemon_together_custom_rounds_test": "TestCustomPlanRoundsCountConfirmedCheckersAndReturnEachInputOnce",
+    "daemon_together_default_round_test": "TestTheDefaultRoundReturnsTheWorkOnceAndAcceptanceWaitsForBothNewPasses",
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
 }
 
