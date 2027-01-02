@@ -37,6 +37,9 @@ func firstMessageTaskClient(t *testing.T, r *rig, origin string) *dispatch.HTTPC
 	r.cfg.DispatchURL = origin
 	r.cfg.DispatchTokenBroker = true
 	r.cfg.DispatchTokenFile = ""
+	if r.cfg.Runtime.Name == "tmux" {
+		r.cfg.DispatchTokenFile = r.rt.dispatchTokenFile
+	}
 	r.rt.dispatchURL = origin
 	r.rt.dispatchTokenFile = ""
 	r.rt.environment = append(r.rt.environment, identity...)
