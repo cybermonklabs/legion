@@ -19,12 +19,12 @@ type onceRunListing struct {
 	listed bool
 }
 
-func (d *onceRunListing) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
+func (d *onceRunListing) EventRuns(ctx context.Context, repo, sha, event, ref string) ([]mergebot.StagingRun, error) {
 	if d.listed {
 		return nil, errors.New("run listing is temporarily unavailable")
 	}
 	d.listed = true
-	return d.StagingReads.EventRuns(ctx, repo, sha, event)
+	return d.StagingReads.EventRuns(ctx, repo, sha, event, ref)
 }
 
 func (d *onceRunListing) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {

@@ -973,8 +973,8 @@ architect, root or child, has no such budget: it keeps launching, spaced by the 
 hour hold below, until it starts or a stop ends it. Each time its failed launches in a row reach a
 multiple of `launch_failure_limit`, its issue gets one `worker-died` notice that names the
 failure. A child architect's notice goes to its current parent and is dropped if the child starts
-first. A root architect's notice waits on its own issue for the architect that starts next. No copy
-goes to the controller. A phase worker's failed or exhausted claim holds nothing: the workflow owes the step's
+first. A root architect's notice waits on its own issue for the architect that starts next. The
+project's controller hears of a root architect once, until that architect was ready again. A phase worker's failed or exhausted claim holds nothing: the workflow owes the step's
 entry again, so the claim is started again with that entry, and its architect is told one
 `worker-died` for each attempt that failed. A worker that has finished its step, or works another
 one than the issue stands in, is not started again and its architect is not told: the daemon's log
@@ -2402,17 +2402,15 @@ due first. A stop or later start waits while
 the row it names runs. Most often that row is a start whose pod is still launching
 ([A pod does not come up](/legion/legion/troubleshooting/#a-pod-does-not-come-up)). Other issues
 are not held, and the issue's messages and notices run meanwhile.
+A close also waits for an older `task-finished` notice on the same issue before it ends the architect's session or suspends the issue's pod.
 `legion state` says so on its `held lifecycle rows` line, naming the row that has waited longest:
 
 ```text
 held lifecycle rows: 1; the longest waiting, supervise row 802 of WIDGETS-12, has waited 2m30s behind row 801
 ```
 
-`legion state --json` lists each under `heldOutboxRows`, with its `id`, `kind` and `issue`,
-`waitedSeconds` counted from when the row came due, and `waitsOn`, the id of the running row. Once
-such a wait passes two minutes the daemon logs a warning, `outbox row held behind its issue's
-running lifecycle row`, with `row`, `kind`, `issue`, `waitsOn` and `waited`: search the log for
-it, then look at what the row `waitsOn` names is doing.
+`legion state --json` lists each waiting row under `heldOutboxRows`, with its `id`, `kind`, `issue`, `waitedSeconds` since it became due, and `waitsOn`, the id of the row that holds it.
+For a running lifecycle row that holds another row past two minutes, the daemon also logs `outbox row held behind its issue's running lifecycle row` with `row`, `kind`, `issue`, `waitsOn` and `waited`.
 
 ## Intake events wait
 

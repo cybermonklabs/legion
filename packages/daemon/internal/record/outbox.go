@@ -219,7 +219,7 @@ var validNoticeKinds = []NoticeKind{
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
 	ClaimWriteRefusedNotice,
 	RefreshHeldNotice,
-	"task-stopped", "plan-not-taken",
+	"task-stopped", TaskFinishedNotice, "plan-not-taken",
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace", "worker-restarts-stopped",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
@@ -248,6 +248,7 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	MemoryGuardKillNotice:          ClassWake,
 	ProductionCheckHeldNotice:      ClassWake,
 	MergeUnreadNotice:              ClassWake,
+	ConversationsUnsavedNotice:     ClassWake,
 	"held":                         ClassEscalation,
 	ArchitectEscalationNotice:      ClassEscalation,
 	ClaimWriteRefusedNotice:        ClassAlert,
@@ -275,6 +276,12 @@ type OutboxRow struct {
 	StateTx          int64
 	FirstPublish     *FirstPublish
 	TaskCheckFailure *TaskCheckFailure
+	// FirstPublishErr says why the first_publish the row holds does not read as a FirstPublish
+	// (scanOutbox), where it does not; FirstPublish is nil then. The read of the row and of the
+	// rows beside it goes on, and the outbox refuses such a row before its executor runs.
+	FirstPublishErr error
+	// FirstAttemptAt is when the outbox first took the row to run it (claimRowSQL), nil until then.
+	FirstAttemptAt *time.Time
 }
 
 // FirstPublish is a row's first publication, which each later attempt sends again. Launch is the launch of the role

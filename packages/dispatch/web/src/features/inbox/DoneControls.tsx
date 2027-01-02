@@ -19,7 +19,7 @@ import { ASK_CHANGE_ANSWER_SELECTOR } from "../ask-body/AskCompletionCard";
 import { AgentName } from "../refs/AgentName";
 import { doubtedNote } from "../writes/keyed-write";
 import { refusedNote, useDrawn, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
-import { useWrites } from "../writes/write-store";
+import { useWrites } from "../writes/useWrites";
 import { type AgreePress, agreeWrite } from "./agree-write";
 import {
   answeredThroughApproveToken,

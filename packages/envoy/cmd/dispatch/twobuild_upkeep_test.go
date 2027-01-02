@@ -90,6 +90,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	seededWindows := upkeepWindows(t, db, seededShape)
 	const loopLeaseNamespace int32 = 0x4C4F4F50
 	holdUpkeepSessionLock(t, db, "$1, hashtext($2)", loopLeaseNamespace, docs.BlockIndexLease)
+	holdUpkeepSessionLock(t, db, "$1, hashtext($2)", loopLeaseNamespace, docs.ObjectNodesLease)
 	gateHold := takeUpkeepLaneHold(t, db)
 	upkeepExec(t, db, `create function test_hold_upkeep_fill() returns trigger language plpgsql as $$
 		begin perform pg_advisory_xact_lock(hashtext('test-upkeep-fill')); return null; end $$;
@@ -105,7 +106,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	p.waitHealthy(t)
 	upkeepTitle(t, p, first, "A cold edit before marking begins")
 	if dropped {
-		requireCoverageRefused(t, p, "SEARCH_COVERAGE_NOT_FILLED", "")
+		requireCoverageRefused(t, p, "SEARCH_COVERAGE_NOT_FILLED", "not filled yet")
 	} else {
 		assertUpkeepRoutes(t, db, readCoverageOracles(t).before, p)
 	}
@@ -114,7 +115,7 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 		`select count(*) from pg_locks where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid))`, fillPID)
 	upkeepTitle(t, p, second, "A cold edit after marking begins")
 	if dropped {
-		requireCoverageRefused(t, p, "SEARCH_COVERAGE_NOT_FILLED", "")
+		requireCoverageRefused(t, p, "SEARCH_COVERAGE_NOT_FILLED", "not filled yet")
 	} else {
 		assertUpkeepRoutes(t, db, readCoverageOracles(t).before, p)
 	}

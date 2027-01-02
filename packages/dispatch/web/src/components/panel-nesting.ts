@@ -28,6 +28,13 @@ export function panelOf(trigger: Element): HTMLElement | null {
 
 const openingHeard = new Set<(dialog: HTMLElement) => void>();
 
+export function whenDialogOpens(hear: (dialog: HTMLElement) => void): () => void {
+  openingHeard.add(hear);
+  return () => {
+    openingHeard.delete(hear);
+  };
+}
+
 export function tellPanelsDialogOpens(dialog: HTMLElement): void {
   for (const hear of [...openingHeard]) {
     hear(dialog);
@@ -75,17 +82,13 @@ export function closeUnderDialogs(
   dialogScope?: Element | null
 ): () => void {
   openPanels.set(panel, { anchorRef, inner });
-  const stop = () => {
-    openingHeard.delete(hear);
-  };
-  const hear = (dialog: HTMLElement) => {
+  const stop = whenDialogOpens((dialog) => {
     if (dialogScope?.contains(dialog) || staysOpenUnder(panel, dialog)) return;
     stop();
     const active = document.activeElement;
     if (focusInPanel(panel, inner, active)) anchorRef.current?.focus({ preventScroll: true });
     close();
-  };
-  openingHeard.add(hear);
+  });
   return () => {
     stop();
     openPanels.delete(panel);

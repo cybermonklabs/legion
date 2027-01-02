@@ -2,7 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { NetworkError, type SentRequest, type WriteBounds, type WriteMethod } from "../api/client";
 import { leftOpenBy, SendStoppedError } from "../features/writes/keyed-write";
-import { writesOf } from "../features/writes/write-store";
+import { writesOf } from "../features/writes/useWrites";
 import { tick } from "./fake-clock";
 import { refusedBeforeKey } from "./refused-before-key";
 import { stopTheLateWrite } from "./stop-late-write";

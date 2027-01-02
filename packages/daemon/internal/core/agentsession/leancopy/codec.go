@@ -151,6 +151,7 @@ func PutState(w *leancodec.Writer, s agentsession.State) {
 	w.Int64(int64(s.Session))
 	w.Int64(int64(s.EndCode))
 	w.Bool(s.Lost)
+	w.Int64(s.Shown)
 }
 
 func GetState(r *leancodec.Reader) agentsession.State {
@@ -176,6 +177,7 @@ func GetState(r *leancodec.Reader) agentsession.State {
 		Session:    agentsession.SessionState(r.Int64()),
 		EndCode:    agentsession.TurnCode(r.Int64()),
 		Lost:       r.Bool(),
+		Shown:      r.Int64(),
 	}
 }
 
@@ -202,6 +204,7 @@ func MarkState(p int64, s agentsession.State) agentsession.State {
 		Session:    s.Session,
 		EndCode:    s.EndCode,
 		Lost:       leancodec.MarkBool(p+21, s.Lost),
+		Shown:      leancodec.MarkInt64(p+22, s.Shown),
 	}
 }
 
@@ -223,6 +226,7 @@ func PutEvent(w *leancodec.Writer, e agentsession.Event) {
 		w.Int64(e.Seq)
 		w.Int64(e.Turn)
 		w.Int64(e.Step)
+		w.Int64(e.RequestSeq)
 		leancodec.List(w, e.Calls, PutToolCall)
 		w.Bool(e.Final)
 		w.Int64(int64(e.Fault))
@@ -276,6 +280,7 @@ func PutEvent(w *leancodec.Writer, e agentsession.Event) {
 		w.String(e.Method)
 	case agentsession.CompactFailed:
 		w.Int64(tagCompactFailed)
+		w.Bool(e.HistoryRefused)
 	case agentsession.CloseRequested:
 		w.Int64(tagCloseRequested)
 		w.Int64(e.Seq)
@@ -296,7 +301,7 @@ func GetEvent(r *leancodec.Reader) agentsession.Event {
 	case tagTurnStarted:
 		return agentsession.TurnStarted{Seq: r.Int64(), Turn: r.Int64()}
 	case tagReply:
-		return agentsession.Reply{Seq: r.Int64(), Turn: r.Int64(), Step: r.Int64(),
+		return agentsession.Reply{Seq: r.Int64(), Turn: r.Int64(), Step: r.Int64(), RequestSeq: r.Int64(),
 			Calls: leancodec.ReadList(r, GetToolCall), Final: r.Bool(), Fault: agentsession.Fault(r.Int64())}
 	case tagToolPlanned:
 		return agentsession.ToolPlanned{Seq: r.Int64(), Call: getID(r), EndsTurn: r.Bool()}
@@ -325,7 +330,7 @@ func GetEvent(r *leancodec.Reader) agentsession.Event {
 	case tagContextFull:
 		return agentsession.ContextFull{Method: r.String()}
 	case tagCompactFailed:
-		return agentsession.CompactFailed{}
+		return agentsession.CompactFailed{HistoryRefused: r.Bool()}
 	case tagCloseRequested:
 		return agentsession.CloseRequested{Seq: r.Int64()}
 	case tagLimitReached:
@@ -346,7 +351,8 @@ func MarkEvent(p int64, e agentsession.Event) agentsession.Event {
 		return agentsession.TurnStarted{Seq: mi(p+1, e.Seq), Turn: mi(p+2, e.Turn)}
 	case agentsession.Reply:
 		return agentsession.Reply{Seq: mi(p+1, e.Seq), Turn: mi(p+2, e.Turn), Step: mi(p+3, e.Step),
-			Calls: leancodec.MarkList(p+4, e.Calls, MarkToolCall), Final: leancodec.MarkBool(p+5, e.Final), Fault: e.Fault}
+			RequestSeq: mi(p+4, e.RequestSeq), Calls: leancodec.MarkList(p+5, e.Calls, MarkToolCall),
+			Final: leancodec.MarkBool(p+6, e.Final), Fault: e.Fault}
 	case agentsession.ToolPlanned:
 		return agentsession.ToolPlanned{Seq: mi(p+1, e.Seq), Call: markID(p+2, e.Call), EndsTurn: leancodec.MarkBool(p+3, e.EndsTurn)}
 	case agentsession.ToolStarted:
@@ -370,6 +376,8 @@ func MarkEvent(p int64, e agentsession.Event) agentsession.Event {
 			Exited: leancodec.MarkList(p+2, e.Exited, markID), Missing: leancodec.MarkList(p+3, e.Missing, markID)}
 	case agentsession.ContextFull:
 		return agentsession.ContextFull{Method: ms(p+1, e.Method)}
+	case agentsession.CompactFailed:
+		return agentsession.CompactFailed{HistoryRefused: leancodec.MarkBool(p+1, e.HistoryRefused)}
 	case agentsession.CloseRequested:
 		return agentsession.CloseRequested{Seq: mi(p+1, e.Seq)}
 	case agentsession.LimitReached:
