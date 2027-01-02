@@ -82,6 +82,7 @@ A service can also set `medium_shm_mib` to use `/dev/shm` for tests with `size =
 That directory is `/dev/shm/legion-test-servers-<uid>/<MiB>.<random>`: a server of any kind that keeps its files there names what it reserves, and a new one leaves the running ones what they reserved and have yet to write.
 On a remote worker each test has a `/dev/shm` of its own of 1 GiB, so a service that reserves more keeps its files on the disk there.
 So the cases of `cut_copies_answers_test` and `cut_copies_reads_test` are in two targets, and each runs one case at a time, which ends only once its own copy of the database is dropped: two cases at once, with the copies of the two before them not dropped yet, can fill more than 1 GiB.
+Each `second_addresses` part in `packages/envoy/internal/dispatch/api/tests/routes` runs four cases at a time: a case of a write keeps four databases to its end, so eight cases at once can fill 1 GiB.
 The service keeps its files in the test's directory when `/dev/shm` cannot fit its reservation, when the test has no reservation for its size, or when `TEST_TMPDIR` is already in memory.
 The launcher stops a service in `/dev/shm` if its files exceed twice its reservation, which fails its test.
 Until then it takes room that others reserved, so a test of any service there can fail with "No space left on device" beside such a service.
