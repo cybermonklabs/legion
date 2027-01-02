@@ -27,7 +27,7 @@ import {
   TEXT_REFUSAL_HEADER,
 } from "@legion/contracts";
 import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
-import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
+import type { AgentStateRow, ArtifactBlock } from "@legion/contracts/dispatch-api-v2";
 import { MAX_REFERENCE_TARGET_BYTES } from "@legion/contracts/dispatch-text-rules";
 import {
   DISPATCH_BLOCK_UNITS,
@@ -8846,7 +8846,7 @@ describe("executeDispatchTool", () => {
       ref: string,
       to: () => Response,
       from: () => Response = () => linksResponse({ node: blockNode, edges: [] }),
-      blocks: unknown[] = [],
+      blocks: readonly ArtifactBlock[] = [],
       post: (path: string) => Response = (path) =>
         path.includes("/messages/")
           ? response({ message: { deleted_at: null }, replies: [] })
@@ -8863,8 +8863,12 @@ describe("executeDispatchTool", () => {
         if (target.pathname === LINKS_PATH && target.searchParams.get("from") === ref) {
           return from();
         }
-        if (target.pathname === "/api/v1/issues/CORE-1/artifacts/spec/blocks") {
-          return response(blocks);
+        if (listsArtifacts(target)) {
+          return artifactListAnswer(
+            target,
+            [{ id: "artifact-spec", issue_key: "CORE-1", slug: "spec", name: "spec.md" }],
+            { "artifact-spec": blocks }
+          );
         }
         if (
           target.pathname.startsWith("/api/v1/comments/") ||
@@ -8958,7 +8962,7 @@ describe("executeDispatchTool", () => {
         details: { issue: "CORE-1", block: "décision:1" },
       });
       expect(requests.sort()).toEqual([
-        "/api/v1/issues/CORE-1/artifacts/spec/blocks",
+        "/api/v2/issues/CORE-1/artifacts?slug=spec&include_deleted=true&include=blocks",
         `/api/v2/references?from=${encodeURIComponent(blockRef)}&limit=200`,
         `/api/v2/references?to=${encodeURIComponent(blockRef)}&limit=200`,
       ]);

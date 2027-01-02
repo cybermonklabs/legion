@@ -776,6 +776,7 @@ interface ArtifactListQuery {
   readonly slug?: string;
   readonly reference?: string | undefined;
   readonly include_deleted?: boolean;
+  readonly include?: "blocks" | undefined;
   readonly limit?: number;
   readonly offset?: number;
 }
@@ -793,6 +794,11 @@ function artifactsOf(owner: DocumentOwner | { readonly agent: string }): {
 
 function notDocument(): DispatchServiceError {
   return new DispatchServiceError("NOT_DOCUMENT", 400, "artifact is not a document");
+}
+
+function blocksOf<Block>({ blocks }: { readonly blocks?: Block[] | undefined }): Block[] {
+  if (blocks === undefined) throw notDocument();
+  return blocks;
 }
 
 function documentText(read: ArtifactReadV2): DocumentText {
@@ -2005,9 +2011,11 @@ export class DispatchClient {
   async #artifactNamed(
     owner: DocumentOwner,
     name: string,
-    read: DocumentRead
+    read: DocumentRead,
+    include?: "blocks"
   ): Promise<ArtifactV2> {
-    const page = await this.#artifactPage(owner, { slug: name, include_deleted: true }, read);
+    const query = { slug: name, include_deleted: true, include };
+    const page = await this.#artifactPage(owner, query, read);
     const artifacts = page.items ?? [];
     const [first] = artifacts;
     if (first === undefined) {
@@ -3112,34 +3120,30 @@ export class DispatchClient {
   }
 
   async artifactBlocks(id: string): Promise<ArtifactBlock[]> {
-    const { blocks } = await this.#json<{ readonly blocks?: ArtifactBlock[] }>(
-      "GET",
-      ["api", "v2", "artifacts", id],
-      undefined,
-      { include: "blocks" }
+    return blocksOf(
+      await this.#json<{ readonly blocks?: ArtifactBlock[] }>(
+        "GET",
+        ["api", "v2", "artifacts", id],
+        undefined,
+        { include: "blocks" }
+      )
     );
-    if (blocks === undefined) throw notDocument();
-    return blocks;
   }
 
   async issueArtifactBlocks(
     issue: string,
     slug: string,
     read: AsOfRead = {}
-  ): Promise<ArtifactBlock[]> {
-    return this.#read(["api", "v1", "issues", issue, "artifacts", slug, "blocks"], undefined, read);
+  ): Promise<NonNullable<ArtifactV2["blocks"]>> {
+    return blocksOf(await this.#artifactNamed({ issue }, slug, read, "blocks"));
   }
 
   async projectArtifactBlocks(
     project: string,
     slug: string,
     read: AsOfRead = {}
-  ): Promise<ArtifactBlock[]> {
-    return this.#read(
-      ["api", "v1", "projects", project, "artifacts", slug, "blocks"],
-      undefined,
-      read
-    );
+  ): Promise<NonNullable<ArtifactV2["blocks"]>> {
+    return blocksOf(await this.#artifactNamed({ project }, slug, read, "blocks"));
   }
 
   async issueCoverage(key: string): Promise<IssueCoverage> {
