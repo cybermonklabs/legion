@@ -199,8 +199,16 @@ func (b *moveBench) killsWithMessagesOnTheirWay(t *testing.T, process *cmdtest.P
 		b.awaitsAWrite(t, by, out)
 		time.Sleep(onTheirWay)
 	}
+	t.Logf("SEEN kill begins %s", time.Now().Format("05.000"))
 	kills(t, process)
+	t.Logf("SEEN killed %s", time.Now().Format("05.000"))
 	out.loses()
+	out.mu.Lock()
+	for _, one := range out.seen {
+		t.Logf("SEEN %s", one)
+	}
+	out.seen = nil
+	out.mu.Unlock()
 }
 
 func (b *moveBench) awaitsAWrite(t *testing.T, by *programs, out *wayOut) (awaitAccepted func()) {
@@ -230,6 +238,7 @@ type wayOut struct {
 	at   []byte
 	shut chan struct{}
 	open *opensLater
+	seen []string
 }
 
 type opensLater struct {
@@ -278,6 +287,12 @@ func (w *wayOut) passes(server, part net.Conn) {
 	sent := make([]byte, 64<<10)
 	for {
 		n, err := part.Read(sent)
+		if at := bytes.Index(sent[:n], []byte("burst ")); at >= 0 {
+			from := max(0, bytes.LastIndex(sent[:at], []byte("PUB ")))
+			w.mu.Lock()
+			w.seen = append(w.seen, fmt.Sprintf("%s %d of %d %.160q %q", time.Now().Format("05.000"), bytes.Count(sent[:n], []byte("burst ")), n, sent[from:n], sent[at:min(n, at+22)]))
+			w.mu.Unlock()
+		}
 		open := w.opening(sent[:n])
 		<-open.done
 		if open.lost {

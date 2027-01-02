@@ -346,7 +346,13 @@ func (f *traffic) sendsNext(t *testing.T, by *programs, l *line) (accepted bool)
 	t.Helper()
 	item := messageOf(by.open)(t, l.role)
 	item.PayloadSummary = l.words(l.accepted.Load())
-	status, body, answered := f.call(func() (int, []byte) { return by.publish(t, by.open, item) })
+	status, body, answered := f.call(func() (int, []byte) {
+		status, body := by.publish(t, by.open, item)
+		if strings.HasPrefix(l.name, "burst") {
+			t.Logf("SEEN %s %s answered %d %.160s", time.Now().Format("05.000"), l.name, status, body)
+		}
+		return status, body
+	})
 	if !answered {
 		return false
 	}
