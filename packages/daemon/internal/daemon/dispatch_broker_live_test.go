@@ -110,7 +110,16 @@ func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerR
 	return newDispatchBrokerRigWith(t, lifetime, (*dispatchBrokerRig).setUp)
 }
 
+type dispatchBrokerRigSettings struct {
+	dispatchEnv []string
+}
+
 func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, seed func(*dispatchBrokerRig)) *dispatchBrokerRig {
+	t.Helper()
+	return newDispatchBrokerRigOn(t, lifetime, seed, dispatchBrokerRigSettings{})
+}
+
+func newDispatchBrokerRigOn(t *testing.T, lifetime time.Duration, seed func(*dispatchBrokerRig), settings dispatchBrokerRigSettings) *dispatchBrokerRig {
 	t.Helper()
 	for _, name := range []string{"BROKER_TEST_DATABASE_URL", "LEGION_TEST_PG_DSN"} {
 		if os.Getenv(name) == "" {
@@ -147,7 +156,7 @@ func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, seed func(*d
 	}
 	r.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(lifetime))
 	r.dispatch, r.proxy, r.url, r.outside = startBrokerDispatch(t, brokerDispatchSetup{
-		root: root, brokerURL: r.broker.URL,
+		root: root, brokerURL: r.broker.URL, extra: settings.dispatchEnv,
 		accountTokenFile: r.file("dispatch-account-token", r.broker.UIToken), lanes: r.lanes,
 	})
 	r.registrar = r.file("daemon-account-token", r.broker.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour))
@@ -2573,7 +2582,9 @@ func readSuppliedPlanProof(t *testing.T, client *http.Client, endpoint string, a
 
 func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 	t.Parallel()
-	r := newDispatchBrokerRig(t, 15*time.Minute)
+	r := newDispatchBrokerRigOn(t, 15*time.Minute, (*dispatchBrokerRig).setUp, dispatchBrokerRigSettings{
+		dispatchEnv: []string{"DISPATCH_CREATE_HELD_PLAN_FIELDS=on"},
+	})
 	ctx, issue := t.Context(), r.pIssue
 	input := "dispatch://" + issue + "/artifact/plan-md#b-i"
 	text := ":::plan_task{#i role=\"implementer\" merges=\"false\"}\nImplement the supplied widget.\n:::\n\n" +
