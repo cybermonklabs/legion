@@ -1,9 +1,9 @@
 {
   "version": 2,
   "about": [
-    "When a client of the secrets broker trades a broker token again: the Go client (packages/envoy/internal/cipherclient, renewalAt) and the TypeScript client (packages/cipher-client, renewalAt) alike. Each suite reads this file and replays every row through its client's rule, so the two clients cannot drift apart.",
-    "The rule: a token is traded again once half of what it had left when it landed has passed, and at once where it lapses as it lands or has already lapsed. Half its life leaves a client's retry loop the other half to renew it through a broker it cannot reach for minutes, such as from a machine whose name lookups stall, and a short token is still reused until its half life rather than traded again at every call.",
-    "life_seconds is what the token has left when it lands, and renews_after_seconds is how long after it lands the rule trades again. Times are seconds, and a half second is written as one."
+    "When a client of the secrets broker trades a broker token again at the latest: the Go client (packages/envoy/internal/cipherclient, renewalAt) and the TypeScript client (packages/cipher-client, renewalAt) alike. Each suite reads this file and replays every row through its client's rule, so the two clients cannot drift apart.",
+    "The rule: a token is traded again at the latest once half of what it had left when it landed has passed, and at once where it lapses as it lands or has already lapsed. Half its life leaves a client's retry loop the other half to renew it through a broker it cannot reach for minutes, such as from a machine whose name lookups stall, and a short token is still reused until its half life rather than traded again at every call. Each client draws the moment between four fifths of this time and the whole of it, and the rows give the whole.",
+    "life_seconds is what the token has left when it lands, and renews_after_seconds is how long after it lands the rule trades again at the latest. Times are seconds, and a half second is written as one."
   ],
   "rows": [
     {

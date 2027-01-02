@@ -1,6 +1,6 @@
 # nats-session-path-client-failed-ask-at-each-redial: a trade that failed after a drop is repeated at each redial.
 # package: ./natscred/
-# must fail: TestAnAskThatFailedAfterARefusalIsMadeAgainNoSoonerThanAHalfMinuteLater
+# must fail: TestAnAskThatFailedAfterARefusalIsNotRepeatedAtEachRedial
 --- a/packages/envoy/natscred/session.go
 +++ b/packages/envoy/natscred/session.go
 @@ -166,7 +166,7 @@

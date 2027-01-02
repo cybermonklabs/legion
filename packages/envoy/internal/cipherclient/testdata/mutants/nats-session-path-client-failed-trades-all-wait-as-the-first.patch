@@ -1,0 +1,14 @@
+# nats-session-path-client-failed-trades-all-wait-as-the-first: the waits after failed trades for a token to try again do not grow.
+# package: ./internal/cipherclient/
+# must fail: TestAFailedTradeForATokenToTryAgainIsMadeAgainSooner
+--- a/packages/envoy/internal/cipherclient/brokerclient.go
++++ b/packages/envoy/internal/cipherclient/brokerclient.go
+@@ -672,7 +672,7 @@
+ 		c.held.Store(nil)
+ 	case ctx.Err() == nil:
+ 		if held := c.held.Load(); held != nil && held.PathProblem == PathTryAgain {
+-			c.failed++
++			c.failed = 1
+ 			later := *held
+ 			if later.renewsAt = c.now().Add(c.PathWait(c.failed)); later.renewsAt.After(later.Expiry) {
+ 				later.renewsAt = later.Expiry

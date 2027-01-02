@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -220,7 +222,7 @@ func TestTokenTradesAgainAtTheCorpusMoment(t *testing.T) {
 			landed := time.Now()
 			clock := landed
 			client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(),
-				Now: func() time.Time { return clock }, HTTP: &http.Client{Transport: ownTransport(t)}})
+				Now: func() time.Time { return clock }, Random: func() float64 { return 1 }, HTTP: &http.Client{Transport: ownTransport(t)}})
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
@@ -256,6 +258,43 @@ func TestTokenTradesAgainAtTheCorpusMoment(t *testing.T) {
 	}
 }
 
+func TestATokenIsRenewedAtADrawnTime(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		number float64
+		want   time.Duration
+	}{
+		{"the lowest number", 0, 216 * time.Second},
+		{"a quarter", 0.25, 229500 * time.Millisecond},
+		{"the highest number", 1, 270 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			broker := newStubBroker(t, func(n int, _ url.Values) (int, map[string]any) {
+				return 200, pathAnswer(n, map[string]any{"envoy_path": "native", "expires_in": 540})
+			})
+			now := outageStart
+			client := pathClient(t, broker, func(cfg *Config) {
+				cfg.Now, cfg.Random = func() time.Time { return now }, inTurn(row.number, 0.5)
+			})
+			first, err := client.Token(t.Context())
+			require.NoError(t, err)
+			for _, passed := range []time.Duration{0, time.Minute, row.want - 1} {
+				now = outageStart.Add(passed)
+				require.Equal(t, row.want, client.RenewalAt(first).Sub(outageStart), "the renewal as the client tells it %s after the token landed", passed)
+				held, err := client.Token(t.Context())
+				require.NoError(t, err)
+				require.Equal(t, "token-0", held.AccessToken, "%s after the token landed", passed)
+			}
+			now = outageStart.Add(row.want)
+			renewed, err := client.Token(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, "token-1", renewed.AccessToken)
+		})
+	}
+}
+
 func TestRunRenewsAtTheMomentWorkedOutAsTheTokenLanded(t *testing.T) {
 	t.Parallel()
 	const (
@@ -270,7 +309,7 @@ func TestRunRenewsAtTheMomentWorkedOutAsTheTokenLanded(t *testing.T) {
 	defer cancel()
 	landed := time.Date(2026, 11, 22, 4, 0, 0, 0, time.UTC)
 	clock := &waitingClock{now: landed, stop: ctx}
-	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), Now: clock.Now, After: clock.After, HTTP: &http.Client{Transport: ownTransport(t)}})
+	client, err := New(Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), Now: clock.Now, After: clock.After, Random: func() float64 { return 1 }, HTTP: &http.Client{Transport: ownTransport(t)}})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

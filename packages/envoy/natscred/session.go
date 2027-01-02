@@ -64,6 +64,7 @@ func Session(client *cipherclient.Client) (nats.Option, Keeper) {
 		current:  client.Token,
 		run:      client.Run,
 		renewal:  client.RenewalAt,
+		pathWait: client.PathWait,
 		now:      client.Now,
 		drop:     client.Drop,
 		admitted: client.Admitted,
@@ -78,6 +79,7 @@ type sessionCredential struct {
 	current  func(context.Context) (*cipherclient.Token, error)
 	run      func(context.Context, func(context.Context, *cipherclient.Token) error) error
 	renewal  func(*cipherclient.Token) time.Time
+	pathWait func(failed int) time.Duration
 	now      func() time.Time
 	drop     func(*cipherclient.Token)
 	admitted func()
@@ -91,6 +93,7 @@ type sessionRefusals struct {
 	token     string
 	count     int
 	dropped   bool
+	failed    int
 	askFailed error
 	askAgain  time.Time
 }
@@ -172,8 +175,12 @@ func (c *sessionCredential) ask() (*cipherclient.Token, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.refusals.askFailed = nil
-	if c.refusals.dropped {
-		c.refusals.askFailed, c.refusals.askAgain = err, c.now().Add(cipherclient.PathAskEvery)
+	switch {
+	case err == nil:
+		c.refusals.failed = 0
+	case c.refusals.dropped:
+		c.refusals.failed++
+		c.refusals.askFailed, c.refusals.askAgain = err, c.now().Add(c.pathWait(c.refusals.failed))
 	}
 	return token, err
 }

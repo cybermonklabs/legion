@@ -131,7 +131,7 @@ func TestAProgramIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead(t *testing.T
 	requireHeldToken(t, client, "during the outage", "", "try_again")
 	s.movePathTables(t, false)
 	back := native.now()
-	skipped.Store(int64(cipherclient.PathAskEvery))
+	skipped.Store(int64(cipherclient.PathAskWithin))
 
 	if got := s.stored(t, fresh.name); got != "none" {
 		t.Errorf("after the outage %s has the stored path %s, want none: nobody was admitted", fresh.name, got)

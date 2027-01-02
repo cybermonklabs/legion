@@ -2,7 +2,7 @@ import { describe, expect, setSystemTime, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
+import { pathWait } from "@legion/cipher-client/token-client";
 import { legacyDispatchIssueSubject, uncapturedTopicWarning } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
@@ -193,7 +193,7 @@ describe("the servers of each path", () => {
   ): Promise<void> => {
     const dialledBefore = dialled().length;
     expect(asked).toEqual(["legacy"]);
-    await clock.advance(PATH_ASK_EVERY_MS);
+    await clock.advance(pathWait(1));
     await host.beat();
     await clock.wait("the relay's dial", () => dialled().length > dialledBefore);
     expect(asked).toEqual(["legacy", "legacy"]);

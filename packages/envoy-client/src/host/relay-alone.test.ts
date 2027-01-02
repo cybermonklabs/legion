@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from "bun:test";
-import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
+import { pathWait } from "@legion/cipher-client/token-client";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { SESSION } from "../../test/native/hub-bench";
 import { PATH_SERVERS, pathToken } from "../../test/native/path-token";
@@ -14,6 +14,7 @@ const NATIVE = ["native", ""] as const;
 const TRY_AGAIN = ["", "try_again"] as const;
 const SILENT = ["", ""] as const;
 type Answer = readonly [path: string, problem: string];
+const WAIT_MS = pathWait(0.5);
 
 class Broker implements NatsTokenFunctions {
   mints = 0;
@@ -50,7 +51,10 @@ class Broker implements NatsTokenFunctions {
   }
 }
 
-function rig(answers: readonly Answer[], { wasNative = false, waits = true } = {}) {
+function rig(
+  answers: readonly Answer[],
+  { wasNative = false, waits = true, random = (): number => 0.5 } = {}
+) {
   const named = new Broker("named", ...answers);
   const silent = new Broker("silent", SILENT, SILENT);
   const told: string[] = [];
@@ -58,6 +62,7 @@ function rig(answers: readonly Answer[], { wasNative = false, waits = true } = {
     tell: (text) => told.push(text),
     wasNative: async () => wasNative,
     waits,
+    random,
   })({ servers: PATH_SERVERS.relay, named, silent });
   const waiting = async () => {
     const taken: string[] = [];
@@ -84,25 +89,42 @@ describe("a session without an address for the native path", () => {
     expect([silent.trades, told]).toEqual([0, []]);
   });
 
-  test("that is told native says so once, asks every 30 s, and says once that messages arrive again by the relay", async () => {
+  test("that is told native says so once, asks again after each wait, and says once that messages arrive again by the relay", async () => {
     const { named, silent, told, tokens, waiting } = rig([NATIVE, NATIVE, LEGACY]);
     const taken = await waiting();
-    await pass(PATH_ASK_EVERY_MS - 1);
+    await pass(WAIT_MS - 1);
     expect([named.mints, tokens.held(SESSION)]).toEqual([1, undefined]);
     await pass(1);
     expect([named.mints, taken]).toEqual([2, []]);
-    await pass(PATH_ASK_EVERY_MS);
+    await pass(WAIT_MS);
     expect([named.mints, taken]).toEqual([3, ["named-3"]]);
     expect([silent.trades, told.length]).toEqual([0, 1]);
     for (let at = 0; at < 2; at += 1) tokens.stood?.(await tokens.trade());
     expect(told.slice(1)).toEqual(["Messages arrive again."]);
   });
 
+  test("draws each wait between 20 and 40 s", async () => {
+    const numbers = [0, 1];
+    const random = () => numbers.shift() ?? 0.5;
+    const { named, waiting } = rig([NATIVE, NATIVE, LEGACY], { random });
+    const taken = await waiting();
+    for (const [waitMs, mints] of [
+      [20_000, 1],
+      [40_000, 2],
+    ] as const) {
+      await pass(waitMs - 1);
+      expect(named.mints).toBe(mints);
+      await pass(1);
+      expect(named.mints).toBe(mints + 1);
+    }
+    expect(taken).toEqual(["named-3"]);
+  });
+
   test("asks no sooner than that, however often a host that comes back by itself does so", async () => {
     const { named, told, tokens } = rig([NATIVE, LEGACY], { waits: false });
     for (let at = 0; at < 3; at += 1) await expect(tokens.trade(undefined, true)).rejects.toThrow();
     expect([named.mints, told.length]).toEqual([1, 1]);
-    await pass(PATH_ASK_EVERY_MS);
+    await pass(WAIT_MS);
     expect((await tokens.trade()).token.accessToken).toBe("named-2");
   });
 
@@ -136,10 +158,10 @@ describe("a session that is told to try again", () => {
     expect((await tokens.trade()).token.accessToken).toBe("named-3");
   });
 
-  test("waits 30 s where its own record says that it was on native", async () => {
+  test("waits as long where its own record says that it was on native", async () => {
     const { named, silent, told, tokens, waiting } = rig([TRY_AGAIN, LEGACY], { wasNative: true });
     const taken = await waiting();
-    await pass(PATH_ASK_EVERY_MS - 1);
+    await pass(WAIT_MS - 1);
     expect([named.mints, silent.trades, taken]).toEqual([1, 0, []]);
     expect([tokens.held(SESSION), told.length]).toEqual([undefined, 1]);
     await pass(1);
@@ -154,9 +176,9 @@ describe("a session that is told to try again", () => {
     tokens.drop(refused);
     for (let at = 0; at < 3; at += 1) await expect(tokens.trade()).rejects.toThrow();
     const taken = await waiting();
-    await pass(PATH_ASK_EVERY_MS);
+    await pass(WAIT_MS);
     expect([named.mints, silent.trades, taken, told.length]).toEqual([2, 1, [], 1]);
-    await pass(PATH_ASK_EVERY_MS);
+    await pass(WAIT_MS);
     expect([silent.trades, taken]).toEqual([1, ["named-3"]]);
   });
 

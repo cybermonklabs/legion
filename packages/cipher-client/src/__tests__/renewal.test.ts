@@ -39,14 +39,15 @@ async function clientAt(
   url: string,
   clock: { now: number },
   source: TokenSource,
-  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>,
+  random: () => number = () => 1
 ): Promise<BrokerTokenClient> {
   return new BrokerTokenClient({
     brokerUrl: url,
     key: await newDpopKey(),
     subject: source,
     now: () => clock.now,
-    random: () => 1,
+    random,
     log: () => {},
     ...(sleep === undefined ? {} : { sleep }),
   });
@@ -123,6 +124,36 @@ test.each(renewalCorpus.rows.map((row) => [row.name, row] as const))(
       expect((await client.token()).accessToken).toBe("token-1");
       clock.now = renews - 1;
       expect((await client.token()).accessToken).toBe("token-1");
+      clock.now = renews;
+      expect((await client.token()).accessToken).toBe("token-2");
+      expect(broker.trades.length).toBe(2);
+    } finally {
+      client.close();
+      broker.stop();
+    }
+  }
+);
+
+test.each([
+  { life: 540, number: 0, renewsAfterMs: 216_000 },
+  { life: 540, number: 1, renewsAfterMs: 270_000 },
+  { life: 500, number: 1 / 3, renewsAfterMs: 216_666 },
+])(
+  "a token is renewed at a drawn time: a life of $life s and the number $number",
+  async ({ life, number, renewsAfterMs }) => {
+    const broker = stubBroker((_trade, count) => ({ body: accepted(`token-${count}`, life) }));
+    const clock = { now: Date.now() };
+    const numbers = [number];
+    const random = () => numbers.shift() ?? 0.5;
+    const client = await clientAt(broker.url, clock, countingSource(), undefined, random);
+    const renews = clock.now + renewsAfterMs;
+    try {
+      const first = await client.token();
+      for (const at of [clock.now, clock.now + 60_000, renews - 1]) {
+        clock.now = at;
+        expect(client.renewalOf(first)).toBe(renews);
+        expect(await client.token()).toBe(first);
+      }
       clock.now = renews;
       expect((await client.token()).accessToken).toBe("token-2");
       expect(broker.trades.length).toBe(2);

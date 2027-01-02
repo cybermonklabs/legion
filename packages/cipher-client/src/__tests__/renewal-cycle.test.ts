@@ -1,4 +1,4 @@
-import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -83,7 +83,11 @@ async function run(client: Client, life: number, start: number, bounds: Bounds):
 }
 
 const stops: (() => void)[] = [];
+beforeEach(() => {
+  spyOn(Math, "random").mockImplementation(() => 1);
+});
 afterEach(() => {
+  mock.restore();
   setSystemTime();
   for (const stop of stops.splice(0)) stop();
 });

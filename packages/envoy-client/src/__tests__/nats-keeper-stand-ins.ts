@@ -1,3 +1,4 @@
+import { afterEach, beforeEach, jest, spyOn } from "bun:test";
 import type { BrokerToken, BrokerTokenClient } from "@legion/cipher-client/token-client";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import type { Status } from "@nats-io/nats-core";
@@ -14,6 +15,18 @@ import {
 
 export const VIOLATION = "Authorization Violation";
 export const EXPIRED = "User Authentication Expired";
+
+export function fakeClockAndNumber(number: number): void {
+  let drawn: ReturnType<typeof spyOn<Math, "random">>;
+  beforeEach(() => {
+    jest.useFakeTimers();
+    drawn = spyOn(Math, "random").mockImplementation(() => number);
+  });
+  afterEach(() => {
+    drawn.mockRestore();
+    jest.useRealTimers();
+  });
+}
 
 class StatusReader {
   stopped = false;

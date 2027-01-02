@@ -291,6 +291,7 @@ func newNativeRig(t *testing.T, listener *stubListener) *nativeRig {
 	r.client, err = cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New("http://broker.example"), Key: key, Subject: cipherclient.NewProjectedToken(token), Session: nativeID,
 		NoLauncherCredential: true, Paths: []string{MailPathLegacy, MailPathNative}, HTTP: &http.Client{Transport: roundtrip.Handler(r.broker)},
+		Random: func() float64 { return 1 },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -824,7 +825,7 @@ func TestAFailureAfterNotOfferedHasNoSampleUntilTheNativePathIsNamed(t *testing.
 		refuse := func() {
 			t.Helper()
 			r.broker.says(http.StatusBadRequest, map[string]any{"error": "invalid_target"})
-			time.Sleep(cipherclient.PathAskEvery)
+			time.Sleep(cipherclient.PathAskWithin)
 			synctest.Wait()
 			without(NativeRefused, "invalid_target")
 		}
@@ -835,16 +836,16 @@ func TestAFailureAfterNotOfferedHasNoSampleUntilTheNativePathIsNamed(t *testing.
 		refuse()
 
 		r.broker.says(http.StatusOK, tryAgain)
-		r.after(cipherclient.PathAskEvery)
+		r.after(cipherclient.PathAskWithin)
 		without(NativeRefused, "try_again")
 		refuse()
 
 		r.broker.says(http.StatusInternalServerError, map[string]any{"error": "server_error"})
-		r.after(cipherclient.PathAskEvery)
+		r.after(cipherclient.PathAskWithin)
 		without(NativeLost, "sign_in")
 
 		r.broker.says(http.StatusOK, map[string]any{"envoy_path": "native"})
-		r.after(cipherclient.PathAskEvery)
+		r.after(cipherclient.PathAskWithin)
 		offered := r.clock.Now().Sub(r.start)
 		r.after(20 * time.Minute)
 		r.missingSince(offered)
@@ -856,7 +857,7 @@ func TestAFailureAfterNotOfferedHasNoSampleUntilTheNativePathIsNamed(t *testing.
 
 		r.broker.says(http.StatusOK, legacy)
 		time.Sleep(tokenLasts / 2)
-		r.after(cipherclient.PathAskEvery)
+		r.after(cipherclient.PathAskWithin)
 		without(NativeNotOffered, "legacy")
 	})
 }
@@ -925,7 +926,7 @@ func TestARefusedNativeSignInIsSaidOnceAndTriedAgain(t *testing.T) {
 				tries := r.broker.trades()
 				r.broker.says(http.StatusOK, offeredNative())
 				time.Sleep(tokenLasts / 2)
-				r.after(cipherclient.PathAskEvery)
+				r.after(cipherclient.PathAskWithin)
 				if r.broker.trades() == tries {
 					t.Error("the session asked the broker no more")
 				}

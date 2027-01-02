@@ -1,4 +1,5 @@
 import { afterEach, expect, jest, test } from "bun:test";
+import { pathWait } from "@legion/cipher-client/token-client";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { SESSION } from "../../test/native/hub-bench";
 import { NATIVE_CAPABLE, PATH_SERVERS, pathToken } from "../../test/native/path-token";
@@ -149,7 +150,7 @@ async function brokenRules(seed: number): Promise<string[]> {
         () => answer(pick(["legacy", "native", ""]) ?? ""),
         () => answer("", "try_again"),
       ],
-      [() => jest.advanceTimersByTime(30_000)],
+      [() => jest.advanceTimersByTime(pathWait(1))],
     ];
     if (transport !== undefined) {
       const stands: (() => void)[] = [];
@@ -191,7 +192,7 @@ async function brokenRules(seed: number): Promise<string[]> {
   if (redials !== undefined) show(redials);
   else if (left !== undefined) signIn(left);
   else if (lastPath === "legacy" || controller.status().kind !== "waiting-modes") {
-    jest.advanceTimersByTime(30_000);
+    jest.advanceTimersByTime(pathWait(1));
   }
   await turn();
   standOn(last);

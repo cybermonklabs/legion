@@ -48,12 +48,15 @@ async function pass(ms: number): Promise<void> {
   }
 }
 
+const middle = (): number => 0.5;
+
 function rig(
   options: {
     readonly pending?: boolean;
     readonly capabilities?: NativePathCapabilities;
     readonly servers?: PathServers;
     readonly noBroker?: boolean;
+    readonly random?: () => number;
   } = {}
 ) {
   const answers: (NatsToken | Error)[] = [];
@@ -147,7 +150,7 @@ function rig(
     startNative: (input) => start("native", input),
     tell: (notice) => notices.push(notice),
     onError: (error) => errors.push(error),
-    random: () => 0,
+    random: options.random ?? (() => 0),
   });
   const trades: Promise<unknown>[] = [];
   const trade = (at: number, answer: NatsToken | Error) => {
@@ -277,7 +280,7 @@ test.each(["relay", "native"] as const)(
   "incomplete answers never reach an up %s, but close it while down",
   async (path) => {
     jest.useFakeTimers();
-    const host = rig();
+    const host = rig({ random: middle });
     host.answers.push(token(path === "relay" ? "legacy" : "native"));
     await host.controller.start();
     const blocked = host.trade(0, token("", "try_again"));
@@ -315,7 +318,7 @@ test("a selectable change closes the old path before starting the other without 
 
 test("an answer that lands while the old path closes decides which path starts", async () => {
   jest.useFakeTimers();
-  const host = rig({ pending: true });
+  const host = rig({ pending: true, random: middle });
   host.answers.push(token("legacy"));
   await host.controller.start();
   const blocked = host.trade(0, token("native"));
@@ -667,7 +670,7 @@ test.each([
   "an unusable answer %s / %s tells once what is missing, with no silence beside it",
   async (path, problem, rights, missing) => {
     jest.useFakeTimers();
-    const host = rig();
+    const host = rig({ random: middle });
     host.answers.push(...Array.from({ length: 7 }, () => token(path, problem, rights)));
     await host.controller.start();
     await pass(180_000);
@@ -681,9 +684,36 @@ test.each([
   }
 );
 
+test.each([
+  [0, 20_000],
+  [1, 40_000],
+])(
+  "a session without a path asks again at a drawn time: the number %d",
+  async (number, waitsMs) => {
+    jest.useFakeTimers();
+    const host = rig({ random: () => number });
+    host.answers.push(token("", "try_again"), token("legacy"));
+    await host.controller.start();
+    await pass(waitsMs - 1_000);
+    expect([host.mints, host.events]).toEqual([1, []]);
+    await pass(1_000);
+    expect([host.mints, host.events]).toEqual([2, ["start relay"]]);
+
+    const blocked = host.trade(0, token("", "try_again"));
+    await turn();
+    host.answers.push(token("legacy"));
+    await pass(waitsMs - 1_000);
+    expect(host.mints).toBe(3);
+    await pass(1_000);
+    expect([host.mints, host.events]).toEqual([4, ["start relay"]]);
+    blocked.end();
+    await host.close();
+  }
+);
+
 test("each form of an unusable answer is told once, with no reason that the broker did not give", async () => {
   jest.useFakeTimers();
-  const host = rig();
+  const host = rig({ random: middle });
   host.answers.push(token("future"), token("native", "", null), token("future"));
   await host.controller.start();
   await pass(60_000);
@@ -931,7 +961,7 @@ test("closing during an unfinished start closes that connection and starts nothi
 
 test("a recovered connection allows the same reason to be told for a later outage", async () => {
   jest.useFakeTimers();
-  const host = rig();
+  const host = rig({ random: middle });
   host.answers.push(token("", "try_again"));
   await host.controller.start();
   expect(host.notices.map(({ kind }) => kind)).toEqual(["unknown"]);
@@ -949,7 +979,7 @@ test("a recovered connection allows the same reason to be told for a later outag
 
 test("a redial discards a held incomplete answer and clears its retry after a fresh selection", async () => {
   jest.useFakeTimers();
-  const host = rig();
+  const host = rig({ random: middle });
   const first = token("native");
   host.answers.push(first);
   await host.controller.start();
@@ -991,7 +1021,7 @@ test("a stale connection cannot drop the current path's held token", async () =>
 
 test("a new path answer can choose relay while initial native delivery modes remain pending", async () => {
   jest.useFakeTimers();
-  const host = rig({ pending: true });
+  const host = rig({ pending: true, random: middle });
   host.answers.push(token("native"));
   await host.controller.start();
   expect(host.connections).toEqual([]);
@@ -1005,7 +1035,7 @@ test("a new path answer can choose relay while initial native delivery modes rem
 
 test("a held relay answer supersedes pending native and ends its retry before modes arrive", async () => {
   jest.useFakeTimers();
-  const host = rig({ pending: true });
+  const host = rig({ pending: true, random: middle });
   host.answers.push(token("legacy"));
   await host.controller.start();
   const waiting = host.trade(0, token("native"));

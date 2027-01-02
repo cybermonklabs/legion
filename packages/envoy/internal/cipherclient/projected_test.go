@@ -44,6 +44,7 @@ func TestProjectedServiceAccountTokenIsTradedAndRenewed(t *testing.T) {
 		Session:   "example-worker-session",
 		HTTP:      &http.Client{Transport: ownTransport(t)},
 		Now:       func() time.Time { return landed },
+		Random:    func() float64 { return 1 },
 		After: func(d time.Duration) <-chan time.Time {
 			waits <- d
 			released := make(chan time.Time, 1)

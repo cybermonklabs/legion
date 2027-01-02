@@ -2800,11 +2800,13 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 
 const proxyLifetime = 420 * time.Second
 
+const proxySoonestRenewal = proxyLifetime * 2 / 5
+
 func proxyTradeBound(wall time.Duration) float64 {
-	return 1 + wall.Seconds()/(proxyLifetime/2-proxyHalfLifeSlack).Seconds()
+	return 1 + wall.Seconds()/(proxySoonestRenewal-proxyRenewalSlack).Seconds()
 }
 
-const proxyHalfLifeSlack = time.Second / 2
+const proxyRenewalSlack = time.Second / 2
 
 const proxyReads = 480 * time.Second
 
@@ -2952,10 +2954,10 @@ type proxyClientRun struct {
 	Error   string  `json:"error"`
 }
 
-//nolint:paralleltest // it holds each renewal to the half life of a 420 s token (proxyLifetime, within proxyHalfLifeSlack) and the run's trades to proxyTradeBound, wall-clock bounds the load of a rig beside it could push past.
+//nolint:paralleltest // it holds each renewal to two fifths of a 420 s token's life at the soonest (proxySoonestRenewal, within proxyRenewalSlack) and the run's trades to proxyTradeBound, wall-clock bounds the load of a rig beside it could push past.
 func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 	if os.Getenv("LEGION_E2E_PROXY") != "1" {
-		t.Skip("LEGION_E2E_PROXY is not 1: this check reads through the proxy for 480 s, past two renewals of a 420 s token, each at its half life, about nine minutes in all, so it runs only when that variable asks for it")
+		t.Skip("LEGION_E2E_PROXY is not 1: this check reads through the proxy for 480 s, past two renewals of a 420 s token, each at its half life at the latest, about nine minutes in all, so it runs only when that variable asks for it")
 	}
 	r := newDispatchBrokerRig(t, proxyLifetime)
 	python, err := hosttool.Path("python3")
@@ -3092,8 +3094,8 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 	controlRan := !errors.Is(markerErr, os.ErrNotExist)
 
 	report := r.report("C2: a tool run's reads through dispatch proxy, with one trade for each renewal")
-	report.say("`dispatch proxy` ran in the environment of the role %s, a registered session of an ExchangeRolesAccount pod of %s, with `python3 %s` as its command (proxyClient): a Python standard-library client that reaches Dispatch over the proxy's unix socket alone. The broker's access tokens live %.0f s. The proxy's one client trades again once half a token's life has passed, about %.0f s after it landed. The client read back rig-proxy.bin, a file of %d random bytes the role uploaded to %s, posted one comment on %s twice under one Idempotency-Key, and for %.0f s read pages of %s's issues and of each issue's events, starting one request each %d ms at most.",
-		role.session, rigP, client, proxyLifetime.Seconds(), (proxyLifetime / 2).Seconds(), len(uploaded), r.pIssue, r.pIssue, proxyReads.Seconds(), rigP, proxyPace.Milliseconds())
+	report.say("`dispatch proxy` ran in the environment of the role %s, a registered session of an ExchangeRolesAccount pod of %s, with `python3 %s` as its command (proxyClient): a Python standard-library client that reaches Dispatch over the proxy's unix socket alone. The broker's access tokens live %.0f s. The proxy's one client trades again at a drawn moment between two fifths and half of a token's life, %.0f to %.0f s after it landed. The client read back rig-proxy.bin, a file of %d random bytes the role uploaded to %s, posted one comment on %s twice under one Idempotency-Key, and for %.0f s read pages of %s's issues and of each issue's events, starting one request each %d ms at most.",
+		role.session, rigP, client, proxyLifetime.Seconds(), proxySoonestRenewal.Seconds(), (proxyLifetime / 2).Seconds(), len(uploaded), r.pIssue, r.pIssue, proxyReads.Seconds(), rigP, proxyPace.Milliseconds())
 	exitCell := exitLine
 	if exit == nil {
 		exitCell = "none: the last line on standard error is " + strconv.Quote(exitLine)
@@ -3105,7 +3107,7 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 	report.table("The run", []string{"quantity", "value"}, [][]string{
 		{"T, the proxy run's wall time", fmt.Sprintf("%.1f s", wall.Seconds())},
 		{"L, an access token's lifetime", fmt.Sprintf("%.0f s", proxyLifetime.Seconds())},
-		{"1 + T / (L / 2 - 0.5 s), the most trades the run may make", fmt.Sprintf("%.2f", bound)},
+		{"1 + T / (2L / 5 - 0.5 s), the most trades the run may make", fmt.Sprintf("%.2f", bound)},
 		{"the proxy's exit status", strconv.Itoa(run.code)},
 		{"the proxy's exit line", exitCell},
 		{"the client's requests", fmt.Sprintf("%d in %.1f s: %d reads, %d of them answered 200, and %d comment POSTs", len(got.Answers), got.Seconds, reads, reads-len(unread), len(got.Comments))},
@@ -3151,7 +3153,7 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 		t.Errorf("the client made %d requests in %.1f s, want at least 2,000", len(got.Answers), got.Seconds)
 	}
 	if wall <= proxyLifetime {
-		t.Errorf("the proxy run took %s, want more than %s, two renewal periods of the token the proxy traded first, each half its life", wall, proxyLifetime)
+		t.Errorf("the proxy run took %s, want more than %s, two renewal periods of the token the proxy traded first, each half its life at the longest", wall, proxyLifetime)
 	}
 	if reads == 0 || len(unread) > 0 {
 		t.Errorf("%d of the client's %d reads were not answered 200, want every one answered 200; the first: %s", len(unread), reads, strings.Join(unread[:min(5, len(unread))], "; "))
@@ -3167,7 +3169,7 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 		t.Errorf("%s holds %d comments with the body the client posted, want exactly 1", r.pIssue, held)
 	}
 	if len(sessionTokens) != 3 {
-		t.Errorf("the session %s presented %d distinct tokens from the mark on, want exactly 3: the token the proxy traded first and the two it renewed with, each at the half life of the token before it", role.session, len(sessionTokens))
+		t.Errorf("the session %s presented %d distinct tokens from the mark on, want exactly 3: the token the proxy traded first and the two it renewed with, each between two fifths and half of the life of the token before it", role.session, len(sessionTokens))
 	} else {
 		for i := 1; i < len(sessionTokens); i++ {
 			earlier, later := sessionTokens[i-1], sessionTokens[i]
@@ -3175,18 +3177,18 @@ func TestTheProxyServesAToolRunWithOneTradeForEachRenewal(t *testing.T) {
 			if earlierExpiry.IsZero() {
 				continue
 			}
-			halfLife := earlierExpiry.Add(-proxyLifetime / 2)
+			soonest := earlierExpiry.Add(proxySoonestRenewal - proxyLifetime)
 			renewed := presented[later][0].At
-			if renewed.Before(halfLife.Add(-proxyHalfLifeSlack)) || !renewed.Before(earlierExpiry) {
-				t.Errorf("the session's token %d, %s, was first presented at %s, %.1f s after the proxy run started; want it no earlier than %s (%.1f s), the half life of token %d, %s, less %s, and before that token's expiry %s (%.1f s)",
+			if renewed.Before(soonest.Add(-proxyRenewalSlack)) || !renewed.Before(earlierExpiry) {
+				t.Errorf("the session's token %d, %s, was first presented at %s, %.1f s after the proxy run started; want it no earlier than %s (%.1f s), two fifths of the life of token %d, %s, less %s, and before that token's expiry %s (%.1f s)",
 					i+1, later, renewed.UTC().Format(time.RFC3339Nano), renewed.Sub(start).Seconds(),
-					halfLife.UTC().Format(time.RFC3339), halfLife.Sub(start).Seconds(), i, earlier, proxyHalfLifeSlack,
+					soonest.UTC().Format(time.RFC3339), soonest.Sub(start).Seconds(), i, earlier, proxyRenewalSlack,
 					earlierExpiry.UTC().Format(time.RFC3339), earlierExpiry.Sub(start).Seconds())
 			}
 		}
 	}
 	if float64(len(sessionTokens)) > bound {
-		t.Errorf("the session %s presented %d distinct tokens in a run of %.1f s, want at most 1 + T / (L / 2 - 0.5 s) = %.2f", role.session, len(sessionTokens), wall.Seconds(), bound)
+		t.Errorf("the session %s presented %d distinct tokens in a run of %.1f s, want at most 1 + T / (2L / 5 - 0.5 s) = %.2f", role.session, len(sessionTokens), wall.Seconds(), bound)
 	}
 	for _, digest := range sessionTokens {
 		expiry := r.tokens[digest].expiry()

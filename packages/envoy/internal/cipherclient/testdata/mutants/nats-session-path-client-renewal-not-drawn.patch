@@ -1,0 +1,14 @@
+# nats-session-path-client-renewal-not-drawn: every token is renewed at half of its life, so clients that began together renew together.
+# package: ./internal/cipherclient/
+# must fail: TestATokenIsRenewedAtADrawnTime
+--- a/packages/envoy/internal/cipherclient/brokerclient.go
++++ b/packages/envoy/internal/cipherclient/brokerclient.go
+@@ -555,7 +555,7 @@
+ func (c *Client) drawnRenewal(token *Token, now time.Time) time.Time {
+ 	random := c.random()
+ 	latest := c.renewalAt(token, now).Sub(now)
+-	wait := latest - time.Duration((1-random)*float64(latest/5))
++	wait := latest
+ 	if token.PathProblem == PathTryAgain {
+ 		wait = min(wait, drawnWait(PathAskWithin, random))
+ 	}

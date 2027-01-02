@@ -38,6 +38,7 @@ type sessionHub struct {
 	url    string
 	client *cipherclient.Client
 	clock  *clocktest.Fake
+	number float64
 
 	mu        sync.Mutex
 	admits    []string
@@ -55,7 +56,7 @@ func newSessionHub(t *testing.T, answers ...tradeAnswer) *sessionHub {
 	t.Helper()
 	key, err := proof.NewKey()
 	require.NoError(t, err)
-	hub := &sessionHub{clock: clocktest.New(time.Now())}
+	hub := &sessionHub{clock: clocktest.New(time.Now()), number: 0.5}
 	live := liveFor(thumbprint(t, key), func(token string) bool {
 		hub.mu.Lock()
 		defer hub.mu.Unlock()
@@ -95,7 +96,7 @@ func newSessionHub(t *testing.T, answers ...tradeAnswer) *sessionHub {
 	hub.client, err = cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New(broker.URL), Key: key, Subject: cipherclient.NewProjectedToken(identity), Session: "ses_a",
 		Paths: []string{"legacy", "native"}, Replaces: []string{"ses_before"},
-		Now: hub.clock.Now, After: hub.clock.After,
+		Now: hub.clock.Now, After: hub.clock.After, Random: func() float64 { return hub.number },
 	})
 	require.NoError(t, err)
 	return hub
@@ -453,7 +454,7 @@ func TestARefusedTokenToTryAgainIsAskedForNoSoonerThanEachHalfMinute(t *testing.
 	handlers.awaitConnected(t, "the admission by the token without the problem", 1)
 }
 
-func TestAnAskThatFailedAfterARefusalIsMadeAgainNoSoonerThanAHalfMinuteLater(t *testing.T) {
+func TestAnAskThatFailedAfterARefusalIsNotRepeatedAtEachRedial(t *testing.T) {
 	hub := newSessionHub(t, tradeAnswer{status: http.StatusOK}, tradeAnswer{status: http.StatusInternalServerError})
 	hub.admit("tok-3")
 	handlers := hostsHandlers(t)
@@ -462,13 +463,60 @@ func TestAnAskThatFailedAfterARefusalIsMadeAgainNoSoonerThanAHalfMinuteLater(t *
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
 	handlers.awaitFailed(t, 8)
-	hub.clock.Advance(29 * time.Second)
+	hub.clock.Advance(11 * time.Second)
 	handlers.awaitFailed(t, 5)
-	require.Len(t, hub.asked(), 2, "a redial repeated the ask that failed inside the half minute")
+	require.Len(t, hub.asked(), 2, "a redial repeated the ask that failed before its wait had ended")
 	require.Equal(t, []string{"tok-1", "tok-1"}, hub.seen(), "the dropped token was presented again")
-	hub.clock.Advance(time.Second)
+	hub.clock.Advance(time.Second / 4)
 	handlers.awaitConnected(t, "the admission by the token of the ask after the failed one", 1)
 	require.Len(t, hub.asked(), 3)
+}
+
+func TestTheAsksThatFailAfterARefusalAreMadeAgainAtDrawnTimes(t *testing.T) {
+	t.Parallel()
+	given, failed := tradeAnswer{status: http.StatusOK}, tradeAnswer{status: http.StatusInternalServerError}
+	for _, row := range []struct {
+		name   string
+		number float64
+		waits  []time.Duration
+	}{
+		{"the lowest number", 0, []time.Duration{7500 * time.Millisecond, 15 * time.Second, 20 * time.Second, 20 * time.Second}},
+		{"the highest number", 1, []time.Duration{15 * time.Second, 30 * time.Second, 40 * time.Second, 40 * time.Second}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			hub := newSessionHub(t, given, failed, failed, failed, failed, given, failed, given)
+			hub.number = row.number
+			option, keeper := natscred.Session(hub.client)
+			options := nats.GetDefaultOptions()
+			require.NoError(t, option(&options))
+			presents := func(want string, asked int) {
+				t.Helper()
+				token, err := presentedAtLogin(&options)
+				require.Equal(t, want == presentsNothing, err != nil, "the login's error is %v", err)
+				require.Equal(t, want, token)
+				require.Len(t, hub.asked(), asked)
+			}
+			waitsOut := func(wait time.Duration, asked int) {
+				t.Helper()
+				presents(presentsNothing, asked)
+				hub.clock.Advance(wait - time.Millisecond)
+				presents(presentsNothing, asked)
+				hub.clock.Advance(time.Millisecond)
+			}
+			for range 2 {
+				presents("tok-1", 1)
+				keeper.Failed(nats.ErrAuthorization)
+			}
+			for i, wait := range row.waits {
+				waitsOut(wait, 2+i)
+			}
+			presents("tok-6", 6)
+			hub.clock.Advance(15 * time.Minute)
+			waitsOut(row.waits[0], 7)
+			presents("tok-8", 8)
+		})
+	}
 }
 
 func TestAnAdmissionEndsTheNamingOfReplacedSessions(t *testing.T) {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, jest, mock, setSystemTime, spyOn, test } from "bun:test";
 import { RETRY_FIRST_WAIT_MS } from "@legion/cipher-client/token-client";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { until } from "@legion/test-fixtures/wait";
@@ -14,6 +14,7 @@ import { natsBrokerStandIns } from "./broker-stand-ins";
 const { podEnvironment, servers, stubBroker } = natsBrokerStandIns("nats-credential-deadlines");
 
 afterEach(() => {
+  mock.restore();
   jest.useRealTimers();
 });
 
@@ -228,6 +229,7 @@ describe("renew", () => {
     const broker = stubBroker(600);
     const env = podEnvironment(broker.url);
     jest.useFakeTimers();
+    spyOn(Math, "random").mockImplementation(() => 1);
     const credential = brokerNatsCredential(env, "ses_renewed_elsewhere");
     await credential.ready();
     const first = credential.authenticator("nonce-1") as { auth_token?: string } | undefined;

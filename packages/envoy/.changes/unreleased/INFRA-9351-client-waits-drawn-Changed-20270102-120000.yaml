@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Each client of the secrets broker draws when it asks for its next token, so clients that began together no longer ask together.
+  A token is renewed after between two fifths and half of its life, where every client renewed at half.
+  While the broker cannot tell a session's mail path, the client asks again 20 to 40 seconds after each such answer, where it waited 30.
+  If that request itself fails, the next one comes after 7.5 to 15 seconds, then after 15 to 30, and from then on after 20 to 40.
+time: 2027-01-02T12:00:00Z
+custom:
+    Issue: INFRA-9351

@@ -8,7 +8,7 @@ import {
 } from "@legion/cipher-client/environment";
 import {
   type BrokerToken,
-  PATH_ASK_EVERY_MS,
+  pathWait,
   renewalAt,
   sleep,
   TRADE_ATTEMPT_MS,
@@ -767,7 +767,7 @@ export function keepNatsCredential(
       if (counted === undefined) continue;
       if (counted.asksAgain === true) {
         serverRefusal.log(
-          `the NATS server refused the connection's broker token (${natsRefusal(status.error)}): the auth service cannot tell the session's mail path now; the connection keeps redialling, and another token is traded every ${PATH_ASK_EVERY_MS / 1_000} s until it can`
+          `the NATS server refused the connection's broker token (${natsRefusal(status.error)}): the auth service cannot tell the session's mail path now; the connection keeps redialling, and another token is traded ${pathWait(0) / 1_000} to ${pathWait(1) / 1_000} s after each such answer until it can`
         );
         continue;
       }

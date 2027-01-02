@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
 )
 
 func pathAnswer(n int, extra map[string]any) map[string]any {
@@ -28,7 +29,8 @@ func pathAnswer(n int, extra map[string]any) map[string]any {
 
 func pathClient(t *testing.T, broker *stubBroker, change func(*Config)) *Client {
 	t.Helper()
-	cfg := Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), Session: "ses_new", HTTP: &http.Client{Transport: ownTransport(t)}}
+	cfg := Config{BrokerURL: broker.Address(), Key: testKey(t), Subject: projectedStub(), Session: "ses_new", HTTP: &http.Client{Transport: ownTransport(t)},
+		Random: func() float64 { return 1 }}
 	change(&cfg)
 	client, err := New(cfg)
 	require.NoError(t, err)
@@ -163,39 +165,132 @@ func tryAgainUntil(good int) func(int, url.Values) (int, map[string]any) {
 	}
 }
 
-func TestATokenToTryAgainIsAskedForEachHalfMinuteUntilTheProblemIsGone(t *testing.T) {
+func inTurn(numbers ...float64) func() float64 {
+	drawn := 0
+	return func() float64 {
+		number := numbers[min(drawn, len(numbers)-1)]
+		drawn++
+		return number
+	}
+}
+
+func TestATokenToTryAgainIsAskedForAtADrawnTime(t *testing.T) {
 	t.Parallel()
-	answers := tryAgainUntil(4)
-	broker := newStubBroker(t, func(n int, form url.Values) (int, map[string]any) {
-		if n == 2 {
-			return 500, map[string]any{"error": "server_error"}
+	want := []time.Duration{0, 20 * time.Second, 50 * time.Second, 90 * time.Second, 540 * time.Second}
+
+	t.Run("by the callers", func(t *testing.T) {
+		t.Parallel()
+		broker := newStubBroker(t, tryAgainUntil(3))
+		now := outageStart
+		client := pathClient(t, broker, func(cfg *Config) {
+			cfg.Paths = []string{"legacy", "native"}
+			cfg.Now, cfg.Random = func() time.Time { return now }, inTurn(0, 0.5, 1)
+		})
+		var asked []time.Duration
+		for ; now.Before(outageStart.Add(10 * time.Minute)); now = now.Add(time.Second) {
+			before := len(broker.Requests())
+			token, err := client.Token(t.Context())
+			require.NoError(t, err)
+			if len(broker.Requests()) > before {
+				asked = append(asked, now.Sub(outageStart))
+			}
+			if len(asked) < len(want) {
+				require.Equal(t, want[len(asked)], client.RenewalAt(token).Sub(outageStart), "what the client says of its next trade")
+			}
+			path, problem := "", "try_again"
+			if len(asked) > 3 {
+				path, problem = "native", ""
+			}
+			require.Equal(t, []string{path, problem}, []string{token.Path, token.PathProblem})
 		}
-		return answers(n, form)
+		require.Equal(t, want, asked, "the times of the trades")
 	})
-	start := outageStart
-	now := start
-	client := pathClient(t, broker, func(cfg *Config) {
-		cfg.Paths = []string{"legacy", "native"}
-		cfg.Now = func() time.Time { return now }
+
+	t.Run("by the renewal loop", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		clock := &waitingClock{now: outageStart, stop: ctx}
+		client := pathClient(t, newStubBroker(t, tryAgainUntil(3)), func(cfg *Config) {
+			cfg.Paths = []string{"legacy", "native"}
+			cfg.Now, cfg.After, cfg.Random = clock.Now, clock.After, inTurn(0, 0.5, 1)
+		})
+		var landed []string
+		var asked []time.Duration
+		require.NoError(t, client.Run(ctx, func(_ context.Context, token *Token) error {
+			landed, asked = append(landed, token.AccessToken), append(asked, clock.Now().Sub(outageStart))
+			if len(landed) == len(want) {
+				cancel()
+			}
+			return nil
+		}))
+		require.Equal(t, []string{"token-0", "token-1", "token-2", "token-3", "token-4"}, landed)
+		require.Equal(t, want, asked, "the times of the trades")
 	})
-	var asked []time.Duration
-	for ; now.Before(start.Add(12 * time.Minute)); now = now.Add(time.Second) {
-		before := len(broker.Requests())
-		token, err := client.Token(t.Context())
-		require.NoError(t, err)
-		if len(broker.Requests()) > before {
-			asked = append(asked, now.Sub(start))
+}
+
+func TestAFailedTradeForATokenToTryAgainIsMadeAgainSooner(t *testing.T) {
+	t.Parallel()
+	outage := keySetOutage(t)
+	failed, busy := outage.Asking(""), outage.Asking("60")
+	answers := []*unreadablekeysettest.Answer{nil, &failed, &failed, &failed, &failed, nil, &failed, &busy, nil}
+	mint := func(n int) map[string]any {
+		if n == len(answers)-1 {
+			return pathAnswer(n, map[string]any{"envoy_path": "native"})
 		}
-		if now.Before(start.Add(2 * time.Minute)) {
-			require.Equal(t, "try_again", token.PathProblem)
-			require.Empty(t, token.Path)
-		} else {
-			require.Empty(t, token.PathProblem)
-			require.Equal(t, "native", token.Path)
+		return pathAnswer(n, map[string]any{"envoy_path_problem": "try_again"})
+	}
+	drive := map[string]func(t *testing.T, ctx context.Context, clock *waitingClock, client *Client){
+		"by the callers": func(t *testing.T, ctx context.Context, clock *waitingClock, client *Client) {
+			for ctx.Err() == nil {
+				_, err := client.Token(t.Context())
+				require.NoError(t, err)
+				clock.Advance(500 * time.Millisecond)
+			}
+		},
+		"by the renewal loop": func(t *testing.T, ctx context.Context, _ *waitingClock, client *Client) {
+			require.NoError(t, client.Run(ctx, func(context.Context, *Token) error { return nil }))
+		},
+	}
+	for _, row := range []struct {
+		name   string
+		number float64
+		want   []time.Duration
+	}{
+		{"the lowest number", 0, []time.Duration{
+			20 * time.Second, 7500 * time.Millisecond, 15 * time.Second, 20 * time.Second, 20 * time.Second,
+			20 * time.Second, 7500 * time.Millisecond, time.Minute,
+		}},
+		{"the highest number", 1, []time.Duration{
+			40 * time.Second, 15 * time.Second, 30 * time.Second, 40 * time.Second, 40 * time.Second,
+			40 * time.Second, 15 * time.Second, time.Minute,
+		}},
+	} {
+		for how, trade := range drive {
+			t.Run(row.name+"/"+how, func(t *testing.T) {
+				t.Parallel()
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				clock := &waitingClock{now: outageStart, stop: ctx}
+				broker := newOutageBroker(t, clock, func(n int) *unreadablekeysettest.Answer {
+					if n == len(answers)-1 {
+						cancel()
+					}
+					return answers[min(n, len(answers)-1)]
+				}, mint)
+				client := outageClient(t, broker, clock, nil)
+				client.random = func() float64 { return row.number }
+				trade(t, ctx, clock, client)
+				arrivals := broker.Arrivals()
+				require.Len(t, arrivals, len(answers), "the trades, at %v", sinceStart(arrivals))
+				var waits []time.Duration
+				for i := 1; i < len(arrivals); i++ {
+					waits = append(waits, arrivals[i].Sub(arrivals[i-1]))
+				}
+				require.Equal(t, row.want, waits, "the waits after each answer")
+			})
 		}
 	}
-	require.Equal(t, []time.Duration{0, 30 * time.Second, time.Minute, 90 * time.Second, 2 * time.Minute, 2*time.Minute + 450*time.Second}, asked,
-		"the times of the trades: each half minute, the failed one's successor too, and then at half of the good token's life")
 }
 
 func TestATokenToTryAgainIsHandedOutUntilItsEndAlone(t *testing.T) {
@@ -218,34 +313,6 @@ func TestATokenToTryAgainIsHandedOutUntilItsEndAlone(t *testing.T) {
 			t.Fatalf("%d s into a life of %d s Token = %+v, %v; want the token until its end, and an error then", second, life, token, err)
 		}
 	}
-}
-
-func TestTheRenewalLoopAsksEachHalfMinuteUntilTheProblemIsGone(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	clock := &waitingClock{now: outageStart, stop: ctx}
-	answers := tryAgainUntil(3)
-	broker := newStubBroker(t, func(n int, form url.Values) (int, map[string]any) {
-		if n == 1 {
-			return 500, map[string]any{"error": "server_error"}
-		}
-		return answers(n, form)
-	})
-	client := pathClient(t, broker, func(cfg *Config) {
-		cfg.Paths = []string{"legacy", "native"}
-		cfg.Now, cfg.After = clock.Now, clock.After
-	})
-	var landed []string
-	require.NoError(t, client.Run(ctx, func(_ context.Context, token *Token) error {
-		landed = append(landed, token.AccessToken)
-		if len(landed) == 4 {
-			cancel()
-		}
-		return nil
-	}))
-	require.Equal(t, []string{"token-0", "token-2", "token-3", "token-4"}, landed)
-	require.Equal(t, []time.Duration{30 * time.Second, 30 * time.Second, 30 * time.Second, 450 * time.Second}, clock.Waits())
 }
 
 func TestTheRenewalLoopTakesATokenThatACallerAskedForInItsPlace(t *testing.T) {
@@ -280,7 +347,7 @@ func TestTheRenewalLoopTakesATokenThatACallerAskedForInItsPlace(t *testing.T) {
 		return nil
 	}))
 	require.Equal(t, []string{"token-0", "token-1", "token-2", "token-3"}, landed)
-	require.Len(t, broker.Requests(), 4, "the loop asked beside the caller that asked in the same half minute")
+	require.Len(t, broker.Requests(), 4, "the loop asked beside the caller that asked when its own wait ended")
 }
 
 func TestATokenFileHandsOnThePathAndItsProblem(t *testing.T) {
@@ -348,7 +415,7 @@ func TestAnAnswerNamesWhatDiffersFromTheListThatTheSessionHolds(t *testing.T) {
 		token, err := client.Token(t.Context())
 		require.NoError(t, err)
 		require.Equal(t, []string{"native", PathAnotherList, "projects access"}, []string{token.Path, token.PathProblem, token.ListDiffers})
-		now = now.Add(PathAskEvery + time.Second)
+		now = now.Add(PathAskWithin + time.Second)
 	}
 	require.Len(t, broker.Requests(), 1, "the client asked for another token although the one it has is admitted once the list is free")
 }

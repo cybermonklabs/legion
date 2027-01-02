@@ -189,7 +189,7 @@ func TestSessionKeeperMovesOffAPresentedTokenThatLapsesFirst(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	client, err := cipherclient.New(cipherclient.Config{
 		BrokerURL: cipheraddr.New(brokerURL), Key: key, Subject: cipherclient.NewProjectedToken(identity), Session: "ses_a",
-		Now: fake.Now, After: fake.After,
+		Now: fake.Now, After: fake.After, Random: func() float64 { return 1 },
 	})
 	require.NoError(t, err)
 	option, keeper := natscred.Session(client)
