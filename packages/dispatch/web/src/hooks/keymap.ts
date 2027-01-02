@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 import { PANEL_ATTRIBUTE, WAITING_PANEL_ATTRIBUTE } from "../components/panel-attribute";
+import { describeEl, dpProbe, outstanding } from "../dp-probe";
 import { MODIFIER_KEYS } from "../lib/modifier-keys";
 import { valueStore } from "../lib/value-store";
 import { inputMethodKey } from "./inputMethodKey";
@@ -562,6 +563,19 @@ export function createKeymap(options: KeymapOptions = {}): Keymap {
       return resolution?.partial === true ? "moves nothing" : undefined;
     },
     handleKeyDown(event) {
+      if (event.key === "M" || event.key === "m") {
+        const target = event.target instanceof Element ? event.target : null;
+        const panel = target?.closest(IN_PANEL) ?? null;
+        const waiting = document.querySelector(WAITING_PANEL);
+        const seen = readThePress(event);
+        const entries = registrations
+          .filter((one) => keysOf(one.binding).includes("Shift+M"))
+          .map((one) => `${one.scope}:${one.binding.id}:when=${String(one.binding.when?.() ?? "none")}`)
+          .join(";");
+        dpProbe(
+          `keymap ${event.key} prevented=${event.defaultPrevented} editable=${isEditableTarget(event.target)} takesText=${target === null ? false : takesText(target)} panel=${panel === null ? "none" : describeEl(panel)} waiting=${waiting === null ? "none" : describeEl(waiting)} listTrigger=${target?.matches(LIST_TRIGGER) ?? false} scopes=${scopes.join(",")} exact=${seen?.resolution.exact?.binding.id ?? "none"} partial=${String(seen?.resolution.partial)} entries=${entries} target=${describeEl(target)} out=${outstanding()}`
+        );
+      }
       const key = event.code || event.key;
       if (!event.repeat) consumedKey = undefined;
       else if (consumedKey === key && !inputMethodKey(event)) {

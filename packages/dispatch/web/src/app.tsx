@@ -122,6 +122,7 @@ import {
 import { Sidebar } from "./features/sidebar/Sidebar";
 import { resetQuotes } from "./features/threads/quote-reply";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
+import { describeEl, dpProbe } from "./dp-probe";
 import { appKeymap, type KeyBindingDescription, MOD_KEY_LABEL, useKeymap } from "./hooks/keymap";
 import {
   COMPACT_VIEWPORT_QUERY,
@@ -372,6 +373,11 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
     [dockWidth, drawerState, issueFrame]
   );
   const conversationHere = useConversationHere(location.pathname, location.search);
+  useEffect(() => {
+    dpProbe(
+      `app issueFrame=${issueFrame} choice=${issuePageChoice} drawer=${detailsDrawer !== undefined} compact=${isCompactViewport} path=${location.pathname}`
+    );
+  }, [issueFrame, issuePageChoice, detailsDrawer, isCompactViewport, location.pathname]);
   const hasMargin = routeHasMargin(
     location.pathname,
     location.search,
@@ -616,6 +622,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           keys: "Shift+M",
           label: "Toggle margin",
           run: () => {
+            dpProbe(`toggle-margin run marginHidden=${marginHidden} active=${describeEl(document.activeElement)}`);
             armBarFor(document.activeElement);
             setMarginHidden(!marginHidden);
           },
@@ -626,7 +633,13 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           id: "toggle-details",
           keys: "Shift+M",
           label: "Open or close Details",
-          run: () => detailsDrawer.setOpen(pressOpens(detailsDrawer), "reader"),
+          run: () => {
+            const opens = pressOpens(detailsDrawer);
+            dpProbe(
+              `toggle-details run open=${detailsDrawer.open} unseen=${String(detailsDrawer.openUnseen?.())} opens=${opens} docks=${detailsDrawer.docks} active=${describeEl(document.activeElement)}`
+            );
+            detailsDrawer.setOpen(opens, "reader");
+          },
         },
   ]);
   const login = user.login;

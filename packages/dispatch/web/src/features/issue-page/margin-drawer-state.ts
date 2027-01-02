@@ -1,4 +1,5 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { dpProbe } from "../../dp-probe";
 import { READER_ACTS } from "../../components/reader-acts";
 import { useMediaQuery } from "../../hooks/useDialog";
 import { useUserPreference } from "../../hooks/userPreference";
@@ -83,6 +84,11 @@ export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
     owner !== undefined &&
     (current?.open ?? (wide && !shutWhenWide && page?.dock !== undefined && page.dock !== null));
   const docks = owner !== undefined && wide && (current?.open ?? !shutWhenWide);
+  useEffect(() => {
+    dpProbe(
+      `drawer open=${open} docks=${docks} owner=${owner} held=${String(current?.open)} wide=${wide} shutWhenWide=${shutWhenWide} dock=${page?.dock === undefined ? "undefined" : page.dock === null ? "null" : "set"} arrival=${arrival}`
+    );
+  }, [open, docks, owner, current?.open, wide, shutWhenWide, page?.dock, arrival]);
   return useMemo(
     () => ({
       closedByReader: () => visit.following === following && visit.closed,
@@ -93,6 +99,9 @@ export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
       openedByCall: current?.open === true,
       page,
       setOpen: (next: boolean, cause: MarginDrawerCause) => {
+        dpProbe(
+          `setOpen next=${next} cause=${cause} stale=${visit.following !== following || visit.arrival !== arrival} closedBefore=${visit.closed} open=${open} wide=${wide} from=${(new Error().stack ?? "").split("\n").slice(2, 5).map((line) => line.trim()).join(" < ")}`
+        );
         if (visit.following !== following || visit.arrival !== arrival) return;
         if (cause === "automatic" && next && visit.closed) return;
         if (cause === "reader") visit.closed = !next;

@@ -1,3 +1,4 @@
+import "./dp-probe";
 import "./first-route";
 import "./features/shell/hear-keys-first";
 

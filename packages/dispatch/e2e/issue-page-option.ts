@@ -1,4 +1,4 @@
-import { type BrowserContext, expect, type Locator, type Page } from "@playwright/test";
+import { type BrowserContext, expect, type Locator, type Page, test } from "@playwright/test";
 
 export async function withIssuePage(context: BrowserContext, login: string): Promise<void> {
   await context.addInitScript(
@@ -52,10 +52,26 @@ export async function openDetailsDrawer(page: Page): Promise<Locator> {
   }
   const control = page.getByTestId("issue-details-control");
   await expect(control, "the head draws no Details control").toBeVisible();
-  if (!(await details.isVisible())) await pressShiftMOnceOutsideTextFields(page, control);
-  await expect(
-    details,
-    "Details is not open after one Shift+M, pressed outside a text field"
-  ).toBeVisible();
+  const readProbe = () =>
+    page
+      .evaluate(() => (window as unknown as { __dp?: string[] }).__dp ?? [])
+      .catch((error: unknown) => [`unreadable ${String(error)}`]);
+  const before = (await readProbe()).length;
+  const pressed = !(await details.isVisible());
+  if (pressed) await pressShiftMOnceOutsideTextFields(page, control);
+  const label = `${test.info().project.name} ${test.info().title.slice(0, 50)} width=${page.viewportSize()?.width} url=${new URL(page.url()).pathname}`;
+  try {
+    await expect(
+      details,
+      "Details is not open after one Shift+M, pressed outside a text field"
+    ).toBeVisible();
+  } catch (error) {
+    const lines = await readProbe();
+    console.log(`PROBE LOST ${label} pressed=${pressed} before=${before}\n${lines.slice(-160).join("\n")}\nPROBE END`);
+    throw error;
+  }
+  const lines = await readProbe();
+  const kept = lines.slice(Math.max(0, before - 3)).filter((line) => /capture|keymap|toggle-|setOpen|drawer open/.test(line));
+  console.log(`PROBE OK ${label} pressed=${pressed}\n${kept.slice(0, 20).join("\n")}\nPROBE END`);
   return details;
 }
