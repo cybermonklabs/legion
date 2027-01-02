@@ -1,5 +1,5 @@
 kind: Added
-body: The worker image installs the Go `envoy` command from the Linux platform package of the matching `legion-cli-v` release at `/opt/legion/bin/envoy`, on PATH.
+body: The worker and distribution images install the Go `envoy` command from the Linux platform package of the matching `legion-cli-v` release at `/opt/legion/bin/envoy`, on PATH.
 time: 2026-12-30T20:08:40.213311478Z
 custom:
     Issue: INFRA-3469
