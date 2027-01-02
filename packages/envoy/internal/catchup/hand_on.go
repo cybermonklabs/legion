@@ -125,6 +125,7 @@ func (s *Service) answersFor(ctx context.Context, p *logins, msg *nats.Msg) (aga
 	if err == nil {
 		var text []byte
 		if text, err = native.EncodeSessionMailAnswer(native.SessionCallAnswer[native.SessionMailPage]{RequestID: request.RequestID, Result: &page}); err == nil && s.sendText(p, reply, text, judged) {
+			s.watchPlace(caller.Session, page)
 			return 0
 		}
 	}

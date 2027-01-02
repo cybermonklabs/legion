@@ -4,6 +4,7 @@ package catchup_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,6 +117,7 @@ func TestASessionThatLacksMoreThanItsRowNamesGetsAllOnceAndInOrder(t *testing.T)
 	h := startMailHub(t, session)
 	h.declaresTheReader()
 	without := h.run(runsAs{noOldMail: true})
+	without.keepsItsLogins(t)
 	h.session(session).signIn(ownTopic)
 	h.fanoutReads(session)
 	mail := seqsOf(h.fills(session, 300))
@@ -126,13 +128,18 @@ func TestASessionThatLacksMoreThanItsRowNamesGetsAllOnceAndInOrder(t *testing.T)
 	require.Greater(t, slices.Min(row.Steps), mail[0], "the row does not reach down to the first one")
 
 	p := h.session(session).program(without)
-	for range 3 {
+	named := func() string { return without.logs.Lines("the mail of a session stands still") }
+	for began := without.clock.Now(); named() == ""; {
+		require.Less(t, without.clock.Now().Sub(began), 3*time.Minute, "the log does not name the session")
+		mail = append(mail, seqsOf(h.fills(session, 1))...)
 		page, answered := p.asksOnce(0)
 		require.True(t, answered)
 		require.Empty(t, page.Copies, "not even the newest one comes")
 		require.Empty(t, page.Gaps)
 		require.GreaterOrEqual(t, page.RetryAfterMs, uint64(5000))
+		p.waitsFor(page.RetryAfterMs)
 	}
+	require.Equal(t, 1, strings.Count(named(), `"session":"`+session+`","seq":0,`), "%s", named())
 	require.NoError(t, without.stop(t))
 
 	p = h.session(session).program(h.run(runsAs{duties: true}))

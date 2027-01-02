@@ -306,6 +306,7 @@ Each session has such a line at most every 10 minutes for each replica.
 Then look at whether the session asks for its mail, in `envoy_catchup_calls_total{call="mail"}` by `outcome`.
 `page_waits_for_old` means that it asks, and that the service holds the copy back: a right for it cannot be read, as where the Slack channels of a private project are not known, or the copy has more than 100,000 newer ones behind it, so the reader of old mail has to bring it.
 For that reader see [`envoy_catchup_reader_silent`](#envoy_catchup_reader_silent), and `envoy-admin session report` says for what this session's mail waits.
+Which sessions wait like that stands in the logs: `the mail of a session stands still` names each `session` that has heard `page_waits_for_old` for more than 2 minutes while its mail did not move on, and in `seq` where it stands.
 `unavailable` has [an alert of its own](#envoy_catchup_mail_failed).
 Where no call comes at all, the fault is the session's library or its host: look in the log of that host.
 The mail stands in `ENVOY_MAILBOXES` for 72 hours.

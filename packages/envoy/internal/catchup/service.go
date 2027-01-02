@@ -104,6 +104,7 @@ type Service struct {
 	searcher   *search.Searcher
 	mailPlaces chan struct{}
 	owed       *owed
+	still      *standing
 	handedOn   chan struct{}
 	keeper     *lists.Keeper
 	private    *topics.Private
@@ -159,6 +160,7 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 		signIns:       newSignIns(signInsAtOnce, requestsAtOnce, pendingBytes),
 		changes:       newChanges(changesAtOnce, requestsAtOnce/4, pendingBytes/4),
 		owed:          newOwed(),
+		still:         newStanding(),
 		handedOn:      make(chan struct{}, handedOnAtOnce),
 		wanted:        duties.NewWanted(c),
 		keepDuty:      duties.Keep,

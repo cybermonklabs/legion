@@ -312,6 +312,21 @@ func TestTheReaderOfOldMailSendsNoPageOnceALoginWasReplaced(t *testing.T) {
 	requireWait(t, ms, calls.RetryMin, calls.RetryMax)
 }
 
+func TestTheReaderOfOldMailNamesASessionWhoseMailStandsStill(t *testing.T) {
+	t.Parallel()
+	page := benchPage
+	page.RetryAfterMs = benchWaits.RetryAfterMs
+	right := newRight()
+	b := startBench(t, benchWith{calls: givesPage(page, nil), prepare: right.on})
+	other := b.otherReplica(t)
+	right.given(t)
+	heardBy(t, other)
+	b.clock.Advance(2*time.Minute + time.Millisecond)
+	_, word := heardBy(t, other)
+	require.Equal(t, "answered", word)
+	require.Contains(t, b.logs.String(), `"the mail of a session stands still","session":"`+benchSession+`","seq":4,"for":"2m0s"`)
+}
+
 func TestTheReaderOfOldMailGoesByTheRightsOfTheSession(t *testing.T) {
 	t.Parallel()
 	right := newRight()

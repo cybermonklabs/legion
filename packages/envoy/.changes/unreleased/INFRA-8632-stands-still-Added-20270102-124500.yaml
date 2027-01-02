@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Envoy's read service writes `the mail of a session stands still` in its log, with the session's name,
+  once the session has asked for its mail for more than 2 minutes and is still told to wait for 5 seconds
+  or longer, while none of its mail moved on. Each replica writes it at most once in 10 minutes for a session.
+  Until now only a count showed that some session waits, and not which one.
+time: 2027-01-02T12:45:00Z
+custom:
+  Issue: INFRA-8632
