@@ -19,16 +19,19 @@ import (
 // used to erase the verified close: the person's later todo then readmitted the root as a new issue
 // instead of starting its next change, and the daemon could ask Dispatch to close the reopened root
 // before its architect's turn. A newer close that the record missed, such as a person's close after a
-// reopen, is still taken as the ordinary close it is.
+// reopen, is still taken as the ordinary close it is. A read before the daemon takes the close event
+// still takes only the closed status; the automatic close of the reopened root then waits on
+// Dispatch's own record of the verified close and the person's todo.
 func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, cause string
-		missedClose bool
+		name, cause               string
+		missedClose, listingFirst bool
 	}{
 		{name: "a consumer gap after a comment", cause: issueReconcileOnGap},
 		{name: "a give-up read after a comment", cause: issueReconcileOnGiveUp},
 		{name: "a give-up read after a missed reopen and close by a person", cause: issueReconcileOnGiveUp, missedClose: true},
+		{name: "a consumer gap after a comment, before the close event", cause: issueReconcileOnGap, listingFirst: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -61,10 +64,13 @@ func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 			if err != nil || closed.Outcome != closedOutcome {
 				t.Fatalf("Dispatch close = %+v, %v", closed, err)
 			}
-			deliver(closed.Revision)
-			took := recordOf(t, w.pool, w.records, issue)
-			if !took.VerifiedClosedRoot() || took.LastDispatchSeq != closed.Revision {
-				t.Fatalf("the daemon did not take the verified close at revision %d: %+v", closed.Revision, took)
+			var took record.Issue
+			if !tc.listingFirst {
+				deliver(closed.Revision)
+				took = recordOf(t, w.pool, w.records, issue)
+				if !took.VerifiedClosedRoot() || took.LastDispatchSeq != closed.Revision {
+					t.Fatalf("the daemon did not take the verified close at revision %d: %+v", closed.Revision, took)
+				}
 			}
 			if tc.missedClose {
 				movedByPerson(t, board.base, issue, "todo")
@@ -88,20 +94,24 @@ func TestAReadOfAVerifiedClosedRootKeepsItsCloseVerified(t *testing.T) {
 			if read.LastDispatchSeq != row.LastSeq || read.Status != record.DoneStatus {
 				t.Fatalf("the %s read did not take the closed root at revision %d: %+v", tc.cause, row.LastSeq, read)
 			}
-			if tc.missedClose {
+			if tc.missedClose || tc.listingFirst {
 				if read.ClosedOnChecksAt != nil {
-					t.Fatalf("the %s read kept a verified close over the person's later close at revision %d: %v", tc.cause, row.LastSeq, read.ClosedOnChecksAt)
+					t.Fatalf("the %s read took a verified close from a listing at revision %d: %v", tc.cause, row.LastSeq, read.ClosedOnChecksAt)
 				}
-				return
-			}
-			if !read.VerifiedClosedRoot() || !read.ClosedOnChecksAt.Equal(*took.ClosedOnChecksAt) {
+				if tc.missedClose {
+					return
+				}
+			} else if !read.VerifiedClosedRoot() || !read.ClosedOnChecksAt.Equal(*took.ClosedOnChecksAt) {
 				t.Fatalf("the %s read erased the verified close the record took: before %v, after %v", tc.cause, took.ClosedOnChecksAt, read.ClosedOnChecksAt)
 			}
 			todo := movedByPerson(t, board.base, issue, "todo")
 			deliver(todo.LastSeq)
 			reopened := recordOf(t, w.pool, w.records, issue)
-			if reopened.Generation != 2 || reopened.ReadmittedSeq != todo.LastSeq || !record.OnNextChange(reopened) ||
-				reopened.ClosedOnChecksAt == nil || !reopened.ClosedOnChecksAt.Equal(*took.ClosedOnChecksAt) {
+			if reopened.Generation != 2 || reopened.ReadmittedSeq != todo.LastSeq {
+				t.Fatalf("the person's todo at revision %d did not readmit the root: %+v", todo.LastSeq, reopened)
+			}
+			if !tc.listingFirst && (!record.OnNextChange(reopened) || reopened.ClosedOnChecksAt == nil ||
+				!reopened.ClosedOnChecksAt.Equal(*took.ClosedOnChecksAt)) {
 				t.Fatalf("the person's todo at revision %d did not start the root's next change: %+v", todo.LastSeq, reopened)
 			}
 			stored, err := client.IssueRow(ctx, issue)

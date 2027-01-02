@@ -125,8 +125,8 @@ type DispatchIssue struct {
 	FoldedCloseSeq int64
 
 	Listed bool
-	// ListedCloseSeq is the revision of the issue's newest close in the Dispatch workflow read that
-	// took a listed close, or 0 where that read did not show it.
+	// ListedCloseSeq is the revision of a root's newest close, where the Dispatch workflow read that
+	// took a listed close shows that close as verified, or 0.
 	ListedCloseSeq int64
 
 	Recorded bool `json:"-"`
