@@ -911,11 +911,11 @@ func TestARegistrationIsNotRememberedWhileTheSideIsNotKnown(t *testing.T) {
 
 	records.reads.fail.Store(true)
 	session.body["delivery"] = map[string]any{"consumer": true, "epoch": "epoch-2"}
-	for _, what := range []string{"a registration that takes the consumer as it stands", "the heartbeat after it"} {
-		c.register(t, session, what, wantFullPath)
-	}
+	c.register(t, session, "a registration that takes the consumer as it stands", wantFullPath)
+	newEpoch := c.lastFrom
+	c.register(t, session, "the heartbeat after it", wantFullPath)
 	records.reads.fail.Store(false)
-	c.fullThenUnchangedAfterItsPull(t, session, "the end of the outage")
+	c.fullThenUnchangedAfterThePullSince(t, session, "the end of the outage", newEpoch)
 }
 
 func TestAHeartbeatPastTheTrustFollowsTheErrorThatTheHubAnswers(t *testing.T) {

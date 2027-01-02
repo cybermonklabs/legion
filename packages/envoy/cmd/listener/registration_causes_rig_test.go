@@ -147,7 +147,10 @@ type causeRigConfig struct {
 	grantNow        func() time.Time
 }
 
-const causePullExpires = time.Hour
+const (
+	causePullExpires = time.Hour
+	causePullWait    = 15 * time.Second
+)
 
 func shortenCausePull(payload []byte) ([]byte, error) {
 	var request map[string]json.RawMessage
@@ -447,10 +450,10 @@ func (c *causeCase) fullThenUnchanged(t *testing.T, s *causeSession, cause strin
 	c.register(t, s, "the heartbeat after the full registration that followed "+cause, wantUnchangedPath)
 }
 
-func (c *causeCase) fullThenUnchangedAfterItsPull(t *testing.T, s *causeSession, cause string) {
+func (c *causeCase) fullThenUnchangedAfterThePullSince(t *testing.T, s *causeSession, cause string, from int) {
 	t.Helper()
 	c.register(t, s, "the registration after "+cause, wantFullPath)
-	c.wire.awaitPull(t, s.consumer, c.lastFrom)
+	c.wire.awaitPullWithin(t, s.consumer, from, causePullWait)
 	c.register(t, s, "the heartbeat after the full registration that followed "+cause, wantUnchangedPath)
 }
 

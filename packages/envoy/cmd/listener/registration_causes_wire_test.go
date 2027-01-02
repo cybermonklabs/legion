@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -119,6 +120,28 @@ func (w *causeWire) awaitPull(t *testing.T, consumer string, from int) {
 	}
 	for {
 		msg := testwait.Receive(t, "a pull request of "+consumer+" from the relay's restart", w.messages)
+		if msg.Subject == w.mark {
+			continue
+		}
+		w.log, w.data = append(w.log, msg.Subject), append(w.data, msg.Data)
+		if msg.Subject == subject {
+			return
+		}
+	}
+}
+
+func (w *causeWire) awaitPullWithin(t *testing.T, consumer string, from int, bound time.Duration) {
+	t.Helper()
+	subject := causePullSubject(consumer)
+	if slices.Contains(w.log[from:], subject) {
+		return
+	}
+	end := time.Now().Add(bound)
+	for {
+		msg, ok := testwait.Within(w.messages, time.Until(end))
+		if !ok {
+			t.Fatalf("no pull request of %s came within %s, nor any since wire entry %d: the relay's run of the registration that starts it has not pulled", consumer, bound, from)
+		}
 		if msg.Subject == w.mark {
 			continue
 		}
