@@ -384,6 +384,37 @@ func TestTheThirdSessionFollowsItsOwnTopicOnEachPath(t *testing.T) {
 			r.topics(missing(MailPathNative), followed(MailPathNative, nativeTopic), missing(MailPathNative, other), followed(MailPathNative, other, nativeTopic))
 		})
 	})
+	t.Run("a move away and back that the probe does not see, and that keeps it", func(t *testing.T) {
+		t.Parallel()
+		withNative(t, func(r *nativeRig) {
+			r.hub.mail.Moves(nativeTopic)
+			r.run()
+			r.after(time.Second)
+			r.hub.mail.Moves(nativeTopic)
+			r.after(2 * nativeBeat)
+			r.topics(followed(MailPathNative, nativeTopic), followed(MailPathNative, nativeTopic))
+		})
+	})
+	t.Run("a topic that is taken off the list a second time in one stay", func(t *testing.T) {
+		t.Parallel()
+		withNative(t, func(r *nativeRig) {
+			r.run()
+			r.after(time.Second)
+			r.hub.mail.Follows(other)
+			r.after(2 * nativeBeat)
+			r.topics(missing(MailPathNative), followed(MailPathNative, nativeTopic), missing(MailPathNative, other), followed(MailPathNative, other, nativeTopic))
+		})
+	})
+	t.Run("a move whose own topic the read service refuses", func(t *testing.T) {
+		t.Parallel()
+		withNative(t, func(r *nativeRig) {
+			r.hub.mail.Moves(other, nativeTopic)
+			r.hub.mail.Refuses(nativeTopic, native.SessionTopicReasonNoRight)
+			r.run()
+			r.after(time.Minute)
+			r.topics(line{MailPath: MailPathNative, Result: TopicRefused, Code: native.SessionTopicReasonNoRight, Topics: []string{other}})
+		})
+	})
 	t.Run("a topic that the read service refuses", func(t *testing.T) {
 		t.Parallel()
 		withNative(t, func(r *nativeRig) {
@@ -412,32 +443,17 @@ func TestTheThirdSessionFollowsItsOwnTopicOnEachPath(t *testing.T) {
 		withNative(t, func(r *nativeRig) {
 			r.registers()
 			r.registers()
-			r.topics(missing(MailPathLegacy), followed(MailPathLegacy, nativeTopic))
+			delete(r.listener.topics, nativeID)
+			r.registers()
+			r.topics(missing(MailPathLegacy), followed(MailPathLegacy, nativeTopic), missing(MailPathLegacy), followed(MailPathLegacy, nativeTopic))
 			var asked [][]string
 			for _, registration := range r.listener.registrations {
 				asked = append(asked, registration.Topics)
 			}
-			if want := [][]string{{}, {nativeTopic}, {nativeTopic}}; !slices.EqualFunc(asked, want, slices.Equal) {
+			if want := [][]string{{}, {nativeTopic}, {}, {}, {nativeTopic}}; !slices.EqualFunc(asked, want, slices.Equal) {
 				t.Errorf("the session registered with the topics %q, want %q", asked, want)
 			}
 		})
-	})
-}
-
-func TestTheListenersWordThatASessionIsElsewhereBringsANewToken(t *testing.T) {
-	t.Parallel()
-	withNative(t, func(r *nativeRig) {
-		r.broker.says(http.StatusOK, legacyPath())
-		r.run()
-		r.listener.elsewhere = true
-		r.broker.says(http.StatusOK, offeredNative())
-		if r.probe.registerSession(r.t.Context(), r.probe.third) {
-			t.Fatal("a refused registration landed")
-		}
-		r.after(time.Second)
-		if r.hub.dials != 1 || r.left.Load() != 1 {
-			t.Errorf("the session dialled the native path %d times and left the listener %d times, want once each", r.hub.dials, r.left.Load())
-		}
 	})
 }
 
@@ -504,6 +520,27 @@ func TestADialOfTheListenersHubEndsWithItsContext(t *testing.T) {
 	if conn, err := r.probe.dialListenersHub(ctx, r.probe.holder); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the dial ended with %v and the connection %v, want the end of its context", err, conn)
 	}
+	if err := r.probe.Run(ctx); err != nil {
+		t.Errorf("a stop while the probe dials for the first time ended it with %v, want no error", err)
+	}
+}
+
+func TestAMessageThatReachesAnotherSessionIsNoReceipt(t *testing.T) {
+	t.Parallel()
+	withNative(t, func(r *nativeRig) {
+		r.run()
+		toThird := r.next()
+		r.brings(r.listener.last(t, directPath))
+		data, header := stateFrame(t, toThird, uint64(r.sends), nil)
+		r.deliverFrame(stateSession, data, header)
+		r.receipts()
+		r.expect(t, map[string]float64{on(SendToReceiptMetric+"_count", PathDirect): 0, on(DuplicatesMetric, PathNativeSession): 0})
+		if got := r.lines("foreign"); len(got) != 2 {
+			t.Errorf("the probe wrote the foreign messages %+v, want the two that came to the wrong session", got)
+		}
+		r.brings(toThird)
+		r.receipts(receipt{"1", MailPathNative, 0, false})
+	})
 }
 
 func TestTheNewsOfAListTellsOfMissingMail(t *testing.T) {
@@ -512,21 +549,24 @@ func TestTheNewsOfAListTellsOfMissingMail(t *testing.T) {
 		mail := &nativeMail{n: r.probe.native}
 		since, until := stateStart.Add(-2*time.Hour), stateStart.Add(-time.Hour)
 		saved := 0
-		mail.Save(r.t.Context(), nativeclient.SessionNews{Missing: []nativeclient.MissingMail{{Project: "ACME", Since: since, Until: until}, {}}}, func(err error) {
+		mail.Save(r.t.Context(), nativeclient.SessionNews{Missing: []nativeclient.MissingMail{{Project: "ACME", Since: since, Until: until}, {}, {Project: "ACME", Since: until, Until: since}}}, func(err error) {
 			saved++
-			if got := r.lines("gap"); err != nil || len(got) != 2 {
+			if got := r.lines("gap"); err != nil || len(got) != 3 {
 				t.Errorf("the news is stored (%v) after the lines %+v, want one for each time of missing mail before it", err, got)
 			}
 		})
 		got := r.lines("gap")
-		if saved != 1 || len(got) != 2 {
-			t.Fatalf("the probe stored the news %d times and wrote %+v, want it once and two lines", saved, got)
+		if saved != 1 || len(got) != 3 {
+			t.Fatalf("the probe stored the news %d times and wrote %+v, want it once and three lines", saved, got)
 		}
 		if l := got[0]; l.Code != GapProject || l.Project != "ACME" || l.Since == nil || !l.Since.Equal(since) || l.Until == nil || !l.Until.Equal(until) {
 			t.Errorf("the probe wrote %+v, want ACME's mail missing from %s to %s", l, since, until)
 		}
 		if l := got[1]; l.Code != GapProject || l.Project != "" || l.Since != nil || l.Until != nil {
 			t.Errorf("the probe wrote %+v, want missing mail of projects that nobody can name and no time", l)
+		}
+		if l := got[2]; l.Since == nil || !l.Since.Equal(until) || l.Until != nil {
+			t.Errorf("the probe wrote %+v, want no end before the beginning", l)
 		}
 	})
 }

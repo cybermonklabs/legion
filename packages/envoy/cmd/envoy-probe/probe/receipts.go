@@ -28,6 +28,7 @@ const (
 )
 
 type frame struct {
+	session  string
 	header   nats.Header
 	data     []byte
 	mailPath string
@@ -217,6 +218,7 @@ func (p *Probe) handleFrame(f frame) {
 	path, n, ours := 0, uint64(0), false
 	if json.Unmarshal(f.data, &envelope) == nil {
 		path, n, ours = p.messageOf(envelope.PayloadSummary)
+		ours = ours && f.session == p.receiver(path)
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -248,6 +250,13 @@ func (p *Probe) handleFrame(f frame) {
 		p.answer(f, bus.RelayReplyReceived, bus.RelayReplyDone)
 		p.receipt(m, p.clock.Now())
 	}
+}
+
+func (p *Probe) receiver(path int) string {
+	if path == nativeSessionPath {
+		return p.settings.NativeSessionID
+	}
+	return p.settings.SessionID
 }
 
 func (p *Probe) answer(f frame, words ...string) {

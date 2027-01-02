@@ -275,6 +275,12 @@ func (p *Probe) Run(ctx context.Context) error {
 		options = append(options, bus.WithCredential(option, keeper))
 	}
 	conn, err := p.dialListenersHub(ctx, p.holder, options...)
+	if ctx.Err() != nil {
+		if err == nil {
+			conn.Close()
+		}
+		return nil
+	}
 	if err != nil {
 		return err
 	}
