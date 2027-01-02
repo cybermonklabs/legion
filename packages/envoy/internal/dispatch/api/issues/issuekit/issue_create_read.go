@@ -127,7 +127,7 @@ func (s *Server) ReadIssueCreate(ctx context.Context, q core.Queryer, caller cor
 	if create.repo, _, err = core.ParseIssueRepo(input.Repo, "repo", apicode.InvalidIssue); err != nil {
 		return IssueCreate{}, err
 	}
-	if create.dueDate, _, err = parseIssueDueDate(input.DueDate); err != nil {
+	if create.dueDate, _, err = ParseIssueDueDate(input.DueDate); err != nil {
 		return IssueCreate{}, err
 	}
 	return create, nil

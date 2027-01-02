@@ -8,8 +8,10 @@ import type {
   AskRewriteEventPayload,
 } from "./dispatch-api-asks";
 import type {
+  CommentAcceptedEventPayload,
   CommentDeliveryEventPayload,
   CommentEventPayload,
+  CommentWithdrawnEventPayload,
   ThreadFollowerEventPayload,
 } from "./dispatch-api-comments";
 import type {
@@ -479,6 +481,10 @@ export type DispatchEvent =
       readonly payload: PlanRecordedPayload;
     })
   | (DispatchEventBase & {
+      readonly type: "milestone.recorded";
+      readonly payload: { readonly issue: string; readonly id: string; readonly removed: boolean };
+    })
+  | (DispatchEventBase & {
       readonly type: "workflow.report.accepted";
       readonly payload: { readonly run: string; readonly receipt: string };
     })
@@ -622,6 +628,14 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "comment.delivery";
       readonly payload: CommentDeliveryEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "comment.accepted";
+      readonly payload: CommentAcceptedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "comment.withdrawn";
+      readonly payload: CommentWithdrawnEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "comment.answered";

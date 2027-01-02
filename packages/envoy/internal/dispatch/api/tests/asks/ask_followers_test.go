@@ -44,7 +44,7 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 	if comment.Code != http.StatusCreated {
 		t.Fatalf("create comment: status=%d body=%s", comment.Code, comment.Body.String())
 	}
-	commentID := apitest.DecodeBody[conversationkit.CommentWriteResponseForTest](t, comment).ID
+	commentID := apitest.DecodeBody[core.CommentWriteResponseForTest](t, comment).ID
 	document := testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Follower notes", "# Notes")
 	const sessionA, sessionB = "session-follower-a", "session-follower-b"
 	callerA, callerB := testserver.NewBrokerCaller(t), testserver.NewBrokerCaller(t)
@@ -101,7 +101,7 @@ func TestProvedSessionFollowerWritesRefuseAnotherSessionBeforeKeys(t *testing.T)
 			}
 			refused := func(when string, response *httptest.ResponseRecorder) {
 				t.Helper()
-				if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); response.Code != http.StatusForbidden || refusal.Code != route.code {
+				if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != http.StatusForbidden || refusal.Code != route.code {
 					t.Errorf("%s: status=%d body=%s, want 403 %s", when, response.Code, response.Body.String(), route.code)
 				}
 				if echo, replay := response.Header().Get(contracts.IdempotencyKeyHeader), response.Header().Get(contracts.IdempotencyReplayedHeader); echo != "" || replay != "" {

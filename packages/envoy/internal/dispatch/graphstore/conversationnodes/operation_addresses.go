@@ -93,8 +93,9 @@ func treeNodeOf(issue, address string) (nodeKey, bool) {
 	if !ok || ref.Block != "" || ref.Document != "" {
 		return nodeKey{}, false
 	}
-	switch ref.Kind {
-	case graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage:
+	kind := graphstore.PostKind(ref.Kind)
+	switch kind {
+	case graphstore.KindAsk, graphstore.KindComment:
 		if ref.IssueKey != issue {
 			return nodeKey{}, false
 		}
@@ -102,5 +103,5 @@ func treeNodeOf(issue, address string) (nodeKey, bool) {
 	default:
 		return nodeKey{}, false
 	}
-	return nodeKey{kind: ref.Kind, id: ref.ID}, true
+	return nodeKey{kind: kind, id: ref.ID}, true
 }

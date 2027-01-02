@@ -39,7 +39,7 @@ func TestWhoReadsTheProjectsOfARoleHearsWhatBecameOfAPostToIt(t *testing.T) {
 		heard  int
 	}
 	var receipts []receipt
-	for _, kind := range []string{"comment.delivery", "message.delivery", "message.accepted", "message.withdrawn"} {
+	for _, kind := range []string{"comment.delivery", "comment.accepted", "comment.withdrawn", "message.delivery", "message.accepted", "message.withdrawn"} {
 		for _, row := range []struct {
 			target string
 			heard  int
@@ -211,7 +211,7 @@ func TestAPostToARoleOfAHiddenProjectReadsAlikeWhoeverHoldsTheRole(t *testing.T)
 			apitest.SeedExec(t, w.Rig.Database, what, statement, comment)
 		}
 		apitest.SeedExec(t, w.Rig.Database, "the message's session has answered",
-			`update message_deliveries set reply_id = message_id where message_id = $1::uuid and coalesce(session_id, '') <> ''`, message)
+			`update comment_deliveries set reply_id = comment_id where comment_id = $1::uuid and session_id is not null`, message)
 		testserver.SettleServed(t, w.Rig.Served)
 		reader := personReader(t, login)
 		for _, base := range []string{"/api/v1", "/api/v2"} {
@@ -291,15 +291,15 @@ func TestAPostReachesTheAgentThatItsWriterMayNotSee(t *testing.T) {
 	onIssue := "/api/v1/issues/" + w.Seen.Issue
 	first := ""
 	for _, row := range []struct {
-		name, path, kind string
-		body             map[string]any
+		name, path string
+		body       map[string]any
 	}{
-		{"a message", onIssue + "/messages", "message", map[string]any{"target": "session:" + agentOfHidden}},
-		{"an answer in the conversation", onIssue + "/messages", "message", map[string]any{"target": "session:" + agentOfHidden, "in_reply_to": &first}},
-		{"a mention", onIssue + "/comments", "comment", map[string]any{"mentions": []map[string]any{{"target": "session:" + agentOfHidden}}}},
-		{"a direct message", "/api/v1/agents/" + agentOfHidden + "/messages", "message", map[string]any{}},
-		{"a message to its role", onIssue + "/messages", "message", map[string]any{"target": "role:" + roleOfHidden}},
-		{"a mention of its role", onIssue + "/comments", "comment", map[string]any{"mentions": []map[string]any{{"target": "role:" + roleOfHidden}}}},
+		{"a message", onIssue + "/messages", map[string]any{"target": "session:" + agentOfHidden}},
+		{"an answer in the conversation", onIssue + "/messages", map[string]any{"target": "session:" + agentOfHidden, "in_reply_to": &first}},
+		{"a mention", onIssue + "/comments", map[string]any{"mentions": []map[string]any{{"target": "session:" + agentOfHidden}}}},
+		{"a direct message", "/api/v1/agents/" + agentOfHidden + "/messages", map[string]any{}},
+		{"a message to its role", onIssue + "/messages", map[string]any{"target": "role:" + roleOfHidden}},
+		{"a mention of its role", onIssue + "/comments", map[string]any{"mentions": []map[string]any{{"target": "role:" + roleOfHidden}}}},
 	} {
 		row.body["body"], row.body["delivery"] = "A word to who takes it.", "btw"
 		written := apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPost, row.path, row.body, apitest.SightOutsider, uuid.NewString())
@@ -312,8 +312,8 @@ func TestAPostReachesTheAgentThatItsWriterMayNotSee(t *testing.T) {
 		}
 		testserver.RelaySeededIntents(t, w.Rig.Served, w.Rig.Database, post)
 		var session, envelope string
-		if err := w.Rig.Database.Pool.QueryRow(t.Context(), `select coalesce(session_id, ''), coalesce(envelope_id, '') from `+row.kind+`_deliveries
-			where `+row.kind+`_id = $1::uuid and attempt = 1`, post).Scan(&session, &envelope); err != nil {
+		if err := w.Rig.Database.Pool.QueryRow(t.Context(), `select coalesce(session_id, ''), coalesce(envelope_id, '') from comment_deliveries
+			where comment_id = $1::uuid and attempt = 1`, post).Scan(&session, &envelope); err != nil {
 			t.Fatalf("read the delivery of %s: %v", row.name, err)
 		}
 		if session != agentOfHidden || envelope != "envelope-for-"+agentOfHidden {

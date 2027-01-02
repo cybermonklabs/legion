@@ -31,7 +31,6 @@ import {
 } from "@tanstack/react-query";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
-import { ASK_THREAD_KEY } from "./ask-refusals";
 import { beginInboxFetch, finishInboxFetch } from "./ask-thread-freshness";
 import {
   ApiError,
@@ -51,6 +50,7 @@ import {
   withoutAsks,
 } from "./inbox-one-read";
 import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
+import { ASK_THREAD_KEY } from "./item-refusals";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";
@@ -554,17 +554,10 @@ export const myRepliesOwnerQuery = (
     queryFn: () => api.listMyReplies({ ...owner, limit: 200 }),
   });
 
-export const agentMessagesQuery = (sessionId: string) =>
+export const agentCommentsQuery = (sessionId: string) =>
   queryOptions({
-    queryKey: ["agents", sessionId, "messages"],
-    queryFn: () => api.listAgentMessages(sessionId),
-  });
-
-export const agentMessageThreadQuery = (sessionId: string, messageId: string | undefined) =>
-  queryOptions({
-    enabled: messageId !== undefined,
-    queryKey: [...agentMessagesQuery(sessionId).queryKey, "message", messageId],
-    queryFn: () => api.getMessageThread(messageId ?? ""),
+    queryKey: ["agents", sessionId, "comments"],
+    queryFn: () => api.listAgentComments(sessionId),
   });
 
 export const broadcastQuery = (id: string) =>

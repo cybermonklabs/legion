@@ -69,10 +69,10 @@ type rankOrders struct {
 	before   []deliveryrank.ProjectOrder
 }
 
-// LockRankOrders locks the projects whose delivery order a write of seeds can move, with the projects
-// of also in the same sorted call, and reads each order before the write. A link that commits while
-// it waits can add a project, so it reads the set again under the locks and tries once more.
-func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor, also ...string) (rankOrders, error) {
+// LockRankOrders locks the projects whose delivery order a write of seeds can move, and
+// reads each order before the write. A link that commits while it waits can add a project, so it reads
+// the set again under the locks and tries once more.
+func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor) (rankOrders, error) {
 	projects, err := rankOrderProjects(ctx, tx, seeds)
 	if err != nil {
 		return rankOrders{}, err
@@ -82,7 +82,7 @@ func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, 
 		if err != nil {
 			return rankOrders{}, err
 		}
-		if err := s.Deps.Events.LockOwners(ctx, attempt, rankOrderOwners(slices.Concat(projects, also), actor)...); err != nil {
+		if err := s.Deps.Events.LockOwners(ctx, attempt, rankOrderOwners(projects, actor)...); err != nil {
 			_ = attempt.Rollback(ctx)
 			return rankOrders{}, err
 		}
@@ -118,6 +118,13 @@ func readRankOrders(ctx context.Context, tx pgx.Tx, projects []string) (rankOrde
 	return orders, nil
 }
 
+func (orders rankOrders) feedBeside(project string) core.ControllerFeed {
+	if !slices.ContainsFunc(orders.projects, func(moved string) bool { return moved != project }) {
+		return core.ControllerFeed{}
+	}
+	return core.ControllerFeed{Projects: append(slices.Clone(orders.projects), project)}
+}
+
 const RankRevisionQuery = `select revision from delivery_rank_project_revisions where project_key = $1`
 
 func (s *Server) QueueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, orders rankOrders, appended *[]*model.Event) error {
@@ -147,7 +154,7 @@ func (s *Server) QueueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *d
 			if err := tx.QueryRow(ctx, RankRevisionQuery, project).Scan(&after.Revision); err != nil {
 				return fmt.Errorf("read the delivery-rank revision of %s: %w", project, err)
 			}
-			event, err := s.RankOrderEvent(ctx, tx, project, actor, after)
+			event, err := s.RankOrderEvent(ctx, tx, project, actor, &model.ProjectRankOrder{Revision: after.Revision, Keys: after.Keys})
 			if err != nil {
 				return err
 			}
@@ -161,13 +168,14 @@ func (s *Server) QueueRankOrderChanges(ctx context.Context, tx pgx.Tx, ledger *d
 	})
 }
 
-func (s *Server) RankOrderEvent(ctx context.Context, tx pgx.Tx, project string, actor model.Actor, order deliveryrank.ProjectOrder) (model.Event, error) {
+// RankOrderEvent is the project.updated that tells the project's order. With no order, it asks the project's daemon to read
+// its issues and its order again.
+func (s *Server) RankOrderEvent(ctx context.Context, tx pgx.Tx, project string, actor model.Actor, order *model.ProjectRankOrder) (model.Event, error) {
 	row, err := s.LoadProject(ctx, tx, project)
 	if err != nil {
 		return model.Event{}, err
 	}
 	return model.ProjectUpdated.New(model.Event{ProjectKey: &project}, actor, model.ProjectUpdatedEventPayload{
-		Project: row, Changed: []string{model.ProjectRankOrderField},
-		RankOrder: &model.ProjectRankOrder{Revision: order.Revision, Keys: order.Keys},
+		Project: row, Changed: []string{model.ProjectRankOrderField}, RankOrder: order,
 	}), nil
 }

@@ -62,23 +62,24 @@ type sightJudge struct {
 	steps     map[string]string
 	own       map[string]map[string]bool
 	echoed    map[string]bool
+	direct    map[string]bool
 	strict    bool
 	decided   []sightDecided
 	let       map[sightDecided]map[string]bool
-	forms     []string
 	unmarked  string
+	gets      *sightGets
 }
 
 func newSightJudge(t *testing.T, f *testserver.SightFixture, world sightWorld) *sightJudge {
 	t.Helper()
 	j := &sightJudge{t: t, f: f, world: world, markers: f.HiddenMarkers(), known: map[sightLeak]bool{}, found: map[sightLeak]string{},
 		asked: map[string]map[string]bool{}, seen: map[string]map[string]bool{}, kinds: map[string]map[string]bool{}, proving: map[string]bool{}, shown: map[string]map[string]bool{}, searched: map[string]map[string]bool{}, steps: map[string]string{},
-		own: map[string]map[string]bool{}, echoed: map[string]bool{}, strict: sightStrict(t), decided: world.decided(t), let: map[sightDecided]map[string]bool{}}
+		own: map[string]map[string]bool{}, echoed: map[string]bool{}, direct: sightDirectRows(t, f), strict: sightStrict(t), decided: world.decided(t), let: map[sightDecided]map[string]bool{}}
 	j.witnesses = slices.DeleteFunc(slices.Clone(j.markers), func(marker string) bool { return marker == apitest.SightHidden })
-	f.IsOf(sightAgentWordKind, sightAgentWords...)
-	f.IsOf(sightAgentReasonKind, f.OfKind("agent")...)
-	file, cells := world.knownFile()
-	lines, err := os.ReadFile(file)
+	if world == sightWhilePublic {
+		return j
+	}
+	lines, err := os.ReadFile(sightKnownLeaksFile)
 	if err != nil {
 		t.Fatalf("read the known leaks: %v", err)
 	}
@@ -87,20 +88,10 @@ func newSightJudge(t *testing.T, f *testserver.SightFixture, world sightWorld) *
 			continue
 		}
 		held := strings.Split(line, "\t")
-		if len(held) != len(cells) || slices.Contains(held, "") {
-			t.Fatalf("%s:%d holds %d cells, want %s: %q", file, at+1, len(held), strings.Join(cells, ", "), line)
+		if len(held) != 3 || slices.Contains(held, "") {
+			t.Fatalf("%s:%d holds %d cells, want route, field, reader: %q", sightKnownLeaksFile, at+1, len(held), line)
 		}
-		_, form := sightForms[held[1]]
-		switch {
-		case held[0] == "*" && world == sightWhilePublic && form && held[2] == "*":
-			if !j.strict {
-				j.forms = append(j.forms, held[1])
-			}
-		case held[0] == "*":
-			t.Fatalf("%s:%d stands for no form that sightForms names: %q", file, at+1, line)
-		default:
-			j.known[sightLeak{held[0], held[1], held[2]}] = true
-		}
+		j.known[sightLeak{held[0], held[1], held[2]}] = true
 	}
 	return j
 }
@@ -217,7 +208,8 @@ func (j *sightJudge) answer(route core.ApiRouteForTest, reader string, call apit
 	if whole == j.unmarked {
 		return
 	}
-	body := j.pastDescribed(route, j.pastOwnSearches(route, reader, pastSentProject(j.t, sightRouteName(route), call, response)))
+	body := sightUnmarked(pastSentProject(j.t, sightRouteName(route), call, response))
+	body = j.pastDescribed(route, j.pastOwnSearches(route, reader, body))
 	body = j.pastDecided(route, reader, call, j.pastEchoes(route, reader, call, response, body))
 	leaks := apitest.SightLeaks(body, j.markers, call)
 	if len(leaks) == 0 {
@@ -234,12 +226,8 @@ func (j *sightJudge) answer(route core.ApiRouteForTest, reader string, call apit
 			held = append(held, leak.Marker)
 		}
 	}
-	plain := sightUnmarked(body)
-	if plain != body {
-		held = j.markers
-	}
 	unwritten := map[string]bool{}
-	for _, leak := range apitest.SightLeaks(plain, held, written) {
+	for _, leak := range apitest.SightLeaks(body, held, written) {
 		unwritten[leak.Field] = true
 	}
 	for _, leak := range leaks {
@@ -318,7 +306,7 @@ func (j *sightJudge) status(route core.ApiRouteForTest, reader string, call apit
 	if apitest.AnswersCode(apitest.GateRefusalOf(response).Code, core.CallerRuleRefusalCodeForTest(route.Caller)) {
 		return
 	}
-	if slices.Contains(sightWhoseItIs, apitest.GateRefusalOf(response).Code) {
+	if slices.Contains(sightWhoseItIs, apitest.GateRefusalOf(response).Code) || sightIsADaemon(reader) && sightRefusedByItsRule(route, call, response) {
 		return
 	}
 	if nobodys != nil && response.Code < http.StatusInternalServerError && (response.Code != http.StatusBadRequest || route.Method != http.MethodGet) {
@@ -528,8 +516,7 @@ func (j *sightJudge) report(routes map[string]core.ApiRouteForTest) {
 		}
 	}
 	if leaks := j.leaks(); len(leaks) > 0 {
-		file, _ := j.world.knownFile()
-		j.t.Errorf("%d leaks that %s does not list, or any leak in the strict form (route, field, reader, what it shows, the call):\n%s", len(leaks), file, strings.Join(leaks, "\n"))
+		j.t.Errorf("%d leaks that %s does not list, or any leak in the strict form or while no project is private (route, field, reader, what it shows, the call):\n%s", len(leaks), sightKnownLeaksFile, strings.Join(leaks, "\n"))
 	}
 	for _, name := range slices.Sorted(maps.Keys(j.proving)) {
 		reason, exempt := sightWriteReasons[name]
@@ -558,17 +545,5 @@ func (j *sightJudge) report(routes map[string]core.ApiRouteForTest) {
 	slices.Sort(gone)
 	for _, line := range gone {
 		fmt.Println(line)
-	}
-	if len(gone) > 0 && j.world == sightWhilePublic {
-		file, _ := j.world.knownFile()
-		j.t.Errorf("%s lists %d rows that are right now, so take them out:\n%s", file, len(gone), strings.Join(gone, "\n"))
-	}
-	for _, form := range j.forms {
-		at := sightForms[form].at
-		shown := slices.ContainsFunc(slices.Collect(maps.Keys(j.let)), func(one sightDecided) bool { return one.kind == form && one.route == at })
-		if len(j.asked[at]) > 0 && !shown {
-			file, _ := j.world.knownFile()
-			j.t.Errorf("%s lists %q, and %s shows it to no reader any more: take the line out if no part prints it as KNOWN, or else let sightForms name a route that a part prints", file, form, at)
-		}
 	}
 }

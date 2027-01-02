@@ -2,9 +2,9 @@ import type { Actor, DeliveryAttemptState, ResultCommitStands } from "@legion/co
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
+import { issueStatuses, statusLabel, statusText } from "../../lib/issue-status";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
-import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
 import { POST_MARK_WORDS } from "../refs/post-marks";
 import { notSentText } from "../writes/write-words";
@@ -334,10 +334,8 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   results_unreadable: "Could not load the checks' results.",
   asks_unreadable: "Could not load the questions.",
   comments_unreadable: "Could not load the comments.",
-  messages_unreadable: "Could not load the messages.",
   asks_not_refreshed: "Could not refresh the questions. Showing what was last loaded.",
   comments_not_refreshed: "Could not refresh the comments. Showing what was last loaded.",
-  messages_not_refreshed: "Could not refresh the messages. Showing what was last loaded.",
   spec_unreadable: "Could not load the spec.",
   plan_unreadable: "Could not load the plan.",
   verification_unreadable: "Could not load the verification document.",

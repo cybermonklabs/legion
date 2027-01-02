@@ -808,8 +808,13 @@ export function AgentTranscript({
   });
   const columnWidth = useColumnWidth(turnList);
   const reasoningThread = useMemo(
-    () => ({ holdLine: follow.holdLine, turns: nearTurns, width: columnWidth }),
-    [columnWidth, follow.holdLine, nearTurns]
+    () => ({
+      holdLine: follow.holdLine,
+      landOn: follow.landOn,
+      turns: nearTurns,
+      width: columnWidth,
+    }),
+    [columnWidth, follow.holdLine, follow.landOn, nearTurns]
   );
   const renderMessage = useCallback(
     ({ message }: { message: MessageState }) => {
@@ -1136,16 +1141,14 @@ export function AgentThread({
               />
               {}
               {phone && (typing || !boxEmpty) ? (
-                <span className={`inline-flex shrink-0 ${typing ? "" : "rotate-180"}`}>
-                  <IconButton
-                    icon="chevron-down"
-                    label={keyboardLabel}
-                    onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
-                    onMouseDown={(event) => event.preventDefault()}
-                    title={keyboardLabel}
-                    variant="secondary"
-                  />
-                </span>
+                <IconButton
+                  icon={typing ? "chevron-down" : "chevron-up"}
+                  label={keyboardLabel}
+                  onClick={() => (typing ? inputRef.current?.blur() : inputRef.current?.focus())}
+                  onMouseDown={(event) => event.preventDefault()}
+                  title={keyboardLabel}
+                  variant="secondary"
+                />
               ) : null}
               {}
               <Button

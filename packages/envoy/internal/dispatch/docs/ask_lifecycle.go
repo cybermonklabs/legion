@@ -54,14 +54,18 @@ func newestDocumentVersion(column string) string {
 		where v.artifact_id = a.id and ` + versions.IsDocument("v") + ` order by v.number desc limit 1)`
 }
 
-// ClaimIssueDocuments claims each document that WriteIssueAskStates can change, in the opening of the
-// write (store.ClaimDocument).
-func ClaimIssueDocuments(ctx context.Context, tx pgx.Tx, issueKey string) error {
-	documents, err := listDocuments(ctx, tx, issueDocumentIDs, issueKey)
-	if err != nil {
-		return err
+// ClaimIssueDocuments claims each document that WriteIssueAskStates can change for one of the issues,
+// in the opening of the write (store.ClaimDocument).
+func ClaimIssueDocuments(ctx context.Context, tx pgx.Tx, issueKeys ...string) error {
+	claims := make([]store.OwnerDocuments, len(issueKeys))
+	for index, issueKey := range issueKeys {
+		documents, err := listDocuments(ctx, tx, issueDocumentIDs, issueKey)
+		if err != nil {
+			return err
+		}
+		claims[index] = store.OwnerDocuments{Owner: store.IssueOwner(issueKey), Documents: documents}
 	}
-	return store.ClaimDocument(tx, store.IssueOwner(issueKey), documents...)
+	return store.ClaimDocumentsOf(tx, claims...)
 }
 
 func listDocuments(ctx context.Context, q store.Queryer, sql string, args ...any) ([]string, error) {

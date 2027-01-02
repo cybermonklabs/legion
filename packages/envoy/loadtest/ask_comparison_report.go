@@ -12,12 +12,9 @@ import (
 )
 
 const (
-	askComparisonStartP95Ms  = 500
-	askComparisonStartP99Ms  = 2000
-	askComparisonReadP95Ms   = 300
-	askComparisonReadP99Ms   = 1000
-	askComparisonCreateP95Ms = 500
-	askComparisonCreateP99Ms = 2000
+	askComparisonP95Ms       = 500
+	askComparisonP99Ms       = 2000
+	askComparisonSearchP95Ms = 1000
 	askComparisonBeyondBase  = 20
 )
 
@@ -61,8 +58,12 @@ func sideOfAskComparison(blocks []askComparisonBlock) askComparisonSide {
 		side.Named += block.Named
 		side.Refusals += block.Refusals
 		side.FailedRequests += block.FailedRequests
-		side.StartMs = append(side.StartMs, block.StartMs...)
-		side.ReadMs = append(side.ReadMs, block.ReadMs...)
+		side.TryMs = append(side.TryMs, block.TryMs...)
+		side.TryEmbedMs = append(side.TryEmbedMs, block.TryEmbedMs...)
+		side.TrySearchMs = append(side.TrySearchMs, block.TrySearchMs...)
+		side.TryModelMs = append(side.TryModelMs, block.TryModelMs...)
+		side.TryOwnMs = append(side.TryOwnMs, block.TryOwnMs...)
+		side.Unanswered += block.Unanswered
 		side.CreateMs = append(side.CreateMs, block.CreateMs...)
 		side.CreateAloneMs = append(side.CreateAloneMs, block.CreateAloneMs...)
 		if len(block.CreateAloneMs) > 0 {
@@ -78,7 +79,7 @@ func sideOfAskComparison(blocks []askComparisonBlock) askComparisonSide {
 	if len(p95s) > 0 {
 		side.LowestP95Ms, side.HighestP95Ms = slices.Min(p95s), slices.Max(p95s)
 	}
-	for _, times := range [][]int64{side.StartMs, side.ReadMs, side.CreateMs, side.CreateAloneMs} {
+	for _, times := range [][]int64{side.TryMs, side.TryEmbedMs, side.TrySearchMs, side.TryModelMs, side.TryOwnMs, side.CreateMs, side.CreateAloneMs} {
 		slices.Sort(times)
 	}
 	return side
@@ -108,12 +109,12 @@ func shareOf(part, whole int) string {
 
 func printAskComparisonSides(out io.Writer, sides []askComparisonSide) {
 	var b strings.Builder
-	b.WriteString("\n| Side | Build | Created / asked | Asked a minute | Lowest reached | Late | Start p95 / p99 | Read p95 / p99 | Create p95 / p99 | Create without the search p50 / p95 / p99 | Creates that waited for a connection |\n")
-	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
+	b.WriteString("\n| Side | Build | Created / asked | Asked a minute | Lowest reached | Late | Create p95 / p99 | Create without the search p50 / p95 / p99 | Creates that waited for a connection |\n")
+	b.WriteString("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	pair := func(times []int64) string { return percentileCell(times, 95) + " / " + percentileCell(times, 99) }
 	for _, s := range sides {
-		_, _ = fmt.Fprintf(&b, "| %s | %s | %d / %d | %s | %s | %d, the latest %d ms | %s | %s | %s | %s / %s | %d |\n",
-			s.Side, s.Build, s.Created, s.Asked, num(s.Rate, 1), num(s.Lowest, 1), s.Late, s.LatestMs, pair(s.StartMs), pair(s.ReadMs), pair(s.CreateMs),
+		_, _ = fmt.Fprintf(&b, "| %s | %s | %d / %d | %s | %s | %d, the latest %d ms | %s | %s / %s | %d |\n",
+			s.Side, s.Build, s.Created, s.Asked, num(s.Rate, 1), num(s.Lowest, 1), s.Late, s.LatestMs, pair(s.CreateMs),
 			percentileCell(s.CreateAloneMs, 50), pair(s.CreateAloneMs), s.PoolWaits)
 	}
 	_, _ = fmt.Fprintf(&b, "\nTimes are the server's, in milliseconds. A create waited for a connection when db_wait_ms was %d or more.\n", poolWaitMs)
@@ -127,10 +128,18 @@ func printAskComparisonSides(out io.Writer, sides []askComparisonSide) {
 		if s.Side != askComparisonHead {
 			continue
 		}
-		_, _ = fmt.Fprintf(&b, "%s: comparisons not made: %s", s.Side, shareOf(s.notMade(), s.Compared))
+		b.WriteString("\n| A try | Tries that began it | p50 | p95 | p99 | Longest |\n| --- | --- | --- | --- | --- | --- |\n")
+		for _, part := range []struct {
+			name  string
+			times []int64
+		}{{"whole", s.TryMs}, {"the embedder", s.TryEmbedMs}, {"the search and its wait for a turn", s.TrySearchMs}, {"the model", s.TryModelMs}, {"its own work", s.TryOwnMs}} {
+			_, _ = fmt.Fprintf(&b, "| %s | %d | %s | %s | %s | %s |\n", part.name, len(part.times), percentileCell(part.times, 50), percentileCell(part.times, 95), percentileCell(part.times, 99), percentileCell(part.times, 100))
+		}
+		_, _ = fmt.Fprintf(&b, "\n%s: comparisons not made: %s", s.Side, shareOf(s.notMade(), s.Compared))
 		for _, reason := range slices.Sorted(maps.Keys(s.NotMade)) {
 			_, _ = fmt.Fprintf(&b, "; %s: %d", reason, s.NotMade[reason])
 		}
+		_, _ = fmt.Fprintf(&b, ".\n%s: tries that Dispatch did not answer within %s: %d", s.Side, askComparisonLimit, s.Unanswered)
 		_, _ = fmt.Fprintf(&b, ".\n%s: refusals that came in time, of the verdicts that named a question: %s.\n", s.Side, shareOf(s.Refusals, s.Named))
 	}
 	_, _ = io.WriteString(out, b.String())
@@ -141,6 +150,7 @@ type askComparisonReport struct {
 	Sides   []askComparisonSide `json:"sides"`
 	Failed  []string            `json:"failed,omitempty"`
 	Outside []string            `json:"outside,omitempty"`
+	Near    []string            `json:"near_the_bound,omitempty"`
 }
 
 type askComparisonReportOptions struct {
@@ -148,6 +158,7 @@ type askComparisonReportOptions struct {
 	needs        []string
 	judge        bool
 	judgeOverlap bool
+	margin       int
 	notes        []string
 	out          string
 	blocks       []askComparisonBlock
@@ -176,7 +187,7 @@ func runAskComparisonReport(args []string, stdout, stderr io.Writer) int {
 	for _, list := range []struct {
 		title   string
 		reasons []string
-	}{{"Failed", report.Failed}, {"Outside its bound", report.Outside}} {
+	}{{"Failed", report.Failed}, {"Outside its bound", report.Outside}, {"Too near its bound to tell", report.Near}} {
 		for _, reason := range list.reasons {
 			_, _ = fmt.Fprintf(stdout, "\n%s: %s.", list.title, reason)
 		}
@@ -188,6 +199,9 @@ func runAskComparisonReport(args []string, stdout, stderr io.Writer) int {
 	case len(report.Outside) > 0:
 		_, _ = fmt.Fprintln(stdout, "\n\nResult: outside its bounds")
 		return 3
+	case len(report.Near) > 0:
+		_, _ = fmt.Fprintln(stdout, "\n\nResult: more blocks must decide")
+		return 5
 	case opts.judge || opts.judgeOverlap:
 		_, _ = fmt.Fprintln(stdout, "\nResult: pass, inside every bound")
 	default:
@@ -218,8 +232,9 @@ func askComparisonReportArgs(args []string, stdout, stderr io.Writer) (opts askC
 		}
 		return nil
 	})
-	fs.BoolVar(&opts.judge, "judge", false, fmt.Sprintf("hold the head to its bounds: the start and the create without its search to %d ms at p95 and %d ms at p99, the read to %d and %d, the create to %d ms beyond the merge base at p95, whose own blocks may lie as far apart; and at %d a minute, in place of the merge base, at most 1 in 20 comparisons not made and at least 9 in 10 refusals in time",
-		askComparisonStartP95Ms, askComparisonStartP99Ms, askComparisonReadP95Ms, askComparisonReadP99Ms, askComparisonBeyondBase, askComparisonShareRate))
+	fs.BoolVar(&opts.judge, "judge", false, fmt.Sprintf("hold the head to its bounds: a try without its embedder, its search and its model, and the create without its search, to %d ms at p95 and %d ms at p99; the create to %d ms beyond the merge base at p95, whose own blocks may lie as far apart; and at %d a minute, in place of the merge base, a try's search to %d ms at p95, at most 1 in 20 comparisons not made and at least 9 in 10 refusals in time",
+		askComparisonP95Ms, askComparisonP99Ms, askComparisonBeyondBase, askComparisonShareRate, askComparisonSearchP95Ms))
+	fs.IntVar(&opts.margin, "margin", 0, fmt.Sprintf("with -judge, how many ms under and over the %d ms beyond the merge base these blocks are too few to tell: within it the report decides nothing and exits 5", askComparisonBeyondBase))
 	fs.BoolVar(&opts.judgeOverlap, "judge-overlap", false, fmt.Sprintf("hold the head to what its comparisons may cost the creates beside them: fewer than %d more creates than at the merge base that waited for a connection, and the create without its search at most %d ms slower at the median",
 		askComparisonMoreWaits, askComparisonBeyondBase))
 	fs.Func("note", "a line that the report begins with; repeatable", func(value string) error {
@@ -236,6 +251,9 @@ func askComparisonReportArgs(args []string, stdout, stderr io.Writer) (opts askC
 		return opts, showAskComparisonHelp(fs, stdout)
 	} else if err != nil {
 		return opts, 2
+	}
+	if opts.margin < 0 || opts.margin > askComparisonBeyondBase || opts.margin > 0 && !opts.judge {
+		return refuse(fmt.Errorf("-margin must be 0 to %d and needs -judge, not %d", askComparisonBeyondBase, opts.margin))
 	}
 	if len(opts.sides) == 0 || fs.NArg() == 0 {
 		return refuse(errors.New("give each side as -side <name>=<questions>, and the file of each block"))
@@ -297,11 +315,11 @@ func reportAskComparison(opts askComparisonReportOptions) (askComparisonReport, 
 		}
 	}
 	if opts.judge {
-		outside, err := judgeAskComparison(sides, first.RatePerMinute)
+		outside, near, err := judgeAskComparison(sides, first.RatePerMinute, int64(opts.margin))
 		if err != nil {
 			report.Failed = append(report.Failed, err.Error())
 		}
-		report.Outside = outside
+		report.Outside, report.Near = outside, near
 	}
 	if opts.judgeOverlap {
 		outside, err := judgeAskComparisonOverlap(sides)
@@ -319,9 +337,9 @@ func unmetAskComparisonNeed(need string, sides map[string]askComparisonSide) str
 		if len(control.CreateAloneMs) == 0 {
 			return "the negative control was not measured"
 		}
-		if took := nearestRank(control.CreateAloneMs, p); took <= askComparisonCreateP95Ms {
+		if took := nearestRank(control.CreateAloneMs, p); took <= askComparisonP95Ms {
 			return fmt.Sprintf("the negative control's create without its search took %d ms at p%d, not over %d, so this measurement would not show a create that waits for the comparison",
-				took, p, askComparisonCreateP95Ms)
+				took, p, askComparisonP95Ms)
 		}
 		return ""
 	}
@@ -331,7 +349,7 @@ func unmetAskComparisonNeed(need string, sides map[string]askComparisonSide) str
 			return fmt.Sprintf("comparisons not made at the head: %s", shareOf(n, head.Compared))
 		}
 	case needMadeButForTime:
-		if n := head.notMade() - head.NotMade["time"]; n > 0 || head.Compared == 0 {
+		if n := head.notMade() - head.NotMade["time"] - head.NotMade["unread"]; n > 0 || head.Compared == 0 {
 			return fmt.Sprintf("comparisons not made at the head for another reason than time: %s", shareOf(n, head.Compared))
 		}
 	case needRefusal:
@@ -349,32 +367,33 @@ func unmetAskComparisonNeed(need string, sides map[string]askComparisonSide) str
 	return ""
 }
 
-func judgeAskComparison(sides map[string]askComparisonSide, rate float64) (outside []string, err error) {
+func judgeAskComparison(sides map[string]askComparisonSide, rate float64, margin int64) (outside, near []string, err error) {
 	head, base := sides[askComparisonHead], sides[askComparisonBase]
-	for _, times := range []struct {
-		what     string
-		sorted   []int64
-		p95, p99 int64
-	}{
-		{"the start", head.StartMs, askComparisonStartP95Ms, askComparisonStartP99Ms},
-		{"the read", head.ReadMs, askComparisonReadP95Ms, askComparisonReadP99Ms},
-		{"the create without its search", head.CreateAloneMs, askComparisonCreateP95Ms, askComparisonCreateP99Ms},
-	} {
-		if len(times.sorted) == 0 {
-			return nil, fmt.Errorf("the head has no time of %s to judge", times.what)
+	for _, part := range []struct {
+		name  string
+		times []int64
+	}{{"own work of a try", head.TryOwnMs}, {"create without its search", head.CreateAloneMs}} {
+		if len(part.times) == 0 {
+			return nil, nil, fmt.Errorf("the head has no time of the %s to judge", part.name)
 		}
 		for _, bound := range []struct {
 			p    int
 			most int64
-		}{{95, times.p95}, {99, times.p99}} {
-			if took := nearestRank(times.sorted, bound.p); took > bound.most {
-				outside = append(outside, fmt.Sprintf("%s took %d ms at p%d, over %d", times.what, took, bound.p, bound.most))
+		}{{95, askComparisonP95Ms}, {99, askComparisonP99Ms}} {
+			if took := nearestRank(part.times, bound.p); took > bound.most {
+				outside = append(outside, fmt.Sprintf("the %s took %d ms at p%d, over %d", part.name, took, bound.p, bound.most))
 			}
 		}
 	}
 	if rate == askComparisonShareRate {
 		if head.Named == 0 {
-			return nil, errors.New("no verdict named a question, so the share of refusals that came in time is not known")
+			return nil, nil, errors.New("no verdict named a question, so the share of refusals that came in time is not known")
+		}
+		if len(head.TrySearchMs) == 0 {
+			return nil, nil, errors.New("no try began a search, so the time of a search is not known")
+		}
+		if took := nearestRank(head.TrySearchMs, 95); took > askComparisonSearchP95Ms {
+			outside = append(outside, fmt.Sprintf("the search of a try took %d ms at p95, over %d", took, askComparisonSearchP95Ms))
 		}
 		if n := head.notMade(); n*20 > head.Compared {
 			outside = append(outside, fmt.Sprintf("comparisons not made: %s, over 1 in 20", shareOf(n, head.Compared)))
@@ -382,19 +401,24 @@ func judgeAskComparison(sides map[string]askComparisonSide, rate float64) (outsi
 		if head.Refusals*10 < head.Named*9 {
 			outside = append(outside, fmt.Sprintf("refusals that came in time: %s, under 9 in 10", shareOf(head.Refusals, head.Named)))
 		}
-		return outside, nil
+		return outside, nil, nil
 	}
 	if len(base.CreateAloneMs) == 0 {
-		return nil, errors.New("the merge base has no create to judge the head's against")
+		return nil, nil, errors.New("the merge base has no create to judge the head's against")
 	}
 	if apart := base.HighestP95Ms - base.LowestP95Ms; apart > askComparisonBeyondBase {
-		return nil, fmt.Errorf("the merge base was not steady: its create without its search took %d to %d ms at p95 from block to block, %d apart and not at most %d, so this run cannot show what the head adds",
+		return nil, nil, fmt.Errorf("the merge base was not steady: its create without its search took %d to %d ms at p95 from block to block, %d apart and not at most %d, so this run cannot show what the head adds",
 			base.LowestP95Ms, base.HighestP95Ms, apart, askComparisonBeyondBase)
 	}
-	if beyond := nearestRank(head.CreateAloneMs, 95) - nearestRank(base.CreateAloneMs, 95); beyond > askComparisonBeyondBase {
-		outside = append(outside, fmt.Sprintf("the create without its search took %d ms more at the head than at the merge base at p95, over %d", beyond, askComparisonBeyondBase))
+	beyond := nearestRank(head.CreateAloneMs, 95) - nearestRank(base.CreateAloneMs, 95)
+	said := fmt.Sprintf("the create without its search took %d ms more at the head than at the merge base at p95", beyond)
+	switch {
+	case beyond > askComparisonBeyondBase-margin && beyond < askComparisonBeyondBase+margin:
+		near = append(near, fmt.Sprintf("%s, within %d of %d", said, margin, askComparisonBeyondBase))
+	case beyond > askComparisonBeyondBase:
+		outside = append(outside, fmt.Sprintf("%s, over %d", said, askComparisonBeyondBase))
 	}
-	return outside, nil
+	return outside, near, nil
 }
 
 const askComparisonMoreWaits = 3

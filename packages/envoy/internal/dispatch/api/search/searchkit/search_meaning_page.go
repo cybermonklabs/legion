@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -65,8 +66,7 @@ func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow,
 ` + searchMeaningDocumentProjection
 	comment := searchMeaningCommentArm(scope, window, seen) + ",\n"
 	ask := searchMeaningAskArm(scope, window, seen)
-	message := searchMeaningMessageArm(scope, window, seen)
-	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask, message})
+	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask})
 }
 
 func joinMeaningSearchArms(kinds SearchKinds, arms [len(SearchIndexedKinds)]string) string {
@@ -107,15 +107,6 @@ var (
          false, ` + searchMeaningSimilarity + ` as r
     from meaning_ask_candidates where ` + searchMeaningSimilarity + ` >= $10
    order by meaning_ask_candidates.id, r desc, window_id
-),
-`
-	searchMeaningMessageProjection = `meaning_message as (
-  select distinct on (meaning_message_candidates.id) 'message' as kind, 'meaning' as list, issue_key, null::uuid, null::uuid, id::text, null::text,
-         window_id, covers,
-         issue_title, issue_status, null::text, null::text, null::text, updated_at,
-         false, ` + searchMeaningSimilarity + ` as r
-    from meaning_message_candidates where ` + searchMeaningSimilarity + ` >= $10
-   order by meaning_message_candidates.id, r desc, window_id
 ),
 `
 )
@@ -170,7 +161,7 @@ var searchOwnWindowDocument = searchOwnWindowKind{kind: searchDocumentKind, wind
 	blockRow: "ar", join: "\n    join artifacts ar on ar.id = l.artifact_id",
 	budget: SearchOwnWindowDocumentWindows, project: "l.owner_project"}
 
-var searchOwnWindowComment = searchOwnWindowKind{kind: searchCommentKind, windowKind: refs.ItemComment.WindowKind(), ownerKey: "'" + refs.ItemComment.WindowOwnerKey("") + "' || l.id",
+var searchOwnWindowComment = searchOwnWindowKind{kind: SearchCommentKind, windowKind: refs.ItemComment.WindowKind(), ownerKey: "'" + refs.ItemComment.WindowOwnerKey("") + "' || l.id",
 	blockKind: refs.ItemComment.BlockKind(), blockOwner: func(owner string) string { return "'" + refs.ItemComment.WindowOwnerKey("") + "' || " + owner + ".id" },
 	blockRow: "l", budget: SearchOwnWindowCommentWindows,
 	project: "coalesce((select ci.project_key from issues ci where ci.key = l.issue_key), l.owner_project)"}
@@ -225,7 +216,7 @@ func searchOwnWindowLegName(own searchOwnWindowKind) string {
 func searchOwnWindowLeg(own searchOwnWindowKind, credential, found string, extra []string) string {
 	name, windowKind, ownerKey, join := searchOwnWindowLegName(own), own.windowKind, own.ownerKey, own.join
 	visibleText := ""
-	if own.kind == searchCommentKind {
+	if own.kind == SearchCommentKind {
 		visibleText = ` and not case when ` + refs.ViewerHidesProjectsSQL(searchViewer) + ` then exists (
        select from comments comment_source where comment_source.id = ` + store.CanonicalUUID("l.id") + `
          and ` + refs.StatusCommentAuthorSQL("comment_source.author") + `
@@ -323,7 +314,7 @@ meaning_comment as (
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
-   where ` + searchMeaningSimilarity + ` >= $10 and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") +
+   where ` + searchMeaningSimilarity + ` >= $10 and ` + core.SearchCommentOwned("c") + ` and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") +
 		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
    order by c.id, r desc, meaning_comment_candidates.window_id
 )`
@@ -343,7 +334,7 @@ func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindo
     left join projects p on p.key = a.project_key, q
    where e.kind = 'comment_block' and e.embedding is not null and e.model = $11` +
 		scope.candidateProject(searchMeaningCommentProject) + `
-     and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") + `
+     and ` + core.SearchCommentOwned("c") + ` and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") + `
      and ` + refs.VisibleKind("comment", "c.id::text", searchParam(seen)) +
 		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
    order by distance

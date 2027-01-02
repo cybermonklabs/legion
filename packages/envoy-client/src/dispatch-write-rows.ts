@@ -248,6 +248,22 @@ const claimedIssue = /* @__PURE__ */ lazySchema("claimedIssue", () =>
   })
 );
 
+const milestone = /* @__PURE__ */ lazySchema("milestone", () =>
+  writeObject({
+    id: z.string(),
+    name: z.string(),
+    order: z.number().refine(Number.isInteger),
+    tasks: z.array(z.string()),
+    missing_tasks: z.array(z.string()),
+    done_at: z.string().nullable(),
+    due_date: z.string().nullable(),
+    due_date_by: InboundActorSchema.nullable(),
+    due_date_set_at: z.string().nullable(),
+    updated_at: z.string(),
+    updated_by: InboundActorSchema,
+  })
+);
+
 export const WRITE_ROWS = {
   issue: /* @__PURE__ */ lazySchema("WRITE_ROWS.issue", () =>
     writeObject({
@@ -279,6 +295,13 @@ export const WRITE_ROWS = {
   ),
   claimIssue: claimedIssue,
   releaseIssueClaim: claimedIssue,
+  putMilestone: /* @__PURE__ */ lazySchema("WRITE_ROWS.putMilestone", () =>
+    milestone.extend({
+      created: z.boolean(),
+      dropped_tasks: z.array(z.string()).optional(),
+    })
+  ),
+  removeMilestone: milestone,
   changeIssueStatus: /* @__PURE__ */ lazySchema("WRITE_ROWS.changeIssueStatus", () =>
     writeObject({
       changed: z
@@ -441,12 +464,22 @@ export const WRITE_ROWS = {
         .nullish(),
     })
   ),
+  agentComment: /* @__PURE__ */ lazySchema("WRITE_ROWS.agentComment", () =>
+    writeObject({
+      id: commentFields.id,
+      deliveries: z
+        .array(
+          z.looseObject({ state: z.string(), error: z.string().nullish(), delivery: z.string() })
+        )
+        .nullish(),
+    })
+  ),
   directReply: /* @__PURE__ */ lazySchema("WRITE_ROWS.directReply", () =>
     writeObject({
       id: commentFields.id,
       body: commentFields.body,
-      reply_to: commentFields.reply_to,
-      answers: commentFields.answers,
+      reply_to: commentFields.reply_to.optional(),
+      answers: commentFields.answers.optional(),
       duplicate: z.boolean().optional(),
     })
   ),

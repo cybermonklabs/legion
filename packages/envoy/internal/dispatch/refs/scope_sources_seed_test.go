@@ -48,8 +48,6 @@ var scopeSourcesOneSeedQuery = `
 		select 'ask', id from scoped_asks
 		union all
 		select 'comment', id from scoped_comments
-		union all
-		select 'message', m.id from messages m where m.issue_key in (select issue_key from spec)
 	) sources
 	order by kind, id`
 
@@ -265,10 +263,11 @@ func TestScopeSourcesSeedArmsAnswerTheOneSeed(t *testing.T) {
 
 const (
 	scopeSeedScaleIssues   = 40
-	scopeSeedScaleComments = 4000
+	scopeSeedScaleAsks     = 4000
+	scopeSeedScaleComments = scopeSeedScaleAsks + 4000
 )
 
-func TestScopeSourcesSeedReadsCommentsThroughItsIndexes(t *testing.T) {
+func TestScopeSourcesReadAsksAndTheSeedsCommentsThroughTheirIndexes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -283,6 +282,9 @@ func TestScopeSourcesSeedReadsCommentsThroughItsIndexes(t *testing.T) {
 	t.Logf("the arms, at %d comments:\n%s", scopeSeedScaleComments, text)
 	if explaintest.SeqScansRelation(t, plan, "comments") {
 		t.Errorf("the sources of a document scan comments whole at %d comments:\n%s", scopeSeedScaleComments, text)
+	}
+	if explaintest.SeqScansRelation(t, plan, "asks") {
+		t.Errorf("the sources of a document scan asks whole at %d asks:\n%s", scopeSeedScaleAsks, text)
 	}
 	keys := explaintest.NewIndexKeys(database.Pool)
 	for _, arm := range scopeSourcesSeedArms {
@@ -319,10 +321,23 @@ func buildScopeSeedScale(t *testing.T, tx pgx.Tx) string {
 	}
 	ask := insertScopeAsk(t, tx, "ACME-1", "", nil)
 	if _, err := tx.Exec(ctx, `
+		insert into asks (issue_key, author, question)
+		select 'ACME-' || (n % $1 + 1), '{"kind":"user","id":"alice"}', 'Which ' || n || '?'
+		from generate_series(1, $2) n
+	`, scopeSeedScaleIssues, scopeSeedScaleAsks); err != nil {
+		t.Fatalf("create the asks: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into comments (issue_key, author, body, ask_id)
+		select issue_key, '{"kind":"user","id":"alice"}', 'reply', id from asks
+	`); err != nil {
+		t.Fatalf("create a reply to each ask: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
 		insert into comments (issue_key, author, body)
 		select 'ACME-' || (n % $1 + 1), '{"kind":"user","id":"alice"}', 'comment ' || n
 		from generate_series(1, $2) n
-	`, scopeSeedScaleIssues, scopeSeedScaleComments); err != nil {
+	`, scopeSeedScaleIssues, scopeSeedScaleComments-scopeSeedScaleAsks); err != nil {
 		t.Fatalf("create the comments: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `

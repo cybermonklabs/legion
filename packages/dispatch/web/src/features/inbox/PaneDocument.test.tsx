@@ -504,7 +504,8 @@ test("a reply that is being written keeps its box, its text and the cursor while
     await user.keyboard("!");
     expect(box).toHaveValue("Three i!s");
     await returnsAs(2);
-    expect(within(screen.getByTestId("anchored-slot")).getByText(ANCHORED_REPLY)).toBeVisible();
+    expect(within(screen.getByTestId("anchored-slot")).getByText("The retry budget")).toBeVisible();
+    expect(document.querySelector("[data-foot-line-text]")).toHaveTextContent(ANCHORED_REPLY);
     expect(screen.getAllByRole("textbox", { name: "Reply" })).toEqual([box]);
     expect(document.activeElement).toBe(box);
     await user.keyboard("?");
@@ -571,9 +572,12 @@ test("a reply that arrives while the document is away is read once its thread is
       });
     });
     await returnsAs(2);
-    const newest = screen
-      .getByTestId("anchored-slot")
-      .querySelector('[data-inbox-thread-turn="comment-3"]');
+    const line = document.querySelector<HTMLElement>("[data-foot-line]");
+    if (line === null) throw new Error("the conversation's line is not drawn");
+    await act(async () => line.click());
+    const newest = document.querySelector(
+      '[data-foot-conversation] [data-inbox-thread-turn="comment-3"]'
+    );
     const watched = newest?.parentElement;
     if (watched == null) throw new Error("the late reply is not drawn");
     await onFakeClock(() => dwellOn(viewport, watched));

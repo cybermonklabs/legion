@@ -233,7 +233,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"event_delivery_state",
 		"event_delivery_queue",
 		"event_delivery_publications",
-		"event_delivery_rollout",
 		"event_horizon",
 		"event_recipients",
 		"event_recipients_written",
@@ -302,6 +301,12 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	})
 
 	expectedIndexes := []string{
+		"issues_status_list_order",
+		"issues_project_status_list_order",
+		"issues_created_order",
+		"issues_project_created_order",
+		"pull_request_heads_merged_repository_merge_commit",
+		"embeddings_embedded_model",
 		"issue_external_links_url",
 		"artifacts_one_primary",
 		"asks_open",
@@ -313,9 +318,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"meaning_vectors_owner_repairs_owner_idx",
 		"graph_tuples_placed_in",
 		"refs_excerpt_drift",
-		"events_outbox_fresh",
-		"events_outbox_retry",
-		"events_outbox_owner",
 		"event_delivery_queue_fresh",
 		"event_delivery_queue_retry",
 		"event_delivery_queue_owner",
@@ -391,8 +393,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_comment_created_id",
 		"document_blocks_naming_no_node",
 		"block_refs_naming_no_node",
-		"events_person_words_destinations",
-		"events_person_words_published",
 		"person_answers_page",
 		"person_nodes_page",
 		"person_nodes_uncounted",
@@ -405,11 +405,15 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"merge_bot_outcomes_ended_at",
 		"events_issue_person_events",
 		"events_issue_session_writes",
+		"comments_direct_roots",
 		"events_workflow_report_receipt",
 		"user_threads_login_thread_project",
 		"user_threads_login_thread_part",
 		"artifact_versions_without_words",
+		"artifact_versions_session_lists",
 		"comments_artifact_created",
+		"refs_to_source",
+		"comment_block_refs_to_source",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
@@ -546,8 +550,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"event_delivery_state_pkey",
 		"event_delivery_queue_pkey",
 		"event_delivery_publications_pkey",
-		"event_delivery_rollout_pkey",
-		"event_delivery_rollout_one_check",
 		"refs_pkey",
 		"events_pkey",
 		"events_issue_key_fkey",
@@ -1257,6 +1259,11 @@ func applyAboveWith(ctx context.Context, store *Store, migrations []pgmigrate.Mi
 		if migration.Version > maxVersion {
 			break
 		}
+		if migration.Version == facts.DeliveryStateOnlyVersion {
+			if err := facts.CopyDeliveryState(ctx, store.Pool); err != nil {
+				return fmt.Errorf("copy the delivery state of the older events: %w", err)
+			}
+		}
 		if err := apply(store, ctx, migrations, migration); err != nil {
 			return fmt.Errorf("apply %s: %w", migration.Name, err)
 		}
@@ -1843,7 +1850,7 @@ func (s *Store) MigrateSetWithAppliedTexts(ctx context.Context, set fs.FS, appli
 func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int) ([]int, error) {
 	load := embeddedMigrations
 	if fsys != nil {
-		load = func() ([]pgmigrate.Migration, error) { return LoadMigrations(fsys) }
+		load = func() ([]pgmigrate.Migration, error) { return directoryMigrations(fsys) }
 	}
 	migrations, err := s.loadSet(load)
 	if err != nil {
@@ -1875,6 +1882,14 @@ func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int)
 		return nil, fmt.Errorf("no migration in the supplied set carries these versions: %v (none applied)", unknown)
 	}
 	return s.applyPending(ctx, migrations, func(version int) bool { return requested[version] })
+}
+
+func directoryMigrations(fsys fs.FS) ([]pgmigrate.Migration, error) {
+	set, err := pgmigrate.LoadBuilt(fsys, ".")
+	if err != nil {
+		return nil, err
+	}
+	return set, pgmigrate.RecordEarlierTexts(set, pgmigrate.EarlierTexts{FirstText: true})
 }
 
 func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {

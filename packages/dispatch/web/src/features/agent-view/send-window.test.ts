@@ -1,29 +1,31 @@
 import { expect, test } from "bun:test";
+import type { CommentDelivery } from "@legion/contracts";
 import { DELIVERY_ACCEPT_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
+import type { AgentComment } from "../../api/types";
 
-import type { Message, MessageDelivery } from "../../api/types";
-import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { acceptWindowEnd } from "./send-window";
 
 const SENT = "2026-09-27T21:16:16.100Z";
 
-function attempt(overrides: Partial<MessageDelivery> = {}): MessageDelivery {
+function attempt(overrides: Partial<CommentDelivery> = {}): CommentDelivery {
   return {
-    ...messageDeliveryFields(),
     attempt: 1,
+    comment_id: "send",
     created_at: SENT,
     delivery: "steer",
+    duplicate: false,
     envelope_id: "envelope-send",
     error: null,
-    message_id: "send",
     reply_id: null,
+    resolve_error: null,
     session_id: "planner-session",
     state: "sent",
+    target: "session:planner-session",
     ...overrides,
   };
 }
 
-function send(deliveries: MessageDelivery[]): Pick<Message, "created_at" | "deliveries"> {
+function send(deliveries: CommentDelivery[]): Pick<AgentComment, "created_at" | "deliveries"> {
   return { created_at: SENT, deliveries };
 }
 

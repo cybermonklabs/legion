@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -181,15 +182,17 @@ type laneStep struct { //nolint:unused,nolintlint // used by the twobuild rows
 
 func migrateInOrder(t *testing.T, dsn string, steps ...laneStep) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
-	runLaneSteps(t, dsn, false, steps)
+	runLaneSteps(t, dsn, nil, steps)
 }
 
 func migrateLaneDatabase(t *testing.T, dsn string, earlier, later twoBuildExecutable) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
-	runLaneSteps(t, dsn, true, []laneStep{{earlier, "boot"}, {later, "migrate"}})
+	runLaneSteps(t, dsn, func(t *testing.T, p *dispatchProcess, dsn string) {
+		seedThroughTheEarlierBuild(t, p, dsn)
+	}, []laneStep{{earlier, "boot"}, {later, "migrate"}})
 }
 
-func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nolint:unused,nolintlint // used by the twobuild rows
+func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchProcess, dsn string), steps []laneStep) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	db, err := store.Open(testwait.Context(t), dsn)
 	if err != nil {
@@ -223,8 +226,8 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 			var health struct{ Commit string }
 			getJSON(t, p, "/healthz", &health)
 			commit = health.Commit
-			if seed && i == 0 {
-				seedThroughTheEarlierBuild(t, p, dsn)
+			if seed != nil && i == 0 {
+				seed(t, p, dsn)
 			}
 			stop(t, p)
 			releaseProcessExit(t, p.Process, 0)
@@ -359,6 +362,18 @@ func requireEarlierBuildFirst(t *testing.T, db *store.Store, earlierCommit strin
 	}
 }
 
+func requireEarlierBuildAlone(t *testing.T, db *store.Store, earlierCommit string) { //nolint:unused,nolintlint // used by the twobuild rows
+	t.Helper()
+	var steps []string
+	if err := db.Pool.QueryRow(testwait.Context(t), `select coalesce(array_agg(seq || ' ' || build_commit || ' ' || step order by seq), '{}')
+		from twobuild_harness.lane_steps`).Scan(&steps); err != nil {
+		t.Fatalf("read the two-build order witness: %v", err)
+	}
+	if want := []string{"1 " + earlierCommit + " boot"}; !slices.Equal(steps, want) {
+		t.Fatalf("two-build order witness = %q; want %q alone, the earlier build's first boot", steps, want)
+	}
+}
+
 func earlierBuildFirst(ctx context.Context, db *store.Store, earlierCommit string) error { //nolint:unused,nolintlint // used by the twobuild rows
 	type record struct {
 		Seq         int
@@ -418,6 +433,12 @@ func (b *twoBuilds) launchCurrent(t *testing.T, dsn string, env map[string]strin
 	options := b.options(values)
 	options.WebDist = lanePage(t)
 	return b.executable.start(t, dsn, options)
+}
+
+func (b *twoBuilds) migrateLane(t *testing.T, binary twoBuildExecutable) { //nolint:unused,nolintlint // used by the twobuild rows
+	t.Helper()
+	page := lanePage(t)
+	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page, nil))
 }
 
 func waitTwoBuildReady(t *testing.T, process *dispatchProcess) { //nolint:unused,nolintlint // used by the twobuild rows

@@ -43,6 +43,7 @@ type sightCaller struct {
 	agent              *testserver.TourCaller
 	nobodys            *testserver.TourCaller
 	refusedElsewhere   bool
+	limited            bool
 }
 
 func (c sightCaller) seesHidden() bool {
@@ -124,6 +125,9 @@ type sightWalk struct {
 	outsider, restricted sightCaller
 	agent, noList, token sightCaller
 	shared, unseeing     sightCaller
+	daemon               sightCaller
+	nobodysDaemon        sightCaller
+	compared             int
 	hearing              sync.Mutex
 	heard                map[string]bool
 	told                 map[string]*httptest.ResponseRecorder
@@ -139,7 +143,7 @@ func (w *sightWalk) admit() {
 		w.admitUnlisted()
 	}
 	var admitted []string
-	for _, caller := range w.some(w.member, w.hiddenAgent, w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing) {
+	for _, caller := range w.some(w.member, w.hiddenAgent, w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing, w.daemon, w.nobodysDaemon) {
 		admitted = append(admitted, caller.who)
 	}
 	if want := w.world.readers(); !slices.Equal(admitted, want) {
@@ -168,7 +172,7 @@ func (w *sightWalk) admitUnlisted() {
 	w.member = sightCaller{who: sightMember, login: apitest.SightControl}
 	w.hiddenAgent = sightCaller{who: sightHiddenAgentReader, agent: &w.f.HiddenAgent}
 	w.outsider = sightCaller{who: sightOutsiderReader, login: apitest.SightOutsider}
-	w.restricted = sightCaller{who: sightRestrictedReader, login: apitest.SightRestricted}
+	w.restricted = sightCaller{who: sightRestrictedReader, login: apitest.SightRestricted, limited: true}
 	w.agent = sightCaller{who: sightAgentReader, agent: &w.f.SeenAgent}
 	w.noList = sightCaller{who: sightNoListReader, agent: &testserver.TourCaller{Token: answer.Session, Broker: noList}}
 	w.shared = sightCaller{who: sightSharedReader, bearer: "agent-token", refusedElsewhere: true}
@@ -178,6 +182,7 @@ func (w *sightWalk) admitUnlisted() {
 		w.t.Errorf("seed the outsider's agent whose token names HIDDEN: %d %.300s", known.Code, known.Body.String())
 	}
 	w.token = sightCaller{who: sightTokenReader, bearer: testserver.PersonalTokenOwnedBy(w.t, w.tour.Database, apitest.SightControl, model.ScopePerson)}
+	w.admitDaemons()
 }
 
 func (w *sightWalk) some(callers ...sightCaller) []sightCaller {
@@ -270,7 +275,7 @@ func (c sightCaller) atNobodys() sightCaller {
 
 func (w *sightWalk) read(reader sightCaller, route core.ApiRouteForTest, call apitest.SightCall, headers map[string]string) *httptest.ResponseRecorder {
 	w.t.Helper()
-	return w.send(reader, sightWrite{step: "a read", method: route.Method, path: call.Target, headers: headers})
+	return w.send(reader, sightWrite{step: "a read", method: route.Method, path: w.f.At(route, call.Target, nil).Target, headers: headers})
 }
 
 func (w *sightWalk) agentOf(session, person, project string) *testserver.TourCaller {

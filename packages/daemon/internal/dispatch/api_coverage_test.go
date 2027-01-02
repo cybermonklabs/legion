@@ -254,11 +254,8 @@ func readRefusalCodes(t *testing.T) map[string][]string {
 }
 
 var callsUnderV1 = map[string][]string{
-	"PutDesignGates": {dispatch.IssueNotFound, "NOT_FOUND"},
-	"IssueStepEnds":  nil,
+	"IssueStepEnds": {"NOT_FOUND"},
 }
-
-const directRepliesPath = "/api/v2/comments/{id}/direct-replies"
 
 func TestEachMethodOfTheClientIsComparedWithDispatchsDocument(t *testing.T) {
 	t.Parallel()
@@ -269,10 +266,6 @@ func TestEachMethodOfTheClientIsComparedWithDispatchsDocument(t *testing.T) {
 		_, compared := documentedCalls[method.Name]
 		_, old := callsUnderV1[method.Name]
 		switch {
-		case method.Name == "ReplyToDirectPost":
-			if readAPIDocument(t).paths[directRepliesPath] != nil {
-				t.Errorf("the document has %s now: compare %s with it", directRepliesPath, method.Name)
-			}
 		case compared && old:
 			t.Errorf("%s is compared: delete it from callsUnderV1", method.Name)
 		case !compared && !old:
@@ -334,9 +327,8 @@ func filled(t reflect.Type) reflect.Value {
 }
 
 var pathsOutsideTheClient = map[string]string{
-	"cmd/legion/rank_readers.go /api/v2/legion/admission-blocks":                "legion rank-readers reads the admission blocks with an HTTP client of its own",
-	"internal/daemon/daemon_credentials.go /api/v2/me":                          "the text of a fault names the route of Whoami",
-	"internal/daemon/task_launch_brief.go /api/v2/issues/{}/runs/{}/reports/{}": "an agent reads the receipt that its brief names",
+	"cmd/legion/rank_readers.go /api/v2/legion/admission-blocks": "legion rank-readers reads the admission blocks with an HTTP client of its own",
+	"internal/daemon/daemon_credentials.go /api/v2/me":           "the text of a fault names the route of Whoami",
 }
 
 var dispatchPath = regexp.MustCompile("/api/v[12]/[^\\s\"'`?,;)]*")
