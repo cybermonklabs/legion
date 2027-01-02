@@ -92,6 +92,9 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if err != nil {
 		return false, "", err
 	}
+	if head != mainAt {
+		return false, "", l.fail(ctx, fmt.Sprintf("main moved: it is at %s, not %s where the landing left it", head, mainAt))
+	}
 	mainAt = head
 	if readinessErr != nil {
 		fact, cause := unreadyFact(unready, readinessErr)
@@ -219,8 +222,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	}
 	bindLayerCommits(layers, []Commit{squash})
 	if parent := squash.Parents[0]; parent != mainAt {
-		l.b.log().Info("dispatch: merge bot: main moved under a squash; the merge at the tested head counts",
-			"repo", l.s.Repo, "staging", l.s.ID, "number", top.Number, "commit", commit, "parent", parent, "main", mainAt)
+		return false, "", l.fail(ctx, fmt.Sprintf("main moved under the merge of #%d: squash parent is %s, not %s", top.Number, parent, mainAt))
 	}
 	if err := l.store.ConfirmMerge(ctx, id, layers, false); err != nil {
 		return false, "", err
