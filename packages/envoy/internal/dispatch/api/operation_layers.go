@@ -7,6 +7,7 @@ import (
 
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apidocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -53,7 +54,7 @@ func OperationNeeds(facts routing.OperationFacts) routing.HookNeeds {
 }
 
 func (s *server) requestValue(r *http.Request) *routing.Request {
-	return humaserve.NewRequest(s.Server, r, s.answersBrokerLookup)
+	return humaserve.NewRequest(s.Server, r, s.answersBrokerLookup, (&apidocuments.Server{Server: s.Server}).AnswersOutsideSchema)
 }
 
 func (s *server) answersBrokerLookup(w http.ResponseWriter, r *http.Request, err error) bool {

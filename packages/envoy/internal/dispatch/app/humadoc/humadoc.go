@@ -404,5 +404,22 @@ func jsonMap(value any) (map[string]any, error) {
 	}
 	var read map[string]any
 	err = json.Unmarshal(encoded, &read)
+	nullFirst(read)
 	return read, err
+}
+
+func nullFirst(stated any) {
+	switch stated := stated.(type) {
+	case map[string]any:
+		if types, several := stated["type"].([]any); several && len(types) == 2 && types[1] == "null" && types[0] != "array" && types[0] != "object" {
+			slices.Reverse(types)
+		}
+		for _, member := range stated {
+			nullFirst(member)
+		}
+	case []any:
+		for _, item := range stated {
+			nullFirst(item)
+		}
+	}
 }
