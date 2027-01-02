@@ -13,6 +13,10 @@ body: |-
   criterion is listed and a node under one is listed under the criterion's own parent, so an issue with
   no criterion reads the same either way. `node.changed` names a criterion with the kind `criterion`,
   and the issue read's `conversation_nodes` counts a criterion as it counts a requirement or a check.
+  A write whose `under` names a criterion's parent and whose `after` names a node that the read without
+  `include=criteria` lists there from under the criterion is placed, not refused: a create or a move of
+  node-operations stands under that criterion right after the node, and a new ask or comment stays
+  under `under` right after the criterion.
 time: 2027-01-02T10:01:45Z
 custom:
   Issue: INFRA-6968
