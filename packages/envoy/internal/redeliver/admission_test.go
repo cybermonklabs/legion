@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/limitstate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
-	"github.com/sjawhar/envoy/internal/redeliver"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -150,12 +149,13 @@ func TestAStrikeForwardsTheAppHoldAfterItsLocalDeadline(t *testing.T) {
 	}
 	select {
 	case request := <-forwarded:
-		// GitHub's server sends its Date, so the forward carries GitHub's wait as GitHub's clock
-		// reads it, its stated end less its Date, plus redeliver.StatedEndMargin, and no end of
-		// GitHub's for Dispatch to read on its own clock.
-		if request.Primary || !request.Until.Equal(h.clock.Now().Add(time.Minute)) || request.Wait != time.Minute+redeliver.StatedEndMargin ||
+		// The forward carries the wait the sweep's client read, a minute, no longer than GitHub's
+		// wait as GitHub's clock reads it, its stated end less its Date plus
+		// redeliver.StatedEndMargin, with no margin of its own, and no end of GitHub's for Dispatch
+		// to read on its own clock.
+		if request.Primary || !request.Until.Equal(h.clock.Now().Add(time.Minute)) || request.Wait != time.Minute ||
 			!request.Stated.IsZero() {
-			t.Fatalf("forwarded %+v, want a one-minute secondary App hold with GitHub's wait and a second left, and no stated end", request)
+			t.Fatalf("forwarded %+v, want a one-minute secondary App hold with the wait the sweep read, and no stated end", request)
 		}
 	default:
 		t.Fatal("the local deadline prevented the App hold from reaching Dispatch")
@@ -165,11 +165,12 @@ func TestAStrikeForwardsTheAppHoldAfterItsLocalDeadline(t *testing.T) {
 // Main's Dispatch met the sweep's refusal and recorded GitHub's wait at once, on no clock of another
 // host's. Here a listener process meets GitHub's 60 s limit and stores it in the bucket while
 // Dispatch's hold service is down, and the next listener process, whose wall clock is 10 minutes
-// ahead of the first one's (another host after a restart), forwards it. The forward must carry
-// GitHub's wait, 61 s, less the limit's age in the bucket on the NATS server's clock, not less the
-// time since the limit's start read on the new process's wall clock. Fails with the control that
-// measures from the start on the wall clock (controls/fb15/fb15-8-wall-clock-forward.patch), whose
-// forward carries a wait that ran out 9 minutes ago.
+// ahead of the first one's (another host after a restart), forwards it. The forward must carry the
+// wait the first process read, 60 s, with no age: no clock of the next process read the limit
+// earlier, so it takes none (the late limit of a cold carry, redeliver.CarriedAppHold.Wait), not
+// the time since the limit's start read on the new process's wall clock. Fails with the control
+// that measures from the start on the wall clock (controls/fb17/fb15-8-wall-clock-forward.patch),
+// whose forward carries a wait that ran out 9 minutes ago.
 func TestTheNextListenerForwardsAnOwedAppLimitForItsWaitWhateverItsWallClock(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
@@ -204,11 +205,11 @@ func TestTheNextListenerForwardsAnOwedAppLimitForItsWaitWhateverItsWallClock(t *
 	if _, err := next.Sweep(t.Context()); err != nil {
 		t.Logf("the next pass: %v", err)
 	}
-	const wait = time.Minute + redeliver.StatedEndMargin
+	const wait = time.Minute
 	select {
 	case request := <-forwarded:
 		if !request.Stated.IsZero() || request.Wait > wait || request.Wait < wait-5*time.Second {
-			t.Fatalf("the next listener forwarded %+v, want GitHub's wait of %s less the limit's few seconds in the bucket, and no stated end", request, wait)
+			t.Fatalf("the next listener forwarded %+v, want the wait of %s the first process read, and no stated end", request, wait)
 		}
 	default:
 		t.Fatal("UNKNOWN: the next listener forwarded no App limit")

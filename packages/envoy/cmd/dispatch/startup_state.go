@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/redeliver"
 )
 
 type startupState struct {
@@ -132,6 +133,11 @@ type startupState struct {
 	// appHoldReport reports each App limit the listener's sweep forwards or owes, once recorded, in
 	// the App's github_rate message (githubapp.AppLimitReport).
 	appHoldReport func(limitstate.Limit)
+	// appSightings keeps when a carry in this process first read each App limit the sweep's hold
+	// owes, which the watch of the hold (appHolds) and the server's carry (holdCarry) share, so
+	// either measures a limit's age from the first read of it in the process
+	// (redeliver.Sightings).
+	appSightings *redeliver.Sightings
 
 	appCtx *routes.AppContext
 

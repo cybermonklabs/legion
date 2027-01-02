@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/redeliver"
 	"golang.org/x/oauth2/google"
 )
 
@@ -155,7 +156,8 @@ func (startup *startupState) configureRuntime() {
 	startup.runner.startJob(jobGitHubCallReceipts, func() { gitHubCalls.ReceiptStream().Run(ctx) })
 	gitHubConditional := githubapp.NewConditionalReads()
 	appHoldReport := githubapp.AppLimitReport(appCfg, gitHubCalls)
-	appHolds := newListenerAppHolds(ctx, startup.natsClient, ratelimit.New(database.Pool), boot.RedeliveryHook, appHoldReport)
+	appSightings := &redeliver.Sightings{}
+	appHolds := newSightedAppHolds(ctx, startup.natsClient, ratelimit.New(database.Pool), boot.RedeliveryHook, appHoldReport, appSightings)
 
 	built := routes.AppContextOptions{
 		SigningKey:     signingKey,
@@ -258,6 +260,7 @@ func (startup *startupState) configureRuntime() {
 	startup.gitHubConditional = gitHubConditional
 	startup.appHolds = appHolds
 	startup.appHoldReport = appHoldReport
+	startup.appSightings = appSightings
 	startup.serving = make(chan struct{})
 	startup.built = built
 	startup.shares = shares

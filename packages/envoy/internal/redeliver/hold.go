@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math/rand/v2"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -29,15 +31,15 @@ type hold struct {
 	Owed     map[string]time.Time           `json:"owed,omitempty"`
 	Dispatch map[githubrate.Cause]time.Time `json:"dispatch,omitempty"`
 	// DispatchAt is when the sweep met each limit in Dispatch, on the sweep's clock as the Untils in
-	// Dispatch are, so that an Until less its DispatchAt is GitHub's wait, which no offset between
-	// the sweep's clock and Dispatch's changes; Dispatch holds the App for that wait where GitHub
-	// stated no end (CarryAppHolds).
+	// Dispatch are, so that an Until less its DispatchAt is the wait the sweep's client read, which
+	// no offset between the sweep's clock and Dispatch's changes; Dispatch holds the App for that
+	// wait (appLimitWait).
 	DispatchAt map[githubrate.Cause]time.Time `json:"dispatch_at,omitempty"`
 	// DispatchStated is the end GitHub stated for each limit in Dispatch, on GitHub's own clock
 	// (githubapp.RateLimitError.Stated). With GitHub's Date (DispatchDate), Dispatch holds the App
-	// for GitHub's wait as GitHub's clock reads it, the one less the other; with none, until this
-	// end plus a second (AppHoldEnd), on the database's clock. Absent for a limit GitHub stated no
-	// end for.
+	// for no longer than GitHub's wait as GitHub's clock reads it, the one less the other; with
+	// none, until this end plus a second (AppHoldEnd), on the database's clock. Absent for a limit
+	// GitHub stated no end for.
 	DispatchStated map[githubrate.Cause]time.Time `json:"dispatch_stated,omitempty"`
 	// DispatchDate is GitHub's Date on the refusal that set each limit in DispatchStated, on
 	// GitHub's own clock; absent where GitHub sent no Date. DispatchStated less DispatchDate is
@@ -56,6 +58,10 @@ type hold struct {
 	// fills it from the revision it read for a limit that holds none (hold.stamped): a limit with
 	// no moment here is one the revision read put there.
 	DispatchWritten map[githubrate.Cause]time.Time `json:"dispatch_written,omitempty"`
+	// DispatchID names each limit in Dispatch: a random number the strike that met the limit drew,
+	// which no clock moves, so an acknowledgement or a clear removes that limit and no other
+	// (hold.names). Absent for a limit an earlier build wrote, which its Until names.
+	DispatchID map[githubrate.Cause]uint64 `json:"dispatch_id,omitempty"`
 }
 
 // stamped is h, read at a revision that the stream's leader stored at written on the NATS server's
@@ -173,14 +179,12 @@ func (s *Sweeper) limitHeld(ctx context.Context) error {
 			return &lostLease{holder: held.Holder, until: held.Until}
 		}
 	}
-	current, _, written, err := readLeaderStamped[hold](ctx, s.state.KeyValue, s.key(holdKey), "hold")
+	current, _, err := readLeaderState[hold](ctx, s.state.KeyValue, s.key(holdKey), "hold")
 	if err != nil {
 		return err
 	}
 	if s.Dispatch != nil {
-		// A limit with no write moment of its own is one this revision put there (hold.stamped): a
-		// forward of a limit another process met measures its age from it (sinceMet).
-		if err := s.forwardAppHolds(ctx, current.stamped(written)); err != nil {
+		if err := s.forwardAppHolds(ctx, current); err != nil {
 			return err
 		}
 	}
@@ -355,14 +359,18 @@ func (s *Sweeper) strike(ctx context.Context, limited *githubapp.RateLimitError,
 	now, met := s.now(), s.clock().Now()
 	strikeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), strikeWriteBound)
 	defer cancel()
-	// The sweep owes Dispatch the limit under its end on the sweep's clock, which names it, with the
-	// end GitHub stated and GitHub's Date, both on GitHub's own clock (githubapp.RateLimitError),
-	// whose difference is GitHub's wait, so no offset between the sweep's clock and another enters
-	// Dispatch's hold; with no stated end, the wait the sweep's client read, from when the sweep met
-	// it.
+	// The sweep owes Dispatch the limit under its end on the sweep's clock, with its start there,
+	// whose difference is the wait the sweep's client read (githubrate.LimitWait), and the end
+	// GitHub stated and GitHub's Date, both on GitHub's own clock (githubapp.RateLimitError), whose
+	// difference is GitHub's wait (appLimitWait). id names the limit wherever it is owed, whatever
+	// any clock reads (hold.names); each try of the write below owes the same one. A limit replaces
+	// the one of its cause that the hold owes where it ends later on the sweep's clock, or, where
+	// this process met that one too, where it ends later on the sweep's monotonic clock
+	// (endsLaterHere), so a step of the wall clock drops no later limit.
 	forwardUntil := limited.Until
+	id := newLimitID()
 	owe := func(next hold) hold {
-		if !forward || !forwardUntil.After(next.Dispatch[cause]) {
+		if !forward || !(forwardUntil.After(next.Dispatch[cause]) || s.endsLaterHere(next, cause, met, limited.Wait)) {
 			return next
 		}
 		owed, at, stated, recorded := maps.Clone(next.Dispatch), maps.Clone(next.DispatchAt), maps.Clone(next.DispatchStated), maps.Clone(next.DispatchRecorded)
@@ -407,8 +415,13 @@ func (s *Sweeper) strike(ctx context.Context, limited *githubapp.RateLimitError,
 		if len(written) == 0 {
 			written = nil
 		}
+		ids := maps.Clone(next.DispatchID)
+		if ids == nil {
+			ids = make(map[githubrate.Cause]uint64)
+		}
+		ids[cause] = id
 		next.Dispatch, next.DispatchAt, next.DispatchStated, next.DispatchRecorded = owed, at, stated, recorded
-		next.DispatchDate, next.DispatchWritten = dates, written
+		next.DispatchDate, next.DispatchWritten, next.DispatchID = dates, written, ids
 		return next
 	}
 	dryRun := isDryRun(ctx)
@@ -420,8 +433,7 @@ func (s *Sweeper) strike(ctx context.Context, limited *githubapp.RateLimitError,
 			// Dispatch, which main's dry run recorded as any App call's.
 			preview = current.struck(now, limited.Wait, s.holdBackoff())
 			owed := owe(current)
-			return owed, len(owed.Dispatch) != len(current.Dispatch) || !owed.Dispatch[cause].Equal(current.Dispatch[cause]) ||
-				!owed.DispatchStated[cause].Equal(current.DispatchStated[cause])
+			return owed, owed.DispatchID[cause] != current.DispatchID[cause]
 		}
 		return owe(current.struck(now, limited.Wait, s.holdBackoff()).paying(guid)), true
 	})
@@ -431,28 +443,25 @@ func (s *Sweeper) strike(ctx context.Context, limited *githubapp.RateLimitError,
 	switch {
 	case err != nil:
 		next = hold{}.struck(now, limited.Wait, s.holdBackoff())
-		if forward && forwardUntil.After(s.unstoredAppHolds[cause]) {
-			if s.unstoredAppHolds == nil {
-				s.unstoredAppHolds = make(map[githubrate.Cause]time.Time)
-				s.unstoredAppStarts = make(map[githubrate.Cause]time.Time)
-				s.unstoredAppStated = make(map[githubrate.Cause]time.Time)
-				s.unstoredAppDates = make(map[githubrate.Cause]time.Time)
-				s.unstoredAppMet = make(map[githubrate.Cause]time.Time)
+		if u, ok := s.unstoredApp[cause]; forward && (!ok || forwardUntil.After(u.until) || met.Add(limited.Wait).After(u.met.Add(u.wait))) {
+			if s.unstoredApp == nil {
+				s.unstoredApp = make(map[githubrate.Cause]owedAppHold)
 			}
-			s.unstoredAppHolds[cause], s.unstoredAppStarts[cause], s.unstoredAppStated[cause] = forwardUntil, now, limited.Stated
-			s.unstoredAppDates[cause], s.unstoredAppMet[cause] = limited.Date, met
+			s.unstoredApp[cause] = owedAppHold{
+				until: forwardUntil, at: now, stated: limited.Stated, date: limited.Date, met: met, wait: limited.Wait, id: id,
+			}
 		}
 		s.Logger.Error("webhook redelivery rate limit not recorded; the next sweep may ask GitHub before it passes",
 			append(s.hookAttrs(), "until", next.Until.Format(time.RFC3339), "error", bucketErr(err))...)
 	case !dryRun:
 		s.reportHold(next, now, githubrate.CauseOwnBackoff, next.Strikes)
 	}
-	if forward && next.Dispatch[cause].Equal(forwardUntil) {
+	if forward && next.DispatchID[cause] == id {
 		// This process stored the limit, so it knows when it met it.
 		if s.appMet == nil {
 			s.appMet = make(map[githubrate.Cause]appMet)
 		}
-		s.appMet[cause] = appMet{until: forwardUntil, at: met}
+		s.appMet[cause] = appMet{id: id, at: met, wait: limited.Wait}
 	}
 	if forward {
 		if err := s.forwardAppHolds(context.WithoutCancel(ctx), next); err != nil {
@@ -464,34 +473,57 @@ func (s *Sweeper) strike(ctx context.Context, limited *githubapp.RateLimitError,
 
 const appHoldForwardBound = 3 * time.Second
 
-// appMet is the sweep's clock's own reading (at) when the sweep met the App limit that ends at
-// until on the sweep's clock (Sweeper.sinceMet).
-type appMet struct{ until, at time.Time }
+// appMet is an App limit this process of the sweep met and stored in the hold: id, its DispatchID;
+// at, the sweep's clock's own reading when the sweep met it, which a step of the wall clock does
+// not move (sinceMet); and wait, the wait the sweep's client read then
+// (githubapp.RateLimitError.Wait).
+type appMet struct {
+	id   uint64
+	at   time.Time
+	wait time.Duration
+}
+
+// owedAppHold is an App limit the sweep owes Dispatch, as a forward hands it on (forwardAppHold):
+// until, at, stated, date and recorded as the hold keeps them (hold.Dispatch, DispatchAt,
+// DispatchStated, DispatchDate, DispatchRecorded), id as DispatchID, and met and wait as appMet
+// keeps them, met zero for a limit another process of the sweep met.
+type owedAppHold struct {
+	until, at, stated, date, recorded, met time.Time
+	wait                                   time.Duration
+	id                                     uint64
+}
+
+// newLimitID draws the ID of an App limit a strike owes Dispatch (hold.DispatchID): random, and
+// never zero, which stands for a limit an earlier build wrote.
+func newLimitID() uint64 {
+	for {
+		// #nosec G404 -- a name for a limit, not a secret.
+		if id := rand.Uint64(); id != 0 {
+			return id
+		}
+	}
+}
+
+// endsLaterHere reports whether an App limit of cause that this process met at met, on the
+// sweep's clock's own reading, for wait, ends later on that reading than the one of cause h owes,
+// which this process met too (appMet). A step of the sweep's wall clock between the two can put
+// the later limit's Until before the earlier one's; the reading of the real clock is monotonic.
+func (s *Sweeper) endsLaterHere(h hold, cause githubrate.Cause, met time.Time, wait time.Duration) bool {
+	owed, ok := s.appMet[cause]
+	return ok && owed.id != 0 && owed.id == h.DispatchID[cause] && met.Add(wait).After(owed.at.Add(owed.wait))
+}
 
 // sinceMet answers how long ago the sweep met an App limit, with no reading of the sweep's wall
-// clock: from met, the sweep's clock's own reading when this process met it (appMet,
-// unstoredAppMet), which a step of the wall clock does not move; or else, for a limit another
-// process of the sweep met (a listener before its restart), the limit's age in the bucket, as a
-// carry measures it (CarryAppHolds): from written, when the stream's leader stored the write that
-// put the limit there (hold.DispatchWritten), to a probe of the NATS server's clock (bucketNow),
-// both on the NATS server's clock. A forward probes once (probed), and only for such a limit. A
-// limit with no write moment (an earlier build's) has no age, so it holds longer, never shorter.
-// The age leaves the limits F1 and F1b (CarriedAppHold.Wait), as the server's carry does.
-func (s *Sweeper) sinceMet(ctx context.Context, met, written time.Time, probed *time.Time) (time.Duration, error) {
-	switch {
-	case !met.IsZero():
-		return s.clock().Now().Sub(met), nil
-	case written.IsZero():
-		return 0, nil
+// clock: from met, the sweep's clock's own reading when this process met it (appMet, unstoredApp),
+// which a step of the wall clock does not move. It answers zero for a limit another process of the
+// sweep met (a listener before its restart): no clock of this process read that limit earlier, so
+// its forward holds Dispatch longer by the limit's age, never shorter (the late limit of a cold
+// carry, CarriedAppHold.Wait).
+func (s *Sweeper) sinceMet(met time.Time) time.Duration {
+	if met.IsZero() {
+		return 0
 	}
-	if probed.IsZero() {
-		now, err := s.bucketNow(ctx)
-		if err != nil {
-			return 0, err
-		}
-		*probed = now
-	}
-	return max(probed.Sub(written), 0), nil
+	return max(s.clock().Now().Sub(met), 0)
 }
 
 // githubWait is GitHub's wait for an App limit as GitHub's own clock reads it: the end it stated
@@ -502,91 +534,113 @@ func githubWait(stated, date time.Time) time.Duration {
 	return stated.Sub(date) + StatedEndMargin
 }
 
-// forwardAppHolds forwards each App limit stored owes Dispatch, or the sweep could not store, as a
-// wait left now, which Dispatch holds the App for from when it records it, on the database's clock,
-// as main's Dispatch recorded the wait at the refusal: GitHub's wait as GitHub's clock reads it
-// (githubWait) where GitHub sent its Date, or else the wait the sweep's client read (Until less
-// start), less the time since the sweep met the limit (sinceMet). Where GitHub sent no Date but
-// named an end, it forwards that end (Stated), which Dispatch holds the App until (AppHoldEnd); and
-// where a Dispatch process recorded an end for the limit before, that end, which Dispatch holds the
-// App until. It forwards the limit's start and end on the sweep's clock, which name it and which
-// Dispatch reports for a limit that has run out. A limit it leaves owed (OwedAppHoldKeeper) keeps
-// the end Dispatch recorded for it, so that no later record moves that end. stored carries the
-// moment each of its limits was written (hold.stamped).
+// appLimitWait is how long Dispatch holds the App for an owed App limit, from when the sweep met
+// it, where Dispatch holds the limit for a wait (AppHoldEnd names the one exception): the wait the
+// sweep's client read at the refusal, until less at, both on the sweep's clock, as main's Dispatch,
+// which met the refusal, read it (githubrate.LimitWait); where GitHub sent its Date, no longer than
+// GitHub's wait as GitHub's clock reads it (githubWait). For a wait GitHub gave in seconds, the
+// stated end less the Date is those seconds (githubrate.StatedEnd), so the cap leaves the wait as
+// main read it; for an end GitHub named (a reset, or a Retry-After date), the cap keeps a sweep's
+// clock that is behind GitHub's from holding longer than GitHub asks, and a sweep's clock ahead of
+// GitHub's by d ends the hold up to d early, as main's clock ahead did (the clock limit,
+// CarriedAppHold.Wait). A limit with no at (an earlier build) holds for GitHub's wait where GitHub
+// sent its Date, or else for a minute, GitHub's wait where it names none; known is false for that
+// minute, which no age shortens.
+func appLimitWait(until, at, stated, date time.Time) (wait time.Duration, known bool) {
+	dated := !stated.IsZero() && !date.IsZero()
+	switch {
+	case !at.IsZero() && dated:
+		return min(until.Sub(at), githubWait(stated, date)), true
+	case !at.IsZero():
+		return until.Sub(at), true
+	case dated:
+		return githubWait(stated, date), true
+	default:
+		return time.Minute, false
+	}
+}
+
+// forwardAppHolds forwards each App limit stored owes Dispatch (forwardAppHold), then clears it
+// from the hold once Dispatch acknowledges it, by its ID; a limit it leaves owed
+// (OwedAppHoldKeeper) keeps the end Dispatch recorded for it, so that no later record moves that
+// end. It then forwards each App limit the sweep could neither store nor forward (unstoredApp),
+// and forgets it once Dispatch acknowledges it. Each forward is one request to Dispatch over NATS.
 func (s *Sweeper) forwardAppHolds(ctx context.Context, stored hold) error {
-	var probed time.Time
 	for _, cause := range []githubrate.Cause{githubrate.CausePrimaryLimit, githubrate.CauseSecondaryLimit} {
-		until, start, stated, recorded := stored.Dispatch[cause], stored.DispatchAt[cause], stored.DispatchStated[cause], stored.DispatchRecorded[cause]
-		date, written := stored.DispatchDate[cause], stored.DispatchWritten[cause]
-		var met time.Time
-		if stores := s.appMet[cause]; stores.until.Equal(until) {
-			met = stores.at
-		}
-		if unstored := s.unstoredAppHolds[cause]; unstored.After(until) {
-			until, start, stated, recorded = unstored, s.unstoredAppStarts[cause], s.unstoredAppStated[cause], time.Time{}
-			date, written, met = s.unstoredAppDates[cause], time.Time{}, s.unstoredAppMet[cause]
-		}
-		if until.IsZero() {
-			continue
-		}
-		var left time.Duration
-		measure := recorded.IsZero()
-		switch {
-		case !stated.IsZero() && !date.IsZero():
-			// Dispatch holds for GitHub's wait, not until a moment on any clock.
-			left, stated = githubWait(stated, date), time.Time{}
-		case !stated.IsZero():
-			measure = false
-		case !start.IsZero():
-			left = until.Sub(start)
-		default:
-			// A limit an earlier build wrote with no start holds for a minute, as a carry holds it.
-			left, measure = time.Minute, false
-		}
-		if measure {
-			since, err := s.sinceMet(ctx, met, written, &probed)
+		id := stored.DispatchID[cause]
+		if until := stored.Dispatch[cause]; !until.IsZero() {
+			owed := owedAppHold{
+				until: until, at: stored.DispatchAt[cause], stated: stored.DispatchStated[cause], date: stored.DispatchDate[cause],
+				recorded: stored.DispatchRecorded[cause], id: id,
+			}
+			if stores, ok := s.appMet[cause]; ok && id != 0 && stores.id == id {
+				owed.met = stores.at
+			}
+			answer, err := s.forwardAppHold(ctx, cause, owed)
 			if err != nil {
-				return fmt.Errorf("measure the age of the App's rate limit before its forward to Dispatch: %w", err)
+				return err
 			}
-			left -= since
+			switch {
+			case !keepsOwedAppHolds(s.Dispatch):
+				clearCtx, cancel := context.WithTimeout(ctx, strikeWriteBound)
+				_, err = s.strikeHold(clearCtx, func(current hold) (hold, bool) { return current.acknowledged(cause, until, id) })
+				cancel()
+				if err != nil {
+					return fmt.Errorf("clear the acknowledged App hold: %w", bucketErr(err))
+				}
+			case !answer.Recorded.IsZero():
+				keepCtx, cancel := context.WithTimeout(ctx, strikeWriteBound)
+				_, err = s.strikeHold(keepCtx, func(current hold) (hold, bool) { return current.recordedEnd(cause, until, id, answer.Recorded) })
+				cancel()
+				if err != nil {
+					return fmt.Errorf("keep the end Dispatch recorded for the App hold: %w", bucketErr(err))
+				}
+			}
 		}
-		forwardCtx, cancel := context.WithTimeout(ctx, appHoldForwardBound)
-		answer, err := s.Dispatch.RequestDispatchRedelivery(forwardCtx, bus.DispatchRedeliveryRequest{
-			Operation: bus.RedeliveryHold, Hook: s.Hook, Until: until, Start: start, Wait: left,
-			Primary: cause == githubrate.CausePrimaryLimit, Stated: stated, Recorded: recorded,
-		})
-		cancel()
-		if err != nil {
-			return fmt.Errorf("forward the App's rate limit to Dispatch: %w", err)
-		}
-		delete(s.unstoredAppHolds, cause)
-		delete(s.unstoredAppStated, cause)
-		delete(s.unstoredAppStarts, cause)
-		delete(s.unstoredAppDates, cause)
-		delete(s.unstoredAppMet, cause)
-		if stored.Dispatch[cause].IsZero() {
+		unstored, ok := s.unstoredApp[cause]
+		if !ok {
 			continue
 		}
-		if keepsOwedAppHolds(s.Dispatch) {
-			if answer.Recorded.IsZero() || !stored.Dispatch[cause].Equal(until) {
-				continue
+		// A write the sweep saw fail may have landed; the limit it owes is then forwarded above.
+		if unstored.id != id {
+			if _, err := s.forwardAppHold(ctx, cause, unstored); err != nil {
+				return err
 			}
-			keepCtx, cancel := context.WithTimeout(ctx, strikeWriteBound)
-			_, err = s.strikeHold(keepCtx, func(current hold) (hold, bool) { return current.recordedEnd(cause, until, answer.Recorded) })
-			cancel()
-			if err != nil {
-				return fmt.Errorf("keep the end Dispatch recorded for the App hold: %w", bucketErr(err))
-			}
-			continue
 		}
-		clearCtx, cancel := context.WithTimeout(ctx, strikeWriteBound)
-		_, err = s.strikeHold(clearCtx, func(current hold) (hold, bool) { return current.acknowledged(cause, until) })
-		cancel()
-		if err != nil {
-			return fmt.Errorf("clear the acknowledged App hold: %w", bucketErr(err))
-		}
+		delete(s.unstoredApp, cause)
 	}
 	return nil
+}
+
+// forwardAppHold forwards owed, an App limit of cause, to Dispatch, within appHoldForwardBound, as
+// a wait left now, which Dispatch holds the App for from when it records it, on the database's
+// clock, as main's Dispatch recorded the wait at the refusal: the limit's wait (appLimitWait) less
+// the time since the sweep met it (sinceMet). Where GitHub sent no Date but named an end, it
+// forwards that end (Stated), which Dispatch holds the App until (AppHoldEnd); and where a Dispatch
+// process recorded an end for the limit before, that end (Recorded), which Dispatch holds the App
+// until. It forwards the limit's start and end on the sweep's clock, which Dispatch reports for a
+// limit that has run out. It answers Dispatch's answer.
+func (s *Sweeper) forwardAppHold(ctx context.Context, cause githubrate.Cause, owed owedAppHold) (bus.DispatchRedeliveryAnswer, error) {
+	var left time.Duration
+	stated := owed.stated
+	if stated.IsZero() || !owed.date.IsZero() {
+		var known bool
+		left, known = appLimitWait(owed.until, owed.at, stated, owed.date)
+		stated = time.Time{}
+		if known && owed.recorded.IsZero() {
+			left -= s.sinceMet(owed.met)
+		}
+	}
+	forwardCtx, cancel := context.WithTimeout(ctx, appHoldForwardBound)
+	defer cancel()
+	answer, err := s.Dispatch.RequestDispatchRedelivery(forwardCtx, bus.DispatchRedeliveryRequest{
+		Operation: bus.RedeliveryHold, Hook: s.Hook, Until: owed.until, Start: owed.at, Wait: left,
+		Primary: cause == githubrate.CausePrimaryLimit, Stated: stated, Recorded: owed.recorded,
+	})
+	if err != nil {
+		return answer, fmt.Errorf("forward the App's rate limit to Dispatch: %w", err)
+	}
+	return answer, nil
 }
 
 // OwedAppHoldKeeper is a DispatchService that records the App limits a sweep forwards but cannot
@@ -603,10 +657,24 @@ func keepsOwedAppHolds(dispatch DispatchService) bool {
 	return ok && keeper.KeepsOwedAppHolds()
 }
 
-// acknowledged clears the App limit of cause that h owes Dispatch once Dispatch has stored it until
-// until, unless a later limit of that cause replaced it meanwhile.
-func (h hold) acknowledged(cause githubrate.Cause, until time.Time) (hold, bool) {
-	if kept := h.Dispatch[cause]; kept.IsZero() || kept.After(until) {
+// names reports whether the App limit of cause that h owes is the one id names; where h keeps no
+// ID for it and id is zero (a limit an earlier build wrote and forwarded), whether it is the one
+// that ends at until on the sweep's clock.
+func (h hold) names(cause githubrate.Cause, until time.Time, id uint64) bool {
+	kept := h.Dispatch[cause]
+	if kept.IsZero() {
+		return false
+	}
+	if owed := h.DispatchID[cause]; owed != 0 || id != 0 {
+		return owed == id
+	}
+	return kept.Equal(until)
+}
+
+// acknowledged clears the App limit of cause that h owes Dispatch once Dispatch has stored it: the
+// one id names (names), not a later limit of that cause that replaced it meanwhile.
+func (h hold) acknowledged(cause githubrate.Cause, until time.Time, id uint64) (hold, bool) {
+	if !h.names(cause, until, id) {
 		return h, false
 	}
 	delete(h.Dispatch, cause)
@@ -615,17 +683,18 @@ func (h hold) acknowledged(cause githubrate.Cause, until time.Time) (hold, bool)
 	delete(h.DispatchDate, cause)
 	delete(h.DispatchRecorded, cause)
 	delete(h.DispatchWritten, cause)
+	delete(h.DispatchID, cause)
 	return h, true
 }
 
 // recordedEnd keeps end, the end a Dispatch process recorded on the database's clock for the limit
-// of cause that ends at until on the sweep's clock and that Dispatch holds for a wait, so that every
-// later record of the limit holds the App until that end (DispatchRecorded); false where h no
-// longer owes that limit, where Dispatch holds it until the end GitHub named with no Date
-// (AppHoldEnd), or where it keeps a recorded end for it already.
-func (h hold) recordedEnd(cause githubrate.Cause, until, end time.Time) (hold, bool) {
+// of cause that id names (names) and that Dispatch holds for a wait, so that every later record of
+// the limit holds the App until that end (DispatchRecorded); false where h no longer owes that
+// limit, where Dispatch holds it until the end GitHub named with no Date (AppHoldEnd), or where it
+// keeps a recorded end for it already.
+func (h hold) recordedEnd(cause githubrate.Cause, until time.Time, id uint64, end time.Time) (hold, bool) {
 	named := !h.DispatchStated[cause].IsZero() && h.DispatchDate[cause].IsZero()
-	if !h.Dispatch[cause].Equal(until) || named || !h.DispatchRecorded[cause].IsZero() {
+	if !h.names(cause, until, id) || named || !h.DispatchRecorded[cause].IsZero() {
 		return h, false
 	}
 	recorded := maps.Clone(h.DispatchRecorded)
@@ -657,11 +726,16 @@ const StatedEndMargin = time.Second
 // main's did. GitHub sends a Date with every answer (RFC 9110 section 6.6.1), so only an answer
 // whose Date something on the way dropped comes here.
 //
-// Every other App limit Dispatch holds for a wait (githubWait, CarriedAppHold.Wait), which no
-// offset between two clocks moves (B2): it ends never before GitHub's end, and never more than
+// Every other App limit Dispatch holds for a wait (appLimitWait, CarriedAppHold.Wait), which no
+// offset of the database's, a NATS server's or a Dispatch process's clock moves (B2): on a correct
+// sweep's clock it ends never before GitHub's end, and never more than
 // githubapp.LimitRecordTimeout (5 s) before main's end, which came main's record latency after
-// GitHub's answer; GitHub accepts calls in that window, so it holds no refusal: 0 refused App-JWT
-// requests an hour, where fb10's B2 held an early window of up to 25 s once per GitHub refusal.
+// GitHub's answer. GitHub accepts calls in that window: an accepted App-JWT call up to 5 s earlier
+// than main, and 0 refused App-JWT requests an hour. The clock limit, on Dispatch's App JWT: for an
+// end GitHub named (a reset, or a Retry-After date) with its Date, a sweep's clock ahead of GitHub's
+// by d ends the hold up to d early, as main's Dispatch's clock ahead did; the first App call GitHub
+// refuses then holds its Dispatch process at once, from its memory (cmd/dispatch,
+// listenerAppHolds.refused).
 func AppHoldEnd(stated time.Time) time.Time {
 	return stated.Add(StatedEndMargin)
 }
@@ -675,47 +749,35 @@ type CarriedAppHold struct {
 	// GitHub sent no Date but named an end, that end plus StatedEndMargin (AppHoldEnd). It may have
 	// passed. Zero where neither is known; Dispatch then records Wait.
 	End time.Time
-	// Wait is how long the limit holds from Measured: GitHub's wait as GitHub's clock reads it
-	// (githubWait) where GitHub sent its Date, or else the wait the sweep's client read (Until less
-	// At, both on the sweep's clock), less the limit's age: the time from the write that put the
-	// limit in the bucket (hold.DispatchWritten) to a probe write of the carry (Sweeper.bucketNow),
-	// both on the NATS server's clock. Zero where End holds the limit alone (no Date). Dispatch
-	// records what is left of it when its record's statement begins, as main recorded a wait:
-	// now() plus it, on the database's clock; a process holds it in its memory from Measured, on
-	// its monotonic clock. So no offset between the clocks of GitHub, the database, the NATS
-	// servers or the processes moves the hold, only their rates.
+	// Wait is how long the limit holds from Measured: the limit's wait (appLimitWait), less the
+	// limit's age. Zero where End holds the limit alone (no Date). Dispatch records what is left of
+	// it when its record's statement begins, as main recorded a wait: now() plus it, on the
+	// database's clock; a process holds it in its memory from Measured, on its monotonic clock.
 	//
-	// The limit this leaves (F1), on Dispatch's App JWT: a carried App limit ends never before
-	// GitHub's end, and at most these after it: StatedEndMargin (1 s) where GitHub sent its Date;
-	// the sweep's write latency, from At to the write, at most strikeWriteBound (3 s) for a write
-	// the sweep sees land; the probe's write and read, at most bucketClockProbeBound (2 s); and the
-	// record's residual, from Measured to its statement's now(), at most
-	// githubapp.LimitRecordTimeout (5 s), which bounds the record (cmd/dispatch, recordAppHold).
-	// Main's end came its record latency, up to 5 s, after GitHub's answer plus its wait, so this
-	// end can come up to that much before main's, while GitHub accepts calls. That first record's
-	// end is kept (the store's answer, DispatchRecorded), so a later record holds no longer. A limit
-	// with no At (an earlier build) holds for a minute, GitHub's wait where it names none
-	// (githubrate.LimitWait); a limit whose write moment a writer of an earlier build dropped is
-	// measured from a later write, so it holds longer, never shorter.
+	// The age is a lower bound on the time since the write that put the limit in the bucket: the
+	// shorter of that time as the stream's leaders stamped it, from the write (hold.DispatchWritten)
+	// to a probe write of the carry (Sweeper.bucketNow), and the time from the first read of the
+	// limit in the carrier's process (Sightings) to the probe's answer, on the carrier's monotonic
+	// clock. That read came after the write, so the age is never longer than the limit's own age,
+	// whatever NATS server stamped the write, and the hold ends never before the limit's wait from
+	// the write, which came after the sweep met the limit. So a carried App limit ends never before
+	// GitHub's end on a correct sweep's clock (B2, AppHoldEnd), and at most these after it (F1):
+	// StatedEndMargin (1 s) where GitHub named its end with its Date; the sweep's write latency,
+	// from At to the write, at most strikeWriteBound (3 s) for a write the sweep sees land; the
+	// probe's write and read, at most bucketClockProbeBound (2 s); and the record's residual, from
+	// Measured to its statement's now(), at most githubapp.LimitRecordTimeout (5 s), which bounds
+	// the record (cmd/dispatch, recordAppHold). That first record's end is kept (the store's answer,
+	// DispatchRecorded), so a later record holds no longer. A limit with no At (an earlier build)
+	// holds for a minute, GitHub's wait where it names none (githubrate.LimitWait).
 	//
-	// The age compares two moments that the stream's leader stored. Where leadership moves between
-	// the write and the probe, they are two servers' clocks, and the age is off by their offset.
-	// Where the carrier knows a moment on its own monotonic clock after which the limit's write came
-	// (WrittenAfter: a read of the stream's leader that answered an older revision than the one
-	// that put the limit), the age is at most the time from that moment to the probe's answer, so
-	// an age that a leader's clock makes too long is cut to it. The limit this leaves (F1b), on
-	// Dispatch's App JWT: where leadership moved during the limit's age and the probe's leader's
-	// clock is ahead of the write's by d, the hold ends up to d early where the carrier knows no
-	// such moment (the server's carry every 30 s; a watch's carry of a limit a revision before the
-	// one it read put there; the first carry after a watch starts; or a listener's forward of a
-	// limit another listener process met, Sweeper.sinceMet), and never early where it
-	// knows one. A revision names neither the server that stored it nor that server's clock offset,
-	// so no reader can tell which clock stamped it; the late side, an age of 0, would hold a limit
-	// that Dispatch first carries long after its write (after Dispatch was down) for its whole wait
-	// from the carry, up to an hour late for a primary limit, and fail calls main sent. Worst case:
-	// GitHub refuses each App-JWT request sent in that early window, at most 6.1 a second (the peak
-	// App-JWT rate) times d, once for each such carry of a limit; NATS servers that keep their
-	// clocks within 1 s of each other leave at most 7 such refusals a carry.
+	// The late limit of a cold carry (F1b), on Dispatch's App JWT: a carry in a process that had
+	// not read the limit before (a Dispatch process that starts, or the server's carry where the
+	// process's watch did not read the limit; or a restarted listener's forward of a limit the
+	// process before it met, Sweeper.sinceMet) takes an age near 0, so it holds the limit longer
+	// than main by the limit's age, at most its whole wait, and the App calls main sent in that time
+	// are held and not sent. A limit stays owed only while no Dispatch process has carried it, and
+	// the listener's sweep sends GitHub a request only while the gate a Dispatch of this release
+	// keeps is open (Sweeper.Gate); that Dispatch's watch reads a limit as it lands.
 	Wait time.Duration
 	// Measured is when Wait was measured, on the monotonic clock of the process that reads it: when
 	// the carry's probe answered, or when it read the hold. Zero where Wait is not known (End
@@ -725,9 +787,11 @@ type CarriedAppHold struct {
 	// start (an earlier build). Dispatch reports a limit that has run out as the one from At to
 	// Until, as main's Dispatch reported the limit it met at the refusal.
 	At time.Time
-	// Until is its end on the sweep's clock, which names it: a limit the bucket still owes is
-	// handed again with the same Until, and a later limit of its cause with a later one.
+	// Until is its end on the sweep's clock, which names a limit with no ID.
 	Until time.Time
+	// ID names the limit (hold.DispatchID): a limit the bucket still owes is handed again with the
+	// same ID, and a later limit of its cause with another. Zero for a limit an earlier build wrote.
+	ID uint64
 }
 
 // ErrOwedAppHoldsUnread wraps the failure of a carry (CarryAppHolds) that did not hand its store
@@ -779,20 +843,59 @@ func OwesAppHolds(entry jetstream.KeyValueEntry) bool {
 	return len(stored.Dispatch) > 0
 }
 
-// WrittenAfter is a carrier's evidence of when revisions of a hold were written (CarryAppHolds):
-// each revision after Revision was written after At, a moment on the carrier's monotonic clock. A
-// read of the stream's leader sent at At that answered Revision as the hold's newest gives it. The
-// zero value is no evidence.
-type WrittenAfter struct {
-	Revision uint64
-	At       time.Time
+// Sightings keeps, for each App limit a hold owes Dispatch, when a carry in this process first read
+// it (CarryAppHolds), on the process's monotonic clock: the moment the read of the hold that found
+// it returned, which came after the write that put the limit there. So the time since it is a
+// lower bound on the limit's age on one clock, whichever NATS server stamped the write. A process
+// shares one Sightings between its carries; the zero value is ready, and a nil one keeps nothing.
+// It forgets a sighting sightingsKept after it, past the longest wait GitHub asks for (an hour).
+type Sightings struct {
+	mu   sync.Mutex
+	seen map[sightedLimit]time.Time
+}
+
+// sightedLimit names a limit in Sightings: by its ID, or, for a limit an earlier build wrote with
+// none, by its cause and its Until.
+type sightedLimit struct {
+	id      uint64
+	primary bool
+	until   int64
+}
+
+const sightingsKept = 2 * time.Hour
+
+// sighted answers when a carry in this process first read carried, or read where none did before,
+// which it keeps as that first reading.
+func (s *Sightings) sighted(carried CarriedAppHold, read time.Time) time.Time {
+	if s == nil {
+		return read
+	}
+	name := sightedLimit{id: carried.ID}
+	if name.id == 0 {
+		name.primary, name.until = carried.Primary, carried.Until.UnixNano()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for kept, at := range s.seen {
+		if read.Sub(at) > sightingsKept {
+			delete(s.seen, kept)
+		}
+	}
+	if at, ok := s.seen[name]; ok {
+		return at
+	}
+	if s.seen == nil {
+		s.seen = make(map[sightedLimit]time.Time)
+	}
+	s.seen[name] = read
+	return read
 }
 
 // CarryAppHolds hands store each App limit that hook's hold in kv still owes Dispatch: a limit a
 // sweep met whose forward Dispatch did not acknowledge (forwardAppHolds). It hands store a limit
 // that has run out too, so that Dispatch reports it in the App's github_rate message as main's
 // Dispatch, which ran the sweep, reported it at the refusal. Where acknowledge is true it then
-// clears each limit store kept, unless a later limit of that cause replaced it meanwhile, so a
+// clears each limit store kept, by its ID, not a later limit of that cause that replaced it, so a
 // limit stays owed until Dispatch holds the App for it, whether or not a sweep runs again. store
 // commits each limit before CarryAppHolds clears it, so a process that reads the bucket and then
 // Dispatch's rate limits finds a limit another process carries meanwhile in one or the other. A
@@ -801,27 +904,27 @@ type WrittenAfter struct {
 // limit with no End, on the database's clock, zero where it recorded none; a limit left owed keeps
 // that end (DispatchRecorded), which every later carry hands on as its End, so that the end is
 // computed once. For a limit it holds for a wait, it probes the NATS server's clock once per
-// carry (bucketNow) and hands store the wait less the limit's age (CarriedAppHold.Wait); where
-// the revision it reads put the limit there and is later than after.Revision, the age is at most
-// the time from after.At to the probe's answer. It hands store every limit whatever store answers
-// for another; an error that wraps ErrOwedAppHoldsUnread says it handed store none.
-func CarryAppHolds(ctx context.Context, kv bus.KeyValue, hook string, after WrittenAfter, store func(CarriedAppHold) (time.Time, error),
+// carry (bucketNow) and hands store the wait less the limit's age (CarriedAppHold.Wait), no longer
+// than the time since the first read of the limit in the process (sightings). It hands store
+// every limit whatever store answers for another; an error that wraps ErrOwedAppHoldsUnread says
+// it handed store none.
+func CarryAppHolds(ctx context.Context, kv bus.KeyValue, hook string, sightings *Sightings, store func(CarriedAppHold) (time.Time, error),
 	acknowledge bool) error {
 	s := &Sweeper{Hook: hook, state: bucket{KeyValue: kv}}
 	var current hold
-	var revision uint64
 	var stored time.Time
 	_, err := overReconnectsWithin(ctx, s.state, connectionLost, func() (struct{}, error) {
 		var err error
-		current, revision, stored, err = readLeaderStamped[hold](ctx, s.state.KeyValue, s.key(holdKey), "hold")
+		current, _, stored, err = readLeaderStamped[hold](ctx, s.state.KeyValue, s.key(holdKey), "hold")
 		return struct{}{}, err
 	})
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrOwedAppHoldsUnread, bucketErr(err))
 	}
+	// The read returned after the write of each limit it found.
+	read := time.Now()
 	// A limit with no write moment of its own is one this revision put there (hold.stamped).
 	current = current.stamped(stored)
-	evidence := !after.At.IsZero() && revision > after.Revision
 	var owed []CarriedAppHold
 	var probed, answered time.Time
 	for _, cause := range []githubrate.Cause{githubrate.CausePrimaryLimit, githubrate.CauseSecondaryLimit} {
@@ -829,7 +932,9 @@ func CarryAppHolds(ctx context.Context, kv bus.KeyValue, hook string, after Writ
 		if until.IsZero() {
 			continue
 		}
-		carried := CarriedAppHold{Primary: cause == githubrate.CausePrimaryLimit, Until: until, At: current.DispatchAt[cause]}
+		carried := CarriedAppHold{
+			Primary: cause == githubrate.CausePrimaryLimit, Until: until, At: current.DispatchAt[cause], ID: current.DispatchID[cause],
+		}
 		stated, date := current.DispatchStated[cause], current.DispatchDate[cause]
 		if !stated.IsZero() && date.IsZero() {
 			// The limit this leaves is B2b (AppHoldEnd).
@@ -837,34 +942,26 @@ func CarryAppHolds(ctx context.Context, kv bus.KeyValue, hook string, after Writ
 			owed = append(owed, carried)
 			continue
 		}
-		// The limit this leaves is B2 (AppHoldEnd), with F1 and F1b (CarriedAppHold.Wait).
+		// The limits this leaves are B2 (AppHoldEnd), F1 and F1b (CarriedAppHold.Wait).
+		first := sightings.sighted(carried, read)
+		var known bool
+		carried.Wait, known = appLimitWait(until, carried.At, stated, date)
 		carried.End, carried.Measured = current.DispatchRecorded[cause], time.Now()
-		switch {
-		case !stated.IsZero():
-			carried.Wait = githubWait(stated, date)
-		case carried.At.IsZero():
-			carried.Wait = time.Minute
-		default:
-			carried.Wait = until.Sub(carried.At)
-		}
-		if written := current.DispatchWritten[cause]; !written.IsZero() && (!stated.IsZero() || !carried.At.IsZero()) {
+		if written := current.DispatchWritten[cause]; !written.IsZero() && known {
 			if probed.IsZero() {
 				if probed, err = s.bucketNow(ctx); err != nil {
 					return fmt.Errorf("%w: %w", ErrOwedAppHoldsUnread, err)
 				}
 				answered = time.Now()
 			}
-			age := max(probed.Sub(written), 0)
-			if evidence && written.Equal(stored) {
-				age = min(age, max(answered.Sub(after.At), 0))
-			}
+			age := max(min(probed.Sub(written), answered.Sub(first)), 0)
 			carried.Wait, carried.Measured = max(carried.Wait-age, 0), answered
 		}
 		owed = append(owed, carried)
 	}
 	var errs []error
 	for _, carried := range owed {
-		cause, until := githubrate.CauseSecondaryLimit, carried.Until
+		cause, until, id := githubrate.CauseSecondaryLimit, carried.Until, carried.ID
 		if carried.Primary {
 			cause = githubrate.CausePrimaryLimit
 		}
@@ -874,11 +971,11 @@ func CarryAppHolds(ctx context.Context, kv bus.KeyValue, hook string, after Writ
 			errs = append(errs, err)
 		case !acknowledge && (!carried.End.IsZero() || end.IsZero()):
 		case !acknowledge:
-			if _, err := s.strikeHold(ctx, func(current hold) (hold, bool) { return current.recordedEnd(cause, until, end) }); err != nil {
+			if _, err := s.strikeHold(ctx, func(current hold) (hold, bool) { return current.recordedEnd(cause, until, id, end) }); err != nil {
 				errs = append(errs, fmt.Errorf("keep the end Dispatch recorded for the App limit: %w", bucketErr(err)))
 			}
 		default:
-			if _, err := s.strikeHold(ctx, func(current hold) (hold, bool) { return current.acknowledged(cause, until) }); err != nil {
+			if _, err := s.strikeHold(ctx, func(current hold) (hold, bool) { return current.acknowledged(cause, until, id) }); err != nil {
 				errs = append(errs, fmt.Errorf("clear the App limit Dispatch stored: %w", bucketErr(err)))
 			}
 		}

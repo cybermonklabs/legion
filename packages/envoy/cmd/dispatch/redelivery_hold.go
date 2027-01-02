@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -26,10 +27,14 @@ type holdCarry struct {
 	// report reports each App limit the carry records in the App's github_rate message
 	// (recordAppHold); nil reports none.
 	report func(limitstate.Limit)
+	// sightings keeps when a carry in this process first read each App limit the hold owes, which
+	// the process's App holds share (newSightedAppHolds), so a carry's age of a limit is no longer
+	// than the time since the process first read it (redeliver.CarriedAppHold.Wait).
+	sightings *redeliver.Sightings
 }
 
 func newHoldCarry(natsClient *bus.Client, limits *ratelimit.Store, hook string) *holdCarry {
-	return &holdCarry{limits: limits, open: openRedeliveryBucket(natsClient), hook: hook, logger: slog.Default()}
+	return &holdCarry{limits: limits, open: openRedeliveryBucket(natsClient), hook: hook, logger: slog.Default(), sightings: &redeliver.Sightings{}}
 }
 
 var errNATSNotConnected = errors.New("NATS is not connected, so the webhook redelivery bucket cannot be opened yet")
@@ -103,12 +108,13 @@ func (c *holdCarry) carryWith(ctx context.Context, kv bus.KeyValue) (redeliver.H
 	// An App limit the sweep met stays owed in the bucket until Dispatch acknowledges its forward.
 	// The carry stores it in the App's ledger as the forward does, so Dispatch's own App calls hold
 	// for it whether or not a sweep runs again, as they did when Dispatch's sweep stored the limit at
-	// the refusal. It holds for GitHub's wait less the limit's age, from when it records it on the
+	// the refusal. It holds for the limit's wait less its age, from when it records it on the
 	// database's clock, not until a deadline on any clock of the sweep's (redeliver.CarryAppHolds),
 	// and clears the limit only where it reports it (c.report), so a process that cannot report it
-	// leaves it owed for the server's carry. It knows no moment after which the limit was written
-	// (redeliver.WrittenAfter), so the limit this leaves is F1b (redeliver.CarriedAppHold.Wait).
-	if err := redeliver.CarryAppHolds(ctx, kv, c.hook, redeliver.WrittenAfter{}, func(carried redeliver.CarriedAppHold) (time.Time, error) {
+	// leaves it owed for the server's carry. Its age of the limit is no longer than the time since a
+	// carry in this process first read it (c.sightings), which the server shares with its watch of
+	// the hold; a carry with no earlier read of the limit is F1b (redeliver.CarriedAppHold.Wait).
+	if err := redeliver.CarryAppHolds(ctx, kv, c.hook, c.sightings, func(carried redeliver.CarriedAppHold) (time.Time, error) {
 		record, err := recordAppHold(ctx, c.limits, carried, c.report)
 		return record.end, err
 	}, c.report != nil); err != nil {
@@ -129,33 +135,42 @@ func (c *holdCarry) carryWith(ctx context.Context, kv bus.KeyValue) (redeliver.H
 // commits a limit to them before it clears it from the bucket, so a limit another process carries
 // between the two reads holds the call. The client checks the ends again immediately before each
 // trip of the call goes out, after its read of the rate limits and its permit
-// (githubapp.AppAdmission.Confirm): a trip that a limit carried meanwhile holds is not sent, and
-// one admitted with no slot while the watch was current takes the slot where the watch is no
-// longer current (confirmUnslotted). A beat that finds a revision the process has not carried
-// ends the watch's currency at once (beat). The limit that leaves (F4b), on Dispatch's App JWT: a
-// trip that goes out after the sweep's write, before the watch delivers the write's revision and
-// before a beat finds it, goes out, as main's call sent between its sweep's refusal and its
-// PostgreSQL commit did; while the watch is not current, calls go blind (A1). The lag, from the
-// write to the last trip it lets out, is under holdWatchCurrent (5 s): the watch admits a trip that
-// its ends do not hold only within 5 s of a beat that asked the stream's leader before the write
-// (confirmLocked); while the watch's loop is free, it is under a beat's period plus its ask
-// (holdWatchBeat, 2 s, plus githubapp.AppHoldsTimeout, 2 s). Worst case: at the peak App-JWT rate,
-// 6.1 a second, at most 31 App-JWT trips per limit the sweep writes, each of which GitHub may
-// refuse; main's other processes sent theirs for its record latency, milliseconds on a healthy
-// database and at most githubapp.LimitRecordTimeout (5 s). A carried limit holds for GitHub's wait
-// as GitHub's clock reads it, less its age in the bucket, from when the process measured it, and
-// the limits that leave are B2 (redeliver.AppHoldEnd), F1 and F1b (redeliver.CarriedAppHold.Wait);
-// one whose end GitHub named with no Date holds until that end plus a second, read on the
-// process's clock, as main read it (B2b).
+// (githubapp.AppAdmission.Confirm): a trip that a limit carried meanwhile holds is not sent; one
+// admitted with no slot while the watch was current takes the slot where the watch is no longer
+// current (confirmUnslotted); and where the watch applied a revision of the hold since the call
+// read the ends (applies), or the check takes the slot, the check reads the rate limits once more
+// (ledgerHeld), so a limit that another process recorded, and cleared from the bucket, after the
+// call's first read of them holds the trip. That read sends GitHub nothing. A beat that finds a
+// revision the process has not carried ends the watch's currency at once (beat). The limit that
+// leaves (F4b), on Dispatch's App JWT: a trip that goes out after the sweep's write, before the
+// watch delivers the write's revision and before a beat finds it, goes out, as main's call sent
+// between its sweep's refusal and its PostgreSQL commit did; while the watch is not current,
+// calls go blind (A1). The lag, from the write to the last trip it lets out, is under
+// holdWatchCurrent (5 s): the watch admits a trip that its ends do not hold only within 5 s of a
+// beat that asked the stream's leader before the write (confirmLocked); while the watch's loop is
+// free, it is under a beat's period plus its ask (holdWatchBeat, 2 s, plus
+// githubapp.AppHoldsTimeout, 2 s). Worst case: the App-JWT trips the process sends in those 5 s,
+// at the App-JWT call rate (the measured peak was 364 in one minute, about 6.1 a second; no code
+// bounds it), until the first that GitHub refuses holds the process (refused); main's other
+// processes sent theirs for its record latency, milliseconds on a healthy database and at most
+// githubapp.LimitRecordTimeout (5 s). A carried limit holds for its wait less its age in the
+// bucket, from when the process measured it, and the limits that leave are B2 and the clock limit
+// (redeliver.AppHoldEnd), F1 and F1b (redeliver.CarriedAppHold.Wait); one whose end GitHub named
+// with no Date holds until that end plus a second, read on the process's clock, as main read it
+// (B2b).
 //
 // It also keeps the end of each App limit the process met or carried (held), and holds every App
 // call of the process until then, whether or not the limit's record in the rate limits landed: a
 // carried limit for its wait (carried, recorded), and a refusal GitHub answered any App call of the
 // process with for GitHub's wait from when the answer came (refused, refusedBlind), before the
-// client records it in the rate limits, which may be slow or fail. Each end runs on the process's
-// monotonic clock from a moment the process read, so no offset of the process's wall clock from
-// the database's or GitHub's moves it; only a carried limit whose end GitHub named with no Date
-// holds until that end read on the process's wall clock (B2b, carriedLimit).
+// client records it in the rate limits, which may be slow or fail. Every admission takes the
+// refusal its call meets, whether or not the watch is current: the first (read), the one a check
+// hands before a trip (confirmUnslotted, take), and the one a call whose slot its bound freed gets
+// again; so the first App call GitHub refuses holds the process at once, from its memory, with no
+// read of NATS or of the database. Each end runs on the process's monotonic clock from a moment
+// the process read, so no offset of the process's wall clock from the database's or GitHub's
+// moves it; only a carried limit whose end GitHub named with no Date holds until that end read on
+// the process's wall clock (B2b, carriedLimit).
 //
 // The watch is current (current) while the ends the process keeps hold every limit that the
 // hold's newest revision owes: a beat every holdWatchBeat (2 s) asks the stream's leader for that
@@ -200,6 +215,13 @@ type listenerAppHolds struct {
 	// recording, where set, is called as a carry begins its record of a limit (carryWith), after
 	// the process measured the limit's wait; nil outside tests.
 	recording func()
+	// sightings keeps when a carry in this process first read each App limit the hold owes
+	// (redeliver.Sightings), which the server's carry shares where the process runs one.
+	sightings *redeliver.Sightings
+	// applies counts the revisions of the hold the watch has applied (apply), each after its carry,
+	// so an admission that read the ends before one reads the rate limits again before its trip
+	// goes out (ledgerHeld).
+	applies atomic.Uint64
 
 	mu     sync.Mutex
 	kv     bus.KeyValue
@@ -225,9 +247,6 @@ type listenerAppHolds struct {
 	// beat sent before one confirms nothing.
 	waiting beatAnswer
 	lapses  uint64
-	// asked is the answers of the last two beats whose ask the stream's leader answered, the latest
-	// first, which tell a carry when a revision was written (writtenAfter).
-	asked [2]beatAnswer
 
 	ends sync.Mutex
 	// heldUntil is the latest end of a refusal GitHub answered an App call of the process with, or
@@ -237,25 +256,53 @@ type listenerAppHolds struct {
 	// carriedUntil is, for each cause (primary or not), the latest limit a carry handed the
 	// process, so that a limit the bucket still owes, carried again, holds no longer.
 	carriedUntil map[bool]carriedLimit
-	// recordedUntil is, for each cause, the latest end on the sweep's clock of a carried limit the
-	// process recorded in the rate limits, so that a limit the bucket still owes is recorded once.
-	recordedUntil map[bool]time.Time
+	// recordedLimits is, for each cause, the latest carried limit the process recorded in the rate
+	// limits, so that a limit the bucket still owes is recorded once.
+	recordedLimits map[bool]limitName
 	// owner is the generation of the App call that holds the slot, zero where none does, and taken
 	// the last generation handed out, so that a release frees the slot only for the call that
 	// took it (release).
 	owner, taken uint64
 }
 
-// carriedLimit is a limit a carry handed the process (listenerAppHolds.carriedUntil): until, its
-// end on the sweep's clock, which names it; end, the end the process holds it until; at, when the
-// process learned it. Once the process recorded it in the rate limits, end is when that record
-// began on the process's clock plus the wait the database had left on the limit as it wrote it
-// (recorded), so the process holds it as the database does, at most the record's own time
-// earlier, when the record has committed and the rate limits hold the call. Until then, or where
-// the record failed, end is what was left of the limit's Wait when the carry measured it, from
-// then, on the process's monotonic clock; or, for a limit whose end GitHub named with no Date, that
-// End read on the process's clock (carried).
-type carriedLimit struct{ until, end, at time.Time }
+// limitName names a carried limit (redeliver.CarriedAppHold): by its ID, or, for a limit an earlier
+// build wrote with none, by until, its end on the sweep's clock.
+type limitName struct {
+	id    uint64
+	until time.Time
+}
+
+func nameOf(carried redeliver.CarriedAppHold) limitName {
+	return limitName{id: carried.ID, until: carried.Until}
+}
+
+// is reports whether n and other name the same limit.
+func (n limitName) is(other limitName) bool {
+	return n.id == other.id && n.until.Equal(other.until)
+}
+
+// covers reports whether carried is the limit n names; for two limits with no ID, whether carried
+// ends no later on the sweep's clock, so an earlier carry handed it on already. A step of the
+// sweep's wall clock does not move an ID, so a later limit with an earlier Until is a new one.
+func (n limitName) covers(carried redeliver.CarriedAppHold) bool {
+	if n.id != 0 || carried.ID != 0 {
+		return n.id == carried.ID
+	}
+	return !carried.Until.After(n.until)
+}
+
+// carriedLimit is a limit a carry handed the process (listenerAppHolds.carriedUntil): its name;
+// end, the end the process holds it until; at, when the process learned it. Once the process
+// recorded it in the rate limits, end is when that record began on the process's clock plus the
+// wait the database had left on the limit as it wrote it (recorded), so the process holds it as
+// the database does, at most the record's own time earlier, when the record has committed and the
+// rate limits hold the call. Until then, or where the record failed, end is what was left of the
+// limit's Wait when the carry measured it, from then, on the process's monotonic clock; or, for a
+// limit whose end GitHub named with no Date, that End read on the process's clock (carried).
+type carriedLimit struct {
+	limitName
+	end, at time.Time
+}
 
 // newListenerAppHolds answers the App holds of githubapp.WithAppHolds for the listener's sweep of
 // hook, over natsClient and limits, and watches the hook's hold for as long as ctx lasts (watch);
@@ -264,10 +311,19 @@ type carriedLimit struct{ until, end, at time.Time }
 // and gives it to each of its App clients, so that its blind calls go out one at a time.
 func newListenerAppHolds(ctx context.Context, natsClient *bus.Client, limits *ratelimit.Store, hook string,
 	report func(limitstate.Limit)) githubapp.AppHolds {
+	return newSightedAppHolds(ctx, natsClient, limits, hook, report, &redeliver.Sightings{})
+}
+
+// newSightedAppHolds is newListenerAppHolds whose carries keep when they first read each limit in
+// sightings, which the process's server carry shares (holdCarry.sightings), so a carry of either
+// measures a limit's age from the first read of it in the process; nil sightings keep nothing.
+func newSightedAppHolds(ctx context.Context, natsClient *bus.Client, limits *ratelimit.Store, hook string,
+	report func(limitstate.Limit), sightings *redeliver.Sightings) githubapp.AppHolds {
 	holds := newProcessAppHolds(natsClient, limits, hook, report)
 	if holds == nil {
 		return nil
 	}
+	holds.sightings = sightings
 	holds.watch(ctx)
 	return holds.read
 }
@@ -294,55 +350,73 @@ func newProcessAppHolds(natsClient *bus.Client, limits *ratelimit.Store, hook st
 var errNoRedeliveryBucket = errors.New("no webhook redelivery bucket")
 
 func newBucketAppHolds(open func(context.Context) (bus.KeyValue, error), limits *ratelimit.Store, hook string, report func(limitstate.Limit)) *listenerAppHolds {
-	return &listenerAppHolds{open: open, limits: limits, hook: hook, report: report, slot: make(chan struct{}, 1), now: time.Now}
+	return &listenerAppHolds{
+		open: open, limits: limits, hook: hook, report: report, slot: make(chan struct{}, 1), now: time.Now, sightings: &redeliver.Sightings{},
+	}
 }
 
 // read answers a hold (*githubapp.RateLimitError, Held) until the latest end of an App limit the
 // process met or carried, from what the process keeps, with no read of NATS or of the bucket. Past
 // it, where the watch of the hold is current, it admits the call with no slot; where it is not, it
 // waits for the slot as long as ctx allows (take). It reads whether the watch is current before it
-// reads the ends, so a limit the watch carries between the two holds the call. Each admission
-// takes a refusal GitHub answers the call with (refused, or refusedBlind where it takes the slot),
-// and checks again before each trip goes out (confirmUnslotted, or take's Confirm).
+// reads the ends, so a limit the watch carries between the two holds the call, and it notes the
+// revisions the watch has applied (applies) before both, for the checks before each trip. Each
+// admission takes a refusal GitHub answers the call with (refused, or refusedBlind where it takes
+// the slot), and checks again before each trip goes out (confirmUnslotted, or take's Confirm).
 func (h *listenerAppHolds) read(ctx context.Context) (githubapp.AppAdmission, error) {
+	applied := h.applies.Load()
 	current := h.current()
 	if held := h.held(); held != nil {
 		return githubapp.AppAdmission{}, held
 	}
 	if current {
-		return githubapp.AppAdmission{Refused: h.refused, Confirm: h.confirmUnslotted}, nil
+		return githubapp.AppAdmission{Refused: h.refused, Confirm: func(ctx context.Context) (*githubapp.AppAdmission, error) {
+			return h.confirmUnslotted(ctx, &applied)
+		}}, nil
 	}
-	return h.take(ctx)
+	return h.take(ctx, applied, false)
 }
 
 // confirmUnslotted checks a call that read admitted with no slot, immediately before a trip of it
-// goes out (githubapp.AppAdmission.Confirm), from what the process keeps, with no read of NATS: it
-// answers the hold of a limit the process met or carried since; where the watch is still current,
-// nothing, and the trip goes as admitted; and where it no longer is, the admission of the slot,
-// for which it waits as long as ctx allows (take), as read would admit the call now. So a call
-// admitted before the watch lost its currency, which its permit or its read of the rate limits
-// kept waiting, goes out one at a time, not together.
-func (h *listenerAppHolds) confirmUnslotted(ctx context.Context) (*githubapp.AppAdmission, error) {
+// goes out (githubapp.AppAdmission.Confirm), with no read of NATS: it answers the hold of a limit
+// the process met or carried since; where the watch is no longer current, the admission of the
+// slot, for which it waits as long as ctx allows (take), as read would admit the call now, so a
+// call admitted before the watch lost its currency, which its permit or its read of the rate
+// limits kept waiting, goes out one at a time, not together; where the watch is current and has
+// applied a revision of the hold since *applied, the hold of a limit in the rate limits
+// (ledgerHeld); and else nothing, and the trip goes as admitted.
+func (h *listenerAppHolds) confirmUnslotted(ctx context.Context, applied *uint64) (*githubapp.AppAdmission, error) {
+	now := h.applies.Load()
 	current := h.current()
 	if held := h.held(); held != nil {
 		return nil, held
 	}
-	if current {
+	if !current {
+		admitted, err := h.take(ctx, now, true)
+		if err != nil {
+			return nil, err
+		}
+		return &admitted, nil
+	}
+	if now == *applied {
 		return nil, nil
 	}
-	admitted, err := h.take(ctx)
-	if err != nil {
-		return nil, err
+	*applied = now
+	if held := h.ledgerHeld(ctx); held != nil {
+		return nil, held
 	}
-	return &admitted, nil
+	return nil, nil
 }
 
 // take waits, as long as ctx allows, until no other App call of the process holds the slot, and
 // answers the release of the slot, or the hold of a limit the process met or carried meanwhile;
-// where ctx ends first, it answers githubapp.ErrAppCallNotAdmitted and no slot. Before each trip
-// of the call goes out, its Confirm answers the hold of a limit the process met or carried since,
-// on which the client frees the slot, and else nothing.
-func (h *listenerAppHolds) take(ctx context.Context) (githubapp.AppAdmission, error) {
+// where ctx ends first, it answers githubapp.ErrAppCallNotAdmitted and no slot. Where confirming,
+// a check before a trip takes the slot, and take reads the rate limits again once it holds the
+// slot (ledgerHeld), as the client read them before the first trip. Before each trip of the call
+// goes out, its Confirm answers the hold of a limit the process met or carried since, and, where
+// the watch has applied a revision of the hold since applied, of a limit in the rate limits; on
+// either the client frees the slot. Else it answers nothing.
+func (h *listenerAppHolds) take(ctx context.Context, applied uint64, confirming bool) (githubapp.AppAdmission, error) {
 	if h.queued != nil {
 		h.queued()
 	}
@@ -358,17 +432,52 @@ func (h *listenerAppHolds) take(ctx context.Context) (githubapp.AppAdmission, er
 	h.owner = generation
 	h.ends.Unlock()
 	release := func() { h.release(generation) }
+	if confirming {
+		applied = h.applies.Load()
+	}
 	if held := h.held(); held != nil {
 		release()
 		return githubapp.AppAdmission{}, held
 	}
-	confirm := func(context.Context) (*githubapp.AppAdmission, error) {
+	if confirming {
+		if held := h.ledgerHeld(ctx); held != nil {
+			release()
+			return githubapp.AppAdmission{}, held
+		}
+	}
+	confirm := func(ctx context.Context) (*githubapp.AppAdmission, error) {
+		now := h.applies.Load()
 		if held := h.held(); held != nil {
+			return nil, held
+		}
+		if now == applied {
+			return nil, nil
+		}
+		applied = now
+		if held := h.ledgerHeld(ctx); held != nil {
 			return nil, held
 		}
 		return nil, nil
 	}
 	return githubapp.AppAdmission{Release: release, Refused: h.refusedBlind, Confirm: confirm}, nil
+}
+
+// ledgerHeld answers the hold of the App limit in force in the rate limits (githubapp.AppScope),
+// in one read within githubapp.LimitRecordTimeout, nil where none is in force. A read that fails
+// holds nothing, and the trip goes out, as after the client's own failed read of them.
+func (h *listenerAppHolds) ledgerHeld(ctx context.Context) *githubapp.RateLimitError {
+	readCtx, cancel := context.WithTimeout(ctx, githubapp.LimitRecordTimeout)
+	defer cancel()
+	limit, found, err := h.limits.InForce(readCtx, githubapp.AppScope)
+	if err != nil {
+		slog.Warn("dispatch: the App's GitHub rate limit was not read again before an App call; the call goes out as the client's first read allowed",
+			"hook", h.hook, "error", err)
+		return nil
+	}
+	if !found || limit.Wait <= 0 {
+		return nil
+	}
+	return &githubapp.RateLimitError{Wait: limit.Wait, Scope: githubapp.AppScope, Held: true, Recorded: limit.Recorded()}
 }
 
 // release frees the slot for the App call of generation, where that call still holds it: a
@@ -411,8 +520,9 @@ func (h *listenerAppHolds) holdLocked(at, end time.Time) {
 
 // refused takes a refusal GitHub answered an App call of the process with, as the answer came
 // (githubapp.AppAdmission.Refused), while the watch of the hold is current: it holds every App call
-// of the process for GitHub's wait from then, read as main read it (Wait), whether or not the
-// refusal's record in the rate limits lands, and however long it takes.
+// of the process for GitHub's wait from then, read as main read it (Wait), in the process's memory,
+// with no read of NATS or of the database, whether or not the refusal's record in the rate limits
+// lands, and however long it takes.
 func (h *listenerAppHolds) refused(limited *githubapp.RateLimitError) {
 	h.refusedFor(limited.Wait)
 }
@@ -446,12 +556,12 @@ func (h *listenerAppHolds) refusedFor(wait time.Duration) {
 // then, on the process's monotonic clock, so no offset of the process's wall clock moves it; a
 // limit whose end GitHub named with no Date it holds until that End read on the process's clock,
 // as main read it (B2b, redeliver.AppHoldEnd). A limit the bucket still owes, carried again,
-// holds no longer than the first time, and a limit that has ended holds nothing. A later limit of
-// the cause replaces the one before, whose end the process still holds.
+// holds no longer than the first time, and a limit that has ended holds nothing. Another limit of
+// the cause, by its ID (limitName), replaces the one before, whose end the process still holds.
 func (h *listenerAppHolds) carried(carried redeliver.CarriedAppHold) bool {
 	h.ends.Lock()
 	defer h.ends.Unlock()
-	if seen := h.carriedUntil[carried.Primary]; carried.Until.After(seen.until) {
+	if seen, ok := h.carriedUntil[carried.Primary]; !ok || !seen.covers(carried) {
 		now := h.now()
 		var end time.Time
 		switch {
@@ -466,28 +576,30 @@ func (h *listenerAppHolds) carried(carried redeliver.CarriedAppHold) bool {
 			h.carriedUntil = make(map[bool]carriedLimit)
 		}
 		h.holdLocked(seen.at, seen.end)
-		h.carriedUntil[carried.Primary] = carriedLimit{until: carried.Until, end: end, at: now}
+		h.carriedUntil[carried.Primary] = carriedLimit{limitName: nameOf(carried), end: end, at: now}
 	}
-	return !carried.Until.After(h.recordedUntil[carried.Primary])
+	recorded, ok := h.recordedLimits[carried.Primary]
+	return ok && recorded.covers(carried)
 }
 
 // recorded notes that the process recorded the carried limit in the rate limits (carried), in a
 // record that began at start on the process's clock and found left of the limit's wait at the
 // database's now() (appHoldRecord). The process then holds the limit from start for left, on its
 // monotonic clock, as the database holds it from its own now(), whatever the process's wall clock
-// reads; where a later limit of the cause replaced it meanwhile, it holds as carried left it.
+// reads; where another limit of the cause replaced it meanwhile, it holds as carried left it.
 func (h *listenerAppHolds) recorded(carried redeliver.CarriedAppHold, start time.Time, left time.Duration) {
 	h.ends.Lock()
 	defer h.ends.Unlock()
-	if seen, ok := h.carriedUntil[carried.Primary]; ok && seen.until.Equal(carried.Until) {
+	name := nameOf(carried)
+	if seen, ok := h.carriedUntil[carried.Primary]; ok && seen.is(name) {
 		seen.end = start.Add(left)
 		h.carriedUntil[carried.Primary] = seen
 	}
-	if carried.Until.After(h.recordedUntil[carried.Primary]) {
-		if h.recordedUntil == nil {
-			h.recordedUntil = make(map[bool]time.Time)
+	if kept, ok := h.recordedLimits[carried.Primary]; !ok || !kept.covers(carried) {
+		if h.recordedLimits == nil {
+			h.recordedLimits = make(map[bool]limitName)
 		}
-		h.recordedUntil[carried.Primary] = carried.Until
+		h.recordedLimits[carried.Primary] = name
 	}
 }
 
@@ -604,7 +716,7 @@ func (h *listenerAppHolds) watchHold(ctx context.Context) {
 	for {
 		err := h.watchOnce(ctx, recovered)
 		h.view.Lock()
-		h.applied, h.due, h.unread, h.asked = 0, 0, false, [2]beatAnswer{}
+		h.applied, h.due, h.unread = 0, 0, false
 		h.lapseLocked()
 		h.view.Unlock()
 		if ctx.Err() != nil {
@@ -695,23 +807,23 @@ func (h *listenerAppHolds) watchOnce(ctx context.Context, recovered func()) erro
 // revision applied. A carry that could not read what the hold owes makes the watch not current
 // until a later carry reads it. One that read it and failed to store or clear a limit leaves the
 // revision due, for the next beat to carry again, while the process holds its calls for each limit
-// it read (carried). It answers whether a beat's answer that waited for the revision (waiting)
-// confirmed the watch current. The carry measures a limit's age no longer than the time since the
-// last beat that found an older revision asked (writtenAfter, redeliver.WrittenAfter).
+// it read (carried). After the carry, whatever it did, it counts the revision applied (applies),
+// so a check before a trip that an admission let out before the revision reads the rate limits
+// again (ledgerHeld): a revision may owe nothing because another process recorded the limit and
+// cleared it from the bucket after the call's read of the rate limits. It answers whether a beat's
+// answer that waited for the revision (waiting) confirmed the watch current.
 func (h *listenerAppHolds) apply(ctx context.Context, kv bus.KeyValue, revision uint64, owes bool) bool {
 	var err error
 	if owes {
-		h.view.Lock()
-		after := h.writtenAfterLocked(revision)
-		h.view.Unlock()
 		carryCtx, cancel := context.WithTimeout(ctx, holdWatchCarryBound)
-		err = h.carryWith(carryCtx, kv, after)
+		err = h.carryWith(carryCtx, kv)
 		cancel()
 		if err != nil && ctx.Err() == nil {
 			slog.Warn("dispatch: the App limit the webhook redelivery sweep owes Dispatch was not carried; the next beat carries it again",
 				"hook", h.hook, "revision", revision, "error", err)
 		}
 	}
+	h.applies.Add(1)
 	h.view.Lock()
 	defer h.view.Unlock()
 	if errors.Is(err, redeliver.ErrOwedAppHoldsUnread) {
@@ -728,22 +840,6 @@ func (h *listenerAppHolds) apply(ctx context.Context, kv bus.KeyValue, revision 
 		return true
 	}
 	return false
-}
-
-// writtenAfterLocked is the evidence of the last two beats' answers (asked) for a carry of
-// revision: the latest answer of the stream's leader older than revision, or else the latest
-// answer, which holds for a later revision the carry may read (redeliver.CarryAppHolds). The
-// leader answered it after the beat asked, so each later revision was written after that ask.
-func (h *listenerAppHolds) writtenAfterLocked(revision uint64) redeliver.WrittenAfter {
-	for _, answer := range h.asked {
-		if !answer.sent.IsZero() && answer.newest < revision {
-			return redeliver.WrittenAfter{Revision: answer.newest, At: answer.sent}
-		}
-	}
-	if latest := h.asked[0]; !latest.sent.IsZero() {
-		return redeliver.WrittenAfter{Revision: latest.newest, At: latest.sent}
-	}
-	return redeliver.WrittenAfter{}
 }
 
 // beat carries again a revision whose carry did not finish (due), then asks the stream's leader
@@ -778,7 +874,6 @@ func (h *listenerAppHolds) beat(ctx context.Context, kv bus.KeyValue, key string
 		return false, fmt.Errorf("the stream's leader holds revision %d of the webhook redelivery hold, before revision %d the watch delivered",
 			newest, h.applied)
 	}
-	h.asked[1], h.asked[0] = h.asked[0], answer
 	if h.confirmLocked(answer) {
 		h.waiting = beatAnswer{}
 		return true, nil
@@ -790,14 +885,14 @@ func (h *listenerAppHolds) beat(ctx context.Context, kv bus.KeyValue, key string
 }
 
 // carryWith carries what the hold in kv owes into the ends the process keeps and into the rate
-// limits, with after the evidence of when its revisions were written (redeliver.WrittenAfter), and
-// clears it where it reports it (h.report). It holds the process's App calls for each limit it
-// read (carried) before it stores it, so a store that fails still holds them for the limit
-// read, then holds them as the database holds the limit it recorded (recorded), and stores a limit
-// it recorded before no more. An error that wraps redeliver.ErrOwedAppHoldsUnread says it read no
-// limit.
-func (h *listenerAppHolds) carryWith(ctx context.Context, kv bus.KeyValue, after redeliver.WrittenAfter) error {
-	err := redeliver.CarryAppHolds(ctx, kv, h.hook, after, func(carried redeliver.CarriedAppHold) (time.Time, error) {
+// limits, and clears it where it reports it (h.report). Its age of a limit is no longer than the
+// time since a carry in this process first read it (h.sightings). It holds the process's App calls
+// for each limit it read (carried) before it stores it, so a store that fails still holds them for
+// the limit read, then holds them as the database holds the limit it recorded (recorded), and
+// stores a limit it recorded before no more. An error that wraps redeliver.ErrOwedAppHoldsUnread
+// says it read no limit.
+func (h *listenerAppHolds) carryWith(ctx context.Context, kv bus.KeyValue) error {
+	err := redeliver.CarryAppHolds(ctx, kv, h.hook, h.sightings, func(carried redeliver.CarriedAppHold) (time.Time, error) {
 		if h.carried(carried) {
 			return time.Time{}, nil
 		}
