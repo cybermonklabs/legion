@@ -73,20 +73,25 @@ func BranchRulesOf(rules []BranchRuleEvidence) (BranchRuleResult, error) {
 			}
 		case "required_status_checks":
 			for _, check := range parameters.Checks {
+				if check.Context == "" {
+					return BranchRuleResult{}, fmt.Errorf("a %s rule lists a check with no context", rule.Type)
+				}
 				names[check.Context] = struct{}{}
-				if check.Context != "" && check.IntegrationID > 0 && !slices.Contains(apps[check.Context], check.IntegrationID) {
+				if check.IntegrationID > 0 && !slices.Contains(apps[check.Context], check.IntegrationID) {
 					apps[check.Context] = append(apps[check.Context], check.IntegrationID)
 				}
 			}
 		case "code_scanning":
 			for _, tool := range parameters.Tools {
+				if tool.Tool == "" {
+					return BranchRuleResult{}, fmt.Errorf("a %s rule lists a tool with no name", rule.Type)
+				}
 				names[tool.Tool] = struct{}{}
 			}
 		case "merge_queue":
 			result.MergeQueue = true
 		}
 	}
-	delete(names, "")
 	result.Required = make([]string, 0, len(names))
 	for name := range names {
 		result.Required = append(result.Required, name)
