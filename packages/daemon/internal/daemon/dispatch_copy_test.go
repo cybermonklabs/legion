@@ -420,7 +420,7 @@ func applyCopyFact(t *testing.T, w *workflowRuntime, source, id string, fact int
 	if result.Refusal != nil {
 		t.Fatalf("apply %s: refused %#v", id, result.Refusal)
 	}
-	drainFixtureRank(t, w.pool, w.admission, w.dispatch, w.handlers...)
+	drainFixtureRank(t, w.pool, w.dispatchProject, w.dispatch, w.handlers...)
 }
 
 type copiedValues struct {

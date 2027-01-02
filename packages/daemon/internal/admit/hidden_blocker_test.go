@@ -130,7 +130,7 @@ func (rig *hiddenBlockerRig) requireForgotten(t *testing.T) {
 
 func TestAnAskedRereadTakesAHiddenBlockerOutOfTheWait(t *testing.T) {
 	t.Parallel()
-	signal := intake.ProjectUpdated{Project: testProject, Seq: 3, RankRevision: new(int64(3)), AsksReread: true}
+	signal := intake.ProjectUpdated{Project: testProject, Seq: 3, AsksReread: true}
 	for _, tc := range []struct {
 		name string
 		run  func(*testing.T, *hiddenBlockerRig)
@@ -179,7 +179,7 @@ func TestAnIssueWhoseReadFailsInTheAskedRereadIsReadAgainAlone(t *testing.T) {
 	rig := newHiddenBlockerRig(t, slotlessBlocked)
 	rig.hidden.Store(true)
 	rig.failing = slotlessBlocked
-	rig.apply(t, t.Context(), intake.ProjectUpdated{Project: testProject, Seq: 3, RankRevision: new(int64(3)), AsksReread: true})
+	rig.apply(t, t.Context(), intake.ProjectUpdated{Project: testProject, Seq: 3, AsksReread: true})
 	rig.owed = nil
 
 	rig.owedPass(t, rig.read(t))
@@ -209,8 +209,8 @@ func TestOnlyDispatchsOwnAskOwesAReread(t *testing.T) {
 	rig := newHiddenBlockerRig(t)
 	for name, fact := range map[string]intake.Fact{
 		"a newer order":                  intake.RankOrder{Project: testProject, Seq: 3, Revision: 3, Keys: []string{hiddenBlockerOf}},
-		"a newer revision":               intake.ProjectUpdated{Project: testProject, Seq: 3, RankRevision: new(int64(9))},
-		"the ask of a different project": intake.ProjectUpdated{Project: "OTHR", Seq: 3, RankRevision: new(int64(9)), AsksReread: true},
+		"a newer revision":               intake.ProjectUpdated{Project: testProject, Seq: 3},
+		"the ask of a different project": intake.ProjectUpdated{Project: "OTHR", Seq: 3, AsksReread: true},
 	} {
 		rig.apply(t, t.Context(), fact)
 		if rig.admission.OwesReread() {

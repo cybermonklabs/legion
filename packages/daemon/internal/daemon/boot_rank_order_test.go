@@ -212,14 +212,14 @@ func serveFixtureRankOrder(t *testing.T, w http.ResponseWriter, r *http.Request,
 	if keys == nil {
 		keys = []string{}
 	}
-	return serveRankOrder(t, w, r, dispatch.RankOrder{Project: project, Revision: 1, Keys: keys})
+	return serveRankOrder(t, w, r, issues.ProjectWork{Project: project, Revision: 1, Keys: keys})
 }
 
-func serveRankOrder(t *testing.T, w http.ResponseWriter, r *http.Request, order dispatch.RankOrder) bool {
+func serveRankOrder(t *testing.T, w http.ResponseWriter, r *http.Request, order issues.ProjectWork) bool {
 	t.Helper()
 	if !asksForRanks(r, order.Project) {
 		return false
 	}
-	writeFixtureWork(t, w, r, issues.ProjectWork{Project: order.Project, Revision: order.Revision, Keys: order.Keys})
+	writeFixtureWork(t, w, r, order)
 	return true
 }

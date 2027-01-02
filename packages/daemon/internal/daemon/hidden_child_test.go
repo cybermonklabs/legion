@@ -47,7 +47,7 @@ func TestAChildThatDispatchHidesLeavesItsParentsWait(t *testing.T) {
 		}},
 		{"at the owed pass after Dispatch asked for a reread", func(t *testing.T, w *workflowRuntime) {
 			if err := store.TransactAdmission(t.Context(), w.pool, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := w.admission.Apply(ctx, tx, intake.ProjectUpdated{Project: "LEGION", Seq: 2, RankRevision: new(int64(2)), AsksReread: true})
+				_, err := w.admission.Apply(ctx, tx, intake.ProjectUpdated{Project: "LEGION", Seq: 2, AsksReread: true})
 				return err
 			}); err != nil {
 				t.Fatal(err)

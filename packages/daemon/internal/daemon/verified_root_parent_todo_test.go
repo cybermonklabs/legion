@@ -31,9 +31,9 @@ func (b *rootReadmissionBoard) IssueRow(ctx context.Context, key string) (dispat
 	return row, err
 }
 
-func (b *rootReadmissionBoard) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+func (b *rootReadmissionBoard) ProjectWork(ctx context.Context, project string) (issues.ProjectWork, error) {
 	listed, err := b.ListIssues(ctx, project, nil)
-	return rankFromListing(project, returned, starting, holding, waiting, listed), err
+	return workOfListing(project, listed), err
 }
 
 func (b *rootReadmissionBoard) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {

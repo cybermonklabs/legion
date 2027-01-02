@@ -399,7 +399,7 @@ func TestTheOwedPassTimer(t *testing.T) {
 				return r.ran(apply)
 			}
 			r.clock.Advance(100 * time.Millisecond)
-			rank = r.passed("intake.RankDecisionRead", 50*time.Millisecond, 1)
+			rank = r.passed("intake.OrderRead", 50*time.Millisecond, 1)
 			r.owe(2)
 			return intake.Result{}, nil
 		})
@@ -453,7 +453,7 @@ func TestTheOwedPassTimer(t *testing.T) {
 		r.owe(2)
 		r.armedAt("the next owed pass 4.2 s after the first one's end", paidAt.Add(4200*time.Millisecond))
 		r.clock.Advance(3500 * time.Millisecond)
-		rank := r.passed("intake.RankDecisionRead", 2500*time.Millisecond, 2)
+		rank := r.passed("intake.OrderRead", 2500*time.Millisecond, 2)
 		r.unarmed("the timer once the rank read paid the count")
 		r.owe(3)
 		next := r.appliedAt("the owed pass 9.2 s after the rank read's end", rank.Ended.Add(9200*time.Millisecond), rank)
@@ -508,7 +508,7 @@ func TestTheOwedPassTimer(t *testing.T) {
 			if n > 1 {
 				return r.ran(apply)
 			}
-			r.timer.Passed(admit.PassReport{Fact: "intake.RankDecisionRead", Began: began, Ended: apply.at})
+			r.timer.Passed(admit.PassReport{Fact: "intake.OrderRead", Began: began, Ended: apply.at})
 			return intake.Result{}, nil
 		})
 		r.clock.Advance(1500 * time.Millisecond)
@@ -519,7 +519,7 @@ func TestTheOwedPassTimer(t *testing.T) {
 		listed := r.passed(tick, 500*time.Millisecond, 1)
 		r.unarmed("the timer once the tick paid the count")
 		r.clock.Advance(500 * time.Millisecond)
-		r.timer.Passed(admit.PassReport{Fact: "intake.RankDecisionRead", Began: began, Ended: r.clock.Now()})
+		r.timer.Passed(admit.PassReport{Fact: "intake.OrderRead", Began: began, Ended: r.clock.Now()})
 		r.owe(2)
 		next := r.appliedAt("the owed pass 4 s after the tick's end, twice the cycle's 2 s", listed.Ended.Add(4*time.Second), listed)
 		wantEventID(t, next, "boot-a", 2, listed.Ended)

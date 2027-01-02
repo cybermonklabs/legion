@@ -116,7 +116,7 @@ func (r *issueReconcileRig) consume(t *testing.T, event intake.DispatchIssue) {
 		t.Fatalf("the Dispatch consumer: %v", err)
 	}
 	settleOwedPasses(t, r.w.pool, r.w.handlers...)
-	drainFixtureRank(t, r.w.pool, r.w.admission, r.w.dispatch, r.w.handlers...)
+	drainFixtureRank(t, r.w.pool, r.w.dispatchProject, r.w.dispatch, r.w.handlers...)
 }
 
 // The workerless consumer needs the same history proof as direct fixture delivery. Read it

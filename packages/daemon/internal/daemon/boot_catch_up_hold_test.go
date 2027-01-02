@@ -30,7 +30,7 @@ func TestTheBootGivesNoSlotToARootItCatchesUpBeforeItsCatchUpEnds(t *testing.T) 
 	r.storeQuiet(key, 7, 9)
 	r.board.showWorkflow(key, dispatch.WorkflowSnapshot{Issue: key, Project: r.cfg.Project, Revision: 9, Open: true,
 		Labeled: true, Status: "in_progress", Admission: dispatch.WorkflowAdmission{Eligible: true}})
-	seedFixtureRank(t, r.st.Pool(), r.cfg.Project, []string{key}, nil, []string{key})
+	seedFixtureRank(t, r.st.Pool(), r.cfg.Project)
 
 	type listingEnd struct {
 		slotted, reserved bool

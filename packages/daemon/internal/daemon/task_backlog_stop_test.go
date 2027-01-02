@@ -147,10 +147,10 @@ func (d *backlogStopDispatch) IssueEvent(_ context.Context, key string, id int64
 	return storedEvent(d.logs[key], key, id)
 }
 
-func (d *backlogStopDispatch) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+func (d *backlogStopDispatch) ProjectWork(_ context.Context, project string) (issues.ProjectWork, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return rankFromListing(project, returned, starting, holding, waiting, d.listed), nil
+	return workOfListing(project, d.listed), nil
 }
 
 // noWrites fails the test if the daemon wrote to the stand-in Dispatch: a read sets no status back.

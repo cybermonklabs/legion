@@ -67,7 +67,7 @@ func TestThePeriodicTurnWithNothingWaitingReadsNothingFromDispatch(t *testing.T)
 
 	seedWaitingRoot(t, pool, "LEGION-FREE", "A")
 	seedTickMirror(t, pool, "LEGION-FREE", "todo", 1)
-	seedFixtureRank(t, pool, "CAPTURE", nil, []string{"LEGION-FREE"}, []string{"LEGION-FREE"})
+	seedFixtureRank(t, pool, "CAPTURE")
 
 	w.applyControllerTick(context.Background(), time.Now())
 
@@ -90,7 +90,7 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	seedWaitingRoot(t, pool, "LEGION-BLOCKED", "A")
 	seedTickMirror(t, pool, "LEGION-BLOCKED", "todo", 1, "CAPTURE-B1")
 	seedTickMirror(t, pool, "CAPTURE-B1", "todo", 1)
-	seedFixtureRank(t, pool, "CAPTURE", nil, []string{"LEGION-BLOCKED"}, nil)
+	seedFixtureRank(t, pool, "CAPTURE")
 	if slotted := tickSlotted(t, pool); len(slotted) != 0 {
 		t.Fatalf("slots = %v before the turn, want the blocked root waiting", slotted)
 	}
@@ -106,7 +106,7 @@ func TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent(t *testing.T) {
 	if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"LEGION-BLOCKED"}) {
 		t.Fatalf("slots = %v, want the root admitted on the turn that saw its blocker is done", slotted)
 	}
-	drainFixtureRank(t, pool, w.admission, client, w.handlers...)
+	drainFixtureRank(t, pool, w.dispatchProject, client, w.handlers...)
 	if accepted, decision := w.admission.RankDecision(); accepted == 0 || decision == nil ||
 		len(decision.Holders) != 1 || decision.Holders[0].Issue != "LEGION-BLOCKED" {
 		t.Fatalf("the decision after the turn is %d, %+v; want the fresh read the turn asked for, with the root holding", accepted, decision)

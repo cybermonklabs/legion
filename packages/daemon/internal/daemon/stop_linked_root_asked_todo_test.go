@@ -28,9 +28,9 @@ func (b *linkedAskedTodoBoard) WorkflowSnapshot(ctx context.Context, key string)
 	return snapshot, err
 }
 
-func (b *linkedAskedTodoBoard) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+func (b *linkedAskedTodoBoard) ProjectWork(ctx context.Context, project string) (issues.ProjectWork, error) {
 	rows, err := b.ListIssues(ctx, project, nil)
-	return rankFromListing(project, returned, starting, holding, waiting, rows), err
+	return workOfListing(project, rows), err
 }
 
 func TestALinkedRootTakesTheDaemonTodoAPersonAskedForOnReload(t *testing.T) {
@@ -93,7 +93,7 @@ func TestALinkedRootTakesTheDaemonTodoAPersonAskedForOnReload(t *testing.T) {
 			}
 			r.settle()
 			r.pass()
-			drainFixtureRank(t, r.pool, r.w.admission, board, r.w.handlers...)
+			drainFixtureRank(t, r.pool, r.w.dispatchProject, board, r.w.handlers...)
 			r.settle()
 			got := r.issue()
 			t.Logf("status %s, hold %q, generation %d, cursor %d, readmitted at %d", got.Status, got.StoppedBy, got.Generation, got.LastDispatchSeq, got.ReadmittedSeq)

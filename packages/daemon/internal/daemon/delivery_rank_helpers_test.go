@@ -1,16 +1,12 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"net/http"
-	"slices"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -25,74 +21,44 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-func fixtureRank(project string, returned, starting, holding, waiting []string, issue func(string) dispatch.IssueSummary) *issues.DeliveryRankDecision {
-	ask := intake.RankAsk{Project: project, Returned: returned, Starting: starting, Holding: holding, Waiting: waiting}
-	var lookup func(string) testrank.Issue
-	if issue != nil {
-		lookup = func(key string) testrank.Issue {
-			i := issue(key)
-			level := i.Priority
-			if i.Resolved != nil {
-				level = i.Resolved.Priority
-			}
-			priority, _ := record.DispatchPriority(level)
-			return testrank.Issue{Rank: i.Rank, Priority: priority, Seq: i.LastSeq}
-		}
-	}
-	decision := testrank.PriorityDecision(ask, lookup)
-	bands := make([]issues.RankBand, len(decision.Bands))
-	for i, band := range decision.Bands {
-		bands[i] = issues.RankBand(band)
-	}
-	holders := make([]issues.RankHolder, len(decision.Holders))
-	for i, holder := range decision.Holders {
-		holders[i] = issues.RankHolder(holder)
-	}
-	return &issues.DeliveryRankDecision{
-		Project: decision.Project, Setting: string(decision.Setting), Bands: bands, First: &decision.First, Holders: holders,
-		ReadSet:      issues.RankReadSet(decision.ReadSet),
-		HiddenInputs: decision.HiddenInputs, ReadAt: decision.ReadAt,
+func storeOrder(t *testing.T, pool store.TxPool, project string, revision int64, keys []string) {
+	t.Helper()
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutRankState(ctx, tx, project, record.RankState{Decision: &record.RankDecision{
+			Project: project, Setting: record.BoardRankAlone, Committed: &record.KeyOrder{Revision: revision, Keys: keys},
+		}})
+	}); err != nil {
+		t.Fatalf("store the order of %s: %v", project, err)
 	}
 }
 
-func seedFixtureRank(t *testing.T, pool *store.Pool, project string, returned, starting, waiting []string) {
+func seedFixtureRank(t *testing.T, pool *store.Pool, project string) {
 	t.Helper()
-	ctx := t.Context()
-	holding, err := store.ReadOnly(ctx, pool, "read fixture slot holders", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-		issues, err := record.NewStore().SlottedIssues(ctx, tx, project)
-		if err != nil {
-			return nil, err
-		}
-		keys := make([]string, 0, len(issues))
-		for _, issue := range issues {
-			keys = append(keys, issue.Key)
-		}
-		return keys, nil
+	work, err := store.ReadOnly(t.Context(), pool, "order the fixture's issues", func(ctx context.Context, tx pgx.Tx) (issues.ProjectWork, error) {
+		return testrank.Work(ctx, tx, record.NewStore(), project)
 	})
 	if err != nil {
-		t.Fatalf("read fixture slot holders: %v", err)
+		t.Fatalf("order the fixture's issues: %v", err)
 	}
-	ask := intake.RankAsk{Project: project, Returned: returned, Starting: starting, Holding: holding, Waiting: slices.Sorted(slices.Values(waiting))}
-	decision, err := testrank.Read(ctx, pool, ask)
-	if err != nil {
-		t.Fatalf("read the initial fixture rank: %v", err)
-	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutRankState(ctx, tx, project, record.RankState{Decision: decision})
-	}); err != nil {
-		t.Fatalf("seed the initial fixture rank: %v", err)
-	}
+	storeOrder(t, pool, project, work.Revision, work.Keys)
 }
 
 func startFixtureRankReader(t *testing.T, w *workflowRuntime) {
 	t.Helper()
 	startFixtureOwedPasses(t, w)
-	w.useRankWake()
+	if w.rankWake == nil {
+		w.rankWake = make(chan struct{}, 1)
+	}
+	startOrderReader(t, w)
+}
+
+func startOrderReader(t *testing.T, w *workflowRuntime) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(pg.Worker(t.Context(), pg.ClassSupervise))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		w.readDeliveryRank(ctx)
+		w.rereadRankOrder(ctx)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -108,11 +74,11 @@ func serveFixtureRank(t *testing.T, w http.ResponseWriter, r *http.Request, proj
 	if !asksForRanks(r, project) {
 		return false
 	}
-	known := make([]testrank.Issue, 20)
+	known := make([]string, 20)
 	for i := range known {
-		known[i].Key = fmt.Sprintf("%s-%d", project, i+1)
+		known[i] = fmt.Sprintf("%s-%d", project, i+1)
 	}
-	writeFixtureWork(t, w, r, fixtureRanks(project, known))
+	writeFixtureWork(t, w, r, issues.ProjectWork{Project: project, Keys: known})
 	return true
 }
 
@@ -124,37 +90,18 @@ func writeFixtureWork(t *testing.T, w http.ResponseWriter, r *http.Request, work
 	}
 }
 
-func fixtureRanks(project string, known []testrank.Issue) issues.ProjectWork {
-	known = slices.Clone(known)
-	slices.SortFunc(known, func(a, b testrank.Issue) int {
-		return cmp.Or(fixtureRankOrder(a, b), cmp.Compare(a.Key, b.Key))
-	})
-	ranks := &issues.OpenRanks{
-		Order: make([]issues.PlacedIssue, 0, len(known)), Unread: []issues.UnreadIssue{},
-		ReadSet:   issues.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{project: 1}},
-		Revisions: issues.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}},
+// ranksWithoutOrder is what Dispatch answers where it can read no order of the project and has read the rank of each of
+// order, but of none of unread.
+func ranksWithoutOrder(project string, revision int64, order []string, unread ...string) issues.ProjectWork {
+	why := issues.RankUnread{Code: "RANK_BOUND", Reason: "The order was not committed within its bound."}
+	ranks := &issues.OpenRanks{Order: []issues.PlacedIssue{}, Unread: []issues.UnreadIssue{}}
+	for i, key := range order {
+		ranks.Order = append(ranks.Order, issues.PlacedIssue{Issue: key, Rank: i + 1})
 	}
-	rank := 0
-	for i, issue := range known {
-		if i == 0 || fixtureRankOrder(known[i-1], issue) != 0 {
-			rank++
-		}
-		ranks.Order = append(ranks.Order, issues.PlacedIssue{Issue: issue.Key, Rank: rank})
-		ranks.ReadSet.Issues[issue.Key] = issue.Seq
+	for _, key := range unread {
+		ranks.Unread = append(ranks.Unread, issues.UnreadIssue{Issue: key, RankUnread: issues.RankUnread{Code: "RANK_BOUND", Reason: "Its blockers make a cycle."}})
 	}
-	return issues.ProjectWork{
-		Project: project, Unread: &issues.RankUnread{Code: "RANK_BOUND", Reason: "The fixture commits no order."}, Ranks: ranks,
-	}
-}
-
-func fixtureRankOrder(a, b testrank.Issue) int {
-	level := func(issue testrank.Issue) int {
-		if level := issue.Priority.Level(); level != nil {
-			return *level
-		}
-		return math.MaxInt
-	}
-	return cmp.Or(cmp.Compare(level(a), level(b)), cmp.Compare(a.Rank, b.Rank))
+	return issues.ProjectWork{Project: project, Revision: revision, Unread: &why, Ranks: ranks}
 }
 
 func (b *liveDispatch) rankedLocked(key string, issue liveDispatchIssue) testrank.Issue {
@@ -164,67 +111,62 @@ func (b *liveDispatch) rankedLocked(key string, issue liveDispatchIssue) testran
 		level = issue.priority.resolved
 	}
 	priority, _ := record.DispatchPriority(level)
-	return testrank.Issue{Key: key, Rank: rank, Priority: priority, Seq: b.lastSeq(key)}
+	return testrank.Issue{Key: key, Rank: rank, Priority: priority}
 }
 
-func rankFromListing(project string, returned, starting, holding, waiting []string, listed []dispatch.IssueSummary) dispatch.DeliveryRankAnswer {
-	byKey := make(map[string]dispatch.IssueSummary, len(listed))
+func workOfListing(project string, listed []dispatch.IssueSummary) issues.ProjectWork {
+	ranked := make([]testrank.Issue, 0, len(listed))
 	for _, issue := range listed {
-		byKey[issue.Key] = issue
+		level := issue.Priority
+		if issue.Resolved != nil {
+			level = issue.Resolved.Priority
+		}
+		priority, _ := record.DispatchPriority(level)
+		ranked = append(ranked, testrank.Issue{Key: issue.Key, Rank: issue.Rank, Priority: priority})
 	}
-	return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, holding, waiting, func(key string) dispatch.IssueSummary {
-		return byKey[key]
-	})}
+	return issues.ProjectWork{Project: project, Keys: testrank.Keys(ranked)}
 }
 
-func (d *chainDispatch) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
-	return rankFromListing(project, returned, starting, holding, waiting, d.listed), nil
+func (d *chainDispatch) ProjectWork(_ context.Context, project string) (issues.ProjectWork, error) {
+	return workOfListing(project, d.listed), nil
 }
 
-func (d *listingDispatch) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
-	return rankFromListing(project, returned, starting, holding, waiting, d.summaries), nil
+func (d *listingDispatch) ProjectWork(_ context.Context, project string) (issues.ProjectWork, error) {
+	return workOfListing(project, d.summaries), nil
 }
 
-func (d *pilotDispatch) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
-	return rankFromListing(project, returned, starting, holding, waiting, d.summaries), nil
+func (d *pilotDispatch) ProjectWork(_ context.Context, project string) (issues.ProjectWork, error) {
+	return workOfListing(project, d.summaries), nil
 }
 
-func (d *filteringDispatch) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
-	return rankFromListing(project, returned, starting, holding, waiting, d.summaries), nil
+func (d *filteringDispatch) ProjectWork(_ context.Context, project string) (issues.ProjectWork, error) {
+	return workOfListing(project, d.summaries), nil
 }
 
-func (d *bootClaimDispatch) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+func (d *bootClaimDispatch) ProjectWork(_ context.Context, project string) (issues.ProjectWork, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return rankFromListing(project, returned, starting, holding, waiting, d.listing), nil
+	return workOfListing(project, d.listing), nil
 }
 
-func (d *tickDispatch) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+func (d *tickDispatch) ProjectWork(_ context.Context, project string) (issues.ProjectWork, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return rankFromListing(project, returned, starting, holding, waiting, d.summaries), nil
+	return workOfListing(project, d.summaries), nil
 }
 
-func (d *repositoryDispatch) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+func (d *repositoryDispatch) ProjectWork(_ context.Context, project string) (issues.ProjectWork, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return rankFromListing(project, returned, starting, holding, waiting, d.listed), nil
+	return workOfListing(project, d.listed), nil
 }
 
-func drainFixtureRank(t *testing.T, pool *store.Pool, a *admit.Admission, client dispatch.Client, handlers ...intake.Handler) {
+func drainFixtureRank(t *testing.T, pool *store.Pool, project string, client dispatch.Client, handlers ...intake.Handler) {
 	t.Helper()
 	ctx := pg.Worker(t.Context(), pg.ClassSupervise)
 	settleOwedPasses(t, pool, handlers...)
-	if err := testrank.Answer(ctx, pool, a, func(ctx context.Context, ask intake.RankAsk) (*record.RankDecision, error) {
-		requestedAt := time.Now()
-		answer, err := client.DeliveryRank(ctx, ask.Project, ask.Returned, ask.Starting, ask.Holding, ask.Waiting)
-		if err != nil {
-			return nil, err
-		}
-		if answer.Decision == nil {
-			return nil, fmt.Errorf("no decision in %+v", answer)
-		}
-		return rankDecisionFromDispatch(answer.Decision, requestedAt), nil
+	if err := testrank.Answer(ctx, pool, project, func(ctx context.Context) (issues.ProjectWork, error) {
+		return client.ProjectWork(ctx, project)
 	}, handlers...); err != nil {
 		t.Fatal(err)
 	}

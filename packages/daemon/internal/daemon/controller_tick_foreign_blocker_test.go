@@ -72,7 +72,7 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 		if row := foreignMirrored(t, pool)[foreignOther]; row.Status != "todo" || row.Seq != 3 {
 			t.Fatalf("the row of %s stands at %q seq %d, want the other project's own (todo, 3) untouched", foreignOther, row.Status, row.Seq)
 		}
-		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
+		drainFixtureRank(t, pool, w.dispatchProject, client, w.handlers...)
 
 		client.serve(dispatch.Issue{Key: foreignBlocker, Project: foreignProject, Status: "done", LastSeq: 6})
 
@@ -84,7 +84,7 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"CAPTURE-50"}) {
 			t.Fatalf("slots = %v, want the waiting issue admitted on the turn that saw the foreign blocker is done", slotted)
 		}
-		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
+		drainFixtureRank(t, pool, w.dispatchProject, client, w.handlers...)
 		if _, decision := w.admission.RankDecision(); decision == nil || len(decision.Holders) != 1 || decision.Holders[0].Issue != "CAPTURE-50" {
 			t.Fatalf("the decision after the closing turn is %+v, want the fresh read the turn asked for, with CAPTURE-50 holding", decision)
 		}
@@ -116,12 +116,12 @@ func TestTheTurnReadsABlockerOutsideTheProject(t *testing.T) {
 		if slotted := tickSlotted(t, pool); len(slotted) != 0 {
 			t.Fatalf("slots = %v, want none while the foreign blocker is open", slotted)
 		}
-		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
+		drainFixtureRank(t, pool, w.dispatchProject, client, w.handlers...)
 
 		client.serve(dispatch.Issue{Key: foreignBlocker, Project: foreignProject, Status: "done", LastSeq: 6})
 
 		w.applyControllerTick(context.Background(), time.Now().Add(time.Second))
-		drainFixtureRank(t, pool, w.admission, client, w.handlers...)
+		drainFixtureRank(t, pool, w.dispatchProject, client, w.handlers...)
 
 		if slotted := tickSlotted(t, pool); !slices.Equal(slotted, []string{"CAPTURE-50"}) {
 			t.Fatalf("slots = %v, want the waiting issue admitted once the turn saw the foreign blocker is done", slotted)

@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -25,14 +26,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 type lateOrderRig struct {
 	*busRig
 	running, earlier, first string
-	order                   atomic.Pointer[dispatch.RankOrder]
+	order                   atomic.Pointer[issues.ProjectWork]
 	work                    atomic.Pointer[workflowRuntime]
 }
 
@@ -77,7 +77,7 @@ func (q *taskIssueQueue) idle() bool {
 }
 
 func (r *lateOrderRig) commit(revision int64, keys ...string) {
-	r.order.Store(&dispatch.RankOrder{Project: r.cfg.Project, Revision: revision, Keys: keys})
+	r.order.Store(&issues.ProjectWork{Project: r.cfg.Project, Revision: revision, Keys: keys})
 }
 
 func (r *lateOrderRig) save(key, typ, status string, payload map[string]any) uint64 {
@@ -290,14 +290,12 @@ func TestTheDaemonsStartGivesAFreeSlotByTheCommittedOrderWithNoEvent(t *testing.
 	r.wantGrant(1, r.first)
 }
 
-type orderReader func(ctx context.Context, project string) (dispatch.RankOrder, error)
-
 type orderedStopDispatch struct {
 	*backlogStopDispatch
 	order orderReader
 }
 
-func (d orderedStopDispatch) RankOrder(ctx context.Context, project string) (dispatch.RankOrder, error) {
+func (d orderedStopDispatch) ProjectWork(ctx context.Context, project string) (issues.ProjectWork, error) {
 	return d.order(ctx, project)
 }
 
@@ -314,17 +312,17 @@ func (r *backlogStopRig) readOrderFrom(t *testing.T, limit time.Duration, serve 
 		transport.CloseIdleConnections()
 		server.Close()
 	})
-	r.readOrder(limit, dispatch.New(server.URL, 0, transport).RankOrder)
+	r.readOrder(limit, dispatch.New(server.URL, 0, transport).ProjectWork)
 }
 
 func orderThatHangs(t *testing.T) orderReader {
-	return func(ctx context.Context, _ string) (dispatch.RankOrder, error) {
+	return func(ctx context.Context, _ string) (issues.ProjectWork, error) {
 		if _, limited := ctx.Deadline(); !limited {
 			t.Error("the pass gave its read of the order no limit")
-			return dispatch.RankOrder{}, errors.New("the read would never end")
+			return issues.ProjectWork{}, errors.New("the read would never end")
 		}
 		<-ctx.Done()
-		return dispatch.RankOrder{}, ctx.Err()
+		return issues.ProjectWork{}, ctx.Err()
 	}
 }
 
@@ -340,7 +338,7 @@ func (r *backlogStopRig) haveOrder(t *testing.T, keys ...string) {
 
 func serveSecondOrder(t *testing.T, w http.ResponseWriter, req *http.Request, keys ...string) {
 	t.Helper()
-	serveRankOrder(t, w, req, dispatch.RankOrder{Project: "CAPTURE", Revision: 2, Keys: keys})
+	serveRankOrder(t, w, req, issues.ProjectWork{Project: "CAPTURE", Revision: 2, Keys: keys})
 }
 
 func (r *backlogStopRig) addWaiting(t *testing.T, key, rank string) {
@@ -424,7 +422,7 @@ func TestAnOrderThatCannotBeReadHoldsNoEventAndNoSlotBack(t *testing.T) {
 				answer.read(t, rig)
 				var asked atomic.Int64
 				read := rig.w.dispatch.(orderedStopDispatch).order
-				rig.readOrder(rig.w.orderReadLimit, func(ctx context.Context, project string) (dispatch.RankOrder, error) {
+				rig.readOrder(rig.w.orderReadLimit, func(ctx context.Context, project string) (issues.ProjectWork, error) {
 					asked.Add(1)
 					return read(ctx, project)
 				})
@@ -445,7 +443,7 @@ func TestAnOrderThatCannotBeReadHoldsNoEventAndNoSlotBack(t *testing.T) {
 				if got := rig.slotHolder(t); got != event.holder {
 					t.Errorf("after %s the only slot is at %q, want %s by the last order the daemon read", event.name, got, event.holder)
 				}
-				lines := loggedMessages(t, rig.logs.String(), "could not read Dispatch's committed order before an admission pass")
+				lines := loggedMessages(t, rig.logs.String(), "could not read Dispatch's order of the project before an admission pass")
 				if len(lines) == 0 || lines[0]["level"] != "WARN" || cmp.Or(lines[0]["error"], any("")) == "" {
 					t.Errorf("the warnings about the order are %v, want each with its error", lines)
 				}
@@ -454,53 +452,59 @@ func TestAnOrderThatCannotBeReadHoldsNoEventAndNoSlotBack(t *testing.T) {
 	}
 }
 
-type workStopDispatch struct {
-	*backlogStopDispatch
-	work *dispatch.HTTPClient
-}
-
-func (d workStopDispatch) RankOrder(ctx context.Context, project string) (dispatch.RankOrder, error) {
-	return d.work.RankOrder(ctx, project)
-}
-
-func (d workStopDispatch) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
-	return d.work.DeliveryRank(ctx, project, returned, starting, holding, waiting)
-}
-
-func TestAFreedSlotGoesByTheRanksWhereDispatchCanReadNoOrder(t *testing.T) {
+func TestAFreedSlotIsGivenWhateverDispatchAnswersOfTheOrder(t *testing.T) {
 	t.Parallel()
-	const firstOfTheOrder = "CAPTURE-972"
-	for name, to := range map[string]string{"a close": record.DoneStatus, "a backlog that stops a running issue": "backlog"} {
-		t.Run(name, func(t *testing.T) {
+	const second = "CAPTURE-972"
+	ranks := func(unread string, order ...string) issues.ProjectWork {
+		if unread == "" {
+			return ranksWithoutOrder("CAPTURE", 1, order)
+		}
+		return ranksWithoutOrder("CAPTURE", 1, order, unread)
+	}
+	neither := ranks("")
+	neither.Ranks = nil
+	for _, tc := range []struct {
+		name, to string
+		work     issues.ProjectWork
+		status   int
+		holder   string
+	}{
+		{name: "other ranks at the revision of the order in force", to: record.DoneStatus, work: ranks("", backlogStopRoot, backlogStopWaiting, second), holder: backlogStopWaiting},
+		{name: "other ranks, at a backlog that stops a running issue", to: "backlog", work: ranks("", backlogStopRoot, backlogStopWaiting, second), holder: backlogStopWaiting},
+		{name: "an issue outside the line whose rank is unread", to: record.DoneStatus, work: ranks("CAPTURE-5000", backlogStopWaiting, second), holder: backlogStopWaiting},
+		{name: "the first issue of the line whose rank is unread", to: record.DoneStatus, work: ranks(second, backlogStopRoot, backlogStopWaiting), holder: second},
+		{name: "the last issue of the line whose rank is unread", to: record.DoneStatus, work: ranks(backlogStopWaiting, second), holder: second},
+		{name: "neither an order nor ranks", to: record.DoneStatus, work: neither, holder: second},
+		{name: "no route", to: record.DoneStatus, status: http.StatusNotFound, holder: second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newBacklogStopRig(t, true)
-			rig.addWaiting(t, firstOfTheOrder, "C")
-			rig.haveOrder(t, backlogStopRoot, firstOfTheOrder, backlogStopWaiting)
-			work := fixtureRanks("CAPTURE", []testrank.Issue{{Key: backlogStopRoot, Rank: "A", Seq: 1}, {Key: backlogStopWaiting, Rank: "B", Seq: 1}, {Key: firstOfTheOrder, Rank: "C", Seq: 1}})
-			work.Revision = 1
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { writeFixtureWork(t, w, r, work) }))
-			t.Cleanup(server.Close)
-			rig.w.dispatch = workStopDispatch{rig.client, dispatch.New(server.URL, 0, nil)}
+			rig.addWaiting(t, second, "C")
+			rig.haveOrder(t, backlogStopRoot, second, backlogStopWaiting)
+			rig.readOrderFrom(t, time.Hour, func(w http.ResponseWriter, r *http.Request) {
+				if tc.status != 0 {
+					w.WriteHeader(tc.status)
+					_, _ = io.WriteString(w, `{"code":"NO_ROUTE","error":"no route for GET `+r.URL.Path+`"}`)
+					return
+				}
+				writeFixtureWork(t, w, r, tc.work)
+			})
 
-			rig.move(t, backlogStopRoot, to)
+			rig.move(t, backlogStopRoot, tc.to)
 			rig.settle(t)
 			rig.settleAdmission(t)
-			if got := rig.slotHolder(t); got != "" {
-				t.Fatalf("the freed slot went to %s before the daemon read the ranks", got)
+			if got := rig.slotHolder(t); got != tc.holder {
+				t.Errorf("the freed slot is at %q, want %s", got, tc.holder)
 			}
-			if lines := loggedMessages(t, rig.logs.String(), "could not read Dispatch's committed order before an admission pass"); len(lines) != 0 {
+			if lines := loggedMessages(t, rig.logs.String(), "could not read Dispatch's order of the project before an admission pass"); len(lines) != 0 {
 				t.Errorf("the daemon took the answer for a failed read: %v", lines)
 			}
-			lines := loggedMessages(t, rig.logs.String(), "admission: Dispatch can read no order of the project, so its ranks order the line")
-			if len(lines) != 1 || !strings.Contains(fmt.Sprint(lines[0]["reason"]), work.Unread.Code+": "+work.Unread.Reason) {
-				t.Errorf("the lines on the order that cannot be read are %v, want one with Dispatch's code and reason", lines)
+			ranked := loggedMessages(t, rig.logs.String(), "admission: Dispatch can read no order of the project, so the ranks in its answer order the line")
+			kept := loggedMessages(t, rig.logs.String(), "admission: the daemon read no newer order of the project, so the one that it has orders the line")
+			if hasRanks := tc.work.Ranks != nil; hasRanks && (len(ranked) != 1 || len(kept) != 0) || !hasRanks && (len(ranked) != 0 || len(kept) != 1) {
+				t.Errorf("the daemon says %d times that the ranks order the line, and %d times that its own order does; want the one that holds, once", len(ranked), len(kept))
 			}
-
-			startFixtureRankReader(t, rig.w)
-			testwait.Eventually(t, "the freed slot to go to the first issue by the ranks", func() bool {
-				rig.settle(t)
-				return rig.slotHolder(t) == backlogStopWaiting
-			})
 		})
 	}
 }
@@ -523,19 +527,19 @@ func TestEachPassGivesTheOrderItsOwnTime(t *testing.T) {
 			rig := newBacklogStopRig(t, true)
 			rig.haveOrder(t, backlogStopRoot, backlogStopWaiting)
 			var reads atomic.Int64
-			rig.readOrder(0, func(ctx context.Context, _ string) (dispatch.RankOrder, error) {
+			rig.readOrder(0, func(ctx context.Context, _ string) (issues.ProjectWork, error) {
 				reads.Add(1)
 				end, limited := ctx.Deadline()
 				if left := time.Until(end); !limited || left <= tc.above || left > tc.atMost {
 					t.Errorf("%s gives its read of the order %s (limited %t), want more than %s and at most %s", tc.name, left, limited, tc.above, tc.atMost)
 				}
-				return dispatch.RankOrder{}, errors.New("no order now")
+				return issues.ProjectWork{}, errors.New("no order now")
 			})
 			tc.pass(t, rig)
 			if reads.Load() == 0 {
 				t.Fatalf("%s read no order", tc.name)
 			}
-			for _, line := range loggedMessages(t, rig.logs.String(), "could not read Dispatch's committed order before an admission pass") {
+			for _, line := range loggedMessages(t, rig.logs.String(), "could not read Dispatch's order of the project before an admission pass") {
 				if line["limit"] != float64(tc.atMost) {
 					t.Errorf("the warning of %s is %v, want it to name the limit %s", tc.name, line, tc.atMost)
 				}
@@ -552,16 +556,16 @@ func TestATodoIsInTheLineOnceTheReadBeforeItHasHadItsTime(t *testing.T) {
 	rig.haveOrder(t, backlogStopRoot, first, backlogStopWaiting)
 	hangs, asked := orderThatHangs(t), make(chan struct{})
 	var reads atomic.Int64
-	rig.readOrder(0, func(ctx context.Context, project string) (dispatch.RankOrder, error) {
+	rig.readOrder(0, func(ctx context.Context, project string) (issues.ProjectWork, error) {
 		if reads.Add(1) == 1 {
 			close(asked)
 			if end, limited := ctx.Deadline(); !limited || time.Until(end) > 3*time.Second {
 				t.Errorf("the listing can hold back the next one until %s (limited %t), want 3 s at most", end, limited)
-				return dispatch.RankOrder{}, errors.New("the read would hang for too long")
+				return issues.ProjectWork{}, errors.New("the read would hang for too long")
 			}
 			return hangs(ctx, project)
 		}
-		return dispatch.RankOrder{Project: project, Revision: 2, Keys: []string{backlogStopRoot, first, backlogStopWaiting}}, nil
+		return issues.ProjectWork{Project: project, Revision: 2, Keys: []string{backlogStopRoot, first, backlogStopWaiting}}, nil
 	})
 	running, stop := context.WithCancel(t.Context())
 	stopped := make(chan struct{})
@@ -598,13 +602,13 @@ func TestATodoThatComesWhileTheOwedPassWaitsForTheOrderGetsTheSlot(t *testing.T)
 	rig.haveOrder(t, backlogStopRoot, first, backlogStopWaiting)
 	asked, end := make(chan struct{}), make(chan struct{})
 	var reads atomic.Int64
-	rig.readOrder(time.Hour, func(_ context.Context, project string) (dispatch.RankOrder, error) {
+	rig.readOrder(time.Hour, func(_ context.Context, project string) (issues.ProjectWork, error) {
 		if reads.Add(1) == 1 {
 			close(asked)
 			<-end
-			return dispatch.RankOrder{}, errors.New("the read reached its limit")
+			return issues.ProjectWork{}, errors.New("the read reached its limit")
 		}
-		return dispatch.RankOrder{Project: project, Revision: 2, Keys: []string{backlogStopRoot, first, backlogStopWaiting}}, nil
+		return issues.ProjectWork{Project: project, Revision: 2, Keys: []string{backlogStopRoot, first, backlogStopWaiting}}, nil
 	})
 	_, _, last := rig.w.admission.OwedPasses()
 	passed := make(chan error, 1)
@@ -663,7 +667,7 @@ func TestASaveWhileAPassReadsTheIssuesCountsForItsSlot(t *testing.T) {
 					serveSecondOrder(t, w, req, first, backlogStopWaiting)
 					return
 				}
-				serveRankOrder(t, w, req, dispatch.RankOrder{Project: "CAPTURE", Revision: 1, Keys: []string{backlogStopRoot, backlogStopWaiting, first}})
+				serveRankOrder(t, w, req, issues.ProjectWork{Project: "CAPTURE", Revision: 1, Keys: []string{backlogStopRoot, backlogStopWaiting, first}})
 			})
 			tc.pass(t, rig)
 			if got := rig.slotHolder(t); got != first {
@@ -681,8 +685,8 @@ func TestTwoNewIssuesOfOnePassGoByTheOrderThatItReads(t *testing.T) {
 	const earlier, first = "CAPTURE-980", "CAPTURE-981"
 	rig := newBacklogStopRig(t, true)
 	rig.haveOrder(t, backlogStopRoot, backlogStopWaiting)
-	order := dispatch.RankOrder{Project: "CAPTURE", Revision: 1, Keys: []string{backlogStopRoot, backlogStopWaiting}}
-	rig.readOrder(time.Hour, func(context.Context, string) (dispatch.RankOrder, error) { return order, nil })
+	order := issues.ProjectWork{Project: "CAPTURE", Revision: 1, Keys: []string{backlogStopRoot, backlogStopWaiting}}
+	rig.readOrder(time.Hour, func(context.Context, string) (issues.ProjectWork, error) { return order, nil })
 	for _, key := range []string{backlogStopRoot, backlogStopWaiting} {
 		rig.offerMove(t, key, "status", backlogStopTo(record.DoneStatus), func(err error) {
 			if err != nil {
@@ -695,7 +699,7 @@ func TestTwoNewIssuesOfOnePassGoByTheOrderThatItReads(t *testing.T) {
 	if got := rig.slotHolder(t); got != "" {
 		t.Fatalf("%s holds the slot that must be free", got)
 	}
-	order = dispatch.RankOrder{Project: "CAPTURE", Revision: 2, Keys: []string{first, earlier}}
+	order = issues.ProjectWork{Project: "CAPTURE", Revision: 2, Keys: []string{first, earlier}}
 	rig.list(earlier, "A", "todo")
 	rig.list(first, "B", "todo")
 	rig.w.wakeIssueReconcile(earlier)

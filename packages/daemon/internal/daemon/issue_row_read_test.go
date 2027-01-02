@@ -72,8 +72,8 @@ func (d *catchUpOverHTTP) EventsAfter(ctx context.Context, key string, after int
 	return d.fake.EventsAfter(ctx, key, after)
 }
 
-func (d *catchUpOverHTTP) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
-	return dispatch.DeliveryRankAnswer{Decision: fixtureRank(project, returned, starting, holding, waiting, nil)}, nil
+func (d *catchUpOverHTTP) ProjectWork(_ context.Context, project string) (issues.ProjectWork, error) {
+	return workOfListing(project, nil), nil
 }
 
 func TestTheBootCatchUpReadsARootsRowWhenItsDetailCannotBeRead(t *testing.T) {

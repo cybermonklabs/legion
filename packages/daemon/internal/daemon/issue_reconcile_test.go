@@ -118,10 +118,10 @@ func (d *droppingDispatch) IssueEvent(_ context.Context, key string, id int64) (
 	return storedEvent(d.logs[key], key, id)
 }
 
-func (d *droppingDispatch) DeliveryRank(_ context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+func (d *droppingDispatch) ProjectWork(_ context.Context, project string) (issues.ProjectWork, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return rankFromListing(project, returned, starting, holding, waiting, d.listed), nil
+	return workOfListing(project, d.listed), nil
 }
 
 func (d *droppingDispatch) reads() (int, map[string]int, map[string]int) {
@@ -391,7 +391,7 @@ func (r *issueReconcileRig) deliver(t *testing.T, id string, event intake.Dispat
 		t.Fatalf("deliver %s: %v", id, err)
 	}
 	settleOwedPasses(t, r.w.pool, r.w.handlers...)
-	drainFixtureRank(t, r.w.pool, r.w.admission, r.w.dispatch, r.w.handlers...)
+	drainFixtureRank(t, r.w.pool, r.w.dispatchProject, r.w.dispatch, r.w.handlers...)
 }
 
 func (r *issueReconcileRig) repairsLogged(t *testing.T) []map[string]any {

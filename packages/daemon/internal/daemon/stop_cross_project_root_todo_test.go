@@ -326,7 +326,7 @@ func TestAStoppedLocalRootWhoseRecordShowsTodoRestartsOnItsOwnTodo(t *testing.T)
 	}
 	// The live OTHER daemon reads a delivery rank that names the queued root; this rig has no rank
 	// reader, so it seeds that decision.
-	seedFixtureRank(t, r.pool, "LEGION", nil, []string{xpRoot}, nil)
+	seedFixtureRank(t, r.pool, "LEGION")
 	r.pass()
 	if !r.slotted() {
 		t.Fatalf("%s after its re-admission and an admission pass holds no admission slot: %+v", xpRoot, r.issue())

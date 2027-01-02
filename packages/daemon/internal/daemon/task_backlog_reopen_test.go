@@ -576,7 +576,7 @@ func TestRosterRecoversMissedStopAndTodoBeforeStartingAReplacement(t *testing.T)
 	}
 
 	r.receive(r.move("in_progress"))
-	if err := r.w.readRankOrder(r.ctx); err != nil {
+	if err := r.w.readRankOrder(r.ctx, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.w.applyOwedAdmissionPass(r.ctx, "roster-replacement-slot", intake.OwedPass{Since: time.Now()}); err != nil {

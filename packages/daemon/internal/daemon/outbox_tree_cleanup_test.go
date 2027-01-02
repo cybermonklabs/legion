@@ -903,7 +903,7 @@ func TestAConfirmedTreeCleanupOwesThePassThatAdmitsItsReadmittedRoot(t *testing.
 		Type: "issue.updated", Status: "todo", StatusChanged: true, Title: root.Title, Rank: root.Rank, HandedOver: true}, w.handlers...); err != nil {
 		t.Fatalf("apply the todo: %v", err)
 	}
-	drainFixtureRank(t, pool, admission, client, w.handlers...)
+	drainFixtureRank(t, pool, "legion", client, w.handlers...)
 	if !strings.Contains(logs.String(), "admission waits for tree cleanup") {
 		t.Fatalf("the re-admission's passes logged no wait for the tree's cleanup, so the root was never passed over for it:\n%s", logs.String())
 	}
@@ -938,7 +938,7 @@ func TestAConfirmedTreeCleanupOwesThePassThatAdmitsItsReadmittedRoot(t *testing.
 	if owed, paid, _ := admission.OwedPasses(); owed <= paid {
 		t.Fatalf("the confirmed cleanup owes admission no pass (owed %d, paid %d): the root waiting for it waits for the next tick or sweep", owed, paid)
 	}
-	drainFixtureRank(t, pool, admission, client, w.handlers...)
+	drainFixtureRank(t, pool, "legion", client, w.handlers...)
 	if got := lifecycle(); got.Epoch != 2 || got.CleanupStarted {
 		t.Fatalf("the tree's lifecycle after the owed pass = %+v, want its epoch 2 opened by the root's promotion", got)
 	}

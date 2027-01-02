@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	legionclock "github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -31,41 +31,37 @@ func (w *workflowRuntime) readOrderForPass(ctx context.Context, limit time.Durat
 }
 
 // readRankOrder reads Dispatch's order of the project once, within limit where it is not 0. Where the read gives no order,
-// rereadRankOrder reads again.
-func (w *workflowRuntime) readRankOrder(ctx context.Context, limit time.Duration) error {
-	given, err := w.takeRankOrder(ctx, limit)
-	if !given {
-		select {
-		case w.rankWake <- struct{}{}:
-		default:
-		}
-	}
-	return err
-}
-
-// rereadRankOrder reads Dispatch's order of the project with a growing wait after a read that gave none, until one does.
-// It sets no limit but the client's own, so it also brings an answer that was too slow for a pass.
 func (w *workflowRuntime) rereadRankOrder(ctx context.Context) {
-	clock := w.rankClock
-	if clock == nil {
-		clock = legionclock.Real()
-	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-w.rankWake:
 		}
-		for failures, given := 1, false; !given; failures++ {
-			if clock.Sleep(ctx, backoff.Wait(rankRetryBase, failures)) != nil {
-				return
-			}
-			var err error
-			if given, err = w.takeRankOrder(ctx, 0); err != nil && ctx.Err() == nil {
-				w.log.Warn("could not read Dispatch's order of the project again", "failures", failures, "error", err)
-			}
+		w.readUntilOrdered(ctx)
+	}
+}
+
+// readUntilOrdered reads Dispatch's order of the project after a read that gave none, with a growing wait before each
+// read, until one gives an order. It sets no limit but the client's own, so it also brings an answer that was too slow
+// for a pass.
+func (w *workflowRuntime) readUntilOrdered(ctx context.Context) {
+	for failures, given := 1, false; !given; failures++ {
+		if w.orderClock().Sleep(ctx, backoff.Wait(rankRetryBase, failures)) != nil {
+			return
+		}
+		var err error
+		if given, err = w.takeRankOrder(ctx, 0); err != nil && ctx.Err() == nil {
+			w.log.Warn("could not read Dispatch's order of the project again", "failures", failures, "error", err)
 		}
 	}
+}
+
+func (w *workflowRuntime) orderClock() clock.Clock {
+	if w.rankClock == nil {
+		return clock.Real()
+	}
+	return w.rankClock
 }
 
 func (w *workflowRuntime) takeRankOrder(ctx context.Context, limit time.Duration) (given bool, err error) {
@@ -74,7 +70,7 @@ func (w *workflowRuntime) takeRankOrder(ctx context.Context, limit time.Duration
 	}
 	reading, cancel := ctx, context.CancelFunc(func() {})
 	if limit > 0 {
-		reading, cancel = context.WithTimeout(ctx, limit)
+		reading, cancel = w.orderClock().WithTimeout(ctx, limit)
 	}
 	work, err := w.dispatch.ProjectWork(reading, w.dispatchProject)
 	cancel()

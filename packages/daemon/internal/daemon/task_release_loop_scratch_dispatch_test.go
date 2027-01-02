@@ -189,7 +189,7 @@ func TestCancelledPlannerReleaseDoesNotRepeatOnScratchDispatch(t *testing.T) {
 		w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
 		w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
 		w.admission.UseTaskReader(func(issue string) { pending = append(pending, issue) })
-		if err := w.readRankOrder(ctx); err != nil {
+		if err := w.readRankOrder(ctx, 0); err != nil {
 			t.Fatal(err)
 		}
 		return w, queue

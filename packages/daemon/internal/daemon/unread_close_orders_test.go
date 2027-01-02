@@ -64,9 +64,9 @@ func (b unreadCloseOrdersBoard) IssueRow(ctx context.Context, issue string) (dis
 	return row, err
 }
 
-func (b unreadCloseOrdersBoard) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
+func (b unreadCloseOrdersBoard) ProjectWork(ctx context.Context, project string) (issues.ProjectWork, error) {
 	rows, err := b.ListIssues(ctx, project, nil)
-	return rankFromListing(project, returned, starting, holding, waiting, rows), err
+	return workOfListing(project, rows), err
 }
 
 func TestAnUnreadCloseDoesNotLeaveTheIssueWorkerRetrying(t *testing.T) {
@@ -125,7 +125,7 @@ func TestAnUnreadCloseDoesNotLeaveTheIssueWorkerRetrying(t *testing.T) {
 			admit := func() {
 				t.Helper()
 				r.pass()
-				drainFixtureRank(t, r.pool, r.w.admission, board, r.w.handlers...)
+				drainFixtureRank(t, r.pool, r.w.dispatchProject, board, r.w.handlers...)
 				r.settle()
 			}
 			list := func(boot bool) {
