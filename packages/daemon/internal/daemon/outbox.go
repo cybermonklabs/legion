@@ -1240,8 +1240,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	return err
 }
 
-func (r *outbox) superviseEffect(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) error {
-	done := r.supervise(ctx, row, payload)
+func (r *outbox) superviseEffect(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, read superviseRead) error {
+	done := r.supervise(ctx, row, payload, read)
 	var finished *finishedWith
 	if done != nil && !errors.As(done, &finished) {
 		return done
@@ -3051,6 +3051,7 @@ type roleMessageRead struct {
 	originalRole string
 	role         string
 	launch       store.SavedTaskLaunch
+	saved        *dispatch.WorkflowSnapshot
 	legacy       bool
 }
 
@@ -3071,16 +3072,52 @@ func (r *outbox) validateRoleMessage(ctx context.Context, row record.OutboxRow, 
 			read.check = &parsed
 		}
 	}
-	if read.check == nil || row.FirstPublish != nil && row.FirstPublish.TaskNoticeTarget.Session != "" {
+	if first := row.FirstPublish; first != nil && first.TaskNoticeTarget.Session != "" {
+		if first.TaskNoticeTarget.Attempt != "" {
+			return read, outboxkit.Verdict{}, nil
+		}
+		if read.check == nil {
+			return read, outboxkit.Verdict{}, errors.New("the saved CI notice target has no failed check")
+		}
+		snapshot, pull, err := r.currentTaskCheckFailure(ctx, row, read.originalRole, *read.check)
+		if err != nil {
+			return read, taskCheckFailureVerdict(err), err
+		}
+		read.saved = &snapshot
+		if read.check.Attempt == "" && snapshot.Plan != nil && !taskMergerRuns(snapshot, pull) {
+			_, named, err := selectTaskCheckFailureRecipient(ctx, r.pool, r.notices, snapshot, pull, read.check.Check)
+			if err != nil {
+				return read, outboxkit.Verdict{}, err
+			}
+			if named.Session != "" && named.EndedAt == nil && named.ExecutionEndedAt == nil {
+				seen, err := r.taskCheckInLaunchBrief(ctx, named, *read.check)
+				if err != nil && !errors.Is(err, errTaskBriefUnread) {
+					return read, outboxkit.Verdict{}, err
+				}
+				if seen {
+					done := finishTaskNotice(row, record.TaskNoticeTarget{
+						TaskLaunch: named.TaskLaunch, BindingID: named.BindingID, Session: named.Session, Role: string(named.Claim),
+					})
+					return read, outboxkit.Verdict{Drop: "the current task launch already received the failure"}, done
+				}
+			}
+		}
+		return read, outboxkit.Verdict{}, nil
+	}
+	if read.check == nil {
 		return read, outboxkit.Verdict{}, nil
 	}
 	role, launch, err := r.taskCheckFailureDelivery(ctx, row, read.originalRole, *read.check, read.legacy)
+	read.role, read.launch = role, launch
+	return read, taskCheckFailureVerdict(err), err
+}
+
+func taskCheckFailureVerdict(err error) outboxkit.Verdict {
 	var finished *finishedWith
 	if errors.As(err, &finished) {
-		return roleMessageRead{}, outboxkit.Verdict{Drop: "the failure no longer owes this role message"}, err
+		return outboxkit.Verdict{Drop: "the failure no longer owes this role message"}
 	}
-	read.role, read.launch = role, launch
-	return read, outboxkit.Verdict{}, err
+	return outboxkit.Verdict{}
 }
 
 func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload record.RoleMessage, read roleMessageRead) error {
@@ -3106,32 +3143,16 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			if check == nil {
 				return errors.New("the saved CI notice target has no failed check")
 			}
-			snapshot, pull, err := r.currentTaskCheckFailure(ctx, row, originalRole, *check)
-			if err != nil {
-				return err
-			}
-			if target.Attempt == "" && check.Attempt == "" && snapshot.Plan != nil && !taskMergerRuns(snapshot, pull) {
-				_, named, err := selectTaskCheckFailureRecipient(ctx, r.pool, r.notices, snapshot, pull, check.Check)
-				if err != nil {
+			if target.Attempt != "" {
+				if _, _, err := r.currentTaskCheckFailure(ctx, row, originalRole, *check); err != nil {
 					return err
 				}
-				if named.Session != "" && named.EndedAt == nil && named.ExecutionEndedAt == nil {
-					read, err := r.taskCheckInLaunchBrief(ctx, named, *check)
-					if err != nil && !errors.Is(err, errTaskBriefUnread) {
-						return err
-					}
-					if read {
-						return finishTaskNotice(row, record.TaskNoticeTarget{
-							TaskLaunch: named.TaskLaunch, BindingID: named.BindingID, Session: named.Session, Role: string(named.Claim),
-						})
-					}
-				}
 			}
-			_, err = r.sendPublication(ctx, row, notify.RoleTopicPrefix+target.Role, *first,
+			_, err := r.sendPublication(ctx, row, notify.RoleTopicPrefix+target.Role, *first,
 				json.RawMessage(first.Payload), false, nil)
 			vacant := errors.Is(err, notify.ErrNoHolder) && errors.Is(err, notify.ErrPublishRefused)
 			if target.Attempt == "" && check.Attempt == "" && (vacant || errors.Is(err, errTaskNoticeHeldByAnotherSession)) {
-				released, releaseErr := r.releaseReportedTaskNotice(ctx, row, target, snapshot)
+				released, releaseErr := r.releaseReportedTaskNotice(ctx, row, target, *read.saved)
 				if releaseErr != nil {
 					return releaseErr
 				}
@@ -4085,7 +4106,7 @@ func (r *outbox) owedRowDropped(ctx context.Context, issue string, payload recor
 	return nil
 }
 
-func (r *outbox) handOffImportedWorkerStart(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (bool, error) {
+func (r *outbox) readImportedWorkerStart(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (bool, error) {
 	if payload.Op != "start" || payload.Task == "" || payload.PlanTask == "" || payload.Entry <= 0 || payload.Phase == "" ||
 		payload.Role == claim.RoleArchitect || payload.Role == claim.RoleMerger || payload.OwnerStep != nil ||
 		!workflowStart(payload) || payload.Phase == phase.Retro || payload.RetroRun != 0 || payload.RetroWake || payload.AfterSignOff ||
@@ -4121,22 +4142,87 @@ func (r *outbox) handOffImportedWorkerStart(ctx context.Context, row record.Outb
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
-	if err != nil {
-		return true, err
+	if err == nil && !ready {
+		return false, wait.Routine(wait.Errorf("archived start %d waits for the task import and reports of %s", row.ID, row.Issue))
 	}
-	if !ready {
-		return true, wait.Routine(wait.Errorf("archived start %d waits for the task import and reports of %s", row.ID, row.Issue))
-	}
-	if r.readAffectedIssue == nil {
-		return true, errors.New("outbox has no current issue reader for an imported worker start")
-	}
-	if err := r.readAffectedIssue(ctx, row.Issue); err != nil {
-		return true, err
-	}
-	return true, r.owedRowDropped(ctx, row.Issue, payload)
+	return ready, err
 }
 
-func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (runErr error) {
+type superviseRead struct {
+	issue    record.Issue
+	token    claim.Token
+	slot     claim.Agent
+	step     superviseStep
+	machine  *supervise.Machine
+	release  func()
+	retained *retainedWaitStart
+	imported bool
+}
+
+func (r *outbox) validateSuperviseEffect(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (superviseRead, outboxkit.Verdict, error) {
+	var read superviseRead
+	if payload.FirstMessage {
+		return read, outboxkit.Verdict{}, nil
+	}
+	var err error
+	read.retained, err = r.readRetainedWaitWord(ctx, row, payload)
+	if read.retained != nil || err != nil {
+		return read, outboxkit.Verdict{}, err
+	}
+	read.imported, err = r.readImportedWorkerStart(ctx, row, payload)
+	if read.imported || err != nil {
+		return read, outboxkit.Verdict{}, err
+	}
+	if r.supervisor == nil {
+		return read, outboxkit.Verdict{}, errors.New("supervise executor has no claim supervisor")
+	}
+	if payload.Op == "pause_stop" {
+		return read, outboxkit.Verdict{}, nil
+	}
+	read.issue, err = r.issue(ctx, row.Issue)
+	if err != nil {
+		return read, outboxkit.Verdict{}, err
+	}
+	var whyLookEnded string
+	if payload.Op == "start" && payload.CheckLook > 0 {
+		if whyLookEnded, err = r.whyLookStartActsNot(ctx, row, payload, read.issue); err != nil {
+			return read, outboxkit.Verdict{}, err
+		}
+	}
+	read.token, read.slot, err = claim.ResolveSlot(r.project, row.Issue, payload.Role, payload.Claim)
+	if err != nil {
+		return read, outboxkit.Verdict{}, fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
+	}
+	if err := r.waitForMarkedMergerStart(ctx, row, read.issue, payload, read.token); err != nil {
+		return read, outboxkit.Verdict{}, err
+	}
+	if payload.Op == "tree_close" || payload.Op == "retire_look" || payload.Op == "end_session" && payload.Tree != read.issue.Tree {
+		return read, outboxkit.Verdict{}, nil
+	}
+	read.machine, read.release, _, err = r.supervisor.MachineOf(ctx, read.token)
+	if err != nil {
+		return read, outboxkit.Verdict{}, fmt.Errorf("read claim %s: %w", read.token, err)
+	}
+	var act bool
+	read.step, act, err = r.readSuperviseStep(ctx, row, payload, read.issue, read.token, whyLookEnded)
+	if act && err == nil {
+		return read, outboxkit.Verdict{}, nil
+	}
+	if read.release != nil {
+		read.release()
+	}
+	if err != nil {
+		return superviseRead{}, outboxkit.Verdict{}, err
+	}
+	if r.releaseOutsideForTeam != nil && payload.Op == "issue_close" {
+		if err := r.releaseOutsideForTeam(ctx, row, false); err != nil {
+			return superviseRead{}, outboxkit.Verdict{}, err
+		}
+	}
+	return superviseRead{}, outboxkit.Verdict{Drop: "the supervise request no longer applies"}, r.settleKept(ctx, row, payload, false)
+}
+
+func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, read superviseRead) (runErr error) {
 	var releasedOutside bool
 	if r.releaseOutsideForTeam != nil && (payload.Op == "issue_close" || payload.Op == "tree_close") {
 		defer func() {
@@ -4151,35 +4237,22 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		return r.readAffectedIssue(ctx, row.Issue)
 	}
-	if ended, err := r.retainedWaitWord(ctx, row, payload); ended || err != nil {
-		return err
+	if read.retained != nil {
+		return r.retainedWaitWord(ctx, row, payload, read.retained)
 	}
-	if handed, err := r.handOffImportedWorkerStart(ctx, row, payload); handed || err != nil {
-		return err
-	}
-	if r.supervisor == nil {
-		return errors.New("supervise executor has no claim supervisor")
+	if read.imported {
+		if r.readAffectedIssue == nil {
+			return errors.New("outbox has no current issue reader for an imported worker start")
+		}
+		if err := r.readAffectedIssue(ctx, row.Issue); err != nil {
+			return err
+		}
+		return r.owedRowDropped(ctx, row.Issue, payload)
 	}
 	if payload.Op == "pause_stop" {
 		return r.pauseStop(ctx, row, payload)
 	}
-	issue, err := r.issue(ctx, row.Issue)
-	if err != nil {
-		return err
-	}
-	var whyLookEnded string
-	if payload.Op == "start" && payload.CheckLook > 0 {
-		if whyLookEnded, err = r.whyLookStartActsNot(ctx, row, payload, issue); err != nil {
-			return err
-		}
-	}
-	token, targetSlot, err := claim.ResolveSlot(r.project, row.Issue, payload.Role, payload.Claim)
-	if err != nil {
-		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
-	}
-	if err := r.waitForMarkedMergerStart(ctx, row, issue, payload, token); err != nil {
-		return err
-	}
+	issue, token, targetSlot := read.issue, read.token, read.slot
 	if payload.Op == "tree_close" && payload.Tree == issue.Tree {
 		if handled, err := r.reservedTreeClose(ctx, row, payload, token); handled || err != nil {
 			releasedOutside = handled && err == nil
@@ -4195,18 +4268,31 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	if payload.Op == "retire_look" {
 		return r.retireLookTask(ctx, row, payload, issue, token)
 	}
-	machine, release, found, err := r.supervisor.MachineOf(ctx, token)
-	if err != nil {
-		return fmt.Errorf("read claim %s: %w", token, err)
+	machine, checked := read.machine, read.step
+	if read.release != nil {
+		defer read.release()
 	}
-	if release != nil {
-		defer release()
+	if payload.Op == "tree_close" {
+		var release func()
+		var err error
+		machine, release, _, err = r.supervisor.MachineOf(ctx, token)
+		if err != nil {
+			return fmt.Errorf("read claim %s: %w", token, err)
+		}
+		if release != nil {
+			defer release()
+		}
+		var act bool
+		checked, act, err = r.readSuperviseStep(ctx, row, payload, issue, token, "")
+		if err != nil || !act {
+			return err
+		}
 	}
-	checked, act, err := r.validateSupervise(ctx, row, payload, issue, token, whyLookEnded)
-	if err != nil || !act {
-		return err
-	}
+	found := machine != nil
 	payload, roleRun := checked.payload, checked.roleRun
+	if payload.Op == "retire_task" {
+		return r.retireStoppedTask(ctx, row, payload, issue, token)
+	}
 	if payload.Tree != issue.Tree {
 		return fmt.Errorf("supervise row %d tree %s does not match issue %s tree %s", row.ID, payload.Tree, issue.Key, issue.Tree)
 	}
@@ -4685,30 +4771,30 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	}
 }
 
-type superviseRead struct {
+type superviseStep struct {
 	payload record.SuperviseRequest
 	roleRun record.Run
 }
 
-func (r *outbox) validateSupervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token, whyLookEnded string) (superviseRead, bool, error) {
+func (r *outbox) readSuperviseStep(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token, whyLookEnded string) (superviseStep, bool, error) {
 	var roleRun record.Run
 	switch {
 	case whyLookEnded != "":
 		started, run, err := r.releaseStoppedInRun(ctx, token, payload, issue, "production check start finishes without acting",
 			"serves a look that does not hold", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook, "why", whyLookEnded)
 		if err != nil || !run {
-			return superviseRead{}, false, err
+			return superviseStep{}, false, err
 		}
 		payload = started
 	case checkWaitStart(payload):
-		return superviseRead{}, false, r.finishCheckerWake(row, issue.Key, token, "the daemon starts no production look")
+		return superviseStep{}, false, r.finishCheckerWake(row, issue.Key, token, "the daemon starts no production look")
 	case payload.RetroRun > 0:
 		if holds, err := r.retroHolds(ctx, row, payload, issue, token); err != nil || !holds {
-			return superviseRead{}, false, err
+			return superviseStep{}, false, err
 		}
 	case payload.RetroWake:
 		if holds, err := r.retroWakeHolds(ctx, row, payload, issue); err != nil || !holds {
-			return superviseRead{}, false, err
+			return superviseStep{}, false, err
 		}
 	default:
 		current := issue.GenerationOf(payload.Op, payload.Role)
@@ -4720,15 +4806,15 @@ func (r *outbox) validateSupervise(ctx context.Context, row record.OutboxRow, pa
 				"serves an earlier generation", "row", row.ID, "issue", issue.Key, "generation", payload.Generation, "current", current, "op", payload.Op,
 				"role", payload.Role)
 			if err != nil {
-				return superviseRead{}, false, err
+				return superviseStep{}, false, err
 			}
 			if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil || !run {
-				return superviseRead{}, false, err
+				return superviseStep{}, false, err
 			}
 			payload = started
 		}
 		if payload.Op == "retire_task" {
-			return superviseRead{}, false, r.retireStoppedTask(ctx, row, payload, issue, token)
+			return superviseStep{payload: payload}, true, nil
 		}
 		if payload.Phase != "" {
 			var stands bool
@@ -4737,13 +4823,13 @@ func (r *outbox) validateSupervise(ctx context.Context, row record.OutboxRow, pa
 				stands, err = outboxStartStands(ctx, tx, r.records, issue.Key, token, payload)
 				return err
 			}); err != nil {
-				return superviseRead{}, false, fmt.Errorf("read whether the step of outbox row %d of %s stands: %w", row.ID, issue.Key, err)
+				return superviseStep{}, false, fmt.Errorf("read whether the step of outbox row %d of %s stands: %w", row.ID, issue.Key, err)
 			}
 			if !stands {
 				started, run := r.releaseStoppedStart(token, payload, issue, "serves a phase the issue has left",
 					"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "current", issue.Phase, "role", payload.Role)
 				if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil || !run {
-					return superviseRead{}, false, err
+					return superviseStep{}, false, err
 				}
 				payload = started
 			}
@@ -4751,36 +4837,36 @@ func (r *outbox) validateSupervise(ctx context.Context, row record.OutboxRow, pa
 		if payload.OwnerStep != nil {
 			runs, err := r.ownerStepRuns(ctx, issue.Key, *payload.OwnerStep)
 			if err != nil {
-				return superviseRead{}, false, err
+				return superviseStep{}, false, err
 			}
 			if !runs {
 				r.log.Info("outbox start of an owner step whose acceptance no longer runs; finished without acting", "row", row.ID, "issue", issue.Key,
 					"run", *payload.OwnerStep, "role", payload.Role)
-				return superviseRead{}, false, r.owedRowDropped(ctx, issue.Key, payload)
+				return superviseStep{}, false, r.owedRowDropped(ctx, issue.Key, payload)
 			}
 		}
 		if payload.Entry > 0 && payload.Phase != "" {
 			entry, running, err := r.startEntry(ctx, issue, payload.Role, token)
 			if err != nil {
-				return superviseRead{}, false, err
+				return superviseStep{}, false, err
 			}
 			roleRun = running
 			if !entryHolds(payload.Entry, entry) {
 				started, run := r.releaseStoppedStart(token, payload, issue, "serves an entry its role has left",
 					"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "entry", payload.Entry, "current", entry, "role", payload.Role)
 				if err := r.owedRowDropped(ctx, issue.Key, payload); err != nil || !run {
-					return superviseRead{}, false, err
+					return superviseStep{}, false, err
 				}
 				payload = started
 			}
 			if !retroStartTaskHolds(payload, roleRun) {
 				r.log.Info("outbox retro start names another task than its claim's run; finished without acting", "row", row.ID, "issue", issue.Key,
 					"task", payload.PlanTask, "runTask", roleRun.Ref.Task().String(), "entry", payload.Entry, "role", payload.Role)
-				return superviseRead{}, false, r.owedRowDropped(ctx, issue.Key, payload)
+				return superviseStep{}, false, r.owedRowDropped(ctx, issue.Key, payload)
 			}
 		}
 	}
-	return superviseRead{payload: payload, roleRun: roleRun}, true, nil
+	return superviseStep{payload: payload, roleRun: roleRun}, true, nil
 }
 
 func claimToStop(machine *supervise.Machine) (supervise.Claim, bool) {

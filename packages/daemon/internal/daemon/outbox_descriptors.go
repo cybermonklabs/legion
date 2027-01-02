@@ -19,7 +19,7 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 	recordWrite := outboxkit.Retry{Permanent: recordRefused, RouteWait: true}
 	stateEvent := outboxkit.Retry{Permanent: stateEventRefused}
 	return []outboxkit.Entry{
-		ownedEffect(r.superviseEffect, none),
+		validated(r, r.validateSuperviseEffect, r.superviseEffect, none),
 		ownedEffect(r.suspendIssue, none),
 		ownedEffect(r.linger, none),
 		validated(r, r.validateWorkspaceRemove, r.removeWorkspace, none),

@@ -14,6 +14,33 @@ TASK_LIFECYCLE_TESTS = [
     "TestTheRequiredPassClosesTheBoundChildOnce",
 ]
 
+_OUTBOX_DESCRIPTOR_TESTS = [
+    "TestACapPromptToAnOverClaimEndsAtOnceHeldOrEvicted",
+    "TestADeadlineOfAWaitThatCanNeverBeCurrentAgainFinishes",
+    "TestAGateSeedAnswersAGateWaitOnlyWhenTheRequestIsWithTheAgent",
+    "TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue",
+    "TestAnOldHeadNoticeDoesNotReachOrDelayItsReturningChecker",
+    "TestAParkedTaskEndWhoseIssueIsGoneComesBackWithoutStoppingTheBootAndRunsAsAnyEndOfAGoneIssue",
+    "TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead",
+    "TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce",
+    "TestAStaleRowIsDroppedByItsValidator",
+    "TestAStatusRowDroppedWhileItWaitsOnTheLockRunsNothing",
+    "TestATaskEndTheListenerRefusesStaysQueued",
+    "TestATaskEndWhoseArchitectWillNotHoldItsRoleAgainStaysQueued",
+    "TestATaskEndWhoseReplyWasLostGoesAgainToTheArchitectItWasSentTo",
+    "TestATaskEndWhoseReplyWasLostKeepsItsPlaceAtTheArchitectItWasSentTo",
+    "TestATaskEndWhoseReplyWasLostWaitsWhileTheClaimItWasSentToDoesNotHoldItsSession",
+    "TestAWorkspaceRemovalOfATreeTheIssueLeftActsOnNothing",
+    "TestEveryEffectKindHasOneDescriptor",
+    "TestOutboxTaskEndReplaysToItsActualMailbox",
+    "TestPodUpdateAskForARoundTheClaimLeftPublishesNothing",
+    "TestSuperviseDropsStaleRowsAmongCurrentRows",
+    "TestTaskImportWakesTheEarlierWorkerAtItsRetainedDeadline",
+    "TestTheDaemonEndsAnExpiredOrARefusedNotice",
+    "TestTheWordOfARetainedWaitStartsNoWorkerOfAnImportedTask",
+    "TestVerificationNoticeHandlesDispatchReadErrors",
+]
+
 _PLUGIN_PACK = [
     "TestTheAgentModelCheckOnTheRealOhMyPi",
     "TestTheGateTakesNoOverlayFromTheHomesEnvFile",
@@ -136,32 +163,6 @@ _ATTESTATION = {
     "daemon_joined_checks_first_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputFirst",
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
 }
-
-_OUTBOX_DESCRIPTOR_TESTS = [
-    "TestACapPromptToAnOverClaimEndsAtOnceHeldOrEvicted",
-    "TestADeadlineOfAWaitThatCanNeverBeCurrentAgainFinishes",
-    "TestAGateSeedAnswersAGateWaitOnlyWhenTheRequestIsWithTheAgent",
-    "TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue",
-    "TestAnOldHeadNoticeDoesNotReachOrDelayItsReturningChecker",
-    "TestAParkedTaskEndWhoseIssueIsGoneComesBackWithoutStoppingTheBootAndRunsAsAnyEndOfAGoneIssue",
-    "TestAPendingBasisSeedNoStepWaitsOnEndsWithoutARead",
-    "TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce",
-    "TestAStaleRowIsDroppedByItsValidator",
-    "TestAStatusRowDroppedWhileItWaitsOnTheLockRunsNothing",
-    "TestATaskEndTheListenerRefusesStaysQueued",
-    "TestATaskEndWhoseArchitectWillNotHoldItsRoleAgainStaysQueued",
-    "TestATaskEndWhoseReplyWasLostGoesAgainToTheArchitectItWasSentTo",
-    "TestATaskEndWhoseReplyWasLostKeepsItsPlaceAtTheArchitectItWasSentTo",
-    "TestATaskEndWhoseReplyWasLostWaitsWhileTheClaimItWasSentToDoesNotHoldItsSession",
-    "TestAWorkspaceRemovalOfATreeTheIssueLeftActsOnNothing",
-    "TestEveryEffectKindHasOneDescriptor",
-    "TestOutboxTaskEndReplaysToItsActualMailbox",
-    "TestPodUpdateAskForARoundTheClaimLeftPublishesNothing",
-    "TestTaskImportWakesTheEarlierWorkerAtItsRetainedDeadline",
-    "TestTheDaemonEndsAnExpiredOrARefusedNotice",
-    "TestTheWordOfARetainedWaitStartsNoWorkerOfAnImportedTask",
-    "TestVerificationNoticeHandlesDispatchReadErrors",
-]
 
 PART_TESTS = (
     _PLUGIN_PACK

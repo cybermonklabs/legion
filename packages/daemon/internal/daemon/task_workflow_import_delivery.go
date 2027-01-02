@@ -170,20 +170,26 @@ func (r *outbox) tellRetainedWorker(ctx context.Context, row record.OutboxRow, p
 	return true, nil
 }
 
-func (r *outbox) retainedWaitWord(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (bool, error) {
+type retainedWaitStart struct {
+	plan    *dispatch.TaskImportPlan
+	attempt *dispatch.TaskImportAttempt
+	session string
+}
+
+func (r *outbox) readRetainedWaitWord(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (*retainedWaitStart, error) {
 	if payload.Op != "start" || payload.WaitID == "" || payload.Role == claim.RoleArchitect {
-		return false, nil
+		return nil, nil
 	}
 	stage, err := store.ReadTaskWorkflowImport(ctx, r.pool, row.Issue)
 	if err != nil || stage.ID == "" {
-		return false, err
+		return nil, err
 	}
 	if !stage.Imported {
-		return true, wait.Routine(wait.Errorf("the word of wait %s waits for the task import of %s", payload.WaitID, row.Issue))
+		return nil, wait.Routine(wait.Errorf("the word of wait %s waits for the task import of %s", payload.WaitID, row.Issue))
 	}
 	var converted dispatch.TaskWorkflowImport
 	if err := json.Unmarshal(stage.Payload, &converted); err != nil {
-		return true, err
+		return nil, err
 	}
 	run, err := store.ReadOnly(ctx, r.pool, "read the run of a retained wait", func(ctx context.Context, tx pgx.Tx) (store.LegacyTaskRun, error) {
 		var run store.LegacyTaskRun
@@ -199,16 +205,26 @@ func (r *outbox) retainedWaitWord(ctx context.Context, row record.OutboxRow, pay
 		return run, err
 	})
 	if err != nil {
-		return true, err
+		return nil, err
 	}
-	var told bool
+	read := &retainedWaitStart{}
 	attempt := findImportAttempt(converted.Attempts, run.ID(row.Issue))
 	if run.Wait != nil && attempt != nil && len(attempt.Launches) != 0 && converted.Plan != nil {
-		if told, err = r.tellRetainedWorker(ctx, row, *converted.Plan, *attempt, payload.WaitID, run.Wait.Session, payload.Task); err != nil {
-			return true, err
+		read.plan, read.attempt, read.session = converted.Plan, attempt, run.Wait.Session
+	}
+	return read, nil
+}
+
+func (r *outbox) retainedWaitWord(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, read *retainedWaitStart) error {
+	var told bool
+	if read.plan != nil {
+		var err error
+		told, err = r.tellRetainedWorker(ctx, row, *read.plan, *read.attempt, payload.WaitID, read.session, payload.Task)
+		if err != nil {
+			return err
 		}
 	}
 	r.log.Info("outbox word of a wait from before the task import; nothing was started", "row", row.ID, "issue", row.Issue,
 		"wait", payload.WaitID, "role", payload.Role, "told", told)
-	return true, nil
+	return nil
 }

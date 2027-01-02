@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	outboxkit "github.com/sjawhar/legion/daemon/internal/outbox"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -114,6 +115,7 @@ func TestAStaleRowIsDroppedByItsValidator(t *testing.T) {
 		payload record.OutboxPayload
 		state   dispatch.CloseState
 		check   *record.TaskCheckFailure
+		saved   bool
 		posted  bool
 	}{
 		{name: "pending basis no longer awaited", payload: basisSeedPending(1)},
@@ -159,6 +161,12 @@ func TestAStaleRowIsDroppedByItsValidator(t *testing.T) {
 			check:   &record.TaskCheckFailure{Repository: "acme/widgets", Pull: 42, Head: "1234", Check: "ci"},
 		},
 		{
+			name:    "saved role message without an attempt for a superseded head",
+			payload: record.RoleMessage{Role: "legion-legion-1-architect", Body: "A required check failed."},
+			check:   &record.TaskCheckFailure{Repository: "acme/widgets", Pull: 42, Head: "1234", Check: "ci"},
+			saved:   true,
+		},
+		{
 			name:    "person deadline no longer awaited",
 			payload: record.WaitDue{ID: "person-wait-1", DeclarationEvent: 42},
 		},
@@ -170,6 +178,14 @@ func TestAStaleRowIsDroppedByItsValidator(t *testing.T) {
 			issue := noticeTree(t, pool, records, false)
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, issue.Key, tc.payload, time.Now()))
 			row.TaskCheckFailure = tc.check
+			if tc.saved {
+				row.FirstPublish = &record.FirstPublish{
+					DedupeKey:        record.OutboxPublishKey(row.ID, row.CreatedAt),
+					Message:          "A required check failed.",
+					Payload:          `"A required check failed."`,
+					TaskNoticeTarget: record.TaskNoticeTarget{Session: "previous-architect", Role: "legion-legion-1-architect"},
+				}
+			}
 			client := staleEffectDispatch{close: tc.state}
 			if tc.posted {
 				client.post = &dispatch.NoticeBody{ByWriter: true, Body: "The branch is ready.\n" + record.MessageMarker(row.ID)}
@@ -191,6 +207,55 @@ func TestAStaleRowIsDroppedByItsValidator(t *testing.T) {
 				t.Fatalf("stale %s row %d did not settle", row.Kind, row.ID)
 			}
 		})
+	}
+}
+
+func TestSuperviseDropsStaleRowsAmongCurrentRows(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	issue := noticeTree(t, pool, records, false)
+	issue.Generation = 2
+	putOutboxIssue(t, pool, records, issue)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	logs, log := watchedLog()
+	var executed []int64
+	runner := &outbox{
+		pool: pool, records: records, supervisor: sup, trees: outboxTreeStore(t, pool, issue.Tree),
+		project: "legion", now: time.Now, log: log,
+		beforeExecute: func(row record.OutboxRow) { executed = append(executed, row.ID) },
+	}
+	for _, tc := range []struct {
+		op         record.SuperviseOp
+		generation uint64
+		phase      phase.Phase
+		drop       string
+	}{
+		{op: "step_stop", generation: 1, drop: "earlier generation"},
+		{op: "step_stop", generation: 2},
+		{op: "start", generation: 2, phase: phase.Reviewing, drop: "phase the issue has left"},
+		{op: "step_stop", generation: 2},
+	} {
+		row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{
+			Op: tc.op, Tree: issue.Tree, Role: claim.RoleReviewer, Phase: tc.phase, Generation: tc.generation,
+		}, time.Now()))
+		beforeRuns, beforeLog := len(executed), len(logs.String())
+		if err := runner.execute(ctx, row); err != nil {
+			t.Fatalf("run row %d (%s, generation %d, phase %s): %v", row.ID, tc.op, tc.generation, tc.phase, err)
+		}
+		runner.settle(ctx, row, nil)
+		if _, kept := outboxRowOf(t, pool, row.ID); kept {
+			t.Fatalf("supervise row %d did not settle", row.ID)
+		}
+		if tc.drop == "" {
+			if !slices.Equal(executed[beforeRuns:], []int64{row.ID}) {
+				t.Fatalf("current supervise row %d did not execute: %v", row.ID, executed[beforeRuns:])
+			}
+		} else if marks := logs.String()[beforeLog:]; len(executed) != beforeRuns ||
+			!strings.Contains(marks, "outbox row dropped by its validator") || !strings.Contains(marks, tc.drop) {
+			t.Fatalf("stale supervise row %d (%s) reached execution or lacked a validator drop: %s", row.ID, tc.drop, marks)
+		}
 	}
 }
 
