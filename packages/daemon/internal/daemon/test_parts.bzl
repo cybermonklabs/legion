@@ -139,6 +139,7 @@ _MARK_LAUNCH = [
 # small test's 60 s on a busy runner. In a shard of daemon_test, such a test can start after most of the
 # shard's time is gone. So each has a part of its own.
 _ATTESTATION = {
+    "daemon_custom_merge_plan_test": "TestAnEditedCustomPlanStartsItsMergeTaskAndRetroTogether",
     "daemon_custom_plan_roles_test": "TestSelectedCustomPlanRolesAttestTheImplementation",
     "daemon_custom_repository_roles_refused_test": "TestSelectedCustomRepositoryRolesThatCannotLaunchAreRefused",
     "daemon_custom_repository_roles_test": "TestSelectedCustomRepositoryRolesAttestTheImplementation",

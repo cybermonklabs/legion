@@ -1416,6 +1416,7 @@ func TestUnplannedIssueRunsTheDefaultTasksInOrder(t *testing.T) {
 			return strings.HasPrefix(line, "Work on task ") && strings.HasSuffix(line, " of "+r.key+" as acceptance.")
 		}
 	})
+	startedAt := recordProcessStarts(r)
 	base := r.repo.Head(t, "main")
 	approveTypedPlan(r)
 	view := func() dispatch.WorkflowSnapshot { return readTypedPlan(t, client, r.key) }
@@ -1499,23 +1500,41 @@ func TestUnplannedIssueRunsTheDefaultTasksInOrder(t *testing.T) {
 	receipt := pass(accept, "The architect accepted the change.", "")
 	requireAttestationResult(t, view(), "acceptance", receipt)
 
+	accepted := attestationAttempt(t, view(), receipt.Run).Report
+	if accepted == nil || accepted.ReceivedAt == nil {
+		t.Fatalf("Dispatch kept no receipt time for acceptance %s: %+v", receipt.ID, accepted)
+	}
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the launcher to start a merger and a retro after acceptance", func() bool {
+		return taskRoleRuntimeStarts(r, claim.RoleMerger) != 0 && taskRoleRuntimeStarts(r, claim.RoleRetro) != 0
+	})
+	implementation := typedPlanSlot(t, view(), "implementer").Key
 	for _, role := range []claim.Role{claim.RoleMerger, claim.RoleRetro} {
 		var ids []string
 		for _, slot := range view().Tasks {
-			if slot.Role == string(role) && (slot.Ready || slot.LaunchReady || slot.Attempt != "") {
+			if slot.Role == string(role) && slot.Serves != nil && *slot.Serves == implementation {
 				ids = append(ids, slot.ID)
 			}
 		}
 		if len(ids) != 1 {
-			t.Fatalf("acceptance released %d %s tasks, want one: %v", len(ids), role, ids)
+			t.Fatalf("a %s process started, but the standard plan has %d %s tasks for the implementation, want one: %v", role, len(ids), role, ids)
 		}
 		duty := takeAttestationTask(r, client, ids[0], role, head, pull)
 		after := view()
 		started := taskAttempts(after, ids[0])
-		accepted := attestationAttempt(t, after, receipt.Run).Report
 		if len(started) != 1 || len(started[0].Launches) != 1 || duty.start.Launch != 1 ||
-			accepted == nil || accepted.ReceivedAt == nil || started[0].StartedAt == nil || started[0].StartedAt.Before(*accepted.ReceivedAt) {
+			started[0].StartedAt == nil || started[0].StartedAt.Before(*accepted.ReceivedAt) {
 			t.Fatalf("%s must start once after acceptance: attempts %+v, acceptance %+v", role, started, accepted)
+		}
+		if !slices.ContainsFunc(started[0].Inputs, func(input dispatch.WorkflowInput) bool { return input.Attempt == receipt.Run }) {
+			t.Fatalf("the %s task does not depend on acceptance %s: inputs %+v", role, receipt.Run, started[0].Inputs)
+		}
+		if at, found := startedAt(duty.worker.token); !found || at.Before(*accepted.ReceivedAt) {
+			t.Fatalf("the launcher started the %s process at %v (found %t), before acceptance at %v", role, at, found, *accepted.ReceivedAt)
+		}
+	}
+	for _, role := range []claim.Role{claim.RoleMerger, claim.RoleRetro} {
+		if starts := taskRoleRuntimeStarts(r, role); starts != 1 {
+			t.Fatalf("the launcher started the %s %d times, want once after acceptance", role, starts)
 		}
 	}
 }
