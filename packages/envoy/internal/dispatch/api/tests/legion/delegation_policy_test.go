@@ -399,7 +399,7 @@ func TestAGrantByAQueryKeyHoldsForThatKeyAndValueAlone(t *testing.T) {
 	}
 
 	granting := serve(func(policy *routing.Policy) { policy.DelegationReadQuery = dryRunGrant })
-	for index, query := range []string{"", "dry_run=false", "dry_run=1", "dry_run=true&dry_run=true", "dry_run=true&dry_run=false", "dry_run=true&other=%zz"} {
+	for index, query := range []string{"", "dry_run=", "dry_run=false", "dry_run=1", "dry_run=TRUE", "Dry_Run=true", "dry_run=true&dry_run=true", "dry_run=true&dry_run=false", "dry_run=true&other=%zz"} {
 		t.Run("refused with the query "+query, func(t *testing.T) {
 			key := fmt.Sprintf("grant-by-query-refused-%d", index)
 			requireDelegationRefusal(t, "the write", send(granting, "ACME", query, key))

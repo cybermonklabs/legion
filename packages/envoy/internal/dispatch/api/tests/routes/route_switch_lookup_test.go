@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type lookedUpPost struct {
@@ -82,7 +83,11 @@ func newLookUpRigOn(t *testing.T, on *switchRig) *lookUpRig {
 	vote.Handler = ran
 	comment := testserver.ServedRow(t, rig.Served, http.MethodPost, "/issues/{key}/comments")
 	missing := []apicode.Refusal{{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound}}
-	rig.entries = []core.RouteRowForTest{note, tried}
+	granted, delegated := note, vote
+	granted.Pattern, granted.ResultsScope, granted.Query = "/issues/{key}/made-up-remarks", false, switchedQuery{}
+	granted.DelegationReadQuery = routing.QueryGrant{Key: "dry_run", Value: "true"}
+	delegated.Delegation = routing.DelegationIssueComment
+	rig.entries = []core.RouteRowForTest{note, tried, granted}
 	found := map[string]string{"key": "key"}
 	lookUp := func(names ...string) core.CaseChoice {
 		return core.CaseChoice{Fields: []string{"id"}, Finds: []string{"key"}, Names: names,
@@ -116,6 +121,14 @@ func newLookUpRigOn(t *testing.T, on *switchRig) *lookUpRig {
 			"vote": {Entry: vote, Path: found, Takes: []string{"id"}},
 		},
 		DryRun: core.Cases{"note": {Entry: tried, Path: found, Takes: []string{"id"}}},
+	}, core.RouteRowForTest{
+		Method: http.MethodPost, Pattern: "/made-up-remarks", Versions: core.OnlyV2ForAPI,
+		Query: switchedQuery{}, Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: lookedUpPost{}}, Shape: note.Shape,
+		Refusals: missing, By: lookUp("note", "vote"),
+		Cases: core.Cases{
+			"note": {Entry: granted, Path: found, Takes: []string{"id"}},
+			"vote": {Entry: delegated, Path: found, Takes: []string{"id"}},
+		},
 	})
 	return rig
 }
@@ -194,7 +207,8 @@ func TestALookUpOfTheCaseTellsNoCallerWhatTheAddressOfTheCaseHid(t *testing.T) {
 // The look-up of a case sees what its caller sees, and for a write by a token for results or a
 // delegated one the project of that token alone, which is where the scope gate of the entry lets it
 // write. A delegated token keeps its caller's view where a case that the request can reach states
-// DelegationRead. What it doesn't see is a missing thing, whatever else the request says.
+// DelegationRead, or the grant of a query key that the request sends. What it doesn't see is a missing
+// thing, whatever else the request says.
 func TestALookUpSeesWhatItsCallerSeesAndALimitedTokenItsProjectAlone(t *testing.T) {
 	t.Parallel()
 	rig := newLookUpRigOn(t, newSwitchRigServing(t, testserver.TestServerOptions{Register: apptest.RegisterModules}, apitest.ServeDelegationForTest))
@@ -232,6 +246,8 @@ func TestALookUpSeesWhatItsCallerSeesAndALimitedTokenItsProjectAlone(t *testing.
 	ofAVote := write{note.old, note.switched, map[string]any{"text": "Hello.", "weight": 2}}
 	try := write{"/made-up-notes/dry-run", note.switched + "?dry_run=true", note.body}
 	comment := write{"/comments", "/api/v2/made-up-comments", map[string]any{"body": "Hello."}}
+	remark := write{"/made-up-remarks", "/api/v2/made-up-remarks", note.body}
+	tryRemark := write{remark.old + "?dry_run=true", remark.switched + "?dry_run=true", note.body}
 	issues := map[string]string{openNote: rig.issue, hiddenNote: rig.other, otherNote: rig.third}
 	send := func(handler http.Handler, token, target string, body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
@@ -256,6 +272,7 @@ func TestALookUpSeesWhatItsCallerSeesAndALimitedTokenItsProjectAlone(t *testing.
 		{"a token for results at a thing of its private project, which its person does not see", results, note, hiddenNote},
 		{"a delegated token at a thing of its project", delegated(lookedUpThird, third), comment, otherNote},
 		{"a delegated token that tries a write in another open project", delegated(lookedUpThird, third), try, openNote},
+		{"a delegated token with the key of a grant, at a thing of another open project", delegated(lookedUpThird, third), tryRemark, openNote},
 	} {
 		old, switched := send(plain, sent.token, "/api/v2/issues/"+issues[sent.id]+sent.write.old, sent.write.body), atTheSwitch(sent.token, sent.write, sent.id)
 		if old.Code >= http.StatusBadRequest || switched.Code != old.Code {
@@ -273,6 +290,7 @@ func TestALookUpSeesWhatItsCallerSeesAndALimitedTokenItsProjectAlone(t *testing.
 		{"a token for results at a thing of an open project, with a member of another case", results, ofAVote, openNote, false},
 		{"a token for results that lost its project, at a thing of an open project", token(losing, stranger), note, openNote, false},
 		{"a delegated token at a thing of another open project", delegated(lookedUpThird, third), comment, openNote, false},
+		{"a delegated token without the key of a grant, at a thing of another open project", delegated(lookedUpThird, third), remark, openNote, false},
 		{"a delegated token whose person does not see its project", delegated(repeatsHidden, stranger), comment, hiddenNote, false},
 		{"a full member's token that names a hidden project", named(repeatsHidden, stranger), note, hiddenNote, false},
 		{"a limited member's token that names a hidden project", named(repeatsHidden, limited), note, hiddenNote, false},

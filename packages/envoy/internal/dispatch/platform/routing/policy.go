@@ -48,8 +48,11 @@ type QueryGrant struct {
 // holds no grant: a reader that drops the unreadable pair, and one that refuses it, would disagree on
 // what the request asked for.
 func (grant QueryGrant) HeldBy(rawQuery string) bool {
+	if grant.Key == "" {
+		return false
+	}
 	values, err := url.ParseQuery(rawQuery)
-	return err == nil && grant.Key != "" && slices.Equal(values[grant.Key], []string{grant.Value})
+	return err == nil && slices.Equal(values[grant.Key], []string{grant.Value})
 }
 
 // Freshness is how fresh a route's answer must be. Its zero value is every route's today.

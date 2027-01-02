@@ -481,7 +481,7 @@ func (served *routeSwitch) viewer(r *http.Request) (model.Viewer, error) {
 	}
 	viewer, err := served.server.ViewerAt(r.Context(), caller.Actor)
 	token, tie := caller.Actor.Credential, core.ProjectOfCaller(r, caller.Actor)
-	writesElsewhere := func(held *switchCase) bool { return !apiusecases.HeldToItsProject(token, &held.entry) }
+	writesElsewhere := func(held *switchCase) bool { return !apiusecases.HeldToItsProject(token, &held.entry, r.URL.RawQuery) }
 	if err != nil || !tie.Tied() || !requestkit.RouteWrites(served.route) || slices.ContainsFunc(served.reachable(r), writesElsewhere) {
 		return viewer, err
 	}

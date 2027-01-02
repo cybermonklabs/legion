@@ -80,7 +80,7 @@ func (s *Server) WithinProjectScope(route core.ApiRoute, handler http.HandlerFun
 		if err := s.projectScopeRefusal(r.Context(), s.Database(), tie, caller.Credential, func(context.Context) (model.Viewer, error) {
 			viewed = core.RequestWithViewer(viewed, caller)
 			return s.RequestViewer(viewed.Context())
-		}, &mounted, r); err != nil {
+		}, &mounted, r, r.URL.RawQuery); err != nil {
 			s.WriteHandlerError(w, viewed, err)
 			return
 		}
@@ -89,14 +89,15 @@ func (s *Server) WithinProjectScope(route core.ApiRoute, handler http.HandlerFun
 }
 
 // HeldToItsProject reports whether the kind of token holds its write at route to the one project that it names,
-// whatever else its person sees: a token for results at every route, and a delegated one at each that does not state
-// DelegationRead or DelegationReadQuery, whose key a delegated token sent where it came this far. The scope gate asks the route's Scope and OwnProjectOnly beside it.
-func HeldToItsProject(token *model.Credential, route *core.ApiRoute) bool {
-	return token != nil && token.ResultsOnly || writesByDelegation(token, route)
+// whatever else its person sees: a token for results at every route, and a delegated one at each that states neither
+// DelegationRead nor a DelegationReadQuery that the request's rawQuery holds. The scope gate asks the route's Scope and
+// OwnProjectOnly beside it.
+func HeldToItsProject(token *model.Credential, route *core.ApiRoute, rawQuery string) bool {
+	return token != nil && token.ResultsOnly || writesByDelegation(token, route, rawQuery)
 }
 
-func writesByDelegation(token *model.Credential, route *core.ApiRoute) bool {
-	return token != nil && token.Delegated && !route.DelegationRead && route.DelegationReadQuery == (routing.QueryGrant{})
+func writesByDelegation(token *model.Credential, route *core.ApiRoute, rawQuery string) bool {
+	return token != nil && token.Delegated && !route.DelegationRead && !route.DelegationReadQuery.HeldBy(rawQuery)
 }
 
 func (s *Server) projectScopeRefusal(
@@ -107,6 +108,7 @@ func (s *Server) projectScopeRefusal(
 	viewer func(context.Context) (model.Viewer, error),
 	route *core.ApiRoute,
 	path core.PathValues,
+	rawQuery string,
 ) error {
 	if !callerProject.Tied() {
 		return nil
@@ -121,7 +123,7 @@ func (s *Server) projectScopeRefusal(
 	default:
 		return nil
 	}
-	delegatedWrite := writesByDelegation(token, route)
+	delegatedWrite := writesByDelegation(token, route, rawQuery)
 	resolve, addressed := s.projectResolverFor(*route)
 	if !addressed {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
@@ -136,7 +138,7 @@ func (s *Server) projectScopeRefusal(
 		}
 	}
 	reader := reads
-	reader.Restricted = reads.Restricted || HeldToItsProject(token, route) || route.OwnProjectOnly
+	reader.Restricted = reads.Restricted || HeldToItsProject(token, route, rawQuery) || route.OwnProjectOnly
 	credential := callerProject.Credential(reader, token)
 	stop := core.AuthTimeOf(ctx).Span()
 	belongsTo, private, err := resolve(ctx, q, path)

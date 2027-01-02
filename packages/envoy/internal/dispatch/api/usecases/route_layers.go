@@ -46,8 +46,9 @@ func (s *Server) JudgeSight(ctx context.Context, q core.Queryer, caller core.Rul
 	return requestkit.LayerJudgement{Marked: ctx, Undecided: refusal != nil}, err
 }
 
+// JudgeProjectScope judges a step that has no query, so no grant of a query key holds in it.
 func (s *Server) JudgeProjectScope(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
-	return requestkit.LayerJudgement{Refusal: s.projectScopeRefusal(ctx, q, caller.Project, caller.Credential, caller.ReadsProjects, step.Route, step.Path)}, nil
+	return requestkit.LayerJudgement{Refusal: s.projectScopeRefusal(ctx, q, caller.Project, caller.Credential, caller.ReadsProjects, step.Route, step.Path, "")}, nil
 }
 
 func (s *Server) JudgeControllerRule(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
