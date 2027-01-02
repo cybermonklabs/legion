@@ -743,6 +743,8 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 
 const documentBlockPositionMigration = "20261223223505_document_block_position.up.sql"
 
+type retainedRoleCompareKey struct{}
+
 type retainedSuffixTimingKey struct{}
 
 type retainedSuffixPhase struct {
@@ -837,6 +839,9 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		}
 		if equalRoles && changesRights.MatchString(migration.SQL) {
 			endRoles := timeRetainedSuffixPhase(ctx, "role-reconciliation")
+			if compare, ok := ctx.Value(retainedRoleCompareKey{}).(func(context.Context, pgx.Tx, string)); ok {
+				compare(ctx, tx, migration.Name)
+			}
 			err := equalRequestRoles(ctx, tx)
 			endRoles()
 			if err != nil {

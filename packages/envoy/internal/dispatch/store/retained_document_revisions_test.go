@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -344,6 +346,22 @@ func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
 	started = time.Now()
 	timings := make(map[string]retainedSuffixPhase)
 	migrationCtx := context.WithValue(context.Background(), retainedSuffixTimingKey{}, timings)
+	var compared, active, changed int
+	compare := func(ctx context.Context, tx pgx.Tx, migration string) {
+		compared++
+		commands, trial, made := retainedRolePlans(t, ctx, tx, "")
+		if !made {
+			return
+		}
+		active++
+		if !slices.Equal(commands, trial) {
+			t.Fatalf("role changes for %s: normalized query produced %q, want %q", migration, trial, commands)
+		}
+		if len(commands) != 0 {
+			changed++
+		}
+	}
+	migrationCtx = context.WithValue(migrationCtx, retainedRoleCompareKey{}, compare)
 	if err := applyAboveWith(migrationCtx, database, shippedMigrations(t), release, latestVersion, (*Store).applyMigration); err != nil {
 		t.Fatal(err)
 	}
@@ -352,6 +370,11 @@ func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
 		t.Logf("retained-document-suffix phase=%s calls=%d ns=%d", phase, value.calls, value.spent.Nanoseconds())
 	}
 	t.Logf("retained-document phase=migrate-after-release ns=%d", time.Since(started).Nanoseconds())
+	if compared != timings["role-reconciliation"].calls || active == 0 || changed == 0 {
+		t.Fatalf("incomplete role comparison: compared %d of %d reconciliations, %d with the function, %d with changes",
+			compared, timings["role-reconciliation"].calls, active, changed)
+	}
+	t.Logf("RETAINED_ROLE_REPLAY compared=%d active=%d changed=%d", compared, active, changed)
 	started = time.Now()
 	contentWant(t, database, `select string_agg(artifact_id::text, ' ') from question_document_removals`, document)
 	t.Logf("retained-document phase=check-removed-id ns=%d", time.Since(started).Nanoseconds())
@@ -363,6 +386,102 @@ func TestTheRevisionsOfADocumentRemovedBeforeTheReleaseGetAHome(t *testing.T) {
 	started = time.Now()
 	retainedRevisionKeys(t, database, document, "", "deployment")
 	t.Logf("retained-document phase=check-keys ns=%d", time.Since(started).Nanoseconds())
+	retainedRoleMissingChanges(t, database)
+}
+
+func retainedRolePlans(t *testing.T, ctx context.Context, outer pgx.Tx, omit string) (original, trial []string, made bool) {
+	t.Helper()
+	tx, err := outer.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `set local search_path = pg_catalog, pg_temp`); err != nil {
+		t.Fatal(err)
+	}
+	var definition string
+	if err := tx.QueryRow(ctx, `select coalesce(pg_get_functiondef(to_regprocedure('public.dispatch_equal_request_roles()')), '')`).Scan(&definition); err != nil {
+		t.Fatal(err)
+	}
+	if definition == "" {
+		return nil, nil, false
+	}
+	_, body, found := strings.Cut(definition, "for change in\n")
+	query, _, closed := strings.Cut(body, "\n  loop")
+	const begin = "with served as materialized ("
+	const policy = `false = any(array[public.dispatch_rule_is_false(p.polqual), public.dispatch_rule_is_false(p.polwithcheck)])`
+	if !found || !closed || strings.Count(query, begin) != 1 || strings.Count(query, policy) != 1 {
+		t.Fatal("cannot identify the live role reconciliation query")
+	}
+	const known = `with known_false as materialized (
+		select regexp_replace(proargdefaults::text, ':location -?\d+', '') as expression
+		from pg_proc where oid = 'public.dispatch_rule_is_false(pg_node_tree, boolean)'::regprocedure
+	), served as materialized (`
+	const normalized = `('(' || regexp_replace(p.polqual::text, ':location -?\d+', '') || ')' <> (select expression from known_false)
+		or '(' || regexp_replace(p.polwithcheck::text, ':location -?\d+', '') || ')' <> (select expression from known_false))`
+	variant := strings.Replace(strings.Replace(query, begin, known, 1), policy, normalized, 1)
+	served := func(statement string) string {
+		cte, _, ok := strings.Cut(statement, "), closed as materialized (")
+		if !ok {
+			t.Fatal("cannot identify the served relations in the live role query")
+		}
+		return cte + ") select distinct id::text from served"
+	}
+	rows := func(statement string) string {
+		return `select coalesce(array_agg(q.value order by q.value), '{}'::text[]) from (` + statement + `) q(value)`
+	}
+	filtered := rows(variant)
+	if omit != "" {
+		filtered += ` where q.value <> $1`
+	}
+	selectPlans := `select (` + rows(query) + `), (` + filtered + `), (` + rows(served(query)) + `), (` + rows(served(variant)) + `)`
+	args := []any{pgx.QueryExecModeExec}
+	if omit != "" {
+		args = append(args, omit)
+	}
+	var originalServed, trialServed []string
+	if err := tx.QueryRow(ctx, selectPlans, args...).Scan(&original, &trial, &originalServed, &trialServed); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(originalServed, trialServed) {
+		t.Fatalf("normalized query served %q, want %q", trialServed, originalServed)
+	}
+	return original, trial, true
+}
+
+func retainedRoleMissingChanges(t *testing.T, database *Store) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	const missingPolicy = "create policy dispatch_open_role on public.issues to dispatch_open using (true) with check (true)"
+	isCommentsGrant := func(command string) bool {
+		return strings.HasPrefix(command, "revoke all on table public.comments from dispatch_open; grant ") && strings.Contains(command, "INSERT")
+	}
+	before, baseline, made := retainedRolePlans(t, ctx, tx, "")
+	if !made || !slices.Equal(before, baseline) || slices.Contains(before, missingPolicy) || slices.ContainsFunc(before, isCommentsGrant) {
+		t.Fatalf("the grant and policy control need existing rights, plans are %q and %q", before, baseline)
+	}
+	for _, mutation := range []string{
+		"revoke insert on public.comments from dispatch_open",
+		"drop policy dispatch_open_role on public.issues",
+	} {
+		if _, err := tx.Exec(ctx, mutation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	original, suppressed, _ := retainedRolePlans(t, ctx, tx, missingPolicy)
+	if !slices.Contains(original, missingPolicy) || slices.Contains(suppressed, missingPolicy) || slices.Equal(original, suppressed) {
+		t.Fatalf("omitting the real missing policy did not break comparison: %q and %q", original, suppressed)
+	}
+	original, trial, _ := retainedRolePlans(t, ctx, tx, "")
+	if !slices.ContainsFunc(original, isCommentsGrant) || !slices.Contains(original, missingPolicy) || !slices.Equal(original, trial) {
+		t.Fatalf("role comparison with a missing grant and policy: %q, want %q with both repairs", trial, original)
+	}
+	t.Logf("RETAINED_ROLE_CONTROL grant=comments.insert policy=issues.dispatch_open_role omitted-policy-rejected=true commands=%d", len(original))
 }
 
 // TestTheKeyFillFinishesEveryDocumentRevision: a revision outlives its document. So an old row can name a document that is
