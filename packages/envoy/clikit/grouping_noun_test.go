@@ -37,7 +37,7 @@ func TestATwoWordPathTakesAGroupingNounThatIsAlsoAVerb(t *testing.T) {
 	}{
 		{name: "entity word that is also a verb", program: "dispatch", path: []string{"check", "create"}},
 		{name: "entity word that is no verb", program: "dispatch", path: []string{"statement", "create"}},
-		{name: "root verb of the program", program: "dispatch", path: []string{"read", "create"}, want: "must be a fixed grouping noun"},
+		{name: "root verb of the program", program: "cipher", path: []string{"run", "create"}, want: "must be a fixed grouping noun"},
 		{name: "verb as a namespace of three words", program: "dispatch", path: []string{"check", "item", "create"}, want: "must be a fixed grouping noun"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
