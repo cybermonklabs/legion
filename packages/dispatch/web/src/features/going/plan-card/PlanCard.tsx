@@ -64,6 +64,7 @@ import { PlainText } from "../../refs/plain-text";
 import { buildReferencePath } from "../../refs/routes";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { AnswerBlocks } from "../blocks/AnswerBlock";
+import { CONVERSATION_GONE } from "../history/history-route";
 import { type ApprovalMode, MODE_LABELS } from "../RunControls";
 import { PLAN_MOVED_NEXT, PLAN_MOVED_WORDS, RUN_STATE_WORDS } from "../run-states";
 import type { ValueEdits } from "./call-values";
@@ -123,8 +124,6 @@ import { StepLabel, StepList } from "./StepList";
 import { didWords, durationWords, type RunStep } from "./step-words";
 import {
   failureKept,
-  GONE_ONE,
-  GONE_SEVERAL,
   phaseOf,
   type RunBusy,
   type RunningStep,
@@ -1906,13 +1905,7 @@ export function TurnView({
   );
 }
 
-export function GoneLine({
-  count,
-  now,
-}: {
-  readonly count: number;
-  readonly now: boolean;
-}): ReactNode {
+export function GoneLine({ now }: { readonly count: number; readonly now: boolean }): ReactNode {
   return (
     <p
       aria-live={now ? "polite" : undefined}
@@ -1920,7 +1913,7 @@ export function GoneLine({
       data-plan-gone=""
       role={now ? "status" : undefined}
     >
-      {count > 1 ? GONE_SEVERAL : GONE_ONE}
+      {CONVERSATION_GONE}
     </p>
   );
 }

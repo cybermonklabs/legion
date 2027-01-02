@@ -5,6 +5,7 @@ import { realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError, api } from "../../../api/client";
 import { clockWords } from "../../../lib/clock-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { CONVERSATION_GONE } from "../history/history-route";
 import {
   ASKED,
   answered,
@@ -1401,7 +1402,7 @@ test("a follow-up whose chip the person can no longer see says so in one line, a
     expect(notice).toHaveLength(1);
     expect(startsOf(bar)).toHaveLength(2);
     expect(runView().textContent).toContain("Two are open: DEMO-7 and DEMO-10.");
-    expect(runView().textContent).not.toContain("Dispatch can no longer show this.");
+    expect(runView().textContent).not.toContain(CONVERSATION_GONE);
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
     expect(screen.getByTestId("search-scope").textContent).toContain("DEMO");
     await bar.user.click(screen.getByRole("button", { name: "Ask without DEMO" }));
@@ -2232,9 +2233,7 @@ test("a request sent alone after a result whose run Dispatch deleted names the l
     await sendWords(bar, "and set DEMO-16 to P2");
     expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
     expect(runView().querySelectorAll("[data-plan-earlier]")).toHaveLength(0);
-    expect(runView().querySelector("[data-plan-gone]")?.textContent).toBe(
-      "Dispatch can no longer show this."
-    );
+    expect(runView().querySelector("[data-plan-gone]")?.textContent).toBe(CONVERSATION_GONE);
     expect(runView().textContent).not.toContain(ASKED);
     expect(carriedLine()).toBe("Not carried: the turn above. This request does not include it.");
   } finally {
@@ -2568,7 +2567,7 @@ test("the request typed again after Dispatch lost its run is carried, and no lin
     await planSeen(bar);
     bar.readFault.current = new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" });
     await give(bar, "run-1", "row", { plan: 1, row: 0 });
-    expect(runView().textContent).toContain("Dispatch can no longer show this.");
+    expect(runView().textContent).toContain(CONVERSATION_GONE);
     bar.readFault.current = undefined;
     await sendWords(bar, ASKED);
     expect(Reflect.get(lastStart(bar) as object, "continues")).toBeUndefined();
@@ -2794,7 +2793,7 @@ test("the choices of a run that is gone leave the tab, and a fresh conversation 
       return made;
     });
     await give(bar, "run-1", "row", {});
-    expect(runView().textContent).toContain("Dispatch can no longer show this.");
+    expect(runView().textContent).toContain(CONVERSATION_GONE);
     await typeWords(bar, "and DEMO-16 too");
     await bar.user.keyboard("{Enter}");
     await flush();

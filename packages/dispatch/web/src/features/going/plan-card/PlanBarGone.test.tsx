@@ -3,6 +3,7 @@ import { screen, within } from "@testing-library/react";
 
 import { realClock, tick } from "../../../__tests__/fake-clock";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { CONVERSATION_GONE } from "../history/history-route";
 import {
   answered,
   type Bar,
@@ -29,8 +30,7 @@ afterEach(() => {
   resetKeptRun();
 });
 
-const ONE_GONE = "Dispatch can no longer show this.";
-const SEVERAL_GONE = "Dispatch can no longer show these earlier requests.";
+const GONE = CONVERSATION_GONE;
 
 function question(at: number): string {
   return `Which footnote issue is number ${at}?`;
@@ -74,8 +74,7 @@ function allGone(bar: Bar, count: number): void {
 
 function showsOnlyTheLine(count: number): void {
   const text = shownText();
-  expect(times(text, SEVERAL_GONE)).toBe(1);
-  expect(text).not.toContain(ONE_GONE);
+  expect(times(text, GONE)).toBe(1);
   expect(bubbles()).toBe(0);
   for (let at = 1; at <= count; at += 1) {
     expect(text).not.toContain(question(at));
@@ -98,7 +97,7 @@ test("six questions whose runs Dispatch no longer shows leave one line, no bubbl
     expect(startsSent(bar)).toHaveLength(before + 1);
     expect(wordsOf(startsSent(bar).at(-1))).toBe("Who works on DEMO-7?");
     const after = shownText();
-    expect(times(after, SEVERAL_GONE)).toBe(1);
+    expect(times(after, GONE)).toBe(1);
     expect(after).toContain("Who works on DEMO-7?");
     for (let at = 1; at <= 6; at += 1) expect(after).not.toContain(question(at));
   } finally {
@@ -130,16 +129,15 @@ test("one run Dispatch no longer shows, between two it still shows, leaves one l
     bar.runs.delete("run-2");
     await bar.readAll();
     const text = shownText();
-    expect(times(text, ONE_GONE)).toBe(1);
-    expect(text).not.toContain(SEVERAL_GONE);
+    expect(times(text, GONE)).toBe(1);
     expect(text).not.toContain(question(2));
     expect(text).not.toContain(answer(2));
     expect(text).toContain(question(1));
     expect(text).toContain(answer(1));
     expect(text).toContain(question(3));
     expect(text).toContain(answer(3));
-    expect(text.indexOf(answer(1))).toBeLessThan(text.indexOf(ONE_GONE));
-    expect(text.indexOf(ONE_GONE)).toBeLessThan(text.indexOf(question(3)));
+    expect(text.indexOf(answer(1))).toBeLessThan(text.indexOf(GONE));
+    expect(text.indexOf(GONE)).toBeLessThan(text.indexOf(question(3)));
     expect(bubbles()).toBe(2);
   } finally {
     bar.restore();

@@ -14,6 +14,7 @@ import { realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError, api } from "../../../api/client";
 import { issue as issueFixture } from "../../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import { CONVERSATION_GONE } from "../history/history-route";
 import { askOpenRun, forgetOpenAsk, openRunAsked } from "../open-ask";
 import {
   ASKED,
@@ -391,7 +392,7 @@ test("only a run Dispatch no longer has ends in the bar, and it is not offered o
     await planSeen(bar);
     bar.readFault.current = new ApiError(404, { code: "RUN_NOT_FOUND", error: "no such run" });
     await give(bar, "run-1", "row", { plan: 1, row: 0 });
-    expect(runView().textContent).toContain("Dispatch can no longer show this.");
+    expect(runView().textContent).toContain(CONVERSATION_GONE);
     const readsBefore = bar.reads.length;
     bar.reopen();
     await flush();
