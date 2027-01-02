@@ -227,7 +227,10 @@ func (r *docsWriterRig) settledDecision() docsWriter {
 				takes: []docsTableLock{{"text_links", docsRowExclusiveMode}},
 			},
 			r.docsEventAppendStep(),
-			docsCausedTuplesStep("the tuple append", "", holdDocsCausedTuples(r)),
+			docsLinkStampStep(r),
+			docsCausedTuplesStep("the tuple append", "", gatedDocsWrites(r, "insert", "graph_tuples", func() string {
+				return "new.kind = " + docsLiteral(graphstore.TupleDecidedBy)
+			})),
 		},
 		ready: func(t *testing.T, ctx context.Context) docsRun {
 			document := r.settledDocument(t, ctx, r.fresh("lock-steps-decision"), "# Decision\n\nContext.\n")
@@ -388,6 +391,12 @@ func docsCausedTuplesStep(name, cause string, hold func(t *testing.T, ctx contex
 		hold: hold, at: docsTupleStatement,
 		takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},
 	}
+}
+
+func docsLinkStampStep(r *docsWriterRig) docsStep {
+	step := docsCausedTuplesStep("the links' facts under their event", "", holdDocsCausedTuples(r))
+	step.at = docsLinkStampStatement
+	return step
 }
 
 func docsCausedPlainTuplesStep(name, cause string, hold func(t *testing.T, ctx context.Context, holder pgx.Tx, run docsRun)) docsStep {

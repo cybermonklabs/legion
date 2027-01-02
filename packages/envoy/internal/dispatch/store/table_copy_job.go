@@ -441,7 +441,9 @@ func (j *TableCopyJob) compare(ctx context.Context, tx pgx.Tx, held *TableCopy, 
 		return err
 	}
 	for index := range compared.Differs {
-		compared.Differs[index].Why = TableCopyDiffers
+		if item := &compared.Differs[index]; item.Why != TableCopyToBuild {
+			item.Why = TableCopyDiffers
+		}
 	}
 	for name, count := range compared.Counts {
 		place.Counts[name] += count
