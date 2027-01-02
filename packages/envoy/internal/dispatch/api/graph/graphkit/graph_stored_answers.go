@@ -1,6 +1,7 @@
 package graphkit
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -32,17 +34,19 @@ func WithholdsStoredGraphNodes[T any](nodes func(*T) (live, gone []string)) func
 		if err := json.Unmarshal(stored, &answer); err != nil {
 			return false, fmt.Errorf("read the nodes a kept graph answer names: %w", err)
 		}
+		caller, _, ok := core.AdmittedCallerOf(r)
+		if !ok {
+			return false, core.ErrNoAdmittedCaller
+		}
 		live, gone := nodes(&answer)
-		return Of(s).storedGraphNodesUnread(r, live, gone)
+		return Of(s).StoredGraphNodesUnread(r.Context(), caller, live, gone)
 	}
 }
 
-func (s *Server) storedGraphNodesUnread(r *http.Request, live, gone []string) (bool, error) {
-	caller, _, ok := core.AdmittedCallerOf(r)
-	if !ok {
-		return false, core.ErrNoAdmittedCaller
-	}
-	ctx := refs.WithResultNodes(asof.WithoutCut(r.Context()))
+// StoredGraphNodesUnread is whether caller may not read now a node that a kept success names, as
+// WithholdsStoredGraphNodes says of live and gone.
+func (s *Server) StoredGraphNodesUnread(ctx context.Context, caller model.Actor, live, gone []string) (bool, error) {
+	ctx = refs.WithResultNodes(asof.WithoutCut(ctx))
 	reader, err := s.GraphReader(ctx, caller)
 	if err != nil {
 		return false, err

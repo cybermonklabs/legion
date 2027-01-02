@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // What the tests of graph alone borrow of this package's private parts. Each goes when the code it
@@ -43,3 +44,8 @@ func QueueNodeStateChangedForTest(v *core.Server, ctx context.Context, tx pgx.Tx
 }
 
 var SetStatementBudgetForTest = setStatementBudget
+
+func JudgeKeptNodeForTest(ctx context.Context, server *core.Server, request *routing.Request, stored []byte) error {
+	_, err := nodeHandlers{func() *core.Server { return server }}.judgeKept(ctx, request, stored)
+	return err
+}

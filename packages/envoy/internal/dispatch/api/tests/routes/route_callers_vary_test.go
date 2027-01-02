@@ -397,6 +397,11 @@ type callerHandlerCheck struct {
 }
 
 var callerHandlerChecks = []callerHandlerCheck{
+	{code: apicode.ProjectScope, check: "the node write's check of the caller against the project of the issue that its body names (admitIssueInBody)",
+		why:     "the signed-in rule admits a token of any project, and the path names no issue, so the handler checks the project once the body is read",
+		mounts:  []string{"POST /api/v2/nodes"},
+		witness: callerMounted{mount: "POST /api/v2/nodes"},
+		admit:   admitAsIssueDaemon},
 	{code: apicode.RunReportForbidden, check: "the import handlers' check for the issue's proven project daemon",
 		why:     "the route's signed-in rule admits other identities and the import handler checks the writer against the stored issue's project",
 		mounts:  []string{"PUT /api/v2/issues/{key}/workflow/import", "PUT /api/v2/issues/{key}/workflow/import/continuation"},

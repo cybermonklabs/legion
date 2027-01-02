@@ -307,8 +307,11 @@ func NewTransport() *http.Transport {
 func (v *Verifier) RetryAfter() time.Duration { return v.addresses.Every() }
 
 func (v *Verifier) LivePeak() int { return v.cache.livePeak() }
-func Presented(r *http.Request) (string, bool) {
-	scheme, token, found := strings.Cut(r.Header.Get("Authorization"), " ")
+func Presented(r *http.Request) (string, bool) { return PresentedIn(r.Header) }
+
+// PresentedIn is Presented for the headers of a request.
+func PresentedIn(headers http.Header) (string, bool) {
+	scheme, token, found := strings.Cut(headers.Get("Authorization"), " ")
 	if !found || !strings.EqualFold(scheme, oauth2.DPoPAccessToken) || token == "" {
 		return "", false
 	}

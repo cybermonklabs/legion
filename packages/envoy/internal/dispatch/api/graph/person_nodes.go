@@ -92,8 +92,6 @@ func (s *Server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, core.NewPage(read.Rows, read.Total, query.PageQuery))
 }
 
-const personNodeTitleRunes = 240
-
 type PersonNode struct {
 	Kind       string                   `json:"kind"`
 	ID         string                   `json:"id"`
@@ -336,7 +334,7 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 			return PersonNodes{}, false, err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
-		row.Title, row.TitlePiece = refs.FirstLineWithin(body, s.Deps.Origins, personNodeTitleRunes)
+		row.Title, row.TitlePiece = refs.Title(body, s.Deps.Origins)
 		row.CreatedAt = row.CreatedAt.UTC()
 		if editedAt != nil {
 			edited := editedAt.UTC()
