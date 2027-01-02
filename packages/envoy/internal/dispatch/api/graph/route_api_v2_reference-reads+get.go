@@ -29,13 +29,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"what the single read withholds and nothing more; retry_after is the Retry-After that answer carries, in "+
 			"whole seconds as the route wrote it, absent where it carries none, and no other header is carried. A "+
 			"read naming any other route, or no route, is that member's 400 INVALID_QUERY, written in the form of "+
-			"this route's own version, and every other member is answered. A request that names a read whose route "+
-			"has ended is 410 API_ROUTE_ENDED as a whole, and no read runs. The reads run at most %d at a time. A "+
+			"this route's own version, and every other member is answered. The reads run at most %d at a time. A "+
 			"caller who is not signed in is refused the whole request, as each single read refuses them, before any "+
 			"read runs. A request that names no read at all is 400 INVALID_QUERY, and one that names more than %d is "+
 			"400 CAP_EXCEEDED. limit 1 to %d (default %d, so one read of at most the cap is one page) and offset page "+
 			"the members; total the count of reads named.",
-			graphkit.ReferenceTargetsMax, strings.Join(servedV1Reads(s), ", "), strings.Join(ReferenceReadNames(), ", "), referenceReadsAtOnce,
+			graphkit.ReferenceTargetsMax, strings.Join(ReferenceReadRoutes, ", "), strings.Join(ReferenceReadNames(), ", "), referenceReadsAtOnce,
 			graphkit.ReferenceTargetsMax, graphkit.ReferenceTargetsMax, graphkit.ReferenceTargetsMax) + " " + asOfMemberReadsDescription,
 		Handler:  (&Server{Server: s}).ListReferenceReads,
 		Resource: "reference-reads", Kind: routing.KindCollection,
@@ -44,7 +43,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.Page[ReferenceRead]{}},
 		Refusals: core.ListRefusals(
 			apicode.Refusal{Condition: apicode.ReferenceReadsUnnamed, Code: apicode.InvalidQuery},
-			apicode.Refusal{Condition: apicode.RouteEnded, Code: apicode.APIRouteEnded},
 			core.ValuePastBoundRefusal,
 		),
 	}

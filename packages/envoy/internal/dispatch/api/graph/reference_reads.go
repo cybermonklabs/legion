@@ -134,15 +134,6 @@ func (s *Server) ListReferenceReads(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, fmt.Errorf("the read of several records is served by a server register built"))
 		return
 	}
-	if read, route := s.endedReadOf(r, query.Read); route != "" {
-		code := apicode.APIV1Ended
-		if core.RequestAPIVersion(r) == core.ApiV2 {
-			code = apicode.APIRouteEnded
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		s.WriteHandlerError(w, r, core.Errorf(code, "read %q names %s, which Dispatch no longer serves: a request of its own for that address gets the address to use instead", read, route))
-		return
-	}
 	listed := core.PageOf(query.Read, query.PageQuery)
 	ctx := r.Context()
 	answers := make([]ReferenceRead, len(listed.Items))
@@ -153,7 +144,7 @@ func (s *Server) ListReferenceReads(w http.ResponseWriter, r *http.Request) {
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					escaped, _, _ := strings.Cut(read, "?")
-					_, route, _ := s.referenceReadRequest(ctx, r, read)
+					_, route, _ := referenceReadRequest(ctx, r, read, s.ReferenceReads)
 					(&memberPanic{path: logform.Path(route, escaped), value: recovered, stack: debug.Stack()}).holdIn(&panicked)
 				}
 			}()
@@ -174,7 +165,7 @@ func (s *Server) ListReferenceReads(w http.ResponseWriter, r *http.Request) {
 func (s *Server) ReferenceRead(ctx context.Context, w http.ResponseWriter, r *http.Request, read string) ReferenceRead {
 	started := s.Clock().Now()
 	answer := &readAnswer{header: http.Header{}, request: w}
-	sub, route, refusal := s.referenceReadRequest(ctx, r, read)
+	sub, route, refusal := referenceReadRequest(ctx, r, read, s.ReferenceReads)
 	accesslog.NoteMemberRoute(ctx, route)
 	if refusal != nil {
 		s.WriteHandlerError(answer, r, refusal)
@@ -198,23 +189,11 @@ func (s *Server) ReferenceRead(ctx context.Context, w http.ResponseWriter, r *ht
 	}
 }
 
-func (s *Server) endedReadOf(r *http.Request, reads []string) (string, string) {
-	if core.ReachesEndedRoutes(r) {
-		return "", ""
-	}
-	for _, read := range reads {
-		if _, route, _ := s.referenceReadRequest(r.Context(), r, read); s.EndedRoutes[http.MethodGet+" "+route] {
-			return read, http.MethodGet + " " + route
-		}
-	}
-	return "", ""
-}
-
-func (s *Server) referenceReadRequest(ctx context.Context, r *http.Request, read string) (*http.Request, string, error) {
+func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux *http.ServeMux) (*http.Request, string, error) {
 	target, err := url.Parse(read)
 	if err != nil || target.Scheme != "" || target.Host != "" || target.User != nil || target.Fragment != "" ||
 		!servesReadVersion(r, target.Path) || path.Clean(target.Path) != target.Path {
-		return nil, "", s.referenceReadRefusal(r, read)
+		return nil, "", referenceReadRefusal(r, read)
 	}
 	sub := r.Clone(apirefusal.WithRoutePolicy(ctx, nil))
 	sub.Method = http.MethodGet
@@ -225,9 +204,9 @@ func (s *Server) referenceReadRequest(ctx context.Context, r *http.Request, read
 	for _, header := range []string{"If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "If-Range"} {
 		sub.Header.Del(header)
 	}
-	_, pattern := s.ReferenceReads.Handler(sub)
+	_, pattern := mux.Handler(sub)
 	if single, taken := singleReadOf(pattern); !taken || !single.carriedBy(target.Query()) {
-		return nil, "", s.referenceReadRefusal(r, read)
+		return nil, "", referenceReadRefusal(r, read)
 	}
 	return sub, strings.TrimPrefix(pattern, http.MethodGet+" "), nil
 }
@@ -237,17 +216,13 @@ func servesReadVersion(r *http.Request, readPath string) bool {
 		core.RequestAPIVersion(r) == core.ApiV2 && strings.HasPrefix(readPath, "/api/v2/")
 }
 
-func (s *Server) referenceReadRefusal(r *http.Request, read string) error {
+func referenceReadRefusal(r *http.Request, read string) error {
 	if core.RequestAPIVersion(r) == core.ApiV2 {
 		return core.Errorf(apicode.InvalidQuery, "read %q is no single read this route answers: name one of %s, by its path and its query",
-			read, strings.Join(slices.Concat(servedV1Reads(s.Server), ReferenceReadNames()), ", "))
+			read, strings.Join(slices.Concat(ReferenceReadRoutes, ReferenceReadNames()), ", "))
 	}
 	return core.Errorf(apicode.InvalidQuery, "read %q is no single read this route answers: name one of %s, by its path under /api/v1 and its query",
-		read, strings.Join(servedV1Reads(s.Server), ", "))
-}
-
-func servedV1Reads(s *core.Server) []string {
-	return slices.DeleteFunc(slices.Clone(ReferenceReadRoutes), s.Registries().HasEnded)
+		read, strings.Join(ReferenceReadRoutes, ", "))
 }
 
 type readAnswer struct {

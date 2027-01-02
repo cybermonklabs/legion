@@ -17,6 +17,5 @@ type ServerRouteState struct {
 
 	OpenAPIInternalHandler http.HandlerFunc `json:"-" dispatch:"private"`
 	ReferenceReads         *http.ServeMux   `json:"-" dispatch:"private"`
-	EndedRoutes            map[string]bool  `json:"-" dispatch:"private"`
 	RouteRegistries        RouteRegistries  `json:"-" dispatch:"private"`
 }
