@@ -307,6 +307,15 @@ func TestALoadWhoseSessionsAreAwayIsOwedByTheListsAtItsStart(t *testing.T) {
 	}
 }
 
+func readWindow(t *testing.T, staged *bytes.Buffer, a Arrangement) *Window {
+	t.Helper()
+	w, err := ReadWindow(staged, a)
+	if err != nil {
+		t.Fatalf("ReadWindow: %v", err)
+	}
+	return w
+}
+
 func replayOf(t *testing.T, sessions []string, records ...ReplayRecord) *bytes.Buffer {
 	t.Helper()
 	end := ReplayEnd{}
