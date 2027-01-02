@@ -754,7 +754,7 @@ func TestTheHeaderSaysThatACallerHasToSignIn(t *testing.T) {
 	}{
 		{method: http.MethodGet, path: "/api/v1/issues", status: http.StatusOK},
 		{method: http.MethodGet, path: "/api/v2/me", status: http.StatusOK},
-		{method: http.MethodPost, path: "/api/v2/issues", body: `{"project":"` + callerProject + `","title":"x"}`, status: http.StatusForbidden},
+		{method: http.MethodPost, path: "/api/v2/projects", body: `{"key":"CALLED","name":"x"}`, status: http.StatusForbidden},
 	} {
 		got := rig.send(t, service, request.method, request.path, request.body, request.status).Header().Values(callerheadertest.Header)
 		if !slices.Equal(got, want) {

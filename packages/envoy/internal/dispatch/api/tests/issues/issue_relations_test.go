@@ -214,8 +214,8 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 		"labels before blocked_by":                       "body.labels: expected array",
 		"blocked_by beside a NUL":                        "NUL character",
 		"a NUL beside a sound needs":                     "NUL character",
-		"malformed duplicate before labels":              "body.blocked_by: duplicate object member name",
-		"labels before malformed duplicate":              "body.blocked_by: duplicate object member name",
+		"malformed duplicate before labels":              "body.labels: expected array",
+		"labels before malformed duplicate":              "body.labels: expected array",
 	}
 	for _, route := range []struct{ method, path string }{
 		{http.MethodPost, "/api/v1/issues"},

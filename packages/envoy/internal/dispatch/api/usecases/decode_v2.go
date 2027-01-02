@@ -360,7 +360,8 @@ func (d *V2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 	return decoded, nil
 }
 
-// keepBody reads data as Huma will read it, for the layers that look at the body.
+// keepBody reads data as Huma will read it, for the layers that look at the body, and asks the body's own
+// check, so that a body it refuses takes no Idempotency-Key and no invocation.
 func (d *V2Decoder) keepBody(path core.PathValues, data []byte) (*core.V2Request, error) {
 	if len(data) == 0 {
 		return nil, core.Errorf(apicode.InvalidInput, "body: the request has none, and this operation takes one")
@@ -379,6 +380,11 @@ func (d *V2Decoder) keepBody(path core.PathValues, data []byte) (*core.V2Request
 	}
 	if err := read(data, value.Interface()); err != nil {
 		return nil, routing.RefuseBody(err)
+	}
+	if checked, ok := value.Interface().(routing.JSONBodyValidator); ok {
+		if err := checked.ValidateJSONBody(data); err != nil {
+			return nil, err
+		}
 	}
 	decoded := &core.V2Request{BodyRead: true, Raw: data, Body: value.Elem().Interface()}
 	if err := json.Unmarshal(data, &decoded.Members); err != nil {

@@ -381,6 +381,10 @@ type RouteMux interface {
 // Stop and Wait are shutdown's one stop and one join of the work the server counts (Background
 // says when shutdown calls each).
 //
+// Deps.Routes is the routes of every module, which package app composes. Without them the server serves
+// package api's own table, and no catalogue of the command bar, since a tool of that catalogue can
+// call an operation of another module.
+//
 // Register panics when lifetime is nil: the hub, the relay and the test hooks' listener would run
 // on no context that ever ends, so they would outlive the process's shutdown, or the test that
 // built the server, and the returned wait would block for ever once an events subscription had
@@ -741,7 +745,9 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 		panic("api.Register: the composition leaves out a route of the route table: " + strings.Join(leftOut, "; "))
 	}
 	servedV1, servedV2 := requestkit.ServedAt(core.ApiV1, routes), requestkit.ServedAt(core.ApiV2, routes)
-	apigoing2.RegisterGoingState(s.Server, slices.Concat(servedV1, servedV2))
+	if len(s.Deps.Routes) > 0 {
+		apigoing2.RegisterGoingState(s.Server, slices.Concat(servedV1, servedV2))
+	}
 	s.RouteIndex = routeIndexEntries(servedV1)
 	s.RouteIndexV2 = requestkit.RouteIndexV2Entries(servedV2)
 	s.V2Routes = servedV2

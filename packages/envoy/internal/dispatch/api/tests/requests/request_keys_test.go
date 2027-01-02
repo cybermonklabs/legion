@@ -833,10 +833,11 @@ func TestRealWritesAreMarkedCommittedAndNeverRunTwice(t *testing.T) {
 		body   any
 		rows   string
 	}{
-		"an issue": {"/api/v1/issues", map[string]any{"project": "KEYS", "title": "Made once"}, `select count(*) from issues where title = 'Made once'`},
+		"an issue":            {"/api/v1/issues", map[string]any{"project": "KEYS", "title": "Made once"}, `select count(*) from issues where title = 'Made once'`},
+		"an issue at /api/v2": {"/api/v2/issues", map[string]any{"project": "KEYS", "title": "Stored a single time"}, `select count(*) from issues where title = 'Stored a single time'`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			key := "lost-" + strings.ReplaceAll(name, " ", "-")
+			key := "lost-" + strings.NewReplacer(" ", "-", "/", "-").Replace(name)
 			if first := apitest.KeyedRequest(t, handler, http.MethodPost, write.target, write.body, "alice", key); first.Code != http.StatusCreated {
 				t.Fatalf("first: status=%d body=%s", first.Code, first.Body.String())
 			}
