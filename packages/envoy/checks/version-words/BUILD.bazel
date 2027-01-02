@@ -1,0 +1,8 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "version-words_test",
+    size = "small",
+    srcs = ["version_words_test.go"],
+    deps = ["//packages/envoy/checks/gofiles"],
+)

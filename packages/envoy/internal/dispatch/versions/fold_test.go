@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func noSpecs(context.Context, pgx.Tx, string, []int) (func(context.Context) error, error) {
@@ -267,10 +268,7 @@ func TestASectionThatIsNotWholeRaisesUntilItIsUnfolded(t *testing.T) {
 	requireSameWords(t, before, wordsRead(t, db, id, versions.SearchOf("v")))
 }
 
-var foldedQuery = versions.Query{
-	From: "q", Words: "q.tsq",
-	Needed: `case when querytree(q.tsq) in ('T', '') then null else regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery end`,
-}
+var foldedQuery = versions.Query{From: "q", Words: "q.tsq"}
 
 func requireSameAnswers(t *testing.T, db *store.Store, artifactID string, queries ...string) {
 	t.Helper()
@@ -452,6 +450,48 @@ func TestUnfoldingASectionGivesTheListsBackAndKeepsNoOldWord(t *testing.T) {
 	}
 	if rows := held(); rows != 0 {
 		t.Errorf("%d rows of the section still hold a word of the replaced text", rows)
+	}
+	foldToTheEnd(t, db)
+	if folded := foldedNumbers(t, db, id); !slices.Equal(folded, slices.Concat(upTo(100)[:20], upTo(100)[40:])) {
+		t.Errorf("these versions are folded: %v, want all but 21 to 40", folded)
+	}
+	requireSameWords(t, before, wordsRead(t, db, id, versions.SearchOf("v")))
+}
+
+func TestAnUnfoldWaitsForTheFoldOfItsSection(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	id := seedOldVersions(t, db, "beside", 100)
+	before := wordsRead(t, db, id, "v.search")
+	type answer struct {
+		versions int
+		err      error
+	}
+	unfolded := make(chan answer, 1)
+	unfoldBeside := func(_ context.Context, tx pgx.Tx, _ string, numbers []int) (func(context.Context) error, error) {
+		return func(ctx context.Context) error {
+			if !slices.Contains(numbers, 21) {
+				return nil
+			}
+			go func() {
+				var got answer
+				got.err = db.Pool.QueryRow(t.Context(), `select artifact_version_unfold($1::uuid, 21)`, id).Scan(&got.versions)
+				unfolded <- got
+			}()
+			var waiting int
+			var err error
+			testwait.Until(t, "the unfold to wait for the fold, or to end", func() (int, bool) {
+				waiting, err = storetest.LockWaiters(ctx, tx)
+				return waiting, err != nil || waiting > 0 || len(unfolded) > 0
+			})
+			return err
+		}, nil
+	}
+	if _, err := versions.Fold(t.Context(), db.Pool, docs.TryLockDocumentRoom, unfoldBeside, versions.DefaultFoldLimits, passLogger(t)); err != nil {
+		t.Fatalf("versions.Fold: %v", err)
+	}
+	if got := testwait.Receive(t, "the unfold beside the fold to end", unfolded); got.err != nil || got.versions != 20 {
+		t.Errorf("artifact_version_unfold beside the fold of its section answers %d, %v; want its 20 versions", got.versions, got.err)
 	}
 	foldToTheEnd(t, db)
 	if folded := foldedNumbers(t, db, id); !slices.Equal(folded, slices.Concat(upTo(100)[:20], upTo(100)[40:])) {

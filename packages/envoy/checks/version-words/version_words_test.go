@@ -1,19 +1,17 @@
-package graphkinds
+package versionwords
 
 import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"io/fs"
 	"maps"
-	"os"
-	"path"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/checks/gofiles"
 )
 
 var readsOfTheWordsColumn = map[string]string{
@@ -21,6 +19,7 @@ var readsOfTheWordsColumn = map[string]string{
 	"searchAsOfReadableVersionsWithoutWords in internal/dispatch/api/search/searchkit/search_as_of.go": "asks whether a version waits for its words",
 	"ReadRowDrives in internal/dispatch/api/apitest/routedrives/read_class_drive.go":                   "names a route, and no column",
 	"WriteDifferingSpecVector in internal/dispatch/textversions/textversionstest/shape.go":             "writes another list into the column",
+	"specVectorLeftSQL in internal/dispatch/textversions/specvectors.go":                               "asks whether a version waits for its words",
 	"versionsWithoutWordsQuery in internal/dispatch/store/version_words.go":                            "asks whether a version waits for its words",
 	"oldestVersionsWithoutWordsQuery in internal/dispatch/store/version_words.go":                      "asks whether a version waits for its words",
 	"fillVersionWordsQuery in internal/dispatch/store/version_words.go":                                "writes the words of a version that waits for them",
@@ -35,6 +34,8 @@ var readsOfTheWordsColumn = map[string]string{
 	"reportWords in cmd/dispatch-seed/report.go":                                                       "reads the newest version of each document, which is never folded",
 }
 
+const versionsPackage = "github.com/sjawhar/envoy/internal/dispatch/versions"
+
 var (
 	versionsNamed = regexp.MustCompile(`\bartifact_versions(?:\s+as)?(?:\s+([a-z_]+))?`)
 	bareSearch    = regexp.MustCompile(`(?:^|[^.\w])search\b`)
@@ -45,33 +46,13 @@ var (
 // words, and versions.SearchOf gives the words.
 func TestEachReadOfTheWordsColumnItselfIsListed(t *testing.T) {
 	reads := map[string]bool{}
-	for root, below := range map[string]string{"../..": "", "../../../../dispatch/internal": "internal/dispatch"} {
-		err := filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if entry.IsDir() && entry.Name() == "node_modules" {
-				return filepath.SkipDir
-			}
-			if entry.IsDir() || !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
-				return nil
-			}
-			name, err := filepath.Rel(root, file)
-			if err != nil {
-				return err
-			}
-			source, err := os.ReadFile(file)
-			if err != nil {
-				return err
-			}
-			for _, declaration := range readersOfTheWordsColumn(t, file, source) {
-				reads[declaration+" in "+path.Join(below, filepath.ToSlash(name))] = true
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("read the Go files of %s: %v", root, err)
+	err := gofiles.Each(func(name string, source []byte) {
+		for _, declaration := range readersOfTheWordsColumn(t, name, source) {
+			reads[declaration+" in "+name] = true
 		}
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, read := range slices.Sorted(maps.Keys(reads)) {
 		if readsOfTheWordsColumn[read] == "" {
@@ -87,25 +68,38 @@ func TestEachReadOfTheWordsColumnItselfIsListed(t *testing.T) {
 
 func readersOfTheWordsColumn(t *testing.T, name string, source []byte) []string {
 	t.Helper()
-	if !strings.Contains(string(source), "artifact_versions") {
+	if !strings.Contains(string(source), "artifact_versions") && !strings.Contains(string(source), versionsPackage) {
 		return nil
 	}
 	file, err := parser.ParseFile(token.NewFileSet(), name, source, parser.SkipObjectResolution)
 	if err != nil {
 		t.Fatalf("parse %s: %v", name, err)
 	}
+	versionsName := "versions"
+	for _, imported := range file.Imports {
+		if imported.Path.Value == strconv.Quote(versionsPackage) && imported.Name != nil {
+			versionsName = imported.Name.Name
+		}
+	}
 	var readers []string
 	read := func(name string, node ast.Node) {
 		var sql strings.Builder
+		var aliases []string
 		ast.Inspect(node, func(node ast.Node) bool {
-			if literal, ok := node.(*ast.BasicLit); ok && literal.Kind == token.STRING {
-				if text, err := strconv.Unquote(literal.Value); err == nil {
-					sql.WriteString(text + " ")
+			if text, ok := textOf(node); ok {
+				sql.WriteString(text + " ")
+			}
+			if call, ok := node.(*ast.CallExpr); ok && len(call.Args) > 0 {
+				if called, ok := call.Fun.(*ast.SelectorExpr); ok {
+					of, named := called.X.(*ast.Ident)
+					if alias, ok := textOf(call.Args[0]); ok && named && of.Name == versionsName {
+						aliases = append(aliases, alias)
+					}
 				}
 			}
 			return true
 		})
-		if readsTheWordsColumn(sql.String()) {
+		if readsTheWordsColumn(sql.String(), aliases...) {
 			readers = append(readers, name)
 		}
 	}
@@ -124,18 +118,38 @@ func readersOfTheWordsColumn(t *testing.T, name string, source []byte) []string 
 	return readers
 }
 
-func readsTheWordsColumn(sql string) bool {
+func textOf(node ast.Node) (string, bool) {
+	literal, ok := node.(*ast.BasicLit)
+	if !ok || literal.Kind != token.STRING {
+		return "", false
+	}
+	text, err := strconv.Unquote(literal.Value)
+	return text, err == nil
+}
+
+// readsTheWordsColumn is whether a text names the column of artifact_versions, or of one of these aliases, which the same
+// declaration gives to a function of the package versions.
+func readsTheWordsColumn(sql string, aliases ...string) bool {
+	for _, alias := range aliases {
+		if namesTheSearchOf(alias, sql) {
+			return true
+		}
+	}
 	for _, named := range versionsNamed.FindAllStringSubmatch(sql, -1) {
 		alias := named[1]
 		if alias == "" || slices.Contains(afterATable, alias) {
 			if bareSearch.MatchString(sql) {
 				return true
 			}
-		} else if regexp.MustCompile(`\b` + alias + `\.search\b`).MatchString(sql) {
+		} else if namesTheSearchOf(alias, sql) {
 			return true
 		}
 	}
 	return false
+}
+
+func namesTheSearchOf(alias, sql string) bool {
+	return alias != "" && regexp.MustCompile(`\b`+regexp.QuoteMeta(alias)+`\.search\b`).MatchString(sql)
 }
 
 func TestAReadOfTheWordsColumnIsFoundUnderEachName(t *testing.T) {
@@ -149,6 +163,22 @@ func TestAReadOfTheWordsColumnIsFoundUnderEachName(t *testing.T) {
 	} {
 		if readsTheWordsColumn(sql) != reads {
 			t.Errorf("%s reads the column: %t, want %t", sql, !reads, reads)
+		}
+	}
+}
+
+func TestAReadOfTheWordsColumnIsFoundInAPieceOfAStatement(t *testing.T) {
+	for source, readers := range map[string][]string{
+		`import "github.com/sjawhar/envoy/internal/dispatch/versions"
+var piece = "(av.search is null or " + versions.SearchSizeOf("av") + " > 1)"`: {"piece"},
+		`import dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
+func piece() string { return "(av.search is null or " + dispatchversions.SearchSizeOf("av") + " > 1)" }`: {"piece"},
+		`import "github.com/sjawhar/envoy/internal/dispatch/versions"
+var piece = "(d.search is null or " + versions.SearchSizeOf("av") + " > 1)"`: nil,
+		`var piece = "(av.search is null or " + other.SearchSizeOf("av") + " > 1)"`: nil,
+	} {
+		if found := readersOfTheWordsColumn(t, "piece.go", []byte("package piece\n"+source)); !slices.Equal(found, readers) {
+			t.Errorf("in\n%s\nthe readers of the column are %q, want %q", source, found, readers)
 		}
 	}
 }

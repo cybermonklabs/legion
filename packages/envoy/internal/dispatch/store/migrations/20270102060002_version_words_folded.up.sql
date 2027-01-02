@@ -18,7 +18,12 @@
 -- artifact_version_unfold gives the folded versions of a section their own lists back and deletes the section, which the fold
 -- does not write again. Where a row or a version's pieces are missing, it makes the lists from the texts. It is for that, for
 -- the down file of this one, and for a version whose text was replaced because nobody may read the old one: its section still
--- holds the old words. It locks the cursor row of the keyword table last, so the table's fill goes on while it makes lists.
+-- holds the old words. Where it makes the lists from the texts, the row of an issue version whose spec is one of them keeps its
+-- own words and gets only the size of the new list.
+--
+-- It waits for the lock of the document's room first, which the fold holds until it commits. Without that it would find no
+-- folded version and no section while a fold of the same section is under way, answer 0, and the section would stand after it.
+-- It locks the cursor row of the keyword table last, so the table's fill goes on while it makes lists.
 --
 -- artifact_versions_document_search ends when a version older than the searched one changes. Its insert would change nothing
 -- then, and would lock the document's row of document_search, which the document's next save needs, until a fold commits.
@@ -71,6 +76,7 @@ language plpgsql volatile set search_path = pg_catalog, public, pg_temp as $$
 declare
   unfolded uuid[];
 begin
+  perform pg_advisory_xact_lock(hashtext(p_document::text));
   perform 1 from public.artifacts d where d.id = p_document for key share;
   select coalesce(array_agg(folded.id), '{}') into unfolded
     from (select v.id from public.artifact_versions v

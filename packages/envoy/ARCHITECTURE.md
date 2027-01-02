@@ -2606,7 +2606,8 @@ The six share one module, which pins their dependency versions, and one image; t
   That SQL function refuses a rebuilt text whose SHA-256 is not the stored one.
 
 - The search words of old versions stand in sections (`artifact_version_sections`), and `artifact_versions.search` of such a version holds only a marker.
-  So Go readers of a version's words call `versions.SearchOf`, SQL readers call `public.artifact_version_search`, and `checks/graph-kinds` lists each read of the column itself with its reason.
+  So Go readers of a version's words call `versions.SearchOf`, SQL readers call `public.artifact_version_search`, and `checks/version-words` lists each read of the column itself with its reason.
+  That check reads each declaration on its own: it sees a piece of a statement only where the piece names `artifact_versions` or passes its alias to a function of `versions`.
   A statement that matches or ranks by one query uses `versions.SearchForQuery`, which reads only the query's words: a search at a past time would otherwise join a whole list for each document.
   Where the words are only a part of what is matched, as the spec of an issue is, it uses `versions.WordsForQuery`, because the other words may stand in the rest.
 
@@ -2616,6 +2617,7 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - `select public.artifact_version_unfold(<document id>, <first version of the section>)` gives the versions of a section their own words back and deletes the section.
   Where the section is not whole, it makes the words from the texts at once.
+  It waits for the document's room, as a write of the document does, so it runs after a fold of the same section and not beside it.
   It leaves no version waiting for its words: an issue version whose spec waits matches no phrase of it until the words are made (`store.TextVersions.SQL`).
   Whoever replaces the text of an old version because nobody may read the old text has to run it too, or the section keeps the old words.
 
