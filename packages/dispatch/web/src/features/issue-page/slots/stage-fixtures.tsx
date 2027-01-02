@@ -286,5 +286,6 @@ export function stubReads({ results = true } = {}): { mockRestore(): void }[] {
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
     spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
     spyOn(api, "getIssueTimeline").mockResolvedValue(timelineRead()),
+    spyOn(api, "getIssueMilestones").mockResolvedValue([]),
   ];
 }

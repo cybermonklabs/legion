@@ -1,19 +1,21 @@
 import { afterEach, beforeAll, beforeEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import type { IssueTimeline, MilestoneRead } from "@legion/contracts/dispatch-api-v2";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { onFakeClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError, api, type WriteRequest } from "../../../api/client";
 import { issueMilestonesQuery, issueTimelineQuery } from "../../../api/queries";
+import { DispatchQueryClient } from "../../../api/query-client";
 import { refreshQueries } from "../../../api/query-refresh";
 import { statusText } from "../../../lib/issue-status";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { useKeymapScope } from "../../shell/keymap";
 import { writesOf } from "../../writes/useWrites";
-import { writeMilestoneDue } from "./milestone-due-write";
+import { laidOver, writeMilestoneDue } from "./milestone-due-write";
 import { Timeline } from "./Timeline";
 import {
   TIMELINE_KEY,
@@ -932,10 +934,11 @@ test("a due-day reply that comes back after a later one does not take back the l
     await waitFor(() => expect(writesOf(client).rows()).toHaveLength(1));
     first.resolve({ milestones: [{ ...a, due_date: "2026-11-26" }, b] });
     await waitFor(() => expect(writesOf(client).rows()).toHaveLength(0));
-    expect(client.getQueryData<MilestoneRead[]>(key)?.map((one) => one.due_date)).toEqual([
-      "2026-11-26",
-      "2026-11-27",
-    ]);
+    expect(
+      laidOver(client, TIMELINE_KEY, client.getQueryData<MilestoneRead[]>(key))?.map(
+        (one) => one.due_date
+      )
+    ).toEqual(["2026-11-26", "2026-11-27"]);
   } finally {
     writesOf(client).clear();
     client.clear();
@@ -995,7 +998,10 @@ test("a refused due-day write puts back its milestone's own day and stays as a r
       { issueKey: TIMELINE_KEY, milestoneId: "m1", value: "2026-11-26" },
       "A"
     );
-    expect(client.getQueryData<MilestoneRead[]>(key)?.[0]?.due_date).toBe("2026-11-26");
+    expect(
+      laidOver(client, TIMELINE_KEY, client.getQueryData<MilestoneRead[]>(key))?.[0]?.due_date
+    ).toBe("2026-11-26");
+    expect(client.getQueryData<MilestoneRead[]>(key)?.[0]?.due_date).toBe("2026-11-23");
     await waitFor(() =>
       expect(
         writesOf(client)
@@ -1003,10 +1009,11 @@ test("a refused due-day write puts back its milestone's own day and stays as a r
           .map((row) => row.status)
       ).toEqual(["refused"])
     );
-    expect(client.getQueryData<MilestoneRead[]>(key)?.map((one) => one.due_date)).toEqual([
-      "2026-11-23",
-      null,
-    ]);
+    expect(
+      laidOver(client, TIMELINE_KEY, client.getQueryData<MilestoneRead[]>(key))?.map(
+        (one) => one.due_date
+      )
+    ).toEqual(["2026-11-23", null]);
   } finally {
     writesOf(client).clear();
     client.clear();
@@ -1090,7 +1097,8 @@ function dueWrites(first: string) {
     (await answer(index)).reject(new ApiError(409, { code: "MILESTONE_INPUT", error: "refused" }));
   const accept = async (index: number, value: string) =>
     (await answer(index)).resolve({ milestones: [milestone({ due_date: value })] });
-  const shown = () => client.getQueryData<MilestoneRead[]>(key)?.[0]?.due_date;
+  const shown = () =>
+    laidOver(client, TIMELINE_KEY, client.getQueryData<MilestoneRead[]>(key))?.[0]?.due_date;
   const statuses = () =>
     writesOf(client)
       .rows()
@@ -1202,6 +1210,53 @@ test("the issue's finish waits for the first milestone list: while it is out the
     );
   } finally {
     view.unmount();
+    read.mockRestore();
+  }
+});
+
+test("a refused due-day write over a read that landed while it was out leaves the day that read brought, also when the read after the refusal fails", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const key = issueMilestonesQuery(TIMELINE_KEY).queryKey;
+  client.setQueryData(key, [milestone({ due_date: "2026-11-23" })]);
+  const observer = new QueryObserver(client, {
+    ...issueMilestonesQuery(TIMELINE_KEY),
+    staleTime: 0,
+  });
+  const stopObserving = observer.subscribe(() => {});
+  const answer = Promise.withResolvers<unknown>();
+  const send = spyOn(api, "send").mockImplementation((() => answer.promise) as typeof api.send);
+  const read = spyOn(api, "getIssueMilestones").mockResolvedValue([
+    milestone({ due_date: "2026-11-28" }),
+  ]);
+  const shown = () =>
+    laidOver(client, TIMELINE_KEY, client.getQueryData<MilestoneRead[]>(key))?.[0]?.due_date;
+  try {
+    await onFakeClock(async () => {
+      writeMilestoneDue(
+        client,
+        { issueKey: TIMELINE_KEY, milestoneId: "m1", value: "2026-11-26" },
+        "A"
+      );
+      expect(shown()).toBe("2026-11-26");
+      refreshQueries(client, [{ discardData: true, exact: true, queryKey: key }]);
+      await tick(31_000);
+      expect(client.getQueryData<MilestoneRead[]>(key)?.[0]?.due_date).toBe("2026-11-28");
+      expect(shown()).toBe("2026-11-26");
+      read.mockRejectedValue(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
+      answer.reject(new ApiError(409, { code: "MILESTONE_INPUT", error: "refused" }));
+      await tick(2_000);
+      expect(
+        writesOf(client)
+          .rows()
+          .map((row) => row.status)
+      ).toEqual(["refused"]);
+      expect(shown()).toBe("2026-11-28");
+    });
+  } finally {
+    stopObserving();
+    writesOf(client).clear();
+    client.clear();
+    send.mockRestore();
     read.mockRestore();
   }
 });

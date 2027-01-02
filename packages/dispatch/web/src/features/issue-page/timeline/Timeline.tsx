@@ -40,6 +40,7 @@ import { axisOf, dayEnd, type WallClock, wallClock } from "../plan-filter/gantt-
 import { planOrder } from "../plan-filter/plan-order";
 import { FailedReadLine } from "../slots/failed-read-line";
 import { FAILED_READ_RETRY } from "../tree-focus";
+import { useMilestonesShown } from "./milestone-due-write";
 import {
   type AgentsKnown,
   agentsStrip,
@@ -153,6 +154,7 @@ function rowPlaces(row: HTMLElement): readonly HTMLElement[] {
 export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
   const read = useQuery(issueTimelineQuery(issueKey));
   const milestones = useQuery(issueMilestonesQuery(issueKey));
+  const shownMilestones = useMilestonesShown(issueKey, milestones.data);
   const milestonesFailed = milestones.isError && milestones.data === undefined;
   const readingAgain = read.data === undefined && read.isFetched && !read.isError;
   const section = useRef<HTMLElement | null>(null);
@@ -242,7 +244,7 @@ export function Timeline({ issueKey, ...shown }: TimelineProps): ReactNode {
             <TimelineChart
               place={place}
               placing={placing}
-              milestones={milestones.data}
+              milestones={shownMilestones}
               milestonesHere={milestones.data !== undefined}
               read={read.data}
               section={section}
