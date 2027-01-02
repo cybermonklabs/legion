@@ -106,6 +106,28 @@ function apart({ from, to, nodes }: NodeChange, { at }: Seats): readonly NodeCha
   }));
 }
 
+export function givenThrough(
+  holder: ProseMirrorNode,
+  { at, count, inside }: Seats,
+  from: number,
+  to: number
+): boolean {
+  if (from < 0 && at[0] !== 0) return false;
+  if (to > holder.content.size && at[at.length - 1] + 1 !== count) return false;
+  let end = 0;
+  let before: number | undefined;
+  return holder.children.every((child, index) => {
+    const start = end;
+    end += child.nodeSize;
+    if (start >= to || end <= from) return true;
+    const follows = before === undefined || at[index] === before + 1;
+    before = at[index];
+    const held = inside.get(index);
+    const own = start + 1;
+    return follows && (held === undefined || givenThrough(child, held, from - own, to - own));
+  });
+}
+
 function plus(index: number | undefined, distance: number): number | undefined {
   return index === undefined ? undefined : index + distance;
 }

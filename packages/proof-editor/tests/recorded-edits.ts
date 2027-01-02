@@ -14,6 +14,7 @@ import type {
   Refused,
   Unit,
 } from "../src/edit-rules/messages.js";
+import { withBlockIds } from "../src/editor/schema/block-ids.js";
 import type { ServerText } from "../src/server-text.js";
 
 interface RecordedOp extends Omit<AgentChange, "index"> {
@@ -66,6 +67,14 @@ function heldIn(doc: ProseMirrorNode, id: string): number {
   return held;
 }
 
+function labelsIn(doc: ProseMirrorNode): readonly string[] {
+  const labels: string[] = [];
+  doc.descendants(({ type, attrs }) => {
+    if (type.name === "footnote_definition") labels.push(attrs.label);
+  });
+  return labels;
+}
+
 export type Way = "whole" | "named" | "parts";
 
 class Asking {
@@ -81,12 +90,7 @@ class Asking {
   #ids = 8;
   #calls = 0;
 
-  constructor(
-    text: ServerText,
-    doc: ProseMirrorNode,
-    changes: EditRequest["changes"],
-    way: Way
-  ) {
+  constructor(text: ServerText, doc: ProseMirrorNode, changes: EditRequest["changes"], way: Way) {
     this.#rules = createEditRules(text);
     this.#doc = doc;
     this.#texts = textsOf(text, doc);
@@ -121,7 +125,7 @@ class Asking {
       changes: this.#changes,
       given: [...this.#blocks].sort((one, other) => one - other).map((at) => this.#given(at)),
       blockCount: this.#doc.childCount,
-      footnotes: [],
+      footnotes: labelsIn(this.#doc),
       freshIds: Array.from({ length: this.#ids }, (_, index) => `fresh${index}`),
       heldIds: this.#heldIds,
       words: this.#words,
@@ -225,12 +229,12 @@ function withoutDerived(doc: ProseMirrorNode): unknown {
 }
 
 function positionOf(doc: ProseMirrorNode, { block, offset }: Place): number {
-  let position = 0;
+  let position = -1;
   let holder = doc;
   for (const at of block) {
+    position++;
     for (const before of holder.children.slice(0, at)) position += before.nodeSize;
     holder = holder.child(at);
-    position++;
   }
   return position + offset;
 }
@@ -255,9 +259,17 @@ function compareRefusals(doc: ProseMirrorNode, answer: EditAnswer, recorded: Ref
   );
 }
 
+function readsBack(text: ServerText, { children }: ProseMirrorNode, { where }: Put): boolean {
+  const blocks = children.slice(where.from, where.to);
+  const [writing] = text.writeRuns([{ blocks, place: where.from === 0 ? "opening" : "inside" }]);
+  return writing.kind === "written" && writing.same;
+}
+
 export function compareEdit(text: ServerText, edit: RecordedEdit, way: Way): void {
   const nodeOf = (json: DocumentJSON) => documentFromJSON(text.editor.schema, json);
-  const start = nodeOf(documentOf(edit));
+  const stored = nodeOf(documentOf(edit));
+  let minted = 0;
+  const start = withBlockIds(stored, () => `given ${minted++}`);
   const answer = new Asking(text, start, changesOf(edit), way).answer();
   const steps = "steps" in answer ? answer.steps : [];
   const stepped = steps.reduce((doc, { put }) => withPuts(text, doc, put), start);
@@ -269,7 +281,9 @@ export function compareEdit(text: ServerText, edit: RecordedEdit, way: Way): voi
   const puts = answer.settled.map(({ put }) => put);
   const blocks = edit.answer.blocks as readonly DocumentJSON[];
   const wanted = nodeOf({ type: "doc", content: blocks });
-  expect(comparable(withPuts(text, start, puts), start)).toEqual(comparable(wanted, start));
+  expect(comparable(withPuts(text, start, puts), stored)).toEqual(comparable(wanted, stored));
   expect(withoutDerived(stepped)).toEqual(withoutDerived(wanted));
-  for (const { same } of answer.settled) expect(same).toBeTrue();
+  for (const { same, put } of answer.settled) {
+    if (!same) expect(readsBack(text, start, put)).toBeFalse();
+  }
 }

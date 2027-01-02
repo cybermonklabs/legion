@@ -442,6 +442,7 @@ export function typedBlockSpec(
     attrs: schemaAttrs(type, version),
     content: typedBlockContent(type, context.admitted ?? []),
     ...(placed ? { parents: type.parents } : { group: "block" }),
+    typedBlock: type,
     defining: true,
     isolating: true,
     parseDOM: [

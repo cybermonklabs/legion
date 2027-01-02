@@ -1,1 +1,1 @@
-["delete_column", "delete_row"]
+["delete", "delete_column", "delete_row", "insert", "move", "retype"]

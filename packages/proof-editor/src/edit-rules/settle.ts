@@ -1,12 +1,12 @@
 import type { TextCounts } from "@legion/contracts/dispatch-editor-text";
 import { Mark, type Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { BLOCK_ID_ATTR, blockIdOf, withBlockIds } from "../editor/schema/block-ids.js";
-import { labelKey } from "../piece-reader.js";
 import { aligned, writtenChildren } from "../read-back.js";
-import type { Place, Writing } from "../server-text.js";
+import type { Writing } from "../server-text.js";
 import type { Written } from "./messages.js";
 import { Lacking, putOf, type Run } from "./run.js";
 import type { PlacedNodes } from "./seats.js";
+import { DocumentWriter, eachBlock } from "./writing.js";
 
 const DERIVED: Readonly<Record<string, string>> = {
   bullet_list: "spread",
@@ -39,11 +39,6 @@ function eachDerivedDifference(node: ProseMirrorNode, back: ProseMirrorNode, vis
   }
 }
 
-function eachBlock(node: ProseMirrorNode, visit: (block: ProseMirrorNode) => void): void {
-  visit(node);
-  if (!node.isTextblock) for (const child of node.children) eachBlock(child, visit);
-}
-
 function holdsDerived(block: ProseMirrorNode): boolean {
   let holds = false;
   eachBlock(block, ({ type: { name } }) => {
@@ -68,14 +63,6 @@ function sameButIds(one: ProseMirrorNode, other: ProseMirrorNode): boolean {
   );
 }
 
-function isEmptyParagraph(node: ProseMirrorNode): boolean {
-  return node.type.name === "paragraph" && node.childCount === 0;
-}
-
-function isList({ type: { name } }: ProseMirrorNode): boolean {
-  return name === "bullet_list" || name === "ordered_list";
-}
-
 function isEmptiedTask(node: ProseMirrorNode): boolean {
   if (node.type.name !== "list_item" || typeof node.attrs.checked !== "boolean") return false;
   const first = node.child(0);
@@ -94,33 +81,18 @@ interface HeldBefore {
 class Settling {
   readonly #run: Run;
   readonly #doc: ProseMirrorNode;
-  readonly #footnotes: readonly string[];
+  readonly #writer: DocumentWriter;
   #held: ReadonlyMap<string, HeldBefore> | undefined;
   readonly #stale = new Map<ProseMirrorNode, ReadonlySet<string | null> | undefined>();
 
   constructor(run: Run) {
     this.#run = run;
     this.#doc = withBlockIds(run.doc, () => run.freshId());
-    this.#footnotes = this.#footnotesNow();
+    this.#writer = new DocumentWriter(run, this.#doc);
   }
 
   written(): readonly Written[] {
     return this.#run.settledTo(this.#doc).map((placed) => this.#writtenAt(placed));
-  }
-
-  #footnotesNow(): readonly string[] {
-    const labels = new Map(this.#run.request.footnotes.map((label) => [labelKey(label), label]));
-    const each = (doc: ProseMirrorNode, visit: (label: string) => void) => {
-      if (doc === this.#run.start && doc === this.#run.doc) return;
-      for (const block of doc.children) {
-        eachBlock(block, ({ type, attrs }) => {
-          if (type.name === "footnote_definition") visit(attrs.label);
-        });
-      }
-    };
-    each(this.#run.start, (label) => labels.delete(labelKey(label)));
-    each(this.#doc, (label) => labels.set(labelKey(label), label));
-    return [...labels.values()];
   }
 
   #writtenAt(placed: PlacedNodes): Written {
@@ -130,10 +102,7 @@ class Settling {
       if (!this.#run.givenWhole(seat)) throw new Lacking({ is: "blocks", at: [seat] });
       replaced.push(this.#run.givenAt(seat));
     }
-    const at = placed.nodes.length === 0 ? 0 : this.#doc.children.indexOf(placed.nodes[0]);
-    const place = this.#placeOf(placed, from);
-    const write = (blocks: readonly ProseMirrorNode[]) =>
-      this.#write(blocks, place, place === "inside" ? this.#listsBefore(at) : []);
+    const write = this.#writer.inPlaceOf(placed.nodes, from);
     let nodes = placed.nodes;
     let writing = write(nodes);
     const settled = this.#withDerived(nodes, writing, write);
@@ -152,29 +121,6 @@ class Settling {
       grew: this.#grewBy(counts, replaced, from),
       same: writing.same,
     };
-  }
-
-  #placeOf({ nodes }: PlacedNodes, from: number): Place {
-    if (from > 0) return "inside";
-    return nodes.length === this.#doc.childCount && this.#run.whole ? "whole" : "opening";
-  }
-
-  #listsBefore(at: number): readonly ProseMirrorNode[] {
-    const { children } = this.#doc;
-    let from = at;
-    while (from > 0 && (isList(children[from - 1]) || isEmptyParagraph(children[from - 1]))) from--;
-    while (from < at && !isList(children[from])) from++;
-    return children.slice(from, at);
-  }
-
-  #write(
-    blocks: readonly ProseMirrorNode[],
-    place: Place,
-    before: readonly ProseMirrorNode[]
-  ): Writing {
-    const footnotes = place === "whole" ? [] : this.#footnotes;
-    const run = { blocks, place, footnotes, before, readBack: true };
-    return this.#run.text.writeRuns([run])[0];
   }
 
   #grewBy(
@@ -262,7 +208,7 @@ class Settling {
   }
 
   #staleIn(block: ProseMirrorNode): ReadonlySet<string | null> | undefined {
-    const writing = this.#write([block], "inside", []);
+    const writing = this.#writer.alone(block);
     const [back] = ("read" in writing && writing.read) || [];
     if (back === undefined) return undefined;
     const stale = new Set<string | null>();

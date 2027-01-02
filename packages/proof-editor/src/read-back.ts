@@ -7,9 +7,11 @@ const WRITTEN_ALIGNMENTS: ReadonlySet<unknown> = new Set(["left", "center", "rig
 
 const RESYNC_WINDOW = 8;
 
-type Aside = ReadonlySet<string>;
+type Aside = Pick<ReadonlySet<string>, "has">;
 
 const NOTHING: Aside = new Set();
+
+const EVERYTHING: Aside = { has: () => true };
 
 export function withoutUnwrittenMarks(node: ProseMirrorNode): ProseMirrorNode {
   const marks = node.marks.filter((mark) => WRITTEN_MARKS.has(mark.type.name));
@@ -70,28 +72,35 @@ function writtenValue(node: ProseMirrorNode, name: string): unknown {
   return name === "alignment" && !WRITTEN_ALIGNMENTS.has(value) ? null : value;
 }
 
+function differingAttributes(
+  want: ProseMirrorNode,
+  got: ProseMirrorNode,
+  pairing: boolean,
+  aside: Aside
+): string[] {
+  const names = new Set([want, got].flatMap(({ type }) => Object.keys(type.spec.attrs ?? {})));
+  return [...names].sort().filter((name) => {
+    const isAside =
+      aside.has(name) ||
+      name === BLOCK_ID_ATTR ||
+      (!pairing && want.type.name === "heading" && name === "id");
+    return !isAside && !sameValue(writtenValue(want, name), got.attrs[name]);
+  });
+}
+
 function attributeReasons(
   want: ProseMirrorNode,
   got: ProseMirrorNode,
   pairing: boolean,
   aside: Aside = NOTHING
 ): string[] {
-  const names = Object.keys(want.type.spec.attrs ?? {}).sort();
-  return names.flatMap((name) => {
-    if (
-      aside.has(name) ||
-      name === BLOCK_ID_ATTR ||
-      (!pairing && want.type.name === "heading" && name === "id")
-    ) {
-      return [];
+  return differingAttributes(want, got, pairing, aside).map((name) => {
+    const read = got.attrs[name];
+    if (want.type.name === "list_item" && name === "checked" && read === null) {
+      return "a task item reads back as a plain list item";
     }
     const wanted = writtenValue(want, name);
-    const read = got.attrs[name];
-    if (sameValue(wanted, read)) return [];
-    if (want.type.name === "list_item" && name === "checked" && read === null) {
-      return ["a task item reads back as a plain list item"];
-    }
-    return [`${named(want)} reads back with ${name} ${shown(read)}, not ${shown(wanted)}`];
+    return `${named(want)} reads back with ${name} ${shown(read)}, not ${shown(wanted)}`;
   });
 }
 
@@ -205,6 +214,15 @@ export function aligned(
   if (written.length === back.length) {
     return { pairs: written.map((_, index) => [index, index]), unpaired: new Map() };
   }
+  return paired(parent, written, back, aside);
+}
+
+function paired(
+  parent: ProseMirrorNode,
+  written: readonly ProseMirrorNode[],
+  back: readonly ProseMirrorNode[],
+  aside?: Aside
+): Pairing {
   const pairs: [number, number][] = [];
   const unpaired = new Map<number, string>();
   let at = 0;
@@ -240,31 +258,77 @@ export function aligned(
 export interface Misread {
   readonly block: ProseMirrorNode;
   readonly reason: string;
+  readonly differs: string;
 }
 
-function* misreads(want: ProseMirrorNode, got: ProseMirrorNode): Generator<Misread> {
+function differingWords(want: ProseMirrorNode, got: ProseMirrorNode): string {
+  const wanted = [...wordsOf(want)];
+  const read = [...wordsOf(got)];
+  const shorter = Math.min(wanted.length, read.length);
+  let start = 0;
+  while (start < shorter && wanted[start] === read[start]) start++;
+  let end = 0;
+  while (end < shorter - start && wanted.at(-1 - end) === read.at(-1 - end)) end++;
+  return JSON.stringify(
+    [wanted, read].map((words) => words.slice(start, words.length - end).join(""))
+  );
+}
+
+export function* misreads(
+  want: ProseMirrorNode,
+  got: ProseMirrorNode,
+  aside?: Aside
+): Generator<Misread> {
+  const { name } = want.type;
   const kind = kindReason(want, got);
   if (kind !== undefined) {
-    yield { block: want, reason: kind };
+    yield { block: want, reason: kind, differs: `${name} as ${got.type.name}` };
     return;
   }
-  for (const reason of attributeReasons(want, got, false)) yield { block: want, reason };
+  for (const reason of attributeReasons(want, got, false, aside)) {
+    yield { block: want, reason, differs: `${name} ${reason}` };
+  }
   if (want.isTextblock) {
     const reason = textReason(want, got);
-    if (reason !== undefined) yield { block: want, reason };
+    if (reason === undefined) return;
+    yield { block: want, reason, differs: `${name} text ${differingWords(want, got)}` };
     return;
   }
   const written = writtenChildren(want);
-  const { pairs, unpaired } = aligned(want, written, got.children);
-  for (const [at, backAt] of pairs) yield* misreads(written[at], got.child(backAt));
+  const { pairs, unpaired } = aligned(want, written, got.children, aside);
+  for (const [at, backAt] of pairs) yield* misreads(written[at], got.child(backAt), aside);
   for (const at of [...unpaired.keys()].sort((left, right) => left - right)) {
-    yield { block: written[at], reason: unpaired.get(at) as string };
+    const block = written[at];
+    const reason = unpaired.get(at) as string;
+    yield { block, reason, differs: `${block.type.name} unpaired` };
   }
+}
+
+export function attributeDrift(want: ProseMirrorNode, got: ProseMirrorNode): ReadonlySet<string> {
+  const drift = new Set<string>();
+  const collect = (node: ProseMirrorNode, back: ProseMirrorNode) => {
+    for (const name of differingAttributes(node, back, true, drift)) drift.add(name);
+    if (node.isTextblock) return;
+    for (const [index, child] of writtenChildren(node).entries()) {
+      const read = back.maybeChild(index);
+      if (read !== null) collect(child, read);
+    }
+  };
+  const written = writtenChildren(want);
+  for (const [at, backAt] of paired(want, written, got.children, EVERYTHING).pairs) {
+    collect(written[at], got.child(backAt));
+  }
+  drift.delete("checked");
+  return drift;
+}
+
+export function readsAlike(want: ProseMirrorNode, got: ProseMirrorNode, aside?: Aside): boolean {
+  return difference(want, got, false, aside) === undefined;
 }
 
 export function firstMisread(want: ProseMirrorNode, got: ProseMirrorNode): Misread | undefined {
   const reason = difference(want, got, false);
   if (reason === undefined) return undefined;
   for (const misread of misreads(want, got)) return misread;
-  return { block: want, reason };
+  return { block: want, reason, differs: reason };
 }
