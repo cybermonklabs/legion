@@ -220,8 +220,11 @@ func outcomeRows() []permitRow {
 			},
 		},
 		{id: "T21/unknown-identity", kind: kindNone,
-			setup: func(c *run) { c.r.Processes = slices.Clone(c.r.UnderOhMyPi("").Processes); delete(c.r.Env, "OMP_SESSION_ID") },
-			do:    viewSelf, want: permitWant{exit: 1, code: envoyops.CodeUnknownIdentity},
+			setup: func(c *run) {
+				c.r.Processes = slices.Clone(c.r.UnderOhMyPi("").Processes)
+				delete(c.r.Env, "OMP_SESSION_ID")
+			},
+			do: viewSelf, want: permitWant{exit: 1, code: envoyops.CodeUnknownIdentity},
 			check: func(t *testing.T, c *run) {
 				for _, word := range []string{agentsession.SocketVar, "OMP_SESSION_ID"} {
 					if !strings.Contains(c.problem().Detail, word) {

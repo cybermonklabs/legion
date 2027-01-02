@@ -41,8 +41,6 @@ type permitRow struct {
 	check func(t *testing.T, c *run)
 }
 
-var grantKeyForm = regexp.MustCompile(`^[0-9a-f]{32}$`)
-
 func aliasOf(owner, child string) string { return listenerclienttest.TaskAlias(owner, child) }
 
 func replyMember(value string) string {
@@ -557,7 +555,9 @@ func bearerSources() []struct {
 			}
 			c.r.Env["ENVOY_TOKEN_FILE"] = path
 		}},
-		{"envoy.token", func(c *run) { writeSettings(c, map[string]any{"enabled": true, "url": c.r.Listener.URL(), "token": "TOKEN_B"}) }},
+		{"envoy.token", func(c *run) {
+			writeSettings(c, map[string]any{"enabled": true, "url": c.r.Listener.URL(), "token": "TOKEN_B"})
+		}},
 		{"envoy.token-command", func(c *run) {
 			marker := filepath.Join(c.t.TempDir(), "ran")
 			c.r.Env["MARKER_PATH"] = marker
@@ -862,8 +862,10 @@ func retryRows() []permitRow {
 		{"grant-changed", kindHarness, []agentsockettest.Answer{harnessMessage(ownerA, grant), harnessMessage(ownerA, grant), harnessMessage(ownerA, grant), harnessMessage(ownerA, grantMember("envoy.send", recipientX, "delivery-2"))}, true},
 	} {
 		rows = append(rows, permitRow{id: "B41/" + tc.name, kind: tc.kind, reads: tc.reads,
-			setup: func(c *run) { c.r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Drop: true}) },
-			do:    sendTo(recipientX, ""), want: permitWant{exit: 75, sends: 1},
+			setup: func(c *run) {
+				c.r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Drop: true})
+			},
+			do: sendTo(recipientX, ""), want: permitWant{exit: 75, sends: 1},
 			check: func(t *testing.T, c *run) {
 				p := c.problem()
 				sent := fmt.Sprint(c.bodies("/v1/messages/send")[0]["idempotency_key"])
