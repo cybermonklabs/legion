@@ -53,7 +53,7 @@ var UnmarkedGates = []string{
 	"select exists (select 1 from projects where key = $1 and ",
 	"select exists (select from projects p where p.key = any($1::text[])",
 	"select count(*) from issues i join readable_projects p on p.key = i.project_key",
-	"select " + access.SessionOfAnotherPersonSQL("$1", "$2"),
+	"select " + access.SessionClosedToSQL("$1", "$2"),
 	issues.GoneNodeUnderIssueQueryForTest,
 	core.ProjectNamedPeopleSQLForTest,
 	core.OwnedPodSessionsStatementForTest,

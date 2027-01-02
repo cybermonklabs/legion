@@ -410,7 +410,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 			Send: byPersonal(readOnly, http.MethodPost, issue+"/comments", map[string]any{"body": "It only reads."})},
 		{What: "a token's marks with no scope, which the scope gate refuses", Gate: "core.(*Server).lookUpPersonalToken", Status: http.StatusForbidden,
 			Send: byPersonal(unscoped, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{{"kind": "document", "id": own.Document, "read_version": 1}}})},
-		{What: "a personal token's comment as a session it names", Gate: "access.SessionOfAnotherPerson", Status: http.StatusCreated,
+		{What: "a personal token's comment as a session it names", Gate: "access.SessionClosedTo", Status: http.StatusCreated,
 			Send: byPersonal(token, http.MethodPost, issue+"/comments", map[string]any{"body": "As a session.", "actor": apitest.NamedSession("ses-seen")})},
 		{What: "a person's comment on an issue", Gate: "access.issueMissingOrUnseen", Status: http.StatusCreated, Send: asPerson(http.MethodPost, issue+"/comments", map[string]any{"body": "A comment."})},
 		{What: "a person's change of their token's scopes", Gate: "access.(*Server).holdsAgentToken", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/agent-tokens/"+token.ID, scopes)},

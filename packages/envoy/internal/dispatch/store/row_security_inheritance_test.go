@@ -336,6 +336,7 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		{"public.dispatch_session_recorded(text)", "s"},
 		{"public.dispatch_conversation_first(text,uuid)", "s"},
 		{"public.dispatch_session_of_another(text,text)", "s"},
+		{"public.dispatch_session_closed_to(text,text)", "s"},
 		{"public.dispatch_session_hidden(text,jsonb)", "u"},
 		{"public.dispatch_session_visible(text)", "u"},
 		{"public.dispatch_session_content_visible(text)", "u"},

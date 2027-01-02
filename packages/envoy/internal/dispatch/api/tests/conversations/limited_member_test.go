@@ -42,14 +42,14 @@ func TestALimitedMembersPostGoesToASessionOnlyWithALoginThatNamesItsProject(t *t
 	}
 	edit := func(t *testing.T, handler http.Handler, issue string) string {
 		t.Helper()
-		writes := func(what, person, method, path, body string, status int) model.Comment {
+		token := apitest.MintPersonalToken(t, handler, "bob@example.com", "bob's machine", []string{}).Token
+		writes := func(what, method, path, body string, status int) model.Comment {
 			t.Helper()
-			token := apitest.MintPersonalToken(t, handler, person, person+"'s machine", []string{}).Token
 			return apitest.DecodeBody[model.Comment](t, apitest.WantStatus(t, what, apitest.AgentRequest(t, handler, method, path,
 				map[string]any{"body": body, "actor": apitest.NamedSession("s9")}, token), status))
 		}
-		id := writes("an agent comments for alice", "alice", http.MethodPost, "/api/v1/issues/"+issue+"/comments", "Please look.", http.StatusCreated).ID
-		writes("the same agent edits for bob", "bob@example.com", http.MethodPatch, "/api/v1/comments/"+id, "Please look, [tester](dispatch://agent/s2).", http.StatusOK)
+		id := writes("an agent comments for bob", http.MethodPost, "/api/v1/issues/"+issue+"/comments", "Please look.", http.StatusCreated).ID
+		writes("the same agent edits for bob", http.MethodPatch, "/api/v1/comments/"+id, "Please look, [tester](dispatch://agent/s2).", http.StatusOK)
 		return id
 	}
 	underQuestionOf := func(asking string) func(*testing.T, http.Handler, string) string {
@@ -689,15 +689,19 @@ func TestALimitedMemberSetsOnlyAnAgentThatTheirWordsReach(t *testing.T) {
 				}
 				return settings
 			}
-			all := func(session string) []setting {
-				settings := routes("session:" + session)
-				if way.name == "through their agent" {
-					return settings
-				}
+			follows := func(session string) []setting {
+				var settings []setting
 				for _, version := range []string{"v1", "v2"} {
 					settings = append(settings,
 						setting{"a follower of the question on " + version, "FOLLOWER_INPUT", http.MethodPut, "/api/" + version + "/asks/" + ask + "/followers/" + session, map[string]any{}},
 						setting{"a follower of the thread on " + version, "FOLLOWER_INPUT", http.MethodPut, "/api/" + version + "/comments/" + thread + "/followers/" + session, map[string]any{}})
+				}
+				return settings
+			}
+			all := func(session string) []setting {
+				settings := routes("session:" + session)
+				if way.byPerson {
+					settings = append(settings, follows(session)...)
 				}
 				return settings
 			}
@@ -723,6 +727,23 @@ func TestALimitedMemberSetsOnlyAnAgentThatTheirWordsReach(t *testing.T) {
 			for _, session := range []string{outside, seenElsewhere} {
 				requireRefused(session, session, all(session), all(nobody), nobody)
 			}
+			if way.name == "by a token of their own" {
+				requireRefused(nobody, nobody, follows(nobody), follows("s8"), "s8")
+				for _, session := range []string{outside, seenElsewhere, inside} {
+					for _, set := range follows(session) {
+						before := stored()
+						apitest.RequireSessionOfAnotherPersonRefused(t, "the token names "+session+" as "+set.what, send(set.method, set.path, set.body))
+						if after := stored(); after != before {
+							t.Errorf("the refused %s as %s left %q, want %q as before", session, set.what, after, before)
+						}
+					}
+				}
+				for _, set := range follows(earlier) {
+					if response := send(set.method, set.path, set.body); response.Code >= http.StatusMultipleChoices {
+						t.Errorf("their own agent %s as %s: %d %s, want it taken", earlier, set.what, response.Code, response.Body.String())
+					}
+				}
+			}
 			const unmade = "legion-nowhere-planner"
 			for _, role := range []string{"reviewer", "legion-other-planner"} {
 				requireRefused("the role "+role, role, routes("role:"+role), routes("role:"+unmade), unmade)
@@ -735,7 +756,8 @@ func TestALimitedMemberSetsOnlyAnAgentThatTheirWordsReach(t *testing.T) {
 					}
 				}
 			}
-			if state := stored(); !strings.HasPrefix(state, "session:"+inside+" at ") || way.name != "through their agent" && !strings.HasSuffix(state, " | s1,s4 | s1:true,s4:true") {
+			followers := map[string]string{"at sign-in": " | s1,s4 | s1:true,s4:true", "by a token of their own": " | s4 | s4:true"}[way.name]
+			if state := stored(); !strings.HasPrefix(state, "session:"+inside+" at ") || !strings.HasSuffix(state, followers) {
 				t.Errorf("after the settings of %s the issue has %q", inside, state)
 			}
 
@@ -896,5 +918,65 @@ func TestALimitedMemberSetsAFollowerOfAQuestionOfNoProjectByTheProjectsThatTheyS
 			path := "/api/" + version + "/asks/" + ask
 			requireFollows(t, rig, session, path, apitest.DispatchRequest(t, rig.Handler, http.MethodPut, path+"/followers/"+session, map[string]any{}, guest), taken)
 		}
+	}
+}
+
+// TestATokenThatNamesAnAgentTakesNoAgentWhereALimitedMemberIsConcerned: the rows that are taken stand beside the refused ones,
+// because between two full members a token may name an agent that the other one used.
+func TestATokenThatNamesAnAgentTakesNoAgentWhereALimitedMemberIsConcerned(t *testing.T) {
+	t.Parallel()
+	const bob, carol = "bob@example.com", "carol@example.com"
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := testserver.CreateTestIssue(t, handler, "TEST", "Rebuild the quay")
+	for _, limited := range []string{bob, carol} {
+		testserver.SeedMember(t, database, deps, limited, "restricted", "TEST")
+	}
+	tokens := map[string]string{
+		"alice": apitest.MintPersonalToken(t, handler, "alice", "alice's machine", []string{}).Token,
+		"dave":  apitest.MintPersonalToken(t, handler, "dave", "dave's machine", []string{}).Token,
+	}
+	for _, limited := range []string{bob, carol} {
+		tokens[limited] = apitest.MintListingToken(t, handler, limited, limited+"'s machine", []string{"TEST"})
+	}
+	write := func(person, session string) *httptest.ResponseRecorder {
+		return apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+			map[string]any{"body": "The north quay.", "actor": apitest.NamedSession(session)}, tokens[person])
+	}
+	stored := func(session string) string {
+		t.Helper()
+		var state string
+		if err := database.Pool.QueryRow(t.Context(), `select concat_ws(' | ',
+			coalesce((select concat_ws(' ', coalesce(person, 'nobody'), coalesce(project_key, '-'), target_project_keys::text) from agent_sessions where id = $1), 'no row'),
+			(select count(*) from comments where author ->> 'id' = $1), (select count(*) from events where actor ->> 'id' = $1))`, session).Scan(&state); err != nil {
+			t.Fatalf("read what %s left: %v", session, err)
+		}
+		return state
+	}
+	for _, used := range []struct{ session, by string }{{"carols-agent", carol}, {"alices-agent", "alice"}} {
+		apitest.WantStatus(t, used.by+" names "+used.session+" first", write(used.by, used.session), http.StatusCreated)
+		for _, other := range []string{bob, carol, "alice"} {
+			if other == used.by {
+				continue
+			}
+			before := stored(used.session)
+			apitest.RequireSessionOfAnotherPersonRefused(t, other+" writes as "+used.session, write(other, used.session))
+			apitest.RequireSessionOfAnotherPersonRefused(t, other+" reads the answers of "+used.session,
+				apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/agents/"+used.session+"/answers", nil, tokens[other]))
+			if after := stored(used.session); after != before {
+				t.Errorf("after the requests of %s, %s holds %q, want %q as before", other, used.session, after, before)
+			}
+		}
+		apitest.WantStatus(t, used.by+" names "+used.session+" again", write(used.by, used.session), http.StatusCreated)
+		apitest.WantStatus(t, used.by+" reads the answers of "+used.session,
+			apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/agents/"+used.session+"/answers", nil, tokens[used.by]), http.StatusOK)
+	}
+	routed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"route": "session:alices-agent"}, bob)
+	if routed.Code != http.StatusBadRequest || apitest.ResponseCode(t, routed) != "ROUTE_INVALID" {
+		t.Errorf("bob routes the issue to alice's agent: %d %s, want 400 ROUTE_INVALID", routed.Code, routed.Body.String())
+	}
+	apitest.WantStatus(t, "dave names an agent first", write("dave", "shared-agent"), http.StatusCreated)
+	apitest.WantStatus(t, "alice names dave's agent", write("alice", "shared-agent"), http.StatusCreated)
+	if state := stored("shared-agent"); !strings.HasPrefix(state, "nobody ") || !strings.Contains(state, " | 2 | ") {
+		t.Errorf("the agent that two full members named holds %q, want nobody as its person and both comments", state)
 	}
 }

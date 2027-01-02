@@ -1373,9 +1373,11 @@ them with its own traded token, never with the file's. Nor may a personal token 
 that now acts for another person: when a secrets-broker token proves a session, Dispatch records whose it is
 (`session_owners`), and a request that names one in its body's `actor`, its `session` parameter or,
 under the person scope, a follower or subscriber route's path is `403 ACTOR_SESSION_MISMATCH` (`refuseSessionOfAnotherPerson`, `server.go`). The owner's own
-token names it from any machine. No personal token may name a Legion daemon's session, its owner's included.
+token names it from any machine. Where no such token has proved the session, and the personal token's owner or the
+session's recorded person is a limited member, a session that somebody else has used is refused the same way
+(`dispatch_session_closed_to`). No personal token may name a Legion daemon's session, its owner's included.
 The shared token and a service token name no person, so this rule
-does not judge them. `dispatch whoami` in a Claude Code pane tells a shared
+judges them only where they would use a limited member's session. `dispatch whoami` in a Claude Code pane tells a shared
 token from the other bearers: for a shared agent token it answers
 `Session <id> runs under the shared token: no owner, …`
 (`packages/envoy-client/src/dispatch-commands/session.ts`).

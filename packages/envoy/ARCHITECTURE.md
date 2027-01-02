@@ -1773,6 +1773,8 @@ The six share one module, which pins their dependency versions, and one image; t
   An id longer than `store.MaxSessionIDBytes` stays hidden, because it has no row that could name what it used.
   A limited member reads the whole conversation with an agent whose only login is theirs, as long as the agent's row in `agent_sessions` names them and no project that they do not see (`session_content_visible`).
   A token that Dispatch made only names its agent, so that row alone opens nothing.
+  Where the token's person or the agent's recorded person is a limited member, a token may name only an agent that nobody else has used, and the newest person whose sign-in proved the agent comes before every use (`dispatch_session_closed_to`).
+  The request asks that before its work, and the record of the use asks it again under the lock of the agent's row, because another first use can end in between.
   A credential without a list leaves no project in the row, so when a limited member loses a project, each agent tied to them keeps it as reached; an agent tied to a full member keeps it only where its row names it (`accessrule.RecordReachedProjects`).
   A person's own pod that no record names yet is shown to a full member only at their own sign-in, because a token is held to its list, and nothing says yet which project the pod works for.
 

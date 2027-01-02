@@ -753,6 +753,18 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueProject, catalogueSession, catalogueAsk},
 		Calls: ownerCalls(`select * from public.dispatch_session_ask_keys(array['cat-session'])`),
 	},
+	"dispatch_session_closed_to": {
+		Rows: []string{
+			catalogueProject, catalogueSession, catalogueListedSessions, catalogueListedWrites, catalogueTiedSession,
+			`insert into public.people (email, member_kind) values ('a', 'restricted'), ('cat-limited', 'restricted') on conflict do nothing`,
+		},
+		Calls: ownerCalls(
+			`select public.dispatch_session_closed_to('cat-tied', 'b')`,
+			`select public.dispatch_session_closed_to('cat-session', 'b')`,
+			`select public.dispatch_session_closed_to('cat-session', 'cat-limited')`,
+			`select public.dispatch_session_closed_to('cat-unseen', 'cat-limited')`,
+		),
+	},
 	"dispatch_session_content_visible": {
 		Rows: []string{
 			`insert into public.projects (key, name, default_assignee) values ('CAT', 'catalogue', 'a') on conflict do nothing`,

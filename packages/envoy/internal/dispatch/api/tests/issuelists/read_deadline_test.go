@@ -115,7 +115,7 @@ func TestThePersonLookupOfAPinnedListingTakesNoneOfTheStreamsBound(t *testing.T)
 	})
 	request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/issues?pinned=true&session=pinned-reader", nil, "")
 	request.Header.Set("Authorization", "Bearer "+testserver.PersonalTokenHolding(t, database, model.ScopePerson))
-	response := statements.Read(t, handler, request, map[string]time.Duration{access.SessionOfAnotherPersonSQL("$1", "$2"): bound})
+	response := statements.Read(t, handler, request, map[string]time.Duration{access.SessionClosedToSQL("$1", "$2"): bound})
 	if response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != "[]" {
 		t.Fatalf("a pinned listing whose person lookup and first fetch take %s each answered %d %s, want 200 with no issue", bound, response.Code, response.Body.String())
 	}

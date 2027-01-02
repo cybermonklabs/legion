@@ -4,6 +4,8 @@ package store
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -39,9 +41,18 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 	plant(t, database, "events", map[string]any{"type": "issue.updated", "actor": map[string]any{"kind": "session", "id": "wrote-before"}})
 	plant(t, database, "events", map[string]any{"type": "issue.updated", "actor": map[string]any{"kind": "user", "id": "carol", "act": map[string]any{"session": "acted-before"}}})
 	plant(t, database, "session_owners", map[string]any{"session_id": "tied-before", "login": "carol"})
+	plant(t, database, "session_owners", map[string]any{"session_id": "signed in to by somebody else", "login": "dave"})
+	plant(t, database, "people", map[string]any{"email": "frank", "member_kind": "restricted"})
+	plant(t, database, "people", map[string]any{"email": "erin", "member_kind": "full"})
+	plant(t, database, "events", map[string]any{"type": "issue.updated", "actor": map[string]any{"kind": "session", "id": "listed, and it wrote"}})
+	for _, listed := range []string{"listed-alone", "listed, and it wrote"} {
+		changeRow(t, database, `insert into agent_sessions (id, seen_before) values ($1, true)`, listed)
+	}
+	signedInBefore := map[string]string{"signed in to after a false use": "carol"}
 
 	carol := SessionUse{Person: "carol", Projects: []string{"ALPHA"}}
 	dave := SessionUse{Person: "dave", Projects: []string{"BETA"}}
+	erin := SessionUse{Person: "erin", Projects: []string{"ALPHA"}}
 	broker := func(use SessionUse) SessionUse { use.Broker = true; return use }
 	worker := func(project string) SessionUse {
 		return SessionUse{Broker: true, Project: project, Projects: []string{project}}
@@ -51,32 +62,44 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 		uses    []SessionUse
 		settled []bool
 		want    string
+		refused []int
 	}{
-		{"a worker's session", []SessionUse{worker("ALPHA")}, []bool{true}, "ALPHA broker - {ALPHA}"},
-		{"a worker's session, then another project's", []SessionUse{worker("ALPHA"), worker("BETA")}, []bool{true, true}, "ALPHA broker - {ALPHA,BETA}"},
-		{"a limited member's personal token", []SessionUse{carol}, []bool{true}, "ALPHA personal carol {ALPHA}"},
-		{"a limited member's broker token", []SessionUse{broker(carol)}, []bool{true}, "ALPHA broker carol {ALPHA}"},
-		{"a limited member's token of two projects", []SessionUse{{Person: "carol", Projects: []string{"BETA", "ALPHA"}}}, []bool{true}, "- - carol {ALPHA,BETA}"},
-		{"a limited member's second token", []SessionUse{{Person: "carol"}, carol}, []bool{true, true}, "ALPHA personal carol {ALPHA}"},
-		{"a full member's token", []SessionUse{dave}, []bool{false}, "- - dave {BETA}"},
-		{"a full member's broker token", []SessionUse{broker(dave)}, []bool{false}, "- - dave {BETA}"},
-		{"a limited member after a colleague", []SessionUse{dave, carol}, []bool{false, true}, "- - - {ALPHA,BETA}"},
-		{"a colleague after a limited member", []SessionUse{carol, dave, carol}, []bool{true, true, true}, "ALPHA personal - {ALPHA,BETA}"},
-		{"a limited member after a credential of no person", []SessionUse{{}, carol}, []bool{true, true}, "- - - {ALPHA}"},
-		{"a credential of no person after a limited member", []SessionUse{carol, {}, carol}, []bool{true, true, true}, "ALPHA personal - {ALPHA}"},
-		{"a colleague whose token lost its whole list, after a limited member", []SessionUse{carol, {Person: "dave", Lost: []string{"BETA"}, Broker: true}}, []bool{true, true}, "ALPHA personal - {ALPHA,BETA}"},
-		{"a limited member's token that lost its only project", []SessionUse{{Person: "carol", Lost: []string{"ALPHA"}, Broker: true}}, []bool{true}, "- - carol {ALPHA}"},
-		{"a limited member's token that lost one of two projects", []SessionUse{{Person: "carol", Projects: []string{"BETA"}, Lost: []string{"ALPHA"}, Broker: true}}, []bool{true}, "BETA broker carol {ALPHA,BETA}"},
-		{"a full member's token whose lost project the row lacks", []SessionUse{dave, {Person: "dave", Projects: []string{"BETA"}, Lost: []string{"ALPHA"}}}, []bool{false, false}, "- - dave {ALPHA,BETA}"},
-		{"a limited member after a worker", []SessionUse{worker("BETA"), carol}, []bool{true, true}, "BETA broker - {ALPHA,BETA}"},
-		{"wrote-before", []SessionUse{carol}, []bool{true}, "- - - {ALPHA}"},
-		{"acted-before", []SessionUse{carol}, []bool{true}, "- - - {ALPHA}"},
-		{"tied-before", []SessionUse{carol}, []bool{true}, "- - - {ALPHA}"},
+		{"a worker's session", []SessionUse{worker("ALPHA")}, []bool{true}, "ALPHA broker - {ALPHA}", nil},
+		{"a worker's session, then another project's", []SessionUse{worker("ALPHA"), worker("BETA")}, []bool{true, true}, "ALPHA broker - {ALPHA,BETA}", nil},
+		{"a limited member's personal token", []SessionUse{carol}, []bool{true}, "ALPHA personal carol {ALPHA}", nil},
+		{"a limited member's broker token", []SessionUse{broker(carol)}, []bool{true}, "ALPHA broker carol {ALPHA}", nil},
+		{"a limited member's token of two projects", []SessionUse{{Person: "carol", Projects: []string{"BETA", "ALPHA"}}}, []bool{true}, "- - carol {ALPHA,BETA}", nil},
+		{"a limited member's second token", []SessionUse{{Person: "carol"}, carol}, []bool{true, true}, "ALPHA personal carol {ALPHA}", nil},
+		{"a full member's token", []SessionUse{dave}, []bool{false}, "- - dave {BETA}", nil},
+		{"a full member's broker token", []SessionUse{broker(dave)}, []bool{false}, "- - dave {BETA}", nil},
+		{"a limited member after a colleague", []SessionUse{dave, carol}, []bool{false, false}, "- - dave {BETA}", []int{1}},
+		{"a colleague after a limited member", []SessionUse{carol, dave, carol}, []bool{true, false, true}, "ALPHA personal carol {ALPHA}", []int{1}},
+		{"a colleague after a colleague", []SessionUse{dave, erin, dave}, []bool{false, true, true}, "- - - {ALPHA,BETA}", nil},
+		{"a limited member after a credential of no person", []SessionUse{{}, carol}, []bool{true, false}, "- - - {}", []int{1}},
+		{"a credential of no person after a limited member", []SessionUse{carol, {}, carol}, []bool{true, false, true}, "ALPHA personal carol {ALPHA}", []int{1}},
+		{"a credential of no person after a colleague", []SessionUse{dave, {}}, []bool{false, true}, "- - - {BETA}", nil},
+		{"a limited member after another limited member", []SessionUse{carol, {Person: "frank", Projects: []string{"BETA"}}}, []bool{true, false}, "ALPHA personal carol {ALPHA}", []int{1}},
+		{"a colleague whose token lost its whole list, after a limited member", []SessionUse{carol, {Person: "dave", Lost: []string{"BETA"}, Broker: true}}, []bool{true, true}, "ALPHA personal - {ALPHA,BETA}", nil},
+		{"a limited member's token that lost its only project", []SessionUse{{Person: "carol", Lost: []string{"ALPHA"}, Broker: true}}, []bool{true}, "- - carol {ALPHA}", nil},
+		{"a limited member's token that lost one of two projects", []SessionUse{{Person: "carol", Projects: []string{"BETA"}, Lost: []string{"ALPHA"}, Broker: true}}, []bool{true}, "BETA broker carol {ALPHA,BETA}", nil},
+		{"a full member's token whose lost project the row lacks", []SessionUse{dave, {Person: "dave", Projects: []string{"BETA"}, Lost: []string{"ALPHA"}}}, []bool{false, false}, "- - dave {ALPHA,BETA}", nil},
+		{"a limited member after a worker", []SessionUse{worker("BETA"), carol}, []bool{true, false}, "BETA broker - {BETA}", []int{1}},
+		{"wrote-before", []SessionUse{carol}, []bool{false}, "no row", []int{0}},
+		{"acted-before", []SessionUse{carol}, []bool{false}, "no row", []int{0}},
+		{"tied-before", []SessionUse{carol}, []bool{true}, "- - - {ALPHA}", nil},
+		{"listed-alone", []SessionUse{carol}, []bool{false}, "- - carol {ALPHA}", nil},
+		{"listed, and it wrote", []SessionUse{carol}, []bool{false}, "- - - {}", []int{0}},
+		{"signed in to after a false use", []SessionUse{{Person: "frank"}, broker(carol), carol}, []bool{true, true, true}, "ALPHA broker - {ALPHA}", nil},
+		{"signed in to by somebody else", []SessionUse{carol}, []bool{false}, "no row", []int{0}},
 	} {
 		for i, use := range row.uses {
 			use.Session = row.session
-			if settled, err := RecordSessionUse(ctx, database.Pool, use); err != nil || settled != row.settled[i] {
-				t.Fatalf("%s: use %d: settled=%t, %v, want settled=%t", row.session, i, settled, err, row.settled[i])
+			if person := signedInBefore[row.session]; i == 1 && person != "" {
+				changeRow(t, database, `insert into session_owners (session_id, login) values ($1, $2)`, row.session, person)
+			}
+			refused := slices.Contains(row.refused, i)
+			if settled, err := RecordSessionUse(ctx, database.Pool, use); errors.Is(err, ErrSessionClosed) != refused || !refused && err != nil || settled != row.settled[i] {
+				t.Fatalf("%s: use %d: settled=%t, %v, want settled=%t and refused=%t", row.session, i, settled, err, row.settled[i], refused)
 			}
 		}
 		if held := readSessionRow(t, database, row.session); held != row.want {
@@ -124,11 +147,16 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 		first, second SessionUse
 		want          string
 		listed        bool
+		refused       bool
 	}{
-		{"two people", carol, dave, "ALPHA personal - {ALPHA,BETA}", false},
-		{"no person first", SessionUse{}, carol, "- - - {ALPHA}", false},
-		{"no person second", carol, SessionUse{}, "ALPHA personal - {ALPHA}", false},
-		{"no person first, of a listed session", SessionUse{}, carol, "- - - {ALPHA}", true},
+		{"two colleagues", erin, SessionUse{Person: "gus", Projects: []string{"BETA"}}, "- - - {ALPHA,BETA}", false, false},
+		{"two colleagues, of a listed session", erin, SessionUse{Person: "gus", Projects: []string{"BETA"}}, "- - - {ALPHA,BETA}", true, false},
+		{"a colleague after a limited member", carol, erin, "ALPHA personal carol {ALPHA}", false, true},
+		{"a colleague after a limited member, of a listed session", carol, erin, "- - carol {ALPHA}", true, true},
+		{"a limited member after a colleague, of a listed session", erin, carol, "- - erin {ALPHA}", true, true},
+		{"no person first", SessionUse{}, carol, "- - - {}", false, true},
+		{"no person second", carol, SessionUse{}, "ALPHA personal carol {ALPHA}", false, true},
+		{"no person first, of a listed session", SessionUse{}, carol, "- - - {}", true, true},
 	} {
 		t.Run("concurrent first uses by "+row.name, func(t *testing.T) {
 			if row.listed {
@@ -142,8 +170,8 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = first.Rollback(context.Background()) })
 			row.first.Session, row.second.Session = row.name, row.name
-			if settled, err := RecordSessionUse(ctx, first, row.first); err != nil || !settled {
-				t.Fatalf("record the first credential's use: settled=%t, %v", settled, err)
+			if _, err := RecordSessionUse(ctx, first, row.first); err != nil {
+				t.Fatalf("record the first credential's use: %v", err)
 			}
 			second, err := database.Pool.Begin(ctx)
 			if err != nil {
@@ -170,10 +198,14 @@ func TestASessionUseRecordsItsProjectAndItsOnlyUser(t *testing.T) {
 			if err := first.Commit(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if err := testwait.Receive(t, "the second credential's use", recorded); err != nil {
-				t.Fatal(err)
+			if err := testwait.Receive(t, "the second credential's use", recorded); errors.Is(err, ErrSessionClosed) != row.refused || !row.refused && err != nil {
+				t.Fatalf("the second credential's use: %v, want it refused %t", err, row.refused)
 			}
-			if err := second.Commit(ctx); err != nil {
+			end := second.Commit
+			if row.refused {
+				end = second.Rollback
+			}
+			if err := end(ctx); err != nil {
 				t.Fatal(err)
 			}
 			if held := readSessionRow(t, database, row.name); held != row.want {

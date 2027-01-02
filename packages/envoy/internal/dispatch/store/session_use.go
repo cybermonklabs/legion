@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -14,6 +15,10 @@ const MaxSessionIDBytes = 1024
 // SessionLockNamespace is the class of a session's first-use lock, apart from OwnerLockNamespace, so that no session
 // shares a lock with a room.
 const SessionLockNamespace int32 = 0x53455353
+
+// ErrSessionClosed refuses a use of a session that its credential only names, where somebody else has used the session and the
+// credential's person or the session's is a limited member (dispatch_session_closed_to).
+var ErrSessionClosed = errors.New("somebody else has used the session")
 
 const firstUseLock = `select pg_advisory_xact_lock($1, hashtext($2::text))`
 
@@ -75,6 +80,10 @@ type SessionUse struct {
 // exist yet, its only project is not held until the person becomes a limited member. So does a
 // limited member's personal token that cannot place a session from before its row.
 //
+// A credential that Dispatch issued only names the session. Where dispatch_session_closed_to closes the session to its
+// person, the use is refused with ErrSessionClosed, and the caller rolls back what the transaction holds of it. That is
+// asked after the session's row or its first-use lock is held, so of two uses at one time the second one sees the first.
+//
 // Every write that names a session with no row waits for that session's first use, and a process that hangs ends
 // nothing itself. So Postgres ends the transaction of a use after at most 5 seconds and closes its connection, and
 // ends a wait for a lock sooner, which keeps the connection. A longer limit goes to 0 first, since Postgres arms the
@@ -118,14 +127,17 @@ func recordSessionUseIn(ctx context.Context, tx pgx.Tx, use SessionUse) (bool, e
 		}
 	}
 	projects, lost := append([]string{}, use.Projects...), append([]string{}, use.Lost...)
-	var settled bool
-	if err := tx.QueryRow(ctx, recordSessionUse, use.Session, use.Person, use.Project, projects, use.Broker, lost).Scan(&settled); err != nil {
+	var settled, closed bool
+	if err := tx.QueryRow(ctx, recordSessionUse, use.Session, use.Person, use.Project, projects, use.Broker, lost).Scan(&settled, &closed); err != nil {
 		return false, fmt.Errorf("record a use of the session %s: %w", use.Session, err)
+	}
+	if closed {
+		return false, fmt.Errorf("record a use of the session %s: %w", use.Session, ErrSessionClosed)
 	}
 	return settled, nil
 }
 
-const sessionKnown = `select exists (select from public.agent_sessions where id = $1)`
+const sessionKnown = `select exists (select from public.agent_sessions where id = $1 for no key update)`
 
 const laterUsePlaces = `c.project is not null and (c.broker or held.person = c.person
 	and public.dispatch_session_reader_person(held.person, held.first_at, held.seen_before) is not null)`
@@ -175,7 +187,8 @@ const recordSessionUse = `
 		(select s.project_key is not null or (not c.broker and s.person is distinct from c.person) from written s),
 		(select s.project_key is not null or (not c.broker and s.person is distinct from c.person)
 			from public.agent_sessions s where s.id = $1::text), false)
-		or (c.named is null and (c.person is null or cardinality(c.projects) <> 1))
+		or (c.named is null and (c.person is null or cardinality(c.projects) <> 1)),
+		not c.broker and public.dispatch_session_closed_to($1::text, $2::text)
 	from credential c`
 
 // sessionEvents reads who wrote the entries of a block. An entry that is not older than its session's row counts only for

@@ -91,6 +91,9 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse, who
 		if _, stale := errors.AsType[*legion.StaleEpochError](err); stale {
 			return err
 		}
+		if _, refused := errors.AsType[*apicode.Refused](err); refused {
+			return err
+		}
 		_, heldByFence := errors.AsType[*store.BeforeCommitError](err)
 		if !heldByFence && s.mayGoUnrecorded(ctx, s.Deps.Store.Pool, use) && s.readsWhole(request, wholeUnrecorded) {
 			reason := missedRecordReason(err)
@@ -163,7 +166,9 @@ func (s *Server) writeSessionUse(ctx context.Context, tx pgx.Tx, use store.Sessi
 		var err error
 		settled, err = store.RecordSessionUse(ctx, tx, use)
 		return err
-	}); err != nil {
+	}); errors.Is(err, store.ErrSessionClosed) {
+		return false, closedSessionError()
+	} else if err != nil {
 		return false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
