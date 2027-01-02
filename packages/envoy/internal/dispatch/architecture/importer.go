@@ -506,6 +506,13 @@ func (i *Importer) project(
 		return model.ArchitectureSource{}, fmt.Errorf("record architecture snapshot: %w", err)
 	}
 
+	names := make([]string, len(parsed.Components))
+	for index, component := range parsed.Components {
+		names[index] = source.Project + "/" + component.ID
+	}
+	if err := store.LockNewNames(ctx, tx, store.NewNames{Parent: "components", Names: names}); err != nil {
+		return model.ArchitectureSource{}, err
+	}
 	if _, err := tx.Exec(ctx, `delete from components where project_key = $1 and source_id = $2`, source.Project, source.ID); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("retire previous components: %w", err)
 	}

@@ -2,7 +2,6 @@ package store
 
 import (
 	"slices"
-	"strings"
 )
 
 var claimingIssues = rowOf("issues", `p.key = any(coalesce(t.item_claim_issue_keys, '{}'::text[]))`)
