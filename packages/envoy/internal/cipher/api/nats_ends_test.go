@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -136,8 +139,10 @@ func (r *holdRig) tokenFrom(account, pod string) string {
 	return r.issuer.Mint(r.t, r.signer, claims)
 }
 
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 func TestAnEndWhereNothingIsCutStandsAtTheRoutesAlone(t *testing.T) {
-	t.Parallel()
+	var logged logtest.Buffer
+	logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 	rig := newEndsRig(t)
 	rig.bootstrap()
 	switchCut := func(on bool) {
@@ -173,6 +178,16 @@ func TestAnEndWhereNothingIsCutStandsAtTheRoutesAlone(t *testing.T) {
 		t.Errorf("%d ends are stored for the routes where nothing is cut, want 1", stored)
 	}
 	rig.requireNothingEnded(t, "where nothing is cut")
+	var told []map[string]any
+	for _, line := range logtest.JSONLines(t, logged.String()) {
+		if line["msg"] == "login: an operator's act was stored" {
+			told = append(told, line)
+		}
+	}
+	if len(told) != 1 || told[0]["pod_uid"] != endedPodUID || told[0]["by"] != holdOperatorAccount || fmt.Sprint(told[0]["confirms"]) != "[broker]" ||
+		rig.count(`select count(*) from service_ends where record = $1 and ended_at = $2::text::timestamptz`, endedPodUID, told[0]["at"]) != 1 {
+		t.Errorf("the log tells of the end where nothing is cut as %v, want one line with the pod, the operator, the broker's half and the time that it stored", told)
+	}
 	ownCall().require(t, "a call of the ended pod", http.StatusForbidden, "service_ended")
 
 	switchCut(true)

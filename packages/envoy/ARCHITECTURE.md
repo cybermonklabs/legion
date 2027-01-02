@@ -6079,7 +6079,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   No other route uses that connection, so nothing stands in front of an end.
   No transaction spans both and no queue brings a missing half: the call answers 503 and says what is not confirmed, and the operator sends it again.
   Where the broker cuts no connection, nobody reads the login's half, so the call stores the broker's alone and answers 409.
-  Each of these answers names the halves that stand in `confirms`, and so does the log line of the end, which comes for one half alone too, so that after a restore the log has every end that stood anywhere.
+  Each of these answers names the halves that stand in `confirms`, and so does the log line of the end, which comes for one half alone too, so that after a restore the log has every end of which a half was confirmed.
   What the routes of an end and of a session's path take and answer stands in `internal/cipher/loginroutes`, and `api` names it by aliases, which is how `cmd/cipher-refgen` finds the fields and their comments.
   That package imports neither `api` nor `config`, so that another program can answer the same routes in the same form.
 
