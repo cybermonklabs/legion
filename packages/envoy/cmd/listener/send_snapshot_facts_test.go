@@ -944,17 +944,23 @@ func TestAnInterestChangeWritesOntoAKnownRecordOnlyARegistrationItsScopeCovers(t
 	}
 }
 
-// A session's own unsubscribe judges its known record's last_seen by the registration that the
-// session bucket's leader holds, not by this pod's copy, in both directions of the copy's lag: a copy
-// that has not seen the session's latest heartbeat would take the session for one that stopped and
-// leave last_seen where it was, and a copy that has not seen the session's stop would take it for one
-// that runs and move last_seen to now.
+// A session's own unsubscribe, through the HTTP route or Dispatch's unfollow endpoint, judges its
+// known record's last_seen by the registration that the session bucket's leader holds, not by this
+// pod's copy, in both directions of the copy's lag: a copy that has not seen the session's latest
+// heartbeat would take the session for one that stopped and leave last_seen where it was, and a copy
+// that has not seen the session's stop would take it for one that runs and move last_seen to now.
 func TestASessionsOwnUnsubscribeJudgesItsRecordByTheLeadersRegistrationWhileThePodsCopyLags(t *testing.T) {
 	t.Parallel()
-	for _, stopped := range []bool{false, true} {
+	for _, row := range []struct {
+		stopped, viaDispatch bool
+	}{{false, false}, {true, false}, {false, true}, {true, true}} {
+		stopped := row.stopped
 		name := "the_leader_holds_a_newer_heartbeat"
 		if stopped {
 			name = "the_leader_holds_no_registration"
+		}
+		if row.viaDispatch {
+			name += "/through_Dispatchs_unfollow"
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -977,7 +983,19 @@ func TestASessionsOwnUnsubscribeJudgesItsRecordByTheLeadersRegistrationWhileTheP
 				t.Fatalf("open the session bucket: %v", err)
 			}
 			rig.deps.sessions.StopWatch()
-			unsubscribe := fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, target, dropped)
+			leave := func() {
+				t.Helper()
+				if row.viaDispatch {
+					request := listenerwire.InterestsUnfollowRequest{RequestID: "unfollow-behind", SessionID: target, Topics: []string{dropped},
+						Asker: listenerwire.UnfollowAsker{Kind: listenerwire.UnfollowAskerSession, SessionID: target}}
+					if _, _, err := unfollow(t.Context(), rig.deps, request); err != nil {
+						t.Fatalf("Dispatch's unfollow of %s for the session: %v", dropped, err)
+					}
+					return
+				}
+				unsubscribe := fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, target, dropped)
+				requireStatus(t, rig.call(t, http.MethodPost, registered, "/v1/interests/unsubscribe", unsubscribe), http.StatusOK, "the unsubscribe of "+target)
+			}
 			if stopped {
 				if err := kv.Delete(target); err != nil {
 					t.Fatalf("delete the registration of %s at the leader: %v", target, err)
@@ -991,7 +1009,7 @@ func TestASessionsOwnUnsubscribeJudgesItsRecordByTheLeadersRegistrationWhileTheP
 					t.Fatalf("UNKNOWN: the registration of %s left no known record", target)
 				}
 				testwait.Eventually(t, "the wall clock to pass the record's last_seen", func() bool { return time.Now().UnixMilli() > before.LastSeen })
-				requireStatus(t, rig.call(t, http.MethodPost, registered, "/v1/interests/unsubscribe", unsubscribe), http.StatusOK, "the unsubscribe of "+target)
+				leave()
 				after, _ := rig.deps.known.Get(target)
 				if after.LastSeen != before.LastSeen || slices.Contains(after.Topics, dropped) {
 					t.Errorf("the session's own unsubscribe left its record with last_seen %d and topics %v, want last_seen %d without %s: this pod judged its copy of a registration the leader holds none of", after.LastSeen, after.Topics, before.LastSeen, dropped)
@@ -1024,7 +1042,7 @@ func TestASessionsOwnUnsubscribeJudgesItsRecordByTheLeadersRegistrationWhileTheP
 			if !found || before.LastSeen >= heartbeat {
 				t.Fatalf("UNKNOWN: the known record of %s names last_seen %d (found %t) before the unsubscribe, want one older than the heartbeat %d", target, before.LastSeen, found, heartbeat)
 			}
-			requireStatus(t, rig.call(t, http.MethodPost, registered, "/v1/interests/unsubscribe", unsubscribe), http.StatusOK, "the unsubscribe of "+target)
+			leave()
 			after, _ := rig.deps.known.Get(target)
 			if after.LastSeen < heartbeat {
 				t.Errorf("the session's own unsubscribe left its record's last_seen at %d, want it moved to the heartbeat's %d or later: this pod judged its lagging copy", after.LastSeen, heartbeat)

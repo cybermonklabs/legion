@@ -623,7 +623,7 @@ Every pod of a machine id reads and writes the same records, so a pod that takes
 
 - **Last seen** (`last_seen` of the session's record in `envoy_known_sessions`):
   a lapsed session's `last_seen` comes from its known-session record (`session.SessionRegistry.RecordedLastSeenEntry`). Pods whose copies of that store have caught up hold the same record, a pod started after the session lapsed included, so they answer one session alike, except a pod whose cache still holds an unexpired registration that the session bucket's leader deleted: it answers that registration's time until the registration expires (`session.SessionRegistry.LastSeenEntry`). The role service's holder read (`role_service.go`) takes the record alone once the leader holds no registration.
-  The registry reports it for the session TTL and then its last-seen retention (`session.LastSeenMemory`, 2 hours, never less than the TTL) past the last registration, 4 hours at the default 2 hour TTL (`session.SessionRegistry.LastSeenWindow`).
+  The registry reports it for the session TTL and then its last-seen retention (`session.LastSeenMemory`, 2 hours, never less than the TTL) after the record's `last_seen`, 4 hours at the default 2 hour TTL (`session.SessionRegistry.LastSeenWindow`).
   The record's projects decide which callers may see that time, and a record the store cannot serve answers none, as does a record that the store's leader lists and the pod's copy could not read (`session.KnownLook.Unread`).
 
 - **Role-claim grace** counts from the machine's service start, `service_since` in the lease record:

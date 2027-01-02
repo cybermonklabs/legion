@@ -5,22 +5,24 @@ body: |-
   before. Every listener pod watches the same records, so pods answer alike once each pod's copy of
   the store has caught up, a pod started after the session lapsed too, except that a pod whose cache
   still holds an unexpired registration that the leader deleted answers that registration's time
-  until it expires. A record that the store's leader lists and the pod's copy could not read gives
-  no time. The record's projects decide which callers may see the time, a project's daemon that asks
-  who holds a role and a session that asks of its own hold included. For a role that the role
-  service serves, the holder's registration gives the time only where it names the holder's process,
-  and once the leader holds no registration the known record gives the session's last-seen time;
-  that time comes before the service's own, which stands only where the listener has neither. A
-  topic change moves the record's `last_seen` to now only for a registration inside the live window
-  (5 minutes by default), judged by the registration that the session bucket's leader holds for the
-  session's own unsubscribe and for an edge listener's removal of GitHub topics, so a session gone
-  unresponsive or stopped does not look fresh once it lapses.
+  until it expires. If the store's leader lists a record that the pod's copy could not read, the
+  listener ignores any older copy of that record it holds and gives no time. The record's projects
+  decide which callers may see the time, a project's daemon that asks who holds a role and a session
+  that asks of its own hold included. For a role that the role service serves, a registration gives
+  the listener's time only when its process ID equals the holder's, including when both omit it;
+  once the registration lookup finds none, the known record gives the session's last-seen time, not
+  the holder process's. That time comes before the service's own, which a caller sees only where no
+  private project is hidden from it. A topic change moves the record's `last_seen` to now only for a
+  registration inside the live window (5 minutes by default). The session's own unsubscribe, a
+  Dispatch unfollow that the session asks for and an edge listener's removal of GitHub topics judge
+  the registration that the session bucket's leader answers, also where it holds none, so a session
+  gone unresponsive or stopped does not look fresh once it lapses.
   The listener no longer opens, writes or reads the store `envoy_last_seen`. The grants of the
   listener, the webhook listener, the Dispatch listener and the listener host (`natsgrant.LastSeen`)
   and the NATS layout no longer name it, which takes back the `dispatch-listener` right to it that
   INFRA-8535 added. The store itself stays until an operator deletes it.
   Deploy the auth service before the listener, as for the other grant changes of this release. A
-  listener from 98.0.0 up to this release still tries to open `envoy_last_seen`: where its grant
+  shared listener from 98.0.0 up to this release still tries to open `envoy_last_seen`: where its grant
   refuses the open, that listener logs an error, keeps last-seen times in its own memory and goes
   on serving until it moves. The auth service of this release issues such grants; a grant rendered
   into a hub's config changes only when that config is deployed. A listener of this release

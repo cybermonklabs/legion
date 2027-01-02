@@ -912,15 +912,20 @@ func (d *listenerDeps) githubTopicsLeaving(sessionID string, entry session.Sessi
 // removeGithubTopics brings the known-session record and the consumer's filter in line with the row
 // even where it stored every topic again or failed after the removal: a registration can have set the
 // filter from the row between the two writes, and the next pass finds nothing to remove. The record's
-// write judges the registration that the leader answered after the removal, so that a pod whose copy
-// missed the session's stop does not take it for one that runs.
+// write judges the registration that the leader answers after the removal, also where the removal's
+// answer was lost, so that a pod whose copy missed the session's stop does not take it for one that
+// runs.
 func (d *listenerDeps) removeGithubTopics(ctx context.Context, sessionID string, leaving []string, logger *logging.Logger) ([]string, error) {
 	removeCtx, cancel := context.WithTimeout(ctx, listenerSendRequestBudget)
 	defer cancel()
 	mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "edge_prune")}
 	removal, err := d.registry.RemoveTopics(removeCtx, sessionID, leaving, mutation)
 	if err != nil {
-		return nil, completeInterestRemoval(removeCtx, d, sessionID, store.InterestRemoval{}, err, mutation, logger)
+		var leader leaderAnswer
+		if removalReconciles(err, mutation) {
+			leader = readLeaderAnswer(removeCtx, d.sessions, sessionID)
+		}
+		return nil, completeInterestRemoval(removeCtx, d, sessionID, leader, store.InterestRemoval{}, err, mutation, logger)
 	}
 	defer removal.End()
 	left, restored, leader, err := d.keepGithubTopicsAllowedSince(removeCtx, sessionID, removal, mutation)

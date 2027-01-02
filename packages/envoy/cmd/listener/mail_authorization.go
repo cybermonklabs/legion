@@ -285,8 +285,7 @@ func sessionMutationHidden(ctx context.Context, r *http.Request, private *privat
 			return false, authority.rule, leaderAnswer{}, err
 		}
 		if authority.rule == nil {
-			stored, _, err := sessions.ReadEntry(ctx, sessionID)
-			return false, nil, leaderAnswer{entry: stored, read: err == nil}, nil
+			return false, nil, readLeaderAnswer(ctx, sessions, sessionID), nil
 		}
 		stored, err := authority.rule.checkStored(ctx, sessions, sessionID)
 		return false, authority.rule, leaderAnswer{entry: stored, read: err == nil}, err

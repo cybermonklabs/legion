@@ -1843,13 +1843,19 @@ func (m *interestMutation) Inc(labels ...[2]string) {
 	}
 }
 
-func completeInterestRemoval(ctx context.Context, d *listenerDeps, sessionID string, removal store.InterestRemoval, err error, mutation *interestMutation, logger *logging.Logger) error {
-	warnTopicsUnrecorded(logger, sessionID, reconcileRemoval(ctx, d, sessionID, leaderAnswer{}, removal, err, mutation))
+func completeInterestRemoval(ctx context.Context, d *listenerDeps, sessionID string, own leaderAnswer, removal store.InterestRemoval, err error, mutation *interestMutation, logger *logging.Logger) error {
+	warnTopicsUnrecorded(logger, sessionID, reconcileRemoval(ctx, d, sessionID, own, removal, err, mutation))
 	return err
 }
 
+// removalReconciles says whether reconcileRemoval writes the session's record after a removal that
+// ended with err: after every removal that may have written the row.
+func removalReconciles(err error, mutation *interestMutation) bool {
+	return err == nil || mutation.mayHaveWritten.Load() && !storeAnswer(err)
+}
+
 func reconcileRemoval(ctx context.Context, d *listenerDeps, sessionID string, own leaderAnswer, removal store.InterestRemoval, err error, mutation *interestMutation) error {
-	if err != nil && (!mutation.mayHaveWritten.Load() || storeAnswer(err)) {
+	if !removalReconciles(err, mutation) {
 		return nil
 	}
 	return reconcileTopicsOf(ctx, d, sessionID, own, mutation.sent, removalChangedRow(removal) || err != nil)
@@ -1882,20 +1888,33 @@ type leaderAnswer struct {
 	read  bool
 }
 
+// readLeaderAnswer asks the session bucket's leader for sessionID's registration.
+func readLeaderAnswer(ctx context.Context, sessions *session.SessionRegistry, sessionID string) leaderAnswer {
+	entry, _, err := sessions.ReadEntry(ctx, sessionID)
+	return leaderAnswer{entry: entry, read: err == nil}
+}
+
 // reconcileTopicsOf writes sessionID's known-session record after a change of its topics. It judges
 // own, the registration that the session bucket's leader answered to the call (sessionMutationHidden,
-// keepGithubTopicsAllowedSince), where the leader was read, and otherwise this pod's copy: a copy that
-// lags the heartbeat the leader holds would take a session that runs for one that stopped, and leave
-// the record's last_seen where it was, and a copy that missed a stop the leader holds would take a
-// session that stopped for one that runs, and move last_seen to now.
+// the Dispatch endpoint's unfollow of a session's own follows, removeGithubTopics), where the leader
+// was read, and otherwise this pod's copy: a copy that lags the heartbeat the leader holds would take
+// a session that runs for one that stopped, and leave the record's last_seen where it was, and a copy
+// that missed a stop the leader holds would take a session that stopped for one that runs, and move
+// last_seen to now. Where the caller stored topics again (restored), the leader is read again: a
+// registration it no longer holds keeps its scope, by which the record takes those topics back, and
+// gives no time.
 func reconcileTopicsOf(ctx context.Context, d *listenerDeps, sessionID string, own leaderAnswer, sent bus.Sent, rowChanged bool, restored ...string) error {
 	entry := own.entry
 	if !own.read {
 		entry, _ = d.sessions.Get(sessionID)
 	}
 	if len(restored) > 0 {
-		if stored, found, err := d.sessions.StoredByWriter(ctx, sessionID); err == nil && found {
+		switch stored, found, err := d.sessions.ReadEntry(ctx, sessionID); {
+		case err != nil:
+		case found:
 			entry = stored
+		default:
+			entry.UpdatedAt = 0
 		}
 	}
 	judged := false

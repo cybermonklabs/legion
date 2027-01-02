@@ -106,7 +106,13 @@ func unfollow(ctx context.Context, d *listenerDeps, request listenerwire.Interes
 		return "", nil, errBadEndpointRequest("a role's topic is no follow: its removal hands the role back")
 	}
 	unopened := d.known.Unreadable()
-	removal, unrecorded, err := removeInterests(ctx, d, request.SessionID, leaderAnswer{}, request.Topics, store.RoleReleaseAuthority{})
+	// A session's own unfollow judges its record by the registration the session bucket's leader holds,
+	// as its own unsubscribe does (sessionMutationHidden); another asker's leaves it to this pod's copy.
+	var own leaderAnswer
+	if request.Asker.Kind == listenerwire.UnfollowAskerSession {
+		own = readLeaderAnswer(ctx, d.sessions, request.SessionID)
+	}
+	removal, unrecorded, err := removeInterests(ctx, d, request.SessionID, own, request.Topics, store.RoleReleaseAuthority{})
 	switch {
 	case errors.Is(err, bus.ErrRefused):
 		removal, err = store.InterestRemoval{Removed: []string{}}, nil
