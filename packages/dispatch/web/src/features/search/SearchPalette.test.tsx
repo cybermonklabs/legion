@@ -2900,7 +2900,10 @@ test("on a phone the bar fills the screen below its top edge, so nothing under i
   const view = renderPalette();
   try {
     const shown = screen.getByRole("dialog", { name: "Search" });
-    expect(shown.className.split(" ")).toContain("h-full");
+    expect(shown.className.split(" ")).toContain(
+      "h-[calc(100dvh_-_var(--spacing)*12_-_var(--dialog-foot,0px))]"
+    );
+    expect(shown.className.split(" ")).toContain("top-12");
     expect(shown.className.split(" ")).toContain("md:h-auto");
   } finally {
     view.unmount();
