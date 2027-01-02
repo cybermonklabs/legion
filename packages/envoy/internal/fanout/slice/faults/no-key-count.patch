@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/state/rows.go b/packages/envoy/internal/fanout/state/rows.go
 --- a/packages/envoy/internal/fanout/state/rows.go
 +++ b/packages/envoy/internal/fanout/state/rows.go
-@@ -144,7 +144,7 @@
+@@ -132,7 +132,7 @@
  			_, ok := p.read[s.subject(key)]
  			return ok
  		})
