@@ -47,7 +47,7 @@ func timelineCompletion(pass workflowstore.RecordedStepPass, visiblePassAt *time
 			return false, nil
 		}
 	}
-	if at := slices.IndexFunc(visibleRuns, func(step model.StepRecord) bool { return step.ID == pass.RunID }); visiblePassAt == nil && at >= 0 {
+	if at := slices.IndexFunc(visibleRuns, func(step model.StepRecord) bool { return pass.RunID != "" && step.ID == pass.RunID }); visiblePassAt == nil && at >= 0 {
 		visiblePassAt = visibleRuns[at].EndedAt
 	}
 	if visiblePassAt != nil && !timelineRunStartedAfter(visibleRuns, *visiblePassAt) {
