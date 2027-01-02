@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -46,13 +45,12 @@ type Act struct {
 }
 
 // Acted is the act that stands now, by its id. Repeated says that the person had given the same one before, so that nothing was
-// written. People are those whom its words name and its writer may see.
+// written.
 type Acted struct {
 	ID          string
 	Repeated    bool
 	Events      []model.Event
 	CommittedAt time.Time
-	People      []string
 }
 
 // ReadAct reads the act with the id in the transaction that wrote it or found it, before the commit.
@@ -82,7 +80,7 @@ func (a *Asks) Act(ctx context.Context, act Act, who model.Actor, read ReadAct) 
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Acted, error) { return decide(ctx, act, who, read) })
 }
 
-type deciding func(ctx context.Context, tx store.Tx, ledger *docs.Ledger, acted *Acted, dismissed *Dismissal) (id func() string, appended []*model.Event, err error)
+type deciding func(ctx context.Context, tx store.Tx, ledger *docs.Ledger, dismissed *Dismissal) (id func() string, appended []*model.Event, err error)
 
 func (a *Asks) record(ctx context.Context, hold func(context.Context, store.Tx) error, read ReadAct, decide deciding) (Acted, error) {
 	var acted Acted
@@ -94,7 +92,7 @@ func (a *Asks) record(ctx context.Context, hold func(context.Context, store.Tx) 
 		acted.ID = id()
 		return read(ctx, tx, acted.ID)
 	}, func(joined context.Context, tx store.Tx, ledger *docs.Ledger) (err error) {
-		id, appended, err = decide(joined, tx, ledger, &acted, &dismissed)
+		id, appended, err = decide(joined, tx, ledger, &dismissed)
 		if errors.As(err, &stands) {
 			if failed := read(joined, tx, string(stands)); failed != nil {
 				return failed
@@ -116,7 +114,7 @@ func (a *Asks) record(ctx context.Context, hold func(context.Context, store.Tx) 
 func (a *Asks) decideAsk(ctx context.Context, act Act, who model.Actor, read ReadAct) (Acted, error) {
 	var lock store.OwnerLock
 	return a.record(ctx, a.holding(act.AskID, ToChange, &lock), read, func(
-		ctx context.Context, tx store.Tx, ledger *docs.Ledger, acted *Acted, dismissed *Dismissal,
+		ctx context.Context, tx store.Tx, ledger *docs.Ledger, dismissed *Dismissal,
 	) (func() string, []*model.Event, error) {
 		current, err := a.heldAsk(ctx, ledger, lock, act.AskID)
 		if err != nil {
@@ -133,8 +131,11 @@ func (a *Asks) decideAsk(ctx context.Context, act Act, who model.Actor, read Rea
 		if err != nil {
 			return nil, nil, err
 		}
-		if id := act.standsIn(ask, decisions, who); id != "" {
-			return nil, nil, id
+		switch given, err := act.standsIn(ctx, tx, ask, decisions, who); {
+		case err != nil:
+			return nil, nil, err
+		case given != nil:
+			return nil, nil, standing(given.ID())
 		}
 		replaced, err := act.replacedIn(ctx, tx, ask, decisions, who)
 		if err != nil {
@@ -155,7 +156,7 @@ func (a *Asks) decideAsk(ctx context.Context, act Act, who model.Actor, read Rea
 		if replaced != nil {
 			answer.Replaces = new(replaced.At())
 		}
-		_, appended, err := a.give(ctx, tx, ledger, lock, ask, answer, who, dismissed, &acted.People)
+		_, appended, err := a.give(ctx, tx, ledger, lock, ask, answer, who, dismissed, new([]string))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -164,7 +165,7 @@ func (a *Asks) decideAsk(ctx context.Context, act Act, who model.Actor, read Rea
 }
 
 func idOf(event *model.Event) func() string {
-	return func() string { return asks.Decision{Event: event.ID}.ID() }
+	return func() string { return asks.Decided{Event: event.ID}.ID() }
 }
 
 func versionsOf(ask asks.Ask) map[string]int {
@@ -205,36 +206,40 @@ func (act Act) refuseKind(ask asks.Ask, who model.Actor) error {
 		return errNotDeclinable()
 	case approval && act.Outcome == Answered:
 		return apicode.RefuseInput("outcome", apicode.InvalidInput, "outcome must be %s or %s: the ask is an approval request", Approved, ChangesRequested)
+	case act.Outcome == Declined && act.Replaces != "":
+		return apicode.RefuseInput("replaces", apicode.InvalidInput, "replaces does not go with outcome %s: a decline corrects nothing", Declined)
 	case !approval && act.reviews():
 		return apicode.RefuseInput("outcome", apicode.InvalidInput, "outcome must be %s or %s: the ask is no approval request", Answered, Declined)
 	}
 	return RefuseAnswerer(ask.Kind, who, act.ApproveOnly)
 }
 
-func (act Act) standsIn(ask asks.Ask, decisions []asks.Decision, who model.Actor) standing {
+func (act Act) standsIn(ctx context.Context, tx store.Tx, ask asks.Ask, decisions []asks.Decided, who model.Actor) (*asks.Decided, error) {
 	var at time.Time
 	switch {
 	case !sameText(act.EditedAt, ask.EditedAt) || !maps.Equal(act.Versions, versionsOf(ask)):
-		return ""
+		return nil, nil
 	case act.Outcome == Declined:
 		if ask.Resolution == nil || ask.Resolution.Kind != model.AskResolutionDeclined || ask.Resolution.Reason != act.words() {
-			return ""
+			return nil, nil
 		}
 		at = ask.Resolution.At
 	case ask.State == asks.StateAnswered && ask.Answer != nil:
 		if answer := act.answer(); !sameOptions(answer.Selected, ask.Answer.Selected) || !sameText(answer.Text, ask.Answer.Text) {
-			return ""
+			return nil, nil
 		}
 		at = ask.Answer.At
 	default:
-		return ""
+		return nil, nil
 	}
-	for _, decision := range decisions {
-		if decision.At().Equal(at) && isLogin(decision.By(), who) {
-			return standing(decision.ID())
-		}
+	given := slices.IndexFunc(decisions, func(decision asks.Decided) bool { return decision.At().Equal(at) && isLogin(decision.By(), who) })
+	if given < 0 {
+		return nil, nil
 	}
-	return ""
+	if stands, err := act.reviewsStand(ctx, tx, ask, decisions[given]); err != nil || !stands {
+		return nil, err
+	}
+	return &decisions[given], nil
 }
 
 func sameOptions(one, other []string) bool {
@@ -245,7 +250,8 @@ func isLogin(login string, who model.Actor) bool {
 	return model.CanonicalLogin(login) == model.CanonicalLogin(who.ID)
 }
 
-func errNoAct(id string) error {
+// NoAct refuses to correct the act that id names, where the ask or the document has no such act or the caller does not see it.
+func NoAct(id string) error {
 	return apicode.Refuse(apicode.AnswerNotFound, "replaces names no act on this ask or document: %s", id)
 }
 
@@ -253,18 +259,18 @@ func errAnotherPersonsAct() error {
 	return apicode.Refuse(apicode.NotAnswerer, "only the person who gave the act that replaces names may correct it")
 }
 
-func (act Act) replacedIn(ctx context.Context, tx store.Tx, ask asks.Ask, decisions []asks.Decision, who model.Actor) (*asks.Decision, error) {
+func (act Act) replacedIn(ctx context.Context, tx store.Tx, ask asks.Ask, decisions []asks.Decided, who model.Actor) (*asks.Decided, error) {
 	if act.Replaces == "" {
 		return nil, nil
 	}
-	at := slices.IndexFunc(decisions, func(decision asks.Decision) bool { return decision.ID() == act.Replaces })
+	at := slices.IndexFunc(decisions, func(decision asks.Decided) bool { return decision.ID() == act.Replaces })
 	if at < 0 {
 		review, err := docs.ReviewUnchecked(ctx, tx, act.Replaces)
 		switch {
 		case err != nil:
 			return nil, err
 		case review == nil || review.CarriesVersion == nil || !sameText(review.AskID, &ask.ID):
-			return nil, errNoAct(act.Replaces)
+			return nil, NoAct(act.Replaces)
 		case !isLogin(review.Actor.ID, who):
 			return nil, errAnotherPersonsAct()
 		}
@@ -277,7 +283,7 @@ func (act Act) replacedIn(ctx context.Context, tx store.Tx, ask asks.Ask, decisi
 }
 
 func (a *Asks) refuseAct(
-	ctx context.Context, tx store.Tx, ledger *docs.Ledger, lock store.OwnerLock, act Act, ask asks.Ask, replaced *asks.Decision,
+	ctx context.Context, tx store.Tx, ledger *docs.Ledger, lock store.OwnerLock, act Act, ask asks.Ask, replaced *asks.Decided,
 ) error {
 	var replaces *time.Time
 	if replaced != nil {
@@ -309,8 +315,6 @@ func (a *Asks) refuseAct(
 		return apicode.RefuseInput("selected", apicode.InvalidInput, "selected holds %d options, and the ask takes one", len(act.Selected))
 	case !areOptions(ask.Options, act.Selected):
 		return apicode.RefuseInput("selected", apicode.InvalidInput, "selected must hold labels of the ask's options, each once")
-	case len(act.Selected) == 0 && strings.TrimSpace(act.words()) == "":
-		return apicode.RefuseInput("text", apicode.InvalidInput, "an answer needs a selected option or a text")
 	}
 	return nil
 }

@@ -186,6 +186,40 @@ func TestApprovalCorrectionTransaction(t *testing.T) {
 	}
 }
 
+func TestADeclineIsFinalAndCorrectsNothing(t *testing.T) {
+	t.Parallel()
+	f := newApprovalTransactionFixture(t, "")
+	refused := func(code string, act asking.Act) {
+		t.Helper()
+		_, err := f.act(t.Context(), personsAct{by: approvalReviewer, Act: act})
+		requireApprovalRefusal(t, err, code)
+	}
+	decide := func(ask, outcome string) string {
+		t.Helper()
+		act := asking.Act{Outcome: outcome, AskID: ask, Text: new("Not mine to say.")}
+		acted, err := f.act(t.Context(), personsAct{by: approvalReviewer, Act: act})
+		if err != nil {
+			t.Fatalf("%s: %v", outcome, err)
+		}
+		return acted.ID
+	}
+	answered := testserver.OpenAskAs(t, f.handler, f.issue, "session-asking", "Which option?")
+	refused("INVALID_INPUT", asking.Act{Outcome: asking.Declined, AskID: answered, Replaces: decide(answered, asking.Answered)})
+	declined := testserver.OpenAskAs(t, f.handler, f.issue, "session-asking", "Which other option?")
+	refused("ASK_RESOLVED", asking.Act{Outcome: asking.Answered, AskID: declined, Text: new("Yes."), Replaces: decide(declined, asking.Declined)})
+}
+
+func TestAReviewWithoutARequestIsOfOneDocument(t *testing.T) {
+	t.Parallel()
+	f := newApprovalTransactionFixture(t, "")
+	before := f.state(t)
+	for _, versions := range []map[string]int{nil, {f.spec: 1, f.sibling: 1}} {
+		_, err := f.act(t.Context(), personsAct{by: approvalReviewer, Act: asking.Act{Outcome: asking.Approved, Versions: versions}})
+		requireApprovalRefusal(t, err, "INVALID_INPUT")
+	}
+	f.requireUnchanged(t, before)
+}
+
 func TestApprovalCorrectionRerunsSpecForm(t *testing.T) {
 	t.Parallel()
 	handler, db, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})

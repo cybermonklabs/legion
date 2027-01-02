@@ -16,13 +16,18 @@ import (
 )
 
 func (a *Asks) decideDocument(ctx context.Context, act Act, who model.Actor, read ReadAct) (Acted, error) {
+	if len(act.Versions) != 1 {
+		return Acted{}, apicode.RefuseInput("artifacts", apicode.InvalidInput,
+			"artifacts must name exactly one document without ask, and it names %d", len(act.Versions))
+	}
 	var document model.Artifact
+	var version int
+	for document.ID, version = range act.Versions {
+	}
 	var lock store.OwnerLock
 	hold := func(ctx context.Context, tx store.Tx) (err error) {
-		for id := range act.Versions {
-			if document, err = docs.ArtifactMetadata(ctx, tx, id); err != nil {
-				return err
-			}
+		if document, err = docs.ArtifactMetadata(ctx, tx, document.ID); err != nil {
+			return err
 		}
 		owner := Owner{IssueKey: document.IssueKey}
 		if owner.IssueKey == nil {
@@ -32,22 +37,24 @@ func (a *Asks) decideDocument(ctx context.Context, act Act, who model.Actor, rea
 		return err
 	}
 	return a.record(ctx, hold, read, func(
-		ctx context.Context, tx store.Tx, ledger *docs.Ledger, _ *Acted, _ *Dismissal,
+		ctx context.Context, tx store.Tx, ledger *docs.Ledger, _ *Dismissal,
 	) (func() string, []*model.Event, error) {
 		if err := RefuseAnswerer("approval", who, act.ApproveOnly); err != nil {
 			return nil, nil, err
 		}
-		version := act.Versions[document.ID]
-		newest, err := docs.NewestPersonReview(ctx, tx, document.ID)
-		if err != nil {
+		held := *store.OwnerOf(document.IssueKey, &document.ID)
+		document, err := docs.ArtifactMetadata(ctx, tx, document.ID)
+		switch {
+		case err != nil:
 			return nil, nil, err
-		}
-		if newest != nil && newest.AskID == nil && newest.CarriesVersion == nil && newest.State == act.Outcome && newest.Version == version &&
-			sameText(newest.Reason, act.Text) && isLogin(newest.Actor.ID, who) {
-			return nil, nil, standing(newest.ID)
-		}
-		if err := refuseReplacedReview(ctx, tx, act, document.ID, newest, who); err != nil {
-			return nil, nil, err
+		case document.Kind != "doc":
+			return nil, nil, apicode.RefuseInput("artifacts", apicode.InvalidInput, "%s is a file or an image, and only a document is reviewed", document.Name)
+		case document.DeletedAt != nil:
+			return nil, nil, apicode.Refuse(apicode.ArtifactDeleted, "%s was deleted", document.Name)
+		case document.Retired:
+			return nil, nil, apicode.Refuse(apicode.DocumentRetired, "%s was retired, and a retired document is not reviewed: its versions stay readable", document.Name)
+		case *store.OwnerOf(document.IssueKey, &document.ID) != held:
+			return nil, nil, apicode.Refuse(apicode.ReviewVersionMoved, "%s was moved to another owner while this decision was recorded: read it again", document.Name)
 		}
 		open, err := asks.OpenRequest(ctx, ledger.Asks, lock, document.ID)
 		if err != nil {
@@ -56,6 +63,23 @@ func (a *Asks) decideDocument(ctx context.Context, act Act, who model.Actor, rea
 		if open != nil {
 			return nil, nil, apicode.Refuse(apicode.ApprovalRequestMoved,
 				"%s has an open approval request, %s: read it and decide on it in ask", document.Name, open.ID)
+		}
+		newest, err := docs.NewestPersonReview(ctx, tx, document.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if newest != nil && newest.AskID == nil && newest.CarriesVersion == nil && newest.State == act.Outcome && newest.Version == version &&
+			sameText(newest.Reason, act.Text) && isLogin(newest.Actor.ID, who) {
+			text, err := docs.LockDecidedText(ctx, tx, document.ID)
+			if err != nil {
+				return nil, nil, err
+			}
+			if text.Newest == version && !text.Edited {
+				return nil, nil, standing(newest.ID)
+			}
+		}
+		if err := refuseReplacedReview(ctx, tx, act, document.ID, newest, who); err != nil {
+			return nil, nil, err
 		}
 		if err := refuseMovedText(ctx, tx, document, version); err != nil {
 			return nil, nil, err
@@ -74,11 +98,13 @@ func refuseReplacedReview(ctx context.Context, tx store.Tx, act Act, document st
 	case err != nil:
 		return err
 	case replaced == nil || replaced.ArtifactID != document || replaced.Kind != docs.ReviewKindPerson || replaced.AskID != nil && replaced.CarriesVersion == nil:
-		return errNoAct(act.Replaces)
+		return NoAct(act.Replaces)
 	case !isLogin(replaced.Actor.ID, who):
 		return errAnotherPersonsAct()
 	case replaced.CarriesVersion != nil:
 		return refuseCarried(ctx, tx, *replaced)
+	case newest != nil && newest.CarriesVersion != nil && *newest.CarriesVersion == replaced.Version && isLogin(newest.Actor.ID, who):
+		return refuseCarried(ctx, tx, *newest)
 	case newest == nil || newest.ID != replaced.ID:
 		return errAnswerChanged()
 	}
@@ -86,7 +112,7 @@ func refuseReplacedReview(ctx context.Context, tx store.Tx, act Act, document st
 }
 
 func refuseMovedRequest(
-	ctx context.Context, tx store.Tx, ledger *docs.Ledger, lock store.OwnerLock, act Act, ask asks.Ask, replaced *asks.Decision,
+	ctx context.Context, tx store.Tx, ledger *docs.Ledger, lock store.OwnerLock, act Act, ask asks.Ask, replaced *asks.Decided,
 ) error {
 	requested := versionsOf(ask)
 	ids := slices.Sorted(maps.Keys(requested))
@@ -123,7 +149,7 @@ func refuseMovedRequest(
 		if err != nil {
 			return err
 		}
-		given := newest != nil && sameText(newest.AskID, &ask.ID) && newest.CreatedAt.Equal(replaced.Recorded)
+		given := recordedBy(newest, ask, *replaced)
 		if given && newest.CarriesVersion != nil {
 			return refuseCarried(ctx, tx, *newest)
 		}
@@ -133,6 +159,26 @@ func refuseMovedRequest(
 		return errAnswerChanged()
 	}
 	return nil
+}
+
+func recordedBy(review *model.ArtifactReview, ask asks.Ask, decided asks.Decided) bool {
+	return review != nil && sameText(review.AskID, &ask.ID) && review.CreatedAt.Equal(decided.Recorded)
+}
+
+// reviewsStand says that the reviews which the decision recorded are still the newest by a person, each of the text as it is
+// now. A question has none.
+func (act Act) reviewsStand(ctx context.Context, tx store.Tx, ask asks.Ask, decided asks.Decided) (bool, error) {
+	for _, id := range slices.Sorted(maps.Keys(act.Versions)) {
+		newest, err := docs.NewestPersonReview(ctx, tx, id)
+		if err != nil || !recordedBy(newest, ask, decided) || newest.CarriesVersion != nil {
+			return false, err
+		}
+		text, err := docs.LockDecidedText(ctx, tx, id)
+		if err != nil || text.Newest != act.Versions[id] || text.Edited {
+			return false, err
+		}
+	}
+	return true, nil
 }
 
 func refuseCarried(ctx context.Context, tx store.Tx, carried model.ArtifactReview) error {

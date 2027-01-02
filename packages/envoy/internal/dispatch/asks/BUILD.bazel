@@ -8,6 +8,7 @@ go_library(
         "approval.go",
         "ask.go",
         "cut.go",
+        "decided.go",
         "decisions.go",
         "endings.go",
         "event.go",

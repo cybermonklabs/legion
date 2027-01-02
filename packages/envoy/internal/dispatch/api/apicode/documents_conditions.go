@@ -35,6 +35,8 @@ var (
 	// DocumentDeleted is a request that reads or writes a document an earlier build's delete
 	// marked, or that writes under the name or the slug such a document holds.
 	DocumentDeleted = shared("document deleted", ArtifactDeleted)
+	// ReviewedDocumentRetired is a review of a document that was retired.
+	ReviewedDocumentRetired = shared("reviewed document retired", DocumentRetired)
 	// ArtifactTouched is the removal of an issue document that holds writing, a later version, an
 	// unsettled edit or anything that names it, or of the spec, a role document or an artifact that
 	// is no document.

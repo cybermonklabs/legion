@@ -99,11 +99,12 @@ const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carrie
 // it selects from artifact_reviews under that name.
 const ReviewOrder = reviewbasis.ReviewOrder
 
-// ScanReview decodes one ReviewColumns row.
-func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
+// ScanReview decodes one ReviewColumns row; extra receives the columns a row carries after them.
+func ScanReview(row pgx.Row, extra ...any) (model.ArtifactReview, error) {
 	var review model.ArtifactReview
 	var actor []byte
-	if err := row.Scan(&review.ID, &review.ArtifactID, &review.Version, &review.State, &review.Kind, &review.CarriesVersion, &actor, &review.Reason, &review.AskID, &review.CreatedAt, &review.EventSeq, &review.ContentSHA256, &review.ContentSHA256Source, &review.ParentIssueKey); err != nil {
+	targets := append([]any{&review.ID, &review.ArtifactID, &review.Version, &review.State, &review.Kind, &review.CarriesVersion, &actor, &review.Reason, &review.AskID, &review.CreatedAt, &review.EventSeq, &review.ContentSHA256, &review.ContentSHA256Source, &review.ParentIssueKey}, extra...)
+	if err := row.Scan(targets...); err != nil {
 		return model.ArtifactReview{}, err
 	}
 	if err := json.Unmarshal(actor, &review.Actor); err != nil {
@@ -137,7 +138,16 @@ func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 //
 // Its warning goes to the logger of the service that joined this ledger (Join), or where the
 // default points for a ledger of no service.
+//
+// A second review outside a request is refused: a read of an answer finds the other reviews of its act by the documents
+// that the request names, so it would show the two as two answers.
 func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
+	if askID == nil {
+		if l.reviewedAlone {
+			return fmt.Errorf("record the review of document %s: a transaction records several reviews only under a request or as a parent's approval", artifact.ID)
+		}
+		l.reviewedAlone = true
+	}
 	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
 }
 

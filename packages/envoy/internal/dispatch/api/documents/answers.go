@@ -1,0 +1,42 @@
+package documents
+
+import (
+	"github.com/sjawhar/envoy/dispatchops/answers"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+)
+
+// AnswerOperations binds the operations of the answers to handlers that run on the server that server answers.
+func AnswerOperations(server func() *core.Server) []routing.Binding {
+	return []routing.Binding{
+		bindCreateAnswer(server),
+	}
+}
+
+func shapeAnswer(answer *answers.GivenAnswer, reader *texttrees.Reader) {
+	reader.TextOf(&answer.TextTree, answer.Text)
+	texttrees.RegisterSelectedLabels(reader, answer.Selected, &answer.SelectedTrees)
+	if answer.Ask != nil {
+		reader.Text(&answer.Ask.QuestionTree, answer.Ask.Question)
+	}
+	for index := range answer.Artifacts {
+		artifact := &answer.Artifacts[index]
+		reader.TextOf(&artifact.ReasonTree, artifact.Reason)
+	}
+}
+
+func answeredAsk(ask asks.Asked, given *asks.Decided) *answers.AnsweredAsk {
+	read := &answers.AnsweredAsk{
+		ID: ask.ID, Question: ask.Question, Kind: ask.Kind, State: ask.State, EditedAt: apiform.TimestampPtr(ask.EditedAt),
+		Current: given != nil && ask.Holds(*given), Ref: ask.Ref, WaitingOnPerson: ask.Person,
+	}
+	read.Owner.Document = ask.Document
+	if ask.Issue != nil {
+		read.Owner.Issue = &model.OpenAskIssue{Key: ask.Issue.Key, Title: ask.Issue.Title}
+	}
+	return read
+}

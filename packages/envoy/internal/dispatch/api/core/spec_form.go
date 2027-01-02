@@ -73,22 +73,10 @@ func (f SpecForm) specScopeOf(ctx context.Context, q Queryer, artifact model.Art
 	return specScope{Scope: specScopeNotSpec, Root: &root}, nil
 }
 
-type SpecFormFinding struct {
-	Document   string `json:"document"`
-	ArtifactID string `json:"artifact_id"`
-	Version    int    `json:"version"`
-	specform.Finding
-}
-
-type SpecFormError struct {
-	Code          string            `json:"code"`
-	Error         string            `json:"error"`
-	Refusal       string            `json:"refusal"`
-	NextStep      string            `json:"next_step"`
-	ChangesReason string            `json:"changes_reason,omitempty"`
-	Findings      []SpecFormFinding `json:"findings"`
-	FindingsTotal int               `json:"findings_total"`
-}
+type (
+	SpecFormFinding = wirekit.SpecFormFinding
+	SpecFormError   = wirekit.SpecFormError
+)
 
 type specFormTerm struct {
 	Term       string `json:"term"`

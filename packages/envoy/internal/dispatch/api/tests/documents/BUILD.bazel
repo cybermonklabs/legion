@@ -35,6 +35,7 @@ go_test(
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/envoybus",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/dispatchops/answers",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
