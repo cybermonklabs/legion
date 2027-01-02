@@ -192,7 +192,10 @@ test.each(["radio", "checkbox"] as const)(
       ...(asksOpenBody[0] as unknown as IssueAskRow),
       issue_key: ISSUE.key,
       multiple: role === "checkbox",
-      options: [{ label: "| Choice | Detail |\n| --- | --- |\n| Alder | Ready |" }],
+      options: [
+        { label: "| Choice | Detail |\n| --- | --- |\n| Alder | Ready |" },
+        { label: "| :::status | Detail |\n| --- | --- |\n| Rowan | Set |" },
+      ],
       question: "| Prompt item | Detail |\n| --- | --- |\n| Birch | Pending |",
       question_tree: undefined,
     } satisfies IssueAskRow;
@@ -210,6 +213,17 @@ test.each(["radio", "checkbox"] as const)(
         headerControls: label.querySelector("button") !== null,
         table: label.querySelector("table") !== null,
       }).toEqual({ frame: false, headerControls: false, table: false });
+
+      const options = screen
+        .getAllByRole(role)
+        .filter((input) => input.hasAttribute("data-ask-option"));
+      expect(options).toHaveLength(2);
+      const directiveOption = options[1];
+      const directiveLabel = directiveOption.closest("label");
+      if (directiveLabel === null) throw new Error("the option has no label");
+      const directiveWords = ":::status Detail Rowan Set";
+      expect(directiveOption).toHaveAccessibleName(directiveWords);
+      expect(within(directiveLabel).getByText(directiveWords)).toBeVisible();
     } finally {
       view.unmount();
     }
