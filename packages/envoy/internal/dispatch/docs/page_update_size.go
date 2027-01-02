@@ -142,10 +142,15 @@ func typedNearTheLimit(text, shown int64) bool {
 	return shown <= maxTypedInsertBytes && text < pmdoc.MaxDocumentBytes+typingHeadroomBytes
 }
 
-func (r *roomRendering) textFits(view *crdt.ApplyView, landing *insertedIDs, earlier, shown int64) bool {
-	before, after := r.textAround(view, landing.gone)
-	prior := int64(before) - earlier
-	return int64(after-landing.withheld) <= max(pmdoc.MaxDocumentBytes, prior) || typedNearTheLimit(prior, shown)
+func (r *roomRendering) textFits(view *crdt.ApplyView, edit *insertedIDs, earlier, shown int64) bool {
+	uncovered := &r.messages.uncovered
+	before, after := r.textAround(view, edit)
+	prior, later := int64(before)-earlier, int64(uncovered.later)
+	grown := int64(after) - prior
+	if !uncovered.unread {
+		grown = min(grown, shown+int64(uncovered.bytes))
+	}
+	return int64(after-edit.withheld)+later <= max(pmdoc.MaxDocumentBytes, prior) || typedNearTheLimit(prior, max(shown, grown)+later)
 }
 
 func (r *roomRendering) judgeArrival(view *crdt.ApplyView) error {
@@ -160,21 +165,19 @@ func (r *roomRendering) judgeArrival(view *crdt.ApplyView) error {
 	}
 	facts := inserted.facts()
 	r.messages.judged = &facts
+	fits := func() bool {
+		return r.messages.uncovered.fits(int64(before), facts.visible, int64(before), facts.visible)
+	}
 	switch {
 	case inserted.overflows():
-	case inserted.shown == 0,
-		before+inserted.shown <= pmdoc.MaxDocumentBytes,
-		typedNearTheLimit(int64(before), int64(inserted.shown)):
+	case fits():
 		return nil
 	default:
 		if !measured {
 			inserted = r.measureBlocks(view, edit)
 		}
 		facts = inserted.facts()
-		if !inserted.overflows() &&
-			(inserted.shown == 0 ||
-				typedNearTheLimit(int64(before), int64(inserted.shown)) ||
-				r.textFits(view, &insertedIDs{}, 0, int64(inserted.shown))) {
+		if !inserted.overflows() && (fits() || r.textFits(view, edit, 0, facts.visible)) {
 			return nil
 		}
 	}
@@ -186,7 +189,7 @@ func (r *roomRendering) judgeArrival(view *crdt.ApplyView) error {
 		return true
 	})
 	if len(items) == 0 {
-		return nil
+		return errUncoveredText
 	}
 	return &crdt.RefusedItemsError{Items: items, Cause: &textLimitRefusal{text: before, inserted: inserted}}
 }
@@ -367,13 +370,15 @@ func (r *roomRendering) judgeMessage(view *crdt.ApplyView, ids *crdt.IDSet, mess
 		size.repeated += message.size.repeated
 	}
 	if !size.overflows() &&
-		(size.visible == 0 || text+int64(measured.visible) <= pmdoc.MaxDocumentBytes ||
-			typedNearTheLimit(prior, size.visible) ||
+		(r.messages.uncovered.fits(text, int64(measured.visible), prior, size.visible) ||
 			r.textFits(view, landing, text-prior, size.visible)) {
 		r.acceptLanding(messages, landing)
 		return nil
 	}
 	r.messages.checked = false
+	if ids.IsEmpty() {
+		return errUncoveredText
+	}
 	var refused []crdt.ID
 	for _, span := range guardedRangesOf(ids) {
 		refused = append(refused, crdt.ID{Client: span.client, Clock: span.clock})

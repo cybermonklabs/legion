@@ -115,11 +115,14 @@ export function unconfirmedNotice(pending: PendingState): string {
   return `${savedEdits(pending.count)} saved in this browser, not confirmed by Dispatch yet.`;
 }
 
+export function unstoredNotice(pending: PendingState | undefined): string | undefined {
+  return pending === undefined || pending.readOnly || pending.stored
+    ? undefined
+    : "Edits typed now will not survive a reload.";
+}
+
 function standingNotice(pending: ShownPending): string | undefined {
-  if (pending.readOnly) {
-    return readOnlyNotice(pending);
-  }
-  return pending.stored ? undefined : "Edits typed now will not survive a reload.";
+  return pending.readOnly ? readOnlyNotice(pending) : unstoredNotice(pending);
 }
 
 export function pendingNotice(

@@ -321,6 +321,9 @@ func (s *Service) applyStoredRows(ctx context.Context, room string, live *crdt.D
 		s.log().Error("dispatch: a document room holds stored updates it cannot place",
 			"room", room, "versions", versions, "pending_items", pending.Items, "pending_delete_ranges", pending.DeleteRanges)
 	}
+	if slices.ContainsFunc(guarded.messages, waitingMessage.unfinished) {
+		s.reviseRoomCharge(ctx, room)
+	}
 	if applied == nil {
 		return catchUpApplied, nil
 	}

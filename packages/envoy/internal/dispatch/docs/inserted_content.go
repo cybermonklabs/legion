@@ -21,10 +21,11 @@ func shownBytes(parent crdt.SharedType, key string, content any, kind crdt.Share
 		return 1
 	}
 	if wrapped, ok := content.(crdt.Content); ok {
-		if key == "" {
-			return shownContentBytes(wrapped)
+		text, inText := parent.(*crdt.YXmlText)
+		if _, mark := wrapped.(*crdt.ContentFormat); key != "" || mark && inText && inFrontmatter(text) {
+			return 0
 		}
-		return 0
+		return shownContentBytes(wrapped)
 	}
 	if element, ok := parent.(*crdt.YXmlElement); ok {
 		return shownAttributeBytes(element.NodeName, key, content)
@@ -216,7 +217,7 @@ func inFrontmatter(node *crdt.YXmlText) bool {
 
 func measureRuns(node *crdt.YXmlText, edit *insertedIDs) int {
 	text, plain := 0, inFrontmatter(node)
-	waiting := make(map[string]waitingMark)
+	waiting, leaving := make(map[string]waitingMark), make(map[string]int)
 	around := make(map[string]bool)
 	node.EachTextItem(func(item crdt.TextItem) bool {
 		if item.Deleted {
@@ -232,6 +233,12 @@ func measureRuns(node *crdt.YXmlText, edit *insertedIDs) int {
 				}
 				whole = withheld == len(value.Str)
 			} else if edit.deletes(item.ID) {
+				if format, mark := item.Content.(*crdt.ContentFormat); mark {
+					if delete(leaving, format.Key); format.Val != nil && !plain {
+						leaving[format.Key] = shownMarkBytes(format.Key, format.Val)
+					}
+					return true
+				}
 				withheld, whole = shownContentBytes(item.Content), true
 			}
 			edit.withheld += withheld
@@ -249,10 +256,9 @@ func measureRuns(node *crdt.YXmlText, edit *insertedIDs) int {
 			delete(waiting, format.Key)
 			delete(around, format.Key)
 			if visible := shownMarkBytes(format.Key, format.Val); format.Val != nil && visible > 0 && !plain {
-				mark := waitingMark{}
+				mark := waitingMark{client: item.ID.Client, visible: visible}
 				if inserted {
-					mark = waitingMark{client: item.ID.Client, visible: visible,
-						shown: len(format.Key) + jsonBytes(format.Val) - unshownFieldBytes(format.Key, format.Val)}
+					mark.shown = len(format.Key) + jsonBytes(format.Val) - unshownFieldBytes(format.Key, format.Val)
 				}
 				waiting[format.Key] = mark
 			}
@@ -266,7 +272,12 @@ func measureRuns(node *crdt.YXmlText, edit *insertedIDs) int {
 		if inserted {
 			edit.add(item.ID.Client, size, size)
 		}
+		for key, visible := range leaving {
+			edit.withheld += visible
+			delete(leaving, key)
+		}
 		for key, mark := range waiting {
+			text += mark.visible
 			if mark.shown > 0 {
 				edit.add(mark.client, mark.visible, mark.shown)
 			}
