@@ -20,7 +20,7 @@ story of v-controller-combined: TestTheIssueKeepsItsAgentsThroughLossSilenceABac
 (daemon_test_shard_39). This check has a second test because the two together did not finish in 60 s on the build
 cluster: with the story first, this part started at about 35 s and its first Dispatch read failed on a client
 timeout at about 40 s of the 53 s Go timeout, on check-cases and on main. The rows for sentences 7-17 on the story
-test come with that test's final controls.
+test are listed below.
 
 ### Words part and sentence -> assertion (F:line)
 
@@ -64,6 +64,33 @@ Artifact: gs://theorem-build-io-us-central1/results/legion/<run>/artifacts.tar.g
 - control 17: 66a9b06ca363 20270102T140421Z-66a9b06ca363-d89f 21aedda3c38bb22b7e04d9f1687b4d5240cc9c60f6f04e8c96b9dc4b19facb98
 - control 18: ad5ce9cb6fa1 20270102T140418Z-ad5ce9cb6fa1-d654 a3ae98475d5c879f755c75b7cf341e402d3577a6869954656868b71d65fff17f
 - control 19: 8dc68384bdd3 20270102T140422Z-8dc68384bdd3-50a1 94d0c7beed2c10b6420c77f70bc2b08ae87805e6646d65c5c67f8fdeba8f2e52
+
+### Sentences 7-17 on the v-controller-combined story test
+
+Rows on TestTheIssueKeepsItsAgentsThroughLossSilenceABacklogMoveAndADispatchOutage (daemon_test_shard_39): one treatment row
+and one control row per fault below. Each patch here has the same diff as the v-controller-combined patch named beside it,
+so that check's build runs on the same story file are the evidence (its notes carry the artifact sha256). The story's
+check-cases base: run 20270102T140212Z-2a2ff1c25626-7f76 (48.5 s) and 20270102T142507Z-2a2ff1c25626-a1ea (48.9 s alone);
+main: 20270102T140212Z-d940dfa3d4ff-da1a (40.2 s).
+
+| v-controller fault | patch | same diff as v-controller-combined | run (red at its Expect) |
+|---|---|---|---|
+| 8 | 8.2.patch | 1.patch | 20270102T140214Z-6d19efff0f03-f31d |
+| 9 | 9.3.patch | 10.patch | 20270102T140229Z-aac949927129-80d3 |
+| 10 | 10.2.patch | 3.patch | 20270102T140215Z-7aca34e66295-853f |
+| 11 | 11.patch | 4.patch | 20270102T140217Z-0c56585a01b1-991f |
+| 12 | 12.2.patch | 5.patch | 20270102T140219Z-a45037b6eb14-8fe5 |
+| 13 | 13.3.patch | 11.patch | 20270102T140229Z-28e41ea21e42-1655 |
+| 15 | 15.2.patch | 8.patch | 20270102T140222Z-19fb85580254-18dd |
+| 16 | 16.2.patch | 9.patch | 20270102T140228Z-2078719639b8-0f98 |
+
+9 and 13: the v-controller-combined plants 2 and 6 of the same words hold paths the story does not take (a delivery through
+deliverNow; one of the three stops of the Backlog move), so the story rows use its re-plants 10 and 11 (here 9.3 and 13.3).
+The existing rows of 9 and 13 stay.
+14 (a restart with the old authority): no patch. The story's old start row is held by guards other than the stop fence
+(daemon/outbox.go:4306-4331, supervise/end.go:314 and 329, supervise/machine.go:2705-2718, core/taskgraph/start_left.go:140-143
+and 162-163), so a plant at the fence cannot fail this story; the census case for an architect's retry before a stop covers it.
+See the v-controller-combined notes, Control 7, for the chain.
 
 ### Finds
 
