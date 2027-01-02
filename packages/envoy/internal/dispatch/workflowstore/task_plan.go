@@ -592,7 +592,7 @@ func (w *TaskWorkflow) givesResult(a *TaskAttempt) bool {
 		return a.PassStands || w.reviewAwaitsChecks(a) && w.InputsCurrent(a)
 	}
 	launch := a.LatestLaunch()
-	return a.Current && (launch != nil && launch.Session != "" && !launch.Retired && w.InputsCurrent(a) || w.LaunchAllowed(a))
+	return a.Current && (launch != nil && launch.Session != "" && !launch.Retired || w.LaunchAllowed(a))
 }
 
 func (w *TaskWorkflow) mergesOnItsOwn(task PlanTask) bool {
