@@ -350,6 +350,34 @@ test("the Plan view's chosen tasks draw no outside agents", () => {
   }
 });
 
+test("each row whose details open says whether they are open, the outside agent's and a task's alike, and the outputs row says nothing", async () => {
+  const user = userEvent.setup();
+  const view = renderTimeline(
+    timelineRead([timelineTask("t1", { runs: [timelineRun("implement", -3, -2)] })], {
+      outputs: [timelineDocument("notes-md", -1)],
+      outside_writes: [outsideWrite("s-a", -2, -1, 2, "Fix the parser")],
+    })
+  );
+  try {
+    const expanded = () =>
+      ["t1", "+outside s-a"].map((key) => rowOf(view, key).getAttribute("aria-expanded"));
+    expect(expanded()).toEqual(["false", "false"]);
+    expect(rowOf(view, "+outside s-a").hasAttribute("data-timeline-outside")).toBe(true);
+    expect(rowOf(view, "t1").hasAttribute("data-timeline-outside")).toBe(false);
+    act(() => rowOf(view, "+outside s-a").focus());
+    await user.keyboard("{Enter}");
+    expect(rowOf(view, "+outside s-a").querySelector("[data-timeline-open]")).not.toBeNull();
+    expect(expanded()).toEqual(["false", "true"]);
+    act(() => rowOf(view, "t1").focus());
+    await user.keyboard("{Enter}");
+    expect(expanded()).toEqual(["true", "false"]);
+    const outputsRow = view.container.querySelector("[data-timeline-outputs]");
+    expect(outputsRow?.hasAttribute("aria-expanded")).toBe(false);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the outside agents' bars and their part of the strip stand out at 3:1 on the page in both themes", () => {
   const view = renderTimeline(ONLY_OUTSIDE);
   try {

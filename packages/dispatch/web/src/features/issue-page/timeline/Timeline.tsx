@@ -864,12 +864,14 @@ function TimelineChart({
     if ("tasks" in row) {
       return { ...base, "aria-expanded": String(unfolded(key)), "data-timeline-fold": "" };
     }
-    if ("child" in row) return { ...base, "data-timeline-child": row.child.key };
     if ("bare" in row) return { ...base, "data-timeline-outputs": "" };
+    const opens = { ...base, "aria-expanded": String(detailed === key) };
+    if ("child" in row) return { ...opens, "data-timeline-child": row.child.key };
+    const outside: Record<string, string> = "outside" in row ? { "data-timeline-outside": "" } : {};
     const times = "outside" in row ? outsideTimes([row]) : taskTimes(row);
     return frame.cut !== undefined && !changedAfter(times, frame.cut)
-      ? { ...base, "data-timeline-quiet": "" }
-      : base;
+      ? { ...opens, ...outside, "data-timeline-quiet": "" }
+      : { ...opens, ...outside };
   };
   const cache = new Map<string, RowParts | undefined>();
   const partsOf = (key: string): RowParts | undefined => {
