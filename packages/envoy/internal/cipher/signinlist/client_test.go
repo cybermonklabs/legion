@@ -430,6 +430,26 @@ func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
 			t.Errorf("the list is at %v, want %v and nothing signed beyond", got, l.service.Position())
 		}
 	})
+	t.Run("a-stored-doubt-is-told-after-a-restart-also-beside-an-unknown-kind", func(t *testing.T) {
+		l := signed(t, 9)
+		taken := l.service.Rewind(5)
+		l.requireRound(t, signinends.ErrBroken)
+		l.service.Return(taken)
+		l.service.End(signinendstest.UnknownKind, "room-10")
+		l.restart(t)
+		for range 2 {
+			l.requireRound(t, signinends.ErrBroken)
+		}
+		for _, message := range []string{doubtedMessage, unknownKindMessage} {
+			if got := strings.Count(l.logged.String(), message); got != 1 {
+				t.Errorf("the log has %d lines with %q, want one:\n%s", got, message, l.logged)
+			}
+		}
+		requireSeries(t, l.registry, "after the restart", map[string]string{"unknown_ends_total": "1", "breaks_total": "1"})
+		l.requireOpen(t, false)
+		l.service.Learn("person")
+		l.requireStopLasts(t)
+	})
 	t.Run("the-position-of-an-unknown-kind-finds-a-database-restored-behind-it", func(t *testing.T) {
 		l := signed(t, 5)
 		l.service.End(signinendstest.UnknownKind, "room-6")
