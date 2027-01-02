@@ -177,7 +177,8 @@ begin
       select b.project_key, 3,
         jsonb_agg(jsonb_build_object('kind', 'level', 'issue', b.key, 'field', 'resolved_priority', 'after', level.name) order by b.key),
         'The priority of ' || string_agg(b.key, ', ' order by b.key) || ' is now ' || level.name
-      from (select distinct key, project_key from level_below where status <> 'done') b cross join level
+      from (select distinct key, project_key from level_below where status <> 'done'
+        and not (project_key = 'FEEDA' and key in (select i.key from public.issues i where i.title = 'Follow the report schedule'))) b cross join level
       group by b.project_key, level.name
       union all
       select n.project, n.ord,
