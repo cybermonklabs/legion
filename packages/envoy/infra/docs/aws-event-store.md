@@ -47,7 +47,8 @@ The component reads no NATS seed, and it refuses `natsSeedSecretArn`.
 Make `instanceRoleArn` before the component, as you make a listener's `taskRoleArn`: an IAM role that `ec2.amazonaws.com` can assume, with a path such as `/envoy/`.
 With a copy, `replicaCount: 2`, also make `replicaInstanceRoleArn`, a second role of the same form: the primary's role writes the backups, and the copy's role only reads them.
 Both must be roles of the account that the stack deploys to, and they must have different names: IAM names a role by its account and its name, whatever its path or letter case.
-The component refuses a role ARN of another account or partition before it makes a profile or a grant, because an instance profile and an inline policy take the role of that name in the stack's account.
+Give each ARN as IAM gives it, path and letter case included.
+The component reads each role with `iam:GetRole`, so the deployer needs that permission, and it refuses an ARN of another account or partition, or one that differs from the role of that name in the stack's account, before it makes a profile or a grant: an instance profile and an inline policy take a role by its name alone.
 The component attaches its own inline policies to each role: `sts:GetWebIdentityToken` for `natsAudience`, the read of the reader's ClickHouse password, and the writes to its log group.
 It also makes each host's instance profile.
 `iamPath` and `permissionsBoundaryArn` apply to the roles that the component still makes, such as the keepers' and the seed role, and not to the roles you give.

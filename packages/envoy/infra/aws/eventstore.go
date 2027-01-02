@@ -291,7 +291,7 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 	}
 	region := resolveRegion(ctx, args.Region, invoke)
 	caller := awssdk.GetCallerIdentityOutput(ctx, awssdk.GetCallerIdentityOutputArgs{}, invoke)
-	role, profile, roleWaits, err := newEventStoreRole(ctx, name, name, "instanceRoleArn", args.InstanceRoleArn, caller, args, logins.busWriter.secretArn, logGroup.Arn, tags, child)
+	role, _, profile, roleWaits, err := newEventStoreRole(ctx, name, name, "instanceRoleArn", args.InstanceRoleArn, caller, invoke, args, logins.busWriter.secretArn, logGroup.Arn, tags, child)
 	if err != nil {
 		return nil, err
 	}
@@ -376,7 +376,7 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 			}
 			return v[1].(string), nil
 		}).(pulumi.StringOutput)
-		replicaRole, replicaProfile, replicaWaits, err := newEventStoreRole(ctx, name, replica.name, "replicaInstanceRoleArn", copyRole, caller, args,
+		replicaRole, _, replicaProfile, replicaWaits, err := newEventStoreRole(ctx, name, replica.name, "replicaInstanceRoleArn", copyRole, caller, invoke, args,
 			logins.busWriter.secretArn, logGroup.Arn, tags, child)
 		if err != nil {
 			return nil, err
@@ -510,37 +510,47 @@ func roleOfDeployAccount(input, role, account, caller string) (string, error) {
 }
 
 func newEventStoreRole(ctx *pulumi.Context, component, name, input string, roleArn pulumi.StringInput, caller awssdk.GetCallerIdentityResultOutput,
-	args *EventStoreArgs, passwordSecret, logGroupArn pulumi.StringOutput, tags pulumi.StringMap, child []pulumi.ResourceOption,
-) (pulumi.StringOutput, *iam.InstanceProfile, []pulumi.Resource, error) {
-	role := pulumi.All(roleArn, caller.AccountId(), caller.Arn()).ApplyT(func(v []any) (string, error) {
+	invoke pulumi.InvokeOption, args *EventStoreArgs, passwordSecret, logGroupArn pulumi.StringOutput, tags pulumi.StringMap, child []pulumi.ResourceOption,
+) (pulumi.StringOutput, pulumi.StringOutput, *iam.InstanceProfile, []pulumi.Resource, error) {
+	named := pulumi.All(roleArn, caller.AccountId(), caller.Arn()).ApplyT(func(v []any) (string, error) {
 		role, err := roleOfDeployAccount(input, v[0].(string), v[1].(string), v[2].(string))
 		if err != nil {
 			return "", fmt.Errorf("%s %s: %w", eventStoreType, component, err)
 		}
 		return role, nil
 	}).(pulumi.StringOutput)
+	found := iam.LookupRoleOutput(ctx, iam.LookupRoleOutputArgs{Name: named}, invoke)
+	verified := pulumi.All(roleArn, found.Arn()).ApplyT(func(v []any) (string, error) {
+		given, actual := v[0].(string), v[1].(string)
+		if given != actual {
+			return "", fmt.Errorf("%s %s: %w", eventStoreType, component, core.InputErrorf(input,
+				"%s is %s, but the role of that name in this account is %s: an instance profile and an inline policy take a role by its name, so give the role's ARN as IAM gives it, path and letter case included", input, given, actual))
+		}
+		return actual, nil
+	}).(pulumi.StringOutput)
+	role := pulumi.All(verified, named).ApplyT(func(v []any) string { return v[1].(string) }).(pulumi.StringOutput)
 	profile, err := iam.NewInstanceProfile(ctx, name+"-instance-profile", &iam.InstanceProfileArgs{
 		Role: role, Path: pulumi.String(cmp.Or(args.IamPath, "/")), Tags: tags,
 	}, withOpts(child, pulumi.ReplaceOnChanges([]string{"role"}))...)
 	if err != nil {
-		return pulumi.StringOutput{}, nil, nil, err
+		return pulumi.StringOutput{}, pulumi.StringOutput{}, nil, nil, err
 	}
 	read, err := newInlinePolicy(ctx, name+"-instance-secrets-read", role,
 		passwordSecret.ApplyT(func(arn string) string { return secretReadPolicy(arn) }).(pulumi.StringOutput), child)
 	if err != nil {
-		return pulumi.StringOutput{}, nil, nil, err
+		return pulumi.StringOutput{}, pulumi.StringOutput{}, nil, nil, err
 	}
 	logs, err := newInlinePolicy(ctx, name+"-instance-logs-write", role, logGroupArn.ApplyT(func(arn string) string {
 		return policyDocument(allow([]string{"logs:CreateLogStream", "logs:PutLogEvents"}, arn+":log-stream:*"))
 	}).(pulumi.StringOutput), child)
 	if err != nil {
-		return pulumi.StringOutput{}, nil, nil, err
+		return pulumi.StringOutput{}, pulumi.StringOutput{}, nil, nil, err
 	}
 	mint, err := newInlinePolicy(ctx, name+"-instance-mint-role-tokens", role, pulumi.String(awsRoleTokenPolicy(args.NatsAudience)), child)
 	if err != nil {
-		return pulumi.StringOutput{}, nil, nil, err
+		return pulumi.StringOutput{}, pulumi.StringOutput{}, nil, nil, err
 	}
-	return role, profile, []pulumi.Resource{profile, read, logs, mint}, nil
+	return role, verified, profile, []pulumi.Resource{profile, read, logs, mint}, nil
 }
 
 func newEventStoreTokenAlarm(ctx *pulumi.Context, name, stream, namespace, logGroup string, topic pulumi.StringInput, tags pulumi.StringMap,
