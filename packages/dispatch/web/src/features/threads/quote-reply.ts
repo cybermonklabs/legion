@@ -8,10 +8,9 @@ import {
   useRef,
   useState,
 } from "react";
-
+import { type KeyBinding, type KeymapScope, takesText, useKeymap } from "../../hooks/keymap";
+import { placeInView } from "../../lib/readers-place";
 import { markHostEdit, replaceInTextareaByOwner } from "../../lib/textarea-edit";
-import { placeInView } from "../doc/readers-place";
-import { type KeyBinding, type KeymapScope, takesText, useKeymap } from "../shell/keymap";
 import { selectionMarkdown } from "./selection-markdown";
 
 export function quoteBlocks(blocks: readonly string[]): string {

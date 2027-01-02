@@ -1633,9 +1633,9 @@ func TestReferencesAndSessionMessageNotify(t *testing.T) {
 	if artifactRefSources != 3 {
 		t.Fatalf("artifact reference sources = %d; want ask, comment, and message", artifactRefSources)
 	}
-	log := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/events", nil, "alice")
-	if log.Code != http.StatusOK || !strings.Contains(log.Body.String(), `"type":"message.created"`) || !strings.Contains(log.Body.String(), `"notify":false`) {
-		t.Fatalf("session message event: status=%d body=%s", log.Code, log.Body.String())
+	messageID := apitest.DecodeBody[model.Message](t, message).ID
+	if event := apitest.CommentCreatedEventOf(t, handler, issue.Key, messageID); event.Notify {
+		t.Fatalf("the session message's comment.created = %+v, want notify false", event)
 	}
 }
 
