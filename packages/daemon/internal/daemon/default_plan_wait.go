@@ -98,7 +98,7 @@ func (w *workflowRuntime) defaultTasksWaiting(ctx context.Context, snapshot disp
 		w.log.Info(defaultTasksWaitLine, "issue", issue, "tasks", ready)
 	}
 	if unheard {
-		w.readAtTurnWaitEnd(issue, told)
+		w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 	}
 	if !waits && !w.helperWorks(ctx, snapshot, architects, reported) {
 		w.defaultPlanWaits.Delete(issue)
