@@ -50,6 +50,7 @@ type Agreement struct {
 type row struct {
 	constraint, columns string
 	thing, words        string
+	document            string
 	key, rest           []any
 }
 
@@ -64,7 +65,7 @@ func (a Answer) row() row {
 func (d Decision) row() row {
 	return row{
 		constraint: "agreements_decision", columns: "artifact_id, block_id, text_sha256, changed_version",
-		thing: "artifact_id = $4::uuid and block_id = $5::text", words: "text_sha256 = $6::text",
+		thing: "artifact_id = $4::uuid and block_id = $5::text", words: "text_sha256 = $6::text", document: d.ArtifactID,
 		key: []any{d.ArtifactID, d.BlockID, d.TextSHA256}, rest: []any{d.ChangedVersion},
 	}
 }
@@ -132,12 +133,12 @@ func Agree(ctx context.Context, tx pgx.Tx, login string, thing Thing, maker Make
 // caller holds the lock of the thing's owner. It locks the document of a decision before the rows, because a document that
 // passes its keys on takes the same rows in another order.
 func TakeBack(ctx context.Context, tx pgx.Tx, login string, thing Thing, maker Maker) (removed []Agreement, kept *time.Time, err error) {
-	if decision, ok := thing.(Decision); ok {
-		if err := store.ExecLockWait(ctx, tx, `select from artifacts where id = $1 for key share`, decision.ArtifactID); err != nil {
+	r := thing.row()
+	if r.document != "" {
+		if err := store.ExecLockWait(ctx, tx, `select from artifacts where id = $1 for key share`, r.document); err != nil {
 			return nil, nil, fmt.Errorf("hold the document of a decision: %w", err)
 		}
 	}
-	r := thing.row()
 	var gone []byte
 	err = tx.QueryRow(ctx, `
 		with removed as (

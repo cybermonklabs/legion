@@ -16,7 +16,6 @@ import (
 
 const (
 	oldPlacesCutVersion       = 20270102062300
-	oldPlacesKeptTuplesGone   = oldPlacesCutVersion + 2
 	storedKeptTuples          = `select count(*)::text from graph_tuples where kind in ('kept_by', 'kept_text_sum')`
 	everyAgreement            = `select jsonb_agg(to_jsonb(held) order by id)::text from agreements held`
 	everyTupleBesideKeptOnes  = `select jsonb_agg(to_jsonb(held) order by seq)::text from graph_tuples held where kind not in ('kept_by', 'kept_text_sum') and from_kind <> 'attribute'`
@@ -41,6 +40,7 @@ func openAgreedDecisions(t *testing.T) *Store {
 		contentExec(t, database, `insert into agreements (login, artifact_id, block_id, text_sha256, changed_version, agreed_at) values ($1, $2, $3, $4, 1, clock_timestamp())`,
 			agreed.login, agreementDocument, agreed.block, agreed.words)
 	}
+	contentExec(t, database, `update agreements set agreed_at = agreed_at where login = 'alice' and block_id = 'd2' and text_sha256 = 'A'`)
 	contentExec(t, database, `delete from agreements where block_id = 'd3'`)
 	contentExec(t, database, `update graph_nodes set state = 'gone' where kind = 'block' and id like '%#d4'`)
 	contentExec(t, database, `update graph_nodes set supertag = 'callout' where kind = 'block' and id like '%#d5'`)
@@ -53,6 +53,7 @@ func TestTheOldPlacesOfAnAgreementAreGone(t *testing.T) {
 	contentWant(t, database, `select string_agg(distinct right(from_id, 2) || ' ' || kind, ', ' order by right(from_id, 2) || ' ' || kind) from graph_tuples where kind in ('kept_by', 'kept_text_sum')`,
 		"d1 kept_by, d1 kept_text_sum, d2 kept_by, d2 kept_text_sum, d3 kept_by, d3 kept_text_sum, d4 kept_by, d4 kept_text_sum, d5 kept_by, d5 kept_text_sum")
 	contentWant(t, database, `select string_agg(block_id, ' ' order by block_id) from decision_keeps`, "d1 d2 d4 d5 heading")
+	contentWant(t, database, `select text_sha256 from decision_keeps where block_id = 'd2'`, "A")
 	contentWant(t, database, `select string_agg(table_name, ' ' order by table_name) from key_fills where table_name ~ 'decision_keeps|answer_agreements'`, "answer_agreements decision_keeps")
 	agreements, tuples := readText(t, database, everyAgreement), readText(t, database, everyTupleBesideKeptOnes)
 
