@@ -32,8 +32,9 @@ var roleHolderVerbs = []string{
 // micro service's queue alone, the micro service's monitoring subjects and its own inbox. Publish: the
 // hand-over of a send to a listener and the question to one who holds a role, for each caller kind the
 // prefix of its role replies (native.RoleServiceReplyPrefix) and no other reply, since a program can
-// take a message on its inbox for a stream's confirmation, and LoginSubject. It holds no JetStream call
-// and no notification topic.
+// take a message on its inbox for a stream's confirmation, the live subject of each session, where the
+// push says that role mail waits, and LoginSubject. It holds no JetStream call and no notification
+// topic.
 func RoleService() Permissions {
 	subscribe := []string{RoleServiceInbox + ".>"}
 	for _, verb := range append([]string{native.RoleSendVerb, native.RoleHoldersVerb, native.RoleChainVerb}, roleHolderVerbs...) {
@@ -52,6 +53,7 @@ func RoleService() Permissions {
 			ReplyRoot + "." + native.RoleCallerDispatch + ".*." + native.RoleReplyToken + ".>",
 			ReplyRoot + "." + native.RoleCallerDaemon + ".*." + native.RoleReplyToken + ".>",
 			ReplyRoot + "." + native.RoleCallerOperator + ".*." + native.RoleReplyToken + ".>",
+			native.SessionLivePrefix + "*.*",
 			LoginSubject,
 		},
 		Subscribe: subscribe,
@@ -193,8 +195,8 @@ func RolePassListener() Permissions {
 // other kind, and what Edge refuses.
 //
 // It lacks the denies that the auth service adds as it issues the grant (ProtectedConsumers.Deny and
-// FamilyDeny): each release carries it (cmd/dispatch-grant -listeners) for a comparison with another
-// release's, which would take a new deny for a right withdrawn.
+// FamilyDeny): each release carries it (cmd/dispatch-grant) for a comparison with another release's, which
+// would take a new deny for a right withdrawn.
 func ListenerEntry(kind, machineID string, storeWords []string, allProjects bool, projects []string) (Permissions, error) {
 	var static, pass Permissions
 	var privateProjects []string

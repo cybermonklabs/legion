@@ -5,9 +5,9 @@ func artifactsShadow(cut string) string {
 		a.issue_key as issue_key,
 		a.slug as slug,
 		coalesce((
-			select r.payload->>'previous_name' from public.events r
-			where r.type = 'artifact.renamed' and r.payload->'artifact'->>'id' = a.id::text
-				and r.created_at > ` + cut + `
+			select r.payload->>'previous_name'
+			from (` + ownEvents(ownKeys("dispatch_artifact_renamed_event_keys", "a.id"), `('artifact.renamed')`) + `) r
+			where r.created_at > ` + cut + `
 			order by r.id limit 1), a.name) as name,
 		a.kind as kind,
 		a.is_primary as is_primary,
@@ -29,8 +29,18 @@ func artifactsShadow(cut string) string {
 	from public.artifacts a
 	left join public.artifact_retirements retirement on retirement.artifact_id = a.id
 	where a.created_at <= ` + cut + `
-		or (a.created_at <= ` + cut + ` + ` + rowClockMargin + `
+		or (` + DocumentMayStand("a", cut) + `
 			and (select v.created_at from public.artifact_versions v where v.artifact_id = a.id and v.number = 1) <= ` + cut + `)`
+}
+
+// DocumentMayStand is a condition on a row of public.artifacts under the name document. It holds for
+// each document that the artifacts view answers at the cut and for some made in the hour after it: a
+// document's row can be dated later than its first version. A read that starts from many documents
+// joins the table on it, which PostgreSQL can do in one pass, where it opens the view once for each
+// document. Of the rows it keeps, take from the view the ones that it answers, and the name, last_seq and
+// role, which are the document's at the cut. The view passes each other column on as the table holds it.
+func DocumentMayStand(document, cut string) string {
+	return document + `.created_at <= ` + cut + ` + ` + rowClockMargin
 }
 
 var artifactDeletedTypes = []string{"artifact.removed", "artifact.restored"}
@@ -38,17 +48,18 @@ var artifactDeletedTypes = []string{"artifact.removed", "artifact.restored"}
 var artifactDeletedList = sqlList(artifactDeletedTypes)
 
 func artifactDeletionsShadow(cut string) string {
+	deletions := ownEvents("own.ids", artifactDeletedList)
 	return `select d.artifact_id as artifact_id,
 		case when mark.type = 'artifact.removed' then mark.created_at end as deleted_at,
 		case when mark.type = 'artifact.removed' then mark.actor end as deleted_by,
-		(select count(*) from public.events e where e.type = 'artifact.removed'
-			and e.payload->'artifact'->>'id' = d.artifact_id::text and e.created_at <= ` + cut + `) as delete_count,
+		(select count(*) from (` + deletions + `) e
+			where e.type = 'artifact.removed' and e.created_at <= ` + cut + `) as delete_count,
 		d.subject_project, d.owner, d.parties
 	from public.artifact_deletions d
+	` + keysOnce(ownKeys("dispatch_artifact_deleted_event_keys", "d.artifact_id")) + `
 	cross join lateral (
-		select e.type, e.created_at, e.actor from public.events e
-		where e.payload->'artifact'->>'id' = d.artifact_id::text and e.type in ` + artifactDeletedList + `
-			and e.created_at <= ` + cut + `
+		select e.type, e.created_at, e.actor from (` + deletions + `) e
+		where e.created_at <= ` + cut + `
 		order by e.id desc limit 1) mark`
 }
 

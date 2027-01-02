@@ -79,7 +79,7 @@ export default function DashboardTab({
     .slice(0, drawn)
     .flatMap((item) => (item.kind === "thread" ? [item.row] : []));
   const threads = useQueries({
-    queries: shownThreads.map((row) => threadQuery(issueKey, row)),
+    queries: shownThreads.map((row) => threadQuery(row)),
     combine: threadReads,
   });
   const texts = useMemo(

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A tool call in the live view takes its status, its end time and its changed lines from the row of
+  its own result alone. Claude Code can also write the request that it sends to the model into the
+  session's file, and that copy holds the same result without them. Read after the result's own row,
+  it replaced what the row had said, so a background command could read completed while it still ran.
+time: 2027-01-02T11:01:50Z
+custom:
+  Issue: LINUX-2501

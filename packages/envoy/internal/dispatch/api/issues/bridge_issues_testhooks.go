@@ -7,12 +7,11 @@ import (
 
 	apicontext "context"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-type DecisionReadingForTest = decisionReading
 
 type EntryJSONFieldsForTest struct {
 	Out []byte
@@ -32,41 +31,11 @@ var IssueChildrenStatementForTest = issueChildrenStatement
 
 var SeenIssueChildrenStatementForTest = seenIssueChildrenStatement
 
-type IssueCollaboratorsForTest = issueCollaborators
-
 const IssueCommentCountStatementForTest = issueCommentCountStatement
 
 const IssueGatedStepsStatementForTest = issueGatedStepsStatement
 
-type IssueMapArrowForTest = issueMapArrow
-
-type IssueMapCardFieldsForTest struct {
-	IssueMapHead issueMapHead
-}
-
-type IssueMapCardForTest = issueMapCard
-
-type IssueMapHeadForTest = issueMapHead
-
-type IssueMapLaneForTest = issueMapLane
-
-type IssueMapLinkForTest = issueMapLink
-
-type IssueMapNodeForTest = issueMapNode
-
-type IssueMapOutsideForTest = issueMapOutside
-
-type IssueMapOutsideIssueForTest = issueMapOutsideIssue
-
-var IssueMapPrioritiesStatementForTest = issueMapPrioritiesStatement
-
-type IssueMapResponseForTest = issueMapResponse
-
-type IssueMapTooLargeForTest = issueMapTooLarge
-
 const IssueMapWalkBoundForTest = IssueMapWalkBound
-
-var IssueMapWalkStatementForTest = issueMapWalkStatement
 
 type IssuePageFieldsForTest struct {
 	Limit  int
@@ -82,14 +51,6 @@ func NewIssueTreeTextSourceForTest(f IssueTreeTextSourceFieldsForTest) *IssueTre
 }
 
 type IssueTreeQueryForTest = IssueTreeQuery
-
-var LayoutIssueMapForTest = layoutIssueMap
-
-const MaxRoleHolderSessionBytesForTest = maxRoleHolderSessionBytes
-
-func NewIssueMapCardForTest(f IssueMapCardFieldsForTest) *issueMapCard {
-	return &issueMapCard{issueMapHead: f.IssueMapHead}
-}
 
 func NewStatusChangeRunForTest(f StatusChangeRunFieldsForTest) *StatusChangeRun {
 	return &StatusChangeRun{CallerName: f.CallerName, Key: f.Key, Moved: f.Moved, Resumed: f.Resumed}
@@ -145,9 +106,27 @@ func ServerDeleteNewIssueSettingsFuncForTest(v *Server) func(w http.ResponseWrit
 	return v.deleteNewIssueSettings
 }
 
-var ServerPublishPendingRankOrderForTest = (*Server).publishPendingRankOrder
+type PendingRankOrderForTest = pendingRankOrder
 
-var ServerPublishPendingRankOrdersForTest = (*Server).publishPendingRankOrders
+var ServerReadPendingRankOrderForTest = (*Server).readPendingRankOrder
+
+var ServerPublishRankOrderForTest = (*Server).publishRankOrder
+
+var ServerPublishOwedRereadForTest = (*Server).publishOwedReread
+
+func ServerPublishRankOrdersForTest(s *Server, ctx apicontext.Context) error {
+	for {
+		waiting, err := s.projectsAwaitingRankOrder(store.WithSystemWork(ctx))
+		if err != nil || len(waiting) == 0 {
+			return err
+		}
+		for _, project := range waiting {
+			if err := s.serveRankOrder(ctx, project); err != nil {
+				return err
+			}
+		}
+	}
+}
 
 type StatusChangeRunFieldsForTest struct {
 	CallerName string

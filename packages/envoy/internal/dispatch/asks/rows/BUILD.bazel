@@ -15,6 +15,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/asks/followrows",
+        "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
@@ -33,7 +34,9 @@ go_test(
     services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/explaintest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

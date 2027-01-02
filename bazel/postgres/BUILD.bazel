@@ -307,6 +307,18 @@ postgres_server(
 )
 
 postgres_server(
+    name = "server_pg_stat",
+    args = [
+        "-c",
+        "shared_preload_libraries=pg_stat_statements,pg_textsearch",
+        "-c",
+        "max_connections=200",
+    ],
+    snapshot = ":dispatch_snapshot",
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
     name = "server_bun",
     visibility = ["//visibility:public"],
 )

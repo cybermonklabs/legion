@@ -23,8 +23,8 @@ func TestARepeatOfAKeyedMessageReplyAnswersItsBlockAgain(t *testing.T) {
 	t.Run("an issue message", func(t *testing.T) {
 		root := apitest.CreateIssueMessage(t, handler, issue, map[string]any{"body": "One.\n\nTwo."}, "alice")
 		two := &model.ReplyBlock{
-			Node:    "message/" + root.ID + "#b2",
-			Ref:     "dispatch://" + issue + "/message/" + root.ID + "#b-b2",
+			Node:    "comment/" + root.ID + "#b2",
+			Ref:     "dispatch://" + issue + "/comment/" + root.ID + "#b-b2",
 			BlockID: "b2",
 			Text:    "Two.",
 		}
@@ -47,7 +47,7 @@ func TestARepeatOfAKeyedMessageReplyAnswersItsBlockAgain(t *testing.T) {
 		direct := apitest.DecodeBody[model.Message](t, apitest.PostAgentMessage(t, handler, "s1", map[string]any{
 			"body": "Direct one.\n\nDirect two.", "delivery": "btw",
 		}, "alice"))
-		two := &model.ReplyBlock{Node: "message/" + direct.ID + "#b2", BlockID: "b2", Text: "Direct two."}
+		two := &model.ReplyBlock{Node: "comment/" + direct.ID + "#b2", BlockID: "b2", Text: "Direct two."}
 		input := map[string]any{
 			"body": "On direct two.", "delivery": "btw", "in_reply_to": direct.ID, "in_reply_to_block": "b2",
 		}
