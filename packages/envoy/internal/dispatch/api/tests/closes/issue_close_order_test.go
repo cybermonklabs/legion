@@ -68,6 +68,7 @@ func TestACloseReadsNoOrder(t *testing.T) {
 			}
 		})
 	}
+	t.Errorf("DIAGNOSIS: show the log")
 }
 
 func TestAnArchitectsCloseStagesTheOrdersThatItMoves(t *testing.T) {
