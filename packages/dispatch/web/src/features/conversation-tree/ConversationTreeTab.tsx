@@ -24,6 +24,7 @@ import { useNearCards } from "../../lib/near-cards";
 import { mayChangeAnswer } from "../ask-body/answer-change";
 import { whatScrollsAt } from "../doc/readers-place";
 import { askOptionForKey } from "../inbox/option-digits";
+import { CONTENTS_BESIDE } from "../issue-page/frame-places";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { KEY_REPORTS } from "../issue-page/page-structure";
 import { REF_PICKER_TEXT_MAX, type RefPickerRow } from "../refs/ref-picker";
@@ -43,6 +44,7 @@ import {
   isOpenQuestion,
   isProposalKind,
   isRemoved,
+  rowIdOf,
   type TreeRow,
   treeMap,
   wroteBy,
@@ -100,6 +102,8 @@ import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { useTreePoint } from "./tree-point";
 import { rowReference } from "./tree-reference";
 import { askAgain, commentAgain } from "./tree-remake";
+import { useOfferTreeReply, useTreeReplyPending } from "./tree-reply";
+import { roomToScroll } from "./tree-room";
 import { keepStanding } from "./tree-standing";
 import { treeThreadMarks } from "./tree-thread-read";
 import { type TreeTurn, useTurnLanding } from "./tree-turn";
@@ -132,7 +136,7 @@ interface TreeTabProps {
 
 const CONTENTS_BY_THE_FRAME = {
   above: "@min-[57.5rem]/tab:hidden max-[1024px]:hidden!",
-  beside: "w-[clamp(280px,calc(25cqw+26px),420px)] @min-[57.5rem]/tab:block",
+  beside: CONTENTS_BESIDE,
 };
 const CONTENTS_BY_THE_TAB = {
   above: "@min-[600px]/tab:hidden",
@@ -330,7 +334,8 @@ function ReadersTree({
         const padding = Number.parseFloat(
           getComputedStyle(document.documentElement).scrollPaddingTop
         );
-        if (!(row.getBoundingClientRect().top < (Number.isFinite(padding) ? padding : 0))) return;
+        const { bottom, top } = row.getBoundingClientRect();
+        if (bottom <= 0 || top >= (Number.isFinite(padding) ? padding : 0)) return;
         row.scrollIntoView({ block: "nearest" });
         afterOwnScroll.current();
       });
@@ -568,19 +573,8 @@ function ReadersTree({
       if (element === null || top === undefined || drawn.getClientRects().length === 0) return;
       const moved = top - before.top;
       if (Math.abs(moved) < 1) return;
-      const grow = (by: number) => {
-        if (room.current !== null) {
-          room.current.style.height = `${room.current.offsetHeight + Math.ceil(by)}px`;
-        }
-      };
-      let box = scrollerOf(element);
-      if (box === null && moved > 0) {
-        grow(moved + window.innerHeight);
-        box = scrollerOf(element);
-      }
+      const box = roomToScroll(room.current, () => scrollerOf(element), moved);
       if (box === null) return;
-      const short = box.scrollTop + moved - (box.scrollHeight - box.clientHeight);
-      if (moved > 0 && short > 0) grow(short);
       box.scrollTop += moved;
       ownScroll.current = { box, top: box.scrollTop };
     },
@@ -965,6 +959,54 @@ function ReadersTree({
     },
     [besidePost, lines]
   );
+
+  const repliesTo = useCallback(
+    (comment: string): boolean => {
+      const row = tree.rows.get(rowIdOf("comment", comment));
+      return (
+        mayWrite &&
+        row !== undefined &&
+        row.node.kind === "comment" &&
+        !isRemoved(row.state) &&
+        kindsAt(row.id).includes("post")
+      );
+    },
+    [kindsAt, mayWrite, tree.rows]
+  );
+  useOfferTreeReply(repliesTo, visible);
+  const pending = useTreeReplyPending();
+  const replying = pending?.comment ?? null;
+  const takeReply = pending?.take;
+  const treeRead = read.first !== undefined;
+  useEffect(() => {
+    if (!visible || !treeRead || replying === null) return;
+    takeReply?.();
+    if (!repliesTo(replying)) return;
+    const id = rowIdOf("comment", replying);
+    const { rows } = tree;
+    setFolded((before) => {
+      let after: Set<string> | undefined;
+      for (let up: string | null | undefined = id; up != null; up = rows.get(up)?.parent) {
+        if (!before.has(up)) continue;
+        after ??= new Set(before);
+        after.delete(up);
+      }
+      return after ?? before;
+    });
+    setZoom((now) => {
+      for (let at: string | null | undefined = id; at != null; at = rows.get(at)?.parent) {
+        if (at === now) return now;
+      }
+      return null;
+    });
+    const before = liveNow.current;
+    const last = rows.get(id)?.children.at(-1) ?? null;
+    setSelected(lines.open({ after: last, parent: id }, "post"));
+    if (before === null) return;
+    const edited = rowOfLineKey(before);
+    if (edited === undefined) leaveLine(before);
+    else leaveRow(edited);
+  }, [leaveLine, leaveRow, lines, repliesTo, replying, takeReply, tree, treeRead, visible]);
 
   const reopens = useCallback(
     (line: Line): boolean =>

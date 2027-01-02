@@ -1,5 +1,6 @@
 import type { Artifact, DecisionEntry, IssueDetails, UserIssueState } from "@legion/contracts";
 import type { ComponentType, ReactNode } from "react";
+import type { ListMoreValue } from "../../components/ShowMore";
 import type { DashboardPage } from "../dashboard/WaitingList";
 import type { IssueRoute, IssueTab } from "../refs/page-routes";
 import type { DecisionPartRules } from "./decision-parts";
@@ -45,35 +46,32 @@ export interface IssueOverPanelsProps {
 }
 
 export interface IssueFrameProps {
-  /** The box beside the tabs and panels; null until the page has drawn it. */
   readonly beside: HTMLElement | null;
-  /** Absent while the page draws no issue: a load, a failed read or a not-found page. */
   readonly head: IssueHead | undefined;
-  /** The box over the tabs; null until the page has drawn it. */
   readonly over: HTMLElement | null;
   readonly route: IssueRoute;
 }
 
-/**
- * What the one issue page draws round its tabs and panels. `Frame` draws into the two boxes the
- * page gives it, and holds no panel, so a change of frame leaves the panels mounted.
- */
-export interface IssuePageFrame {
+export interface IssueLoadingProps {
+  readonly contents: boolean;
+  readonly part?: "body" | "head";
+}
+
+export interface PageFrame {
   readonly Decisions?: ComponentType<DecisionsPartsSourceProps>;
   readonly Frame: ComponentType<IssueFrameProps>;
-  /** What stands between the tabs and the panels. */
+  readonly Loading?: ComponentType<IssueLoadingProps>;
   readonly OverPanels?: ComponentType<IssueOverPanelsProps>;
   readonly TabRow: ComponentType<IssueTabRowProps>;
   readonly body?: {
     readonly attributes: Readonly<Record<string, string>>;
     readonly className: string;
   };
-  /** The tab row offers the list of the conversation as a sheet where the window is narrow. */
   readonly contentsInSheet?: boolean;
   readonly dashboard: DashboardPage;
   readonly detailsHoldHistory?: boolean;
   readonly inset: string;
-  /** What the page opens for an address, where that is not the route the address names. */
+  readonly moreWords?: ListMoreValue["words"];
   readonly opened?: (
     route: IssueRoute,
     address: { readonly hash: string; readonly search: string }

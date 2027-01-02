@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -49,6 +49,14 @@ function renderBar(start: ThreadsView, tight = false) {
 }
 
 const PLAIN: ThreadsView = { filters: {}, q: "", section: "all", sort: "newest" };
+
+test("by touch the slot of New thread is as high as the design's press square, so its press area stays in the Threads bar", async () => {
+  renderBar(PLAIN);
+  await act(async () => {});
+  const slot = screen.getByRole("button", { name: "New thread" }).parentElement;
+  expect(slot?.dataset.rowSlot).toBe("");
+  expect(slot?.classList.contains("any-pointer-coarse:min-h-11")).toBe(true);
+});
 
 test("the Threads bar counts its narrowings on Filter with no chip line, and its panel names each value and clears them", async () => {
   const user = userEvent.setup();

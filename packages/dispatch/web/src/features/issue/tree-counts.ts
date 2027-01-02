@@ -42,10 +42,6 @@ export function useTreeCounts(issueKey: string, views: TreeViewsDrawn): TreeCoun
   }).data;
 }
 
-/**
- * How many entries a view draws: those of the tree, those of the written document, or both. It is
- * undefined until every read it adds up has answered.
- */
 export function entriesDrawn(
   views: TreeViewsDrawn,
   inTree: number | undefined,

@@ -1,8 +1,8 @@
 import type { IssueTreeRead } from "@legion/contracts/dispatch-api-v2";
 
 import { api } from "../../api/client";
+import { estimateMinutes } from "../../lib/estimate";
 import { treeRetry } from "../conversation-tree/useConversationTree";
-import { estimateMinutes } from "../issue-page/plan-filter/gantt-rows";
 import type { ItemReference } from "../refs/routes";
 import type { PlanTask } from "./plan-tasks";
 

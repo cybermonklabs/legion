@@ -8,6 +8,7 @@ import {
   AlertDialog,
   AlertDialogTrigger,
   Button,
+  ButtonLink,
   Checkbox,
   ChoiceMark,
   Combobox,
@@ -31,6 +32,7 @@ import {
   DialogTrigger,
   DisclosureButton,
   EarlyDialogPopup,
+  EarlyPopoverPopup,
   Field,
   GrowingTextarea,
   IconButton,
@@ -70,12 +72,14 @@ import {
   SelectPopup,
   SelectTrigger,
   SelectValue,
+  Skeleton,
   Switch,
   Tab,
   TabList,
   TabPanel,
   Tabs,
   Textarea,
+  ToolbarButton,
 } from "./index";
 
 const ROLES = colorRoles(readFileSync(join(import.meta.dir, "../theme.css"), "utf8"));
@@ -96,6 +100,21 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
     </span>,
   ],
   ["IconButton", <IconButton icon="copy" key="icon" label="Copy" />],
+  [
+    "ButtonLink",
+    <ButtonLink href="/start" key="link" variant="secondary">
+      Sign in
+    </ButtonLink>,
+  ],
+  ["Skeleton", <Skeleton key="skeleton" />],
+  ["EarlyPopoverPopup", <EarlyPopoverPopup key="early" />],
+  [
+    "ToolbarButton",
+    <span key="toolbar">
+      <ToolbarButton label="New thread" tone="filled" />
+      <ToolbarButton count={3} glyph="pencil" glyphOnly label="Filter" tone="tint" />
+    </span>,
+  ],
   [
     "Field",
     <Field description="One line" error="Too long" key="field" label="Title">

@@ -159,8 +159,6 @@ function watchLayer(
   return { ownsLoss: () => watching && holderAfterOpener() !== null, stop };
 }
 
-/** `handsOnItsOwn` selects a box in the region that hands on the focus of its own presses: what
- *  another session takes away there leaves the focus on the page's body. */
 export function useFocusKeeper(
   root: RefObject<HTMLElement | null>,
   fallbacks: readonly FocusFallback[],

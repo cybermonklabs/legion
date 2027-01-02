@@ -606,7 +606,7 @@ export async function designFindings(
   );
 }
 
-export interface AuditOptions {
+interface AuditOptions {
   readonly nothingToRead?: readonly DesignAudit[];
 }
 

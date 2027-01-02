@@ -178,8 +178,6 @@ export function threadsShown(
   return onEveryIssue || threadsTabOn(search) || treeDrawnHere;
 }
 
-/** The new issue page lists the threads of every issue. Today's page does it only where its
- *  Conversation is the tree, since its other Conversation draws them. */
 export function useThreadsOnEveryIssue(): boolean {
   return useIssuePageChoice()[0] === "outline";
 }

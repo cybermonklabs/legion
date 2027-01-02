@@ -51,6 +51,7 @@ export interface FilterFields {
   readonly actionName?: string;
   readonly count: number;
   readonly fields: () => readonly MenuField[];
+  readonly focusOnOpen?: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly open: boolean;
   readonly switch?: SegmentedControlProps;
@@ -70,15 +71,17 @@ const CHIPS_ROOM = "min-w-24 flex-1";
 
 function Slot({
   children,
+  pressRoom = false,
   stacked = false,
 }: {
   children: ReactNode;
+  pressRoom?: boolean;
   stacked?: boolean;
 }): ReactNode {
   if (children === undefined || children === null) return null;
   return (
     <div
-      className={`shrink-0 ${stacked ? STACK : "flex flex-nowrap items-center gap-2"}`}
+      className={`shrink-0 ${stacked ? STACK : `flex flex-nowrap items-center gap-2 ${pressRoom ? "any-pointer-coarse:min-h-11" : ""}`}`}
       data-row-slot=""
     >
       {children}
@@ -318,6 +321,8 @@ export interface ControlRowProps<TData = unknown> {
   readonly narrowClearInMore?: boolean;
   readonly narrowDisplayInMore?: boolean;
   readonly phone?: ControlRowPhone;
+  /** By touch, each slot of the wide row is as high as the design's press square, so a control's press area stays in its line; the row grows to hold it. */
+  readonly pressRoom?: boolean;
   readonly search?: SearchBoxProps;
   readonly searchGivesWay?: boolean;
   readonly size?: ControlSize;
@@ -341,6 +346,7 @@ export function ControlRow<TData = unknown>({
   narrowClearInMore = false,
   narrowDisplayInMore = false,
   phone,
+  pressRoom = false,
   search,
   searchGivesWay = false,
   size = "comfortable",
@@ -678,6 +684,7 @@ export function ControlRow<TData = unknown>({
           appearance={filterLook}
           count={filter.count}
           fields
+          focusOnOpen={filter.focusOnOpen}
           handOffOnPress={false}
           label={FILTER_WORD}
           onOpenChange={filter.onOpenChange}
@@ -765,7 +772,7 @@ export function ControlRow<TData = unknown>({
 
   const switchSlot =
     segments === undefined ? null : (
-      <Slot>
+      <Slot pressRoom={pressRoom}>
         <SegmentedControl {...segments} narrow={narrowControls} size={size} />
       </Slot>
     );
@@ -806,7 +813,7 @@ export function ControlRow<TData = unknown>({
       {phone === undefined ? (
         <>
           {searchSlot}
-          <Slot>{children?.("lead")}</Slot>
+          <Slot pressRoom={pressRoom}>{children?.("lead")}</Slot>
           {switchSlot}
           {segments === undefined ? null : (
             <span
@@ -817,7 +824,7 @@ export function ControlRow<TData = unknown>({
           )}
           {triggerSlot}
           {chipsBox}
-          <Slot>{endControls}</Slot>
+          <Slot pressRoom={pressRoom}>{endControls}</Slot>
         </>
       ) : (
         phoneBar

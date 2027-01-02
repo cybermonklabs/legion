@@ -245,7 +245,6 @@ test("on the new page /threads, /threads/<id> and the address of a message open 
 });
 
 // SLOW(>=2s): seeds an agent's note, a thread between agents, the daemon's thread and a post, then
-// reads Threads, the tree and the history.
 test("on the new page an agent's note stands under All and a thread between agents under Agents, and neither in the tree or in the history in Details", async ({
   page,
 }) => {
@@ -316,7 +315,6 @@ test("on the new page an agent's note stands under All and a thread between agen
 });
 
 // SLOW(>=2s): a post written through the tree's route and a comment on the Spec's words, one reply
-// sent in Threads to each and one in the tree, each read back from the server and the other place.
 test("on the new page a thread is one record: a reply sent in Threads stands in the tree under its post and in the Spec's margin, and one written in the tree stands in Threads", async ({
   page,
 }) => {

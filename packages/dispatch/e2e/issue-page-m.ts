@@ -21,7 +21,6 @@ export function historyPanel(page: Page): Locator {
   return page.getByTestId("issue-history");
 }
 
-/** Opens Details and the whole history in it, which shows its three newest events at first. */
 export async function openWholeHistory(page: Page): Promise<void> {
   await openDetails(page);
   await marginShell(page)

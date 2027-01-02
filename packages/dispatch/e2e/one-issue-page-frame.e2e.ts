@@ -1,6 +1,5 @@
 /** @stack real each row signs in for real and turns the one issue page on through that login's
  *  stored preference, and reads a conversation tree, an ask and a spec that the server seeded */
-import { ISSUE_TAB_LABELS } from "../web/src/features/issue/issue-tab-list";
 import { treeRowPath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
 import {
@@ -1080,15 +1079,12 @@ test("a reader with the preference off keeps today's shell on the issue page", a
       await route.continue();
     });
     const arrival = page.goto(`/issues/${key}`).catch(() => undefined);
-    const tabs = page.locator('[aria-busy="true"] [role="tablist"]');
-    await expect(tabs).toBeVisible();
+    const frame = page.getByTestId("main-content").locator('[aria-busy="true"]');
+    await expect(frame).toBeVisible();
     expect(
-      (await tabs.innerText())
-        .split("\n")
-        .map((word) => word.trim())
-        .filter((word) => word !== ""),
-      "today's skeleton does not name the page's tabs"
-    ).toEqual([...ISSUE_TAB_LABELS]);
+      await frame.ariaSnapshot(),
+      "the loading frame tells a screen reader of a control or a word that no page has yet"
+    ).toBe("");
     held.resolve();
     await arrival;
   } finally {
@@ -1179,7 +1175,10 @@ test("the issue page's skeleton fits a phone and names no tab @phone", async ({ 
         (await skeleton.innerText()).trim(),
         `the frame's skeleton names a tab at ${width} px`
       ).toBe("");
-      await expect(skeleton.locator('[role="toolbar"] > *')).toHaveCount(5);
+      expect(
+        await skeleton.ariaSnapshot(),
+        `the frame's skeleton names a control at ${width} px`
+      ).toBe("");
       const layout = await page.evaluate(() => ({
         client: document.documentElement.clientWidth,
         scroll: document.documentElement.scrollWidth,
@@ -1264,5 +1263,177 @@ test("Back restores Open navigation when it was the only control focused @phone"
         });
       }
     );
+  });
+});
+
+async function seedLoadingFrame(): Promise<{ key: string }> {
+  await createProject({ key: "LDF", name: "Loading frame" });
+  const issue = await createIssue({
+    project: "LDF",
+    spec: SPEC,
+    title: "The page keeps its places while it loads",
+  });
+  return { key: issue.key };
+}
+
+interface Place {
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+}
+
+function placesOf(all: Locator): Promise<Place[]> {
+  return all.evaluateAll((boxes) =>
+    boxes.map((one) => {
+      const { bottom, left, right } = one.getBoundingClientRect();
+      const { paddingLeft, paddingRight } = getComputedStyle(one);
+      return {
+        bottom,
+        left: left + Number.parseFloat(paddingLeft),
+        right: right - Number.parseFloat(paddingRight),
+      };
+    })
+  );
+}
+
+interface HeldLoad {
+  readonly end: () => Promise<void>;
+  readonly letIssueCome: () => void;
+  readonly letScriptRun: () => void;
+}
+
+async function startHeldLoad(page: Page, key: string, address: string): Promise<HeldLoad> {
+  const script = Promise.withResolvers<void>();
+  const read = Promise.withResolvers<void>();
+  const holdScript = async (route: Route) => {
+    await script.promise;
+    await route.continue();
+  };
+  const holdRead = async (route: Route) => {
+    await read.promise;
+    await route.fallback();
+  };
+  const issueAddress = (url: URL) => url.pathname === `/api/v1/issues/${key}`;
+  await page.route("**/assets/IssuePage-*.js", holdScript);
+  await page.route(issueAddress, holdRead);
+  const arrival = page.goto(address).catch(() => undefined);
+  return {
+    end: async () => {
+      await arrival;
+      await page.unroute("**/assets/IssuePage-*.js", holdScript);
+      await page.unroute(issueAddress, holdRead);
+    },
+    letIssueCome: () => read.resolve(),
+    letScriptRun: () => script.resolve(),
+  };
+}
+
+// SLOW(>=2s): eight loads of the page, each with its script and then its issue held back.
+// If this test fails because it is brittle, delete it.
+test("the loading frame stands where the issue page comes, through both of its waits @phone", async ({
+  browser,
+  hasTouch,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedLoadingFrame, async (page, { key }) => {
+    const main = page.getByTestId("main-content");
+    const frame = main.locator('[aria-busy="true"]');
+    const parts = main
+      .locator('[data-testid="issue-loading-head"] > div')
+      .or(main.locator('[data-testid="issue-loading-body"] > div:first-child'));
+    const contents = main.getByTestId("issue-loading-contents");
+    const words = main.getByRole("status").filter({ hasText: /^Loading issue…$/ });
+
+    const expectOneFrame = async (width: number): Promise<void> => {
+      const load = await startHeldLoad(page, key, conversationAddress(key));
+      await expect(words, `a screen reader hears no loading at ${width} px`).toHaveCount(1);
+      await words.evaluate((node) => node.setAttribute("data-first-wait", ""));
+      const first = await placesOf(parts);
+      expect(first, `the frame draws other parts at ${width} px`).toHaveLength(4);
+      const beside = await placesOf(contents.filter({ visible: true }));
+
+      load.letScriptRun();
+      await expect(issuePage(page), "the page's script did not run").toBeAttached();
+      await expect(words, `the wait for the issue says nothing at ${width} px`).toHaveCount(1);
+      await expect(
+        words,
+        `a second status says at ${width} px what the first one has said`
+      ).toHaveAttribute("data-first-wait", "");
+      await expect
+        .poll(() => placesOf(parts), {
+          message: `the frame moved between its waits at ${width} px`,
+        })
+        .toEqual(first);
+
+      load.letIssueCome();
+      await load.end();
+      await expect(tabsRow(page)).toBeVisible();
+      await expect(frame).toHaveCount(0);
+      await expect(words, `the page still says at ${width} px that it loads`).toHaveCount(0);
+      const header = main.locator("[data-issue-header]");
+      const real = [
+        ...(await placesOf(main.locator("[data-identity-block]"))),
+        ...(await placesOf(header.locator("> :nth-child(2)"))),
+        ...(await placesOf(header.locator("> :nth-child(3)"))),
+        ...(await placesOf(tabsRow(page).locator("> div > div"))),
+      ];
+      expect(real, `the page draws other parts at ${width} px`).toHaveLength(4);
+      for (const [part, place] of real.entries()) {
+        for (const side of ["bottom", "left", "right"] as const) {
+          expect(
+            Math.abs(place[side] - (first[part]?.[side] ?? Number.NaN)),
+            `part ${part} of the frame at ${width} px: ${JSON.stringify(first[part])}, the page's: ${JSON.stringify(place)}`
+          ).toBeLessThanOrEqual(2);
+        }
+      }
+      const pane = contentsPane(page).locator("..").filter({ visible: true });
+      const column = await placesOf(pane);
+      expect(
+        beside.map(({ right }) => Math.round(right)),
+        `Contents comes where the frame draws none, or elsewhere, at ${width} px`
+      ).toEqual(column.map(({ right }) => Math.round(right) - 12));
+    };
+
+    for (const width of hasTouch ? [820, 764, 390] : [1440, 1280, 1024, 820, 768, 764, 390]) {
+      await page.setViewportSize(viewportAt(width));
+      await expectOneFrame(width);
+    }
+    if (!hasTouch) {
+      await page.setViewportSize(viewportAt(1440));
+      await openDetails(page);
+      await expectOneFrame(1440);
+    }
+  });
+});
+
+// SLOW(>=2s): one load of the page, with its script and then its issue held back.
+// If this test fails because it is brittle, delete it.
+test("an old address of a task's steps keeps the loading frame through its move to Plan", async ({
+  browser,
+}) => {
+  await phase(browser, seedLoadingFrame, async (page, { key }) => {
+    const load = await startHeldLoad(page, key, `/issues/${key}/steps?task=none`);
+    const main = page.getByTestId("main-content");
+    const bars = main.locator('[aria-busy="true"] > div');
+    await expect(bars).toBeVisible();
+    await main.evaluate((root) => {
+      new MutationObserver(() => {
+        if (root.querySelector('[aria-busy="true"] > div') === null) {
+          root.setAttribute("data-frame-lost", "");
+        }
+      }).observe(root, { childList: true, subtree: true });
+    });
+
+    load.letScriptRun();
+    await expect(page).toHaveURL((url) => url.pathname === `/issues/${key}/plan`);
+    await expect(bars).toBeVisible();
+    expect(
+      await main.getAttribute("data-frame-lost"),
+      "the frame went away at the move to Plan"
+    ).toBeNull();
+
+    load.letIssueCome();
+    await load.end();
+    await expect(tabsRow(page)).toBeVisible();
   });
 });

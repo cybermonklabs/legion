@@ -3,12 +3,13 @@ import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/
 import { PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 import { CappedGroup } from "../../../components/CappedGroup";
+import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
 import { pageFailedText } from "../../../theme/classes";
 import { pressClearance } from "../../../theme/shell-classes";
 import { DueDateControl, type DueDateControlFailure } from "../../issue/DueDateControl";
 import { IssuePriorityLine } from "../../priorities/IssuePriorityLine";
 import { BlockedByControl, IssueLine } from "../BlockedByControl";
-import { DetailsErrorLine, useRetryHandOff } from "../details-error";
+import { DetailsErrorLine } from "../details-error";
 import { detailsEditor, detailsOpener } from "../details-rows";
 import { IssueFieldForms } from "../IssueFieldForms";
 import { neededIssues } from "../needed-issues";

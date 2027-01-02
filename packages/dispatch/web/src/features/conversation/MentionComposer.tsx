@@ -3,7 +3,7 @@ import {
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
-import { Button } from "@legion/design/ui";
+import { Button, PaletteScope } from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -27,13 +27,15 @@ import {
 
 import {
   apiErrorMessage,
+  canReadAgain,
   isAnchorMissing,
   isCapExceeded,
   isDecisionBlockInBody,
 } from "../../api/client";
 import type { AskUrgency } from "../../api/types";
+import { dsControlBox } from "../../components/design-controls";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { refusedFor, useHeldThroughAnswer } from "../../components/held-press";
+import { heldPress, refusedFor, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -45,7 +47,7 @@ import { useSettled } from "../../hooks/useSettled";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
-import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
+import { pageFailedText, quoteAccentBorder, quoteBodyText } from "../../theme/classes";
 import {
   calloutWarningBg,
   calloutWarningBorder,
@@ -55,7 +57,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { DraftUploadStatus } from "../artifacts/ArtifactUpload";
-import { useInHeldFoot, useReplySent } from "../ask-body/held-foot";
+import { useReplySent } from "../ask-body/held-foot";
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/send-form-landing";
 import { useComposerRegistry } from "../margin/margin-context";
@@ -81,6 +83,7 @@ import { partyReferenceCandidates } from "../refs/party-references";
 import { postDeletion } from "../refs/post-marks";
 import { textSourceOf } from "../refs/text-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
+import { useInHeldFoot } from "../threads/held-foot-context";
 import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import type { AgentNames } from "./CachedAuthor";
@@ -289,6 +292,40 @@ const ISSUE_COMMENT_ACTION = {
   "data-timing-submit": "",
 };
 
+function ComposerRefusal({
+  message,
+  onRetry,
+  palette,
+  retryLabel,
+  retrying = false,
+}: {
+  readonly message: string;
+  readonly onRetry?: () => void;
+  readonly palette: keyof typeof TONES;
+  readonly retryLabel?: string;
+  readonly retrying?: boolean;
+}): ReactNode {
+  if (palette === "main") {
+    return (
+      <QueryError message={message} onRetry={onRetry} retryLabel={retryLabel} retrying={retrying} />
+    );
+  }
+  return (
+    <div className={`flex flex-wrap items-center gap-3 text-sm ${pageFailedText}`} role="alert">
+      <p className="wrap-anywhere whitespace-pre-line">{message}</p>
+      {onRetry === undefined ? null : (
+        <PaletteScope name="page">
+          <div className="flex items-center any-pointer-coarse:min-h-11">
+            <Button onClick={heldPress(retrying, onRetry).onClick} pending={retrying}>
+              {retryLabel ?? "Retry"}
+            </Button>
+          </div>
+        </PaletteScope>
+      )}
+    </div>
+  );
+}
+
 interface PreparedComment {
   readonly body: string;
   readonly parties: DraftParties;
@@ -361,7 +398,7 @@ export function MentionComposer({
   docked = false,
   finishing = false,
   focusOnReply = true,
-  frame,
+  frame: callerFrame,
   edit: hostEdit,
   heldSend = false,
   hostDraft,
@@ -481,6 +518,7 @@ export function MentionComposer({
     candidates.length > 0 || hostDraft?.prepareComment !== undefined
   );
   const inHeldFoot = useInHeldFoot();
+  const frame = inHeldFoot ? undefined : callerFrame;
   const replySent = useReplySent(body, reply.at, inHeldFoot);
   const unsentReply = useUnsentReply(reply.answer);
   const reportBody = useRef(hostDraft?.onChange);
@@ -1023,27 +1061,29 @@ export function MentionComposer({
     />
   );
   const keptOffers = (
-    <KeptDraftOffers
-      changed={changed}
-      gone={goneAway}
-      goneTakes={awayTakes}
-      keptEdit={keptEdit}
-      kind={kind}
-      left={offerLeft}
-      offered={offered}
-      onDiscardChanged={discard}
-      onDropGone={dropAway}
-      onDropOffered={() => {
-        if (box === "margin-composer") {
-          setConfirmingDiscard(false);
-          field.current?.textarea()?.focus({ preventScroll: true });
-        }
-        dropOffered();
-      }}
-      onTakeChanged={newerRead && keptEdit !== "unchecked" ? takeChanged : undefined}
-      onTakeGone={takeAway}
-      onTakeOffered={refusedKind ? undefined : takeOffered}
-    />
+    <PaletteScope name={palette === "page" ? "page" : null}>
+      <KeptDraftOffers
+        changed={changed}
+        gone={goneAway}
+        goneTakes={awayTakes}
+        keptEdit={keptEdit}
+        kind={kind}
+        left={offerLeft}
+        offered={offered}
+        onDiscardChanged={discard}
+        onDropGone={dropAway}
+        onDropOffered={() => {
+          if (box === "margin-composer") {
+            setConfirmingDiscard(false);
+            field.current?.textarea()?.focus({ preventScroll: true });
+          }
+          dropOffered();
+        }}
+        onTakeChanged={newerRead && keptEdit !== "unchecked" ? takeChanged : undefined}
+        onTakeGone={takeAway}
+        onTakeOffered={refusedKind ? undefined : takeOffered}
+      />
+    </PaletteScope>
   );
   const deliveryNotices = (
     <ComposerDeliveryNotices
@@ -1087,6 +1127,7 @@ export function MentionComposer({
       keptEdit={keptEdit}
       keptAway={keptAway}
       onCheckAgain={outgoing.retry}
+      palette={palette}
       quietTone={quietTone}
       refusal={refusal}
       refusedKind={refusedKind}
@@ -1201,6 +1242,7 @@ export function MentionComposer({
         inline={inline}
         kindSwitch={kindSwitch}
         optionLabelFields={optionLabelFields}
+        palette={palette}
         pills={pills}
         pillsHold={pillsHold}
         replacement={replacement}
@@ -1233,6 +1275,7 @@ function ComposerSendStateSection({
   keptEdit,
   keptAway,
   onCheckAgain,
+  palette,
   quietTone,
   refusal,
   refusedKind,
@@ -1253,6 +1296,7 @@ function ComposerSendStateSection({
   readonly inline: boolean;
   readonly keptEdit: "notHeld" | "unchecked" | undefined;
   readonly onCheckAgain: () => void;
+  readonly palette: keyof typeof TONES;
   readonly refusal: Error | undefined;
   readonly refusedKind: boolean;
   readonly rereadComment: () => void;
@@ -1270,18 +1314,18 @@ function ComposerSendStateSection({
       : `${readFailure.words} ${apiErrorMessage(readFailure.error, COMPOSER_WORDS.refused.unanswered)}`;
   const conflictReadRefusal =
     readFailureText === undefined ? null : (
-      <QueryError
-        error={readFailure?.error}
+      <ComposerRefusal
         message={readFailureText}
-        onRetry={rereadComment}
-        retrying={false}
+        onRetry={canReadAgain(readFailure?.error) ? rereadComment : undefined}
+        palette={palette}
       />
     );
   const keptCheckRefusal =
     keptEdit === "unchecked" && refusal !== undefined ? (
-      <QueryError
+      <ComposerRefusal
         message={keptCheckLine(refusal)}
         onRetry={onCheckAgain}
+        palette={palette}
         retryLabel={KEPT_EDIT_WORDS.checkAgain}
         retrying={sending}
       />
@@ -1294,7 +1338,9 @@ function ComposerSendStateSection({
           upload={homes.upload}
         />
       )}
-      {homes.pastedElsewhere === undefined ? null : <QueryError message={homes.pastedElsewhere} />}
+      {homes.pastedElsewhere === undefined ? null : (
+        <ComposerRefusal message={homes.pastedElsewhere} palette={palette} />
+      )}
       <ComposerSendState
         keptAway={keptAway}
         landedElsewhere={homes.landedElsewhere}
@@ -1308,8 +1354,14 @@ function ComposerSendStateSection({
         <ComposerRefusalRow
           discards={offersDiscard(refusedKind, elsewhere, deletedReply, refusal, inline)}
           onDiscard={discard}
+          palette={palette}
         >
-          <QueryError message={refusalText} onRetry={retry} retrying={sending} />
+          <ComposerRefusal
+            message={refusalText}
+            onRetry={retry}
+            palette={palette}
+            retrying={sending}
+          />
         </ComposerRefusalRow>
       )}
     </>
@@ -1476,6 +1528,10 @@ function renderComposerAskOptionRow(
   );
 }
 
+const HELD_FOOT_SEND = `${dsControlBox} py-0! font-semibold`;
+const HELD_FOOT_ROW =
+  "flex flex-wrap items-center justify-end gap-x-2 gap-y-1 [&>[role=status]]:order-first [&>p]:order-first [&>p]:mr-auto [&>p]:min-w-0";
+
 function ComposerControls({
   anchor,
   askFields,
@@ -1487,6 +1543,7 @@ function ComposerControls({
   inline,
   kindSwitch,
   optionLabelFields,
+  palette,
   pills,
   pillsHold,
   replacement,
@@ -1509,6 +1566,7 @@ function ComposerControls({
   readonly inline: boolean;
   readonly kindSwitch: ReactNode;
   readonly optionLabelFields: RefObject<Array<MentionFieldHandle | null>>;
+  readonly palette: keyof typeof TONES;
   readonly pills: ComponentProps<typeof ComposerFoot>["pills"];
   readonly pillsHold: ComponentProps<typeof ComposerFoot>["pillsHold"];
   readonly replacement: string;
@@ -1538,6 +1596,34 @@ function ComposerControls({
   } = controls;
   const { upload } = homes;
   const refusal = offered === undefined ? undefined : OFFER_REFUSAL;
+  const inHeldFoot = useInHeldFoot();
+  const foot = (
+    <ComposerFoot
+      compact={compact}
+      docked={docked}
+      footId={controls.footId}
+      held={controls.sending}
+      hint={
+        <ComposerSendHint
+          footId={controls.footId}
+          footTone={tones.foot}
+          submitReason={submitReason}
+        />
+      }
+      palette={palette}
+      pills={pills}
+      pillsHold={pillsHold}
+      sendBusy={controls.sendBusy}
+      sendClass={inHeldFoot ? HELD_FOOT_SEND : undefined}
+      sendMark={controls.sendMark}
+      sentTone={controls.replySent ? tones.foot : undefined}
+      submitReason={submitReason}
+      title={title}
+      unsent={controls.unsentReply}
+    >
+      {controls.sendState}
+    </ComposerFoot>
+  );
   return (
     <fieldset className={composerFieldsetClass(compact, docked)} {...controls.heldFieldset}>
       {compact || anchor === undefined ? null : (
@@ -1546,10 +1632,11 @@ function ComposerControls({
       <ComposerReplyRow
         cancelReply={cancelReply}
         field={controls.field}
+        palette={palette}
         sending={controls.sending}
         standing={standing}
       >
-        {replyQuote}
+        {inHeldFoot && standing ? false : replyQuote}
       </ComposerReplyRow>
       {compact || anchor === undefined ? null : (
         <blockquote className={`border-l-2 pl-2 text-sm ${quoteAccentBorder} ${quoteBodyText}`}>
@@ -1593,6 +1680,7 @@ function ComposerControls({
         }
         onPaste={homes.paste}
         onPickerOpenChange={setPickerOpen}
+        placeholder={inHeldFoot && standing ? "Reply" : undefined}
         project={pickerProject}
         readOnly={changed !== undefined || offered !== undefined}
         start={inline ? "line" : "note"}
@@ -1622,29 +1710,13 @@ function ComposerControls({
           )}
         </ComposerAskSettings>
       ) : null}
-      <ComposerFoot
-        compact={compact}
-        docked={docked}
-        footId={controls.footId}
-        held={controls.sending}
-        hint={
-          <ComposerSendHint
-            footId={controls.footId}
-            footTone={tones.foot}
-            submitReason={submitReason}
-          />
-        }
-        pills={pills}
-        pillsHold={pillsHold}
-        sendBusy={controls.sendBusy}
-        sendMark={controls.sendMark}
-        sentTone={controls.replySent ? tones.foot : undefined}
-        unsent={controls.unsentReply}
-        submitReason={submitReason}
-        title={title}
-      >
-        {controls.sendState}
-      </ComposerFoot>
+      {inHeldFoot ? (
+        <div className={HELD_FOOT_ROW} data-held-foot-send-row="">
+          {foot}
+        </div>
+      ) : (
+        foot
+      )}
     </fieldset>
   );
 }

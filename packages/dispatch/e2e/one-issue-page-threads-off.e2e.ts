@@ -11,7 +11,6 @@ import { asUser } from "./users";
 const DESKTOP_WIDTH = 1440;
 
 // SLOW(>=2s): the whole seed and one more issue opened on today's page, then two loads of
-// /threads addresses and one of the Dashboard, each read until it settles.
 test("with the setting off, today's page draws for /threads what main draws", async ({
   browser,
 }) => {

@@ -5,13 +5,16 @@ import { createPortal } from "react-dom";
 import { issueQuery } from "../../api/queries";
 import { useKeptElement } from "../../components/useKeptElement";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
-import type { IssueFrameProps, IssuePageFrame } from "../issue/issue-frame";
+import type { IssueFrameProps, PageFrame } from "../issue/issue-frame";
 import { openedOnNewPage } from "../refs/page-routes";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { DecisionsPartsPanel } from "./DecisionsPartsPanel";
 import { DrawerDock } from "./DrawerDock";
+import { LIST_MORE_WORDS } from "./details-leaves";
 import { useDrawerPage } from "./drawer-page";
+import { PAGE_INSET } from "./frame-places";
 import { ChildrenSection } from "./IssueChildrenSection";
+import { IssuePageFrame } from "./IssuePageFrame";
 import { useIssuePageDrawn } from "./issue-page-drawn";
 import { NewIssueTabs } from "./NewIssueTabs";
 import { DetailsSlot } from "./slots/details";
@@ -42,9 +45,10 @@ function NewIssueFrame({ beside, head, over, route }: IssueFrameProps): ReactNod
   );
 }
 
-export const NEW_FRAME: IssuePageFrame = {
+export const NEW_FRAME: PageFrame = {
   Decisions: DecisionsPartsPanel,
   Frame: NewIssueFrame,
+  Loading: IssuePageFrame,
   OverPanels: ChildrenSection,
   TabRow: NewIssueTabs,
   body: {
@@ -55,7 +59,8 @@ export const NEW_FRAME: IssuePageFrame = {
   contentsInSheet: true,
   dashboard: "new",
   detailsHoldHistory: true,
-  inset: "px-3 pt-2 min-[761px]:px-6",
+  inset: PAGE_INSET,
+  moreWords: LIST_MORE_WORDS,
   opened: openedOnNewPage,
   root: { "data-issue-page": "" },
   threadsInset: "max-[761px]:px-2",

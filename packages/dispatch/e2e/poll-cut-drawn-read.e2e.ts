@@ -35,7 +35,6 @@ const READS_MS = 40_000;
 const RENAME_MS = 25_000;
 const STEP_MS = 5_000;
 
-/** A width at which Contents stands beside no tree, so a citing line is drawn once. */
 const TREE_ALONE = 900;
 
 const s = boxSession("drawn-s", "Ochre");

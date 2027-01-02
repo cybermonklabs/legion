@@ -26,7 +26,6 @@ function byTouch(browser: Browser, check: (page: Page) => Promise<void>): Promis
   return withAlice(browser, check, { hasTouch: true, viewport: WIDE });
 }
 
-/** An issue with each thing that gives Details a control: a parent, a claim, a route, a comment. */
 async function seedFilled(): Promise<string> {
   await createProject({ key: "TOUCH", name: "By touch" });
   const parent = await createIssue({ project: "TOUCH", title: "The parent" });
@@ -47,7 +46,6 @@ async function openOnTouch(page: Page, key: string, tab: string): Promise<void> 
   ).toBe(true);
 }
 
-/** The pairs of words of the head's path that stand on each other. */
 const ISSUE_KEY_ALONE = 1;
 
 function pathOverlaps(page: Page, least: number): Promise<string[]> {
@@ -255,7 +253,6 @@ test("on a touch screen a late comment's Stop trying covers no control of the bo
   });
 });
 
-/** What the list box cuts off the outline of its option that has the keyboard. */
 function cutOutline(option: Locator): Promise<string[]> {
   return option.evaluate((element) => {
     const list = element.closest('[role="listbox"]');
