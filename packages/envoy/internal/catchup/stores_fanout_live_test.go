@@ -4,17 +4,51 @@ package catchup_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// TestTheOrdersOfTheStoresBesideFanout plays one order of each kind of loss with mail and with fan-out's own loop.
+// TestTheOrdersOfTheStoresBesideFanout plays losses of the stores that need both programs, with mail and with fan-out's own loop.
 func TestTheOrdersOfTheStoresBesideFanout(t *testing.T) {
 	t.Parallel()
 	const session = "ses_a"
+	t.Run("a new bucket of fan-out keeps the name of the log where the list of the records counts at the same running number", func(t *testing.T) {
+		h := startFullHub(t, session)
+		h.follows(session)
+		said := []string{h.writes(session)}
+		h.passesAll()
+		first, named := h.bases[session], h.logName()
+		log, before := h.backup(bus.Stream), h.backup(recordsStream)
+		h.adds(session, otherTopic)
+		count := h.lastEntry(session).Count
+		h.passesAll()
+		after := h.backup(recordsStream)
+		h.stopsBoth()
+		h.restores(log, "")
+		h.restores(before, "")
+		h.anew(fanoutStream, "fanout-b")
+		h.startsBoth("", runsAs{duties: true})
+		require.Equal(t, named, h.logName())
+		h.bases[session] = first
+		h.adds(session, thirdTopic)
+		require.Equal(t, count, h.lastEntry(session).Count)
+		said = append(said, h.tells("ALPHA-8"))
+		h.passesAll()
+		h.restores(after, "")
+		changed := h.session(session).insists(native.SessionListStatusChanged, startOn(h.bases[session]), h.service)
+		require.Equal(t, []string{h.topicOf(session), otherTopic}, changed.List.Topics)
+		h.comesBack(session)
+		said = append(said, h.tells("ALPHA-7"), h.writes(session))
+		h.passesAll()
+		told := h.hears(session)
+		require.Equal(t, said, textsOf(told.copies[session]))
+		require.NotEmpty(t, told.first)
+	})
 	t.Run("a gap of fan-out without a number keeps the number in the old log that the session has handled", func(t *testing.T) {
 		h := startFullHub(t, session)
 		rows := h.backup(fanoutStream)
@@ -29,12 +63,30 @@ func TestTheOrdersOfTheStoresBesideFanout(t *testing.T) {
 		h.startsBoth("", runsAs{duties: true})
 		h.passesAll()
 		h.comesBack(session)
-		page := h.session(session).hearsOfGaps(h.service)
-		require.Empty(t, page.Copies)
-		require.Greater(t, page.Through[session].Seq, handled.Seq)
+		program := h.session(session)
+		page := testwait.Until(t, "the page to pass the gap", func() (native.SessionMailPage, bool) {
+			page := program.hearsOfGaps(h.service)
+			passed := page.Through[session].Seq > handled.Seq
+			require.Empty(t, page.Copies)
+			require.True(t, passed || moreWaits(page), "a page says that nothing waits: %+v", page)
+			h.service.clock.Advance(time.Duration(page.RetryAfterMs) * time.Millisecond)
+			return page, passed
+		})
 		require.Equal(t, native.SessionPlace{Seq: page.Through[session].Seq, LogID: handled.LogID, LogSeq: handled.LogSeq}, page.Through[session])
 		later := h.writes(session)
 		h.passesAll()
 		require.Equal(t, []string{later}, textsOf(h.hears(session).copies[session]))
 	})
+}
+
+func (h *fullHub) adds(session, topic string) {
+	h.t.Helper()
+	h.bases[session] = baseOf(h.session(session).insists(native.SessionListStatusStored, follows(h.bases[session], topic), h.service).List)
+}
+
+func (h *fullHub) tells(issue string) (text string) {
+	h.t.Helper()
+	text = "text " + newRequestID()
+	h.logs(eventOf("ALPHA", issue, `{"title":"`+text+`"}`))
+	return text
 }
