@@ -3,7 +3,6 @@
 package catchup_test
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -55,11 +54,14 @@ func (h *hub) feed(t *testing.T, session string) *fed {
 
 func (f *fed) gets(t *testing.T, text string, stoodFor time.Duration) (native.SessionPlace, string) {
 	t.Helper()
-	subject := contracts.LegacyAgentSubject(f.session)
-	envelope := fmt.Sprintf(`{"event_id":"event-1","source":"agent","source_event_id":"s-1","topic":%q,"dedupe_key":"key-1","issued_at":1798387100000,"payload_summary":"a summary","payload":%q,"trace_id":"trace-1","sender":{"session_id":"ses_sender","title":""}}`, subject, text)
+	return f.getsEvent(t, posted{subject: contracts.LegacyAgentSubject(f.session), source: "agent", payload: text}, time.Now(), stoodFor)
+}
+
+func (f *fed) getsEvent(t *testing.T, event posted, now time.Time, stoodFor time.Duration) (native.SessionPlace, string) {
+	t.Helper()
+	subject, envelope := event.subject, envelopeOf(event.subject, event.source, event.payload)
 	logged, err := f.h.js.Publish(testnats.Context(t), subject, []byte(envelope))
 	require.NoError(t, err)
-	now := time.Now()
 	body, err := native.CopyBody{
 		FirstAt: uint64(now.UnixMilli()), PublicationDigest: strings.Repeat("b", 64), Publisher: native.CopyPublisherAgent,
 		MentionDedupeKeys: map[string]string{}, OriginSubject: subject, Body: envelope,

@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import type { GraphEdge, GraphReferences } from "@legion/contracts";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -10,7 +11,6 @@ import { graphNode, graphNodeFields, referencedByPageAt } from "../../__tests__/
 import { pressHeld, pressWithoutConnection } from "../../__tests__/held-press";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { ApiError, api } from "../../api/client";
-import type { GraphEdge, GraphReferences } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { LIST_MORE_WORDS } from "../issue-page/details-leaves";
 import type { BlockItemKind } from "./block-reference";

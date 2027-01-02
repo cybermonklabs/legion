@@ -179,7 +179,7 @@ func TestARewriteStreamReadsOnlyTheRequestedRun(t *testing.T) {
 	served := httptest.NewServer(rig.Handler)
 	testcleanup.Add(t, served.Close)
 	client := &http.Client{Timeout: 5 * time.Second}
-	for _, address := range []string{"/api/v1/asks/" + id + "/rewrites/stream", "/api/v2/asks/" + id + "/rewrites/stream", rewriteOfAsk(id)} {
+	for _, address := range []string{"/api/v2/asks/" + id + "/rewrites/stream", rewriteOfAsk(id)} {
 		for _, trial := range []struct{ query, frame string }{
 			{"?at=" + url.QueryEscape(second.Format(time.RFC3339Nano)), `draft {"body":"The second run"}`},
 			{"?at=" + url.QueryEscape(first.Format(time.RFC3339Nano)), "end {}"},
@@ -485,7 +485,7 @@ func TestARunTheBuildBeforeStartsOnARowThisBuildFinishedReadsByItsAge(t *testing
 		values ($1, $2, 'rewriting', $3, $4)
 		on conflict (ask_id) do update
 		set run = excluded.run, state = 'rewriting', asked_by = excluded.asked_by, original = excluded.original,
-			question_message = null, reason = null, calls = '[]', started_at = now(), finished_at = null,
+			question_comment = null, reason = null, calls = '[]', started_at = now(), finished_at = null,
 			first_text_at = null, refined_at = null
 		where ask_rewrites.state <> 'rewriting' or ask_rewrites.started_at <= now() - $5::interval`,
 		id, uuid.NewString(), person, original, conversationkit.IntervalOfForTest(core.AskRewriteBoundForTest())); err != nil || tag.RowsAffected() != 1 {

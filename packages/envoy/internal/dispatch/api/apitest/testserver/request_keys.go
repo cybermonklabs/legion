@@ -50,7 +50,7 @@ func NewKeyedRigWith(t *testing.T, options TestServerOptions, pattern string, an
 	route := api.V1RouteForTest(served, KeyedRigRoute(pattern))
 	mux.HandleFunc(http.MethodPost+" "+pattern, api.RouteContextForTest(api.ServerGateCallerScopesForTest(served, route, api.ServerKeyedWritesForTest(served,
 		route,
-		func(w http.ResponseWriter, r *http.Request) { answer(rig.Runs.Add(1), w, r) },
+		api.ServerWriteAttemptsForTest(served, http.MethodPost, pattern, api.SendAgain, nil, func(w http.ResponseWriter, r *http.Request) { answer(rig.Runs.Add(1), w, r) }),
 	))))
 	rig.Handler = mux
 	return rig

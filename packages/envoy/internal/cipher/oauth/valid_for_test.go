@@ -19,8 +19,8 @@ func TestALiveAnswerHoldsUntilItsSoonestBoundRoundedDown(t *testing.T) {
 	}{
 		{"a token a quarter hour from its expiry holds six seconds",
 			oauthwire.Introspection{Active: true, ExpiresAt: second(900)}, at, 6},
-		{"a token nine seconds from its expiry still holds six",
-			oauthwire.Introspection{Active: true, ExpiresAt: second(9)}, at, 6},
+		{"a token seven seconds from its expiry still holds six",
+			oauthwire.Introspection{Active: true, ExpiresAt: second(7)}, at, 6},
 		{"a token five seconds from its expiry holds four",
 			oauthwire.Introspection{Active: true, ExpiresAt: second(5)}, at, 4},
 		{"3.999 seconds before its expiry less a second holds 3",

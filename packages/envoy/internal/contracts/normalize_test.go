@@ -663,6 +663,7 @@ func TestGithubTopicKindsHoldEveryTokenAfterTheRepository(t *testing.T) {
 		GithubSubject("example-org", "example-repo", "mention"),
 		GithubPushSubject("example-org", "example-repo", "branch", "main"),
 		GithubWorkflowSubject("example-org", "example-repo", "ci.yml", "completed"),
+		GithubPullRequestWorkflowSubject("example-org", "example-repo", "7", "ci.yml", "completed"),
 		GithubDefaultBranchWorkflowSubject("example-org", "example-repo", "ci.yml", "completed", "schedule"),
 		GithubJobSubject("example-org", "example-repo", "500", "completed"),
 		GithubSubject("example-org", "example-repo", "pr.7.checks"),

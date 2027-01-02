@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The repair of lost CI evidence counts its passes in the table `github_send_allowances`, where Dispatch's other senders to GitHub count their requests.
+  Until every process does so, it also counts them in `ci_repair_passes`, and the stricter of the two counts decides, so the bound of 17 passes holds while two releases serve side by side.
+time: 2027-01-01T23:30:00Z
+custom:
+    Issue: ci-repair-passes-shared

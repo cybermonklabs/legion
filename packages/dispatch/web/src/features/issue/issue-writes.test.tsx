@@ -1,25 +1,24 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { Issue, IssueDetails, IssueSummary } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for blur, submit, focus, one edit inside a single act batch, and one pick repeated inside a single act batch
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-
 import { testBoardMoveView } from "../../__tests__/board-move-view";
 import { realClock } from "../../__tests__/fake-clock";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { panelOf, pickNamed, rows } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { projectIssuesQueryKey } from "../../api/queries";
-import type { Issue, IssueDetails, IssueSummary } from "../../api/types";
+import type { IssueStatus } from "../../lib/issue-status";
 import { narrowIssue, patchAnswer } from "../issue-page/issue-fixtures";
 import { titleWrittenElsewhere } from "../issue-page/title-elsewhere-fixture";
-import type { IssueStatus } from "../project/board-model";
 import { useBoardMoves } from "../project/board-moves";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -129,7 +128,7 @@ function stubIssueApi() {
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const getIssueEvents = spyOn(api, "getIssueEvents").mockResolvedValue([]);
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
-  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({
     "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
   });
@@ -1828,70 +1827,78 @@ const unreachable = new NetworkError("/api/v1/issues/CORE-1", new TypeError("Fai
 const childrenTab = "/issues/CORE-1/children";
 
 // If this test fails because it is brittle, delete it.
-test("IssuePage says what Retry does after a title save the reader stopped", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const { patchIssue, restore } = stubIssueApi();
-  patchIssue.mockRejectedValue(unreachable);
-  const { queryClient, unmount } = renderIssuePage(childrenTab);
-  act(() => {
-    queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  });
+test.each(lateEndings)(
+  "IssuePage says what Retry does after a title save %s",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const { patchIssue, restore } = stubIssueApi();
+    patchIssue.mockRejectedValue(unreachable);
+    const { queryClient, unmount } = renderIssuePage(childrenTab);
+    act(() => {
+      queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    });
 
-  try {
-    await user.click(
-      await screen.findByRole("button", { description: "Review the spec", name: "Edit title" })
-    );
-    const title = (await screen.findByLabelText("Issue title")) as HTMLTextAreaElement;
-    await user.clear(title);
-    await user.click(title);
-    await user.paste("Renamed");
-    // Blur has no user-event form; it is what the title editor saves on.
-    fireEvent.blur(title);
-    await stopTheLateWrite(queryClient);
+    try {
+      await user.click(
+        await screen.findByRole("button", { description: "Review the spec", name: "Edit title" })
+      );
+      const title = (await screen.findByLabelText("Issue title")) as HTMLTextAreaElement;
+      await user.clear(title);
+      await user.click(title);
+      await user.paste("Renamed");
+      // Blur has no user-event form; it is what the title editor saves on.
+      fireEvent.blur(title);
+      await end(queryClient, patchIssue);
 
-    expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
-      stoppedWriteNote("this change to the issue", "saved", {
-        anew: "Retry sends what the field holds now as a new write.",
-      })
-    );
-  } finally {
-    unmount();
-    restore();
-    realClock();
+      expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
+        stoppedWriteNote("this change to the issue", "saved", {
+          anew: "Retry sends what the field holds now as a new write.",
+          stopped,
+        })
+      );
+    } finally {
+      unmount();
+      restore();
+      realClock();
+    }
   }
-});
+);
 
 // If this test fails because it is brittle, delete it.
-test("IssuePage says what saving the parent again does after a save the reader stopped", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const { patchIssue, restore } = stubIssueApi();
-  patchIssue.mockRejectedValue(unreachable);
-  const { queryClient, unmount } = renderIssuePage(childrenTab);
-  act(() => {
-    queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
-  });
+test.each(lateEndings)(
+  "IssuePage says what saving the parent again does after a save %s",
+  async (_ending, { end, stopped }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const { patchIssue, restore } = stubIssueApi();
+    patchIssue.mockRejectedValue(unreachable);
+    const { queryClient, unmount } = renderIssuePage(childrenTab);
+    act(() => {
+      queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    });
 
-  try {
-    await openIssueDetails(user);
-    await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
-    await user.click(await screen.findByLabelText("Parent"));
-    await user.paste("CORE-9");
-    await user.click(screen.getByRole("button", { name: "Save parent" }));
-    await stopTheLateWrite(queryClient);
+    try {
+      await openIssueDetails(user);
+      await user.click(await screen.findByRole("button", { name: "None, set parent issue" }));
+      await user.click(await screen.findByLabelText("Parent"));
+      await user.paste("CORE-9");
+      await user.click(screen.getByRole("button", { name: "Save parent" }));
+      await end(queryClient, patchIssue);
 
-    expect(document.getElementById("issue-parent-error")?.textContent).toBe(
-      stoppedWriteNote("the new parent", "saved", {
-        anew: "Saving it again sends it as a new write.",
-      })
-    );
-  } finally {
-    unmount();
-    restore();
-    realClock();
+      expect(document.getElementById("issue-parent-error")?.textContent).toBe(
+        stoppedWriteNote("the new parent", "saved", {
+          anew: "Saving it again sends it as a new write.",
+          stopped,
+        })
+      );
+    } finally {
+      unmount();
+      restore();
+      realClock();
+    }
   }
-});
+);
 
 test("a board move then a header status change land in press order after an outage", async () => {
   const user = userEvent.setup();

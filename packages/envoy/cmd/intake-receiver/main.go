@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/eventline"
-	"github.com/sjawhar/envoy/internal/intake/backlog"
 	"github.com/sjawhar/envoy/internal/intake/queue"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -68,6 +67,7 @@ func buildDuration(name, value string, otherwise time.Duration) time.Duration {
 }
 
 func main() {
+	signal.Ignore(syscall.SIGPIPE)
 	os.Exit(serve(os.Args[1:], os.Environ(), os.Stdout, os.Stderr))
 }
 
@@ -129,8 +129,10 @@ func run(parent context.Context, lines *eventline.StopWindow, args, environ []st
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	boot := make(chan error, 1)
-	counts := backlog.ForQueues(stdout, backlog.Receiver, values.QueueCI, values.QueueOther)
-	go func() { boot <- open(ctx, values, server, registry, logger, counts) }()
+	publishCtx, stopPublishLog := context.WithCancel(context.Background())
+	defer stopPublishLog()
+	publishLogger := publishDiagnosticLogger(publishCtx, stdout, registry)
+	go func() { boot <- open(ctx, values, server, registry, logger, publishLogger) }()
 	failed := false
 	listenerFailed := func(err error) {
 		logger.Error("receiver listener failed", "error", err)
@@ -170,7 +172,39 @@ func run(parent context.Context, lines *eventline.StopWindow, args, environ []st
 	return 0
 }
 
-func open(ctx context.Context, values receiver.Values, server *receiver.Server, registry *metrics.Registry, logger *slog.Logger, counts backlog.Report) error {
+type publishDiagnosticQueue struct {
+	lines   chan []byte
+	dropped *metrics.Counter
+}
+
+func (q publishDiagnosticQueue) Write(line []byte) (int, error) {
+	select {
+	case q.lines <- bytes.Clone(line):
+	default:
+		q.dropped.Inc()
+	}
+	return len(line), nil
+}
+
+func publishDiagnosticLogger(ctx context.Context, stdout io.Writer, registry *metrics.Registry) *slog.Logger {
+	dropped := registry.NewCounter("envoy_intake_publish_diagnostics_dropped_total",
+		"Pub/Sub publish diagnostic lines dropped when the stdout queue is full.")
+	dropped.Declare()
+	lines := make(chan []byte, 64)
+	go func() {
+		for {
+			select {
+			case line := <-lines:
+				_, _ = stdout.Write(line)
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return slog.New(slog.NewJSONHandler(publishDiagnosticQueue{lines: lines, dropped: dropped}, nil))
+}
+
+func open(ctx context.Context, values receiver.Values, server *receiver.Server, registry *metrics.Registry, logger, publishLogger *slog.Logger) error {
 	ci, err := queue.Open(ctx, values.QueueCI)
 	if err != nil {
 		return fmt.Errorf("open CI intake queue: %w", err)
@@ -192,8 +226,8 @@ func open(ctx context.Context, values receiver.Values, server *receiver.Server, 
 	served, err := receiver.New(receiver.Config{
 		GitHubSecret: values.GitHubSecret, SlackSecret: values.SlackSecret,
 		CI: ci, Other: other, BodyBudget: values.BodyBudget, Logger: logger, Metrics: registry,
-		GitHubBound: buildDuration("githubBoundBuild", githubBoundBuild, 0),
-		Backlog:     counts,
+		GitHubBound:   buildDuration("githubBoundBuild", githubBoundBuild, 0),
+		PublishLogger: publishLogger,
 	})
 	if err != nil {
 		return err

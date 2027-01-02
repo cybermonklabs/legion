@@ -64,7 +64,7 @@ func (s *server) sessionMoveCaller(w http.ResponseWriter, r *http.Request) (call
 		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token names no operator entry and no session-move entry of BROKER_NATS_SERVICES", nil)
 		return caller{}, false
 	}
-	ended, err := s.hasEnded(r.Context(), verified)
+	ended, err := s.hasEnded(r.Context(), s.deps.Enroll.Store.Pool, verified)
 	switch {
 	case err != nil:
 		logUnavailable(readCallerEnd, err)

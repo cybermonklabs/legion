@@ -69,8 +69,13 @@ func (s *KnownSessions) read(ctx context.Context, sessionID string, requireExact
 	return record, true, nil
 }
 
+// ErrBucketReplacedSince marks a record that says nothing about an admission, because the known-session bucket was made
+// again since.
+var ErrBucketReplacedSince = errors.New("session: the known-session bucket was made again since this registration was admitted")
+
 // ReadFullWithin reads topic evidence, its revision and its validated ordinary-source origin in the admission's bucket.
-// A damaged head supplies topics only through a full copy of its revision, bucket epoch and generation.
+// A damaged head supplies topics only through a full copy of its revision, bucket epoch and generation. A record of
+// another bucket than the admission's is ErrBucketReplacedSince.
 func (s *KnownSessions) ReadFullWithin(ctx context.Context, sessionID string, admission Admission) (KnownSession, uint64, uint64, bool, error) {
 	watcher := s.watch()
 	if watcher == nil {
@@ -84,19 +89,22 @@ func (s *KnownSessions) ReadFullWithin(ctx context.Context, sessionID string, ad
 		return KnownSession{}, held.revision, held.origin, false, nil
 	}
 	if held.epoch != admission.admitted.epoch {
-		return KnownSession{}, 0, 0, false, errors.New("the known-session bucket's epoch changed after admission")
+		return KnownSession{}, 0, 0, false, fmt.Errorf("%w: its epoch changed", ErrBucketReplacedSince)
 	}
 	state, err := held.kv.ReadLeadersState(ctx)
 	if err != nil {
 		return KnownSession{}, 0, 0, false, err
 	}
 	if !state.Created.Equal(admission.streamCreated) {
-		return KnownSession{}, 0, 0, false, errors.New("the known-session bucket's creation time does not establish the admission")
+		return KnownSession{}, 0, 0, false, fmt.Errorf("%w: its creation time does not establish the admission", ErrBucketReplacedSince)
 	}
 	held.record.SessionID = sessionID
 	return held.record, held.revision, held.origin, true, nil
 }
 
+// RecordRegistrationWithin writes record over the record that the registration was admitted with. A write since then
+// that changed only what the listener keeps of the session's mail and of its return (UpdateExpiry) does not refuse it,
+// and a return alone makes four of those, one after the other. Any other write does (ErrRecordWrittenSince).
 func (s *KnownSessions) RecordRegistrationWithin(ctx context.Context, admission Admission, record KnownSession, sent kvchunk.Sent) error {
 	if admission.notOpen {
 		return ErrKnownSessionsUnavailable
@@ -200,7 +208,7 @@ type Admission struct {
 	holds         bool
 	notOpen       bool
 	clearTried    bool
-	moving        bool
+	pending       *pendingRegistrationMove
 	clears        bool
 }
 
@@ -256,7 +264,7 @@ func (a Admission) RegistrationKey(presented, proof string, samePerson bool) (ke
 		return held.KeyThumbprint, held.ProofHash, false, ""
 	case held.KeyThumbprint == "" || held.KeyThumbprint == presented:
 		return presented, "", true, ""
-	case a.moving:
+	case a.Moving():
 		rekey = RekeyByMove
 	case a.provenBy(proof):
 		rekey = RekeyByProof
@@ -281,7 +289,7 @@ func (a Admission) provenBy(proof string) bool {
 
 // Moving distinguishes a fenced handoff from an ordinary registration that may proceed without
 // a known-session record when the bucket is unavailable.
-func (a Admission) Moving() bool { return a.moving }
+func (a Admission) Moving() bool { return a.pending != nil }
 
 func (s *KnownSessions) RegistrationBucket(ctx context.Context, a Admission) string {
 	watcher := s.watch()
@@ -297,13 +305,15 @@ func (s *KnownSessions) RegistrationBucket(ctx context.Context, a Admission) str
 
 func (a Admission) ClearTried() bool { return a.clearTried }
 
-func (s *KnownSessions) LeaderHoldsAdmission(ctx context.Context, sessionID string, admission Admission) bool {
+// LeaderHoldsAdmission answers nil where the bucket's leader holds sessionID's record at the revision
+// that admission read. Its error says whether the record moved or the leader read failed.
+func (s *KnownSessions) LeaderHoldsAdmission(ctx context.Context, sessionID string, admission Admission) error {
 	if s == nil {
-		return false
+		return ErrKnownSessionsUnavailable
 	}
 	watcher := s.watch()
 	if watcher == nil {
-		return false
+		return ErrKnownSessionsUnavailable
 	}
 	return s.leaderAt(ctx, watcher, sessionID, admission.revision)
 }
@@ -353,7 +363,7 @@ func (s *KnownSessions) clearNamingEntry(ctx context.Context, judged judgedRegis
 	}
 	var clearedAt time.Time
 	for {
-		cleared, err := s.clearPrincipal(ctx, judged.watcher, sessionID, admitted, named, sent, judged.pending)
+		cleared, err := s.clearPrincipal(ctx, judged.watcher, sessionID, admitted, named, sent, judged.admission.pending)
 		if err != nil {
 			return knownHeld{}, err
 		}
@@ -432,7 +442,6 @@ type judgedRegistration struct {
 	watcher   *kvwatch.Watcher
 	admission Admission
 	named     bool
-	pending   *pendingRegistrationMove
 	replaces  string
 }
 
@@ -465,28 +474,27 @@ func (s *KnownSessions) judgeRegistration(ctx context.Context, sessionID, princi
 		held.found, held.damaged, held.unreadAt = true, true, held.revision
 	case errors.Is(err, kvchunk.ErrDamaged):
 	case err != nil:
+		if _, refused := judgeMove(held, sessionID, principal, moves); refused != nil {
+			return judgedRegistration{}, refused
+		}
 		if knownBucketGone(ctx, held.kv) {
 			return judgedRegistration{admission: Admission{notOpen: true}}, ErrKnownSessionsUnavailable
 		}
 		return judgedRegistration{}, fmt.Errorf("%w: read the known-session record of %s: %w", ErrPrincipalUnrecorded, sessionID, err)
 	}
-	judged.admission = Admission{revision: held.revision, streamCreated: streamCreated, admitted: held}
-	judged.pending, err = registrationMoveCandidate(held, sessionID, principal, moves)
+	pending, err := judgeMove(held, sessionID, principal, moves)
 	if err != nil {
 		return judgedRegistration{}, err
 	}
+	judged.admission = Admission{revision: held.revision, streamCreated: streamCreated, admitted: held, pending: pending}
 	judged.named = held.record.PrincipalRecorded
 	if held.record.Scope != nil {
 		judged.replaces = held.record.Scope.registration
 	}
-	judged.admission.moving = judged.pending != nil
-	if open := held.record.PendingMove; open != nil {
-		if judged.pending == nil || *open != *judged.pending {
-			return judgedRegistration{}, ErrRegistrationMoveMismatch
-		}
+	if held.record.PendingMove != nil {
 		return judged, nil
 	}
-	judged.admission.clears = judged.pending != nil || judged.named && held.record.Principal != principal
+	judged.admission.clears = judged.named && held.record.Principal != principal
 	holder := held.record.keyHolder()
 	keyedUnrecorded := !held.record.PrincipalRecorded && held.record.KeyThumbprint != ""
 	othersKey := held.record.PrincipalRecorded && held.record.KeyThumbprint != "" && holder != held.record.Principal
@@ -503,6 +511,14 @@ func (s *KnownSessions) judgeRegistration(ctx context.Context, sessionID, princi
 		judged.admission.holds, judged.admission.clearTried = held.record.PrincipalRecorded && !held.damaged, true
 	}
 	return judged, nil
+}
+
+func judgeMove(held knownHeld, sessionID, principal string, moves []RegistrationMove) (*pendingRegistrationMove, error) {
+	pending, err := registrationMoveCandidate(held, sessionID, principal, moves)
+	if open := held.record.PendingMove; err == nil && open != nil && (pending == nil || *open != *pending) {
+		return nil, ErrRegistrationMoveMismatch
+	}
+	return pending, err
 }
 
 func registrationMoveCandidate(held knownHeld, sessionID, principal string, moves []RegistrationMove) (*pendingRegistrationMove, error) {
@@ -542,20 +558,17 @@ func (s *KnownSessions) clearPrincipal(ctx context.Context, watcher *kvwatch.Wat
 	case held.revision != admitted.revision:
 		return knownHeld{}, fmt.Errorf("the record was written again after its read at revision %d", admitted.revision)
 	}
-	held.record.SessionID = sessionID
-	written, _, err := s.write(ctx, watcher, sessionID, held, knownWrite{kind: knownUnadmitted, replaces: replaces, pending: pending}, sent)
+	w := knownWrite{kind: knownUnadmitted, replaces: replaces, pending: pending}
+	cleared, _ := w.next(held, false, 0)
+	written, err := s.writeNext(ctx, watcher, sessionID, held, w, cleared, sent)
 	if err != nil {
 		return knownHeld{}, err
 	}
 	if !written.Stored {
 		return knownHeld{}, fmt.Errorf("the record was written again after its read at revision %d", held.revision)
 	}
-	held.record.unrecordPrincipal(replaces, pending)
-	if held.damaged {
-		held.record.Expiry = held.record.Expiry.replacedUnread(held.revision)
-	}
-	held.revision, held.origin, held.layout, held.damaged = written.Revision, written.Revision, written.Layout, false
-	held.full = true
+	held.record, held.revision, held.origin, held.layout = cleared, written.Revision, written.Revision, written.Layout
+	held.full, held.damaged = true, false
 	return held, nil
 }
 
@@ -587,8 +600,14 @@ func (s *KnownSessions) leaderRecordOf(ctx context.Context, record KnownSession)
 	return ErrRecordStands, nil
 }
 
-func (s *KnownSessions) leaderAt(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, revision uint64) bool {
+func (s *KnownSessions) leaderAt(ctx context.Context, watcher *kvwatch.Watcher, sessionID string, revision uint64) error {
 	kv, _ := watcher.Handle()
 	stored, err := kv.ReadFromLeader(ctx, sessionID)
-	return err == nil && stored.Revision == revision
+	switch {
+	case err != nil:
+		return fmt.Errorf("the leader read failed: %w", err)
+	case stored.Revision != revision:
+		return fmt.Errorf("the record moved: admitted at revision %d, the leader holds revision %d", revision, stored.Revision)
+	}
+	return nil
 }

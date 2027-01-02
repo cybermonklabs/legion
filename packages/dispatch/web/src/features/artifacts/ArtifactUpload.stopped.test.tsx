@@ -14,7 +14,7 @@ import { appendToDraft } from "../../lib/textarea-edit";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import {
   ArtifactDropZone,
   type ArtifactUpload,
@@ -636,6 +636,7 @@ test("an upload the reader stopped says what Upload does, staged and let go", as
     expect(screen.getByRole("alert").textContent).toBe(
       stoppedWriteNote("the upload of notes.md", "stored", {
         anew: "Uploading the file again is a new upload, which Dispatch may store a second time.",
+        stopped: new SendStoppedError(),
       })
     );
   } finally {

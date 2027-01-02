@@ -72,7 +72,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	destinations := func(event model.Event) []string {
 		t.Helper()
 		var topics []string
-		if err := database.Pool.QueryRow(ctx, `select published_destinations from events where id = $1 and published_at is not null`, event.ID).Scan(&topics); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select published_destinations from event_delivery where id = $1 and published_at is not null`, event.ID).Scan(&topics); err != nil {
 			t.Fatalf("read event %d destinations: %v", event.ID, err)
 		}
 		return topics
@@ -88,7 +88,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	}
 
 	since := at.Add(-72 * time.Hour)
-	items, err := sessionanswers.List(ctx, database.Pool, *model.ServerViewer, asker.ID, since, false)
+	items, err := sessionanswers.List(ctx, database.Pool, *model.ServerViewer, asker.ID, since, false, false)
 	if err != nil {
 		t.Fatalf("read the asker's answers: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	if want := "dispatch://T-1/ask/" + askID; current.Ref == nil || *current.Ref != want || current.Href != "/issues/T-1/asks/"+askID {
 		t.Fatalf("answer place = %v %q, want %s", current.Ref, current.Href, want)
 	}
-	if other, err := sessionanswers.List(ctx, database.Pool, *model.ServerViewer, "session-nobody", since, false); err != nil || len(other) != 0 || other == nil {
+	if other, err := sessionanswers.List(ctx, database.Pool, *model.ServerViewer, "session-nobody", since, false, false); err != nil || len(other) != 0 || other == nil {
 		t.Fatalf("a session nothing reached = %#v, %v; want an empty list", other, err)
 	}
 }

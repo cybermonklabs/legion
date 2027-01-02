@@ -21,11 +21,11 @@ func TestAColdMigrationAboveTheBoundFailsNamingTheBlocksAndTheBound(t *testing.T
 		lines  [2]string
 	}{
 		{"at the bound", bound, true, [2]string{
-			"cold migration: 412 migrations of Dispatch's set hit or read 900000 blocks on an empty database; a new baseline is due at 700000, the 12 s figure, and the bound is 900000",
+			"cold migration: 412 migrations of Dispatch's set hit or read 900000 blocks on an empty database; a new baseline is due at 700000, the 24 s figure, and the bound is 900000",
 			"cold migration: ok",
 		}},
 		{"a block above it", bound + 1, false, [2]string{
-			"cold migration: 412 migrations of Dispatch's set hit or read 900001 blocks on an empty database; a new baseline is due at 700000, the 12 s figure, and the bound is 900000",
+			"cold migration: 412 migrations of Dispatch's set hit or read 900001 blocks on an empty database; a new baseline is due at 700000, the 24 s figure, and the bound is 900000",
 			"cold migration: OVER THE BOUND: 900001 blocks is above 900000. A new baseline makes room: " + calibration.HowToCut,
 		}},
 	} {

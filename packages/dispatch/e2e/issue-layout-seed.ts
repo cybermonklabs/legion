@@ -690,7 +690,7 @@ export interface PlanOrderSeed {
 }
 
 export async function seedPlanOrder(
-  options: { readonly sized?: boolean } = {}
+  options: { readonly sized?: readonly string[] } = {}
 ): Promise<PlanOrderSeed> {
   await createProject({ key: PROJECT, name: "Issue layout" });
   const issue = await createIssue({

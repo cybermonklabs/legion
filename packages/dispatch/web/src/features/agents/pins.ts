@@ -1,16 +1,15 @@
+import type { UserAgentState, UserAgentStates } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
-
 import { ApiError, agentStateRequest } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { UserAgentState, UserAgentStates } from "../../api/types";
 import { agentStateWritten } from "../../api/write-events";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { registryTitlesNow } from "../refs/agent-registry";
 import { resolveAgent } from "../refs/SessionName";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { defineWriteKind, plainWrite } from "../writes/write-store";
+import { defineWriteKind, plainWrite } from "../writes/write-kind";
 import { storeAgentState } from "./unread";
 
 interface PinPress {

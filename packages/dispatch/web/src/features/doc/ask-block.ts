@@ -1,3 +1,4 @@
+import type { BlockSchema, BlockTypeSchema } from "@legion/contracts";
 import {
   type AnchoredBlock,
   type AnchoredBlockHost,
@@ -5,6 +6,7 @@ import {
   type AskStateOf,
   askBlockEditingPlugin,
   DOMSerializer,
+  type DrawnBlock,
   type EditorView,
   type NodeView,
   type NodeViewConstructor,
@@ -14,8 +16,6 @@ import {
   SlottedBlockView,
   type ViewMutationRecord,
 } from "@legion/proof-editor";
-
-import type { BlockSchema, BlockTypeSchema } from "../../api/types";
 import { pictureNodeView, type WatchPicture } from "./picture-view";
 import {
   type AskBlockHost,
@@ -29,26 +29,13 @@ function typedBlockView(
   node: ProseMirrorNode,
   document: Document,
   type: BlockTypeSchema
-): { dom: HTMLElement; contentDOM: HTMLElement | undefined } {
+): DrawnBlock {
   const { dom, contentDOM } = DOMSerializer.renderSpec(document, renderTypedBlock(node, type));
   const blockId = node.attrs.blockId;
   if (typeof blockId === "string" && blockId !== "") {
     (dom as HTMLElement).dataset.blockId = blockId;
   }
   return { contentDOM, dom: dom as HTMLElement };
-}
-
-class TypedBlockView extends SlottedBlockView {
-  readonly dom: HTMLElement;
-  readonly contentDOM: HTMLElement | undefined;
-  protected readonly slots: readonly HTMLElement[] = [];
-
-  constructor(node: ProseMirrorNode, document: Document, type: BlockTypeSchema) {
-    super(node);
-    const drawn = typedBlockView(node, document, type);
-    this.dom = drawn.dom;
-    this.contentDOM = drawn.contentDOM;
-  }
 }
 
 let nextHostKey = 0;
@@ -71,9 +58,6 @@ export interface RequirementSlots {
 }
 
 class RequirementBlockView extends SlottedBlockView {
-  readonly dom: HTMLElement;
-  readonly contentDOM: HTMLElement | undefined;
-  protected readonly slots: readonly HTMLElement[];
   private readonly key = nextHostKey++;
 
   constructor(
@@ -83,13 +67,9 @@ class RequirementBlockView extends SlottedBlockView {
     private readonly registry: Map<number, RequirementBlockHost>,
     private readonly publish: () => void
   ) {
-    super(node);
-    const drawn = typedBlockView(node, document, type);
-    this.dom = drawn.dom;
-    this.contentDOM = drawn.contentDOM;
     const marks = portalSlot(document, "requirementSlot", "marks");
     const references = portalSlot(document, "requirementSlot", "references");
-    this.slots = [marks, references];
+    super(node, typedBlockView(node, document, type), [marks, references]);
     this.dom.querySelector(":scope > [data-proof-block-summary]")?.append(marks);
     this.contentDOM?.after(references);
     const blockId = node.attrs.blockId;
@@ -203,7 +183,8 @@ export function installTypedBlocks(
         .filter((type) => type.name !== "ask")
         .map((type) => [
           type.name,
-          (node: ProseMirrorNode) => new TypedBlockView(node, view.dom.ownerDocument, type),
+          (node: ProseMirrorNode) =>
+            new SlottedBlockView(node, typedBlockView(node, view.dom.ownerDocument, type)),
         ])
     ),
     ask: (node: ProseMirrorNode) =>

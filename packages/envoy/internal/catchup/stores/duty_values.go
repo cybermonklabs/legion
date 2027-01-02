@@ -8,7 +8,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Compared names the stores for which the lists were compared or first seen.
+// Compared names the stores for which the lists were compared or first seen, and the log's last number then. It is 0 in
+// what an older build says of a comparison.
 type Compared struct {
 	LogID     string `json:"log_id"`
 	RecordsID string `json:"records_id"`
@@ -42,8 +43,8 @@ func (c Compared) check() error {
 	return nil
 }
 
-// DecodeCompared reads done_for, uncopied_for or first_seen of the lists duty. It is nil where the duty does not have the
-// word.
+// DecodeCompared reads done_for, uncopied_for, open_from or first_seen of the lists duty. It is nil where the duty does
+// not have the word.
 func DecodeCompared(raw json.RawMessage) (*Compared, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -58,7 +59,7 @@ func DecodeCompared(raw json.RawMessage) (*Compared, error) {
 	return value, nil
 }
 
-// EncodeCompared writes done_for, uncopied_for or first_seen of the lists duty.
+// EncodeCompared writes done_for, uncopied_for, open_from or first_seen of the lists duty.
 func EncodeCompared(value Compared) (json.RawMessage, error) {
 	if err := value.check(); err != nil {
 		return nil, err

@@ -1,11 +1,19 @@
-import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import type { AskThreadPage, CommentThreadPage } from "@legion/contracts";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { type LargeConversation, seedLargeConversation } from "./conversation-large-seed";
 import { nextFrames } from "./frames";
 import { sql } from "./psql";
 import { resetDatabase } from "./reset";
 import { sqlLiteral } from "./seed";
-import { type Browser, devices, expect, type Page, type Response, test } from "./test";
+import {
+  type Browser,
+  devices,
+  expect,
+  type Locator,
+  type Page,
+  type Response,
+  test,
+} from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
@@ -40,7 +48,7 @@ const { defaultBrowserType: _engine, ...PHONE } = devices["iPhone 13"];
 
 type ContextOptions = Parameters<typeof asUser>[2];
 
-const LIST_READS = ["comments", "messages", "asks"] as const;
+const LIST_READS = ["comments", "asks"] as const;
 
 type ListRead = (typeof LIST_READS)[number];
 
@@ -64,10 +72,6 @@ async function pageOf(read: ListRead, response: Response) {
   if (read === "comments") {
     const answer: CommentThreadPage = await response.json();
     return { ids: (answer.threads ?? []).map((row) => row.comment.id), next: answer.before };
-  }
-  if (read === "messages") {
-    const answer: MessageThreadPage = await response.json();
-    return { ids: (answer.threads ?? []).map((row) => row.message.id), next: answer.before };
   }
   const answer: AskThreadPage = await response.json();
   return { ids: (answer.threads ?? []).map((ask) => ask.id), next: answer.before };
@@ -166,9 +170,9 @@ function drawnRows(page: Page): Promise<string[]> {
 }
 
 async function hasMoreToShow(page: Page): Promise<boolean> {
-  const button = list(page).locator("[data-issue-threads-more]");
-  await expect(button.filter({ hasText: /^Loading/u })).toHaveCount(0);
-  return (await button.count()) > 0;
+  const button = "[data-issue-threads-more]";
+  await expect(list(page).locator(`${button}[aria-busy="true"]`)).toHaveCount(0);
+  return (await list(page).locator(button).count()) > 0;
 }
 
 async function watchHeldFrames(page: Page): Promise<void> {
@@ -225,11 +229,8 @@ function fromEnds(page: Page): Promise<{ readonly end: number; readonly top: num
   });
 }
 
-function oldestTop(page: Page): Promise<number> {
-  return list(page)
-    .locator("[data-inbox-row]")
-    .last()
-    .evaluate((row) => row.getBoundingClientRect().top);
+function topOf(row: Locator): Promise<number> {
+  return row.evaluate((drawn) => drawn.getBoundingClientRect().top);
 }
 
 async function longTasks(page: Page, from: number) {
@@ -289,18 +290,16 @@ async function threadsHoldTheLargestIssue(
       const drawn = await list(page).locator("[data-inbox-row]").count();
       await more.scrollIntoViewIfNeeded();
       await nextFrames(page);
-      const before = await oldestTop(page);
       const oldest = list(page)
         .locator("[data-inbox-row]")
         .nth(drawn - 1);
+      const before = await topOf(oldest);
       clicks.push(Math.round((await page.evaluate(() => performance.now())) - pressedAt));
       await more.click();
       await expect
         .poll(() => list(page).locator("[data-inbox-row]").count(), { timeout: 30_000 })
         .toBeGreaterThan(drawn);
-      moved.push(
-        Math.abs((await oldest.evaluate((row) => row.getBoundingClientRect().top)) - before)
-      );
+      moved.push(Math.abs((await topOf(oldest)) - before));
     }
     await list(page).focus();
     await page.keyboard.press("End");
@@ -322,13 +321,27 @@ async function threadsHoldTheLargestIssue(
     await row.scrollIntoViewIfNeeded();
     const openedAt = Date.now();
     await row.locator("time").first().click();
-    const turns = page.locator(
-      "#issue-threads-panel [data-testid='inbox-pane'] [data-inbox-thread-turn]"
+    const pane = page.locator("#issue-threads-panel [data-testid='inbox-pane']");
+    const conversation = pane.locator("[data-foot-conversation]");
+    await expect(conversation, "the largest thread's replies stand open or folded").toHaveAttribute(
+      "data-foot-conversation",
+      /^(?:open|line)$/u,
+      { timeout: OPEN_MS }
     );
+    const form = await conversation.getAttribute("data-foot-conversation");
+    if (form === "line") await pane.locator("[data-foot-line]").click();
     await expect
-      .poll(() => turns.count(), { timeout: OPEN_MS })
+      .poll(() => pane.locator("[data-inbox-thread-turn]").count(), {
+        timeout: Math.max(1, OPEN_MS - (Date.now() - openedAt)),
+      })
       .toBeGreaterThanOrEqual(largest.replies);
     const opened = Date.now() - openedAt;
+    expect
+      .soft(
+        opened,
+        `the largest thread's replies drawn ${opened} ms after the press on its row, ${form === "line" ? "folded, then opened by their line" : "open"}`
+      )
+      .toBeLessThanOrEqual(OPEN_MS);
     const tasks = await longTasks(page, pressedAt);
 
     const longest = tasks.reduce((most, task) => Math.max(most, task.duration), 0);
@@ -363,7 +376,10 @@ async function threadsHoldTheLargestIssue(
       },
       { description: `${heldFrames}`, type: "frames that showed a held row" },
       { description: `${movedFrames}`, type: "frames where the list moved with no scroll" },
-      { description: `${opened} ms`, type: "the largest thread open" },
+      {
+        description: `${opened} ms, its replies ${form === "line" ? "folded, opened by their line" : "open"}`,
+        type: "the largest thread open",
+      },
       {
         description: `${tasks.length} long tasks, the longest ${Math.round(longest)} ms`,
         type: "long tasks",
@@ -379,7 +395,6 @@ async function threadsHoldTheLargestIssue(
     expect.soft(firstPages, "the press reads one first page of each kind").toEqual({
       asks: 1,
       comments: 1,
-      messages: 1,
     });
     expect.soft(pressBytes, "the press reads at most 625 KiB").toBeLessThanOrEqual(PRESS_BYTES);
     expect
@@ -389,7 +404,7 @@ async function threadsHoldTheLargestIssue(
         ),
         "every read is walked to its end"
       )
-      .toEqual([true, true, true]);
+      .toEqual([true, true]);
     expect
       .soft(
         {

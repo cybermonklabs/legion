@@ -24,30 +24,53 @@ import (
 
 type repeatGuard struct {
 	name    string
-	setup   []string
+	stand   []string
 	indexes []string
 }
 
-const dropColumnGuards = `drop index graph_tuples_once, graph_tuples_value_once`
+const (
+	onceIndex      = "graph_tuples_once"
+	valueOnceIndex = "graph_tuples_value_once"
+	repeatIndex    = "graph_tuples_repeat_key"
+)
 
-var columnGuards = repeatGuard{name: "the two column indexes alone", indexes: []string{"graph_tuples_once"}}
+var columnGuards = repeatGuard{
+	name:  "the two column indexes alone",
+	stand: []string{onceIndex, valueOnceIndex}, indexes: []string{onceIndex},
+}
 
 var repeatGuards = []repeatGuard{
 	columnGuards,
 	{
 		name:  "the hash index beside the two column indexes",
-		setup: []string{RepeatIndexSQL}, indexes: []string{"graph_tuples_once", RepeatIndex},
+		stand: []string{onceIndex, valueOnceIndex, repeatIndex}, indexes: []string{onceIndex, repeatIndex},
 	},
 	{
 		name:  "the hash index alone",
-		setup: []string{RepeatIndexSQL, dropColumnGuards}, indexes: []string{RepeatIndex},
+		stand: []string{repeatIndex}, indexes: []string{repeatIndex},
 	},
 }
 
 func (g repeatGuard) open(t *testing.T, ctx context.Context) *store.Store {
 	t.Helper()
 	database := storetest.Open(t)
-	for _, statement := range g.setup {
+	buildRepeatIndex, err := os.ReadFile("../store/migrations/20261231003000_graph_tuples_repeat_key.up.sql")
+	if err != nil {
+		t.Fatalf("read the build of %s: %v", repeatIndex, err)
+	}
+	statements := []string{
+		`create unique index if not exists graph_tuples_once on graph_tuples (from_kind, from_id, kind, to_kind, to_id, source_event, asserted)
+			where to_kind <> 'value' and source_event <> 0`,
+		`create unique index if not exists graph_tuples_value_once on graph_tuples (from_kind, from_id, kind, md5(to_id), source_event, asserted)
+			where to_kind = 'value' and source_event <> 0`,
+		string(buildRepeatIndex),
+	}
+	for _, index := range []string{onceIndex, valueOnceIndex, repeatIndex} {
+		if !slices.Contains(g.stand, index) {
+			statements = append(statements, "drop index "+index)
+		}
+	}
+	for _, statement := range statements {
 		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, statement); err != nil {
 			t.Fatalf("guard the tuples with %s: %v", g.name, err)
 		}
@@ -63,9 +86,15 @@ type statedFact struct {
 
 func factOf(tuple Tuple) statedFact {
 	return statedFact{
-		FromKind: tuple.FromKind, FromID: tuple.FromID, Kind: tuple.Kind, ToKind: tuple.ToKind, ToID: tuple.ToID,
+		FromKind: tuple.FromKind, FromID: tuple.FromID, Kind: tuple.Name(), ToKind: tuple.ToKind, ToID: tuple.ToID,
 		SourceEvent: tuple.SourceEvent, Asserted: tuple.Asserted,
 	}
+}
+
+func (f statedFact) tuple(stated Tuple) Tuple {
+	stated.FromKind, stated.FromID, stated.ToKind, stated.ToID = f.FromKind, f.FromID, f.ToKind, f.ToID
+	stated.SourceEvent, stated.Asserted = f.SourceEvent, f.Asserted
+	return named(f.Kind, stated)
 }
 
 func factsOf(tuples []Tuple, times int) map[statedFact]int {
@@ -112,6 +141,8 @@ func requireFacts(t *testing.T, what string, stored, want map[statedFact]int) {
 	}
 }
 
+var repeatedBy = model.Actor{Kind: "user", ID: "repeats"}
+
 type factWriter struct {
 	name   string
 	stated Tuple
@@ -125,7 +156,7 @@ func factWriters() []factWriter {
 		name:   "QueueFrameTuple",
 		stated: FrameTuple("cd", "ij", at),
 		states: func(fact Tuple) bool {
-			return fact.FromKind == KindInteraction && fact.Kind == AttributeFrame && fact.ToKind == KindValue
+			return fact.FromKind == KindInteraction && fact.Name() == AttributeFrame && fact.ToKind == KindValue
 		},
 		write: func(ctx context.Context, conn *pgxpool.Conn, facts []Tuple) error {
 			var batch pgx.Batch
@@ -140,10 +171,10 @@ func factWriters() []factWriter {
 	for _, writer := range storeWriters {
 		writers = append(writers, factWriter{
 			name: writer.name,
-			stated: Tuple{
-				FromKind: "ab", FromID: "cd", Kind: "ef", ToKind: "gh", ToID: "ij",
+			stated: named("ef", Tuple{
+				FromKind: "ab", FromID: "cd", ToKind: "gh", ToID: "ij",
 				At: at, Who: model.Actor{Kind: "user", ID: "alice"}, Asserted: true,
-			},
+			}),
 			states: func(Tuple) bool { return true },
 			write: func(ctx context.Context, conn *pgxpool.Conn, facts []Tuple) error {
 				return writer.write(ctx, conn, nil, facts)
@@ -164,28 +195,32 @@ func TestARepeatedFactIsStoredOnceBesideEachFactThatDiffersInOneColumn(t *testin
 				stated := writer.stated
 				stated.SourceEvent = event
 				facts := []Tuple{stated}
-				for _, change := range []func(*Tuple){
-					func(fact *Tuple) { fact.FromKind = "xy" },
-					func(fact *Tuple) { fact.FromID = "xy" },
-					func(fact *Tuple) { fact.Kind = "xy" },
-					func(fact *Tuple) { fact.ToKind = "xy" },
-					func(fact *Tuple) { fact.ToID = "xy" },
-					func(fact *Tuple) { fact.SourceEvent = event + 1 },
-					func(fact *Tuple) { fact.Asserted = false },
-					func(fact *Tuple) { fact.ToKind, fact.ToID = KindValue, "a value" },
-					func(fact *Tuple) { fact.ToKind, fact.ToID = "gh", "a value" },
-					func(fact *Tuple) { fact.ToKind, fact.ToID = KindValue, long+"a" },
-					func(fact *Tuple) { fact.ToKind, fact.ToID = KindValue, long+"b" },
+				for _, change := range []func(*statedFact){
+					func(fact *statedFact) { fact.FromKind = "xy" },
+					func(fact *statedFact) { fact.FromID = "xy" },
+					func(fact *statedFact) { fact.Kind = "xy" },
+					func(fact *statedFact) { fact.ToKind = "xy" },
+					func(fact *statedFact) { fact.ToID = "xy" },
+					func(fact *statedFact) { fact.SourceEvent = event + 1 },
+					func(fact *statedFact) { fact.Asserted = false },
+					func(fact *statedFact) { fact.ToKind, fact.ToID = KindValue, "a value" },
+					func(fact *statedFact) { fact.ToKind, fact.ToID = "gh", "a value" },
+					func(fact *statedFact) { fact.ToKind, fact.ToID = KindValue, long+"a" },
+					func(fact *statedFact) { fact.ToKind, fact.ToID = KindValue, long+"b" },
 				} {
-					fact := stated
+					fact := factOf(stated)
 					change(&fact)
-					facts = append(facts, fact)
+					facts = append(facts, fact.tuple(stated))
 				}
 				facts = append(facts, factsApartInOneBoundary(stated)...)
 				facts = slices.DeleteFunc(facts, func(fact Tuple) bool { return !writer.states(fact) })
+				repeats := slices.Clone(facts)
+				for index := range repeats {
+					repeats[index].Who, repeats[index].At = repeatedBy, stated.At.Add(time.Hour)
+				}
 				for range 2 {
 					if err := onOneConnection(ctx, database, func(conn *pgxpool.Conn) error {
-						return writer.write(ctx, conn, slices.Concat(facts, facts))
+						return writer.write(ctx, conn, slices.Concat(facts, repeats))
 					}); err != nil {
 						t.Fatalf("%s of each fact twice: %v", writer.name, err)
 					}
@@ -198,17 +233,17 @@ func TestARepeatedFactIsStoredOnceBesideEachFactThatDiffersInOneColumn(t *testin
 
 func factsApartInOneBoundary(stated Tuple) []Tuple {
 	var facts []Tuple
-	for _, columns := range []func(*Tuple) (*string, *string){
-		func(fact *Tuple) (*string, *string) { return &fact.FromKind, &fact.FromID },
-		func(fact *Tuple) (*string, *string) { return &fact.FromID, &fact.Kind },
-		func(fact *Tuple) (*string, *string) { return &fact.Kind, &fact.ToKind },
-		func(fact *Tuple) (*string, *string) { return &fact.ToKind, &fact.ToID },
+	for _, columns := range []func(*statedFact) (*string, *string){
+		func(fact *statedFact) (*string, *string) { return &fact.FromKind, &fact.FromID },
+		func(fact *statedFact) (*string, *string) { return &fact.FromID, &fact.Kind },
+		func(fact *statedFact) (*string, *string) { return &fact.Kind, &fact.ToKind },
+		func(fact *statedFact) (*string, *string) { return &fact.ToKind, &fact.ToID },
 	} {
 		apart := func(before, after string) {
-			fact := stated
+			fact := factOf(stated)
 			first, second := columns(&fact)
 			*first, *second = before, after
-			facts = append(facts, fact)
+			facts = append(facts, fact.tuple(stated))
 		}
 		for _, separator := range []string{"", " ", "|", "/", "\n", "\x1f"} {
 			apart("a"+separator+"bc", "d")
@@ -231,6 +266,7 @@ func TestAFactOfNoEventIsStoredEachTimeItIsStated(t *testing.T) {
 				relation.SourceEvent, relation.FromID = NoEvent, writer.name
 				value := relation
 				value.ToKind, value.ToID = KindValue, "a value"
+				value = named(relation.Name(), value)
 				facts := slices.DeleteFunc([]Tuple{relation, value}, func(fact Tuple) bool { return !writer.states(fact) })
 				for range 2 {
 					if err := onOneConnection(ctx, database, func(conn *pgxpool.Conn) error {
@@ -257,41 +293,46 @@ func onOneConnection(ctx context.Context, database *store.Store, run func(*pgxpo
 
 func heldBy(role, session string, event int64) Claim {
 	return Claim{
-		FromKind: KindRole, FromID: role, Kind: TupleHeldBy, ToKind: KindSession, ToID: session,
+		FromKind: KindRole, FromID: role, Kind: LinkHeldBy, ToKind: KindSession, ToID: session,
 		At: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), Who: model.Actor{Kind: "system", ID: "dispatch-outbox"}, SourceEvent: event,
 	}
 }
 
-func TestAClaimWithOneRepeatedStepWritesNoneOfItsSteps(t *testing.T) {
+func TestAClaimWithOneRepeatedStepWritesNoneOfItsStepsAndLeavesTheOthersAlone(t *testing.T) {
 	ctx := context.Background()
 	const role = "repeat-role"
 	const first, second, third, last = int64(9500001), int64(9500002), int64(9500003), int64(9500004)
-	step := func(session string, event int64, asserted bool) Tuple {
-		return Tuple{FromKind: KindRole, FromID: role, Kind: TupleHeldBy, ToKind: KindSession, ToID: session, SourceEvent: event, Asserted: asserted}
+	step := func(role, session string, event int64, asserted bool) Tuple {
+		return Tuple{FromKind: KindRole, FromID: role, Kind: LinkHeldBy, ToKind: KindSession, ToID: session, SourceEvent: event, Asserted: asserted}
 	}
 	for _, guard := range repeatGuards {
 		t.Run(guard.name, func(t *testing.T) {
 			database := guard.open(t, ctx)
 			var want []Tuple
-			for _, row := range []struct {
+			for index, row := range []struct {
 				name   string
 				claim  Claim
 				writes []Tuple
 			}{
-				{"the first claim", heldBy(role, "a", first), []Tuple{step("a", first, true)}},
-				{"a claim that moves the role", heldBy(role, "b", second), []Tuple{step("a", second, false), step("b", second, true)}},
-				{"a claim that moves it on", heldBy(role, "c", third), []Tuple{step("b", third, false), step("c", third, true)}},
+				{"the first claim", heldBy(role, "a", first), []Tuple{step(role, "a", first, true)}},
+				{"a claim that moves the role", heldBy(role, "b", second), []Tuple{step(role, "a", second, false), step(role, "b", second, true)}},
+				{"a claim that moves it on", heldBy(role, "c", third), []Tuple{step(role, "b", third, false), step(role, "c", third, true)}},
 				{"the second claim again, whose assertion is stored", heldBy(role, "b", second), nil},
-				{"a claim that moves it back", heldBy(role, "b", last), []Tuple{step("c", last, false), step("b", last, true)}},
+				{"a claim that moves it back", heldBy(role, "b", last), []Tuple{step(role, "c", last, false), step(role, "b", last, true)}},
 				{"another claim of the third event, whose retraction is stored", heldBy(role, "d", third), nil},
 			} {
-				arms, params, err := WriteArms(1, nil, nil, []Claim{row.claim})
+				if row.writes == nil {
+					row.claim.Who = repeatedBy
+				}
+				other := fmt.Sprintf("other-role-%d", index)
+				sql, params, err := armsStatement(WriteArms(1, nil, nil, []Claim{heldBy(other, "a", first), row.claim, heldBy(other, "b", second)}))
 				if err != nil {
 					t.Fatalf("build %s: %v", row.name, err)
 				}
-				if _, err := database.Pool.Exec(ctx, "with "+arms+"\nselect 1", params...); err != nil {
+				if _, err := database.Pool.Exec(ctx, sql, params...); err != nil {
 					t.Fatalf("write %s: %v", row.name, err)
 				}
+				want = append(want, step(other, "a", first, true), step(other, "b", second, true))
 				want = append(want, row.writes...)
 				requireFacts(t, row.name, storedFacts(t, ctx, database, first, second, third, last), factsOf(want, 1))
 			}
@@ -300,25 +341,15 @@ func TestAClaimWithOneRepeatedStepWritesNoneOfItsSteps(t *testing.T) {
 }
 
 type repeatWriter struct {
-	name  string
-	write func(ctx context.Context, tx pgx.Tx, event int64) error
+	name     string
+	recorded string
+	build    func(event int64) (string, []any, error)
+	write    func(ctx context.Context, tx pgx.Tx, event int64) error
 }
 
-type repeatRace struct {
-	name    string
-	before  func(event int64) (string, []any, error)
-	stores  func(event int64) []Tuple
-	writers []repeatWriter
-}
-
-type repeatStatement struct {
-	name  string
-	build func(event int64) (string, []any, error)
-}
-
-func (s repeatStatement) writer() repeatWriter {
-	return repeatWriter{name: s.name, write: func(ctx context.Context, tx pgx.Tx, event int64) error {
-		sql, params, err := s.build(event)
+func sends(name, recorded string, build func(event int64) (string, []any, error)) repeatWriter {
+	return repeatWriter{name: name, recorded: recorded, build: build, write: func(ctx context.Context, tx pgx.Tx, event int64) error {
+		sql, params, err := build(event)
 		if err != nil {
 			return err
 		}
@@ -327,16 +358,22 @@ func (s repeatStatement) writer() repeatWriter {
 	}}
 }
 
-func (s repeatStatement) of62_8_0(t *testing.T, file string) repeatWriter {
+func (w repeatWriter) of62_8_0(t *testing.T) repeatWriter {
 	t.Helper()
-	sent, err := os.ReadFile("testdata/sent_by_62_8_0/" + file)
+	sent, err := os.ReadFile("testdata/sent_by_62_8_0/" + w.recorded)
 	if err != nil {
 		t.Fatalf("read the statement a server of 62.8.0 sends: %v", err)
 	}
-	return repeatStatement{name: s.name + " of 62.8.0", build: func(event int64) (string, []any, error) {
-		_, params, err := s.build(event)
+	return sends(w.name+" of 62.8.0", "", func(event int64) (string, []any, error) {
+		_, params, err := w.build(event)
 		return string(sent), params, err
-	}}.writer()
+	})
+}
+
+type repeatRace struct {
+	before  func(event int64) (string, []any, error)
+	stores  func(event int64) []Tuple
+	writers []repeatWriter
 }
 
 func armsStatement(arms string, params []any, err error) (string, []any, error) {
@@ -349,13 +386,13 @@ func racedClaim(event int64) Claim { return heldBy(racedRole(event), "after", ev
 
 func racedTuples(event int64) (relation, conditional, value Tuple) {
 	claim := racedClaim(event)
-	relation = Tuple{
-		FromKind: "ab", FromID: claim.FromID, Kind: "ef", ToKind: "gh", ToID: "ij",
+	relation = named("ef", Tuple{
+		FromKind: "ab", FromID: claim.FromID, ToKind: "gh", ToID: "ij",
 		At: claim.At, Who: claim.Who, SourceEvent: event, Asserted: true,
-	}
-	conditional, value = relation, relation
-	conditional.Kind, value.ToKind = "conditional", KindValue
-	return relation, conditional, value
+	})
+	value = relation
+	value.ToKind = KindValue
+	return relation, named("conditional", relation), named("ef", value)
 }
 
 func racedTuplesAndClaim(event int64) []Tuple {
@@ -372,7 +409,7 @@ func racedTuplesAndClaim(event int64) []Tuple {
 
 func racedNode(event int64) Node {
 	return Node{
-		Kind: KindIssue, ID: fmt.Sprintf("RACE-%d", event), Supertag: KindIssue, Visibility: VisibilityProject, State: StateLive, Project: "RACE",
+		Type: TypeIssue, ID: fmt.Sprintf("RACE-%d", event), Visibility: VisibilityProject, State: StateLive, Project: "RACE",
 		MadeAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), MadeBy: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: event,
 	}
 }
@@ -382,7 +419,7 @@ func racedAttributes(event int64) []Tuple {
 	var tuples []Tuple
 	for _, attribute := range [][2]string{{AttributeProject, node.Project}, {AttributeState, node.State}, {AttributeVisibility, node.Visibility}} {
 		tuples = append(tuples, Tuple{
-			FromKind: node.Kind, FromID: node.ID, Kind: attribute[0], ToKind: KindValue, ToID: attribute[1],
+			FromKind: node.Type.Kind(), FromID: node.ID, Attribute: attribute[0], ToKind: KindValue, ToID: attribute[1],
 			At: node.MadeAt, Who: node.MadeBy, SourceEvent: event, Asserted: true,
 		})
 	}
@@ -396,24 +433,24 @@ func racedFrame(event int64) Tuple {
 }
 
 var (
-	racedArms = repeatStatement{name: "the relation, conditional, value and claim arms", build: func(event int64) (string, []any, error) {
+	racedArms = sends("the relation, conditional, value and claim arms", "arms.sql", func(event int64) (string, []any, error) {
 		relation, conditional, value := racedTuples(event)
 		return armsStatement(WriteArmsWhere(1, nil, []Tuple{relation, value}, []Claim{racedClaim(event)},
 			ConditionalTuples{Where: "true", Tuples: []Tuple{conditional}}))
-	}}
-	racedNodeArm = repeatStatement{name: "the arm of a node", build: func(event int64) (string, []any, error) {
+	})
+	racedNodeArm = sends("the arm of a node", "node.sql", func(event int64) (string, []any, error) {
 		return armsStatement(WriteArms(1, []Node{racedNode(event)}, nil, nil))
-	}}
-	racedAttributeArm = repeatStatement{name: "the arm of its attributes' values", build: func(event int64) (string, []any, error) {
+	})
+	racedAttributeArm = sends("the arm of its attributes' values", "values.sql", func(event int64) (string, []any, error) {
 		return armsStatement(WriteArms(1, nil, racedAttributes(event), nil))
-	}}
-	racedFrameAppend = repeatStatement{name: "QueueFrameTuple", build: func(event int64) (string, []any, error) {
+	})
+	racedFrameAppend = sends("QueueFrameTuple", "frame.sql", func(event int64) (string, []any, error) {
 		var batch pgx.Batch
 		if err := QueueFrameTuple(&batch, racedFrame(event)); err != nil {
 			return "", nil, err
 		}
 		return batch.QueuedQueries[0].SQL, batch.QueuedQueries[0].Arguments, nil
-	}}
+	})
 	racedWrite = repeatWriter{name: "Write", write: func(ctx context.Context, tx pgx.Tx, event int64) error {
 		return Write(ctx, tx, nil, racedTuplesAndClaim(event))
 	}}
@@ -425,34 +462,11 @@ func claimBefore(event int64) (string, []any, error) {
 
 func storesFrame(event int64) []Tuple { return []Tuple{racedFrame(event)} }
 
-func repeatRaces() []repeatRace {
-	return []repeatRace{
-		{name: racedArms.name, before: claimBefore, stores: racedTuplesAndClaim, writers: []repeatWriter{racedArms.writer(), racedArms.writer()}},
-		{name: racedNodeArm.name, stores: racedAttributes, writers: []repeatWriter{racedNodeArm.writer(), racedAttributeArm.writer()}},
-		{name: racedFrameAppend.name, stores: storesFrame, writers: []repeatWriter{racedFrameAppend.writer(), racedFrameAppend.writer()}},
-		{name: racedWrite.name, stores: racedTuplesAndClaim, writers: []repeatWriter{racedWrite, racedWrite}},
-	}
-}
-
-func racesWith62_8_0(t *testing.T) []repeatRace {
-	t.Helper()
-	return []repeatRace{
-		{
-			name: racedArms.name, before: claimBefore, stores: racedTuplesAndClaim,
-			writers: []repeatWriter{racedArms.writer(), racedArms.of62_8_0(t, "arms.sql")},
-		},
-		{
-			name: racedNodeArm.name, stores: racedAttributes,
-			writers: []repeatWriter{
-				racedNodeArm.writer(), racedAttributeArm.of62_8_0(t, "values.sql"),
-				racedAttributeArm.writer(), racedNodeArm.of62_8_0(t, "node.sql"),
-			},
-		},
-		{
-			name: racedFrameAppend.name, stores: storesFrame,
-			writers: []repeatWriter{racedFrameAppend.writer(), racedFrameAppend.of62_8_0(t, "frame.sql")},
-		},
-	}
+var repeatRaces = []repeatRace{
+	{before: claimBefore, stores: racedTuplesAndClaim, writers: []repeatWriter{racedArms}},
+	{stores: racedAttributes, writers: []repeatWriter{racedNodeArm, racedAttributeArm}},
+	{stores: storesFrame, writers: []repeatWriter{racedFrameAppend}},
+	{stores: racedTuplesAndClaim, writers: []repeatWriter{racedWrite}},
 }
 
 func (r repeatRace) begin(t *testing.T, ctx context.Context, database *store.Store, event int64) {
@@ -465,33 +479,43 @@ func (r repeatRace) begin(t *testing.T, ctx context.Context, database *store.Sto
 		_, err = database.Pool.Exec(ctx, sql, params...)
 	}
 	if err != nil {
-		t.Fatalf("%s: write the claim before event %d: %v", r.name, event, err)
+		t.Fatalf("write the claim before event %d: %v", event, err)
 	}
 }
 
-func startRepeat(t *testing.T, ctx context.Context, database *store.Store, writer repeatWriter, event int64, start <-chan struct{}) (*pgxpool.Conn, chan error) {
+func repeatSessions(t *testing.T, ctx context.Context, database *store.Store, count int) []*pgxpool.Conn {
 	t.Helper()
-	conn, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a connection for %s: %v", writer.name, err)
+	conns := make([]*pgxpool.Conn, 0, count)
+	for range count {
+		conn, err := database.Pool.Acquire(ctx)
+		if err != nil {
+			for _, held := range conns {
+				held.Release()
+			}
+			t.Fatalf("acquire connection %d of %d: %v", len(conns)+1, count, err)
+		}
+		conns = append(conns, conn)
 	}
+	return conns
+}
+
+func startRepeat(ctx context.Context, conn *pgxpool.Conn, writer repeatWriter, event int64, start <-chan struct{}) chan error {
 	done := make(chan error, 1)
 	go func() {
 		defer conn.Release()
 		<-start
 		done <- pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error { return writer.write(ctx, tx, event) })
 	}()
-	return conn, done
+	return done
 }
 
 func (r repeatRace) runTogether(t *testing.T, ctx context.Context, database *store.Store, event int64) error {
 	t.Helper()
-	const sessions = 8
 	r.begin(t, ctx, database, event)
 	start := make(chan struct{})
-	done := make([]chan error, sessions)
-	for index := range done {
-		_, done[index] = startRepeat(t, ctx, database, r.writers[index%len(r.writers)], event, start)
+	var done []chan error
+	for index, conn := range repeatSessions(t, ctx, database, 8) {
+		done = append(done, startRepeat(ctx, conn, r.writers[index%len(r.writers)], event, start))
 	}
 	close(start)
 	var failed error
@@ -512,7 +536,7 @@ func (r repeatRace) requireStoredOnce(t *testing.T, ctx context.Context, databas
 		if err := r.runTogether(t, ctx, database, event); err != nil {
 			t.Fatalf("eight sessions at once: %v", err)
 		}
-		requireFacts(t, r.name, storedFacts(t, ctx, database, event), factsOf(r.stores(event), 1))
+		requireFacts(t, r.writers[0].name+" in eight sessions at once", storedFacts(t, ctx, database, event), factsOf(r.stores(event), 1))
 	}
 	started := make(chan struct{})
 	close(started)
@@ -525,7 +549,7 @@ func (r repeatRace) requireStoredOnce(t *testing.T, ctx context.Context, databas
 	} {
 		for first := range r.writers {
 			for second := range r.writers {
-				if first == second {
+				if first == second && len(r.writers) > 1 {
 					continue
 				}
 				what := fmt.Sprintf("%s behind %s, which %s", r.writers[second].name, r.writers[first].name, end.name)
@@ -535,7 +559,8 @@ func (r repeatRace) requireStoredOnce(t *testing.T, ctx context.Context, databas
 				if err := r.writers[first].write(ctx, holder, event); err != nil {
 					t.Fatalf("%s: write the facts first: %v", what, err)
 				}
-				conn, done := startRepeat(t, ctx, database, r.writers[second], event, started)
+				conn := repeatSessions(t, ctx, database, 1)[0]
+				done := startRepeat(ctx, conn, r.writers[second], event, started)
 				requireQueued(t, holder, conn, done, what)
 				if err := end.end(holder); err != nil {
 					t.Fatalf("%s: end the first session: %v", what, err)
@@ -552,7 +577,7 @@ func TestSessionsThatStateOneFactAtOnceStoreItOnce(t *testing.T) {
 	for _, guard := range repeatGuards {
 		t.Run(guard.name, func(t *testing.T) {
 			database := guard.open(t, ctx)
-			for index, race := range repeatRaces() {
+			for index, race := range repeatRaces {
 				race.requireStoredOnce(t, ctx, database, int64(9600000+100000*index))
 			}
 		})
@@ -562,7 +587,17 @@ func TestSessionsThatStateOneFactAtOnceStoreItOnce(t *testing.T) {
 func TestAServerOf62_8_0AndOneOfThisBuildStoreOneFactOnce(t *testing.T) {
 	ctx := context.Background()
 	database := columnGuards.open(t, ctx)
-	for index, race := range racesWith62_8_0(t) {
+	for index, race := range repeatRaces {
+		var recorded []repeatWriter
+		for _, writer := range race.writers {
+			if writer.recorded != "" {
+				recorded = append(recorded, writer.of62_8_0(t))
+			}
+		}
+		if recorded == nil {
+			continue
+		}
+		race.writers = slices.Concat(race.writers, recorded)
 		race.requireStoredOnce(t, ctx, database, int64(9600000+100000*index))
 	}
 }
@@ -577,7 +612,7 @@ func requireRepeatProbedThrough(t *testing.T, ctx context.Context, database *sto
 			}
 			probes++
 			keys := []string{"(from_kind = ", "(from_id = ", "(kind = ", "(to_kind = ", "(to_id = ", "(source_event = ", "(asserted = "}
-			if node.Index == RepeatIndex {
+			if node.Index == repeatIndex {
 				keys = []string{"(source_event = ", "::uuid = "}
 			}
 			keyed := !slices.ContainsFunc(keys, func(key string) bool { return !strings.Contains(node.IndexCond, key) })

@@ -10,13 +10,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func PathObjectOf(collection, wildcard string) core.ProjectPathForAPI {
+func PathObjectOf(collection, wildcard string) routing.ProjectPath {
 	if collection == "agents" && wildcard == "{session_id}" {
-		return core.ProjectPathSessionForAPI
+		return routing.ProjectPathSession
 	}
-	return core.ProjectPathOf(core.ProjectPathNoneForAPI, "/"+collection+"/"+wildcard)
+	return core.ProjectPathOf(routing.ProjectPathNone, "/"+collection+"/"+wildcard)
 }
 
 func (s *Server) ProjectOfIssue(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
@@ -57,24 +59,6 @@ func AskProject(ctx context.Context, q core.Queryer, id string) (string, bool, e
 		from `+askrows.Judged(askrows.ID, askrows.ProjectKey)+` a
 		left join projects p on p.key = a.project_key
 		where a.id = $1
-	`, id))
-}
-
-func (s *Server) ProjectOfMessage(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
-	return MessageProject(ctx, q, path.PathValue("id"))
-}
-
-func MessageProject(ctx context.Context, q core.Queryer, id string) (string, bool, error) {
-	id, ok := access.CanonicalID(id)
-	if !ok {
-		return "", false, nil
-	}
-	return core.ScanProjectKey(q.QueryRow(ctx, `
-		select coalesce(i.project_key, ''), coalesce(p.visibility = 'private', false)
-		from messages m
-		left join issues i on i.key = m.issue_key
-		left join projects p on p.key = i.project_key
-		where m.id = $1
 	`, id))
 }
 

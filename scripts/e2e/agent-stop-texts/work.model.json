@@ -1,0 +1,63 @@
+{
+  "architect": [
+    {
+      "bash": "dispatch artifact --issue ${ISSUE} --name plan.md --content ':::plan_task{#turn role=\"implementer\" agent=\"turn\" merges=\"false\"}\nRun the command that the issue gives for the implementer turn, as the issue says.\n:::\n\n:::plan_task{#job role=\"implementer\" agent=\"job\" merges=\"false\"}\nRun the commands that the issue gives for the implementer job, as the issue says.\n:::\n\n:::plan_task{#check role=\"reviewer\" agent=\"check\" needs=\"dispatch://${ISSUE}/artifact/plan-md#b-turn dispatch://${ISSUE}/artifact/plan-md#b-job\" attests=\"dispatch://${ISSUE}/artifact/plan-md#b-turn dispatch://${ISSUE}/artifact/plan-md#b-job\" merges=\"false\"}\nThis task never starts, because the other two never report.\n:::'",
+      "timeout": 120
+    },
+    {
+      "tool": "legion",
+      "input": {
+        "op": "register_plan",
+        "issue": "${ISSUE}",
+        "artifactId": "plan.md",
+        "version": 1
+      }
+    },
+    { "say": "The plan is registered." },
+    {
+      "when": "^(?![\\s\\S]*Plan version 2)",
+      "say": "There is nothing to do.",
+      "times": 1000,
+      "until": "Plan version 2"
+    },
+    {
+      "bash": "dispatch artifact --issue ${ISSUE} --name plan.md --content ':::plan_task{#turn role=\"implementer\" agent=\"turn\" merges=\"false\"}\nRun the command that the issue gives for the implementer turn, as the issue says.\n:::\n\n:::plan_task{#check role=\"reviewer\" agent=\"check\" needs=\"dispatch://${ISSUE}/artifact/plan-md#b-turn\" attests=\"dispatch://${ISSUE}/artifact/plan-md#b-turn\" merges=\"false\"}\nThis task never starts, because the task turn never reports.\n:::'",
+      "timeout": 120
+    },
+    {
+      "tool": "legion",
+      "input": {
+        "op": "register_plan",
+        "issue": "${ISSUE}",
+        "artifactId": "plan.md",
+        "version": 2,
+        "cancellations": [{ "task": "job", "reason": "A person stops this task." }]
+      }
+    },
+    { "say": "The task job is cancelled." }
+  ],
+  "implementer": [
+    {
+      "bash": "dispatch task start",
+      "timeout": 120,
+      "save": { "TASK": "that the issue gives for the implementer (turn|job)" }
+    },
+    {
+      "bash": "if [ ${TASK} = job ]; then /usr/bin/setsid /bin/sh -c 'while :; do date +%s.%N >>\"$1\"; sleep 1; done' agent-stop-job \"$PWD/agent-stop-job.log\" </dev/null >/dev/null 2>&1 & fi",
+      "timeout": 60
+    },
+    {
+      "bash": "if [ ${TASK} = turn ]; then /bin/sh -c 'while :; do date +%s.%N >>\"$1\"; sleep 1; done' agent-stop-turn \"$PWD/agent-stop-turn.log\"; else sleep 3500; fi",
+      "timeout": 3600
+    },
+    {
+      "when": "[Bb]ackgrounded|[Rr]unning",
+      "tool": "wait",
+      "times": 1000,
+      "else": {
+        "bash": "if [ ${TASK} = turn ]; then /bin/sh -c 'while :; do date +%s.%N >>\"$1\"; sleep 1; done' agent-stop-turn \"$PWD/agent-stop-turn.log\"; else sleep 3500; fi",
+        "timeout": 3600
+      }
+    }
+  ]
+}

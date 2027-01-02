@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -32,7 +33,7 @@ func (s *server) followCommentThreadV2(w http.ResponseWriter, r *http.Request) {
 		following.Title = cmp.Or(stamped, following.Title)
 		return nil
 	}) {
-		core.WriteJSON(w, http.StatusOK, following)
+		routing.WriteJSON(w, http.StatusOK, following)
 	}
 }
 
@@ -57,7 +58,7 @@ func (s *server) rereadFollowerTitle(w http.ResponseWriter, r *http.Request, sto
 	start, end, _ := core.TopLevelMember(stored, "title")
 	untitled := slices.Concat(stored[:start], []byte(`""`), stored[end:])
 	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-	core.WriteJSON(w, http.StatusOK, json.RawMessage(s.RefreshWriteRecipients(r.Context(), untitled)))
+	routing.WriteJSON(w, http.StatusOK, json.RawMessage(s.RefreshWriteRecipients(r.Context(), untitled)))
 	return nil, false
 }
 
@@ -68,7 +69,8 @@ func (s *server) unfollowCommentThreadV2(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *server) changeThreadFollowerV2(w http.ResponseWriter, r *http.Request, follow bool, read conversations.ThreadFollowRead) bool {
-	if !(&conversations.Server{Server: s.Server}).RequireCommentV2(w, r, r.PathValue("id")) {
+	posts := &conversations.Server{Server: s.Server}
+	if posts.RefusedDirectPostWrite(w, r) || !posts.RequireCommentV2(w, r, r.PathValue("id")) {
 		return false
 	}
 	sessionID, actor, ok := apiasks.Of(s.Server).AskRoutes().FollowerV2(w, r, follow, core.V2Body[core.ActorInput](r).Actor)

@@ -1,12 +1,12 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -512,7 +512,7 @@
+@@ -556,7 +556,7 @@
  			return covered, pos
  		}
  		later := slices.ContainsFunc(pos.read, func(e Result) bool { return e.laterStay(req) })
 -		toTheEnd := later || req.isRemoval() && pos.overtaken(req)
 +		toTheEnd := later
  		if !req.isMessage() && pos.unread != 0 && (toTheEnd || !pos.looked) {
- 			read, cause, err := answered(w, &wait, req.copy.Session, func() (entries, error) { return w.standing(req, pos.unread, toTheEnd) })
+ 			read, cause, err := answered(w, &wait, req.copy.Session, func() (entries, error) { return w.standing(req, &pos, toTheEnd) })
  			if err != nil {

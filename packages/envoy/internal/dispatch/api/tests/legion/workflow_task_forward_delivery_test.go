@@ -161,7 +161,7 @@ func TestTaskCarryRechecksStandingEvidenceUnderTheIssueLock(t *testing.T) {
 	testserver.WriteTaskCarryHead(t, f, repo, apitest.TaskWorkflowHead, "")
 	input := f.Take(t, "work", f.Team)
 	implementer := f.Worker(t, "session-implementer")
-	f.ReportFor(t, input, f.Confirm(t, input, f.Team, implementer), implementer,
+	produced := f.ReportFor(t, input, f.Confirm(t, input, f.Team, implementer), implementer,
 		report.Facts{Summary: "Made the input", Commit: apitest.TaskWorkflowHead, Body: "{}"})
 	joined := f.Take(t, "join", f.Team)
 	worker := f.Worker(t, "session-joiner")
@@ -187,7 +187,8 @@ func TestTaskCarryRechecksStandingEvidenceUnderTheIssueLock(t *testing.T) {
 	carries(firstHead, true)
 	review := f.Take(t, "review", f.Team)
 	reviewer := f.Worker(t, "session-reviewer")
-	f.ReportReview(t, review, f.Confirm(t, review, f.Team, reviewer), reviewer, "fail")
+	failed := f.ReportReview(t, review, f.Confirm(t, review, f.Team, reviewer), reviewer, "fail")
+	f.TaskWorkflowRig.TakeReturned(t, "work", "", produced, []string{failed.ID})
 	if got := apitest.TaskAttemptIn(t, f.Workflow(t), joined); !got.Current || got.PassStands {
 		t.Fatalf("expected a selected but stale report after replacing its failed input: %+v", got)
 	}
@@ -282,6 +283,7 @@ func TestTaskCarryKeepsAStoppedPassWhenItsInputsStillStand(t *testing.T) {
 }
 
 func TestLateFailedTaskReportRecordsOnlyTheDeliveredDefect(t *testing.T) {
+	t.Parallel()
 	checkLateTaskDefect(t, false)
 }
 

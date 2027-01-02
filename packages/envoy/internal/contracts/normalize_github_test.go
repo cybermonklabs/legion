@@ -372,7 +372,8 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunCopyNamesItsEvent(t *testing.T) 
 	}
 }
 
-// An associated pull request does not turn a scheduled default-branch run into PR checks.
+// An associated pull request adds the run's pull request copy and keeps a scheduled default-branch
+// run's own envelopes.
 func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestIsRelayed(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -381,12 +382,13 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunWithAPullRequestIsRelayed(t *tes
 	}{
 		{"schedule", "main", "CYBERMONKLABS/LEGION", []string{
 			"notifications.github.cybermonklabs.legion.default_branch.workflow.e2e_yaml.completed.schedule",
+			"notifications.github.cybermonklabs.legion.pr_workflow.7.e2e_yaml.completed",
 			"notifications.github.cybermonklabs.legion.workflow.e2e_yaml.completed",
 		}},
-		{"pull_request", "main", "cybermonklabs/legion", nil},
-		{"pull_request_target", "main", "cybermonklabs/legion", nil},
-		{"push", "feature", "cybermonklabs/legion", nil},
-		{"push", "main", "acme/fork", nil},
+		{"pull_request", "main", "cybermonklabs/legion", []string{"notifications.github.cybermonklabs.legion.pr_workflow.7.e2e_yaml.completed"}},
+		{"pull_request_target", "main", "cybermonklabs/legion", []string{"notifications.github.cybermonklabs.legion.pr_workflow.7.e2e_yaml.completed"}},
+		{"push", "feature", "cybermonklabs/legion", []string{"notifications.github.cybermonklabs.legion.pr_workflow.7.e2e_yaml.completed"}},
+		{"push", "main", "acme/fork", []string{"notifications.github.cybermonklabs.legion.pr_workflow.7.e2e_yaml.completed"}},
 	} {
 		t.Run(row.event+" "+row.branch+" "+row.head, func(t *testing.T) {
 			body := githubFixture(t, "workflow-run-default-branch-schedule")
@@ -411,12 +413,18 @@ func TestRetiredResultsWorkflowsFollowTheOrdinaryWorkflowRelayRules(t *testing.T
 			path: ".github/workflows/ci-results.yaml", event: "schedule", branch: "main",
 			topics: []string{
 				"notifications.github.cybermonklabs.legion.default_branch.workflow.ci-results_yaml.completed.schedule",
+				"notifications.github.cybermonklabs.legion.pr_workflow.7.ci-results_yaml.completed",
+				"notifications.github.cybermonklabs.legion.pr_workflow.9.ci-results_yaml.completed",
 				"notifications.github.cybermonklabs.legion.workflow.ci-results_yaml.completed",
 			},
 		},
 		{
 			name: "a push run of ci-results-push.yaml on a branch", fixture: "workflow-run-other-branch-dispatch",
 			path: ".github/workflows/ci-results-push.yaml", event: "push", branch: "acme-1-browser-shards",
+			topics: []string{
+				"notifications.github.cybermonklabs.legion.pr_workflow.7.ci-results-push_yaml.completed",
+				"notifications.github.cybermonklabs.legion.pr_workflow.9.ci-results-push_yaml.completed",
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

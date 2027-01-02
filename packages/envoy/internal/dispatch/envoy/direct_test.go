@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package envoy
 
 import (
@@ -14,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
@@ -41,6 +45,15 @@ func (s *standInSessions) Read(context.Context, listenerwire.SendsResolveReadReq
 	if s.read != nil {
 		return s.read()
 	}
+	return listenerwire.SendsResolveAnswer{}, s.err
+}
+
+type refusedReads struct {
+	*standInSessions
+	err error
+}
+
+func (s refusedReads) Read(context.Context, listenerwire.SendsResolveReadRequest) (listenerwire.SendsResolveAnswer, error) {
 	return listenerwire.SendsResolveAnswer{}, s.err
 }
 
@@ -108,20 +121,44 @@ func TestDirectTellsAnOutageFromAnAbsence(t *testing.T) {
 	unavailable := func(reason string, cause error) error {
 		return &envoybus.ErrUnavailable{Reason: reason, RetryAfter: 2500 * time.Millisecond, Err: cause}
 	}
+	const replies = "_INBOX.direct-refusals"
+	refusal := func(name string, grant testnats.Grant) error {
+		seed, public := testnats.User(t)
+		hub := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grant})
+		client, err := envoybus.ConnectDispatchSessions(t.Name(), []string{hub.URL()}, testnats.SeedOnly(seed), replies, "example-dispatch")
+		if err != nil {
+			t.Fatalf("connect without %s: %v", name, err)
+		}
+		t.Cleanup(client.Close)
+		_ = client.AwaitReplies(testwait.Context(t))
+		_, err = client.Roles(testwait.Context(t))
+		if _, refused := envoybus.ServerRefusal(err); !refused {
+			t.Fatalf("control: a request without %s ends with %v, want the server's refusal in it", name, err)
+		}
+		return err
+	}
+	everything := testnats.GrantRules{Allow: []string{">"}}
+	noSend := refusal("the right to send", testnats.Grant{Publish: testnats.GrantRules{Allow: []string{"example.unused"}}, Subscribe: everything})
+	noReply := refusal("the right to its answers", testnats.Grant{Publish: everything, Subscribe: testnats.GrantRules{Allow: []string{"example.unused"}}})
 	for name, ask := range methods {
 		for _, row := range []struct {
 			name      string
 			err       error
 			also      error
 			outage    bool
+			logged    bool
 			refilling bool
 		}{
-			{"no answer", unavailable(listenerwire.DispatchUnavailableFailed, io.ErrUnexpectedEOF), nil, true, false},
-			{"its caller's end", unavailable(listenerwire.DispatchUnavailableFailed, context.Canceled), context.Canceled, true, false},
-			{"busy", unavailable(listenerwire.DispatchUnavailableBusy, errors.New("too many requests")), nil, true, false},
-			{"refilling", unavailable(listenerwire.DispatchUnavailableRefilling, errors.New("the list is refilling")), nil, true, slices.Contains(lists, name)},
-			{"a refused request", &envoybus.ErrBadRequest{Words: "session_id is invalid"}, nil, false, false},
-			{"a request past the limit", bus.ErrTooLarge, nil, false, false},
+			{"no answer", unavailable(listenerwire.DispatchUnavailableFailed, io.ErrUnexpectedEOF), nil, true, false, false},
+			{"its caller's end", unavailable(listenerwire.DispatchUnavailableFailed, context.Canceled), context.Canceled, true, false, false},
+			{"busy", unavailable(listenerwire.DispatchUnavailableBusy, errors.New("too many requests")), nil, true, false, false},
+			{"refilling", unavailable(listenerwire.DispatchUnavailableRefilling, errors.New("the list is refilling")), nil, true, false, slices.Contains(lists, name)},
+			{"a missing right", unavailable(listenerwire.DispatchUnavailableFailed, &presence.Refused{Op: "read the records", Err: errors.New("permissions violation")}), nil, true, true, false},
+			{"no right to send to an endpoint", noSend, nil, true, true, false},
+			{"no right to an endpoint's answer", noReply, nil, true, true, false},
+			{"an answer past the largest message", unavailable(listenerwire.DispatchUnavailableTooLarge, errors.New("the answer is larger than a NATS message may be")), nil, true, true, false},
+			{"a refused request", &envoybus.ErrBadRequest{Words: "session_id is invalid"}, nil, false, true, false},
+			{"a request past the limit", bus.ErrTooLarge, nil, false, true, false},
 		} {
 			t.Run(name+", "+row.name, func(t *testing.T) {
 				t.Parallel()
@@ -144,11 +181,44 @@ func TestDirectTellsAnOutageFromAnAbsence(t *testing.T) {
 				if row.also != nil && !errors.Is(err, row.also) {
 					t.Errorf("err = %v, want it to be %v too", err, row.also)
 				}
-				if lines := strings.Count(logs.String(), "level=ERROR"); (lines == 1) == row.outage {
-					t.Errorf("Dispatch logged %d errors, want one for a refusal and none for an outage:\n%s", lines, logs.String())
+				if lines := strings.Count(logs.String(), "level=ERROR"); lines > 1 || (lines == 1) != row.logged {
+					t.Errorf("Dispatch logged %d errors, want one: %t\n%s", lines, row.logged, logs.String())
 				}
 			})
 		}
+	}
+}
+
+func TestAListThatAsksAboutSeveralSessionsFailsOnce(t *testing.T) {
+	t.Parallel()
+	var registered []listenerwire.SessionRoles
+	for _, id := range []string{"s1", "s2", "s3", "s4"} {
+		registered = append(registered, listenerwire.SessionRoles{SessionID: id, Roles: []string{}})
+	}
+	for _, row := range []struct {
+		name      string
+		err       error
+		refilling bool
+		errors    int
+	}{
+		{"no answer that Dispatch can use", &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableTooLarge, Err: errors.New("the answer is larger than a NATS message may be")}, false, 1},
+		{"refilling", &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableRefilling, RetryAfter: 5 * time.Second, Err: errors.New("the records are refilling")}, true, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var logs logtest.Buffer
+			direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), refusedReads{
+				standInSessions: &standInSessions{roles: listenerwire.SessionsRolesAnswer{Registered: registered}}, err: row.err,
+			})
+			_, err := direct.Sessions(t.Context())
+			var refilling *RefillingError
+			if errors.As(err, &refilling) != row.refilling || errors.Is(err, ErrUnavailable) == row.refilling {
+				t.Errorf("err = %v, want a RefillingError: %t", err, row.refilling)
+			}
+			if lines := strings.Count(logs.String(), "level=ERROR"); lines != row.errors {
+				t.Errorf("Dispatch logged %d errors, want %d\n%s", lines, row.errors, logs.String())
+			}
+		})
 	}
 }
 
@@ -202,7 +272,10 @@ func TestDirectJudgesASessionByItsPresenceAndTheEndpoint(t *testing.T) {
 					{StoredAt: now.Add(-row.age - time.Minute), Record: &native.Presence{SessionID: "s1", Title: "As an older process had it"}},
 				}
 			}
-			sessions := &standInSessions{present: map[string]presence.SessionPresence{"s1": held}, read: row.read}
+			sessions := &standInSessions{
+				present: map[string]presence.SessionPresence{"s1": held}, read: row.read,
+				roles: listenerwire.SessionsRolesAnswer{Registered: []listenerwire.SessionRoles{{SessionID: "s1", Roles: []string{"reviewer"}}}},
+			}
 			direct := NewDirect(New("", WithClock(clocktest.New(now))), sessions)
 
 			found, err := direct.Session(t.Context(), "s1")
@@ -228,17 +301,32 @@ func TestDirectJudgesASessionByItsPresenceAndTheEndpoint(t *testing.T) {
 			if known := row.err == nil && row.listed != ""; (plugin == "pi-envoy" && version == "9.1.0") != known {
 				t.Errorf("SessionPlugin = %q %q, want it known: %t", plugin, version, known)
 			}
-			for name, list := range map[string]func() ([]Session, error){
-				"Sessions":     func() ([]Session, error) { return direct.Sessions(t.Context()) },
-				"SessionsByID": func() ([]Session, error) { return direct.SessionsByID(t.Context(), []string{"s1"}) },
+			every, everyErr := row.listed, error(nil)
+			if row.listed == "" {
+				every = row.state
+				if !errors.Is(row.err, ErrNotFound) {
+					everyErr = row.err
+				}
+			}
+			for name, list := range map[string]struct {
+				read  func() ([]Session, error)
+				state string
+				err   error
+				roles []string
+			}{
+				"Sessions":     {func() ([]Session, error) { return direct.Sessions(t.Context()) }, every, everyErr, []string{"reviewer"}},
+				"SessionsByID": {func() ([]Session, error) { return direct.SessionsByID(t.Context(), []string{"s1"}) }, row.listed, nil, []string{}},
 			} {
-				listed, err := list()
+				listed, err := list.read()
 				var state string
 				if len(listed) == 1 {
 					state = listed[0].State
 				}
-				if err != nil || len(listed) > 1 || state != row.listed {
-					t.Errorf("%s = %+v (%v), want the state %q (empty for none)", name, listed, err, row.listed)
+				if !errors.Is(err, list.err) || (err == nil) != (list.err == nil) || len(listed) > 1 || state != list.state {
+					t.Errorf("%s = %+v (%v), want the state %q (empty for none) and the error %v", name, listed, err, list.state, list.err)
+				}
+				if state != "" && !slices.Equal(listed[0].Roles, list.roles) {
+					t.Errorf("%s has the roles %v, want %v", name, listed[0].Roles, list.roles)
 				}
 			}
 		})

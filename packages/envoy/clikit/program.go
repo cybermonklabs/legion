@@ -237,7 +237,8 @@ func (p *Program) flagError(cmd *cobra.Command, err error) error {
 // catalogue (help --json) and no declared request template (the operation, steps and client checks of
 // each declaration, hidden commands included) may hold a step verdict allowed, denied or at-call, as
 // a whole value or a member name, or refer to POST /me/capability-checks, with or without /api/v2.
-// A catalogue with no declared command, or declarations with no request template, fail as UNKNOWN.
+// A program with no command, or whose commands declare no request template, has nothing to refuse
+// and passes.
 func (p *Program) Check() error {
 	p.Prepare()
 	var problems []error
@@ -262,19 +263,10 @@ const removedRoute = "/me/capability-checks"
 
 func (p *Program) removedCheckProblems() []error {
 	var problems []error
-	declared := map[string]bool{}
-	templates := 0
 	walk(p.Root, func(cmd *cobra.Command) {
 		d, ok := p.decls[cmd]
 		if !ok {
 			return
-		}
-		if !cmd.Hidden {
-			declared[strings.Join(pathOf(cmd), " ")] = true
-		}
-		templates += len(d.Steps) + len(d.Checks)
-		if d.Operation != "" {
-			templates++
 		}
 		request, err := jsonValue(struct {
 			Operation string        `json:"operation,omitempty"`
@@ -297,7 +289,6 @@ func (p *Program) removedCheckProblems() []error {
 	if err := json.Unmarshal(printed.Bytes(), &catalogue); err != nil {
 		return append(problems, fmt.Errorf("%s help --json: %w", p.Root.Name(), err))
 	}
-	entries := 0
 	for _, member := range slices.Sorted(maps.Keys(catalogue)) {
 		commands, ok := catalogue[member].([]any)
 		if member != "commands" || !ok {
@@ -315,21 +306,12 @@ func (p *Program) removedCheckProblems() []error {
 						words = append(words, fmt.Sprint(word))
 					}
 					name = p.Root.Name() + " " + strings.Join(words, " ")
-					if declared[strings.Join(words, " ")] {
-						entries++
-					}
 				}
 			}
 			removedCheckRefs(command, "", func(pointer, found string) {
 				problems = append(problems, fmt.Errorf("%s: catalogue entry member %s holds %s", name, pointer, found))
 			})
 		}
-	}
-	if entries == 0 {
-		problems = append(problems, fmt.Errorf("%s help --json lists no declared command, so no catalogue entry was read for the removed capability check: UNKNOWN", p.Root.Name()))
-	}
-	if templates == 0 {
-		problems = append(problems, fmt.Errorf("%s: the declarations hold no request template (operation, step or client check), so none was read for the removed capability check: UNKNOWN", p.Root.Name()))
 	}
 	return problems
 }

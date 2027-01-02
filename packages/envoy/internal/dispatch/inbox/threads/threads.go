@@ -3,7 +3,6 @@
 package threads
 
 import (
-	"context"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -61,17 +60,6 @@ func Record(b *store.WriteBatch, write Write, people, explicit []string, result 
 	})
 }
 
-// UnknownExplicitMention is the first login of explicit that no person has, or nil: the one that
-// Record reports for the same people. It writes nothing.
-func UnknownExplicitMention(ctx context.Context, q store.Queryer, people, explicit []string) (*string, error) {
-	if len(explicit) == 0 {
-		return nil, nil
-	}
-	var unknown *string
-	err := q.QueryRow(ctx, `with `+mentionCandidatesSQL+` select (select login from unknown)`, people, explicit).Scan(&unknown)
-	return unknown, err
-}
-
 const mentionCandidatesSQL = `
 	candidates as (
 		select named.login, named.position, person.email, person.member_kind
@@ -104,10 +92,9 @@ var recordSQL = `with ` + mentionCandidatesSQL + `, project as (
 		  set read_through = excluded.read_through, replied_at = excluded.replied_at, last_reply_id = excluded.last_reply_id
 		  where user_threads.read_through is null
 	), named_people as (
-		insert into item_person_mentions (comment_id, ask_id, message_id, login, writer)
+		insert into item_person_mentions (comment_id, ask_id, login, writer)
 		select case when $10::text = 'comment' then $11::uuid end,
 		       case when $10::text = 'ask' then $11::uuid end,
-		       case when $10::text = 'message' then $11::uuid end,
 		       login, $12::jsonb
 		from candidates
 		where email is not null and login <> $3::text

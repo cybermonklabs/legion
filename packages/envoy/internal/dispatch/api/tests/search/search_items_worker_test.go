@@ -3,6 +3,7 @@
 package search_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -37,7 +38,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -66,7 +66,7 @@ func searchItemVisibleTo(t *testing.T, database *store.Store, key searchItemKey,
 	var visible bool
 	if err := database.Pool.QueryRow(context.Background(), `
 		select exists (select 1 from search_items s where s.kind = $1 and s.id = $2 and `+
-		refs.VisibleEnd(searchkit.SearchRowKindsForTest, "s.node_kind", "s.node_id", true, "$3")+`)`,
+		refs.VisibleEnd(searchkit.SearchRowKinds, "s.node_kind", "s.node_id", true, "$3")+`)`,
 		key.kind, key.id, refs.VisibilityArg(who)).Scan(&visible); err != nil {
 		t.Fatalf("read %s %s through its node as %s: %v", key.kind, key.id, who.ID, err)
 	}
@@ -74,8 +74,8 @@ func searchItemVisibleTo(t *testing.T, database *store.Store, key searchItemKey,
 }
 
 func reserveSearchItemNode(ctx context.Context, tx pgx.Tx, kind, id string) error {
-	return graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: kind, ID: id, Supertag: kind, State: graphstore.StateLive,
+	return graphseedtest.SeedRow(ctx, tx, kind, kind, graphstore.Node{
+		ID: id, Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive,
 		MadeAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), MadeBy: searchItemsAuthor, SourceEvent: graphstore.NoEvent,
 	})
 }
@@ -118,18 +118,15 @@ func writeBesideALockedTable(t *testing.T, database *store.Store, key searchItem
 	return queued
 }
 
-// A write that queues a searched item and appends no event wakes the worker in its own commit,
-// through the dispatch_events notification its queue row's statement sends: a bare update of an
-// ask's wording, and an insert of a document's row into document_search, whose own
-// trigger queues the item. The worker's loop runs as RunSearchItemsWorker runs it, on a wake on
-// events.EventsChannel of a listener hub of the test's own (hubtest.Wakes), with its gap and its retries
-// on the real clock, and rests after its boot pass and the pass the hub's LISTEN owes it. Each write is then
-// followed by one pass that ends in a rest, after which the written item's row in search_items is
-// what the live tables give it, which only that pass can have written: before it the ask's row
-// held its other wording and the document, with no document_search row, had none.
+// A write that queues a searched item and appends no event reaches search_items all the same: a bare
+// update of an ask's wording, and an insert of a document's row into document_search, whose own
+// trigger queues the item. The worker runs as a server runs it, on the wake that an events.LogWaker
+// gives while a queue row stands (testserver.StartSearchItemsWorker). Each row in search_items then
+// becomes what the live tables give it: before, the ask's row held its other wording and the
+// document, with no document_search row, had none.
 //
-// Negative control: a queue trigger that notifies nothing, so that only a commit that appends an
-// event sends dispatch_events, leaves the worker at rest after the restore's commit.
+// Negative control: a LogWaker that wakes the queue's readers for a new event alone leaves the ask's
+// row with its other wording.
 func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -140,11 +137,8 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 	seed = append(seed, insertSearchDocument(document.id, "", "field-notes-md", "field-notes.md", "Notes on the pelican.")...)
 	seed = append(seed, searchItemsSQL(`delete from document_search where artifact_id = $1`, document.id))
 	searchItemsCommit(t, database, "seed an ask, and a document with no document_search row", seed)
-	wake := hubtest.Wakes(t, database, events.EventsChannel)[0]
-	run := apitest.RunWokenLoop(t, func(context.Context) duty.WokenLoop {
-		return search.SearchItemsWorkerForTest(database, wake, clock.Real())
-	})
-	apitest.RestAfter(t, run, 2, "the worker's wait after its boot pass and the pass the hub's LISTEN owes it")
+	testserver.StartSearchItemsWorker(t, database)
+	awaitSearchItem(t, database, ask)
 	const where = `where kind = $1 and id = $2`
 	if stored, held := storedSearchItems(t, database, where, ask.kind, ask.id)[ask]; !held || strings.Contains(stored.text, "capybara") {
 		t.Fatalf("before the restore search_items holds %+v (a row: %v) for the ask, want its row with the wording it was seeded with", stored, held)
@@ -156,7 +150,7 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 	searchItemsCommit(t, database, "restore the ask's decided wording", []searchItemsStatement{searchItemsSQL(`
 		update asks set (question, options, multiple, urgency) = ('Which index holds the capybara?', options, multiple, urgency)
 		 where id = $1::uuid`, ask.id)})
-	apitest.RestAfter(t, run, 3, "the worker's wait after the restore's commit")
+	awaitSearchItem(t, database, ask)
 	live, wanted := expectedSearchItems(t, database, where, ask.kind, ask.id)[ask]
 	stored, held := storedSearchItems(t, database, where, ask.kind, ask.id)[ask]
 	if !wanted || !held || stored != live || !strings.Contains(stored.text, "capybara") {
@@ -168,7 +162,7 @@ func TestAQueueWriteWithNoEventWakesTheWorker(t *testing.T) {
 		select artifact_id, number, created_at, search from artifact_versions where artifact_id = $1`, document.id); err != nil {
 		t.Fatalf("write the document's document_search row: %v", err)
 	}
-	apitest.RestAfter(t, run, 4, "the worker's wait after the commit of the document's document_search row")
+	awaitSearchItem(t, database, document)
 	live, wanted = expectedSearchItems(t, database, where, document.kind, document.id)[document]
 	stored, held = storedSearchItems(t, database, where, document.kind, document.id)[document]
 	if !wanted || !held || stored != live {
@@ -947,37 +941,44 @@ func TestARowThatAnotherProcessMovedStartsNoPass(t *testing.T) {
 	}
 }
 
-// A statement that queues a row of search_items_queue notifies dispatch_events (events.EventsChannel),
-// and one that queues no row notifies nothing. The wakes are a listener hub's of the test's own
-// (hubtest.Wakes); a notification on a marker channel sent after the insert of no row, which the
-// hub's one connection delivers in commit order, says that the insert's commit sent nothing.
-//
-// Negative controls: a statement trigger that notifies without reading its transition table fails
-// the insert of no row, and a trigger that notifies another channel fails the insert of one.
-func TestOnlyAQueueInsertThatQueuedARowNotifies(t *testing.T) {
+// A statement that writes search_items_queue notifies nothing on events.EventsChannel, whether it
+// queues a row or none. Each is followed by a notification on a marker channel that the same
+// connection listens on: Postgres delivers in the order of the commits, so what the statement's
+// commit had sent would come before the marker.
+func TestQueueInsertsDoNotNotifyTheEventLog(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	wakes := hubtest.Wakes(t, database, events.EventsChannel, "search_items_queue_test_marker")
-	queued, marker := wakes[0], wakes[1]
-	testwait.Receive(t, "the queue's wake once its LISTEN stands", queued)
-	testwait.Receive(t, "the marker's wake once its LISTEN stands", marker)
+	const marker = "search_items_queue_test_marker"
 	ctx := testwait.Context(t)
-	if _, err := database.Pool.Exec(ctx, `insert into search_items_queue (kind, item_id) select 'issue', 'SRCH-404' where false`); err != nil {
-		t.Fatalf("insert no row into search_items_queue: %v", err)
+	listener, err := database.Pool.Listener(ctx)
+	if err != nil {
+		t.Fatalf("open a connection to listen on: %v", err)
 	}
-	if _, err := database.Pool.Exec(ctx, `select pg_notify('search_items_queue_test_marker', '')`); err != nil {
-		t.Fatalf("notify the marker: %v", err)
+	testcleanup.Add(t, func() { _ = listener.Close(context.Background()) })
+	if _, err := listener.Exec(ctx, "listen "+events.EventsChannel+"; listen "+marker); err != nil {
+		t.Fatalf("listen on %s and %s: %v", events.EventsChannel, marker, err)
 	}
-	testwait.Receive(t, "the marker after the insert of no row", marker)
-	select {
-	case <-queued:
-		t.Fatal("an insert that queued no row signalled the wake on dispatch_events, want no notification")
-	default:
+	for _, statement := range []string{
+		`insert into search_items_queue (kind, item_id) select 'issue', 'SRCH-404' where false`,
+		`insert into search_items_queue (kind, item_id) values ('issue', 'SRCH-404')`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+		if _, err := database.Pool.Exec(ctx, `select pg_notify($1, '')`, marker); err != nil {
+			t.Fatalf("notify the marker: %v", err)
+		}
+		for {
+			heard, err := listener.WaitForNotification(ctx)
+			if err != nil {
+				t.Fatalf("wait for the marker after %s: %v", statement, err)
+			}
+			if heard.Channel == marker {
+				break
+			}
+			t.Errorf("%s notified %s at its commit, want no notification", statement, heard.Channel)
+		}
 	}
-	if _, err := database.Pool.Exec(ctx, `insert into search_items_queue (kind, item_id) values ('issue', 'SRCH-404')`); err != nil {
-		t.Fatalf("queue a row: %v", err)
-	}
-	testwait.Receive(t, "the wake on dispatch_events after an insert that queued a row", queued)
 }
 
 // Every write of a searched item stays off search_items, and the worker brings the table to it:
@@ -990,16 +991,16 @@ func TestOnlyAQueueInsertThatQueuedARowNotifies(t *testing.T) {
 // with the real worker loop running, each insert, change and deletion reaches the table as the
 // design gives the row, read from the live tables apart from the store's own read
 // (searchtest.ExpectedItemsQuery). The writes are raw SQL that appends no event, as a maintenance
-// writer or an older build writes them, so the worker reaches each through the dispatch_events
-// notification its queue row's statement sends. After the change of who may see an item its row
+// writer or an older build writes them, so the worker reaches each on the wake that an
+// events.LogWaker gives while its queue row stands. After the change of who may see an item its row
 // is as it was, it names the item's node, and a read that joins it to that node through
 // refs.VisibleEnd answers it to its author alone.
 //
 // Negative controls: a kind's trigger dropped (comments_search_items_queue) fails that kind's
 // rows, with no queue row and a row that never comes; a trigger function that also inserts into
-// search_items fails its kind's first write on the lock; a queue trigger that notifies nothing,
-// so that only a commit that appends an event sends dispatch_events, fails the first row; and a
-// node the row does not name (a document row naming its uuid) fails the visibility row.
+// search_items fails its kind's first write on the lock; a LogWaker that wakes the queue's readers for
+// a new event alone fails the first row; and a node the row does not name (a document row naming its
+// uuid) fails the visibility row.
 func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -1011,16 +1012,16 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 	document := searchItemKey{"document", uuid.NewString()}
 	comment := searchItemKey{"comment", uuid.NewString()}
 	ask := searchItemKey{"ask", uuid.NewString()}
-	message := searchItemKey{"message", uuid.NewString()}
+	message := searchItemKey{"comment", uuid.NewString()}
 	statements := func(statements ...searchItemsStatement) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error { return searchItemsRun(ctx, tx, statements) }
 	}
 
 	rows := []struct {
-		key          searchItemKey
-		write, holds string
-		name         string
-		apply        func(context.Context, pgx.Tx) error
+		item, write, holds string
+		key                searchItemKey
+		name               string
+		apply              func(context.Context, pgx.Tx) error
 	}{
 		{key: issue, write: "insert", holds: "zephyr",
 			apply: statements(append([]searchItemsStatement{insertSearchIssue(issue.id, 2, "Issue zephyr")},
@@ -1056,19 +1057,21 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 		{key: ask, write: "visibility"},
 		{key: ask, write: "delete", apply: statements(searchItemsSQL(`delete from asks where id = $1`, ask.id))},
 
-		{key: message, write: "insert", holds: "wombat",
+		{item: "message", key: message, write: "insert", holds: "wombat",
 			apply: statements(insertSearchMessage(message.id, "A message about the wombat."))},
-		{key: message, write: "body", holds: "gecko",
+		{item: "message", key: message, write: "body", holds: "gecko",
 			apply: statements(searchItemsSQL(`update messages set body = 'The gecko, edited.', edited_at = now() where id = $1`, message.id))},
-		{key: message, write: "visibility"},
-		{key: message, write: "delete", apply: statements(searchItemsSQL(`delete from messages where id = $1`, message.id))},
+		{item: "message", key: message, write: "visibility"},
+		{item: "message", key: message, write: "clear", apply: statements(searchItemsSQL(`
+			update messages set body = '', deleted_at = now(), deleted_by = author where id = $1`, message.id))},
 	}
 	failed := map[string]bool{}
 	for _, row := range rows {
-		if failed[row.key.kind] {
+		item := cmp.Or(row.item, row.key.kind)
+		if failed[item] {
 			continue
 		}
-		passed := t.Run(row.key.kind+" "+row.write, func(t *testing.T) {
+		passed := t.Run(item+" "+row.write, func(t *testing.T) {
 			if row.apply == nil {
 				followVisibilityOffTheTable(t, database, row.key)
 				return
@@ -1084,6 +1087,10 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 				}
 			case !held:
 				t.Errorf("search_items holds no row for %s %s after its %s", row.key.kind, row.key.id, row.write)
+			case row.write == "clear":
+				if strings.TrimSpace(state.text) != "" {
+					t.Errorf("search_items holds %q for %s %s after the message's delete, want no words", state.text, row.key.kind, row.key.id)
+				}
 			case !strings.Contains(state.text, row.holds):
 				t.Errorf("%s %s's text after its %s is %q, which does not hold %q", row.key.kind, row.key.id, row.write, state.text, row.holds)
 			case row.name != "" && state.name != row.name:
@@ -1091,7 +1098,7 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 			}
 		})
 		if !passed {
-			failed[row.key.kind] = true
+			failed[item] = true
 		}
 	}
 }

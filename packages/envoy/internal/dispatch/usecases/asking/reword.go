@@ -66,7 +66,7 @@ func (a *Asks) reword(ctx context.Context, askID string, edit Edit, editor Edito
 	var reworded Reworded
 	var event *model.Event
 	var lock store.OwnerLock
-	if err := a.withDocuments(ctx, a.holding(askID, ToReword, &lock), a.readingBack(read, &reworded.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
+	committed, err := a.withDocuments(ctx, a.holding(askID, ToReword, &lock), a.readingBack(read, &reworded.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
 		current, err := a.heldAsk(joined, ledger, lock, askID)
 		if err != nil {
 			return err
@@ -81,10 +81,11 @@ func (a *Asks) reword(ctx context.Context, askID string, edit Edit, editor Edito
 		}
 		reworded, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, editor.of(current.Ask))
 		return err
-	}); err != nil {
+	})
+	if err != nil {
 		return Reworded{}, err
 	}
-	reworded.Events = stored([]*model.Event{event})
+	reworded.Events, reworded.CommittedAt = stored([]*model.Event{event}), committed
 	return reworded, nil
 }
 

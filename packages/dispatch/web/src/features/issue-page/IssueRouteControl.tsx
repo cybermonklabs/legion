@@ -1,8 +1,7 @@
+import type { IssueDetails } from "@legion/contracts";
 import { PaletteScope, TextButton } from "@legion/design/ui";
 import type { ReactNode, Ref } from "react";
-
 import { AGENT_LIST_REFILLING } from "../../api/client";
-import type { IssueDetails } from "../../api/types";
 import { pageQuietText } from "../../theme/shell-classes";
 import {
   RouteReachUnknownMarker,

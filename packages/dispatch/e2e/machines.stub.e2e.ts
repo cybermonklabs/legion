@@ -4,9 +4,9 @@
  *  rows that test pane state, drawing age and the `iphone` project stay on the real stack in
  *  `machines.e2e.ts`.
  */
-import { expect, type Locator, type Page } from "@playwright/test";
 
-import type { TmuxPlace } from "../web/src/api/types";
+import type { TmuxPlace } from "@legion/contracts";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { agentFilter, openAgentFilters } from "./agents";
 import { agentEndpoints } from "./fake/endpoints/agents";
 import { shellEndpoints } from "./fake/endpoints/shell";
@@ -33,6 +33,7 @@ import {
   WIDTH_HOST,
   widthMachineSessions,
 } from "./machines";
+import { expectClearPresses } from "./press-areas";
 import { fixtured } from "./stub/fixtures/fixtured";
 
 const CLUSTER_HOST = "cluster-pool";
@@ -233,21 +234,19 @@ async function headingForm(heading: Locator) {
     if (box === null) throw new Error(`${part} is not drawn`);
     return { ...box, middle: box.y + box.height / 2, right: box.x + box.width };
   };
-  const whole = await edges(heading);
   const name = heading.getByRole("link").locator("span");
   const nameAt = await edges(name);
   const countsAt = await edges(heading.getByText(/ in a pane$/));
-  const arrowAt = await edges(heading.locator("svg"));
+  const triangleAt = await edges(heading.locator("svg"));
   const badge = heading.getByText(/^\d+ needs? you$/);
   const beside = (one: { middle: number }, other: { middle: number }) =>
     Math.abs(one.middle - other.middle) <= 1;
   return {
-    arrowAtRightEdge: Math.abs(arrowAt.right - whole.right) <= 1,
-    arrowBesideName: beside(arrowAt, nameAt),
     badgeBesideCounts: (await badge.count()) === 0 || beside(await edges(badge), countsAt),
     countsBelowName: Math.round(countsAt.y - nameAt.y),
-    height: Math.round(whole.height),
+    height: Math.round((await edges(heading)).height),
     nameCut: await name.evaluate((text) => text.scrollWidth > text.clientWidth),
+    triangleBeforeCounts: triangleAt.right <= countsAt.x && beside(triangleAt, countsAt),
   };
 }
 
@@ -261,12 +260,12 @@ test.describe("@machines-in-agents", () => {
       page.getByRole("button", { exact: true, name: `${machine} ${counts}` });
     for (const { form, ...viewport } of [
       {
-        form: { arrowAtRightEdge: false, countsBelowName: 0, height: 44 },
+        form: { countsBelowName: 0, height: 44 },
         height: 900,
         width: 1440,
       },
       {
-        form: { arrowAtRightEdge: true, countsBelowName: 22, height: 88 },
+        form: { countsBelowName: 32, height: 88 },
         height: 844,
         width: 390,
       },
@@ -283,9 +282,9 @@ test.describe("@machines-in-agents", () => {
       expect(await Promise.all((await machines.all()).map(headingForm))).toEqual(
         MACHINE_COUNTS.map(([name]) => ({
           ...form,
-          arrowBesideName: true,
           badgeBesideCounts: true,
           nameCut: name === LONG_HOST,
+          triangleBeforeCounts: true,
         }))
       );
       await expect(machines.first().getByTitle(LONG_HOST, { exact: true })).toBeVisible();
@@ -302,6 +301,25 @@ test.describe("@machines-in-agents", () => {
       await machines.getByRole("link", { exact: true, name: CLUSTER_HOST }).click();
       await expect(page.getByTestId("machine-page")).toHaveAttribute("data-machine", CLUSTER_HOST);
     }
+  });
+
+  test.describe("by touch", () => {
+    test.use({ hasTouch: true });
+    // SLOW(>=2s): Opens the page at each of two widths and reads the press of every name and fold there.
+    test("at 1440 and 390 px, the name of each machine and its fold take a 44 px press that covers no words and meets no other control", async ({
+      page,
+    }) => {
+      const presses = page.getByTestId("agents-machine-heading").locator("a, button");
+      for (const viewport of [
+        { height: 900, width: 1440 },
+        { height: 844, width: 390 },
+      ]) {
+        await page.setViewportSize(viewport);
+        await page.goto("/agents?by=machine");
+        await expect(presses).toHaveCount(2 * MACHINE_COUNTS.length);
+        await expectClearPresses(presses, `at ${viewport.width} px`);
+      }
+    });
   });
 
   test("in a low phone window, k brings the name of each machine into sight with its counts", async ({
@@ -345,7 +363,7 @@ test.describe("@machines-honesty", () => {
     await toAgents.click();
     await expect(page).toHaveURL(/\/agents\?machine=cluster-pool$/);
     await openAgentFilters(page);
-    await expect(agentFilter(page, "machine")).toContainText("1");
+    await expect(agentFilter(page, "machine")).toHaveText(`Machine${host}`);
     await expect(page.locator(`[data-agent-row="${scene.elsewhere}"]`)).toBeHidden();
     await expect(page.locator(`[data-agent-row="${scene.kubeOne}"]`)).toBeAttached();
   });

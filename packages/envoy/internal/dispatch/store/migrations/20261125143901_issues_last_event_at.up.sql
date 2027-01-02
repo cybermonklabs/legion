@@ -1,6 +1,0 @@
--- replaces: 20261125143901_issues_last_event_at.up.sql sha256:c6f8aeafa5840bc894fef689869fa91d5b351498cd29abd239ef6fc82fe62282
--- replaces: 20261125143901_issues_last_event_at.up.sql sha256:7bc27fc03452f6e29250a723f0851d9084f7a62bd623701a73b39e1930d16330
--- replaces: 20261125143901_issues_last_event_at.up.sql sha256:9a48047f28f1125e88edc24a825bccd61d9e03f135629b81797e5cfc5193ffb8
-alter table issues
-  add column last_event_at timestamptz,
-  add column last_event_at_seq bigint;

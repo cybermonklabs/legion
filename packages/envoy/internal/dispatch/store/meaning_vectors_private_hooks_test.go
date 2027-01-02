@@ -11,12 +11,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/meaningwork"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (p partitionedProject) settled(t *testing.T, stage string, want bool) {
 	t.Helper()
-	if got, err := p.db.MeaningVectorWorkSettled(t.Context()); err != nil || got != want {
+	if got, err := meaningwork.Settled(t.Context(), p.db.Pool, meaningwork.Conditions{
+		PartitionOwed: MeaningPartitionOwedSQL, PartitionMustGo: MeaningPartitionMustGoSQL, AwaitsGraph: MeaningPartitionAwaitsGraphSQL,
+	}); err != nil || got != want {
 		t.Errorf("%s: settled = %t (%v), want %t", stage, got, err, want)
 	}
 }
@@ -205,6 +208,8 @@ func TestAProjectMadePrivateWhileAGraphIsBuiltGetsNoGraph(t *testing.T) {
 			for _, kind := range MeaningGraphKinds {
 				want = append(want, MeaningGraphName(public.partition, kind.Key))
 			}
+			slices.Sort(got.built)
+			slices.Sort(want)
 			if got.err != nil || !slices.Equal(got.built, want) {
 				t.Errorf("the pass built %q (%v), want %q", got.built, got.err, want)
 			}

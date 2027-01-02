@@ -5,6 +5,7 @@ package access_test
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -16,9 +17,10 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/cipherfake"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/dispatchwire"
-	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
-	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -100,8 +102,8 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 
 			off := apitest.AgentRequest(t, unconfigured.handler, route.method, target, route.body, unconfigured.token)
 			if route.withoutBroker == "" {
-				want := core.ErrorBodyForTest{Code: "FEATURE_OFF", Error: "agent-secrets is not configured on this Dispatch"}
-				if off.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBodyForTest](t, off) != want {
+				want := apitest.RefusalAnswer{Code: "FEATURE_OFF", Error: "agent-secrets is not configured on this Dispatch"}
+				if off.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusalAnswer](t, off) != want {
 					t.Fatalf("without broker: status = %d, body = %s, want 404 %+v", off.Code, off.Body.String(), want)
 				}
 			} else if body := strings.TrimSpace(off.Body.String()); off.Code != http.StatusOK || body != route.withoutBroker {
@@ -163,7 +165,7 @@ func TestListCredentialPendingWithAndWithoutABroker(t *testing.T) {
 		rig.BodyByRoute["GET /v1/pending"] = `{"pending":[]}`
 		handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/credential-requests", nil, "alice")
-		page := apitest.DecodeBody[core.PageForTest[wire.PendingEntry]](t, response)
+		page := apitest.DecodeBody[core.PageForTest[cipherwire.PendingEntry]](t, response)
 		if response.Code != http.StatusOK || page.Items == nil || len(page.Items) != 0 || page.Total != 0 {
 			t.Fatalf("request list = %d %s, want 200 with no item", response.Code, response.Body.String())
 		}
@@ -192,11 +194,11 @@ func TestCredentialRouteForwardsBrokerSuccessBodyAndAuth(t *testing.T) {
 			if response.Code != http.StatusOK {
 				t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
 			}
-			var sent wire.PendingResponse
+			var sent cipherwire.PendingResponse
 			if err := json.Unmarshal([]byte(tc.body), &sent); err != nil {
 				t.Fatalf("read the broker's body: %v", err)
 			}
-			if page := apitest.DecodeBody[core.PageForTest[wire.PendingEntry]](t, response); page.Total != len(sent.Pending) || !reflect.DeepEqual(page.Items, sent.Pending) {
+			if page := apitest.DecodeBody[core.PageForTest[cipherwire.PendingEntry]](t, response); page.Total != len(sent.Pending) || !reflect.DeepEqual(page.Items, sent.Pending) {
 				t.Fatalf("body = %s, want the broker's requests as items", response.Body.String())
 			}
 			if rig.LastAuth != "Bearer "+apitest.CredentialTestAccountToken {
@@ -249,11 +251,11 @@ func TestACredentialRouteRelaysTheBrokersRetryAfter(t *testing.T) {
 		{"the broker's 503 asking 90 s", "90"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			outage := unreadablekeysettest.Read(t).JSONRoute.Asking(row.retryAfter)
+			outage := cipherfake.KeySetOutage(row.retryAfter)
 			rig := apitest.NewFakeBrokerRig(t)
 			const route = "GET /v1/pending"
 			rig.StatusByRoute[route] = outage.Status
-			rig.BodyByRoute[route] = string(outage.Body)
+			rig.BodyByRoute[route] = outage.Body
 			rig.HeaderByRoute[route] = http.Header{"Content-Type": {outage.ContentType}, "Retry-After": {outage.RetryAfter}}
 			handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
 
@@ -287,9 +289,42 @@ func TestCredentialRouteRelaysRequestBodyVerbatim(t *testing.T) {
 	}
 }
 
+func TestALookupThatTheBrokerWouldRefuseGetsItsCodeAndAsksItNothing(t *testing.T) {
+	t.Parallel()
+	rig := apitest.NewFakeBrokerRig(t)
+	handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
+	for body, want := range map[string]struct {
+		status int
+		sent   string
+	}{
+		`{"code":"ABCD-1234"}`:         {http.StatusOK, `{"code":"ABCD-1234"}`},
+		``:                             {http.StatusBadRequest, ""},
+		`{"code":`:                     {http.StatusBadRequest, ""},
+		`{"machine_code":"ABCD-1234"}`: {http.StatusBadRequest, ""},
+		`{"code":"ABCD-1234"} {"code":"WXYZ-5678"}`:    {http.StatusBadRequest, ""},
+		`{"code":"ABCD-1234"} and what comes after it`: {http.StatusBadRequest, ""},
+	} {
+		rig.LastBody = ""
+		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/credential-requests/machine-lookup", map[string]any{}, "alice")
+		request.Body, request.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != want.status || rig.LastBody != want.sent {
+			t.Errorf("the lookup %q = %d %s, and the broker saw %q; want %d and %q", body, response.Code, response.Body.String(), rig.LastBody, want.status, want.sent)
+			continue
+		}
+		if want.status == http.StatusOK {
+			continue
+		}
+		if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; code != apicode.InvalidLookup.Name() {
+			t.Errorf("the lookup %q is refused as %s, want the broker's %s", body, code, apicode.InvalidLookup.Name())
+		}
+	}
+}
+
 func TestEachBrokerCallOfTheCredentialRoutesCarriesTheBrowserHeaderForTheBrowserAlone(t *testing.T) {
 	t.Parallel()
-	broker, rig := testserver.NewCredentialRelayRig(t)
+	broker, rig := testserver.NewCredentialRelayRig(t, nil)
 	id := strings.Repeat("a", 64)
 	broker.BodyByRoute["POST /v1/machine-logins/lookup"] = `{"record_id":"` + id + `","state":"pending"}`
 	personal := testserver.PersonalTokenOwnedBy(t, rig.Database, apitest.BrokerTestPerson, model.ScopePerson, model.ScopeApprove)
@@ -310,7 +345,7 @@ func TestEachBrokerCallOfTheCredentialRoutesCarriesTheBrowserHeaderForTheBrowser
 						request = apitest.WithPerson(apitest.BrokerRequest(t, row.Method, row.Path, row.Body, "", ""), apitest.BrokerTestPerson)
 					}
 					if strings.Contains(kind, "client header") {
-						request.Header.Set(strings.ToLower(wire.HeaderApproverBrowser), "true")
+						request.Header.Set(strings.ToLower(cipherwire.HeaderApproverBrowser), "true")
 					}
 					before := broker.Calls
 					response := rig.Serve(request)
@@ -322,7 +357,7 @@ func TestEachBrokerCallOfTheCredentialRoutesCarriesTheBrowserHeaderForTheBrowser
 						t.Fatalf("broker saw %d relays, want %v", len(relays), row.Relays)
 					}
 					for i, relay := range relays {
-						values := relay.Headers.Values(wire.HeaderApproverBrowser)
+						values := relay.Headers.Values(cipherwire.HeaderApproverBrowser)
 						if relay.Route != row.Relays[i] {
 							t.Errorf("relay %d reached %s, want %s", i, relay.Route, row.Relays[i])
 						}
@@ -336,6 +371,64 @@ func TestEachBrokerCallOfTheCredentialRoutesCarriesTheBrowserHeaderForTheBrowser
 			}
 		}
 	}
+}
+
+func TestALimitedMemberApprovesNoMachineLoginWithAnyCredential(t *testing.T) {
+	t.Parallel()
+	const guest, project = "guest@outside.example", "OPEN"
+	broker, rig := testserver.NewCredentialRelayRig(t, nil)
+	id := strings.Repeat("a", 64)
+	broker.BodyByRoute["POST /v1/machine-logins/lookup"] = `{"record_id":"` + id + `","state":"pending"}`
+	apitest.RequireTaken(t, "create "+project, rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
+	byBearer := func(token string) apitest.Sender {
+		return func(method, path string, body any) *httptest.ResponseRecorder {
+			return rig.Serve(apitest.BrokerRequest(t, method, path, body, "Bearer "+token, ""))
+		}
+	}
+	caller := testserver.NewBrokerCaller(t)
+	byBroker := func(token string, answer ciphertoken.Introspection) apitest.Sender {
+		answer.Person = guest
+		rig.Broker.Says(token, answer)
+		return func(method, path string, body any) *httptest.ResponseRecorder {
+			return rig.Serve(caller.Presenting(t, method, path, token, body))
+		}
+	}
+	atBrowser := func(method, path string, body any) *httptest.ResponseRecorder {
+		return rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, method, path, body, "", ""), guest))
+	}
+	credentials := map[string]apitest.Sender{
+		"the browser":           atBrowser,
+		"a personal token":      byBearer(testserver.PersonalTokenOwnedBy(t, rig.Database, guest, model.ScopePerson, model.ScopeApprove)),
+		"an approve-only token": byBroker("approve-only", apitest.ApproveOnlyAnswer(caller.Jkt)),
+	}
+	approve := func(whose string, wantStatus int, wantCode string, relays func(whole []string) []string) {
+		t.Helper()
+		for name, send := range credentials {
+			for _, row := range apitest.MachineCredentialRelays(id, "ABCD-2345", "approve") {
+				if !strings.Contains(row.Path, id) || strings.HasSuffix(row.Path, "/deny") {
+					continue
+				}
+				before := broker.Calls
+				response := send(row.Method, row.Path, row.Body)
+				var relayed []string
+				for _, relay := range broker.RelaysSince(before) {
+					relayed = append(relayed, relay.Route)
+				}
+				if response.Code != wantStatus || !strings.Contains(response.Body.String(), wantCode) || !slices.Equal(relayed, relays(row.Relays)) {
+					t.Errorf("%s %s with %s of %s = %d %s, and the broker was asked %q; want %d %s and %q",
+						row.Method, row.Path, name, whose, response.Code, response.Body.String(), relayed, wantStatus, wantCode, relays(row.Relays))
+				}
+			}
+		}
+	}
+	approve("a full member", http.StatusOK, "", func(whole []string) []string { return whole })
+
+	testserver.SeedMember(t, rig.Database, rig.Deps, guest, "restricted", project)
+	minted := atBrowser(http.MethodPost, "/api/v1/me/agent-tokens",
+		map[string]any{"name": "approves", "scopes": []string{model.ScopePerson, model.ScopeApprove}, "projects": []string{project}})
+	apitest.RequireTaken(t, "a limited member makes a token that holds approve", minted, http.StatusCreated)
+	credentials["a token that they made as a limited member"] = byBearer(apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token)
+	approve("a limited member", http.StatusForbidden, apicode.RestrictedMember.V1Name(), func([]string) []string { return nil })
 }
 
 func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
@@ -358,7 +451,7 @@ func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
 				var input any = &oldDecision{}
 				code := invalidDecision
 				if lookup {
-					input, code = &wire.MachineLookupRequest{}, invalidLookup
+					input, code = &cipherwire.MachineLookupRequest{}, invalidLookup
 				}
 				decoder := json.NewDecoder(r.Body)
 				decoder.DisallowUnknownFields()
@@ -366,7 +459,7 @@ func TestTheBrowserHeaderLeavesAnOlderBrokersDecisionsWorking(t *testing.T) {
 					core.WriteJSON(w, http.StatusBadRequest, map[string]string{"code": code})
 					return
 				}
-				if r.Header.Get(wire.HeaderApproverBrowser) != "true" {
+				if r.Header.Get(cipherwire.HeaderApproverBrowser) != "true" {
 					t.Error("the legacy broker saw no browser header")
 				}
 				answer := map[string]any{"record_id": id, "kind": "launcher_credential", "state": "pending"}
@@ -586,6 +679,35 @@ func TestCredentialRouteWithAnUnreadableAccountTokenNamesDispatchsOwnCredential(
 	if len(lines) != 1 || !strings.Contains(lines[0], "level=ERROR") || !strings.Contains(lines[0], "setting=DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE") ||
 		!strings.Contains(lines[0], `reason="it does not exist"`) || strings.Contains(logs.String(), pasted[:10]) {
 		t.Fatalf("logged %q, want one ERROR line naming the setting and why, and no part of the path, beside the access line", logs.String())
+	}
+}
+
+// If this test fails because it is brittle, delete it.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestAMetadataReadWhoseRedirectFailsLogsItsFieldsAndNotTheBrokersAddress(t *testing.T) {
+	const metadata, told = "GET /.well-known/oauth-authorization-server", "told-by-the-broker-not-a-secret"
+	for name, redirect := range map[string]struct{ address, failure string }{
+		"a readable address":    {"http://" + testport.Refused(t) + "/?key=" + told, "*ciphercontrol.RefusedError"},
+		"an unreadable address": {"http://[" + told, "*url.Error"},
+	} {
+		rig := apitest.NewFakeBrokerRig(t)
+		rig.StatusByRoute[metadata] = http.StatusTemporaryRedirect
+		rig.HeaderByRoute[metadata] = http.Header{"Location": {redirect.address}}
+		handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
+		logs := &storetest.LockedLog{}
+		logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/settings/credential-broker", nil, "alice")
+		if want := `{"machine_code_page":true,"dispatch_sign_in":false}`; response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != want {
+			t.Errorf("%s: %d %s, want those of an unread broker, %s", name, response.Code, response.Body, want)
+		}
+		out := logs.String()
+		if strings.Count(out, "authorization server metadata could not be read") != 1 || !strings.Contains(out, redirect.failure) {
+			t.Errorf("%s: logged, want one line that names the failed call's error types:\n%s", name, out)
+		}
+		if strings.Contains(out, told) {
+			t.Errorf("%s: the log holds the address the broker sent:\n%s", name, out)
+		}
 	}
 }
 

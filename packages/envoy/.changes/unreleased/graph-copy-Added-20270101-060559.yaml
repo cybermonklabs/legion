@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Dispatch keeps a copy of each priority and of each step, plan, milestone and attestation in `graph_nodes` and
+  `graph_tuples`. Triggers copy each new write in its own transaction, and a job of the `worker` role
+  copies the rows from before them, compares both sides and stores the result in the new table
+  `table_copies`; `table_copy_open` lists the rows that differ. Every build still reads and writes the
+  old tables, so no answer changes. `DISPATCH_TABLE_COPIES=off` starts no such job. New rows of
+  `graph_tuples` are numbered from 2,000,000,000,000 on. The release builds four indexes on the two
+  tables of the graph, in the background where a table is large.
+time: 2027-01-01T06:05:59Z
+custom:
+  Issue: INFRA-10503

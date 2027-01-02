@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -32,24 +33,26 @@ import (
 const sidesThird = "ses_sides_third"
 
 type lateWrites struct {
-	mu      sync.Mutex
-	holds   bool
-	waiting []func()
-}
-
-type lateConn struct {
 	net.Conn
-	writes *lateWrites
+
+	mu    sync.Mutex
+	holds bool
+	held  []byte
 }
 
-func (c lateConn) Write(p []byte) (int, error) {
-	c.writes.mu.Lock()
-	defer c.writes.mu.Unlock()
-	if !c.writes.holds {
-		return c.Conn.Write(p)
+func (w *lateWrites) Dial(network, address string) (net.Conn, error) {
+	conn, err := net.Dial(network, address)
+	w.Conn = conn
+	return w, err
+}
+
+func (w *lateWrites) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.holds {
+		return w.Conn.Write(p)
 	}
-	late := slices.Clone(p)
-	c.writes.waiting = append(c.writes.waiting, func() { _, _ = c.Conn.Write(late) })
+	w.held = append(w.held, p...)
 	return len(p), nil
 }
 
@@ -59,18 +62,17 @@ func (w *lateWrites) hold() {
 	w.holds = true
 }
 
+func (w *lateWrites) holdsCall(verb string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return bytes.Contains(w.held, []byte("HPUB "+native.RoleServicePrefix+verb+"."))
+}
+
 func (w *lateWrites) letGo() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	for _, write := range w.waiting {
-		write()
-	}
-	w.holds, w.waiting = false, nil
-}
-
-func (w *lateWrites) Dial(network, address string) (net.Conn, error) {
-	conn, err := net.Dial(network, address)
-	return lateConn{conn, w}, err
+	_, _ = w.Conn.Write(w.held)
+	w.holds, w.held = false, nil
 }
 
 func (r *sidesRig) atCall(call int32, then func()) (restore func()) {
@@ -165,11 +167,7 @@ func TestAClaimThatIsLongOnItsWayTakesTheRoleFromNobodyWhoCameLater(t *testing.T
 			for range claim - 1 {
 				testwait.Receive(t, "the answers before the claim that is late", answers)
 			}
-			testwait.Eventually(t, "the claim to be on its way", func() bool {
-				writes.mu.Lock()
-				defer writes.mu.Unlock()
-				return len(writes.waiting) != 0
-			})
+			testwait.Eventually(t, "the claim to be on its way", func() bool { return writes.holdsCall(native.RoleCallVerbClaim) })
 			rig.harness.sessionClock.Advance(listenerSendRequestBudget)
 			requireLostClaim(t, testwait.Receive(t, "the claim to end with its caller's time", answered), "a claim that is still on its way")
 			restore()

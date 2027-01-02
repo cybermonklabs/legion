@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -87,7 +87,7 @@ func readOnlyAnswer(route core.ApiRouteForTest, token testserver.ReadOnlyWalkTok
 			return contracts.DispatchReadOnlyToken
 		}
 		name := route.Method + " " + route.Pattern
-		read := testserver.DeclaredClass(route)
+		read := route.Read
 		switch {
 		case read.Writes != core.ReadWritesNothingForTest:
 			return contracts.DispatchReadOnlyToken
@@ -206,6 +206,28 @@ func plantedRefusal(t *testing.T, changes ...routeChange) string {
 	return testserver.RegisterRefusalOf(t, testserver.WithRouteRegistry(planted))
 }
 
+func changedRowRefusal(t *testing.T, row string, change func(*core.RouteRow)) string {
+	t.Helper()
+	registries := testserver.WithRouteRegistry(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))
+	rows := core.RouteRegistryRowsForTest(core.RouteRegistriesApiForTest(&registries))
+	planted := slices.Clone(*rows)
+	index := slices.IndexFunc(planted, func(build func(*core.Server) core.RouteRow) bool {
+		declared := build(&core.Server{})
+		return declared.Method+" "+declared.Pattern == row
+	})
+	if index < 0 {
+		t.Fatalf("no row file declares %s", row)
+	}
+	build := planted[index]
+	planted[index] = func(s *core.Server) core.RouteRow {
+		declared := build(s)
+		change(&declared)
+		return declared
+	}
+	*rows = planted
+	return testserver.RegisterRefusalOf(t, registries)
+}
+
 func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
 	t.Parallel()
 	if refusal := registerRefusal(t); refusal != "" {
@@ -258,7 +280,7 @@ func TestRegisterRefusesTargetsPathIssueOnARouteThatIsNoCommentCreate(t *testing
 	t.Parallel()
 	for _, route := range []string{
 		"POST /api/v1/issues/{key}/claim", "GET /api/v1/issues/{key}/comments", "GET /api/v1/issues/{key}",
-		"POST /api/v1/projects/{key}/artifacts", "POST /api/v1/priorities",
+		"POST /api/v1/projects/{key}/artifacts", "PATCH /api/v1/priorities/{id}",
 		"GET /api/v1/asks/{id}", "POST /api/v1/asks/{id}/answer", "PUT /api/v1/me/threads/{id}/read",
 	} {
 		refusal := plantedRefusal(t, routeChange{route, func(declaration *core.RouteDeclForTest) { declaration.TargetsPathIssue = true }})
@@ -362,8 +384,8 @@ func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 		public       bool
 	}{
 		{http.MethodGet, "/api/v1", "", true},
-		{http.MethodGet, "/api/v2/block-schema", "", true},
 		{http.MethodGet, "/api/v2/openapi", "", true},
+		{http.MethodGet, "/api/v2/schema", "", false},
 		{http.MethodGet, "/api/v1/limits", "", false},
 		{http.MethodGet, "/api/v1/issues/" + issue, "", false},
 		{http.MethodPost, "/api/v1/issues", `{"project":"TEST","title":"Never created"}`, false},

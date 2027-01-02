@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  A search's record can name `GET /api/v2/search` as the address that asked, and `GET /api/v2/search-records`
+  takes `/api/v2/search` in `source`. No route stores it yet: the one that does comes next.
+time: 2027-01-02T02:00:00Z
+custom:
+    Issue: INFRA-10462

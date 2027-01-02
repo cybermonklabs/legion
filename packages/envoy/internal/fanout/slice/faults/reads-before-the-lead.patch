@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
+--- a/packages/envoy/internal/fanout/slice/sign.go
++++ b/packages/envoy/internal/fanout/slice/sign.go
+@@ -125,6 +125,7 @@
+ }
+ 
+ func (c *core) lookAgain(ctx context.Context, placed native.FanoutPlace, stood *route.Message, own readMessage, wrong *native.FanoutPlace) lookedAt {
++	early := c.readSoFar(ctx)
+ 	if renamed(ctx, c.d.Log, c.d.Mailboxes, c.stores) {
+ 		return lookedAt{err: ErrStoreChanged}
+ 	}
+@@ -150,7 +151,7 @@
+ 			again, err := c.readAgain(ctx, *wrong)
+ 			second, unread = &again, err
+ 		}
+-		read = c.readSoFar(ctx)
++		read = early
+ 		due := read.due(lead)
+ 		if own.m != nil && !slices.Contains(due, own.Known) {
+ 			read.of[own.Known] = own

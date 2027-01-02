@@ -325,11 +325,7 @@ func TestDeleteCommentRejectsItsPendingSuggestion(t *testing.T) {
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Delete a pending suggestion", "The quick brown fox")
 			anchor := map[string]any{"artifact": "spec", "quote": test.quote}
 			if test.insert {
-				apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-					Kind:  docs.MarkSuggestion,
-					ID:    "m-insert",
-					Attrs: apitest.BrowserSuggestionAttrs("m-insert", "user:alice", "insert"),
-				}, test.quote)
+				apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-insert", "user:alice", "insert"), test.quote)
 				anchor = map[string]any{"artifact": "spec", "mark_id": "m-insert"}
 			}
 			comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
@@ -431,11 +427,7 @@ func TestDeletingAPendingInsertSuggestionClearsTheQuoteOfItsWords(t *testing.T) 
 					input["suggestion"] = map[string]string{"replace_with": replacement}
 				}
 				if test.insert {
-					apitest.WriteBrowserMark(t, database, documentService, issue.PrimaryArtifactID, docs.MarkSpec{
-						Kind:  docs.MarkSuggestion,
-						ID:    "m-insert",
-						Attrs: apitest.BrowserSuggestionAttrs("m-insert", "user:alice", "insert"),
-					}, words+" ")
+					apitest.WriteCraftedMark(t, database, documentService, issue.PrimaryArtifactID, apitest.BrowserSuggestion("m-insert", "user:alice", "insert"), words+" ")
 					input["anchor"] = map[string]any{"artifact": "spec", "mark_id": "m-insert"}
 					input["suggestion"] = map[string]string{"replace_with": words + " "}
 				}
@@ -536,7 +528,7 @@ func TestDeletingAPendingInsertSuggestionClearsTheQuoteOfItsWords(t *testing.T) 
 					}
 				}
 				read := 0
-				for _, event := range decodedIssueEvents(t, handler, issue.Key) {
+				for _, event := range apitest.DecodedIssueEvents(t, handler, issue.Key) {
 					if event.Payload["id"] != comment.ID {
 						continue
 					}

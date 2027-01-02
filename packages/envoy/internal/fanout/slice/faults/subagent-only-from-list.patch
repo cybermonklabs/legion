@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
+--- a/packages/envoy/internal/fanout/route/apply.go
++++ b/packages/envoy/internal/fanout/route/apply.go
+@@ -127,7 +127,9 @@
+ 				s.held.SubagentUndecoded++
+ 				return true
+ 			}
+-			s.addChain(parent, m, verdict, true)
++			if e := s.inForce(parent, m.StoredAt); e != nil && slices.Contains(e.Topics, m.Subject) {
++				s.addChain(parent, m, verdict, true)
++			}
+ 		} else if named, ok := agentSession(m.Subject); ok {
+ 			s.addChain(named, m, verdict, false)
+ 		}

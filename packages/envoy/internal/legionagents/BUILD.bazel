@@ -38,6 +38,7 @@ go_test(
         anchored(ALONE),
     ],  # keep
     embed = [":legionagents"],
+    shards = 1,  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",

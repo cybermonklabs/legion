@@ -1,5 +1,5 @@
+import type { Artifact, IssueDetails } from "@legion/contracts";
 import { artifactAtAddress, primarySpec, roleDocument } from "../../api/issue-cache";
-import type { Artifact, IssueDetails } from "../../api/types";
 import {
   type IssueRoute,
   type IssueTab,

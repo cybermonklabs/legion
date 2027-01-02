@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -14,9 +15,12 @@ import (
 var ErrBackup = errors.New("lists: the copy of the list can be from a backup")
 
 // Reading is a session as its last finished entry has it. Behind is fan-out's mark for the session, nil without one.
+// PlaceAt and BehindAt are when fan-out last wrote its place and that mark.
 type Reading struct {
 	State
-	Behind *native.FanoutBehind
+	Behind   *native.FanoutBehind
+	PlaceAt  time.Time
+	BehindAt time.Time
 }
 
 // Finished reads the record before the copy, and fan-out's place, mark and row after both. It puts nothing right. It
@@ -39,20 +43,11 @@ func (k *Keeper) Finished(ctx context.Context, store *stores.Store, session stri
 	if r.CopyAt, r.Copy, err = store.ReadListCopy(ctx, session); err != nil {
 		return Reading{}, k.failed(session, "the copy of the list was not read", err)
 	}
-	place, value, err := store.ReadFanoutPlace(ctx, topology.FanoutSliceOf(session))
+	fanout, err := k.readFanout(ctx, store, r)
 	if err != nil {
-		return Reading{}, k.failed(session, "fan-out's place was not read", err)
+		return Reading{}, err
 	}
-	mark, behind, err := store.ReadFanoutBehind(ctx, session)
-	if err != nil {
-		return Reading{}, k.failed(session, "fan-out's mark was not read", err)
-	}
-	row, rowValue, err := store.ReadFanoutRow(ctx, session)
-	if err != nil {
-		return Reading{}, k.failed(session, "fan-out's row was not read", err)
-	}
-	r.Place, r.Row, r.RowStands, r.FanoutID = value, rowValue, row.Value.Data != nil, row.Info.ID
-	if place.Info.ID != row.Info.ID || mark.Info.ID != row.Info.ID || r.CopyAt.StoreID != r.RecordAt.StoreID {
+	if r.CopyAt.StoreID != r.RecordAt.StoreID {
 		return Reading{}, fmt.Errorf("%w: a store has another identity", ErrChanged)
 	}
 	if beside == nil {
@@ -66,9 +61,31 @@ func (k *Keeper) Finished(ctx context.Context, store *stores.Store, session stri
 	if err := k.fromCopy(ctx, c, r); err != nil {
 		return Reading{}, err
 	}
-	out := Reading{State: r.State}
-	if mark.Value.Data != nil {
-		out.Behind = &behind
+	fanout.State = r.State
+	return fanout, nil
+}
+
+func (k *Keeper) readFanout(ctx context.Context, store *stores.Store, r *reading) (Reading, error) {
+	place, value, err := store.ReadFanoutPlace(ctx, topology.FanoutSliceOf(r.Session))
+	if err != nil {
+		return Reading{}, k.failed(r.Session, "fan-out's place was not read", err)
+	}
+	at, mark, err := store.ReadFanoutBehind(ctx, r.Session)
+	if err != nil {
+		return Reading{}, k.failed(r.Session, "fan-out's mark was not read", err)
+	}
+	row, rowValue, err := store.ReadFanoutRow(ctx, r.Session)
+	if err != nil {
+		return Reading{}, k.failed(r.Session, "fan-out's row was not read", err)
+	}
+	if place.Info.ID != row.Info.ID || at.Info.ID != row.Info.ID {
+		return Reading{}, fmt.Errorf("%w: a store has another identity", ErrChanged)
+	}
+	r.Place, r.Row, r.RowStands = value, rowValue, row.Value.Data != nil
+	r.FanoutID, r.FanoutRecovery = row.Info.ID, stores.RecoveryOf(row.Info)
+	out := Reading{PlaceAt: place.Value.StoredAt}
+	if at.Value.Data != nil {
+		out.Behind, out.BehindAt = &mark, at.Value.StoredAt
 	}
 	return out, nil
 }
@@ -124,12 +141,9 @@ func (k *Keeper) fromCopy(ctx context.Context, c *call, r *reading) error {
 func (k *Keeper) Cut(ctx context.Context, store *stores.Store, at State, edit func(*stores.Session) error) (State, error) {
 	c := &call{store: store, ask: at.ask, now: k.settings.Clock.Now().UnixMilli(), gap: at.Gap}
 	r := &reading{State: at}
-	next, gap := r.begun(), c.gap
-	if next.MailboxID != r.Mailboxes.Name {
-		var err error
-		if next, gap, err = k.present(c, r, next); err != nil {
-			return State{}, err
-		}
+	next, gap, err := k.counting(c, r, r.begun())
+	if err != nil {
+		return State{}, err
 	}
 	if edit != nil {
 		if err := edit(&next); err != nil {

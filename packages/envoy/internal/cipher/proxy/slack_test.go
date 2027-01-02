@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,9 +22,11 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -31,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -363,13 +368,25 @@ func (a slackAnswer) refusedAs(t *testing.T, what string, p slackPost, code, wor
 	}
 }
 
-// grantSlack makes placeholder the password of a fake grant holding the token, released as secret.
-func grantSlack(r *rig, placeholder, grantID string, secret requests.AirlockSecret) {
+// limitedTo is the token's name as a connection of a grant limited to channels carries it.
+func limitedTo(channels ...string) requests.AirlockGrantName {
+	return requests.AirlockGrantName{Limited: true, Channels: channels}
+}
+
+// grantSlack makes placeholder the password of a fake grant holding the token, released as secret,
+// each connection of which carries it with name's limit.
+func grantSlack(r *rig, placeholder, grantID string, name requests.AirlockGrantName, secret requests.AirlockSecret) {
+	limitSlack(r, placeholder, grantID, name)
+	r.grants.setValues(grantID, map[string]requests.AirlockSecret{slackName: secret})
+}
+
+// limitSlack has every later connection of that grant carry the token with name's limit.
+func limitSlack(r *rig, placeholder, grantID string, name requests.AirlockGrantName) {
+	name.Slots = map[string]string{requests.SlotValue: placeholder}
 	r.grants.setConnection(placeholder, requests.AirlockConnection{
 		GrantID: grantID, EnrollmentID: testEnrollID, RequestID: testRequest, Issue: testIssue,
-		Names: map[string]requests.AirlockGrantName{slackName: {Slots: map[string]string{requests.SlotValue: placeholder}}},
+		Names: map[string]requests.AirlockGrantName{slackName: name},
 	})
-	r.grants.setValues(grantID, map[string]requests.AirlockSecret{slackName: secret})
 }
 
 // TestAPrivateProjectsSlackGrantPostsOnlyToItsChannels: a Limited grant of the token carries
@@ -381,9 +398,9 @@ func grantSlack(r *rig, placeholder, grantID string, secret requests.AirlockSecr
 func TestAPrivateProjectsSlackGrantPostsOnlyToItsChannels(t *testing.T) {
 	r := newRuledRig(t, slackRules(), Options{})
 	value := map[string]string{requests.SlotValue: slackValue}
-	grantSlack(r, limitedPlaceholder, "grant-slack-limited", requests.AirlockSecret{Slots: value, Limited: true, Channels: []string{channelA, channelB}})
-	grantSlack(r, unlimitedPlaceholder, "grant-slack-unlimited", requests.AirlockSecret{Slots: value})
-	grantSlack(r, noListPlaceholder, "grant-slack-no-list", requests.AirlockSecret{Slots: value, Limited: true})
+	grantSlack(r, limitedPlaceholder, "grant-slack-limited", limitedTo(channelA, channelB), requests.AirlockSecret{Slots: value})
+	grantSlack(r, unlimitedPlaceholder, "grant-slack-unlimited", requests.AirlockGrantName{}, requests.AirlockSecret{Slots: value})
+	grantSlack(r, noListPlaceholder, "grant-slack-no-list", limitedTo(), requests.AirlockSecret{Slots: value})
 	limited, unlimited := r.client(limitedPlaceholder), r.client(unlimitedPlaceholder)
 	served, refused := servedPosts(), refusedPosts(t)
 
@@ -411,7 +428,12 @@ func TestAPrivateProjectsSlackGrantPostsOnlyToItsChannels(t *testing.T) {
 	t.Run("a Limited name whose binding is no header swap", func(t *testing.T) {
 		aws := newAWSRig(t, false)
 		values := map[string]string{requests.SlotAWSAccessKeyID: awsRealKeyID, requests.SlotAWSSecretAccessKey: awsRealSecret}
-		aws.grants.setValues(testGrantID, map[string]requests.AirlockSecret{awsName: {Slots: values, Limited: true, Channels: []string{channelA}}})
+		aws.grants.setValues(testGrantID, map[string]requests.AirlockSecret{awsName: {Slots: values}})
+		limited := aws.grants.connections[awsKeyPlaceholder]
+		name := limited.Names[awsName]
+		name.Limited, name.Channels = true, []string{channelA}
+		limited.Names = map[string]requests.AirlockGrantName{awsName: name}
+		aws.grants.setConnection(awsKeyPlaceholder, limited)
 		post := jsonPost(postTo(channelA))
 		request := awsRequest(t, post.method, "https://"+boundHost+post.path, post.body, "execute-api", false, "Content-Type", slackJSON)
 		sendRequest(t, aws, aws.client(awsKeyPlaceholder), request).refused(t, "a Limited name of way sign", post)
@@ -576,8 +598,8 @@ func TestTheLegionSlackBotTokenPostsOnlyInChannels(t *testing.T) {
 	value := map[string]string{requests.SlotValue: slackValue}
 	onlyChannels := requests.AirlockSecret{Slots: value, ChannelsOnly: true}
 	r := slackHostsRig(t)
-	grantSlack(r, channelsOnlyPlaceholder, "grant-slack-channels-only", onlyChannels)
-	grantSlack(r, unlimitedPlaceholder, "grant-slack-other", requests.AirlockSecret{Slots: value})
+	grantSlack(r, channelsOnlyPlaceholder, "grant-slack-channels-only", requests.AirlockGrantName{}, onlyChannels)
+	grantSlack(r, unlimitedPlaceholder, "grant-slack-other", requests.AirlockGrantName{}, requests.AirlockSecret{Slots: value})
 	channelsOnlyClient, other := r.client(channelsOnlyPlaceholder), r.client(unlimitedPlaceholder)
 	served, refused := channelPosts(), directMessages(t)
 
@@ -623,7 +645,7 @@ func TestTheLegionSlackBotTokenPostsOnlyInChannels(t *testing.T) {
 
 	t.Run("the conversations.info lookup", func(t *testing.T) {
 		lookupRig := slackHostsRig(t)
-		grantSlack(lookupRig, channelsOnlyPlaceholder, "grant-slack-lookups", onlyChannels)
+		grantSlack(lookupRig, channelsOnlyPlaceholder, "grant-slack-lookups", requests.AirlockGrantName{}, onlyChannels)
 		client := lookupRig.client(channelsOnlyPlaceholder)
 		send := func(p slackPost) (slackAnswer, []seenRequest) {
 			return sendSlack(t, lookupRig, client, channelsOnlyPlaceholder, p).lookups()
@@ -666,8 +688,7 @@ func TestTheLegionSlackBotTokenPostsOnlyInChannels(t *testing.T) {
 
 	t.Run("a Limited grant, which asks Slack too", func(t *testing.T) {
 		limitedRig := slackHostsRig(t)
-		grantSlack(limitedRig, bothPlaceholder, "grant-slack-both-lookups", requests.AirlockSecret{Slots: value, Limited: true,
-			Channels: []string{freshChannel, directMessage, groupDMChannel}, ChannelsOnly: true})
+		grantSlack(limitedRig, bothPlaceholder, "grant-slack-both-lookups", limitedTo(freshChannel, directMessage, groupDMChannel), onlyChannels)
 		both := limitedRig.client(bothPlaceholder)
 		send := func(p slackPost) (slackAnswer, []seenRequest) {
 			return sendSlack(t, limitedRig, both, bothPlaceholder, p).lookups()
@@ -723,74 +744,138 @@ func TestAProfileOfTheLegionSlackBotTokenPostsOnlyInChannels(t *testing.T) {
 	b.post(t, toPerson).refusedAs(t, "a post to a person", toPerson, codeChannelsOnly, channelsOnly)
 }
 
-// ownerChangeHeard is how long a running proxy may go on spending an owner's old list: the
-// release's own bound on a project-channels secret released to a credential that names a project,
-// Limited or not (requests.airlockProjectRecheck, which that package keeps to itself).
-const ownerChangeHeard = 10 * time.Minute
-
-// TestAPrivateProjectsSlackGrantHearsTheOwnersChangeWithinTenMinutes: an owner who takes a channel
-// off PRIV's list reaches a proxy already holding the token. Once its clock passes the release's
-// bound less the proxy's own margin (mintAgainBefore), the proxy runs the release checks again,
-// reads the new list, refuses the channel the owner took off and carries the one they kept.
+// TestAPrivateProjectsSlackGrantHearsTheOwnersChangeWithinThirtySeconds: an owner who takes a channel
+// off PRIV's list reaches a proxy already holding the token. Nobody tells the broker of it, so the
+// broker goes by Dispatch's last answer until that is projectaccess.CacheTTL old; the next post then
+// reads the new list, and the proxy refuses the channel the owner took off and carries the one they
+// kept, though it still holds the token's value.
 // If this test fails because it is brittle, delete it.
-func TestAPrivateProjectsSlackGrantHearsTheOwnersChangeWithinTenMinutes(t *testing.T) {
+func TestAPrivateProjectsSlackGrantHearsTheOwnersChangeWithinThirtySeconds(t *testing.T) {
 	b := newSlackBroker(t, map[string]projectaccesstest.Row{privKey: privateRow([]string{channelA, channelB}, slackPerson)}, privKey)
 	toA := jsonPost(postTo(channelA))
 	b.post(t, toA).served(t, "a post to "+channelA+" before the owner's change", toA, slackValue)
 
-	changed := b.dispatch.serve(t, map[string]projectaccesstest.Row{privKey: privateRow([]string{channelB}, slackPerson)})
-	b.clock.Advance(ownerChangeHeard - mintAgainBefore + time.Second)
+	b.dispatch.SetRow(privKey, privateRow([]string{channelB}, slackPerson))
+	asked := b.dispatch.Calls()
+	b.clock.Advance(projectaccess.CacheTTL + time.Second)
 
-	b.post(t, toA).refused(t, "a post to "+channelA+" after the owner took it off and the proxy's clock moved on", toA)
-	if changed.Calls() == 0 {
-		t.Fatal("the refusal came from no read of the changed list: the stand-in Dispatch holding it was never asked")
+	b.post(t, toA).refused(t, "a post to "+channelA+" after the owner took it off and the kept answer ran out", toA)
+	if b.dispatch.Calls() == asked {
+		t.Fatal("the refusal came from no read of the changed list: Dispatch was not asked again")
 	}
 	toB := jsonPost(postTo(channelB))
 	b.post(t, toB).served(t, "a post to "+channelB+", which the owner kept", toB, slackValue)
 }
 
-// TestAPrivateProjectsSlackGrantStaysLimitedWhenItsPersonLosesTheProject: the session's person is
-// taken off PRIV's access list while a proxy holds the token. The limit is read from the projects
-// the credential names, not the ones its person can still see, so once the proxy reads the grant
-// again it is still Limited, to no channel at all: a channel nobody listed is refused, and so is
-// the one PRIV's owner listed.
-func TestAPrivateProjectsSlackGrantStaysLimitedWhenItsPersonLosesTheProject(t *testing.T) {
-	b := newSlackBroker(t, map[string]projectaccesstest.Row{privKey: privateRow([]string{channelA}, slackPerson, slackInsider)}, privKey)
-	toA := jsonPost(postTo(channelA))
-	b.post(t, toA).served(t, "a post to "+channelA+" while the person is on PRIV's list", toA, slackValue)
+func TestAProjectOutageSendsNoCredentialThroughTheProxy(t *testing.T) {
+	for _, row := range []struct {
+		name, secret, value string
+		project             projectaccesstest.Row
+	}{
+		{"public project", privToken, privValue, projectaccesstest.Row{Visibility: "public", Owner: slackOwner}},
+		{"channel restricted", slackName, slackValue, privateRow([]string{channelA}, slackPerson)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			m := newSlackMachine(t, slackName, nil, map[string]projectaccesstest.Row{privKey: row.project})
+			m.dispatch.SetMemberKind(slackPerson, "full")
+			access := m.Projects.(*projectaccess.Client)
+			access.Keep(m.Store, nil, nil)
+			password := m.session(t, slackPerson, row.secret, privKey)
+			r := newServedRig(t, []string{slackAPIHost}, proxyrules.Rules{}, Options{Grants: m})
+			client := r.client(password)
+			t.Cleanup(client.CloseIdleConnections)
+			post := on(slackAPIHost, jsonPost(postTo(channelA)))
+			sendSlack(t, r, client, password, post).served(t, "before the outage", post, row.value)
+			if err := access.AwaitKept(testwait.Context(t)); err != nil {
+				t.Fatal(err)
+			}
 
-	lost := b.dispatch.serve(t, map[string]projectaccesstest.Row{privKey: privateRow([]string{channelA}, slackInsider)})
-	b.clock.Advance(ownerChangeHeard - mintAgainBefore + time.Second)
-
-	toUnlisted := jsonPost(postTo(unlisted))
-	b.post(t, toUnlisted).refused(t, "a post to "+unlisted+", which no owner listed, after the person lost PRIV", toUnlisted)
-	if lost.Calls() == 0 {
-		t.Fatal("the refusal came from no read of the changed list: the stand-in Dispatch holding it was never asked")
+			m.dispatch.SetDown(true)
+			m.clock.Advance(time.Minute)
+			calls, arrivals := m.dispatch.ProjectCalls(), len(r.requests())
+			request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "https://"+slackAPIHost+post.path, strings.NewReader(post.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Authorization", "Bearer "+password)
+			request.Header.Set("Content-Type", slackJSON)
+			response, err := client.Do(request)
+			status := 0
+			if response != nil {
+				status = response.StatusCode
+				response.Body.Close()
+			}
+			if got := len(r.requests()) - arrivals; got != 0 {
+				t.Errorf("the destination received %d additional calls during the outage; want zero", got)
+			}
+			if m.dispatch.ProjectCalls() == calls {
+				t.Error("the proxy did not try to check the project's access during the outage")
+			}
+			if err == nil && status != http.StatusServiceUnavailable {
+				t.Errorf("the call during the outage answered HTTP %d; want 503", status)
+			}
+			t.Logf("outage status=%d, credential-bearing destination arrivals before=%d, new destination arrivals=%d", status, arrivals, len(r.requests())-arrivals)
+		})
 	}
-	b.post(t, toA).refused(t, "a post to "+channelA+" after the person lost PRIV", toA)
 }
 
-// TestAPrivateProjectsSlackGrantIsLimitedOnceItsProjectTurnsPrivate: a session names PRIV while
-// PRIV is public, so the proxy holds the token unlimited and carries a post to a channel nobody
-// listed. PRIV's owner then makes PRIV private. Whether a project is private is Dispatch's and
-// moves no policy version, so the value the proxy holds is bounded all the same, because its
-// credential names a project: an hour on, the proxy has read the grant again, finds it Limited to
-// the channels PRIV's owner named, refuses the unlisted channel and carries the listed one.
-func TestAPrivateProjectsSlackGrantIsLimitedOnceItsProjectTurnsPrivate(t *testing.T) {
-	public := projectaccesstest.Row{Visibility: "public", Owner: slackOwner, SlackChannels: []string{channelA}}
-	b := newSlackBroker(t, map[string]projectaccesstest.Row{privKey: public}, privKey)
-	toUnlisted := jsonPost(postTo(unlisted))
-	b.post(t, toUnlisted).served(t, "a post to "+unlisted+" while PRIV is public", toUnlisted, slackValue)
+type beforeProxyValues struct {
+	*slackMachine
+	before func(string)
+}
 
-	private := b.dispatch.serve(t, map[string]projectaccesstest.Row{privKey: privateRow([]string{channelA}, slackPerson)})
-	b.clock.Advance(time.Hour)
+func (m *beforeProxyValues) AirlockValues(ctx context.Context, grant string) (map[string]requests.AirlockSecret, string, error) {
+	m.before(grant)
+	return m.Machine.AirlockValues(ctx, grant)
+}
 
-	b.post(t, toUnlisted).refused(t, "a post to "+unlisted+" an hour after PRIV turned private", toUnlisted)
-	if private.Calls() == 0 {
-		t.Fatal("the refusal came from no read of PRIV turned private: the stand-in Dispatch holding it was never asked")
+func TestTheProxySendsNoPrivateValueWhenMembershipFailsAfterConnectionCheck(t *testing.T) {
+	m := newSlackMachine(t, slackName, nil, map[string]projectaccesstest.Row{
+		privKey: privateRow([]string{channelA}, slackPerson),
+	})
+	m.dispatch.SetMemberKind(slackPerson, "full")
+	access := m.Projects.(*projectaccess.Client)
+	access.Keep(m.Store, nil, nil)
+	first := m.session(t, slackPerson, privToken, privKey)
+	second := m.session(t, slackPerson, privToken, privKey)
+	target, err := m.ProxyPlaceholderGrant(t.Context(), second)
+	if err != nil {
+		t.Fatal(err)
 	}
-	toA := jsonPost(postTo(channelA))
-	b.post(t, toA).served(t, "a post to "+channelA+", which PRIV's owner named", toA, slackValue)
+	var statusCall atomic.Int64
+	stopMembership := sync.OnceFunc(func() {
+		m.clock.Advance(time.Minute)
+		m.dispatch.WhileOnItsWay(privKey, func() {
+			statusCall.Store(int64(m.dispatch.ProjectCalls()))
+			m.dispatch.SetProjectsDown(true)
+		})
+	})
+	grants := &beforeProxyValues{slackMachine: m, before: func(grant string) {
+		if grant == target {
+			stopMembership()
+		}
+	}}
+	r := newServedRig(t, []string{slackAPIHost}, proxyrules.Rules{}, Options{Grants: grants})
+	firstClient, secondClient := r.client(first), r.client(second)
+	t.Cleanup(firstClient.CloseIdleConnections)
+	t.Cleanup(secondClient.CloseIdleConnections)
+	post := on(slackAPIHost, jsonPost(postTo(channelA)))
+	sendSlack(t, r, firstClient, first, post).served(t, "with live membership", post, privValue)
+	if err := access.AwaitKept(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+
+	got := sendSlack(t, r, secondClient, second, post)
+	if asked := statusCall.Load(); asked == 0 || int64(m.dispatch.ProjectCalls()) <= asked {
+		t.Fatalf("the values read did not reach the membership question after private status; status call=%d, project calls=%d", asked, m.dispatch.ProjectCalls())
+	}
+	if got.status != http.StatusServiceUnavailable || len(got.seen) != 0 {
+		t.Fatalf("proxy call during unavailable membership answered %d and reached the destination %d times; want 503 and no arrivals", got.status, len(got.seen))
+	}
+
+	m.dispatch.SetProjectsDown(false)
+	m.clock.Advance(time.Minute)
+	sendSlack(t, r, secondClient, second, post).served(t, "on the same grant after membership confirmation", post, privValue)
 }
 
 // The real machine's projects and people: PRIV and TEAM are private and slackOwner's; the
@@ -810,19 +895,92 @@ func privateRow(channels []string, listed ...string) projectaccesstest.Row {
 	return projectaccesstest.Row{Visibility: "private", Owner: slackOwner, Listed: listed, SlackChannels: channels}
 }
 
-// slackBroker is the real request machine behind the proxy: a store of its own, a policy serving
-// the token tagged project-channels=slack and agent tier through a profile of its own name whose
-// proxy block is slackRules' entry, a stand-in Dispatch, and one session of slackPerson's naming
-// its projects, granted the token and released it as a command would be.
+// slackMachine is the real request machine: a store of its own, a policy serving the token tagged
+// project-channels=slack and agent tier through a profile of its own name whose proxy block is
+// slackRules' entry, and a second secret of that kind, privToken, which belongs to PRIV. One client,
+// which keeps its answers as a running broker's does, asks the stand-in Dispatch over the whole test.
+type slackMachine struct {
+	*requests.Machine
+	dispatch *projectaccesstest.Server
+	// clock is the proxy's Options.Clock and the clock of the client of Dispatch: it stands until the
+	// test moves it. It is set ahead of the wall clock, which the machine's rows and the client's
+	// bound on a read go by.
+	clock *clocktest.Fake
+}
+
+// newSlackMachine builds it, with the token stored under the name source, the profiles file holding
+// profiles, and Dispatch answering rows. It skips t when BROKER_TEST_DATABASE_URL is unset
+// (storetest.Open).
+func newSlackMachine(t *testing.T, source string, profiles []string, rows map[string]projectaccesstest.Row) *slackMachine {
+	t.Helper()
+	st := storetest.Open(t)
+	file := policytest.KindsFileOf(slackKindJSON, profiles...)
+	token := policytest.Proxied(policytest.Secret(source, policy.OwnerShared, policy.TierAgent, slackValue), "slack")
+	token.Tags[policy.TagProjectChannels] = policy.ProjectChannelsSlack
+	private := policytest.Proxied(policytest.Secret(privToken, policy.OwnerShared, policy.TierAgent, privValue), "slack")
+	private.Tags[policy.TagProject] = privKey
+	local := memory.New(token, private)
+	loader := policytest.Loader(local)
+	loader.Configuration.ProjectChecks = true
+	loader.Profiles = policytest.Profiles(t, file)
+	loader = policytest.Bind(loader, st)
+	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
+	if err != nil {
+		t.Fatalf("policy.NewCurrent: %v", err)
+	}
+	clock := clocktest.New(time.Now().Add(time.Minute))
+	dispatch := projectaccesstest.NewServer(t, rows, nil)
+	client := projectaccess.New(dispatch.URL, dispatch.Account, nil)
+	client.UseClock(clock.Now)
+	return &slackMachine{dispatch: dispatch, clock: clock, Machine: &requests.Machine{
+		Store: st, Policy: current, Secrets: local, PendingTTL: 12 * time.Hour,
+		Audience: slackAudience, Skew: time.Minute, Replay: replayOnce(st),
+		Chain:           requests.NewChainVerifier(st, slackAudience, time.Minute, current),
+		AirlockProxyURL: "http://127.0.0.1:13381",
+		ProxyRoots: func() string {
+			return "-----BEGIN CERTIFICATE-----\nslack-test-airlock-ca\n-----END CERTIFICATE-----\n"
+		},
+		Projects: client,
+	}}
+}
+
+// session enrolls a session of operator's naming projects, grants it the secret name, releases that as
+// a command would be given it, and answers the proxy password, which is its placeholder.
+func (m *slackMachine) session(t *testing.T, operator, name string, projects ...string) string {
+	t.Helper()
+	enrollmentID, key := enrolSession(t, m.Store, operator, projects)
+	compact, err := record.Sign(key, slackAudience, []record.AuthorizationDetail{{Type: "agent_secret", Identifier: name, Actions: []string{"inject"}}},
+		"post the release notes", "", nil, time.Now())
+	if err != nil {
+		t.Fatalf("record.Sign: %v", err)
+	}
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m.Machine, enrollmentID), compact, "")
+	if err != nil || request.GrantID == nil {
+		t.Fatalf("Create(%s) = %+v, %v; want a grant at once, as the secret is shared and agent tier", name, request, err)
+	}
+	release, err := m.Values(t.Context(), *request.GrantID, enrollmentID, requests.ReleaseCall{})
+	if err != nil || release.Airlock == nil {
+		t.Fatalf("Values = %+v, %v; want %s held back behind the airlock", release, err, name)
+	}
+	return release.Airlock.ProxyPassword
+}
+
+// lose has Dispatch tell the broker of loss, as POST /v1/access-losses does.
+func (m *slackMachine) lose(t *testing.T, loss wire.AccessLoss) {
+	t.Helper()
+	loss.ID, loss.RecordedAt = uuid.NewString(), time.Now()
+	if err := oauthstore.New(m.Store.Pool).EndLost(t.Context(), []wire.AccessLoss{loss}); err != nil {
+		t.Fatalf("EndLost(%+v): %v", loss, err)
+	}
+}
+
+// slackBroker is a slackMachine behind the proxy, and one session of slackPerson's that holds the
+// token.
 type slackBroker struct {
 	*rig
+	*slackMachine
 	client   *http.Client
 	password string
-	dispatch *dispatchAt
-	// clock is the proxy's Options.Clock: the wall clock, moved on by what a row has advanced it
-	// (clocktest.Held). The machine behind it reads the wall clock, so a value it releases
-	// expires by that, and the proxy, reading this one, takes it as that much closer to its end.
-	clock *clocktest.Fake
 }
 
 // post sends p as the session's command does.
@@ -831,8 +989,7 @@ func (b *slackBroker) post(t *testing.T, p slackPost) slackAnswer {
 	return sendSlack(t, b.rig, b.client, b.password, p)
 }
 
-// newSlackBroker builds it, with Dispatch answering rows and the session naming projects. It skips
-// t when BROKER_TEST_DATABASE_URL is unset (storetest.Open).
+// newSlackBroker builds it, with Dispatch answering rows and the session naming projects.
 func newSlackBroker(t *testing.T, rows map[string]projectaccesstest.Row, projects ...string) *slackBroker {
 	t.Helper()
 	return newSlackBrokerOf(t, slackName, nil, rows, projects...)
@@ -843,56 +1000,16 @@ func newSlackBroker(t *testing.T, rows map[string]projectaccesstest.Row, project
 // source is another name.
 func newSlackBrokerOf(t *testing.T, source string, profiles []string, rows map[string]projectaccesstest.Row, projects ...string) *slackBroker {
 	t.Helper()
-	st := storetest.Open(t)
-	file := policytest.KindsFileOf(slackKindJSON, profiles...)
-	token := policytest.Proxied(policytest.Secret(source, policy.OwnerShared, policy.TierAgent, slackValue), "slack")
-	token.Tags[policy.TagProjectChannels] = policy.ProjectChannelsSlack
-	local := memory.New(token)
-	loader := policytest.Loader(local)
-	loader.Configuration.ProjectChecks = true
-	loader.Profiles = policytest.Profiles(t, file)
-	loader = policytest.Bind(loader, st)
-	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
-	if err != nil {
-		t.Fatalf("policy.NewCurrent: %v", err)
-	}
-	dispatch := &dispatchAt{}
-	dispatch.serve(t, rows)
-	m := &requests.Machine{
-		Store: st, Policy: current, Secrets: local, PendingTTL: 12 * time.Hour,
-		Audience: slackAudience, Skew: time.Minute, Replay: replayOnce(st),
-		Chain:           requests.NewChainVerifier(st, slackAudience, time.Minute, current),
-		AirlockProxyURL: "http://127.0.0.1:13381",
-		ProxyRoots: func() string {
-			return "-----BEGIN CERTIFICATE-----\nslack-test-airlock-ca\n-----END CERTIFICATE-----\n"
-		},
-		Projects: dispatch,
-	}
-
-	enrollmentID, key := enrolSession(t, st, projects)
-	compact, err := record.Sign(key, slackAudience, []record.AuthorizationDetail{{Type: "agent_secret", Identifier: slackName, Actions: []string{"inject"}}},
-		"post the release notes (INFRA-3862)", "", nil, time.Now())
-	if err != nil {
-		t.Fatalf("record.Sign: %v", err)
-	}
-	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), compact, "")
-	if err != nil || request.GrantID == nil {
-		t.Fatalf("Create(%s) = %+v, %v; want a grant at once, as the token is shared and agent tier", slackName, request, err)
-	}
-	release, err := m.Values(t.Context(), *request.GrantID, enrollmentID, requests.ReleaseCall{})
-	if err != nil || release.Airlock == nil {
-		t.Fatalf("Values = %+v, %v; want %s held back behind the airlock", release, err, slackName)
-	}
-
-	clock := clocktest.Held()
-	r := newServedRig(t, []string{slackAPIHost, slackFileHost}, proxyrules.Rules{}, Options{Grants: m, Clock: clock})
-	return &slackBroker{rig: r, client: r.client(release.Airlock.ProxyPassword), password: release.Airlock.ProxyPassword, dispatch: dispatch, clock: clock}
+	m := newSlackMachine(t, source, profiles, rows)
+	password := m.session(t, slackPerson, slackName, projects...)
+	r := newServedRig(t, []string{slackAPIHost, slackFileHost}, proxyrules.Rules{}, Options{Grants: m, Clock: m.clock})
+	return &slackBroker{rig: r, slackMachine: m, client: r.client(password), password: password}
 }
 
-// enrolSession writes a live session of slackPerson's naming projects, under a launcher credential
+// enrolSession writes a live session of operator's naming projects, under a launcher credential
 // of that person's, straight into the store, as requests' own tests write theirs, and answers the
 // enrollment and the key its requests are signed with.
-func enrolSession(t *testing.T, st *store.Store, projects []string) (string, *ecdsa.PrivateKey) {
+func enrolSession(t *testing.T, st *store.Store, operator string, projects []string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -904,12 +1021,12 @@ func enrolSession(t *testing.T, st *store.Store, projects []string) (string, *ec
 	}
 	credentialID := uuid.New()
 	if _, err := st.Pool.Exec(t.Context(), `insert into launcher_credentials (id, operator, service, host, key_thumbprint, public_jwk, expires_at)
-		values ($1,$2,null,'devbox-test',$3,'{}'::jsonb, now() + interval '30 days')`, credentialID, slackPerson, uuid.NewString()); err != nil {
+		values ($1,$2,null,'devbox-test',$3,'{}'::jsonb, now() + interval '30 days')`, credentialID, operator, uuid.NewString()); err != nil {
 		t.Fatalf("insert launcher_credentials: %v", err)
 	}
 	id := uuid.NewString()
 	if _, err := st.Pool.Exec(t.Context(), `insert into enrollments (id, kind, runtime_id, operator, thumbprint, subject, launcher_credential_id, lease_expires_at, projects)
-		values ($1,'session',$2,$3,$4,null,$5, now() + interval '1 hour', $6)`, id, "box-slack-"+t.Name(), slackPerson, thumbprint, credentialID, projects); err != nil {
+		values ($1,'session',$2,$3,$4,null,$5, now() + interval '1 hour', $6)`, id, "box-slack-"+id, operator, thumbprint, credentialID, projects); err != nil {
 		t.Fatalf("insert enrollments: %v", err)
 	}
 	return id, key
@@ -924,22 +1041,4 @@ func replayOnce(st *store.Store) func(context.Context, string, time.Time) (bool,
 		}
 		return err == nil, err
 	}
-}
-
-// dispatchAt is the machine's client of Dispatch's project-access routes (Machine.Projects): a
-// real projectaccess.Client asking a projectaccesstest stand-in (projectaccesstest.Swappable). A
-// row plays an owner's change by serving the changed rows from a stand-in of their own through a
-// fresh client. That is what a running broker reads once its client's cache
-// (projectaccess.CacheTTL, 30 seconds) has let the old answer go, which it has long before the
-// proxy reads a grant again. The client's own clock cannot be moved from here (projectaccess sets
-// it only in its own tests) and a stand-in's rows are fixed when it starts, so a fresh pair is the
-// move, as requests' own answerFrom makes it.
-type dispatchAt struct{ projectaccesstest.Swappable }
-
-// serve points the machine at a stand-in Dispatch answering rows, and answers that stand-in.
-func (d *dispatchAt) serve(t *testing.T, rows map[string]projectaccesstest.Row) *projectaccesstest.Server {
-	t.Helper()
-	stand := projectaccesstest.NewServer(t, rows, nil)
-	d.Serve(stand)
-	return stand
 }

@@ -769,16 +769,41 @@ func TestOutsideParkLeavesRetiredPredecessorToExactScopeSettlement(t *testing.T)
 	if err := st.EndUnstartedTaskLaunch(ctx, parked); err != nil {
 		t.Fatal(err)
 	}
+	if parked, err = st.ReadTaskLaunch(ctx, parked.TaskLaunch, parked.TeamRun); err != nil || parked.ScopeEnd == nil {
+		t.Fatalf("the parked launch has no not-started end: %+v, %v", parked, err)
+	}
 	snapshot := outsideBeforeReservationSnapshot(take, true)
 	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: 1}}
 	old := snapshot.Attempts[0]
 	old.ID, old.Current, old.Launches = predecessor, false, []dispatch.WorkflowLaunch{{Number: 1, Retired: true}}
 	snapshot.Attempts = append(snapshot.Attempts, old)
-	var closes atomic.Int32
+	var closes, handbacks atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
 		case "GET /api/v2/issues/" + take.Issue + "/workflow":
 			writeOutsideTaskTestJSON(t, w, snapshot)
+		case "PUT /api/v2/issues/" + take.Issue + "/runs/" + parked.Attempt + "/launches/1/execution":
+			var input report.LaunchExecution
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.BindingID != parked.BindingID ||
+				input.ScopeEnd == nil || input.ScopeEnd.Kind != report.TaskScopeNotStarted {
+				t.Errorf("recorded another end for the parked launch: %+v, %v", input, err)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			writeOutsideTaskTestJSON(t, w, report.LaunchExecutionReceipt{ScopeEnd: input.ScopeEnd})
+		case "POST /api/v2/issues/" + take.Issue + "/tasks/" + take.Task + "/release/open":
+			var input dispatch.TaskReleaseOpen
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.HandBack == nil || input.HandBack.Attempt != parked.Attempt ||
+				input.HandBack.BindingID != parked.BindingID || input.TeamRun != take.TeamRun {
+				t.Errorf("the pre-bind path sent an open that is not the hand back of the parked launch: %+v, %v", input, err)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			// Dispatch holds the retired predecessor without a recorded end, so it refuses to give the task back.
+			handbacks.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = fmt.Fprint(w, `{"code":"TASK_HANDBACK_MISMATCH","error":"a retired launch of the team has no recorded end"}`)
 		case "POST /api/v2/issues/" + take.Issue + "/tasks/" + take.Task + "/release/close":
 			var input dispatch.TaskReleaseClose
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Attempt != parked.Attempt ||
@@ -799,8 +824,10 @@ func TestOutsideParkLeavesRetiredPredecessorToExactScopeSettlement(t *testing.T)
 	t.Cleanup(server.Close)
 	client := dispatch.New(server.URL, 1, server.Client().Transport)
 	work := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION"}
-	if err := work.releaseUnstartedOutsideTasks(ctx, client, custodyTestIssue, []store.SavedTaskLaunch{parked}); err != nil || closes.Load() != 1 {
-		t.Fatalf("park must retain the standing Close for exact predecessor settlement: closes %d, error %v", closes.Load(), err)
+	if err := work.releaseUnstartedOutsideTasks(ctx, client, custodyTestIssue, []store.SavedTaskLaunch{parked}); err != nil ||
+		handbacks.Load() != 1 || closes.Load() != 1 {
+		t.Fatalf("park must retain the standing Close for exact predecessor settlement: %d hand backs, %d closes, error %v",
+			handbacks.Load(), closes.Load(), err)
 	}
 }
 
@@ -874,7 +901,7 @@ func checkOutsideTaskReopensAfterSourceClose(t *testing.T, closesDuringRelease b
 	reopened := make(chan struct{})
 	applied := make(chan error, 1)
 	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, current dispatch.WorkflowSnapshot) error {
-		err := work.applyOutsideTasks(ctx, current, client)
+		err := work.applyOutsideTasks(ctx, current, client, nil)
 		applied <- err
 		return err
 	})
@@ -902,7 +929,7 @@ func checkOutsideTaskReopensAfterSourceClose(t *testing.T, closesDuringRelease b
 	if sources, err := st.UnreleasedOutsideTaskSources(ctx, custodyTestIssue, take.TeamRun); err != nil || len(sources) != 0 {
 		t.Fatalf("the team still owes a release to %v (%v) after its end was proved", sources, err)
 	}
-	if err := work.applyOutsideTasks(ctx, snapshot(), client); err != nil || opens.Load() != 0 {
+	if err := work.applyOutsideTasks(ctx, snapshot(), client, nil); err != nil || opens.Load() != 0 {
 		t.Fatalf("a read of the closed source = %v with %d opens, want none", err, opens.Load())
 	}
 	sourceOpen.Store(true)
@@ -918,7 +945,7 @@ func checkOutsideTaskReopensAfterSourceClose(t *testing.T, closesDuringRelease b
 	if opens.Load() != 1 {
 		t.Fatalf("the queued read made %d opens of the released task, want 1", opens.Load())
 	}
-	if err := work.applyOutsideTasks(ctx, snapshot(), client); err != nil {
+	if err := work.applyOutsideTasks(ctx, snapshot(), client, nil); err != nil {
 		t.Fatalf("a second read of the open source: %v", err)
 	}
 	if opens.Load() != 1 {
