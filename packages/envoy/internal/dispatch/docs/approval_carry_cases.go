@@ -66,8 +66,6 @@ var movedProseCase = carryCase{
 	},
 }
 
-// parentCarryCases are the edits that a parent architect's approval carries over. No case is a check's
-// changed run: a run can hold a limit or say what must hold, and Dispatch cannot tell that from a step.
 var parentCarryCases = []carryCase{movedProseCase}
 
 var carryCases = [...]carryCase{answerCase, readingCase, attributeRemovalCase, checkMarksCase, movedProseCase}
