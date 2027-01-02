@@ -4863,6 +4863,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   For a role of the role service the registration only notes the session, and a worker gives the role back afterwards (`roleCleanup`, `cmd/listener/role_cleanup.go`), because an outage of the service must cost no session its heartbeat.
   A listener also notes a session whose registration it answers with `503` but can still renew: where the session's interest row, or an edge listener's list of repositories, cannot be read.
   Such a registration can still renew the session, and without the note the session would keep the role for as long as that lasts.
+  It notes none whose rights it cannot know (`session.SessionEntry.WithoutCredential`): that session keeps its private roles until a registration says what it may hold.
   What cannot be given back now, also while the role moves, waits for the session's next registration.
   A session is marked as clean before it is judged, so that a claim which lands meanwhile ends the mark.
   All marks end together, since each session without one costs a list of the held roles, and marks that end one by one would have the service list them without a pause.
